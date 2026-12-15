@@ -235,6 +235,8 @@ fn workflows_pin_the_runner_and_the_checkout_action() {
     for (name, contents) in &workflows {
         let mut pins = 0;
         for line in contents.lines().map(str::trim) {
+            // A step's first key carries the list dash; later keys do not.
+            let line = line.strip_prefix("- ").unwrap_or(line);
             if let Some(runner) = line.strip_prefix("runs-on:") {
                 pins += 1;
                 let runner = runner.trim();
@@ -245,13 +247,14 @@ fn workflows_pin_the_runner_and_the_checkout_action() {
             } else if let Some(matrix) = line.strip_prefix("os:") {
                 pins += 1;
                 let matrix = matrix.trim().trim_matches(['[', ']']);
-                for image in matrix.split(',').map(str::trim) {
+                // A block-list matrix leaves `os:` empty; its items are not read.
+                for image in matrix.split(',').map(str::trim).filter(|i| !i.is_empty()) {
                     assert!(
                         RUNNER_IMAGES.contains(&image),
                         "{name} puts {image} in its matrix, not a pinned runner image"
                     );
                 }
-            } else if let Some(major) = line.strip_prefix("- uses: actions/checkout@") {
+            } else if let Some(major) = line.strip_prefix("uses: actions/checkout@") {
                 pins += 1;
                 let major = major.trim();
                 assert_eq!(
