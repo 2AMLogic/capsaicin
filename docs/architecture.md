@@ -21,6 +21,7 @@ What exists:
 | `capsaicin-bench/` | The reference side of the sweep benchmark (`docs/benchmarks.md`): the job file, the derived decks, the two reference arrangements and the JSON report, with the benchmark decks under `benchmarks/`. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
+| `capsaicin-netlist/` | The netlist parser for the linear subset: lexer, parameter expressions and the parser, with errors that name file, line and column ([`netlist-subset.md`](netlist-subset.md)) |
 | `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went ([`profile.md`](profile.md)) |
 | `capsaicin-modelcard/` | The PDK library reader (#18): `.model` cards and binned families, the `.lib` sections that hold a corner, and the wrappers around each device, resolved to one instance's bin and parameter set ([`modelcard.md`](modelcard.md)) |
 | `device-oracle/` | Single-device oracle harness: reference tables of currents, conductances and capacitances from the pinned ngspice, and the comparison metric a model must meet ([`models.md`](models.md)) |
@@ -33,7 +34,6 @@ a crate, the stage is listed under `capsaicin` as its default home.
 
 | Crate or directory | Holds | Issues |
 |---|---|---|
-| `capsaicin-netlist` | Lexer and parser for the SPICE subset, with `.include` and `.lib` sections as a deck uses them | #13 |
 | `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
 | undecided | Compiled Verilog-A models, by the route the study selects | #24, #27 |
 
@@ -114,6 +114,9 @@ per signal against committed tolerances, and the deck comes from the corpus
   the spec route.
 - [`mna.md`](mna.md): the MNA formulation, its sign conventions and the
   stamp table.
+- [`netlist-subset.md`](netlist-subset.md): the SPICE subset the netlist
+  parser reads, what was measured against the oracle, and where it differs
+  (#13).
 - [`benchmarks.md`](benchmarks.md): the rules every published performance
   number follows.
 - [`monte-carlo.md`](monte-carlo.md): how the open PDKs express Monte Carlo
