@@ -76,6 +76,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, and the results table.
+- [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI
+  interface and the routes for declaring it, for the maintainers to
+  decide on.
 - [`docs/sources.md`](docs/sources.md): the register of external sources,
   their licences and what may be opened.
 - [`docs/bsim4.md`](docs/bsim4.md): which BSIM4 the sky130 and gf180mcu
