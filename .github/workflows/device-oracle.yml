@@ -56,7 +56,9 @@ jobs:
           /tmp/pdks/bootstrap.sh --pdk sky130,gf180mcu --prefix "$PDK_ROOT" --no-prereqs --skip-sanity
 
       - name: Check the oracle is the pinned ngspice
-        run: "$CAPSAICIN_NGSPICE" --version | tee /dev/stderr | grep -q 'ngspice-47'
+        run: |
+          "$CAPSAICIN_NGSPICE" --version | tee /dev/stderr
+          "$CAPSAICIN_NGSPICE" --version | grep -q 'ngspice-47'
 
       - name: Build the harness
         run: cargo build --release -p capsaicin-device-oracle
