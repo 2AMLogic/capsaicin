@@ -39,6 +39,10 @@ fn lexer_invariants_hold_on_edge_inputs() {
         "\u{0}\u{1}\u{2}",
         "é中\n{a} {é} \"中\"\n",
         "\n\n\n\n",
+        "\u{b}o",
+        "\u{a0}r1\u{2028}1",
+        "\u{b}{\u{b}",
+        "+\u{b}+",
         "R1 1 0 {a+b} \n+ {c}\n",
     ];
     for input in inputs {

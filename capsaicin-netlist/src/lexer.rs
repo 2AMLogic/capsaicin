@@ -87,8 +87,8 @@ pub fn lex(src: &SourceFile, skip_first_line: bool) -> Result<Vec<Token>> {
         let line_start = at_line_start;
         at_line_start = false;
         match c {
-            ' ' | '\t' | '\r' | '\u{c}' => {
-                i += 1;
+            c if c.is_whitespace() && c != '\n' => {
+                i += c.len_utf8();
                 at_line_start = line_start;
             }
             '*' if line_start => {
@@ -223,6 +223,14 @@ pub fn lex(src: &SourceFile, skip_first_line: bool) -> Result<Vec<Token>> {
                         break;
                     }
                     i += c.len_utf8();
+                }
+                if i == start {
+                    return Err(err(
+                        ErrorKind::UnexpectedChar,
+                        start,
+                        start + c.len_utf8(),
+                        "character that cannot start a token".to_string(),
+                    ));
                 }
                 tokens.push(Token {
                     kind: TokenKind::Word(text[start..i].to_lowercase()),

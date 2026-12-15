@@ -158,7 +158,7 @@ impl SmokeyRng {
     }
 }
 
-const BYTE_POOL: &[u8] = b"{}()+=$;*\n\t.,-0123456789abkx^\"\xc3\xa9";
+const BYTE_POOL: &[u8] = b"{}()+=$;*\n\t\r\x0b\x0c.,-0123456789abkx^\"\xc3\xa9\xc2\xa0";
 
 const VOCABULARY: &[&str] = &[
     "\n",
