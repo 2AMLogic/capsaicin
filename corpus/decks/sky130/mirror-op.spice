@@ -1,0 +1,13 @@
+* sky130 current mirror with a cascoded pFET output: operating point and sweep
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
+Vdd vdd 0 1.8
+Iref vdd n1 10u
+X1 n1 n1 0 0 sky130_fd_pr__nfet_01v8 w=2.0 l=1.0
+X2 n2 n1 0 0 sky130_fd_pr__nfet_01v8 w=2.0 l=1.0
+X3 n1 n3 vdd vdd sky130_fd_pr__pfet_01v8 w=4.0 l=1.0
+X4 n3 n3 vdd vdd sky130_fd_pr__pfet_01v8 w=4.0 l=1.0
+X5 n2 n3 vdd vdd sky130_fd_pr__pfet_01v8 w=4.0 l=1.0
+.op
+.dc Iref 1u 20u 1u
+.end

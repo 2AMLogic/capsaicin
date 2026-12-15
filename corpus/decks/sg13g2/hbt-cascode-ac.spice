@@ -1,0 +1,14 @@
+* IHP SG13G2 HBT common-emitter and cascode stages: AC response side by side
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SG13G2/cornerHBT.lib" hbt_typ
+Vcc vcc 0 3
+Vb1 b1 0 0.9
+Vb2 b2 0 1.6
+Vin in 0 DC 0.9 AC 1
+XQ1 c1 b1 0 0 npn13G2
+R1 vcc c1 1k
+XQ2 out b2 c1 0 npn13G2
+R2 vcc out 1k
+.op
+.ac dec 50 100k 100g
+.end

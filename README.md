@@ -7,12 +7,16 @@ of corner and Monte Carlo variants of one circuit, on wide-vector CPUs with
 many cores.
 
 **Status: nothing simulates yet.** This repository holds the plan and the
-rules, and one tool: `capsaicin-diff`, the raw-file reader and waveform
-comparator the tests against ngspice are made with, and `capsaicin-bench`,
-the reference side of the sweep benchmark, whose protocol
-[`docs/benchmarks.md`](docs/benchmarks.md#the-sweep-benchmark) sets. The first milestones
-are below; no performance claim is made until one is measured and committed
-with its method, which [`docs/benchmarks.md`](docs/benchmarks.md) sets.
+rules, and the tools made so far, among them `capsaicin-diff`, the raw-file
+reader and waveform comparator the tests against ngspice are made with,
+`capsaicin-device-oracle`, which produces the reference tables a device
+model must meet, and `capsaicin-bench`, the reference side of the sweep
+benchmark, whose protocol
+[`docs/benchmarks.md`](docs/benchmarks.md#the-sweep-benchmark) sets. Every
+crate has a row in the "What exists" table of
+[`docs/architecture.md`](docs/architecture.md). The first milestones are
+below; no performance claim is made until one is measured and committed with
+its method, which [`docs/benchmarks.md`](docs/benchmarks.md) sets.
 
 ## Why another simulator
 
@@ -70,6 +74,13 @@ on every machine. The comparison is made by
 files and exits non-zero when a signal leaves its tolerance; it gates every
 analysis added from here on.
 
+## Deck corpus
+
+[`corpus/`](corpus/README.md) holds the decks those checks run on: a pinned
+manifest of self-authored microbenchmarks on ngspice's built-in models and on
+the sky130, gf180mcu and IHP SG13G2 libraries, fetched at fixed revisions,
+with the tool that materializes them and runs them under the oracle.
+
 ## Prior art
 
 Projects worth studying, under the licence boundary in
@@ -84,9 +95,17 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   route, and the rules for dependencies, claims and tests.
 - [`docs/architecture.md`](docs/architecture.md): the crate layout and the
   data-flow from netlist to results.
+- [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
+  and the stamp table every element writes.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, the sweep benchmark's protocol, and the
   results tables.
+- [`docs/monte-carlo.md`](docs/monte-carlo.md): how the open PDKs express
+  Monte Carlo variation, the counter-based sampling behind it and its
+  acceptance test.
+- [`docs/models.md`](docs/models.md): the single-device reference tables,
+  how the oracle harness produces them, and the metric and tolerances a
+  device model must meet.
 - [`docs/verilog-a.md`](docs/verilog-a.md): the Verilog-A route study, with
   the measurement behind its recommendation.
 - [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI
@@ -94,8 +113,19 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   decide on.
 - [`docs/sources.md`](docs/sources.md): the register of external sources,
   their licences and what may be opened.
+- [`docs/bsim4.md`](docs/bsim4.md): which BSIM4 the sky130 and gf180mcu
+  cards declare, the selectors they set, and what the oracle does with
+  them.
 - [`docs/licence-gate.md`](docs/licence-gate.md): the CI checks behind the
   licence boundary, and how to add a dependency.
+- [`docs/sweeps.md`](docs/sweeps.md): the sweep job model, and what the runs
+  of one sweep share.
+- [`docs/profile.md`](docs/profile.md): how the phase-timing harness splits a
+  deck's wall time, how the split was checked, and where it stops being
+  reliable.
+- [`docs/pdk-models.md`](docs/pdk-models.md): the device classes the open
+  PDKs need, the compact model behind each, and the form each PDK ships it
+  in.
 - [`docs/specs/`](docs/specs/README.md): behavioural specifications written
   under the spec route.
 
