@@ -6,6 +6,14 @@
 # The oracle is built the way oracle.yml builds it, from the same cache, so a
 # run that follows a green Oracle run finds it already built.
 #
+# On a pull request and a push to main, the paths filter limits a run to a
+# change that can move a corpus result. The merge_group trigger carries no
+# such filter because a merge_group event ignores `paths:`: on a merge-queue
+# candidate the corpus jobs run every time, not only for a corpus-touching
+# change. It is declared anyway: a workflow that gates pull requests must also
+# report on the merge queue, since a required check that never reports stalls
+# the queue, and ci_workflow.rs holds every workflow to that.
+#
 # capsaicin/tests/ci_workflow.rs pins the runner image and the checkout major
 # every workflow shares; rust-toolchain.toml names the compiler.
 
