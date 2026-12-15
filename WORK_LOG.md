@@ -12,6 +12,13 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-15
 
+- **PR #41**: feat: add capsaicin-diff raw-file reader and waveform comparator
+- **PR #38**: docs: record the OSDI interface's licence status and routes
+- **PR #40**: chore: add the licence gate: cargo-deny, notice scan, licence list
+- **PR #32**: chore: add CI gate keeping spec pull requests inside docs/specs
+- **Issue #11** (closed): [Epic #8] Raw-file reader and waveform comparator (`capsaicin-diff`)
+- **Issue #26** (closed): [Epic #24] The OSDI interface: licence status and a clean declaration route
+- **Issue #5** (closed): [Epic #3] Licence gate: cargo-deny allowlist and a copyleft-notice scan
 - **PR #34**: chore: add CI for fmt, clippy and tests on x86-64 and arm64
 - **PR #37**: docs: add the sweep job model architecture note
 - **PR #33**: docs: add architecture note, benchmark rules and sources register

@@ -1,0 +1,13 @@
+Error: unknown subckt: x1 in 0 nosuchdevice
+    in line no. 4 from file decks/bad_device.sp
+    Simulation interrupted due to error!
+
+Error: incomplete or empty netlist
+       or no ".plot", ".print", or ".fourier" lines in batch mode;
+no simulations run!
+
+Note: No compatibility mode selected!
+
+
+Circuit: bad device
+
