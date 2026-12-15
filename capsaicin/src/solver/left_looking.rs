@@ -539,8 +539,9 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
     // the pivot threshold and are not part of the pivot growth.
     let mut max_u = 0.0f64;
     for k in 0..n {
-        for t in col_ptr[k] as usize..=(col_ptr[k] + u_len[k]) as usize {
-            max_u = max_u.max(vals[t].abs());
+        let (lo, hi) = (col_ptr[k] as usize, (col_ptr[k] + u_len[k]) as usize);
+        for v in &vals[lo..=hi] {
+            max_u = max_u.max(v.abs());
         }
     }
     let scatter: Vec<u32> = block
