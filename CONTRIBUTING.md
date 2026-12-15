@@ -107,3 +107,8 @@ install. Change the workflow and that test together.
   [`docs/benchmarks.md`](docs/benchmarks.md).
 - A device model or analysis lands with its differential test against the
   reference.
+- `CLAUDE.md` and `AGENTS.md` carry the same project rules between their
+  `<!-- BEGIN PROJECT RULES -->` and `<!-- END PROJECT RULES -->` lines,
+  so a runtime that reads only `AGENTS.md` still sees the licence
+  boundary. Edit the block in one file and copy it to the other;
+  `scripts/check-project-rules.sh` fails CI when the two differ.
