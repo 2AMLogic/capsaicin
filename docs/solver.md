@@ -172,14 +172,15 @@ The decision rests on the columns that repeat inside a Newton loop,
   and `ASIC_320ks` (8.9 times); `faer` on `fpga_dcop_06` (1.3 times),
   `bcircuit` (1.9 times) and the batch (1.6 times); the same on `scircuit`.
 - `factor` (the first factorization with fresh pivots): the in-house solver
-  is ahead on `fpga_dcop_06`, `memplus` and `ASIC_320ks`, `faer` on
-  `bcircuit`, `hcircuit` and `scircuit`, where the depth-first search that
-  finds each column's pattern, done once per `factor`, dominates.
+  is ahead on `fpga_dcop_06`, `memplus`, `hcircuit` (6.6 times) and
+  `ASIC_320ks`, `faer` on `bcircuit` (4.6 times) and `scircuit` (27.9
+  times), where the depth-first search that finds each column's pattern,
+  done once per `factor`, dominates.
 - `analyze`: `faer`'s COLAMD is faster on every matrix: by 1.09 times on
   `fpga_dcop_06`, 2.7 times on `memplus`, 2.9 times on `hcircuit`, 5.3 times
-  on `bcircuit`, and by far more on the two largest, where the plain
-  minimum-degree ordering over an explicit elimination graph takes 0.9 s on
-  `scircuit` and 18 s on `ASIC_320ks`. Analysis runs once per pattern, so
+  on `bcircuit`, 4.3 times on `scircuit` and 46 times on `ASIC_320ks`, where
+  the plain minimum-degree ordering over an explicit elimination graph takes
+  0.9 s on `scircuit` and 18 s on `ASIC_320ks`. Analysis runs once per pattern, so
   this matters for a job of one variant and not for a sweep of thousands,
   and it is the first thing to replace.
 
@@ -211,6 +212,13 @@ magnitudes span fourteen decades, and the counting allocator in
 - Pivots that fall below the threshold after a refactorization are reported
   through `needs_refactor()`, and a fresh `factor` of the same values is
   clean again.
+
+## Findings observed, not pinned by a test
+
+These two are true of the versions measured, but no test constructs them;
+the first is exercised only by the batch benchmark and the second rests on
+an observation.
+
 - In a batch, a value set whose pivot is exactly zero under the pivots of
   another member fails with `FactorizeError::Singular`; the Newton loop
   factors that member afresh. The batch benchmark refactorizes every member
