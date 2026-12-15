@@ -310,12 +310,14 @@ fn what_exists_names_every_workspace_member() {
     };
     let (_, rows) = table(&architecture, &WHAT_EXISTS);
     let named: Vec<String> = rows.iter().map(|row| path_of(row)).collect();
-    for member in workspace_members(&manifest) {
-        assert!(
-            named.contains(&member),
-            "{member} is a workspace member but the What exists table in {ARCHITECTURE} has no `{member}/` row"
-        );
-    }
+    let unlisted: Vec<String> = workspace_members(&manifest)
+        .into_iter()
+        .filter(|member| !named.contains(member))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "workspace members without a row in the What exists table of {ARCHITECTURE}: {unlisted:?}"
+    );
 }
 
 #[test]
@@ -324,13 +326,15 @@ fn what_exists_names_only_what_the_tree_holds() {
         return;
     };
     let (_, rows) = table(&architecture, &WHAT_EXISTS);
-    for row in &rows {
-        let path = path_of(row);
-        assert!(
-            repo_root().join(&path).exists(),
-            "the What exists table in {ARCHITECTURE} names `{path}`, which the tree does not hold"
-        );
-    }
+    let absent: Vec<String> = rows
+        .iter()
+        .map(|row| path_of(row))
+        .filter(|path| !repo_root().join(path).exists())
+        .collect();
+    assert!(
+        absent.is_empty(),
+        "the What exists table in {ARCHITECTURE} names paths the tree does not hold: {absent:?}"
+    );
 }
 
 #[test]
@@ -341,17 +345,16 @@ fn every_planned_path_in_the_tree_is_in_what_exists() {
     let (_, what_exists) = table(&architecture, &WHAT_EXISTS);
     let named: Vec<String> = what_exists.iter().map(|row| path_of(row)).collect();
     let (_, planned) = table(&architecture, &PLANNED);
-    for row in &planned {
-        let Some(path) = named_path(&row[0]) else {
-            continue;
-        };
-        if repo_root().join(&path).exists() {
-            assert!(
-                named.contains(&path),
-                "`{path}` is in the tree but only the Planned table in {ARCHITECTURE} names it: give it a What exists row"
-            );
-        }
-    }
+    let only_planned: Vec<String> = planned
+        .iter()
+        .filter_map(|row| named_path(&row[0]))
+        .filter(|path| repo_root().join(path).exists())
+        .filter(|path| !named.contains(path))
+        .collect();
+    assert!(
+        only_planned.is_empty(),
+        "in the tree but named only by the Planned table in {ARCHITECTURE}, so each needs a What exists row: {only_planned:?}"
+    );
 }
 
 #[test]
@@ -360,15 +363,15 @@ fn every_related_document_exists() {
         return;
     };
     let docs = repo_root().join(DOCS);
-    for target in link_targets(&section(&architecture, RELATED)) {
-        if target.contains("://") {
-            continue;
-        }
-        assert!(
-            docs.join(&target).exists(),
-            "{RELATED} in {ARCHITECTURE} links {target}, which is not under {DOCS}/"
-        );
-    }
+    let dangling: Vec<String> = link_targets(&section(&architecture, RELATED))
+        .into_iter()
+        .filter(|target| !target.contains("://"))
+        .filter(|target| !docs.join(target).exists())
+        .collect();
+    assert!(
+        dangling.is_empty(),
+        "{RELATED} in {ARCHITECTURE} links what is not under {DOCS}/: {dangling:?}"
+    );
 }
 
 #[test]
@@ -377,16 +380,16 @@ fn every_document_in_docs_is_a_related_document() {
         return;
     };
     let linked = linked_documents(&section(&architecture, RELATED));
-    for path in markdown_files_under(&repo_root().join(DOCS)) {
-        if path.components().count() != 1 || path.as_path() == Path::new(THIS_DOCUMENT) {
-            continue;
-        }
-        assert!(
-            linked.contains(&path),
-            "{} is under {DOCS}/ but {RELATED} in {ARCHITECTURE} does not link it",
-            path.display()
-        );
-    }
+    let unlinked: Vec<String> = markdown_files_under(&repo_root().join(DOCS))
+        .into_iter()
+        .filter(|path| path.components().count() == 1 && path.as_path() != Path::new(THIS_DOCUMENT))
+        .filter(|path| !linked.contains(path))
+        .map(|path| path.display().to_string())
+        .collect();
+    assert!(
+        unlinked.is_empty(),
+        "under {DOCS}/ but not linked by {RELATED} in {ARCHITECTURE}: {unlinked:?}"
+    );
 }
 
 #[test]
@@ -408,12 +411,14 @@ fn every_subtree_under_docs_is_named_in_the_docs_row() {
             format!("{}/", first.as_os_str().to_string_lossy())
         })
         .collect();
-    for subtree in subtrees {
-        assert!(
-            named.contains(&subtree),
-            "`{subtree}` is under {DOCS}/ but the `{DOCS}/` row of the What exists table in {ARCHITECTURE} does not name it"
-        );
-    }
+    let unnamed: Vec<String> = subtrees
+        .into_iter()
+        .filter(|subtree| !named.contains(subtree))
+        .collect();
+    assert!(
+        unnamed.is_empty(),
+        "under {DOCS}/ but not named by the `{DOCS}/` row of the What exists table in {ARCHITECTURE}: {unnamed:?}"
+    );
 }
 
 #[test]
@@ -422,11 +427,12 @@ fn planned_documents_do_not_exist_yet() {
         return;
     };
     let docs = repo_root().join(DOCS);
-    let planned = planned_documents(&section(&architecture, RELATED));
-    for name in &planned {
-        assert!(
-            !docs.join(name).exists(),
-            "{name} is planned in {ARCHITECTURE} but exists under {DOCS}/: link it as a related document instead"
-        );
-    }
+    let landed: Vec<String> = planned_documents(&section(&architecture, RELATED))
+        .into_iter()
+        .filter(|name| docs.join(name).exists())
+        .collect();
+    assert!(
+        landed.is_empty(),
+        "planned in {ARCHITECTURE} but already under {DOCS}/, so each needs a link as a related document: {landed:?}"
+    );
 }
