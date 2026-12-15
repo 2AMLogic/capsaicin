@@ -10,14 +10,17 @@ another simulator, whatever its licence.
 Learning from other projects is encouraged. What you may have open depends
 on the licence:
 
-| Source | Licence | Rule |
-|---|---|---|
-| Papers, textbooks, model manuals, file-format descriptions | n/a | Read freely; cite in the code that implements them |
-| ngspice, EEspice, zams, electronsim, sindr, rgspice, faer | BSD-3, MIT or Apache-2.0 | May be read for design ideas. Do not copy or transliterate |
-| VACASK (AGPL-3.0), OpenVAF (GPL-3.0), Xyce (GPL-3.0), SuiteSparse KLU (LGPL) | copyleft | Papers, documentation and published benchmarks for anyone. Source only through the spec route below. Do not have the source open while writing code here, and do not transcribe from memory |
+| Licence | Rule |
+|---|---|
+| None: papers, textbooks, model manuals, file-format descriptions | Read freely; cite in the code that implements them |
+| BSD-3, MIT or Apache-2.0 | May be read for design ideas. Do not copy or transliterate |
+| Copyleft (GPL, AGPL, LGPL) | Papers, documentation and published benchmarks for anyone. Source only through the spec route below. Do not have the source open while writing code here, and do not transcribe from memory |
 
-Check a project's licence yourself before reading its source; the table
-records what was read on 2026-12-14 and licences change.
+Which source carries which licence is recorded in
+[`docs/sources.md`](docs/sources.md), the single register of external
+sources: one row per source, with what it is, its licence, the date it was
+read and what may be opened. Check a project's licence yourself before
+reading its source and write the check in its row; licences change.
 
 Running any of these as an external program is fine: ngspice is the
 reference oracle, and a model compiler is a tool, not a dependency.
@@ -28,8 +31,8 @@ reference oracle, and a model compiler is a tool, not a dependency.
   licence text of its own. Decide whether and how this project declares
   that ABI before any code loads `.osdi` models.
 - Each reference device-model implementation (BSIM4, BSIM-CMG, PSP, HICUM,
-  VBIC) has its own licence. Record it before reading the reference code;
-  the model manual is always in bounds.
+  VBIC) has its own licence. Record it in `docs/sources.md` before reading
+  the reference code; the model manual is always in bounds.
 
 ## The spec route for copyleft sources
 
@@ -42,10 +45,9 @@ two-team clean room, and it is always available here.
 1. **A spec issue names the source.** Its title starts with `Spec:` and it
    records the project, the revision read and its licence.
 2. **The reading session writes only the spec.** Its pull request touches
-   `docs/specs/` and its provenance row in `docs/sources.md` (step 6),
-   and nothing else: no engine code, no tests, no fixtures. If
-   `docs/sources.md` does not exist yet, the first spec session creates it
-   (the register is planned in issue #7).
+   `docs/specs/` and its provenance row in
+   [`docs/sources.md`](docs/sources.md) (step 6), and nothing else: no
+   engine code, no tests, no fixtures.
    A session that has opened copyleft source for a spec issue does not
    write engine code in that same session.
 3. **The spec holds behaviour, not expression.** Algorithms in prose and
@@ -72,6 +74,7 @@ project's working practice, not as legal advice.
   Zlib, Unicode-3.0) and come from crates.io.
 - A performance claim in the README or docs names the circuit, the
   hardware, the thread count, the reference version and the command that
-  reproduces it.
+  reproduces it. The full rules are in
+  [`docs/benchmarks.md`](docs/benchmarks.md).
 - A device model or analysis lands with its differential test against the
   reference.
