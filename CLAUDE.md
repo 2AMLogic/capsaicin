@@ -6,8 +6,11 @@ for the plan and [`CONTRIBUTING.md`](CONTRIBUTING.md) before writing code.
 ## Rules for this repo
 
 - **Licence boundary.** Never copy or translate code from another
-  simulator. Never open copyleft simulator source (VACASK, OpenVAF, Xyce,
-  KLU) while working here; papers and documentation only. The table in
+  simulator. Copyleft simulator source (VACASK, OpenVAF, Xyce, KLU) is
+  opened only on a `Spec:` issue, by a session that writes a behavioural
+  specification under `docs/specs/` and no engine code; every other
+  session works from papers, documentation and those specs
+  (`CONTRIBUTING.md` §The spec route for copyleft sources). The table in
   `CONTRIBUTING.md` is the rule; when a source is not in it, check its
   licence and add the row in the same PR.
 - **ngspice is the oracle.** Every device model and analysis is
