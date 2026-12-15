@@ -557,11 +557,16 @@ impl<'a> ExprParser<'a> {
     /// Parses binary operators with precedence at least `min_prec`.
     fn binary(&mut self, min_prec: u8, offset: usize) -> Result<Expr> {
         let mut left = self.unary(offset)?;
+        // Each operator folded into `left` nests the tree one level deeper
+        // even though this loop is flat, so it counts against `MAX_DEPTH`.
+        let mut entered = 0;
         while let ETok::Op(op) = self.peek() {
             let op = *op;
             if op.precedence() < min_prec {
                 break;
             }
+            self.enter(offset)?;
+            entered += 1;
             self.pos += 1;
             let right = self.binary(op.precedence() + 1, offset)?;
             left = Expr {
@@ -569,6 +574,7 @@ impl<'a> ExprParser<'a> {
                 kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
             };
         }
+        self.depth -= entered;
         Ok(left)
     }
 
@@ -596,7 +602,10 @@ impl<'a> ExprParser<'a> {
     /// `primary ('^' unary-prefix primary)*`, left-associative.
     fn power(&mut self, offset: usize) -> Result<Expr> {
         let mut base = self.primary(offset)?;
+        let mut entered = 0;
         while self.eat(&ETok::Op(BinaryOp::Pow)) {
+            self.enter(offset)?;
+            entered += 1;
             let prefix = match self.peek() {
                 ETok::Op(BinaryOp::Sub) => Some(UnaryOp::Neg),
                 ETok::Not => Some(UnaryOp::Not),
@@ -619,6 +628,7 @@ impl<'a> ExprParser<'a> {
                 kind: ExprKind::Binary(BinaryOp::Pow, Box::new(base), Box::new(exponent)),
             };
         }
+        self.depth -= entered;
         Ok(base)
     }
 

@@ -92,5 +92,19 @@ fn deep_nesting_is_an_error_not_a_crash() {
             capsaicin_netlist::parse_str(&braces).is_err(),
             "brace depth {depth} must be rejected"
         );
+        for (name, op) in [("sum", "1+"), ("product", "1*"), ("power", "1^")] {
+            let chain = format!("t\n.param a={{{}1}}\nR1 1 0 {{a}}\n.op\n", op.repeat(depth));
+            assert!(
+                capsaicin_netlist::parse_str(&chain).is_err(),
+                "flat {name} chain of {depth} operators must be rejected"
+            );
+        }
     }
+    // A realistic long chain stays accepted, and the depth counter is
+    // restored after each chain.
+    let ok = format!(
+        "t\n.param a={{{}1}}\nR1 1 0 {{(a)+(a)}}\n.op\n",
+        "1+".repeat(100)
+    );
+    assert!(capsaicin_netlist::parse_str(&ok).is_ok());
 }
