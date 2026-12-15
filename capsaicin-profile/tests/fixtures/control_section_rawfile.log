@@ -1,0 +1,61 @@
+
+Note: No compatibility mode selected!
+
+
+Circuit: mos dc sweep control
+
+Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
+
+Using SPARSE 1.3 as Direct Linear Solver
+
+No. of Data Rows : 21
+binary raw file "/dev/null"
+Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
+
+Using SPARSE 1.3 as Direct Linear Solver
+Total elapsed time (seconds) = 0.001 
+Total DRAM available = 63253.410 MB.
+DRAM currently available = 14431.449 MB.
+Maximum ngspice program size =   19.281 MB.
+Current ngspice program size =   11.266 MB.
+
+Shared ngspice pages =    9.566 MB.
+Text (code) pages =    6.375 MB.
+Stack = 0 bytes.
+Library pages =    1.914 MB.
+
+Number of lines in the deck = 10
+Netlist loading time = 0.00017261
+Subckt and Param expansion time = 4.6031E-05
+Netlist parsing time = 3.2503E-05
+
+Nominal temperature = 27
+Operating temperature = 27
+Total iterations = 43
+Transient iterations = 0
+Circuit Equations = 5
+Circuit original non-zeroes = 8
+Circuit fill-in non-zeroes = 0
+Circuit total non-zeroes = 0
+Transient timepoints = 0
+Accepted timepoints = 0
+Rejected timepoints = 0
+Total analysis time (seconds) = 0.00012064
+Matrix load time = 1.28271E-05
+Matrix synchronize time = 0
+Matrix reorder time = 1.57207E-06
+Matrix factor time = 2.82133E-06
+Matrix solve time = 2.66521E-06
+Transient analysis time = 0
+Transient load time = 0
+Transient sync time = 0
+Transient factor time = 0
+Transient solve time = 0
+Transient trunc time = 0
+Transient iterations for the last time point = 43
+AC analysis time = 0
+AC load time = 0
+AC sync time = 0
+AC factor time = 0
+AC solve time = 0
+
