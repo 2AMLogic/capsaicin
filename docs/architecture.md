@@ -1,10 +1,12 @@
 # Architecture
 
-**Status: nothing simulates yet.** No deck is parsed and no circuit is
-solved. This document describes the layout that exists, the crate layout
-the filed issues build towards, and the data-flow from netlist to results
-that the engine is designed around. A stage is _planned_ until the issue
-that builds it has landed; this file is updated as each one does, and
+**Status: nothing simulates yet.** The `capsaicin` library crate holds one
+stage of the engine, the assembly of a linear circuit's system
+([`mna.md`](mna.md)); no deck is parsed and no system is solved. This
+document describes the layout that exists, the crate layout the filed
+issues build towards, and the data-flow from netlist to results that the
+engine is designed around. A stage is _planned_ until the issue that builds
+it has landed; this file is updated as each one does, and
 `capsaicin/tests/docs_architecture.rs` fails when a list here and the tree
 disagree.
 
@@ -15,7 +17,7 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the sparse LU behind the solver trait ([`solver.md`](solver.md)) and the measurement harness behind [`verilog-a.md`](verilog-a.md); the netlist and the analyses are still planned. |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)), the sparse LU behind the solver trait ([`solver.md`](solver.md)) and the measurement harness behind [`verilog-a.md`](verilog-a.md); the netlist and the analyses are still planned. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
 | `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went ([`profile.md`](profile.md)) |
@@ -30,7 +32,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 | Crate or directory | Holds | Issues |
 |---|---|---|
 | `capsaicin-netlist` | Lexer and parser for the SPICE subset; `.model` cards, binned model families and `.lib` sections | #13, #18 |
-| `capsaicin` | Flattened circuit and MNA assembly with a fixed pattern; the solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine | #12, #14, #15, #16, #20 |
+| `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
 | undecided | Compiled Verilog-A models, by the route the study selects | #24, #27 |
 
 ## Data-flow: one run
@@ -48,12 +50,15 @@ how often a stage runs, which is what a sweep shares and what it repeats.
 | 6. Solve | The stamps in, written to their slots; the assembled matrix and right-hand side out, then numeric LU and a solution | Every Newton iteration, every time step or frequency, every variant |
 | 7. Report | The solutions in; results per signal, per sweep point, time step or frequency out | At the end of the run |
 
-Stages 4 and 6 are the solver trait (#15): `analyze` runs once per
-pattern, `factor` runs once per value set to choose the pivots, `refactor`
-and `solve` run per iteration without allocating, and `factor_batch`,
-`refactor_batch` and `solve_batch` do the same for many matrices that share
-the pattern ([`solver.md`](solver.md)). The trait takes real values (DC,
-transient); complex values (AC) share the pattern and are still to add.
+Stage 3 is [`mna.md`](mna.md) (#14): node and branch numbering, the
+compressed sparse column pattern, and one slot per matrix entry that a
+stamp writes to. Stages 4 and 6 are the solver trait (#15): `analyze` runs
+once per pattern, `factor` runs once per value set to choose the pivots,
+`refactor` and `solve` run per iteration without allocating, and
+`factor_batch`, `refactor_batch` and `solve_batch` do the same for many
+matrices that share the pattern ([`solver.md`](solver.md)). The pattern is
+shared by real values (DC, transient) and complex values (AC); the solver
+trait takes real values so far, and complex values are still to add.
 
 The same path, drawn:
 
@@ -107,6 +112,8 @@ per signal against committed tolerances, and the deck comes from the corpus
   spec route.
 - [`docs/specs/`](specs/README.md): behavioural specifications written under
   the spec route.
+- [`mna.md`](mna.md): the MNA formulation, its sign conventions and the
+  stamp table.
 - [`benchmarks.md`](benchmarks.md): the rules every published performance
   number follows.
 - [`sources.md`](sources.md): the register of external sources.
