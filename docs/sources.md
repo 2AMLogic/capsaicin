@@ -10,7 +10,7 @@ is the register and holds no rules.
 |---|---|---|---|---|---|---|
 | ngspice | Reference simulator and differential-test oracle | BSD-3-Clause, except for the paths in the ngspice note below | 2026-12-15 | Source may be read for design ideas outside the LGPL, GPL and MPL paths in the note below, which are opened only through the spec route; do not copy or transliterate | `ngspice/ngspice` (GitHub mirror of the SourceForge repository) at `ngspice-47` (`a80f6e3e95d51534905b1f23410a951802666656`), `COPYING` | — |
 | EEspice | Circuit simulator, studied as prior art | MIT | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `eelab-dev/EEspice` `main` at `44f485fed1c49b9dec525d3a15b720a1658e23b0`, `LICENSE` | — |
-| zams | Rust simulator engine | Apache-2.0 | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `ds54e/zams` at `v0.4.2` (`e819f20185bee46adfc12fa92e3ee7596c3f8b5b`), `LICENSE` | — |
+| zams | Rust simulator engine | Apache-2.0, except for the bundled files in the zams note below | 2026-12-15 | Source may be read for design ideas outside the MPL-2.0 test-fixture files in the zams note below, which are opened only through the spec route; do not copy or transliterate | `ds54e/zams` at `v0.4.2` (`e819f20185bee46adfc12fa92e3ee7596c3f8b5b`), `LICENSE` | — |
 | electronsim | Rust simulator engine | MIT | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `su3co/electronsim` at `v0.1.2` (`443896fb74414e07d9d4f949b20c1d366a06f98e`), `LICENSE` | — |
 | sindr | Rust simulator engine | MIT OR Apache-2.0 | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `steffendybvik/sindr-rs` at `v0.3.2` (`b90cd7fcf4f81af2bcfd95cc81eba8634a53cd33`), `LICENSE-MIT` and `LICENSE-APACHE` | — |
 | rgspice | Rust simulator engine | BSD-3-Clause | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `simonbethke/rgspice` `main` at `1e2588c90f1441c0ae928259dda2d060ab076cc2`, `LICENSE` | — |
@@ -46,3 +46,8 @@ is the register and holds no rules.
   upstream's licence, per its `REUSE.toml` at `v0.4.2`: libm-derived kernels
   (MIT), OSDI headers in its test fixtures (MPL-2.0) and a BSIM4 checksum
   list (ECL-2.0).
+  The MPL-2.0 fixture files are treated as ngspice's `src/osdi` is: the
+  copyleft rule applies to them.
+- rgspice is a port of ngspice and declares BSD-3-Clause for its whole
+  tree. Its directory layout shows no port of ngspice's LGPL, GPL or MPL
+  paths, but its file contents were not audited for them.
