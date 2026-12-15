@@ -16,4 +16,6 @@ Read on:   <date>
 Scope:     <what behaviour this covers>
 ```
 
-A pull request that changes this directory changes nothing outside it.
+A pull request that adds or changes a specification file touches nothing
+outside `docs/specs/` except that spec's provenance row in
+`docs/sources.md`. This README is not a specification and is exempt.

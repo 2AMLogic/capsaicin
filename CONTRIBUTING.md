@@ -22,6 +22,15 @@ records what was read on 2026-12-14 and licences change.
 Running any of these as an external program is fine: ngspice is the
 reference oracle, and a model compiler is a tool, not a dependency.
 
+**Open questions, to settle in an issue before the work that needs them:**
+
+- The OSDI interface header ships inside a GPL-3.0 repository with no
+  licence text of its own. Decide whether and how this project declares
+  that ABI before any code loads `.osdi` models.
+- Each reference device-model implementation (BSIM4, BSIM-CMG, PSP, HICUM,
+  VBIC) has its own licence. Record it before reading the reference code;
+  the model manual is always in bounds.
+
 ## The spec route for copyleft sources
 
 Copyright covers how a program is written, not what it does. So what a
@@ -33,7 +42,10 @@ two-team clean room, and it is always available here.
 1. **A spec issue names the source.** Its title starts with `Spec:` and it
    records the project, the revision read and its licence.
 2. **The reading session writes only the spec.** Its pull request touches
-   `docs/specs/` and nothing else: no engine code, no tests, no fixtures.
+   `docs/specs/` and its provenance row in `docs/sources.md` (step 6),
+   and nothing else: no engine code, no tests, no fixtures. If
+   `docs/sources.md` does not exist yet, the first spec session creates it
+   (the register is planned in issue #7).
    A session that has opened copyleft source for a spec issue does not
    write engine code in that same session.
 3. **The spec holds behaviour, not expression.** Algorithms in prose and
@@ -51,15 +63,6 @@ two-team clean room, and it is always available here.
 Differential testing against the running original stays the check on
 behaviour. This process has not been reviewed by counsel; treat it as the
 project's working practice, not as legal advice.
-
-**Open questions, to settle in an issue before the work that needs them:**
-
-- The OSDI interface header ships inside a GPL-3.0 repository with no
-  licence text of its own. Decide whether and how this project declares
-  that ABI before any code loads `.osdi` models.
-- Each reference device-model implementation (BSIM4, BSIM-CMG, PSP, HICUM,
-  VBIC) has its own licence. Record it before reading the reference code;
-  the model manual is always in bounds.
 
 ## Everything else
 
