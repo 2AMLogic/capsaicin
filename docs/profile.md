@@ -361,15 +361,23 @@ cargo run --release -p capsaicin-profile -- summarize docs/profile/corpus
 `tools/oracle/ngspice`, and measures the binary the wrapper verified: no
 wrapper start-up or version check lands in a time. `--ngspice` names another
 oracle. Every verified deck runs `--runs` times (`--ci`, `--pdk` and `--only`
-narrow the selection), in manifest order, each in a fresh directory under
-the corpus home with `-n` and the PDK variables the corpus runner sets, by
+narrow the selection; only the PDK libraries of the selected decks must be
+fetched), in manifest order, each repetition in a fresh directory under
+`<corpus home>/profile/<id>/` (removed afterwards, and apart from the
+`run/<id>` directory `capsaicin-corpus run` uses) with `-n` and the PDK
+variables the corpus runner sets, by
 the code path of the single-deck form with `--no-spiceinit` and no coverage
 check. The output directory gets one file per deck, `<id>.json`, with the
 deck's manifest entry, the oracle and its pin, the environment, the host and
 one report per run, each on its own line; `summary.json` is derived from
 those files alone. `summarize DIR` derives it again and prints the tables;
 it needs no oracle, so the tables can be re-derived from a clean checkout.
-Exit codes of `corpus`: 0 when every run printed an accounting block and
+The output directory must not already hold reports or a summary: a run
+into it is refused with exit 2 before anything is run, so that two
+selections cannot be pooled into one summary. `--replace` removes the
+reports and summary of the earlier run first (after the selection has been
+checked, and never a JSON file this command did not write); the published
+directory is rerun with it. Exit codes of `corpus`: 0 when every run printed an accounting block and
 exited 0, 1 when some did not (the files are still written), 2 for a usage
 error, an invalid manifest or a missing corpus home.
 
@@ -392,7 +400,7 @@ Every number in this section carries the eight fields that
 * **Hardware**: Intel Xeon Platinum 8488C, 8 physical cores and 16 logical
   CPUs, 61.8 GiB of memory, Linux 7.0.0-1018-aws. No clock or governor
   setting was fixed. The host was shared: the one-minute load average was
-  2.5 when the campaign began and 8.9 when it ended, and the slowest of the
+  2.9 when the first deck started and 8.9 when the last one finished, and the slowest of the
   RC ladder's five runs took 95.8 s against 87.6 s for the fastest while
   its oracle was on a CPU for 97.6% of its transient.
 * **Threads**: one. The pinned oracle is built with `--disable-openmp`, and
@@ -430,8 +438,9 @@ Every number in this section carries the eight fields that
   The reruns are `ngspice -b -D acct -n -r /dev/null <deck>`, which is how
   `capsaicin-corpus run` runs a deck (`-r out.raw`), so the profile is of
   the corpus's own way of running. The raw file goes to `/dev/null`:
-  `output` is its packing and the exit, at most 23 ms in any run and 0.06%
-  of any deck at least 0.1 s long.
+  `output` is its packing and the exit, at most 23 ms in any run and at most
+  0.29% of any run at least 0.1 s long (0.27% at the median of
+  `gf180mcu-ring-osc-31-tran`, the largest share of any such deck).
 * **34 decks have no transient**, so no transient marker: 30 of the 38
   micro decks, 3 small, 1 medium (`generic-lc-ladder-ac`). For them
   `output` is `null` and `other` holds start-up *and* the time after the
@@ -608,10 +617,14 @@ whose two boundaries are known from outside the oracle.
 3. **`parse` plus `other` reproduce an independent run's wall time.** Each
    fallback deck was first run in plain batch mode, which parses the deck
    and the library and then stops. Its wall time minus the rerun's `parse`
-   plus `other` was 0.3 ms at the median over the 210 plain runs at
-   most 1 s long (every fallback deck outside sky130; the refusal
-   message and the exit), −11.5 ms to +5.5 ms; the extremes are reruns
-   that met the host's load.
+   plus `other` was 0.23 ms at the median over the 165 plain runs at
+   most 1 s long that the oracle refused with `no simulations run!` (33
+   decks, none on sky130; the refusal message and the exit), −11.5 ms to
+   +5.5 ms; the extremes are reruns that met the host's load. The 45 runs
+   of nine decks whose plain run went on to the operating point (`nonzero-exit`:
+   0.47 ms at the median) are left out of this comparison, because that
+   run did analysis work that the rerun's `parse` and `other` do not
+   contain.
 4. **`other` is process start-up.** An empty deck (a title line and
    `.end`), run five times with `capsaicin-profile --ngspice
    $(tools/oracle/ngspice --path) --no-spiceinit --min-coverage 0 empty.sp`,
@@ -651,7 +664,12 @@ whose two boundaries are known from outside the oracle.
    the RC ladder of the same size. Six single-run probes on copies of the
    two decks (their `.tran`, `.save` or `.options` lines changed, nothing
    else), each under `--no-spiceinit --min-coverage 0` with the pinned
-   oracle:
+   oracle. `docs/profile/probes/make-probes.sh OUTDIR` writes the six decks
+   and the empty deck of check 4 from the committed corpus decks by exactly
+   those edits, and with `--run` profiles them. The reports of the session
+   that produced the table were not kept, so the table and check 4's
+   figures are not re-derivable from files in this repository: they are
+   single-session figures, and a new run gives new numbers:
 
    | Probe | Points | `analysis_other` | per point | Other phases |
    |---|---|---|---|---|
@@ -662,8 +680,11 @@ whose two boundaries are known from outside the oracle.
    | the 101-stage ring as committed (SPARSE 1.3) | 20 008 | 0.107 s | 5.3 µs | |
    | the 101-stage ring with `.options klu` added | 20 008 | 0.102 s | 5.1 µs | |
 
-   So it does not depend on the run's length, on what is saved, or on which
-   solver runs, and it grows faster than the circuit between 101 and 1001
+   So it does not depend on the run's length or on what is saved. On the
+   101-stage ring the solver does not move it either (5.3 and 5.1 µs); on
+   the 1001-stage ring the SPARSE run's 469 µs per point against KLU's
+   183 µs says the solver does matter there, so the remainder is not shown
+   to be independent of it. It grows faster than the circuit between 101 and 1001
    stages (35 times for 10 times the equations), where `load`, `truncation`,
    `factor` and `solve` grow 11 to 13 times. Check 2 says it is on-CPU time.
    Attributing it needs function-level sampling, which this host does not
@@ -672,10 +693,12 @@ whose two boundaries are known from outside the oracle.
 ### What the profile says
 
 * **For a small circuit on a PDK, the run is the library.** `parse` is
-  99.4% of the `micro` class's time and 98.1% of `small`. Every sky130 deck
-  that is not the 201-stage ring spends 4.6 to 4.9 s reading the `tt`
-  library (63.3 MB, about 20 000 lines) and 99.3 to 99.8% of its wall time
-  there, whatever the analysis; gf180mcu's micro decks spend 16 to 20 ms of
+  99.4% of the `micro` class's time and 98.1% of `small`. Eleven of the
+  thirteen sky130 decks spend 4.6 to 4.9 s reading the library (63.3 MB,
+  about 20 000 lines; the `tt` corner, but `sky130-inverter-vtc-ss-dc`
+  selects `ss`) and 99.3 to 99.8% of their wall time there, whatever the
+  analysis; the 31-stage ring spends 4.9 s of its 5.1 s (96.7%) and the
+  201-stage ring 6.8 s of 39.2 s (17.3%); gf180mcu's micro decks spend 16 to 20 ms of
   their 20 to 26 ms (71 to 85%), SG13G2's 1.2 to 3.5 ms (29 to 54%). On
   the generic micro and small decks `parse` is 0.2 to 0.4 ms, under 10%.
 * **A generic micro deck is process start-up.** The oracle takes 2.1 to
@@ -759,7 +782,7 @@ nothing by themselves.
 * **One run, one sample.** The harness reports one execution. Run it
   several times and take the median of each phase before quoting a number.
 * **The corpus profile is one shared host in one session.** The load average
-  rose from 2.5 to 8.9 while it ran. Among decks of at least 0.1 s the
+  rose from 2.9 to 8.9 while it ran. Among decks of at least 0.1 s the
   slowest run was 14% longer than the fastest (a sky130 sweep, 4.67 to
   5.32 s; the RC ladder 9.4%, 87.6 to 95.8 s); decks of a few milliseconds
   moved by up to three quarters (6.6 to 11.5 ms). One run had the oracle on

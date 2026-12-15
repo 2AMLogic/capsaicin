@@ -217,32 +217,18 @@ fn identify(path: &Path) -> Result<(Oracle, OraclePin), Error> {
             path.display()
         )));
     }
-    let is_script = fs::read_to_string(path)
-        .ok()
-        .and_then(|text| text.lines().next().map(|line| line.starts_with("#!")))
-        .unwrap_or(false);
-    if !is_script {
-        let oracle = oracle::probe(path).map_err(|e| io_error(path, e))?;
-        let pin = OraclePin {
-            wrapper: None,
-            binary: oracle.path.display().to_string(),
-            version: oracle.version.clone(),
-            configure: None,
-            pin: None,
-        };
-        return Ok((oracle, pin));
-    }
-    let output = Command::new(path)
+    // A script is the repository's wrapper only when `--version` names the
+    // binary it provides; any other script (a launcher) is measured as it is.
+    let wrapped = Command::new(path)
         .arg("--version")
         .output()
-        .map_err(|e| io_error(path, e))?;
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    if !output.status.success() {
-        return Err(Error::Io(format!(
-            "{} --version failed:\n{text}",
-            path.display()
-        )));
-    }
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .filter(|text| text.lines().any(|line| line.starts_with("binary")));
+    let Some(text) = wrapped else {
+        return identify_binary(path);
+    };
     let field = |key: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(key).map(str::trim))
@@ -258,6 +244,18 @@ fn identify(path: &Path) -> Result<(Oracle, OraclePin), Error> {
         version: oracle.version.clone(),
         configure: field("configure").map(str::to_owned),
         pin: field("pin").map(str::to_owned),
+    };
+    Ok((oracle, pin))
+}
+
+fn identify_binary(path: &Path) -> Result<(Oracle, OraclePin), Error> {
+    let oracle = oracle::probe(path).map_err(|e| io_error(path, e))?;
+    let pin = OraclePin {
+        wrapper: None,
+        binary: oracle.path.display().to_string(),
+        version: oracle.version.clone(),
+        configure: None,
+        pin: None,
     };
     Ok((oracle, pin))
 }
@@ -297,10 +295,23 @@ fn deck_info(m: &Manifest, deck: &Deck) -> DeckInfo {
     }
 }
 
-/// The PDK directories the decks read, as the oracle's environment.
-fn pdk_environment(m: &Manifest, home: &Path) -> Result<BTreeMap<String, String>, Error> {
+/// The PDK directories the selected decks read, as the oracle's
+/// environment. A PDK no selected deck uses is not required to exist.
+fn pdk_environment(
+    m: &Manifest,
+    home: &Path,
+    decks: &[&Deck],
+) -> Result<BTreeMap<String, String>, Error> {
+    let used: Vec<&str> = decks
+        .iter()
+        .filter_map(|deck| m.pdk(&deck.pdk))
+        .filter_map(|pdk| pdk.env.as_deref())
+        .collect();
     let mut env = BTreeMap::new();
     for (name, dir) in run::pdk_env(m, home) {
+        if !used.contains(&name.as_str()) {
+            continue;
+        }
         if !dir.is_dir() {
             return Err(Error::Manifest(format!(
                 "{name} points at {}, which does not exist; run `capsaicin-corpus fetch`",
@@ -310,6 +321,36 @@ fn pdk_environment(m: &Manifest, home: &Path) -> Result<BTreeMap<String, String>
         env.insert(name, dir.display().to_string());
     }
     Ok(env)
+}
+
+/// What an output directory holds from an earlier run: its summary and its
+/// deck files. Any other JSON file makes the directory unusable, so that a
+/// replace never removes what this command did not write.
+fn earlier_reports(output: &Path) -> Result<Vec<PathBuf>, Error> {
+    let Ok(entries) = fs::read_dir(output) else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    for path in entries.filter_map(|entry| entry.ok().map(|entry| entry.path())) {
+        if !path.extension().is_some_and(|e| e == "json") {
+            continue;
+        }
+        let ours = path.file_name().is_some_and(|n| n == DEFAULT_SUMMARY_FILE)
+            || fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|json| json.get("kind").and_then(|k| k.as_str().map(str::to_owned)))
+                .is_some_and(|kind| kind == DECK_KIND);
+        if !ours {
+            return Err(Error::Usage(format!(
+                "{} is not a report of this command; --output needs a directory of its own",
+                path.display()
+            )));
+        }
+        found.push(path);
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// The invocation with its program named as `capsaicin-profile`, so that a
@@ -358,10 +399,27 @@ pub fn run(options: &CorpusOptions, argv: &[String]) -> Result<Outcome, Error> {
             pin.wrapper = Some(relative.to_string_lossy().into_owned());
         }
     }
-    let env = pdk_environment(&m, &home)?;
     let decks = selected(&m, options)?;
     if decks.is_empty() {
         return Err(Error::Usage("the selection names no deck".to_owned()));
+    }
+    let env = pdk_environment(&m, &home, &decks)?;
+    for deck in &decks {
+        run::deck_file(&m, deck, &corpus_dir, &home).map_err(|e| Error::Manifest(e.to_string()))?;
+    }
+    // Reports of an earlier run would be pooled into this run's summary, and
+    // a different selection would leave the directory describing two
+    // campaigns, so the directory is refused unless it is replaced.
+    let earlier = earlier_reports(&options.output)?;
+    if !earlier.is_empty() && !options.replace {
+        return Err(Error::Usage(format!(
+            "{} already holds {} report files from an earlier run; give --output an empty directory, or --replace to remove them",
+            options.output.display(),
+            earlier.len()
+        )));
+    }
+    for path in &earlier {
+        fs::remove_file(path).map_err(|e| io_error(path, e))?;
     }
     fs::create_dir_all(&options.output).map_err(|e| io_error(&options.output, e))?;
     let expect_version = pin.wrapper.as_ref().map(|_| pin.version.clone());
@@ -380,15 +438,22 @@ pub fn run(options: &CorpusOptions, argv: &[String]) -> Result<Outcome, Error> {
     for deck in &decks {
         let file = run::deck_file(&m, deck, &corpus_dir, &home)
             .map_err(|e| Error::Manifest(e.to_string()))?;
-        let cwd = run::prepare_run_dir(&home, &deck.id).map_err(|e| Error::Io(e.to_string()))?;
+        // The profiler's own scratch, apart from `home/run/<id>` where
+        // `capsaicin-corpus run` leaves its waveform and logs.
+        let cwd = home.join("profile").join(&deck.id);
         let mut reports = Vec::with_capacity(options.runs);
         let loadavg_start = host::loadavg();
         let measured_at = host::utc_now_iso8601();
         for n in 1..=options.runs {
+            let run_cwd = cwd.join(format!("run-{n}"));
+            if run_cwd.exists() {
+                fs::remove_dir_all(&run_cwd).map_err(|e| io_error(&run_cwd, e))?;
+            }
+            fs::create_dir_all(&run_cwd).map_err(|e| io_error(&run_cwd, e))?;
             let run_options = Options {
                 deck: file.clone(),
                 ngspice: Some(pin.binary.clone()),
-                cwd: Some(cwd.clone()),
+                cwd: Some(run_cwd.clone()),
                 no_spiceinit: true,
                 min_coverage: 0.0,
                 expect_version: expect_version.clone(),
@@ -398,6 +463,8 @@ pub fn run(options: &CorpusOptions, argv: &[String]) -> Result<Outcome, Error> {
             let profiled = profile::profile(&run_options)
                 .map_err(|e| Error::Io(format!("{}: {e}", deck.id)))?;
             let report = profiled.report;
+            // Whatever the deck wrote belongs to this repetition only.
+            let _ = fs::remove_dir_all(&run_cwd);
             let wall = report.run.as_ref().map_or(0.0, |run| run.wall_s);
             eprintln!(
                 "{:<34} run {}/{}  wall {:>9.3} s  {}  {}",

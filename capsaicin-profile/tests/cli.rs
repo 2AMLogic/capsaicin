@@ -405,6 +405,34 @@ fn a_deck_whose_plain_batch_run_skips_an_analysis_is_rerun_with_a_rawfile() {
 }
 
 #[test]
+fn a_failed_output_request_is_not_rerun_into_a_success() {
+    let Some(oracle) = oracle() else {
+        eprintln!("skipping: ngspice not found");
+        return;
+    };
+    let (code, json) = profile(
+        "op_and_dc_failed_print.sp",
+        &["--ngspice", oracle.to_str().unwrap(), "--min-coverage", "0"],
+    );
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(str_at(&json, "/status"), "failed", "{json}");
+    assert_eq!(str_at(&json, "/mode"), "batch", "{json}");
+    assert!(
+        json.pointer("/fallback").is_none_or(Value::is_null),
+        "{json}"
+    );
+    assert!(
+        json.pointer("/log/error_lines")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().contains(".print")),
+        "{json}"
+    );
+}
+
+#[test]
 fn the_samples_bracket_the_transient_and_its_cpu_time() {
     let Some(oracle) = oracle() else {
         eprintln!("skipping: ngspice not found");

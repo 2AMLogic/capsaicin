@@ -50,6 +50,8 @@ pub struct CorpusOptions {
     pub ci: bool,
     pub runs: usize,
     pub output: PathBuf,
+    /// Remove the reports and summary an earlier run left in `output`.
+    pub replace: bool,
 }
 
 /// `capsaicin-profile summarize`: the tables and `summary.json` of a
@@ -106,7 +108,10 @@ OPTIONS (corpus):
     --pdk <ID>              decks of this PDK only
     --ci                    only the decks in the CI gate
     --runs <N>              runs per deck (default 5)
-    --output <DIR>          where the reports go (default docs/profile/corpus)
+    --output <DIR>          where the reports go (default docs/profile/corpus); refused
+                            when it already holds reports or a summary
+    --replace               remove the reports and summary an earlier run left in
+                            --output, once the selection is valid, then run
 
 OPTIONS (summarize):
     --output <FILE>         where summary.json goes (default <DIR>/summary.json)
@@ -207,6 +212,7 @@ fn parse_corpus(args: &[OsString]) -> Result<Parsed, String> {
         ci: false,
         runs: DEFAULT_RUNS,
         output: PathBuf::from(DEFAULT_CORPUS_OUTPUT),
+        replace: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -233,6 +239,7 @@ fn parse_corpus(args: &[OsString]) -> Result<Parsed, String> {
                 i += 1;
             }
             "--ci" => options.ci = true,
+            "--replace" => options.replace = true,
             "--runs" => {
                 let text = value_at(args, i + 1, "--runs")?;
                 options.runs = text

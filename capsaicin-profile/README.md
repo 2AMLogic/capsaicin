@@ -14,7 +14,9 @@ several times under the pinned oracle, with the PDK libraries the corpus
 tool materializes, and writes one file of reports per deck and a
 `summary.json` under `--output` (default `docs/profile/corpus`); `summarize`
 derives that summary and the tables of the profile document again from the
-files, without the oracle.
+files, without the oracle. `--output` must not already hold reports from an
+earlier run (`--replace` removes them first), so that two selections are never
+pooled into one summary.
 
 ```
 cargo run -p capsaicin-corpus -- fetch

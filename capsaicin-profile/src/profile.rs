@@ -110,6 +110,19 @@ fn execute(
         .map_err(|error| SetupError::Spawn(oracle.to_path_buf(), error))
 }
 
+/// Whether every error the plain run printed is ngspice's note that an
+/// analysis had no data to save, which is what a batch run without a raw
+/// file prints for a sweep nothing asks for. Any other error (a `.print`
+/// naming an analysis that did not run, a failed model load) is a broken
+/// deck, and a rerun would hide it.
+fn only_unsaved_analyses(stdout: &Log, stderr: &Log) -> bool {
+    stdout
+        .error_lines
+        .iter()
+        .chain(&stderr.error_lines)
+        .all(|line| line.contains("no data saved for") && line.contains("analysis not run"))
+}
+
 /// Why a plain batch run is not the measurement, when the deck has to run
 /// again with `-r /dev/null`.
 fn rerun_reason(stdout: &Log, stderr: &Log, exited_cleanly: bool) -> Option<&'static str> {
@@ -120,7 +133,7 @@ fn rerun_reason(stdout: &Log, stderr: &Log, exited_cleanly: bool) -> Option<&'st
         Some("no-simulations")
     } else if has(Marker::ControlSection) {
         Some("control-section")
-    } else if !exited_cleanly && has(Marker::Circuit) {
+    } else if !exited_cleanly && has(Marker::Circuit) && only_unsaved_analyses(stdout, stderr) {
         Some("nonzero-exit")
     } else if exited_cleanly && has(Marker::Circuit) && has(Marker::DoingAnalysis) {
         Some("no-accounting")

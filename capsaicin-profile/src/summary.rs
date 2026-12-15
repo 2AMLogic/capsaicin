@@ -628,18 +628,18 @@ pub fn summarize(decks: &[DeckRuns]) -> Summary {
         memory_kb: first.host.memory_kb,
         kernel: run.host.kernel.clone(),
         governor: first.host.governor.clone(),
-        loadavg_1m_start: Some(
-            decks
-                .iter()
-                .filter_map(|d| d.host.loadavg_1m_start)
-                .fold(f64::INFINITY, f64::min),
-        ),
-        loadavg_1m_end: Some(
-            decks
-                .iter()
-                .filter_map(|d| d.host.loadavg_1m_end)
-                .fold(f64::NEG_INFINITY, f64::max),
-        ),
+        // The load average where the campaign began and where it ended: the
+        // first deck started and the last deck finished, not the extremes.
+        loadavg_1m_start: decks
+            .iter()
+            .filter(|d| d.host.loadavg_1m_start.is_some())
+            .min_by(|a, b| a.measured_at.cmp(&b.measured_at))
+            .and_then(|d| d.host.loadavg_1m_start),
+        loadavg_1m_end: decks
+            .iter()
+            .filter(|d| d.host.loadavg_1m_end.is_some())
+            .max_by(|a, b| a.finished_at.cmp(&b.finished_at))
+            .and_then(|d| d.host.loadavg_1m_end),
     });
     let hosts: Vec<(Option<String>, Option<String>, Option<u64>)> = decks
         .iter()
@@ -708,7 +708,14 @@ pub fn summarize(decks: &[DeckRuns]) -> Summary {
     let plain: Vec<f64> = ok
         .iter()
         .filter_map(|run| {
-            let first_wall = run.fallback.as_ref()?.first_run.wall_s;
+            // Only a plain run the oracle refused before any analysis is
+            // parse and start-up alone; one that ran the operating point
+            // first did more work than the rerun's parse phase accounts for.
+            let fallback = run
+                .fallback
+                .as_ref()
+                .filter(|f| f.reason == "no-simulations")?;
+            let first_wall = fallback.first_run.wall_s;
             let phases = run.phases.as_ref()?;
             (first_wall <= MAX_PLAIN_RUN_S).then_some(first_wall - phases.parse - phases.other)
         })

@@ -42,7 +42,7 @@
     "memory_kb": 64771492,
     "kernel": "7.0.0-1018-aws",
     "governor": null,
-    "loadavg_1m_start": 2.48,
+    "loadavg_1m_start": 2.92,
     "loadavg_1m_end": 8.9
   },
   "runs_per_deck": {
@@ -7481,11 +7481,11 @@
       "tick_runs": 0
     },
     "plain_runs": {
-      "median": 0.0002748175000000003,
+      "median": 0.00023400699999999094,
       "min": -0.011485309999999992,
       "max": 0.005464617000000005
     },
-    "plain_runs_counted": 210
+    "plain_runs_counted": 165
   },
   "notes": []
 }

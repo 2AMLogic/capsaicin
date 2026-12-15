@@ -282,6 +282,110 @@ fn a_deck_without_an_accounting_block_fails_the_run_but_is_recorded() {
 }
 
 #[test]
+fn profiling_leaves_the_corpus_runners_files_alone() {
+    let corpus = fake_corpus("runner-files", &[("alpha", "FAKE_PRINT")]);
+    let runner_dir = corpus.root.join("home/run/generic-alpha");
+    fs::create_dir_all(&runner_dir).unwrap();
+    fs::write(runner_dir.join("out.raw"), b"waveform").unwrap();
+    let output = corpus.root.join("out");
+    let run = corpus.corpus(&["--runs", "2"], &output);
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(fs::read(runner_dir.join("out.raw")).unwrap(), b"waveform");
+    let _ = fs::remove_dir_all(&corpus.root);
+}
+
+#[test]
+fn a_second_selection_does_not_pool_into_the_first_reports() {
+    let corpus = fake_corpus(
+        "two-selections",
+        &[("alpha", "FAKE_PRINT"), ("bravo", "FAKE_PRINT")],
+    );
+    let output = corpus.root.join("out");
+    let first = corpus.corpus(&["--runs", "2"], &output);
+    assert_eq!(first.status.code(), Some(0));
+    let before = fs::read(output.join("generic-alpha.json")).unwrap();
+    let summary_before = fs::read(output.join("summary.json")).unwrap();
+
+    // Another selection into the same destination is refused and changes
+    // nothing: neither a report nor the summary.
+    let refused = corpus.corpus(&["--only", "generic-alpha", "--runs", "1"], &output);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--replace"));
+    assert_eq!(fs::read(output.join("generic-alpha.json")).unwrap(), before);
+    assert_eq!(
+        fs::read(output.join("summary.json")).unwrap(),
+        summary_before
+    );
+
+    // Replacing removes the earlier reports, so the summary describes the
+    // new selection alone.
+    let replaced = corpus.corpus(
+        &["--only", "generic-alpha", "--runs", "1", "--replace"],
+        &output,
+    );
+    assert_eq!(replaced.status.code(), Some(0));
+    assert!(!output.join("generic-bravo.json").exists());
+    let summary = corpus.read(&output, "summary.json");
+    assert_eq!(summary["decks"].as_array().unwrap().len(), 1);
+    assert_eq!(i64_at(&summary, "/cross_checks/runs"), 1);
+    let _ = fs::remove_dir_all(&corpus.root);
+}
+
+#[test]
+fn a_replace_never_removes_a_file_the_command_did_not_write() {
+    let corpus = fake_corpus("foreign-json", &[("alpha", "FAKE_PRINT")]);
+    let output = corpus.root.join("out");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("notes.json"), "{\"kind\": \"something-else\"}").unwrap();
+    let run = corpus.corpus(&["--replace"], &output);
+    assert_eq!(run.status.code(), Some(2));
+    assert!(output.join("notes.json").exists());
+    let _ = fs::remove_dir_all(&corpus.root);
+}
+
+#[test]
+fn a_launcher_script_is_measured_as_an_ordinary_oracle() {
+    use std::os::unix::fs::PermissionsExt;
+    let corpus = fake_corpus("launcher", &[("alpha", "FAKE_PRINT")]);
+    // A script that is not the pinned wrapper: its --version prints a
+    // banner and names no binary.
+    let launcher = corpus.root.join("launcher.sh");
+    let fake = fixture("fake-ngspice.sh");
+    fs::write(
+        &launcher,
+        format!(
+            "#!/usr/bin/env bash\nif [ \"$1\" = --version ]; then echo 'ngspice 47'; exit 0; fi\nexec {} \"$@\"\n",
+            fake.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = corpus.root.join("out");
+    let run = Command::new(bin())
+        .args(["corpus", "--manifest"])
+        .arg(&corpus.manifest)
+        .arg("--home")
+        .arg(corpus.root.join("home"))
+        .arg("--ngspice")
+        .arg(&launcher)
+        .arg("--output")
+        .arg(&output)
+        .args(["--runs", "1"])
+        .current_dir(&corpus.root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let alpha = corpus.read(&output, "generic-alpha.json");
+    assert!(alpha.pointer("/oracle/wrapper").unwrap().is_null());
+    let _ = fs::remove_dir_all(&corpus.root);
+}
+
+#[test]
 fn a_selector_that_names_nothing_is_a_usage_error() {
     let corpus = fake_corpus("selector", &[("alpha", "FAKE_PRINT")]);
     let output = corpus.root.join("out");
