@@ -383,11 +383,16 @@ declarations, `$temperature`, `$mfactor`, `$vt`, `$limit`, `$simparam`,
 `$param_given`, `$port_connected`, the `$strobe`/`$warning`/`$error`/
 `$finish` family, and `white_noise`/`flicker_noise` contributions.
 
-Features none of the seven uses: `transition`, `absdelay`, `slew`,
-`limexp`, `@(timer)`, `@(cross)`, `@(above)`, `@(final_step)`,
-`$abstime`, `$random`, `generate`, `for` loops, arrays, `genvar`,
-`string` parameters, `potential()`/`flow()` access, `analysis()` and
-`bound_step`.
+Features none of the seven uses, each backed by a `0` in the table
+above: `transition`, `absdelay`, `slew`, `limexp`, `@(timer)`,
+`@(cross)`, `@(above)`, `@(final_step)`, `generate`, `for` loops,
+arrays, `genvar` and `string` parameters.
+
+Five further features are **not measured**: `$abstime`, `$random`,
+`potential()`/`flow()` access, `analysis()` and `bound_step` have no
+pattern in `scripts/va-feature-inventory.py`, so this survey makes no
+claim about whether any model uses them. Adding a pattern for each and
+regenerating the table is the way to turn them into counts.
 
 ## 7. Deck-level features
 
