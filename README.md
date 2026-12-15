@@ -43,7 +43,9 @@ measured.
 
 1. **Profile the reference.** Where ngspice spends its time on real open-PDK
    decks (parse, model evaluation, matrix solve), split by short and long
-   runs. This decides the order of everything after it.
+   runs. This decides the order of everything after it. The measurement
+   tool is `capsaicin-profile`; its method and limits are in
+   [`docs/profile.md`](docs/profile.md).
 2. **Linear core.** Netlist subset parser, modified nodal analysis, sparse
    LU with a reusable symbolic phase, DC and transient on R/L/C and sources,
    checked against ngspice.
@@ -61,7 +63,9 @@ measured.
 
 Every analysis and every device model is differentially tested against
 ngspice, with tolerances and decks committed. A result that disagrees with
-the reference is a bug here until shown otherwise. The comparison is made by
+the reference is a bug here until shown otherwise. The reference is one
+pinned build, [`tools/oracle/`](tools/oracle/README.md), the same in CI and
+on every machine. The comparison is made by
 [`capsaicin-diff`](capsaicin-diff/README.md), which reads ngspice's raw
 files and exits non-zero when a signal leaves its tolerance; it gates every
 analysis added from here on.
@@ -85,6 +89,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/models.md`](docs/models.md): the single-device reference tables,
   how the oracle harness produces them, and the metric and tolerances a
   device model must meet.
+- [`docs/verilog-a.md`](docs/verilog-a.md): the Verilog-A route study, with
+  the measurement behind its recommendation.
 - [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI
   interface and the routes for declaring it, for the maintainers to
   decide on.

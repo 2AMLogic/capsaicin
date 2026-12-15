@@ -1,3 +1,4 @@
+<!-- BEGIN PROJECT RULES -->
 # Working in capsaicin
 
 A from-scratch MIT Rust circuit simulator. Read [`README.md`](README.md)
@@ -6,7 +7,9 @@ for the plan and [`CONTRIBUTING.md`](CONTRIBUTING.md) before writing code.
 ## Rules for this repo
 
 - **Licence boundary.** Never copy or translate code from another
-  simulator. Copyleft simulator source (VACASK, OpenVAF, Xyce, KLU) is
+  simulator. Copyleft simulator source (VACASK, OpenVAF, Xyce, KLU, and
+  the LGPL, GPL and MPL paths of ngspice and the MPL-2.0 fixture files of
+  zams named in `docs/sources.md`) is
   opened only on a `Spec:` issue, by a session that writes a behavioural
   specification under `docs/specs/` and no engine code; every other
   session works from papers, documentation and those specs
@@ -28,6 +31,7 @@ for the plan and [`CONTRIBUTING.md`](CONTRIBUTING.md) before writing code.
 - **Siblings first.** Before building shared infrastructure (material and
   structure descriptions, GPU tensor plumbing, PDK setup), check the
   sibling engines and `pdks` for one to take by pinned reference.
+<!-- END PROJECT RULES -->
 
 <!-- BEGIN LOOM ORCHESTRATION -->
 This repository uses [Loom](https://github.com/2AMLogic/loom) for AI-powered development orchestration — see the Loom repository for the full guide (roles, labels, worktrees, configuration). When installed, Loom also writes a locally-substituted copy of that guide to `.loom/CLAUDE.md`.

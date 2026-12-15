@@ -1,8 +1,8 @@
 # Benchmarks
 
-No performance number has been published. This file holds the rules every
-published number follows and the results table; a number appears there
-only when it meets them. A claim in the README is repeated here with its
+No capsaicin-against-reference number has been published. This file holds
+the rules every published number follows and the results table; a number
+appears there only when it meets them. A claim in the README is repeated here with its
 full conditions.
 
 ## What a published number carries
@@ -51,6 +51,12 @@ committed profile that shows where the time is, never an estimate.
 ## Results
 
 No results have been published.
+
+The nine timings in the Record of [`docs/verilog-a.md`](verilog-a.md) are
+out of scope for this table: they time three in-engine forms of a toy
+model, with no circuit and no reference run, so the `Reference` and `Ratio`
+columns have nothing to hold. They carry the eight fields in that
+document's own Record.
 
 | Date | Circuit | Hardware | Threads | capsaicin | Reference | Time (s) | Ratio | Command |
 |---|---|---|---|---|---|---|---|---|
