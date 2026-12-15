@@ -397,17 +397,6 @@ fn run_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
     }
 }
 
-fn deck_file(m: &Manifest, d: &Deck, corpus: &Path, home: &Path) -> PathBuf {
-    if d.is_vendored() {
-        return corpus.join(&d.path);
-    }
-    let root = m.pdk(&d.pdk).map(|k| k.root.as_str()).unwrap_or("");
-    match d.source.as_ref().and_then(|s| m.source(s)) {
-        Some(s) => fetch::source_dir(home, s).join(root).join(&d.path),
-        None => corpus.join(&d.path),
-    }
-}
-
 fn size_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
     if let Err(code) = check_selectors(m, opts) {
         return code;
@@ -421,12 +410,10 @@ fn size_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
     let mut failed = false;
     let mut updates: BTreeMap<String, Vec<(&'static str, String)>> = BTreeMap::new();
     for d in selected(m, opts) {
-        let text = match run::prepare_run_dir(&opts.home, &d.id)
-            .map_err(|e| e.to_string())
-            .and_then(|dir| {
-                run::expanded_listing(&oracle, &deck_file(m, d, corpus, &opts.home), &dir, &env)
-                    .map_err(|e| e.to_string())
-            }) {
+        let text = match run::deck_file(m, d, corpus, &opts.home).and_then(|file| {
+            run::prepare_run_dir(&opts.home, &d.id)
+                .and_then(|dir| run::expanded_listing(&oracle, &file, &dir, &env))
+        }) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("capsaicin-corpus: {}: {e}", d.id);

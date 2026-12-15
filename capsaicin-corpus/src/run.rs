@@ -262,7 +262,12 @@ pub fn join_root(dir: PathBuf, root: &str) -> PathBuf {
     }
 }
 
-fn deck_file(m: &Manifest, deck: &Deck, corpus_dir: &Path, home: &Path) -> Result<PathBuf, Error> {
+pub fn deck_file(
+    m: &Manifest,
+    deck: &Deck,
+    corpus_dir: &Path,
+    home: &Path,
+) -> Result<PathBuf, Error> {
     let path = if deck.is_vendored() {
         corpus_dir.join(&deck.path)
     } else {
