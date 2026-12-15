@@ -28,6 +28,9 @@ EXEMPT_FILES=(
     # The register of external sources: one row per source, each naming the
     # licence its source carries.
     docs/sources.md
+    # The OSDI licence-status study: names the versioned licence of the
+    # repository that ships the header, quoting its owner.
+    docs/osdi.md
     # The Verilog-A route study: a licence-exposure analysis that names the
     # versioned licence of the external compiler and interface repository.
     docs/verilog-a.md
