@@ -101,6 +101,15 @@ minimum in parentheses, on one thread, and carries the eight fields of
    minimum are reported.
 8. **Date.** 2026-12-15.
 
+**Caveat on the in-house `refactor` and `refactor_batch` figures.** They were
+taken with a per-block debug lookup (`std::env::var`) inside
+`LeftLooking::refactor`, which has since been removed. That lookup ran once
+per diagonal block per refactorization (about 112 ns each), so the in-house
+`refactor` and `refactor_batch` columns are upper bounds on the committed
+code, most of all on matrices whose block triangular form is rich in small
+blocks. The `faer` figures and every other column are unaffected. The
+re-measurement is the second item under [Not covered](#not-covered).
+
 | Matrix | Group | Rows | Entries | Kind |
 |---|---|---:|---:|---|
 | `fpga_dcop_06` | `Sandia` | 1,220 | 5,860 | Subsequent circuit simulation problem (an FPGA DC operating point) |
@@ -159,8 +168,9 @@ The decision rests on the columns that repeat inside a Newton loop,
   is ahead on `fpga_dcop_06`, `memplus` and `ASIC_320ks`, `faer` on
   `bcircuit`, `hcircuit` and `scircuit`, where the depth-first search that
   finds each column's pattern, done once per `factor`, dominates.
-- `analyze`: `faer`'s COLAMD is faster on every matrix, by 1.5 to 3 times on
-  the smaller ones and by far more on the two largest, where the plain
+- `analyze`: `faer`'s COLAMD is faster on every matrix: by 1.09 times on
+  `fpga_dcop_06`, 2.7 times on `memplus`, 2.9 times on `hcircuit`, 5.3 times
+  on `bcircuit`, and by far more on the two largest, where the plain
   minimum-degree ordering over an explicit elimination graph takes 0.9 s on
   `scircuit` and 18 s on `ASIC_320ks`. Analysis runs once per pattern, so
   this matters for a job of one variant and not for a sweep of thousands,
@@ -208,6 +218,10 @@ magnitudes span fourteen decades, and the counting allocator in
 - **Matrices from the deck corpus.** The first increment of this comparison
   waits on the parser and the MNA assembly; once they land, the same
   benchmark runs on corpus decks with their circuits named in the table.
+- **A re-measurement of the in-house `refactor` and `refactor_batch`
+  columns** without the removed debug lookup (see the caveat under
+  [Method](#method)). The `refactor` decision below may narrow, and the
+  `bcircuit` exception in particular may change; kept on #15's checklist.
 - **Complex values** for AC analyses, which share the real pattern.
 - **A threaded or GPU batch.** `factor_batch`, `refactor_batch` and
   `solve_batch` are sequential loops; the measurement that justifies a

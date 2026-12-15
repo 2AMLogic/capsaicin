@@ -590,9 +590,6 @@ fn refactor_block(
     for (t, &v) in block.off_val.iter().enumerate() {
         off_x[t] = values[v as usize];
     }
-    if std::env::var("CAPSAICIN_SOLVER_DEBUG").is_ok() {
-        eprintln!("refactor: reach_ptr {reach_ptr:?} reach {reach:?} col_ptr {col_ptr:?} u_len {u_len:?} rows {rows:?} vals {vals:?} b_val {:?}", block.b_val);
-    }
     let mut max_u: f64 = 0.0;
     let mut min_ratio = f64::INFINITY;
     for k in 0..n {
