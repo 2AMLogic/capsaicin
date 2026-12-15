@@ -55,6 +55,7 @@ version = "0.0.0"
 name = "capsaicin-profile"
 version = "0.0.0"
 dependencies = [
+ "capsaicin-corpus",
  "libc",
  "serde",
  "serde_json",

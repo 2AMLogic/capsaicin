@@ -125,8 +125,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/sweeps.md`](docs/sweeps.md): the sweep job model, and what the runs
   of one sweep share.
 - [`docs/profile.md`](docs/profile.md): how the phase-timing harness splits a
-  deck's wall time, how the split was checked, and where it stops being
-  reliable.
+  deck's wall time, how the split was checked, where it stops being reliable,
+  and the measured profile of ngspice over the deck corpus by size class.
 - [`docs/pdk-models.md`](docs/pdk-models.md): the device classes the open
   PDKs need, the compact model behind each, and the form each PDK ships it
   in.

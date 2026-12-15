@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
@@ -11,8 +12,9 @@ use crate::oracle::{self, Oracle};
 use crate::phases::{self, External, Phases};
 use crate::procfs;
 use crate::report::{
-    AnalysisSplit, Breakdown, Checks, Counts, Deck, Fallback, FirstRun, Host, LogReport, Markers,
-    OracleReport, ParseSplit, PhasesReport, Report, RunReport, Split, Tool,
+    AnalysisSplit, Breakdown, Checks, Counts, Deck, Fallback, FirstRun, Host, IntervalReport,
+    LogReport, Markers, OracleReport, ParseSplit, PhasesReport, Report, RunReport, SamplingReport,
+    Split, Tool,
 };
 use crate::runner::{self, Run};
 
@@ -95,13 +97,21 @@ pub fn exit_code(profiled: &Profiled) -> i32 {
     }
 }
 
-fn execute(oracle: &Path, args: &[OsString], deck: &Path, cwd: &Path) -> Result<Run, SetupError> {
+fn execute(
+    oracle: &Path,
+    args: &[OsString],
+    deck: &Path,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<Run, SetupError> {
     let mut command = Command::new(oracle);
-    command.args(args).arg(deck).current_dir(cwd);
+    command.args(args).arg(deck).current_dir(cwd).envs(env);
     runner::run(&mut command, SAMPLE_PERIOD)
         .map_err(|error| SetupError::Spawn(oracle.to_path_buf(), error))
 }
 
+/// Why a plain batch run is not the measurement, when the deck has to run
+/// again with `-r /dev/null`.
 fn rerun_reason(stdout: &Log, stderr: &Log, exited_cleanly: bool) -> Option<&'static str> {
     let has = |marker| stdout.has(marker) || stderr.has(marker);
     if has(Marker::ParseError) {
@@ -110,6 +120,8 @@ fn rerun_reason(stdout: &Log, stderr: &Log, exited_cleanly: bool) -> Option<&'st
         Some("no-simulations")
     } else if has(Marker::ControlSection) {
         Some("control-section")
+    } else if !exited_cleanly && has(Marker::Circuit) {
+        Some("nonzero-exit")
     } else if exited_cleanly && has(Marker::Circuit) && has(Marker::DoingAnalysis) {
         Some("no-accounting")
     } else {
@@ -296,6 +308,12 @@ fn extra_notes(
             "rerun with -r /dev/null after the plain batch run ({}): in this mode ngspice ignores .print, .plot and .fourier lines, cannot evaluate .measure, and packs a raw file whose time is counted in `output`",
             fallback.reason
         ));
+        if fallback.reason == "nonzero-exit" {
+            notes.push(format!(
+                "the plain batch run exited with code {} after it printed an accounting block: without a raw file, batch mode skips every analysis whose data nothing prints, so that block described the operating point alone; the phases are the rerun's",
+                fallback.first_run.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "a signal".to_owned())
+            ));
+        }
     }
     if let Some(run_report) = &report.run {
         if run_report.wall_s > LOADED_HOST_MINIMUM_WALL_S
@@ -402,6 +420,7 @@ pub fn profile(options: &Options) -> Result<Profiled, SetupError> {
             kernel: procfs::kernel_release(),
         },
         run: None,
+        sampling: None,
         phases: None,
         phase_sum_s: None,
         coverage: None,
@@ -440,14 +459,14 @@ pub fn profile(options: &Options) -> Result<Profiled, SetupError> {
     if options.no_spiceinit {
         args.push("-n".into());
     }
-    let first = execute(&oracle_path, &args, &deck_absolute, &cwd)?;
+    let first = execute(&oracle_path, &args, &deck_absolute, &cwd, &options.env)?;
     let first_stdout = accounting::scan(&first.stdout_text());
     let first_stderr = accounting::scan(&first.stderr_text());
     let first_control_section = first_stdout.has(Marker::ControlSection);
 
     let (run, log, stderr_log, mode, fallback) = match first_stdout.accounting {
-        Some(_) => (first, first_stdout, first_stderr, "batch", None),
-        None => match rerun_reason(&first_stdout, &first_stderr, first.exit.success()) {
+        Some(_) if first.exit.success() => (first, first_stdout, first_stderr, "batch", None),
+        _ => match rerun_reason(&first_stdout, &first_stderr, first.exit.success()) {
             None => (first, first_stdout, first_stderr, "batch", None),
             Some(reason) => {
                 let first_run = FirstRun {
@@ -455,7 +474,7 @@ pub fn profile(options: &Options) -> Result<Profiled, SetupError> {
                     wall_s: first.wall_s,
                 };
                 args.extend([OsString::from("-r"), OsString::from("/dev/null")]);
-                let second = execute(&oracle_path, &args, &deck_absolute, &cwd)?;
+                let second = execute(&oracle_path, &args, &deck_absolute, &cwd, &options.env)?;
                 let second_stdout = accounting::scan(&second.stdout_text());
                 let second_stderr = accounting::scan(&second.stderr_text());
                 (
@@ -555,6 +574,30 @@ pub fn profile(options: &Options) -> Result<Profiled, SetupError> {
 
         let coverage = phases.coverage(run.wall_s);
         coverage_ok = phases.within_tolerance(run.wall_s, 1.0 - options.min_coverage);
+        let tick_s = procfs::ticks_to_seconds(1);
+        report.sampling = Some(SamplingReport {
+            period_ms: run.sample_period_ms(),
+            transient: transient_start_s
+                .and_then(|start_s| {
+                    run.interval(
+                        start_s,
+                        start_s + acct.transient_analysis_s + acct.ac_analysis_s,
+                        tick_s,
+                    )
+                })
+                .map(|interval| IntervalReport {
+                    start_s: interval.start_s,
+                    end_s: interval.end_s,
+                    before_s: interval.before_s,
+                    after_s: interval.after_s,
+                    cpu_s: interval.cpu_s,
+                    cpu_clock: interval.cpu_clock.to_owned(),
+                    samples: interval.samples,
+                    on_cpu_fraction: interval.on_cpu_fraction,
+                    written_before_bytes: interval.written_before_bytes,
+                    written_inside_bytes: interval.written_inside_bytes,
+                }),
+        });
         report.phases = Some(PhasesReport {
             parse: phases.parse,
             setup: phases.setup,
