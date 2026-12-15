@@ -1,0 +1,15 @@
+* gf180mcu five-transistor OTA: operating point and AC response
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+Vdd vdd 0 3.3
+Vss tail 0 1.2
+Vcm cm 0 1.65
+Vd d 0 AC 1
+M1 d cm tail 0 nfet_03v3 w=20u l=2u
+M2 out cm tail 0 nfet_03v3 w=20u l=2u
+M3 d d vdd vdd pfet_03v3 w=10u l=2u
+M4 out d vdd vdd pfet_03v3 w=10u l=2u
+.op
+.ac dec 20 1 100g
+.end

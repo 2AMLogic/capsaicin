@@ -1,0 +1,14 @@
+* sky130 five-transistor OTA: operating point and AC response
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
+Vdd vdd 0 1.8
+Vss tail 0 0.9
+Vcm cm 0 0.9
+Vd d 0 AC 1
+X1 d cm tail 0 sky130_fd_pr__nfet_01v8 w=10.0 l=1.0
+X2 out cm tail 0 sky130_fd_pr__nfet_01v8 w=10.0 l=1.0
+X3 d d vdd vdd sky130_fd_pr__pfet_01v8 w=4.0 l=1.0
+X4 out d vdd vdd sky130_fd_pr__pfet_01v8 w=4.0 l=1.0
+.op
+.ac dec 20 1 100g
+.end

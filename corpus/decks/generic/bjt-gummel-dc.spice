@@ -1,0 +1,8 @@
+* BJT Gummel plot: Ic and Ib against Vbe at fixed Vce
+* SPDX-License-Identifier: MIT
+Vb b 0 0.4
+Vc c 0 1.0
+Q1 c b 0 qmod
+.model qmod NPN(is=1e-15 bf=100 vaf=80 ikf=10m ise=1e-16 ne=1.5 br=1 rb=100 rc=20 cje=0.5p cjc=0.3p tf=0.2n tr=50n)
+.dc Vb 0.3 1.0 0.005
+.end
