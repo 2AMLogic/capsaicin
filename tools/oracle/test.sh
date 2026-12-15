@@ -16,7 +16,8 @@ DECK=$HERE/decks/rc-lowpass.sp
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+# The trap also removes the version-search probes, which live inside the tree.
+trap 'rm -rf "$WORK" "$REPO/tools/version-probe" "$REPO/.github/workflows/version-probe"' EXIT
 
 passed=0
 failed=0
@@ -199,18 +200,32 @@ cp "$ORACLE_HOME/locks/pdks-$pin_ref.lock" "$WORK/foreign/locks/"
 fail 'an install directory not built by the script is refused' oracle "$WORK/foreign" --version
 has 'the refusal names the directory' "$WORK/foreign/ngspice-$ver"
 
-# The pin is written in exactly one file of the tree, and the version number
-# it resolves to is written in none: docs say "the pinned version", never a
-# number. Untracked files are searched too, so this holds before a commit.
+# The pin is written in exactly one file of the tree. Untracked files are
+# searched too, so this holds before a commit.
 files=$(git -C "$REPO" grep --untracked -l -F "$pin_ref" -- . || true)
 holds 'the pin is named in exactly one file' test "$files" = "tools/oracle/ngspice.lock"
-# The number is looked for in version context (the word ngspice, version,
-# release or a leading v, then the number), not as a bare token: a bare match
-# would also hit an issue reference ("#" plus the same digits) and fail for a
-# reason unrelated to the pin.
+# The version number it resolves to is written in no config under tools/ or
+# the workflows: both read it from the pin. Docs are not searched: a measured
+# number names its reference version, as the repo's rule on performance claims
+# requires, so docs/ and the README do write it. The number is looked for in
+# version context (the word ngspice, version, release or a leading v, then
+# the number), not as a bare token: a bare match would also hit an issue
+# reference ("#" plus the same digits) and fail for a reason unrelated to
+# the pin.
 ver_re="\b(ngspice|version|release|v)[ -]*${ver//./\\.}([^0-9]|$)"
-numbers=$(git -C "$REPO" grep --untracked -l -i -E "$ver_re" -- tools docs README.md CONTRIBUTING.md .github/workflows || true)
-holds 'the version number appears in no doc or config' test -z "$numbers"
+version_hits() { git -C "$REPO" grep --untracked -l -i -E "$ver_re" -- tools .github/workflows || true; }
+holds 'the version number appears in no config' test -z "$(version_hits)"
+# The search is itself under test: the number written into a config file is
+# found, so the case above fails on it. Each probe is looked for among the
+# hits, not as the only hit, so a real violation fails that case alone. The
+# probes are untracked and removed at once.
+for dir in tools .github/workflows; do
+  probe=$REPO/$dir/version-probe
+  printf 'key: oracle-ngspice-%s\n' "$ver" >"$probe"
+  hits=$(version_hits)
+  rm -f "$probe"
+  holds "the version search finds the number written under $dir" grep -Fxq "$dir/version-probe" <<<"$hits"
+done
 
 # --- summary --------------------------------------------------------------------
 
