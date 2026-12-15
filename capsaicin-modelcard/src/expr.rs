@@ -15,7 +15,14 @@
 //!
 //! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`) evaluate to
 //! their nominal value: the mean of a Gaussian or the centre of a uniform
-//! distribution. A draw belongs to a Monte Carlo run, not to a resolved
+//! distribution. `gauss` and `unif` follow ngspice's forms: the relative
+//! one-argument `gauss(rvar)` / `unif(rvar)` are centred on 1.0, and
+//! `gauss(nom, rvar, sigma)` / `unif(nom, rvar)` on `nom`. (ngspice
+//! evaluates `gauss(rvar)` to exactly 1.0; it is still reported as
+//! statistical here, since a Monte Carlo run draws from it.) ngspice's
+//! two-argument `limit(nom, avar)` is not supported and is rejected: it
+//! evaluates to `nom + avar` or `nom - avar` depending on `ngbehavior`,
+//! so there is no single value to follow. A draw belongs to a Monte Carlo run, not to a resolved
 //! parameter set. The evaluator reports whether the value depends on such
 //! a draw, by evaluating the expression a second time with every draw
 //! shifted: a mismatch term that a switch multiplies by zero does not move
@@ -244,14 +251,19 @@ impl Eval<'_> {
                 STATISTICAL
                     .iter()
                     .find(|(n, _, _)| *n == name)
-                    .map(|(_, a, _)| *a)
+                    .map(|(_, a, _)| a[0])
             });
         let Some(arity) = arity else {
             return Err(Error::new(format!("unknown function `{name}`")));
         };
-        if args.len() != arity {
+        let statistical = STATISTICAL.iter().find(|(n, _, _)| *n == name);
+        let single = [arity];
+        let allowed = statistical.map_or(&single[..], |(_, a, _)| *a);
+        if !allowed.contains(&args.len()) {
+            let list: Vec<String> = allowed.iter().map(ToString::to_string).collect();
             return Err(Error::new(format!(
-                "`{name}` takes {arity} argument(s), not {}",
+                "`{name}` takes {} argument(s), not {}",
+                list.join(" or "),
                 args.len()
             )));
         }
@@ -260,9 +272,9 @@ impl Eval<'_> {
             *slot = self.node(arg)?;
         }
         let [x, y, z] = values;
-        if let Some((_, _, nominal)) = STATISTICAL.iter().find(|(n, _, _)| *n == name) {
+        if let Some((_, _, nominal)) = statistical {
             self.statistical = true;
-            let value = nominal(x, y);
+            let value = nominal(args.len(), x, y);
             return Ok(if self.perturbed { value + 1.0 } else { value });
         }
         Ok(match name {
@@ -369,15 +381,20 @@ const ARITY: &[(&str, usize)] = &[
     ("uramp", 1),
 ];
 
-/// Statistical functions: name, arity, and the nominal value as a function
-/// of the first two arguments.
-type Nominal = fn(f64, f64) -> f64;
+/// Statistical functions: name, accepted argument counts, and the nominal
+/// value as a function of the argument count and the first two arguments.
+///
+/// The one-argument relative forms `gauss(rvar)` and `unif(rvar)` are
+/// centred on 1.0, not 0.0, and `gauss(nom, rvar, sigma)` and
+/// `unif(nom, rvar)` on `nom`: measured against ngspice 47 (`.param`
+/// evaluator, also under `ngbehavior=hsa`).
+type Nominal = fn(usize, f64, f64) -> f64;
 
-const STATISTICAL: &[(&str, usize, Nominal)] = &[
-    ("agauss", 3, |nom, _| nom),
-    ("aunif", 2, |nom, _| nom),
-    ("gauss", 1, |_, _| 0.0),
-    ("unif", 1, |_, _| 0.0),
+const STATISTICAL: &[(&str, &[usize], Nominal)] = &[
+    ("agauss", &[3], |_, nom, _| nom),
+    ("aunif", &[2], |_, nom, _| nom),
+    ("gauss", &[1, 3], |n, nom, _| if n == 1 { 1.0 } else { nom }),
+    ("unif", &[1, 2], |n, nom, _| if n == 1 { 1.0 } else { nom }),
 ];
 
 struct Parser<'a> {
@@ -841,22 +858,28 @@ mod tests {
                 statistical: true
             }
         );
-        let value = Expr::parse("gauss(0.1)").unwrap().eval(&scope).unwrap();
-        assert_eq!(
-            value,
-            Value {
-                number: 0.0,
-                statistical: true
-            }
-        );
-        let value = Expr::parse("unif(0.1)").unwrap().eval(&scope).unwrap();
-        assert_eq!(
-            value,
-            Value {
-                number: 0.0,
-                statistical: true
-            }
-        );
+        // Pinned to ngspice 47: the relative forms are centred on 1.0.
+        for (text, number) in [
+            ("gauss(0.1)", 1.0),
+            ("unif(0.1)", 1.0),
+            ("gauss(2,0.1,3)", 2.0),
+            ("unif(2,0.1)", 2.0),
+        ] {
+            let value = Expr::parse(text).unwrap().eval(&scope).unwrap();
+            assert_eq!(
+                value,
+                Value {
+                    number,
+                    statistical: true
+                },
+                "{text}"
+            );
+        }
+        // `limit(nom, avar)` is mode-dependent in ngspice: rejected.
+        let err = Expr::parse("limit(5,1)").unwrap().eval(&scope).unwrap_err();
+        assert!(err.to_string().contains("`limit` takes 3"), "{err}");
+        let err = Expr::parse("gauss(1,2)").unwrap().eval(&scope).unwrap_err();
+        assert!(err.to_string().contains("1 or 3"), "{err}");
         let value = Expr::parse("1+2").unwrap().eval(&scope).unwrap();
         assert_eq!(
             value,
