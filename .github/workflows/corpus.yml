@@ -1,6 +1,10 @@
-# Deck corpus under the oracle: the manifest validates, every pinned source
-# materializes and verifies, and every CI-gate deck runs to completion and
-# still counts the devices and nodes the manifest records. See corpus/README.md.
+# Deck corpus under the pinned oracle: the manifest validates, every pinned
+# source materializes and verifies, and every CI-gate deck runs to completion
+# and still counts the devices and nodes the manifest records. See
+# corpus/README.md.
+#
+# The oracle is built the way oracle.yml builds it, from the same cache, so a
+# run that follows a green Oracle run finds it already built.
 #
 # capsaicin/tests/ci_workflow.rs pins the runner image and the checkout major
 # every workflow shares; rust-toolchain.toml names the compiler.
@@ -45,7 +49,7 @@ jobs:
   oracle-gate:
     name: decks under the oracle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -54,34 +58,43 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install the toolchain named by rust-toolchain.toml
         run: rustup toolchain install
-      - name: Install the fallback oracle
+
+      - name: Install what the oracle build and the fetch need
+        # The ubuntu-24.04 images ship bison, flex, git and curl; this runs
+        # only if one of them is ever dropped.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ngspice
+          if ! command -v bison >/dev/null || ! command -v flex >/dev/null \
+            || ! command -v git >/dev/null || ! command -v curl >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq bison flex git curl
+          fi
+
+      # The same path and key as oracle.yml, so this job reuses the oracle
+      # that job built; on a miss it builds once here.
+      - name: Restore the cached oracle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/capsaicin/oracle
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}
+
+      - name: Provide the pinned oracle
+        # Builds on a cache miss; a no-op check otherwise.
+        run: tools/oracle/ngspice --version
+
       - name: Validate the manifest
         run: cargo run -q -p capsaicin-corpus -- validate --home "$CAPSAICIN_CORPUS_HOME"
+
       - name: Materialize and verify the sources
         run: |
           cargo run -q -p capsaicin-corpus -- fetch --home "$CAPSAICIN_CORPUS_HOME"
           cargo run -q -p capsaicin-corpus -- verify --home "$CAPSAICIN_CORPUS_HOME"
-      # The pinned oracle script owns this gate once it exists. Until then the
-      # gate runs under the runner's ngspice and the report says so
-      # (oracle.pinned = false).
-      - name: Resolve the oracle
-        run: |
-          if [ -x tools/oracle/ngspice ]; then
-            echo "CAPSAICIN_NGSPICE=$GITHUB_WORKSPACE/tools/oracle/ngspice" >> "$GITHUB_ENV"
-            ORACLE=tools/oracle/ngspice
-            echo "pinned oracle"
-          else
-            ORACLE=ngspice
-            echo "tools/oracle/ngspice is absent: falling back to the runner's ngspice (unpinned)"
-          fi
-          "$ORACLE" --version | sed -n 2p
+
       - name: Run every CI-gate deck
-        run: cargo run -q -p capsaicin-corpus -- run --ci --home "$CAPSAICIN_CORPUS_HOME" --json corpus-report.json
+        run: cargo run -q -p capsaicin-corpus -- run --ci --home "$CAPSAICIN_CORPUS_HOME" --ngspice tools/oracle/ngspice --json corpus-report.json
+
       - name: Recheck sizes against the manifest
-        run: cargo run -q -p capsaicin-corpus -- size --ci --check --home "$CAPSAICIN_CORPUS_HOME"
+        run: cargo run -q -p capsaicin-corpus -- size --ci --check --home "$CAPSAICIN_CORPUS_HOME" --ngspice tools/oracle/ngspice
+
       - name: Upload the run report
         if: always()
         uses: actions/upload-artifact@v4

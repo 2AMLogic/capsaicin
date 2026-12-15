@@ -305,7 +305,11 @@ fn resolve(opts: &Options, corpus: &Path) -> Result<Oracle, ExitCode> {
         "oracle: {} ({}, pinned: {}, ngspice {})",
         oracle.path.display(),
         oracle.kind,
-        if oracle.pinned() { "yes" } else { "no" },
+        if oracle.pinned_at(&workspace) {
+            "yes"
+        } else {
+            "no"
+        },
         oracle.version.as_deref().unwrap_or("unknown")
     );
     Ok(oracle)
@@ -400,8 +404,7 @@ fn size_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
     let mut failed = false;
     let mut updates: BTreeMap<String, Vec<(&'static str, String)>> = BTreeMap::new();
     for d in selected(m, opts) {
-        let spiceinit = m.pdk(&d.pdk).map(|k| k.spiceinit.as_slice()).unwrap_or(&[]);
-        let text = match run::prepare_run_dir(&opts.home, &d.id, spiceinit)
+        let text = match run::prepare_run_dir(&opts.home, &d.id)
             .map_err(|e| e.to_string())
             .and_then(|dir| {
                 run::expanded_listing(&oracle, &deck_file(m, d, corpus, &opts.home), &dir, &env)

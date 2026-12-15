@@ -64,9 +64,27 @@ pub struct Oracle {
 }
 
 impl Oracle {
-    /// Whether this is the pinned oracle the repository ships.
-    pub fn pinned(&self) -> bool {
-        self.kind == "workspace"
+    /// An oracle at `path`, made absolute: decks run in another directory, so
+    /// a relative path would not be found there.
+    pub fn new(path: &Path, kind: &str) -> Oracle {
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(path)
+        };
+        Oracle {
+            path,
+            kind: kind.into(),
+            version: None,
+        }
+    }
+
+    /// Whether this is the pinned oracle the repository ships: found as the
+    /// workspace script, or named explicitly and resolving to the same file.
+    pub fn pinned_at(&self, workspace_root: &Path) -> bool {
+        self.kind == "workspace" || same_file(&self.path, &workspace_root.join(WORKSPACE_ORACLE))
     }
 }
 
@@ -86,39 +104,32 @@ pub fn resolve_oracle(
     path_fallback: bool,
 ) -> Result<Oracle, Error> {
     if let Some(path) = flag {
-        return Ok(Oracle {
-            path: path.to_path_buf(),
-            kind: "flag".into(),
-            version: None,
-        });
+        return Ok(Oracle::new(path, "flag"));
     }
     if let Some(path) = std::env::var_os(ORACLE_ENV) {
-        return Ok(Oracle {
-            path: PathBuf::from(path),
-            kind: "env".into(),
-            version: None,
-        });
+        return Ok(Oracle::new(Path::new(&path), "env"));
     }
     let pinned = workspace_root.join(WORKSPACE_ORACLE);
     if is_executable(&pinned) {
-        return Ok(Oracle {
-            path: pinned,
-            kind: "workspace".into(),
-            version: None,
-        });
+        return Ok(Oracle::new(&pinned, "workspace"));
     }
     let on_path = std::env::var_os("PATH").and_then(|p| find_on_path(&p));
-    if path_fallback && on_path.is_some() {
-        return Ok(Oracle {
-            path: PathBuf::from("ngspice"),
-            kind: "path".into(),
-            version: None,
-        });
+    if path_fallback {
+        if let Some(path) = on_path {
+            return Ok(Oracle::new(&path, "path"));
+        }
     }
     Err(Error::Io(format!(
         "no oracle: pass --ngspice PATH, set ${ORACLE_ENV} or provide {}",
         pinned.display()
     )))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -135,7 +146,8 @@ fn find_on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(path).find(|dir| is_executable(&dir.join("ngspice")))
 }
 
-/// The release number in ngspice's `--version` banner, `** ngspice-47 : ...`.
+/// The release number in the oracle's `--version` output: `ngspice-47` in the
+/// binary's banner, `ngspice 47` on the pinned script's first line.
 pub fn oracle_version(path: &Path) -> Option<String> {
     let out = Command::new(path).arg("--version").output().ok()?;
     let text = format!(
@@ -143,14 +155,18 @@ pub fn oracle_version(path: &Path) -> Option<String> {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let rest = text.split("ngspice-").nth(1)?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let rest = text.split("ngspice").nth(1)?;
+    let digits: String = rest
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     (!digits.is_empty()).then_some(digits)
 }
 
 #[derive(Debug, Clone)]
 pub enum Selection {
-    /// Every deck recorded as verified under an oracle.
+    /// Every deck recorded as verified under the oracle.
     Verified,
     /// The decks in the CI gate.
     Ci,
@@ -160,7 +176,7 @@ pub enum Selection {
 impl Selection {
     fn includes(&self, deck: &Deck) -> bool {
         match self {
-            Selection::Verified => deck.oracle_ngspice.is_some(),
+            Selection::Verified => deck.verified,
             Selection::Ci => deck.ci,
             Selection::Ids(ids) => ids.iter().any(|i| i == &deck.id),
         }
@@ -257,20 +273,13 @@ fn deck_file(m: &Manifest, deck: &Deck, corpus_dir: &Path, home: &Path) -> Resul
     }
 }
 
-/// A fresh run directory for `id` under `home/run`, holding the `.spiceinit`
-/// the deck's PDK needs (an empty one when it needs no settings).
-pub fn prepare_run_dir(home: &Path, id: &str, spiceinit: &[String]) -> Result<PathBuf, Error> {
+/// A fresh, empty run directory for `id` under `home/run`.
+pub fn prepare_run_dir(home: &Path, id: &str) -> Result<PathBuf, Error> {
     let dir = home.join("run").join(id);
     if dir.exists() {
         fs::remove_dir_all(&dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
     }
     fs::create_dir_all(&dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
-    let text = spiceinit
-        .iter()
-        .map(|l| format!("{l}\n"))
-        .collect::<String>();
-    fs::write(dir.join(".spiceinit"), text)
-        .map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
     Ok(dir)
 }
 
@@ -358,7 +367,7 @@ pub fn run_all(
         oracle: OracleInfo {
             path: oracle.path.display().to_string(),
             kind: oracle.kind.clone(),
-            pinned: oracle.pinned(),
+            pinned: oracle.pinned_at(corpus_dir.parent().unwrap_or(Path::new(""))),
             version: oracle.version.clone(),
         },
         decks,
@@ -374,18 +383,17 @@ pub fn run_deck(
     env: &BTreeMap<String, PathBuf>,
 ) -> Result<DeckResult, Error> {
     let file = deck_file(m, deck, corpus_dir, home)?;
-    let spiceinit = m
-        .pdk(&deck.pdk)
-        .map(|k| k.spiceinit.as_slice())
-        .unwrap_or(&[]);
-    let dir = prepare_run_dir(home, &deck.id, spiceinit)?;
+    let dir = prepare_run_dir(home, &deck.id)?;
     let raw = dir.join("out.raw");
     let log = dir.join("ngspice.log");
     let stdout = dir.join("stdout.txt");
     let start = Instant::now();
+    // `-n` skips every .spiceinit, so a deck's result never depends on the
+    // directory or the machine it runs in; the pinned oracle adds it too.
     let exited = spawn_timed(
         oracle,
         [
+            std::ffi::OsStr::new("-n"),
             std::ffi::OsStr::new("-b"),
             std::ffi::OsStr::new("-r"),
             raw.as_os_str(),

@@ -1,7 +1,8 @@
 * 1001-stage CMOS ring oscillator: 3004 MOSFETs, the largest netlist in the corpus
 * SPDX-License-Identifier: MIT
 * ngspice's default SPARSE 1.3 solver needs about 100 ms per timepoint on this
-* ring (127 ms measured, against 1.2 ms with KLU, ngspice-47), so the deck
+* ring (127 ms measured, against 1.2 ms with KLU; ngspice 47, one thread, and
+* the method in corpus/README.md), so the deck
 * selects KLU; every other deck runs with the oracle's default options.
 Vdd vdd 0 5
 Mp0 x0 x1000 vdd vdd pmos w=4u l=1u

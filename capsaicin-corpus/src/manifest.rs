@@ -91,9 +91,6 @@ pub struct Pdk {
     /// Environment variable the runner sets to the materialized `root`.
     #[serde(default)]
     pub env: Option<String>,
-    /// `.spiceinit` lines the library needs, written into every run directory.
-    #[serde(default)]
-    pub spiceinit: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -176,9 +173,10 @@ pub struct Deck {
     /// Run in the CI oracle gate.
     #[serde(default)]
     pub ci: bool,
-    /// ngspice release the deck was last seen to complete under, as `"47"`.
+    /// Seen to run to completion under the pinned oracle; the CI gate proves
+    /// it again on every run.
     #[serde(default)]
-    pub oracle_ngspice: Option<String>,
+    pub verified: bool,
     #[serde(default = "default_timeout_s")]
     pub timeout_s: u64,
     #[serde(default)]
@@ -539,15 +537,10 @@ impl Manifest {
             if d.timeout_s == 0 {
                 p.push(format!("{at}: timeout_s must be at least 1"));
             }
-            if let Some(v) = &d.oracle_ngspice {
-                if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
-                    p.push(format!("{at}: oracle_ngspice {v} is not a release number"));
-                }
-            }
             if d.ci {
-                if d.oracle_ngspice.is_none() {
+                if !d.verified {
                     p.push(format!(
-                        "{at}: in the CI gate but unverified under the oracle"
+                        "{at}: in the CI gate but not verified under the oracle"
                     ));
                 }
                 if d.runtime == "long" {

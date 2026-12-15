@@ -23,22 +23,24 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 /// A stand-in for ngspice: honours `--version`, `-r FILE` and `-o FILE`, records
-/// the injected environment and spiceinit, and exits with `$FAKE_EXIT` (0).
+/// its arguments, the run directory and the injected environment, and exits
+/// with `$FAKE_EXIT` (0).
 fn fake_oracle(body: &str) -> Oracle {
     let dir = temp_dir("oracle");
     let path = dir.join("ngspice");
     let script = format!(
         "#!/bin/sh\n\
-if [ \"$1\" = --version ]; then echo '** ngspice-47 : fixture'; exit 0; fi\n\
-raw=; log=\n\
-while [ $# -gt 0 ]; do\n\
-  case \"$1\" in -r) shift; raw=$1;; -o) shift; log=$1;; esac\n\
-  shift\n\
-done\n\
-printenv CAPSAICIN_PDK_FIX > pdk_env.txt\n\
-cat .spiceinit > spiceinit.txt\n\
-{body}\n\
-exit \"${{FAKE_EXIT:-0}}\"\n"
+    if [ \"$1\" = --version ]; then echo '** ngspice-47 : fixture'; exit 0; fi\n\
+    printf '%s\\n' \"$@\" > args.txt\n\
+    raw=; log=\n\
+    while [ $# -gt 0 ]; do\n\
+    case \"$1\" in -r) shift; raw=$1;; -o) shift; log=$1;; esac\n\
+    shift\n\
+    done\n\
+    printenv CAPSAICIN_PDK_FIX > pdk_env.txt\n\
+    ls -a > listing.txt\n\
+    {body}\n\
+    exit \"${{FAKE_EXIT:-0}}\"\n"
     );
     fs::write(&path, script).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -83,7 +85,6 @@ fn fixture() -> (Manifest, PathBuf, PathBuf) {
             library: Some("lib.spice".into()),
             corner: None,
             env: Some("CAPSAICIN_PDK_FIX".into()),
-            spiceinit: vec!["set ngbehavior=hsa".into()],
         }],
         source: vec![Source {
             id: "fix".into(),
@@ -113,7 +114,7 @@ fn fixture() -> (Manifest, PathBuf, PathBuf) {
                 nodes: 1,
                 runtime: "short".into(),
                 ci: true,
-                oracle_ngspice: Some("47".into()),
+                verified: true,
                 timeout_s: 60,
                 description: String::new(),
             },
@@ -130,7 +131,7 @@ fn fixture() -> (Manifest, PathBuf, PathBuf) {
                 nodes: 1,
                 runtime: "short".into(),
                 ci: false,
-                oracle_ngspice: Some("47".into()),
+                verified: true,
                 timeout_s: 1,
                 description: String::new(),
             },
@@ -194,7 +195,7 @@ fn a_hung_oracle_is_killed_at_the_deck_timeout() {
 }
 
 #[test]
-fn the_runner_injects_the_pdk_directory_and_spiceinit() {
+fn the_runner_injects_the_pdk_directory_and_skips_every_spiceinit() {
     let (m, corpus, home) = fixture();
     let oracle = fake_oracle("echo raw > \"$raw\"");
     let report = run_with(
@@ -209,10 +210,15 @@ fn the_runner_injects_the_pdk_directory_and_spiceinit() {
         fs::read_to_string(dir.join("pdk_env.txt")).unwrap(),
         format!("{}\n", fetch::source_dir(&home, &m.source[0]).display())
     );
-    assert_eq!(
-        fs::read_to_string(dir.join("spiceinit.txt")).unwrap(),
-        "set ngbehavior=hsa\n"
+    let args = fs::read_to_string(dir.join("args.txt")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(&args[..3], ["-n", "-b", "-r"], "{args:?}");
+    assert!(
+        args.last().is_some_and(|a| a.ends_with("decks/one.spice")),
+        "{args:?}"
     );
+    let entries = fs::read_to_string(dir.join("listing.txt")).unwrap();
+    assert!(!entries.lines().any(|l| l == ".spiceinit"), "{entries}");
 }
 
 #[test]
@@ -268,9 +274,18 @@ fn the_workspace_oracle_is_preferred_over_the_path() {
     let got = run::resolve_oracle(None, &ws, false).unwrap();
     assert_eq!(got.path, pinned.join("ngspice"));
     assert_eq!(got.kind, "workspace");
-    assert!(got.pinned());
+    assert!(got.pinned_at(&ws));
     let flagged = PathBuf::from("/custom/ngspice");
     let got = run::resolve_oracle(Some(&flagged), &ws, false).unwrap();
     assert_eq!(got.path, flagged);
     assert_eq!(got.kind, "flag");
+    assert!(!got.pinned_at(&ws));
+}
+
+#[test]
+fn a_relative_oracle_path_is_made_absolute() {
+    let got = run::Oracle::new(Path::new("tools/oracle/ngspice"), "flag");
+    assert!(got.path.is_absolute(), "{}", got.path.display());
+    assert!(got.path.ends_with("tools/oracle/ngspice"));
+    assert!(!got.pinned_at(Path::new("/nowhere")));
 }

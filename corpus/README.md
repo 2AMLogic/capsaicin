@@ -26,13 +26,13 @@ cargo run -p capsaicin-corpus -- list       # what is in the corpus
 DIR` overrides it. The manifest is found by walking up from the current
 directory; `--manifest PATH` or `$CAPSAICIN_CORPUS_MANIFEST` overrides it.
 
-To run a deck by hand, export the PDK directories first and copy the PDK's
-`.spiceinit` lines into the working directory:
+To run a deck by hand, export the PDK directories first and pass `-n`, as
+the runner does, so no `.spiceinit` beside the deck or in a home directory
+changes the result. No deck needs start-up settings.
 
 ```sh
 eval "$(cargo run -q -p capsaicin-corpus -- env)"
-echo 'set ngbehavior=hsa' > .spiceinit       # the sky130 library needs this
-ngspice -b corpus/decks/sky130/inverter-vtc-dc.spice
+tools/oracle/ngspice -b corpus/decks/sky130/inverter-vtc-dc.spice
 ```
 
 ## Layout
@@ -44,7 +44,7 @@ corpus/
 capsaicin-corpus/        validate, list, fetch, verify, env, run, size, pin
 <home>/
   source/<id>/           materialized upstream trees and files (never committed)
-  run/<deck id>/         one directory per run: .spiceinit, out.raw, ngspice.log
+  run/<deck id>/         one directory per run: out.raw, ngspice.log, stdout.txt
 ```
 
 ## The manifest
@@ -62,7 +62,7 @@ devices = 2                           # elements in the oracle's expanded listin
 nodes = 3                             # distinct non-ground nodes in it
 runtime = "medium"                    # short | medium | long
 ci = true                             # run in the CI oracle gate
-oracle_ngspice = "47"                 # the release the deck was verified under
+verified = true                       # seen to complete under the pinned oracle
 timeout_s = 120
 description = "…"
 ```
@@ -155,18 +155,20 @@ no network is touched.
 
 ## The oracle
 
-`run` and `size` find ngspice in this order: `--ngspice PATH`,
-`$CAPSAICIN_NGSPICE`, the pinned script `tools/oracle/ngspice` at the
-workspace root, then `ngspice` on `PATH`. The report records which one ran
-and the release it printed, and `pinned` is true only for the workspace
-script. The CI gate uses the same rule, so it moves to the pinned oracle the
-moment that script exists, with no change to the workflow.
+`run` and `size` find the oracle in this order: `--ngspice PATH`,
+`$CAPSAICIN_NGSPICE`, the pinned script
+[`tools/oracle/ngspice`](../tools/oracle/README.md) at the workspace root,
+then `ngspice` on `PATH`. The report records which one ran and the release it
+printed; `pinned` is true only for the workspace script. The CI workflow
+passes the pinned script and builds it from the same cache `oracle.yml`
+uses.
 
-Each deck runs as `ngspice -b -r out.raw -o ngspice.log <deck>` in its own
-run directory with the PDK's `spiceinit` lines written to `.spiceinit` there.
-A deck passes when the oracle exits 0 within `timeout_s`; a hang is killed
-and reported as a timeout. `--json FILE` writes the report (deck, status,
-exit code, wall time, raw size, oracle) for the profile harness to build on.
+Each deck runs as `<oracle> -n -b -r out.raw -o ngspice.log <deck>` in its
+own run directory under `home/run/<id>`. `-n` skips every `.spiceinit`, so a
+result never depends on the directory or the machine. A deck passes when the
+oracle exits 0 within `timeout_s`; a hang is killed and reported as a
+timeout. `--json FILE` writes the report (deck, status, exit code, wall time,
+raw size, oracle) for the profile harness to build on.
 
 ## Adding a deck
 
@@ -180,9 +182,9 @@ exit code, wall time, raw size, oracle) for the profile harness to build on.
    `nodes = 0`.
 3. `cargo run -p capsaicin-corpus -- fetch`, then `pin`, then
    `size --write --only <id>`.
-4. `run --only <id>`; set `oracle_ngspice` to the release it ran under and
-   `runtime` to what you measured. Set `ci = true` if it finished in under a
-   minute.
+4. `run --only <id>` under the pinned oracle; once it completes, set
+   `verified = true` and `runtime` to what you measured. Set `ci = true` if
+   it finished in well under a minute.
 5. `cargo test -p capsaicin-corpus` (the manifest tests are part of the
    suite) and `cargo run -p capsaicin-corpus -- validate`.
 
@@ -199,10 +201,15 @@ materialized trees carry the upstream `LICENSE` files.
 Three things seen while calibrating the corpus, left for the timing harness:
 
 - On the 1001-stage ring the default SPARSE 1.3 solver needs about 127 ms per
-  timepoint and KLU 1.2 ms (ngspice-47, this host); the deck selects KLU and
-  says so in its header. The banded 1000-section ladder shows no such gap.
-- Every sky130 deck spends about 4.7 s before its first timepoint: the `tt`
-  library is parsed on each run, whatever the analysis.
+  timepoint and KLU 1.2 ms (ngspice 47, one thread, an 8-vCPU x86-64 worker;
+  608 timepoints in 78 s against 0.8 s, measured 2026-12-15 with
+  `ngspice -b` on the deck with and without its `.options klu` line); the
+  deck selects KLU and says so in its header. The banded 1000-section ladder
+  shows no such gap.
+- Every sky130 deck spends about 4.7 s before its first timepoint on that
+  worker (ngspice 47, one thread): the `tt` library is parsed on each run,
+  whatever the analysis. `capsaicin-corpus run --pdk sky130 --only
+  sky130-inverter-vtc-dc` shows it.
 - An ideal current source in the tail of a self-heating (`selft=1`) SG13G2
   HBT pair fails to find the operating point; a resistor tail does not. The
   deck uses the resistor.

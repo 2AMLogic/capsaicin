@@ -53,9 +53,6 @@ source = "sky130_fd_pr"
 library = "models/sky130.lib.spice"
 corner = "tt"
 env = "CAPSAICIN_PDK_SKY130"
-# The library needs ngspice's compatibility handling for its subcircuit
-# include files (hs) and its non-standard element forms (a).
-spiceinit = ["set ngbehavior=hsa"]
 
 [[pdk]]
 id = "gf180mcu"
@@ -159,7 +156,7 @@ devices = 4
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Resistive divider into a capacitor: the shortest operating-point run."
 
@@ -175,7 +172,7 @@ devices = 3
 nodes = 2
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "RC low-pass step response over five time constants."
 
@@ -191,7 +188,7 @@ devices = 5
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "RL switch with a freewheeling diode: a stiff inductive node."
 
@@ -207,7 +204,7 @@ devices = 5
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Series RLC around its 1.6 kHz resonance."
 
@@ -223,7 +220,7 @@ devices = 4
 nodes = 1
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Parallel RLC ring-down after a current pulse."
 
@@ -239,7 +236,7 @@ devices = 2
 nodes = 1
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Diode I-V from reverse bias into conduction."
 
@@ -255,7 +252,7 @@ devices = 4
 nodes = 2
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Half-wave rectifier with a smoothing capacitor over twenty cycles."
 
@@ -271,7 +268,7 @@ devices = 3
 nodes = 2
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "BJT Gummel plot with a Gummel-Poon card."
 
@@ -287,7 +284,7 @@ devices = 15
 nodes = 8
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Two-stage common-emitter amplifier, 5 ms of a 10 kHz sine."
 
@@ -303,7 +300,7 @@ devices = 3
 nodes = 2
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Level-1 MOSFET output family, eleven gate biases."
 
@@ -319,7 +316,7 @@ devices = 8
 nodes = 4
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Cascoded MOS current mirror: operating point and reference sweep."
 
@@ -335,7 +332,7 @@ devices = 4
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Level-1 MOS inverter VTC."
 
@@ -351,7 +348,7 @@ devices = 10
 nodes = 5
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Two-pole op-amp macro-model in an inverting configuration."
 
@@ -367,7 +364,7 @@ devices = 41
 nodes = 21
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Twenty-section RC ladder, 20 points per decade to 10 MHz."
 
@@ -383,7 +380,7 @@ devices = 63
 nodes = 31
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 600
 description = "Thirty-section LC ladder with 2000 AC points to 30 MHz."
 
@@ -399,7 +396,7 @@ devices = 5
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Noise analysis of a band-pass RLC."
 
@@ -415,7 +412,7 @@ devices = 10
 nodes = 7
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Switched-capacitor integrator under a two-phase clock."
 
@@ -431,7 +428,7 @@ devices = 81
 nodes = 41
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Forty-section RC ladder step response."
 
@@ -447,7 +444,7 @@ devices = 34
 nodes = 12
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Eleven-stage level-1 CMOS ring oscillator start-up."
 
@@ -463,7 +460,7 @@ devices = 304
 nodes = 102
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 600
 description = "101-stage level-1 CMOS ring oscillator."
 
@@ -473,13 +470,13 @@ title = "1001-stage ring oscillator"
 pdk = "generic"
 path = "decks/generic/ring-osc-1001-tran-long.spice"
 licence = "MIT"
-sha256 = "8936f378ac626ad20982a70f144580aa9bcbc6ff87e9374b5c7bf227a65fa55b"
+sha256 = "8a65d42a5ad9b7474a7b92587faaf5987d3ffc4045035dd52b5185e6400ff41c"
 analyses = ["tran"]
 devices = 3004
 nodes = 1002
 runtime = "long"
 ci = false
-oracle_ngspice = "47"
+verified = true
 timeout_s = 900
 description = "1001-stage ring oscillator: 3004 MOSFETs over 1.2 us, about 120 000 timepoints; the deck selects KLU because the default sparse solver is a hundred times slower on it."
 
@@ -495,7 +492,7 @@ devices = 2001
 nodes = 1001
 runtime = "long"
 ci = false
-oracle_ngspice = "47"
+verified = true
 timeout_s = 900
 description = "1000-section RC ladder driven by a 500 kHz square wave for 10 ms: a million timepoints on a banded 2001-element netlist, three vectors saved."
 
@@ -515,7 +512,7 @@ devices = 4
 nodes = 3
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "sky130 inverter VTC on the binned 1.8 V BSIM4 models."
 
@@ -531,7 +528,7 @@ devices = 12
 nodes = 7
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Five sky130 inverters switching; a step through the chain."
 
@@ -547,7 +544,7 @@ devices = 4
 nodes = 3
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "nfet_01v8 output family, ten gate biases."
 
@@ -563,7 +560,7 @@ devices = 5
 nodes = 3
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "pfet_01v8 transfer characteristic at two channel lengths."
 
@@ -579,7 +576,7 @@ devices = 7
 nodes = 4
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "sky130 current mirror with a cascoded pFET output."
 
@@ -595,7 +592,7 @@ devices = 8
 nodes = 5
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "sky130 five-transistor OTA: AC response to 100 GHz."
 
@@ -611,7 +608,7 @@ devices = 3
 nodes = 2
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "5 V nFET (g5v0d10v5) output family."
 
@@ -627,7 +624,7 @@ devices = 15
 nodes = 18
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Poly resistor and MIM capacitor subcircuits charging from a step."
 
@@ -643,7 +640,7 @@ devices = 4
 nodes = 3
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "The 1.8 V inverter VTC at the ss corner: the same netlist as inverter-vtc-dc under a skew."
 
@@ -659,7 +656,7 @@ devices = 3
 nodes = 1
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "pw2nd 5.5 V diode at two areas."
 
@@ -675,7 +672,7 @@ devices = 4
 nodes = 3
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Inverter with the LVT nFET and HVT pFET."
 
@@ -691,7 +688,7 @@ devices = 63
 nodes = 32
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "31 sky130 inverters ringing up."
 
@@ -707,7 +704,7 @@ devices = 403
 nodes = 202
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "201 sky130 inverters for 30 ns: the same ring as ring-osc-31-tran long enough to settle."
 
@@ -727,7 +724,7 @@ devices = 4
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "gf180mcu 3.3 V inverter VTC."
 
@@ -743,7 +740,7 @@ devices = 12
 nodes = 7
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Five gf180mcu inverters switching."
 
@@ -759,7 +756,7 @@ devices = 3
 nodes = 2
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "nfet_03v3 output family, twelve gate biases."
 
@@ -775,7 +772,7 @@ devices = 5
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "pfet_03v3 transfer characteristic at minimum and long channel."
 
@@ -791,7 +788,7 @@ devices = 7
 nodes = 4
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "gf180mcu current mirror with a cascoded pFET output."
 
@@ -807,7 +804,7 @@ devices = 8
 nodes = 5
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "gf180mcu five-transistor OTA: AC response to 100 GHz."
 
@@ -823,7 +820,7 @@ devices = 4
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "6.5 V inverter on the 6 V devices at a 5 V supply."
 
@@ -839,7 +836,7 @@ devices = 3
 nodes = 2
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "gf180mcu vertical PNP Gummel plot."
 
@@ -855,7 +852,7 @@ devices = 4
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "MIM capacitor (1.5 fF/um2) charging through a triode nFET."
 
@@ -871,7 +868,7 @@ devices = 3
 nodes = 2
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "MOS varactor on nfet_03v3: capacitance against gate bias."
 
@@ -887,7 +884,7 @@ devices = 63
 nodes = 32
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "31 gf180mcu inverters ringing up."
 
@@ -903,7 +900,7 @@ devices = 403
 nodes = 202
 runtime = "medium"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "201 gf180mcu inverters for 300 ns: the same ring as ring-osc-31-tran long enough to settle."
 
@@ -923,7 +920,7 @@ devices = 6
 nodes = 4
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "npn13G2 HBT Gummel plot on the VBIC model."
 
@@ -939,7 +936,7 @@ devices = 6
 nodes = 4
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "npn13G2 output characteristics, five base biases."
 
@@ -955,7 +952,7 @@ devices = 6
 nodes = 4
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "npn13G2 small-signal sweep to 100 GHz for the transition frequency."
 
@@ -971,7 +968,7 @@ devices = 11
 nodes = 7
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "HBT current mirror with a 1:4 emitter ratio."
 
@@ -987,7 +984,7 @@ devices = 14
 nodes = 10
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "HBT differential pair with a 1 mA tail, 1 GHz drive."
 
@@ -1003,7 +1000,7 @@ devices = 14
 nodes = 10
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Common-emitter and cascode HBT stages swept together."
 
@@ -1019,7 +1016,7 @@ devices = 4
 nodes = 1
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "Substrate diode at three area-to-perimeter ratios."
 
@@ -1035,7 +1032,7 @@ devices = 3
 nodes = 1
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "ESD clamp diodes into reverse breakdown."
 
@@ -1051,6 +1048,6 @@ devices = 4
 nodes = 3
 runtime = "short"
 ci = true
-oracle_ngspice = "47"
+verified = true
 timeout_s = 120
 description = "cap_cmim MIM capacitor charging through an ideal resistor."

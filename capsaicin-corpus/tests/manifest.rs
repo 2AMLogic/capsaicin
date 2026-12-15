@@ -115,7 +115,7 @@ fn every_pdk_that_decks_use_is_recorded() {
 fn ci_decks_are_verified_and_time_bounded() {
     let (m, _) = real();
     for d in m.deck.iter().filter(|d| d.ci) {
-        assert!(d.oracle_ngspice.is_some(), "{}: in CI but unverified", d.id);
+        assert!(d.verified, "{}: in CI but unverified", d.id);
         assert!(
             d.runtime != "long",
             "{}: a long deck does not belong in CI",
@@ -164,7 +164,7 @@ fn validation_collects_every_problem() {
         pdk: "does-not-exist".into(),
         analyses: vec!["xyz".into()],
         ci: true,
-        oracle_ngspice: None,
+        verified: false,
         runtime: "forever".into(),
         devices: 0,
         nodes: 0,
@@ -181,7 +181,7 @@ fn validation_collects_every_problem() {
         "runtime",
         "devices",
         "nodes",
-        "unverified",
+        "not verified",
     ] {
         assert!(joined.contains(needle), "missing {needle:?} in:\n{joined}");
     }
