@@ -8,7 +8,9 @@ many cores.
 
 **Status: nothing simulates yet.** This repository holds the plan and the
 rules, and one tool: `capsaicin-diff`, the raw-file reader and waveform
-comparator the tests against ngspice are made with. The first milestones
+comparator the tests against ngspice are made with, and `capsaicin-bench`,
+the reference side of the sweep benchmark, whose protocol
+[`docs/benchmarks.md`](docs/benchmarks.md#the-sweep-benchmark) sets. The first milestones
 are below; no performance claim is made until one is measured and committed
 with its method, which [`docs/benchmarks.md`](docs/benchmarks.md) sets.
 
@@ -83,7 +85,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/architecture.md`](docs/architecture.md): the crate layout and the
   data-flow from netlist to results.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
-  performance number follows, and the results table.
+  performance number follows, the sweep benchmark's protocol, and the
+  results tables.
 - [`docs/verilog-a.md`](docs/verilog-a.md): the Verilog-A route study, with
   the measurement behind its recommendation.
 - [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI

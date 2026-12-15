@@ -62,7 +62,10 @@ log() { echo "[sweep-baseline $(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" >&2; }
 # --- the oracle ---------------------------------------------------------------
 
 log "providing the pinned oracle"
-oracle_binary=$("$root/tools/oracle/ngspice" --path)
+"$root/tools/oracle/ngspice" --version
+# The wrapper is named, not the binary it provides: the report then carries
+# the pin and the configure options. capsaicin-bench runs the binary itself.
+oracle=$root/tools/oracle/ngspice
 
 # --- cargo --------------------------------------------------------------------
 
@@ -139,7 +142,7 @@ mkdir -p "$(dirname "$output")"
 status=0
 "$bench" run \
     --deck "$deck" --job "$job" --arrangement "$arrangement" \
-    --repeats "$repeats" --ngspice "$oracle_binary" "${library_args[@]}" "${worker_args[@]}" \
+    --repeats "$repeats" --ngspice "$oracle" "${library_args[@]}" "${worker_args[@]}" \
     --compact --output "$output" || status=$?
 log "capsaicin-bench exited $status (3: a variant failed, 4: the arrangements disagree)"
 exit "$status"
