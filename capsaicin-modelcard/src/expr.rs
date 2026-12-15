@@ -11,19 +11,21 @@
 //! of its base and `**` associates to the left. `atan2`, `hypot`, `inv`,
 //! `stp`, `uramp`, `pwrs` and a three-argument `limit` are deliberate
 //! extensions: ngspice's `.param` evaluator does not define them (or, for
-//! `limit`, evaluates it inconsistently), so there is no oracle value.
+//! `limit`, defines only the two-argument form), so there is no oracle value.
 //!
-//! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`) evaluate to
+//! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`, `limit(nom, avar)`) evaluate to
 //! their nominal value: the mean of a Gaussian or the centre of a uniform
 //! distribution. `gauss` and `unif` follow ngspice's forms: the relative
 //! one-argument `gauss(rvar)` / `unif(rvar)` are centred on 1.0, and
 //! `gauss(nom, rvar, sigma)` / `unif(nom, rvar)` on `nom`. (ngspice
 //! evaluates `gauss(rvar)` to exactly 1.0; it is still reported as
 //! statistical here, since a Monte Carlo run draws from it.) ngspice's
-//! two-argument `limit(nom, avar)` is not supported and is rejected: it
-//! evaluates to `nom + avar` or `nom - avar` depending on `ngbehavior`,
-//! so there is no single value to follow. A draw belongs to a Monte Carlo run, not to a resolved
-//! parameter set. The evaluator reports whether the value depends on such
+//! two-argument `limit(nom, avar)` is statistical too, with nominal `nom`:
+//! measured against ngspice 47 (`limit(5,1)` gave 4.0 in some runs and 6.0
+//! in others, in the default mode and under `ngbehavior=hsa` alike, with
+//! every draw of one run sharing the sign), it is `nom` plus or minus
+//! `avar`, the sign drawn per run, not chosen by `ngbehavior`. A draw
+//! belongs to a Monte Carlo run, not to a resolved parameter set. The evaluator reports whether the value depends on such
 //! a draw, by evaluating the expression a second time with every draw
 //! shifted: a mismatch term that a switch multiplies by zero does not move
 //! the value, and the value is reported as deterministic.
@@ -256,7 +258,13 @@ impl Eval<'_> {
         let Some(arity) = arity else {
             return Err(Error::new(format!("unknown function `{name}`")));
         };
-        let statistical = STATISTICAL.iter().find(|(n, _, _)| *n == name);
+        // `limit` has a deterministic three-argument form (in `ARITY`) and a
+        // statistical two-argument form (in `STATISTICAL`): the argument
+        // count picks the table.
+        let statistical = STATISTICAL
+            .iter()
+            .find(|(n, _, _)| *n == name)
+            .filter(|_| !(name == "limit" && args.len() == 3));
         let single = [arity];
         let allowed = statistical.map_or(&single[..], |(_, a, _)| *a);
         if !allowed.contains(&args.len()) {
@@ -393,6 +401,7 @@ type Nominal = fn(usize, f64, f64) -> f64;
 const STATISTICAL: &[(&str, &[usize], Nominal)] = &[
     ("agauss", &[3], |_, nom, _| nom),
     ("aunif", &[2], |_, nom, _| nom),
+    ("limit", &[2], |_, nom, _| nom),
     ("gauss", &[1, 3], |n, nom, _| if n == 1 { 1.0 } else { nom }),
     ("unif", &[1, 2], |n, nom, _| if n == 1 { 1.0 } else { nom }),
 ];
@@ -875,9 +884,24 @@ mod tests {
                 "{text}"
             );
         }
-        // `limit(nom, avar)` is mode-dependent in ngspice: rejected.
-        let err = Expr::parse("limit(5,1)").unwrap().eval(&scope).unwrap_err();
-        assert!(err.to_string().contains("`limit` takes 3"), "{err}");
+        // `limit(nom, avar)` is `nom +- avar` with the sign drawn per run in
+        // ngspice 47 (4.0 or 6.0 for `limit(5,1)`): nominal `nom`, statistical.
+        let value = Expr::parse("limit(5,1)").unwrap().eval(&scope).unwrap();
+        assert_eq!(
+            value,
+            Value {
+                number: 5.0,
+                statistical: true
+            }
+        );
+        let value = Expr::parse("limit(5,1,3)").unwrap().eval(&scope).unwrap();
+        assert_eq!(
+            value,
+            Value {
+                number: 3.0,
+                statistical: false
+            }
+        );
         let err = Expr::parse("gauss(1,2)").unwrap().eval(&scope).unwrap_err();
         assert!(err.to_string().contains("1 or 3"), "{err}");
         let value = Expr::parse("1+2").unwrap().eval(&scope).unwrap();

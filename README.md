@@ -122,6 +122,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/pdk-models.md`](docs/pdk-models.md): the device classes the open
   PDKs need, the compact model behind each, and the form each PDK ships it
   in.
+- [`docs/modelcard.md`](docs/modelcard.md): how the PDK library reader
+  resolves an instance to its bin and parameter set, and how it was
+  checked against the oracle.
 - [`docs/specs/`](docs/specs/README.md): behavioural specifications written
   under the spec route.
 
