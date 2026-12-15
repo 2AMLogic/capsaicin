@@ -1,0 +1,9 @@
+* IHP SG13G2 npn13G2 HBT: small-signal current gain at a 1 V Vce bias
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SG13G2/cornerHBT.lib" hbt_typ
+Vb b 0 0.92 AC 1
+Vc c 0 1.0
+XQ1 c b 0 0 npn13G2
+.op
+.ac dec 50 100meg 100g
+.end

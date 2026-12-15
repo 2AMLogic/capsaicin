@@ -1,11 +1,14 @@
-//! The contract of `.github/workflows/ci.yml` and `rust-toolchain.toml`.
+//! The contract of `.github/workflows/ci.yml` and `rust-toolchain.toml`, and
+//! the trigger `.github/workflows/licence.yml` shares with `ci.yml`.
 //!
 //! The workflow is the gate every change passes through, so its contract is
 //! pinned here and checked by the `cargo test --workspace` step it defines, on
-//! every architecture in its matrix. Every workflow under
-//! `.github/workflows/` also pins the same runner image and `actions/checkout`
-//! major. Both files belong to the repository, not to the crate: a packaged
-//! crate carries this test without them, and the tests then skip.
+//! every architecture in its matrix. The licence gate runs on the same
+//! events, so the trigger test holds both workflows to them. Every workflow
+//! under `.github/workflows/` also pins the same runner image and
+//! `actions/checkout` major. These files belong to the repository, not to the
+//! crate: a packaged crate carries this test without them, and the tests then
+//! skip.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,8 +20,11 @@ use std::process::Command;
 const VENDORED_TREES: [&str; 4] = [".loom", ".claude", ".codex", ".agents"];
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
+const LICENCE_WORKFLOW: &str = ".github/workflows/licence.yml";
 const WORKFLOWS: &str = ".github/workflows";
 const TOOLCHAIN: &str = "rust-toolchain.toml";
+
+const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 2] = [WORKFLOW, LICENCE_WORKFLOW];
 
 /// The runner images a workflow may pin, and the `actions/checkout` major it
 /// uses. `CONTRIBUTING.md` records the choice.
@@ -125,16 +131,128 @@ fn matrix_os(job: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The items of the block sequence under `os`, a line with nothing after its
+/// colon: the `- ` lines that follow, indented no less than it, up to the
+/// first line that is neither one nor blank or a comment.
+fn block_sequence<'a>(lines: &[&'a str], os: usize) -> Vec<&'a str> {
+    let depth = indent(lines[os]);
+    lines[os + 1..]
+        .iter()
+        .copied()
+        .take_while(|line| {
+            let text = line.trim();
+            text.is_empty()
+                || text.starts_with('#')
+                || (indent(line) >= depth && text.starts_with("- "))
+        })
+        .filter_map(|line| line.trim().strip_prefix("- "))
+        .collect()
+}
+
+/// Checks that a workflow pins its runner image and its `actions/checkout`
+/// major as `CONTRIBUTING.md` records, or names the first pin that drifts.
+fn check_pins(name: &str, contents: &str) -> Result<(), String> {
+    let lines: Vec<&str> = contents.lines().collect();
+    let mut pins = 0;
+    for (index, line) in lines.iter().enumerate() {
+        // A step's first key carries the list dash; later keys do not.
+        let line = line.trim();
+        let line = line.strip_prefix("- ").unwrap_or(line);
+        if let Some(runner) = line.strip_prefix("runs-on:") {
+            pins += 1;
+            let runner = runner.trim();
+            if !(RUNNER_IMAGES.contains(&runner) || runner == "${{ matrix.os }}") {
+                return Err(format!(
+                    "{name} runs on {runner}, not a pinned runner image"
+                ));
+            }
+        } else if let Some(matrix) = line.strip_prefix("os:") {
+            pins += 1;
+            // Inline, the images follow the colon; as a block sequence, the
+            // line is bare and they are the items below it.
+            let images: Vec<&str> = if matrix.trim().is_empty() {
+                block_sequence(&lines, index)
+            } else {
+                matrix
+                    .trim()
+                    .trim_matches(['[', ']'])
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|image| !image.is_empty())
+                    .collect()
+            };
+            for image in images {
+                if !RUNNER_IMAGES.contains(&image) {
+                    return Err(format!(
+                        "{name} puts {image} in its matrix, not a pinned runner image"
+                    ));
+                }
+            }
+        } else if let Some(major) = line.strip_prefix("uses: actions/checkout@") {
+            pins += 1;
+            let major = major.trim();
+            if major != CHECKOUT_MAJOR {
+                return Err(format!(
+                    "{name} checks out with actions/checkout@{major}, not @{CHECKOUT_MAJOR}"
+                ));
+            }
+        }
+    }
+    if pins == 0 {
+        return Err(format!(
+            "{name} pins neither a runner nor the checkout action"
+        ));
+    }
+    Ok(())
+}
+
+/// The same `matrix.os` over two images, as an inline list, a block sequence,
+/// and a block sequence indented level with its `os:` key, which YAML allows.
+fn matrix_forms(first: &str, last: &str) -> [String; 3] {
+    [
+        format!("        os: [{first}, {last}]"),
+        format!("        os:\n          - {first}\n          - {last}"),
+        format!("        os:\n        - {first}\n        - {last}"),
+    ]
+}
+
+/// A workflow whose one job runs on the given `matrix.os` entry.
+fn workflow_with_matrix(os: &str) -> String {
+    [
+        "jobs:",
+        "  test:",
+        "    runs-on: ${{ matrix.os }}",
+        "    strategy:",
+        "      matrix:",
+        os,
+        "    steps:",
+        "      - uses: actions/checkout@v7",
+        "",
+    ]
+    .join("\n")
+}
+
 #[test]
 fn runs_on_pull_requests_and_on_pushes_to_main() {
-    let Some(workflow) = repo_file(WORKFLOW) else {
-        return;
-    };
-    let lines: Vec<&str> = workflow.lines().collect();
-    let on = block(&lines, "on:");
-    assert!(has(&on, "pull_request:"), "no pull_request trigger");
-    let push = block(&on, "push:");
-    assert!(has(&push, "- main"), "pushes are not limited to main");
+    for path in ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN {
+        let Some(workflow) = repo_file(path) else {
+            return;
+        };
+        let lines: Vec<&str> = workflow.lines().collect();
+        let on = block(&lines, "on:");
+        assert!(has(&on, "pull_request:"), "{path}: no pull_request trigger");
+        assert!(
+            block(&on, "pull_request:")
+                .iter()
+                .all(|line| line.trim().is_empty()),
+            "{path}: the pull_request trigger is filtered"
+        );
+        let push = block(&on, "push:");
+        assert!(
+            has(&push, "- main"),
+            "{path}: pushes are not limited to main"
+        );
+    }
 }
 
 #[test]
@@ -233,40 +351,56 @@ fn workflows_pin_the_runner_and_the_checkout_action() {
     };
     assert!(!workflows.is_empty(), "no workflow under {WORKFLOWS}");
     for (name, contents) in &workflows {
-        let mut pins = 0;
-        for line in contents.lines().map(str::trim) {
-            // A step's first key carries the list dash; later keys do not.
-            let line = line.strip_prefix("- ").unwrap_or(line);
-            if let Some(runner) = line.strip_prefix("runs-on:") {
-                pins += 1;
-                let runner = runner.trim();
-                assert!(
-                    RUNNER_IMAGES.contains(&runner) || runner == "${{ matrix.os }}",
-                    "{name} runs on {runner}, not a pinned runner image"
-                );
-            } else if let Some(matrix) = line.strip_prefix("os:") {
-                pins += 1;
-                let matrix = matrix.trim().trim_matches(['[', ']']);
-                // A block-list matrix leaves `os:` empty; its items are not read.
-                for image in matrix.split(',').map(str::trim).filter(|i| !i.is_empty()) {
-                    assert!(
-                        RUNNER_IMAGES.contains(&image),
-                        "{name} puts {image} in its matrix, not a pinned runner image"
-                    );
-                }
-            } else if let Some(major) = line.strip_prefix("uses: actions/checkout@") {
-                pins += 1;
-                let major = major.trim();
-                assert_eq!(
-                    major, CHECKOUT_MAJOR,
-                    "{name} checks out with actions/checkout@{major}, not @{CHECKOUT_MAJOR}"
-                );
-            }
+        if let Err(drift) = check_pins(name, contents) {
+            panic!("{drift}");
         }
-        assert!(
-            pins > 0,
-            "{name} pins neither a runner nor the checkout action"
-        );
+    }
+}
+
+#[test]
+fn a_block_sequence_matrix_of_pinned_images_passes() {
+    for matrix in matrix_forms("ubuntu-24.04", "ubuntu-24.04-arm") {
+        assert_eq!(check_pins("ci.yml", &workflow_with_matrix(&matrix)), Ok(()));
+    }
+}
+
+#[test]
+fn a_drifted_block_sequence_matrix_fails_as_an_inline_one_does() {
+    for drifted in [
+        ["ubuntu-latest", "ubuntu-24.04-arm"],
+        ["ubuntu-24.04", "ubuntu-latest"],
+    ] {
+        for matrix in matrix_forms(drifted[0], drifted[1]) {
+            assert_eq!(
+                check_pins("ci.yml", &workflow_with_matrix(&matrix)),
+                Err(
+                    "ci.yml puts ubuntu-latest in its matrix, not a pinned runner image"
+                        .to_string()
+                ),
+                "{matrix:?}"
+            );
+        }
+    }
+}
+
+/// A merge queue runs a workflow's checks on the queue's candidate commit
+/// through the `merge_group` event. A workflow that gates pull requests but
+/// does not declare it never reports there, and a required check that never
+/// reports stalls the queue.
+#[test]
+fn workflows_that_gate_pull_requests_also_gate_merge_groups() {
+    let Some(workflows) = workflows() else {
+        return;
+    };
+    for (name, contents) in &workflows {
+        let lines: Vec<&str> = contents.lines().collect();
+        let on = block(&lines, "on:");
+        if has(&on, "pull_request:") {
+            assert!(
+                has(&on, "merge_group:"),
+                "{name} runs on pull requests but declares no merge_group trigger"
+            );
+        }
     }
 }
 

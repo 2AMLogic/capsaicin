@@ -1,0 +1,7 @@
+* RC low-pass step response: one time constant per 100 ns
+* SPDX-License-Identifier: MIT
+V1 in 0 PULSE(0 5 10n 1n 1n 100n 200n)
+R1 in out 10k
+C1 out 0 1n
+.tran 1n 500n
+.end
