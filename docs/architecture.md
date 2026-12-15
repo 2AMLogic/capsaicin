@@ -25,6 +25,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 | `capsaicin-netlist` | Lexer and parser for the SPICE subset; `.model` cards, binned model families and `.lib` sections | #13, #18 |
 | `capsaicin` | Flattened circuit and MNA assembly with a fixed pattern; the solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine | #12, #14, #15, #16, #20 |
 | `capsaicin-diff` | Raw-file reader and waveform comparator, with the CLI that gates every analysis | #11 |
+| `device-oracle` | Single-device oracle harness: reference tables of currents, conductances and capacitances from the pinned ngspice, and the comparison metric a model must meet | #19 |
 | `tools/oracle/` | The pinned ngspice oracle: the pin, and the script that provides it and prints what it resolved | #6 |
 | `capsaicin-corpus` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes | #9 |
 | `corpus/` | `manifest.toml` and the self-authored decks. The PDK model libraries are materialized outside the tree | #9 |
