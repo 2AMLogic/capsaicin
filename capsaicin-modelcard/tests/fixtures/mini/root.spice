@@ -1,0 +1,41 @@
+* capsaicin-modelcard test library: hand-written, in the shape of a PDK.
+* A corner is one .lib section; it sets the corner's parameters and pulls in
+* the devices. Sizes are in micrometres (.option scale in the corner files).
+.lib tt
+.param mc_switch = 0
+.include "corners/tt.spice"
+.include "devices/nmos.lib"
+.endl tt
+
+.lib tt_mm
+.param mc_switch = 1
+.include "corners/tt.spice"
+.include "devices/nmos.lib"
+.endl tt_mm
+
+.lib ff
+.param mc_switch = 0
+.include "corners/ff.spice"
+.include "devices/nmos.lib"
+.endl ff
+
+.lib broken
+.include "corners/broken.spice"
+.include "devices/nmos.lib"
+.endl broken
+
+.lib missing
+.include "corners/missing.spice"
+.endl missing
+
+.lib cycle
+.include "corners/cycle.spice"
+.endl cycle
+
+.lib wrongend
+.include "corners/wrongend.spice"
+.endl wrongend
+
+.lib bare
+.include "corners/bare.spice"
+.endl bare
