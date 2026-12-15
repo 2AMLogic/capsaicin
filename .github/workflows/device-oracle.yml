@@ -39,10 +39,10 @@ jobs:
       CAPSAICIN_ORACLE_CACHE: ${{ github.workspace }}/.oracle-cache
       CAPSAICIN_ORACLE_IT: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Cache the PDK install (ngspice build and model files)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .pdks
           key: pdks-${{ env.PDKS_COMMIT }}
@@ -94,12 +94,6 @@ jobs:
           gf180mcu pfet_03v3 -3.3
           DEVICES
           exit $status
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: device-oracle-tables
-          path: tables/
-          if-no-files-found: error
 
       - name: Run the integration tests against the oracle
         run: cargo test --release -p capsaicin-device-oracle --test oracle -- --test-threads=1

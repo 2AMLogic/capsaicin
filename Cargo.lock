@@ -9,3 +9,7 @@ version = "0.0.0"
 [[package]]
 name = "capsaicin-device-oracle"
 version = "0.0.0"
+
+[[package]]
+name = "capsaicin-diff"
+version = "0.0.0"
