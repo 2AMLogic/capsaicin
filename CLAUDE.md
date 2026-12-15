@@ -10,9 +10,10 @@ for the plan and [`CONTRIBUTING.md`](CONTRIBUTING.md) before writing code.
   opened only on a `Spec:` issue, by a session that writes a behavioural
   specification under `docs/specs/` and no engine code; every other
   session works from papers, documentation and those specs
-  (`CONTRIBUTING.md` §The spec route for copyleft sources). The table in
-  `CONTRIBUTING.md` is the rule; when a source is not in it, check its
-  licence and add the row in the same PR.
+  (`CONTRIBUTING.md` §The spec route for copyleft sources). The licence
+  table in `CONTRIBUTING.md` is the rule and `docs/sources.md` is the
+  register; when a source is not in it, check its licence and add the row
+  in the same PR.
 - **ngspice is the oracle.** Every device model and analysis is
   differentially tested against it, with the deck and tolerance committed.
   A disagreement is a bug here until shown otherwise.
