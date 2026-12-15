@@ -5,11 +5,10 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import bsim4_selectors  # noqa: E402
 
 TWO_BIN_CARD = """\
-
 * a two-bin nmos card written for this test
 .subckt dev_a d g s b
 m1 d g s b dev_a__model w=1 l=0.1

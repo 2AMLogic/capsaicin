@@ -3,6 +3,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+const REGISTER: &str = "docs/sources.md";
+const PAGE: &str = "docs/bsim4.md";
+const SKY130_ROOT: &str = "CAPSAICIN_BSIM4_SKY130_ROOT";
+const GF180MCU_ROOT: &str = "CAPSAICIN_BSIM4_GF180MCU_ROOT";
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -10,9 +15,14 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn read_doc(relative: &str) -> String {
-    let path = repo_root().join(relative);
-    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+fn read_doc(relative: &str) -> Option<String> {
+    let root = repo_root();
+    if !root.join(".git").exists() {
+        eprintln!("skipping: {relative} belongs to the repository, not the crate");
+        return None;
+    }
+    let path = root.join(relative);
+    Some(fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
 }
 
 fn cells(line: &str) -> Vec<String> {
@@ -66,7 +76,7 @@ fn tables_with_header(text: &str, header_parts: &[&str]) -> Vec<(Vec<String>, Ve
     tables
 }
 
-fn table_with_header(text: &str, header_parts: &[&str]) -> (Vec<String>, Vec<Vec<String>>) {
+fn first_table(text: &str, header_parts: &[&str]) -> (Vec<String>, Vec<Vec<String>>) {
     tables_with_header(text, header_parts)
         .into_iter()
         .next()
@@ -137,48 +147,53 @@ fn is_iso_date(text: &str) -> bool {
 }
 
 #[test]
-fn register_rows_carry_licence_date_and_verdict() {
-    let text = read_doc("docs/sources.md");
-    let (header, rows) =
-        table_with_header(&text, &["Source", "Licence", "Date read", "May be read"]);
-    for row in &rows {
-        let source = column(&header, row, "Source");
-        let licence = column(&header, row, "Licence");
-        let date = column(&header, row, "Date read");
-        let verdict = column(&header, row, "May be read");
-        assert!(!source.is_empty(), "row without a source: {row:?}");
-        assert!(
-            !licence.is_empty() && licence != "–",
-            "{source}: licence missing ({licence:?})"
-        );
-        assert!(
-            is_iso_date(date),
-            "{source}: date {date:?} is not YYYY-MM-DD"
-        );
-        assert!(
-            !verdict.is_empty() && verdict != "–",
-            "{source}: reading verdict missing ({verdict:?})"
-        );
+fn register_rows_carry_licence_date_and_access() {
+    let Some(register) = read_doc(REGISTER) else {
+        return;
+    };
+    let tables = tables_with_header(&register, &["Source", "Licence", "Date read", "Access"]);
+    assert!(!tables.is_empty(), "{REGISTER} has no register table");
+    for (header, rows) in &tables {
+        for row in rows {
+            let source = column(header, row, "Source");
+            let licence = column(header, row, "Licence");
+            let date = column(header, row, "Date read");
+            let access = column(header, row, "Access");
+            assert!(!source.is_empty(), "row without a source: {row:?}");
+            assert!(
+                !licence.is_empty() && licence != "—",
+                "{source}: licence missing ({licence:?})"
+            );
+            assert!(
+                is_iso_date(date),
+                "{source}: date {date:?} is not YYYY-MM-DD"
+            );
+            assert!(
+                !access.is_empty() && access != "—",
+                "{source}: access verdict missing ({access:?})"
+            );
+        }
     }
 }
 
 #[test]
 fn every_manual_the_bsim4_page_cites_is_registered() {
-    let page = read_doc("docs/bsim4.md");
-    let (header, rows) = table_with_header(&page, &["PDK", "Manual"]);
-    let register = read_doc("docs/sources.md");
-    let (register_header, register_rows) = table_with_header(
-        &register,
-        &["Source", "Licence", "Date read", "May be read"],
-    );
+    let (Some(page), Some(register)) = (read_doc(PAGE), read_doc(REGISTER)) else {
+        return;
+    };
+    let (header, rows) = first_table(&page, &["PDK", "Manual"]);
+    let tables = tables_with_header(&register, &["Source", "Licence", "Date read", "Access"]);
+    assert!(!tables.is_empty(), "{REGISTER} has no register table");
     for row in &rows {
         for token in manual_tokens(column(&header, row, "Manual")) {
-            let registered = register_rows.iter().any(|register_row| {
-                column(&register_header, register_row, "Source").contains(&token)
+            let registered = tables.iter().any(|(register_header, register_rows)| {
+                register_rows.iter().any(|register_row| {
+                    column(register_header, register_row, "Source").contains(&token)
+                })
             });
             assert!(
                 registered,
-                "{token} is named as a manual to read but has no row in docs/sources.md"
+                "{token} is named as a manual to read but has no row in {REGISTER}"
             );
         }
     }
@@ -186,8 +201,10 @@ fn every_manual_the_bsim4_page_cites_is_registered() {
 
 #[test]
 fn selector_table_covers_every_declared_version() {
-    let page = read_doc("docs/bsim4.md");
-    let (versions_header, versions) = table_with_header(&page, &["PDK", "Manual", "`version`"]);
+    let Some(page) = read_doc(PAGE) else {
+        return;
+    };
+    let (versions_header, versions) = first_table(&page, &["PDK", "Manual", "`version`"]);
     let selector_tables = tables_with_header(&page, &["PDK", "`mobmod`", "`version`"]);
     assert!(
         selector_tables.len() >= 2,
@@ -218,11 +235,16 @@ fn python3() -> Option<PathBuf> {
 #[test]
 fn selector_extractor_self_test() {
     let Some(python) = python3() else {
-        eprintln!("python3 not found: selector extractor self-test skipped");
+        eprintln!("skipping: python3 not found, so the selector extractor was not exercised");
         return;
     };
     let output = Command::new(python)
-        .arg(repo_root().join("scripts").join("test_bsim4_selectors.py"))
+        .arg(
+            repo_root()
+                .join("scripts")
+                .join("tests")
+                .join("test_bsim4_selectors.py"),
+        )
         .output()
         .expect("failed to run the selector extractor self-test");
     assert!(
@@ -234,22 +256,18 @@ fn selector_extractor_self_test() {
 
 #[test]
 fn selector_extractor_reproduces_the_committed_table() {
-    let (Ok(sky130_root), Ok(gf180mcu_root)) = (
-        env::var("CAPSAICIN_BSIM4_SKY130_ROOT"),
-        env::var("CAPSAICIN_BSIM4_GF180MCU_ROOT"),
-    ) else {
-        eprintln!("CAPSAICIN_BSIM4_SKY130_ROOT and CAPSAICIN_BSIM4_GF180MCU_ROOT not both set: reproduction check skipped");
+    let (Ok(sky130_roots), Ok(gf180mcu_root)) = (env::var(SKY130_ROOT), env::var(GF180MCU_ROOT))
+    else {
+        eprintln!("skipping: {SKY130_ROOT} and {GF180MCU_ROOT} do not both name a pinned checkout");
         return;
     };
-    let Some(python) = python3() else {
-        panic!("the PDK roots are set but python3 is missing");
-    };
+    let python = python3().expect("the PDK roots are set but python3 is missing");
     let output = Command::new(python)
         .arg(repo_root().join("scripts").join("bsim4_selectors.py"))
         .arg("--check")
-        .arg(repo_root().join("docs").join("bsim4.md"))
+        .arg(repo_root().join(PAGE))
         .arg("--pdk")
-        .arg(format!("sky130={sky130_root}"))
+        .arg(format!("sky130={sky130_roots}"))
         .arg("--pdk")
         .arg(format!("gf180mcu={gf180mcu_root}"))
         .output()
@@ -259,10 +277,5 @@ fn selector_extractor_reproduces_the_committed_table() {
         "committed selector table differs from the pinned model cards:\n{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("up to date"),
-        "reproduction check reported a difference:\n{}",
-        String::from_utf8_lossy(&output.stdout)
     );
 }

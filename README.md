@@ -8,7 +8,8 @@ many cores.
 
 **Status: nothing runs yet.** This repository holds the plan and the rules.
 The first milestones are below; no performance claim is made until one is
-measured and committed with its method.
+measured and committed with its method, which
+[`docs/benchmarks.md`](docs/benchmarks.md) sets.
 
 ## Why another simulator
 
@@ -61,11 +62,31 @@ the reference is a bug here until shown otherwise.
 
 ## Prior art
 
-Projects worth studying, with the licence boundary in
-[`CONTRIBUTING.md`](CONTRIBUTING.md): ngspice, Xyce, VACASK and OpenVAF,
+Projects worth studying, under the licence boundary in
+[`CONTRIBUTING.md`](CONTRIBUTING.md) and recorded in
+[`docs/sources.md`](docs/sources.md): ngspice, Xyce, VACASK and OpenVAF,
 EEspice, and the Rust engines zams, electronsim and sindr. Solver
 literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 
+## Documentation
+
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): the licence boundary, the spec
+  route, and the rules for dependencies, claims and tests.
+- [`docs/architecture.md`](docs/architecture.md): the crate layout and the
+  data-flow from netlist to results.
+- [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
+  performance number follows, and the results table.
+- [`docs/sources.md`](docs/sources.md): the register of external sources,
+  their licences and what may be opened.
+- [`docs/bsim4.md`](docs/bsim4.md): which BSIM4 the sky130 and gf180mcu
+  cards declare, the selectors they set, and what the oracle does with them.
+- [`docs/licence-gate.md`](docs/licence-gate.md): the CI checks behind the
+  licence boundary, and how to add a dependency.
+- [`docs/specs/`](docs/specs/README.md): behavioural specifications written
+  under the spec route.
+
 ## Licence
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE). Third-party crates, once there are any, are
+listed with their licence texts in
+[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
