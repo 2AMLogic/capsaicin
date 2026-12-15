@@ -211,13 +211,17 @@ because they need ngspice and an installed PDK root.
 
 | | |
 |---|---|
-| ngspice | 47, built by `2AMLogic/pdks` `bootstrap.sh` from the upstream release tarball |
+| ngspice | 47, built from the upstream release tarball by the pinned oracle, `tools/oracle/ngspice`, pinned by `tools/oracle/ngspice.lock` |
 | sky130 | open_pdks `sky130A`, commit `f6eeac7`, SkyWater `sky130_fd_pr` `403964dc`, Apache-2.0 |
 | gf180mcu | `gf180mcu_fd_pr` commit `b6866b82`, Apache-2.0 |
 
-The pins are `2AMLogic/pdks`' (`pdks/<pdk>/upstream.lock`, read on
-2026-12-15); every table records the fingerprint of the files it used, so
-a moved pin is visible in the header.
+That is the build the device-oracle job generates the tables with. The
+same job installs the PDK model files with `2AMLogic/pdks`' `bootstrap.sh`,
+which builds an ngspice of its own from the same lock and with the same
+configure options; the job does not run that one, so it is not what these
+tables were checked against. The PDK pins are `2AMLogic/pdks`'
+(`pdks/<pdk>/upstream.lock`, read on 2026-12-15); every table records the
+fingerprint of the files it used, so a moved pin is visible in the header.
 
 ## What a table does not cover
 
