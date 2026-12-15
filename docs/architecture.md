@@ -17,7 +17,7 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)), the sparse LU behind the solver trait ([`solver.md`](solver.md)) and the measurement harness behind [`verilog-a.md`](verilog-a.md); the netlist and the analyses are still planned. |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)), the sparse LU behind the solver trait ([`solver.md`](solver.md)), the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`) and the measurement harness behind [`verilog-a.md`](verilog-a.md); the netlist and the analyses are still planned. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
 | `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went ([`profile.md`](profile.md)) |
@@ -116,6 +116,8 @@ per signal against committed tolerances, and the deck comes from the corpus
   stamp table.
 - [`benchmarks.md`](benchmarks.md): the rules every published performance
   number follows.
+- [`monte-carlo.md`](monte-carlo.md): how the open PDKs express Monte Carlo
+  variation, the counter-based sampling behind it and its acceptance test.
 - [`sources.md`](sources.md): the register of external sources.
 - [`bsim4.md`](bsim4.md): which BSIM4 the sky130 and gf180mcu cards declare,
   the selectors they set, and what the oracle does with them.
