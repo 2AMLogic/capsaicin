@@ -1,0 +1,39 @@
+# Changelog
+
+The changes a release carries, written for the reader of that release: what
+changed, and why it matters. The format is set out in
+[`CONTRIBUTING.md`](CONTRIBUTING.md#releases-and-the-changelog).
+
+## Unreleased
+
+### Added
+
+- The `capsaicin` crate and the Cargo workspace it sits in (#2).
+- `capsaicin-diff`, which reads ngspice's raw files and compares waveforms
+  against tolerances; the tests against ngspice are made with it (#41).
+- `capsaicin-profile`, which runs a deck under the pinned ngspice oracle and
+  reports where the wall time went (#58).
+- The pinned ngspice oracle under `tools/oracle`, built from its pin file: the
+  same build in CI and on every machine (#43).
+- CI on every pull request: `cargo fmt`, `cargo clippy` and `cargo test` on
+  x86-64 and arm64 (#34).
+- The licence gate on every pull request: the cargo-deny allowlist, the
+  copyleft-notice scan and the generated third-party licence list (#40).
+- The spec route for learning from copyleft sources, with the CI gate that
+  keeps its pull requests inside `docs/specs/` (#29, #32).
+- The project rules in `AGENTS.md`, held equal to the copy in `CLAUDE.md` by a
+  CI check (#45).
+- The architecture note, the benchmark rules and the sources register (#33),
+  the sweep job model (#37), the Verilog-A route study (#35) and the OSDI
+  interface's licence status (#38).
+- A release workflow: a version tag runs every CI gate and the licence gate
+  before `cargo publish`, which waits on the `release` environment.
+
+### Fixed
+
+- The licence gate runs on pull requests and on pushes to `main` only, so a
+  branch with a pull request no longer runs it twice (#57).
+- The OSDI licence page no longer fails the copyleft-notice scan: it records
+  another project's licence, as a register entry does (#49).
+- The sources register names the licence read from each source's own licence
+  file at a pinned revision, in place of a group licence (#53).
