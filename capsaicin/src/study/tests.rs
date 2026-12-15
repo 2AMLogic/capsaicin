@@ -192,5 +192,6 @@ fn measure_reports_a_finite_positive_cost_per_evaluation() {
     );
     assert!(t.min_ns.is_finite() && t.min_ns > 0.0, "{t:?}");
     assert!(t.median_ns >= t.min_ns, "{t:?}");
+    assert!(t.max_ns >= t.median_ns, "{t:?}");
     assert!(hits > 1);
 }

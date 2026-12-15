@@ -19,13 +19,17 @@ fn main() {
     );
     println!();
     println!(
-        "{:<26} {:<19} {:>9} {:>9}",
-        "model", "form", "min ns", "median ns"
+        "{:<26} {:<19} {:>9} {:>9} {:>9}",
+        "model", "form", "min ns", "median ns", "max ns"
     );
     for row in driver::run(INSTANCES, Duration::from_millis(20)) {
         println!(
-            "{:<26} {:<19} {:>9.3} {:>9.3}",
-            row.model, row.mode, row.timing.min_ns, row.timing.median_ns
+            "{:<26} {:<19} {:>9.3} {:>9.3} {:>9.3}",
+            row.model,
+            row.mode,
+            row.timing.min_ns,
+            row.timing.median_ns,
+            row.timing.max_ns
         );
     }
 }

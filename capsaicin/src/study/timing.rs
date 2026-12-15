@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-/// Timed rounds per form; the minimum and the median are reported.
+/// Timed rounds per form; the minimum, median and maximum are reported.
 pub const ROUNDS: usize = 15;
 
 /// Cost per instance evaluation in nanoseconds.
@@ -12,6 +12,8 @@ pub struct Timing {
     pub min_ns: f64,
     /// The median round.
     pub median_ns: f64,
+    /// The slowest round: the spread a loaded host adds.
+    pub max_ns: f64,
 }
 
 /// Times `body` over `evals` instance evaluations per call. The number of
@@ -41,5 +43,6 @@ pub fn measure<F: FnMut()>(mut body: F, evals: usize, round: Duration) -> Timing
     Timing {
         min_ns: per_eval[0],
         median_ns: per_eval[ROUNDS / 2],
+        max_ns: per_eval[ROUNDS - 1],
     }
 }
