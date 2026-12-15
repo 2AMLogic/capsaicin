@@ -235,12 +235,20 @@ fn main() {
     let mut dir = None;
     let mut batch = None;
     let mut repeats = 9usize;
+    let mut only = String::from("all");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dir" => dir = Some(std::path::PathBuf::from(args.next().expect("--dir path"))),
             "--batch" => batch = Some(std::path::PathBuf::from(args.next().expect("--batch path"))),
             "--repeats" => repeats = args.next().expect("--repeats n").parse().expect("repeats"),
+            "--only" => {
+                only = args.next().expect("--only left-looking|faer|all");
+                assert!(
+                    matches!(only.as_str(), "left-looking" | "faer" | "all"),
+                    "--only left-looking|faer|all"
+                );
+            }
             "--bench" => {}
             other => panic!("unknown argument {other}"),
         }
@@ -254,18 +262,22 @@ fn main() {
     );
     println!("| matrix | n | nnz | solver | analyze | factor | refactor | solve | relative residual | pivot growth |");
     println!("|---|---:|---:|---|---:|---:|---:|---:|---:|---:|");
-    for matrix in &matrices {
-        run::<LeftLooking>(
-            matrix,
-            repeats,
-            "left-looking",
-            |numeric: &capsaicin::solver::left_looking::Numeric| {
-                format!("{:.2}", numeric.quality().pivot_growth())
-            },
-        );
+    if only != "faer" {
+        for matrix in &matrices {
+            run::<LeftLooking>(
+                matrix,
+                repeats,
+                "left-looking",
+                |numeric: &capsaicin::solver::left_looking::Numeric| {
+                    format!("{:.2}", numeric.quality().pivot_growth())
+                },
+            );
+        }
     }
-    for matrix in &matrices {
-        run::<FaerLu>(matrix, repeats, "faer", |_| "n/a".to_string());
+    if only != "left-looking" {
+        for matrix in &matrices {
+            run::<FaerLu>(matrix, repeats, "faer", |_| "n/a".to_string());
+        }
     }
 
     if let Some(batch_dir) = batch {

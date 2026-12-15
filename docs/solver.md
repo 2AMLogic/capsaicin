@@ -97,7 +97,7 @@ minimum in parentheses, on one thread, and carries the eight fields of
    the timed regions. The right-hand side is the same deterministic vector
    for both solvers.
 7. **Repetitions.** Seven runs per phase for the matrices up to 105,676
-   rows and for the batch, five for the two larger ones; the median and the
+   rows and for the batch, three for the two larger ones; the median and the
    minimum are reported.
 8. **Date.** 2026-12-15.
 
@@ -111,8 +111,9 @@ minimum in parentheses, on one thread, and carries the eight fields of
 | `ASIC_320ks` | `Sandia` | 321,671 | 1,827,807 | Circuit simulation problem |
 | `oscil_dcop_01` to `oscil_dcop_53` | `Sandia` | 430 | 1,544 | A circuit simulation problem sequence: 53 value sets with one pattern, the batch case |
 
-The entry counts are those the Matrix Market files hold; the collection's
-pages list some of them differently because they do not count explicit zeros.
+The entry counts are those the Matrix Market files hold, which is what the
+benchmark reads; the collection's index lists fewer for some of them
+(99,147 for `memplus`, 1,316,085 for `ASIC_320ks`).
 
 ## Results
 
@@ -120,29 +121,60 @@ Times in milliseconds, median (minimum). The relative residual is
 `‖b − A x‖∞ / (‖A‖∞ ‖x‖∞ + ‖b‖∞)`. Pivot growth is reported for the
 in-house solver only.
 
-RESULTS_TABLE
+| Matrix | Solver | `analyze` | `factor` | `refactor` | `solve` | Relative residual | Pivot growth |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `fpga_dcop_06` | left-looking | 0.879 (0.851) | 0.235 (0.226) | 0.059 (0.058) | 0.014 (0.014) | 4.8e-18 | 1.35 |
+| `fpga_dcop_06` | `faer` | 0.810 (0.781) | 0.366 (0.331) | 0.313 (0.281) | 0.011 (0.010) | 6.4e-18 | — |
+| `memplus` | left-looking | 111.0 (108.8) | 10.5 (10.1) | 3.29 (3.21) | 0.283 (0.261) | 1.2e-17 | 5.60 |
+| `memplus` | `faer` | 40.9 (39.4) | 822.7 (813.4) | 765.7 (757.0) | 12.08 (11.99) | 2.0e-17 | — |
+| `bcircuit` | left-looking | 283.1 (281.0) | 369.7 (367.7) | 128.5 (125.0) | 3.58 (3.43) | 8.0e-19 | 1.00 |
+| `bcircuit` | `faer` | 53.2 (52.3) | 80.4 (77.8) | 67.3 (65.5) | 1.85 (1.74) | 1.3e-18 | — |
+| `hcircuit` | left-looking | 159.2 (157.6) | 41.0 (40.4) | 12.1 (11.9) | 2.03 (1.96) | 3.0e-18 | 11.31 |
+| `hcircuit` | `faer` | 55.0 (53.8) | 269.6 (258.3) | 230.5 (226.1) | 12.49 (11.02) | 1.0e-18 | — |
+| `scircuit` | left-looking | 904.7 (902.0) | 6789 (6706) | 2621 (2594) | 18.65 (16.56) | 2.9e-18 | 0.93 |
+| `scircuit` | `faer` | 210.9 (210.5) | 243.2 (232.4) | 184.6 (181.7) | 17.19 (16.01) | 2.5e-18 | — |
+| `ASIC_320ks` | left-looking | 17876 (16426) | 24430 (24216) | 12173 (11984) | 37.29 (37.21) | 1.3e-32 | 1.00 |
+| `ASIC_320ks` | `faer` | 387.2 (380.5) | 80081 (77284) | 82312 (79428) | 331.9 (331.9) | 9.2e-33 | — |
 
 The batch: 53 value sets that share the 430-row pattern of the oscillator.
 
-BATCH_TABLE
+| Solver | `factor_batch` | `refactor_batch` | `solve_batch` | Worst relative residual |
+|---|---:|---:|---:|---:|
+| left-looking | 7.60 (7.24) | 1.84 (1.78) | 0.33 (0.32) | 9.4e-19 |
+| `faer` | 5.14 (5.10) | 4.16 (4.04) | 0.21 (0.20) | 1.0e-18 |
 
 ## Decision
 
-On these matrices the in-house left-looking LU is the solver behind the
-trait for the per-iteration work, `refactor` and `solve`, and `faer` stays as
-the comparison it was measured against. The decision rests on the columns
-that repeat inside a Newton loop and was taken on the matrices where the
-two are comparable; it names the exceptions:
+The decision rests on the columns that repeat inside a Newton loop,
+`refactor` and `solve`, and it names every exception:
 
-- `refactor`: DECISION_REFACTOR
-- `solve`: DECISION_SOLVE
-- `analyze`: `faer`'s COLAMD is faster on every matrix, by 1.5 to 3 times
-  on the smaller ones and by far more on the two largest, where the plain
+- `refactor`: the in-house solver takes less time on `fpga_dcop_06` (5
+  times), `memplus` (230 times), `hcircuit` (19 times), `ASIC_320ks` (6.8
+  times) and the oscillator batch (2.3 times); `faer` takes less on
+  `bcircuit` (1.9 times) and `scircuit` (14 times).
+- `solve`: the in-house solver on `memplus` (43 times), `hcircuit` (6 times)
+  and `ASIC_320ks` (8.9 times); `faer` on `fpga_dcop_06` (1.3 times),
+  `bcircuit` (1.9 times) and the batch (1.6 times); the same on `scircuit`.
+- `factor` (the first factorization with fresh pivots): the in-house solver
+  is ahead on `fpga_dcop_06`, `memplus` and `ASIC_320ks`, `faer` on
+  `bcircuit`, `hcircuit` and `scircuit`, where the depth-first search that
+  finds each column's pattern, done once per `factor`, dominates.
+- `analyze`: `faer`'s COLAMD is faster on every matrix, by 1.5 to 3 times on
+  the smaller ones and by far more on the two largest, where the plain
   minimum-degree ordering over an explicit elimination graph takes 0.9 s on
-  `scircuit` and 17 s on `ASIC_320ks`. Analysis runs once per pattern, so
+  `scircuit` and 18 s on `ASIC_320ks`. Analysis runs once per pattern, so
   this matters for a job of one variant and not for a sweep of thousands,
   and it is the first thing to replace.
-- `factor` (the first factorization with fresh pivots): DECISION_FACTOR
+
+Neither solver wins every matrix: `bcircuit` and `scircuit` go to `faer` by
+a wide margin, `memplus`, `hcircuit` and `ASIC_320ks` to the in-house solver
+by a wider one. The in-house left-looking LU is the solver behind the trait
+by default because it takes the per-iteration path on four of the six
+matrices and on the batch, because it keeps its pivots and reports their
+growth, and because it is the one this project can change. `faer` stays
+behind the same trait as the alternative a caller can pick per pattern and
+as the reference the next changes to the in-house solver are measured
+against.
 
 Both solvers pass the same tests against dense LU, on random matrices whose
 magnitudes span fourteen decades, and the counting allocator in
@@ -210,9 +242,14 @@ cd ../..
 cargo bench --bench solver -- \
   --dir matrices --batch matrices/oscil --repeats 7
 cargo bench --bench solver -- \
-  --dir matrices-large --repeats 5
+  --dir matrices-large --repeats 3 --only left-looking
+cargo bench --bench solver -- \
+  --dir matrices-large --repeats 3 --only faer
 ```
 
 `matrices-large` holds the last two matrices; the first command times the
 other four and the batch. The benchmark prints the tables above, in the
-order of the matrix names.
+order of the matrix names. `--only` runs one solver, which is how the two
+larger matrices were timed: the in-house solver takes half a minute per
+phase and `faer` several minutes on `ASIC_320ks`, so one process per solver
+kept each run inside its timeout.
