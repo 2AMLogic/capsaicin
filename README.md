@@ -68,6 +68,13 @@ on every machine. The comparison is made by
 files and exits non-zero when a signal leaves its tolerance; it gates every
 analysis added from here on.
 
+## Deck corpus
+
+[`corpus/`](corpus/README.md) holds the decks those checks run on: a pinned
+manifest of self-authored microbenchmarks on ngspice's built-in models and on
+the sky130, gf180mcu and IHP SG13G2 libraries, fetched at fixed revisions,
+with the tool that materializes them and runs them under the oracle.
+
 ## Prior art
 
 Projects worth studying, under the licence boundary in
@@ -93,6 +100,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   decide on.
 - [`docs/sources.md`](docs/sources.md): the register of external sources,
   their licences and what may be opened.
+- [`docs/bsim4.md`](docs/bsim4.md): which BSIM4 the sky130 and gf180mcu
+  cards declare, the selectors they set, and what the oracle does with
+  them.
 - [`docs/licence-gate.md`](docs/licence-gate.md): the CI checks behind the
   licence boundary, and how to add a dependency.
 - [`docs/specs/`](docs/specs/README.md): behavioural specifications written

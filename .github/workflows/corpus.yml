@@ -1,0 +1,108 @@
+# Deck corpus under the pinned oracle: the manifest validates, every pinned
+# source materializes and verifies, and every CI-gate deck runs to completion
+# and still counts the devices and nodes the manifest records. See
+# corpus/README.md.
+#
+# The oracle is built the way oracle.yml builds it, from the same cache, so a
+# run that follows a green Oracle run finds it already built.
+#
+# capsaicin/tests/ci_workflow.rs pins the runner image and the checkout major
+# every workflow shares; rust-toolchain.toml names the compiler.
+
+name: Corpus
+
+on:
+  pull_request:
+    paths:
+      - corpus/**
+      - capsaicin-corpus/**
+      - tools/oracle/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/corpus.yml
+  push:
+    branches:
+      - main
+    paths:
+      - corpus/**
+      - capsaicin-corpus/**
+      - tools/oracle/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/corpus.yml
+  workflow_dispatch:
+
+# A newer run supersedes the one before it, except on main, where every commit
+# keeps its own result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  oracle-gate:
+    name: decks under the oracle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain named by rust-toolchain.toml
+        run: rustup toolchain install
+
+      # The corpus home lives outside the checkout. `runner.temp` is not
+      # available to a workflow or job `env`, so it is exported from a step.
+      - name: Place the corpus home outside the checkout
+        run: echo "CAPSAICIN_CORPUS_HOME=$RUNNER_TEMP/capsaicin-corpus" >> "$GITHUB_ENV"
+
+      - name: Install what the oracle build and the fetch need
+        # The ubuntu-24.04 images ship bison, flex, git and curl; this runs
+        # only if one of them is ever dropped.
+        run: |
+          if ! command -v bison >/dev/null || ! command -v flex >/dev/null \
+            || ! command -v git >/dev/null || ! command -v curl >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq bison flex git curl
+          fi
+
+      # The same path and key as oracle.yml, so this job reuses the oracle
+      # that job built; on a miss it builds once here.
+      - name: Restore the cached oracle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/capsaicin/oracle
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}
+
+      - name: Provide the pinned oracle
+        # Builds on a cache miss; a no-op check otherwise.
+        run: tools/oracle/ngspice --version
+
+      - name: Validate the manifest
+        run: cargo run -q -p capsaicin-corpus -- validate --home "$CAPSAICIN_CORPUS_HOME"
+
+      - name: Materialize and verify the sources
+        run: |
+          cargo run -q -p capsaicin-corpus -- fetch --home "$CAPSAICIN_CORPUS_HOME"
+          cargo run -q -p capsaicin-corpus -- verify --home "$CAPSAICIN_CORPUS_HOME"
+
+      - name: Run every CI-gate deck
+        run: cargo run -q -p capsaicin-corpus -- run --ci --home "$CAPSAICIN_CORPUS_HOME" --ngspice tools/oracle/ngspice --json corpus-report.json
+
+      - name: Recheck sizes against the manifest
+        run: cargo run -q -p capsaicin-corpus -- size --ci --check --home "$CAPSAICIN_CORPUS_HOME" --ngspice tools/oracle/ngspice
+
+      - name: Upload the run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-report-${{ matrix.os }}
+          path: corpus-report.json
+          if-no-files-found: warn

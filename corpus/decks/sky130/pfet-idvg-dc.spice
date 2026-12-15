@@ -1,0 +1,10 @@
+* sky130 1.8 V pFET: drain current against Vgs at Vsd = 1.8 V, long and short channel
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
+Vg g 0 1.8
+Vd d 0 1.8
+Vs s 0 1.8
+X1 d g s 0 sky130_fd_pr__pfet_01v8 w=1.0 l=0.15
+X2 d g s 0 sky130_fd_pr__pfet_01v8 w=1.0 l=1.0
+.dc Vg 0 1.8 0.01
+.end

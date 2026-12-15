@@ -16,7 +16,7 @@ What exists:
 |---|---|
 | `Cargo.toml` | The workspace, with one member: `capsaicin`. |
 | `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)), and the Verilog-A route study's measurement harness (`src/study/`). |
-| `docs/` | This document, `benchmarks.md`, `mna.md`, `sources.md` and the specifications under `specs/`. |
+| `docs/` | This document, `benchmarks.md`, `mna.md`, `sources.md`, `bsim4.md` and the specifications under `specs/`. |
 
 Planned, in the order the issues build them. Where an issue does not name
 a crate, the stage is listed under `capsaicin` as its default home.
@@ -27,7 +27,8 @@ a crate, the stage is listed under `capsaicin` as its default home.
 | `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #15, #16, #20 |
 | `capsaicin-diff` | Raw-file reader and waveform comparator, with the CLI that gates every analysis | #11 |
 | `tools/oracle/` | The pinned ngspice oracle: the pin, and the script that provides it and prints what it resolved | #6 |
-| `corpus/` | `manifest.toml` and the fetch script. Decks are materialized outside the tree | #9 |
+| `capsaicin-corpus` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes | #9 |
+| `corpus/` | `manifest.toml` and the self-authored decks. The PDK model libraries are materialized outside the tree | #9 |
 | undecided | Compiled Verilog-A models, by the route the study selects | #24, #27 |
 
 The phase-timing harness (#10) and the single-device oracle harness (#19)

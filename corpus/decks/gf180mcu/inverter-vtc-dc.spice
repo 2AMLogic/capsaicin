@@ -1,0 +1,11 @@
+* gf180mcu 3.3 V inverter: DC transfer characteristic and operating point
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+Vdd vdd 0 3.3
+Vin in 0 1.65
+Mp out in vdd vdd pfet_03v3 w=3.0u l=0.30u
+Mn out in 0 0 nfet_03v3 w=1.5u l=0.30u
+.dc Vin 0 3.3 0.02
+.op
+.end

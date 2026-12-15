@@ -1,0 +1,10 @@
+* sky130 inverter with LVT nFET and HVT pFET: VTC against the standard pair
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
+Vdd vdd 0 1.8
+Vin in 0 0.9
+Xp out in vdd vdd sky130_fd_pr__pfet_01v8_hvt w=1.0 l=0.15
+Xn out in 0 0 sky130_fd_pr__nfet_01v8_lvt w=0.65 l=0.15
+.dc Vin 0 1.8 0.01
+.op
+.end
