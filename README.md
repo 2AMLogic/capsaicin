@@ -7,10 +7,12 @@ of corner and Monte Carlo variants of one circuit, on wide-vector CPUs with
 many cores.
 
 **Status: nothing simulates yet.** This repository holds the plan and the
-rules, and one tool: `capsaicin-diff`, the raw-file reader and waveform
-comparator the tests against ngspice are made with. The first milestones
-are below; no performance claim is made until one is measured and committed
-with its method, which [`docs/benchmarks.md`](docs/benchmarks.md) sets.
+rules, and two tools: `capsaicin-diff`, the raw-file reader and waveform
+comparator the tests against ngspice are made with, and
+`capsaicin-device-oracle`, which produces the reference tables a device
+model must meet. The first milestones are below; no performance claim is
+made until one is measured and committed with its method, which
+[`docs/benchmarks.md`](docs/benchmarks.md) sets.
 
 ## Why another simulator
 
@@ -94,6 +96,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/monte-carlo.md`](docs/monte-carlo.md): how the open PDKs express
   Monte Carlo variation, the counter-based sampling behind it and its
   acceptance test.
+- [`docs/models.md`](docs/models.md): the single-device reference tables,
+  how the oracle harness produces them, and the metric and tolerances a
+  device model must meet.
 - [`docs/verilog-a.md`](docs/verilog-a.md): the Verilog-A route study, with
   the measurement behind its recommendation.
 - [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI
