@@ -13,7 +13,7 @@ What exists:
 
 | Path | Contents |
 |---|---|
-| `Cargo.toml` | The workspace, with one member: `capsaicin`. |
+| `Cargo.toml` | The workspace, whose members are the crates below. |
 | `capsaicin/` | The `capsaicin` library crate. It reserves the name and contains no functionality. |
 | `capsaicin-bench/` | The reference side of the sweep benchmark (`docs/benchmarks.md`): the job file, the derived decks, the two reference arrangements and the JSON report, with the benchmark decks under `benchmarks/`. |
 | `docs/` | This document, `benchmarks.md`, `sources.md` and the specifications under `specs/`. |

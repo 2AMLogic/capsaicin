@@ -293,7 +293,7 @@ pub fn agreement(a: &Outcome, b: &Outcome) -> Agreement {
         agree: true,
     };
     for left in &a.variants {
-        let Some(right) = b.variants.get(left.id) else {
+        let Some(right) = b.variants.iter().find(|right| right.id == left.id) else {
             continue;
         };
         let (Some(x), Some(y)) = (&left.values, &right.values) else {

@@ -189,35 +189,64 @@ physical core was not alone and is not published.
 
 ### Reference baseline of the sweep benchmark
 
-Measured 2026-12-15 under the protocol above, on the two circuits and the two
-jobs. Every variant produced its figures of merit in every measurement, and
-the two arrangements printed the same figures of merit for every variant of
-every row pair: the largest relative difference between them is 0. The
+Measured 2026-12-15 on the two circuits and the two jobs, with the
+deviations from the protocol listed below. Every variant produced its figures
+of merit in every measurement. The two arrangements' figures of merit were
+compared off-report, because no report carries an `agreement` block (see the
+deviations): the `values` arrays of each row pair, compared variant by
+variant, differ by at most 0 relative, with no variant outside `1e-9`, over
+all 4 × (45 or 1,000) variants, and no two variants of a job are alike. The
 reports, one per row, are committed under
 `capsaicin-bench/benchmarks/baseline/sky130/`.
+
+**Deviations from the protocol.** The baseline predates the runner's
+`--arrangement both` measurement and does not satisfy fairness rules 1, 2 and
+6 as written:
+
+- Each of the eight reports is a separate single-arrangement invocation on a
+  separate host of the same model, so a row pair was not measured on one host
+  in one session (rule 1). The reports show the same CPU model, core counts and
+  kernel on every host and a memory size within 20 KiB; the oracle is built
+  from one pin, but its configure options are not in the reports (see
+  Versions), and each host's oracle binary has its own digest.
+- The runner compares arrangements only when both run in one invocation, so
+  every report's `agreement` is `null` and the exit-4 check did not run
+  (rule 2). The off-report comparison above stands in for it.
+- A ratio is therefore between measurements on different hosts of one model,
+  not on one host (rule 6). The ratios below are indicative at that grain; a
+  ratio that is to be published as a result is re-measured with
+  `--arrangement both` on one host, which also fills `agreement`.
 
 - **Circuits**: `inverter.sp` (2 BSIM4 devices, 12 equations, `.tran 10p 8n`)
   and `inverter-chain.sp` (66 BSIM4 devices, 236 equations, `.tran 20p 40n`),
   on the sky130A library the pin names; the SHA-256 of its entry file
   `sky130.lib.spice` is `17c208a699228f5acb87bf59c09c22a4c4d3937b6766b4957737d34e8e075f64`.
 - **Hardware**: one host per measurement, used by nothing else: Intel Xeon
-  Platinum 8488C, 8 physical cores and 16 logical CPUs, 64.8 GB of memory,
+  Platinum 8488C, 8 physical cores and 16 logical CPUs, 61.8 GiB of memory,
   Linux 7.0.0-1021-aws. No clock or governor setting was fixed. The
-  one-minute load average was 2.1 to 4.4 when a measurement started, which is
+  one-minute load average was 1.3 to 4.4 when a measurement started, which is
   what the host's own setup leaves behind, and 6.1 to 6.7 when the
   eight-process arrangement ended, which is the eight processes themselves;
   the loop arrangement ended at 1.0.
 - **Threads**: eight for `processes`, one process per physical core; one for
   `loop`. The oracle is built without OpenMP, so each of its processes is one
   thread.
-- **Versions**: the pinned ngspice of `tools/oracle/`, built from the pin on
-  each host with the configure options `tools/oracle/ngspice.lock` names, so
-  the source is one and each host's binary has its own digest; capsaicin-bench
-  in release mode, from the commit that holds these reports.
-- **Command**: `scripts/sweep-baseline.sh --deck <deck> --job <job>
-  --arrangement <name> --repeats <n> --output <report>` from a clean checkout
-  of that commit, with `SKY130_A` unset so that the script fetched and checked
-  the pinned library itself.
+- **Versions**: the pinned ngspice of `tools/oracle/`, built on each host from
+  the pin with the configure options `tools/oracle/ngspice.lock` names, so the
+  source is one and each host's binary has its own digest; capsaicin-bench in
+  release mode, from the commit that holds these reports. The reports record
+  the oracle's binary and its digest but not the pin or the configure options
+  (`versions.pin` and `versions.configure` are `null`): their invocations
+  named the built binary with `--ngspice` rather than the `tools/oracle/ngspice`
+  wrapper that reports them. A run of the script as committed records both.
+- **Command**: the recorded `command.argv` of each report, which has the form
+  `capsaicin-bench --deck <deck> --job <job> --arrangement <name> --repeats <n>
+  --ngspice <built oracle binary> --output <report>`, run on a host where the
+  script had fetched and checked the pinned library. The committed
+  `scripts/sweep-baseline.sh --deck <deck> --job <job> --arrangement <name>
+  --repeats <n> --output <report>` runs the same measurement through the
+  wrapper, with `SKY130_A` unset so that it fetches and checks the pinned
+  library itself.
 - **Timed region**: process start to exit, start-up, library reading,
   analysis, measurement and output inside; the derived decks written before.
 - **Repetitions**: three, the median with the minimum and the maximum, except
@@ -241,7 +270,7 @@ deck run once under the oracle's accounting.
 | Deck | Alone (s) | Reading the deck and library (s) | Analysis (s) | Equations | Lines read |
 |---|---|---|---|---|---|
 | `inverter.sp` | 8.97 to 9.45 | 8.91 to 9.39 | 0.005 | 12 | 18 144 |
-| `inverter-chain.sp` | 9.34 to 9.72 | 8.74 to 9.10 | 0.28 | 236 | 34 209 |
+| `inverter-chain.sp` | 9.34 to 9.77 | 8.74 to 9.13 | 0.28 to 0.30 | 236 | 34 209 |
 
 - **The library is the reference's sweep cost.** One process takes 9.0 to
   10.3 s whatever the circuit, and the oracle's own accounting puts 8.7 to
@@ -250,7 +279,7 @@ deck run once under the oracle's accounting.
 - **A Monte Carlo in one process is the time to beat.** The loop reads the
   library once and resets a thousand times. For the inverter that is 71.2 s,
   about 62 ms a sample after the read, where a thousand processes on eight
-  cores take 1170.4 s: the loop is 16 times faster than the processes the
+  cores take 1170.4 s: the loop is about 16 times faster than the processes (a cross-host ratio, see the deviations) the
   epic's criterion is stated against, and an engine that only shared the
   parse would still be even with it. For the chain a reset and a run cost
   0.8 s a sample, three times the analysis the accounting reports for a run

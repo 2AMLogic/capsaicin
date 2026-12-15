@@ -48,28 +48,34 @@ impl Host {
 /// arm64, where a core and a logical CPU are the same thing.
 pub fn physical_cores() -> Option<u64> {
     let info = fs::read_to_string("/proc/cpuinfo").ok()?;
-    let mut seen = Vec::new();
-    let mut physical: Option<String> = None;
-    let mut core: Option<String> = None;
-    let mut count = 0u64;
-    for line in info.lines() {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        match key.trim() {
-            "physical id" => physical = Some(value.trim().to_owned()),
-            "core id" => core = Some(value.trim().to_owned()),
-            _ => continue,
+    count_physical_cores(&info)
+}
+
+/// The pairs are read one `processor` block at a time, so a block that lacks
+/// one of the two ids never borrows the other from the block before it.
+fn count_physical_cores(info: &str) -> Option<u64> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for block in info.split("\n\n") {
+        let mut physical: Option<&str> = None;
+        let mut core: Option<&str> = None;
+        for line in block.lines() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            match key.trim() {
+                "physical id" => physical = Some(value.trim()),
+                "core id" => core = Some(value.trim()),
+                _ => {}
+            }
         }
-        if let (Some(physical), Some(core)) = (&physical, &core) {
-            let pair = (physical.clone(), core.clone());
+        if let (Some(physical), Some(core)) = (physical, core) {
+            let pair = (physical.to_owned(), core.to_owned());
             if !seen.contains(&pair) {
                 seen.push(pair);
-                count += 1;
             }
         }
     }
-    (count > 0).then_some(count)
+    (!seen.is_empty()).then_some(seen.len() as u64)
 }
 
 fn memory_kb() -> Option<u64> {
@@ -122,6 +128,45 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two sockets of two cores, two threads each, with `core id` numbered
+    /// globally rather than per socket: four cores, not five.
+    #[test]
+    fn globally_numbered_core_ids_on_two_sockets_count_four_cores() {
+        let mut info = String::new();
+        for (cpu, (physical, core)) in [
+            (0, (0, 0)),
+            (1, (0, 1)),
+            (2, (0, 0)),
+            (3, (0, 1)),
+            (4, (1, 2)),
+            (5, (1, 3)),
+            (6, (1, 2)),
+            (7, (1, 3)),
+        ] {
+            info +=
+                &format!("processor\t: {cpu}\nphysical id\t: {physical}\ncore id\t\t: {core}\n\n");
+        }
+        assert_eq!(count_physical_cores(&info), Some(4));
+    }
+
+    #[test]
+    fn per_socket_numbered_core_ids_count_four_cores() {
+        let mut info = String::new();
+        for (cpu, (physical, core)) in [(0, (0, 0)), (1, (0, 1)), (2, (1, 0)), (3, (1, 1))] {
+            info +=
+                &format!("processor\t: {cpu}\nphysical id\t: {physical}\ncore id\t\t: {core}\n\n");
+        }
+        assert_eq!(count_physical_cores(&info), Some(4));
+    }
+
+    #[test]
+    fn a_cpuinfo_without_core_ids_reports_nothing() {
+        assert_eq!(
+            count_physical_cores("processor\t: 0\nBogoMIPS\t: 50.00\n\n"),
+            None
+        );
+    }
 
     #[test]
     fn the_civil_date_matches_the_days_since_the_epoch() {

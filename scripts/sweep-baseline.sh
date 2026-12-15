@@ -103,7 +103,10 @@ else
         if command -v zstd >/dev/null 2>&1; then
             unzstd() { zstd -dc "$1"; }
         else
-            python3 -c 'import zstandard' 2>/dev/null || python3 -m pip install --quiet zstandard
+            python3 -c 'import zstandard' 2>/dev/null || {
+                echo "sweep-baseline: no zstd binary and no python zstandard module; install zstd (or pip install zstandard) and rerun" >&2
+                exit 1
+            }
             unzstd() {
                 python3 - "$1" <<'PY'
 import sys, zstandard
