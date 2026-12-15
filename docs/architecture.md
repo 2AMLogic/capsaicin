@@ -138,5 +138,3 @@ per signal against committed tolerances, and the deck comes from the corpus
   boundary, and how to add a dependency.
 - [`solver.md`](solver.md): the sparse LU comparison and the solver trait
   (#15).
-- [`pdk-models.md`](pdk-models.md): the models the open PDKs need, and the
-  form each ships in (#24).
