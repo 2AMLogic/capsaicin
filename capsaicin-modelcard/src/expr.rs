@@ -1,0 +1,856 @@
+//! Numeric expressions in `.param` statements, instance parameters and
+//! model cards.
+//!
+//! The grammar is the usual SPICE numeric-expression subset: numbers with
+//! engineering suffixes, parameters, function calls, the arithmetic,
+//! relational and logical operators with C precedence, and the `?:`
+//! conditional. Braces `{...}` group like parentheses.
+//!
+//! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`) evaluate to
+//! their nominal value: the mean of a Gaussian or the centre of a uniform
+//! distribution. A draw belongs to a Monte Carlo run, not to a resolved
+//! parameter set. The evaluator reports whether the value depends on such
+//! a draw, by evaluating the expression a second time with every draw
+//! shifted: a mismatch term that a switch multiplies by zero does not move
+//! the value, and the value is reported as deterministic.
+
+use std::collections::BTreeMap;
+
+use crate::error::Error;
+
+/// A binding of parameter names to values for one evaluation.
+pub trait Scope {
+    fn lookup(&self, name: &str) -> Option<f64>;
+}
+
+impl Scope for BTreeMap<String, f64> {
+    fn lookup(&self, name: &str) -> Option<f64> {
+        self.get(name).copied()
+    }
+}
+
+/// The result of evaluating an expression.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Value {
+    pub number: f64,
+    /// The value depends on a statistical function, whose nominal value it
+    /// took. A draw multiplied by zero, as sky130's mismatch terms are when
+    /// `mc_mm_switch = 0`, does not count: the value is then the same for
+    /// every draw, and is reported as deterministic.
+    pub statistical: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Pow,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+#[derive(Clone, Debug)]
+enum Node {
+    Num(f64),
+    Var(Box<str>),
+    Call(Box<str>, Vec<Node>),
+    Neg(Box<Node>),
+    Not(Box<Node>),
+    Binary(BinOp, Box<Node>, Box<Node>),
+    Ternary(Box<Node>, Box<Node>, Box<Node>),
+}
+
+/// A parsed numeric expression.
+#[derive(Clone, Debug)]
+pub struct Expr {
+    root: Node,
+}
+
+/// Parses `text` as a plain number: an optional sign, digits, an optional
+/// engineering suffix. Anything else, including a trailing unit the suffix
+/// rule does not cover, is not a plain number.
+pub(crate) fn parse_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let mut parser = Parser { src: text, pos: 0 };
+    let negative = parser.eat("-");
+    if !negative {
+        parser.eat("+");
+    }
+    if !(parser.digit_at(0) || (parser.char_at(0) == Some('.') && parser.digit_at(1))) {
+        return None;
+    }
+    let value = parser.number().ok()?;
+    parser.skip_ws();
+    (parser.pos == parser.src.len()).then_some(if negative { -value } else { value })
+}
+
+impl Expr {
+    /// Parses `text`, which may be wrapped in `{...}`.
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        let mut parser = Parser { src: text, pos: 0 };
+        parser.skip_ws();
+        let root = parser.ternary()?;
+        parser.skip_ws();
+        if parser.pos != parser.src.len() {
+            return Err(Error::new(format!(
+                "unexpected `{}` in expression `{text}`",
+                &parser.src[parser.pos..]
+            )));
+        }
+        Ok(Self { root })
+    }
+
+    /// Evaluates the expression at 27 °C.
+    pub fn eval(&self, scope: &dyn Scope) -> Result<Value, Error> {
+        self.eval_at_temperature(scope, 27.0)
+    }
+
+    /// Evaluates the expression with `temper` set to `celsius`.
+    pub fn eval_at_temperature(&self, scope: &dyn Scope, celsius: f64) -> Result<Value, Error> {
+        let mut ctx = Eval {
+            scope,
+            temper: celsius,
+            perturbed: false,
+            statistical: false,
+        };
+        let number = ctx.node(&self.root)?;
+        if !ctx.statistical {
+            return Ok(Value {
+                number,
+                statistical: false,
+            });
+        }
+        // Evaluate again with every draw shifted by one: a value that does
+        // not move does not depend on a draw.
+        let mut again = Eval {
+            scope,
+            temper: celsius,
+            perturbed: true,
+            statistical: false,
+        };
+        let shifted = again.node(&self.root)?;
+        Ok(Value {
+            number,
+            statistical: shifted != number,
+        })
+    }
+}
+
+struct Eval<'a> {
+    scope: &'a dyn Scope,
+    temper: f64,
+    /// Take every statistical function as its nominal value plus one.
+    perturbed: bool,
+    /// A statistical function was met.
+    statistical: bool,
+}
+
+impl Eval<'_> {
+    fn node(&mut self, node: &Node) -> Result<f64, Error> {
+        match node {
+            Node::Num(n) => Ok(*n),
+            Node::Var(name) => {
+                if let Some(v) = self.scope.lookup(name) {
+                    return Ok(v);
+                }
+                match &**name {
+                    "pi" => Ok(std::f64::consts::PI),
+                    "e" => Ok(std::f64::consts::E),
+                    "temper" => Ok(self.temper),
+                    "time" | "hertz" => Ok(0.0),
+                    _ => Err(Error::new(format!("undefined parameter `{name}`"))),
+                }
+            }
+            Node::Neg(inner) => Ok(-self.node(inner)?),
+            Node::Not(inner) => Ok(f64::from(self.node(inner)? == 0.0)),
+            Node::Binary(op, a, b) => self.binary(*op, a, b),
+            Node::Ternary(c, t, f) => {
+                if self.node(c)? != 0.0 {
+                    self.node(t)
+                } else {
+                    self.node(f)
+                }
+            }
+            Node::Call(name, args) => self.call(name, args),
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, a: &Node, b: &Node) -> Result<f64, Error> {
+        let x = self.node(a)?;
+        if (op == BinOp::And && x == 0.0) || (op == BinOp::Or && x != 0.0) {
+            return Ok(f64::from(op == BinOp::Or));
+        }
+        let y = self.node(b)?;
+        let bool = f64::from;
+        Ok(match op {
+            BinOp::Add => x + y,
+            BinOp::Sub => x - y,
+            BinOp::Mul => x * y,
+            BinOp::Div => x / y,
+            BinOp::Rem => x % y,
+            BinOp::Pow => x.powf(y),
+            BinOp::Eq => bool(x == y),
+            BinOp::Ne => bool(x != y),
+            BinOp::Lt => bool(x < y),
+            BinOp::Le => bool(x <= y),
+            BinOp::Gt => bool(x > y),
+            BinOp::Ge => bool(x >= y),
+            BinOp::And => bool(x != 0.0 && y != 0.0),
+            BinOp::Or => bool(x != 0.0 || y != 0.0),
+        })
+    }
+
+    fn call(&mut self, name: &str, args: &[Node]) -> Result<f64, Error> {
+        let arity = ARITY
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, a)| *a)
+            .or_else(|| {
+                STATISTICAL
+                    .iter()
+                    .find(|(n, _, _)| *n == name)
+                    .map(|(_, a, _)| *a)
+            });
+        let Some(arity) = arity else {
+            return Err(Error::new(format!("unknown function `{name}`")));
+        };
+        if args.len() != arity {
+            return Err(Error::new(format!(
+                "`{name}` takes {arity} argument(s), not {}",
+                args.len()
+            )));
+        }
+        let mut values = [0.0f64; 3];
+        for (slot, arg) in values.iter_mut().zip(args) {
+            *slot = self.node(arg)?;
+        }
+        let [x, y, z] = values;
+        if let Some((_, _, nominal)) = STATISTICAL.iter().find(|(n, _, _)| *n == name) {
+            self.statistical = true;
+            let value = nominal(x, y);
+            return Ok(if self.perturbed { value + 1.0 } else { value });
+        }
+        Ok(match name {
+            "abs" => x.abs(),
+            "acos" => x.acos(),
+            "acosh" => x.acosh(),
+            "asin" => x.asin(),
+            "asinh" => x.asinh(),
+            "atan" => x.atan(),
+            "atanh" => x.atanh(),
+            "atan2" => x.atan2(y),
+            "ceil" => x.ceil(),
+            "cos" => x.cos(),
+            "cosh" => x.cosh(),
+            "exp" => x.exp(),
+            "floor" => x.floor(),
+            "hypot" => x.hypot(y),
+            "inv" => 1.0 / x,
+            "limit" => x.max(y).min(z),
+            "ln" => x.ln(),
+            "log" | "log10" => x.log10(),
+            "max" => x.max(y),
+            "min" => x.min(y),
+            "pow" => x.powf(y),
+            "pwr" | "pwrs" => {
+                if x < 0.0 {
+                    -(-x).powf(y)
+                } else {
+                    x.powf(y)
+                }
+            }
+            "sgn" => {
+                if x > 0.0 {
+                    1.0
+                } else if x < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                }
+            }
+            "sin" => x.sin(),
+            "sinh" => x.sinh(),
+            "sqrt" => x.sqrt(),
+            "stp" => f64::from(x > 0.0),
+            "tan" => x.tan(),
+            "tanh" => x.tanh(),
+            "ternary_fcn" => {
+                if x != 0.0 {
+                    y
+                } else {
+                    z
+                }
+            }
+            "uramp" => {
+                if x > 0.0 {
+                    x
+                } else {
+                    0.0
+                }
+            }
+            _ => unreachable!("every name with an arity is evaluated above"),
+        })
+    }
+}
+
+/// Deterministic functions and their arity.
+const ARITY: &[(&str, usize)] = &[
+    ("abs", 1),
+    ("acos", 1),
+    ("acosh", 1),
+    ("asin", 1),
+    ("asinh", 1),
+    ("atan", 1),
+    ("atanh", 1),
+    ("atan2", 2),
+    ("ceil", 1),
+    ("cos", 1),
+    ("cosh", 1),
+    ("exp", 1),
+    ("floor", 1),
+    ("hypot", 2),
+    ("inv", 1),
+    ("limit", 3),
+    ("ln", 1),
+    ("log", 1),
+    ("log10", 1),
+    ("max", 2),
+    ("min", 2),
+    ("pow", 2),
+    ("pwr", 2),
+    ("pwrs", 2),
+    ("sgn", 1),
+    ("sin", 1),
+    ("sinh", 1),
+    ("sqrt", 1),
+    ("stp", 1),
+    ("tan", 1),
+    ("tanh", 1),
+    ("ternary_fcn", 3),
+    ("uramp", 1),
+];
+
+/// Statistical functions: name, arity, and the nominal value as a function
+/// of the first two arguments.
+type Nominal = fn(f64, f64) -> f64;
+
+const STATISTICAL: &[(&str, usize, Nominal)] = &[
+    ("agauss", 3, |nom, _| nom),
+    ("aunif", 2, |nom, _| nom),
+    ("gauss", 1, |_, _| 0.0),
+    ("unif", 1, |_, _| 0.0),
+];
+
+struct Parser<'a> {
+    src: &'a str,
+    pos: usize,
+}
+
+impl Parser<'_> {
+    fn char_at(&self, offset: usize) -> Option<char> {
+        self.src[self.pos + offset..].chars().next()
+    }
+
+    fn digit_at(&self, offset: usize) -> bool {
+        self.char_at(offset).is_some_and(|c| c.is_ascii_digit())
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.char_at(0)
+    }
+
+    fn at(&self, text: &str) -> bool {
+        self.src[self.pos..].starts_with(text)
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(c) = self.peek() {
+            if c.is_whitespace() {
+                self.pos += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn eat(&mut self, text: &str) -> bool {
+        if self.at(text) {
+            self.pos += text.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, text: &str) -> Result<(), Error> {
+        if self.eat(text) {
+            self.skip_ws();
+            Ok(())
+        } else {
+            Err(Error::new(format!(
+                "expected `{text}` in expression `{}`",
+                self.src
+            )))
+        }
+    }
+
+    fn ternary(&mut self) -> Result<Node, Error> {
+        let cond = self.or()?;
+        self.skip_ws();
+        if self.eat("?") {
+            self.skip_ws();
+            let then = self.ternary()?;
+            self.expect(":")?;
+            let otherwise = self.ternary()?;
+            Ok(Node::Ternary(
+                Box::new(cond),
+                Box::new(then),
+                Box::new(otherwise),
+            ))
+        } else {
+            Ok(cond)
+        }
+    }
+
+    fn or(&mut self) -> Result<Node, Error> {
+        self.binary_level(Self::and, "||", BinOp::Or)
+    }
+
+    fn and(&mut self) -> Result<Node, Error> {
+        self.binary_level(Self::comparison, "&&", BinOp::And)
+    }
+
+    fn comparison(&mut self) -> Result<Node, Error> {
+        let mut left = self.sum()?;
+        loop {
+            self.skip_ws();
+            let op = if self.eat("==") {
+                BinOp::Eq
+            } else if self.eat("!=") {
+                BinOp::Ne
+            } else if self.eat("<=") {
+                BinOp::Le
+            } else if self.eat(">=") {
+                BinOp::Ge
+            } else if self.eat("<") {
+                BinOp::Lt
+            } else if self.eat(">") {
+                BinOp::Gt
+            } else {
+                return Ok(left);
+            };
+            self.skip_ws();
+            let right = self.sum()?;
+            left = Node::Binary(op, Box::new(left), Box::new(right));
+        }
+    }
+
+    fn sum(&mut self) -> Result<Node, Error> {
+        let mut left = self.product()?;
+        loop {
+            self.skip_ws();
+            let op = match self.peek() {
+                Some('+') => BinOp::Add,
+                Some('-') => BinOp::Sub,
+                _ => return Ok(left),
+            };
+            self.pos += 1;
+            self.skip_ws();
+            let right = self.product()?;
+            left = Node::Binary(op, Box::new(left), Box::new(right));
+        }
+    }
+
+    fn product(&mut self) -> Result<Node, Error> {
+        let mut left = self.unary()?;
+        loop {
+            self.skip_ws();
+            let op = if self.at("*") && !self.at("**") {
+                BinOp::Mul
+            } else if self.at("/") {
+                BinOp::Div
+            } else if self.at("%") {
+                BinOp::Rem
+            } else {
+                return Ok(left);
+            };
+            self.pos += 1;
+            self.skip_ws();
+            let right = self.unary()?;
+            left = Node::Binary(op, Box::new(left), Box::new(right));
+        }
+    }
+
+    /// Parses `operand { op operand }` for a left-associative operator.
+    fn binary_level(
+        &mut self,
+        operand: fn(&mut Self) -> Result<Node, Error>,
+        op_text: &str,
+        op: BinOp,
+    ) -> Result<Node, Error> {
+        let mut left = operand(self)?;
+        loop {
+            self.skip_ws();
+            if self.eat(op_text) {
+                self.skip_ws();
+                let right = operand(self)?;
+                left = Node::Binary(op, Box::new(left), Box::new(right));
+            } else {
+                return Ok(left);
+            }
+        }
+    }
+
+    fn unary(&mut self) -> Result<Node, Error> {
+        self.skip_ws();
+        if self.eat("-") {
+            self.skip_ws();
+            return Ok(Node::Neg(Box::new(self.unary()?)));
+        }
+        if self.eat("+") {
+            self.skip_ws();
+            return self.unary();
+        }
+        if self.eat("!") {
+            self.skip_ws();
+            return Ok(Node::Not(Box::new(self.unary()?)));
+        }
+        self.power()
+    }
+
+    fn power(&mut self) -> Result<Node, Error> {
+        let base = self.primary()?;
+        self.skip_ws();
+        if self.eat("**") || self.eat("^") {
+            self.skip_ws();
+            let exponent = self.unary()?;
+            Ok(Node::Binary(BinOp::Pow, Box::new(base), Box::new(exponent)))
+        } else {
+            Ok(base)
+        }
+    }
+
+    fn primary(&mut self) -> Result<Node, Error> {
+        self.skip_ws();
+        let Some(c) = self.peek() else {
+            return Err(Error::new(format!("expression `{}` ends early", self.src)));
+        };
+        if c.is_ascii_digit() || (c == '.' && self.digit_at(1)) {
+            return Ok(Node::Num(self.number()?));
+        }
+        if c.is_alphabetic() || c == '_' {
+            return self.identifier();
+        }
+        if self.eat("(") {
+            let inner = self.ternary()?;
+            self.expect(")")?;
+            return Ok(inner);
+        }
+        if self.eat("{") {
+            let inner = self.ternary()?;
+            self.expect("}")?;
+            return Ok(inner);
+        }
+        Err(Error::new(format!(
+            "unexpected `{c}` in expression `{}`",
+            self.src
+        )))
+    }
+
+    fn number(&mut self) -> Result<f64, Error> {
+        let start = self.pos;
+        while self.digit_at(0) {
+            self.pos += 1;
+        }
+        if self.char_at(0) == Some('.') {
+            self.pos += 1;
+            while self.digit_at(0) {
+                self.pos += 1;
+            }
+        }
+        let exponent = matches!(self.char_at(0), Some('e' | 'E'))
+            && (self.digit_at(1)
+                || (matches!(self.char_at(1), Some('+' | '-')) && self.digit_at(2)));
+        if exponent {
+            self.pos += 1;
+            if matches!(self.char_at(0), Some('+' | '-')) {
+                self.pos += 1;
+            }
+            while self.digit_at(0) {
+                self.pos += 1;
+            }
+        }
+        let end = self.pos;
+        let text = &self.src[start..end];
+        let value: f64 = text
+            .parse()
+            .map_err(|_| Error::new(format!("bad number `{text}`")))?;
+        Ok(value * self.scale_suffix())
+    }
+
+    /// Consumes an engineering suffix and any unit letters after it.
+    fn scale_suffix(&mut self) -> f64 {
+        let lower = self.src[self.pos..].to_ascii_lowercase();
+        let (scale, taken) = if lower.starts_with("meg") {
+            (1e6, 3)
+        } else {
+            let Some(c) = lower.chars().next() else {
+                return 1.0;
+            };
+            let scale = match c {
+                't' => 1e12,
+                'g' => 1e9,
+                'k' => 1e3,
+                'm' => 1e-3,
+                'u' | '\u{b5}' => 1e-6,
+                'n' => 1e-9,
+                'p' => 1e-12,
+                'f' => 1e-15,
+                _ => return 1.0,
+            };
+            (scale, c.len_utf8())
+        };
+        self.pos += taken;
+        // Unit letters after the suffix carry no meaning: `10pF`, `1kohm`.
+        while self.peek().is_some_and(|c| c.is_alphanumeric()) {
+            self.pos += 1;
+        }
+        scale
+    }
+
+    fn identifier(&mut self) -> Result<Node, Error> {
+        let start = self.pos;
+        while self.peek().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            self.pos += 1;
+        }
+        let name = self.src[start..self.pos].to_ascii_lowercase();
+        self.skip_ws();
+        if self.eat("(") {
+            let mut args = Vec::new();
+            self.skip_ws();
+            if !self.at(")") {
+                loop {
+                    args.push(self.ternary()?);
+                    self.skip_ws();
+                    if self.eat(",") {
+                        continue;
+                    }
+                    break;
+                }
+            }
+            self.expect(")")?;
+            return Ok(Node::Call(name.into(), args));
+        }
+        Ok(Node::Var(name.into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval(text: &str) -> f64 {
+        Expr::parse(text)
+            .unwrap()
+            .eval(&BTreeMap::<String, f64>::new())
+            .unwrap()
+            .number
+    }
+
+    #[test]
+    fn numbers_with_suffixes() {
+        assert_eq!(eval("1u"), 1e-6);
+        assert_eq!(
+            eval("10u"),
+            10.0 * 1e-6,
+            "mantissa times scale, as ngspice computes it"
+        );
+        assert_eq!(eval("2.8e-7"), 2.8e-7);
+        assert_eq!(eval("1.5e-007"), 1.5e-7);
+        assert_eq!(eval(".5"), 0.5);
+        assert_eq!(eval("1meg"), 1e6);
+        assert_eq!(eval("1m"), 1e-3);
+        assert_eq!(eval("10pF"), 1e-11);
+        assert_eq!(eval("1kohm"), 1e3);
+        assert_eq!(eval("1E3"), 1e3);
+        assert_eq!(eval("5.400000e+1"), 54.0);
+        assert_eq!(eval("2\u{b5}"), 2e-6);
+    }
+
+    #[test]
+    fn arithmetic_and_precedence() {
+        assert_eq!(eval("1+2*3"), 7.0);
+        assert_eq!(eval("(1+2)*3"), 9.0);
+        assert_eq!(eval("2**3**2"), 512.0);
+        assert_eq!(eval("-2**2"), -4.0);
+        assert_eq!(eval("2^-1"), 0.5);
+        assert_eq!(eval("{2*3}+1"), 7.0);
+        assert_eq!(eval("7%4"), 3.0);
+        assert_eq!(eval("1 - -2"), 3.0);
+        assert_eq!(eval("--3"), 3.0);
+        assert_eq!(eval("+4"), 4.0);
+    }
+
+    #[test]
+    fn comparisons_and_conditionals() {
+        assert_eq!(eval("1 < 2"), 1.0);
+        assert_eq!(eval("2 <= 1"), 0.0);
+        assert_eq!(eval("1 == 1 && 2 != 3"), 1.0);
+        assert_eq!(eval("0 || 0"), 0.0);
+        assert_eq!(eval("!0"), 1.0);
+        assert_eq!(eval("(3==0)?1e-15:3"), 3.0);
+        assert_eq!(eval("1 ? 2 : 3 ? 4 : 5"), 2.0);
+        assert_eq!(eval("0 ? 2 : 0 ? 4 : 5"), 5.0);
+    }
+
+    #[test]
+    fn short_circuit_skips_the_untaken_operand() {
+        let scope = BTreeMap::<String, f64>::new();
+        for text in ["0 && undefined", "1 || undefined", "0 ? undefined : 7"] {
+            let value = Expr::parse(text).unwrap().eval(&scope).unwrap();
+            assert!(value.number.is_finite(), "{text}");
+        }
+        let err = Expr::parse("1 ? undefined : 7")
+            .unwrap()
+            .eval(&scope)
+            .unwrap_err();
+        assert_eq!(err.message(), "undefined parameter `undefined`");
+    }
+
+    #[test]
+    fn functions() {
+        assert_eq!(eval("sqrt(16)"), 4.0);
+        let scope = BTreeMap::from([
+            ("l".to_owned(), 4.0),
+            ("w".to_owned(), 0.25),
+            ("mult".to_owned(), 1.0),
+        ]);
+        let value = Expr::parse("sqrt(l*w*mult)").unwrap().eval(&scope).unwrap();
+        assert_eq!(value.number, 1.0);
+        assert_eq!(eval("AGAUSS(0,1.0,1)"), 0.0);
+        assert_eq!(eval("min(3,2)"), 2.0);
+        assert_eq!(eval("max(3,2)"), 3.0);
+        assert_eq!(eval("limit(5,1,3)"), 3.0);
+        assert_eq!(eval("pwr(-2,3)"), -8.0);
+        assert_eq!(eval("pwrs(2,3)"), 8.0);
+        assert_eq!(eval("log(100)"), 2.0);
+        assert_eq!(eval("ln(e)"), 1.0);
+        assert_eq!(eval("sgn(-3)"), -1.0);
+        assert_eq!(eval("stp(-1)"), 0.0);
+        assert_eq!(eval("uramp(-1)"), 0.0);
+        assert_eq!(eval("uramp(2)"), 2.0);
+        assert_eq!(eval("inv(4)"), 0.25);
+        assert_eq!(eval("ternary_fcn(1,2,3)"), 2.0);
+        assert_eq!(eval("hypot(3,4)"), 5.0);
+        assert_eq!(eval("exp(0)"), 1.0);
+        assert_eq!(eval("abs(-2)"), 2.0);
+        assert_eq!(eval("floor(2.7)"), 2.0);
+        assert_eq!(eval("ceil(2.1)"), 3.0);
+        assert_eq!(eval("atan2(1,1)"), std::f64::consts::FRAC_PI_4);
+        assert_eq!(eval("cos(0)"), 1.0);
+        assert_eq!(eval("temper"), 27.0);
+        assert_eq!(eval("pi").to_string(), "3.141592653589793");
+    }
+
+    #[test]
+    fn a_scope_can_supply_temper() {
+        let scope = BTreeMap::from([("temper".to_owned(), 125.0)]);
+        let value = Expr::parse("temper").unwrap().eval(&scope).unwrap();
+        assert_eq!(value.number, 125.0);
+        let value = Expr::parse("temper")
+            .unwrap()
+            .eval_at_temperature(&BTreeMap::<String, f64>::new(), -40.0)
+            .unwrap();
+        assert_eq!(value.number, -40.0);
+    }
+
+    #[test]
+    fn statistical_functions_take_their_nominal_value() {
+        let scope = BTreeMap::<String, f64>::new();
+        let value = Expr::parse("agauss(2,0.1,1)")
+            .unwrap()
+            .eval(&scope)
+            .unwrap();
+        assert_eq!(
+            value,
+            Value {
+                number: 2.0,
+                statistical: true
+            }
+        );
+        let value = Expr::parse("aunif(2,0.1)").unwrap().eval(&scope).unwrap();
+        assert_eq!(
+            value,
+            Value {
+                number: 2.0,
+                statistical: true
+            }
+        );
+        let value = Expr::parse("gauss(0.1)").unwrap().eval(&scope).unwrap();
+        assert_eq!(
+            value,
+            Value {
+                number: 0.0,
+                statistical: true
+            }
+        );
+        let value = Expr::parse("unif(0.1)").unwrap().eval(&scope).unwrap();
+        assert_eq!(
+            value,
+            Value {
+                number: 0.0,
+                statistical: true
+            }
+        );
+        let value = Expr::parse("1+2").unwrap().eval(&scope).unwrap();
+        assert_eq!(
+            value,
+            Value {
+                number: 3.0,
+                statistical: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_draw_switched_off_by_zero_is_deterministic() {
+        for switch in [0.0, 1.0] {
+            let scope = BTreeMap::from([
+                ("mc_mm_switch".to_owned(), switch),
+                ("l".to_owned(), 0.15),
+                ("w".to_owned(), 1.0),
+                ("mult".to_owned(), 1.0),
+                ("slope".to_owned(), 3.356e-3),
+            ]);
+            let text = "0.4112+MC_MM_SWITCH*AGAUSS(0,1.0,1)*(slope/sqrt(l*w*mult))";
+            let value = Expr::parse(text).unwrap().eval(&scope).unwrap();
+            assert_eq!(value.statistical, switch != 0.0, "switch = {switch}");
+            if switch == 0.0 {
+                assert_eq!(value.number, 0.4112);
+            }
+        }
+    }
+
+    #[test]
+    fn errors_carry_the_offence() {
+        let scope = BTreeMap::<String, f64>::new();
+        let err = Expr::parse("1+foo").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "undefined parameter `foo`");
+        let err = Expr::parse("wiggle(1)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "unknown function `wiggle`");
+        let err = Expr::parse("sqrt(1,2)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`sqrt` takes 1 argument(s), not 2");
+        for bad in ["1+", "(1", "1 2", "", "2 3", "*3", "1?", "1 ? 2"] {
+            assert!(Expr::parse(bad).is_err(), "{bad:?} should not parse");
+        }
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "capsaicin-modelcard"
+description = "SPICE model-card and library reader: binned BSIM4 families, .lib corner sections and the PDK wrappers around each device, resolved to one instance's parameter set."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["spice", "circuit", "simulation", "eda", "analog", "bsim4", "pdk"]
+categories = ["science", "simulation"]
+
+[dependencies]
