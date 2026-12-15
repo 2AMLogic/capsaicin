@@ -101,52 +101,74 @@ model and make no claim against the oracle.
 
 | Item | Value |
 |---|---|
-| Workload | 4096 instances per block, biases and geometry from a fixed linear congruential sequence (`capsaicin/src/study/data.rs`), one thread |
-| Hardware | AMD Ryzen AI Max+ 395 w/ Radeon 8060S, 16 cores and 32 threads, about 5.1 GHz during the runs, host load average about 4.7 |
-| Toolchain | rustc 1.100.1, LLVM 23.1.5; `-C target-cpu=native` selects AVX-512, the default selects the x86-64 baseline (SSE2) |
+| Circuit | none: the toy resistor and toy n-MOSFET above, no deck and no analysis |
+| Workload | 4096 instances per block, biases and geometry from a fixed linear congruential sequence (`capsaicin/src/study/data.rs`) |
+| Hardware | Intel Xeon Platinum 8488C, 16 vCPUs (8 cores, 2 threads per core, 1 socket), 61 GiB memory, a shared cloud host with load average 5.0 to 5.4 during the runs; no clock or governor setting was fixed |
+| Threads | one: the harness starts no threads and the process was not pinned to a core |
+| Toolchain | rustc 1.100.0 (0ef1bc386 2026-11-09), LLVM 23.1.5; `-C target-cpu=native` selects AVX-512 (the "AVX-512" column), the default selects the x86-64 baseline, SSE2 only (the "SSE2" column) |
+| capsaicin commit | `2216996` (the code measured; the document commits after it change no code) |
 | Reference version | none applies: the runs compare three in-engine forms of a toy model, and no device behaviour is claimed |
 | Command | `RUSTFLAGS="-C target-cpu=native" cargo bench --bench scalar_call`, then the same without `RUSTFLAGS` |
+| What is timed | one call that evaluates a whole 4096-instance block, already in memory; data generation and the packing into struct-of-arrays are outside the clock |
+| Repetitions | three runs per configuration; each run times 15 rounds of at least 20 ms and the table reports the second run, as median (minimum to maximum) of its 15 rounds |
 | Date | 2026-12-15 |
 
-Nanoseconds per instance evaluation, minimum of 15 rounds of at least
-20 ms, first of three runs per configuration that agreed within 0.05 ns
-on every batched row and within 0.75 ns on the others:
+Nanoseconds per instance evaluation:
 
-| Model | Form | AVX-512 | SSE2 | AVX-512, opaque over batched |
-|---|---|---:|---:|---:|
-| resistor | batched | 0.137 | 0.155 | 8.7 |
-| resistor | scalar direct | 0.801 | 0.802 | |
-| resistor | scalar opaque ABI | 1.189 | 1.128 | |
-| toy MOSFET, arithmetic | batched | 0.983 | 3.562 | 7.8 |
-| toy MOSFET, arithmetic | scalar direct | 7.898 | 8.007 | |
-| toy MOSFET, arithmetic | scalar opaque ABI | 7.677 | 8.048 | |
-| toy MOSFET, `exp` and `ln` | batched | 21.601 | 22.111 | 1.06 |
-| toy MOSFET, `exp` and `ln` | scalar direct | 23.187 | 23.526 | |
-| toy MOSFET, `exp` and `ln` | scalar opaque ABI | 22.914 | 23.315 | |
+| Model | Form | AVX-512 | SSE2 |
+|---|---|---:|---:|
+| resistor | batched | 1.062 (1.045 to 1.152) | 0.726 (0.697 to 0.947) |
+| resistor | scalar direct | 1.321 (1.276 to 2.119) | 1.492 (1.454 to 1.732) |
+| resistor | scalar opaque ABI | 1.839 (1.809 to 1.921) | 1.206 (1.164 to 1.234) |
+| toy MOSFET, arithmetic | batched | 3.167 (3.132 to 3.463) | 4.558 (4.409 to 4.898) |
+| toy MOSFET, arithmetic | scalar direct | 9.261 (9.025 to 10.361) | 23.908 (22.988 to 28.721) |
+| toy MOSFET, arithmetic | scalar opaque ABI | 9.456 (9.016 to 12.228) | 23.690 (23.315 to 24.412) |
+| toy MOSFET, `exp` and `ln` | batched | 38.858 (37.756 to 48.322) | 38.516 (37.474 to 41.535) |
+| toy MOSFET, `exp` and `ln` | scalar direct | 37.892 (36.721 to 40.708) | 38.863 (37.595 to 39.810) |
+| toy MOSFET, `exp` and `ln` | scalar opaque ABI | 37.225 (36.514 to 42.329) | 40.218 (38.623 to 45.811) |
 
-The emitted assembly matches the timings: with `-C target-cpu=native` the
-batched loop of the arithmetic variant uses 512-bit `zmm` arithmetic, and
-the batched loop of the `exp` variant stays scalar with a call to the C
-math library per transcendental.
+The three runs of each configuration are not identical: the AVX-512
+batched arithmetic median is 3.348, 3.167 and 4.044 ns, and the scalar
+direct median on the same model is 11.004, 9.261 and 9.346 ns, so the
+ratio between them is 3.3, 2.9 and 2.3 on that host. The SSE2 ratio is
+5.2 in all three. Across the three runs the AVX-512 medians of the `exp`
+rows move by up to 15% and the other AVX-512 rows by up to 7%; the SSE2
+`exp` scalar rows move by up to 38% (direct: 42.1, 38.9 and 53.8 ns) and
+the other SSE2 rows by up to 5%.
+
+The emitted code matches the batched timings on this build: `objdump` finds
+512-bit `zmm` instructions in the batched arithmetic loop of the
+`target-cpu=native` binary, and none in the default binary, which uses 128-bit
+registers only. This was not examined for the `exp` loop; it calls the
+C math library per transcendental in the source, and the timing agrees
+with that.
 
 ### Reading
 
-- **A scalar call is cheap.** The opaque ABI costs 0.4 ns more than a
-  direct call on the resistor, about two cycles, and that resistor figure
-  moved between 0.80 ns and 1.19 ns across six runs while the direct call
-  stayed at 0.80 ns. On either MOSFET the two scalar forms are within the
-  run-to-run spread. Call overhead is not the cost of Route A.
+Medians of the second run, as in the table.
+
+- **A scalar call is cheap.** The opaque ABI differs from a direct call by
+  +0.5 ns on the resistor with AVX-512 and by -0.3 ns with SSE2; on the
+  MOSFETs it is within -0.7 to +1.4 ns, inside the spread of the rounds.
+  The measurement cannot separate call overhead from code layout, and
+  overhead is not what separates the routes.
 - **What a per-instance call forbids is the cost.** Batched, the arithmetic
-  toy MOSFET is eight times faster with AVX-512 and 2.2 times with SSE2,
-  tracking the width of the vector registers. A loaded model cannot reach
-  that, whatever compiler produced it.
+  toy MOSFET is 2.9 times faster than a scalar call with AVX-512 (2.3 to
+  3.3 across the three runs) and 5.2 times faster with SSE2. The batched
+  loop is 1.4 times faster with AVX-512 than with SSE2, so the register
+  width explains little of the gain here; most of it appears in the scalar
+  form, which is 2.6 times slower on the baseline target than with
+  `target-cpu=native`. That difference was not investigated. The resistor
+  shows the same sign, 1.2 times with AVX-512 and 2.1 times with SSE2. A
+  loaded model cannot reach the batched form, whatever compiler produced it.
 - **The gain stops at the transcendentals.** One `exp` and one `ln_1p`
-  cost about 20.6 ns per evaluation, 95% of the batched evaluation, and
-  they stop the loop from vectorising: the batched form gains 6%. The
-  arithmetic-only batched loop is 22 times faster than the same model
-  with the two calls. Route B therefore needs vectorised `exp`, `ln` and
-  `pow` before it delivers on a real model. No candidate library is
-  evaluated here; one must meet the dependency rule in `CONTRIBUTING.md`.
+  cost about 35.7 ns per evaluation, 92% of the batched evaluation, and
+  they stop the loop from vectorising: batched is within 5% of the scalar
+  forms in either direction. The arithmetic-only batched loop is 12 times
+  faster than the same model with the two calls (8.4 times with SSE2).
+  Route B therefore needs vectorised `exp`, `ln` and `pow` before it
+  delivers on a real model. No candidate library is evaluated here; one
+  must meet the dependency rule in `CONTRIBUTING.md`.
 - **The measurement is an upper bound for Route B.** The batched form was
   written by hand. A compiler's output has to be checked for the same
   vectorisation, and the measurement repeated, on the first model.
@@ -169,9 +191,9 @@ faster, so that loss grows with the rest of the project.
 for the compact-model subset.** It is the only route whose licence
 position is settled, the only one that keeps every device behind one
 batched interface, and the measurement shows the difference is a factor of
-eight on vectorisable work. Its cost is bounded by the feature inventory
-of #25, and the vector math it needs is a known prerequisite rather than a
-risk.
+three to five on vectorisable arithmetic. Its cost is bounded by the
+feature inventory of #25, and the vector math it needs is a known
+prerequisite rather than a risk.
 
 Route A stays the fallback, and only if all three hold: #26 clears the
 interface, the compiler's run time in the compiled model is cleared in

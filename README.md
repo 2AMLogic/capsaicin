@@ -76,6 +76,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, and the results table.
+- [`docs/verilog-a.md`](docs/verilog-a.md): the Verilog-A route study, with
+  the measurement behind its recommendation.
 - [`docs/sources.md`](docs/sources.md): the register of external sources,
   their licences and what may be opened.
 - [`docs/specs/`](docs/specs/README.md): behavioural specifications written
