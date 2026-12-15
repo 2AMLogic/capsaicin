@@ -238,7 +238,7 @@ above bound the implementation to.
 | `tempmod` | 0 where written; unwritten on the sky130 `pfet_g5v0d16v0` cards (`sky130-4`) and the gf180mcu 3.3 V FETs (`gf180mcu-1`) | 0 (the default) is the original temperature model; 1, 2 and 3 change parts of it. Chapter 12. | 0 only |
 | `paramchk` | unwritten on every sky130 card, 1 on every gf180mcu card | 1 (the default) checks parameter values. | See the oracle notes |
 | `binunit` | 2 on every sky130 card; 1 or 2 on gf180mcu | "Binning unit selector", default 1. The manuals do not say what each value means. | See the oracle notes |
-| `mtrlmod`, `cvchargemod` | unwritten everywhere | Added in 4.6.1: a new-material model and an alternative threshold definition for C-V; 0 keeps the earlier model. `mtrlmod` is listed only at `version` 4.6.x, `cvchargemod` at every version. | Off (0) |
+| `mtrlmod`, `cvchargemod` | unwritten everywhere | Added in 4.6.1: a new-material model and an alternative threshold definition for C-V; 0 keeps the earlier model. Both are listed by the oracle only at `version` 4.6.x. | Off (0) |
 | `rgeomod` | unwritten everywhere | An instance parameter: the source/drain diffusion resistance and contact type; 0 generates no diffusion resistance. Chapter 11. | Off (0) |
 | `wpemod` | unwritten everywhere | "Flag for WPE model (WPEMOD=1 to activate this model)", default 0. Chapter 14. | Off (0); see the oracle notes |
 
@@ -298,8 +298,8 @@ ngspice-47 answers `unrecognized parameter (rgomod) - ignored`. With
 `showmod` on a bare card at `version = 4.5` prints `capmod` 2, `diomod` 1,
 `rdsmod` 0, `trnqsmod` 0, `acnqsmod` 0, `mobmod` 0, `rbodymod` 0,
 `rgatemod` 0, `permod` 1, `geomod` 0, `rgeomod` 0, `fnoimod` 1, `tnoimod`
-0, `igcmod` 0, `igbmod` 0, `tempmod` 0, `wpemod` 0, `paramchk` 1,
-`binunit` 1 and `cvchargemod` 0, which are the defaults of Appendix A.
+0, `igcmod` 0, `igbmod` 0, `tempmod` 0, `wpemod` 0, `paramchk` 1 and
+`binunit` 1, which are the defaults of Appendix A.
 
 ```spice
 * showmod lists the selectors as the oracle resolved them
@@ -317,20 +317,51 @@ quit
 ### The stress effect is on for sky130 and off for gf180mcu
 
 The sky130 cards carry the stress coefficients of chapter 13 and their
-subcircuits pass `sa`, `sb` and `sd` to the device, defaulting them to 0. On
-the sky130 `nfet_01v8` tt card at W/L = 1/0.15 µm and Vgs = Vds = 1.2 V, with
-the PDK's `ngbehavior=hsa` and `ng_nomodcheck` settings:
+subcircuits pass `sa`, `sb` and `sd` to the device, defaulting them to 0.
+With the `sky130A` build of the pinned commit and a `.spiceinit` of
+`set ngbehavior=hsa` and `set ng_nomodcheck`:
 
-| `sa`, `sb`, `sd` on the instance | Drain current |
+```spice
+* SA is substituted for each run
+.lib "sky130A/libs.tech/ngspice/sky130.lib.spice" tt
+X1 d g 0 0 sky130_fd_pr__nfet_01v8 w=1 l=0.15 SA
+vg g 0 1.2
+vd d 0 1.2
+.control
+op
+print i(vd)
+quit
+.endc
+.end
+```
+
+| `SA` on the instance | Drain current |
 |---|---|
-| 0, 0, 0 (the subcircuit default) | −1.63238e-04 A |
-| 1 µm, 1 µm, 0.3 µm | −6.73878e-05 A |
-| 100 µm, 100 µm, 200 µm | −6.74995e-05 A |
+| `sa=0 sb=0 sd=0` (the subcircuit default) | −1.63238e-04 A |
+| `sa=1u sb=1u sd=0.3u` | −6.73878e-05 A |
+| `sa=100u sb=100u sd=200u` | −6.74995e-05 A |
 
 The default is the stressed device: its current is more than twice that of a
-device a micrometre or more from the isolation edge. The same instance
-parameters on the gf180mcu `nfet_03v3` card (typical corner, W/L = 1/0.3 µm,
-Vgs = Vds = 1.5 V) leave the current at −1.10664e-04 A for 0, 0.1 µm and 1 µm.
+device a micrometre or more from the isolation edge. The gf180mcu card does
+not respond:
+
+```spice
+* SA is substituted for each run; the library is the gf180mcuC build of the pinned commit
+.include "gf180mcuC/libs.tech/ngspice/design.spice"
+.lib "gf180mcuC/libs.tech/ngspice/sm141064.spice" typical
+X1 d g 0 0 nfet_03v3 w=1u l=0.3u SA
+vg g 0 1.5
+vd d 0 1.5
+.control
+op
+print i(vd)
+quit
+.endc
+.end
+```
+
+`sa=0 sb=0 sd=0`, `sa=0.1u sb=0.1u sd=0` and `sa=1u sb=1u sd=0` all give
+−1.10664e-04 A.
 
 ### The well-proximity effect needs `wpemod = 1`
 
@@ -397,15 +428,11 @@ match the oracle.
 
 ### `binunit` did not change the bin selection
 
-The manuals give no meaning for the values of `binunit`. In two probes with
-a two-bin card of my own, limits written in metres selected a 0.15 µm × 1 µm
-device into the bin whose range contains it in metres, for `binunit` 0, 1
-and 2 alike. The second probe made the two readings disagree:
+The manuals give no meaning for the values of `binunit`. Two two-bin cards
+of my own were run with `binunit` at 0, 1 and 2 on the same harness:
 
 ```spice
-* limits read in metres select bin .1; read in microns, bin .0
-.model nb.0 nmos level=54 version=4.5 binunit=BU lmin=1e-4 lmax=1.0 wmin=1e-4 wmax=1.0 vth0=0.3 toxe=4e-9 u0=0.04
-.model nb.1 nmos level=54 version=4.5 binunit=BU lmin=1e-9 lmax=1e-6 wmin=1e-9 wmax=1e-6 vth0=1.3 toxe=4e-9 u0=0.04
+* the binning harness: one of the two cards below is prepended
 vg g 0 1.5
 vd d 0 1.5
 m1 d g 0 0 nb w=1u l=0.15u
@@ -417,10 +444,29 @@ quit
 .end
 ```
 
-With `BU` at 0, 1 and 2 the current was −9.43536e-07 A, the value of an
-unbinned card with `vth0 = 1.3` (bin `.1`); an unbinned card with
-`vth0 = 0.3` gives −4.20606e-04 A. The bin selection of the real sky130
-bins has not been probed; that belongs to the model-card reader.
+Card A, whose limits contain the 0.15 µm × 1 µm device in bin `.1` when read
+in metres (1 µm to 1 mm against 1 nm to 1 µm):
+
+```spice
+.model nb.0 nmos level=54 version=4.5 binunit=BU lmin=1e-6 lmax=1e-3 wmin=1e-6 wmax=1e-3 vth0=0.3 toxe=4e-9 u0=0.04
+.model nb.1 nmos level=54 version=4.5 binunit=BU lmin=1e-9 lmax=1e-6 wmin=1e-9 wmax=1e-6 vth0=1.3 toxe=4e-9 u0=0.04
+```
+
+Card B, where reading the limits in metres leaves only bin `.1` containing
+the device (100 µm to 1 m against 1 nm to 1 µm) and reading them in microns
+leaves only bin `.0` (0.0001 µm to 1 µm):
+
+```spice
+.model nb.0 nmos level=54 version=4.5 binunit=BU lmin=1e-4 lmax=1.0 wmin=1e-4 wmax=1.0 vth0=0.3 toxe=4e-9 u0=0.04
+.model nb.1 nmos level=54 version=4.5 binunit=BU lmin=1e-9 lmax=1e-6 wmin=1e-9 wmax=1e-6 vth0=1.3 toxe=4e-9 u0=0.04
+```
+
+For both cards and all three values of `BU` the current was −9.43536e-07 A,
+the value of an unbinned card with `vth0 = 1.3` (bin `.1`); an unbinned card
+with `vth0 = 0.3` gives −4.20606e-04 A. Swapping the two `vth0` values
+between the bins of card A gave −4.20606e-04 A, so the selection follows the
+limits read in metres. The bin selection of the real sky130 bins has not
+been probed; that belongs to the model-card reader.
 
 ### `paramchk` at its default loaded a sky130 card without a warning
 
