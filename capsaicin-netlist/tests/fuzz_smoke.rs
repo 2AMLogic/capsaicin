@@ -43,6 +43,9 @@ fn lexer_invariants_hold_on_edge_inputs() {
         "\u{a0}r1\u{2028}1",
         "\u{b}{\u{b}",
         "+\u{b}+",
+        ".global a \"\" b\n",
+        ".global \"a b\"\n",
+        ".include \"\"\n",
         "R1 1 0 {a+b} \n+ {c}\n",
     ];
     for input in inputs {

@@ -528,7 +528,11 @@ impl Parser {
                 Some(Statement::Param(ParamCard { assignments, span }))
             }
             ".global" => {
-                let nodes = self.card_words(cur)?;
+                let mut nodes = Vec::new();
+                while let TokenKind::Word(_) = &cur.peek().kind {
+                    nodes.push(cur.bump().kind_word());
+                }
+                self.end_of_statement(cur)?;
                 if nodes.is_empty() {
                     return Err(self.err(
                         ErrorKind::UnexpectedToken,

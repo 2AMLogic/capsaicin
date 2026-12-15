@@ -198,6 +198,14 @@ pub fn lex(src: &SourceFile, skip_first_line: bool) -> Result<Vec<Token>> {
                 let start = i;
                 let rest = &text[start + 1..];
                 match rest.find('"') {
+                    Some(0) => {
+                        return Err(err(
+                            ErrorKind::UnexpectedToken,
+                            start,
+                            start + 2,
+                            "empty quoted string".to_string(),
+                        ));
+                    }
                     Some(len) if !rest[..len].contains('\n') => {
                         tokens.push(Token {
                             kind: TokenKind::Str(rest[..len].to_string()),
