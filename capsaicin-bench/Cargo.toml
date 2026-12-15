@@ -1,0 +1,21 @@
+[package]
+name = "capsaicin-bench"
+description = "Criterion harness that prints the record docs/benchmarks.md requires in front of every benchmark run."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["spice", "circuit", "simulation", "eda", "analog"]
+categories = ["science", "simulation", "development-tools::profiling"]
+publish = false
+
+[dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[[bench]]
+name = "placeholder"
+harness = false

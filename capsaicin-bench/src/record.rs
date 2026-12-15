@@ -1,0 +1,277 @@
+//! The record of a run: the eight fields `docs/benchmarks.md` requires of a
+//! published number, printed before any.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command as Process, Stdio};
+
+use crate::format::gib;
+use crate::host::{self, Hardware};
+use crate::reference::{self, Reference};
+use crate::time;
+
+/// The name cargo knows this crate by, for the reproducing command.
+const PACKAGE: &str = env!("CARGO_PKG_NAME");
+
+/// The target features that, enabled, are named in the record.
+const BEYOND_BASELINE: [&str; 6] = ["avx", "avx2", "fma", "avx512f", "sve", "sve2"];
+
+/// The column a record's values start in, and its continuation lines keep.
+const VALUE_COLUMN: usize = 15;
+
+/// What one benchmark measures, in the terms of the protocol: the three
+/// fields only its author can state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Subject<'a> {
+    /// The circuit: the deck by its manifest entry or its path, its device
+    /// and node counts, the analysis and its settings; or what stands in for
+    /// one, and why.
+    pub circuit: &'a str,
+    /// Where the clock starts and stops, and whether start-up, parsing and
+    /// output are inside the timed region.
+    pub timed: &'a str,
+    /// How many threads each side ran with, and how that was fixed.
+    pub threads: &'a str,
+}
+
+/// The command that reproduces the run, and the environment it needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// `NAME=value`, one per variable.
+    pub environment: Vec<String>,
+    /// The command line.
+    pub line: String,
+}
+
+/// Everything the host and the checkout say about a run; [`probe`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Environment {
+    pub hardware: Hardware,
+    /// The CPUs this process may use, where a cgroup limits them below the
+    /// machine's.
+    pub available_cpus: Option<u64>,
+    /// The architecture and the operating system, as `x86_64 linux`.
+    pub platform: String,
+    /// The commit of the checkout.
+    pub commit: Option<String>,
+    /// Whether the checkout has uncommitted changes.
+    pub dirty: Option<bool>,
+    /// What `rustc --version` prints.
+    pub rustc: Option<String>,
+    /// The target features enabled beyond the target's baseline.
+    pub target_features: Vec<String>,
+    pub reference: Reference,
+    pub command: Command,
+    /// The day of the run, as `YYYY-MM-DD`.
+    pub date: String,
+}
+
+/// Reads the environment of a run of the bench target `bench`.
+pub fn probe(bench: &str) -> Environment {
+    let hardware = host::hardware();
+    let root = repository_root();
+    let (commit, dirty) = root.as_deref().map_or((None, None), git);
+    let reference = root.as_deref().map_or_else(
+        || Reference::Unresolved {
+            why: "this tree is not a checkout of the repository".to_owned(),
+        },
+        reference::pinned,
+    );
+    Environment {
+        platform: platform(),
+        available_cpus: std::thread::available_parallelism()
+            .ok()
+            .and_then(|n| u64::try_from(n.get()).ok()),
+        rustc: rustc_version(),
+        target_features: target_features(),
+        reference,
+        command: command(bench),
+        date: time::today(),
+        hardware,
+        commit,
+        dirty,
+    }
+}
+
+/// The record: one line per field, in the order of the protocol.
+pub fn record(subject: &Subject, environment: &Environment) -> String {
+    let mut text = String::from("capsaicin benchmark record (docs/benchmarks.md)\n");
+    field(&mut text, "circuit:", subject.circuit);
+    field(&mut text, "hardware:", &hardware(environment));
+    field(&mut text, "threads:", subject.threads);
+    let mut commit = environment
+        .commit
+        .clone()
+        .unwrap_or_else(|| "unknown commit".to_owned());
+    if environment.dirty == Some(true) {
+        commit.push_str(" (with uncommitted changes)");
+    }
+    field(&mut text, "capsaicin:", &commit);
+    let features = if environment.target_features.is_empty() {
+        "none beyond the baseline".to_owned()
+    } else {
+        environment.target_features.join(", ")
+    };
+    field(
+        &mut text,
+        "rustc:",
+        &format!(
+            "{}; target features: {features}",
+            environment
+                .rustc
+                .clone()
+                .unwrap_or_else(|| "unknown version".to_owned())
+        ),
+    );
+    let reference = match &environment.reference {
+        Reference::Pinned {
+            version,
+            configure,
+            pin,
+        } => format!("ngspice {version}; configure {configure}; pin {pin}"),
+        Reference::Unresolved { why } => {
+            format!("unresolved: {why}; a number from this run is not published")
+        }
+    };
+    field(&mut text, "reference:", &reference);
+    let mut command = environment.command.environment.join(" ");
+    if !command.is_empty() {
+        command.push(' ');
+    }
+    command.push_str(&environment.command.line);
+    field(&mut text, "command:", &command);
+    field(&mut text, "timed:", subject.timed);
+    field(
+        &mut text,
+        "repetitions:",
+        "criterion samples each benchmark; the count, warm-up and measurement time are set by the command, and the table after the run gives the median, minimum and maximum per-iteration time over them",
+    );
+    field(&mut text, "date:", &environment.date);
+    text
+}
+
+/// The hardware on one line: the CPU, the CPUs, the memory and the platform.
+fn hardware(environment: &Environment) -> String {
+    let host = &environment.hardware;
+    let mut parts = vec![host.cpu.clone().unwrap_or_else(|| "unknown CPU".to_owned())];
+    if let Some(cpus) = host.cpus {
+        let mut count = format!("{cpus} logical CPUs");
+        if let Some(available) = environment
+            .available_cpus
+            .filter(|available| *available < cpus)
+        {
+            count.push_str(&format!(" ({available} available to this process)"));
+        }
+        parts.push(count);
+    }
+    if let Some(kib) = host.memory_kib {
+        parts.push(format!("{} memory", gib(kib)));
+    }
+    parts.push(match &host.kernel {
+        Some(kernel) => format!("{} {kernel}", environment.platform),
+        None => environment.platform.clone(),
+    });
+    parts.join("; ")
+}
+
+/// Appends `  key value` to `text`, each further line of `value` indented
+/// under the first.
+fn field(text: &mut String, key: &str, value: &str) {
+    let value = value.trim();
+    let pad = " ".repeat(VALUE_COLUMN);
+    let indented = value.replace('\n', &format!("\n{pad}"));
+    text.push_str(&format!("  {key:<12} {indented}\n"));
+}
+
+fn platform() -> String {
+    format!("{} {}", std::env::consts::ARCH, std::env::consts::OS)
+}
+
+/// The root of the checkout the bench binary was built in, when it carries
+/// the oracle's pin.
+fn repository_root() -> Option<PathBuf> {
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
+    let root = manifest.parent()?.to_path_buf();
+    root.join("tools/oracle/ngspice.lock")
+        .is_file()
+        .then_some(root)
+}
+
+/// The commit the checkout is at, and whether it has uncommitted changes.
+fn git(root: &Path) -> (Option<String>, Option<bool>) {
+    let commit = git_output(root, ["rev-parse", "--short", "HEAD"]);
+    let dirty = git_output(root, ["status", "--porcelain", "--"]).map(|status| !status.is_empty());
+    (commit, dirty)
+}
+
+/// The trimmed standard output of `git` run with `args` in `root`, when it
+/// exits successfully.
+fn git_output(root: &Path, args: impl IntoIterator<Item = &'static str>) -> Option<String> {
+    let mut process = Process::new("git");
+    process.args(args).current_dir(root);
+    output(&mut process)
+}
+
+fn rustc_version() -> Option<String> {
+    output(Process::new("rustc").arg("--version"))
+}
+
+fn target_features() -> Vec<String> {
+    BEYOND_BASELINE
+        .iter()
+        .copied()
+        .filter(|feature| enabled(feature))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn enabled(feature: &str) -> bool {
+    match feature {
+        "avx" => cfg!(target_feature = "avx"),
+        "avx2" => cfg!(target_feature = "avx2"),
+        "fma" => cfg!(target_feature = "fma"),
+        "avx512f" => cfg!(target_feature = "avx512f"),
+        "sve" => cfg!(target_feature = "sve"),
+        "sve2" => cfg!(target_feature = "sve2"),
+        _ => false,
+    }
+}
+
+/// The command that reruns the bench target `bench` as this process runs:
+/// the arguments criterion received follow a `--`, and the environment a
+/// number depends on comes first.
+fn command(bench: &str) -> Command {
+    let mut environment = Vec::new();
+    if let Some(flags) = std::env::var_os("RUSTFLAGS") {
+        environment.push(format!("RUSTFLAGS={}", flags.to_string_lossy()));
+    }
+    let mut line = format!("cargo bench -p {PACKAGE} --bench {bench}");
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|arg| arg != "--bench")
+        .collect();
+    if !args.is_empty() {
+        line.push_str(" --");
+        for arg in &args {
+            line.push(' ');
+            if arg.contains(char::is_whitespace) {
+                line.push('"');
+            }
+            line.push_str(arg);
+            if arg.contains(char::is_whitespace) {
+                line.push('"');
+            }
+        }
+    }
+    Command { environment, line }
+}
+
+/// The trimmed standard output of a process that exited successfully.
+fn output(process: &mut Process) -> Option<String> {
+    let output = process
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    (output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
