@@ -189,12 +189,16 @@ directory, then `ngspice` on `PATH`. The PDK root is found from
 `2AMLogic/pdks` exports), then `~/pdks`; it must be an install made by that
 repository's `bootstrap.sh`. No PDK file is vendored here.
 
-The catalogue covers the MOSFETs of both PDKs that the libraries' standard
-corner sections select. Anything else is one command away with `--kind m`
-or `--kind x`, `--polarity`, `--w`, `--l` and explicit axes: the harness
-only needs to know how to write the instance card. A device whose model
-file is not in the corner section, such as the gf180mcu 10 V asymmetric
-FETs, is outside the catalogue.
+The catalogue holds 28 devices: the standard, LVT, HVT, native, 5 V, 16 V,
+20 V and ESD MOSFETs of sky130 and the 3.3 V, 5 V and 6 V MOSFETs of
+gf180mcu that the libraries' `tt` and `typical` sections select, each with
+a polarity, a nominal supply and a default geometry inside its model bins
+(the discrete sky130 devices are binned at fixed sizes, so their defaults
+look like catalogue numbers). Anything else is one command away with
+`--kind m` or `--kind x`, `--polarity`, `--w`, `--l` and explicit axes:
+the harness only needs to know how to write the instance card. A device
+whose model file is not in the corner section, such as the gf180mcu 10 V
+asymmetric FETs, is outside the catalogue.
 
 CI runs the harness for two devices per PDK, sky130's `nfet_01v8` and
 `pfet_01v8` and gf180mcu's `nfet_03v3` and `pfet_03v3`, validates the

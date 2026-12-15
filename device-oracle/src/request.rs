@@ -608,8 +608,8 @@ mod catalog {
             DeviceKind::Subcircuit,
             Polarity::N,
             1.8,
-            10.0,
-            0.17
+            5.4,
+            0.18
         ),
         mos!(
             "sky130_fd_pr__nfet_03v3_nvt",
@@ -625,7 +625,7 @@ mod catalog {
             Polarity::N,
             5.0,
             1.0,
-            1.0
+            2.0
         ),
         mos!(
             "sky130_fd_pr__nfet_g5v0d10v5",
@@ -648,15 +648,15 @@ mod catalog {
             DeviceKind::Subcircuit,
             Polarity::N,
             5.0,
-            10.0,
-            1.0
+            17.5,
+            0.55
         ),
         mos!(
             "sky130_fd_pr__esd_pfet_g5v0d10v5",
             DeviceKind::Subcircuit,
             Polarity::P,
             5.0,
-            20.0,
+            14.5,
             0.55
         ),
         mos!(
@@ -688,8 +688,8 @@ mod catalog {
             DeviceKind::Subcircuit,
             Polarity::P,
             20.0,
-            50.0,
-            2.0
+            25.0,
+            0.5
         ),
         mos!(
             "sky130_fd_pr__nfet_20v0_nvt",
