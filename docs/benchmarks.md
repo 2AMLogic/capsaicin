@@ -231,6 +231,7 @@ reports, one per row, are committed under
 | `inverter.sp` | corners, 45 | processes | 8 | 45 of 45 | 55.2 (55.1–55.3) | 9.23 (9.10–9.32) | `inverter/corners.processes.json` |
 | `inverter.sp` | corners, 45 | loop | 1 | 45 of 45 | 456.8 (456.2–457.1) | | `inverter/corners.loop.json` |
 | `inverter-chain.sp` | Monte Carlo, 1,000 samples | processes | 8 | 1,000 of 1,000 | 1235.3 (one run) | 9.82 (9.61–10.29) | `inverter-chain/monte-carlo-1000.processes.json` |
+| `inverter-chain.sp` | Monte Carlo, 1,000 samples | loop | 1 | 1,000 of 1,000 | 814.6 (795.7–817.9) | | `inverter-chain/monte-carlo-1000.loop.json` |
 | `inverter-chain.sp` | corners, 45 | processes | 8 | 45 of 45 | 59.8 (59.4–60.2) | 10.02 (9.90–10.18) | `inverter-chain/corners.processes.json` |
 | `inverter-chain.sp` | corners, 45 | loop | 1 | 45 of 45 | 466.9 (466.8–468.0) | | `inverter-chain/corners.loop.json` |
 
@@ -247,11 +248,15 @@ deck run once under the oracle's accounting.
   9.4 s of that in reading sky130's library. The analysis is 0.05% of a
   variant for the inverter and 3% for the chain.
 - **A Monte Carlo in one process is the time to beat.** The loop reads the
-  library once and resets a thousand times: 71.2 s for the inverter, about
-  62 ms a sample after the read, where a thousand processes on eight cores
-  take 1170.4 s. The epic's criterion is stated against the processes; the
-  loop is 16 times faster than they are, and an engine that only shared the
-  parse would still be even with it.
+  library once and resets a thousand times. For the inverter that is 71.2 s,
+  about 62 ms a sample after the read, where a thousand processes on eight
+  cores take 1170.4 s: the loop is 16 times faster than the processes the
+  epic's criterion is stated against, and an engine that only shared the
+  parse would still be even with it. For the chain a reset and a run cost
+  0.8 s a sample, three times the analysis the accounting reports for a run
+  on its own, so the loop takes 814.6 s and is only 1.5 times faster than the
+  processes; the engine's case there is the batched evaluation, not the
+  parse.
 - **A corner grid is read per variant in one process.** Every corner is a
   `source`, so the loop takes 456.8 s against 55.2 s for the processes on
   eight cores.
