@@ -28,6 +28,9 @@ EXEMPT_FILES=(
     # The register of external sources: one row per source, each naming the
     # licence its source carries.
     docs/sources.md
+    # Records which licence the OSDI header carries: names the licence of the
+    # OpenVAF repositories and quotes their owner's statements about it.
+    docs/osdi.md
     # Holds the patterns this scan searches for.
     scripts/notice-scan.sh
     # Plants the notice texts it checks are caught.
