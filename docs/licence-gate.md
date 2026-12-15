@@ -1,0 +1,94 @@
+# The licence gate
+
+`capsaicin` is MIT and written from scratch; nothing is copied or translated
+from another simulator ([`CONTRIBUTING.md`](../CONTRIBUTING.md)). The gate is
+that rule run by a machine on every push, so it does not depend on anyone
+remembering it. It has three checks, each a job in
+[`.github/workflows/licence.yml`](../.github/workflows/licence.yml):
+
+| Check | Command | Fails when |
+|---|---|---|
+| Dependency licences and sources | `cargo deny check licenses sources` | a dependency carries a licence outside the allowlist in [`deny.toml`](../deny.toml), or comes from anywhere but crates.io |
+| Copyleft notice scan | `scripts/notice-scan.sh` | a tracked file outside the vendored trees carries the notice text of the GPL, AGPL or LGPL |
+| Third-party licence list | `scripts/third-party-licences.sh --check` | [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) differs from what the dependency graph generates |
+
+The workflow runs on every push, so the gate also runs on a branch before a
+pull request exists.
+
+## Running it locally
+
+CI pins `cargo-deny` 0.22.3 and `cargo-about` 0.9.3; install the same
+versions, and `jq`:
+
+```sh
+cargo install cargo-deny --locked --version 0.22.3
+cargo install cargo-about --locked --version 0.9.3
+```
+
+Then, from the repository root:
+
+```sh
+cargo deny check licenses sources
+scripts/notice-scan.sh
+scripts/third-party-licences.sh --check
+```
+
+The two scripts' tests are `scripts/tests/test-notice-scan.sh` and
+`scripts/tests/test-third-party-licences.sh`; CI runs both.
+
+## Adding a dependency
+
+1. The crate must come from crates.io and carry one of the licences in
+   [`deny.toml`](../deny.toml): MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause,
+   Zlib, Unicode-3.0 or Unlicense. Development and build dependencies count.
+   There are no per-crate exceptions. A crate outside the list is replaced, or
+   the rule in `CONTRIBUTING.md` changes first, in which case the new licence
+   is added to `deny.toml` and `about.toml` together, each with a comment
+   saying why it is allowed.
+2. Run `scripts/third-party-licences.sh --write` and commit the result with
+   the dependency. CI fails while the file is stale.
+
+## The notice scan
+
+The scan searches every tracked file outside the vendored trees (`.loom`,
+`.claude`, `.codex` and `.agents`, which other projects install with their own
+licence headers), skipping binary files. Three shapes of text fail it:
+
+- the full name of a GNU licence, as the canonical notice text spells it out;
+- a versioned identifier, whether the SPDX form, the form with a `v`, or a
+  licence field in a manifest;
+- a phrase that puts a file under one of those licences.
+
+A bare acronym is a mention, not a notice, and passes. The exact regular
+expressions are `PATTERNS` in [`notice-scan.sh`](../scripts/notice-scan.sh).
+
+The scan is deliberately broader than a pasted file's header: a document that
+names a copyleft licence fails it too. Such a file goes on the exemption list,
+`EXEMPT_FILES` in the same script, with a comment saying why it may name the
+licence. The scan refuses an exemption that is not a tracked file, so the list
+cannot go stale.
+
+The list names files one at a time; it holds no directory and no pattern. The
+documents on it record another project's licence, as a register entry does and
+a notice does not: `docs/sources.md` has a row per source, and `docs/osdi.md`
+sets out the licence of the OSDI header that its OpenVAF rows point at. A
+document is exempted by name, not by a marker in its own text, so that each
+exemption is a change to this gate that a reviewer sees, and a new page under
+`docs/` that carries a copied notice still fails the scan.
+
+When the scan fails, the output names each match as `file:line:text`. Copied
+code or text is removed. A file that only names a licence is exempted.
+
+## THIRD_PARTY_LICENSES.md
+
+`cargo-about` walks the dependency graph, checks every crate against the
+licence list in [`about.toml`](../about.toml) (the same list as `deny.toml`),
+and reads each crate's licence text from its source. The renderer,
+[`third-party-licences.jq`](../scripts/third-party-licences.jq), turns that
+into the file: one overview row per third-party crate, then one section per
+licence text. Crates without a registry source are the workspace's own and are
+left out.
+
+The file is generated, never edited: `--write` regenerates it and `--check`
+fails when the committed copy differs. With no third-party dependencies it
+says so.

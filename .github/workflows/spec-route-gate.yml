@@ -1,0 +1,24 @@
+name: Spec route gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  spec-route:
+    name: Spec route gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Test the gate script
+        run: scripts/tests/test-check-spec-route.sh
+      - name: List the paths this pull request changes
+        run: |
+          git -c core.quotePath=false diff --no-renames --name-only \
+            "origin/${{ github.base_ref }}...HEAD" > changed-paths.txt
+      - name: Check the spec route
+        run: scripts/check-spec-route.sh < changed-paths.txt

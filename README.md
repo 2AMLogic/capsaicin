@@ -6,9 +6,11 @@ circuits on open PDKs. Built for the way simulation is run now: thousands
 of corner and Monte Carlo variants of one circuit, on wide-vector CPUs with
 many cores.
 
-**Status: nothing runs yet.** This repository holds the plan and the rules.
-The first milestones are below; no performance claim is made until one is
-measured and committed with its method.
+**Status: nothing simulates yet.** This repository holds the plan and the
+rules, and one tool: `capsaicin-diff`, the raw-file reader and waveform
+comparator the tests against ngspice are made with. The first milestones
+are below; no performance claim is made until one is measured and committed
+with its method, which [`docs/benchmarks.md`](docs/benchmarks.md) sets.
 
 ## Why another simulator
 
@@ -59,15 +61,39 @@ measured.
 
 Every analysis and every device model is differentially tested against
 ngspice, with tolerances and decks committed. A result that disagrees with
-the reference is a bug here until shown otherwise.
+the reference is a bug here until shown otherwise. The comparison is made by
+[`capsaicin-diff`](capsaicin-diff/README.md), which reads ngspice's raw
+files and exits non-zero when a signal leaves its tolerance; it gates every
+analysis added from here on.
 
 ## Prior art
 
-Projects worth studying, with the licence boundary in
-[`CONTRIBUTING.md`](CONTRIBUTING.md): ngspice, Xyce, VACASK and OpenVAF,
+Projects worth studying, under the licence boundary in
+[`CONTRIBUTING.md`](CONTRIBUTING.md) and recorded in
+[`docs/sources.md`](docs/sources.md): ngspice, Xyce, VACASK and OpenVAF,
 EEspice, and the Rust engines zams, electronsim and sindr. Solver
 literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 
+## Documentation
+
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): the licence boundary, the spec
+  route, and the rules for dependencies, claims and tests.
+- [`docs/architecture.md`](docs/architecture.md): the crate layout and the
+  data-flow from netlist to results.
+- [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
+  performance number follows, and the results table.
+- [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI
+  interface and the routes for declaring it, for the maintainers to
+  decide on.
+- [`docs/sources.md`](docs/sources.md): the register of external sources,
+  their licences and what may be opened.
+- [`docs/licence-gate.md`](docs/licence-gate.md): the CI checks behind the
+  licence boundary, and how to add a dependency.
+- [`docs/specs/`](docs/specs/README.md): behavioural specifications written
+  under the spec route.
+
 ## Licence
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE). Third-party crates, once there are any, are
+listed with their licence texts in
+[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
