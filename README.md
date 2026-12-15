@@ -6,8 +6,9 @@ circuits on open PDKs. Built for the way simulation is run now: thousands
 of corner and Monte Carlo variants of one circuit, on wide-vector CPUs with
 many cores.
 
-**Status: nothing runs yet.** This repository holds the plan and the rules.
-The first milestones are below; no performance claim is made until one is
+**Status: the netlist parser for the linear subset exists
+([`capsaicin-netlist`](capsaicin-netlist)); nothing simulates yet.** The
+plan and the rules are below; no performance claim is made until one is
 measured and committed with its method.
 
 ## Why another simulator

@@ -1,0 +1,220 @@
+# The netlist subset
+
+`capsaicin-netlist` reads the SPICE subset that the linear core needs,
+evaluates its parameters the way ngspice does, and refuses everything else
+with an error that names file, line and column. This page records what the
+subset contains and which behaviours were measured against ngspice-47 on
+2026-12-15 (the oracle). Where this crate is deliberately different, the
+difference is listed under [Divergences](#divergences-from-ngspice).
+
+## Elements
+
+| Letter | Form | Notes |
+|---|---|---|
+| `R` | `Rname n+ n- value [k=v ...]` | parameters: `ac m temp dtemp tc tc1 tc2 l w noisy scale` |
+| `L` | `Lname n+ n- value [k=v ...]` | parameters: `ic m temp dtemp l w` |
+| `C` | `Cname n+ n- value [k=v ...]` | parameters: `ic m temp dtemp l w` |
+| `V` | `Vname n+ n- [dc V] [ac M [P]] [waveform]` | a bare value is the DC value |
+| `I` | same as `V` | |
+| `K` | `Kname L1 L2 k` | linear coupling between two inductors |
+| `E` | `Ename n+ n- nc+ nc- gain` | VCVS |
+| `G` | `Gname n+ n- nc+ nc- gain` | VCCS |
+| `F` | `Fname n+ n- Vname gain` | CCCS, controlled by the current through `Vname` |
+| `H` | `Hname n+ n- Vname gain` | CCVS |
+| `X` | `Xname n1 n2 ... subname [k=v ...]` | the last bare word is the subcircuit |
+
+Waveforms: `PULSE(v1 v2 [td [tr [tf [pw [per]]]]])`,
+`SIN(vo va [freq [td [theta [phase]]]])` (also `SINE`),
+`PWL(t1 v1 t2 v2 ...)` and `EXP(v1 v2 [td1 [tau1 [td2 [tau2]]]])`
+(also `EX`). Any other waveform is an error.
+
+Values are numbers with SPICE scale factors, parameter names, or
+`{...}` expressions. Resistor model references (`R1 1 2 rmod 1k`),
+`poly(...)` controlled sources and `AM`, `SFFM` or file-backed `PWL`
+sources are outside the subset and are reported as errors.
+
+## Cards
+
+| Card | Form |
+|---|---|
+| `.subckt` / `.ends` | `.subckt name n1 n2 ... [param[s]: p=v ...]` ... `.ends [name]` |
+| `.param` | `.param name=value ...`, top level and inside `.subckt` |
+| `.include` | `.include file`, or `.inc`; relative to the including file |
+| `.lib` | `.lib file [section]`; inside a library, `.lib section` ... `.endl [section]` |
+| `.global` | `.global n1 n2 ...` |
+| `.ic`, `.nodeset` | `v(node)=value ...` |
+| `.temp` | `.temp value` |
+| `.option` | `.option a b=c ...`, also `.opt` |
+| `.op` | |
+| `.dc` | `.dc src start stop step [src2 start2 stop2 step2]` |
+| `.ac` | `.ac dec\|oct\|lin points fstart fstop` |
+| `.tran` | `.tran tstep tstop [tstart [tmax]] [uic]` |
+| `.end` | stops the deck |
+
+Every other card (`.model`, `.print`, `.save`, `.meas`, `.control`, ...)
+is `error[unsupported_card]`. Inside a `.subckt` body only elements,
+`.param`, `.include`, `.lib` and nested `.subckt` are allowed.
+
+## Lexical rules
+
+* The first line of the top-level file is the title and is never parsed.
+  Included files have no title line (measured: an element on the first
+  line of an included file is read).
+* A line whose first non-blank character is `*` is a comment. `$` and `;`
+  start a comment that runs to the end of the line.
+* A line starting with `+` continues the previous statement. Blank lines
+  and comment-only lines between a statement and its continuation are
+  transparent.
+* Names are case-insensitive: every word and every expression is
+  lowercased. The title keeps its case.
+* Commas are whitespace. `{...}` is one token holding an expression;
+  the braces may nest.
+* Numbers: `[digits][.digits][e[+-]digits][letters]`. The letters are a
+  scale factor decided by the first letter, and any further letters
+  (unit names such as `F` or `ohm`) are ignored:
+
+| Suffix | Factor | Suffix | Factor |
+|---|---|---|---|
+| `t` | 1e12 | `u` | 1e-6 |
+| `g` | 1e9 | `n` | 1e-9 |
+| `meg` | 1e6 | `p` | 1e-12 |
+| `k` | 1e3 | `f` | 1e-15 |
+| `mil`, `m` | 1e-3 | `a` | 1e-18 |
+
+The value is `mantissa * factor`, as in ngspice, so `5u` is the double
+below 5e-6 that `5.0 * 1e-6` yields. `1e3k` is 1e6: an exponent may be
+followed by a suffix.
+
+## Expressions
+
+The grammar inside `{...}` is C-like with two differences, both measured:
+
+* `^` (also `**`) is left-associative and binds tighter than unary minus:
+  `2^3^2` is 64 and `-2^2` is -4. A unary minus is allowed in the exponent:
+  `4^-2` is 0.0625.
+* `==` and `!=` bind at the level of `< <= > >=`, all left-associative:
+  `0 == 0 > 1` is 0.
+
+Precedence, loosest first: `?:`, `||`, `&&`, `== != < <= > >=`, `+ -`,
+`* / %`, unary `- + !`, `^`. The condition of `?:` is true for any
+non-zero value and only the taken branch is evaluated. Comparisons and
+boolean operators yield 1 or 0. Arithmetic follows IEEE 754 as ngspice
+does; a value that reaches an element as infinity or not-a-number is
+`error[non_finite_value]`, and a literal too large for a double
+(`1e400`) is `error[number_out_of_range]`.
+
+Functions: `abs acos acosh asin asinh atan atanh ceil cos cosh exp floor
+int limit ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan tanh`.
+`log` is the natural logarithm, `int` truncates toward zero, `pwr(x, y)`
+is `|x|^y`, `max` and `min` take exactly two arguments. `limit(x, lo,
+hi)` clamps.
+
+An expression may refer to parameters defined later: `.param` cards are
+evaluated in order and an assignment whose parameters are not yet known
+is retried until nothing left resolves (measured: `f1={f2+1}` before
+`.param f2=10` gives 11).
+
+## Subcircuits and parameters
+
+Expansion ([`expand`](../capsaicin-netlist/src/expand.rs)) turns a deck
+into a flat circuit:
+
+1. Top-level `.param` cards are evaluated (see above); the values are the
+   global parameters.
+2. Every top-level element is emitted with its values evaluated.
+3. An `X` instance evaluates its `name=value` arguments in the caller's
+   scope and binds them to the subcircuit's parameters. A name that is
+   not a parameter of the subcircuit is `error[unknown_parameter]`.
+4. Defaults that were not overridden are evaluated in the new scope, in
+   whatever order resolves; `.param` cards inside the body are then
+   evaluated in order in that scope.
+5. The instance's formal nodes map to the nodes it connects to. Node `0`
+   and `.global` nodes keep their names; every other node of the body is
+   prefixed with the instance path, as is every element name: `x1.r1`,
+   `x1.x2.n`.
+6. `F`/`H` find their sensing voltage source, and `K` its inductors, in
+   the instance's own scope first, then in each enclosing instance, then
+   at the top level.
+
+A subcircuit that instantiates itself is `error[recursive_subcircuit]`.
+Nesting is limited to 100 levels of instances and 100 levels of
+definitions.
+
+Parameters that affect a device but not its linear value (`m`, `temp`,
+`dtemp`, `tc`, `ac`, `noisy`, `l`, `w`) are parsed and kept in the tree
+but not applied by `expand`.
+
+## Includes and libraries
+
+`.include` and `.lib` are followed through a `FileResolver`; the default
+reads the file system and tests use an in-memory tree. Paths are relative
+to the including file. `.lib file section` reads only the lines between
+`.lib section` and `.endl`; a missing section is
+`error[lib_section_not_found]`. An include chain that revisits a file is
+`error[include_cycle]`; more than 50 nested includes, a file over 16 MiB
+or 64 MiB in total are errors, never a crash. Included files are inlined
+in the tree and keep their own name in error messages and in
+`Deck::sources`.
+
+## Errors
+
+Every error prints as `path:line:column: error[kind]: message` with a
+1-based line and a character count for the column:
+
+```
+deck.sp:12:5: error[unsupported_element]: unsupported element 'm1': element type 'm' is outside the linear subset (r l c v i k e f g h x)
+lib/corners.sp:3:1: error[misplaced_endl]: .endl slow closes a section that is not open
+deck.sp:7:11: error[undefined_parameter]: undefined parameter 'r'
+```
+
+Nothing unsupported is skipped. The only text that is not parsed is what
+follows `.end`.
+
+## Divergences from ngspice
+
+Measured on ngspice-47. Each is either a check this parser adds or a case
+where the oracle is inconsistent.
+
+* Unparenthesized `?:` inside the taken branch: `1 ? 0 ? 1 : 2 : 3` is 1
+  in ngspice and 2 here (C semantics, the same value ngspice gives for
+  `1 ? (0 ? 1 : 2) : 3`).
+* `limit(5, 0, 3)` returned 2 in one ngspice run and 8 in another; here
+  it is 3. It is excluded from the probe decks.
+* `min` and `max` with three arguments give `min(3, -2, 1) = 1` in
+  ngspice; here they are an arity error.
+* A `;`-comment line between a statement and its `+` continuation ends
+  the statement in ngspice; here it is transparent, like a `$` line.
+* Nested braces `{2*{3+1}}` are a syntax error in ngspice and group here.
+* `param:` (singular) is accepted beside `params:`.
+* `R1 1 2 1k 2k` is an error here; ngspice reads `1k` as a model name.
+* Unknown dot cards and `1e400` are errors here; ngspice warns on the
+  former and propagates infinity from the latter until an element fails.
+* Include cycles and deep nesting are errors here; ngspice would loop.
+
+## The oracle
+
+The test set is `capsaicin-netlist/tests/decks` (round trip through the
+debug printer) and `capsaicin-netlist/tests/probes` (values). Every probe
+deck ends in `.op` and names its observable nodes in an `* observe:`
+comment. `tests/probes/update_expected.sh` runs ngspice on each probe,
+prints the nodes with 15 digits and writes the result to
+`<deck>.expected` next to the deck. `tests/probes.rs` compares the DC
+values this crate evaluates against those files at a relative tolerance
+of 1e-12, and with `CAPSAICIN_NGSPICE` set it re-derives the files from
+the live oracle and compares them to the committed ones.
+
+To re-record after a model change or with a new ngspice:
+
+```sh
+cd capsaicin-netlist/tests/probes && NGSPICE=ngspice ./update_expected.sh
+```
+
+## Fuzzing
+
+`fuzz/fuzz_targets` holds three libFuzzer targets, `lexer`, `parser` and
+`expression`, which call the invariant checks in
+`capsaicin-netlist/src/fuzz_check.rs`. CI builds them and runs each for
+60 seconds on nightly. On stable, `tests/fuzz_smoke.rs` runs the same
+checks over mutated and vocabulary-generated decks with a fixed seed, and
+the deep-nesting inputs that would otherwise overflow the stack are
+asserted to be errors.

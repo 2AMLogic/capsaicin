@@ -1,0 +1,13 @@
+[package]
+name = "capsaicin-netlist"
+description = "Netlist lexer, parser and parameter evaluator for capsaicin's linear SPICE subset"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["spice", "netlist", "parser", "circuit", "eda"]
+categories = ["science", "simulation", "parser-implementations"]
+
+[dependencies]

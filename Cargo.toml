@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["capsaicin"]
+members = ["capsaicin", "capsaicin-netlist"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.0.0"
