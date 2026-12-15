@@ -11,13 +11,14 @@ use crate::oracle::{self, Oracle};
 use crate::phases::{self, External, Phases};
 use crate::procfs;
 use crate::report::{
-    AnalysisSplit, Breakdown, Counts, Deck, Fallback, FirstRun, Host, LogReport, Markers,
+    AnalysisSplit, Breakdown, Checks, Counts, Deck, Fallback, FirstRun, Host, LogReport, Markers,
     OracleReport, ParseSplit, PhasesReport, Report, RunReport, Split, Tool,
 };
 use crate::runner::{self, Run};
 
 pub const SAMPLE_PERIOD: Duration = Duration::from_millis(1);
 const STDERR_EXCERPT_CHARS: usize = 2048;
+const STDIO_BUFFER_BYTES: usize = 4096;
 const LARGE_TRANSIENT_TABLE_BYTES: usize = 65536;
 const LOADED_HOST_CPU_UTILIZATION: f64 = 0.9;
 const LOADED_HOST_MINIMUM_WALL_S: f64 = 0.05;
@@ -237,6 +238,32 @@ fn transient_marker(log: &Log, control_section: bool) -> Option<Marker> {
     }
 }
 
+fn transient_end_check(
+    run: &Run,
+    log: &Log,
+    transient: Option<Marker>,
+    acct: &Accounting,
+    transient_start_s: Option<f64>,
+) -> Option<Checks> {
+    let marker_offset = log.offset(transient?);
+    let start = transient_start_s?;
+    let rows = *log
+        .spans(Marker::DataRow(0))
+        .iter()
+        .rev()
+        .find(|(start, _)| *start > marker_offset)?;
+    if run.stdout.len() - rows.1 < STDIO_BUFFER_BYTES {
+        return None;
+    }
+    let transient_end_predicted_s = start + acct.transient_analysis_s + acct.ac_analysis_s;
+    let transient_end_observed_s = time_at(run, rows)?;
+    Some(Checks {
+        transient_end_predicted_s,
+        transient_end_observed_s,
+        difference_s: transient_end_observed_s - transient_end_predicted_s,
+    })
+}
+
 fn rows_around(log: &Log, transient: Option<Marker>) -> (usize, usize) {
     let Some(transient) = transient else {
         return (0, 0);
@@ -383,6 +410,7 @@ pub fn profile(options: &Options) -> Result<Profiled, SetupError> {
         counts: None,
         ngspice_accounting: None,
         markers_s: None,
+        checks: None,
         log: LogReport {
             error_lines: Vec::new(),
             warning_lines: 0,
@@ -547,6 +575,7 @@ pub fn profile(options: &Options) -> Result<Profiled, SetupError> {
         report.counts = Some(counts(acct, log.data_rows()));
         report.ngspice_accounting = Some(acct.raw.clone());
         report.markers_s = Some(markers(&run, &log));
+        report.checks = transient_end_check(&run, &log, transient, acct, transient_start_s);
         report.notes = notes;
     } else {
         let extra = extra_notes(&report, None, None);

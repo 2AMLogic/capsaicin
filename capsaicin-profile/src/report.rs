@@ -25,8 +25,16 @@ pub struct Report {
     pub counts: Option<Counts>,
     pub ngspice_accounting: Option<BTreeMap<String, String>>,
     pub markers_s: Option<Markers>,
+    pub checks: Option<Checks>,
     pub log: LogReport,
     pub notes: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct Checks {
+    pub transient_end_predicted_s: f64,
+    pub transient_end_observed_s: f64,
+    pub difference_s: f64,
 }
 
 #[derive(Serialize)]

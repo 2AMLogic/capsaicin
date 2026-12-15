@@ -203,6 +203,14 @@ fn three_decks_of_different_sizes_sum_to_within_five_percent_of_wall_time() {
             &Value::Bool(true),
             "{name}"
         );
+        let checks = json.pointer("/checks").expect(
+            "output follows the analysis, so the rows line was flushed at the analysis end",
+        );
+        let difference = f64_at(&json, "/checks/difference_s");
+        assert!(
+            difference.abs() <= 0.01,
+            "{name}: observed transient end {checks}"
+        );
     }
 }
 
@@ -224,6 +232,12 @@ fn an_output_heavy_deck_reports_its_print_time() {
     assert!(i64_at(&json, "/run/stdout_bytes") > 1_000_000, "{json}");
     assert!(f64_at(&json, "/phases/output") > 0.0, "{json}");
     assert_partitions_wall_time(&json);
+    let difference = f64_at(&json, "/checks/difference_s");
+    assert!(difference.abs() <= 0.01, "{json}");
+    assert!(
+        f64_at(&json, "/checks/transient_end_observed_s") < f64_at(&json, "/run/wall_s") * 0.95,
+        "{json}"
+    );
 }
 
 #[test]
