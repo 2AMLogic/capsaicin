@@ -1,6 +1,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 use capsaicin_corpus::fetch;
@@ -20,6 +21,17 @@ fn temp_dir(tag: &str) -> PathBuf {
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Writing a script while another thread forks leaves the fork's child holding
+/// the write descriptor until it execs, and `exec` of a file open for writing
+/// fails with `ETXTBSY` ("Text file busy"). Tests run on parallel threads, so
+/// `fake_oracle` writes under the write side of this lock and every test that
+/// spawns an oracle holds the read side, which keeps the two from overlapping.
+static SCRIPT_WRITE: RwLock<()> = RwLock::new(());
+
+fn spawning() -> RwLockReadGuard<'static, ()> {
+    SCRIPT_WRITE.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A stand-in for ngspice: honours `--version`, `-r FILE` and `-o FILE`, records
@@ -42,8 +54,11 @@ fn fake_oracle(body: &str) -> Oracle {
     {body}\n\
     exit \"${{FAKE_EXIT:-0}}\"\n"
     );
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let _writing = SCRIPT_WRITE.write().unwrap_or_else(PoisonError::into_inner);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     Oracle {
         path,
         kind: "flag".into(),
@@ -142,6 +157,7 @@ fn fixture() -> (Manifest, PathBuf, PathBuf) {
 }
 
 fn run_with(oracle: Oracle, m: &Manifest, corpus: &Path, home: &Path, sel: Selection) -> Report {
+    let _spawning = spawning();
     let mut oracle = oracle;
     oracle.version = run::oracle_version(&oracle.path);
     run::run_all(&oracle, m, corpus, home, &sel).unwrap()
@@ -245,6 +261,7 @@ fn selection_filters_decks() {
 fn an_unknown_deck_in_the_selection_is_an_error() {
     let (m, corpus, home) = fixture();
     let oracle = fake_oracle("echo raw > \"$raw\"");
+    let _spawning = spawning();
     let mut oracle = oracle;
     oracle.version = run::oracle_version(&oracle.path);
     let err = run::run_all(
@@ -261,6 +278,7 @@ fn an_unknown_deck_in_the_selection_is_an_error() {
 #[test]
 fn oracle_version_is_read_from_the_version_banner() {
     let oracle = fake_oracle("");
+    let _spawning = spawning();
     assert_eq!(run::oracle_version(&oracle.path).as_deref(), Some("47"));
 }
 
@@ -340,6 +358,7 @@ fn the_listing_run_skips_every_spiceinit_too() {
     let dir = temp_dir("listing-run");
     let env = run::pdk_env(&m, &home);
     let deck = corpus.join("decks/one.spice");
+    let _spawning = spawning();
     let text = run::expanded_listing(&oracle, &deck, &dir, &env).unwrap();
     assert_eq!(text, "fixture listing\n");
     let args: Vec<String> = fs::read_to_string(dir.join("args.txt"))
@@ -358,6 +377,7 @@ fn a_failing_listing_run_is_an_error_not_a_partial_count() {
     let dir = temp_dir("listing-fail");
     let env = run::pdk_env(&m, &home);
     let deck = corpus.join("decks/one.spice");
+    let _spawning = spawning();
     let err = match run::expanded_listing(&oracle, &deck, &dir, &env) {
         Err(e) => e,
         Ok(t) => panic!("a failing oracle produced a listing: {t:?}"),
