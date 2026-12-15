@@ -125,6 +125,107 @@ fn matrix_os(job: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The items of the block sequence under `os`, a line with nothing after its
+/// colon: the `- ` lines that follow, indented no less than it, up to the
+/// first line that is neither one nor blank or a comment.
+fn block_sequence<'a>(lines: &[&'a str], os: usize) -> Vec<&'a str> {
+    let depth = indent(lines[os]);
+    lines[os + 1..]
+        .iter()
+        .copied()
+        .take_while(|line| {
+            let text = line.trim();
+            text.is_empty()
+                || text.starts_with('#')
+                || (indent(line) >= depth && text.starts_with("- "))
+        })
+        .filter_map(|line| line.trim().strip_prefix("- "))
+        .collect()
+}
+
+/// Checks that a workflow pins its runner image and its `actions/checkout`
+/// major as `CONTRIBUTING.md` records, or names the first pin that drifts.
+fn check_pins(name: &str, contents: &str) -> Result<(), String> {
+    let lines: Vec<&str> = contents.lines().collect();
+    let mut pins = 0;
+    for (index, line) in lines.iter().enumerate() {
+        // A step's first key carries the list dash; later keys do not.
+        let line = line.trim();
+        let line = line.strip_prefix("- ").unwrap_or(line);
+        if let Some(runner) = line.strip_prefix("runs-on:") {
+            pins += 1;
+            let runner = runner.trim();
+            if !(RUNNER_IMAGES.contains(&runner) || runner == "${{ matrix.os }}") {
+                return Err(format!(
+                    "{name} runs on {runner}, not a pinned runner image"
+                ));
+            }
+        } else if let Some(matrix) = line.strip_prefix("os:") {
+            pins += 1;
+            // Inline, the images follow the colon; as a block sequence, the
+            // line is bare and they are the items below it.
+            let images: Vec<&str> = if matrix.trim().is_empty() {
+                block_sequence(&lines, index)
+            } else {
+                matrix
+                    .trim()
+                    .trim_matches(['[', ']'])
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|image| !image.is_empty())
+                    .collect()
+            };
+            for image in images {
+                if !RUNNER_IMAGES.contains(&image) {
+                    return Err(format!(
+                        "{name} puts {image} in its matrix, not a pinned runner image"
+                    ));
+                }
+            }
+        } else if let Some(major) = line.strip_prefix("uses: actions/checkout@") {
+            pins += 1;
+            let major = major.trim();
+            if major != CHECKOUT_MAJOR {
+                return Err(format!(
+                    "{name} checks out with actions/checkout@{major}, not @{CHECKOUT_MAJOR}"
+                ));
+            }
+        }
+    }
+    if pins == 0 {
+        return Err(format!(
+            "{name} pins neither a runner nor the checkout action"
+        ));
+    }
+    Ok(())
+}
+
+/// The same `matrix.os` over two images, as an inline list, a block sequence,
+/// and a block sequence indented level with its `os:` key, which YAML allows.
+fn matrix_forms(first: &str, last: &str) -> [String; 3] {
+    [
+        format!("        os: [{first}, {last}]"),
+        format!("        os:\n          - {first}\n          - {last}"),
+        format!("        os:\n        - {first}\n        - {last}"),
+    ]
+}
+
+/// A workflow whose one job runs on the given `matrix.os` entry.
+fn workflow_with_matrix(os: &str) -> String {
+    [
+        "jobs:",
+        "  test:",
+        "    runs-on: ${{ matrix.os }}",
+        "    strategy:",
+        "      matrix:",
+        os,
+        "    steps:",
+        "      - uses: actions/checkout@v7",
+        "",
+    ]
+    .join("\n")
+}
+
 #[test]
 fn runs_on_pull_requests_and_on_pushes_to_main() {
     let Some(workflow) = repo_file(WORKFLOW) else {
@@ -233,40 +334,35 @@ fn workflows_pin_the_runner_and_the_checkout_action() {
     };
     assert!(!workflows.is_empty(), "no workflow under {WORKFLOWS}");
     for (name, contents) in &workflows {
-        let mut pins = 0;
-        for line in contents.lines().map(str::trim) {
-            // A step's first key carries the list dash; later keys do not.
-            let line = line.strip_prefix("- ").unwrap_or(line);
-            if let Some(runner) = line.strip_prefix("runs-on:") {
-                pins += 1;
-                let runner = runner.trim();
-                assert!(
-                    RUNNER_IMAGES.contains(&runner) || runner == "${{ matrix.os }}",
-                    "{name} runs on {runner}, not a pinned runner image"
-                );
-            } else if let Some(matrix) = line.strip_prefix("os:") {
-                pins += 1;
-                let matrix = matrix.trim().trim_matches(['[', ']']);
-                // A block-list matrix leaves `os:` empty; its items are not read.
-                for image in matrix.split(',').map(str::trim).filter(|i| !i.is_empty()) {
-                    assert!(
-                        RUNNER_IMAGES.contains(&image),
-                        "{name} puts {image} in its matrix, not a pinned runner image"
-                    );
-                }
-            } else if let Some(major) = line.strip_prefix("uses: actions/checkout@") {
-                pins += 1;
-                let major = major.trim();
-                assert_eq!(
-                    major, CHECKOUT_MAJOR,
-                    "{name} checks out with actions/checkout@{major}, not @{CHECKOUT_MAJOR}"
-                );
-            }
+        if let Err(drift) = check_pins(name, contents) {
+            panic!("{drift}");
         }
-        assert!(
-            pins > 0,
-            "{name} pins neither a runner nor the checkout action"
-        );
+    }
+}
+
+#[test]
+fn a_block_sequence_matrix_of_pinned_images_passes() {
+    for matrix in matrix_forms("ubuntu-24.04", "ubuntu-24.04-arm") {
+        assert_eq!(check_pins("ci.yml", &workflow_with_matrix(&matrix)), Ok(()));
+    }
+}
+
+#[test]
+fn a_drifted_block_sequence_matrix_fails_as_an_inline_one_does() {
+    for drifted in [
+        ["ubuntu-latest", "ubuntu-24.04-arm"],
+        ["ubuntu-24.04", "ubuntu-latest"],
+    ] {
+        for matrix in matrix_forms(drifted[0], drifted[1]) {
+            assert_eq!(
+                check_pins("ci.yml", &workflow_with_matrix(&matrix)),
+                Err(
+                    "ci.yml puts ubuntu-latest in its matrix, not a pinned runner image"
+                        .to_string()
+                ),
+                "{matrix:?}"
+            );
+        }
     }
 }
 
