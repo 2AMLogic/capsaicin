@@ -10,3 +10,7 @@ authors.workspace = true
 readme = "README.md"
 keywords = ["spice", "circuit", "simulation", "eda", "analog"]
 categories = ["science", "simulation"]
+
+[[bench]]
+name = "scalar_call"
+harness = false
