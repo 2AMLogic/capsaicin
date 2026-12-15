@@ -1,0 +1,13 @@
+* IHP SG13G2 HBT differential pair with a 1 kohm tail resistor and resistive loads
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SG13G2/cornerHBT.lib" hbt_typ
+Vcc vcc 0 3
+Vcm cm 0 1.2
+Vid inn 0 SIN(1.2 5m 1g)
+XQ1 outp cm tail 0 npn13G2
+XQ2 outn inn tail 0 npn13G2
+Rt tail 0 1k
+R1 vcc outp 1k
+R2 vcc outn 1k
+.tran 20p 5n
+.end

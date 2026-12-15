@@ -154,10 +154,12 @@ oracle built, these tests print why and pass.
   both device forms: every one takes the bin ngspice takes.
 - **Every model** (`tests/pdk_models.rs`): each bin of every MOSFET
   family resolves at its centre to that bin and no other, with every
-  card parameter finite: sky130's 51 `.lib` sections (48 devices and
-  1,266 bins in each of the 50 corner sections; 51 devices and 602 bins
-  in `mc`) and gf180mcu's six MOS sections (16 devices, 110 bins each),
-  64,562 resolutions.
+  card parameter finite: sky130's 51 `.lib` sections (122 devices and
+  1,370 bins in each of the 50 corner sections; 125 devices and 706 bins
+  in `mc`) and gf180mcu's six MOS sections (16 devices, 110 bins each).
+  Two sky130 RF wrappers (`rf_nfet_g5v0d10v5_bm02w5p00`, `..._bm04w5p00`)
+  have a default size outside the one card in their scope, which ngspice
+  refuses too, so they are probed at their bin's centre `l`.
 
 Three things `showmod` reports differently from the card, none a
 disagreement: `tnom` is printed in Kelvin where the card has Celsius

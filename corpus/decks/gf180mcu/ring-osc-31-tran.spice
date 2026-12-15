@@ -1,0 +1,70 @@
+* gf180mcu 31-stage ring oscillator start-up
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+Vdd vdd 0 3.3
+Mp0 x0 x30 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn0 x0 x30 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp1 x1 x0 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn1 x1 x0 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp2 x2 x1 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn2 x2 x1 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp3 x3 x2 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn3 x3 x2 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp4 x4 x3 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn4 x4 x3 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp5 x5 x4 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn5 x5 x4 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp6 x6 x5 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn6 x6 x5 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp7 x7 x6 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn7 x7 x6 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp8 x8 x7 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn8 x8 x7 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp9 x9 x8 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn9 x9 x8 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp10 x10 x9 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn10 x10 x9 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp11 x11 x10 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn11 x11 x10 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp12 x12 x11 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn12 x12 x11 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp13 x13 x12 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn13 x13 x12 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp14 x14 x13 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn14 x14 x13 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp15 x15 x14 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn15 x15 x14 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp16 x16 x15 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn16 x16 x15 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp17 x17 x16 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn17 x17 x16 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp18 x18 x17 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn18 x18 x17 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp19 x19 x18 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn19 x19 x18 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp20 x20 x19 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn20 x20 x19 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp21 x21 x20 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn21 x21 x20 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp22 x22 x21 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn22 x22 x21 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp23 x23 x22 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn23 x23 x22 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp24 x24 x23 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn24 x24 x23 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp25 x25 x24 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn25 x25 x24 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp26 x26 x25 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn26 x26 x25 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp27 x27 x26 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn27 x27 x26 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp28 x28 x27 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn28 x28 x27 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp29 x29 x28 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn29 x29 x28 0 0 nfet_03v3 w=0.5u l=0.30u
+Mp30 x30 x29 vdd vdd pfet_03v3 w=1.0u l=0.30u
+Mn30 x30 x29 0 0 nfet_03v3 w=0.5u l=0.30u
+.ic v(x0)=0 v(x1)=3.3
+.tran 10p 20n
+.end

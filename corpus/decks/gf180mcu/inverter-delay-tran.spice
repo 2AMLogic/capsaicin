@@ -1,0 +1,18 @@
+* gf180mcu inverter chain: propagation delay of a step through five stages
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+Vdd vdd 0 3.3
+Vin in 0 PULSE(0 3.3 100p 50p 50p 2n 4n)
+Mp1 x1 in vdd vdd pfet_03v3 w=3.0u l=0.30u
+Mn1 x1 in 0 0 nfet_03v3 w=1.5u l=0.30u
+Mp2 x2 x1 vdd vdd pfet_03v3 w=3.0u l=0.30u
+Mn2 x2 x1 0 0 nfet_03v3 w=1.5u l=0.30u
+Mp3 x3 x2 vdd vdd pfet_03v3 w=3.0u l=0.30u
+Mn3 x3 x2 0 0 nfet_03v3 w=1.5u l=0.30u
+Mp4 x4 x3 vdd vdd pfet_03v3 w=3.0u l=0.30u
+Mn4 x4 x3 0 0 nfet_03v3 w=1.5u l=0.30u
+Mp5 x5 x4 vdd vdd pfet_03v3 w=3.0u l=0.30u
+Mn5 x5 x4 0 0 nfet_03v3 w=1.5u l=0.30u
+.tran 10p 8n
+.end

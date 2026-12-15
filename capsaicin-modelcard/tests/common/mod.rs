@@ -234,17 +234,19 @@ pub fn library(pdk: Pdk, corner: &str) -> Option<Library> {
     let pdks = pdks()?;
     match pdks.library(pdk, corner) {
         Ok(lib) => Some(lib),
-        Err(e) => {
-            eprintln!("skipping: cannot load {corner} of {}: {e}", pdk.name());
-            None
-        }
+        Err(e) => panic!("cannot load {corner} of {}: {e}", pdk.name()),
     }
 }
 
-/// The `.lib` sections of a PDK's library, or `None`.
+/// The `.lib` sections of a PDK's library, or `None` when there are no PDKs.
+/// With PDKs installed, a library whose sections cannot be read is a failure,
+/// not a skip.
 pub fn sections(pdk: Pdk) -> Option<Vec<String>> {
     let pdks = pdks()?;
-    pdks.sections(pdk).ok()
+    match pdks.sections(pdk) {
+        Ok(sections) => Some(sections),
+        Err(e) => panic!("cannot read the sections of {}: {e}", pdk.name()),
+    }
 }
 
 /// Relative and absolute slack for comparing with a value ngspice prints

@@ -29,6 +29,17 @@ fn mos_sections(pdk: Pdk, all: &[String]) -> Vec<String> {
     }
 }
 
+/// Fixed-geometry wrappers whose own default size lies outside the one card
+/// in their scope (`lmin = 4.95e-07`, `lmax = 5.05e-07` against a wrapper
+/// `.param l = 1`, in micrometres). ngspice-47 refuses them at those defaults
+/// too ("could not find a valid modelname"), so they are probed at the centre
+/// of their bin instead (only `l`: the wrapper fixes `w`), and the defaults are asserted to still fail so this
+/// list cannot go stale.
+const UNBINNABLE_AT_DEFAULTS: &[&str] = &[
+    "sky130_fd_pr__rf_nfet_g5v0d10v5_bm02w5p00",
+    "sky130_fd_pr__rf_nfet_g5v0d10v5_bm04w5p00",
+];
+
 /// Whether a wrapper hands the `l` and `w` it is given to its MOSFET, probed
 /// at the centre of the first bin that has one.
 fn passes_sizes_unchanged(
@@ -56,9 +67,7 @@ fn every_mosfet_model_parses_and_resolves_in_every_corner() {
     let mut bins_checked = 0;
     let mut corners_checked = 0;
     for pdk in Pdk::ALL {
-        let Some(all) = sections(pdk) else {
-            return;
-        };
+        let all = sections(pdk).expect("PDKs are installed, so the sections are read");
         let corners = mos_sections(pdk, &all);
         assert!(!corners.is_empty(), "{} has no `.lib` sections", pdk.name());
         for corner in &corners {
@@ -80,7 +89,19 @@ fn every_mosfet_model_parses_and_resolves_in_every_corner() {
                 // MOS capacitors and RF devices have a fixed geometry, and
                 // its 20 V devices trim a drift region off the size they
                 // are given.
-                let by_centre = device.subckt.is_empty() || passes_sizes_unchanged(&lib, device);
+                let known = UNBINNABLE_AT_DEFAULTS.contains(&device.subckt);
+                if known {
+                    let at_defaults = lib.resolve(&Instance::subckt(device.subckt));
+                    assert!(
+                        at_defaults.is_err(),
+                        "{} {corner} {}: now resolves at its defaults; drop it from \
+                         UNBINNABLE_AT_DEFAULTS",
+                        pdk.name(),
+                        device.subckt
+                    );
+                }
+                let by_centre =
+                    device.subckt.is_empty() || known || passes_sizes_unchanged(&lib, device);
                 let targets: Vec<Option<(f64, f64)>> = if by_centre {
                     device
                         .bins
@@ -108,7 +129,10 @@ fn every_mosfet_model_parses_and_resolves_in_every_corner() {
                         params: Vec::new(),
                     };
                     if target.is_some() {
-                        instance = instance.l(l / scale).w(w / scale);
+                        instance = instance.l(l / scale);
+                        if !known {
+                            instance = instance.w(w / scale);
+                        }
                     }
                     let who_name = if direct { device.family } else { device.subckt };
                     let resolved = lib
@@ -123,8 +147,13 @@ fn every_mosfet_model_parses_and_resolves_in_every_corner() {
                             "{who}: l {}",
                             resolved.l
                         );
+                        // A wrapper that fixes `w` keeps its own, inside the bin.
                         assert!(
-                            (resolved.w - w).abs() <= 1e-9 * w,
+                            if known {
+                                bin.contains(resolved.l, resolved.w)
+                            } else {
+                                (resolved.w - w).abs() <= 1e-9 * w
+                            },
                             "{who}: w {}",
                             resolved.w
                         );

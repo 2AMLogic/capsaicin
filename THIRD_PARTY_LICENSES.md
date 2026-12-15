@@ -25,11 +25,17 @@ than edit it.
 | `serde_core` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
 | `serde_derive` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
 | `serde_json` | 1.0.157 | MIT | https://github.com/serde-rs/json |
+| `serde_spanned` | 1.1.3 | MIT | https://github.com/toml-rs/toml |
 | `sha2` | 0.10.9 | MIT | https://github.com/RustCrypto/hashes |
 | `syn` | 3.0.10 | MIT | https://github.com/dtolnay/syn |
+| `toml` | 1.2.3+spec-1.1.0 | MIT | https://github.com/toml-rs/toml |
+| `toml_datetime` | 1.1.3+spec-1.1.0 | MIT | https://github.com/toml-rs/toml |
+| `toml_parser` | 1.1.7+spec-1.1.0 | MIT | https://github.com/toml-rs/toml |
+| `toml_writer` | 1.2.0+spec-1.1.0 | MIT | https://github.com/toml-rs/toml |
 | `typenum` | 1.20.1 | MIT | https://github.com/paholg/typenum |
 | `unicode-ident` | 1.0.27 | MIT AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
 | `version_check` | 0.9.5 | MIT | https://github.com/SergioBenitez/version_check |
+| `winnow` | 1.0.5 | MIT | https://github.com/winnow-rs/winnow |
 | `zmij` | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 
 ## Licence texts
@@ -218,6 +224,30 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
+Used by `serde_spanned` 1.1.3, `toml` 1.2.3+spec-1.1.0, `toml_datetime` 1.1.3+spec-1.1.0, `toml_parser` 1.1.7+spec-1.1.0, `toml_writer` 1.2.0+spec-1.1.0.
+
+Copyright (c) Individual contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
 Used by `libc` 0.2.191.
 
 Copyright (c) The Rust Project Developers
@@ -273,6 +303,29 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
+Used by `winnow` 1.0.5.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
