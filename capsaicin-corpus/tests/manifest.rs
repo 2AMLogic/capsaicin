@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use capsaicin_corpus::manifest;
 
 fn real() -> (manifest::Manifest, PathBuf) {
-    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../corpus");
     let m = manifest::load(&corpus.join("manifest.toml")).expect("manifest parses");
     (m, corpus)
 }

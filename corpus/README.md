@@ -4,7 +4,7 @@ A pinned set of SPICE decks that the oracle (ngspice) runs the same way every
 time: for the reference profile, for differential tests of every analysis and
 device model capsaicin adds, and for benchmarks. [`manifest.toml`](manifest.toml)
 is the single description of what is in it; the tool that reads it is
-[`tools/corpus`](../tools/corpus) (`capsaicin-corpus`).
+the [`capsaicin-corpus`](../capsaicin-corpus) crate.
 
 **Nothing under a PDK's licence is committed here.** Every deck in `decks/`
 is written in this repository and MIT-licensed. The PDK model libraries the
@@ -41,7 +41,7 @@ ngspice -b corpus/decks/sky130/inverter-vtc-dc.spice
 corpus/
   manifest.toml          the corpus: pdks, sources, size classes and decks
   decks/<pdk>/<id>.spice the decks, self-authored, MIT
-tools/corpus/            capsaicin-corpus: validate, list, fetch, verify, env, run, size, pin
+capsaicin-corpus/        validate, list, fetch, verify, env, run, size, pin
 <home>/
   source/<id>/           materialized upstream trees and files (never committed)
   run/<deck id>/         one directory per run: .spiceinit, out.raw, ngspice.log

@@ -1,0 +1,15 @@
+Title: * resistor divider, operating point
+Date: Tue Dec 15 07:00:56  2026
+Command: ngspice-47, Build Fri Nov 13 23:19:32 UTC 2026
+Plotname: Operating Point
+Flags: real
+No. Variables: 3
+No. Points: 1       
+Variables:
+	0	v(in)	voltage
+	1	v(out)	voltage
+	2	i(v1)	current
+Values:
+0		5.000000000000000e+00
+	2.500000000000000e+00
+	-2.500000000000000e-03

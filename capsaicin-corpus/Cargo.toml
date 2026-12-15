@@ -5,9 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
-readme = "../../corpus/README.md"
+readme = "README.md"
 keywords = ["spice", "circuit", "simulation", "eda", "analog"]
 categories = ["science", "simulation"]
 publish = false
@@ -15,7 +14,7 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.11"
+sha2 = "0.10"
 toml = "1"
 
 [lib]

@@ -1,3 +1,4 @@
+<!-- BEGIN PROJECT RULES -->
 # Working in capsaicin
 
 A from-scratch MIT Rust circuit simulator. Read [`README.md`](README.md)
@@ -10,9 +11,10 @@ for the plan and [`CONTRIBUTING.md`](CONTRIBUTING.md) before writing code.
   opened only on a `Spec:` issue, by a session that writes a behavioural
   specification under `docs/specs/` and no engine code; every other
   session works from papers, documentation and those specs
-  (`CONTRIBUTING.md` §The spec route for copyleft sources). The table in
-  `CONTRIBUTING.md` is the rule; when a source is not in it, check its
-  licence and add the row in the same PR.
+  (`CONTRIBUTING.md` §The spec route for copyleft sources). The licence
+  table in `CONTRIBUTING.md` is the rule and `docs/sources.md` is the
+  register; when a source is not in it, check its licence and add the row
+  in the same PR.
 - **ngspice is the oracle.** Every device model and analysis is
   differentially tested against it, with the deck and tolerance committed.
   A disagreement is a bug here until shown otherwise.
@@ -27,6 +29,7 @@ for the plan and [`CONTRIBUTING.md`](CONTRIBUTING.md) before writing code.
 - **Siblings first.** Before building shared infrastructure (material and
   structure descriptions, GPU tensor plumbing, PDK setup), check the
   sibling engines and `pdks` for one to take by pinned reference.
+<!-- END PROJECT RULES -->
 
 <!-- BEGIN LOOM ORCHESTRATION -->
 This repository uses [Loom](https://github.com/2AMLogic/loom) for AI-powered development orchestration — see the Loom repository for the full guide (roles, labels, worktrees, configuration). When installed, Loom also writes a locally-substituted copy of that guide to `.loom/CLAUDE.md`.

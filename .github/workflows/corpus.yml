@@ -1,92 +1,91 @@
 # Deck corpus under the oracle: the manifest validates, every pinned source
 # materializes and verifies, and every CI-gate deck runs to completion and
-# still counts the devices and nodes the manifest records.
-name: corpus
+# still counts the devices and nodes the manifest records. See corpus/README.md.
+#
+# capsaicin/tests/ci_workflow.rs pins the runner image and the checkout major
+# every workflow shares; rust-toolchain.toml names the compiler.
+
+name: Corpus
 
 on:
-  push:
-    branches: [main]
+  pull_request:
     paths:
       - corpus/**
-      - tools/corpus/**
+      - capsaicin-corpus/**
       - tools/oracle/**
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/corpus.yml
-  pull_request:
+  push:
+    branches:
+      - main
     paths:
       - corpus/**
-      - tools/corpus/**
+      - capsaicin-corpus/**
       - tools/oracle/**
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/corpus.yml
   workflow_dispatch:
 
+# A newer run supersedes the one before it, except on main, where every commit
+# keeps its own result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
 env:
+  CARGO_TERM_COLOR: always
   CAPSAICIN_CORPUS_HOME: ${{ runner.temp }}/capsaicin-corpus
 
 jobs:
   oracle-gate:
-    name: corpus under the oracle (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
+    name: decks under the oracle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .
-
-      # The materialized sources are a pure function of the manifest (commit
-      # ids, file digests, tree digests), so the manifest hashes the key.
-      - name: Cache materialized sources
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.CAPSAICIN_CORPUS_HOME }}/source
-          key: corpus-${{ matrix.runner }}-${{ hashFiles('corpus/manifest.toml') }}
-
+      - uses: actions/checkout@v7
+      - name: Install the toolchain named by rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Install the fallback oracle
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ngspice
       - name: Validate the manifest
         run: cargo run -q -p capsaicin-corpus -- validate --home "$CAPSAICIN_CORPUS_HOME"
-
       - name: Materialize and verify the sources
         run: |
           cargo run -q -p capsaicin-corpus -- fetch --home "$CAPSAICIN_CORPUS_HOME"
           cargo run -q -p capsaicin-corpus -- verify --home "$CAPSAICIN_CORPUS_HOME"
-
       # The pinned oracle script owns this gate once it exists. Until then the
-      # gate runs under whatever ngspice the runner can install, and the
-      # report says so (oracle.pinned = false).
+      # gate runs under the runner's ngspice and the report says so
+      # (oracle.pinned = false).
       - name: Resolve the oracle
         run: |
           if [ -x tools/oracle/ngspice ]; then
             echo "CAPSAICIN_NGSPICE=$GITHUB_WORKSPACE/tools/oracle/ngspice" >> "$GITHUB_ENV"
-            echo "pinned oracle: $(tools/oracle/ngspice --version | head -2 | tail -1)"
+            ORACLE=tools/oracle/ngspice
+            echo "pinned oracle"
           else
+            ORACLE=ngspice
             echo "tools/oracle/ngspice is absent: falling back to the runner's ngspice (unpinned)"
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ngspice
           fi
-          ngspice --version | head -2 | tail -1
-
+          "$ORACLE" --version | sed -n 2p
       - name: Run every CI-gate deck
         run: cargo run -q -p capsaicin-corpus -- run --ci --home "$CAPSAICIN_CORPUS_HOME" --json corpus-report.json
-
       - name: Recheck sizes against the manifest
         run: cargo run -q -p capsaicin-corpus -- size --ci --check --home "$CAPSAICIN_CORPUS_HOME"
-
       - name: Upload the run report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: corpus-report-${{ matrix.runner }}
+          name: corpus-report-${{ matrix.os }}
           path: corpus-report.json
           if-no-files-found: warn

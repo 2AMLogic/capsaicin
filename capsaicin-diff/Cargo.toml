@@ -1,0 +1,19 @@
+[package]
+name = "capsaicin-diff"
+description = "Read ngspice raw files and compare waveforms against tolerances."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["spice", "circuit", "simulation", "eda", "analog"]
+categories = ["science", "simulation"]
+
+[[bin]]
+name = "capsaicin-diff"
+path = "src/main.rs"
+
+[lib]
+name = "capsaicin_diff"
+path = "src/lib.rs"

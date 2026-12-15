@@ -1,4 +1,4 @@
-# The capsaicin deck corpus. Read by tools/corpus (capsaicin-corpus); the
+# The capsaicin deck corpus. Read by the capsaicin-corpus crate; the
 # semantics of every field, the pinning rules and the way to add a deck are in
 # README.md next to this file.
 #
