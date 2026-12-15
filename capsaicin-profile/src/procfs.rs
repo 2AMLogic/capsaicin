@@ -1,3 +1,4 @@
+use std::ffi::CStr;
 use std::fs;
 use std::io;
 
@@ -96,11 +97,6 @@ pub fn kernel_release() -> Option<String> {
     if status != 0 {
         return None;
     }
-    let bytes: Vec<u8> = utsname
-        .release
-        .iter()
-        .take_while(|c| **c != 0)
-        .map(|c| *c as u8)
-        .collect();
-    String::from_utf8(bytes).ok()
+    let release = unsafe { CStr::from_ptr(utsname.release.as_ptr()) };
+    release.to_str().ok().map(str::to_owned)
 }
