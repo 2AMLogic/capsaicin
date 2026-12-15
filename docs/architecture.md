@@ -22,11 +22,11 @@ What exists:
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
 | `capsaicin-netlist/` | The netlist parser for the linear subset: lexer, parameter expressions and the parser, with errors that name file, line and column ([`netlist-subset.md`](netlist-subset.md)) |
-| `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went ([`profile.md`](profile.md)) |
+| `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went; `corpus` runs every deck of the manifest under the pinned oracle into `docs/profile/corpus/`, and `summarize` derives the tables of the profile from those files again ([`profile.md`](profile.md)) |
 | `capsaicin-modelcard/` | The PDK library reader (#18): `.model` cards and binned families, the `.lib` sections that hold a corner, and the wrappers around each device, resolved to one instance's bin and parameter set ([`modelcard.md`](modelcard.md)) |
 | `device-oracle/` | Single-device oracle harness: reference tables of currents, conductances and capacitances from the pinned ngspice, and the comparison metric a model must meet ([`models.md`](models.md)) |
 | `corpus/` | `manifest.toml` and the self-authored decks. The PDK model libraries are materialized outside the tree |
-| `docs/` | This document, the other documents beside it (including `benchmarks.md`), each linked under [Related documents](#related-documents), and the specifications under `specs/`. |
+| `docs/` | This document, the other documents beside it (including `benchmarks.md`), each linked under [Related documents](#related-documents), the specifications under `specs/`, and the raw timing outputs of the corpus profile under `profile/` ([`profile.md`](profile.md)). |
 | `tools/oracle/` | The pinned ngspice oracle: the pin, and the script that provides it and prints what it resolved |
 
 Planned, in the order the issues build them. Where an issue does not name
@@ -127,8 +127,9 @@ per signal against committed tolerances, and the deck comes from the corpus
 - [`sweeps.md`](sweeps.md): the sweep job model, and what the runs of one
   sweep share (#21).
 - [`profile.md`](profile.md): how the phase-timing harness splits a deck's
-  wall time, how the split was checked, and where it stops being reliable
-  (#10).
+  wall time, how the split was checked, where it stops being reliable (#10),
+  and the measured profile of the oracle over the deck corpus, by size class,
+  with its raw outputs under `profile/` (#110).
 - [`models.md`](models.md): the single-device reference tables, how the
   oracle harness produces them, and the metric and tolerances a device
   model must meet (#19).

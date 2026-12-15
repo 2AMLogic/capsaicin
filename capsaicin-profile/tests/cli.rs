@@ -369,6 +369,118 @@ fn a_deck_that_quits_before_the_accounting_is_reported() {
 }
 
 #[test]
+fn a_deck_whose_plain_batch_run_skips_an_analysis_is_rerun_with_a_rawfile() {
+    let Some(oracle) = oracle() else {
+        eprintln!("skipping: ngspice not found");
+        return;
+    };
+    let (code, json) = profile(
+        "op_and_dc_without_print.sp",
+        &["--ngspice", oracle.to_str().unwrap(), "--min-coverage", "0"],
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(str_at(&json, "/status"), "ok", "{json}");
+    assert_eq!(str_at(&json, "/mode"), "rawfile-fallback", "{json}");
+    assert_eq!(str_at(&json, "/fallback/reason"), "nonzero-exit", "{json}");
+    assert_eq!(i64_at(&json, "/fallback/first_run/exit_code"), 1, "{json}");
+    // The plain run made three iterations for the operating point alone;
+    // the rerun swept the source through its eleven points as well.
+    assert!(i64_at(&json, "/counts/total_iterations") > 3, "{json}");
+    let rows = json
+        .pointer("/counts/data_rows")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert!(rows.contains(&Value::from(11)), "{json}");
+    assert_partitions_wall_time(&json);
+    assert!(
+        json.pointer("/notes")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("exited with code 1")),
+        "{json}"
+    );
+}
+
+#[test]
+fn a_failed_output_request_is_not_rerun_into_a_success() {
+    let Some(oracle) = oracle() else {
+        eprintln!("skipping: ngspice not found");
+        return;
+    };
+    let (code, json) = profile(
+        "op_and_dc_failed_print.sp",
+        &["--ngspice", oracle.to_str().unwrap(), "--min-coverage", "0"],
+    );
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(str_at(&json, "/status"), "failed", "{json}");
+    assert_eq!(str_at(&json, "/mode"), "batch", "{json}");
+    assert!(
+        json.pointer("/fallback").is_none_or(Value::is_null),
+        "{json}"
+    );
+    assert!(
+        json.pointer("/log/error_lines")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().contains(".print")),
+        "{json}"
+    );
+}
+
+#[test]
+fn the_samples_bracket_the_transient_and_its_cpu_time() {
+    let Some(oracle) = oracle() else {
+        eprintln!("skipping: ngspice not found");
+        return;
+    };
+    let (code, json) = profile(
+        "inv_chain_medium.sp",
+        &["--ngspice", oracle.to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "{json}");
+    let period_ms = f64_at(&json, "/sampling/period_ms");
+    assert!((0.5..=20.0).contains(&period_ms), "{json}");
+    let start = f64_at(&json, "/sampling/transient/start_s");
+    let end = f64_at(&json, "/sampling/transient/end_s");
+    let before = f64_at(&json, "/sampling/transient/before_s");
+    let after = f64_at(&json, "/sampling/transient/after_s");
+    assert!(
+        (start - f64_at(&json, "/markers_s/transient_start_s")).abs() < 1e-9,
+        "{json}"
+    );
+    // The marker's arrival is start-up plus parse plus the analysis that
+    // ran before the transient.
+    let before_transient = f64_at(&json, "/phases/other")
+        + f64_at(&json, "/phases/parse")
+        + f64_at(&json, "/breakdown/analysis/pre_transient_s");
+    assert!((start - before_transient).abs() < 1e-9, "{json}");
+    assert!(
+        before <= start && before >= start - 2.0 * period_ms / 1e3,
+        "{json}"
+    );
+    assert!(
+        after >= end - 2.0 * period_ms / 1e3 && after <= f64_at(&json, "/run/wall_s"),
+        "{json}"
+    );
+    let cpu = f64_at(&json, "/sampling/transient/cpu_s");
+    let ratio = cpu / (after - before);
+    assert!((0.5..=1.1).contains(&ratio), "{json}");
+    assert!(
+        str_at(&json, "/sampling/transient/cpu_clock") == "schedstat"
+            || str_at(&json, "/sampling/transient/cpu_clock") == "ticks"
+    );
+    assert!(
+        f64_at(&json, "/sampling/transient/on_cpu_fraction") > 0.5,
+        "{json}"
+    );
+}
+
+#[test]
 fn coverage_below_the_minimum_fails_the_run() {
     let Some(oracle) = oracle() else {
         eprintln!("skipping: ngspice not found");

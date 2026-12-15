@@ -59,6 +59,17 @@ pub fn read_io(pid: i32) -> io::Result<Io> {
     })
 }
 
+/// The time the task `pid` has run on a CPU, in nanoseconds: the first
+/// field of `/proc/<pid>/schedstat`, which the kernel prints only with its
+/// scheduler statistics enabled.
+pub fn read_schedstat(pid: i32) -> io::Result<u64> {
+    let text = fs::read_to_string(format!("/proc/{pid}/schedstat"))?;
+    text.split_whitespace()
+        .next()
+        .and_then(|first| first.parse::<u64>().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no runtime in /proc schedstat"))
+}
+
 pub fn ticks_to_seconds(ticks: u64) -> f64 {
     ticks as f64 / sysconf(libc::_SC_CLK_TCK) as f64
 }
