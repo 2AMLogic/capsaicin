@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T09:07:32Z (snapshot; compare against live labels)_
+_Generated: 2026-12-15T20:06:33Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,17 +24,14 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#14**: [Epic #12] Circuit representation and MNA assembly with a fixed pattern
 - **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
-- **#64**: main is red: project-rules-gate.yml runs on ubuntu-latest and checks out @v4, which the workflow pin guard rejects
-- **#68**: main is red: the oracle's "version number appears in no doc or config" gate contradicts docs/profile.md, docs/verilog-a.md and the CLAUDE.md measurement rule
+- **#56**: A base-caused CI red cannot be cleared by a rerun: stranded PRs need a branch update, and no role is told to do it
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#14**: [Epic #12] Circuit representation and MNA assembly with a fixed pattern
-- **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -46,50 +43,39 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#9**: [Epic #8] Open deck corpus with a pinned manifest
 - **#13**: [Epic #12] Netlist parser for the linear subset
-- **#17**: [Epic #16] Sources and licence record for BSIM4
+- **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
 - **#18**: [Epic #16] Model-card and library reader for sky130 and gf180mcu
-- **#19**: [Epic #16] Single-device oracle harness
-- **#22**: [Epic #20] Monte Carlo semantics in open PDKs and reproducible sampling
-- **#23**: [Epic #20] Sweep benchmark protocol
-- **#25**: [Epic #24] Which models the open PDKs need, and in what form they ship
 - **#52**: Two green pull requests can land a red main: the licence gate is not checked against the merge tree
-- **#60**: The workflow pin guard does not read a block-sequence matrix
-- **#61**: Pin licence.yml's trigger in a test, as ci_workflow.rs pins ci.yml's
-- **#64**: main is red: project-rules-gate.yml runs on ubuntu-latest and checks out @v4, which the workflow pin guard rejects
-- **#68**: main is red: the oracle's "version number appears in no doc or config" gate contradicts docs/profile.md, docs/verilog-a.md and the CLAUDE.md measurement rule
-- **#69**: Project rules gate fails on every pull request: AGENTS.md does not mirror the widened licence-boundary rule in CLAUDE.md
+- **#63**: device-oracle: bound the bias-axis point count before allocating, and self-check a cache hit
+- **#80**: [Epic #3] Benchmark harness (criterion) wired to docs/benchmarks.md
+- **#81**: [Epic #3] Release workflow and changelog for the first functional crate version
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#50**: feat: add the single-device oracle harness and reference-table metric
-- **#65**: feat: add counter-based Monte Carlo sampling and oracle protocol
-- **#70**: docs: mirror widened licence-boundary rule into AGENTS.md
+- **#82**: feat: add the solver trait with in-house and faer sparse LU
+- **#86**: feat: add the criterion benchmark harness and its CI run
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#59**: chore: gate merges on the notice scan of the merge tree — closes #52 *(held: champion merge-risk hold)*
+- **#102**: fix: harden device-oracle axis limit, cache hit check and schema line — closes #63
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
 - **#52**: Two green pull requests can land a red main: the licence gate is not checked against the merge tree *(curated)*
-- **#60**: The workflow pin guard does not read a block-sequence matrix *(curated)*
-- **#61**: Pin licence.yml's trigger in a test, as ci_workflow.rs pins ci.yml's *(curated)*
-- **#62**: Pin oracle.yml's trigger and concurrency contract in a test *(curated)*
-- **#64**: main is red: project-rules-gate.yml runs on ubuntu-latest and checks out @v4, which the workflow pin guard rejects *(curated)*
-- **#68**: main is red: the oracle's "version number appears in no doc or config" gate contradicts docs/profile.md, docs/verilog-a.md and the CLAUDE.md measurement rule *(curated)*
-- **#69**: Project rules gate fails on every pull request: AGENTS.md does not mirror the widened licence-boundary rule in CLAUDE.md *(curated)*
+- **#63**: device-oracle: bound the bias-axis point count before allocating, and self-check a cache hit *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#110**: [Epic #8] Phase 2: Publish the corpus-wide ngspice profile in docs/profile.md *(architect)*
+- **#111**: [Epic #8] Phase 2: Roadmap review against the measured profile *(architect)*
 
 ## Epics
 
@@ -106,13 +92,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 0 |
-| Important | 4 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 14 |
-| Held, no other bucket | 1 |
-| PRs awaiting review | 3 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 7 |
-| Architect / Hermit proposals | 0 |
+| Important | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 7 |
+| Held, no other bucket | 6 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 2 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 6 |
 <!-- guide:plan-body:end -->
