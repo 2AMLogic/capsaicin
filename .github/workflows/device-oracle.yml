@@ -28,6 +28,7 @@ on:
       - tools/oracle/ngspice
       - tools/oracle/ngspice.lock
       - .github/workflows/device-oracle.yml
+  merge_group:
   workflow_dispatch:
 
 permissions:
