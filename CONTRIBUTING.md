@@ -66,10 +66,39 @@ Differential testing against the running original stays the check on
 behaviour. This process has not been reviewed by counsel; treat it as the
 project's working practice, not as legal advice.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on every push to
+`main`, on Linux x86-64 (`ubuntu-24.04`) and arm64 (`ubuntu-24.04-arm`):
+
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`, on both
+  architectures
+- `cargo test --workspace`, on both architectures
+
+Run the same three commands before pushing. A new push to a pull request
+cancels the run of the push it supersedes. A push to `main` is never
+cancelled, so every commit on `main` keeps its own result.
+
+`rust-toolchain.toml` names the compiler for CI and for a local checkout: the
+stable channel, with `rustfmt` and `clippy`. rustup installs it on the first
+`cargo` command run in the repository, and CI installs it with
+`rustup toolchain install`, which reads the same file. To move the project to
+another version, change that one file.
+
+The vendored trees (`.loom`, `.claude`, `.codex`, `.agents`) are excluded
+from all three commands: they are not workspace members, so cargo never reads
+them. `capsaicin/tests/ci_workflow.rs` keeps that true. It fails when Rust
+source or a `Cargo.toml` is tracked under one of them: nothing would format,
+lint or test it. The same test pins the rest of the workflow's contract: the
+triggers, the two architectures, the cancelled runs and the toolchain
+install. Change the workflow and that test together.
+
 ## Everything else
 
 - Rust stable; `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`
-  green.
+  green, in CI and before pushing (see [Continuous
+  integration](#continuous-integration)).
 - A new dependency must be permissively licensed (MIT, Apache-2.0, BSD,
   Zlib, Unicode-3.0) and come from crates.io.
 - A performance claim in the README or docs names the circuit, the
