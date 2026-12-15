@@ -26,6 +26,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsaicin-device-oracle"
+version = "0.0.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "capsaicin-diff"
 version = "0.0.0"
 
