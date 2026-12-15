@@ -1,0 +1,58 @@
+# Licence gate: the dependency graph may only draw on the permissive licences
+# and crates.io (deny.toml), no tracked file may carry a copyleft notice
+# (scripts/notice-scan.sh), and THIRD_PARTY_LICENSES.md must match the graph
+# (scripts/third-party-licences.sh). See docs/licence-gate.md.
+name: Licence gate
+
+# Every push, so the gate also runs on a branch before a pull request exists.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# A newer run supersedes the one before it, except on main, where every commit
+# keeps its own result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: cargo deny (licences and sources)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+          fallback: none
+      - name: Check licences and sources
+        run: cargo deny check licenses sources
+
+  notice-scan:
+    name: Copyleft notice scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Scan the tracked files
+        run: scripts/notice-scan.sh
+      - name: Test the scan
+        run: scripts/tests/test-notice-scan.sh
+
+  third-party-licences:
+    name: THIRD_PARTY_LICENSES.md is current
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+          fallback: none
+      - name: Test the generator, then check this tree
+        run: scripts/tests/test-third-party-licences.sh

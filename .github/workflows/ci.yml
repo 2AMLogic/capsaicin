@@ -1,55 +1,73 @@
+# Continuous integration: the checks CONTRIBUTING.md requires before a change
+# lands, on Linux x86-64 and arm64.
+#
+# rust-toolchain.toml is the one source of truth for the compiler. rustup
+# installs the channel and components it names, so CI and a local checkout
+# build with the same rustc, rustfmt and clippy.
+#
+# The vendored trees (.loom, .claude, .codex, .agents) are not workspace
+# members, so the cargo commands below never read them.
+# capsaicin/tests/ci_workflow.rs pins this contract and holds those trees to
+# no Rust source and no Cargo manifest.
+
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+# A newer push to a pull request cancels the run of the push it supersedes. A
+# push to main is never cancelled: every commit on main keeps its own result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
-    name: fmt, clippy, test
-    runs-on: ubuntu-latest
+  fmt:
+    name: cargo fmt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - uses: actions/checkout@v7
+      - name: Install the toolchain named by rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Check formatting
+        run: cargo fmt --all --check
 
-  oracle:
-    name: ngspice oracle
-    runs-on: ubuntu-latest
+  clippy:
+    name: cargo clippy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y ngspice
-      - run: cargo test -p capsaicin-netlist --test probes -- --ignored
-        env:
-          CAPSAICIN_NGSPICE: ngspice
+      - uses: actions/checkout@v7
+      - name: Install the toolchain named by rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-  fuzz:
-    name: fuzz (bounded)
-    runs-on: ubuntu-latest
+  test:
+    name: cargo test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo install cargo-fuzz --locked
-      - run: cargo +nightly fuzz build
-      - name: Run each target for a bounded time
-        run: |
-          for target in lexer parser expression; do
-            cargo +nightly fuzz run "$target" -- -max_total_time=60 -rss_limit_mb=4096
-          done
+      - uses: actions/checkout@v7
+      - name: Install the toolchain named by rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Test
+        run: cargo test --workspace

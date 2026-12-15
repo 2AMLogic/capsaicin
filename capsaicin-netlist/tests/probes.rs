@@ -138,8 +138,17 @@ fn committed_expected_files_match_a_live_ngspice() {
             .replace(".sp", ".expected");
         let live = fs::read_to_string(work.join(&name)).unwrap();
         let committed = fs::read_to_string(source.join(&name)).unwrap();
-        let values = |text: String| text.lines().filter(|l| l.starts_with("v(")).map(String::from).collect::<Vec<_>>();
-        assert_eq!(values(live), values(committed), "{name} differs from the live oracle (version lines excluded)");
+        let values = |text: String| {
+            text.lines()
+                .filter(|l| l.starts_with("v("))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            values(live),
+            values(committed),
+            "{name} differs from the live oracle (version lines excluded)"
+        );
     }
     fs::remove_dir_all(&work).unwrap();
 }
