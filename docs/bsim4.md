@@ -1,0 +1,510 @@
+# BSIM4: sources, versions and what the two PDKs enable
+
+Phase 1 of epic #16. This is the record of which BSIM4 the sky130 and
+gf180mcu model libraries declare, which manuals implementers write from, and
+which selectors the cards actually set. Everything below was read or run on
+2026-12-15. The oracle is ngspice-47. Licences are in the
+[sources register](sources.md#bsim4); this page states the verdict, the
+versions and the selectors.
+
+## What implementers may open
+
+**Open:**
+
+- The BSIM4 manuals: 4.5.0, and for the 4.6 line 4.6.0, 4.6.1, 4.6.2 and 4.6.4,
+  with the release notes of every release from 4.5.0 to 4.6.5. They ship inside
+  the archives linked from `bsim.berkeley.edu/models/bsim4/`.
+- The ngspice-47 user manual, for what the oracle does with each `version`.
+- The model cards of both PDKs, at the commits in the next section.
+
+**Do not open:**
+
+- The Berkeley reference implementation: the C sources in any BSIM4 archive.
+- The BSIM4 code in ngspice's own source tree,
+  `src/spicelib/devices/bsim4`, `bsim4v5`, `bsim4v6` and `bsim4v7`.
+
+Both carry the University of California's BSIM terms, which are permissive
+but are not one of the licences the `CONTRIBUTING.md` table lets an
+implementer read for design ideas, and are not copyleft, so the spec route
+does not cover them either. Until an operator adds the terms to that table
+they are documentation-only. Write the model from the manuals and check it
+against the running oracle.
+
+Neither code base was opened to write this record. The licences were read
+from the `B4TERMS_OF_USE` files, the *Agreement for Use of BSIM* page and
+ngspice's `COPYING`; the manuals' dates from their title pages.
+
+## Where the model cards are pinned
+
+| PDK | Upstream | Commit | Directories read |
+|---|---|---|---|
+| sky130 | `github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_pr` (Apache-2.0) | `403964dc7f9cca5ec1a8cc7b4f2a6f532b781676`, 2026-01-12 | `models/` and `cells/`, without `cells/**/tests/` |
+| gf180mcu | `github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr` (Apache-2.0) | `b6866b82e2bd560a29f3576c19106ff7b8b41b10`, 2026-07-02 | `models/ngspice/` |
+
+The `sky130A` build of open_pdks `f6eeac7` installs these files. Of the
+675 `.spice` files it places under `libs.ref/sky130_fd_pr/spice`, 658 are
+byte-identical to this commit and the other 17 differ only in rewritten
+`.include` paths. The unbinned alternative library, `combined_models/`,
+declares four of the five selector groups below (373 cards; `version` 4.5
+except one `pfet_20v0` card at 4.62; no RF group) and is not tabulated here.
+
+The gf180mcu commit is checked by the SHA-256 of its four files:
+`sm141064.spice` `f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24`,
+`sm141064_mim.spice` `9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f`,
+`smbb000149.spice` `8a8d44d5f13d4a097e86fab598e97e82bb726af1cc01eb6d500739766dfd9363`
+and `design.spice` `7e222f050318388f37543a64fbd0be55cc15e4b93f57501a09f7c159c4c9e561`.
+The BSIM4 cards are in the first and third of these. The `gf180mcuC` build
+ships each file twice, as `.spice` and `.ngspice`, with identical content.
+
+Both pins were first taken from the public sibling `2AMLogic/pdks` and
+re-verified against upstream for this record.
+
+## Which BSIM4 version each PDK declares
+
+| PDK | Model cards | `version` | Cards | Manual | What ngspice-47 runs |
+|---|---|---|---|---|---|
+| sky130 | every MOSFET card but one | 4.5 | 6108 | BSIM4.5.0 manual | the BSIM4.5.0 code |
+| sky130 | `pfet_20v0`, one card in `sky130_fd_pr__pfet_20v0__subcircuit.pm3.spice` | 4.62 | 1 | BSIM4.6.2 manual | the BSIM4.6.5 code |
+| gf180mcu | `nfet_03v3`, `pfet_03v3`, `nfet_06v0` | 4.5 | 194 | BSIM4.5.0 manual | the BSIM4.5.0 code |
+| gf180mcu | `nfet_06v0_nvt`, `pfet_06v0`, `nfet_10v0_asym_core`, `pfet_10v0_asym_core` | 4.6 | 6 | BSIM4.6.0 manual, then the BSIM4.6.4 manual with the BSIM4.6.5 release note for what the oracle does | the BSIM4.6.5 code |
+
+Every card of both libraries writes `level = 54` and a `version`. The BSIM
+Group's release list gives 4.5.0 as released on 2005-07-29, 4.6.0 on
+2006-12-13 and 4.6.2 on 2008-07-31. `4.62` matches no release: the nearest is
+4.6.2, and the oracle treats the card as a 4.6.x file.
+
+### What the oracle does with `version`
+
+Section 7.6.3.4 of the ngspice-47 manual lists four BSIM4 releases and the
+`version` value that selects each.
+
+| `version` | Berkeley release | Released |
+|---|---|---|
+| 4.5.0 | BSIM4.5.0 | 2005-07-29 |
+| 4.6.5 | BSIM4.6.5 | 2009-09-09 |
+| 4.7 | BSIM4.7.0 | 2011-04-08 |
+| 4.8 | BSIM4.8.3 | 2025-05-19 |
+
+Three consequences for these PDKs:
+
+- **A card without `version` gets 4.8.3.** The manual: "If no version number
+  is given in the .model card, this (newest) version is selected as the
+  default." No card of either library omits it, but a user's own card can.
+  An oracle run on such a card exercises a model this epic does not build.
+- **`version = 4.6` and `version = 4.62` both run the 4.6.5 code.** Section
+  12.10.4: "Older parameter files of version 4.6.x (x any number up to 5) are
+  accepted, you have to check for compatibility." The manual a card names by
+  its `version` is not always the manual that describes the oracle's result.
+- **The declared `version` changes the parameter set.** `showmod` on a bare
+  card lists 161 parameters at `version = 4.5`, 182 at 4.6, 4.62 and 4.6.5
+  (the same 182 names in all three), and 188 at 4.7, 4.8.3 and with no
+  `version` given. The 21 names present at 4.6.x and absent at 4.5 are
+  `ados`, `bdos`, `bg0sub`, `cvchargemod`, `easub`, `eot`, `epsrgate`,
+  `epsrsub`, `leffeot`, `minvcv`, `mtrlmod`, `ni0sub`, `phig`, `tbgasub`,
+  `tbgbsub`, `tempeot`, `ucs`, `ucste`, `vddeot`, `voffcvl` and `weffeot`.
+
+## Selector values in the cards
+
+The tables in this section are generated from the pinned model cards by
+`scripts/bsim4_selectors.py`, which joins continuation lines, keeps every
+`.model` at `level` 14 or 54 and groups cards by the selectors they write. A
+selector a card does not write is shown as `–`; the value it takes is the
+manual's default, which is what the oracle prints for an omitted selector
+(see the oracle notes below). The columns follow Appendix A of the manuals.
+`Files` counts the files a group appears in; a binned device writes one card
+per bin.
+
+To reproduce the tables:
+
+```sh
+git clone https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_pr
+git -C skywater-pdk-libs-sky130_fd_pr checkout 403964dc7f9cca5ec1a8cc7b4f2a6f532b781676
+git clone https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr
+git -C globalfoundries-pdk-libs-gf180mcu_fd_pr checkout b6866b82e2bd560a29f3576c19106ff7b8b41b10
+python3 scripts/bsim4_selectors.py \
+  --pdk sky130=skywater-pdk-libs-sky130_fd_pr/models,skywater-pdk-libs-sky130_fd_pr/cells \
+  --pdk gf180mcu=globalfoundries-pdk-libs-gf180mcu_fd_pr/models/ngspice
+```
+
+With `--check docs/bsim4.md` the script compares its output with the tables
+below instead of printing them. `cargo test` does the same when
+`CAPSAICIN_BSIM4_SKY130_ROOT` and `CAPSAICIN_BSIM4_GF180MCU_ROOT` point at
+those checkouts.
+
+<!-- bsim4-selectors:start -->
+### Declared `version` values and selector values
+
+#### sky130
+
+| PDK | `version` | Cards | Devices |
+|---|---|---|---|
+| sky130 | 4.5 | 6108 | 31 |
+| sky130 | 4.62 | 1 | 1 |
+
+| Id | PDK | `version` | `binunit` | `paramchk` | `mobmod` | `mtrlmod` | `rdsmod` | `igcmod` | `igbmod` | `cvchargemod` | `capmod` | `rgatemod` | `rbodymod` | `trnqsmod` | `acnqsmod` | `fnoimod` | `tnoimod` | `diomod` | `tempmod` | `permod` | `geomod` | `rgeomod` | `wpemod` | Cards | Devices | Files |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| sky130-1 | sky130 | 4.5 | 2 | – | 0 | – | 0 | 0 | 0 | – | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1 | 0 | – | – | 6039 | 20 | 87 |
+| sky130-2 | sky130 | 4.5 | 2 | – | 0 | – | 1 | 0 | 0 | – | 2 | 3 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1 | 0 | – | – | 62 | 9 | 4 |
+| sky130-3 | sky130 | 4.5 | 2 | – | 0 | – | 1 | 0 | 0 | – | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1 | 0 | – | – | 5 | 1 | 1 |
+| sky130-4 | sky130 | 4.5 | 2 | – | 0 | – | 1 | 0 | 0 | – | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 | – | 1 | 0 | – | – | 2 | 1 | 1 |
+| sky130-5 | sky130 | 4.62 | 2 | – | 0 | – | 0 | 0 | 0 | – | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1 | 0 | – | – | 1 | 1 | 1 |
+
+| PDK | Device | Type | Selectors | Cards | Files |
+|---|---|---|---|---|---|
+| sky130 | sky130_fd_pr__cap_vpp_11p3x11p8_l1m1m2m3m4_shieldm5_nhv__base__model | nmos | sky130-1 | 1 | 1 |
+| sky130 | sky130_fd_pr__esd_nfet_01v8__model | nmos | sky130-1 | 3 | 1 |
+| sky130 | sky130_fd_pr__esd_nfet_05v0_nvt__model | nmos | sky130-1 | 3 | 1 |
+| sky130 | sky130_fd_pr__esd_nfet_g5v0d10v5__model | nmos | sky130-1 | 11 | 1 |
+| sky130 | sky130_fd_pr__nfet_01v8__model | nmos | sky130-1 | 1325 | 9 |
+| sky130 | sky130_fd_pr__nfet_01v8_lvt__model | nmos | sky130-1 | 655 | 8 |
+| sky130 | sky130_fd_pr__nfet_03v3_nvt__model | nmos | sky130-1 | 9 | 1 |
+| sky130 | sky130_fd_pr__nfet_05v0_nvt__model | nmos | sky130-1 | 11 | 1 |
+| sky130 | sky130_fd_pr__nfet_20v0__base | nmos | sky130-1 | 5 | 5 |
+| sky130 | sky130_fd_pr__nfet_20v0_zvt__base | nmos | sky130-1 | 1 | 1 |
+| sky130 | sky130_fd_pr__nfet_g5v0d10v5__model | nmos | sky130-1 | 665 | 8 |
+| sky130 | sky130_fd_pr__nfet_g5v0d16v0__model_base | nmos | sky130-3 | 5 | 1 |
+| sky130 | sky130_fd_pr__rf_nfet_01v8_bM02__model | nmos | sky130-2 | 9 | 1 |
+| sky130 | sky130_fd_pr__rf_nfet_01v8_bM04__model | nmos | sky130-2 | 9 | 1 |
+| sky130 | sky130_fd_pr__rf_nfet_01v8_lvt_bM02__model | nmos | sky130-2 | 9 | 1 |
+| sky130 | sky130_fd_pr__rf_nfet_01v8_lvt_bM04__model | nmos | sky130-2 | 9 | 1 |
+| sky130 | sky130_fd_pr__rf_nfet_g5v0d10v5_bM02__model | nmos | sky130-2 | 2 | 1 |
+| sky130 | sky130_fd_pr__rf_nfet_g5v0d10v5_bM04__model | nmos | sky130-2 | 3 | 1 |
+| sky130 | sky130_fd_pr__rf_nfet_g5v0d10v5_bM10__model | nmos | sky130-2 | 3 | 1 |
+| sky130 | sky130_fd_pr__special_nfet_01v8__model | nmos | sky130-1 | 14 | 7 |
+| sky130 | sky130_fd_pr__special_nfet_pass_lvt__model | nmos | sky130-1 | 1 | 1 |
+| sky130 | sky130_fd_pr__esd_pfet_g5v0d10v5__model | pmos | sky130-1 | 8 | 1 |
+| sky130 | sky130_fd_pr__pfet_01v8__model | pmos | sky130-1 | 822 | 8 |
+| sky130 | sky130_fd_pr__pfet_01v8_hvt__model | pmos | sky130-1 | 1454 | 8 |
+| sky130 | sky130_fd_pr__pfet_01v8_lvt__model | pmos | sky130-1 | 376 | 8 |
+| sky130 | sky130_fd_pr__pfet_01v8_mvt__model | pmos | sky130-1 | 2 | 1 |
+| sky130 | sky130_fd_pr__pfet_20v0__base | pmos | sky130-5 | 1 | 1 |
+| sky130 | sky130_fd_pr__pfet_g5v0d10v5__model | pmos | sky130-1 | 665 | 8 |
+| sky130 | sky130_fd_pr__pfet_g5v0d16v0__model_base | pmos | sky130-4 | 2 | 1 |
+| sky130 | sky130_fd_pr__rf_pfet_01v8_bM02__model | pmos | sky130-2 | 9 | 1 |
+| sky130 | sky130_fd_pr__rf_pfet_01v8_bM04__model | pmos | sky130-2 | 9 | 1 |
+| sky130 | sky130_fd_pr__special_pfet_01v8_hvt__model | pmos | sky130-1 | 8 | 8 |
+
+Unlisted `*mod` parameters on these cards: none.
+
+#### gf180mcu
+
+| PDK | `version` | Cards | Devices |
+|---|---|---|---|
+| gf180mcu | 4.5 | 194 | 3 |
+| gf180mcu | 4.6 | 6 | 4 |
+
+| Id | PDK | `version` | `binunit` | `paramchk` | `mobmod` | `mtrlmod` | `rdsmod` | `igcmod` | `igbmod` | `cvchargemod` | `capmod` | `rgatemod` | `rbodymod` | `trnqsmod` | `acnqsmod` | `fnoimod` | `tnoimod` | `diomod` | `tempmod` | `permod` | `geomod` | `rgeomod` | `wpemod` | Cards | Devices | Files |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| gf180mcu-1 | gf180mcu | 4.5 | 2 | 1 | 0 | – | 0 | 0 | 0 | – | 2 | 0 | 0 | 0 | 0 | 1 | 0 | 1 | – | 1 | 0 | – | – | 192 | 2 | 1 |
+| gf180mcu-2 | gf180mcu | 4.5 | 1 | 1 | 0 | – | 0 | 0 | 0 | – | 2 | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0 | 1 | 0 | 0 | 0 | 2 | 1 | 1 |
+| gf180mcu-3 | gf180mcu | 4.6 | 1 | 1 | 0 | – | 0 | 0 | 0 | – | 2 | – | 0 | 0 | 0 | 1 | 0 | 1 | 0 | 1 | 1 | – | – | 2 | 1 | 1 |
+| gf180mcu-4 | gf180mcu | 4.6 | 1 | 1 | 0 | – | 0 | 0 | 0 | – | 2 | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0 | 1 | 0 | 0 | 0 | 2 | 1 | 1 |
+| gf180mcu-5 | gf180mcu | 4.6 | 1 | 1 | 0 | – | 0 | 0 | 0 | – | 2 | – | 0 | 0 | 0 | 1 | 0 | 2 | 0 | 1 | 0 | – | – | 1 | 1 | 1 |
+| gf180mcu-6 | gf180mcu | 4.6 | 2 | 1 | 0 | – | 0 | 0 | 0 | – | 2 | – | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 1 | 0 | – | – | 1 | 1 | 1 |
+
+| PDK | Device | Type | Selectors | Cards | Files |
+|---|---|---|---|---|---|
+| gf180mcu | nfet_03v3 | nmos | gf180mcu-1 | 96 | 1 |
+| gf180mcu | nfet_06v0 | nmos | gf180mcu-2 | 2 | 1 |
+| gf180mcu | nfet_06v0_nvt | nmos | gf180mcu-4 | 2 | 1 |
+| gf180mcu | nfet_10v0_asym_core | nmos | gf180mcu-5 | 1 | 1 |
+| gf180mcu | pfet_03v3 | pmos | gf180mcu-1 | 96 | 1 |
+| gf180mcu | pfet_06v0 | pmos | gf180mcu-3 | 2 | 1 |
+| gf180mcu | pfet_10v0_asym_core | pmos | gf180mcu-6 | 1 | 1 |
+
+Unlisted `*mod` parameters on these cards: none.
+<!-- bsim4-selectors:end -->
+
+## What the selector values enable
+
+The meanings are from the manuals (Appendix A for the one-line definitions,
+the chapter named for each option). The "needed" column is what the cards
+above bound the implementation to.
+
+| Selector | In the cards | Meaning | Needed |
+|---|---|---|---|
+| `mobmod` | 0 everywhere | 0 and 1 are the BSIM3v3.2.2 mobility models; 2 is the universal mobility model added in 4.5.0; 3 (added in 4.6.2) models Coulombic scattering in high-k/metal-gate devices. Chapter 5. | 0 only |
+| `capmod` | 2 everywhere | 0 is a simple piecewise capacitance model, 1 a single-equation model, 2 (the default) a single-equation, charge-thickness model. Chapter 7. | 2 only |
+| `igcmod`, `igbmod` | 0 everywhere | Gate-to-channel and gate-to-substrate tunneling currents; 0 turns them off. Chapter 4. | No gate current |
+| `rdsmod` | 0, except 1 for the sky130 RF FETs and the sky130 16 V pair (`sky130-2`, `sky130-3`, `sky130-4`) | 0 puts the bias-dependent source/drain resistance inside the drain-current equation; 1 makes Rs(V) and Rd(V) external. Chapter 5. | 0 and 1 |
+| `rgatemod` | 0 where written, unwritten on three gf180mcu groups; 3 for the sky130 RF FETs (`sky130-2`) | 0 generates no gate resistance; 1 a constant electrode resistance with an internal gate node; 2 and 3 intrinsic-input-resistance models, 3 with two nodes. Chapter 8. | 0 and 3 |
+| `rbodymod` | 1 on every sky130 card, 0 on every gf180mcu card | 0 generates no substrate resistance network; 1 the five-resistor network; 2 (added in 4.5.0) a scalable one. Chapter 8. | 0 and 1 |
+| `diomod` | 1, except 2 on gf180mcu `nfet_10v0_asym_core` (`gf180mcu-5`) and 0 on `pfet_10v0_asym_core` (`gf180mcu-6`) | 0: no series resistance. 1: no breakdown, and the forward characteristic linearised at a limiting current. 2: series resistance and breakdown. Chapter 10. | 0, 1 and 2 |
+| `geomod` | 0, except 1 on gf180mcu `pfet_06v0` (`gf180mcu-3`) | How the end source and drain diffusions connect: 0 isolated, 1 to 3 shared in different combinations. Chapter 11. | 0 and 1 |
+| `permod` | 1 everywhere | A given `ps` or `pd` includes the gate-edge perimeter. Chapter 11. | 1 only |
+| `trnqsmod`, `acnqsmod` | 0 everywhere | Transient and AC charge-deficit non-quasi-static models; 0 turns them off. Chapters 8 and 9. | No NQS |
+| `fnoimod` | 1 everywhere | 1 (the default) is the unified flicker-noise model, 0 a simpler one. Chapter 9. | 1 only |
+| `tnoimod` | 1 on every sky130 card, 0 on every gf180mcu card | 0 is the charge-based thermal-noise model, 1 the holistic one. Chapter 9. | 0 and 1 |
+| `tempmod` | 0 where written; unwritten on the sky130 `pfet_g5v0d16v0` cards (`sky130-4`) and the gf180mcu 3.3 V FETs (`gf180mcu-1`) | 0 (the default) is the original temperature model; 1, 2 and 3 change parts of it. Chapter 12. | 0 only |
+| `paramchk` | unwritten on every sky130 card, 1 on every gf180mcu card | 1 (the default) checks parameter values. | See the oracle notes |
+| `binunit` | 2 on every sky130 card; 1 or 2 on gf180mcu | "Binning unit selector", default 1. The manuals do not say what each value means. | See the oracle notes |
+| `mtrlmod`, `cvchargemod` | unwritten everywhere | Added in 4.6.1: a new-material model and an alternative threshold definition for C-V; 0 keeps the earlier model. Both are listed by the oracle only at `version` 4.6.x. | Off (0) |
+| `rgeomod` | unwritten everywhere | An instance parameter: the source/drain diffusion resistance and contact type; 0 generates no diffusion resistance. Chapter 11. | Off (0) |
+| `wpemod` | unwritten everywhere | "Flag for WPE model (WPEMOD=1 to activate this model)", default 0. Chapter 14. | Off (0); see the oracle notes |
+
+So the implementation needs mobMod 0, capMod 2, rdsMod 0 and 1, rgateMod 0
+and 3, rbodyMod 0 and 1, dioMod 0, 1 and 2, geomod 0 and 1, permod 1,
+fnoiMod 1, tnoiMod 0 and 1, tempmod 0 and binning as the oracle does it. It
+does not need gate tunneling, NQS, any other mobility, capacitance,
+gate-resistance or temperature option, rbodyMod 2, the 4.6.1 new-material
+and C-V options, or the well-proximity effect.
+
+### Features switched on by ordinary parameters
+
+A selector is not the only switch. The table lists the models that a
+nonzero coefficient or an instance parameter brings in, as far as the cards
+and two oracle probes show. "Cards" marks a count taken from the model cards
+alone; the two probes are in the oracle notes.
+
+| Feature | Chapter | sky130 | gf180mcu |
+|---|---|---|---|
+| Stress effect from the shallow-trench isolation | 13 | On. `ku0`, `kvsat`, `kvth0`, `saref` and `sbref` are nonzero on 6025 of 6109 cards, and the instance distances `sa` and `sb` change the drain current (probe). | Off. `ku0`, `kvth0` and `kvsat` are written as 0 on the four devices that write them, and `sa` and `sb` leave the drain current unchanged (probe). |
+| Well-proximity effect | 14 | Off. No card writes `wpemod` or any of `kvth0we`, `k2we`, `ku0we`, and the oracle applies the effect only at `wpemod = 1` (probe). | Off, the same. |
+| Gate-induced drain leakage | 6 | `agidl` is nonzero on 3680 cards (cards). | `agidl` is nonzero on 197 of 200 cards (cards). |
+| Trap-assisted tunnelling in the source and drain diodes | 10 | `jtssws` is nonzero on the 2 `pfet_g5v0d16v0` cards (cards). | `jtss` and `jtssws` are nonzero on the 96 `pfet_03v3` cards (cards). |
+| Pocket (halo) implant | 2 | `lpe0` or `lpeb` is nonzero on 2734 cards (cards). | `lpe0` is nonzero on all 200 cards (cards). |
+
+Which instance parameters the two libraries' subcircuits pass through (`nf`,
+`ad`, `as`, `pd`, `ps`, `nrd`, `nrs`, `sa`, `sb`, `sd`, `delvto`, `dtemp`
+and others), and which further parameter-activated features the cards
+exercise, is for the model-card reader and the single-device oracle harness
+to inventory.
+
+## Oracle notes (ngspice-47, 2026-12-15)
+
+Each note was obtained by running the oracle on a small deck written for the
+purpose. The decks are given so the result can be re-checked.
+
+### Selector names
+
+The gate-resistance selector is `rgatemod` and the substrate-network
+selector is `rbodymod` in the manuals, in every card and in ngspice. There is
+no `rgomod`: on
+
+```spice
+* rgomod is not a BSIM4 parameter
+.model n1 nmos level=54 version=4.5 rgomod=0
+m1 d 0 0 0 n1 w=1u l=0.15u
+vd d 0 1.0
+.op
+.end
+```
+
+ngspice-47 answers `unrecognized parameter (rgomod) - ignored`. With
+`rgatemod = 0` there is no warning.
+
+### An unwritten selector takes the manual's default
+
+`showmod` on a bare card at `version = 4.5` prints `capmod` 2, `diomod` 1,
+`rdsmod` 0, `trnqsmod` 0, `acnqsmod` 0, `mobmod` 0, `rbodymod` 0,
+`rgatemod` 0, `permod` 1, `geomod` 0, `rgeomod` 0, `fnoimod` 1, `tnoimod`
+0, `igcmod` 0, `igbmod` 0, `tempmod` 0, `wpemod` 0, `paramchk` 1 and
+`binunit` 1, which are the defaults of Appendix A.
+
+```spice
+* showmod lists the selectors as the oracle resolved them
+.model n1 nmos level=54 version=4.5 rgatemod=0
+m1 d 0 0 0 n1 w=1u l=0.15u
+vd d 0 1.0
+.control
+op
+showmod
+quit
+.endc
+.end
+```
+
+### The stress effect is on for sky130 and off for gf180mcu
+
+The sky130 cards carry the stress coefficients of chapter 13 and their
+subcircuits pass `sa`, `sb` and `sd` to the device, defaulting them to 0.
+With the `sky130A` build of the pinned commit and a `.spiceinit` of
+`set ngbehavior=hsa` and `set ng_nomodcheck`:
+
+```spice
+* SA is substituted for each run
+.lib "sky130A/libs.tech/ngspice/sky130.lib.spice" tt
+X1 d g 0 0 sky130_fd_pr__nfet_01v8 w=1 l=0.15 SA
+vg g 0 1.2
+vd d 0 1.2
+.control
+op
+print i(vd)
+quit
+.endc
+.end
+```
+
+| `SA` on the instance | Drain current |
+|---|---|
+| `sa=0 sb=0 sd=0` (the subcircuit default) | −1.63238e-04 A |
+| `sa=1u sb=1u sd=0.3u` | −6.73878e-05 A |
+| `sa=100u sb=100u sd=200u` | −6.74995e-05 A |
+
+The default is the stressed device: its current is more than twice that of a
+device a micrometre or more from the isolation edge. The gf180mcu card does
+not respond:
+
+```spice
+* SA is substituted for each run; the library is the gf180mcuC build of the pinned commit
+.include "gf180mcuC/libs.tech/ngspice/design.spice"
+.lib "gf180mcuC/libs.tech/ngspice/sm141064.spice" typical
+X1 d g 0 0 nfet_03v3 w=1u l=0.3u SA
+vg g 0 1.5
+vd d 0 1.5
+.control
+op
+print i(vd)
+quit
+.endc
+.end
+```
+
+`sa=0 sb=0 sd=0`, `sa=0.1u sb=0.1u sd=0` and `sa=1u sb=1u sd=0` all give
+−1.10664e-04 A.
+
+### The well-proximity effect needs `wpemod = 1`
+
+Chapter 13 takes `sa`, `sb` and `sc` on the instance; chapter 14 takes `sca`,
+`scb` and `scc`. On a bare card with `kvth0we = 1e6`:
+
+```spice
+* WPE and SCC are substituted for each run
+.model n1 nmos level=54 version=4.5 vth0=0.5 toxe=4e-9 u0=0.04 kvth0we=1e6 WPE
+vg g 0 1.5
+vd d 0 1.5
+m1 d g 0 0 n1 w=1u l=1u SCC
+.control
+op
+print i(vd)
+quit
+.endc
+.end
+```
+
+| `wpemod` | `sca` = 0 | `sca` = 1e-7 | `sca` = 3e-7 |
+|---|---|---|---|
+| unwritten | −7.16138e-05 A | −7.16138e-05 A | −7.16138e-05 A |
+| 0 | −7.16138e-05 A | −7.16138e-05 A | −7.16138e-05 A |
+| 1 | −7.16138e-05 A | −5.70871e-05 A | −3.28521e-05 A |
+
+The oracle follows Appendix A here: the effect is off until the flag is 1.
+No card of either PDK writes the flag or any coefficient of the effect.
+
+### A junction with zero area conducts in the 4.5.0 path and not in 4.6.x
+
+The 4.6.5 release note says earlier releases gave the source and drain diodes
+an arbitrarily high saturation current when the effective area and perimeter
+are zero. The oracle shows it. With the channel off (`l` = 1 µm, `vth0` = 0.5
+V, gate at −3 V) and the drain-bulk diode forward biased:
+
+```spice
+* VERSION and VD are substituted for each run
+.model n1 nmos level=54 version=VERSION toxe=4e-9 u0=0.04 vth0=0.5
+vg g 0 -3
+vd d 0 VD
+m1 d g 0 0 n1 w=1u l=1u ad=0 as=0 pd=0 ps=0
+m2 d2 g 0 0 n1 w=1u l=1u ad=1p as=1p pd=2u ps=2u
+vd2 d2 0 VD
+.control
+op
+print i(vd) i(vd2)
+quit
+.endc
+.end
+```
+
+| `version` | drain at −0.7 V | drain at −0.9 V | same, with `ad` = `as` = 1 µm², `pd` = `ps` = 2 µm |
+|---|---|---|---|
+| 4.5 | 5.674682e-03 A through the zero-area diode | 5.863544e-01 A | 5.674682e-05 A at −0.7 V, 1.258374e-01 A at −0.9 V |
+| 4.6 | 7.000000e-13 A | 9.000000e-13 A | the same as at 4.5 |
+
+The 4.5 numbers are a 1e-14 A saturation current times the diode
+exponential; the 4.6 numbers are the current through gmin alone. The sky130
+and gf180mcu subcircuits default `ad`, `as`, `pd` and `ps` to 0, so every
+such FET has a conducting body diode in the oracle's 4.5.0 path whenever a
+junction is forward biased. A model that turns the diode off there will not
+match the oracle.
+
+### `binunit` did not change the bin selection
+
+The manuals give no meaning for the values of `binunit`. Two two-bin cards
+of my own were run with `binunit` at 0, 1 and 2 on the same harness:
+
+```spice
+* the binning harness: one of the two cards below is prepended
+vg g 0 1.5
+vd d 0 1.5
+m1 d g 0 0 nb w=1u l=0.15u
+.control
+op
+print i(vd)
+quit
+.endc
+.end
+```
+
+Card A, whose limits contain the 0.15 µm × 1 µm device in bin `.1` when read
+in metres (1 µm to 1 mm against 1 nm to 1 µm):
+
+```spice
+.model nb.0 nmos level=54 version=4.5 binunit=BU lmin=1e-6 lmax=1e-3 wmin=1e-6 wmax=1e-3 vth0=0.3 toxe=4e-9 u0=0.04
+.model nb.1 nmos level=54 version=4.5 binunit=BU lmin=1e-9 lmax=1e-6 wmin=1e-9 wmax=1e-6 vth0=1.3 toxe=4e-9 u0=0.04
+```
+
+Card B, where reading the limits in metres leaves only bin `.1` containing
+the device (100 µm to 1 m against 1 nm to 1 µm) and reading them in microns
+leaves only bin `.0` (0.0001 µm to 1 µm):
+
+```spice
+.model nb.0 nmos level=54 version=4.5 binunit=BU lmin=1e-4 lmax=1.0 wmin=1e-4 wmax=1.0 vth0=0.3 toxe=4e-9 u0=0.04
+.model nb.1 nmos level=54 version=4.5 binunit=BU lmin=1e-9 lmax=1e-6 wmin=1e-9 wmax=1e-6 vth0=1.3 toxe=4e-9 u0=0.04
+```
+
+For both cards and all three values of `BU` the current was −9.43536e-07 A,
+the value of an unbinned card with `vth0 = 1.3` (bin `.1`); an unbinned card
+with `vth0 = 0.3` gives −4.20606e-04 A. Swapping the two `vth0` values
+between the bins of card A gave −4.20606e-04 A, so the selection follows the
+limits read in metres. The bin selection of the real sky130 bins has not
+been probed; that belongs to the model-card reader.
+
+### `paramchk` at its default loaded a sky130 card without a warning
+
+The same `nfet_01v8` deck gave −1.63238e-04 A with and without the PDK's
+`set ng_nomodcheck`, with no parameter warning in either run. So the setting
+the sky130 `spiceinit` recommends is not needed for this device in
+ngspice-47, and the one sky130 probe above does not show what the check does
+on the other cards.
+
+## What changed between the manuals
+
+From the release notes in each archive, limited to what the selectors and
+parameters the cards use can reach.
+
+| Release | Change |
+|---|---|
+| 4.5.0 | The baseline for both PDKs. `delvto` becomes an instance parameter (gf180mcu's mismatch subcircuits pass it), and `voff` and `vfbsdoff` gain a temperature dependence. |
+| 4.6.0 | Gate-induced drain and source leakage get separate parameter sets; the trap-assisted tunnelling currents of the source and drain junctions are separated; the overlap gate currents `igs` and `igd` are separated. Fix: `vfb` now defaults to −1.0 V. |
+| 4.6.1 | `mtrlmod`, `cvchargemod` and their parameters (off on every card); a derivative fix for `capmod` 1 and 2; the warning limits for `noff` and `voffcv` removed from the parameter check. |
+| 4.6.2 | `jtweff` (zero by default); fixes to the output-conductance term `vascbe`, to `tnoimod` 0 and 1, to a discontinuity in the source/drain junction capacitance, to `rend`, and to the drain-to-body breakdown reset. |
+| 4.6.3 | A missing factor in `litl`. |
+| 4.6.4 | Fixes to `tnoimod = 1` and to `esat` with velocity overshoot. |
+| 4.6.5 | The source and drain junction diode currents are zero when the effective area and perimeter are zero. In the oracle this separates the two code paths; see the oracle notes. |
+
+## Open points
+
+1. **The licence decision.** Whether the University of California BSIM terms
+   join the licences an implementer may read for design ideas, and whether
+   ngspice's BSIM4 directories count as Modified BSD as its `COPYING` says,
+   are for an operator. This record applies the stricter reading.
+2. **`binunit`.** Its values have no documented meaning and no effect in two
+   probes. The bin selection of the real cards settles it.
+3. **A card without `version`.** The oracle runs BSIM4.8.3 for it. The
+   single-device oracle harness should refuse such a card rather than compare
+   against a model this epic does not build.
+4. **Version-dependent fixes.** The oracle picks its code by the `version` on
+   the card, so a later bug fix changes the result for a card that names an
+   earlier release, as the zero-area diode shows. The seven 4.6.x cards have
+   to be checked against the 4.6.5 behaviour and every other card against
+   4.5.0, and each fix in the table above placed on one side or the other by
+   a probe.

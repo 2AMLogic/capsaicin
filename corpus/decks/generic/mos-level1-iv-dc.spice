@@ -1,0 +1,8 @@
+* Square-law MOSFET (level 1) output characteristics, gate swept in steps
+* SPDX-License-Identifier: MIT
+Vg g 0 2.5
+Vd d 0 0
+M1 d g 0 0 nmos1 w=10u l=1u
+.model nmos1 NMOS(level=1 vto=0.7 kp=120u lambda=0.02 gamma=0.4 phi=0.7 tox=20n)
+.dc Vd 0 5 0.05 Vg 0 5 0.5
+.end
