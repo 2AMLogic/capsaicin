@@ -1,4 +1,4 @@
-# Benchmarks: the criterion harness of capsaicin-bench, with its placeholder
+# Benchmarks: the criterion harness of capsaicin-criterion, with its placeholder
 # benchmark, on every pull request and on every push to main, on Linux x86-64
 # and arm64.
 #
@@ -58,4 +58,4 @@ jobs:
         continue-on-error: true
         run: tools/oracle/ngspice --version
       - name: Benchmark
-        run: cargo bench -p capsaicin-bench --bench placeholder -- --warm-up-time 1 --measurement-time 2 --sample-size 10
+        run: cargo bench -p capsaicin-criterion --bench placeholder -- --warm-up-time 1 --measurement-time 2 --sample-size 10

@@ -1,4 +1,4 @@
-use capsaicin_bench::reference::{parse, pinned, Reference};
+use capsaicin_criterion::reference::{parse, pinned, Reference};
 use std::path::{Path, PathBuf};
 
 const BANNER: &str = "ngspice 0.0.0

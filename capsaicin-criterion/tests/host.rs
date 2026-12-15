@@ -1,4 +1,4 @@
-use capsaicin_bench::host::{cpu_model, logical_cpus, memory_kib};
+use capsaicin_criterion::host::{cpu_model, logical_cpus, memory_kib};
 
 const X86: &str = "processor\t: 0
 vendor_id\t: GenuineIntel
@@ -80,5 +80,5 @@ fn memory_is_the_mem_total_in_kib() {
 #[test]
 fn this_hosts_proc_is_read_without_panic() {
     // Linux has /proc; another OS has not, and the parsers answer None.
-    let _ = capsaicin_bench::host::hardware();
+    let _ = capsaicin_criterion::host::hardware();
 }

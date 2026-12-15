@@ -55,9 +55,11 @@ version = "0.0.0"
 name = "capsaicin-bench"
 version = "0.0.0"
 dependencies = [
- "criterion",
+ "capsaicin-profile",
+ "libc",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -68,6 +70,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml",
+]
+
+[[package]]
+name = "capsaicin-criterion"
+version = "0.0.0"
+dependencies = [
+ "criterion",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

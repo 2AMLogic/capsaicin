@@ -1,5 +1,5 @@
-use capsaicin_bench::record::{record, Command, Environment, Subject};
-use capsaicin_bench::reference::Reference;
+use capsaicin_criterion::record::{record, Command, Environment, Subject};
+use capsaicin_criterion::reference::Reference;
 
 fn subject() -> Subject<'static> {
     Subject {
@@ -11,7 +11,7 @@ fn subject() -> Subject<'static> {
 
 fn environment() -> Environment {
     Environment {
-        hardware: capsaicin_bench::host::Hardware {
+        hardware: capsaicin_criterion::host::Hardware {
             cpu: Some("Example CPU @ 3.0GHz".to_owned()),
             cpus: Some(16),
             memory_kib: Some(33_530_000),
@@ -30,7 +30,7 @@ fn environment() -> Environment {
         },
         command: Command {
             environment: Vec::new(),
-            line: "cargo bench -p capsaicin-bench --bench solver".to_owned(),
+            line: "cargo bench -p capsaicin-criterion --bench solver".to_owned(),
         },
         date: "2026-12-15".to_owned(),
     }
@@ -108,10 +108,10 @@ fn record_names_the_reproducing_command_with_its_environment() {
     let mut environment = environment();
     environment.command.environment = vec!["RUSTFLAGS=-C target-cpu=native".to_owned()];
     environment.command.line =
-        "cargo bench -p capsaicin-bench --bench solver -- --sample-size 10".to_owned();
+        "cargo bench -p capsaicin-criterion --bench solver -- --sample-size 10".to_owned();
     assert_eq!(
         line(&record(&subject(), &environment), "command:"),
-        "command:     RUSTFLAGS=-C target-cpu=native cargo bench -p capsaicin-bench --bench solver -- --sample-size 10"
+        "command:     RUSTFLAGS=-C target-cpu=native cargo bench -p capsaicin-criterion --bench solver -- --sample-size 10"
     );
 }
 
@@ -165,7 +165,7 @@ fn an_unresolved_reference_refuses_publication() {
 #[test]
 fn what_the_host_did_not_answer_prints_as_unknown() {
     let environment = Environment {
-        hardware: capsaicin_bench::host::Hardware::default(),
+        hardware: capsaicin_criterion::host::Hardware::default(),
         available_cpus: None,
         platform: "aarch64 linux".to_owned(),
         commit: None,

@@ -123,7 +123,7 @@ not covered until it is added there. Change a workflow and that test together.
   hardware, the thread count, the reference version and the command that
   reproduces it. The full rules are in
   [`docs/benchmarks.md`](docs/benchmarks.md).
-- A benchmark runs through `capsaicin-bench`, which prints those fields as
+- A benchmark runs through `capsaicin-criterion`, which prints those fields as
   the record of the run ([`docs/benchmarks.md`](docs/benchmarks.md#the-harness)).
   Benchmarks are not tests: `cargo test --workspace` runs none of them, and
   CI runs them in [`.github/workflows/bench.yml`](.github/workflows/bench.yml).

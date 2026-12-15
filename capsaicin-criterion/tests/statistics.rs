@@ -1,4 +1,4 @@
-use capsaicin_bench::statistics::{saved, summarize, table, Sample, Statistic, Summary};
+use capsaicin_criterion::statistics::{saved, summarize, table, Sample, Statistic, Summary};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -8,7 +8,7 @@ const SAMPLE: &str =
 
 fn scratch(tag: &str) -> PathBuf {
     let dir =
-        std::env::temp_dir().join(format!("capsaicin-bench-test-{}-{tag}", std::process::id()));
+        std::env::temp_dir().join(format!("capsaicin-criterion-test-{}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

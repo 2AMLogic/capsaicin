@@ -1,6 +1,6 @@
-use capsaicin_bench::record::{Command, Environment, Subject};
-use capsaicin_bench::reference::Reference;
-use capsaicin_bench::{host::Hardware, measured};
+use capsaicin_criterion::record::{Command, Environment, Subject};
+use capsaicin_criterion::reference::Reference;
+use capsaicin_criterion::{host::Hardware, measured};
 use criterion::Criterion;
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 fn scratch(tag: &str) -> PathBuf {
     let dir =
-        std::env::temp_dir().join(format!("capsaicin-bench-test-{}-{tag}", std::process::id()));
+        std::env::temp_dir().join(format!("capsaicin-criterion-test-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -65,7 +65,7 @@ fn measured_runs_the_benchmarks_and_reports_their_samples() {
         },
     );
     assert_eq!(ran, 1);
-    let rows = capsaicin_bench::statistics::saved(&dir, started).unwrap();
+    let rows = capsaicin_criterion::statistics::saved(&dir, started).unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].id, "placeholder");
     assert_eq!(rows[0].summary.samples, 10);

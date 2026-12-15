@@ -1,5 +1,5 @@
-use capsaicin_bench::format::{duration, gib};
-use capsaicin_bench::time::utc_date;
+use capsaicin_criterion::format::{duration, gib};
+use capsaicin_criterion::time::utc_date;
 
 #[test]
 fn a_duration_takes_the_largest_unit_that_keeps_it_at_one_or_above() {
@@ -48,7 +48,7 @@ fn a_time_before_the_epoch_counts_backwards() {
 
 #[test]
 fn today_is_a_date() {
-    let today = capsaicin_bench::time::today();
+    let today = capsaicin_criterion::time::today();
     let parts: Vec<&str> = today.split('-').collect();
     assert_eq!(parts.len(), 3, "{today}");
     assert!(parts[0].len() == 4 && parts[0].starts_with("20"), "{today}");

@@ -8,9 +8,12 @@ many cores.
 
 **Status: nothing simulates yet.** This repository holds the plan and the
 rules, and the tools made so far, among them `capsaicin-diff`, the raw-file
-reader and waveform comparator the tests against ngspice are made with, and
+reader and waveform comparator the tests against ngspice are made with,
 `capsaicin-device-oracle`, which produces the reference tables a device
-model must meet. Every crate has a row in the "What exists" table of
+model must meet, and `capsaicin-bench`, the reference side of the sweep
+benchmark, whose protocol
+[`docs/benchmarks.md`](docs/benchmarks.md#the-sweep-benchmark) sets. Every
+crate has a row in the "What exists" table of
 [`docs/architecture.md`](docs/architecture.md). The first milestones are
 below; no performance claim is made until one is measured and committed with
 its method, which [`docs/benchmarks.md`](docs/benchmarks.md) sets.
@@ -95,7 +98,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
   and the stamp table every element writes.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
-  performance number follows, and the results table.
+  performance number follows, the sweep benchmark's protocol, and the
+  results tables.
 - [`docs/monte-carlo.md`](docs/monte-carlo.md): how the open PDKs express
   Monte Carlo variation, the counter-based sampling behind it and its
   acceptance test.

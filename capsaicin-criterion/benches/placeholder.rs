@@ -2,10 +2,10 @@
 //! run the harness while there is no simulator to measure. Its numbers are
 //! not a claim about capsaicin and go in no table.
 //!
-//! `cargo bench -p capsaicin-bench --bench placeholder`, with criterion's own
+//! `cargo bench -p capsaicin-criterion --bench placeholder`, with criterion's own
 //! arguments after a `--`.
 
-use capsaicin_bench::{run, Subject};
+use capsaicin_criterion::{run, Subject};
 use std::hint::black_box;
 
 const ELEMENTS: usize = 4096;
