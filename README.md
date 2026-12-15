@@ -7,12 +7,13 @@ of corner and Monte Carlo variants of one circuit, on wide-vector CPUs with
 many cores.
 
 **Status: nothing simulates yet.** This repository holds the plan and the
-rules, and two tools: `capsaicin-diff`, the raw-file reader and waveform
-comparator the tests against ngspice are made with, and
+rules, and the tools made so far, among them `capsaicin-diff`, the raw-file
+reader and waveform comparator the tests against ngspice are made with, and
 `capsaicin-device-oracle`, which produces the reference tables a device
-model must meet. The first milestones are below; no performance claim is
-made until one is measured and committed with its method, which
-[`docs/benchmarks.md`](docs/benchmarks.md) sets.
+model must meet. Every crate has a row in the "What exists" table of
+[`docs/architecture.md`](docs/architecture.md). The first milestones are
+below; no performance claim is made until one is measured and committed with
+its method, which [`docs/benchmarks.md`](docs/benchmarks.md) sets.
 
 ## Why another simulator
 
@@ -95,6 +96,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   and the stamp table every element writes.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, and the results table.
+- [`docs/monte-carlo.md`](docs/monte-carlo.md): how the open PDKs express
+  Monte Carlo variation, the counter-based sampling behind it and its
+  acceptance test.
 - [`docs/models.md`](docs/models.md): the single-device reference tables,
   how the oracle harness produces them, and the metric and tolerances a
   device model must meet.
@@ -110,6 +114,14 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   them.
 - [`docs/licence-gate.md`](docs/licence-gate.md): the CI checks behind the
   licence boundary, and how to add a dependency.
+- [`docs/sweeps.md`](docs/sweeps.md): the sweep job model, and what the runs
+  of one sweep share.
+- [`docs/profile.md`](docs/profile.md): how the phase-timing harness splits a
+  deck's wall time, how the split was checked, and where it stops being
+  reliable.
+- [`docs/pdk-models.md`](docs/pdk-models.md): the device classes the open
+  PDKs need, the compact model behind each, and the form each PDK ships it
+  in.
 - [`docs/specs/`](docs/specs/README.md): behavioural specifications written
   under the spec route.
 

@@ -1,0 +1,26 @@
+Four resistors under 1 V, one per distribution function of the netlist
+* language (docs/monte-carlo.md, section 4.3). One line per sample: the
+* currents through r1 to r4. Runs without a PDK.
+vr1 1 0 1
+r1 1 0 '10k*(1+agauss(0,0.1,1))'
+vr2 2 0 1
+r2 2 0 '10k*(1+aunif(0,0.1))'
+vr3 3 0 1
+r3 3 0 'gauss(10k,0.1,1)'
+vr4 4 0 1
+r4 4 0 'unif(10k,0.1)'
+.op
+.control
+setseed 1
+setplot const
+let k = 0
+while k < @N@
+reset
+run
+echo SAMPLE $&i(vr1) $&i(vr2) $&i(vr3) $&i(vr4)
+setplot const
+let k = k + 1
+end
+quit
+.endc
+.end
