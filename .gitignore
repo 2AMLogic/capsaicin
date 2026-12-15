@@ -7,6 +7,10 @@ target/
 __pycache__/
 *.pyc
 
+# Device oracle: local PDK install and table cache (CI and developer machines)
+/.pdks/
+/.oracle-cache/
+
 # Simulator outputs
 *.raw
 *.osdi

@@ -1,0 +1,128 @@
+name: device-oracle
+
+# Runs the single-device oracle harness for two devices per PDK, validates the
+# reference tables, applies the comparison metric to them and runs the
+# integration tests that need ngspice and an installed PDK root. The simulator
+# is the pinned oracle (tools/oracle/ngspice, pinned by tools/oracle/ngspice.lock,
+# the same one the Oracle workflow builds); the PDKs come from 2AMLogic/pdks at
+# the commit that same pin names. Nothing is vendored. No ngspice version and
+# no pdks commit are written here: both are read from the pin.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - device-oracle/**
+      - docs/models.md
+      - Cargo.toml
+      - Cargo.lock
+      - tools/oracle/ngspice
+      - tools/oracle/ngspice.lock
+      - .github/workflows/device-oracle.yml
+  pull_request:
+    paths:
+      - device-oracle/**
+      - docs/models.md
+      - Cargo.toml
+      - Cargo.lock
+      - tools/oracle/ngspice
+      - tools/oracle/ngspice.lock
+      - .github/workflows/device-oracle.yml
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  oracle:
+    name: Reference tables from the pinned ngspice
+    runs-on: ubuntu-24.04
+    env:
+      PDK_ROOT: ${{ github.workspace }}/.pdks
+      CAPSAICIN_PDK_ROOT: ${{ github.workspace }}/.pdks
+      CAPSAICIN_ORACLE_CACHE: ${{ github.workspace }}/.oracle-cache
+      CAPSAICIN_ORACLE_IT: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd bison flex
+
+      - name: Restore the cached oracle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/capsaicin/oracle
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}
+
+      - name: Provide the pinned oracle
+        # Builds on a cache miss and fails unless the binary reports the
+        # pinned version, so no version is asserted here.
+        run: |
+          tools/oracle/ngspice --version
+          echo "CAPSAICIN_NGSPICE=$(tools/oracle/ngspice --path)" >> "$GITHUB_ENV"
+
+      - name: Read the pdks commit from the oracle pin
+        # The pin names one commit of 2AMLogic/pdks: the one whose lock holds
+        # the ngspice release and the one the PDK model files are installed
+        # from, so a bump of the pin moves both with no second edit.
+        run: |
+          ref=$(sed -n 's/^PDKS_REF=//p' tools/oracle/ngspice.lock)
+          [[ $ref =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "tools/oracle/ngspice.lock: PDKS_REF must be a full commit SHA, not '$ref'" >&2; exit 1; }
+          echo "PDKS_COMMIT=$ref" >> "$GITHUB_ENV"
+
+      - name: Cache the PDK install (model files)
+        uses: actions/cache@v6
+        with:
+          path: .pdks
+          key: pdks-${{ env.PDKS_COMMIT }}
+
+      - name: Install the PDKs
+        # bootstrap.sh builds an ngspice of its own here that this job never
+        # runs: only the PDK model files are used from this install, and the
+        # simulator is the pinned oracle provided above.
+        run: |
+          git clone --filter=blob:none https://github.com/2AMLogic/pdks /tmp/pdks
+          git -C /tmp/pdks -c advice.detachedHead=false checkout "$PDKS_COMMIT"
+          /tmp/pdks/bootstrap.sh --pdk sky130,gf180mcu --prefix "$PDK_ROOT" --no-prereqs --skip-sanity
+
+      - name: Build the harness
+        run: cargo build --release -p capsaicin-device-oracle
+
+      - name: Generate, validate and compare two devices per PDK
+        run: |
+          set -u
+          BIN=target/release/capsaicin-device-oracle
+          mkdir -p tables
+          status=0
+          while read -r pdk device vdd; do
+            name="$pdk-$device"
+            step_gs=$(awk -v v="$vdd" 'BEGIN{printf "%.6g", v/4}')
+            step_ds=$(awk -v v="$vdd" 'BEGIN{printf "%.6g", v/2}')
+            "$BIN" generate --pdk "$pdk" --device "$device" \
+              --vgs "0:$vdd:$step_gs" --vds "0:$vdd:$step_ds" --vbs 0 \
+              --out "tables/$name.csv" | sed -n '1,2p'
+            "$BIN" validate "tables/$name.csv"
+            "$BIN" compare "tables/$name.csv" "tables/$name.csv" | tail -1 | grep -qx PASS || status=1
+            # The last row is the full-bias point: a 1 % error in its drain
+            # current and gate capacitance must fail the metric.
+            head -n -1 "tables/$name.csv" > "tables/$name-perturbed.csv"
+            tail -n 1 "tables/$name.csv" | awk -F, 'BEGIN{OFS=","} {$4=$4*1.01; $29=$29*1.01; print}' \
+              >> "tables/$name-perturbed.csv"
+            if "$BIN" compare "tables/$name.csv" "tables/$name-perturbed.csv" > /dev/null; then
+              echo "$name: a 1 % error at full bias was not caught"
+              status=1
+            fi
+          done <<'DEVICES'
+          sky130 sky130_fd_pr__nfet_01v8 1.8
+          sky130 sky130_fd_pr__pfet_01v8 -1.8
+          gf180mcu nfet_03v3 3.3
+          gf180mcu pfet_03v3 -3.3
+          DEVICES
+          exit $status
+
+      - name: Run the integration tests against the oracle
+        run: cargo test --release -p capsaicin-device-oracle --test oracle -- --test-threads=1
