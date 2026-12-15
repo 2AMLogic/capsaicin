@@ -17,7 +17,7 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)), and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)), the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`), and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
 | `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went ([`profile.md`](profile.md)) |
@@ -114,6 +114,8 @@ per signal against committed tolerances, and the deck comes from the corpus
   stamp table.
 - [`benchmarks.md`](benchmarks.md): the rules every published performance
   number follows.
+- [`monte-carlo.md`](monte-carlo.md): how the open PDKs express Monte Carlo
+  variation, the counter-based sampling behind it and its acceptance test.
 - [`sources.md`](sources.md): the register of external sources.
 - [`bsim4.md`](bsim4.md): which BSIM4 the sky130 and gf180mcu cards declare,
   the selectors they set, and what the oracle does with them.
@@ -129,6 +131,9 @@ per signal against committed tolerances, and the deck comes from the corpus
   measurement behind its recommendation (#27).
 - [`osdi.md`](osdi.md): the licence status of the OSDI interface and the
   routes for declaring it, for the maintainers to decide on.
+- [`pdk-models.md`](pdk-models.md): the fact table of device models the
+  open PDKs need, how each ships, the licence of its source and the
+  Verilog-A features it uses (#24).
 - [`licence-gate.md`](licence-gate.md): the CI checks behind the licence
   boundary, and how to add a dependency.
 - Planned: `solver.md` (#15).
