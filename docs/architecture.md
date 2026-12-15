@@ -131,6 +131,9 @@ per signal against committed tolerances, and the deck comes from the corpus
   measurement behind its recommendation (#27).
 - [`osdi.md`](osdi.md): the licence status of the OSDI interface and the
   routes for declaring it, for the maintainers to decide on.
+- [`pdk-models.md`](pdk-models.md): the fact table of device models the
+  open PDKs need, how each ships, the licence of its source and the
+  Verilog-A features it uses (#24).
 - [`licence-gate.md`](licence-gate.md): the CI checks behind the licence
   boundary, and how to add a dependency.
 - [`solver.md`](solver.md): the sparse LU comparison and the solver trait
