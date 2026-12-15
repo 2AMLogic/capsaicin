@@ -130,6 +130,13 @@ Times in milliseconds, median (minimum). The relative residual is
 `‖b − A x‖∞ / (‖A‖∞ ‖x‖∞ + ‖b‖∞)`. Pivot growth is reported for the
 in-house solver only.
 
+The Pivot growth column was measured before `max_abs_u` was corrected to
+cover only the entries of `U` and the diagonal: it took the largest
+magnitude over `U`, the diagonal and the `L` multipliers, so it can
+overstate the growth of a matrix with small entries. It has not been
+re-measured, and is not max |U| / max |A| as defined above until it is.
+Timings and residuals are unaffected.
+
 | Matrix | Solver | `analyze` | `factor` | `refactor` | `solve` | Relative residual | Pivot growth |
 |---|---|---:|---:|---:|---:|---:|---:|
 | `fpga_dcop_06` | left-looking | 0.879 (0.851) | 0.235 (0.226) | 0.059 (0.058) | 0.014 (0.014) | 4.8e-18 | 1.35 |

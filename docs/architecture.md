@@ -113,4 +113,5 @@ per signal against committed tolerances, and the deck comes from the corpus
 - [`sweeps.md`](sweeps.md): the sweep job model (#21).
 - [`solver.md`](solver.md): the sparse LU comparison and the solver trait
   (#15).
-- Planned: `profile.md` (#10) and `models.md` (#19).
+- [`profile.md`](profile.md): the committed profile (#10).
+- Planned: `models.md` (#19).

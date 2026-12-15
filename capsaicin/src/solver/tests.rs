@@ -313,6 +313,27 @@ fn growth_and_residual_are_reported_on_the_growth_matrix() {
 }
 
 #[test]
+fn pivot_growth_is_invariant_under_scaling_the_matrix() {
+    let n = 16;
+    let growth = |scale: f64| {
+        let entries: Vec<(u32, u32, f64)> = growth_matrix(n)
+            .into_iter()
+            .map(|(r, c, v)| (r, c, v * scale))
+            .collect();
+        let (pattern, values) = Pattern::from_triplets(n, &entries);
+        let symbolic = LeftLooking::analyze(&pattern).unwrap();
+        let numeric = LeftLooking::factor(&symbolic, &values).unwrap();
+        numeric.quality().pivot_growth()
+    };
+    let unit = growth(1.0);
+    let small = growth(1e-7);
+    assert!(
+        (small - unit).abs() <= 1e-9 * unit,
+        "growth {small} at scale 1e-7 differs from {unit} at scale 1"
+    );
+}
+
+#[test]
 fn ill_conditioned_matrix_has_small_residual_and_reported_growth() {
     let n = 41;
     let entries = ill_conditioned_matrix(n);

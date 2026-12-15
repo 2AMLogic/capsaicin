@@ -72,7 +72,6 @@ struct BlockNumeric {
     rows: Vec<u32>,
     vals: Vec<f64>,
     u_len: Vec<u32>,
-    l_len: Vec<u32>,
     reach_ptr: Vec<u32>,
     reach: Vec<u32>,
     scatter: Vec<u32>,
@@ -422,7 +421,6 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
     let mut rows: Vec<u32> = Vec::new();
     let mut vals: Vec<f64> = Vec::new();
     let mut u_len = Vec::with_capacity(n);
-    let mut l_len = Vec::with_capacity(n);
     let mut reach_ptr = Vec::with_capacity(n + 1);
     reach_ptr.push(0);
     let mut reach: Vec<u32> = Vec::new();
@@ -521,14 +519,12 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
         u_len.push((rows.len() - ustart) as u32);
         rows.push(k as u32);
         vals.push(piv);
-        let lstart = rows.len();
         for &e in &touched {
             if e != piv_eq && pos[e as usize] < 0 {
                 rows.push(e);
                 vals.push(x[e as usize] / piv);
             }
         }
-        l_len.push((rows.len() - lstart) as u32);
         col_ptr.push(rows.len() as u32);
         reach.extend_from_slice(&topo);
         reach_ptr.push(reach.len() as u32);
@@ -539,7 +535,14 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
             rows[t] = pos[rows[t] as usize] as u32;
         }
     }
-    let max_u = vals.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()));
+    // `U` entries and the diagonal only: the `L` multipliers are bounded by
+    // the pivot threshold and are not part of the pivot growth.
+    let mut max_u = 0.0f64;
+    for k in 0..n {
+        for t in col_ptr[k] as usize..=(col_ptr[k] + u_len[k]) as usize {
+            max_u = max_u.max(vals[t].abs());
+        }
+    }
     let scatter: Vec<u32> = block
         .b_row
         .iter()
@@ -553,7 +556,6 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
         rows,
         vals,
         u_len,
-        l_len,
         reach_ptr,
         reach,
         scatter,
@@ -634,7 +636,6 @@ fn refactor_block(
         for t in diag + 1..col_ptr[k + 1] as usize {
             let v = x[rows[t] as usize] / piv;
             vals[t] = v;
-            max_u = max_u.max(v.abs());
         }
     }
     numeric.max_u = max_u;
