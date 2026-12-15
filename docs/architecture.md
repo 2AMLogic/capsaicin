@@ -14,8 +14,8 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace, with one member: `capsaicin`. |
-| `capsaicin/` | The `capsaicin` library crate. It reserves the name and contains no functionality. |
-| `docs/` | This document, `benchmarks.md`, `sources.md` and the specifications under `specs/`. |
+| `capsaicin/` | The `capsaicin` library crate. It holds the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md), `capsaicin::monte_carlo`, and no analysis yet. |
+| `docs/` | This document, `benchmarks.md`, `monte-carlo.md`, `sources.md` and the specifications under `specs/`. |
 
 Planned, in the order the issues build them. Where an issue does not name
 a crate, the stage is listed under `capsaicin` as its default home.
@@ -106,6 +106,8 @@ per signal against committed tolerances, and the deck comes from the corpus
   the spec route.
 - [`benchmarks.md`](benchmarks.md): the rules every published performance
   number follows.
+- [`monte-carlo.md`](monte-carlo.md): how the open PDKs express Monte Carlo
+  variation, the counter-based sampling behind it and its acceptance test.
 - [`sources.md`](sources.md): the register of external sources.
 - Planned: `sweeps.md` (#21), `solver.md` (#15), `profile.md` (#10) and
   `models.md` (#19).

@@ -1,0 +1,23 @@
+Mismatch of one sky130 nFET: section tt_mm of sky130.lib.spice
+* (docs/monte-carlo.md, section 4.3). W and L sit inside one model card.
+* One line per sample: the drain current.
+.lib @SKY130_A@/libs.tech/ngspice/sky130.lib.spice tt_mm
+.temp 27
+X1 d g 0 0 sky130_fd_pr__nfet_01v8 w=0.9 l=0.15
+vg g 0 1.0
+vd d 0 0.1
+.op
+.control
+setseed 1
+setplot const
+let k = 0
+while k < @N@
+reset
+run
+echo SAMPLE $&i(vd)
+setplot const
+let k = k + 1
+end
+quit
+.endc
+.end

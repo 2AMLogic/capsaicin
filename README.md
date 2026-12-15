@@ -80,6 +80,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, and the results table.
+- [`docs/monte-carlo.md`](docs/monte-carlo.md): how the open PDKs express
+  Monte Carlo variation, the counter-based sampling behind it and its
+  acceptance test.
 - [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI
   interface and the routes for declaring it, for the maintainers to
   decide on.
