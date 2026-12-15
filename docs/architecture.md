@@ -1,11 +1,12 @@
 # Architecture
 
-**Status: nothing runs yet.** The workspace holds one library crate with
-no functionality. This document describes the layout that exists, the
-crate layout the filed issues build towards, and the data-flow from
-netlist to results that the engine is designed around. A stage is
-_planned_ until the issue that builds it has landed; this file is updated
-as each one does.
+**Status: nothing simulates yet.** No deck is parsed and no circuit is
+solved. This document describes the layout that exists, the crate layout
+the filed issues build towards, and the data-flow from netlist to results
+that the engine is designed around. A stage is _planned_ until the issue
+that builds it has landed; this file is updated as each one does, and
+`capsaicin/tests/docs_architecture.rs` fails when a list here and the tree
+disagree.
 
 ## Crate layout
 
@@ -13,9 +14,14 @@ What exists:
 
 | Path | Contents |
 |---|---|
-| `Cargo.toml` | The workspace, with one member: `capsaicin`. |
-| `capsaicin/` | The `capsaicin` library crate. It reserves the name and contains no functionality. |
-| `docs/` | This document, `benchmarks.md`, `sources.md`, `bsim4.md` and the specifications under `specs/`. |
+| `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
+| `capsaicin/` | The `capsaicin` library crate. It reserves the name and holds no simulator yet, apart from the measurement harness behind [`verilog-a.md`](verilog-a.md). |
+| `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
+| `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
+| `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went ([`profile.md`](profile.md)) |
+| `corpus/` | `manifest.toml` and the self-authored decks. The PDK model libraries are materialized outside the tree |
+| `docs/` | This document, the other documents beside it, each linked under [Related documents](#related-documents), and the specifications under `specs/`. |
+| `tools/oracle/` | The pinned ngspice oracle: the pin, and the script that provides it and prints what it resolved |
 
 Planned, in the order the issues build them. Where an issue does not name
 a crate, the stage is listed under `capsaicin` as its default home.
@@ -24,14 +30,10 @@ a crate, the stage is listed under `capsaicin` as its default home.
 |---|---|---|
 | `capsaicin-netlist` | Lexer and parser for the SPICE subset; `.model` cards, binned model families and `.lib` sections | #13, #18 |
 | `capsaicin` | Flattened circuit and MNA assembly with a fixed pattern; the solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine | #12, #14, #15, #16, #20 |
-| `capsaicin-diff` | Raw-file reader and waveform comparator, with the CLI that gates every analysis | #11 |
-| `tools/oracle/` | The pinned ngspice oracle: the pin, and the script that provides it and prints what it resolved | #6 |
-| `capsaicin-corpus` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes | #9 |
-| `corpus/` | `manifest.toml` and the self-authored decks. The PDK model libraries are materialized outside the tree | #9 |
 | undecided | Compiled Verilog-A models, by the route the study selects | #24, #27 |
 
-The phase-timing harness (#10) and the single-device oracle harness (#19)
-are tools whose home is fixed when they land.
+The single-device oracle harness (#19) is a tool whose home is fixed when
+it lands.
 
 ## Data-flow: one run
 
@@ -108,5 +110,17 @@ per signal against committed tolerances, and the deck comes from the corpus
 - [`benchmarks.md`](benchmarks.md): the rules every published performance
   number follows.
 - [`sources.md`](sources.md): the register of external sources.
-- Planned: `sweeps.md` (#21), `solver.md` (#15), `profile.md` (#10) and
-  `models.md` (#19).
+- [`bsim4.md`](bsim4.md): which BSIM4 the sky130 and gf180mcu cards declare,
+  the selectors they set, and what the oracle does with them.
+- [`sweeps.md`](sweeps.md): the sweep job model, and what the runs of one
+  sweep share (#21).
+- [`profile.md`](profile.md): how the phase-timing harness splits a deck's
+  wall time, how the split was checked, and where it stops being reliable
+  (#10).
+- [`verilog-a.md`](verilog-a.md): the Verilog-A route study, with the
+  measurement behind its recommendation (#27).
+- [`osdi.md`](osdi.md): the licence status of the OSDI interface and the
+  routes for declaring it, for the maintainers to decide on.
+- [`licence-gate.md`](licence-gate.md): the CI checks behind the licence
+  boundary, and how to add a dependency.
+- Planned: `solver.md` (#15) and `models.md` (#19).
