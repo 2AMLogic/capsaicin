@@ -1,3 +1,4 @@
+<!-- BEGIN PROJECT RULES -->
 # Working in capsaicin
 
 A from-scratch MIT Rust circuit simulator. Read [`README.md`](README.md)
@@ -28,6 +29,7 @@ for the plan and [`CONTRIBUTING.md`](CONTRIBUTING.md) before writing code.
 - **Siblings first.** Before building shared infrastructure (material and
   structure descriptions, GPU tensor plumbing, PDK setup), check the
   sibling engines and `pdks` for one to take by pinned reference.
+<!-- END PROJECT RULES -->
 
 <!-- BEGIN LOOM ORCHESTRATION -->
 This repository uses [Loom](https://github.com/2AMLogic/loom) for AI-powered development orchestration — see the Loom repository for the full guide (roles, labels, worktrees, configuration). When installed, Loom also writes a locally-substituted copy of that guide to `.loom/CLAUDE.md`.
