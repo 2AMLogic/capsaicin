@@ -1,0 +1,5 @@
+* The full corner grid of the sweep benchmark: the five sky130 corners, three
+* temperatures and three supply values, 45 variants.
+.sweep lib=sky130.lib.spice:tt,ss,ff,sf,fs
+.sweep temp=-40,27,125
+.sweep param=vdd 1.62 1.8 1.98

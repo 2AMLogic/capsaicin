@@ -1,0 +1,5 @@
+* The Monte Carlo of the sweep benchmark: 1,000 samples of the mismatch
+* variation at the typical corner, 27 degrees, the nominal supply. Sample k
+* draws with seed 1 + k.
+.sweep lib=sky130.lib.spice:tt_mm
+.sweep monte_carlo count=1000 seed=1 variation=mismatch
