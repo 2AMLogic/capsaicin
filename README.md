@@ -91,6 +91,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   decide on.
 - [`docs/sources.md`](docs/sources.md): the register of external sources,
   their licences and what may be opened.
+- [`docs/bsim4.md`](docs/bsim4.md): which BSIM4 the sky130 and gf180mcu
+  cards declare, the selectors they set, and what the oracle does with
+  them.
 - [`docs/licence-gate.md`](docs/licence-gate.md): the CI checks behind the
   licence boundary, and how to add a dependency.
 - [`docs/specs/`](docs/specs/README.md): behavioural specifications written

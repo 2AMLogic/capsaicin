@@ -15,7 +15,7 @@ What exists:
 |---|---|
 | `Cargo.toml` | The workspace, with one member: `capsaicin`. |
 | `capsaicin/` | The `capsaicin` library crate. It reserves the name and contains no functionality. |
-| `docs/` | This document, `benchmarks.md`, `sources.md` and the specifications under `specs/`. |
+| `docs/` | This document, `benchmarks.md`, `sources.md`, `bsim4.md` and the specifications under `specs/`. |
 
 Planned, in the order the issues build them. Where an issue does not name
 a crate, the stage is listed under `capsaicin` as its default home.
