@@ -7,8 +7,10 @@ const SAMPLE: &str =
     r#"{"sampling_mode":"Linear","iters":[1.0,2.0,4.0,8.0],"times":[100.0,240.0,400.0,1000.0]}"#;
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("capsaicin-criterion-test-{}-{tag}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "capsaicin-criterion-test-{}-{tag}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
