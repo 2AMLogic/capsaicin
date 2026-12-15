@@ -95,6 +95,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   and the stamp table every element writes.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, and the results table.
+- [`docs/monte-carlo.md`](docs/monte-carlo.md): how the open PDKs express
+  Monte Carlo variation, the counter-based sampling behind it and its
+  acceptance test.
 - [`docs/models.md`](docs/models.md): the single-device reference tables,
   how the oracle harness produces them, and the metric and tolerances a
   device model must meet.

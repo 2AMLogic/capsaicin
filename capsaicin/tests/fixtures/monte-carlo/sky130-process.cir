@@ -1,0 +1,24 @@
+Global (process) variation of one sky130 nFET: section mc of
+* sky130.lib.spice (docs/monte-carlo.md, section 4.3). The mc cards exist only
+* at the characterisation geometries; W = 1 um, L = 1 um is one. One line per
+* sample: the drain current.
+.lib @SKY130_A@/libs.tech/ngspice/sky130.lib.spice mc
+.temp 27
+X1 d g 0 0 sky130_fd_pr__nfet_01v8 w=1 l=1
+vg g 0 0.8
+vd d 0 0.1
+.op
+.control
+setseed 1
+setplot const
+let k = 0
+while k < @N@
+reset
+run
+echo SAMPLE $&i(vd)
+setplot const
+let k = k + 1
+end
+quit
+.endc
+.end
