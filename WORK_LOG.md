@@ -12,6 +12,24 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-15
 
+- **PR #77**: test: pin oracle.yml's trigger and cancellation contract
+- **PR #74**: test: hold licence.yml to the same trigger as ci.yml
+- **PR #75**: fix: read a block-sequence matrix in the workflow pin guard
+- **PR #76**: feat: add the pinned deck corpus with its fetch, run and size tool
+- **PR #48**: docs: record BSIM4 sources, licences and PDK selectors
+- **PR #89**: ci: run every pull-request gate on merge groups too
+- **PR #66**: fix: pin the runner and checkout in two workflows the guard rejects
+- **PR #70**: docs: mirror widened licence-boundary rule into AGENTS.md
+- **PR #72**: test: scope the oracle version-number gate to config, not docs
+- **PR #87**: fix: land the three red-main fixes together
+- **Issue #62** (closed): Pin oracle.yml's trigger and concurrency contract in a test
+- **Issue #61** (closed): Pin licence.yml's trigger in a test, as ci_workflow.rs pins ci.yml's
+- **Issue #60** (closed): The workflow pin guard does not read a block-sequence matrix
+- **Issue #9** (closed): [Epic #8] Open deck corpus with a pinned manifest
+- **Issue #17** (closed): [Epic #16] Sources and licence record for BSIM4
+- **Issue #64** (closed): main is red: project-rules-gate.yml runs on ubuntu-latest and checks out @v4, which the workflow pin guard rejects
+- **Issue #68** (closed): main is red: the oracle's "version number appears in no doc or config" gate contradicts docs/profile.md, docs/verilog-a.md and the CLAUDE.md measurement rule
+- **Issue #69** (closed): Project rules gate fails on every pull request: AGENTS.md does not mirror the widened licence-boundary rule in CLAUDE.md
 - **PR #53**: docs: resolve the per-source licences in the sources register
 - **PR #35**: feat: add the Verilog-A route study and its measurement harness
 - **PR #43**: feat: add the pinned ngspice oracle under tools/oracle
