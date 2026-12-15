@@ -7,7 +7,9 @@
 # pdks commit whose lock carries it. A full commit SHA is required: a branch
 # or tag name would move.
 #
-# Read by tools/oracle/ngspice; KEY=value, no quotes, no spaces around "=".
+# Read by tools/oracle/ngspice, and by .github/workflows/device-oracle.yml for
+# the pdks commit it installs the PDK model files from, so that install follows
+# the same pin. KEY=value, no quotes, no spaces around "=".
 
 PDKS_REPO=2AMLogic/pdks
 PDKS_REF=b48ea905a4907fc66611b4d087aa85b7dd883ae0
