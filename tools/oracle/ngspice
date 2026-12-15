@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# The pinned ngspice oracle: builds the pinned release on first use, then runs it.
+#
+# usage: tools/oracle/ngspice [--version | --path | --help | NGSPICE-ARGS...]
+#
+#   --version       build the oracle if needed, then print its version, pin,
+#                   source checksum, configure options and binary path
+#   --path          print the path of the verified ngspice binary
+#   NGSPICE-ARGS    run the verified binary with those arguments
+#   --help          show this text
+#
+# The pin is ngspice.lock beside this script, the one file a change of
+# ngspice touches: a commit of the pdks repository, whose tools/versions.lock
+# names the release, its URL and its SHA-256. The source is downloaded,
+# checked against that checksum and built with the configure options from the
+# pin file. The script fails whenever the binary it resolved does not report
+# the pinned version.
+#
+# Running the oracle adds -n unless the arguments already carry it, so no
+# .spiceinit file changes a result.
+#
+#   CAPSAICIN_ORACLE_HOME   where the oracle is built (default ~/.cache/capsaicin/oracle)
+#   CAPSAICIN_ORACLE_JOBS   parallel make jobs for the build (default: every CPU)
+
+set -euo pipefail
+
+# Bumped whenever the build steps below change, so an install made by an
+# older script is rebuilt.
+RECIPE=1
+
+SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+PIN_FILE=$SELF_DIR/ngspice.lock
+ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
+JOBS=${CAPSAICIN_ORACLE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+LOCK=$ORACLE_HOME/.lock
+LOCK_WAIT=1800
+# Seconds a lock directory may exist without a pid file before it is treated
+# as abandoned (the holder was killed between creating the directory and
+# writing its pid).
+LOCK_NOPID=3
+
+die() { printf 'oracle: %s\n' "$*" >&2; exit 1; }
+log() { printf 'oracle: %s\n' "$*" >&2; }
+usage() {
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
+}
+
+# lock_value FILE KEY: the value of the KEY= line.
+lock_value() {
+  local v
+  v=$(sed -n "s/^$2=//p" "$1") || die "cannot read $1"
+  v=${v%%$'\n'*}
+  [ -n "$v" ] || die "$1 has no $2= line"
+  printf '%s\n' "$v"
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+# binary_version BINARY: the version an ngspice binary prints for -v.
+binary_version() {
+  local banner re='[*][*] ngspice-([0-9][0-9A-Za-z.]*)'
+  banner=$("$1" -v 2>/dev/null) || return 1
+  [[ $banner =~ $re ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+# --- the pin --------------------------------------------------------------------
+
+resolve_pin() {
+  local url
+  PDKS_REPO=$(lock_value "$PIN_FILE" PDKS_REPO)
+  PDKS_REF=$(lock_value "$PIN_FILE" PDKS_REF)
+  PDKS_LOCK=$(lock_value "$PIN_FILE" PDKS_LOCK)
+  NGSPICE_CONFIGURE=$(lock_value "$PIN_FILE" NGSPICE_CONFIGURE)
+  [[ $PDKS_REF =~ ^[0-9a-f]{40}$ ]] \
+    || die "$PIN_FILE: PDKS_REF must be a full commit SHA, not '$PDKS_REF': a branch or tag name would move"
+
+  PDKS_LOCK_FILE=$ORACLE_HOME/locks/pdks-$PDKS_REF.lock
+  if [ ! -s "$PDKS_LOCK_FILE" ]; then
+    mkdir -p "$ORACLE_HOME/locks"
+    url=https://raw.githubusercontent.com/$PDKS_REPO/$PDKS_REF/$PDKS_LOCK
+    log "fetching the pin: $url"
+    # Two first-run callers may fetch at once: each uses its own partial file.
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$PDKS_LOCK_FILE.part.$$" "$url" \
+      || { rm -f "$PDKS_LOCK_FILE.part.$$"; die "cannot fetch $url"; }
+    mv -f "$PDKS_LOCK_FILE.part.$$" "$PDKS_LOCK_FILE"
+  fi
+  NGSPICE_VERSION=$(lock_value "$PDKS_LOCK_FILE" NGSPICE_VERSION)
+  NGSPICE_URL=$(lock_value "$PDKS_LOCK_FILE" NGSPICE_URL)
+  NGSPICE_SHA256=$(lock_value "$PDKS_LOCK_FILE" NGSPICE_SHA256)
+  [[ $NGSPICE_VERSION =~ ^[0-9][0-9A-Za-z.]*$ ]] \
+    || die "$PDKS_LOCK_FILE: NGSPICE_VERSION '$NGSPICE_VERSION' is not a version number"
+  [[ $NGSPICE_SHA256 =~ ^[0-9a-f]{64}$ ]] \
+    || die "$PDKS_LOCK_FILE: NGSPICE_SHA256 '$NGSPICE_SHA256' is not a SHA-256 checksum"
+
+  PREFIX=$ORACLE_HOME/ngspice-$NGSPICE_VERSION
+  BIN=$PREFIX/bin/ngspice
+  STAMP=$PREFIX/.oracle-stamp
+  DISTFILE=$ORACLE_HOME/distfiles/ngspice-$NGSPICE_VERSION.tar.gz
+}
+
+stamp_content() {
+  printf 'version=%s\nsha256=%s\nconfigure=%s\nrecipe=%s\n' \
+    "$NGSPICE_VERSION" "$NGSPICE_SHA256" "$NGSPICE_CONFIGURE" "$RECIPE"
+}
+
+installed() {
+  [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$(stamp_content)" ] && [ -x "$BIN" ]
+}
+
+# verified: installed, and the binary reports the pinned version. Returns 1
+# when there is no install or the binary does not run (either is rebuilt);
+# fails when the binary runs but reports another version.
+verified() {
+  local got
+  installed || return 1
+  got=$(binary_version "$BIN") || return 1
+  [ "$got" = "$NGSPICE_VERSION" ] \
+    || die "$BIN reports ngspice-$got but the pin is ngspice-$NGSPICE_VERSION"
+}
+
+# --- the build ------------------------------------------------------------------
+
+# with_lock CMD...: run CMD holding the build lock, so concurrent callers
+# build once and wait rather than clobber the install. The lock is released
+# when CMD returns and, on a failure, on exit.
+with_lock() {
+  local waited=0 nopid=0 owner
+  mkdir -p "$ORACLE_HOME"
+  until mkdir "$LOCK" 2>/dev/null; do
+    owner=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if [[ $owner =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
+      [ "$waited" -lt "$LOCK_WAIT" ] || die "pid $owner has held $LOCK for ${LOCK_WAIT}s"
+      sleep 2; waited=$((waited + 2))
+    elif [ -z "$owner" ] && [ "$nopid" -lt "$LOCK_NOPID" ]; then
+      sleep 1; nopid=$((nopid + 1))
+    else
+      log "removing the abandoned lock $LOCK (pid ${owner:-unknown})"
+      rm -rf "$LOCK"
+    fi
+  done
+  echo $$ >"$LOCK/pid"
+  trap 'rm -rf "$LOCK"' EXIT
+  "$@"
+  rm -rf "$LOCK"
+  trap - EXIT
+}
+
+check_prerequisites() {
+  local missing=() c
+  for c in curl tar make bison flex; do
+    command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+  done
+  if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 \
+    && ! command -v clang >/dev/null 2>&1; then
+    missing+=("cc")
+  fi
+  command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || missing+=("sha256sum")
+  [ ${#missing[@]} -eq 0 ] || die "missing: ${missing[*]}. On Debian/Ubuntu: sudo apt-get install build-essential bison flex curl; on macOS: xcode-select --install"
+}
+
+# fetch_source: download the release unless the verified copy is cached.
+fetch_source() {
+  local got
+  [ -f "$DISTFILE" ] && [ "$(sha256 "$DISTFILE")" = "$NGSPICE_SHA256" ] && return 0
+  mkdir -p "$ORACLE_HOME/distfiles"
+  log "downloading $NGSPICE_URL"
+  curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$DISTFILE.part" "$NGSPICE_URL" \
+    || { rm -f "$DISTFILE.part"; die "cannot download $NGSPICE_URL"; }
+  got=$(sha256 "$DISTFILE.part")
+  [ "$got" = "$NGSPICE_SHA256" ] || { rm -f "$DISTFILE.part"; die "sha256 of $NGSPICE_URL is $got, the pin is $NGSPICE_SHA256"; }
+  mv "$DISTFILE.part" "$DISTFILE"
+}
+
+# run_logged NAME CMD...: run CMD in the build tree, keeping its output in
+# NAME.log there; on failure show the tail and stop.
+run_logged() {
+  local name=$1; shift
+  if ! "$@" >"$BUILD_DIR/$name.log" 2>&1; then
+    tail -n 30 "$BUILD_DIR/$name.log" >&2
+    die "$name failed; the full log is $BUILD_DIR/$name.log"
+  fi
+}
+
+build() {
+  if verified; then return 0; fi
+  check_prerequisites
+  if [ -e "$PREFIX" ] && [ ! -f "$STAMP" ]; then
+    die "$PREFIX exists and was not built by this script; move it aside"
+  fi
+  fetch_source
+  rm -rf "$PREFIX"
+  mkdir -p "$PREFIX" "$ORACLE_HOME/tmp"
+  printf 'incomplete\n' >"$STAMP"
+  BUILD_DIR=$(mktemp -d "$ORACLE_HOME/tmp/ngspice-$NGSPICE_VERSION.XXXXXX")
+  log "building ngspice $NGSPICE_VERSION in $BUILD_DIR; a few minutes"
+  tar -xzf "$DISTFILE" -C "$BUILD_DIR" --strip-components 1
+  (
+    cd "$BUILD_DIR"
+    # shellcheck disable=SC2086
+    run_logged configure ./configure --prefix="$PREFIX" $NGSPICE_CONFIGURE
+    run_logged make make -j"$JOBS"
+    run_logged install make install
+  )
+  # Stamp first: verified insists on the stamp, and fails itself if the fresh
+  # binary reports another version than the pin.
+  stamp_content >"$STAMP"
+  verified || die "the built $BIN does not run"
+  rm -rf "$BUILD_DIR"
+}
+
+# --- main -----------------------------------------------------------------------
+
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+esac
+
+resolve_pin
+if ! verified; then
+  with_lock build
+fi
+
+case ${1:-} in
+  --version)
+    printf 'ngspice %s\n' "$NGSPICE_VERSION"
+    printf 'pin https://github.com/%s/blob/%s/%s\n' "$PDKS_REPO" "$PDKS_REF" "$PDKS_LOCK"
+    printf 'source %s sha256=%s\n' "$NGSPICE_URL" "$NGSPICE_SHA256"
+    printf 'configure %s\n' "$NGSPICE_CONFIGURE"
+    printf 'binary %s\n' "$BIN"
+    ;;
+  --path)
+    printf '%s\n' "$BIN"
+    ;;
+  *)
+    for arg in "$@"; do
+      case $arg in
+        -n|--no-spiceinit) exec "$BIN" "$@" ;;
+      esac
+    done
+    exec "$BIN" -n "$@"
+    ;;
+esac

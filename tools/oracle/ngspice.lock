@@ -1,0 +1,19 @@
+# The oracle pin: the one file a change of ngspice touches.
+#
+# The ngspice release, its source URL and its SHA-256 are not written here.
+# They are read from PDKS_LOCK in the pdks repository at commit PDKS_REF, the
+# pin the pdks bootstrap builds from, so capsaicin and pdks always check
+# against the same simulator. To move to another ngspice, point PDKS_REF at a
+# pdks commit whose lock carries it. A full commit SHA is required: a branch
+# or tag name would move.
+#
+# Read by tools/oracle/ngspice; KEY=value, no quotes, no spaces around "=".
+
+PDKS_REPO=2AMLogic/pdks
+PDKS_REF=b48ea905a4907fc66611b4d087aa85b7dd883ae0
+PDKS_LOCK=tools/versions.lock
+
+# ./configure arguments. The same ones pdks' bootstrap.sh builds ngspice with:
+# OSDI on, so compiled Verilog-A models load; no X11, readline or OpenMP, so
+# the batch simulator depends on as little of the host as possible.
+NGSPICE_CONFIGURE=--enable-osdi --with-x=no --with-readline=no --disable-openmp --disable-debug
