@@ -8,13 +8,13 @@ is the register and holds no rules.
 
 | Source | What it is | Licence | Date read | Access | Revision read | Spec produced |
 |---|---|---|---|---|---|---|
-| ngspice | Reference simulator and differential-test oracle | BSD-3, MIT or Apache-2.0 | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | — | — |
-| EEspice | Circuit simulator, studied as prior art | BSD-3, MIT or Apache-2.0 | 2026-12-14 | Source may be read for design ideas; do not copy or transliterate | — | — |
-| zams | Rust simulator engine | BSD-3, MIT or Apache-2.0 | 2026-12-14 | Source may be read for design ideas; do not copy or transliterate | — | — |
-| electronsim | Rust simulator engine | BSD-3, MIT or Apache-2.0 | 2026-12-14 | Source may be read for design ideas; do not copy or transliterate | — | — |
-| sindr | Rust simulator engine | BSD-3, MIT or Apache-2.0 | 2026-12-14 | Source may be read for design ideas; do not copy or transliterate | — | — |
-| rgspice | Rust simulator engine | BSD-3, MIT or Apache-2.0 | 2026-12-14 | Source may be read for design ideas; do not copy or transliterate | — | — |
-| faer | Rust linear-algebra library; its sparse LU is the permissive candidate in the solver comparison (#15) | BSD-3, MIT or Apache-2.0 | 2026-12-14 | Source may be read for design ideas; do not copy or transliterate | — | — |
+| ngspice | Reference simulator and differential-test oracle | BSD-3-Clause, except for the paths in the ngspice note below | 2026-12-15 | Source may be read for design ideas outside the LGPL, GPL and MPL paths in the note below, which are opened only through the spec route; do not copy or transliterate | `ngspice/ngspice` (GitHub mirror of the SourceForge repository) at `ngspice-47` (`a80f6e3e95d51534905b1f23410a951802666656`), `COPYING` | — |
+| EEspice | Circuit simulator, studied as prior art | MIT | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `eelab-dev/EEspice` `main` at `44f485fed1c49b9dec525d3a15b720a1658e23b0`, `LICENSE` | — |
+| zams | Rust simulator engine | Apache-2.0, except for the bundled files in the zams note below | 2026-12-15 | Source may be read for design ideas outside the MPL-2.0 test-fixture files in the zams note below, which are opened only through the spec route; do not copy or transliterate | `ds54e/zams` at `v0.4.2` (`e819f20185bee46adfc12fa92e3ee7596c3f8b5b`), `LICENSE` | — |
+| electronsim | Rust simulator engine | MIT | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `su3co/electronsim` at `v0.1.2` (`443896fb74414e07d9d4f949b20c1d366a06f98e`), `LICENSE` | — |
+| sindr | Rust simulator engine | MIT OR Apache-2.0 | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `steffendybvik/sindr-rs` at commit `b90cd7fcf4f81af2bcfd95cc81eba8634a53cd33` (tip of the 0.3.2 release PR branch; `v0.3.2` itself is the later squash commit `33ccd4b8d0c2896798a67a95343a4cbce4759558`), `LICENSE-MIT` and `LICENSE-APACHE` | — |
+| rgspice | Rust simulator engine | BSD-3-Clause | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `simonbethke/rgspice` `main` at `1e2588c90f1441c0ae928259dda2d060ab076cc2`, `LICENSE` | — |
+| faer | Rust linear-algebra library; its sparse LU is the permissive candidate in the solver comparison (#15) | MIT | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | `sarah-quinones/faer-rs` at `faer-v0.24.4` (`0539947ffb757a739d7e703a7d2fa0c792a909c1`), `LICENSE` | — |
 | numpy | Numeric library; its Philox generator is the independent implementation the counter-based sampler is checked against ([`docs/monte-carlo.md`](monte-carlo.md)) | BSD-3-Clause, by its `LICENSE.txt` | 2026-12-15 | Source may be read for design ideas; do not copy or transliterate | v2.5.5, `numpy/random/src/philox/` and `numpy/random/_philox.pyx` | — |
 | Salmon, Moraes, Dror and Shaw, "Parallel Random Numbers: As Easy as 1, 2, 3" (SC11) | The paper Philox4x64-10 was written from ([`docs/monte-carlo.md`](monte-carlo.md)) | n/a | 2026-12-15 | Read freely; cited in the code that implements it | — | — |
 | sky130 model library | The `sky130A` ngspice library and `sky130_fd_pr` device cards that [`docs/monte-carlo.md`](monte-carlo.md) reads | Apache-2.0, by the file headers and the `LICENSE` of the PDK | 2026-12-15 | Read as model documentation; no file copied | open_pdks `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`, `sky130_fd_pr` `403964dc` | — |
@@ -28,10 +28,30 @@ is the register and holds no rules.
 
 - **Date read** is the day a source was read for a specification, or the
   day its licence was last checked.
-- **Revision read** and **Spec produced** are filled by a reading session
-  under the spec route (step 6 of `CONTRIBUTING.md`). A paper or a model
+- **Revision read** is where the row's facts were last read. A licence
+  check records the repository, the revision (a release tag, or a branch
+  head where the project publishes no release) and the licence file it
+  read. A reading session under the spec route (step 6 of
+  `CONTRIBUTING.md`) records the revision it read for a specification,
+  and **Spec produced** is filled by that session. A paper or a model
   manual read there gets its own row.
-- The seven permissive projects were recorded as one group in
-  `CONTRIBUTING.md` on 2026-12-14. The register does not yet say which of
-  the three licences each one carries. Check a project's licence before
-  reading its source and write the result in its row; licences change.
+- **ngspice's exceptions.** `COPYING` at `ngspice-47` gives the Modified
+  BSD licence to all source, test and example files except: `src/tclspice.c`
+  and `src/maths/KLU`, LGPLv2; `src/frontend/numparam`, LGPLv2 or newer;
+  `src/xspice/icm/table`, GPLv2 or newer; `src/osdi`, MPLv2.0
+  ([`docs/osdi.md`](osdi.md)); `src/maths/sparse`, an unnamed MIT licence;
+  `m4`, unnamed and DFSG-compatible; `src/spicelib/devices/ndev` and the
+  rest of `src/xspice`, public domain. The manual is CC-BY-SA v4.0. The
+  `CONTRIBUTING.md` table has no row for MPL-2.0, so the ngspice row above
+  applies the copyleft rule to `src/osdi`.
+- sindr's licence is a dual licence: `Cargo.toml` at `b90cd7f` says
+  `MIT OR Apache-2.0` (as it does at `v0.3.2`, `33ccd4b`), so a reader takes either.
+- zams is Apache-2.0 throughout except for bundled files that carry their
+  upstream's licence, per its `REUSE.toml` at `v0.4.2`: libm-derived kernels
+  (MIT), OSDI headers in its test fixtures (MPL-2.0) and a BSIM4 checksum
+  list (ECL-2.0).
+  The MPL-2.0 fixture files are treated as ngspice's `src/osdi` is: the
+  copyleft rule applies to them.
+- rgspice is a port of ngspice and declares BSD-3-Clause for its whole
+  tree. Its directory layout shows no port of ngspice's LGPL, GPL or MPL
+  paths, but its file contents were not audited for them.
