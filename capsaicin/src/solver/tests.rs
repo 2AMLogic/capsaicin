@@ -255,6 +255,7 @@ fn refactor_with_the_same_values_reproduces_the_factor() {
         "the refactorization changed the factor values"
     );
     assert_eq!(before.factor_nnz(), numeric.factor_nnz());
+    assert_eq!(before.quality(), numeric.quality());
     assert_eq!(first, second);
 }
 

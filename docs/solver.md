@@ -229,6 +229,9 @@ magnitudes span fourteen decades, and the counting allocator in
   columns** without the removed debug lookup (see the caveat under
   [Method](#method)). The `refactor` decision below may narrow, and the
   `bcircuit` exception in particular may change; kept on #15's checklist.
+- **A re-measurement of the Pivot growth column** with `max_abs_u` as
+  corrected (see the note under [Results](#results)); until it is done the
+  column is not max |U| / max |A| as defined above. Kept on #15's checklist.
 - **Complex values** for AC analyses, which share the real pattern.
 - **A threaded or GPU batch.** `factor_batch`, `refactor_batch` and
   `solve_batch` are sequential loops; the measurement that justifies a
@@ -247,13 +250,18 @@ From a clean checkout, with the matrices downloaded into a directory outside
 the tree:
 
 ```sh
-mkdir -p matrices && cd matrices
+mkdir -p matrices matrices-large && cd matrices
 base=https://suitesparse-collection-website.herokuapp.com/MM
-for m in Sandia/fpga_dcop_06 Hamm/memplus Hamm/bcircuit Hamm/hcircuit \
-         Hamm/scircuit Sandia/ASIC_320ks; do
+for m in Sandia/fpga_dcop_06 Hamm/memplus Hamm/bcircuit Hamm/hcircuit; do
   n=${m#*/}
   curl -sSL "$base/$m.tar.gz" | tar xz --strip-components=1 "$n/$n.mtx"
 done
+cd ../matrices-large
+for m in Hamm/scircuit Sandia/ASIC_320ks; do
+  n=${m#*/}
+  curl -sSL "$base/$m.tar.gz" | tar xz --strip-components=1 "$n/$n.mtx"
+done
+cd ../matrices
 mkdir -p oscil && cd oscil
 for i in $(seq -w 1 53); do
   n=oscil_dcop_$i
@@ -268,8 +276,10 @@ cargo bench --bench solver -- \
   --dir matrices-large --repeats 3 --only faer
 ```
 
-`matrices-large` holds the last two matrices; the first command times the
-other four and the batch. The benchmark prints the tables above, in the
+`matrices-large` holds the last two matrices (`scircuit` and `ASIC_320ks`);
+the first command times the other four and the batch (`load_dir` reads every
+`.mtx` in the directory it is given, non-recursively, so `oscil` is not
+picked up as a matrix). The benchmark prints the tables above, in the
 order of the matrix names. `--only` runs one solver, which is how the two
 larger matrices were timed: the in-house solver takes half a minute per
 phase and `faer` several minutes on `ASIC_320ks`, so one process per solver
