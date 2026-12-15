@@ -81,7 +81,11 @@ pub fn run(request: &Request) -> Result<Measured, String> {
 
     let work_dir = match &request.work_dir {
         Some(dir) => dir.clone(),
-        None => std::env::temp_dir().join(format!("capsaicin-bench-{}", std::process::id())),
+        None => {
+            static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::env::temp_dir().join(format!("capsaicin-bench-{}-{unique}", std::process::id()))
+        }
     };
     fs::create_dir_all(&work_dir)
         .map_err(|error| format!("cannot create {}: {error}", work_dir.display()))?;

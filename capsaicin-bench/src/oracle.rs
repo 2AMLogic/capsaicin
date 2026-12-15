@@ -88,7 +88,7 @@ pub fn resolve_path(path: &Path) -> Result<Oracle, String> {
                 .map(|rest| rest.trim().to_owned())
         })
     };
-    let version = text
+    let wrapper_version = text
         .lines()
         .next()
         .and_then(|line| line.strip_prefix("ngspice "))
@@ -103,9 +103,16 @@ pub fn resolve_path(path: &Path) -> Result<Oracle, String> {
         field("binary").ok_or_else(|| format!("{} --version names no binary", path.display()))?,
     );
     let oracle = probe(&binary).map_err(|error| format!("{}: {error}", binary.display()))?;
+    if !oracle.version.ends_with(&wrapper_version) {
+        return Err(format!(
+            "{} --version says ngspice {wrapper_version}, but its binary reports {}",
+            path.display(),
+            oracle.version
+        ));
+    }
     Ok(Oracle {
         binary,
-        version,
+        version: oracle.version,
         banner: oracle.banner,
         sha256: oracle.executable_sha256,
         configure: field("configure"),

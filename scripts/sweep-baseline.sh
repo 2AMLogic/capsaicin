@@ -109,14 +109,20 @@ with open(sys.argv[1], "rb") as source:
 PY
             }
         fi
-        for part in common sky130_fd_pr; do
-            want=$(sed -n "s/^SKY130_$(echo "$part" | tr '[:lower:]' '[:upper:]')_SHA256=//p" "$pdk/upstream.lock")
+        # Download one tarball, check it against the pin and extract it.
+        extract() {
+            local part=$1 pattern=$2 upper want got
+            upper=$(echo "$part" | tr '[:lower:]' '[:upper:]')
+            want=$(sed -n "s/^SKY130_${upper}_SHA256=//p" "$pdk/upstream.lock")
             curl -fsSL --retry 3 -o "$pdk/$part.tar.zst" "$base/$part.tar.zst"
             got=$(sha256sum "$pdk/$part.tar.zst" | cut -d' ' -f1)
             [ "$got" = "$want" ] || { echo "sweep-baseline: $part.tar.zst sha256 $got, want $want" >&2; exit 1; }
-            unzstd "$pdk/$part.tar.zst" | tar -x -C "$pdk" \
-                --wildcards 'sky130A/libs.tech/ngspice/*' 'sky130A/libs.ref/sky130_fd_pr/spice/*'
-        done
+            unzstd "$pdk/$part.tar.zst" | tar -x -C "$pdk" --wildcards "$pattern"
+        }
+        # Each tarball is extracted by what it holds: a pattern that matches
+        # nothing makes tar exit non-zero.
+        extract common 'sky130A/libs.tech/ngspice/*'
+        extract sky130_fd_pr 'sky130A/libs.ref/sky130_fd_pr/spice/*'
     fi
     library_args=(--library "$pdk/sky130A/libs.tech/ngspice/sky130.lib.spice")
 fi
