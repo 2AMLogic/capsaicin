@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["capsaicin", "capsaicin-bench", "capsaicin", "capsaicin-diff", "capsaicin-profile"]
+members = ["capsaicin", "capsaicin-bench", "capsaicin-diff", "capsaicin-profile"]
 
 [workspace.package]
 version = "0.0.0"
