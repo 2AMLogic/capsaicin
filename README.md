@@ -9,6 +9,7 @@ many cores.
 **Status: nothing simulates yet.** This repository holds the plan and the
 rules, and the tools made so far, among them `capsaicin-diff`, the raw-file
 reader and waveform comparator the tests against ngspice are made with,
+`capsaicin-netlist`, the netlist parser for the linear subset,
 `capsaicin-device-oracle`, which produces the reference tables a device
 model must meet, and `capsaicin-bench`, the reference side of the sweep
 benchmark, whose protocol
@@ -97,6 +98,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
   and the stamp table every element writes.
+- [`docs/netlist-subset.md`](docs/netlist-subset.md): the SPICE subset the
+  netlist parser reads, what was measured against the oracle, and where it
+  differs.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, the sweep benchmark's protocol, and the
   results tables.

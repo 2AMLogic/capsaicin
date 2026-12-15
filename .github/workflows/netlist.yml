@@ -1,0 +1,61 @@
+# Fuzzing and the live oracle for capsaicin-netlist.
+#
+# CI runs the formatter, clippy and the tests, which include the stable fuzz
+# smoke test and the committed ngspice values. This workflow adds what those
+# cannot: the libFuzzer targets under nightly, each for a bounded time, and
+# the probe decks re-run against a live ngspice so the committed expected
+# values are checked against the oracle rather than only against this crate.
+
+name: Netlist fuzz and oracle
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: libFuzzer targets (60 s each)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+      - name: Build every target
+        run: cargo +nightly fuzz build
+      - name: Run each target for a bounded time
+        run: |
+          for target in lexer parser expression; do
+            cargo +nightly fuzz run "$target" -- -max_total_time=60 -rss_limit_mb=4096
+          done
+
+  oracle:
+    name: ngspice probe values
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain named by rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Install ngspice
+        run: sudo apt-get update && sudo apt-get install -y ngspice
+      - name: Re-derive the expected values and compare
+        run: cargo test -p capsaicin-netlist --test probes -- --ignored
+        env:
+          CAPSAICIN_NGSPICE: ngspice
