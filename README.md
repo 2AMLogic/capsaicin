@@ -98,6 +98,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
   and the stamp table every element writes.
+- [`docs/netlist-subset.md`](docs/netlist-subset.md): the SPICE subset the
+  netlist parser reads, what was measured against the oracle, and where it
+  differs.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, the sweep benchmark's protocol, and the
   results tables.
