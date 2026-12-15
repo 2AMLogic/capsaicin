@@ -1,0 +1,195 @@
+# The model-card and library reader
+
+`capsaicin-modelcard` reads what a PDK ships around each MOSFET and
+resolves one instance of it. Before the BSIM4 model can be checked
+against ngspice device by device, three things have to come off disk and
+into numbers: the `.model` cards of a binned family, the `.lib` section
+that holds a corner, and the parameter and subcircuit wrappers the PDK
+puts between a deck and the device. This crate does that for sky130 and
+gf180mcu, and checks itself against ngspice while doing it.
+
+Nothing of a PDK is vendored. The libraries are read from an install of
+[2AMLogic/pdks](https://github.com/2AMLogic/pdks), which pins both.
+
+## Install the PDKs
+
+```sh
+git clone https://github.com/2AMLogic/pdks && cd pdks
+./bootstrap.sh --pdk sky130,gf180mcu --prefix "$HOME/pdks"
+. "$HOME/pdks/env.sh"     # sets PDK_ROOT and puts the pinned ngspice on PATH
+```
+
+`PDK_ROOT` is all the crate and its tests look for. The measurements
+below were taken on the pins of `pdks` main at `49f8cec` (2026-12-15):
+sky130 is open_pdks `f6eeac7` (`sky130_fd_pr` `403964dc`), gf180mcu is
+`gf180mcu_fd_pr` `b6866b82`, and the oracle is ngspice-47.
+
+## Load a corner and resolve an instance
+
+```rust
+use capsaicin_modelcard::{Instance, Pdk, Pdks};
+
+let pdks = Pdks::from_env()?;
+let sky = pdks.library(Pdk::Sky130, "tt")?;
+let gf = pdks.library(Pdk::Gf180mcu, "typical")?;
+
+// sky130 sizes are micrometres, as its decks write them: its library
+// sets `.option scale=1u`.
+let fet = sky.resolve(&Instance::subckt("sky130_fd_pr__nfet_01v8").w(1.0).l(0.15))?;
+assert_eq!(fet.bin, "sky130_fd_pr__nfet_01v8__model.62");
+assert_eq!(fet.l, 1.5e-7);
+assert_eq!(fet.param("vth0"), Some(0.031_881_430_43));
+
+// gf180mcu sizes are metres. The 3.3 V devices are model families an M
+// line names directly; the 5 V and 6 V devices are subcircuits.
+let fet = gf.resolve(&Instance::mos("nfet_03v3").w(1e-6).l(2.8e-7))?;
+assert_eq!(fet.bin, "nfet_03v3.4");
+```
+
+A library is loaded from entry points, which [`LibraryBuilder`] takes one
+of two ways: a whole file, as `.include` reads it, or one `.lib` section
+of a file, as `.lib "file" section` reads it. `Pdks::library` knows each
+PDK's entry points: sky130 is one file with a section per corner;
+gf180mcu is the global switches of `design.spice` followed by a corner
+section. `Library::section_names` lists the sections a file defines.
+
+An [`Instance`] goes in as a deck would write it. Parameters are given
+in the library's own unit, micrometres for sky130 and metres for
+gf180mcu; `scale()` says which. What comes out is in metres:
+`ResolvedInstance::l` and `w` are the sizes the MOSFET sees, after
+`.option scale` and after any wrapper derived them. `params` holds the
+selected card's parameters evaluated, `instance_params` the MOSFET
+line's parameters evaluated and scaled, `bin` the card's name, `path`
+the subcircuits entered and `calls` their element names, so that
+`ngspice_name("x1")` is the device `showmod` reports on.
+
+What the reader accepts is the subset the two PDKs use: `.model`
+cards with `name = value` pairs, `.subckt` definitions with defaults on
+the header line or in `.param` statements of the body, element lines,
+`.param`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`; other
+dot-statements are counted and skipped. Continuation lines, `*`
+comments and per-line `$` and `;` comments are handled. Values are
+numbers with engineering suffixes or expressions in braces or quotes,
+with the arithmetic, relational and logical operators, `?:`, and the
+usual functions. Statistical functions take their nominal value and
+`ResolvedInstance::statistical` says whether the value depended on the
+draw. Definitions inside a `.subckt` belong to it and are looked up
+there first, then in the subcircuits it is written in, then in the
+library. Every error names its file, line and column.
+
+`Library::mos_devices()` lists what can be resolved: each subcircuit
+that holds a MOSFET, directly or through other subcircuits, and each
+model family a top-level `M` line can name, with the family's bins and
+their bounds.
+
+## Bin selection
+
+ngspice picks a bin two ways, depending on its parsing mode, and
+[`BinRule`] follows each. Both rules were measured against ngspice-47 in
+`tests/pdk_oracle.rs`; neither is documented by ngspice.
+
+**Default mode** ([`BinRule::Ngspice`]). The bin is chosen on the total
+width `w`. A card matches when `l` and `w` lie within its `lmin`,
+`lmax`, `wmin`, `wmax`, widened by 1 nm, and the last matching card in
+definition order wins. The 1 nm keeps a size written `0.7u` on the edge
+it shares with a card whose bound is `7e-7`: measured on gf180mcu's
+`nfet_06v0`, `l = 0.7009u` still takes the card with `lmax = 7e-7` and
+`l = 0.7011u` the next. gf180mcu sets no mode and is read this way.
+
+**HSPICE compatibility** ([`BinRule::Hspice`]), `set ngbehavior=hsa`,
+which sky130's own `spinit` sets and which its RF devices need: they
+are binned on the width per finger, `w / nf`, and with no `nf` to divide
+by they fall outside every card. Under it, a family defined inside a
+subcircuit (as every sky130 family is) is copied per instance, and the
+tie at an edge depends on how the size reached the MOSFET line:
+
+- as bare literals on the instance line, `x1 ... w=1 l=0.15`: the card
+  with the largest `lmin`, then `wmin`, wins, the bin at or above the
+  size, with bounds all but exact (a size 1e-13 m below an edge stays in
+  the bin below; 1e-14 m below does not). `w = 1 l = 0.15 µm` takes
+  `nfet_01v8__model.62`, whose `wmin` is 1 µm;
+- through an expression, as a wrapper's `w = {2*w}` passes it: the last
+  matching card wins, as in the default mode. The same `w = 1 l = 0.15`
+  through `sky130_fd_pr__special_nfet_01v8` takes `.71`, whose `wmax`
+  is 1 µm.
+
+A family at the top level keeps the default rule under either mode. A
+size written in braces on the instance line itself, `w={1}`, is also
+binned the second way by ngspice; the reader takes every number it is
+given as a literal and cannot be told otherwise.
+
+`Pdks::library` reads sky130 with `Hspice` and gf180mcu with `Ngspice`.
+A library loaded directly starts with `Ngspice`; `with_bin_rule`
+switches it. The oracle harness must run ngspice with the matching
+settings, which `tests/common/mod.rs` writes for each PDK.
+
+## What is checked against ngspice
+
+`tests/pdk_oracle.rs` writes decks that load each PDK's library the way
+its own example decks do, runs ngspice on them, reads `showmod` and
+`show` back, and compares. The tolerance is 1e-5 relative: ngspice prints
+six significant digits. Without `PDK_ROOT` or ngspice these tests print
+why and pass.
+
+- **Resolved parameters** (`resolved_parameters_match_ngspice`): 33
+  instances of 23 devices across both PDKs, in the five MOS corners
+  each, as subcircuit calls and as `M` lines. 46,234 values compared,
+  all matching: every card parameter `showmod` prints, the instance
+  parameters, and the bin, by its bounds.
+- **Edges** (`bin_edges_match_ngspice_on_*`): 16 sizes on sky130 and
+  19 on gf180mcu at or around bin edges, literal and through wrappers,
+  both device forms: every one takes the bin ngspice takes.
+- **Every model** (`tests/pdk_models.rs`): each bin of every MOSFET
+  family resolves at its centre to that bin and no other, with every
+  card parameter finite: sky130's 51 `.lib` sections (48 devices and
+  1,266 bins in each of the 50 corner sections; 51 devices and 602 bins
+  in `mc`) and gf180mcu's six MOS sections (16 devices, 110 bins each),
+  64,562 resolutions.
+
+Three things `showmod` reports differently from the card, none a
+disagreement: `tnom` is printed in Kelvin where the card has Celsius
+(the test converts); `level`, `lintnoi` and `ngcon` are not printed.
+`tests/mini_library.rs` covers the reader itself on a hand-written
+library in both PDKs' shapes, and runs without the PDKs.
+
+## Time to read a library
+
+Measured with `tests/timing.rs`, single-threaded, on one core of an
+Intel Xeon Platinum 8488C (8 cores, 16 threads, shared, load average
+2.6), rustc 1.100.0, release profile, median of 7 runs. The reference is
+ngspice-47 reading the same library with the PDK's own settings and
+finding one resistor's operating point. Reproduce with:
+
+```sh
+PDK_ROOT=... cargo test --release -p capsaicin-modelcard --test timing -- --ignored --nocapture
+```
+
+| PDK corner | files | statements | cards | load | resolve, one bin | ngspice-47, library + one resistor |
+|---|---|---|---|---|---|---|
+| sky130 tt | 170 | 3511 | 1019 | 146 ms | 81 µs | 9.96 s |
+| gf180mcu typical | 2 | 1795 | 40 | 16 ms | 53 µs | 0.02 s |
+
+These are readings, not claims: ngspice does more with a library than
+read it, and the comparison is here to show the order of magnitude, not
+to score it.
+
+## Notes for what comes next
+
+- **BSIM3v3 cards.** Six of sky130's cards are level 49, the `special_*`
+  latch and pass devices. They parse and resolve like the rest; BSIM4 is
+  what the epic implements.
+- **`m` on a subcircuit call.** When the subcircuit declares `m`, it is
+  a parameter and the wrapper passes it on. When it does not, as with
+  sky130's `nfet_01v8`, ngspice reads it as the call's multiplier and
+  applies it to every device inside; the reader does the same, and
+  `instance_params["m"]` always holds the result.
+- **Wrappers with more than a MOSFET.** The gf180mcu DSS devices add
+  source and drain resistors and a nested resistor subcircuit; sky130's
+  20 V devices add a drift resistor and diodes. The reader resolves the
+  MOSFET and lists the rest in `wrapper`.
+- **One MOSFET per resolution.** A wrapper with several paths to a
+  MOSFET, as a parallel pair has, resolves the first.
+- **Fixed geometries.** The sky130 MOS capacitors and RF devices take no
+  `l` or `w`: they resolve with their own defaults to one bin of their
+  family, and `mos_devices` says so by giving a wrapper that declares
+  neither.
