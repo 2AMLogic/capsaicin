@@ -1,0 +1,10 @@
+* RL switch with a freewheeling diode across the coil
+* SPDX-License-Identifier: MIT
+V1 in 0 PULSE(0 12 1u 10n 10n 100u 200u)
+R1 in n1 100
+L1 n1 out 1m
+D1 out in dfree
+R2 out 0 1k
+.model dfree D(is=1e-14 n=1.1 rs=0.5)
+.tran 100n 150u
+.end

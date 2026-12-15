@@ -68,6 +68,13 @@ on every machine. The comparison is made by
 files and exits non-zero when a signal leaves its tolerance; it gates every
 analysis added from here on.
 
+## Deck corpus
+
+[`corpus/`](corpus/README.md) holds the decks those checks run on: a pinned
+manifest of self-authored microbenchmarks on ngspice's built-in models and on
+the sky130, gf180mcu and IHP SG13G2 libraries, fetched at fixed revisions,
+with the tool that materializes them and runs them under the oracle.
+
 ## Prior art
 
 Projects worth studying, under the licence boundary in

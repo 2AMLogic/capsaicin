@@ -1,0 +1,9 @@
+* sky130 1.8 V nFET: drain current against Vds for a family of Vgs
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
+Vg g 0 0.9
+Vd d 0 0
+Vs s 0 0
+X1 d g s 0 sky130_fd_pr__nfet_01v8 w=1.0 l=0.15
+.dc Vd 0 1.8 0.02 Vg 0 1.8 0.2
+.end
