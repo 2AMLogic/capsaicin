@@ -26,7 +26,7 @@
     "description": "1001-stage ring oscillator: 3004 MOSFETs over 1.2 us, about 120 000 timepoints; the deck selects KLU because the default sparse solver is a hundred times slower on it."
   },
   "oracle": {
-    "wrapper": "/home/ubuntu/GitHub/capsaicin/.loom/worktrees/issue-110/tools/oracle/ngspice",
+    "wrapper": "tools/oracle/ngspice",
     "binary": "/home/ubuntu/.loom/opt/opencode-1.19.6/xdg/cache/capsaicin/oracle/ngspice-47/bin/ngspice",
     "version": "ngspice-47",
     "configure": "--enable-osdi --with-x=no --with-readline=no --disable-openmp --disable-debug",

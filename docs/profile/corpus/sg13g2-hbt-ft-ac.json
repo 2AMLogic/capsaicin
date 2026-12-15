@@ -27,7 +27,7 @@
     "description": "npn13G2 small-signal sweep to 100 GHz for the transition frequency."
   },
   "oracle": {
-    "wrapper": "/home/ubuntu/GitHub/capsaicin/.loom/worktrees/issue-110/tools/oracle/ngspice",
+    "wrapper": "tools/oracle/ngspice",
     "binary": "/home/ubuntu/.loom/opt/opencode-1.19.6/xdg/cache/capsaicin/oracle/ngspice-47/bin/ngspice",
     "version": "ngspice-47",
     "configure": "--enable-osdi --with-x=no --with-readline=no --disable-openmp --disable-debug",

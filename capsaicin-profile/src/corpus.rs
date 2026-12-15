@@ -349,7 +349,15 @@ pub fn run(options: &CorpusOptions, argv: &[String]) -> Result<Outcome, Error> {
     }
     let workspace = corpus_dir.parent().unwrap_or(Path::new("")).to_path_buf();
     let home = corpus_home(options.home.as_deref());
-    let (_oracle, pin) = resolve_oracle(options.ngspice.as_deref(), &workspace)?;
+    let (_oracle, mut pin) = resolve_oracle(options.ngspice.as_deref(), &workspace)?;
+    // The wrapper is recorded from the workspace root, like the manifest, so
+    // a committed report names `tools/oracle/ngspice` and not the checkout
+    // that happened to produce it.
+    if let Some(wrapper) = &pin.wrapper {
+        if let Ok(relative) = Path::new(wrapper).strip_prefix(&workspace) {
+            pin.wrapper = Some(relative.to_string_lossy().into_owned());
+        }
+    }
     let env = pdk_environment(&m, &home)?;
     let decks = selected(&m, options)?;
     if decks.is_empty() {

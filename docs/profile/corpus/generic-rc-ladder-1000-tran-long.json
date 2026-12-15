@@ -26,7 +26,7 @@
     "description": "1000-section RC ladder driven by a 500 kHz square wave for 10 ms: a million timepoints on a banded 2001-element netlist, three vectors saved."
   },
   "oracle": {
-    "wrapper": "/home/ubuntu/GitHub/capsaicin/.loom/worktrees/issue-110/tools/oracle/ngspice",
+    "wrapper": "tools/oracle/ngspice",
     "binary": "/home/ubuntu/.loom/opt/opencode-1.19.6/xdg/cache/capsaicin/oracle/ngspice-47/bin/ngspice",
     "version": "ngspice-47",
     "configure": "--enable-osdi --with-x=no --with-readline=no --disable-openmp --disable-debug",

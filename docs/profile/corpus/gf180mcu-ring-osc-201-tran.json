@@ -26,7 +26,7 @@
     "description": "201 gf180mcu inverters for 300 ns: the same ring as ring-osc-31-tran long enough to settle."
   },
   "oracle": {
-    "wrapper": "/home/ubuntu/GitHub/capsaicin/.loom/worktrees/issue-110/tools/oracle/ngspice",
+    "wrapper": "tools/oracle/ngspice",
     "binary": "/home/ubuntu/.loom/opt/opencode-1.19.6/xdg/cache/capsaicin/oracle/ngspice-47/bin/ngspice",
     "version": "ngspice-47",
     "configure": "--enable-osdi --with-x=no --with-readline=no --disable-openmp --disable-debug",

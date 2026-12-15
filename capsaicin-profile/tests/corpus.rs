@@ -397,7 +397,7 @@ fn the_committed_summary_is_derived_from_the_committed_reports() {
         );
         assert_eq!(
             deck.oracle.wrapper.as_deref(),
-            Some(format!("{}/tools/oracle/ngspice", repo.display()).as_str()),
+            Some("tools/oracle/ngspice"),
             "{} was not run through the pinned wrapper",
             deck.deck.id
         );
