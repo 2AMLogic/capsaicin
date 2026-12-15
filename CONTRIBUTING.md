@@ -14,7 +14,7 @@ on the licence:
 |---|---|---|
 | Papers, textbooks, model manuals, file-format descriptions | n/a | Read freely; cite in the code that implements them |
 | ngspice, EEspice, zams, electronsim, sindr, rgspice, faer | BSD-3, MIT or Apache-2.0 | May be read for design ideas. Do not copy or transliterate |
-| VACASK (AGPL-3.0), OpenVAF (GPL-3.0), Xyce (GPL-3.0), SuiteSparse KLU (LGPL) | copyleft | Papers, documentation and published benchmarks only. Do not have the source open while writing code here, and do not transcribe from memory |
+| VACASK (AGPL-3.0), OpenVAF (GPL-3.0), Xyce (GPL-3.0), SuiteSparse KLU (LGPL) | copyleft | Papers, documentation and published benchmarks for anyone. Source only through the spec route below. Do not have the source open while writing code here, and do not transcribe from memory |
 
 Check a project's licence yourself before reading its source; the table
 records what was read on 2026-12-14 and licences change.
@@ -30,6 +30,39 @@ reference oracle, and a model compiler is a tool, not a dependency.
 - Each reference device-model implementation (BSIM4, BSIM-CMG, PSP, HICUM,
   VBIC) has its own licence. Record it before reading the reference code;
   the model manual is always in bounds.
+
+## The spec route for copyleft sources
+
+Copyright covers how a program is written, not what it does. So what a
+copyleft simulator does can be learned from its source and written down as
+a specification, and the engine can be implemented from that
+specification, as long as the two steps are kept apart. This is the
+two-team clean room, and it is always available here.
+
+1. **A spec issue names the source.** Its title starts with `Spec:` and it
+   records the project, the revision read and its licence.
+2. **The reading session writes only the spec.** Its pull request touches
+   `docs/specs/` and its provenance row in `docs/sources.md` (step 6),
+   and nothing else: no engine code, no tests, no fixtures. If
+   `docs/sources.md` does not exist yet, the first spec session creates it
+   (the register is planned in issue #7).
+   A session that has opened copyleft source for a spec issue does not
+   write engine code in that same session.
+3. **The spec holds behaviour, not expression.** Algorithms in prose and
+   mathematics, observable semantics, file formats, edge cases, numerical
+   tolerances and defaults. No code excerpts, no copied comments or
+   messages, and no mirroring of the original's identifiers, file layout
+   or function structure.
+4. **A separate session reviews the spec** for copied expression before it
+   merges.
+5. **Implementing sessions read the spec, never the source.** They cite
+   the spec in the code that implements it.
+6. **Each spec records its provenance** in `docs/sources.md`: source,
+   revision, licence, date and the spec it produced.
+
+Differential testing against the running original stays the check on
+behaviour. This process has not been reviewed by counsel; treat it as the
+project's working practice, not as legal advice.
 
 ## Everything else
 
