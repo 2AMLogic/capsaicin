@@ -1,14 +1,24 @@
-//! The contract of `.github/workflows/ci.yml` and `rust-toolchain.toml`, and
-//! the trigger `.github/workflows/licence.yml` shares with `ci.yml`.
+//! The contract of `.github/workflows/ci.yml` and `rust-toolchain.toml`, the
+//! trigger `.github/workflows/licence.yml` and `.github/workflows/oracle.yml`
+//! share with `ci.yml`, and the `cancel-in-progress` line `oracle.yml` shares
+//! with it.
 //!
 //! The workflow is the gate every change passes through, so its contract is
 //! pinned here and checked by the `cargo test --workspace` step it defines, on
-//! every architecture in its matrix. The licence gate runs on the same
-//! events, so the trigger test holds both workflows to them. Every workflow
-//! under `.github/workflows/` also pins the same runner image and
-//! `actions/checkout` major. These files belong to the repository, not to the
-//! crate: a packaged crate carries this test without them, and the tests then
-//! skip.
+//! every architecture in its matrix. The licence gate and the oracle run on the
+//! same events, so the trigger test holds all three workflows to them. A run on
+//! main is never cancelled, so the cancellation test holds `ci.yml` and the
+//! oracle to that. Every workflow under `.github/workflows/` also pins the same
+//! runner image and `actions/checkout` major. These files belong to the
+//! repository, not to the crate: a packaged crate carries this test without
+//! them, and the tests then skip.
+//!
+//! The trigger and cancellation contracts name their workflows one at a time
+//! rather than walking `.github/workflows/`. A walk needs a table of expected
+//! values that reconciles the per-workflow exceptions: `licence.yml` cancels
+//! any run off main, and `spec-route-gate.yml` is `pull_request:`-only on
+//! purpose. Until that table exists, a new workflow file is pinned only once it
+//! is named here.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,10 +31,25 @@ const VENDORED_TREES: [&str; 4] = [".loom", ".claude", ".codex", ".agents"];
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 const LICENCE_WORKFLOW: &str = ".github/workflows/licence.yml";
+const ORACLE_WORKFLOW: &str = ".github/workflows/oracle.yml";
 const WORKFLOWS: &str = ".github/workflows";
 const TOOLCHAIN: &str = "rust-toolchain.toml";
 
-const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 2] = [WORKFLOW, LICENCE_WORKFLOW];
+const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 3] =
+    [WORKFLOW, LICENCE_WORKFLOW, ORACLE_WORKFLOW];
+
+/// The line that cancels a superseded pull-request run and never a run on
+/// main, as `ci.yml` and `oracle.yml` write it. `licence.yml` words it
+/// differently, so it is not pinned here.
+const CANCEL_PULL_REQUEST_RUNS_ONLY: &str =
+    "cancel-in-progress: ${{ github.event_name == 'pull_request' }}";
+
+/// The workflows whose cancellation is pinned, each with the
+/// `cancel-in-progress` line it must carry.
+const CANCEL_IN_PROGRESS_BY_WORKFLOW: [(&str, &str); 2] = [
+    (WORKFLOW, CANCEL_PULL_REQUEST_RUNS_ONLY),
+    (ORACLE_WORKFLOW, CANCEL_PULL_REQUEST_RUNS_ONLY),
+];
 
 /// The runner images a workflow may pin, and the `actions/checkout` major it
 /// uses. `CONTRIBUTING.md` records the choice.
@@ -114,6 +139,38 @@ fn block<'a>(lines: &[&'a str], key: &str) -> Vec<&'a str> {
 
 fn has(lines: &[&str], text: &str) -> bool {
     lines.iter().any(|line| line.trim() == text)
+}
+
+/// The branches a `push:` block is limited to, from either spelling of its
+/// list: `branches: [main]` on one line, or `branches:` over `- main` items.
+/// An unfiltered `push:` has none.
+fn push_branches(push: &[&str]) -> Vec<String> {
+    let Some(branches) = push
+        .iter()
+        .position(|line| line.trim().starts_with("branches:"))
+    else {
+        return Vec::new();
+    };
+    let inline = push[branches].trim()["branches:".len()..].trim();
+    let depth = indent(push[branches]);
+    let items: Vec<&str> = if inline.is_empty() {
+        push[branches + 1..]
+            .iter()
+            .take_while(|line| line.trim().starts_with("- ") && indent(line) > depth)
+            .map(|line| line.trim()["- ".len()..].trim())
+            .collect()
+    } else {
+        inline
+            .trim_matches(['[', ']'])
+            .split(',')
+            .map(str::trim)
+            .filter(|branch| !branch.is_empty())
+            .collect()
+    };
+    items
+        .iter()
+        .map(|branch| branch.trim_matches(['"', '\'']).to_string())
+        .collect()
 }
 
 /// The runner list of a job's `matrix.os`.
@@ -236,7 +293,7 @@ fn workflow_with_matrix(os: &str) -> String {
 fn runs_on_pull_requests_and_on_pushes_to_main() {
     for path in ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN {
         let Some(workflow) = repo_file(path) else {
-            return;
+            continue;
         };
         let lines: Vec<&str> = workflow.lines().collect();
         let on = block(&lines, "on:");
@@ -248,8 +305,9 @@ fn runs_on_pull_requests_and_on_pushes_to_main() {
             "{path}: the pull_request trigger is filtered"
         );
         let push = block(&on, "push:");
-        assert!(
-            has(&push, "- main"),
+        assert_eq!(
+            push_branches(&push),
+            ["main"],
             "{path}: pushes are not limited to main"
         );
     }
@@ -257,24 +315,23 @@ fn runs_on_pull_requests_and_on_pushes_to_main() {
 
 #[test]
 fn cancels_superseded_pull_request_runs_but_never_main() {
-    let Some(workflow) = repo_file(WORKFLOW) else {
-        return;
-    };
-    let lines: Vec<&str> = workflow.lines().collect();
-    let concurrency = block(&lines, "concurrency:");
-    assert!(
-        concurrency
-            .iter()
-            .any(|line| line.trim().starts_with("group:")),
-        "no concurrency group"
-    );
-    assert!(
-        has(
-            &concurrency,
-            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
-        ),
-        "cancel-in-progress applies to pull requests only"
-    );
+    for (path, expected) in CANCEL_IN_PROGRESS_BY_WORKFLOW {
+        let Some(workflow) = repo_file(path) else {
+            continue;
+        };
+        let lines: Vec<&str> = workflow.lines().collect();
+        let concurrency = block(&lines, "concurrency:");
+        assert!(
+            concurrency
+                .iter()
+                .any(|line| line.trim().starts_with("group:")),
+            "{path}: no concurrency group"
+        );
+        assert!(
+            has(&concurrency, expected),
+            "{path}: cancel-in-progress must read `{expected}`, so that a run on main is never cancelled"
+        );
+    }
 }
 
 #[test]
