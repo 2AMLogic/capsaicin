@@ -34,6 +34,9 @@ EXEMPT_FILES=(
     # The PDK and compact-model survey: names the licence of two files it
     # deliberately did not read.
     docs/pdk-models.md
+    # The Verilog-A route study: a licence-exposure analysis that names the
+    # versioned licence of the external compiler and interface repository.
+    docs/verilog-a.md
     # Holds the patterns this scan searches for.
     scripts/notice-scan.sh
     # Plants the notice texts it checks are caught.
