@@ -6,7 +6,8 @@ for the plan and [`CONTRIBUTING.md`](CONTRIBUTING.md) before writing code.
 ## Rules for this repo
 
 - **Licence boundary.** Never copy or translate code from another
-  simulator. Copyleft simulator source (VACASK, OpenVAF, Xyce, KLU) is
+  simulator. Copyleft simulator source (VACASK, OpenVAF, Xyce, KLU, and
+  the LGPL, GPL and MPL paths of ngspice named in `docs/sources.md`) is
   opened only on a `Spec:` issue, by a session that writes a behavioural
   specification under `docs/specs/` and no engine code; every other
   session works from papers, documentation and those specs
