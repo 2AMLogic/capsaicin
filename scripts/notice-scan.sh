@@ -28,6 +28,9 @@ EXEMPT_FILES=(
     # The register of external sources: one row per source, each naming the
     # licence its source carries.
     docs/sources.md
+    # The Verilog-A route study: a licence-exposure analysis that names the
+    # versioned licence of the external compiler and interface repository.
+    docs/verilog-a.md
     # Holds the patterns this scan searches for.
     scripts/notice-scan.sh
     # Plants the notice texts it checks are caught.
