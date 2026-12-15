@@ -9,9 +9,9 @@ permissions:
 jobs:
   project-rules:
     name: Project rules gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Test the gate script
         run: scripts/tests/test-check-project-rules.sh
       - name: Check the project rules block
