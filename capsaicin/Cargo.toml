@@ -1,0 +1,12 @@
+[package]
+name = "capsaicin"
+description = "A from-scratch circuit simulator in the SPICE problem class. Placeholder release: no functionality yet."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["spice", "circuit", "simulation", "eda", "analog"]
+categories = ["science", "simulation"]
