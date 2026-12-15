@@ -68,6 +68,14 @@ names a copyleft licence fails it too. Such a file goes on the exemption list,
 licence. The scan refuses an exemption that is not a tracked file, so the list
 cannot go stale.
 
+The list names files one at a time; it holds no directory and no pattern. The
+documents on it record another project's licence, as a register entry does and
+a notice does not: `docs/sources.md` has a row per source, and `docs/osdi.md`
+sets out the licence of the OSDI header that its OpenVAF rows point at. A
+document is exempted by name, not by a marker in its own text, so that each
+exemption is a change to this gate that a reviewer sees, and a new page under
+`docs/` that carries a copied notice still fails the scan.
+
 When the scan fails, the output names each match as `file:line:text`. Copied
 code or text is removed. A file that only names a licence is exempted.
 
