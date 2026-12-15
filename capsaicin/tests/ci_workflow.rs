@@ -2,9 +2,10 @@
 //!
 //! The workflow is the gate every change passes through, so its contract is
 //! pinned here and checked by the `cargo test --workspace` step it defines, on
-//! every architecture in its matrix. Both files belong to the repository, not
-//! to the crate: a packaged crate carries this test without them, and the
-//! tests then skip.
+//! every architecture in its matrix. Every workflow under
+//! `.github/workflows/` also pins the same runner image and `actions/checkout`
+//! major. Both files belong to the repository, not to the crate: a packaged
+//! crate carries this test without them, and the tests then skip.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,13 @@ use std::process::Command;
 const VENDORED_TREES: [&str; 4] = [".loom", ".claude", ".codex", ".agents"];
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
+const WORKFLOWS: &str = ".github/workflows";
 const TOOLCHAIN: &str = "rust-toolchain.toml";
+
+/// The runner images a workflow may pin, and the `actions/checkout` major it
+/// uses. `CONTRIBUTING.md` records the choice.
+const RUNNER_IMAGES: [&str; 2] = ["ubuntu-24.04", "ubuntu-24.04-arm"];
+const CHECKOUT_MAJOR: &str = "v7";
 
 const FMT: &str = "cargo fmt --all --check";
 const CLIPPY: &str = "cargo clippy --workspace --all-targets -- -D warnings";
@@ -46,6 +53,38 @@ fn repo_file(relative: &str) -> Option<String> {
     let contents = fs::read_to_string(repo_root().join(relative))
         .unwrap_or_else(|error| panic!("failed to read {relative}: {error}"));
     Some(contents)
+}
+
+/// Every workflow file under `.github/workflows/`, as its file name and its
+/// contents, or `None` outside a git checkout.
+fn workflows() -> Option<Vec<(String, String)>> {
+    if !in_checkout() {
+        eprintln!("skipping: the workflows belong to the repository, not the crate");
+        return None;
+    }
+    let dir = repo_root().join(WORKFLOWS);
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir.display()))
+        .map(|entry| {
+            entry
+                .expect("a workflow directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.ends_with(".yml") || name.ends_with(".yaml"))
+        .collect();
+    names.sort();
+    Some(
+        names
+            .into_iter()
+            .map(|name| {
+                let contents = repo_file(&format!("{WORKFLOWS}/{name}"))
+                    .expect("a workflow read inside a checkout");
+                (name, contents)
+            })
+            .collect(),
+    )
 }
 
 fn indent(line: &str) -> usize {
@@ -185,6 +224,47 @@ fn toolchain_is_stable_with_rustfmt_and_clippy() {
         lines.contains(&"components = [\"rustfmt\", \"clippy\"]"),
         "rustfmt and clippy are not part of the pinned toolchain: {toolchain}"
     );
+}
+
+#[test]
+fn workflows_pin_the_runner_and_the_checkout_action() {
+    let Some(workflows) = workflows() else {
+        return;
+    };
+    assert!(!workflows.is_empty(), "no workflow under {WORKFLOWS}");
+    for (name, contents) in &workflows {
+        let mut pins = 0;
+        for line in contents.lines().map(str::trim) {
+            if let Some(runner) = line.strip_prefix("runs-on:") {
+                pins += 1;
+                let runner = runner.trim();
+                assert!(
+                    RUNNER_IMAGES.contains(&runner) || runner == "${{ matrix.os }}",
+                    "{name} runs on {runner}, not a pinned runner image"
+                );
+            } else if let Some(matrix) = line.strip_prefix("os:") {
+                pins += 1;
+                let matrix = matrix.trim().trim_matches(['[', ']']);
+                for image in matrix.split(',').map(str::trim) {
+                    assert!(
+                        RUNNER_IMAGES.contains(&image),
+                        "{name} puts {image} in its matrix, not a pinned runner image"
+                    );
+                }
+            } else if let Some(major) = line.strip_prefix("- uses: actions/checkout@") {
+                pins += 1;
+                let major = major.trim();
+                assert_eq!(
+                    major, CHECKOUT_MAJOR,
+                    "{name} checks out with actions/checkout@{major}, not @{CHECKOUT_MAJOR}"
+                );
+            }
+        }
+        assert!(
+            pins > 0,
+            "{name} pins neither a runner nor the checkout action"
+        );
+    }
 }
 
 #[test]
