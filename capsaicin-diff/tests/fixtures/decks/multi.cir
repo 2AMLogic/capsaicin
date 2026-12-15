@@ -1,0 +1,10 @@
+* two analyses in one deck: ac first, then transient
+V1 in 0 AC 1 PULSE(0 1 0 1n 1n 5u 10u)
+R1 in out 1k
+C1 out 0 1n
+D1 out 0 dm
+.model dm D
+.tran 1u 3u
+.ac dec 1 1k 10k
+.save all @d1[id]
+.end

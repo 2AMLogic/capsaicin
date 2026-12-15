@@ -4,10 +4,14 @@
 # (scripts/third-party-licences.sh). See docs/licence-gate.md.
 name: Licence gate
 
-# Every push, so the gate also runs on a branch before a pull request exists.
+# Every pull request and every push to main, like ci.yml. workflow_dispatch
+# covers a branch that has no pull request yet; a bare push trigger would run
+# every job twice on a branch that has one (docs/licence-gate.md).
 on:
-  push:
   pull_request:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 # A newer run supersedes the one before it, except on main, where every commit
