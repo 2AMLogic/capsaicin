@@ -155,10 +155,11 @@ and `notes` says why.
   is made only when at least one buffer of output follows the line, and
   `difference_s` is then an upper bound on the error.
 * `run`: `wall_s`, `ngspice_elapsed_s`, user and system CPU time from
-  `rusage`, `cpu_utilization` (CPU time over wall time), `peak_threads`,
-  `peak_rss_kb`, page faults, context switches, bytes read and written
-  from `/proc`, `on_cpu_fraction` (the share of samples in which the
-  process was running) and the sample count.
+  `rusage`, `cpu_utilization` (CPU time over wall time, above 1 when the
+  oracle's OpenMP load is active), `peak_threads`, `peak_rss_kb`, page
+  faults, context switches, bytes read and written from `/proc`,
+  `on_cpu_fraction` (the share of samples in which the main thread was
+  running) and the sample count.
 * `notes` lists every reason a number in this run is an estimate or
   unreliable.
 
@@ -317,5 +318,16 @@ run-to-run spread.
 * **Built for ngspice 47's labels.** The parser matches the accounting
   labels and progress lines of ngspice 47; another release needs its
   fixtures re-captured under `tests/fixtures/`.
+* **Thread count is part of the number.** This oracle build has OpenMP
+  multithreading for BSIM3 and BSIM4 loads: a deck with those devices ran
+  with up to 8 threads and `cpu_utilization` well above 1, while the
+  level-1 MOSFET and passive decks here used one thread. `load` is elapsed
+  time in both cases, so compare it between decks only at the same
+  `run.peak_threads`.
+* **Real model libraries go through the same path.** Probe decks built from
+  the pinned `pdks` checkout (sky130 and gf180mcu inverter chains) ran
+  unchanged through the harness, `.spiceinit` included; their numbers are
+  not quoted here because those decks are not in this repository and
+  belong to the corpus profile.
 * **One run, one sample.** The harness reports one execution. Run it
   several times and take the median of each phase before quoting a number.

@@ -308,7 +308,7 @@ fn extra_notes(
         }
         if run_report.peak_threads > 1 {
             notes.push(format!(
-                "the oracle ran up to {} threads at once; its timers are wall-clock, so phase times are not thread-time",
+                "the oracle ran up to {} threads at once (its OpenMP pool for BSIM3 and BSIM4 loads); its timers are wall-clock, so each phase is elapsed time and a `cpu_utilization` above 1 shows the parallel part",
                 run_report.peak_threads
             ));
         }
