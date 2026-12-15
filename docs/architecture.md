@@ -22,7 +22,8 @@ a crate, the stage is listed under `capsaicin` as its default home.
 
 | Crate or directory | Holds | Issues |
 |---|---|---|
-| `capsaicin-netlist` | Lexer and parser for the SPICE subset; `.model` cards, binned model families and `.lib` sections | #13, #18 |
+| `capsaicin-netlist` | Lexer and parser for the SPICE subset, with `.include` and `.lib` sections as a deck uses them | #13 |
+| `capsaicin-modelcard` | The PDK library reader: `.model` cards and binned families, the `.lib` sections that hold a corner, and the wrappers around each device, resolved to one instance's bin and parameter set; ngspice's `showmod` tables read back | #18 |
 | `capsaicin` | Flattened circuit and MNA assembly with a fixed pattern; the solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine | #12, #14, #15, #16, #20 |
 | `capsaicin-diff` | Raw-file reader and waveform comparator, with the CLI that gates every analysis | #11 |
 | `tools/oracle/` | The pinned ngspice oracle: the pin, and the script that provides it and prints what it resolved | #6 |
