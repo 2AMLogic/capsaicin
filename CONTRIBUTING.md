@@ -5,7 +5,9 @@
 `capsaicin` is released under MIT. Everything in it is written here, from
 published methods, model documentation and our own measurements. No code,
 comments, data tables or test fixtures are copied or translated from
-another simulator, whatever its licence.
+another simulator, whatever its licence. The licence gate enforces both
+halves in CI: no tracked file may carry a copyleft notice, and no dependency
+may carry a copyleft licence ([`docs/licence-gate.md`](docs/licence-gate.md)).
 
 Learning from other projects is encouraged. What you may have open depends
 on the licence:
@@ -107,3 +109,9 @@ install. Change the workflow and that test together.
   [`docs/benchmarks.md`](docs/benchmarks.md).
 - A device model or analysis lands with its differential test against the
   reference.
+- The licence gate enforces the dependency rule in CI, with the exact
+  allowlist (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib,
+  Unicode-3.0, Unlicense) and crates.io as the only source. A new
+  dependency regenerates `THIRD_PARTY_LICENSES.md` with
+  `scripts/third-party-licences.sh --write` and commits the result. See
+  [`docs/licence-gate.md`](docs/licence-gate.md).

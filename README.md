@@ -80,9 +80,13 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   the measurement behind its recommendation.
 - [`docs/sources.md`](docs/sources.md): the register of external sources,
   their licences and what may be opened.
+- [`docs/licence-gate.md`](docs/licence-gate.md): the CI checks behind the
+  licence boundary, and how to add a dependency.
 - [`docs/specs/`](docs/specs/README.md): behavioural specifications written
   under the spec route.
 
 ## Licence
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE). Third-party crates, once there are any, are
+listed with their licence texts in
+[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
