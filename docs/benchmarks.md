@@ -115,8 +115,10 @@ cargo bench -p capsaicin-bench --bench placeholder -- --warm-up-time 1 --measure
 The run proves that the harness builds and completes and that the record
 prints. A time from it is not a measurement: a shared runner's hardware is
 in no row of the results table and is not the same from one run to the next,
-so no number from CI is published. The `cargo test` job of `ci.yml` runs no
-benchmark: `cargo test --workspace` builds and runs no bench target, and
+so no number from CI is published. On a pull request the run builds the
+merge of the pull request into `main`, and the record names that merge
+commit. The `cargo test` job of `ci.yml` runs no benchmark:
+`cargo test --workspace` builds and runs no bench target, and
 `capsaicin/tests/ci_workflow.rs` holds both that job and the command above to
 this section.
 
