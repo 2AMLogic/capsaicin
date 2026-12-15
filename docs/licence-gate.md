@@ -79,6 +79,24 @@ exemption is a change to this gate that a reviewer sees, and a new page under
 When the scan fails, the output names each match as `file:line:text`. Copied
 code or text is removed. A file that only names a licence is exempted.
 
+## Pre-merge
+
+A `pull_request` run tests the head merged into `main` as it was when the run
+started, not as it is when the pull request merges. Two pull requests that each
+pass alone can therefore fail together, and only the push to `main` is red:
+the pull request that added this scan and the pull request that added the page
+it first flagged were both green. The scan needs no toolchain, so it also runs
+at merge time: `.loom/config.json` lists it in `merge.treeChecks`, and
+`merge-pr.sh` runs it on the tree the merge would produce, before merging.
+That tree is a plain directory with no repository, and the scan reads the
+index (`git ls-files`, `git grep`), so the listed command first stages the
+tree in a throwaway repository (`git init -q && git add -A -f`; `-f` keeps a
+tracked file that matches `.gitignore`) and then runs the scan unchanged. A
+failing scan refuses the merge, prints the matches as above and comments on
+the pull request; `merge-pr.sh --allow-red-tree` merges anyway, with a warning
+and an audit comment. The other two checks need a toolchain and are not run
+at merge time.
+
 ## THIRD_PARTY_LICENSES.md
 
 `cargo-about` walks the dependency graph, checks every crate against the

@@ -7,6 +7,11 @@
       "known_hosts": []
     }
   },
+  "merge": {
+    "treeChecks": [
+      "git init -q && git add -A -f && scripts/notice-scan.sh"
+    ]
+  },
   "terminals": [
     {
       "id": "terminal-1",
