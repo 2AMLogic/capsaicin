@@ -69,12 +69,15 @@ for the specification.
 - Versions in use on 2026-12-15, from the
   [Reloaded README](https://github.com/OpenVAF/OpenVAF-Reloaded/blob/mob/README.md):
   ngspice 43 supports 0.3; ngspice 44 and later 0.3 and 0.4; ngspice 48
-  and later 0.3 to 0.5. SPICE OPUS 3.0 and VACASK support 0.3 to 0.5 to
-  varying degrees.
+  and later 0.3 to 0.5. SPICE OPUS 3.0 supports 0.3; VACASK supports 0.4
+  and 0.5 from version 0.3.3.
 - According to that README, 0.4 and 0.5 change the descriptor only, by
-  appending members, and add one exported symbol, `OSDI_DESCRIPTOR_SIZE`.
-  A simulator written against 0.3 can therefore still walk the descriptor
-  array of a 0.5 library.
+  appending members, and 0.5 adds one exported symbol,
+  `OSDI_DESCRIPTOR_SIZE`. Appending members keeps each descriptor's 0.3
+  prefix but changes the array stride, so a simulator written against 0.3
+  reads a 0.5 library only by applying minor changes: it must read
+  `OSDI_DESCRIPTOR_SIZE` and step through the descriptor array by that
+  size instead of `sizeof(OsdiDescriptor)`.
 
 ### The written specification
 
@@ -195,7 +198,7 @@ This section summarises public sources; counsel has not reviewed it.
   its userspace ABI headers under GPL-2.0 with the
   [Linux-syscall-note](https://spdx.org/licenses/Linux-syscall-note.html)
   ([kernel licence rules](https://www.kernel.org/doc/html/latest/process/license-rules.html));
-  GCC pairs its runtime with the GCC Runtime Library Exception, named in
+  GCC pairs its runtime with the GCC runtime exception, referred to in
   the #95 thread. The MPL-2.0 copy in ngspice is the same move, made for
   this interface.
 
