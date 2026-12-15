@@ -57,7 +57,9 @@ measured.
 
 Every analysis and every device model is differentially tested against
 ngspice, with tolerances and decks committed. A result that disagrees with
-the reference is a bug here until shown otherwise.
+the reference is a bug here until shown otherwise. The reference is one
+pinned build, [`tools/oracle/`](tools/oracle/README.md), the same in CI and
+on every machine.
 
 ## Prior art
 
