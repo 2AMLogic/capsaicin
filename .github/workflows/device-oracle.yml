@@ -29,7 +29,7 @@ permissions:
 jobs:
   oracle:
     name: Reference tables from the pinned ngspice
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       # 2AMLogic/pdks main on 2026-12-15: ngspice 47, sky130A f6eeac7, gf180mcu_fd_pr b6866b82.
       PDKS_COMMIT: 74ff1b8a916aa29c1b8f5e7af7b75fc931e9de26
