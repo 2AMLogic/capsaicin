@@ -1,0 +1,33 @@
+# Sources register
+
+One row per external source this project has consulted: what it is, its
+licence, the date it was read and whether its source may be opened. The rule
+behind the last column is in [`CONTRIBUTING.md`](../CONTRIBUTING.md); this
+file is the record, and a verdict here follows that rule without extending it.
+
+Columns: **Source** names the document or code and where it was obtained.
+**Date read** is the date of the reading this row records. **May be read** is
+the verdict for an implementer: *yes* for documentation and data, *no* for
+source that is documentation-only here.
+
+The rows for the simulators and solvers of the `CONTRIBUTING.md` table are
+seeded separately (#7). The BSIM4 rows below are the first entries.
+
+## BSIM4
+
+Phase 1 of epic #16. What the model cards declare, and what that enables, is
+in [`bsim4.md`](bsim4.md). Read on 2026-12-15.
+
+| Source | What it is | Licence | Date read | May be read |
+|---|---|---|---|---|
+| BSIM4.5.0 manual: *BSIM4.5.0 MOSFET Model — User's Manual*, BSIM Group, UC Berkeley. `doc/BSIM450_Manu.tar` (twenty PDFs) and `doc/BSIM450_Enhancement.pdf` in `BSIM450.zip` from `bsim.berkeley.edu/BSIM4/` (SHA-256 `2d0bc2496bf9b9c18dd2f790c679bfa76426fcac4a1691688fcb6a80a590f3e8`). Released 2005-07-29. | Equations, the complete parameter list (Appendix A) and the extraction method for the version every sky130 and gf180mcu card but seven declares. | © 2004 The Regents of the University of California. Distributed under the University's BSIM terms (the *Agreement for Use of BSIM* row below). | 2026-12-15 | Yes. Read freely and cite it in the code. |
+| BSIM4.6.0 manual: *BSIM4.6.0 MOSFET Model — User's Manual*. `doc/BSIM460_Manual.pdf` in `BSIM460.zip` (SHA-256 `f7a4f1543ad4b24df0e3292ec06b18a0c68ff0114fc6dd0d42cbddb6a1778147`). Released 2006-12-13. | The manual for the cards that declare `version = 4.6`. Its Appendix A.1 is still headed "BSIM4.5.0 Model Selectors/Controllers" and gives the `version` default as 4.5.0. | © 2006 The Regents of the University of California, BSIM terms. | 2026-12-15 | Yes. |
+| BSIM4.6.1 manual: *BSIM4.6.1 Manual*. `doc/BSIM461_Manual.pdf` in `BSIM461.zip` (SHA-256 `21a0f779e5f999a933131bf115a1fcf51065bbcbc9ace1a1a5d99dc04af33ac4`). Released 2007-05-18. | Adds the `mtrlmod` and `cvchargemod` selectors and their parameters. | © 2007 The Regents of the University of California, BSIM terms. | 2026-12-15 | Yes. |
+| BSIM4.6.2 manual: *BSIM4.6.2 Manual*. `doc/BSIM462_Manual.pdf` in `BSIM462.zip` (SHA-256 `73e71866d29f1702c72aa2bfae2d6043fd5eb7a178695c5257981ec19e44b6b2`). Released 2008-07-31. | The manual for the one card that declares `version = 4.62` (sky130 `pfet_20v0`). Adds `mobmod = 3`. | © 2008 The Regents of the University of California, BSIM terms. | 2026-12-15 | Yes. |
+| BSIM4.6.4 manual with the BSIM4.6.3 and BSIM4.6.5 release notes. `BSIM464_Manual.pdf` in `BSIM464.zip` (SHA-256 `f2535c72115c9178fac65aa946d7ac1011c80ea84b9463a04ca8162cdfd82654`); `BSIM463.zip` (SHA-256 `c83682caeb7ca07d2e448e9e6f8ce7cc1281eae8eb60511869beba6cf4a87933`) and `BSIM465.zip` (SHA-256 `2943de55d5482d9ab83e0118ee9024ac1ccbaefb77df73f8363dadfa833af346`) carry notes only. 4.6.3 released 2008-09-19, 4.6.4 2009-04-17, 4.6.5 2009-09-09. | The last manual of the 4.6 line plus the two bug-fix notes after it. ngspice-47 evaluates every `version = 4.6.x` card with the BSIM4.6.5 code, so these describe what the oracle does to the seven cards that declare 4.6 or 4.62. | © 2009 The Regents of the University of California, BSIM terms. | 2026-12-15 | Yes. |
+| BSIM4 reference implementation: the C sources in the same archives (`src/` of `BSIM450.zip` to `BSIM465.zip`) and their file headers. | Berkeley's own code for the model. | University of California BSIM terms: `B4TERMS_OF_USE` in each archive, in substance the text published as the *Agreement for Use of BSIM*. No identifier in the SPDX list matches the text; the nearest listed, `HPND-UC` and `HPND-UC-export-US`, lack its no-charge and acknowledgement conditions. Permissive and not copyleft: modification, copying and redistribution are granted with four conditions (no charge for the University's code itself, acknowledgement of the BSIM Group, United States export rules, copyright notice kept). | 2026-12-15 | No. Not opened. The terms are neither one of the licences the `CONTRIBUTING.md` table lets implementers read for design ideas nor copyleft, so neither the table row nor the spec route covers them today. Documentation only until an operator adds the terms to the table. |
+| ngspice-47 BSIM4 device code: `src/spicelib/devices/bsim4`, `bsim4v5`, `bsim4v6` and `bsim4v7` in `github.com/ngspice/ngspice`. | The oracle's implementation, imported from the Berkeley releases: four directories for the four releases the ngspice manual lists. | Each directory ships a `B4TERMS_OF_USE` (University of California BSIM terms). ngspice's `COPYING` lists no exception for them and says Modified BSD applies to every file not listed. The two statements disagree; this register applies the stricter one. | 2026-12-15 | No. Not opened. Same status as the reference implementation, and the same open decision. ngspice is run as the oracle, never read for this model. |
+| ngspice-47 user manual, section 7.6.3.4 "BSIM4 model (levels 14, 54)" and section 12.10.4. `ngspice-47-manual.pdf` from `ngspice.sourceforge.io/docs.html` (SHA-256 `6be9ad36be99dc3234dc44464cce6a38ba2e98266539dda5bae3212752e036ca`). | Which Berkeley release each `version` value selects in the oracle, and what an omitted `version` means. | CC-BY-SA-4.0 | 2026-12-15 | Yes. Documentation. |
+| *Agreement for Use of BSIM*, `bsim.berkeley.edu/agreement-for-bsim-use/`. | The licence under which the BSIM Group publishes every BSIM release, code and documentation. | This is the licence. | 2026-12-15 | Yes. |
+| sky130 model cards: `github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_pr` at commit `403964dc7f9cca5ec1a8cc7b4f2a6f532b781676`, directories `models/` and `cells/`. | The BSIM4 cards of every sky130 MOSFET, with the corner, mismatch and binning files. | Apache-2.0 | 2026-12-15 | Yes. PDK data, not simulator code: read it, simulate from it and cite the commit. |
+| gf180mcu model cards: `github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr` at commit `b6866b82e2bd560a29f3576c19106ff7b8b41b10`, `models/ngspice/sm141064.spice` and `smbb000149.spice`. | The BSIM4 cards of every gf180mcu MOSFET. | Apache-2.0 | 2026-12-15 | Yes. PDK data: read it, simulate from it and cite the commit. |
