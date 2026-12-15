@@ -43,13 +43,15 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CAPSAICIN_CORPUS_HOME: ${{ runner.temp }}/capsaicin-corpus
 
 jobs:
   oracle-gate:
     name: decks under the oracle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    # The `runner` context is available to a job's env, not the workflow's.
+    env:
+      CAPSAICIN_CORPUS_HOME: ${{ runner.temp }}/capsaicin-corpus
     strategy:
       fail-fast: false
       matrix:
