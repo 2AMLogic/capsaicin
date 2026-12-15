@@ -1,0 +1,17 @@
+# Configuration for cargo-about, which generates THIRD_PARTY_LICENSES.md via
+# `scripts/third-party-licences.sh`. `accepted` mirrors the allowlist in
+# deny.toml, where each entry is explained: change both together, or one of the
+# two checks fails. See `docs/licence-gate.md`.
+
+# The licences that satisfy a crate's licence expression, in priority order: for a
+# crate offering a choice (say "MIT OR Apache-2.0"), the first entry here is the
+# one whose text goes into THIRD_PARTY_LICENSES.md.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "Unlicense",
+]
