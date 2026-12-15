@@ -2,8 +2,11 @@ name: device-oracle
 
 # Runs the single-device oracle harness for two devices per PDK, validates the
 # reference tables, applies the comparison metric to them and runs the
-# integration tests that need ngspice and an installed PDK root. ngspice and
-# the PDKs come from 2AMLogic/pdks at a pinned commit; nothing is vendored.
+# integration tests that need ngspice and an installed PDK root. The simulator
+# is the pinned oracle (tools/oracle/ngspice, pinned by tools/oracle/ngspice.lock,
+# the same one the Oracle workflow builds); the PDKs come from 2AMLogic/pdks at
+# a pinned commit. Nothing is vendored. No ngspice version is written here: it
+# is read from the pin.
 
 on:
   push:
@@ -13,6 +16,8 @@ on:
       - docs/models.md
       - Cargo.toml
       - Cargo.lock
+      - tools/oracle/ngspice
+      - tools/oracle/ngspice.lock
       - .github/workflows/device-oracle.yml
   pull_request:
     paths:
@@ -20,6 +25,8 @@ on:
       - docs/models.md
       - Cargo.toml
       - Cargo.lock
+      - tools/oracle/ngspice
+      - tools/oracle/ngspice.lock
       - .github/workflows/device-oracle.yml
   workflow_dispatch:
 
@@ -31,34 +38,46 @@ jobs:
     name: Reference tables from the pinned ngspice
     runs-on: ubuntu-24.04
     env:
-      # 2AMLogic/pdks main on 2026-12-15: ngspice 47, sky130A f6eeac7, gf180mcu_fd_pr b6866b82.
+      # 2AMLogic/pdks main on 2026-12-15: sky130A f6eeac7, gf180mcu_fd_pr b6866b82.
+      # Only the PDK model files are used from this install; the simulator is
+      # the pinned oracle, provided below.
       PDKS_COMMIT: 74ff1b8a916aa29c1b8f5e7af7b75fc931e9de26
       PDK_ROOT: ${{ github.workspace }}/.pdks
-      CAPSAICIN_NGSPICE: ${{ github.workspace }}/.pdks/tools/ngspice/bin/ngspice
       CAPSAICIN_PDK_ROOT: ${{ github.workspace }}/.pdks
       CAPSAICIN_ORACLE_CACHE: ${{ github.workspace }}/.oracle-cache
       CAPSAICIN_ORACLE_IT: "1"
     steps:
       - uses: actions/checkout@v7
 
-      - name: Cache the PDK install (ngspice build and model files)
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd bison flex
+
+      - name: Restore the cached oracle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/capsaicin/oracle
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}
+
+      - name: Provide the pinned oracle
+        # Builds on a cache miss and fails unless the binary reports the
+        # pinned version, so no version is asserted here.
+        run: |
+          tools/oracle/ngspice --version
+          echo "CAPSAICIN_NGSPICE=$(tools/oracle/ngspice --path)" >> "$GITHUB_ENV"
+
+      - name: Cache the PDK install (model files)
         uses: actions/cache@v6
         with:
           path: .pdks
           key: pdks-${{ env.PDKS_COMMIT }}
 
-      - name: Install ngspice 47 and the PDKs
+      - name: Install the PDKs
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd bison flex
           git clone --filter=blob:none https://github.com/2AMLogic/pdks /tmp/pdks
           git -C /tmp/pdks -c advice.detachedHead=false checkout "$PDKS_COMMIT"
           /tmp/pdks/bootstrap.sh --pdk sky130,gf180mcu --prefix "$PDK_ROOT" --no-prereqs --skip-sanity
-
-      - name: Check the oracle is the pinned ngspice
-        run: |
-          "$CAPSAICIN_NGSPICE" --version | tee /dev/stderr
-          "$CAPSAICIN_NGSPICE" --version | grep -q 'ngspice-47'
 
       - name: Build the harness
         run: cargo build --release -p capsaicin-device-oracle
