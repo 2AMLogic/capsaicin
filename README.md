@@ -1,0 +1,71 @@
+# capsaicin
+
+A from-scratch, MIT-licensed Rust circuit simulator in the SPICE problem
+class: DC operating point, AC and transient analysis of nonlinear analog
+circuits on open PDKs. Built for the way simulation is run now: thousands
+of corner and Monte Carlo variants of one circuit, on wide-vector CPUs with
+many cores.
+
+**Status: nothing runs yet.** This repository holds the plan and the rules.
+The first milestones are below; no performance claim is made until one is
+measured and committed with its method.
+
+## Why another simulator
+
+ngspice is the reference open simulator and the oracle this project is
+checked against. It is also a single-run, mostly scalar design: each
+variant of a circuit is a separate process that parses the same PDK model
+library, builds the same matrix structure and evaluates each transistor one
+at a time. Three things are open to a new engine:
+
+1. **Sweeps as one job.** A corner or Monte Carlo sweep shares the netlist,
+   the model library, the matrix sparsity pattern and its symbolic
+   factorization. Parse once, analyse once, run the variants in process.
+2. **Blocked device evaluation.** Transistor model evaluation dominates
+   analog transient runs. Evaluate instances of one model in fixed-width
+   blocks (struct-of-arrays, one instance per SIMD lane), across instances
+   in a circuit and across variants in a sweep.
+3. **A batched solver interface.** The linear solver takes a batch of
+   same-pattern matrices, so a CPU-parallel backend and, later, a GPU
+   backend for sweeps and large post-layout netlists fit behind one
+   interface.
+
+A rewrite in Rust is not by itself a speedup, and this project does not
+claim one. The published single-run numbers from comparable new engines are
+modest. The case rests on the three items above, and each has to be
+measured.
+
+## Milestones
+
+1. **Profile the reference.** Where ngspice spends its time on real open-PDK
+   decks (parse, model evaluation, matrix solve), split by short and long
+   runs. This decides the order of everything after it.
+2. **Linear core.** Netlist subset parser, modified nodal analysis, sparse
+   LU with a reusable symbolic phase, DC and transient on R/L/C and sources,
+   checked against ngspice.
+3. **First transistor model.** BSIM4, written from the published model
+   documentation in batched form, checked against ngspice on sky130 and
+   gf180mcu devices over bias, geometry and temperature.
+4. **Sweep engine.** Corners and Monte Carlo as one in-process job.
+5. **Compiled Verilog-A models** for the PDKs that need them (PSP, BSIM-CMG,
+   HICUM/VBIC), once the interface licensing question in
+   [`CONTRIBUTING.md`](CONTRIBUTING.md) is settled.
+6. **GPU backend** for batched solves, if milestone 1 and 4 measurements
+   justify it.
+
+## Correctness
+
+Every analysis and every device model is differentially tested against
+ngspice, with tolerances and decks committed. A result that disagrees with
+the reference is a bug here until shown otherwise.
+
+## Prior art
+
+Projects worth studying, with the licence boundary in
+[`CONTRIBUTING.md`](CONTRIBUTING.md): ngspice, Xyce, VACASK and OpenVAF,
+EEspice, and the Rust engines zams, electronsim and sindr. Solver
+literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
+
+## Licence
+
+MIT. See [`LICENSE`](LICENSE).

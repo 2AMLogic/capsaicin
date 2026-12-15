@@ -1,0 +1,23 @@
+# Rust
+target/
+*.rs.bk
+
+# Python oracle/venv (validation harness)
+.venv/
+__pycache__/
+*.pyc
+
+# Simulator outputs
+*.raw
+*.osdi
+
+# Environment
+.env
+.env.local
+*.local
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
