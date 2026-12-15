@@ -1,0 +1,14 @@
+* gf180mcu current mirror with a cascoded pFET output: operating point and sweep
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+Vdd vdd 0 3.3
+Iref vdd n1 20u
+M1 n1 n1 0 0 nfet_03v3 w=10u l=5u
+M2 n2 n1 0 0 nfet_03v3 w=10u l=5u
+M3 n1 n3 vdd vdd pfet_03v3 w=20u l=5u
+M4 n3 n3 vdd vdd pfet_03v3 w=20u l=5u
+M5 n2 n3 vdd vdd pfet_03v3 w=20u l=5u
+.op
+.dc Iref 2u 50u 2u
+.end

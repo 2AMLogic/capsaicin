@@ -15,7 +15,7 @@ What exists:
 |---|---|
 | `Cargo.toml` | The workspace, with one member: `capsaicin`. |
 | `capsaicin/` | The `capsaicin` library crate. It reserves the name and contains no functionality. |
-| `docs/` | This document, `benchmarks.md`, `sources.md` and the specifications under `specs/`. |
+| `docs/` | This document, `benchmarks.md`, `sources.md`, `bsim4.md` and the specifications under `specs/`. |
 
 Planned, in the order the issues build them. Where an issue does not name
 a crate, the stage is listed under `capsaicin` as its default home.
@@ -27,7 +27,8 @@ a crate, the stage is listed under `capsaicin` as its default home.
 | `capsaicin-diff` | Raw-file reader and waveform comparator, with the CLI that gates every analysis | #11 |
 | `device-oracle` | Single-device oracle harness: reference tables of currents, conductances and capacitances from the pinned ngspice, and the comparison metric a model must meet | #19 |
 | `tools/oracle/` | The pinned ngspice oracle: the pin, and the script that provides it and prints what it resolved | #6 |
-| `corpus/` | `manifest.toml` and the fetch script. Decks are materialized outside the tree | #9 |
+| `capsaicin-corpus` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes | #9 |
+| `corpus/` | `manifest.toml` and the self-authored decks. The PDK model libraries are materialized outside the tree | #9 |
 | undecided | Compiled Verilog-A models, by the route the study selects | #24, #27 |
 
 The phase-timing harness (#10) and the single-device oracle harness (#19)

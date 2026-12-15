@@ -1,0 +1,528 @@
+//! Running corpus decks under the ngspice oracle and reporting what happened.
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    fs::{self, File},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use serde::Serialize;
+
+use crate::{
+    fetch::source_dir,
+    manifest::{Deck, Manifest},
+};
+
+/// Environment variable naming an oracle when `--ngspice` is absent.
+pub const ORACLE_ENV: &str = "CAPSAICIN_NGSPICE";
+
+/// The pinned oracle script owned by the oracle tooling, relative to the
+/// workspace root.
+pub const WORKSPACE_ORACLE: &str = "tools/oracle/ngspice";
+
+/// How often a running oracle is polled for its exit status.
+const POLL: Duration = Duration::from_millis(25);
+
+/// Bytes of the oracle log kept in a report entry.
+const LOG_TAIL_BYTES: usize = 2000;
+
+#[derive(Debug)]
+pub enum Error {
+    UnknownDeck(String),
+    /// The oracle failed or hung while listing a deck for `size`.
+    Listing {
+        id: String,
+        detail: String,
+    },
+    MissingDeck {
+        id: String,
+        path: PathBuf,
+    },
+    Io(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::UnknownDeck(id) => write!(f, "no deck {id:?} in the manifest"),
+            Error::Listing { id, detail } => {
+                write!(f, "listing of deck {id}: {detail}")
+            }
+            Error::MissingDeck { id, path } => {
+                write!(
+                    f,
+                    "deck {id}: {} does not exist; run `capsaicin-corpus fetch`",
+                    path.display()
+                )
+            }
+            Error::Io(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Debug, Clone)]
+pub struct Oracle {
+    pub path: PathBuf,
+    /// `flag`, `env`, `workspace` or `path`, by precedence.
+    pub kind: String,
+    /// Release number parsed from `ngspice --version`, as `"47"`.
+    pub version: Option<String>,
+}
+
+impl Oracle {
+    /// An oracle at `path`, made absolute: decks run in another directory, so
+    /// a relative path would not be found there.
+    pub fn new(path: &Path, kind: &str) -> Oracle {
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(path)
+        };
+        Oracle {
+            path,
+            kind: kind.into(),
+            version: None,
+        }
+    }
+
+    /// Whether this is the pinned oracle the repository ships: found as the
+    /// workspace script, or named explicitly and resolving to the same file.
+    pub fn pinned_at(&self, workspace_root: &Path) -> bool {
+        self.kind == "workspace" || same_file(&self.path, &workspace_root.join(WORKSPACE_ORACLE))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OracleInfo {
+    path: String,
+    kind: String,
+    pinned: bool,
+    version: Option<String>,
+}
+
+/// Find the oracle: `--ngspice`, then `$CAPSAICIN_NGSPICE`, then the pinned
+/// script under the workspace root, then (if allowed) `ngspice` on `PATH`.
+pub fn resolve_oracle(
+    flag: Option<&Path>,
+    workspace_root: &Path,
+    path_fallback: bool,
+) -> Result<Oracle, Error> {
+    if let Some(path) = flag {
+        return Ok(Oracle::new(path, "flag"));
+    }
+    if let Some(path) = std::env::var_os(ORACLE_ENV) {
+        return Ok(Oracle::new(Path::new(&path), "env"));
+    }
+    let pinned = workspace_root.join(WORKSPACE_ORACLE);
+    if is_executable(&pinned) {
+        return Ok(Oracle::new(&pinned, "workspace"));
+    }
+    let on_path = std::env::var_os("PATH").and_then(|p| find_on_path(&p));
+    if path_fallback {
+        if let Some(path) = on_path {
+            return Ok(Oracle::new(&path, "path"));
+        }
+    }
+    Err(Error::Io(format!(
+        "no oracle: pass --ngspice PATH, set ${ORACLE_ENV} or provide {}",
+        pinned.display()
+    )))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+        && std::fs::metadata(path)
+            .map(|m| {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o111 != 0
+            })
+            .unwrap_or(false)
+}
+
+fn find_on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path).find(|dir| is_executable(&dir.join("ngspice")))
+}
+
+/// The release number in the oracle's `--version` output: `ngspice-47` in the
+/// binary's banner, `ngspice 47` on the pinned script's first line.
+pub fn oracle_version(path: &Path) -> Option<String> {
+    let out = Command::new(path).arg("--version").output().ok()?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rest = text.split("ngspice").nth(1)?;
+    let digits: String = rest
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    (!digits.is_empty()).then_some(digits)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    /// Every deck recorded as verified under the oracle.
+    Verified,
+    /// The decks in the CI gate.
+    Ci,
+    Ids(Vec<String>),
+}
+
+impl Selection {
+    fn includes(&self, deck: &Deck) -> bool {
+        match self {
+            Selection::Verified => deck.verified,
+            Selection::Ci => deck.ci,
+            Selection::Ids(ids) => ids.iter().any(|i| i == &deck.id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pass,
+    Fail,
+    Timeout,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeckResult {
+    pub id: String,
+    pub pdk: String,
+    pub analyses: Vec<String>,
+    pub devices: u32,
+    pub nodes: u32,
+    pub runtime: String,
+    pub ci: bool,
+    pub status: Status,
+    pub exit_code: Option<i32>,
+    pub wall_s: f64,
+    pub raw_bytes: u64,
+    pub run_dir: String,
+    pub log_tail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub schema: u32,
+    pub oracle: OracleInfo,
+    pub decks: Vec<DeckResult>,
+}
+
+impl Report {
+    pub fn failed(&self) -> Vec<&DeckResult> {
+        self.decks
+            .iter()
+            .filter(|d| d.status != Status::Pass)
+            .collect()
+    }
+
+    pub fn ok(&self) -> bool {
+        self.failed().is_empty()
+    }
+}
+
+/// The environment a deck runs with: one variable per PDK that has a source,
+/// pointing at that PDK's materialized root.
+pub fn pdk_env(m: &Manifest, home: &Path) -> BTreeMap<String, PathBuf> {
+    m.pdk
+        .iter()
+        .filter_map(|k| {
+            let env = k.env.as_ref()?;
+            let src = k.source.as_ref().and_then(|s| m.source(s))?;
+            let dir = source_dir(home, src);
+            Some((env.clone(), join_root(dir, &k.root)))
+        })
+        .collect()
+}
+
+/// `dir/root`, or `dir` itself when the root is the source root.
+pub fn join_root(dir: PathBuf, root: &str) -> PathBuf {
+    if root.is_empty() {
+        dir
+    } else {
+        dir.join(root)
+    }
+}
+
+fn deck_file(m: &Manifest, deck: &Deck, corpus_dir: &Path, home: &Path) -> Result<PathBuf, Error> {
+    let path = if deck.is_vendored() {
+        corpus_dir.join(&deck.path)
+    } else {
+        let pdk = m.pdk(&deck.pdk);
+        let root = pdk.map(|k| k.root.as_str()).unwrap_or("");
+        let source = deck.source.as_ref().and_then(|s| m.source(s));
+        match source {
+            Some(src) => source_dir(home, src).join(root).join(&deck.path),
+            None => corpus_dir.join(&deck.path),
+        }
+    };
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(Error::MissingDeck {
+            id: deck.id.clone(),
+            path,
+        })
+    }
+}
+
+/// A fresh, empty run directory for `id` under `home/run`.
+pub fn prepare_run_dir(home: &Path, id: &str) -> Result<PathBuf, Error> {
+    let dir = home.join("run").join(id);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
+    }
+    fs::create_dir_all(&dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
+    Ok(dir)
+}
+
+/// A finished oracle process.
+struct Exited {
+    exit_code: Option<i32>,
+    timed_out: bool,
+}
+
+/// Run `oracle` with `args` in `dir` under `env`, killing it at `timeout`.
+fn spawn_timed(
+    oracle: &Oracle,
+    args: &[&std::ffi::OsStr],
+    dir: &Path,
+    env: &BTreeMap<String, PathBuf>,
+    timeout: Duration,
+    stdout: &Path,
+) -> Result<Exited, Error> {
+    let out = File::create(stdout).map_err(|e| Error::Io(format!("{}: {e}", stdout.display())))?;
+    let err_path = stdout.with_extension("err.txt");
+    let err =
+        File::create(&err_path).map_err(|e| Error::Io(format!("{}: {e}", err_path.display())))?;
+    let mut cmd = Command::new(&oracle.path);
+    cmd.args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Error::Io(format!("{}: {e}", oracle.path.display())))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(Exited {
+                    exit_code: status.code(),
+                    timed_out: false,
+                })
+            }
+            Ok(None) if start.elapsed() < timeout => std::thread::sleep(POLL),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(Exited {
+                    exit_code: None,
+                    timed_out: true,
+                });
+            }
+            Err(e) => return Err(Error::Io(format!("{}: {e}", oracle.path.display()))),
+        }
+    }
+}
+
+fn tail(path: &Path, fallback: &Path) -> String {
+    let read = |p: &Path| fs::read(p).ok().filter(|b| !b.is_empty());
+    let bytes = read(path).or_else(|| read(fallback)).unwrap_or_default();
+    let start = bytes.len().saturating_sub(LOG_TAIL_BYTES);
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
+}
+
+/// What `run` executes. Every verified deck by default; `--ci` narrows to
+/// the CI gate; `--only` names decks explicitly, whatever their flags, and
+/// combines with `--ci`; `--pdk` narrows any of these to one PDK.
+pub fn selection(m: &Manifest, pdk: Option<&str>, only: &[String], ci: bool) -> Selection {
+    let ids: Vec<String> = m
+        .deck
+        .iter()
+        .filter(|d| pdk.is_none_or(|p| p == d.pdk))
+        .filter(|d| only.is_empty() || only.iter().any(|i| i == &d.id))
+        // Without --only a deck must be verified; --ci then keeps only those
+        // in the gate. A deck named by --only runs whatever its flags say,
+        // and --ci still narrows it.
+        .filter(|d| {
+            let named = only.iter().any(|i| i == &d.id);
+            (named || d.verified) && (!ci || d.ci)
+        })
+        .map(|d| d.id.clone())
+        .collect();
+    if only.is_empty() && !ci && pdk.is_none() {
+        Selection::Verified
+    } else if only.is_empty() && ci && pdk.is_none() {
+        Selection::Ci
+    } else {
+        Selection::Ids(ids)
+    }
+}
+
+/// Run every deck in `selection`, in manifest order.
+pub fn run_all(
+    oracle: &Oracle,
+    m: &Manifest,
+    corpus_dir: &Path,
+    home: &Path,
+    selection: &Selection,
+) -> Result<Report, Error> {
+    if let Selection::Ids(ids) = selection {
+        if let Some(id) = ids.iter().find(|i| !m.deck.iter().any(|d| &d.id == *i)) {
+            return Err(Error::UnknownDeck(id.clone()));
+        }
+    }
+    let env = pdk_env(m, home);
+    let mut decks = Vec::new();
+    for deck in m.deck.iter().filter(|d| selection.includes(d)) {
+        decks.push(run_deck(oracle, m, deck, corpus_dir, home, &env)?);
+    }
+    Ok(Report {
+        schema: crate::manifest::SCHEMA_VERSION,
+        oracle: OracleInfo {
+            path: oracle.path.display().to_string(),
+            kind: oracle.kind.clone(),
+            pinned: oracle.pinned_at(corpus_dir.parent().unwrap_or(Path::new(""))),
+            version: oracle.version.clone(),
+        },
+        decks,
+    })
+}
+
+pub fn run_deck(
+    oracle: &Oracle,
+    m: &Manifest,
+    deck: &Deck,
+    corpus_dir: &Path,
+    home: &Path,
+    env: &BTreeMap<String, PathBuf>,
+) -> Result<DeckResult, Error> {
+    let file = deck_file(m, deck, corpus_dir, home)?;
+    let dir = prepare_run_dir(home, &deck.id)?;
+    let raw = dir.join("out.raw");
+    let log = dir.join("ngspice.log");
+    let stdout = dir.join("stdout.txt");
+    let start = Instant::now();
+    // `-n` skips every .spiceinit, so a deck's result never depends on the
+    // directory or the machine it runs in; the pinned oracle adds it too.
+    let exited = spawn_timed(
+        oracle,
+        [
+            std::ffi::OsStr::new("-n"),
+            std::ffi::OsStr::new("-b"),
+            std::ffi::OsStr::new("-r"),
+            raw.as_os_str(),
+            std::ffi::OsStr::new("-o"),
+            log.as_os_str(),
+            file.as_os_str(),
+        ]
+        .as_slice(),
+        &dir,
+        env,
+        Duration::from_secs(deck.timeout_s),
+        &stdout,
+    )?;
+    let raw_bytes = fs::metadata(&raw).map(|m| m.len()).unwrap_or(0);
+    let status = if exited.timed_out {
+        Status::Timeout
+    } else if exited.exit_code == Some(0) {
+        Status::Pass
+    } else {
+        Status::Fail
+    };
+    Ok(DeckResult {
+        id: deck.id.clone(),
+        pdk: deck.pdk.clone(),
+        analyses: deck.analyses.clone(),
+        devices: deck.devices,
+        nodes: deck.nodes,
+        runtime: deck.runtime.clone(),
+        ci: deck.ci,
+        status,
+        exit_code: exited.exit_code,
+        wall_s: start.elapsed().as_secs_f64(),
+        raw_bytes,
+        run_dir: dir.display().to_string(),
+        log_tail: tail(&log, &dir.join("stdout.err.txt")),
+    })
+}
+
+/// The oracle's expanded listing of `file`: the deck with a control block that
+/// prints `listing e` and quits before any analysis runs.
+pub fn expanded_listing(
+    oracle: &Oracle,
+    file: &Path,
+    dir: &Path,
+    env: &BTreeMap<String, PathBuf>,
+) -> Result<String, Error> {
+    let text =
+        fs::read_to_string(file).map_err(|e| Error::Io(format!("{}: {e}", file.display())))?;
+    let mut lines = text.lines();
+    let title = lines.next().unwrap_or("");
+    let mut injected = format!(
+        "{title}\n.control\nset width=1000000\nlisting e\nquit\n.endc\n{}\n",
+        lines.collect::<Vec<_>>().join("\n")
+    );
+    injected.truncate(injected.trim_end().len() + 1);
+    let listing_deck = dir.join("listing.spice");
+    fs::write(&listing_deck, injected)
+        .map_err(|e| Error::Io(format!("{}: {e}", listing_deck.display())))?;
+    let stdout = dir.join("listing.txt");
+    // `-n`, as in `run_deck`, so a .spiceinit cannot change what is counted.
+    let exited = spawn_timed(
+        oracle,
+        [
+            std::ffi::OsStr::new("-n"),
+            std::ffi::OsStr::new("-b"),
+            listing_deck.as_os_str(),
+        ]
+        .as_slice(),
+        dir,
+        env,
+        Duration::from_secs(120),
+        &stdout,
+    )?;
+    if exited.timed_out {
+        return Err(Error::Listing {
+            id: dir.display().to_string(),
+            detail: "the oracle was killed after 120 s".into(),
+        });
+    }
+    if exited.exit_code != Some(0) {
+        return Err(Error::Listing {
+            id: dir.display().to_string(),
+            detail: format!(
+                "the oracle exited {}\n{}",
+                exited
+                    .exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "on a signal".into()),
+                tail(&dir.join("listing.err.txt"), &stdout)
+            ),
+        });
+    }
+    fs::read_to_string(&stdout).map_err(|e| Error::Io(format!("{}: {e}", stdout.display())))
+}
