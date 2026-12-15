@@ -41,10 +41,14 @@ lock, so capsaicin and pdks always share one oracle, and the release number,
 URL and checksum are written in one place for both. The configure options
 are in `ngspice.lock`: the ones pdks builds with.
 
+CI installs the PDK model files from that commit too (see [CI](#ci)), so the
+pin is also the one file a change of the PDKs touches.
+
 `PDKS_REF` must be a full commit SHA; the script refuses a branch or tag
 name, which would move. To move to another ngspice, point `PDKS_REF` at a
-pdks commit whose lock carries it. That commit exists once pdks has moved, so
-capsaicin follows pdks' release of ngspice.
+pdks commit whose lock carries it; to newer PDK model files, at the pdks
+commit that pins them. That commit exists once pdks has moved, so capsaicin
+follows pdks' release of ngspice.
 
 ## What the script enforces
 
@@ -86,6 +90,15 @@ pull requests and on `main`, on Linux x86-64 and arm64. It restores
 and the script, so a change to either builds once; then it runs
 `tools/oracle/ngspice --version` and the tests.
 
+[`.github/workflows/device-oracle.yml`](../../.github/workflows/device-oracle.yml)
+installs the PDK model files with the pdks `bootstrap.sh` at the commit
+`ngspice.lock` names, read from the lock when the job runs, and runs the
+device-oracle harness against the oracle the wrapper provides. The workflow
+writes no pdks commit of its own, so a bump of the lock moves its simulator
+and its PDKs together. That install builds an ngspice of its own, from the
+same lock and with the same configure options; the job runs only the oracle
+the wrapper built.
+
 ## Tests
 
 ```sh
@@ -100,6 +113,9 @@ the pin is enforced (a binary reporting another version, a source with
 another checksum, a branch name as `PDKS_REF` and a foreign install
 directory are each refused); the oracle ignores `.spiceinit`; and the pin is
 named in exactly one file, with the version number in no doc or config.
+`capsaicin/tests/ci_workflow.rs` holds the device-oracle workflow to that
+pin: it writes no commit of its own and reads the pdks commit from
+`ngspice.lock`.
 
 The smoke deck, [`decks/rc-lowpass.sp`](decks/rc-lowpass.sp), is a 1 V step
 into an RC low-pass with R = 1 kΩ and C = 1 µF, so τ = 1 ms, plus a resistive

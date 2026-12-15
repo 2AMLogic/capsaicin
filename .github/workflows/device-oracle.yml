@@ -5,8 +5,8 @@ name: device-oracle
 # integration tests that need ngspice and an installed PDK root. The simulator
 # is the pinned oracle (tools/oracle/ngspice, pinned by tools/oracle/ngspice.lock,
 # the same one the Oracle workflow builds); the PDKs come from 2AMLogic/pdks at
-# a pinned commit. Nothing is vendored. No ngspice version is written here: it
-# is read from the pin.
+# the commit that same pin names. Nothing is vendored. No ngspice version and
+# no pdks commit are written here: both are read from the pin.
 
 on:
   push:
@@ -39,10 +39,6 @@ jobs:
     name: Reference tables from the pinned ngspice
     runs-on: ubuntu-24.04
     env:
-      # 2AMLogic/pdks main on 2026-12-15: sky130A f6eeac7, gf180mcu_fd_pr b6866b82.
-      # Only the PDK model files are used from this install; the simulator is
-      # the pinned oracle, provided below.
-      PDKS_COMMIT: 74ff1b8a916aa29c1b8f5e7af7b75fc931e9de26
       PDK_ROOT: ${{ github.workspace }}/.pdks
       CAPSAICIN_PDK_ROOT: ${{ github.workspace }}/.pdks
       CAPSAICIN_ORACLE_CACHE: ${{ github.workspace }}/.oracle-cache
@@ -68,6 +64,16 @@ jobs:
           tools/oracle/ngspice --version
           echo "CAPSAICIN_NGSPICE=$(tools/oracle/ngspice --path)" >> "$GITHUB_ENV"
 
+      - name: Read the pdks commit from the oracle pin
+        # The pin names one commit of 2AMLogic/pdks: the one whose lock holds
+        # the ngspice release and the one the PDK model files are installed
+        # from, so a bump of the pin moves both with no second edit.
+        run: |
+          ref=$(sed -n 's/^PDKS_REF=//p' tools/oracle/ngspice.lock)
+          [[ $ref =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "tools/oracle/ngspice.lock: PDKS_REF must be a full commit SHA, not '$ref'" >&2; exit 1; }
+          echo "PDKS_COMMIT=$ref" >> "$GITHUB_ENV"
+
       - name: Cache the PDK install (model files)
         uses: actions/cache@v6
         with:
@@ -75,6 +81,9 @@ jobs:
           key: pdks-${{ env.PDKS_COMMIT }}
 
       - name: Install the PDKs
+        # bootstrap.sh builds an ngspice of its own here that this job never
+        # runs: only the PDK model files are used from this install, and the
+        # simulator is the pinned oracle provided above.
         run: |
           git clone --filter=blob:none https://github.com/2AMLogic/pdks /tmp/pdks
           git -C /tmp/pdks -c advice.detachedHead=false checkout "$PDKS_COMMIT"
