@@ -1,11 +1,14 @@
-//! The contract of `.github/workflows/ci.yml` and `rust-toolchain.toml`.
+//! The contract of `.github/workflows/ci.yml` and `rust-toolchain.toml`, and
+//! the trigger `.github/workflows/licence.yml` shares with `ci.yml`.
 //!
 //! The workflow is the gate every change passes through, so its contract is
 //! pinned here and checked by the `cargo test --workspace` step it defines, on
-//! every architecture in its matrix. Every workflow under
-//! `.github/workflows/` also pins the same runner image and `actions/checkout`
-//! major. Both files belong to the repository, not to the crate: a packaged
-//! crate carries this test without them, and the tests then skip.
+//! every architecture in its matrix. The licence gate runs on the same
+//! events, so the trigger test holds both workflows to them. Every workflow
+//! under `.github/workflows/` also pins the same runner image and
+//! `actions/checkout` major. These files belong to the repository, not to the
+//! crate: a packaged crate carries this test without them, and the tests then
+//! skip.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,8 +20,11 @@ use std::process::Command;
 const VENDORED_TREES: [&str; 4] = [".loom", ".claude", ".codex", ".agents"];
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
+const LICENCE_WORKFLOW: &str = ".github/workflows/licence.yml";
 const WORKFLOWS: &str = ".github/workflows";
 const TOOLCHAIN: &str = "rust-toolchain.toml";
+
+const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 2] = [WORKFLOW, LICENCE_WORKFLOW];
 
 /// The runner images a workflow may pin, and the `actions/checkout` major it
 /// uses. `CONTRIBUTING.md` records the choice.
@@ -127,14 +133,25 @@ fn matrix_os(job: &[&str]) -> Vec<String> {
 
 #[test]
 fn runs_on_pull_requests_and_on_pushes_to_main() {
-    let Some(workflow) = repo_file(WORKFLOW) else {
-        return;
-    };
-    let lines: Vec<&str> = workflow.lines().collect();
-    let on = block(&lines, "on:");
-    assert!(has(&on, "pull_request:"), "no pull_request trigger");
-    let push = block(&on, "push:");
-    assert!(has(&push, "- main"), "pushes are not limited to main");
+    for path in ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN {
+        let Some(workflow) = repo_file(path) else {
+            return;
+        };
+        let lines: Vec<&str> = workflow.lines().collect();
+        let on = block(&lines, "on:");
+        assert!(has(&on, "pull_request:"), "{path}: no pull_request trigger");
+        assert!(
+            block(&on, "pull_request:")
+                .iter()
+                .all(|line| line.trim().is_empty()),
+            "{path}: the pull_request trigger is filtered"
+        );
+        let push = block(&on, "push:");
+        assert!(
+            has(&push, "- main"),
+            "{path}: pushes are not limited to main"
+        );
+    }
 }
 
 #[test]
