@@ -204,7 +204,12 @@ has 'the refusal names the directory' "$WORK/foreign/ngspice-$ver"
 # number. Untracked files are searched too, so this holds before a commit.
 files=$(git -C "$REPO" grep --untracked -l -F "$pin_ref" -- . || true)
 holds 'the pin is named in exactly one file' test "$files" = "tools/oracle/ngspice.lock"
-numbers=$(git -C "$REPO" grep --untracked -l -w "$ver" -- tools docs README.md CONTRIBUTING.md .github/workflows || true)
+# The number is looked for in version context (the word ngspice, version,
+# release or a leading v, then the number), not as a bare token: a bare match
+# would also hit an issue reference ("#" plus the same digits) and fail for a
+# reason unrelated to the pin.
+ver_re="\b(ngspice|version|release|v)[ -]*${ver//./\\.}([^0-9]|$)"
+numbers=$(git -C "$REPO" grep --untracked -l -i -E "$ver_re" -- tools docs README.md CONTRIBUTING.md .github/workflows || true)
 holds 'the version number appears in no doc or config' test -z "$numbers"
 
 # --- summary --------------------------------------------------------------------
