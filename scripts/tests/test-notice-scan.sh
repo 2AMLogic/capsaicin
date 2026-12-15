@@ -89,6 +89,16 @@ new_repo exempt
 track exempt CONTRIBUTING.md 'OpenVAF (GPL-3.0) is read only through the spec route.'
 check "an exempt path passes" "$clean" exempt
 
+register='The repository licence is GPL-3.0, and the header is licensed under GPLv3+ by the statement of its owner.'
+
+new_repo osdi
+track osdi docs/osdi.md "$register"
+check "a register page on the list may name a licence" "$clean" osdi
+
+new_repo sibling
+track sibling docs/osdi-header.md "$register"
+check "the same wording in a page beside it is caught" "$caught" sibling "docs/osdi-header.md:1"
+
 new_repo binary
 mkdir -p "$work/binary"
 printf '// %s\0\0\0' "$notice" >"$work/binary/fixture.bin"
