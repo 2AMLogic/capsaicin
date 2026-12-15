@@ -111,9 +111,12 @@ PY
         fi
         # Download one tarball, check it against the pin and extract it.
         extract() {
-            local part=$1 pattern=$2 upper want got
-            upper=$(echo "$part" | tr '[:lower:]' '[:upper:]')
-            want=$(sed -n "s/^SKY130_${upper}_SHA256=//p" "$pdk/upstream.lock")
+            local part=$1 pattern=$2 key want got
+            case $part in
+                common) key=SKY130_COMMON_SHA256 ;;
+                sky130_fd_pr) key=SKY130_FD_PR_SHA256 ;;
+            esac
+            want=$(sed -n "s/^${key}=//p" "$pdk/upstream.lock")
             curl -fsSL --retry 3 -o "$pdk/$part.tar.zst" "$base/$part.tar.zst"
             got=$(sha256sum "$pdk/$part.tar.zst" | cut -d' ' -f1)
             [ "$got" = "$want" ] || { echo "sweep-baseline: $part.tar.zst sha256 $got, want $want" >&2; exit 1; }
