@@ -28,14 +28,14 @@ is the register and holds no rules.
 | OSDI specification | The Open Source Device Interface: the binary interface between a simulator and OpenVAF-compiled models ([`docs/osdi.md`](osdi.md)) | Copyright © 2022 SemiMod GmbH, all rights reserved; no licence granted | 2026-12-15 | Read as documentation; not redistributed, its text not copied | version 0.3, working draft of 2022-07-27 | — |
 | Xyce | Parallel circuit simulator | GPL-3.0 | 2026-12-14 | Papers, documentation and published benchmarks; source only through the spec route | — | — |
 | SuiteSparse KLU | Sparse LU library; the solver literature named in the README | LGPL | 2026-12-14 | Papers, documentation and published benchmarks; source only through the spec route | — | — |
-| Nagel, SPICE2: A Computer Program to Simulate Semiconductor Circuits (UCB/ERL M520, 1975) | Published formulation of modified nodal analysis, cited by [`docs/mna.md`](mna.md) | Copyright held by its authors or publisher; all rights reserved, no licence granted | — | Cited only; not opened for #14, not copied or redistributed | — | — |
-| Vlach and Singhal, Computer Methods for Circuit Analysis and Design (Van Nostrand Reinhold, 1983) | Textbook formulation of modified nodal analysis and its stamps, cited by [`docs/mna.md`](mna.md) | Copyright held by its authors or publisher; all rights reserved, no licence granted | — | Cited only; not opened for #14, not copied or redistributed | — | — |
+| Nagel, SPICE2: A Computer Program to Simulate Semiconductor Circuits (UCB/ERL M520, 1975) | Published formulation of modified nodal analysis, cited by [`docs/mna.md`](mna.md) | Copyright held by its authors or publisher; all rights reserved, no licence granted | 2026-12-15 | Cited only; not opened for #14, not copied or redistributed | — | — |
+| Vlach and Singhal, Computer Methods for Circuit Analysis and Design (Van Nostrand Reinhold, 1983) | Textbook formulation of modified nodal analysis and its stamps, cited by [`docs/mna.md`](mna.md) | Copyright held by its authors or publisher; all rights reserved, no licence granted | 2026-12-15 | Cited only; not opened for #14, not copied or redistributed | — | — |
 
 - **Date read** is the day a source was read for a specification, or the
-  day its licence was last checked. The two MNA references carry none:
-  neither text was opened for the assembly work (#14), which follows the
-  textbook formulation; the rows record where a reader finds it.
-
+  day its licence was last checked. The two MNA references record the day
+  their licence position was checked: neither text was opened for the
+  assembly work (#14), which follows the textbook formulation, and the
+  rows record where a reader finds it.
 - **Revision read** is where the row's facts were last read. A licence
   check records the repository, the revision (a release tag, or a branch
   head where the project publishes no release) and the licence file it
