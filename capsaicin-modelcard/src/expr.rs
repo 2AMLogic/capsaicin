@@ -6,6 +6,13 @@
 //! relational and logical operators with C precedence, and the `?:`
 //! conditional. Braces `{...}` group like parentheses.
 //!
+//! Where ngspice's `.param` evaluator has the same function, this one
+//! follows it: `log` is the natural logarithm, `pwr` takes the magnitude
+//! of its base and `**` associates to the left. `atan2`, `hypot`, `inv`,
+//! `stp`, `uramp`, `pwrs` and a three-argument `limit` are deliberate
+//! extensions: ngspice's `.param` evaluator does not define them (or, for
+//! `limit`, evaluates it inconsistently), so there is no oracle value.
+//!
 //! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`) evaluate to
 //! their nominal value: the mean of a Gaussian or the centre of a uniform
 //! distribution. A draw belongs to a Monte Carlo run, not to a resolved
@@ -256,12 +263,16 @@ impl Eval<'_> {
             "hypot" => x.hypot(y),
             "inv" => 1.0 / x,
             "limit" => x.max(y).min(z),
-            "ln" => x.ln(),
-            "log" | "log10" => x.log10(),
+            // ngspice's `log` is the natural logarithm, as `ln`.
+            "log" | "ln" => x.ln(),
+            "log10" => x.log10(),
             "max" => x.max(y),
             "min" => x.min(y),
             "pow" => x.powf(y),
-            "pwr" | "pwrs" => {
+            // ngspice's `pwr` raises the magnitude: |x|^y.
+            "pwr" => x.abs().powf(y),
+            // `pwrs` has no ngspice counterpart; it keeps the sign.
+            "pwrs" => {
                 if x < 0.0 {
                     -(-x).powf(y)
                 } else {
@@ -528,15 +539,29 @@ impl Parser<'_> {
     }
 
     fn power(&mut self) -> Result<Node, Error> {
-        let base = self.primary()?;
-        self.skip_ws();
-        if self.eat("**") || self.eat("^") {
+        // ngspice associates `**` and `^` to the left: 2**3**2 is (2**3)**2.
+        let mut base = self.primary()?;
+        loop {
             self.skip_ws();
-            let exponent = self.unary()?;
-            Ok(Node::Binary(BinOp::Pow, Box::new(base), Box::new(exponent)))
-        } else {
-            Ok(base)
+            if !(self.eat("**") || self.eat("^")) {
+                return Ok(base);
+            }
+            self.skip_ws();
+            let exponent = self.signed_primary()?;
+            base = Node::Binary(BinOp::Pow, Box::new(base), Box::new(exponent));
         }
+    }
+
+    /// A primary with optional leading signs, the operand of `**`.
+    fn signed_primary(&mut self) -> Result<Node, Error> {
+        self.skip_ws();
+        if self.eat("-") {
+            return Ok(Node::Neg(Box::new(self.signed_primary()?)));
+        }
+        if self.eat("+") {
+            return self.signed_primary();
+        }
+        self.primary()
     }
 
     fn primary(&mut self) -> Result<Node, Error> {
@@ -690,7 +715,7 @@ mod tests {
     fn arithmetic_and_precedence() {
         assert_eq!(eval("1+2*3"), 7.0);
         assert_eq!(eval("(1+2)*3"), 9.0);
-        assert_eq!(eval("2**3**2"), 512.0);
+        assert_eq!(eval("2**3**2"), 64.0); // left-associative, as ngspice
         assert_eq!(eval("-2**2"), -4.0);
         assert_eq!(eval("2^-1"), 0.5);
         assert_eq!(eval("{2*3}+1"), 7.0);
@@ -740,9 +765,11 @@ mod tests {
         assert_eq!(eval("min(3,2)"), 2.0);
         assert_eq!(eval("max(3,2)"), 3.0);
         assert_eq!(eval("limit(5,1,3)"), 3.0);
-        assert_eq!(eval("pwr(-2,3)"), -8.0);
+        assert_eq!(eval("pwr(-2,3)"), 8.0);
+        assert_eq!(eval("pwrs(-2,3)"), -8.0);
         assert_eq!(eval("pwrs(2,3)"), 8.0);
-        assert_eq!(eval("log(100)"), 2.0);
+        assert_eq!(eval("log(e)"), 1.0);
+        assert_eq!(eval("log10(100)"), 2.0);
         assert_eq!(eval("ln(e)"), 1.0);
         assert_eq!(eval("sgn(-3)"), -1.0);
         assert_eq!(eval("stp(-1)"), 0.0);

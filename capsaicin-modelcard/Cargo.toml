@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 readme = "README.md"
-keywords = ["spice", "circuit", "simulation", "eda", "analog", "bsim4", "pdk"]
+keywords = ["spice", "circuit", "simulation", "eda", "bsim4"]
 categories = ["science", "simulation"]
 
 [dependencies]
