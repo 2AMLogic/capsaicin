@@ -1,0 +1,8 @@
+* IHP SG13G2 npn13G2 HBT: output characteristics for a family of Vbe
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SG13G2/cornerHBT.lib" hbt_typ
+Vb b 0 0.8
+Vc c 0 0
+XQ1 c b 0 0 npn13G2
+.dc Vc 0 1.5 0.02 Vb 0.80 1.00 0.05
+.end

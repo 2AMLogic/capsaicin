@@ -1,0 +1,25 @@
+Global (process) variation of one gf180mcu nFET: the statistical library
+* section with sw_stat_global=1 and mismatch off (docs/monte-carlo.md, section
+* 4.3). One line per sample: the drain current.
+.include @GF180_MODELS@/design.spice
+.param sw_stat_global=1 sw_stat_mismatch=0
+.lib @GF180_MODELS@/sm141064.spice statistical
+.temp 27
+X1 d g 0 0 nfet_03v3 w=10u l=0.5u
+vg g 0 1.2
+vd d 0 1.8
+.op
+.control
+setseed 1
+setplot const
+let k = 0
+while k < @N@
+reset
+run
+echo SAMPLE $&i(vd)
+setplot const
+let k = k + 1
+end
+quit
+.endc
+.end

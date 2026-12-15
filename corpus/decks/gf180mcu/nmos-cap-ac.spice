@@ -1,0 +1,9 @@
+* gf180mcu MOS capacitor on the 3.3 V nFET: capacitance against bias
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+Vg g 0 1.65
+Vb b 0 0 AC 1
+M1 b g 0 0 nfet_03v3 w=50u l=0.50u
+.ac dec 20 100 10meg
+.end

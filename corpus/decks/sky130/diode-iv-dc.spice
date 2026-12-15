@@ -1,0 +1,8 @@
+* sky130 pw2nd 5.5 V diode: forward and reverse I-V at two areas
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
+V1 a 0 0
+D1 a 0 sky130_fd_pr__diode_pw2nd_05v5 area=1 pj=1
+D2 a 0 sky130_fd_pr__diode_pw2nd_05v5 area=10 pj=5
+.dc V1 -0.2 1.2 0.005
+.end

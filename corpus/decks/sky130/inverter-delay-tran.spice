@@ -1,0 +1,17 @@
+* sky130 inverter chain: propagation delay of a step through five stages
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
+Vdd vdd 0 1.8
+Vin in 0 PULSE(0 1.8 20p 5p 5p 100p 200p)
+Xp1 x1 in vdd vdd sky130_fd_pr__pfet_01v8 w=1.0 l=0.15
+Xn1 x1 in 0 0 sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+Xp2 x2 x1 vdd vdd sky130_fd_pr__pfet_01v8 w=1.0 l=0.15
+Xn2 x2 x1 0 0 sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+Xp3 x3 x2 vdd vdd sky130_fd_pr__pfet_01v8 w=1.0 l=0.15
+Xn3 x3 x2 0 0 sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+Xp4 x4 x3 vdd vdd sky130_fd_pr__pfet_01v8 w=1.0 l=0.15
+Xn4 x4 x3 0 0 sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+Xp5 x5 x4 vdd vdd sky130_fd_pr__pfet_01v8 w=1.0 l=0.15
+Xn5 x5 x4 0 0 sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+.tran 1p 400p
+.end

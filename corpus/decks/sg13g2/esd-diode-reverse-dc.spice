@@ -1,0 +1,8 @@
+* IHP SG13G2 ESD clamp diode: reverse breakdown
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SG13G2/cornerDIO.lib" dio_tt
+V1 a 0 0
+D1 a 0 dsub_2kv_mod
+D2 0 a dsub_4kv_mod
+.dc V1 0 -14 -0.02
+.end

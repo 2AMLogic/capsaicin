@@ -1,0 +1,9 @@
+* sky130 inverter VTC at the ss corner: the slow skew of the same netlist
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" ss
+Vdd vdd 0 1.8
+Vin in 0 0.9
+Xp out in vdd vdd sky130_fd_pr__pfet_01v8 w=1.0 l=0.15
+Xn out in 0 0 sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+.dc Vin 0 1.8 0.01
+.end
