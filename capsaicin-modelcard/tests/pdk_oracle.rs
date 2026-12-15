@@ -9,7 +9,6 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use capsaicin_modelcard::{
     oracle::{parse_show, parse_showmod},
@@ -126,10 +125,10 @@ fn resolve(lib: &Library, s: &Sample) -> ResolvedInstance {
 
 #[test]
 fn resolved_parameters_match_ngspice() {
-    let Some(ngspice) = common::ngspice() else {
-        eprintln!("skipping: ngspice is not on PATH and CAPSAICIN_NGSPICE is unset");
+    let Some(oracle) = common::ngspice() else {
         return;
     };
+    eprintln!("oracle: {} ({})", common::version(&oracle), oracle.source);
     let mut compared = 0;
     for pdk in Pdk::ALL {
         for corner in pdk.corners() {
@@ -152,7 +151,7 @@ fn resolved_parameters_match_ngspice() {
                     }
                 }
             }
-            let out = deck.run(&ngspice).expect("ngspice run");
+            let out = deck.run(&oracle).expect("ngspice run");
             let models = parse_showmod(&out);
             let devices = parse_show(&out);
             assert_eq!(models.len(), resolved.len(), "{out}");
@@ -297,8 +296,7 @@ fn m_edge(model: &'static str, deck: &str, params: &[(&'static str, f64)]) -> Ed
 /// Runs `edges` through ngspice on `corner` and checks that the reader
 /// picks the bin ngspice reports, by its bounds.
 fn check_edges(pdk: Pdk, corner: &str, edges: &[Edge]) {
-    let Some(ngspice) = common::ngspice() else {
-        eprintln!("skipping: ngspice is not on PATH and CAPSAICIN_NGSPICE is unset");
+    let Some(oracle) = common::ngspice() else {
         return;
     };
     let Some(lib) = common::library(pdk, corner) else {
@@ -325,7 +323,7 @@ fn check_edges(pdk: Pdk, corner: &str, edges: &[Edge]) {
             }
         }
     }
-    let out = deck.run(&ngspice).expect("ngspice run");
+    let out = deck.run(&oracle).expect("ngspice run");
     let models = parse_showmod(&out);
     assert_eq!(models.len(), edges.len(), "{out}");
     let families = lib.mos_devices();
@@ -372,10 +370,6 @@ fn check_edges(pdk: Pdk, corner: &str, edges: &[Edge]) {
 
 #[test]
 fn bin_edges_match_ngspice_on_sky130() {
-    let Some(ngspice) = common::ngspice() else {
-        eprintln!("skipping: ngspice is not on PATH and CAPSAICIN_NGSPICE is unset");
-        return;
-    };
     let Some(lib) = common::library(Pdk::Sky130, "tt") else {
         return;
     };
@@ -432,7 +426,6 @@ fn bin_edges_match_ngspice_on_sky130() {
         "w=1.68 l=0.15 nf=4",
         &[("w", 1.68), ("l", 0.15), ("nf", 4.0)],
     ));
-    let _: &Path = &ngspice;
     check_edges(Pdk::Sky130, "tt", &edges);
     // A few of the outcomes, written out, so the rule itself is pinned.
     let bin_of = |w: f64, l: f64| {
@@ -460,10 +453,6 @@ fn bin_edges_match_ngspice_on_sky130() {
 
 #[test]
 fn bin_edges_match_ngspice_on_gf180mcu() {
-    let Some(ngspice) = common::ngspice() else {
-        eprintln!("skipping: ngspice is not on PATH and CAPSAICIN_NGSPICE is unset");
-        return;
-    };
     let Some(lib) = common::library(Pdk::Gf180mcu, "typical") else {
         return;
     };
@@ -501,7 +490,6 @@ fn bin_edges_match_ngspice_on_gf180mcu() {
         "w=0.3u l=0.28u nf=2",
         &[("w", 0.3e-6), ("l", 0.28e-6), ("nf", 2.0)],
     ));
-    let _: &Path = &ngspice;
     check_edges(Pdk::Gf180mcu, "typical", &edges);
     assert_eq!(
         &*lib

@@ -19,10 +19,14 @@ git clone https://github.com/2AMLogic/pdks && cd pdks
 . "$HOME/pdks/env.sh"     # sets PDK_ROOT and puts the pinned ngspice on PATH
 ```
 
-`PDK_ROOT` is all the crate and its tests look for. The measurements
-below were taken on the pins of `pdks` main at `49f8cec` (2026-12-15):
-sky130 is open_pdks `f6eeac7` (`sky130_fd_pr` `403964dc`), gf180mcu is
-`gf180mcu_fd_pr` `b6866b82`, and the oracle is ngspice-47.
+`PDK_ROOT` is all the crate and its tests look for. The oracle is the
+repository's pinned ngspice, `tools/oracle/ngspice` (#6), which builds
+the release the PDKs' own `versions.lock` names: ngspice 47 from
+`2AMLogic/pdks` `b48ea90`, configured `--enable-osdi --with-x=no
+--with-readline=no --disable-openmp --disable-debug`. The PDK pins of
+that same commit are open_pdks `f6eeac7` for sky130 (`sky130_fd_pr`
+`403964dc`) and `gf180mcu_fd_pr` `b6866b82` for gf180mcu; every number
+below was taken on them, on 2026-12-15.
 
 ## Load a corner and resolve an instance
 
@@ -120,16 +124,25 @@ given as a literal and cannot be told otherwise.
 
 `Pdks::library` reads sky130 with `Hspice` and gf180mcu with `Ngspice`.
 A library loaded directly starts with `Ngspice`; `with_bin_rule`
-switches it. The oracle harness must run ngspice with the matching
-settings, which `tests/common/mod.rs` writes for each PDK.
+switches it.
+
+The oracle harness must run ngspice with the settings that go with the
+rule. `tools/oracle/ngspice` runs its binary with `-n`, so that no
+`.spiceinit` changes a result; the comparison here takes the verified
+binary the script names (`--path`) and runs it the way the PDK's own
+decks are run, in a directory holding the PDK's settings:
+sky130's `spinit` lines (`ngbehavior=hsa`, `ng_nomodcheck`) and nothing
+for gf180mcu. Without the first, sky130's RF devices fall outside every
+card; without the second, ngspice stops on a parameter check in the
+sky130 library (`Pclm` is not positive in one `nfet_01v8` card).
 
 ## What is checked against ngspice
 
 `tests/pdk_oracle.rs` writes decks that load each PDK's library the way
-its own example decks do, runs ngspice on them, reads `showmod` and
-`show` back, and compares. The tolerance is 1e-5 relative: ngspice prints
-six significant digits. Without `PDK_ROOT` or ngspice these tests print
-why and pass.
+its own example decks do, runs the pinned oracle on them, reads `showmod`
+and `show` back, and compares. The tolerance is 1e-5 relative: ngspice
+prints six significant digits. Without `PDK_ROOT`, or without the pinned
+oracle built, these tests print why and pass.
 
 - **Resolved parameters** (`resolved_parameters_match_ngspice`): 33
   instances of 23 devices across both PDKs, in the five MOS corners
@@ -154,24 +167,41 @@ library in both PDKs' shapes, and runs without the PDKs.
 
 ## Time to read a library
 
-Measured with `tests/timing.rs`, single-threaded, on one core of an
-Intel Xeon Platinum 8488C (8 cores, 16 threads, shared, load average
-2.6), rustc 1.100.0, release profile, median of 7 runs. The reference is
-ngspice-47 reading the same library with the PDK's own settings and
-finding one resistor's operating point. Reproduce with:
+Measured on 2026-12-15 with `tests/timing.rs`, by the rules in
+[`docs/benchmarks.md`](benchmarks.md):
 
-```sh
-PDK_ROOT=... cargo test --release -p capsaicin-modelcard --test timing -- --ignored --nocapture
-```
+- **What is read**: the `tt` section of sky130's `sky130.lib.spice`
+  (170 files, 3,511 statements, 1,019 `.model` cards, 188 subcircuits)
+  and the `typical` section of gf180mcu's `sm141064.spice` after
+  `design.spice` (2 files, 1,795 statements, 40 cards, 15 subcircuits),
+  at the pins above. A card carries 139 to 356 parameters.
+- **Hardware**: one core of an Intel Xeon Platinum 8488C (8 cores, 16
+  threads, 61 GB), shared with other work at a load average of 2.3;
+  clocks as the host sets them.
+- **Threads**: 1. Nothing in the crate spawns work.
+- **Versions**: the pinned ngspice 47 above, which the reader is checked
+  against; rustc 1.100.0; capsaicin 0.0.0 at the commit this document
+  lands in; release profile, default target-cpu.
+- **Command**, from a clean checkout with the PDKs installed:
 
-| PDK corner | files | statements | cards | load | resolve, one bin | ngspice-47, library + one resistor |
-|---|---|---|---|---|---|---|
-| sky130 tt | 170 | 3511 | 1019 | 146 ms | 81 µs | 9.96 s |
-| gf180mcu typical | 2 | 1795 | 40 | 16 ms | 53 µs | 0.02 s |
+  ```sh
+  PDK_ROOT=... cargo test --release -p capsaicin-modelcard --test timing -- --ignored --nocapture
+  ```
 
-These are readings, not claims: ngspice does more with a library than
-read it, and the comparison is here to show the order of magnitude, not
-to score it.
+- **What is timed**: the call that loads the library, in process, after
+  one untimed warm-up load has brought the files into the page cache;
+  and one resolution of a bin at its centre, averaged over the family's
+  bins. Process start-up is outside both clocks.
+- **Repetitions**: 7 runs; the median, with the minimum and maximum.
+
+| PDK corner | files | statements | cards | load | resolve, one bin |
+|---|---|---|---|---|---|
+| sky130 tt | 170 | 3,511 | 1,019 | 147.3 ms (144.8 to 155.2) | 81 µs (81 to 82) |
+| gf180mcu typical | 2 | 1,795 | 40 | 16.5 ms (16.5 to 16.7) | 54 µs (54 to 55) |
+
+There is no reference time beside them. ngspice does more than read a
+library when it loads one, and a time that covers different work is not
+a comparison.
 
 ## Notes for what comes next
 

@@ -1,49 +1,73 @@
 //! How long the two PDK libraries take to load and to resolve.
 //!
-//! `#[ignore]`: it needs the installed PDKs and ngspice, and a timing is
-//! not an assertion. Run it in release and read what it prints:
+//! `#[ignore]`: it needs the installed PDKs, and a timing is not an
+//! assertion. Run it in release and read what it prints:
 //!
 //! ```text
 //! PDK_ROOT=... cargo test --release -p capsaicin-modelcard --test timing -- --ignored --nocapture
 //! ```
 //!
-//! The numbers measured with it are in `docs/modelcard.md`, with the
-//! hardware, thread count, ngspice version and command they were taken on.
+//! What is timed: the call that loads the library, in process, after one
+//! untimed warm-up load so the files are in the page cache; and one
+//! resolution of every bin at its centre, averaged over the bins and
+//! repeated. Nothing else of the process is in either clock. There is no
+//! reference time beside them: ngspice does more than read a library,
+//! and `docs/benchmarks.md` lets only times that cover the same work be
+//! compared. The numbers measured with this test, with their conditions,
+//! are in `docs/modelcard.md`.
 
 mod common;
 
-use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
-use capsaicin_modelcard::{Instance, Pdk, Pdks, ResolveKind};
+use capsaicin_modelcard::{Instance, Pdk, ResolveKind};
 
-fn median(times: &mut [Duration]) -> Duration {
-    times.sort();
-    times[times.len() / 2]
+struct Sample {
+    median: Duration,
+    min: Duration,
+    max: Duration,
+}
+
+impl Sample {
+    fn of(mut times: Vec<Duration>) -> Self {
+        times.sort();
+        Self {
+            median: times[times.len() / 2],
+            min: times[0],
+            max: times[times.len() - 1],
+        }
+    }
 }
 
 fn millis(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
-/// Loads `library` `runs` times and returns the median wall time.
-fn time_load(runs: usize, load: impl Fn() -> capsaicin_modelcard::Library) -> Duration {
-    let mut times = Vec::with_capacity(runs);
-    for _ in 0..runs {
-        let start = Instant::now();
-        let _ = load();
-        times.push(start.elapsed());
-    }
-    median(&mut times)
+fn micros(d: Duration) -> f64 {
+    d.as_secs_f64() * 1e6
 }
 
-/// Resolves every bin of every MOSFET once, and returns the median wall
-/// time over `runs` passes.
-fn time_resolve(runs: usize, lib: &capsaicin_modelcard::Library) -> Duration {
+/// Loads `library` `runs` times, after an untimed warm-up, and samples
+/// the wall time of each load.
+fn time_load(runs: usize, mut load: impl FnMut()) -> Sample {
+    load();
+    let times = (0..runs)
+        .map(|_| {
+            let start = Instant::now();
+            load();
+            start.elapsed()
+        })
+        .collect();
+    Sample::of(times)
+}
+
+/// Resolves every bin of every MOSFET at its centre, `runs` times over,
+/// and samples the time per resolution.
+fn time_resolve(runs: usize, lib: &capsaicin_modelcard::Library) -> (Sample, usize) {
     let devices = lib.mos_devices();
     let scale = lib.scale();
-    let mut times = Vec::with_capacity(runs);
+    let mut count = 0;
+    let mut times = Vec::new();
     for _ in 0..runs {
         let start = Instant::now();
         let mut resolved = 0;
@@ -71,48 +95,10 @@ fn time_resolve(runs: usize, lib: &capsaicin_modelcard::Library) -> Duration {
                 }
             }
         }
-        let elapsed = start.elapsed();
-        times.push(elapsed / resolved.max(1) as u32);
+        count = resolved;
+        times.push(start.elapsed() / resolved.max(1) as u32);
     }
-    median(&mut times)
-}
-
-/// Runs ngspice on a deck that loads the library and finds one resistor's
-/// operating point: the time ngspice takes to read the same files, plus an
-/// empty analysis. The median of `runs`.
-fn time_ngspice(runs: usize, ngspice: &PathBuf, pdk: Pdk, corner: &str) -> Option<Duration> {
-    let pdks = Pdks::from_env().ok()?;
-    let dir = std::env::temp_dir()
-        .join(format!("capsaicin-modelcard-timing-{}", std::process::id()))
-        .join(format!("{}-{corner}", pdk.name()));
-    std::fs::create_dir_all(&dir).ok()?;
-    let mut deck = String::from("* load the library, analyse one resistor\n");
-    deck.push_str(&common::library_lines(&pdks, pdk, corner));
-    deck.push_str("vdd d 0 1\nr1 d 0 1k\n.op\n.control\nrun\nquit\n.endc\n.end\n");
-    std::fs::write(dir.join("deck.spice"), deck).ok()?;
-    std::fs::write(dir.join(".spiceinit"), common::spiceinit(pdk)).ok()?;
-    let mut times = Vec::new();
-    for _ in 0..runs {
-        let start = Instant::now();
-        let status = Command::new(ngspice)
-            .arg("-b")
-            .arg("-o")
-            .arg("deck.out")
-            .arg("deck.spice")
-            .current_dir(&dir)
-            .status();
-        let elapsed = start.elapsed();
-        if !status.ok().is_some_and(|s| s.success()) {
-            eprintln!("ngspice failed on {dir:?}; see deck.out");
-            let _ = std::fs::read_to_string(dir.join("deck.out"))
-                .map(|t| eprintln!("{}", t.lines().take(20).collect::<Vec<_>>().join("\n")));
-            let _ = std::fs::remove_dir_all(&dir);
-            return None;
-        }
-        times.push(elapsed);
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-    Some(median(&mut times))
+    (Sample::of(times), count)
 }
 
 #[test]
@@ -122,31 +108,54 @@ fn library_load_and_resolve_time() {
         eprintln!("skipping: set PDK_ROOT to an install of 2AMLogic/pdks");
         return;
     };
-    let ngspice = common::ngspice();
     let runs = 7;
     println!();
-    println!("| PDK corner | files | statements | cards | load (median of {runs}) | resolve, one bin | ngspice-47, library + one resistor |");
-    println!("|---|---|---|---|---|---|---|");
+    println!("date: {}", today());
+    println!("threads: 1 (single-threaded)");
+    println!("runs: {runs}, after one untimed warm-up; median, min, max");
+    println!();
+    println!("| PDK corner | files | statements | cards | load | resolve, one bin |");
+    println!("|---|---|---|---|---|---|");
     for (pdk, corner) in [(Pdk::Sky130, "tt"), (Pdk::Gf180mcu, "typical")] {
         let lib = pdks.library(pdk, corner).unwrap();
         let stats = lib.stats();
-        let load = time_load(runs, || pdks.library(pdk, corner).unwrap());
-        let per_bin = time_resolve(runs, &lib);
-        let reference = ngspice
-            .as_ref()
-            .and_then(|n| time_ngspice(runs, n, pdk, corner));
+        let load = time_load(runs, || {
+            pdks.library(pdk, corner).unwrap();
+        });
+        let (per_bin, bins) = time_resolve(runs, &lib);
         println!(
-            "| {} {corner} | {} | {} | {} | {:.1} ms | {:.1} µs | {} |",
+            "| {} {corner} | {} | {} | {} | {:.1} ms ({:.1}–{:.1}) | {:.0} µs ({:.0}–{:.0}), {bins} bins |",
             pdk.name(),
             stats.files,
             stats.statements,
             stats.models,
-            millis(load),
-            per_bin.as_secs_f64() * 1e6,
-            reference.map_or_else(
-                || "not run".to_owned(),
-                |t| format!("{:.2} s", t.as_secs_f64())
-            ),
+            millis(load.median),
+            millis(load.min),
+            millis(load.max),
+            micros(per_bin.median),
+            micros(per_bin.min),
+            micros(per_bin.max),
         );
     }
+}
+
+/// Today's date as YYYY-MM-DD, UTC.
+fn today() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or_default() as i64;
+    // Days since 1970-01-01 to a civil date, by shifting the era to a
+    // leap-year-friendly start (March-based years).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
 }
