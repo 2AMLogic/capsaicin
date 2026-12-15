@@ -1,0 +1,13 @@
+[package]
+name = "capsaicin-device-oracle"
+description = "Single-device oracle harness: reference tables of currents, conductances and capacitances from the pinned ngspice for open-PDK devices, and the metric a model implementation must meet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["spice", "circuit", "simulation", "eda", "analog"]
+categories = ["science", "simulation"]
+
+[dependencies]
