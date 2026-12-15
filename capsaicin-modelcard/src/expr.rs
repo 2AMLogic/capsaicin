@@ -13,22 +13,25 @@
 //! extensions: ngspice's `.param` evaluator does not define them (or, for
 //! `limit`, defines only the two-argument form), so there is no oracle value.
 //!
-//! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`, `limit(nom, avar)`) evaluate to
-//! their nominal value: the mean of a Gaussian or the centre of a uniform
-//! distribution. `gauss` and `unif` follow ngspice's forms: the relative
-//! one-argument `gauss(rvar)` / `unif(rvar)` are centred on 1.0, and
-//! `gauss(nom, rvar, sigma)` / `unif(nom, rvar)` on `nom`. (ngspice
-//! evaluates `gauss(rvar)` to exactly 1.0; it is still reported as
-//! statistical here, since a Monte Carlo run draws from it.) ngspice's
-//! two-argument `limit(nom, avar)` is statistical too, with nominal `nom`:
-//! measured against ngspice 47 (`limit(5,1)` gave 4.0 in some runs and 6.0
-//! in others, in the default mode and under `ngbehavior=hsa` alike, with
-//! every draw of one run sharing the sign), it is `nom` plus or minus
-//! `avar`, the sign drawn per run, not chosen by `ngbehavior`. A draw
-//! belongs to a Monte Carlo run, not to a resolved parameter set. The evaluator reports whether the value depends on such
-//! a draw, by evaluating the expression a second time with every draw
-//! shifted: a mismatch term that a switch multiplies by zero does not move
-//! the value, and the value is reported as deterministic.
+//! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`,
+//! `limit(nom, avar)`) evaluate to their nominal value: the mean of a
+//! Gaussian or the centre of a uniform distribution. `gauss` and `unif`
+//! follow ngspice's forms: the relative one-argument `gauss(rvar)` /
+//! `unif(rvar)` are centred on 1.0, and `gauss(nom, rvar, sigma)` /
+//! `unif(nom, rvar)` on `nom`. (ngspice evaluates `gauss(rvar)` to
+//! exactly 1.0; it is still reported as statistical here, since a Monte
+//! Carlo run draws from it.) ngspice's two-argument `limit(nom, avar)` is
+//! statistical too, with nominal `nom`: measured against ngspice 47
+//! (`limit(5,1)` gave 4.0 or 6.0, in the default mode and under
+//! `ngbehavior=hsa` alike), it is `nom` plus or minus `avar`, with the
+//! sign drawn independently at each evaluation (six `limit(5,1)`
+//! parameters in one deck mixed both signs within a single run), not
+//! chosen by `ngbehavior`. A draw belongs to a Monte Carlo run, not to a
+//! resolved parameter set. The evaluator reports whether the value
+//! depends on such a draw, by evaluating the expression a second time
+//! with every draw shifted: a mismatch term that a switch multiplies by
+//! zero does not move the value, and the value is reported as
+//! deterministic.
 
 use std::collections::BTreeMap;
 
@@ -884,8 +887,9 @@ mod tests {
                 "{text}"
             );
         }
-        // `limit(nom, avar)` is `nom +- avar` with the sign drawn per run in
-        // ngspice 47 (4.0 or 6.0 for `limit(5,1)`): nominal `nom`, statistical.
+        // `limit(nom, avar)` is `nom +- avar` with the sign drawn at each
+        // evaluation in ngspice 47 (4.0 or 6.0 for `limit(5,1)`): nominal
+        // `nom`, statistical.
         let value = Expr::parse("limit(5,1)").unwrap().eval(&scope).unwrap();
         assert_eq!(
             value,
