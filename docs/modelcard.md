@@ -155,8 +155,9 @@ oracle built, these tests print why and pass.
 - **Every model** (`tests/pdk_models.rs`): each bin of every MOSFET
   family resolves at its centre to that bin and no other, with every
   card parameter finite: sky130's 51 `.lib` sections (122 devices and
-  1,370 bins in each of the 50 corner sections; 125 devices and 706 bins
-  in `mc`) and gf180mcu's six MOS sections (16 devices, 110 bins each).
+  1,372 bins in each of the 50 corner sections; 125 devices and 708 bins
+  in `mc`) and gf180mcu's six MOS sections (16 devices, 110 bins each),
+  69,968 resolutions.
   Two sky130 RF wrappers (`rf_nfet_g5v0d10v5_bm02w5p00`, `..._bm04w5p00`)
   have a default size outside the one card in their scope, which ngspice
   refuses too, so they are probed at their bin's centre `l`.
