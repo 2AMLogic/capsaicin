@@ -36,7 +36,7 @@ is the register and holds no rules.
 
 Phase 1 of epic #16. What the model cards declare, and what that enables,
 is in [`bsim4.md`](bsim4.md). The archives are the ones linked from
-`bsim.berkeley.edu/BSIM4/`.
+`bsim.berkeley.edu/models/bsim4/`.
 
 | Source | What it is | Licence | Date read | Access | Revision read | Spec produced |
 |---|---|---|---|---|---|---|
