@@ -1,11 +1,12 @@
 # Architecture
 
-**Status: nothing runs yet.** The workspace holds one library crate with
-no functionality. This document describes the layout that exists, the
-crate layout the filed issues build towards, and the data-flow from
-netlist to results that the engine is designed around. A stage is
-_planned_ until the issue that builds it has landed; this file is updated
-as each one does.
+**Status: nothing runs yet.** The `capsaicin` library crate holds one
+stage of the engine, the assembly of a linear circuit's system
+([`mna.md`](mna.md)); nothing parses a deck or solves the system. This
+document describes the layout that exists, the crate layout the filed
+issues build towards, and the data-flow from netlist to results that the
+engine is designed around. A stage is _planned_ until the issue that builds
+it has landed; this file is updated as each one does.
 
 ## Crate layout
 
@@ -14,8 +15,8 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace, with one member: `capsaicin`. |
-| `capsaicin/` | The `capsaicin` library crate. It reserves the name and contains no functionality. |
-| `docs/` | This document, `benchmarks.md`, `sources.md` and the specifications under `specs/`. |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)), and the Verilog-A route study's measurement harness (`src/study/`). |
+| `docs/` | This document, `benchmarks.md`, `mna.md`, `sources.md` and the specifications under `specs/`. |
 
 Planned, in the order the issues build them. Where an issue does not name
 a crate, the stage is listed under `capsaicin` as its default home.
@@ -23,7 +24,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 | Crate or directory | Holds | Issues |
 |---|---|---|
 | `capsaicin-netlist` | Lexer and parser for the SPICE subset; `.model` cards, binned model families and `.lib` sections | #13, #18 |
-| `capsaicin` | Flattened circuit and MNA assembly with a fixed pattern; the solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine | #12, #14, #15, #16, #20 |
+| `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #15, #16, #20 |
 | `capsaicin-diff` | Raw-file reader and waveform comparator, with the CLI that gates every analysis | #11 |
 | `tools/oracle/` | The pinned ngspice oracle: the pin, and the script that provides it and prints what it resolved | #6 |
 | `corpus/` | `manifest.toml` and the fetch script. Decks are materialized outside the tree | #9 |
@@ -47,10 +48,13 @@ how often a stage runs, which is what a sweep shares and what it repeats.
 | 6. Solve | The stamps in, written to their slots; the assembled matrix and right-hand side out, then numeric LU and a solution | Every Newton iteration, every time step or frequency, every variant |
 | 7. Report | The solutions in; results per signal, per sweep point, time step or frequency out | At the end of the run |
 
-Stages 4 and 6 are the solver trait (#15): `analyze` runs once per
-pattern, `refactor` and `solve` run per iteration, and `refactor_batch`
-and `solve_batch` do the same for many matrices that share the pattern.
-Real values (DC, transient) and complex values (AC) share the pattern.
+Stage 3 is [`mna.md`](mna.md) (#14): node and branch numbering, the
+compressed sparse column pattern, and one slot per matrix entry that a
+stamp writes to. Stages 4 and 6 are the solver trait (#15): `analyze` runs
+once per pattern, `refactor` and `solve` run per iteration, and
+`refactor_batch` and `solve_batch` do the same for many matrices that share
+the pattern. Real values (DC, transient) and complex values (AC) share the
+pattern.
 
 The same path, drawn:
 
@@ -104,6 +108,8 @@ per signal against committed tolerances, and the deck comes from the corpus
   spec route.
 - [`docs/specs/`](specs/README.md): behavioural specifications written under
   the spec route.
+- [`mna.md`](mna.md): the MNA formulation, its sign conventions and the
+  stamp table.
 - [`benchmarks.md`](benchmarks.md): the rules every published performance
   number follows.
 - [`sources.md`](sources.md): the register of external sources.
