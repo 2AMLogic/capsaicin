@@ -10,7 +10,7 @@
 # The gate jobs run the same commands as ci.yml and licence.yml, on the same
 # pinned runners. capsaicin/tests/release_workflow.rs pins the trigger and the
 # gating; capsaicin/tests/ci_workflow.rs pins the runners. The release path is
-# documented in CONTRIBUTING.md, under "Releases".
+# documented in CONTRIBUTING.md, under "Releases and the changelog".
 
 name: Release
 
@@ -120,7 +120,7 @@ jobs:
         run: rustup toolchain install
       - name: Check the tag names the workspace version
         run: |
-          version="$(cargo metadata --format-version 1 --no-deps | jq -r '[.packages[].version] | unique')"
+          version="$(cargo metadata --format-version 1 --no-deps | jq -r '[.packages[].version] | unique | .[]')"
           [ "$version" = "${GITHUB_REF_NAME#v}" ] || {
             echo "tag $GITHUB_REF_NAME does not name the workspace version $version" >&2
             exit 1

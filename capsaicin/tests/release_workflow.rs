@@ -53,9 +53,12 @@ const PUBLISH_COMMAND: &str = "cargo publish --workspace --locked";
 const ENVIRONMENT: &str = "environment: release";
 
 /// The check that the tag names the workspace version. Each part comes before
-/// the publish, so a tag that names another version publishes nothing.
+/// the publish, so a tag that names another version publishes nothing. The
+/// extraction pins the whole `jq` filter: `jq -r` prints an array as
+/// multi-line JSON, which never equals the tag, so the filter must end in
+/// `.[]` to emit bare version strings.
 const VERSION_CHECK: [&str; 2] = [
-    "cargo metadata --format-version 1 --no-deps",
+    "cargo metadata --format-version 1 --no-deps | jq -r '[.packages[].version] | unique | .[]'",
     "${GITHUB_REF_NAME#v}",
 ];
 
