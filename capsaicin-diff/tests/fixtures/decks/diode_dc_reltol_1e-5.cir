@@ -1,0 +1,8 @@
+* diode and resistor to ground, dc sweep with reltol tightened to 1e-5
+.options reltol=1e-5
+V1 in 0 0
+D1 in out dm
+R1 out 0 1k
+.model dm D
+.dc V1 0 5 0.25
+.end

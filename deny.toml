@@ -1,0 +1,50 @@
+# Licence gate for the dependency graph. CI runs `cargo deny check licenses
+# sources` against this file (`.github/workflows/licence.yml`); run the same
+# command locally. `about.toml` repeats the allowlist for generating
+# THIRD_PARTY_LICENSES.md: change both together. See `docs/licence-gate.md`.
+
+[graph]
+# Optional features can pull in optional dependencies, so the graph is checked
+# with every feature enabled. The target list is left at its default, which checks
+# the graph for every target: a dependency that only builds on one architecture
+# is still checked.
+all-features = true
+
+[licenses]
+# The allowlist is the policy, not a snapshot of today's graph, so an entry the
+# current graph does not use yet is not a warning.
+unused-allowed-license = "allow"
+# Development dependencies are checked like any other: the rule in CONTRIBUTING.md
+# makes no exception for them, and they are pinned in Cargo.lock all the same.
+include-dev = true
+# The only licences a dependency may carry (CONTRIBUTING.md, "Everything else").
+# Anything not listed is denied; there are no per-crate exceptions.
+allow = [
+    # The project's own licence, and that of most of the Rust ecosystem.
+    "MIT",
+    # Permissive, with an explicit patent grant.
+    "Apache-2.0",
+    # Permissive; the second clause only forbids using the author's name to
+    # promote derived work.
+    "BSD-2-Clause",
+    # Permissive; as BSD-2-Clause plus a clause against naming the author in
+    # endorsements.
+    "BSD-3-Clause",
+    # Permissive; common for compression code.
+    "Zlib",
+    # Covers the Unicode data that unicode-ident embeds. That crate is a
+    # dependency of proc-macro2, hence of nearly every proc-macro crate.
+    "Unicode-3.0",
+    # A public-domain dedication with no conditions, so it adds none to MIT's.
+    "Unlicense",
+]
+# How closely a dependency's licence text must match the canonical text before
+# it is trusted instead of the declared SPDX identifier.
+confidence-threshold = 0.8
+
+[sources]
+# crates.io is the only source a dependency may come from (CONTRIBUTING.md): a
+# registry other than crates.io, or any git repository, is an error.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
