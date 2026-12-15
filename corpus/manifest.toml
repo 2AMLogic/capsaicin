@@ -1,0 +1,1056 @@
+# The capsaicin deck corpus. Read by tools/corpus (capsaicin-corpus); the
+# semantics of every field, the pinning rules and the way to add a deck are in
+# README.md next to this file.
+#
+# Every deck records its licence and its pin. A vendored deck (written here,
+# under decks/) is pinned by the SHA-256 of its file; an upstream deck would
+# name a [[source]] whose commit and tree digest pin it.
+
+[schema]
+version = 1
+
+# What the corpus promises about itself; `capsaicin-corpus validate` enforces it.
+[policy]
+min_decks = 30
+min_pdks = 3
+min_ci_decks = 10
+
+# A deck belongs to the first class whose bounds on its expanded element and
+# node counts both hold; the last class is unbounded.
+[[size_class]]
+name = "micro"
+max_devices = 10
+max_nodes = 12
+
+[[size_class]]
+name = "small"
+max_devices = 50
+max_nodes = 60
+
+[[size_class]]
+name = "medium"
+max_devices = 500
+max_nodes = 600
+
+[[size_class]]
+name = "large"
+
+# ---------------------------------------------------------------------------
+# Process design kits. Decks read a PDK's library through its environment
+# variable: .lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
+# ---------------------------------------------------------------------------
+
+[[pdk]]
+id = "generic"
+title = "No PDK: ngspice built-in models declared in the deck"
+licence = "MIT"
+
+[[pdk]]
+id = "sky130"
+title = "SkyWater sky130A primitives (BSIM4, ngspice-native)"
+licence = "Apache-2.0"
+source = "sky130_fd_pr"
+library = "models/sky130.lib.spice"
+corner = "tt"
+env = "CAPSAICIN_PDK_SKY130"
+# The library needs ngspice's compatibility handling for its subcircuit
+# include files (hs) and its non-standard element forms (a).
+spiceinit = ["set ngbehavior=hsa"]
+
+[[pdk]]
+id = "gf180mcu"
+title = "GlobalFoundries gf180mcu primitives (BSIM4, ngspice-native)"
+licence = "Apache-2.0"
+source = "gf180mcu_fd_pr"
+root = "models/ngspice"
+library = "sm141064.spice"
+corner = "typical"
+env = "CAPSAICIN_PDK_GF180MCU"
+
+[[pdk]]
+id = "sg13g2"
+title = "IHP SG13G2: HBT (VBIC), diodes and MIM capacitors, the ngspice-native part"
+licence = "Apache-2.0"
+source = "ihp_open_pdk"
+root = "ihp-sg13g2/libs.tech/ngspice/models"
+library = "cornerHBT.lib"
+corner = "hbt_typ"
+env = "CAPSAICIN_PDK_SG13G2"
+# SG13G2's MOS (psp103va) and resistor (r3_cmc) models are Verilog-A compiled
+# to OSDI, which the pinned oracle does not load; see README.md.
+
+# ---------------------------------------------------------------------------
+# Upstream sources, materialized outside the tree by `capsaicin-corpus fetch`
+# into <home>/source/<id> and never committed here. Revisions are the commits
+# the public PDKs ship; tree_sha256 is the digest of the materialized tree
+# after fixups, as printed by `capsaicin-corpus fetch`.
+# ---------------------------------------------------------------------------
+
+[[source]]
+id = "sky130_fd_pr"
+kind = "git"
+url = "https://github.com/google/skywater-pdk-libs-sky130_fd_pr"
+revision = "f62031a1be9aefe902d6d54cddd6f59b57627436"
+licence = "Apache-2.0"
+sparse = ["/models/", "/cells/*/*.spice"]
+tree_sha256 = "1edbdd884ac76630e852cb362adc79f5f42df73f2ab3c0e30de6eaf8f6f01de9"
+
+[[source.fixup]]
+path = "cells/nfet_05v0_nvt/sky130_fd_pr__nfet_05v0_nvt.pm3.spice"
+find = "\ninclude \"sky130_fd_pr__esd_nfet_05v0_nvt.pm3\""
+replace = "\n.include \"../esd_nfet_05v0_nvt/sky130_fd_pr__esd_nfet_05v0_nvt.pm3.spice\""
+count = 1
+reason = "Upstream line 16 lacks the leading dot, so ngspice reads the include as a current source and aborts the tt library; the target also lives one directory over."
+
+[[source]]
+id = "gf180mcu_fd_pr"
+kind = "files"
+url = "https://raw.githubusercontent.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/{revision}/"
+revision = "b6866b82e2bd560a29f3576c19106ff7b8b41b10"
+licence = "Apache-2.0"
+tree_sha256 = "17883bdc00480640349ea7cf7d655c72fe7b15b1025024d1512beb82aa763810"
+
+[[source.files]]
+path = "LICENSE"
+sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+[[source.files]]
+path = "AUTHORS"
+sha256 = "ec655d93b4038401f2b58190fa8d483faaf096df1c2cd208d54b22231cad02ae"
+
+[[source.files]]
+path = "models/ngspice/design.spice"
+sha256 = "7e222f050318388f37543a64fbd0be55cc15e4b93f57501a09f7c159c4c9e561"
+
+[[source.files]]
+path = "models/ngspice/sm141064.spice"
+sha256 = "f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24"
+
+[[source.files]]
+path = "models/ngspice/sm141064_mim.spice"
+sha256 = "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f"
+
+[[source.files]]
+path = "models/ngspice/smbb000149.spice"
+sha256 = "8a8d44d5f13d4a097e86fab598e97e82bb726af1cc01eb6d500739766dfd9363"
+
+[[source]]
+id = "ihp_open_pdk"
+kind = "git"
+url = "https://github.com/IHP-GmbH/IHP-Open-PDK.git"
+revision = "5cccb161f7492697cfa52eb14dc03beb00bdca9e"
+licence = "Apache-2.0"
+sparse = ["/LICENSE", "/ihp-sg13g2/libs.tech/ngspice/"]
+tree_sha256 = "6657c325d8bc0cc5287f3eb52a34f160cfb3c49a7fc0c000b292c0ee60cc131d"
+
+
+# ---------------------------------------------------------------------------
+# Self-authored microbenchmarks on ngspice's built-in models
+
+[[deck]]
+id = "generic-rc-divider-op"
+title = "Resistive divider into a capacitor"
+pdk = "generic"
+path = "decks/generic/rc-divider-op.spice"
+licence = "MIT"
+sha256 = "eac2691aaa803f1c46f1ae9281f9ee8ce4acbaebaeeefbd2f5534d8c1e5317e8"
+analyses = ["op"]
+devices = 4
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Resistive divider into a capacitor: the shortest operating-point run."
+
+[[deck]]
+id = "generic-rc-step-tran"
+title = "RC low-pass step response over five time constants"
+pdk = "generic"
+path = "decks/generic/rc-step-tran.spice"
+licence = "MIT"
+sha256 = "5118cbc7a1d201528e0fc0f172612c1a1e1f92c1745181b2d1c3ca3ea8892c0d"
+analyses = ["tran"]
+devices = 3
+nodes = 2
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "RC low-pass step response over five time constants."
+
+[[deck]]
+id = "generic-rl-step-tran"
+title = "RL switch with a freewheeling diode"
+pdk = "generic"
+path = "decks/generic/rl-step-tran.spice"
+licence = "MIT"
+sha256 = "32f11ec991fa89b76fd3443d9aa6d13e63d5c33d411f791286dec251e8759152"
+analyses = ["tran"]
+devices = 5
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "RL switch with a freewheeling diode: a stiff inductive node."
+
+[[deck]]
+id = "generic-rlc-resonance-ac"
+title = "Series RLC around its 1.6 kHz resonance"
+pdk = "generic"
+path = "decks/generic/rlc-resonance-ac.spice"
+licence = "MIT"
+sha256 = "7cebbf0c6b0fda5bd4d6738c57281971f604303667d5681ed89d69f226151a30"
+analyses = ["ac"]
+devices = 5
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Series RLC around its 1.6 kHz resonance."
+
+[[deck]]
+id = "generic-rlc-ringdown-tran"
+title = "Parallel RLC ring-down after a current pulse"
+pdk = "generic"
+path = "decks/generic/rlc-ringdown-tran.spice"
+licence = "MIT"
+sha256 = "82f48d765817fb3e23c43a661d4d46f68738a010d8b3859ec2c695fa54022603"
+analyses = ["tran"]
+devices = 4
+nodes = 1
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Parallel RLC ring-down after a current pulse."
+
+[[deck]]
+id = "generic-diode-iv-dc"
+title = "Diode I-V from reverse bias into conduction"
+pdk = "generic"
+path = "decks/generic/diode-iv-dc.spice"
+licence = "MIT"
+sha256 = "e903014bcfbfcc8ec7ce281820b685780dd9c3582b6ad2cd92ab50371a3f4228"
+analyses = ["dc"]
+devices = 2
+nodes = 1
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Diode I-V from reverse bias into conduction."
+
+[[deck]]
+id = "generic-diode-rectifier-tran"
+title = "Half-wave rectifier with a smoothing capacitor over twenty cycles"
+pdk = "generic"
+path = "decks/generic/diode-rectifier-tran.spice"
+licence = "MIT"
+sha256 = "d10b89d1b2113f749afe2e8a50fd992842784c5892087708e0dfbbcf7d594931"
+analyses = ["tran"]
+devices = 4
+nodes = 2
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Half-wave rectifier with a smoothing capacitor over twenty cycles."
+
+[[deck]]
+id = "generic-bjt-gummel-dc"
+title = "BJT Gummel plot with a Gummel-Poon card"
+pdk = "generic"
+path = "decks/generic/bjt-gummel-dc.spice"
+licence = "MIT"
+sha256 = "75a138bfdfa65493d3d0913f0bee8c61f2cbfac657515d5d00cf46e1be07efdd"
+analyses = ["dc"]
+devices = 3
+nodes = 2
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "BJT Gummel plot with a Gummel-Poon card."
+
+[[deck]]
+id = "generic-bjt-amp-tran"
+title = "Two-stage common-emitter amplifier, 5 ms of a 10 kHz sine"
+pdk = "generic"
+path = "decks/generic/bjt-amp-tran.spice"
+licence = "MIT"
+sha256 = "bc221ad2e99d43869c8aa15920a2c2b34e38c3357e2be6d41325a6dcb2d659b3"
+analyses = ["tran"]
+devices = 15
+nodes = 8
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Two-stage common-emitter amplifier, 5 ms of a 10 kHz sine."
+
+[[deck]]
+id = "generic-mos-level1-iv-dc"
+title = "Level-1 MOSFET output family, eleven gate biases"
+pdk = "generic"
+path = "decks/generic/mos-level1-iv-dc.spice"
+licence = "MIT"
+sha256 = "60b6a9c9f56ef6043a49023d36cd33b3658e60f8dfdc668ca17deb919d13016f"
+analyses = ["dc"]
+devices = 3
+nodes = 2
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Level-1 MOSFET output family, eleven gate biases."
+
+[[deck]]
+id = "generic-cascoded-mirror-op"
+title = "Cascoded MOS current mirror"
+pdk = "generic"
+path = "decks/generic/cascoded-mirror-op.spice"
+licence = "MIT"
+sha256 = "7606067fa1d2164bbc2dd24c8fe51c64022d526e73f3243d349d7dc0dea27b65"
+analyses = ["op", "dc"]
+devices = 8
+nodes = 4
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Cascoded MOS current mirror: operating point and reference sweep."
+
+[[deck]]
+id = "generic-inverter-level1-dc"
+title = "Level-1 MOS inverter VTC"
+pdk = "generic"
+path = "decks/generic/inverter-level1-dc.spice"
+licence = "MIT"
+sha256 = "2af1601c6e0398dcc8dd55e54dee5ea89ebccd8582aaae58d0ef56b15c0214ad"
+analyses = ["dc", "op"]
+devices = 4
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Level-1 MOS inverter VTC."
+
+[[deck]]
+id = "generic-opamp-macro-tran"
+title = "Two-pole op-amp macro-model in an inverting configuration"
+pdk = "generic"
+path = "decks/generic/opamp-macro-tran.spice"
+licence = "MIT"
+sha256 = "74141a50a4c102a68dcbcd803395f241beb3c6a5ed23e300033135985c76b3a1"
+analyses = ["tran"]
+devices = 10
+nodes = 5
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Two-pole op-amp macro-model in an inverting configuration."
+
+[[deck]]
+id = "generic-rc-ladder-ac"
+title = "Twenty-section RC ladder, 20 points per decade to 10 MHz"
+pdk = "generic"
+path = "decks/generic/rc-ladder-ac.spice"
+licence = "MIT"
+sha256 = "3aff7eccfd493c2b5e32ea4ccc7fc8d5a541ea00d0a3e6d34255c10e6ba28afb"
+analyses = ["ac"]
+devices = 41
+nodes = 21
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Twenty-section RC ladder, 20 points per decade to 10 MHz."
+
+[[deck]]
+id = "generic-lc-ladder-ac"
+title = "Thirty-section LC ladder with 2000 AC points to 30 MHz"
+pdk = "generic"
+path = "decks/generic/lc-ladder-ac.spice"
+licence = "MIT"
+sha256 = "6aa5737fc26e128a66fc9a9227c9a8a1c25ab7de231fc7bc9fc73efb99eb6dac"
+analyses = ["ac"]
+devices = 63
+nodes = 31
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 600
+description = "Thirty-section LC ladder with 2000 AC points to 30 MHz."
+
+[[deck]]
+id = "generic-noise-rc-ac"
+title = "Noise analysis of a band-pass RLC"
+pdk = "generic"
+path = "decks/generic/noise-rc-ac.spice"
+licence = "MIT"
+sha256 = "9d0b83e6b973736210a94a33cbd035f67370f9a0b693666c1086aff089f5aca4"
+analyses = ["noise", "ac"]
+devices = 5
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Noise analysis of a band-pass RLC."
+
+[[deck]]
+id = "generic-switched-cap-tran"
+title = "Switched-capacitor integrator under a two-phase clock"
+pdk = "generic"
+path = "decks/generic/switched-cap-tran.spice"
+licence = "MIT"
+sha256 = "af2c990c48c090dd68d1d6bb954683e6b7360c9278cb0fd10902e624224d8a24"
+analyses = ["tran"]
+devices = 10
+nodes = 7
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Switched-capacitor integrator under a two-phase clock."
+
+[[deck]]
+id = "generic-rc-ladder-40-tran"
+title = "Forty-section RC ladder step response"
+pdk = "generic"
+path = "decks/generic/rc-ladder-40-tran.spice"
+licence = "MIT"
+sha256 = "854813f1b67be8fea731f305aa1c9067382bdd7b961ec2b3afebd82384a083c0"
+analyses = ["tran"]
+devices = 81
+nodes = 41
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Forty-section RC ladder step response."
+
+[[deck]]
+id = "generic-ring-osc-11-tran"
+title = "Eleven-stage level-1 CMOS ring oscillator start-up"
+pdk = "generic"
+path = "decks/generic/ring-osc-11-tran.spice"
+licence = "MIT"
+sha256 = "d84474a342a6d1ba8a79063924fd346d59a3c31a0e6cd2536366e4eb8a2f4479"
+analyses = ["tran"]
+devices = 34
+nodes = 12
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Eleven-stage level-1 CMOS ring oscillator start-up."
+
+[[deck]]
+id = "generic-ring-osc-101-tran"
+title = "101-stage level-1 CMOS ring oscillator"
+pdk = "generic"
+path = "decks/generic/ring-osc-101-tran.spice"
+licence = "MIT"
+sha256 = "44f6ae91142c1703d85226bc6a38efaed88aba4f9e89673fa2ec04581efbae24"
+analyses = ["tran"]
+devices = 304
+nodes = 102
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 600
+description = "101-stage level-1 CMOS ring oscillator."
+
+[[deck]]
+id = "generic-ring-osc-1001-tran-long"
+title = "1001-stage ring oscillator"
+pdk = "generic"
+path = "decks/generic/ring-osc-1001-tran-long.spice"
+licence = "MIT"
+sha256 = "8936f378ac626ad20982a70f144580aa9bcbc6ff87e9374b5c7bf227a65fa55b"
+analyses = ["tran"]
+devices = 3004
+nodes = 1002
+runtime = "long"
+ci = false
+oracle_ngspice = "47"
+timeout_s = 900
+description = "1001-stage ring oscillator: 3004 MOSFETs over 1.2 us, about 120 000 timepoints; the deck selects KLU because the default sparse solver is a hundred times slower on it."
+
+[[deck]]
+id = "generic-rc-ladder-1000-tran-long"
+title = "1000-section RC ladder driven by a square wave for 10 ms"
+pdk = "generic"
+path = "decks/generic/rc-ladder-1000-tran-long.spice"
+licence = "MIT"
+sha256 = "274255804d8aa8e68d16a193c5cbbc34269b6f97f2a3c0d6f802d35acb4790fd"
+analyses = ["tran"]
+devices = 2001
+nodes = 1001
+runtime = "long"
+ci = false
+oracle_ngspice = "47"
+timeout_s = 900
+description = "1000-section RC ladder driven by a 500 kHz square wave for 10 ms: a million timepoints on a banded 2001-element netlist, three vectors saved."
+
+
+# ---------------------------------------------------------------------------
+# Self-authored circuits on the sky130 library
+
+[[deck]]
+id = "sky130-inverter-vtc-dc"
+title = "sky130 inverter VTC on the binned 1.8 V BSIM4 models"
+pdk = "sky130"
+path = "decks/sky130/inverter-vtc-dc.spice"
+licence = "MIT"
+sha256 = "dabb13164435ff38209b7a9613bc2d77d8f61b61fc02a66f7b88cd8130af87f8"
+analyses = ["dc", "op"]
+devices = 4
+nodes = 3
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "sky130 inverter VTC on the binned 1.8 V BSIM4 models."
+
+[[deck]]
+id = "sky130-inverter-delay-tran"
+title = "Five sky130 inverters switching; a step through the chain"
+pdk = "sky130"
+path = "decks/sky130/inverter-delay-tran.spice"
+licence = "MIT"
+sha256 = "9099a13ab37ea1077ebc62e3cf8688fa67b3faafbfa62be1e8c21ad731359e2b"
+analyses = ["tran"]
+devices = 12
+nodes = 7
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Five sky130 inverters switching; a step through the chain."
+
+[[deck]]
+id = "sky130-nfet-idvd-dc"
+title = "nfet_01v8 output family, ten gate biases"
+pdk = "sky130"
+path = "decks/sky130/nfet-idvd-dc.spice"
+licence = "MIT"
+sha256 = "c8090b73e30346b4d16c6b6b3cceb8ca3101308009020657b53a2967cf2e66f4"
+analyses = ["dc"]
+devices = 4
+nodes = 3
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "nfet_01v8 output family, ten gate biases."
+
+[[deck]]
+id = "sky130-pfet-idvg-dc"
+title = "pfet_01v8 transfer characteristic at two channel lengths"
+pdk = "sky130"
+path = "decks/sky130/pfet-idvg-dc.spice"
+licence = "MIT"
+sha256 = "654946cf2e719a28f566d6b1c510192107d23ae311fb2eb4e9e8bef5fbbc124b"
+analyses = ["dc"]
+devices = 5
+nodes = 3
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "pfet_01v8 transfer characteristic at two channel lengths."
+
+[[deck]]
+id = "sky130-mirror-op"
+title = "sky130 current mirror with a cascoded pFET output"
+pdk = "sky130"
+path = "decks/sky130/mirror-op.spice"
+licence = "MIT"
+sha256 = "4fae60d62159aefeec3082cac68b2c2d07c08ae4451aed08c10fa2974c3d45be"
+analyses = ["op", "dc"]
+devices = 7
+nodes = 4
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "sky130 current mirror with a cascoded pFET output."
+
+[[deck]]
+id = "sky130-diffpair-ac"
+title = "sky130 five-transistor OTA"
+pdk = "sky130"
+path = "decks/sky130/diffpair-ac.spice"
+licence = "MIT"
+sha256 = "a7e9e4b82a4c2c4027784921cce5cc470388dffb88762c98fc0c42583e0f7549"
+analyses = ["ac", "op"]
+devices = 8
+nodes = 5
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "sky130 five-transistor OTA: AC response to 100 GHz."
+
+[[deck]]
+id = "sky130-nfet-g5v0-iv-dc"
+title = "5 V nFET (g5v0d10v5) output family"
+pdk = "sky130"
+path = "decks/sky130/nfet-g5v0-iv-dc.spice"
+licence = "MIT"
+sha256 = "c8daf625fdf51f107b003b91b125760305cd8699a1364d523a68eaf563ee1612"
+analyses = ["dc"]
+devices = 3
+nodes = 2
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "5 V nFET (g5v0d10v5) output family."
+
+[[deck]]
+id = "sky130-polyres-mimcap-tran"
+title = "Poly resistor and MIM capacitor subcircuits charging from a step"
+pdk = "sky130"
+path = "decks/sky130/polyres-mimcap-tran.spice"
+licence = "MIT"
+sha256 = "a2799994ff5e5f3130cfefda3fc7a93ea690099f4ab06118f507b7571d13d1f2"
+analyses = ["tran"]
+devices = 15
+nodes = 18
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Poly resistor and MIM capacitor subcircuits charging from a step."
+
+[[deck]]
+id = "sky130-inverter-vtc-ss-dc"
+title = "Inverter VTC at the ss corner"
+pdk = "sky130"
+path = "decks/sky130/inverter-vtc-ss-dc.spice"
+licence = "MIT"
+sha256 = "5d9976d7f7923bf7269a34d50f9fc4c055d4af2f7ba66d530205a9afc32b174c"
+analyses = ["dc"]
+devices = 4
+nodes = 3
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "The 1.8 V inverter VTC at the ss corner: the same netlist as inverter-vtc-dc under a skew."
+
+[[deck]]
+id = "sky130-diode-iv-dc"
+title = "pw2nd 5.5 V diode at two areas"
+pdk = "sky130"
+path = "decks/sky130/diode-iv-dc.spice"
+licence = "MIT"
+sha256 = "38ca9f3c2f42971552318126b6fe0ae03867d3f0a74827ce8703b7e48a1d34d1"
+analyses = ["dc"]
+devices = 3
+nodes = 1
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "pw2nd 5.5 V diode at two areas."
+
+[[deck]]
+id = "sky130-lvt-inverter-vtc-dc"
+title = "Inverter with the LVT nFET and HVT pFET"
+pdk = "sky130"
+path = "decks/sky130/lvt-inverter-vtc-dc.spice"
+licence = "MIT"
+sha256 = "6e440ec414409028dae146bd8282afefae9efde98bc18cc0ae37624450e8acf7"
+analyses = ["dc", "op"]
+devices = 4
+nodes = 3
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Inverter with the LVT nFET and HVT pFET."
+
+[[deck]]
+id = "sky130-ring-osc-31-tran"
+title = "31 sky130 inverters ringing up"
+pdk = "sky130"
+path = "decks/sky130/ring-osc-31-tran.spice"
+licence = "MIT"
+sha256 = "4a92eb2106d6d128e88bc543058460882e5868c40a14a2c116a0e34d6a34b3bb"
+analyses = ["tran"]
+devices = 63
+nodes = 32
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "31 sky130 inverters ringing up."
+
+[[deck]]
+id = "sky130-ring-osc-201-tran"
+title = "201 sky130 inverters for 10 ns"
+pdk = "sky130"
+path = "decks/sky130/ring-osc-201-tran.spice"
+licence = "MIT"
+sha256 = "0ab3f2fe21f920870c4ec47f936e3da17636d12ee73d892c68dc247864477464"
+analyses = ["tran"]
+devices = 403
+nodes = 202
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "201 sky130 inverters for 30 ns: the same ring as ring-osc-31-tran long enough to settle."
+
+
+# ---------------------------------------------------------------------------
+# Self-authored circuits on the gf180mcu library
+
+[[deck]]
+id = "gf180mcu-inverter-vtc-dc"
+title = "gf180mcu 3.3 V inverter VTC"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/inverter-vtc-dc.spice"
+licence = "MIT"
+sha256 = "ac9e2b3c92fe717aa7f85f0dcd01724488bb5df912fe7744cdcf3048157688ef"
+analyses = ["dc", "op"]
+devices = 4
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "gf180mcu 3.3 V inverter VTC."
+
+[[deck]]
+id = "gf180mcu-inverter-delay-tran"
+title = "Five gf180mcu inverters switching"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/inverter-delay-tran.spice"
+licence = "MIT"
+sha256 = "fb1d970b525c32e52efb856bc47cec207adb375600bde5ba6c629472f86fd501"
+analyses = ["tran"]
+devices = 12
+nodes = 7
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Five gf180mcu inverters switching."
+
+[[deck]]
+id = "gf180mcu-nfet-idvd-dc"
+title = "nfet_03v3 output family, twelve gate biases"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/nfet-idvd-dc.spice"
+licence = "MIT"
+sha256 = "715d7ddc9b573fc6e821694f95740f484036402bce67b82a0370cb6cbaae5122"
+analyses = ["dc"]
+devices = 3
+nodes = 2
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "nfet_03v3 output family, twelve gate biases."
+
+[[deck]]
+id = "gf180mcu-pfet-idvg-dc"
+title = "pfet_03v3 transfer characteristic at minimum and long channel"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/pfet-idvg-dc.spice"
+licence = "MIT"
+sha256 = "b61f36349dada92e272840d43015c6128303c6ea88ae003fd1f7b762a5c48203"
+analyses = ["dc"]
+devices = 5
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "pfet_03v3 transfer characteristic at minimum and long channel."
+
+[[deck]]
+id = "gf180mcu-mirror-op"
+title = "gf180mcu current mirror with a cascoded pFET output"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/mirror-op.spice"
+licence = "MIT"
+sha256 = "4e380a33251342b471730a90bcb844d9efe6cd10d02554d79c93f8d954ee1b4e"
+analyses = ["op", "dc"]
+devices = 7
+nodes = 4
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "gf180mcu current mirror with a cascoded pFET output."
+
+[[deck]]
+id = "gf180mcu-diffpair-ac"
+title = "gf180mcu five-transistor OTA"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/diffpair-ac.spice"
+licence = "MIT"
+sha256 = "9326123c309681d95cac14ba2b0b166e1561405973e3a94ccd8e00d0f78b4121"
+analyses = ["ac", "op"]
+devices = 8
+nodes = 5
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "gf180mcu five-transistor OTA: AC response to 100 GHz."
+
+[[deck]]
+id = "gf180mcu-inverter-6v0-vtc-dc"
+title = "6.5 V inverter on the 6 V devices at a 5 V supply"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/inverter-6v0-vtc-dc.spice"
+licence = "MIT"
+sha256 = "7b83890e2bf3095f7626b1b8ce628abca02fb1b29b0e047bcd951d68f5228b8f"
+analyses = ["dc", "op"]
+devices = 4
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "6.5 V inverter on the 6 V devices at a 5 V supply."
+
+[[deck]]
+id = "gf180mcu-vpnp-gummel-dc"
+title = "gf180mcu vertical PNP Gummel plot"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/vpnp-gummel-dc.spice"
+licence = "MIT"
+sha256 = "5504a174ace11955898eb687f02b97bbd241bcdc2f0e788e0fcb789b2b30bf10"
+analyses = ["dc"]
+devices = 3
+nodes = 2
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "gf180mcu vertical PNP Gummel plot."
+
+[[deck]]
+id = "gf180mcu-mimcap-rc-tran"
+title = "MIM capacitor (1.5 fF/um2) charging through a triode nFET"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/mimcap-rc-tran.spice"
+licence = "MIT"
+sha256 = "1464b9fd96a9cb7fde2eb340f485fbe5a3c9469deb172ebc4c5cac1a7e0025c4"
+analyses = ["tran"]
+devices = 4
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "MIM capacitor (1.5 fF/um2) charging through a triode nFET."
+
+[[deck]]
+id = "gf180mcu-nmos-cap-ac"
+title = "MOS varactor on nfet_03v3"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/nmos-cap-ac.spice"
+licence = "MIT"
+sha256 = "dd36c597537ddbff3bad8884f4cb690cacb27ca04370c53ad6ecc13719e69443"
+analyses = ["ac"]
+devices = 3
+nodes = 2
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "MOS varactor on nfet_03v3: capacitance against gate bias."
+
+[[deck]]
+id = "gf180mcu-ring-osc-31-tran"
+title = "31 gf180mcu inverters ringing up"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/ring-osc-31-tran.spice"
+licence = "MIT"
+sha256 = "171854413a74961c6b7c410adaf6bcbf4d339dbc725cd80de7d6483de88cec35"
+analyses = ["tran"]
+devices = 63
+nodes = 32
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "31 gf180mcu inverters ringing up."
+
+[[deck]]
+id = "gf180mcu-ring-osc-201-tran"
+title = "201 gf180mcu inverters for 100 ns"
+pdk = "gf180mcu"
+path = "decks/gf180mcu/ring-osc-201-tran.spice"
+licence = "MIT"
+sha256 = "fd3f4da4c478f44b1f87b9ff771456411539877e3e15ec32b7decc68483ca97e"
+analyses = ["tran"]
+devices = 403
+nodes = 202
+runtime = "medium"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "201 gf180mcu inverters for 300 ns: the same ring as ring-osc-31-tran long enough to settle."
+
+
+# ---------------------------------------------------------------------------
+# Self-authored circuits on IHP SG13G2's HBT, diode and MIM models
+
+[[deck]]
+id = "sg13g2-hbt-gummel-dc"
+title = "npn13G2 HBT Gummel plot on the VBIC model"
+pdk = "sg13g2"
+path = "decks/sg13g2/hbt-gummel-dc.spice"
+licence = "MIT"
+sha256 = "9fcc14d2deb13473af2cd39777fd3ae1bd47fe94c92ad6bd9e9fba4069fb693a"
+analyses = ["dc"]
+devices = 6
+nodes = 4
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "npn13G2 HBT Gummel plot on the VBIC model."
+
+[[deck]]
+id = "sg13g2-hbt-output-dc"
+title = "npn13G2 output characteristics, five base biases"
+pdk = "sg13g2"
+path = "decks/sg13g2/hbt-output-dc.spice"
+licence = "MIT"
+sha256 = "119d6b2b8379f61a16f00e11fc6ab407152118f76ac1aa4d9a0868eb23c30930"
+analyses = ["dc"]
+devices = 6
+nodes = 4
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "npn13G2 output characteristics, five base biases."
+
+[[deck]]
+id = "sg13g2-hbt-ft-ac"
+title = "npn13G2 small-signal sweep to 100 GHz for the transition frequency"
+pdk = "sg13g2"
+path = "decks/sg13g2/hbt-ft-ac.spice"
+licence = "MIT"
+sha256 = "362f9e973713031c762c0acd51ef2d58a85a9bf77122a8d143ec23f50c413ecf"
+analyses = ["ac", "op"]
+devices = 6
+nodes = 4
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "npn13G2 small-signal sweep to 100 GHz for the transition frequency."
+
+[[deck]]
+id = "sg13g2-hbt-mirror-op"
+title = "HBT current mirror with a 1"
+pdk = "sg13g2"
+path = "decks/sg13g2/hbt-mirror-op.spice"
+licence = "MIT"
+sha256 = "ebf11827c643e204e4bc60ed3a612e1723379906106e886fc28809cfde5644d9"
+analyses = ["op", "dc"]
+devices = 11
+nodes = 7
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "HBT current mirror with a 1:4 emitter ratio."
+
+[[deck]]
+id = "sg13g2-hbt-diffpair-tran"
+title = "HBT differential pair with a 1 mA tail, 1 GHz drive"
+pdk = "sg13g2"
+path = "decks/sg13g2/hbt-diffpair-tran.spice"
+licence = "MIT"
+sha256 = "d5ad970489dda8f82918917578bc20af15d0fb050f62d942ef2acfb2045c6494"
+analyses = ["tran"]
+devices = 14
+nodes = 10
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "HBT differential pair with a 1 mA tail, 1 GHz drive."
+
+[[deck]]
+id = "sg13g2-hbt-cascode-ac"
+title = "Common-emitter and cascode HBT stages swept together"
+pdk = "sg13g2"
+path = "decks/sg13g2/hbt-cascode-ac.spice"
+licence = "MIT"
+sha256 = "f98a2b90f46aa800255b64c2e01205500ec9c4776ed7ce4a401ec9a942a6c8ed"
+analyses = ["ac", "op"]
+devices = 14
+nodes = 10
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Common-emitter and cascode HBT stages swept together."
+
+[[deck]]
+id = "sg13g2-diode-iv-dc"
+title = "Substrate diode at three area-to-perimeter ratios"
+pdk = "sg13g2"
+path = "decks/sg13g2/diode-iv-dc.spice"
+licence = "MIT"
+sha256 = "17aec2c433464176c154609817f429e4f6002a3bad9041a4d91f19df78cb9393"
+analyses = ["dc"]
+devices = 4
+nodes = 1
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "Substrate diode at three area-to-perimeter ratios."
+
+[[deck]]
+id = "sg13g2-esd-diode-reverse-dc"
+title = "ESD clamp diodes into reverse breakdown"
+pdk = "sg13g2"
+path = "decks/sg13g2/esd-diode-reverse-dc.spice"
+licence = "MIT"
+sha256 = "b73b6210d9c1d5c4458b32c08bb421d59c2190e96a1c22a157930eab2a44aa9e"
+analyses = ["dc"]
+devices = 3
+nodes = 1
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "ESD clamp diodes into reverse breakdown."
+
+[[deck]]
+id = "sg13g2-mimcap-rc-tran"
+title = "cap_cmim MIM capacitor charging through an ideal resistor"
+pdk = "sg13g2"
+path = "decks/sg13g2/mimcap-rc-tran.spice"
+licence = "MIT"
+sha256 = "784daeea3882f1f9153f397950abc9f25b9d6dce77b342a23e9d13a50b2cfa5b"
+analyses = ["tran"]
+devices = 4
+nodes = 3
+runtime = "short"
+ci = true
+oracle_ngspice = "47"
+timeout_s = 120
+description = "cap_cmim MIM capacitor charging through an ideal resistor."

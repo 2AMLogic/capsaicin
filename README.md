@@ -59,6 +59,13 @@ Every analysis and every device model is differentially tested against
 ngspice, with tolerances and decks committed. A result that disagrees with
 the reference is a bug here until shown otherwise.
 
+## Deck corpus
+
+[`corpus/`](corpus/README.md) holds the decks those checks run on: a pinned
+manifest of self-authored microbenchmarks on ngspice's built-in models and on
+the sky130, gf180mcu and IHP SG13G2 libraries, fetched at fixed revisions,
+with the tool that materializes them and runs them under the oracle.
+
 ## Prior art
 
 Projects worth studying, with the licence boundary in

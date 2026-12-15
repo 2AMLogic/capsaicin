@@ -1,0 +1,3016 @@
+* 1001-stage CMOS ring oscillator: 3004 MOSFETs, the largest netlist in the corpus
+* SPDX-License-Identifier: MIT
+* ngspice's default SPARSE 1.3 solver needs about 100 ms per timepoint on this
+* ring (127 ms measured, against 1.2 ms with KLU, ngspice-47), so the deck
+* selects KLU; every other deck runs with the oracle's default options.
+Vdd vdd 0 5
+Mp0 x0 x1000 vdd vdd pmos w=4u l=1u
+Mn0 x0 x1000 0 0 nmos w=2u l=1u
+C0 x0 0 50f
+Mp1 x1 x0 vdd vdd pmos w=4u l=1u
+Mn1 x1 x0 0 0 nmos w=2u l=1u
+C1 x1 0 50f
+Mp2 x2 x1 vdd vdd pmos w=4u l=1u
+Mn2 x2 x1 0 0 nmos w=2u l=1u
+C2 x2 0 50f
+Mp3 x3 x2 vdd vdd pmos w=4u l=1u
+Mn3 x3 x2 0 0 nmos w=2u l=1u
+C3 x3 0 50f
+Mp4 x4 x3 vdd vdd pmos w=4u l=1u
+Mn4 x4 x3 0 0 nmos w=2u l=1u
+C4 x4 0 50f
+Mp5 x5 x4 vdd vdd pmos w=4u l=1u
+Mn5 x5 x4 0 0 nmos w=2u l=1u
+C5 x5 0 50f
+Mp6 x6 x5 vdd vdd pmos w=4u l=1u
+Mn6 x6 x5 0 0 nmos w=2u l=1u
+C6 x6 0 50f
+Mp7 x7 x6 vdd vdd pmos w=4u l=1u
+Mn7 x7 x6 0 0 nmos w=2u l=1u
+C7 x7 0 50f
+Mp8 x8 x7 vdd vdd pmos w=4u l=1u
+Mn8 x8 x7 0 0 nmos w=2u l=1u
+C8 x8 0 50f
+Mp9 x9 x8 vdd vdd pmos w=4u l=1u
+Mn9 x9 x8 0 0 nmos w=2u l=1u
+C9 x9 0 50f
+Mp10 x10 x9 vdd vdd pmos w=4u l=1u
+Mn10 x10 x9 0 0 nmos w=2u l=1u
+C10 x10 0 50f
+Mp11 x11 x10 vdd vdd pmos w=4u l=1u
+Mn11 x11 x10 0 0 nmos w=2u l=1u
+C11 x11 0 50f
+Mp12 x12 x11 vdd vdd pmos w=4u l=1u
+Mn12 x12 x11 0 0 nmos w=2u l=1u
+C12 x12 0 50f
+Mp13 x13 x12 vdd vdd pmos w=4u l=1u
+Mn13 x13 x12 0 0 nmos w=2u l=1u
+C13 x13 0 50f
+Mp14 x14 x13 vdd vdd pmos w=4u l=1u
+Mn14 x14 x13 0 0 nmos w=2u l=1u
+C14 x14 0 50f
+Mp15 x15 x14 vdd vdd pmos w=4u l=1u
+Mn15 x15 x14 0 0 nmos w=2u l=1u
+C15 x15 0 50f
+Mp16 x16 x15 vdd vdd pmos w=4u l=1u
+Mn16 x16 x15 0 0 nmos w=2u l=1u
+C16 x16 0 50f
+Mp17 x17 x16 vdd vdd pmos w=4u l=1u
+Mn17 x17 x16 0 0 nmos w=2u l=1u
+C17 x17 0 50f
+Mp18 x18 x17 vdd vdd pmos w=4u l=1u
+Mn18 x18 x17 0 0 nmos w=2u l=1u
+C18 x18 0 50f
+Mp19 x19 x18 vdd vdd pmos w=4u l=1u
+Mn19 x19 x18 0 0 nmos w=2u l=1u
+C19 x19 0 50f
+Mp20 x20 x19 vdd vdd pmos w=4u l=1u
+Mn20 x20 x19 0 0 nmos w=2u l=1u
+C20 x20 0 50f
+Mp21 x21 x20 vdd vdd pmos w=4u l=1u
+Mn21 x21 x20 0 0 nmos w=2u l=1u
+C21 x21 0 50f
+Mp22 x22 x21 vdd vdd pmos w=4u l=1u
+Mn22 x22 x21 0 0 nmos w=2u l=1u
+C22 x22 0 50f
+Mp23 x23 x22 vdd vdd pmos w=4u l=1u
+Mn23 x23 x22 0 0 nmos w=2u l=1u
+C23 x23 0 50f
+Mp24 x24 x23 vdd vdd pmos w=4u l=1u
+Mn24 x24 x23 0 0 nmos w=2u l=1u
+C24 x24 0 50f
+Mp25 x25 x24 vdd vdd pmos w=4u l=1u
+Mn25 x25 x24 0 0 nmos w=2u l=1u
+C25 x25 0 50f
+Mp26 x26 x25 vdd vdd pmos w=4u l=1u
+Mn26 x26 x25 0 0 nmos w=2u l=1u
+C26 x26 0 50f
+Mp27 x27 x26 vdd vdd pmos w=4u l=1u
+Mn27 x27 x26 0 0 nmos w=2u l=1u
+C27 x27 0 50f
+Mp28 x28 x27 vdd vdd pmos w=4u l=1u
+Mn28 x28 x27 0 0 nmos w=2u l=1u
+C28 x28 0 50f
+Mp29 x29 x28 vdd vdd pmos w=4u l=1u
+Mn29 x29 x28 0 0 nmos w=2u l=1u
+C29 x29 0 50f
+Mp30 x30 x29 vdd vdd pmos w=4u l=1u
+Mn30 x30 x29 0 0 nmos w=2u l=1u
+C30 x30 0 50f
+Mp31 x31 x30 vdd vdd pmos w=4u l=1u
+Mn31 x31 x30 0 0 nmos w=2u l=1u
+C31 x31 0 50f
+Mp32 x32 x31 vdd vdd pmos w=4u l=1u
+Mn32 x32 x31 0 0 nmos w=2u l=1u
+C32 x32 0 50f
+Mp33 x33 x32 vdd vdd pmos w=4u l=1u
+Mn33 x33 x32 0 0 nmos w=2u l=1u
+C33 x33 0 50f
+Mp34 x34 x33 vdd vdd pmos w=4u l=1u
+Mn34 x34 x33 0 0 nmos w=2u l=1u
+C34 x34 0 50f
+Mp35 x35 x34 vdd vdd pmos w=4u l=1u
+Mn35 x35 x34 0 0 nmos w=2u l=1u
+C35 x35 0 50f
+Mp36 x36 x35 vdd vdd pmos w=4u l=1u
+Mn36 x36 x35 0 0 nmos w=2u l=1u
+C36 x36 0 50f
+Mp37 x37 x36 vdd vdd pmos w=4u l=1u
+Mn37 x37 x36 0 0 nmos w=2u l=1u
+C37 x37 0 50f
+Mp38 x38 x37 vdd vdd pmos w=4u l=1u
+Mn38 x38 x37 0 0 nmos w=2u l=1u
+C38 x38 0 50f
+Mp39 x39 x38 vdd vdd pmos w=4u l=1u
+Mn39 x39 x38 0 0 nmos w=2u l=1u
+C39 x39 0 50f
+Mp40 x40 x39 vdd vdd pmos w=4u l=1u
+Mn40 x40 x39 0 0 nmos w=2u l=1u
+C40 x40 0 50f
+Mp41 x41 x40 vdd vdd pmos w=4u l=1u
+Mn41 x41 x40 0 0 nmos w=2u l=1u
+C41 x41 0 50f
+Mp42 x42 x41 vdd vdd pmos w=4u l=1u
+Mn42 x42 x41 0 0 nmos w=2u l=1u
+C42 x42 0 50f
+Mp43 x43 x42 vdd vdd pmos w=4u l=1u
+Mn43 x43 x42 0 0 nmos w=2u l=1u
+C43 x43 0 50f
+Mp44 x44 x43 vdd vdd pmos w=4u l=1u
+Mn44 x44 x43 0 0 nmos w=2u l=1u
+C44 x44 0 50f
+Mp45 x45 x44 vdd vdd pmos w=4u l=1u
+Mn45 x45 x44 0 0 nmos w=2u l=1u
+C45 x45 0 50f
+Mp46 x46 x45 vdd vdd pmos w=4u l=1u
+Mn46 x46 x45 0 0 nmos w=2u l=1u
+C46 x46 0 50f
+Mp47 x47 x46 vdd vdd pmos w=4u l=1u
+Mn47 x47 x46 0 0 nmos w=2u l=1u
+C47 x47 0 50f
+Mp48 x48 x47 vdd vdd pmos w=4u l=1u
+Mn48 x48 x47 0 0 nmos w=2u l=1u
+C48 x48 0 50f
+Mp49 x49 x48 vdd vdd pmos w=4u l=1u
+Mn49 x49 x48 0 0 nmos w=2u l=1u
+C49 x49 0 50f
+Mp50 x50 x49 vdd vdd pmos w=4u l=1u
+Mn50 x50 x49 0 0 nmos w=2u l=1u
+C50 x50 0 50f
+Mp51 x51 x50 vdd vdd pmos w=4u l=1u
+Mn51 x51 x50 0 0 nmos w=2u l=1u
+C51 x51 0 50f
+Mp52 x52 x51 vdd vdd pmos w=4u l=1u
+Mn52 x52 x51 0 0 nmos w=2u l=1u
+C52 x52 0 50f
+Mp53 x53 x52 vdd vdd pmos w=4u l=1u
+Mn53 x53 x52 0 0 nmos w=2u l=1u
+C53 x53 0 50f
+Mp54 x54 x53 vdd vdd pmos w=4u l=1u
+Mn54 x54 x53 0 0 nmos w=2u l=1u
+C54 x54 0 50f
+Mp55 x55 x54 vdd vdd pmos w=4u l=1u
+Mn55 x55 x54 0 0 nmos w=2u l=1u
+C55 x55 0 50f
+Mp56 x56 x55 vdd vdd pmos w=4u l=1u
+Mn56 x56 x55 0 0 nmos w=2u l=1u
+C56 x56 0 50f
+Mp57 x57 x56 vdd vdd pmos w=4u l=1u
+Mn57 x57 x56 0 0 nmos w=2u l=1u
+C57 x57 0 50f
+Mp58 x58 x57 vdd vdd pmos w=4u l=1u
+Mn58 x58 x57 0 0 nmos w=2u l=1u
+C58 x58 0 50f
+Mp59 x59 x58 vdd vdd pmos w=4u l=1u
+Mn59 x59 x58 0 0 nmos w=2u l=1u
+C59 x59 0 50f
+Mp60 x60 x59 vdd vdd pmos w=4u l=1u
+Mn60 x60 x59 0 0 nmos w=2u l=1u
+C60 x60 0 50f
+Mp61 x61 x60 vdd vdd pmos w=4u l=1u
+Mn61 x61 x60 0 0 nmos w=2u l=1u
+C61 x61 0 50f
+Mp62 x62 x61 vdd vdd pmos w=4u l=1u
+Mn62 x62 x61 0 0 nmos w=2u l=1u
+C62 x62 0 50f
+Mp63 x63 x62 vdd vdd pmos w=4u l=1u
+Mn63 x63 x62 0 0 nmos w=2u l=1u
+C63 x63 0 50f
+Mp64 x64 x63 vdd vdd pmos w=4u l=1u
+Mn64 x64 x63 0 0 nmos w=2u l=1u
+C64 x64 0 50f
+Mp65 x65 x64 vdd vdd pmos w=4u l=1u
+Mn65 x65 x64 0 0 nmos w=2u l=1u
+C65 x65 0 50f
+Mp66 x66 x65 vdd vdd pmos w=4u l=1u
+Mn66 x66 x65 0 0 nmos w=2u l=1u
+C66 x66 0 50f
+Mp67 x67 x66 vdd vdd pmos w=4u l=1u
+Mn67 x67 x66 0 0 nmos w=2u l=1u
+C67 x67 0 50f
+Mp68 x68 x67 vdd vdd pmos w=4u l=1u
+Mn68 x68 x67 0 0 nmos w=2u l=1u
+C68 x68 0 50f
+Mp69 x69 x68 vdd vdd pmos w=4u l=1u
+Mn69 x69 x68 0 0 nmos w=2u l=1u
+C69 x69 0 50f
+Mp70 x70 x69 vdd vdd pmos w=4u l=1u
+Mn70 x70 x69 0 0 nmos w=2u l=1u
+C70 x70 0 50f
+Mp71 x71 x70 vdd vdd pmos w=4u l=1u
+Mn71 x71 x70 0 0 nmos w=2u l=1u
+C71 x71 0 50f
+Mp72 x72 x71 vdd vdd pmos w=4u l=1u
+Mn72 x72 x71 0 0 nmos w=2u l=1u
+C72 x72 0 50f
+Mp73 x73 x72 vdd vdd pmos w=4u l=1u
+Mn73 x73 x72 0 0 nmos w=2u l=1u
+C73 x73 0 50f
+Mp74 x74 x73 vdd vdd pmos w=4u l=1u
+Mn74 x74 x73 0 0 nmos w=2u l=1u
+C74 x74 0 50f
+Mp75 x75 x74 vdd vdd pmos w=4u l=1u
+Mn75 x75 x74 0 0 nmos w=2u l=1u
+C75 x75 0 50f
+Mp76 x76 x75 vdd vdd pmos w=4u l=1u
+Mn76 x76 x75 0 0 nmos w=2u l=1u
+C76 x76 0 50f
+Mp77 x77 x76 vdd vdd pmos w=4u l=1u
+Mn77 x77 x76 0 0 nmos w=2u l=1u
+C77 x77 0 50f
+Mp78 x78 x77 vdd vdd pmos w=4u l=1u
+Mn78 x78 x77 0 0 nmos w=2u l=1u
+C78 x78 0 50f
+Mp79 x79 x78 vdd vdd pmos w=4u l=1u
+Mn79 x79 x78 0 0 nmos w=2u l=1u
+C79 x79 0 50f
+Mp80 x80 x79 vdd vdd pmos w=4u l=1u
+Mn80 x80 x79 0 0 nmos w=2u l=1u
+C80 x80 0 50f
+Mp81 x81 x80 vdd vdd pmos w=4u l=1u
+Mn81 x81 x80 0 0 nmos w=2u l=1u
+C81 x81 0 50f
+Mp82 x82 x81 vdd vdd pmos w=4u l=1u
+Mn82 x82 x81 0 0 nmos w=2u l=1u
+C82 x82 0 50f
+Mp83 x83 x82 vdd vdd pmos w=4u l=1u
+Mn83 x83 x82 0 0 nmos w=2u l=1u
+C83 x83 0 50f
+Mp84 x84 x83 vdd vdd pmos w=4u l=1u
+Mn84 x84 x83 0 0 nmos w=2u l=1u
+C84 x84 0 50f
+Mp85 x85 x84 vdd vdd pmos w=4u l=1u
+Mn85 x85 x84 0 0 nmos w=2u l=1u
+C85 x85 0 50f
+Mp86 x86 x85 vdd vdd pmos w=4u l=1u
+Mn86 x86 x85 0 0 nmos w=2u l=1u
+C86 x86 0 50f
+Mp87 x87 x86 vdd vdd pmos w=4u l=1u
+Mn87 x87 x86 0 0 nmos w=2u l=1u
+C87 x87 0 50f
+Mp88 x88 x87 vdd vdd pmos w=4u l=1u
+Mn88 x88 x87 0 0 nmos w=2u l=1u
+C88 x88 0 50f
+Mp89 x89 x88 vdd vdd pmos w=4u l=1u
+Mn89 x89 x88 0 0 nmos w=2u l=1u
+C89 x89 0 50f
+Mp90 x90 x89 vdd vdd pmos w=4u l=1u
+Mn90 x90 x89 0 0 nmos w=2u l=1u
+C90 x90 0 50f
+Mp91 x91 x90 vdd vdd pmos w=4u l=1u
+Mn91 x91 x90 0 0 nmos w=2u l=1u
+C91 x91 0 50f
+Mp92 x92 x91 vdd vdd pmos w=4u l=1u
+Mn92 x92 x91 0 0 nmos w=2u l=1u
+C92 x92 0 50f
+Mp93 x93 x92 vdd vdd pmos w=4u l=1u
+Mn93 x93 x92 0 0 nmos w=2u l=1u
+C93 x93 0 50f
+Mp94 x94 x93 vdd vdd pmos w=4u l=1u
+Mn94 x94 x93 0 0 nmos w=2u l=1u
+C94 x94 0 50f
+Mp95 x95 x94 vdd vdd pmos w=4u l=1u
+Mn95 x95 x94 0 0 nmos w=2u l=1u
+C95 x95 0 50f
+Mp96 x96 x95 vdd vdd pmos w=4u l=1u
+Mn96 x96 x95 0 0 nmos w=2u l=1u
+C96 x96 0 50f
+Mp97 x97 x96 vdd vdd pmos w=4u l=1u
+Mn97 x97 x96 0 0 nmos w=2u l=1u
+C97 x97 0 50f
+Mp98 x98 x97 vdd vdd pmos w=4u l=1u
+Mn98 x98 x97 0 0 nmos w=2u l=1u
+C98 x98 0 50f
+Mp99 x99 x98 vdd vdd pmos w=4u l=1u
+Mn99 x99 x98 0 0 nmos w=2u l=1u
+C99 x99 0 50f
+Mp100 x100 x99 vdd vdd pmos w=4u l=1u
+Mn100 x100 x99 0 0 nmos w=2u l=1u
+C100 x100 0 50f
+Mp101 x101 x100 vdd vdd pmos w=4u l=1u
+Mn101 x101 x100 0 0 nmos w=2u l=1u
+C101 x101 0 50f
+Mp102 x102 x101 vdd vdd pmos w=4u l=1u
+Mn102 x102 x101 0 0 nmos w=2u l=1u
+C102 x102 0 50f
+Mp103 x103 x102 vdd vdd pmos w=4u l=1u
+Mn103 x103 x102 0 0 nmos w=2u l=1u
+C103 x103 0 50f
+Mp104 x104 x103 vdd vdd pmos w=4u l=1u
+Mn104 x104 x103 0 0 nmos w=2u l=1u
+C104 x104 0 50f
+Mp105 x105 x104 vdd vdd pmos w=4u l=1u
+Mn105 x105 x104 0 0 nmos w=2u l=1u
+C105 x105 0 50f
+Mp106 x106 x105 vdd vdd pmos w=4u l=1u
+Mn106 x106 x105 0 0 nmos w=2u l=1u
+C106 x106 0 50f
+Mp107 x107 x106 vdd vdd pmos w=4u l=1u
+Mn107 x107 x106 0 0 nmos w=2u l=1u
+C107 x107 0 50f
+Mp108 x108 x107 vdd vdd pmos w=4u l=1u
+Mn108 x108 x107 0 0 nmos w=2u l=1u
+C108 x108 0 50f
+Mp109 x109 x108 vdd vdd pmos w=4u l=1u
+Mn109 x109 x108 0 0 nmos w=2u l=1u
+C109 x109 0 50f
+Mp110 x110 x109 vdd vdd pmos w=4u l=1u
+Mn110 x110 x109 0 0 nmos w=2u l=1u
+C110 x110 0 50f
+Mp111 x111 x110 vdd vdd pmos w=4u l=1u
+Mn111 x111 x110 0 0 nmos w=2u l=1u
+C111 x111 0 50f
+Mp112 x112 x111 vdd vdd pmos w=4u l=1u
+Mn112 x112 x111 0 0 nmos w=2u l=1u
+C112 x112 0 50f
+Mp113 x113 x112 vdd vdd pmos w=4u l=1u
+Mn113 x113 x112 0 0 nmos w=2u l=1u
+C113 x113 0 50f
+Mp114 x114 x113 vdd vdd pmos w=4u l=1u
+Mn114 x114 x113 0 0 nmos w=2u l=1u
+C114 x114 0 50f
+Mp115 x115 x114 vdd vdd pmos w=4u l=1u
+Mn115 x115 x114 0 0 nmos w=2u l=1u
+C115 x115 0 50f
+Mp116 x116 x115 vdd vdd pmos w=4u l=1u
+Mn116 x116 x115 0 0 nmos w=2u l=1u
+C116 x116 0 50f
+Mp117 x117 x116 vdd vdd pmos w=4u l=1u
+Mn117 x117 x116 0 0 nmos w=2u l=1u
+C117 x117 0 50f
+Mp118 x118 x117 vdd vdd pmos w=4u l=1u
+Mn118 x118 x117 0 0 nmos w=2u l=1u
+C118 x118 0 50f
+Mp119 x119 x118 vdd vdd pmos w=4u l=1u
+Mn119 x119 x118 0 0 nmos w=2u l=1u
+C119 x119 0 50f
+Mp120 x120 x119 vdd vdd pmos w=4u l=1u
+Mn120 x120 x119 0 0 nmos w=2u l=1u
+C120 x120 0 50f
+Mp121 x121 x120 vdd vdd pmos w=4u l=1u
+Mn121 x121 x120 0 0 nmos w=2u l=1u
+C121 x121 0 50f
+Mp122 x122 x121 vdd vdd pmos w=4u l=1u
+Mn122 x122 x121 0 0 nmos w=2u l=1u
+C122 x122 0 50f
+Mp123 x123 x122 vdd vdd pmos w=4u l=1u
+Mn123 x123 x122 0 0 nmos w=2u l=1u
+C123 x123 0 50f
+Mp124 x124 x123 vdd vdd pmos w=4u l=1u
+Mn124 x124 x123 0 0 nmos w=2u l=1u
+C124 x124 0 50f
+Mp125 x125 x124 vdd vdd pmos w=4u l=1u
+Mn125 x125 x124 0 0 nmos w=2u l=1u
+C125 x125 0 50f
+Mp126 x126 x125 vdd vdd pmos w=4u l=1u
+Mn126 x126 x125 0 0 nmos w=2u l=1u
+C126 x126 0 50f
+Mp127 x127 x126 vdd vdd pmos w=4u l=1u
+Mn127 x127 x126 0 0 nmos w=2u l=1u
+C127 x127 0 50f
+Mp128 x128 x127 vdd vdd pmos w=4u l=1u
+Mn128 x128 x127 0 0 nmos w=2u l=1u
+C128 x128 0 50f
+Mp129 x129 x128 vdd vdd pmos w=4u l=1u
+Mn129 x129 x128 0 0 nmos w=2u l=1u
+C129 x129 0 50f
+Mp130 x130 x129 vdd vdd pmos w=4u l=1u
+Mn130 x130 x129 0 0 nmos w=2u l=1u
+C130 x130 0 50f
+Mp131 x131 x130 vdd vdd pmos w=4u l=1u
+Mn131 x131 x130 0 0 nmos w=2u l=1u
+C131 x131 0 50f
+Mp132 x132 x131 vdd vdd pmos w=4u l=1u
+Mn132 x132 x131 0 0 nmos w=2u l=1u
+C132 x132 0 50f
+Mp133 x133 x132 vdd vdd pmos w=4u l=1u
+Mn133 x133 x132 0 0 nmos w=2u l=1u
+C133 x133 0 50f
+Mp134 x134 x133 vdd vdd pmos w=4u l=1u
+Mn134 x134 x133 0 0 nmos w=2u l=1u
+C134 x134 0 50f
+Mp135 x135 x134 vdd vdd pmos w=4u l=1u
+Mn135 x135 x134 0 0 nmos w=2u l=1u
+C135 x135 0 50f
+Mp136 x136 x135 vdd vdd pmos w=4u l=1u
+Mn136 x136 x135 0 0 nmos w=2u l=1u
+C136 x136 0 50f
+Mp137 x137 x136 vdd vdd pmos w=4u l=1u
+Mn137 x137 x136 0 0 nmos w=2u l=1u
+C137 x137 0 50f
+Mp138 x138 x137 vdd vdd pmos w=4u l=1u
+Mn138 x138 x137 0 0 nmos w=2u l=1u
+C138 x138 0 50f
+Mp139 x139 x138 vdd vdd pmos w=4u l=1u
+Mn139 x139 x138 0 0 nmos w=2u l=1u
+C139 x139 0 50f
+Mp140 x140 x139 vdd vdd pmos w=4u l=1u
+Mn140 x140 x139 0 0 nmos w=2u l=1u
+C140 x140 0 50f
+Mp141 x141 x140 vdd vdd pmos w=4u l=1u
+Mn141 x141 x140 0 0 nmos w=2u l=1u
+C141 x141 0 50f
+Mp142 x142 x141 vdd vdd pmos w=4u l=1u
+Mn142 x142 x141 0 0 nmos w=2u l=1u
+C142 x142 0 50f
+Mp143 x143 x142 vdd vdd pmos w=4u l=1u
+Mn143 x143 x142 0 0 nmos w=2u l=1u
+C143 x143 0 50f
+Mp144 x144 x143 vdd vdd pmos w=4u l=1u
+Mn144 x144 x143 0 0 nmos w=2u l=1u
+C144 x144 0 50f
+Mp145 x145 x144 vdd vdd pmos w=4u l=1u
+Mn145 x145 x144 0 0 nmos w=2u l=1u
+C145 x145 0 50f
+Mp146 x146 x145 vdd vdd pmos w=4u l=1u
+Mn146 x146 x145 0 0 nmos w=2u l=1u
+C146 x146 0 50f
+Mp147 x147 x146 vdd vdd pmos w=4u l=1u
+Mn147 x147 x146 0 0 nmos w=2u l=1u
+C147 x147 0 50f
+Mp148 x148 x147 vdd vdd pmos w=4u l=1u
+Mn148 x148 x147 0 0 nmos w=2u l=1u
+C148 x148 0 50f
+Mp149 x149 x148 vdd vdd pmos w=4u l=1u
+Mn149 x149 x148 0 0 nmos w=2u l=1u
+C149 x149 0 50f
+Mp150 x150 x149 vdd vdd pmos w=4u l=1u
+Mn150 x150 x149 0 0 nmos w=2u l=1u
+C150 x150 0 50f
+Mp151 x151 x150 vdd vdd pmos w=4u l=1u
+Mn151 x151 x150 0 0 nmos w=2u l=1u
+C151 x151 0 50f
+Mp152 x152 x151 vdd vdd pmos w=4u l=1u
+Mn152 x152 x151 0 0 nmos w=2u l=1u
+C152 x152 0 50f
+Mp153 x153 x152 vdd vdd pmos w=4u l=1u
+Mn153 x153 x152 0 0 nmos w=2u l=1u
+C153 x153 0 50f
+Mp154 x154 x153 vdd vdd pmos w=4u l=1u
+Mn154 x154 x153 0 0 nmos w=2u l=1u
+C154 x154 0 50f
+Mp155 x155 x154 vdd vdd pmos w=4u l=1u
+Mn155 x155 x154 0 0 nmos w=2u l=1u
+C155 x155 0 50f
+Mp156 x156 x155 vdd vdd pmos w=4u l=1u
+Mn156 x156 x155 0 0 nmos w=2u l=1u
+C156 x156 0 50f
+Mp157 x157 x156 vdd vdd pmos w=4u l=1u
+Mn157 x157 x156 0 0 nmos w=2u l=1u
+C157 x157 0 50f
+Mp158 x158 x157 vdd vdd pmos w=4u l=1u
+Mn158 x158 x157 0 0 nmos w=2u l=1u
+C158 x158 0 50f
+Mp159 x159 x158 vdd vdd pmos w=4u l=1u
+Mn159 x159 x158 0 0 nmos w=2u l=1u
+C159 x159 0 50f
+Mp160 x160 x159 vdd vdd pmos w=4u l=1u
+Mn160 x160 x159 0 0 nmos w=2u l=1u
+C160 x160 0 50f
+Mp161 x161 x160 vdd vdd pmos w=4u l=1u
+Mn161 x161 x160 0 0 nmos w=2u l=1u
+C161 x161 0 50f
+Mp162 x162 x161 vdd vdd pmos w=4u l=1u
+Mn162 x162 x161 0 0 nmos w=2u l=1u
+C162 x162 0 50f
+Mp163 x163 x162 vdd vdd pmos w=4u l=1u
+Mn163 x163 x162 0 0 nmos w=2u l=1u
+C163 x163 0 50f
+Mp164 x164 x163 vdd vdd pmos w=4u l=1u
+Mn164 x164 x163 0 0 nmos w=2u l=1u
+C164 x164 0 50f
+Mp165 x165 x164 vdd vdd pmos w=4u l=1u
+Mn165 x165 x164 0 0 nmos w=2u l=1u
+C165 x165 0 50f
+Mp166 x166 x165 vdd vdd pmos w=4u l=1u
+Mn166 x166 x165 0 0 nmos w=2u l=1u
+C166 x166 0 50f
+Mp167 x167 x166 vdd vdd pmos w=4u l=1u
+Mn167 x167 x166 0 0 nmos w=2u l=1u
+C167 x167 0 50f
+Mp168 x168 x167 vdd vdd pmos w=4u l=1u
+Mn168 x168 x167 0 0 nmos w=2u l=1u
+C168 x168 0 50f
+Mp169 x169 x168 vdd vdd pmos w=4u l=1u
+Mn169 x169 x168 0 0 nmos w=2u l=1u
+C169 x169 0 50f
+Mp170 x170 x169 vdd vdd pmos w=4u l=1u
+Mn170 x170 x169 0 0 nmos w=2u l=1u
+C170 x170 0 50f
+Mp171 x171 x170 vdd vdd pmos w=4u l=1u
+Mn171 x171 x170 0 0 nmos w=2u l=1u
+C171 x171 0 50f
+Mp172 x172 x171 vdd vdd pmos w=4u l=1u
+Mn172 x172 x171 0 0 nmos w=2u l=1u
+C172 x172 0 50f
+Mp173 x173 x172 vdd vdd pmos w=4u l=1u
+Mn173 x173 x172 0 0 nmos w=2u l=1u
+C173 x173 0 50f
+Mp174 x174 x173 vdd vdd pmos w=4u l=1u
+Mn174 x174 x173 0 0 nmos w=2u l=1u
+C174 x174 0 50f
+Mp175 x175 x174 vdd vdd pmos w=4u l=1u
+Mn175 x175 x174 0 0 nmos w=2u l=1u
+C175 x175 0 50f
+Mp176 x176 x175 vdd vdd pmos w=4u l=1u
+Mn176 x176 x175 0 0 nmos w=2u l=1u
+C176 x176 0 50f
+Mp177 x177 x176 vdd vdd pmos w=4u l=1u
+Mn177 x177 x176 0 0 nmos w=2u l=1u
+C177 x177 0 50f
+Mp178 x178 x177 vdd vdd pmos w=4u l=1u
+Mn178 x178 x177 0 0 nmos w=2u l=1u
+C178 x178 0 50f
+Mp179 x179 x178 vdd vdd pmos w=4u l=1u
+Mn179 x179 x178 0 0 nmos w=2u l=1u
+C179 x179 0 50f
+Mp180 x180 x179 vdd vdd pmos w=4u l=1u
+Mn180 x180 x179 0 0 nmos w=2u l=1u
+C180 x180 0 50f
+Mp181 x181 x180 vdd vdd pmos w=4u l=1u
+Mn181 x181 x180 0 0 nmos w=2u l=1u
+C181 x181 0 50f
+Mp182 x182 x181 vdd vdd pmos w=4u l=1u
+Mn182 x182 x181 0 0 nmos w=2u l=1u
+C182 x182 0 50f
+Mp183 x183 x182 vdd vdd pmos w=4u l=1u
+Mn183 x183 x182 0 0 nmos w=2u l=1u
+C183 x183 0 50f
+Mp184 x184 x183 vdd vdd pmos w=4u l=1u
+Mn184 x184 x183 0 0 nmos w=2u l=1u
+C184 x184 0 50f
+Mp185 x185 x184 vdd vdd pmos w=4u l=1u
+Mn185 x185 x184 0 0 nmos w=2u l=1u
+C185 x185 0 50f
+Mp186 x186 x185 vdd vdd pmos w=4u l=1u
+Mn186 x186 x185 0 0 nmos w=2u l=1u
+C186 x186 0 50f
+Mp187 x187 x186 vdd vdd pmos w=4u l=1u
+Mn187 x187 x186 0 0 nmos w=2u l=1u
+C187 x187 0 50f
+Mp188 x188 x187 vdd vdd pmos w=4u l=1u
+Mn188 x188 x187 0 0 nmos w=2u l=1u
+C188 x188 0 50f
+Mp189 x189 x188 vdd vdd pmos w=4u l=1u
+Mn189 x189 x188 0 0 nmos w=2u l=1u
+C189 x189 0 50f
+Mp190 x190 x189 vdd vdd pmos w=4u l=1u
+Mn190 x190 x189 0 0 nmos w=2u l=1u
+C190 x190 0 50f
+Mp191 x191 x190 vdd vdd pmos w=4u l=1u
+Mn191 x191 x190 0 0 nmos w=2u l=1u
+C191 x191 0 50f
+Mp192 x192 x191 vdd vdd pmos w=4u l=1u
+Mn192 x192 x191 0 0 nmos w=2u l=1u
+C192 x192 0 50f
+Mp193 x193 x192 vdd vdd pmos w=4u l=1u
+Mn193 x193 x192 0 0 nmos w=2u l=1u
+C193 x193 0 50f
+Mp194 x194 x193 vdd vdd pmos w=4u l=1u
+Mn194 x194 x193 0 0 nmos w=2u l=1u
+C194 x194 0 50f
+Mp195 x195 x194 vdd vdd pmos w=4u l=1u
+Mn195 x195 x194 0 0 nmos w=2u l=1u
+C195 x195 0 50f
+Mp196 x196 x195 vdd vdd pmos w=4u l=1u
+Mn196 x196 x195 0 0 nmos w=2u l=1u
+C196 x196 0 50f
+Mp197 x197 x196 vdd vdd pmos w=4u l=1u
+Mn197 x197 x196 0 0 nmos w=2u l=1u
+C197 x197 0 50f
+Mp198 x198 x197 vdd vdd pmos w=4u l=1u
+Mn198 x198 x197 0 0 nmos w=2u l=1u
+C198 x198 0 50f
+Mp199 x199 x198 vdd vdd pmos w=4u l=1u
+Mn199 x199 x198 0 0 nmos w=2u l=1u
+C199 x199 0 50f
+Mp200 x200 x199 vdd vdd pmos w=4u l=1u
+Mn200 x200 x199 0 0 nmos w=2u l=1u
+C200 x200 0 50f
+Mp201 x201 x200 vdd vdd pmos w=4u l=1u
+Mn201 x201 x200 0 0 nmos w=2u l=1u
+C201 x201 0 50f
+Mp202 x202 x201 vdd vdd pmos w=4u l=1u
+Mn202 x202 x201 0 0 nmos w=2u l=1u
+C202 x202 0 50f
+Mp203 x203 x202 vdd vdd pmos w=4u l=1u
+Mn203 x203 x202 0 0 nmos w=2u l=1u
+C203 x203 0 50f
+Mp204 x204 x203 vdd vdd pmos w=4u l=1u
+Mn204 x204 x203 0 0 nmos w=2u l=1u
+C204 x204 0 50f
+Mp205 x205 x204 vdd vdd pmos w=4u l=1u
+Mn205 x205 x204 0 0 nmos w=2u l=1u
+C205 x205 0 50f
+Mp206 x206 x205 vdd vdd pmos w=4u l=1u
+Mn206 x206 x205 0 0 nmos w=2u l=1u
+C206 x206 0 50f
+Mp207 x207 x206 vdd vdd pmos w=4u l=1u
+Mn207 x207 x206 0 0 nmos w=2u l=1u
+C207 x207 0 50f
+Mp208 x208 x207 vdd vdd pmos w=4u l=1u
+Mn208 x208 x207 0 0 nmos w=2u l=1u
+C208 x208 0 50f
+Mp209 x209 x208 vdd vdd pmos w=4u l=1u
+Mn209 x209 x208 0 0 nmos w=2u l=1u
+C209 x209 0 50f
+Mp210 x210 x209 vdd vdd pmos w=4u l=1u
+Mn210 x210 x209 0 0 nmos w=2u l=1u
+C210 x210 0 50f
+Mp211 x211 x210 vdd vdd pmos w=4u l=1u
+Mn211 x211 x210 0 0 nmos w=2u l=1u
+C211 x211 0 50f
+Mp212 x212 x211 vdd vdd pmos w=4u l=1u
+Mn212 x212 x211 0 0 nmos w=2u l=1u
+C212 x212 0 50f
+Mp213 x213 x212 vdd vdd pmos w=4u l=1u
+Mn213 x213 x212 0 0 nmos w=2u l=1u
+C213 x213 0 50f
+Mp214 x214 x213 vdd vdd pmos w=4u l=1u
+Mn214 x214 x213 0 0 nmos w=2u l=1u
+C214 x214 0 50f
+Mp215 x215 x214 vdd vdd pmos w=4u l=1u
+Mn215 x215 x214 0 0 nmos w=2u l=1u
+C215 x215 0 50f
+Mp216 x216 x215 vdd vdd pmos w=4u l=1u
+Mn216 x216 x215 0 0 nmos w=2u l=1u
+C216 x216 0 50f
+Mp217 x217 x216 vdd vdd pmos w=4u l=1u
+Mn217 x217 x216 0 0 nmos w=2u l=1u
+C217 x217 0 50f
+Mp218 x218 x217 vdd vdd pmos w=4u l=1u
+Mn218 x218 x217 0 0 nmos w=2u l=1u
+C218 x218 0 50f
+Mp219 x219 x218 vdd vdd pmos w=4u l=1u
+Mn219 x219 x218 0 0 nmos w=2u l=1u
+C219 x219 0 50f
+Mp220 x220 x219 vdd vdd pmos w=4u l=1u
+Mn220 x220 x219 0 0 nmos w=2u l=1u
+C220 x220 0 50f
+Mp221 x221 x220 vdd vdd pmos w=4u l=1u
+Mn221 x221 x220 0 0 nmos w=2u l=1u
+C221 x221 0 50f
+Mp222 x222 x221 vdd vdd pmos w=4u l=1u
+Mn222 x222 x221 0 0 nmos w=2u l=1u
+C222 x222 0 50f
+Mp223 x223 x222 vdd vdd pmos w=4u l=1u
+Mn223 x223 x222 0 0 nmos w=2u l=1u
+C223 x223 0 50f
+Mp224 x224 x223 vdd vdd pmos w=4u l=1u
+Mn224 x224 x223 0 0 nmos w=2u l=1u
+C224 x224 0 50f
+Mp225 x225 x224 vdd vdd pmos w=4u l=1u
+Mn225 x225 x224 0 0 nmos w=2u l=1u
+C225 x225 0 50f
+Mp226 x226 x225 vdd vdd pmos w=4u l=1u
+Mn226 x226 x225 0 0 nmos w=2u l=1u
+C226 x226 0 50f
+Mp227 x227 x226 vdd vdd pmos w=4u l=1u
+Mn227 x227 x226 0 0 nmos w=2u l=1u
+C227 x227 0 50f
+Mp228 x228 x227 vdd vdd pmos w=4u l=1u
+Mn228 x228 x227 0 0 nmos w=2u l=1u
+C228 x228 0 50f
+Mp229 x229 x228 vdd vdd pmos w=4u l=1u
+Mn229 x229 x228 0 0 nmos w=2u l=1u
+C229 x229 0 50f
+Mp230 x230 x229 vdd vdd pmos w=4u l=1u
+Mn230 x230 x229 0 0 nmos w=2u l=1u
+C230 x230 0 50f
+Mp231 x231 x230 vdd vdd pmos w=4u l=1u
+Mn231 x231 x230 0 0 nmos w=2u l=1u
+C231 x231 0 50f
+Mp232 x232 x231 vdd vdd pmos w=4u l=1u
+Mn232 x232 x231 0 0 nmos w=2u l=1u
+C232 x232 0 50f
+Mp233 x233 x232 vdd vdd pmos w=4u l=1u
+Mn233 x233 x232 0 0 nmos w=2u l=1u
+C233 x233 0 50f
+Mp234 x234 x233 vdd vdd pmos w=4u l=1u
+Mn234 x234 x233 0 0 nmos w=2u l=1u
+C234 x234 0 50f
+Mp235 x235 x234 vdd vdd pmos w=4u l=1u
+Mn235 x235 x234 0 0 nmos w=2u l=1u
+C235 x235 0 50f
+Mp236 x236 x235 vdd vdd pmos w=4u l=1u
+Mn236 x236 x235 0 0 nmos w=2u l=1u
+C236 x236 0 50f
+Mp237 x237 x236 vdd vdd pmos w=4u l=1u
+Mn237 x237 x236 0 0 nmos w=2u l=1u
+C237 x237 0 50f
+Mp238 x238 x237 vdd vdd pmos w=4u l=1u
+Mn238 x238 x237 0 0 nmos w=2u l=1u
+C238 x238 0 50f
+Mp239 x239 x238 vdd vdd pmos w=4u l=1u
+Mn239 x239 x238 0 0 nmos w=2u l=1u
+C239 x239 0 50f
+Mp240 x240 x239 vdd vdd pmos w=4u l=1u
+Mn240 x240 x239 0 0 nmos w=2u l=1u
+C240 x240 0 50f
+Mp241 x241 x240 vdd vdd pmos w=4u l=1u
+Mn241 x241 x240 0 0 nmos w=2u l=1u
+C241 x241 0 50f
+Mp242 x242 x241 vdd vdd pmos w=4u l=1u
+Mn242 x242 x241 0 0 nmos w=2u l=1u
+C242 x242 0 50f
+Mp243 x243 x242 vdd vdd pmos w=4u l=1u
+Mn243 x243 x242 0 0 nmos w=2u l=1u
+C243 x243 0 50f
+Mp244 x244 x243 vdd vdd pmos w=4u l=1u
+Mn244 x244 x243 0 0 nmos w=2u l=1u
+C244 x244 0 50f
+Mp245 x245 x244 vdd vdd pmos w=4u l=1u
+Mn245 x245 x244 0 0 nmos w=2u l=1u
+C245 x245 0 50f
+Mp246 x246 x245 vdd vdd pmos w=4u l=1u
+Mn246 x246 x245 0 0 nmos w=2u l=1u
+C246 x246 0 50f
+Mp247 x247 x246 vdd vdd pmos w=4u l=1u
+Mn247 x247 x246 0 0 nmos w=2u l=1u
+C247 x247 0 50f
+Mp248 x248 x247 vdd vdd pmos w=4u l=1u
+Mn248 x248 x247 0 0 nmos w=2u l=1u
+C248 x248 0 50f
+Mp249 x249 x248 vdd vdd pmos w=4u l=1u
+Mn249 x249 x248 0 0 nmos w=2u l=1u
+C249 x249 0 50f
+Mp250 x250 x249 vdd vdd pmos w=4u l=1u
+Mn250 x250 x249 0 0 nmos w=2u l=1u
+C250 x250 0 50f
+Mp251 x251 x250 vdd vdd pmos w=4u l=1u
+Mn251 x251 x250 0 0 nmos w=2u l=1u
+C251 x251 0 50f
+Mp252 x252 x251 vdd vdd pmos w=4u l=1u
+Mn252 x252 x251 0 0 nmos w=2u l=1u
+C252 x252 0 50f
+Mp253 x253 x252 vdd vdd pmos w=4u l=1u
+Mn253 x253 x252 0 0 nmos w=2u l=1u
+C253 x253 0 50f
+Mp254 x254 x253 vdd vdd pmos w=4u l=1u
+Mn254 x254 x253 0 0 nmos w=2u l=1u
+C254 x254 0 50f
+Mp255 x255 x254 vdd vdd pmos w=4u l=1u
+Mn255 x255 x254 0 0 nmos w=2u l=1u
+C255 x255 0 50f
+Mp256 x256 x255 vdd vdd pmos w=4u l=1u
+Mn256 x256 x255 0 0 nmos w=2u l=1u
+C256 x256 0 50f
+Mp257 x257 x256 vdd vdd pmos w=4u l=1u
+Mn257 x257 x256 0 0 nmos w=2u l=1u
+C257 x257 0 50f
+Mp258 x258 x257 vdd vdd pmos w=4u l=1u
+Mn258 x258 x257 0 0 nmos w=2u l=1u
+C258 x258 0 50f
+Mp259 x259 x258 vdd vdd pmos w=4u l=1u
+Mn259 x259 x258 0 0 nmos w=2u l=1u
+C259 x259 0 50f
+Mp260 x260 x259 vdd vdd pmos w=4u l=1u
+Mn260 x260 x259 0 0 nmos w=2u l=1u
+C260 x260 0 50f
+Mp261 x261 x260 vdd vdd pmos w=4u l=1u
+Mn261 x261 x260 0 0 nmos w=2u l=1u
+C261 x261 0 50f
+Mp262 x262 x261 vdd vdd pmos w=4u l=1u
+Mn262 x262 x261 0 0 nmos w=2u l=1u
+C262 x262 0 50f
+Mp263 x263 x262 vdd vdd pmos w=4u l=1u
+Mn263 x263 x262 0 0 nmos w=2u l=1u
+C263 x263 0 50f
+Mp264 x264 x263 vdd vdd pmos w=4u l=1u
+Mn264 x264 x263 0 0 nmos w=2u l=1u
+C264 x264 0 50f
+Mp265 x265 x264 vdd vdd pmos w=4u l=1u
+Mn265 x265 x264 0 0 nmos w=2u l=1u
+C265 x265 0 50f
+Mp266 x266 x265 vdd vdd pmos w=4u l=1u
+Mn266 x266 x265 0 0 nmos w=2u l=1u
+C266 x266 0 50f
+Mp267 x267 x266 vdd vdd pmos w=4u l=1u
+Mn267 x267 x266 0 0 nmos w=2u l=1u
+C267 x267 0 50f
+Mp268 x268 x267 vdd vdd pmos w=4u l=1u
+Mn268 x268 x267 0 0 nmos w=2u l=1u
+C268 x268 0 50f
+Mp269 x269 x268 vdd vdd pmos w=4u l=1u
+Mn269 x269 x268 0 0 nmos w=2u l=1u
+C269 x269 0 50f
+Mp270 x270 x269 vdd vdd pmos w=4u l=1u
+Mn270 x270 x269 0 0 nmos w=2u l=1u
+C270 x270 0 50f
+Mp271 x271 x270 vdd vdd pmos w=4u l=1u
+Mn271 x271 x270 0 0 nmos w=2u l=1u
+C271 x271 0 50f
+Mp272 x272 x271 vdd vdd pmos w=4u l=1u
+Mn272 x272 x271 0 0 nmos w=2u l=1u
+C272 x272 0 50f
+Mp273 x273 x272 vdd vdd pmos w=4u l=1u
+Mn273 x273 x272 0 0 nmos w=2u l=1u
+C273 x273 0 50f
+Mp274 x274 x273 vdd vdd pmos w=4u l=1u
+Mn274 x274 x273 0 0 nmos w=2u l=1u
+C274 x274 0 50f
+Mp275 x275 x274 vdd vdd pmos w=4u l=1u
+Mn275 x275 x274 0 0 nmos w=2u l=1u
+C275 x275 0 50f
+Mp276 x276 x275 vdd vdd pmos w=4u l=1u
+Mn276 x276 x275 0 0 nmos w=2u l=1u
+C276 x276 0 50f
+Mp277 x277 x276 vdd vdd pmos w=4u l=1u
+Mn277 x277 x276 0 0 nmos w=2u l=1u
+C277 x277 0 50f
+Mp278 x278 x277 vdd vdd pmos w=4u l=1u
+Mn278 x278 x277 0 0 nmos w=2u l=1u
+C278 x278 0 50f
+Mp279 x279 x278 vdd vdd pmos w=4u l=1u
+Mn279 x279 x278 0 0 nmos w=2u l=1u
+C279 x279 0 50f
+Mp280 x280 x279 vdd vdd pmos w=4u l=1u
+Mn280 x280 x279 0 0 nmos w=2u l=1u
+C280 x280 0 50f
+Mp281 x281 x280 vdd vdd pmos w=4u l=1u
+Mn281 x281 x280 0 0 nmos w=2u l=1u
+C281 x281 0 50f
+Mp282 x282 x281 vdd vdd pmos w=4u l=1u
+Mn282 x282 x281 0 0 nmos w=2u l=1u
+C282 x282 0 50f
+Mp283 x283 x282 vdd vdd pmos w=4u l=1u
+Mn283 x283 x282 0 0 nmos w=2u l=1u
+C283 x283 0 50f
+Mp284 x284 x283 vdd vdd pmos w=4u l=1u
+Mn284 x284 x283 0 0 nmos w=2u l=1u
+C284 x284 0 50f
+Mp285 x285 x284 vdd vdd pmos w=4u l=1u
+Mn285 x285 x284 0 0 nmos w=2u l=1u
+C285 x285 0 50f
+Mp286 x286 x285 vdd vdd pmos w=4u l=1u
+Mn286 x286 x285 0 0 nmos w=2u l=1u
+C286 x286 0 50f
+Mp287 x287 x286 vdd vdd pmos w=4u l=1u
+Mn287 x287 x286 0 0 nmos w=2u l=1u
+C287 x287 0 50f
+Mp288 x288 x287 vdd vdd pmos w=4u l=1u
+Mn288 x288 x287 0 0 nmos w=2u l=1u
+C288 x288 0 50f
+Mp289 x289 x288 vdd vdd pmos w=4u l=1u
+Mn289 x289 x288 0 0 nmos w=2u l=1u
+C289 x289 0 50f
+Mp290 x290 x289 vdd vdd pmos w=4u l=1u
+Mn290 x290 x289 0 0 nmos w=2u l=1u
+C290 x290 0 50f
+Mp291 x291 x290 vdd vdd pmos w=4u l=1u
+Mn291 x291 x290 0 0 nmos w=2u l=1u
+C291 x291 0 50f
+Mp292 x292 x291 vdd vdd pmos w=4u l=1u
+Mn292 x292 x291 0 0 nmos w=2u l=1u
+C292 x292 0 50f
+Mp293 x293 x292 vdd vdd pmos w=4u l=1u
+Mn293 x293 x292 0 0 nmos w=2u l=1u
+C293 x293 0 50f
+Mp294 x294 x293 vdd vdd pmos w=4u l=1u
+Mn294 x294 x293 0 0 nmos w=2u l=1u
+C294 x294 0 50f
+Mp295 x295 x294 vdd vdd pmos w=4u l=1u
+Mn295 x295 x294 0 0 nmos w=2u l=1u
+C295 x295 0 50f
+Mp296 x296 x295 vdd vdd pmos w=4u l=1u
+Mn296 x296 x295 0 0 nmos w=2u l=1u
+C296 x296 0 50f
+Mp297 x297 x296 vdd vdd pmos w=4u l=1u
+Mn297 x297 x296 0 0 nmos w=2u l=1u
+C297 x297 0 50f
+Mp298 x298 x297 vdd vdd pmos w=4u l=1u
+Mn298 x298 x297 0 0 nmos w=2u l=1u
+C298 x298 0 50f
+Mp299 x299 x298 vdd vdd pmos w=4u l=1u
+Mn299 x299 x298 0 0 nmos w=2u l=1u
+C299 x299 0 50f
+Mp300 x300 x299 vdd vdd pmos w=4u l=1u
+Mn300 x300 x299 0 0 nmos w=2u l=1u
+C300 x300 0 50f
+Mp301 x301 x300 vdd vdd pmos w=4u l=1u
+Mn301 x301 x300 0 0 nmos w=2u l=1u
+C301 x301 0 50f
+Mp302 x302 x301 vdd vdd pmos w=4u l=1u
+Mn302 x302 x301 0 0 nmos w=2u l=1u
+C302 x302 0 50f
+Mp303 x303 x302 vdd vdd pmos w=4u l=1u
+Mn303 x303 x302 0 0 nmos w=2u l=1u
+C303 x303 0 50f
+Mp304 x304 x303 vdd vdd pmos w=4u l=1u
+Mn304 x304 x303 0 0 nmos w=2u l=1u
+C304 x304 0 50f
+Mp305 x305 x304 vdd vdd pmos w=4u l=1u
+Mn305 x305 x304 0 0 nmos w=2u l=1u
+C305 x305 0 50f
+Mp306 x306 x305 vdd vdd pmos w=4u l=1u
+Mn306 x306 x305 0 0 nmos w=2u l=1u
+C306 x306 0 50f
+Mp307 x307 x306 vdd vdd pmos w=4u l=1u
+Mn307 x307 x306 0 0 nmos w=2u l=1u
+C307 x307 0 50f
+Mp308 x308 x307 vdd vdd pmos w=4u l=1u
+Mn308 x308 x307 0 0 nmos w=2u l=1u
+C308 x308 0 50f
+Mp309 x309 x308 vdd vdd pmos w=4u l=1u
+Mn309 x309 x308 0 0 nmos w=2u l=1u
+C309 x309 0 50f
+Mp310 x310 x309 vdd vdd pmos w=4u l=1u
+Mn310 x310 x309 0 0 nmos w=2u l=1u
+C310 x310 0 50f
+Mp311 x311 x310 vdd vdd pmos w=4u l=1u
+Mn311 x311 x310 0 0 nmos w=2u l=1u
+C311 x311 0 50f
+Mp312 x312 x311 vdd vdd pmos w=4u l=1u
+Mn312 x312 x311 0 0 nmos w=2u l=1u
+C312 x312 0 50f
+Mp313 x313 x312 vdd vdd pmos w=4u l=1u
+Mn313 x313 x312 0 0 nmos w=2u l=1u
+C313 x313 0 50f
+Mp314 x314 x313 vdd vdd pmos w=4u l=1u
+Mn314 x314 x313 0 0 nmos w=2u l=1u
+C314 x314 0 50f
+Mp315 x315 x314 vdd vdd pmos w=4u l=1u
+Mn315 x315 x314 0 0 nmos w=2u l=1u
+C315 x315 0 50f
+Mp316 x316 x315 vdd vdd pmos w=4u l=1u
+Mn316 x316 x315 0 0 nmos w=2u l=1u
+C316 x316 0 50f
+Mp317 x317 x316 vdd vdd pmos w=4u l=1u
+Mn317 x317 x316 0 0 nmos w=2u l=1u
+C317 x317 0 50f
+Mp318 x318 x317 vdd vdd pmos w=4u l=1u
+Mn318 x318 x317 0 0 nmos w=2u l=1u
+C318 x318 0 50f
+Mp319 x319 x318 vdd vdd pmos w=4u l=1u
+Mn319 x319 x318 0 0 nmos w=2u l=1u
+C319 x319 0 50f
+Mp320 x320 x319 vdd vdd pmos w=4u l=1u
+Mn320 x320 x319 0 0 nmos w=2u l=1u
+C320 x320 0 50f
+Mp321 x321 x320 vdd vdd pmos w=4u l=1u
+Mn321 x321 x320 0 0 nmos w=2u l=1u
+C321 x321 0 50f
+Mp322 x322 x321 vdd vdd pmos w=4u l=1u
+Mn322 x322 x321 0 0 nmos w=2u l=1u
+C322 x322 0 50f
+Mp323 x323 x322 vdd vdd pmos w=4u l=1u
+Mn323 x323 x322 0 0 nmos w=2u l=1u
+C323 x323 0 50f
+Mp324 x324 x323 vdd vdd pmos w=4u l=1u
+Mn324 x324 x323 0 0 nmos w=2u l=1u
+C324 x324 0 50f
+Mp325 x325 x324 vdd vdd pmos w=4u l=1u
+Mn325 x325 x324 0 0 nmos w=2u l=1u
+C325 x325 0 50f
+Mp326 x326 x325 vdd vdd pmos w=4u l=1u
+Mn326 x326 x325 0 0 nmos w=2u l=1u
+C326 x326 0 50f
+Mp327 x327 x326 vdd vdd pmos w=4u l=1u
+Mn327 x327 x326 0 0 nmos w=2u l=1u
+C327 x327 0 50f
+Mp328 x328 x327 vdd vdd pmos w=4u l=1u
+Mn328 x328 x327 0 0 nmos w=2u l=1u
+C328 x328 0 50f
+Mp329 x329 x328 vdd vdd pmos w=4u l=1u
+Mn329 x329 x328 0 0 nmos w=2u l=1u
+C329 x329 0 50f
+Mp330 x330 x329 vdd vdd pmos w=4u l=1u
+Mn330 x330 x329 0 0 nmos w=2u l=1u
+C330 x330 0 50f
+Mp331 x331 x330 vdd vdd pmos w=4u l=1u
+Mn331 x331 x330 0 0 nmos w=2u l=1u
+C331 x331 0 50f
+Mp332 x332 x331 vdd vdd pmos w=4u l=1u
+Mn332 x332 x331 0 0 nmos w=2u l=1u
+C332 x332 0 50f
+Mp333 x333 x332 vdd vdd pmos w=4u l=1u
+Mn333 x333 x332 0 0 nmos w=2u l=1u
+C333 x333 0 50f
+Mp334 x334 x333 vdd vdd pmos w=4u l=1u
+Mn334 x334 x333 0 0 nmos w=2u l=1u
+C334 x334 0 50f
+Mp335 x335 x334 vdd vdd pmos w=4u l=1u
+Mn335 x335 x334 0 0 nmos w=2u l=1u
+C335 x335 0 50f
+Mp336 x336 x335 vdd vdd pmos w=4u l=1u
+Mn336 x336 x335 0 0 nmos w=2u l=1u
+C336 x336 0 50f
+Mp337 x337 x336 vdd vdd pmos w=4u l=1u
+Mn337 x337 x336 0 0 nmos w=2u l=1u
+C337 x337 0 50f
+Mp338 x338 x337 vdd vdd pmos w=4u l=1u
+Mn338 x338 x337 0 0 nmos w=2u l=1u
+C338 x338 0 50f
+Mp339 x339 x338 vdd vdd pmos w=4u l=1u
+Mn339 x339 x338 0 0 nmos w=2u l=1u
+C339 x339 0 50f
+Mp340 x340 x339 vdd vdd pmos w=4u l=1u
+Mn340 x340 x339 0 0 nmos w=2u l=1u
+C340 x340 0 50f
+Mp341 x341 x340 vdd vdd pmos w=4u l=1u
+Mn341 x341 x340 0 0 nmos w=2u l=1u
+C341 x341 0 50f
+Mp342 x342 x341 vdd vdd pmos w=4u l=1u
+Mn342 x342 x341 0 0 nmos w=2u l=1u
+C342 x342 0 50f
+Mp343 x343 x342 vdd vdd pmos w=4u l=1u
+Mn343 x343 x342 0 0 nmos w=2u l=1u
+C343 x343 0 50f
+Mp344 x344 x343 vdd vdd pmos w=4u l=1u
+Mn344 x344 x343 0 0 nmos w=2u l=1u
+C344 x344 0 50f
+Mp345 x345 x344 vdd vdd pmos w=4u l=1u
+Mn345 x345 x344 0 0 nmos w=2u l=1u
+C345 x345 0 50f
+Mp346 x346 x345 vdd vdd pmos w=4u l=1u
+Mn346 x346 x345 0 0 nmos w=2u l=1u
+C346 x346 0 50f
+Mp347 x347 x346 vdd vdd pmos w=4u l=1u
+Mn347 x347 x346 0 0 nmos w=2u l=1u
+C347 x347 0 50f
+Mp348 x348 x347 vdd vdd pmos w=4u l=1u
+Mn348 x348 x347 0 0 nmos w=2u l=1u
+C348 x348 0 50f
+Mp349 x349 x348 vdd vdd pmos w=4u l=1u
+Mn349 x349 x348 0 0 nmos w=2u l=1u
+C349 x349 0 50f
+Mp350 x350 x349 vdd vdd pmos w=4u l=1u
+Mn350 x350 x349 0 0 nmos w=2u l=1u
+C350 x350 0 50f
+Mp351 x351 x350 vdd vdd pmos w=4u l=1u
+Mn351 x351 x350 0 0 nmos w=2u l=1u
+C351 x351 0 50f
+Mp352 x352 x351 vdd vdd pmos w=4u l=1u
+Mn352 x352 x351 0 0 nmos w=2u l=1u
+C352 x352 0 50f
+Mp353 x353 x352 vdd vdd pmos w=4u l=1u
+Mn353 x353 x352 0 0 nmos w=2u l=1u
+C353 x353 0 50f
+Mp354 x354 x353 vdd vdd pmos w=4u l=1u
+Mn354 x354 x353 0 0 nmos w=2u l=1u
+C354 x354 0 50f
+Mp355 x355 x354 vdd vdd pmos w=4u l=1u
+Mn355 x355 x354 0 0 nmos w=2u l=1u
+C355 x355 0 50f
+Mp356 x356 x355 vdd vdd pmos w=4u l=1u
+Mn356 x356 x355 0 0 nmos w=2u l=1u
+C356 x356 0 50f
+Mp357 x357 x356 vdd vdd pmos w=4u l=1u
+Mn357 x357 x356 0 0 nmos w=2u l=1u
+C357 x357 0 50f
+Mp358 x358 x357 vdd vdd pmos w=4u l=1u
+Mn358 x358 x357 0 0 nmos w=2u l=1u
+C358 x358 0 50f
+Mp359 x359 x358 vdd vdd pmos w=4u l=1u
+Mn359 x359 x358 0 0 nmos w=2u l=1u
+C359 x359 0 50f
+Mp360 x360 x359 vdd vdd pmos w=4u l=1u
+Mn360 x360 x359 0 0 nmos w=2u l=1u
+C360 x360 0 50f
+Mp361 x361 x360 vdd vdd pmos w=4u l=1u
+Mn361 x361 x360 0 0 nmos w=2u l=1u
+C361 x361 0 50f
+Mp362 x362 x361 vdd vdd pmos w=4u l=1u
+Mn362 x362 x361 0 0 nmos w=2u l=1u
+C362 x362 0 50f
+Mp363 x363 x362 vdd vdd pmos w=4u l=1u
+Mn363 x363 x362 0 0 nmos w=2u l=1u
+C363 x363 0 50f
+Mp364 x364 x363 vdd vdd pmos w=4u l=1u
+Mn364 x364 x363 0 0 nmos w=2u l=1u
+C364 x364 0 50f
+Mp365 x365 x364 vdd vdd pmos w=4u l=1u
+Mn365 x365 x364 0 0 nmos w=2u l=1u
+C365 x365 0 50f
+Mp366 x366 x365 vdd vdd pmos w=4u l=1u
+Mn366 x366 x365 0 0 nmos w=2u l=1u
+C366 x366 0 50f
+Mp367 x367 x366 vdd vdd pmos w=4u l=1u
+Mn367 x367 x366 0 0 nmos w=2u l=1u
+C367 x367 0 50f
+Mp368 x368 x367 vdd vdd pmos w=4u l=1u
+Mn368 x368 x367 0 0 nmos w=2u l=1u
+C368 x368 0 50f
+Mp369 x369 x368 vdd vdd pmos w=4u l=1u
+Mn369 x369 x368 0 0 nmos w=2u l=1u
+C369 x369 0 50f
+Mp370 x370 x369 vdd vdd pmos w=4u l=1u
+Mn370 x370 x369 0 0 nmos w=2u l=1u
+C370 x370 0 50f
+Mp371 x371 x370 vdd vdd pmos w=4u l=1u
+Mn371 x371 x370 0 0 nmos w=2u l=1u
+C371 x371 0 50f
+Mp372 x372 x371 vdd vdd pmos w=4u l=1u
+Mn372 x372 x371 0 0 nmos w=2u l=1u
+C372 x372 0 50f
+Mp373 x373 x372 vdd vdd pmos w=4u l=1u
+Mn373 x373 x372 0 0 nmos w=2u l=1u
+C373 x373 0 50f
+Mp374 x374 x373 vdd vdd pmos w=4u l=1u
+Mn374 x374 x373 0 0 nmos w=2u l=1u
+C374 x374 0 50f
+Mp375 x375 x374 vdd vdd pmos w=4u l=1u
+Mn375 x375 x374 0 0 nmos w=2u l=1u
+C375 x375 0 50f
+Mp376 x376 x375 vdd vdd pmos w=4u l=1u
+Mn376 x376 x375 0 0 nmos w=2u l=1u
+C376 x376 0 50f
+Mp377 x377 x376 vdd vdd pmos w=4u l=1u
+Mn377 x377 x376 0 0 nmos w=2u l=1u
+C377 x377 0 50f
+Mp378 x378 x377 vdd vdd pmos w=4u l=1u
+Mn378 x378 x377 0 0 nmos w=2u l=1u
+C378 x378 0 50f
+Mp379 x379 x378 vdd vdd pmos w=4u l=1u
+Mn379 x379 x378 0 0 nmos w=2u l=1u
+C379 x379 0 50f
+Mp380 x380 x379 vdd vdd pmos w=4u l=1u
+Mn380 x380 x379 0 0 nmos w=2u l=1u
+C380 x380 0 50f
+Mp381 x381 x380 vdd vdd pmos w=4u l=1u
+Mn381 x381 x380 0 0 nmos w=2u l=1u
+C381 x381 0 50f
+Mp382 x382 x381 vdd vdd pmos w=4u l=1u
+Mn382 x382 x381 0 0 nmos w=2u l=1u
+C382 x382 0 50f
+Mp383 x383 x382 vdd vdd pmos w=4u l=1u
+Mn383 x383 x382 0 0 nmos w=2u l=1u
+C383 x383 0 50f
+Mp384 x384 x383 vdd vdd pmos w=4u l=1u
+Mn384 x384 x383 0 0 nmos w=2u l=1u
+C384 x384 0 50f
+Mp385 x385 x384 vdd vdd pmos w=4u l=1u
+Mn385 x385 x384 0 0 nmos w=2u l=1u
+C385 x385 0 50f
+Mp386 x386 x385 vdd vdd pmos w=4u l=1u
+Mn386 x386 x385 0 0 nmos w=2u l=1u
+C386 x386 0 50f
+Mp387 x387 x386 vdd vdd pmos w=4u l=1u
+Mn387 x387 x386 0 0 nmos w=2u l=1u
+C387 x387 0 50f
+Mp388 x388 x387 vdd vdd pmos w=4u l=1u
+Mn388 x388 x387 0 0 nmos w=2u l=1u
+C388 x388 0 50f
+Mp389 x389 x388 vdd vdd pmos w=4u l=1u
+Mn389 x389 x388 0 0 nmos w=2u l=1u
+C389 x389 0 50f
+Mp390 x390 x389 vdd vdd pmos w=4u l=1u
+Mn390 x390 x389 0 0 nmos w=2u l=1u
+C390 x390 0 50f
+Mp391 x391 x390 vdd vdd pmos w=4u l=1u
+Mn391 x391 x390 0 0 nmos w=2u l=1u
+C391 x391 0 50f
+Mp392 x392 x391 vdd vdd pmos w=4u l=1u
+Mn392 x392 x391 0 0 nmos w=2u l=1u
+C392 x392 0 50f
+Mp393 x393 x392 vdd vdd pmos w=4u l=1u
+Mn393 x393 x392 0 0 nmos w=2u l=1u
+C393 x393 0 50f
+Mp394 x394 x393 vdd vdd pmos w=4u l=1u
+Mn394 x394 x393 0 0 nmos w=2u l=1u
+C394 x394 0 50f
+Mp395 x395 x394 vdd vdd pmos w=4u l=1u
+Mn395 x395 x394 0 0 nmos w=2u l=1u
+C395 x395 0 50f
+Mp396 x396 x395 vdd vdd pmos w=4u l=1u
+Mn396 x396 x395 0 0 nmos w=2u l=1u
+C396 x396 0 50f
+Mp397 x397 x396 vdd vdd pmos w=4u l=1u
+Mn397 x397 x396 0 0 nmos w=2u l=1u
+C397 x397 0 50f
+Mp398 x398 x397 vdd vdd pmos w=4u l=1u
+Mn398 x398 x397 0 0 nmos w=2u l=1u
+C398 x398 0 50f
+Mp399 x399 x398 vdd vdd pmos w=4u l=1u
+Mn399 x399 x398 0 0 nmos w=2u l=1u
+C399 x399 0 50f
+Mp400 x400 x399 vdd vdd pmos w=4u l=1u
+Mn400 x400 x399 0 0 nmos w=2u l=1u
+C400 x400 0 50f
+Mp401 x401 x400 vdd vdd pmos w=4u l=1u
+Mn401 x401 x400 0 0 nmos w=2u l=1u
+C401 x401 0 50f
+Mp402 x402 x401 vdd vdd pmos w=4u l=1u
+Mn402 x402 x401 0 0 nmos w=2u l=1u
+C402 x402 0 50f
+Mp403 x403 x402 vdd vdd pmos w=4u l=1u
+Mn403 x403 x402 0 0 nmos w=2u l=1u
+C403 x403 0 50f
+Mp404 x404 x403 vdd vdd pmos w=4u l=1u
+Mn404 x404 x403 0 0 nmos w=2u l=1u
+C404 x404 0 50f
+Mp405 x405 x404 vdd vdd pmos w=4u l=1u
+Mn405 x405 x404 0 0 nmos w=2u l=1u
+C405 x405 0 50f
+Mp406 x406 x405 vdd vdd pmos w=4u l=1u
+Mn406 x406 x405 0 0 nmos w=2u l=1u
+C406 x406 0 50f
+Mp407 x407 x406 vdd vdd pmos w=4u l=1u
+Mn407 x407 x406 0 0 nmos w=2u l=1u
+C407 x407 0 50f
+Mp408 x408 x407 vdd vdd pmos w=4u l=1u
+Mn408 x408 x407 0 0 nmos w=2u l=1u
+C408 x408 0 50f
+Mp409 x409 x408 vdd vdd pmos w=4u l=1u
+Mn409 x409 x408 0 0 nmos w=2u l=1u
+C409 x409 0 50f
+Mp410 x410 x409 vdd vdd pmos w=4u l=1u
+Mn410 x410 x409 0 0 nmos w=2u l=1u
+C410 x410 0 50f
+Mp411 x411 x410 vdd vdd pmos w=4u l=1u
+Mn411 x411 x410 0 0 nmos w=2u l=1u
+C411 x411 0 50f
+Mp412 x412 x411 vdd vdd pmos w=4u l=1u
+Mn412 x412 x411 0 0 nmos w=2u l=1u
+C412 x412 0 50f
+Mp413 x413 x412 vdd vdd pmos w=4u l=1u
+Mn413 x413 x412 0 0 nmos w=2u l=1u
+C413 x413 0 50f
+Mp414 x414 x413 vdd vdd pmos w=4u l=1u
+Mn414 x414 x413 0 0 nmos w=2u l=1u
+C414 x414 0 50f
+Mp415 x415 x414 vdd vdd pmos w=4u l=1u
+Mn415 x415 x414 0 0 nmos w=2u l=1u
+C415 x415 0 50f
+Mp416 x416 x415 vdd vdd pmos w=4u l=1u
+Mn416 x416 x415 0 0 nmos w=2u l=1u
+C416 x416 0 50f
+Mp417 x417 x416 vdd vdd pmos w=4u l=1u
+Mn417 x417 x416 0 0 nmos w=2u l=1u
+C417 x417 0 50f
+Mp418 x418 x417 vdd vdd pmos w=4u l=1u
+Mn418 x418 x417 0 0 nmos w=2u l=1u
+C418 x418 0 50f
+Mp419 x419 x418 vdd vdd pmos w=4u l=1u
+Mn419 x419 x418 0 0 nmos w=2u l=1u
+C419 x419 0 50f
+Mp420 x420 x419 vdd vdd pmos w=4u l=1u
+Mn420 x420 x419 0 0 nmos w=2u l=1u
+C420 x420 0 50f
+Mp421 x421 x420 vdd vdd pmos w=4u l=1u
+Mn421 x421 x420 0 0 nmos w=2u l=1u
+C421 x421 0 50f
+Mp422 x422 x421 vdd vdd pmos w=4u l=1u
+Mn422 x422 x421 0 0 nmos w=2u l=1u
+C422 x422 0 50f
+Mp423 x423 x422 vdd vdd pmos w=4u l=1u
+Mn423 x423 x422 0 0 nmos w=2u l=1u
+C423 x423 0 50f
+Mp424 x424 x423 vdd vdd pmos w=4u l=1u
+Mn424 x424 x423 0 0 nmos w=2u l=1u
+C424 x424 0 50f
+Mp425 x425 x424 vdd vdd pmos w=4u l=1u
+Mn425 x425 x424 0 0 nmos w=2u l=1u
+C425 x425 0 50f
+Mp426 x426 x425 vdd vdd pmos w=4u l=1u
+Mn426 x426 x425 0 0 nmos w=2u l=1u
+C426 x426 0 50f
+Mp427 x427 x426 vdd vdd pmos w=4u l=1u
+Mn427 x427 x426 0 0 nmos w=2u l=1u
+C427 x427 0 50f
+Mp428 x428 x427 vdd vdd pmos w=4u l=1u
+Mn428 x428 x427 0 0 nmos w=2u l=1u
+C428 x428 0 50f
+Mp429 x429 x428 vdd vdd pmos w=4u l=1u
+Mn429 x429 x428 0 0 nmos w=2u l=1u
+C429 x429 0 50f
+Mp430 x430 x429 vdd vdd pmos w=4u l=1u
+Mn430 x430 x429 0 0 nmos w=2u l=1u
+C430 x430 0 50f
+Mp431 x431 x430 vdd vdd pmos w=4u l=1u
+Mn431 x431 x430 0 0 nmos w=2u l=1u
+C431 x431 0 50f
+Mp432 x432 x431 vdd vdd pmos w=4u l=1u
+Mn432 x432 x431 0 0 nmos w=2u l=1u
+C432 x432 0 50f
+Mp433 x433 x432 vdd vdd pmos w=4u l=1u
+Mn433 x433 x432 0 0 nmos w=2u l=1u
+C433 x433 0 50f
+Mp434 x434 x433 vdd vdd pmos w=4u l=1u
+Mn434 x434 x433 0 0 nmos w=2u l=1u
+C434 x434 0 50f
+Mp435 x435 x434 vdd vdd pmos w=4u l=1u
+Mn435 x435 x434 0 0 nmos w=2u l=1u
+C435 x435 0 50f
+Mp436 x436 x435 vdd vdd pmos w=4u l=1u
+Mn436 x436 x435 0 0 nmos w=2u l=1u
+C436 x436 0 50f
+Mp437 x437 x436 vdd vdd pmos w=4u l=1u
+Mn437 x437 x436 0 0 nmos w=2u l=1u
+C437 x437 0 50f
+Mp438 x438 x437 vdd vdd pmos w=4u l=1u
+Mn438 x438 x437 0 0 nmos w=2u l=1u
+C438 x438 0 50f
+Mp439 x439 x438 vdd vdd pmos w=4u l=1u
+Mn439 x439 x438 0 0 nmos w=2u l=1u
+C439 x439 0 50f
+Mp440 x440 x439 vdd vdd pmos w=4u l=1u
+Mn440 x440 x439 0 0 nmos w=2u l=1u
+C440 x440 0 50f
+Mp441 x441 x440 vdd vdd pmos w=4u l=1u
+Mn441 x441 x440 0 0 nmos w=2u l=1u
+C441 x441 0 50f
+Mp442 x442 x441 vdd vdd pmos w=4u l=1u
+Mn442 x442 x441 0 0 nmos w=2u l=1u
+C442 x442 0 50f
+Mp443 x443 x442 vdd vdd pmos w=4u l=1u
+Mn443 x443 x442 0 0 nmos w=2u l=1u
+C443 x443 0 50f
+Mp444 x444 x443 vdd vdd pmos w=4u l=1u
+Mn444 x444 x443 0 0 nmos w=2u l=1u
+C444 x444 0 50f
+Mp445 x445 x444 vdd vdd pmos w=4u l=1u
+Mn445 x445 x444 0 0 nmos w=2u l=1u
+C445 x445 0 50f
+Mp446 x446 x445 vdd vdd pmos w=4u l=1u
+Mn446 x446 x445 0 0 nmos w=2u l=1u
+C446 x446 0 50f
+Mp447 x447 x446 vdd vdd pmos w=4u l=1u
+Mn447 x447 x446 0 0 nmos w=2u l=1u
+C447 x447 0 50f
+Mp448 x448 x447 vdd vdd pmos w=4u l=1u
+Mn448 x448 x447 0 0 nmos w=2u l=1u
+C448 x448 0 50f
+Mp449 x449 x448 vdd vdd pmos w=4u l=1u
+Mn449 x449 x448 0 0 nmos w=2u l=1u
+C449 x449 0 50f
+Mp450 x450 x449 vdd vdd pmos w=4u l=1u
+Mn450 x450 x449 0 0 nmos w=2u l=1u
+C450 x450 0 50f
+Mp451 x451 x450 vdd vdd pmos w=4u l=1u
+Mn451 x451 x450 0 0 nmos w=2u l=1u
+C451 x451 0 50f
+Mp452 x452 x451 vdd vdd pmos w=4u l=1u
+Mn452 x452 x451 0 0 nmos w=2u l=1u
+C452 x452 0 50f
+Mp453 x453 x452 vdd vdd pmos w=4u l=1u
+Mn453 x453 x452 0 0 nmos w=2u l=1u
+C453 x453 0 50f
+Mp454 x454 x453 vdd vdd pmos w=4u l=1u
+Mn454 x454 x453 0 0 nmos w=2u l=1u
+C454 x454 0 50f
+Mp455 x455 x454 vdd vdd pmos w=4u l=1u
+Mn455 x455 x454 0 0 nmos w=2u l=1u
+C455 x455 0 50f
+Mp456 x456 x455 vdd vdd pmos w=4u l=1u
+Mn456 x456 x455 0 0 nmos w=2u l=1u
+C456 x456 0 50f
+Mp457 x457 x456 vdd vdd pmos w=4u l=1u
+Mn457 x457 x456 0 0 nmos w=2u l=1u
+C457 x457 0 50f
+Mp458 x458 x457 vdd vdd pmos w=4u l=1u
+Mn458 x458 x457 0 0 nmos w=2u l=1u
+C458 x458 0 50f
+Mp459 x459 x458 vdd vdd pmos w=4u l=1u
+Mn459 x459 x458 0 0 nmos w=2u l=1u
+C459 x459 0 50f
+Mp460 x460 x459 vdd vdd pmos w=4u l=1u
+Mn460 x460 x459 0 0 nmos w=2u l=1u
+C460 x460 0 50f
+Mp461 x461 x460 vdd vdd pmos w=4u l=1u
+Mn461 x461 x460 0 0 nmos w=2u l=1u
+C461 x461 0 50f
+Mp462 x462 x461 vdd vdd pmos w=4u l=1u
+Mn462 x462 x461 0 0 nmos w=2u l=1u
+C462 x462 0 50f
+Mp463 x463 x462 vdd vdd pmos w=4u l=1u
+Mn463 x463 x462 0 0 nmos w=2u l=1u
+C463 x463 0 50f
+Mp464 x464 x463 vdd vdd pmos w=4u l=1u
+Mn464 x464 x463 0 0 nmos w=2u l=1u
+C464 x464 0 50f
+Mp465 x465 x464 vdd vdd pmos w=4u l=1u
+Mn465 x465 x464 0 0 nmos w=2u l=1u
+C465 x465 0 50f
+Mp466 x466 x465 vdd vdd pmos w=4u l=1u
+Mn466 x466 x465 0 0 nmos w=2u l=1u
+C466 x466 0 50f
+Mp467 x467 x466 vdd vdd pmos w=4u l=1u
+Mn467 x467 x466 0 0 nmos w=2u l=1u
+C467 x467 0 50f
+Mp468 x468 x467 vdd vdd pmos w=4u l=1u
+Mn468 x468 x467 0 0 nmos w=2u l=1u
+C468 x468 0 50f
+Mp469 x469 x468 vdd vdd pmos w=4u l=1u
+Mn469 x469 x468 0 0 nmos w=2u l=1u
+C469 x469 0 50f
+Mp470 x470 x469 vdd vdd pmos w=4u l=1u
+Mn470 x470 x469 0 0 nmos w=2u l=1u
+C470 x470 0 50f
+Mp471 x471 x470 vdd vdd pmos w=4u l=1u
+Mn471 x471 x470 0 0 nmos w=2u l=1u
+C471 x471 0 50f
+Mp472 x472 x471 vdd vdd pmos w=4u l=1u
+Mn472 x472 x471 0 0 nmos w=2u l=1u
+C472 x472 0 50f
+Mp473 x473 x472 vdd vdd pmos w=4u l=1u
+Mn473 x473 x472 0 0 nmos w=2u l=1u
+C473 x473 0 50f
+Mp474 x474 x473 vdd vdd pmos w=4u l=1u
+Mn474 x474 x473 0 0 nmos w=2u l=1u
+C474 x474 0 50f
+Mp475 x475 x474 vdd vdd pmos w=4u l=1u
+Mn475 x475 x474 0 0 nmos w=2u l=1u
+C475 x475 0 50f
+Mp476 x476 x475 vdd vdd pmos w=4u l=1u
+Mn476 x476 x475 0 0 nmos w=2u l=1u
+C476 x476 0 50f
+Mp477 x477 x476 vdd vdd pmos w=4u l=1u
+Mn477 x477 x476 0 0 nmos w=2u l=1u
+C477 x477 0 50f
+Mp478 x478 x477 vdd vdd pmos w=4u l=1u
+Mn478 x478 x477 0 0 nmos w=2u l=1u
+C478 x478 0 50f
+Mp479 x479 x478 vdd vdd pmos w=4u l=1u
+Mn479 x479 x478 0 0 nmos w=2u l=1u
+C479 x479 0 50f
+Mp480 x480 x479 vdd vdd pmos w=4u l=1u
+Mn480 x480 x479 0 0 nmos w=2u l=1u
+C480 x480 0 50f
+Mp481 x481 x480 vdd vdd pmos w=4u l=1u
+Mn481 x481 x480 0 0 nmos w=2u l=1u
+C481 x481 0 50f
+Mp482 x482 x481 vdd vdd pmos w=4u l=1u
+Mn482 x482 x481 0 0 nmos w=2u l=1u
+C482 x482 0 50f
+Mp483 x483 x482 vdd vdd pmos w=4u l=1u
+Mn483 x483 x482 0 0 nmos w=2u l=1u
+C483 x483 0 50f
+Mp484 x484 x483 vdd vdd pmos w=4u l=1u
+Mn484 x484 x483 0 0 nmos w=2u l=1u
+C484 x484 0 50f
+Mp485 x485 x484 vdd vdd pmos w=4u l=1u
+Mn485 x485 x484 0 0 nmos w=2u l=1u
+C485 x485 0 50f
+Mp486 x486 x485 vdd vdd pmos w=4u l=1u
+Mn486 x486 x485 0 0 nmos w=2u l=1u
+C486 x486 0 50f
+Mp487 x487 x486 vdd vdd pmos w=4u l=1u
+Mn487 x487 x486 0 0 nmos w=2u l=1u
+C487 x487 0 50f
+Mp488 x488 x487 vdd vdd pmos w=4u l=1u
+Mn488 x488 x487 0 0 nmos w=2u l=1u
+C488 x488 0 50f
+Mp489 x489 x488 vdd vdd pmos w=4u l=1u
+Mn489 x489 x488 0 0 nmos w=2u l=1u
+C489 x489 0 50f
+Mp490 x490 x489 vdd vdd pmos w=4u l=1u
+Mn490 x490 x489 0 0 nmos w=2u l=1u
+C490 x490 0 50f
+Mp491 x491 x490 vdd vdd pmos w=4u l=1u
+Mn491 x491 x490 0 0 nmos w=2u l=1u
+C491 x491 0 50f
+Mp492 x492 x491 vdd vdd pmos w=4u l=1u
+Mn492 x492 x491 0 0 nmos w=2u l=1u
+C492 x492 0 50f
+Mp493 x493 x492 vdd vdd pmos w=4u l=1u
+Mn493 x493 x492 0 0 nmos w=2u l=1u
+C493 x493 0 50f
+Mp494 x494 x493 vdd vdd pmos w=4u l=1u
+Mn494 x494 x493 0 0 nmos w=2u l=1u
+C494 x494 0 50f
+Mp495 x495 x494 vdd vdd pmos w=4u l=1u
+Mn495 x495 x494 0 0 nmos w=2u l=1u
+C495 x495 0 50f
+Mp496 x496 x495 vdd vdd pmos w=4u l=1u
+Mn496 x496 x495 0 0 nmos w=2u l=1u
+C496 x496 0 50f
+Mp497 x497 x496 vdd vdd pmos w=4u l=1u
+Mn497 x497 x496 0 0 nmos w=2u l=1u
+C497 x497 0 50f
+Mp498 x498 x497 vdd vdd pmos w=4u l=1u
+Mn498 x498 x497 0 0 nmos w=2u l=1u
+C498 x498 0 50f
+Mp499 x499 x498 vdd vdd pmos w=4u l=1u
+Mn499 x499 x498 0 0 nmos w=2u l=1u
+C499 x499 0 50f
+Mp500 x500 x499 vdd vdd pmos w=4u l=1u
+Mn500 x500 x499 0 0 nmos w=2u l=1u
+C500 x500 0 50f
+Mp501 x501 x500 vdd vdd pmos w=4u l=1u
+Mn501 x501 x500 0 0 nmos w=2u l=1u
+C501 x501 0 50f
+Mp502 x502 x501 vdd vdd pmos w=4u l=1u
+Mn502 x502 x501 0 0 nmos w=2u l=1u
+C502 x502 0 50f
+Mp503 x503 x502 vdd vdd pmos w=4u l=1u
+Mn503 x503 x502 0 0 nmos w=2u l=1u
+C503 x503 0 50f
+Mp504 x504 x503 vdd vdd pmos w=4u l=1u
+Mn504 x504 x503 0 0 nmos w=2u l=1u
+C504 x504 0 50f
+Mp505 x505 x504 vdd vdd pmos w=4u l=1u
+Mn505 x505 x504 0 0 nmos w=2u l=1u
+C505 x505 0 50f
+Mp506 x506 x505 vdd vdd pmos w=4u l=1u
+Mn506 x506 x505 0 0 nmos w=2u l=1u
+C506 x506 0 50f
+Mp507 x507 x506 vdd vdd pmos w=4u l=1u
+Mn507 x507 x506 0 0 nmos w=2u l=1u
+C507 x507 0 50f
+Mp508 x508 x507 vdd vdd pmos w=4u l=1u
+Mn508 x508 x507 0 0 nmos w=2u l=1u
+C508 x508 0 50f
+Mp509 x509 x508 vdd vdd pmos w=4u l=1u
+Mn509 x509 x508 0 0 nmos w=2u l=1u
+C509 x509 0 50f
+Mp510 x510 x509 vdd vdd pmos w=4u l=1u
+Mn510 x510 x509 0 0 nmos w=2u l=1u
+C510 x510 0 50f
+Mp511 x511 x510 vdd vdd pmos w=4u l=1u
+Mn511 x511 x510 0 0 nmos w=2u l=1u
+C511 x511 0 50f
+Mp512 x512 x511 vdd vdd pmos w=4u l=1u
+Mn512 x512 x511 0 0 nmos w=2u l=1u
+C512 x512 0 50f
+Mp513 x513 x512 vdd vdd pmos w=4u l=1u
+Mn513 x513 x512 0 0 nmos w=2u l=1u
+C513 x513 0 50f
+Mp514 x514 x513 vdd vdd pmos w=4u l=1u
+Mn514 x514 x513 0 0 nmos w=2u l=1u
+C514 x514 0 50f
+Mp515 x515 x514 vdd vdd pmos w=4u l=1u
+Mn515 x515 x514 0 0 nmos w=2u l=1u
+C515 x515 0 50f
+Mp516 x516 x515 vdd vdd pmos w=4u l=1u
+Mn516 x516 x515 0 0 nmos w=2u l=1u
+C516 x516 0 50f
+Mp517 x517 x516 vdd vdd pmos w=4u l=1u
+Mn517 x517 x516 0 0 nmos w=2u l=1u
+C517 x517 0 50f
+Mp518 x518 x517 vdd vdd pmos w=4u l=1u
+Mn518 x518 x517 0 0 nmos w=2u l=1u
+C518 x518 0 50f
+Mp519 x519 x518 vdd vdd pmos w=4u l=1u
+Mn519 x519 x518 0 0 nmos w=2u l=1u
+C519 x519 0 50f
+Mp520 x520 x519 vdd vdd pmos w=4u l=1u
+Mn520 x520 x519 0 0 nmos w=2u l=1u
+C520 x520 0 50f
+Mp521 x521 x520 vdd vdd pmos w=4u l=1u
+Mn521 x521 x520 0 0 nmos w=2u l=1u
+C521 x521 0 50f
+Mp522 x522 x521 vdd vdd pmos w=4u l=1u
+Mn522 x522 x521 0 0 nmos w=2u l=1u
+C522 x522 0 50f
+Mp523 x523 x522 vdd vdd pmos w=4u l=1u
+Mn523 x523 x522 0 0 nmos w=2u l=1u
+C523 x523 0 50f
+Mp524 x524 x523 vdd vdd pmos w=4u l=1u
+Mn524 x524 x523 0 0 nmos w=2u l=1u
+C524 x524 0 50f
+Mp525 x525 x524 vdd vdd pmos w=4u l=1u
+Mn525 x525 x524 0 0 nmos w=2u l=1u
+C525 x525 0 50f
+Mp526 x526 x525 vdd vdd pmos w=4u l=1u
+Mn526 x526 x525 0 0 nmos w=2u l=1u
+C526 x526 0 50f
+Mp527 x527 x526 vdd vdd pmos w=4u l=1u
+Mn527 x527 x526 0 0 nmos w=2u l=1u
+C527 x527 0 50f
+Mp528 x528 x527 vdd vdd pmos w=4u l=1u
+Mn528 x528 x527 0 0 nmos w=2u l=1u
+C528 x528 0 50f
+Mp529 x529 x528 vdd vdd pmos w=4u l=1u
+Mn529 x529 x528 0 0 nmos w=2u l=1u
+C529 x529 0 50f
+Mp530 x530 x529 vdd vdd pmos w=4u l=1u
+Mn530 x530 x529 0 0 nmos w=2u l=1u
+C530 x530 0 50f
+Mp531 x531 x530 vdd vdd pmos w=4u l=1u
+Mn531 x531 x530 0 0 nmos w=2u l=1u
+C531 x531 0 50f
+Mp532 x532 x531 vdd vdd pmos w=4u l=1u
+Mn532 x532 x531 0 0 nmos w=2u l=1u
+C532 x532 0 50f
+Mp533 x533 x532 vdd vdd pmos w=4u l=1u
+Mn533 x533 x532 0 0 nmos w=2u l=1u
+C533 x533 0 50f
+Mp534 x534 x533 vdd vdd pmos w=4u l=1u
+Mn534 x534 x533 0 0 nmos w=2u l=1u
+C534 x534 0 50f
+Mp535 x535 x534 vdd vdd pmos w=4u l=1u
+Mn535 x535 x534 0 0 nmos w=2u l=1u
+C535 x535 0 50f
+Mp536 x536 x535 vdd vdd pmos w=4u l=1u
+Mn536 x536 x535 0 0 nmos w=2u l=1u
+C536 x536 0 50f
+Mp537 x537 x536 vdd vdd pmos w=4u l=1u
+Mn537 x537 x536 0 0 nmos w=2u l=1u
+C537 x537 0 50f
+Mp538 x538 x537 vdd vdd pmos w=4u l=1u
+Mn538 x538 x537 0 0 nmos w=2u l=1u
+C538 x538 0 50f
+Mp539 x539 x538 vdd vdd pmos w=4u l=1u
+Mn539 x539 x538 0 0 nmos w=2u l=1u
+C539 x539 0 50f
+Mp540 x540 x539 vdd vdd pmos w=4u l=1u
+Mn540 x540 x539 0 0 nmos w=2u l=1u
+C540 x540 0 50f
+Mp541 x541 x540 vdd vdd pmos w=4u l=1u
+Mn541 x541 x540 0 0 nmos w=2u l=1u
+C541 x541 0 50f
+Mp542 x542 x541 vdd vdd pmos w=4u l=1u
+Mn542 x542 x541 0 0 nmos w=2u l=1u
+C542 x542 0 50f
+Mp543 x543 x542 vdd vdd pmos w=4u l=1u
+Mn543 x543 x542 0 0 nmos w=2u l=1u
+C543 x543 0 50f
+Mp544 x544 x543 vdd vdd pmos w=4u l=1u
+Mn544 x544 x543 0 0 nmos w=2u l=1u
+C544 x544 0 50f
+Mp545 x545 x544 vdd vdd pmos w=4u l=1u
+Mn545 x545 x544 0 0 nmos w=2u l=1u
+C545 x545 0 50f
+Mp546 x546 x545 vdd vdd pmos w=4u l=1u
+Mn546 x546 x545 0 0 nmos w=2u l=1u
+C546 x546 0 50f
+Mp547 x547 x546 vdd vdd pmos w=4u l=1u
+Mn547 x547 x546 0 0 nmos w=2u l=1u
+C547 x547 0 50f
+Mp548 x548 x547 vdd vdd pmos w=4u l=1u
+Mn548 x548 x547 0 0 nmos w=2u l=1u
+C548 x548 0 50f
+Mp549 x549 x548 vdd vdd pmos w=4u l=1u
+Mn549 x549 x548 0 0 nmos w=2u l=1u
+C549 x549 0 50f
+Mp550 x550 x549 vdd vdd pmos w=4u l=1u
+Mn550 x550 x549 0 0 nmos w=2u l=1u
+C550 x550 0 50f
+Mp551 x551 x550 vdd vdd pmos w=4u l=1u
+Mn551 x551 x550 0 0 nmos w=2u l=1u
+C551 x551 0 50f
+Mp552 x552 x551 vdd vdd pmos w=4u l=1u
+Mn552 x552 x551 0 0 nmos w=2u l=1u
+C552 x552 0 50f
+Mp553 x553 x552 vdd vdd pmos w=4u l=1u
+Mn553 x553 x552 0 0 nmos w=2u l=1u
+C553 x553 0 50f
+Mp554 x554 x553 vdd vdd pmos w=4u l=1u
+Mn554 x554 x553 0 0 nmos w=2u l=1u
+C554 x554 0 50f
+Mp555 x555 x554 vdd vdd pmos w=4u l=1u
+Mn555 x555 x554 0 0 nmos w=2u l=1u
+C555 x555 0 50f
+Mp556 x556 x555 vdd vdd pmos w=4u l=1u
+Mn556 x556 x555 0 0 nmos w=2u l=1u
+C556 x556 0 50f
+Mp557 x557 x556 vdd vdd pmos w=4u l=1u
+Mn557 x557 x556 0 0 nmos w=2u l=1u
+C557 x557 0 50f
+Mp558 x558 x557 vdd vdd pmos w=4u l=1u
+Mn558 x558 x557 0 0 nmos w=2u l=1u
+C558 x558 0 50f
+Mp559 x559 x558 vdd vdd pmos w=4u l=1u
+Mn559 x559 x558 0 0 nmos w=2u l=1u
+C559 x559 0 50f
+Mp560 x560 x559 vdd vdd pmos w=4u l=1u
+Mn560 x560 x559 0 0 nmos w=2u l=1u
+C560 x560 0 50f
+Mp561 x561 x560 vdd vdd pmos w=4u l=1u
+Mn561 x561 x560 0 0 nmos w=2u l=1u
+C561 x561 0 50f
+Mp562 x562 x561 vdd vdd pmos w=4u l=1u
+Mn562 x562 x561 0 0 nmos w=2u l=1u
+C562 x562 0 50f
+Mp563 x563 x562 vdd vdd pmos w=4u l=1u
+Mn563 x563 x562 0 0 nmos w=2u l=1u
+C563 x563 0 50f
+Mp564 x564 x563 vdd vdd pmos w=4u l=1u
+Mn564 x564 x563 0 0 nmos w=2u l=1u
+C564 x564 0 50f
+Mp565 x565 x564 vdd vdd pmos w=4u l=1u
+Mn565 x565 x564 0 0 nmos w=2u l=1u
+C565 x565 0 50f
+Mp566 x566 x565 vdd vdd pmos w=4u l=1u
+Mn566 x566 x565 0 0 nmos w=2u l=1u
+C566 x566 0 50f
+Mp567 x567 x566 vdd vdd pmos w=4u l=1u
+Mn567 x567 x566 0 0 nmos w=2u l=1u
+C567 x567 0 50f
+Mp568 x568 x567 vdd vdd pmos w=4u l=1u
+Mn568 x568 x567 0 0 nmos w=2u l=1u
+C568 x568 0 50f
+Mp569 x569 x568 vdd vdd pmos w=4u l=1u
+Mn569 x569 x568 0 0 nmos w=2u l=1u
+C569 x569 0 50f
+Mp570 x570 x569 vdd vdd pmos w=4u l=1u
+Mn570 x570 x569 0 0 nmos w=2u l=1u
+C570 x570 0 50f
+Mp571 x571 x570 vdd vdd pmos w=4u l=1u
+Mn571 x571 x570 0 0 nmos w=2u l=1u
+C571 x571 0 50f
+Mp572 x572 x571 vdd vdd pmos w=4u l=1u
+Mn572 x572 x571 0 0 nmos w=2u l=1u
+C572 x572 0 50f
+Mp573 x573 x572 vdd vdd pmos w=4u l=1u
+Mn573 x573 x572 0 0 nmos w=2u l=1u
+C573 x573 0 50f
+Mp574 x574 x573 vdd vdd pmos w=4u l=1u
+Mn574 x574 x573 0 0 nmos w=2u l=1u
+C574 x574 0 50f
+Mp575 x575 x574 vdd vdd pmos w=4u l=1u
+Mn575 x575 x574 0 0 nmos w=2u l=1u
+C575 x575 0 50f
+Mp576 x576 x575 vdd vdd pmos w=4u l=1u
+Mn576 x576 x575 0 0 nmos w=2u l=1u
+C576 x576 0 50f
+Mp577 x577 x576 vdd vdd pmos w=4u l=1u
+Mn577 x577 x576 0 0 nmos w=2u l=1u
+C577 x577 0 50f
+Mp578 x578 x577 vdd vdd pmos w=4u l=1u
+Mn578 x578 x577 0 0 nmos w=2u l=1u
+C578 x578 0 50f
+Mp579 x579 x578 vdd vdd pmos w=4u l=1u
+Mn579 x579 x578 0 0 nmos w=2u l=1u
+C579 x579 0 50f
+Mp580 x580 x579 vdd vdd pmos w=4u l=1u
+Mn580 x580 x579 0 0 nmos w=2u l=1u
+C580 x580 0 50f
+Mp581 x581 x580 vdd vdd pmos w=4u l=1u
+Mn581 x581 x580 0 0 nmos w=2u l=1u
+C581 x581 0 50f
+Mp582 x582 x581 vdd vdd pmos w=4u l=1u
+Mn582 x582 x581 0 0 nmos w=2u l=1u
+C582 x582 0 50f
+Mp583 x583 x582 vdd vdd pmos w=4u l=1u
+Mn583 x583 x582 0 0 nmos w=2u l=1u
+C583 x583 0 50f
+Mp584 x584 x583 vdd vdd pmos w=4u l=1u
+Mn584 x584 x583 0 0 nmos w=2u l=1u
+C584 x584 0 50f
+Mp585 x585 x584 vdd vdd pmos w=4u l=1u
+Mn585 x585 x584 0 0 nmos w=2u l=1u
+C585 x585 0 50f
+Mp586 x586 x585 vdd vdd pmos w=4u l=1u
+Mn586 x586 x585 0 0 nmos w=2u l=1u
+C586 x586 0 50f
+Mp587 x587 x586 vdd vdd pmos w=4u l=1u
+Mn587 x587 x586 0 0 nmos w=2u l=1u
+C587 x587 0 50f
+Mp588 x588 x587 vdd vdd pmos w=4u l=1u
+Mn588 x588 x587 0 0 nmos w=2u l=1u
+C588 x588 0 50f
+Mp589 x589 x588 vdd vdd pmos w=4u l=1u
+Mn589 x589 x588 0 0 nmos w=2u l=1u
+C589 x589 0 50f
+Mp590 x590 x589 vdd vdd pmos w=4u l=1u
+Mn590 x590 x589 0 0 nmos w=2u l=1u
+C590 x590 0 50f
+Mp591 x591 x590 vdd vdd pmos w=4u l=1u
+Mn591 x591 x590 0 0 nmos w=2u l=1u
+C591 x591 0 50f
+Mp592 x592 x591 vdd vdd pmos w=4u l=1u
+Mn592 x592 x591 0 0 nmos w=2u l=1u
+C592 x592 0 50f
+Mp593 x593 x592 vdd vdd pmos w=4u l=1u
+Mn593 x593 x592 0 0 nmos w=2u l=1u
+C593 x593 0 50f
+Mp594 x594 x593 vdd vdd pmos w=4u l=1u
+Mn594 x594 x593 0 0 nmos w=2u l=1u
+C594 x594 0 50f
+Mp595 x595 x594 vdd vdd pmos w=4u l=1u
+Mn595 x595 x594 0 0 nmos w=2u l=1u
+C595 x595 0 50f
+Mp596 x596 x595 vdd vdd pmos w=4u l=1u
+Mn596 x596 x595 0 0 nmos w=2u l=1u
+C596 x596 0 50f
+Mp597 x597 x596 vdd vdd pmos w=4u l=1u
+Mn597 x597 x596 0 0 nmos w=2u l=1u
+C597 x597 0 50f
+Mp598 x598 x597 vdd vdd pmos w=4u l=1u
+Mn598 x598 x597 0 0 nmos w=2u l=1u
+C598 x598 0 50f
+Mp599 x599 x598 vdd vdd pmos w=4u l=1u
+Mn599 x599 x598 0 0 nmos w=2u l=1u
+C599 x599 0 50f
+Mp600 x600 x599 vdd vdd pmos w=4u l=1u
+Mn600 x600 x599 0 0 nmos w=2u l=1u
+C600 x600 0 50f
+Mp601 x601 x600 vdd vdd pmos w=4u l=1u
+Mn601 x601 x600 0 0 nmos w=2u l=1u
+C601 x601 0 50f
+Mp602 x602 x601 vdd vdd pmos w=4u l=1u
+Mn602 x602 x601 0 0 nmos w=2u l=1u
+C602 x602 0 50f
+Mp603 x603 x602 vdd vdd pmos w=4u l=1u
+Mn603 x603 x602 0 0 nmos w=2u l=1u
+C603 x603 0 50f
+Mp604 x604 x603 vdd vdd pmos w=4u l=1u
+Mn604 x604 x603 0 0 nmos w=2u l=1u
+C604 x604 0 50f
+Mp605 x605 x604 vdd vdd pmos w=4u l=1u
+Mn605 x605 x604 0 0 nmos w=2u l=1u
+C605 x605 0 50f
+Mp606 x606 x605 vdd vdd pmos w=4u l=1u
+Mn606 x606 x605 0 0 nmos w=2u l=1u
+C606 x606 0 50f
+Mp607 x607 x606 vdd vdd pmos w=4u l=1u
+Mn607 x607 x606 0 0 nmos w=2u l=1u
+C607 x607 0 50f
+Mp608 x608 x607 vdd vdd pmos w=4u l=1u
+Mn608 x608 x607 0 0 nmos w=2u l=1u
+C608 x608 0 50f
+Mp609 x609 x608 vdd vdd pmos w=4u l=1u
+Mn609 x609 x608 0 0 nmos w=2u l=1u
+C609 x609 0 50f
+Mp610 x610 x609 vdd vdd pmos w=4u l=1u
+Mn610 x610 x609 0 0 nmos w=2u l=1u
+C610 x610 0 50f
+Mp611 x611 x610 vdd vdd pmos w=4u l=1u
+Mn611 x611 x610 0 0 nmos w=2u l=1u
+C611 x611 0 50f
+Mp612 x612 x611 vdd vdd pmos w=4u l=1u
+Mn612 x612 x611 0 0 nmos w=2u l=1u
+C612 x612 0 50f
+Mp613 x613 x612 vdd vdd pmos w=4u l=1u
+Mn613 x613 x612 0 0 nmos w=2u l=1u
+C613 x613 0 50f
+Mp614 x614 x613 vdd vdd pmos w=4u l=1u
+Mn614 x614 x613 0 0 nmos w=2u l=1u
+C614 x614 0 50f
+Mp615 x615 x614 vdd vdd pmos w=4u l=1u
+Mn615 x615 x614 0 0 nmos w=2u l=1u
+C615 x615 0 50f
+Mp616 x616 x615 vdd vdd pmos w=4u l=1u
+Mn616 x616 x615 0 0 nmos w=2u l=1u
+C616 x616 0 50f
+Mp617 x617 x616 vdd vdd pmos w=4u l=1u
+Mn617 x617 x616 0 0 nmos w=2u l=1u
+C617 x617 0 50f
+Mp618 x618 x617 vdd vdd pmos w=4u l=1u
+Mn618 x618 x617 0 0 nmos w=2u l=1u
+C618 x618 0 50f
+Mp619 x619 x618 vdd vdd pmos w=4u l=1u
+Mn619 x619 x618 0 0 nmos w=2u l=1u
+C619 x619 0 50f
+Mp620 x620 x619 vdd vdd pmos w=4u l=1u
+Mn620 x620 x619 0 0 nmos w=2u l=1u
+C620 x620 0 50f
+Mp621 x621 x620 vdd vdd pmos w=4u l=1u
+Mn621 x621 x620 0 0 nmos w=2u l=1u
+C621 x621 0 50f
+Mp622 x622 x621 vdd vdd pmos w=4u l=1u
+Mn622 x622 x621 0 0 nmos w=2u l=1u
+C622 x622 0 50f
+Mp623 x623 x622 vdd vdd pmos w=4u l=1u
+Mn623 x623 x622 0 0 nmos w=2u l=1u
+C623 x623 0 50f
+Mp624 x624 x623 vdd vdd pmos w=4u l=1u
+Mn624 x624 x623 0 0 nmos w=2u l=1u
+C624 x624 0 50f
+Mp625 x625 x624 vdd vdd pmos w=4u l=1u
+Mn625 x625 x624 0 0 nmos w=2u l=1u
+C625 x625 0 50f
+Mp626 x626 x625 vdd vdd pmos w=4u l=1u
+Mn626 x626 x625 0 0 nmos w=2u l=1u
+C626 x626 0 50f
+Mp627 x627 x626 vdd vdd pmos w=4u l=1u
+Mn627 x627 x626 0 0 nmos w=2u l=1u
+C627 x627 0 50f
+Mp628 x628 x627 vdd vdd pmos w=4u l=1u
+Mn628 x628 x627 0 0 nmos w=2u l=1u
+C628 x628 0 50f
+Mp629 x629 x628 vdd vdd pmos w=4u l=1u
+Mn629 x629 x628 0 0 nmos w=2u l=1u
+C629 x629 0 50f
+Mp630 x630 x629 vdd vdd pmos w=4u l=1u
+Mn630 x630 x629 0 0 nmos w=2u l=1u
+C630 x630 0 50f
+Mp631 x631 x630 vdd vdd pmos w=4u l=1u
+Mn631 x631 x630 0 0 nmos w=2u l=1u
+C631 x631 0 50f
+Mp632 x632 x631 vdd vdd pmos w=4u l=1u
+Mn632 x632 x631 0 0 nmos w=2u l=1u
+C632 x632 0 50f
+Mp633 x633 x632 vdd vdd pmos w=4u l=1u
+Mn633 x633 x632 0 0 nmos w=2u l=1u
+C633 x633 0 50f
+Mp634 x634 x633 vdd vdd pmos w=4u l=1u
+Mn634 x634 x633 0 0 nmos w=2u l=1u
+C634 x634 0 50f
+Mp635 x635 x634 vdd vdd pmos w=4u l=1u
+Mn635 x635 x634 0 0 nmos w=2u l=1u
+C635 x635 0 50f
+Mp636 x636 x635 vdd vdd pmos w=4u l=1u
+Mn636 x636 x635 0 0 nmos w=2u l=1u
+C636 x636 0 50f
+Mp637 x637 x636 vdd vdd pmos w=4u l=1u
+Mn637 x637 x636 0 0 nmos w=2u l=1u
+C637 x637 0 50f
+Mp638 x638 x637 vdd vdd pmos w=4u l=1u
+Mn638 x638 x637 0 0 nmos w=2u l=1u
+C638 x638 0 50f
+Mp639 x639 x638 vdd vdd pmos w=4u l=1u
+Mn639 x639 x638 0 0 nmos w=2u l=1u
+C639 x639 0 50f
+Mp640 x640 x639 vdd vdd pmos w=4u l=1u
+Mn640 x640 x639 0 0 nmos w=2u l=1u
+C640 x640 0 50f
+Mp641 x641 x640 vdd vdd pmos w=4u l=1u
+Mn641 x641 x640 0 0 nmos w=2u l=1u
+C641 x641 0 50f
+Mp642 x642 x641 vdd vdd pmos w=4u l=1u
+Mn642 x642 x641 0 0 nmos w=2u l=1u
+C642 x642 0 50f
+Mp643 x643 x642 vdd vdd pmos w=4u l=1u
+Mn643 x643 x642 0 0 nmos w=2u l=1u
+C643 x643 0 50f
+Mp644 x644 x643 vdd vdd pmos w=4u l=1u
+Mn644 x644 x643 0 0 nmos w=2u l=1u
+C644 x644 0 50f
+Mp645 x645 x644 vdd vdd pmos w=4u l=1u
+Mn645 x645 x644 0 0 nmos w=2u l=1u
+C645 x645 0 50f
+Mp646 x646 x645 vdd vdd pmos w=4u l=1u
+Mn646 x646 x645 0 0 nmos w=2u l=1u
+C646 x646 0 50f
+Mp647 x647 x646 vdd vdd pmos w=4u l=1u
+Mn647 x647 x646 0 0 nmos w=2u l=1u
+C647 x647 0 50f
+Mp648 x648 x647 vdd vdd pmos w=4u l=1u
+Mn648 x648 x647 0 0 nmos w=2u l=1u
+C648 x648 0 50f
+Mp649 x649 x648 vdd vdd pmos w=4u l=1u
+Mn649 x649 x648 0 0 nmos w=2u l=1u
+C649 x649 0 50f
+Mp650 x650 x649 vdd vdd pmos w=4u l=1u
+Mn650 x650 x649 0 0 nmos w=2u l=1u
+C650 x650 0 50f
+Mp651 x651 x650 vdd vdd pmos w=4u l=1u
+Mn651 x651 x650 0 0 nmos w=2u l=1u
+C651 x651 0 50f
+Mp652 x652 x651 vdd vdd pmos w=4u l=1u
+Mn652 x652 x651 0 0 nmos w=2u l=1u
+C652 x652 0 50f
+Mp653 x653 x652 vdd vdd pmos w=4u l=1u
+Mn653 x653 x652 0 0 nmos w=2u l=1u
+C653 x653 0 50f
+Mp654 x654 x653 vdd vdd pmos w=4u l=1u
+Mn654 x654 x653 0 0 nmos w=2u l=1u
+C654 x654 0 50f
+Mp655 x655 x654 vdd vdd pmos w=4u l=1u
+Mn655 x655 x654 0 0 nmos w=2u l=1u
+C655 x655 0 50f
+Mp656 x656 x655 vdd vdd pmos w=4u l=1u
+Mn656 x656 x655 0 0 nmos w=2u l=1u
+C656 x656 0 50f
+Mp657 x657 x656 vdd vdd pmos w=4u l=1u
+Mn657 x657 x656 0 0 nmos w=2u l=1u
+C657 x657 0 50f
+Mp658 x658 x657 vdd vdd pmos w=4u l=1u
+Mn658 x658 x657 0 0 nmos w=2u l=1u
+C658 x658 0 50f
+Mp659 x659 x658 vdd vdd pmos w=4u l=1u
+Mn659 x659 x658 0 0 nmos w=2u l=1u
+C659 x659 0 50f
+Mp660 x660 x659 vdd vdd pmos w=4u l=1u
+Mn660 x660 x659 0 0 nmos w=2u l=1u
+C660 x660 0 50f
+Mp661 x661 x660 vdd vdd pmos w=4u l=1u
+Mn661 x661 x660 0 0 nmos w=2u l=1u
+C661 x661 0 50f
+Mp662 x662 x661 vdd vdd pmos w=4u l=1u
+Mn662 x662 x661 0 0 nmos w=2u l=1u
+C662 x662 0 50f
+Mp663 x663 x662 vdd vdd pmos w=4u l=1u
+Mn663 x663 x662 0 0 nmos w=2u l=1u
+C663 x663 0 50f
+Mp664 x664 x663 vdd vdd pmos w=4u l=1u
+Mn664 x664 x663 0 0 nmos w=2u l=1u
+C664 x664 0 50f
+Mp665 x665 x664 vdd vdd pmos w=4u l=1u
+Mn665 x665 x664 0 0 nmos w=2u l=1u
+C665 x665 0 50f
+Mp666 x666 x665 vdd vdd pmos w=4u l=1u
+Mn666 x666 x665 0 0 nmos w=2u l=1u
+C666 x666 0 50f
+Mp667 x667 x666 vdd vdd pmos w=4u l=1u
+Mn667 x667 x666 0 0 nmos w=2u l=1u
+C667 x667 0 50f
+Mp668 x668 x667 vdd vdd pmos w=4u l=1u
+Mn668 x668 x667 0 0 nmos w=2u l=1u
+C668 x668 0 50f
+Mp669 x669 x668 vdd vdd pmos w=4u l=1u
+Mn669 x669 x668 0 0 nmos w=2u l=1u
+C669 x669 0 50f
+Mp670 x670 x669 vdd vdd pmos w=4u l=1u
+Mn670 x670 x669 0 0 nmos w=2u l=1u
+C670 x670 0 50f
+Mp671 x671 x670 vdd vdd pmos w=4u l=1u
+Mn671 x671 x670 0 0 nmos w=2u l=1u
+C671 x671 0 50f
+Mp672 x672 x671 vdd vdd pmos w=4u l=1u
+Mn672 x672 x671 0 0 nmos w=2u l=1u
+C672 x672 0 50f
+Mp673 x673 x672 vdd vdd pmos w=4u l=1u
+Mn673 x673 x672 0 0 nmos w=2u l=1u
+C673 x673 0 50f
+Mp674 x674 x673 vdd vdd pmos w=4u l=1u
+Mn674 x674 x673 0 0 nmos w=2u l=1u
+C674 x674 0 50f
+Mp675 x675 x674 vdd vdd pmos w=4u l=1u
+Mn675 x675 x674 0 0 nmos w=2u l=1u
+C675 x675 0 50f
+Mp676 x676 x675 vdd vdd pmos w=4u l=1u
+Mn676 x676 x675 0 0 nmos w=2u l=1u
+C676 x676 0 50f
+Mp677 x677 x676 vdd vdd pmos w=4u l=1u
+Mn677 x677 x676 0 0 nmos w=2u l=1u
+C677 x677 0 50f
+Mp678 x678 x677 vdd vdd pmos w=4u l=1u
+Mn678 x678 x677 0 0 nmos w=2u l=1u
+C678 x678 0 50f
+Mp679 x679 x678 vdd vdd pmos w=4u l=1u
+Mn679 x679 x678 0 0 nmos w=2u l=1u
+C679 x679 0 50f
+Mp680 x680 x679 vdd vdd pmos w=4u l=1u
+Mn680 x680 x679 0 0 nmos w=2u l=1u
+C680 x680 0 50f
+Mp681 x681 x680 vdd vdd pmos w=4u l=1u
+Mn681 x681 x680 0 0 nmos w=2u l=1u
+C681 x681 0 50f
+Mp682 x682 x681 vdd vdd pmos w=4u l=1u
+Mn682 x682 x681 0 0 nmos w=2u l=1u
+C682 x682 0 50f
+Mp683 x683 x682 vdd vdd pmos w=4u l=1u
+Mn683 x683 x682 0 0 nmos w=2u l=1u
+C683 x683 0 50f
+Mp684 x684 x683 vdd vdd pmos w=4u l=1u
+Mn684 x684 x683 0 0 nmos w=2u l=1u
+C684 x684 0 50f
+Mp685 x685 x684 vdd vdd pmos w=4u l=1u
+Mn685 x685 x684 0 0 nmos w=2u l=1u
+C685 x685 0 50f
+Mp686 x686 x685 vdd vdd pmos w=4u l=1u
+Mn686 x686 x685 0 0 nmos w=2u l=1u
+C686 x686 0 50f
+Mp687 x687 x686 vdd vdd pmos w=4u l=1u
+Mn687 x687 x686 0 0 nmos w=2u l=1u
+C687 x687 0 50f
+Mp688 x688 x687 vdd vdd pmos w=4u l=1u
+Mn688 x688 x687 0 0 nmos w=2u l=1u
+C688 x688 0 50f
+Mp689 x689 x688 vdd vdd pmos w=4u l=1u
+Mn689 x689 x688 0 0 nmos w=2u l=1u
+C689 x689 0 50f
+Mp690 x690 x689 vdd vdd pmos w=4u l=1u
+Mn690 x690 x689 0 0 nmos w=2u l=1u
+C690 x690 0 50f
+Mp691 x691 x690 vdd vdd pmos w=4u l=1u
+Mn691 x691 x690 0 0 nmos w=2u l=1u
+C691 x691 0 50f
+Mp692 x692 x691 vdd vdd pmos w=4u l=1u
+Mn692 x692 x691 0 0 nmos w=2u l=1u
+C692 x692 0 50f
+Mp693 x693 x692 vdd vdd pmos w=4u l=1u
+Mn693 x693 x692 0 0 nmos w=2u l=1u
+C693 x693 0 50f
+Mp694 x694 x693 vdd vdd pmos w=4u l=1u
+Mn694 x694 x693 0 0 nmos w=2u l=1u
+C694 x694 0 50f
+Mp695 x695 x694 vdd vdd pmos w=4u l=1u
+Mn695 x695 x694 0 0 nmos w=2u l=1u
+C695 x695 0 50f
+Mp696 x696 x695 vdd vdd pmos w=4u l=1u
+Mn696 x696 x695 0 0 nmos w=2u l=1u
+C696 x696 0 50f
+Mp697 x697 x696 vdd vdd pmos w=4u l=1u
+Mn697 x697 x696 0 0 nmos w=2u l=1u
+C697 x697 0 50f
+Mp698 x698 x697 vdd vdd pmos w=4u l=1u
+Mn698 x698 x697 0 0 nmos w=2u l=1u
+C698 x698 0 50f
+Mp699 x699 x698 vdd vdd pmos w=4u l=1u
+Mn699 x699 x698 0 0 nmos w=2u l=1u
+C699 x699 0 50f
+Mp700 x700 x699 vdd vdd pmos w=4u l=1u
+Mn700 x700 x699 0 0 nmos w=2u l=1u
+C700 x700 0 50f
+Mp701 x701 x700 vdd vdd pmos w=4u l=1u
+Mn701 x701 x700 0 0 nmos w=2u l=1u
+C701 x701 0 50f
+Mp702 x702 x701 vdd vdd pmos w=4u l=1u
+Mn702 x702 x701 0 0 nmos w=2u l=1u
+C702 x702 0 50f
+Mp703 x703 x702 vdd vdd pmos w=4u l=1u
+Mn703 x703 x702 0 0 nmos w=2u l=1u
+C703 x703 0 50f
+Mp704 x704 x703 vdd vdd pmos w=4u l=1u
+Mn704 x704 x703 0 0 nmos w=2u l=1u
+C704 x704 0 50f
+Mp705 x705 x704 vdd vdd pmos w=4u l=1u
+Mn705 x705 x704 0 0 nmos w=2u l=1u
+C705 x705 0 50f
+Mp706 x706 x705 vdd vdd pmos w=4u l=1u
+Mn706 x706 x705 0 0 nmos w=2u l=1u
+C706 x706 0 50f
+Mp707 x707 x706 vdd vdd pmos w=4u l=1u
+Mn707 x707 x706 0 0 nmos w=2u l=1u
+C707 x707 0 50f
+Mp708 x708 x707 vdd vdd pmos w=4u l=1u
+Mn708 x708 x707 0 0 nmos w=2u l=1u
+C708 x708 0 50f
+Mp709 x709 x708 vdd vdd pmos w=4u l=1u
+Mn709 x709 x708 0 0 nmos w=2u l=1u
+C709 x709 0 50f
+Mp710 x710 x709 vdd vdd pmos w=4u l=1u
+Mn710 x710 x709 0 0 nmos w=2u l=1u
+C710 x710 0 50f
+Mp711 x711 x710 vdd vdd pmos w=4u l=1u
+Mn711 x711 x710 0 0 nmos w=2u l=1u
+C711 x711 0 50f
+Mp712 x712 x711 vdd vdd pmos w=4u l=1u
+Mn712 x712 x711 0 0 nmos w=2u l=1u
+C712 x712 0 50f
+Mp713 x713 x712 vdd vdd pmos w=4u l=1u
+Mn713 x713 x712 0 0 nmos w=2u l=1u
+C713 x713 0 50f
+Mp714 x714 x713 vdd vdd pmos w=4u l=1u
+Mn714 x714 x713 0 0 nmos w=2u l=1u
+C714 x714 0 50f
+Mp715 x715 x714 vdd vdd pmos w=4u l=1u
+Mn715 x715 x714 0 0 nmos w=2u l=1u
+C715 x715 0 50f
+Mp716 x716 x715 vdd vdd pmos w=4u l=1u
+Mn716 x716 x715 0 0 nmos w=2u l=1u
+C716 x716 0 50f
+Mp717 x717 x716 vdd vdd pmos w=4u l=1u
+Mn717 x717 x716 0 0 nmos w=2u l=1u
+C717 x717 0 50f
+Mp718 x718 x717 vdd vdd pmos w=4u l=1u
+Mn718 x718 x717 0 0 nmos w=2u l=1u
+C718 x718 0 50f
+Mp719 x719 x718 vdd vdd pmos w=4u l=1u
+Mn719 x719 x718 0 0 nmos w=2u l=1u
+C719 x719 0 50f
+Mp720 x720 x719 vdd vdd pmos w=4u l=1u
+Mn720 x720 x719 0 0 nmos w=2u l=1u
+C720 x720 0 50f
+Mp721 x721 x720 vdd vdd pmos w=4u l=1u
+Mn721 x721 x720 0 0 nmos w=2u l=1u
+C721 x721 0 50f
+Mp722 x722 x721 vdd vdd pmos w=4u l=1u
+Mn722 x722 x721 0 0 nmos w=2u l=1u
+C722 x722 0 50f
+Mp723 x723 x722 vdd vdd pmos w=4u l=1u
+Mn723 x723 x722 0 0 nmos w=2u l=1u
+C723 x723 0 50f
+Mp724 x724 x723 vdd vdd pmos w=4u l=1u
+Mn724 x724 x723 0 0 nmos w=2u l=1u
+C724 x724 0 50f
+Mp725 x725 x724 vdd vdd pmos w=4u l=1u
+Mn725 x725 x724 0 0 nmos w=2u l=1u
+C725 x725 0 50f
+Mp726 x726 x725 vdd vdd pmos w=4u l=1u
+Mn726 x726 x725 0 0 nmos w=2u l=1u
+C726 x726 0 50f
+Mp727 x727 x726 vdd vdd pmos w=4u l=1u
+Mn727 x727 x726 0 0 nmos w=2u l=1u
+C727 x727 0 50f
+Mp728 x728 x727 vdd vdd pmos w=4u l=1u
+Mn728 x728 x727 0 0 nmos w=2u l=1u
+C728 x728 0 50f
+Mp729 x729 x728 vdd vdd pmos w=4u l=1u
+Mn729 x729 x728 0 0 nmos w=2u l=1u
+C729 x729 0 50f
+Mp730 x730 x729 vdd vdd pmos w=4u l=1u
+Mn730 x730 x729 0 0 nmos w=2u l=1u
+C730 x730 0 50f
+Mp731 x731 x730 vdd vdd pmos w=4u l=1u
+Mn731 x731 x730 0 0 nmos w=2u l=1u
+C731 x731 0 50f
+Mp732 x732 x731 vdd vdd pmos w=4u l=1u
+Mn732 x732 x731 0 0 nmos w=2u l=1u
+C732 x732 0 50f
+Mp733 x733 x732 vdd vdd pmos w=4u l=1u
+Mn733 x733 x732 0 0 nmos w=2u l=1u
+C733 x733 0 50f
+Mp734 x734 x733 vdd vdd pmos w=4u l=1u
+Mn734 x734 x733 0 0 nmos w=2u l=1u
+C734 x734 0 50f
+Mp735 x735 x734 vdd vdd pmos w=4u l=1u
+Mn735 x735 x734 0 0 nmos w=2u l=1u
+C735 x735 0 50f
+Mp736 x736 x735 vdd vdd pmos w=4u l=1u
+Mn736 x736 x735 0 0 nmos w=2u l=1u
+C736 x736 0 50f
+Mp737 x737 x736 vdd vdd pmos w=4u l=1u
+Mn737 x737 x736 0 0 nmos w=2u l=1u
+C737 x737 0 50f
+Mp738 x738 x737 vdd vdd pmos w=4u l=1u
+Mn738 x738 x737 0 0 nmos w=2u l=1u
+C738 x738 0 50f
+Mp739 x739 x738 vdd vdd pmos w=4u l=1u
+Mn739 x739 x738 0 0 nmos w=2u l=1u
+C739 x739 0 50f
+Mp740 x740 x739 vdd vdd pmos w=4u l=1u
+Mn740 x740 x739 0 0 nmos w=2u l=1u
+C740 x740 0 50f
+Mp741 x741 x740 vdd vdd pmos w=4u l=1u
+Mn741 x741 x740 0 0 nmos w=2u l=1u
+C741 x741 0 50f
+Mp742 x742 x741 vdd vdd pmos w=4u l=1u
+Mn742 x742 x741 0 0 nmos w=2u l=1u
+C742 x742 0 50f
+Mp743 x743 x742 vdd vdd pmos w=4u l=1u
+Mn743 x743 x742 0 0 nmos w=2u l=1u
+C743 x743 0 50f
+Mp744 x744 x743 vdd vdd pmos w=4u l=1u
+Mn744 x744 x743 0 0 nmos w=2u l=1u
+C744 x744 0 50f
+Mp745 x745 x744 vdd vdd pmos w=4u l=1u
+Mn745 x745 x744 0 0 nmos w=2u l=1u
+C745 x745 0 50f
+Mp746 x746 x745 vdd vdd pmos w=4u l=1u
+Mn746 x746 x745 0 0 nmos w=2u l=1u
+C746 x746 0 50f
+Mp747 x747 x746 vdd vdd pmos w=4u l=1u
+Mn747 x747 x746 0 0 nmos w=2u l=1u
+C747 x747 0 50f
+Mp748 x748 x747 vdd vdd pmos w=4u l=1u
+Mn748 x748 x747 0 0 nmos w=2u l=1u
+C748 x748 0 50f
+Mp749 x749 x748 vdd vdd pmos w=4u l=1u
+Mn749 x749 x748 0 0 nmos w=2u l=1u
+C749 x749 0 50f
+Mp750 x750 x749 vdd vdd pmos w=4u l=1u
+Mn750 x750 x749 0 0 nmos w=2u l=1u
+C750 x750 0 50f
+Mp751 x751 x750 vdd vdd pmos w=4u l=1u
+Mn751 x751 x750 0 0 nmos w=2u l=1u
+C751 x751 0 50f
+Mp752 x752 x751 vdd vdd pmos w=4u l=1u
+Mn752 x752 x751 0 0 nmos w=2u l=1u
+C752 x752 0 50f
+Mp753 x753 x752 vdd vdd pmos w=4u l=1u
+Mn753 x753 x752 0 0 nmos w=2u l=1u
+C753 x753 0 50f
+Mp754 x754 x753 vdd vdd pmos w=4u l=1u
+Mn754 x754 x753 0 0 nmos w=2u l=1u
+C754 x754 0 50f
+Mp755 x755 x754 vdd vdd pmos w=4u l=1u
+Mn755 x755 x754 0 0 nmos w=2u l=1u
+C755 x755 0 50f
+Mp756 x756 x755 vdd vdd pmos w=4u l=1u
+Mn756 x756 x755 0 0 nmos w=2u l=1u
+C756 x756 0 50f
+Mp757 x757 x756 vdd vdd pmos w=4u l=1u
+Mn757 x757 x756 0 0 nmos w=2u l=1u
+C757 x757 0 50f
+Mp758 x758 x757 vdd vdd pmos w=4u l=1u
+Mn758 x758 x757 0 0 nmos w=2u l=1u
+C758 x758 0 50f
+Mp759 x759 x758 vdd vdd pmos w=4u l=1u
+Mn759 x759 x758 0 0 nmos w=2u l=1u
+C759 x759 0 50f
+Mp760 x760 x759 vdd vdd pmos w=4u l=1u
+Mn760 x760 x759 0 0 nmos w=2u l=1u
+C760 x760 0 50f
+Mp761 x761 x760 vdd vdd pmos w=4u l=1u
+Mn761 x761 x760 0 0 nmos w=2u l=1u
+C761 x761 0 50f
+Mp762 x762 x761 vdd vdd pmos w=4u l=1u
+Mn762 x762 x761 0 0 nmos w=2u l=1u
+C762 x762 0 50f
+Mp763 x763 x762 vdd vdd pmos w=4u l=1u
+Mn763 x763 x762 0 0 nmos w=2u l=1u
+C763 x763 0 50f
+Mp764 x764 x763 vdd vdd pmos w=4u l=1u
+Mn764 x764 x763 0 0 nmos w=2u l=1u
+C764 x764 0 50f
+Mp765 x765 x764 vdd vdd pmos w=4u l=1u
+Mn765 x765 x764 0 0 nmos w=2u l=1u
+C765 x765 0 50f
+Mp766 x766 x765 vdd vdd pmos w=4u l=1u
+Mn766 x766 x765 0 0 nmos w=2u l=1u
+C766 x766 0 50f
+Mp767 x767 x766 vdd vdd pmos w=4u l=1u
+Mn767 x767 x766 0 0 nmos w=2u l=1u
+C767 x767 0 50f
+Mp768 x768 x767 vdd vdd pmos w=4u l=1u
+Mn768 x768 x767 0 0 nmos w=2u l=1u
+C768 x768 0 50f
+Mp769 x769 x768 vdd vdd pmos w=4u l=1u
+Mn769 x769 x768 0 0 nmos w=2u l=1u
+C769 x769 0 50f
+Mp770 x770 x769 vdd vdd pmos w=4u l=1u
+Mn770 x770 x769 0 0 nmos w=2u l=1u
+C770 x770 0 50f
+Mp771 x771 x770 vdd vdd pmos w=4u l=1u
+Mn771 x771 x770 0 0 nmos w=2u l=1u
+C771 x771 0 50f
+Mp772 x772 x771 vdd vdd pmos w=4u l=1u
+Mn772 x772 x771 0 0 nmos w=2u l=1u
+C772 x772 0 50f
+Mp773 x773 x772 vdd vdd pmos w=4u l=1u
+Mn773 x773 x772 0 0 nmos w=2u l=1u
+C773 x773 0 50f
+Mp774 x774 x773 vdd vdd pmos w=4u l=1u
+Mn774 x774 x773 0 0 nmos w=2u l=1u
+C774 x774 0 50f
+Mp775 x775 x774 vdd vdd pmos w=4u l=1u
+Mn775 x775 x774 0 0 nmos w=2u l=1u
+C775 x775 0 50f
+Mp776 x776 x775 vdd vdd pmos w=4u l=1u
+Mn776 x776 x775 0 0 nmos w=2u l=1u
+C776 x776 0 50f
+Mp777 x777 x776 vdd vdd pmos w=4u l=1u
+Mn777 x777 x776 0 0 nmos w=2u l=1u
+C777 x777 0 50f
+Mp778 x778 x777 vdd vdd pmos w=4u l=1u
+Mn778 x778 x777 0 0 nmos w=2u l=1u
+C778 x778 0 50f
+Mp779 x779 x778 vdd vdd pmos w=4u l=1u
+Mn779 x779 x778 0 0 nmos w=2u l=1u
+C779 x779 0 50f
+Mp780 x780 x779 vdd vdd pmos w=4u l=1u
+Mn780 x780 x779 0 0 nmos w=2u l=1u
+C780 x780 0 50f
+Mp781 x781 x780 vdd vdd pmos w=4u l=1u
+Mn781 x781 x780 0 0 nmos w=2u l=1u
+C781 x781 0 50f
+Mp782 x782 x781 vdd vdd pmos w=4u l=1u
+Mn782 x782 x781 0 0 nmos w=2u l=1u
+C782 x782 0 50f
+Mp783 x783 x782 vdd vdd pmos w=4u l=1u
+Mn783 x783 x782 0 0 nmos w=2u l=1u
+C783 x783 0 50f
+Mp784 x784 x783 vdd vdd pmos w=4u l=1u
+Mn784 x784 x783 0 0 nmos w=2u l=1u
+C784 x784 0 50f
+Mp785 x785 x784 vdd vdd pmos w=4u l=1u
+Mn785 x785 x784 0 0 nmos w=2u l=1u
+C785 x785 0 50f
+Mp786 x786 x785 vdd vdd pmos w=4u l=1u
+Mn786 x786 x785 0 0 nmos w=2u l=1u
+C786 x786 0 50f
+Mp787 x787 x786 vdd vdd pmos w=4u l=1u
+Mn787 x787 x786 0 0 nmos w=2u l=1u
+C787 x787 0 50f
+Mp788 x788 x787 vdd vdd pmos w=4u l=1u
+Mn788 x788 x787 0 0 nmos w=2u l=1u
+C788 x788 0 50f
+Mp789 x789 x788 vdd vdd pmos w=4u l=1u
+Mn789 x789 x788 0 0 nmos w=2u l=1u
+C789 x789 0 50f
+Mp790 x790 x789 vdd vdd pmos w=4u l=1u
+Mn790 x790 x789 0 0 nmos w=2u l=1u
+C790 x790 0 50f
+Mp791 x791 x790 vdd vdd pmos w=4u l=1u
+Mn791 x791 x790 0 0 nmos w=2u l=1u
+C791 x791 0 50f
+Mp792 x792 x791 vdd vdd pmos w=4u l=1u
+Mn792 x792 x791 0 0 nmos w=2u l=1u
+C792 x792 0 50f
+Mp793 x793 x792 vdd vdd pmos w=4u l=1u
+Mn793 x793 x792 0 0 nmos w=2u l=1u
+C793 x793 0 50f
+Mp794 x794 x793 vdd vdd pmos w=4u l=1u
+Mn794 x794 x793 0 0 nmos w=2u l=1u
+C794 x794 0 50f
+Mp795 x795 x794 vdd vdd pmos w=4u l=1u
+Mn795 x795 x794 0 0 nmos w=2u l=1u
+C795 x795 0 50f
+Mp796 x796 x795 vdd vdd pmos w=4u l=1u
+Mn796 x796 x795 0 0 nmos w=2u l=1u
+C796 x796 0 50f
+Mp797 x797 x796 vdd vdd pmos w=4u l=1u
+Mn797 x797 x796 0 0 nmos w=2u l=1u
+C797 x797 0 50f
+Mp798 x798 x797 vdd vdd pmos w=4u l=1u
+Mn798 x798 x797 0 0 nmos w=2u l=1u
+C798 x798 0 50f
+Mp799 x799 x798 vdd vdd pmos w=4u l=1u
+Mn799 x799 x798 0 0 nmos w=2u l=1u
+C799 x799 0 50f
+Mp800 x800 x799 vdd vdd pmos w=4u l=1u
+Mn800 x800 x799 0 0 nmos w=2u l=1u
+C800 x800 0 50f
+Mp801 x801 x800 vdd vdd pmos w=4u l=1u
+Mn801 x801 x800 0 0 nmos w=2u l=1u
+C801 x801 0 50f
+Mp802 x802 x801 vdd vdd pmos w=4u l=1u
+Mn802 x802 x801 0 0 nmos w=2u l=1u
+C802 x802 0 50f
+Mp803 x803 x802 vdd vdd pmos w=4u l=1u
+Mn803 x803 x802 0 0 nmos w=2u l=1u
+C803 x803 0 50f
+Mp804 x804 x803 vdd vdd pmos w=4u l=1u
+Mn804 x804 x803 0 0 nmos w=2u l=1u
+C804 x804 0 50f
+Mp805 x805 x804 vdd vdd pmos w=4u l=1u
+Mn805 x805 x804 0 0 nmos w=2u l=1u
+C805 x805 0 50f
+Mp806 x806 x805 vdd vdd pmos w=4u l=1u
+Mn806 x806 x805 0 0 nmos w=2u l=1u
+C806 x806 0 50f
+Mp807 x807 x806 vdd vdd pmos w=4u l=1u
+Mn807 x807 x806 0 0 nmos w=2u l=1u
+C807 x807 0 50f
+Mp808 x808 x807 vdd vdd pmos w=4u l=1u
+Mn808 x808 x807 0 0 nmos w=2u l=1u
+C808 x808 0 50f
+Mp809 x809 x808 vdd vdd pmos w=4u l=1u
+Mn809 x809 x808 0 0 nmos w=2u l=1u
+C809 x809 0 50f
+Mp810 x810 x809 vdd vdd pmos w=4u l=1u
+Mn810 x810 x809 0 0 nmos w=2u l=1u
+C810 x810 0 50f
+Mp811 x811 x810 vdd vdd pmos w=4u l=1u
+Mn811 x811 x810 0 0 nmos w=2u l=1u
+C811 x811 0 50f
+Mp812 x812 x811 vdd vdd pmos w=4u l=1u
+Mn812 x812 x811 0 0 nmos w=2u l=1u
+C812 x812 0 50f
+Mp813 x813 x812 vdd vdd pmos w=4u l=1u
+Mn813 x813 x812 0 0 nmos w=2u l=1u
+C813 x813 0 50f
+Mp814 x814 x813 vdd vdd pmos w=4u l=1u
+Mn814 x814 x813 0 0 nmos w=2u l=1u
+C814 x814 0 50f
+Mp815 x815 x814 vdd vdd pmos w=4u l=1u
+Mn815 x815 x814 0 0 nmos w=2u l=1u
+C815 x815 0 50f
+Mp816 x816 x815 vdd vdd pmos w=4u l=1u
+Mn816 x816 x815 0 0 nmos w=2u l=1u
+C816 x816 0 50f
+Mp817 x817 x816 vdd vdd pmos w=4u l=1u
+Mn817 x817 x816 0 0 nmos w=2u l=1u
+C817 x817 0 50f
+Mp818 x818 x817 vdd vdd pmos w=4u l=1u
+Mn818 x818 x817 0 0 nmos w=2u l=1u
+C818 x818 0 50f
+Mp819 x819 x818 vdd vdd pmos w=4u l=1u
+Mn819 x819 x818 0 0 nmos w=2u l=1u
+C819 x819 0 50f
+Mp820 x820 x819 vdd vdd pmos w=4u l=1u
+Mn820 x820 x819 0 0 nmos w=2u l=1u
+C820 x820 0 50f
+Mp821 x821 x820 vdd vdd pmos w=4u l=1u
+Mn821 x821 x820 0 0 nmos w=2u l=1u
+C821 x821 0 50f
+Mp822 x822 x821 vdd vdd pmos w=4u l=1u
+Mn822 x822 x821 0 0 nmos w=2u l=1u
+C822 x822 0 50f
+Mp823 x823 x822 vdd vdd pmos w=4u l=1u
+Mn823 x823 x822 0 0 nmos w=2u l=1u
+C823 x823 0 50f
+Mp824 x824 x823 vdd vdd pmos w=4u l=1u
+Mn824 x824 x823 0 0 nmos w=2u l=1u
+C824 x824 0 50f
+Mp825 x825 x824 vdd vdd pmos w=4u l=1u
+Mn825 x825 x824 0 0 nmos w=2u l=1u
+C825 x825 0 50f
+Mp826 x826 x825 vdd vdd pmos w=4u l=1u
+Mn826 x826 x825 0 0 nmos w=2u l=1u
+C826 x826 0 50f
+Mp827 x827 x826 vdd vdd pmos w=4u l=1u
+Mn827 x827 x826 0 0 nmos w=2u l=1u
+C827 x827 0 50f
+Mp828 x828 x827 vdd vdd pmos w=4u l=1u
+Mn828 x828 x827 0 0 nmos w=2u l=1u
+C828 x828 0 50f
+Mp829 x829 x828 vdd vdd pmos w=4u l=1u
+Mn829 x829 x828 0 0 nmos w=2u l=1u
+C829 x829 0 50f
+Mp830 x830 x829 vdd vdd pmos w=4u l=1u
+Mn830 x830 x829 0 0 nmos w=2u l=1u
+C830 x830 0 50f
+Mp831 x831 x830 vdd vdd pmos w=4u l=1u
+Mn831 x831 x830 0 0 nmos w=2u l=1u
+C831 x831 0 50f
+Mp832 x832 x831 vdd vdd pmos w=4u l=1u
+Mn832 x832 x831 0 0 nmos w=2u l=1u
+C832 x832 0 50f
+Mp833 x833 x832 vdd vdd pmos w=4u l=1u
+Mn833 x833 x832 0 0 nmos w=2u l=1u
+C833 x833 0 50f
+Mp834 x834 x833 vdd vdd pmos w=4u l=1u
+Mn834 x834 x833 0 0 nmos w=2u l=1u
+C834 x834 0 50f
+Mp835 x835 x834 vdd vdd pmos w=4u l=1u
+Mn835 x835 x834 0 0 nmos w=2u l=1u
+C835 x835 0 50f
+Mp836 x836 x835 vdd vdd pmos w=4u l=1u
+Mn836 x836 x835 0 0 nmos w=2u l=1u
+C836 x836 0 50f
+Mp837 x837 x836 vdd vdd pmos w=4u l=1u
+Mn837 x837 x836 0 0 nmos w=2u l=1u
+C837 x837 0 50f
+Mp838 x838 x837 vdd vdd pmos w=4u l=1u
+Mn838 x838 x837 0 0 nmos w=2u l=1u
+C838 x838 0 50f
+Mp839 x839 x838 vdd vdd pmos w=4u l=1u
+Mn839 x839 x838 0 0 nmos w=2u l=1u
+C839 x839 0 50f
+Mp840 x840 x839 vdd vdd pmos w=4u l=1u
+Mn840 x840 x839 0 0 nmos w=2u l=1u
+C840 x840 0 50f
+Mp841 x841 x840 vdd vdd pmos w=4u l=1u
+Mn841 x841 x840 0 0 nmos w=2u l=1u
+C841 x841 0 50f
+Mp842 x842 x841 vdd vdd pmos w=4u l=1u
+Mn842 x842 x841 0 0 nmos w=2u l=1u
+C842 x842 0 50f
+Mp843 x843 x842 vdd vdd pmos w=4u l=1u
+Mn843 x843 x842 0 0 nmos w=2u l=1u
+C843 x843 0 50f
+Mp844 x844 x843 vdd vdd pmos w=4u l=1u
+Mn844 x844 x843 0 0 nmos w=2u l=1u
+C844 x844 0 50f
+Mp845 x845 x844 vdd vdd pmos w=4u l=1u
+Mn845 x845 x844 0 0 nmos w=2u l=1u
+C845 x845 0 50f
+Mp846 x846 x845 vdd vdd pmos w=4u l=1u
+Mn846 x846 x845 0 0 nmos w=2u l=1u
+C846 x846 0 50f
+Mp847 x847 x846 vdd vdd pmos w=4u l=1u
+Mn847 x847 x846 0 0 nmos w=2u l=1u
+C847 x847 0 50f
+Mp848 x848 x847 vdd vdd pmos w=4u l=1u
+Mn848 x848 x847 0 0 nmos w=2u l=1u
+C848 x848 0 50f
+Mp849 x849 x848 vdd vdd pmos w=4u l=1u
+Mn849 x849 x848 0 0 nmos w=2u l=1u
+C849 x849 0 50f
+Mp850 x850 x849 vdd vdd pmos w=4u l=1u
+Mn850 x850 x849 0 0 nmos w=2u l=1u
+C850 x850 0 50f
+Mp851 x851 x850 vdd vdd pmos w=4u l=1u
+Mn851 x851 x850 0 0 nmos w=2u l=1u
+C851 x851 0 50f
+Mp852 x852 x851 vdd vdd pmos w=4u l=1u
+Mn852 x852 x851 0 0 nmos w=2u l=1u
+C852 x852 0 50f
+Mp853 x853 x852 vdd vdd pmos w=4u l=1u
+Mn853 x853 x852 0 0 nmos w=2u l=1u
+C853 x853 0 50f
+Mp854 x854 x853 vdd vdd pmos w=4u l=1u
+Mn854 x854 x853 0 0 nmos w=2u l=1u
+C854 x854 0 50f
+Mp855 x855 x854 vdd vdd pmos w=4u l=1u
+Mn855 x855 x854 0 0 nmos w=2u l=1u
+C855 x855 0 50f
+Mp856 x856 x855 vdd vdd pmos w=4u l=1u
+Mn856 x856 x855 0 0 nmos w=2u l=1u
+C856 x856 0 50f
+Mp857 x857 x856 vdd vdd pmos w=4u l=1u
+Mn857 x857 x856 0 0 nmos w=2u l=1u
+C857 x857 0 50f
+Mp858 x858 x857 vdd vdd pmos w=4u l=1u
+Mn858 x858 x857 0 0 nmos w=2u l=1u
+C858 x858 0 50f
+Mp859 x859 x858 vdd vdd pmos w=4u l=1u
+Mn859 x859 x858 0 0 nmos w=2u l=1u
+C859 x859 0 50f
+Mp860 x860 x859 vdd vdd pmos w=4u l=1u
+Mn860 x860 x859 0 0 nmos w=2u l=1u
+C860 x860 0 50f
+Mp861 x861 x860 vdd vdd pmos w=4u l=1u
+Mn861 x861 x860 0 0 nmos w=2u l=1u
+C861 x861 0 50f
+Mp862 x862 x861 vdd vdd pmos w=4u l=1u
+Mn862 x862 x861 0 0 nmos w=2u l=1u
+C862 x862 0 50f
+Mp863 x863 x862 vdd vdd pmos w=4u l=1u
+Mn863 x863 x862 0 0 nmos w=2u l=1u
+C863 x863 0 50f
+Mp864 x864 x863 vdd vdd pmos w=4u l=1u
+Mn864 x864 x863 0 0 nmos w=2u l=1u
+C864 x864 0 50f
+Mp865 x865 x864 vdd vdd pmos w=4u l=1u
+Mn865 x865 x864 0 0 nmos w=2u l=1u
+C865 x865 0 50f
+Mp866 x866 x865 vdd vdd pmos w=4u l=1u
+Mn866 x866 x865 0 0 nmos w=2u l=1u
+C866 x866 0 50f
+Mp867 x867 x866 vdd vdd pmos w=4u l=1u
+Mn867 x867 x866 0 0 nmos w=2u l=1u
+C867 x867 0 50f
+Mp868 x868 x867 vdd vdd pmos w=4u l=1u
+Mn868 x868 x867 0 0 nmos w=2u l=1u
+C868 x868 0 50f
+Mp869 x869 x868 vdd vdd pmos w=4u l=1u
+Mn869 x869 x868 0 0 nmos w=2u l=1u
+C869 x869 0 50f
+Mp870 x870 x869 vdd vdd pmos w=4u l=1u
+Mn870 x870 x869 0 0 nmos w=2u l=1u
+C870 x870 0 50f
+Mp871 x871 x870 vdd vdd pmos w=4u l=1u
+Mn871 x871 x870 0 0 nmos w=2u l=1u
+C871 x871 0 50f
+Mp872 x872 x871 vdd vdd pmos w=4u l=1u
+Mn872 x872 x871 0 0 nmos w=2u l=1u
+C872 x872 0 50f
+Mp873 x873 x872 vdd vdd pmos w=4u l=1u
+Mn873 x873 x872 0 0 nmos w=2u l=1u
+C873 x873 0 50f
+Mp874 x874 x873 vdd vdd pmos w=4u l=1u
+Mn874 x874 x873 0 0 nmos w=2u l=1u
+C874 x874 0 50f
+Mp875 x875 x874 vdd vdd pmos w=4u l=1u
+Mn875 x875 x874 0 0 nmos w=2u l=1u
+C875 x875 0 50f
+Mp876 x876 x875 vdd vdd pmos w=4u l=1u
+Mn876 x876 x875 0 0 nmos w=2u l=1u
+C876 x876 0 50f
+Mp877 x877 x876 vdd vdd pmos w=4u l=1u
+Mn877 x877 x876 0 0 nmos w=2u l=1u
+C877 x877 0 50f
+Mp878 x878 x877 vdd vdd pmos w=4u l=1u
+Mn878 x878 x877 0 0 nmos w=2u l=1u
+C878 x878 0 50f
+Mp879 x879 x878 vdd vdd pmos w=4u l=1u
+Mn879 x879 x878 0 0 nmos w=2u l=1u
+C879 x879 0 50f
+Mp880 x880 x879 vdd vdd pmos w=4u l=1u
+Mn880 x880 x879 0 0 nmos w=2u l=1u
+C880 x880 0 50f
+Mp881 x881 x880 vdd vdd pmos w=4u l=1u
+Mn881 x881 x880 0 0 nmos w=2u l=1u
+C881 x881 0 50f
+Mp882 x882 x881 vdd vdd pmos w=4u l=1u
+Mn882 x882 x881 0 0 nmos w=2u l=1u
+C882 x882 0 50f
+Mp883 x883 x882 vdd vdd pmos w=4u l=1u
+Mn883 x883 x882 0 0 nmos w=2u l=1u
+C883 x883 0 50f
+Mp884 x884 x883 vdd vdd pmos w=4u l=1u
+Mn884 x884 x883 0 0 nmos w=2u l=1u
+C884 x884 0 50f
+Mp885 x885 x884 vdd vdd pmos w=4u l=1u
+Mn885 x885 x884 0 0 nmos w=2u l=1u
+C885 x885 0 50f
+Mp886 x886 x885 vdd vdd pmos w=4u l=1u
+Mn886 x886 x885 0 0 nmos w=2u l=1u
+C886 x886 0 50f
+Mp887 x887 x886 vdd vdd pmos w=4u l=1u
+Mn887 x887 x886 0 0 nmos w=2u l=1u
+C887 x887 0 50f
+Mp888 x888 x887 vdd vdd pmos w=4u l=1u
+Mn888 x888 x887 0 0 nmos w=2u l=1u
+C888 x888 0 50f
+Mp889 x889 x888 vdd vdd pmos w=4u l=1u
+Mn889 x889 x888 0 0 nmos w=2u l=1u
+C889 x889 0 50f
+Mp890 x890 x889 vdd vdd pmos w=4u l=1u
+Mn890 x890 x889 0 0 nmos w=2u l=1u
+C890 x890 0 50f
+Mp891 x891 x890 vdd vdd pmos w=4u l=1u
+Mn891 x891 x890 0 0 nmos w=2u l=1u
+C891 x891 0 50f
+Mp892 x892 x891 vdd vdd pmos w=4u l=1u
+Mn892 x892 x891 0 0 nmos w=2u l=1u
+C892 x892 0 50f
+Mp893 x893 x892 vdd vdd pmos w=4u l=1u
+Mn893 x893 x892 0 0 nmos w=2u l=1u
+C893 x893 0 50f
+Mp894 x894 x893 vdd vdd pmos w=4u l=1u
+Mn894 x894 x893 0 0 nmos w=2u l=1u
+C894 x894 0 50f
+Mp895 x895 x894 vdd vdd pmos w=4u l=1u
+Mn895 x895 x894 0 0 nmos w=2u l=1u
+C895 x895 0 50f
+Mp896 x896 x895 vdd vdd pmos w=4u l=1u
+Mn896 x896 x895 0 0 nmos w=2u l=1u
+C896 x896 0 50f
+Mp897 x897 x896 vdd vdd pmos w=4u l=1u
+Mn897 x897 x896 0 0 nmos w=2u l=1u
+C897 x897 0 50f
+Mp898 x898 x897 vdd vdd pmos w=4u l=1u
+Mn898 x898 x897 0 0 nmos w=2u l=1u
+C898 x898 0 50f
+Mp899 x899 x898 vdd vdd pmos w=4u l=1u
+Mn899 x899 x898 0 0 nmos w=2u l=1u
+C899 x899 0 50f
+Mp900 x900 x899 vdd vdd pmos w=4u l=1u
+Mn900 x900 x899 0 0 nmos w=2u l=1u
+C900 x900 0 50f
+Mp901 x901 x900 vdd vdd pmos w=4u l=1u
+Mn901 x901 x900 0 0 nmos w=2u l=1u
+C901 x901 0 50f
+Mp902 x902 x901 vdd vdd pmos w=4u l=1u
+Mn902 x902 x901 0 0 nmos w=2u l=1u
+C902 x902 0 50f
+Mp903 x903 x902 vdd vdd pmos w=4u l=1u
+Mn903 x903 x902 0 0 nmos w=2u l=1u
+C903 x903 0 50f
+Mp904 x904 x903 vdd vdd pmos w=4u l=1u
+Mn904 x904 x903 0 0 nmos w=2u l=1u
+C904 x904 0 50f
+Mp905 x905 x904 vdd vdd pmos w=4u l=1u
+Mn905 x905 x904 0 0 nmos w=2u l=1u
+C905 x905 0 50f
+Mp906 x906 x905 vdd vdd pmos w=4u l=1u
+Mn906 x906 x905 0 0 nmos w=2u l=1u
+C906 x906 0 50f
+Mp907 x907 x906 vdd vdd pmos w=4u l=1u
+Mn907 x907 x906 0 0 nmos w=2u l=1u
+C907 x907 0 50f
+Mp908 x908 x907 vdd vdd pmos w=4u l=1u
+Mn908 x908 x907 0 0 nmos w=2u l=1u
+C908 x908 0 50f
+Mp909 x909 x908 vdd vdd pmos w=4u l=1u
+Mn909 x909 x908 0 0 nmos w=2u l=1u
+C909 x909 0 50f
+Mp910 x910 x909 vdd vdd pmos w=4u l=1u
+Mn910 x910 x909 0 0 nmos w=2u l=1u
+C910 x910 0 50f
+Mp911 x911 x910 vdd vdd pmos w=4u l=1u
+Mn911 x911 x910 0 0 nmos w=2u l=1u
+C911 x911 0 50f
+Mp912 x912 x911 vdd vdd pmos w=4u l=1u
+Mn912 x912 x911 0 0 nmos w=2u l=1u
+C912 x912 0 50f
+Mp913 x913 x912 vdd vdd pmos w=4u l=1u
+Mn913 x913 x912 0 0 nmos w=2u l=1u
+C913 x913 0 50f
+Mp914 x914 x913 vdd vdd pmos w=4u l=1u
+Mn914 x914 x913 0 0 nmos w=2u l=1u
+C914 x914 0 50f
+Mp915 x915 x914 vdd vdd pmos w=4u l=1u
+Mn915 x915 x914 0 0 nmos w=2u l=1u
+C915 x915 0 50f
+Mp916 x916 x915 vdd vdd pmos w=4u l=1u
+Mn916 x916 x915 0 0 nmos w=2u l=1u
+C916 x916 0 50f
+Mp917 x917 x916 vdd vdd pmos w=4u l=1u
+Mn917 x917 x916 0 0 nmos w=2u l=1u
+C917 x917 0 50f
+Mp918 x918 x917 vdd vdd pmos w=4u l=1u
+Mn918 x918 x917 0 0 nmos w=2u l=1u
+C918 x918 0 50f
+Mp919 x919 x918 vdd vdd pmos w=4u l=1u
+Mn919 x919 x918 0 0 nmos w=2u l=1u
+C919 x919 0 50f
+Mp920 x920 x919 vdd vdd pmos w=4u l=1u
+Mn920 x920 x919 0 0 nmos w=2u l=1u
+C920 x920 0 50f
+Mp921 x921 x920 vdd vdd pmos w=4u l=1u
+Mn921 x921 x920 0 0 nmos w=2u l=1u
+C921 x921 0 50f
+Mp922 x922 x921 vdd vdd pmos w=4u l=1u
+Mn922 x922 x921 0 0 nmos w=2u l=1u
+C922 x922 0 50f
+Mp923 x923 x922 vdd vdd pmos w=4u l=1u
+Mn923 x923 x922 0 0 nmos w=2u l=1u
+C923 x923 0 50f
+Mp924 x924 x923 vdd vdd pmos w=4u l=1u
+Mn924 x924 x923 0 0 nmos w=2u l=1u
+C924 x924 0 50f
+Mp925 x925 x924 vdd vdd pmos w=4u l=1u
+Mn925 x925 x924 0 0 nmos w=2u l=1u
+C925 x925 0 50f
+Mp926 x926 x925 vdd vdd pmos w=4u l=1u
+Mn926 x926 x925 0 0 nmos w=2u l=1u
+C926 x926 0 50f
+Mp927 x927 x926 vdd vdd pmos w=4u l=1u
+Mn927 x927 x926 0 0 nmos w=2u l=1u
+C927 x927 0 50f
+Mp928 x928 x927 vdd vdd pmos w=4u l=1u
+Mn928 x928 x927 0 0 nmos w=2u l=1u
+C928 x928 0 50f
+Mp929 x929 x928 vdd vdd pmos w=4u l=1u
+Mn929 x929 x928 0 0 nmos w=2u l=1u
+C929 x929 0 50f
+Mp930 x930 x929 vdd vdd pmos w=4u l=1u
+Mn930 x930 x929 0 0 nmos w=2u l=1u
+C930 x930 0 50f
+Mp931 x931 x930 vdd vdd pmos w=4u l=1u
+Mn931 x931 x930 0 0 nmos w=2u l=1u
+C931 x931 0 50f
+Mp932 x932 x931 vdd vdd pmos w=4u l=1u
+Mn932 x932 x931 0 0 nmos w=2u l=1u
+C932 x932 0 50f
+Mp933 x933 x932 vdd vdd pmos w=4u l=1u
+Mn933 x933 x932 0 0 nmos w=2u l=1u
+C933 x933 0 50f
+Mp934 x934 x933 vdd vdd pmos w=4u l=1u
+Mn934 x934 x933 0 0 nmos w=2u l=1u
+C934 x934 0 50f
+Mp935 x935 x934 vdd vdd pmos w=4u l=1u
+Mn935 x935 x934 0 0 nmos w=2u l=1u
+C935 x935 0 50f
+Mp936 x936 x935 vdd vdd pmos w=4u l=1u
+Mn936 x936 x935 0 0 nmos w=2u l=1u
+C936 x936 0 50f
+Mp937 x937 x936 vdd vdd pmos w=4u l=1u
+Mn937 x937 x936 0 0 nmos w=2u l=1u
+C937 x937 0 50f
+Mp938 x938 x937 vdd vdd pmos w=4u l=1u
+Mn938 x938 x937 0 0 nmos w=2u l=1u
+C938 x938 0 50f
+Mp939 x939 x938 vdd vdd pmos w=4u l=1u
+Mn939 x939 x938 0 0 nmos w=2u l=1u
+C939 x939 0 50f
+Mp940 x940 x939 vdd vdd pmos w=4u l=1u
+Mn940 x940 x939 0 0 nmos w=2u l=1u
+C940 x940 0 50f
+Mp941 x941 x940 vdd vdd pmos w=4u l=1u
+Mn941 x941 x940 0 0 nmos w=2u l=1u
+C941 x941 0 50f
+Mp942 x942 x941 vdd vdd pmos w=4u l=1u
+Mn942 x942 x941 0 0 nmos w=2u l=1u
+C942 x942 0 50f
+Mp943 x943 x942 vdd vdd pmos w=4u l=1u
+Mn943 x943 x942 0 0 nmos w=2u l=1u
+C943 x943 0 50f
+Mp944 x944 x943 vdd vdd pmos w=4u l=1u
+Mn944 x944 x943 0 0 nmos w=2u l=1u
+C944 x944 0 50f
+Mp945 x945 x944 vdd vdd pmos w=4u l=1u
+Mn945 x945 x944 0 0 nmos w=2u l=1u
+C945 x945 0 50f
+Mp946 x946 x945 vdd vdd pmos w=4u l=1u
+Mn946 x946 x945 0 0 nmos w=2u l=1u
+C946 x946 0 50f
+Mp947 x947 x946 vdd vdd pmos w=4u l=1u
+Mn947 x947 x946 0 0 nmos w=2u l=1u
+C947 x947 0 50f
+Mp948 x948 x947 vdd vdd pmos w=4u l=1u
+Mn948 x948 x947 0 0 nmos w=2u l=1u
+C948 x948 0 50f
+Mp949 x949 x948 vdd vdd pmos w=4u l=1u
+Mn949 x949 x948 0 0 nmos w=2u l=1u
+C949 x949 0 50f
+Mp950 x950 x949 vdd vdd pmos w=4u l=1u
+Mn950 x950 x949 0 0 nmos w=2u l=1u
+C950 x950 0 50f
+Mp951 x951 x950 vdd vdd pmos w=4u l=1u
+Mn951 x951 x950 0 0 nmos w=2u l=1u
+C951 x951 0 50f
+Mp952 x952 x951 vdd vdd pmos w=4u l=1u
+Mn952 x952 x951 0 0 nmos w=2u l=1u
+C952 x952 0 50f
+Mp953 x953 x952 vdd vdd pmos w=4u l=1u
+Mn953 x953 x952 0 0 nmos w=2u l=1u
+C953 x953 0 50f
+Mp954 x954 x953 vdd vdd pmos w=4u l=1u
+Mn954 x954 x953 0 0 nmos w=2u l=1u
+C954 x954 0 50f
+Mp955 x955 x954 vdd vdd pmos w=4u l=1u
+Mn955 x955 x954 0 0 nmos w=2u l=1u
+C955 x955 0 50f
+Mp956 x956 x955 vdd vdd pmos w=4u l=1u
+Mn956 x956 x955 0 0 nmos w=2u l=1u
+C956 x956 0 50f
+Mp957 x957 x956 vdd vdd pmos w=4u l=1u
+Mn957 x957 x956 0 0 nmos w=2u l=1u
+C957 x957 0 50f
+Mp958 x958 x957 vdd vdd pmos w=4u l=1u
+Mn958 x958 x957 0 0 nmos w=2u l=1u
+C958 x958 0 50f
+Mp959 x959 x958 vdd vdd pmos w=4u l=1u
+Mn959 x959 x958 0 0 nmos w=2u l=1u
+C959 x959 0 50f
+Mp960 x960 x959 vdd vdd pmos w=4u l=1u
+Mn960 x960 x959 0 0 nmos w=2u l=1u
+C960 x960 0 50f
+Mp961 x961 x960 vdd vdd pmos w=4u l=1u
+Mn961 x961 x960 0 0 nmos w=2u l=1u
+C961 x961 0 50f
+Mp962 x962 x961 vdd vdd pmos w=4u l=1u
+Mn962 x962 x961 0 0 nmos w=2u l=1u
+C962 x962 0 50f
+Mp963 x963 x962 vdd vdd pmos w=4u l=1u
+Mn963 x963 x962 0 0 nmos w=2u l=1u
+C963 x963 0 50f
+Mp964 x964 x963 vdd vdd pmos w=4u l=1u
+Mn964 x964 x963 0 0 nmos w=2u l=1u
+C964 x964 0 50f
+Mp965 x965 x964 vdd vdd pmos w=4u l=1u
+Mn965 x965 x964 0 0 nmos w=2u l=1u
+C965 x965 0 50f
+Mp966 x966 x965 vdd vdd pmos w=4u l=1u
+Mn966 x966 x965 0 0 nmos w=2u l=1u
+C966 x966 0 50f
+Mp967 x967 x966 vdd vdd pmos w=4u l=1u
+Mn967 x967 x966 0 0 nmos w=2u l=1u
+C967 x967 0 50f
+Mp968 x968 x967 vdd vdd pmos w=4u l=1u
+Mn968 x968 x967 0 0 nmos w=2u l=1u
+C968 x968 0 50f
+Mp969 x969 x968 vdd vdd pmos w=4u l=1u
+Mn969 x969 x968 0 0 nmos w=2u l=1u
+C969 x969 0 50f
+Mp970 x970 x969 vdd vdd pmos w=4u l=1u
+Mn970 x970 x969 0 0 nmos w=2u l=1u
+C970 x970 0 50f
+Mp971 x971 x970 vdd vdd pmos w=4u l=1u
+Mn971 x971 x970 0 0 nmos w=2u l=1u
+C971 x971 0 50f
+Mp972 x972 x971 vdd vdd pmos w=4u l=1u
+Mn972 x972 x971 0 0 nmos w=2u l=1u
+C972 x972 0 50f
+Mp973 x973 x972 vdd vdd pmos w=4u l=1u
+Mn973 x973 x972 0 0 nmos w=2u l=1u
+C973 x973 0 50f
+Mp974 x974 x973 vdd vdd pmos w=4u l=1u
+Mn974 x974 x973 0 0 nmos w=2u l=1u
+C974 x974 0 50f
+Mp975 x975 x974 vdd vdd pmos w=4u l=1u
+Mn975 x975 x974 0 0 nmos w=2u l=1u
+C975 x975 0 50f
+Mp976 x976 x975 vdd vdd pmos w=4u l=1u
+Mn976 x976 x975 0 0 nmos w=2u l=1u
+C976 x976 0 50f
+Mp977 x977 x976 vdd vdd pmos w=4u l=1u
+Mn977 x977 x976 0 0 nmos w=2u l=1u
+C977 x977 0 50f
+Mp978 x978 x977 vdd vdd pmos w=4u l=1u
+Mn978 x978 x977 0 0 nmos w=2u l=1u
+C978 x978 0 50f
+Mp979 x979 x978 vdd vdd pmos w=4u l=1u
+Mn979 x979 x978 0 0 nmos w=2u l=1u
+C979 x979 0 50f
+Mp980 x980 x979 vdd vdd pmos w=4u l=1u
+Mn980 x980 x979 0 0 nmos w=2u l=1u
+C980 x980 0 50f
+Mp981 x981 x980 vdd vdd pmos w=4u l=1u
+Mn981 x981 x980 0 0 nmos w=2u l=1u
+C981 x981 0 50f
+Mp982 x982 x981 vdd vdd pmos w=4u l=1u
+Mn982 x982 x981 0 0 nmos w=2u l=1u
+C982 x982 0 50f
+Mp983 x983 x982 vdd vdd pmos w=4u l=1u
+Mn983 x983 x982 0 0 nmos w=2u l=1u
+C983 x983 0 50f
+Mp984 x984 x983 vdd vdd pmos w=4u l=1u
+Mn984 x984 x983 0 0 nmos w=2u l=1u
+C984 x984 0 50f
+Mp985 x985 x984 vdd vdd pmos w=4u l=1u
+Mn985 x985 x984 0 0 nmos w=2u l=1u
+C985 x985 0 50f
+Mp986 x986 x985 vdd vdd pmos w=4u l=1u
+Mn986 x986 x985 0 0 nmos w=2u l=1u
+C986 x986 0 50f
+Mp987 x987 x986 vdd vdd pmos w=4u l=1u
+Mn987 x987 x986 0 0 nmos w=2u l=1u
+C987 x987 0 50f
+Mp988 x988 x987 vdd vdd pmos w=4u l=1u
+Mn988 x988 x987 0 0 nmos w=2u l=1u
+C988 x988 0 50f
+Mp989 x989 x988 vdd vdd pmos w=4u l=1u
+Mn989 x989 x988 0 0 nmos w=2u l=1u
+C989 x989 0 50f
+Mp990 x990 x989 vdd vdd pmos w=4u l=1u
+Mn990 x990 x989 0 0 nmos w=2u l=1u
+C990 x990 0 50f
+Mp991 x991 x990 vdd vdd pmos w=4u l=1u
+Mn991 x991 x990 0 0 nmos w=2u l=1u
+C991 x991 0 50f
+Mp992 x992 x991 vdd vdd pmos w=4u l=1u
+Mn992 x992 x991 0 0 nmos w=2u l=1u
+C992 x992 0 50f
+Mp993 x993 x992 vdd vdd pmos w=4u l=1u
+Mn993 x993 x992 0 0 nmos w=2u l=1u
+C993 x993 0 50f
+Mp994 x994 x993 vdd vdd pmos w=4u l=1u
+Mn994 x994 x993 0 0 nmos w=2u l=1u
+C994 x994 0 50f
+Mp995 x995 x994 vdd vdd pmos w=4u l=1u
+Mn995 x995 x994 0 0 nmos w=2u l=1u
+C995 x995 0 50f
+Mp996 x996 x995 vdd vdd pmos w=4u l=1u
+Mn996 x996 x995 0 0 nmos w=2u l=1u
+C996 x996 0 50f
+Mp997 x997 x996 vdd vdd pmos w=4u l=1u
+Mn997 x997 x996 0 0 nmos w=2u l=1u
+C997 x997 0 50f
+Mp998 x998 x997 vdd vdd pmos w=4u l=1u
+Mn998 x998 x997 0 0 nmos w=2u l=1u
+C998 x998 0 50f
+Mp999 x999 x998 vdd vdd pmos w=4u l=1u
+Mn999 x999 x998 0 0 nmos w=2u l=1u
+C999 x999 0 50f
+Mp1000 x1000 x999 vdd vdd pmos w=4u l=1u
+Mn1000 x1000 x999 0 0 nmos w=2u l=1u
+C1000 x1000 0 50f
+.model nmos NMOS(level=1 vto=0.7 kp=120u lambda=0.02 gamma=0.4 phi=0.7 tox=20n)
+.model pmos PMOS(level=1 vto=-0.7 kp=40u lambda=0.03 gamma=0.5 phi=0.7 tox=20n)
+.ic v(x0)=0 v(x1)=5
+.save v(x0) v(x500) v(x1000) v(vdd#branch)
+.options klu
+.tran 10p 1.2u
+.end

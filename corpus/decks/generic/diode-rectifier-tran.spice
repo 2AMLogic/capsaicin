@@ -1,0 +1,9 @@
+* Half-wave rectifier with a smoothing capacitor
+* SPDX-License-Identifier: MIT
+V1 in 0 SIN(0 10 1k)
+D1 in out dmod
+C1 out 0 100u
+R1 out 0 1k
+.model dmod D(is=1e-12 n=1.1 rs=1)
+.tran 5u 20m
+.end

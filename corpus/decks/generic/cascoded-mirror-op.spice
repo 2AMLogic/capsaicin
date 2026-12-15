@@ -1,0 +1,16 @@
+* Cascoded MOS current mirror: operating point and a reference sweep
+* SPDX-License-Identifier: MIT
+.param vdd=5
+Vdd vdd 0 {vdd}
+Iref vdd n1 20u
+M1 n1 n1 0 0 nmos w=10u l=1u
+M2 n2 n1 0 0 nmos w=10u l=1u
+M3 n1 n3 vdd vdd pmos w=20u l=1u
+M4 n3 n3 vdd vdd pmos w=20u l=1u
+M5 n2 n3 vdd vdd pmos w=20u l=1u
+Rl n2 0 50k
+.model nmos NMOS(level=1 vto=0.7 kp=120u lambda=0.02 gamma=0.4 phi=0.7)
+.model pmos PMOS(level=1 vto=-0.7 kp=40u lambda=0.03 gamma=0.5 phi=0.7)
+.op
+.dc Iref 5u 50u 1u
+.end

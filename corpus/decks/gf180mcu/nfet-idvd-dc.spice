@@ -1,0 +1,9 @@
+* gf180mcu 3.3 V nFET: drain current against Vds for a family of Vgs
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+Vg g 0 1.65
+Vd d 0 0
+M1 d g 0 0 nfet_03v3 w=10u l=0.30u
+.dc Vd 0 3.3 0.03 Vg 0 3.3 0.3
+.end
