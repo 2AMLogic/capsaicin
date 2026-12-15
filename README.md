@@ -39,7 +39,9 @@ measured.
 
 1. **Profile the reference.** Where ngspice spends its time on real open-PDK
    decks (parse, model evaluation, matrix solve), split by short and long
-   runs. This decides the order of everything after it.
+   runs. This decides the order of everything after it. The measurement
+   tool is `capsaicin-profile`; its method and limits are in
+   [`docs/profile.md`](docs/profile.md).
 2. **Linear core.** Netlist subset parser, modified nodal analysis, sparse
    LU with a reusable symbolic phase, DC and transient on R/L/C and sources,
    checked against ngspice.
