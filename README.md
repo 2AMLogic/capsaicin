@@ -91,6 +91,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   route, and the rules for dependencies, claims and tests.
 - [`docs/architecture.md`](docs/architecture.md): the crate layout and the
   data-flow from netlist to results.
+- [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
+  and the stamp table every element writes.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, and the results table.
 - [`docs/monte-carlo.md`](docs/monte-carlo.md): how the open PDKs express
