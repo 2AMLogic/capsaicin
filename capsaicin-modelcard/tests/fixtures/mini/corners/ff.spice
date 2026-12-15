@@ -1,0 +1,4 @@
+* Fast corner.
+.param vth_slope = {2 * 1.678e-3}
+.param vth_shift = 20m
+.option scale=1u

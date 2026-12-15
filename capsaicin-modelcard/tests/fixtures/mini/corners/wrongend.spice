@@ -1,0 +1,4 @@
+* Broken corner: a section closed under the wrong name.
+.lib a
+.include "tt.spice"
+.endl b
