@@ -1,0 +1,69 @@
+
+Note: No compatibility mode selected!
+
+
+Circuit: rc tran only
+
+binary raw file "/dev/null"
+Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
+
+Using SPARSE 1.3 as Direct Linear Solver
+No. of Data Columns : 4  
+
+Initial Transient Solution
+--------------------------
+
+Node                                   Voltage
+----                                   -------
+in                                           0
+n1                                           0
+v1#branch                                    0
+
+
+No. of Data Rows : 247
+Total elapsed time (seconds) = 0.001 
+Total DRAM available = 63253.410 MB.
+DRAM currently available = 14431.449 MB.
+Maximum ngspice program size =   19.152 MB.
+Current ngspice program size =   11.254 MB.
+
+Shared ngspice pages =    9.590 MB.
+Text (code) pages =    6.375 MB.
+Stack = 0 bytes.
+Library pages =    1.785 MB.
+
+Number of lines in the deck = 10
+Netlist loading time = 0.000158541
+Subckt and Param expansion time = 4.1956E-05
+Netlist parsing time = 2.6664E-05
+
+Nominal temperature = 27
+Operating temperature = 27
+Total iterations = 511
+Transient iterations = 508
+Circuit Equations = 4
+Circuit original non-zeroes = 6
+Circuit fill-in non-zeroes = 0
+Circuit total non-zeroes = 0
+Transient timepoints = 255
+Accepted timepoints = 247
+Rejected timepoints = 8
+Total analysis time (seconds) = 0.000508993
+Matrix load time = 8.80262E-05
+Matrix synchronize time = 0
+Matrix reorder time = 1.86416E-06
+Matrix factor time = 4.08943E-05
+Matrix solve time = 2.3346E-05
+Transient analysis time = 0.000446188
+Transient load time = 8.61571E-05
+Transient sync time = 0
+Transient factor time = 4.05753E-05
+Transient solve time = 2.29951E-05
+Transient trunc time = 4.33825E-05
+Transient iterations for the last time point = 0
+AC analysis time = 0
+AC load time = 0
+AC sync time = 0
+AC factor time = 0
+AC solve time = 0
+

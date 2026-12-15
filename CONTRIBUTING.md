@@ -88,6 +88,14 @@ stable channel, with `rustfmt` and `clippy`. rustup installs it on the first
 `rustup toolchain install`, which reads the same file. To move the project to
 another version, change that one file.
 
+Every workflow under `.github/workflows/` pins its runner image,
+`ubuntu-24.04` or `ubuntu-24.04-arm`, and checks out with `actions/checkout@v7`.
+A pinned image keeps a run reproducible: `ubuntu-latest` changes underneath a
+green workflow when GitHub moves the label, and an older checkout major goes
+stale the same way. Moving either is one deliberate change, made in every
+workflow at once; `capsaicin/tests/ci_workflow.rs` fails on a workflow that
+drifts from the two.
+
 The vendored trees (`.loom`, `.claude`, `.codex`, `.agents`) are excluded
 from all three commands: they are not workspace members, so cargo never reads
 them. `capsaicin/tests/ci_workflow.rs` keeps that true. It fails when Rust
@@ -101,6 +109,10 @@ install. Change the workflow and that test together.
 - Rust stable; `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`
   green, in CI and before pushing (see [Continuous
   integration](#continuous-integration)).
+- The workspace manifest sets `repository` and no `homepage`. Cargo warns
+  `cargo::redundant_homepage` when the two are the same URL, and the
+  repository is the project's home page; a crate that gets a site of its own
+  sets `homepage` to that different URL.
 - A new dependency must be permissively licensed (MIT, Apache-2.0, BSD,
   Zlib, Unicode-3.0) and come from crates.io.
 - A performance claim in the README or docs names the circuit, the
@@ -115,3 +127,8 @@ install. Change the workflow and that test together.
   dependency regenerates `THIRD_PARTY_LICENSES.md` with
   `scripts/third-party-licences.sh --write` and commits the result. See
   [`docs/licence-gate.md`](docs/licence-gate.md).
+- `CLAUDE.md` and `AGENTS.md` carry the same project rules between their
+  `<!-- BEGIN PROJECT RULES -->` and `<!-- END PROJECT RULES -->` lines,
+  so a runtime that reads only `AGENTS.md` still sees the licence
+  boundary. Edit the block in one file and copy it to the other;
+  `scripts/check-project-rules.sh` fails CI when the two differ.
