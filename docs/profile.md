@@ -165,21 +165,39 @@ and `notes` says why.
 
 ## How the split was checked
 
-Environment for every number in this section: the oracle on the worker
-that produced them (`ngspice-47p1` install, banner `ngspice-47`, created
-2026-11-13, compiled with KLU, OpenMP and XSPICE; the pin is the ngspice 47
-source release in `2AMLogic/pdks` `tools/versions.lock`), SPARSE 1.3
-solver, one thread; Linux 7.0.0-1018-aws on an Intel Xeon Platinum 8488C
-(16 logical CPUs visible) that other jobs shared, so absolute times moved
-by up to a quarter between sessions while the shares did not. The decks are
-the self-authored ones under `capsaicin-profile/tests/decks/`; the commands
-are the harness and the probe snippet shown with each table.
+Every number in this section carries the eight fields that
+[`docs/benchmarks.md`](benchmarks.md) requires:
+
+* **Circuit**: the self-authored decks under
+  `capsaicin-profile/tests/decks/`, described with each table.
+* **Hardware**: Intel Xeon Platinum 8488C (8 cores, 16 logical CPUs
+  visible), 63 GB of memory, Linux 7.0.0-1018-aws. No clock or governor
+  setting was fixed. The host was shared with other jobs, so absolute
+  times moved by up to a quarter between sessions while the shares did
+  not.
+* **Threads**: one. `run.peak_threads` was 1 in every run. Nothing was
+  fixed: these decks have no BSIM3 or BSIM4 device, and this oracle build
+  has no OpenMP path for level-1 MOSFETs or for R, C and sources.
+* **Versions**: ngspice 47 (banner `ngspice-47`, created 2026-11-13,
+  compiled with KLU, OpenMP for BSIM3 and BSIM4, and XSPICE; the ngspice
+  47 source release is the one pinned in `2AMLogic/pdks`
+  `tools/versions.lock`), running the deck's default SPARSE 1.3 solver;
+  the harness built with rustc 1.100.0 in release mode from this commit.
+* **Command**: `cargo run --release -p capsaicin-profile --
+  capsaicin-profile/tests/decks/<deck>` with `ngspice` on `PATH` and no
+  `.spiceinit`; the probes are shown with their tables.
+* **Timed region**: spawning the oracle to reaping it. Start-up, parsing
+  and output are inside.
+* **Repetitions**: five runs per deck, median of each phase, wall time
+  as median with minimum and maximum. The probe tables are single runs
+  and say so.
+* **Date**: 2026-12-15.
 
 ### The timers are wall clock, and preparation contains parsing
 
-The oracle was stopped with `SIGSTOP` for 0.5 s at four points of a run of
-`inv_chain_medium.sp` and resumed. CPU time did not change; only the open
-timer grew.
+One run each. The oracle was stopped with `SIGSTOP` for 0.5 s at four
+points of a run of `inv_chain_medium.sp` and resumed. CPU time did not
+change; only the open timer grew.
 
 | Stopped at | Timer that grew | Before | After |
 |---|---|---|---|
@@ -218,7 +236,7 @@ EOF
 
 ### The transient timer agrees with what the process wrote
 
-Run under a pseudo-terminal, so that stdout is line-buffered and each
+One run. Under a pseudo-terminal, so that stdout is line-buffered and each
 progress line arrives when it is written, `inv_chain_medium.sp` printed
 `Initial Transient Solution` 0.0195 s after spawn and `No. of Data Rows`
 0.9145 s after spawn: 0.8950 s from the start to the end of the transient
@@ -228,39 +246,58 @@ timer of 3.08 ms, and `No. of Data Rows` to the accounting line took
 12.6 ms, which is the print phase on a terminal.
 
 The harness's own `checks` field makes the same comparison on every run
-with enough output; on the four decks below `difference_s` was between
-+0.0001 and +0.0012 s.
+with enough output; over the twenty runs of the four decks below,
+`difference_s` was between +0.0001 and +0.0014 s.
 
 ### The phases sum to the wall time on three decks of different sizes
 
-`capsaicin-profile <deck>` on three inverter chains of 100, 250 and 400
-stages (105, 255 and 405 equations), each driven so that every stage
-switches:
+Five runs each. Three inverter chains of 100, 250 and 400 CMOS stages
+(two level-1 MOSFETs and one 20 fF capacitor per stage; 105, 255 and 405
+equations as ngspice counts them), each driven by an 80 ns period pulse so
+that every stage switches, and each printing the last stage:
 
-| Deck | Wall s | parse | setup | load | reorder | factor | solve | truncation | analysis_other | output | other | Coverage |
+| Deck | Analysis | Accepted points | Iterations |
+|---|---|---|---|
+| `inv_chain_small.sp` | `.tran 1n 500n` | 3484 | 14348 |
+| `inv_chain_medium.sp` | `.tran 0.5n 200n` | 3136 | 13213 |
+| `inv_chain_large.sp` | `.tran 0.5n 150n` | 3782 | 16340 |
+
+| Deck | Wall s, median (min–max) | parse | setup | load | reorder | factor | solve | truncation | analysis_other | output | other | Coverage |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `inv_chain_small.sp` | 0.3231 | 0.0019 | 0.0005 | 0.2093 | 0.0001 | 0.0147 | 0.0194 | 0.0499 | 0.0214 | 0.0024 | 0.0035 | 98.9% |
-| `inv_chain_medium.sp` | 0.7383 | 0.0044 | 0.0014 | 0.4783 | 0.0003 | 0.0373 | 0.0478 | 0.1136 | 0.0495 | 0.0022 | 0.0034 | 99.5% |
-| `inv_chain_large.sp` | 1.4763 | 0.0068 | 0.0021 | 0.9672 | 0.0005 | 0.0738 | 0.0934 | 0.2251 | 0.1015 | 0.0025 | 0.0033 | 99.8% |
+| `inv_chain_small.sp` | 0.3315 (0.3276–0.3487) | 0.0019 | 0.0005 | 0.2143 | 0.0001 | 0.0150 | 0.0196 | 0.0508 | 0.0217 | 0.0023 | 0.0033 | 99.0–99.1% |
+| `inv_chain_medium.sp` | 0.7932 (0.7737–0.7979) | 0.0045 | 0.0014 | 0.5089 | 0.0003 | 0.0388 | 0.0492 | 0.1217 | 0.0542 | 0.0028 | 0.0032 | 99.5–99.6% |
+| `inv_chain_large.sp` | 1.5386 (1.5095–1.5748) | 0.0069 | 0.0021 | 1.0134 | 0.0005 | 0.0716 | 0.0947 | 0.2399 | 0.1061 | 0.0026 | 0.0032 | 99.8% |
 
-Each row sums to its wall time to within 1 µs and the part outside the
-named phases is 0.2% to 1.1%. The shares are stable across the three sizes:
-load 65%, truncation 15%, analysis remainder 7%, solve 6%, factor 5% for
-these level-1 MOSFET chains. An output-heavy deck shows the `output` phase:
-`rc_ladder_output_heavy.sp` (23 equations, 98 013 printed rows) spent 43 ms
-of 368 ms in `output` and 30% of its wall time in `analysis_other`, the
-per-point overhead that dominates a small circuit with many timepoints.
+The phases are medians of five runs in seconds; `sync` was 0 in every run
+and is left out. In each of the fifteen runs the phases summed to that
+run's wall time to within 1 µs, and the part outside the named phases was
+0.2% to 1.0% of the wall time (`other`, per run: small 0.9–1.0%, medium
+0.4%, large 0.2%). The shares are stable across the three sizes: load 64
+to 66%, truncation 15%, analysis remainder 7%, solve 6%, factor 5% for
+these level-1 MOSFET chains.
 
-The integration test `three_decks_of_different_sizes_sum_to_within_five_percent_of_wall_time`
+An output-heavy deck shows the `output` phase. Five runs of
+`rc_ladder_output_heavy.sp` (20 RC sections driven by a 1 MHz pulse, 23
+equations, `.tran 5n 400u`, 98 013 accepted points, 200 029 iterations,
+all 98 013 rows printed as 3.4 MB of `.print` output): wall 0.3801 s
+median (0.3743–0.4161), of which `output` 0.0438 s (12%), `analysis_other`
+0.1121 s (30%), `load` 0.0850 s, `factor` 0.0449 s, `solve` 0.0376 s,
+`truncation` 0.0509 s, `parse` 0.0003 s and `other` 0.0033 s; coverage
+98.5–99.2%. The per-point remainder, not the matrix work, is what a small
+circuit with many timepoints spends its time on, and a large print table
+is the second largest item.
+
+The integration test
+`three_decks_of_different_sizes_sum_to_within_five_percent_of_wall_time`
 asserts the 5% criterion, the sum identity, the equation counts and the
-`checks` bound on every run; it needs `ngspice` on `PATH` or in `$NGSPICE`
-and skips otherwise.
+`checks` bound on one run of each deck; it needs `ngspice` on `PATH` or in
+`$NGSPICE` and skips otherwise.
 
 ### Under load the shares move
 
-`inv_chain_medium.sp` pinned to one CPU with a busy loop on the same CPU
-for one second: wall time 1.253 s against 0.746 s alone, CPU time unchanged
-at 0.75 s. `Transient analysis time` grew by the full 0.51 s, as a
+One run each. `inv_chain_medium.sp` pinned to one CPU with a busy loop on
+the same CPU for one second: wall time 1.253 s against 0.746 s alone, CPU
+time unchanged at 0.75 s. `Transient analysis time` grew by the full 0.51 s, as a
 wall-clock timer must, but `Matrix load time` grew by 0.18 s, factor and
 solve by 0.01 s and truncation by 0.05 s, leaving 0.26 s in the un-timed
 remainder: the share of `analysis_other` went from 6% to 24%. A split from
@@ -269,21 +306,22 @@ a loaded host is wrong in its detail. Use runs whose
 
 ### Why the harness reads a pipe
 
-The same `rc_ladder_output_heavy.sp` run took 0.37 s with stdout on a pipe
-or file and 0.84 s on a pseudo-terminal, because line buffering turns the
-98 013 printed rows into as many system calls. A terminal gives exact
+One run each. The same `rc_ladder_output_heavy.sp` run took 0.37 s with
+stdout on a pipe or file and 0.84 s on a pseudo-terminal, because line
+buffering turns the 98 013 printed rows into as many system calls. A terminal gives exact
 arrival times for every progress line and was used above as an independent
 check, but it distorts the output phase by a factor of ten or more on
 print-heavy decks, so the harness measures through a pipe and takes its
 one exact timestamp from the flush ngspice performs itself. In a quiet
 session, running the oracle under the harness differed from running it
-alone by about 2% or less of wall time on all four decks, within their
-run-to-run spread.
+alone by about 2% or less of wall time on the four decks, within their
+run-to-run spread. That comparison used a debug build of the harness; the
+five-run table above used the release build.
 
 ## Limits
 
-* **No per-device or per-function sampling.** The pinned oracle is a
-  stripped executable and the workers do not allow unprivileged
+* **No per-device or per-function sampling.** The oracle used here is a
+  stripped executable and its host does not allow unprivileged
   `perf_event_open` (`perf_event_paranoid` is 4), so samples cannot be
   attributed to functions. `load` is every device and the stamping
   together; the split between MOSFET models, capacitors, sources and the
@@ -297,8 +335,8 @@ run-to-run spread.
   by construction and says nothing about the run.
 * **Short runs cannot meet 5%.** Process start-up is 3 to 4 ms here, so a
   deck that finishes in a few milliseconds has most of its wall time in
-  `other`: `op_only.sp` covered 9%. The criterion is meaningful from about
-  100 ms of wall time upwards.
+  `other`: `op_only.sp` covered 9% in one run. The criterion is meaningful
+  from about 100 ms of wall time upwards.
 * **What lands in the wrong phase.** DC and operating-point jobs run before
   the transient, so their iteration control is in `setup`; jobs that run
   after it (noise, distortion, sensitivity, transfer function, poles and
