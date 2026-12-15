@@ -1,0 +1,2 @@
+# Test fixtures are ngspice output on purpose; re-include them.
+!*.raw
