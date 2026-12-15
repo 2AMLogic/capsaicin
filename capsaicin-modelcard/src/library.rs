@@ -465,13 +465,17 @@ impl ScopeId {
     pub(crate) const ROOT: ScopeId = ScopeId(0);
 }
 
+/// A resolved parameter and, when it depends on a draw, its value with the draw shifted.
+type Resolved = (f64, Option<f64>);
+
 /// The global `.param` statements of a library, each resolved once on
 /// first use. A parameter may refer to another whatever order they were
 /// written in; a cycle is an error.
 #[derive(Debug)]
 pub(crate) struct Globals {
     values: BTreeMap<Box<str>, (ParamValue, Location)>,
-    resolved: RefCell<BTreeMap<Box<str>, f64>>,
+    /// Each value, and the value with every draw shifted when it has one.
+    resolved: RefCell<BTreeMap<Box<str>, Resolved>>,
     active: RefCell<Vec<Box<str>>>,
     /// The first failure met while evaluating, kept because a lookup
     /// can only answer `None`; the evaluation that caused it reports it.
@@ -508,7 +512,7 @@ impl Globals {
     }
 
     pub(crate) fn value(&self, name: &str) -> Result<f64, Error> {
-        if let Some(v) = self.resolved.borrow().get(name) {
+        if let Some((v, _)) = self.resolved.borrow().get(name) {
             return Ok(*v);
         }
         if self.active.borrow().is_empty() {
@@ -535,21 +539,25 @@ impl Globals {
             .ok_or_else(|| self.fail(Error::new(format!("undefined parameter `{name}`"))))?;
         self.active.borrow_mut().push(name.into());
         let result = match value {
-            ParamValue::Num(n) => Ok(*n),
+            ParamValue::Num(n) => Ok((*n, None)),
             ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval(self))
-                .map(|v| v.number)
+                .and_then(|e| e.eval_pair(self, 27.0))
                 .map_err(|e| e.at(location.clone())),
         };
         self.active.borrow_mut().pop();
         let number = result.map_err(|e| self.failure.borrow().clone().unwrap_or(e))?;
         self.resolved.borrow_mut().insert(name.into(), number);
-        Ok(number)
+        Ok(number.0)
+    }
+
+    /// The shifted value of a parameter that depends on a draw.
+    pub(crate) fn shifted(&self, name: &str) -> Option<f64> {
+        self.resolved.borrow().get(name).and_then(|(_, s)| *s)
     }
 
     /// The value of an already-resolved parameter.
     pub(crate) fn resolved(&self, name: &str) -> Option<f64> {
-        self.resolved.borrow().get(name).copied()
+        self.resolved.borrow().get(name).map(|(v, _)| *v)
     }
 
     /// Evaluates `value` against the global parameters.
@@ -572,6 +580,10 @@ impl ExprScope for Globals {
     fn lookup(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
         self.value(&lower).ok()
+    }
+
+    fn lookup_shifted(&self, name: &str) -> Option<f64> {
+        self.shifted(&name.to_ascii_lowercase())
     }
 }
 
@@ -1165,6 +1177,46 @@ m1 d g s b dev_p__model l = {l} w = {w}
             .resolve(&Instance::subckt("Dev_N").l(5e-7).w(5e-7))
             .unwrap();
         assert_eq!(fet.bin, "dev_n__model.0");
+    }
+
+    #[test]
+    fn a_draw_behind_a_global_param_is_reported_as_statistical() {
+        let dir = scratch("indirect_draw");
+        let lib_text = |shift: &str| {
+            format!(
+                ".lib tt\n.param vth_shift = {{{shift}}}\n.param mm = 1\n.option scale=1u\n.subckt dev_n d g s b\n.param l = 1 w = 1\nmdev_n d g s b dev_n__model l = {{l}} w = {{w}}\n.model dev_n__model.0 nmos lmin = 1e-7 lmax = 1e-6 wmin = 1e-7 wmax = 1e-5 level = 54\n+ vth0 = {{0.32 + vth_shift}}\n.ends dev_n\n.endl tt\n"
+            )
+        };
+        let instance = Instance::subckt("dev_n").w(1.0).l(0.15);
+        let draw = write(&dir, "draw.spice", &lib_text("agauss(0, 0.01, 1)"));
+        let fet = Library::load_section(&draw, "tt")
+            .unwrap()
+            .resolve(&instance)
+            .unwrap();
+        assert_eq!(
+            fet.param("vth0"),
+            Some(0.32),
+            "the nominal value is unchanged"
+        );
+        assert!(fet.statistical, "the draw is one `.param` away");
+        // A draw that a switch multiplies by zero does not move the value.
+        let masked = write(&dir, "masked.spice", &lib_text("agauss(0, 0.01, 1) * 0"));
+        let fet = Library::load_section(&masked, "tt")
+            .unwrap()
+            .resolve(&instance)
+            .unwrap();
+        assert!(!fet.statistical);
+        // A draw two parameters away is still seen.
+        let chained = write(
+            &dir,
+            "chained.spice",
+            &lib_text("mm * agauss(0, 0.01, 1)").replace(".param mm = 1", ".param mm = {1 + 0}"),
+        );
+        let fet = Library::load_section(&chained, "tt")
+            .unwrap()
+            .resolve(&instance)
+            .unwrap();
+        assert!(fet.statistical);
     }
 
     #[test]

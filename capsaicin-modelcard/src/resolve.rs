@@ -535,6 +535,14 @@ impl ExprScope for Bindings<'_> {
         }
         self.lib.globals().value(&lower).ok()
     }
+
+    fn lookup_shifted(&self, name: &str) -> Option<f64> {
+        let lower = name.to_ascii_lowercase();
+        if self.bound.borrow().contains_key(lower.as_str()) {
+            return None;
+        }
+        self.lib.globals().shifted(&lower)
+    }
 }
 
 /// One MOSFET line to evaluate: its parameters, where it was written (or

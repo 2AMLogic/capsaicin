@@ -28,6 +28,14 @@ use crate::error::Error;
 /// A binding of parameter names to values for one evaluation.
 pub trait Scope {
     fn lookup(&self, name: &str) -> Option<f64>;
+
+    /// The value `name` takes when every draw it depends on is shifted, or
+    /// `None` when it does not depend on a draw. A parameter whose
+    /// expression holds a statistical function reaches an expression only
+    /// through `lookup`, so this is how the draw stays visible.
+    fn lookup_shifted(&self, _name: &str) -> Option<f64> {
+        None
+    }
 }
 
 impl Scope for BTreeMap<String, f64> {
@@ -123,6 +131,20 @@ impl Expr {
 
     /// Evaluates the expression with `temper` set to `celsius`.
     pub fn eval_at_temperature(&self, scope: &dyn Scope, celsius: f64) -> Result<Value, Error> {
+        let (number, shifted) = self.eval_pair(scope, celsius)?;
+        Ok(Value {
+            number,
+            statistical: shifted.is_some_and(|s| s != number),
+        })
+    }
+
+    /// The value, and the value with every draw shifted by one when the
+    /// expression met a draw, directly or through a parameter.
+    pub(crate) fn eval_pair(
+        &self,
+        scope: &dyn Scope,
+        celsius: f64,
+    ) -> Result<(f64, Option<f64>), Error> {
         let mut ctx = Eval {
             scope,
             temper: celsius,
@@ -131,24 +153,17 @@ impl Expr {
         };
         let number = ctx.node(&self.root)?;
         if !ctx.statistical {
-            return Ok(Value {
-                number,
-                statistical: false,
-            });
+            return Ok((number, None));
         }
-        // Evaluate again with every draw shifted by one: a value that does
-        // not move does not depend on a draw.
+        // Evaluate again with every draw shifted: a value that does not
+        // move does not depend on a draw.
         let mut again = Eval {
             scope,
             temper: celsius,
             perturbed: true,
             statistical: false,
         };
-        let shifted = again.node(&self.root)?;
-        Ok(Value {
-            number,
-            statistical: shifted != number,
-        })
+        Ok((number, Some(again.node(&self.root)?)))
     }
 }
 
@@ -167,6 +182,10 @@ impl Eval<'_> {
             Node::Num(n) => Ok(*n),
             Node::Var(name) => {
                 if let Some(v) = self.scope.lookup(name) {
+                    if let Some(shifted) = self.scope.lookup_shifted(name) {
+                        self.statistical = true;
+                        return Ok(if self.perturbed { shifted } else { v });
+                    }
                     return Ok(v);
                 }
                 match &**name {
