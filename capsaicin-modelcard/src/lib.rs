@@ -38,7 +38,7 @@
 //! # fn main() -> Result<(), capsaicin_modelcard::Error> {
 //! # let sky = Pdks::from_env()?.library(Pdk::Sky130, "tt")?;
 //! let fet = sky.resolve(&Instance::subckt("sky130_fd_pr__nfet_01v8").w(1.0).l(0.15))?;
-//! assert_eq!(&*fet.bin, "sky130_fd_pr__nfet_01v8__model.71");
+//! assert_eq!(fet.bin, "sky130_fd_pr__nfet_01v8__model.62");
 //! assert_eq!(fet.l, 1.5e-7);
 //! assert_eq!(fet.param("level"), Some(54.0));
 //! # Ok(())
@@ -50,8 +50,10 @@
 //! ngspice is the oracle. `tests/pdk_oracle.rs` runs it on the installed
 //! PDKs and checks, per device, corner and geometry, that this crate picks
 //! the same bin and evaluates the same model parameters; it is skipped
-//! when `PDK_ROOT` is not set. `tests/timing.rs` reports how long the two
-//! libraries take to load.
+//! when `PDK_ROOT` is not set. `tests/pdk_models.rs` resolves every bin of
+//! every MOSFET family in every corner, and `tests/timing.rs` reports how
+//! long the two libraries take to load. The guide, the bin rules as
+//! measured, and those timings are in `docs/modelcard.md`.
 
 #![forbid(unsafe_code)]
 
