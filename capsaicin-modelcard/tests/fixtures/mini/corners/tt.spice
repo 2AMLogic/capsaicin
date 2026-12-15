@@ -1,0 +1,4 @@
+* Typical corner: parameters in any order, with suffixes and expressions.
+.param vth_shift = 0
+.param vth_slope = 3.356e-3
+.option scale=1u

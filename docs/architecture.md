@@ -23,6 +23,7 @@ What exists:
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
 | `capsaicin-netlist/` | The netlist parser for the linear subset: lexer, parameter expressions and the parser, with errors that name file, line and column ([`netlist-subset.md`](netlist-subset.md)) |
 | `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went; `corpus` runs every deck of the manifest under the pinned oracle into `docs/profile/corpus/`, and `summarize` derives the tables of the profile from those files again ([`profile.md`](profile.md)) |
+| `capsaicin-modelcard/` | The PDK library reader (#18): `.model` cards and binned families, the `.lib` sections that hold a corner, and the wrappers around each device, resolved to one instance's bin and parameter set ([`modelcard.md`](modelcard.md)) |
 | `device-oracle/` | Single-device oracle harness: reference tables of currents, conductances and capacitances from the pinned ngspice, and the comparison metric a model must meet ([`models.md`](models.md)) |
 | `corpus/` | `manifest.toml` and the self-authored decks. The PDK model libraries are materialized outside the tree |
 | `docs/` | This document, the other documents beside it (including `benchmarks.md`), each linked under [Related documents](#related-documents), the specifications under `specs/`, and the raw timing outputs of the corpus profile under `profile/` ([`profile.md`](profile.md)). |
@@ -33,7 +34,6 @@ a crate, the stage is listed under `capsaicin` as its default home.
 
 | Crate or directory | Holds | Issues |
 |---|---|---|
-| `capsaicin-netlist` | Binned model families and `.lib` sections, beyond the linear subset that has landed (#13) | #18 |
 | `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
 | undecided | Compiled Verilog-A models, by the route the study selects | #24, #27 |
 
@@ -135,6 +135,9 @@ per signal against committed tolerances, and the deck comes from the corpus
   model must meet (#19).
 - [`verilog-a.md`](verilog-a.md): the Verilog-A route study, with the
   measurement behind its recommendation (#27).
+- [`modelcard.md`](modelcard.md): how the PDK library reader resolves an
+  instance to its bin and parameter set, and how it was checked against the
+  oracle (#18).
 - [`osdi.md`](osdi.md): the licence status of the OSDI interface and the
   routes for declaring it, for the maintainers to decide on.
 - [`pdk-models.md`](pdk-models.md): the fact table of device models the

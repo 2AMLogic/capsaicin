@@ -9,12 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use capsaicin_corpus::{
-    digest,
-    fetch::source_dir,
-    manifest::{Deck, Manifest},
-    run,
-};
+use capsaicin_corpus::{digest, manifest::Deck, manifest::Manifest, run};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{CorpusOptions, Options, DEFAULT_SUMMARY_FILE};
@@ -283,27 +278,6 @@ fn selected<'a>(m: &'a Manifest, options: &CorpusOptions) -> Result<Vec<&'a Deck
     Ok(m.deck.iter().filter(|deck| includes(deck)).collect())
 }
 
-fn deck_file(m: &Manifest, deck: &Deck, corpus: &Path, home: &Path) -> Result<PathBuf, Error> {
-    let path = if deck.is_vendored() {
-        corpus.join(&deck.path)
-    } else {
-        let root = m.pdk(&deck.pdk).map(|k| k.root.as_str()).unwrap_or("");
-        match deck.source.as_ref().and_then(|s| m.source(s)) {
-            Some(source) => source_dir(home, source).join(root).join(&deck.path),
-            None => corpus.join(&deck.path),
-        }
-    };
-    if path.is_file() {
-        Ok(path)
-    } else {
-        Err(Error::Manifest(format!(
-            "deck {}: {} does not exist; run `capsaicin-corpus fetch`",
-            deck.id,
-            path.display()
-        )))
-    }
-}
-
 fn deck_info(m: &Manifest, deck: &Deck) -> DeckInfo {
     DeckInfo {
         id: deck.id.clone(),
@@ -396,7 +370,8 @@ pub fn run(options: &CorpusOptions, argv: &[String]) -> Result<Outcome, Error> {
     );
     let mut failures = 0;
     for deck in &decks {
-        let file = deck_file(&m, deck, &corpus_dir, &home)?;
+        let file = run::deck_file(&m, deck, &corpus_dir, &home)
+            .map_err(|e| Error::Manifest(e.to_string()))?;
         let cwd = run::prepare_run_dir(&home, &deck.id).map_err(|e| Error::Io(e.to_string()))?;
         let mut reports = Vec::with_capacity(options.runs);
         let loadavg_start = host::loadavg();

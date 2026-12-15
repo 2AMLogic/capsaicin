@@ -1,0 +1,3 @@
+* capsaicin-modelcard test library in the gf180mcu shape: hand-written.
+* Global switches, included before the corner; sizes are in metres.
+.param mc_switch = 0
