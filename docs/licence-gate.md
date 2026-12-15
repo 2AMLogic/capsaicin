@@ -2,8 +2,8 @@
 
 `capsaicin` is MIT and written from scratch; nothing is copied or translated
 from another simulator ([`CONTRIBUTING.md`](../CONTRIBUTING.md)). The gate is
-that rule run by a machine on every push, so it does not depend on anyone
-remembering it. It has three checks, each a job in
+that rule run by a machine on every pull request, so it does not depend on
+anyone remembering it. It has three checks, each a job in
 [`.github/workflows/licence.yml`](../.github/workflows/licence.yml):
 
 | Check | Command | Fails when |
@@ -12,8 +12,15 @@ remembering it. It has three checks, each a job in
 | Copyleft notice scan | `scripts/notice-scan.sh` | a tracked file outside the vendored trees carries the notice text of the GPL, AGPL or LGPL |
 | Third-party licence list | `scripts/third-party-licences.sh --check` | [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) differs from what the dependency graph generates |
 
-The workflow runs on every push, so the gate also runs on a branch before a
-pull request exists.
+The workflow runs on every pull request and on every push to `main`, the same
+trigger as [`ci.yml`](../.github/workflows/ci.yml), and on no other push. With
+a bare `push:` trigger, a push to a branch that has a pull request open starts
+every job twice, once for the `push` event and once for the `pull_request`
+event. The two runs sit in different concurrency groups: on a push,
+`github.event.pull_request.number` is empty, so the `concurrency` group falls
+back to `github.ref`. Neither cancels the other, and the `push` run checks the
+same tree as the `pull_request` run. To run the gate on a branch before a pull
+request exists, dispatch the workflow from that branch (`workflow_dispatch`).
 
 ## Running it locally
 
