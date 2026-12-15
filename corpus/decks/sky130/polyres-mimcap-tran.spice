@@ -1,0 +1,10 @@
+* sky130 poly resistor and MIM capacitor: RC charging at process-model values
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
+Vin in 0 PULSE(0 1.8 0 100p 100p 5n 10n)
+XR1 in n1 0 sky130_fd_pr__res_high_po_0p35 w=0.35 l=20
+XC1 n1 0 sky130_fd_pr__cap_mim_m3_1 w=10 l=10
+XR2 n1 out 0 sky130_fd_pr__res_high_po_1p41 w=1.41 l=20
+XC2 out 0 sky130_fd_pr__cap_mim_m3_1 w=10 l=10
+.tran 10p 10n
+.end

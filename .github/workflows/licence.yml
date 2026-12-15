@@ -9,6 +9,7 @@ name: Licence gate
 # every job twice on a branch that has one (docs/licence-gate.md).
 on:
   pull_request:
+  merge_group:
   push:
     branches:
       - main

@@ -1,0 +1,9 @@
+* gf180mcu vertical PNP: Gummel plot of the smallest drawn emitter (bjt_typical section)
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" bjt_typical
+Vb b 0 0.4
+Vc c 0 0
+XQ1 c b 0 0 npn_00p54x02p00
+.dc Vb 0.3 1.0 0.005
+.end

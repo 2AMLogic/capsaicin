@@ -1,0 +1,8 @@
+* Underdamped parallel RLC ring-down after a current kick
+* SPDX-License-Identifier: MIT
+I1 0 in PULSE(0 1m 0 1n 1n 1u 2u)
+R1 in 0 10k
+L1 in 0 100u
+C1 in 0 100n
+.tran 10n 200u
+.end

@@ -270,6 +270,27 @@ fn workflows_pin_the_runner_and_the_checkout_action() {
     }
 }
 
+/// A merge queue runs a workflow's checks on the queue's candidate commit
+/// through the `merge_group` event. A workflow that gates pull requests but
+/// does not declare it never reports there, and a required check that never
+/// reports stalls the queue.
+#[test]
+fn workflows_that_gate_pull_requests_also_gate_merge_groups() {
+    let Some(workflows) = workflows() else {
+        return;
+    };
+    for (name, contents) in &workflows {
+        let lines: Vec<&str> = contents.lines().collect();
+        let on = block(&lines, "on:");
+        if has(&on, "pull_request:") {
+            assert!(
+                has(&on, "merge_group:"),
+                "{name} runs on pull requests but declares no merge_group trigger"
+            );
+        }
+    }
+}
+
 #[test]
 fn vendored_trees_hold_no_rust() {
     if !in_checkout() {
