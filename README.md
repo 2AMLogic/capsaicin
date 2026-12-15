@@ -6,9 +6,11 @@ circuits on open PDKs. Built for the way simulation is run now: thousands
 of corner and Monte Carlo variants of one circuit, on wide-vector CPUs with
 many cores.
 
-**Status: nothing runs yet.** This repository holds the plan and the rules.
-The first milestones are below; no performance claim is made until one is
-measured and committed with its method.
+**Status: nothing simulates yet.** This repository holds the plan and the
+rules, and one tool: `capsaicin-diff`, the raw-file reader and waveform
+comparator the tests against ngspice are made with. The first milestones
+are below; no performance claim is made until one is measured and committed
+with its method.
 
 ## Why another simulator
 
@@ -57,7 +59,10 @@ measured.
 
 Every analysis and every device model is differentially tested against
 ngspice, with tolerances and decks committed. A result that disagrees with
-the reference is a bug here until shown otherwise.
+the reference is a bug here until shown otherwise. The comparison is made by
+[`capsaicin-diff`](capsaicin-diff/README.md), which reads ngspice's raw
+files and exits non-zero when a signal leaves its tolerance; it gates every
+analysis added from here on.
 
 ## Prior art
 
