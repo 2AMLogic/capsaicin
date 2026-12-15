@@ -1,0 +1,64 @@
+name: Oracle
+
+# Builds the pinned ngspice oracle (tools/oracle/ngspice) the way a contributor
+# does, from the pin file alone, then runs tools/oracle/test.sh: the version,
+# pin and build options it reports, and a tiny RC deck whose results are
+# checked against the closed form. The build is cached per platform and keyed
+# on the pin file and the script, so a change to either builds once.
+# See tools/oracle/README.md.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A superseded pull-request run is cancelled; a push to main is never
+# cancelled: every commit on main keeps its own oracle result.
+concurrency:
+  group: oracle-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  oracle:
+    name: Pinned ngspice oracle (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86-64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Lint the oracle scripts
+        run: shellcheck tools/oracle/ngspice tools/oracle/test.sh
+
+      - name: Install build prerequisites the runner image lacks
+        # The ubuntu-24.04 images ship bison and flex; this runs only if one
+        # of them is ever dropped.
+        run: |
+          if ! command -v bison >/dev/null || ! command -v flex >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq bison flex
+          fi
+
+      - name: Restore the cached oracle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/capsaicin/oracle
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}
+
+      - name: Provide the pinned oracle
+        # Builds on a cache miss; a no-op check otherwise.
+        run: tools/oracle/ngspice --version
+
+      - name: Run the RC deck and the oracle tests
+        run: tools/oracle/test.sh

@@ -1,11 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["capsaicin", "capsaicin-diff"]
+members = ["capsaicin", "capsaicin-diff", "capsaicin-profile"]
 
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/2AMLogic/capsaicin"
-homepage = "https://github.com/2AMLogic/capsaicin"
 authors = ["Two AM Logic, Inc"]

@@ -31,6 +31,9 @@ EXEMPT_FILES=(
     # Records which licence the OSDI header carries: names the licence of the
     # OpenVAF repositories and quotes their owner's statements about it.
     docs/osdi.md
+    # The Verilog-A route study: a licence-exposure analysis that names the
+    # versioned licence of the external compiler and interface repository.
+    docs/verilog-a.md
     # Holds the patterns this scan searches for.
     scripts/notice-scan.sh
     # Plants the notice texts it checks are caught.
