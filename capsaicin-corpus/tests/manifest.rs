@@ -192,3 +192,43 @@ fn unknown_keys_are_rejected() {
     let err = manifest::parse("[schema]\nversion = 1\nlicenSe = \"x\"\n").unwrap_err();
     assert!(err.to_string().contains("licenSe"), "{err}");
 }
+
+#[test]
+fn unknown_selectors_are_named_not_dropped() {
+    let (m, _) = real();
+    let known_deck = m.deck[0].id.clone();
+    let known_pdk = m.deck[0].pdk.clone();
+    assert!(m
+        .unknown_selectors(Some(&known_pdk), &[known_deck])
+        .is_empty());
+    assert!(m.unknown_selectors(None, &[]).is_empty());
+    let bad = m.unknown_selectors(Some("no-such-pdk"), &["no-such-deck".into()]);
+    assert_eq!(bad, ["no pdk no-such-pdk", "no deck no-such-deck"]);
+}
+
+/// A gate command given an id that names nothing must fail, not pass on an
+/// empty selection.
+#[test]
+fn the_cli_rejects_an_unknown_only_or_pdk_before_any_oracle_runs() {
+    let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../corpus/manifest.toml");
+    for args in [
+        ["run", "--only", "no-such-deck"],
+        ["run", "--pdk", "no-such-pdk"],
+        ["size", "--only", "no-such-deck"],
+        ["size", "--pdk", "no-such-pdk"],
+        ["list", "--pdk", "no-such-pdk"],
+    ] {
+        let out = std::process::Command::new(bin)
+            .args(args)
+            .arg("--manifest")
+            .arg(&manifest)
+            // An oracle that does not exist: the check must come first.
+            .args(["--ngspice", "/nonexistent/ngspice"])
+            .output()
+            .expect("the binary runs");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("no-such-"), "{args:?} names the id: {err}");
+    }
+}

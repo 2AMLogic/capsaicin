@@ -288,6 +288,22 @@ impl Manifest {
         path.is_file().then_some(path)
     }
 
+    /// The selectors that name nothing in the manifest, as messages: a `--pdk`
+    /// or `--only` id that matches no PDK or deck. An empty selection is a
+    /// pass, so a gate command must reject these rather than filter them away.
+    pub fn unknown_selectors(&self, pdk: Option<&str>, only: &[String]) -> Vec<String> {
+        let mut bad = Vec::new();
+        if let Some(p) = pdk.filter(|p| self.pdk(p).is_none()) {
+            bad.push(format!("no pdk {p}"));
+        }
+        for id in only {
+            if !self.deck.iter().any(|d| &d.id == id) {
+                bad.push(format!("no deck {id}"));
+            }
+        }
+        bad
+    }
+
     /// Number of decks per PDK id, in id order.
     pub fn decks_per_pdk(&self) -> BTreeMap<&str, usize> {
         let mut counts = BTreeMap::new();

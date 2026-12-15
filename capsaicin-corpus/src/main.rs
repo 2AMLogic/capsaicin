@@ -176,6 +176,20 @@ fn validate(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
     }
 }
 
+/// Reject a `--pdk` or `--only` that names nothing, as `chosen_sources` does
+/// for `--source`: otherwise a typo selects no decks and the gate passes.
+fn check_selectors(m: &Manifest, opts: &Options) -> Result<(), ExitCode> {
+    let bad = m.unknown_selectors(opts.pdk.as_deref(), &opts.only);
+    for b in &bad {
+        eprintln!("capsaicin-corpus: {b} in the manifest");
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(ExitCode::from(2))
+    }
+}
+
 fn selected<'a>(m: &'a Manifest, opts: &Options) -> Vec<&'a Deck> {
     m.deck
         .iter()
@@ -186,6 +200,9 @@ fn selected<'a>(m: &'a Manifest, opts: &Options) -> Vec<&'a Deck> {
 }
 
 fn list(m: &Manifest, opts: &Options) -> ExitCode {
+    if let Err(code) = check_selectors(m, opts) {
+        return code;
+    }
     println!(
         "{:<34} {:<9} {:<14} {:>7} {:>6} {:<7} {:<3} class",
         "id", "pdk", "analyses", "devices", "nodes", "runtime", "ci"
@@ -349,6 +366,9 @@ fn print_report(report: &Report) {
 }
 
 fn run_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
+    if let Err(code) = check_selectors(m, opts) {
+        return code;
+    }
     let oracle = match resolve(opts, corpus) {
         Ok(o) => o,
         Err(code) => return code,
@@ -389,6 +409,9 @@ fn deck_file(m: &Manifest, d: &Deck, corpus: &Path, home: &Path) -> PathBuf {
 }
 
 fn size_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
+    if let Err(code) = check_selectors(m, opts) {
+        return code;
+    }
     let oracle = match resolve(opts, corpus) {
         Ok(o) => o,
         Err(code) => return code,

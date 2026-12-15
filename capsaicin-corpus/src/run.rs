@@ -520,7 +520,7 @@ pub fn expanded_listing(
                     .exit_code
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "on a signal".into()),
-                tail(&dir.join("stdout.err.txt"), &stdout)
+                tail(&dir.join("listing.err.txt"), &stdout)
             ),
         });
     }
