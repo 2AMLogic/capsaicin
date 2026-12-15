@@ -102,7 +102,11 @@ them. `capsaicin/tests/ci_workflow.rs` keeps that true. It fails when Rust
 source or a `Cargo.toml` is tracked under one of them: nothing would format,
 lint or test it. The same test pins the rest of the workflow's contract: the
 triggers, the two architectures, the cancelled runs and the toolchain
-install. Change the workflow and that test together.
+install. `.github/workflows/licence.yml` and `.github/workflows/oracle.yml`
+run on the same trigger, and the same trigger assertions hold them there; the
+oracle also never cancels a run on main, and the same cancellation assertion
+holds it there. Both are named in that test by hand, so a new workflow file is
+not covered until it is added there. Change a workflow and that test together.
 
 ## Releases and the changelog
 

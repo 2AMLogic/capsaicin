@@ -1,11 +1,30 @@
-//! The contract of `.github/workflows/ci.yml` and `rust-toolchain.toml`.
+//! The contract of `.github/workflows/ci.yml` and `rust-toolchain.toml`, the
+//! trigger `.github/workflows/licence.yml` and `.github/workflows/oracle.yml`
+//! share with `ci.yml`, and the `cancel-in-progress` line `oracle.yml` shares
+//! with it.
 //!
 //! The workflow is the gate every change passes through, so its contract is
 //! pinned here and checked by the `cargo test --workspace` step it defines, on
-//! every architecture in its matrix. Every workflow under
-//! `.github/workflows/` also pins the same runner image and `actions/checkout`
-//! major. Both files belong to the repository, not to the crate: a packaged
-//! crate carries this test without them, and the tests then skip.
+//! every architecture in its matrix. The licence gate and the oracle run on the
+//! same events, so the trigger test holds all three workflows to them. A run on
+//! main is never cancelled, so the cancellation test holds `ci.yml` and the
+//! oracle to that. Every workflow under `.github/workflows/` also pins the same
+//! runner image and `actions/checkout` major. These files belong to the
+//! repository, not to the crate: a packaged crate carries this test without
+//! them, and the tests then skip.
+//!
+//! The device-oracle workflow installs the PDK model files from the commit of
+//! the pdks repository that the oracle pin, `tools/oracle/ngspice.lock`, names
+//! and builds its simulator from, so one bump of the pin moves both. That
+//! contract is pinned here too: the workflow writes no commit of its own, and
+//! reads the pin after its checkout and before the PDK install is cached.
+//!
+//! The trigger and cancellation contracts name their workflows one at a time
+//! rather than walking `.github/workflows/`. A walk needs a table of expected
+//! values that reconciles the per-workflow exceptions: `licence.yml` cancels
+//! any run off main, and `spec-route-gate.yml` is `pull_request:`-only on
+//! purpose. Until that table exists, a new workflow file is pinned only once it
+//! is named here.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,8 +36,30 @@ use std::process::Command;
 const VENDORED_TREES: [&str; 4] = [".loom", ".claude", ".codex", ".agents"];
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
+const LICENCE_WORKFLOW: &str = ".github/workflows/licence.yml";
+const ORACLE_WORKFLOW: &str = ".github/workflows/oracle.yml";
+const DEVICE_ORACLE_WORKFLOW: &str = ".github/workflows/device-oracle.yml";
 const WORKFLOWS: &str = ".github/workflows";
+/// The one file that names the pdks commit the oracle, and the device-oracle
+/// workflow's PDK install, are built from.
+const ORACLE_PIN: &str = "tools/oracle/ngspice.lock";
 const TOOLCHAIN: &str = "rust-toolchain.toml";
+
+const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 3] =
+    [WORKFLOW, LICENCE_WORKFLOW, ORACLE_WORKFLOW];
+
+/// The line that cancels a superseded pull-request run and never a run on
+/// main, as `ci.yml` and `oracle.yml` write it. `licence.yml` words it
+/// differently, so it is not pinned here.
+const CANCEL_PULL_REQUEST_RUNS_ONLY: &str =
+    "cancel-in-progress: ${{ github.event_name == 'pull_request' }}";
+
+/// The workflows whose cancellation is pinned, each with the
+/// `cancel-in-progress` line it must carry.
+const CANCEL_IN_PROGRESS_BY_WORKFLOW: [(&str, &str); 2] = [
+    (WORKFLOW, CANCEL_PULL_REQUEST_RUNS_ONLY),
+    (ORACLE_WORKFLOW, CANCEL_PULL_REQUEST_RUNS_ONLY),
+];
 
 /// The runner images a workflow may pin, and the `actions/checkout` major it
 /// uses. `CONTRIBUTING.md` records the choice.
@@ -108,6 +149,38 @@ fn block<'a>(lines: &[&'a str], key: &str) -> Vec<&'a str> {
 
 fn has(lines: &[&str], text: &str) -> bool {
     lines.iter().any(|line| line.trim() == text)
+}
+
+/// The branches a `push:` block is limited to, from either spelling of its
+/// list: `branches: [main]` on one line, or `branches:` over `- main` items.
+/// An unfiltered `push:` has none.
+fn push_branches(push: &[&str]) -> Vec<String> {
+    let Some(branches) = push
+        .iter()
+        .position(|line| line.trim().starts_with("branches:"))
+    else {
+        return Vec::new();
+    };
+    let inline = push[branches].trim()["branches:".len()..].trim();
+    let depth = indent(push[branches]);
+    let items: Vec<&str> = if inline.is_empty() {
+        push[branches + 1..]
+            .iter()
+            .take_while(|line| line.trim().starts_with("- ") && indent(line) > depth)
+            .map(|line| line.trim()["- ".len()..].trim())
+            .collect()
+    } else {
+        inline
+            .trim_matches(['[', ']'])
+            .split(',')
+            .map(str::trim)
+            .filter(|branch| !branch.is_empty())
+            .collect()
+    };
+    items
+        .iter()
+        .map(|branch| branch.trim_matches(['"', '\'']).to_string())
+        .collect()
 }
 
 /// The runner list of a job's `matrix.os`.
@@ -200,6 +273,76 @@ fn check_pins(name: &str, contents: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The 40-hexadecimal-digit runs of a line: full commit SHAs.
+fn commit_shas(line: &str) -> Vec<&str> {
+    line.split(|c: char| !c.is_ascii_hexdigit())
+        .filter(|run| run.len() == 40)
+        .collect()
+}
+
+/// The first line that is not a comment and carries every one of `texts`.
+fn first_line_with(lines: &[&str], texts: &[&str]) -> Option<usize> {
+    lines.iter().position(|line| {
+        let text = line.trim();
+        !text.starts_with('#') && texts.iter().all(|needle| text.contains(needle))
+    })
+}
+
+/// Checks that the device-oracle workflow reads the pdks commit it installs
+/// the PDK model files at from the oracle pin and writes none itself, or
+/// names the first line that drifts.
+fn check_pdks_pin(name: &str, contents: &str) -> Result<(), String> {
+    let lines: Vec<&str> = contents.lines().collect();
+    for line in &lines {
+        let text = line.trim().trim_start_matches("- ");
+        for sha in commit_shas(text) {
+            // An action is pinned by the commit it is used at; that is the
+            // one commit a workflow may write.
+            if !text.starts_with("uses:") {
+                return Err(format!(
+                    "{name} writes the commit {sha}: the pdks commit is read from {ORACLE_PIN}"
+                ));
+            }
+        }
+    }
+    let line = |texts: &[&str], drift: &str| {
+        first_line_with(&lines, texts).ok_or_else(|| format!("{name} {drift}"))
+    };
+    let checkout = line(&["uses: actions/checkout@"], "does not check out")?;
+    let pin = line(
+        &["PDKS_REF", ORACLE_PIN],
+        &format!("reads no PDKS_REF from {ORACLE_PIN}"),
+    )?;
+    let export = line(
+        &["PDKS_COMMIT=", ">> \"$GITHUB_ENV\""],
+        "does not hand the pdks commit to the job",
+    )?;
+    let cache = line(&["path: .pdks"], "caches no PDK install")?;
+    line(
+        &["key: pdks-${{ env.PDKS_COMMIT }}"],
+        "does not key the PDK install on the pdks commit",
+    )?;
+    line(
+        &["checkout \"$PDKS_COMMIT\""],
+        "does not check out the pdks commit",
+    )?;
+    if pin < checkout {
+        return Err(format!(
+            "{name} reads the pdks commit on line {}, before its checkout on line {}: {ORACLE_PIN} is not there yet",
+            pin + 1,
+            checkout + 1
+        ));
+    }
+    if export > cache {
+        return Err(format!(
+            "{name} hands the pdks commit to the job on line {}, after the PDK install is cached on line {}",
+            export + 1,
+            cache + 1
+        ));
+    }
+    Ok(())
+}
+
 /// The same `matrix.os` over two images, as an inline list, a block sequence,
 /// and a block sequence indented level with its `os:` key, which YAML allows.
 fn matrix_forms(first: &str, last: &str) -> [String; 3] {
@@ -228,36 +371,47 @@ fn workflow_with_matrix(os: &str) -> String {
 
 #[test]
 fn runs_on_pull_requests_and_on_pushes_to_main() {
-    let Some(workflow) = repo_file(WORKFLOW) else {
-        return;
-    };
-    let lines: Vec<&str> = workflow.lines().collect();
-    let on = block(&lines, "on:");
-    assert!(has(&on, "pull_request:"), "no pull_request trigger");
-    let push = block(&on, "push:");
-    assert!(has(&push, "- main"), "pushes are not limited to main");
+    for path in ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN {
+        let Some(workflow) = repo_file(path) else {
+            continue;
+        };
+        let lines: Vec<&str> = workflow.lines().collect();
+        let on = block(&lines, "on:");
+        assert!(has(&on, "pull_request:"), "{path}: no pull_request trigger");
+        assert!(
+            block(&on, "pull_request:")
+                .iter()
+                .all(|line| line.trim().is_empty()),
+            "{path}: the pull_request trigger is filtered"
+        );
+        let push = block(&on, "push:");
+        assert_eq!(
+            push_branches(&push),
+            ["main"],
+            "{path}: pushes are not limited to main"
+        );
+    }
 }
 
 #[test]
 fn cancels_superseded_pull_request_runs_but_never_main() {
-    let Some(workflow) = repo_file(WORKFLOW) else {
-        return;
-    };
-    let lines: Vec<&str> = workflow.lines().collect();
-    let concurrency = block(&lines, "concurrency:");
-    assert!(
-        concurrency
-            .iter()
-            .any(|line| line.trim().starts_with("group:")),
-        "no concurrency group"
-    );
-    assert!(
-        has(
-            &concurrency,
-            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
-        ),
-        "cancel-in-progress applies to pull requests only"
-    );
+    for (path, expected) in CANCEL_IN_PROGRESS_BY_WORKFLOW {
+        let Some(workflow) = repo_file(path) else {
+            continue;
+        };
+        let lines: Vec<&str> = workflow.lines().collect();
+        let concurrency = block(&lines, "concurrency:");
+        assert!(
+            concurrency
+                .iter()
+                .any(|line| line.trim().starts_with("group:")),
+            "{path}: no concurrency group"
+        );
+        assert!(
+            has(&concurrency, expected),
+            "{path}: cancel-in-progress must read `{expected}`, so that a run on main is never cancelled"
+        );
+    }
 }
 
 #[test]
@@ -364,6 +518,101 @@ fn a_drifted_block_sequence_matrix_fails_as_an_inline_one_does() {
             );
         }
     }
+}
+
+#[test]
+fn device_oracle_takes_its_pdks_commit_from_the_oracle_pin() {
+    let Some(workflow) = repo_file(DEVICE_ORACLE_WORKFLOW) else {
+        return;
+    };
+    if let Err(drift) = check_pdks_pin(DEVICE_ORACLE_WORKFLOW, &workflow) {
+        panic!("{drift}");
+    }
+}
+
+/// A workflow whose one job runs `steps`, each already indented for its
+/// `steps:` block.
+fn workflow_with_steps(steps: &[&str]) -> String {
+    let mut workflow = String::from("jobs:\n  oracle:\n    runs-on: ubuntu-24.04\n    steps:\n");
+    workflow.push_str(&steps.join("\n"));
+    workflow.push('\n');
+    workflow
+}
+
+/// The checkout that puts the pin in the job's working tree.
+const CHECKOUT: &str = "      - uses: actions/checkout@v7";
+
+/// The pdks commit read from the oracle pin, as the device-oracle workflow
+/// reads it.
+const PIN_READ: &str = concat!(
+    "      - name: Read the pdks commit\n",
+    "        run: |\n",
+    "          ref=$(sed -n 's/^PDKS_REF=//p' tools/oracle/ngspice.lock)\n",
+    "          echo \"PDKS_COMMIT=$ref\" >> \"$GITHUB_ENV\"",
+);
+
+/// The PDK install, cached and checked out by the pdks commit the job was
+/// handed.
+const PDK_INSTALL: &str = concat!(
+    "      - name: Cache the PDK install\n",
+    "        uses: actions/cache@v6\n",
+    "        with:\n",
+    "          path: .pdks\n",
+    "          key: pdks-${{ env.PDKS_COMMIT }}\n",
+    "      - name: Install the PDKs\n",
+    "        run: git -C /tmp/pdks checkout \"$PDKS_COMMIT\"",
+);
+
+#[test]
+fn a_pdks_commit_read_from_the_pin_passes() {
+    assert_eq!(
+        check_pdks_pin(
+            DEVICE_ORACLE_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, PIN_READ, PDK_INSTALL]),
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_pdks_commit_written_in_the_workflow_fails() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let written = format!(
+        "      - name: Hand the pdks commit to the job\n        run: echo \"PDKS_COMMIT={sha}\" >> \"$GITHUB_ENV\""
+    );
+    assert_eq!(
+        check_pdks_pin(
+            DEVICE_ORACLE_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, &written, PDK_INSTALL]),
+        ),
+        Err(format!(
+            "{DEVICE_ORACLE_WORKFLOW} writes the commit {sha}: the pdks commit is read from {ORACLE_PIN}"
+        ))
+    );
+}
+
+#[test]
+fn a_pdks_commit_read_before_the_checkout_fails() {
+    assert_eq!(
+        check_pdks_pin(
+            DEVICE_ORACLE_WORKFLOW,
+            &workflow_with_steps(&[PIN_READ, CHECKOUT, PDK_INSTALL]),
+        ),
+        Err(format!(
+            "{DEVICE_ORACLE_WORKFLOW} reads the pdks commit on line 7, before its checkout on line 9: {ORACLE_PIN} is not there yet"
+        ))
+    );
+}
+
+#[test]
+fn a_pdks_commit_handed_over_after_the_cache_fails() {
+    let late = workflow_with_steps(&[CHECKOUT, PDK_INSTALL, PIN_READ]);
+    assert_eq!(
+        check_pdks_pin(DEVICE_ORACLE_WORKFLOW, &late),
+        Err(format!(
+            "{DEVICE_ORACLE_WORKFLOW} hands the pdks commit to the job on line 16, after the PDK install is cached on line 9"
+        ))
+    );
 }
 
 /// A merge queue runs a workflow's checks on the queue's candidate commit

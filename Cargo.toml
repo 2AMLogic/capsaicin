@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["capsaicin", "capsaicin-corpus", "capsaicin-diff", "capsaicin-profile"]
+members = ["capsaicin", "capsaicin-bench", "capsaicin-corpus", "capsaicin-diff", "capsaicin-profile", "device-oracle"]
 
 [workspace.package]
 version = "0.0.0"

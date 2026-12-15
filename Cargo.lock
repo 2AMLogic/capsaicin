@@ -16,6 +16,17 @@ name = "capsaicin"
 version = "0.0.0"
 
 [[package]]
+name = "capsaicin-bench"
+version = "0.0.0"
+dependencies = [
+ "capsaicin-profile",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "capsaicin-corpus"
 version = "0.0.0"
 dependencies = [
@@ -23,6 +34,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml",
+]
+
+[[package]]
+name = "capsaicin-device-oracle"
+version = "0.0.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
