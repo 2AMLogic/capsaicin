@@ -1148,6 +1148,26 @@ m1 d g s b dev_p__model l = {l} w = {w}
     }
 
     #[test]
+    fn model_and_subckt_names_are_case_insensitive() {
+        let dir = scratch("case");
+        let root = write(
+            &dir,
+            "up.spice",
+            ".SUBCKT DEV_N d g s b\n.param l = 1 w = 1\nM1 d g s b DEV_N__MODEL l = {l} w = {w}\n.MODEL DEV_N__MODEL.0 nmos lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5 level = 54 vth0 = 0.3\n.ENDS\n",
+        );
+        let lib = Library::load(&root).unwrap();
+        assert!(lib.warnings().is_empty());
+        let devices = lib.mos_devices();
+        assert_eq!(devices.len(), 1, "the card is reachable from its MOSFET");
+        assert_eq!(devices[0].family, "dev_n__model");
+        assert_eq!(devices[0].bins[0].name, "dev_n__model.0");
+        let fet = lib
+            .resolve(&Instance::subckt("Dev_N").l(5e-7).w(5e-7))
+            .unwrap();
+        assert_eq!(fet.bin, "dev_n__model.0");
+    }
+
+    #[test]
     fn mos_devices_covers_families_and_wrappers() {
         let dir = scratch("devices");
         write(&dir, "devices/nmos.lib", NMOS);

@@ -138,7 +138,7 @@ pub(crate) fn parse_statement(
                 Error::new(format!("`.model {name}` needs a type")).at(at(first.column))
             })?;
             Ok(Statement::Model(Arc::new(ModelCard {
-                name: name.into(),
+                name: name.to_ascii_lowercase().into(),
                 kind: kind.to_ascii_lowercase().into(),
                 params: rest.pairs(&at),
                 location: at(first.column),
