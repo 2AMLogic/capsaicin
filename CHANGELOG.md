@@ -27,7 +27,7 @@ changed, and why it matters. The format is set out in
   the sweep job model (#37), the Verilog-A route study (#35) and the OSDI
   interface's licence status (#38).
 - A release workflow: a version tag runs every CI gate and the licence gate
-  before `cargo publish`, which waits on the `release` environment.
+  before `cargo publish`, which waits on the `release` environment (#85).
 
 ### Fixed
 
