@@ -13,3 +13,11 @@ categories = ["science", "simulation"]
 [[bench]]
 name = "scalar_call"
 harness = false
+
+[[bench]]
+name = "solver"
+harness = false
+
+[dependencies]
+faer = { version = "=0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
+dyn-stack = { version = "=0.13.2" }

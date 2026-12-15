@@ -14,7 +14,7 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace, with one member: `capsaicin`. |
-| `capsaicin/` | The `capsaicin` library crate. It reserves the name and contains no functionality. |
+| `capsaicin/` | The `capsaicin` library crate: the sparse LU behind the solver trait ([`solver.md`](solver.md)); the netlist and the analyses are still planned. |
 | `docs/` | This document, `benchmarks.md`, `sources.md` and the specifications under `specs/`. |
 
 Planned, in the order the issues build them. Where an issue does not name
@@ -48,9 +48,11 @@ how often a stage runs, which is what a sweep shares and what it repeats.
 | 7. Report | The solutions in; results per signal, per sweep point, time step or frequency out | At the end of the run |
 
 Stages 4 and 6 are the solver trait (#15): `analyze` runs once per
-pattern, `refactor` and `solve` run per iteration, and `refactor_batch`
-and `solve_batch` do the same for many matrices that share the pattern.
-Real values (DC, transient) and complex values (AC) share the pattern.
+pattern, `factor` runs once per value set to choose the pivots, `refactor`
+and `solve` run per iteration without allocating, and `factor_batch`,
+`refactor_batch` and `solve_batch` do the same for many matrices that share
+the pattern ([`solver.md`](solver.md)). The trait takes real values (DC,
+transient); complex values (AC) share the pattern and are still to add.
 
 The same path, drawn:
 
@@ -107,5 +109,7 @@ per signal against committed tolerances, and the deck comes from the corpus
 - [`benchmarks.md`](benchmarks.md): the rules every published performance
   number follows.
 - [`sources.md`](sources.md): the register of external sources.
-- Planned: `sweeps.md` (#21), `solver.md` (#15), `profile.md` (#10) and
-  `models.md` (#19).
+- [`sweeps.md`](sweeps.md): the sweep job model (#21).
+- [`solver.md`](solver.md): the sparse LU comparison and the solver trait
+  (#15).
+- Planned: `profile.md` (#10) and `models.md` (#19).

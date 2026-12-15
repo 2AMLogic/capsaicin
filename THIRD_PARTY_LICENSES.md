@@ -10,26 +10,80 @@ than edit it.
 
 | Crate | Version | Licence | Repository |
 | --- | --- | --- | --- |
+| `autocfg` | 1.5.2 | MIT | https://github.com/cuviper/autocfg |
+| `bitflags` | 2.13.2 | MIT | https://github.com/bitflags/bitflags |
 | `block-buffer` | 0.10.4 | MIT | https://github.com/RustCrypto/utils |
+| `bytemuck` | 1.25.2 | MIT | https://github.com/Lokathor/bytemuck |
+| `byteorder` | 1.5.1 | MIT | https://github.com/BurntSushi/byteorder |
 | `cfg-if` | 1.0.5 | MIT | https://github.com/rust-lang/cfg-if |
 | `cpufeatures` | 0.2.17 | MIT | https://github.com/RustCrypto/utils |
 | `crypto-common` | 0.1.7 | MIT | https://github.com/RustCrypto/traits |
+| `defer` | 0.2.1 | MIT | https://github.com/andrewhickman/defer/ |
 | `digest` | 0.10.7 | MIT | https://github.com/RustCrypto/traits |
+| `dyn-stack` | 0.13.2 | MIT | https://codeberg.org/sarah-quinones/dyn-stack |
+| `dyn-stack-macros` | 0.1.3 | MIT | https://github.com/kitegi/dynstack/ |
+| `enum-as-inner` | 0.6.1 | MIT | https://github.com/bluejekyll/enum-as-inner |
+| `equator` | 0.2.2 | MIT | https://github.com/sarah-ek/equator/ |
+| `equator` | 0.6.0 | MIT | https://github.com/sarah-ek/equator/ |
+| `equator-macro` | 0.2.1 | MIT | https://github.com/sarah-ek/equator/ |
+| `equator-macro` | 0.6.0 | MIT | https://github.com/sarah-ek/equator/ |
+| `faer` | 0.24.4 | MIT | https://codeberg.org/sarah-quinones/faer |
+| `faer-traits` | 0.24.0 | MIT | https://codeberg.org/sarah-quinones/faer |
+| `gemm` | 0.19.0 | MIT | https://github.com/sarah-ek/gemm/ |
+| `gemm-c32` | 0.19.0 | MIT | https://github.com/sarah-ek/gemm/ |
+| `gemm-c64` | 0.19.0 | MIT | https://github.com/sarah-ek/gemm/ |
+| `gemm-common` | 0.19.0 | MIT | https://github.com/sarah-ek/gemm/ |
+| `gemm-f32` | 0.19.0 | MIT | https://github.com/sarah-ek/gemm/ |
+| `gemm-f64` | 0.19.0 | MIT | https://github.com/sarah-ek/gemm/ |
+| `generativity` | 1.2.1 | MIT | https://github.com/CAD97/generativity |
 | `generic-array` | 0.14.7 | MIT | https://github.com/fizyk20/generic-array.git |
+| `heck` | 0.5.0 | MIT | https://github.com/withoutboats/heck |
+| `hermit-abi` | 0.5.3 | MIT | https://github.com/hermit-os/hermit-rs |
+| `interpol` | 0.2.1 | MIT | https://github.com/tanakh/interpol |
 | `itoa` | 1.0.19 | MIT | https://github.com/dtolnay/itoa |
 | `libc` | 0.2.191 | MIT | https://github.com/rust-lang/libc |
+| `libm` | 0.2.16 | MIT | https://github.com/rust-lang/compiler-builtins |
 | `memchr` | 2.8.4 | MIT | https://github.com/BurntSushi/memchr |
+| `nano-gemm` | 0.2.2 | MIT | https://github.com/sarah-ek/nano-gemm/ |
+| `nano-gemm-c32` | 0.2.1 | MIT | https://github.com/sarah-ek/nano-gemm/ |
+| `nano-gemm-c64` | 0.2.1 | MIT | https://github.com/sarah-ek/nano-gemm/ |
+| `nano-gemm-codegen` | 0.2.1 | MIT | https://github.com/sarah-ek/nano-gemm/ |
+| `nano-gemm-core` | 0.2.1 | MIT | https://github.com/sarah-ek/nano-gemm/ |
+| `nano-gemm-f32` | 0.2.1 | MIT | https://github.com/sarah-ek/nano-gemm/ |
+| `nano-gemm-f64` | 0.2.1 | MIT | https://github.com/sarah-ek/nano-gemm/ |
+| `num-complex` | 0.4.6 | MIT | https://github.com/rust-num/num-complex |
+| `num-traits` | 0.2.19 | MIT | https://github.com/rust-num/num-traits |
+| `num_cpus` | 1.17.0 | MIT | https://github.com/seanmonstar/num_cpus |
+| `once_cell` | 1.21.4 | MIT | https://github.com/matklad/once_cell |
+| `paste` | 1.0.15 | MIT | https://github.com/dtolnay/paste |
+| `private-gemm-x86` | 0.1.22 | MIT | https://github.com/sarah-quinones/gemm-x64-v2/ |
 | `proc-macro2` | 1.0.107 | MIT | https://github.com/dtolnay/proc-macro2 |
+| `pulp` | 0.22.3 | MIT | https://github.com/sarah-quinones/pulp/ |
+| `pulp-wasm-simd-flag` | 0.1.1 | MIT | https://github.com/sarah-quinones/pulp/ |
+| `qd` | 0.8.0 | MIT | https://github.com/sarah-quinones/qd/ |
 | `quote` | 1.0.47 | MIT | https://github.com/dtolnay/quote |
+| `raw-cpuid` | 11.6.0 | MIT | https://github.com/gz/rust-cpuid |
+| `reborrow` | 0.5.5 | MIT | https://github.com/sarah-ek/reborrow/ |
+| `same-file` | 1.0.6 | MIT | https://github.com/BurntSushi/same-file |
+| `seq-macro` | 0.3.6 | MIT | https://github.com/dtolnay/seq-macro |
 | `serde` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
 | `serde_core` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
 | `serde_derive` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
 | `serde_json` | 1.0.157 | MIT | https://github.com/serde-rs/json |
 | `sha2` | 0.10.9 | MIT | https://github.com/RustCrypto/hashes |
+| `syn` | 1.0.109 | MIT | https://github.com/dtolnay/syn |
+| `syn` | 2.0.119 | MIT | https://github.com/dtolnay/syn |
 | `syn` | 3.0.10 | MIT | https://github.com/dtolnay/syn |
+| `sysctl` | 0.6.0 | MIT | https://github.com/johalun/sysctl-rs |
+| `thiserror` | 1.0.69 | MIT | https://github.com/dtolnay/thiserror |
+| `thiserror-impl` | 1.0.69 | MIT | https://github.com/dtolnay/thiserror |
 | `typenum` | 1.20.1 | MIT | https://github.com/paholg/typenum |
 | `unicode-ident` | 1.0.27 | MIT AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
 | `version_check` | 0.9.5 | MIT | https://github.com/SergioBenitez/version_check |
+| `walkdir` | 2.5.1 | MIT | https://github.com/BurntSushi/walkdir |
+| `winapi-util` | 0.1.11 | MIT | https://github.com/BurntSushi/winapi-util |
+| `windows-link` | 0.2.1 | MIT | https://github.com/microsoft/windows-rs |
+| `windows-sys` | 0.61.2 | MIT | https://github.com/microsoft/windows-rs |
 | `zmij` | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 
 ## Licence texts
@@ -98,9 +152,148 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
+Used by `bitflags` 2.13.2, `num-complex` 0.4.6, `num-traits` 0.2.19.
+
+Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
+Used by `heck` 0.5.0.
+
+Copyright (c) 2015 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
+Used by `enum-as-inner` 0.6.1.
+
+Copyright (c) 2015 The trust-dns Developers
+Copyright (c) 2017 Google LLC.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
+Used by `num_cpus` 1.17.0.
+
+Copyright (c) 2015-2025 Sean McArthur
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+### MIT License
+
 Used by `digest` 0.10.7.
 
 Copyright (c) 2017 Artyom Pavlov
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
+Used by `autocfg` 1.5.2.
+
+Copyright (c) 2018 Josh Stone
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -248,7 +441,226 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Used by `itoa` 1.0.19, `proc-macro2` 1.0.107, `quote` 1.0.47, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `syn` 3.0.10, `unicode-ident` 1.0.27, `zmij` 1.0.23.
+Used by `bytemuck` 1.25.2.
+
+MIT License
+
+Copyright (c) 2019 Daniel "Lokathor" Gee.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next paragraph) shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
+Used by `generativity` 1.2.1.
+
+MIT License
+
+Copyright (c) 2019, 2022 Christopher Durham (CAD97)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
+Used by `interpol` 0.2.1.
+
+MIT License
+
+Copyright (c) 2020 Hideyuki Tanaka
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
+Used by `gemm` 0.19.0, `gemm-c32` 0.19.0, `gemm-c64` 0.19.0, `gemm-common` 0.19.0, `gemm-f32` 0.19.0, `gemm-f64` 0.19.0, `pulp` 0.22.3.
+
+MIT License
+
+Copyright (c) 2021 sarah
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
+Used by `dyn-stack` 0.13.2, `reborrow` 0.5.5.
+
+MIT License
+
+Copyright (c) 2022 sarah
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
+Used by `equator` 0.6.0, `equator-macro` 0.6.0.
+
+MIT License
+
+Copyright (c) 2023 sarah
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
+Used by `dyn-stack-macros` 0.1.3, `private-gemm-x86` 0.1.22, `qd` 0.8.0.
+
+MIT License
+
+Copyright (c) 2025 sarah quiñones el kazdadi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
+Used by `equator` 0.2.2, `equator-macro` 0.2.1, `faer` 0.24.4, `faer-traits` 0.24.0, `libm` 0.2.16, `nano-gemm` 0.2.2, `nano-gemm-c32` 0.2.1, `nano-gemm-c64` 0.2.1, `nano-gemm-codegen` 0.2.1, `nano-gemm-core` 0.2.1, `nano-gemm-f32` 0.2.1, `nano-gemm-f64` 0.2.1, `pulp-wasm-simd-flag` 0.1.1, `windows-link` 0.2.1, `windows-sys` 0.61.2.
+
+MIT License
+
+Copyright (c) <year> <copyright holders>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
+Used by `defer` 0.2.1.
+
+MIT License
+
+Copyright (c) 2017 Andrew Hickman
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
+Used by `hermit-abi` 0.5.3, `itoa` 1.0.19, `once_cell` 1.21.4, `paste` 1.0.15, `proc-macro2` 1.0.107, `quote` 1.0.47, `seq-macro` 0.3.6, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `syn` 1.0.109, `syn` 2.0.119, `syn` 3.0.10, `thiserror` 1.0.69, `thiserror-impl` 1.0.69, `unicode-ident` 1.0.27, `zmij` 1.0.23.
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -302,11 +714,89 @@ SOFTWARE.
 
 ### MIT License
 
-Used by `memchr` 2.8.4.
+Used by `byteorder` 1.5.1, `memchr` 2.8.4, `walkdir` 2.5.1.
 
 The MIT License (MIT)
 
 Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+### MIT License
+
+Used by `raw-cpuid` 11.6.0.
+
+The MIT License (MIT)
+
+Copyright (c) 2015 Gerd Zellweger
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+### MIT License
+
+Used by `same-file` 1.0.6, `winapi-util` 0.1.11.
+
+The MIT License (MIT)
+
+Copyright (c) 2017 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+### MIT License
+
+Used by `sysctl` 0.6.0.
+
+The MIT License (MIT)
+
+Copyright (c) 2017 Johannes Lundberg
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

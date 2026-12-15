@@ -84,6 +84,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, and the results table.
+- [`docs/solver.md`](docs/solver.md): the sparse LU behind the solver trait:
+  the in-house left-looking LU and `faer`'s, measured on public
+  circuit-simulation matrices, with the batched entry points.
 - [`docs/verilog-a.md`](docs/verilog-a.md): the Verilog-A route study, with
   the measurement behind its recommendation.
 - [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI

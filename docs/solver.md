@@ -1,0 +1,218 @@
+# Sparse LU: the measured choice and the solver trait
+
+The linear core of a circuit simulator solves one linear system per Newton
+iteration, per time step or frequency, per sweep variant, and every one of
+those systems has the sparsity pattern of the same MNA matrix. So the solver
+is organised around the pattern: analyse it once, factor a value set,
+refactor it without allocating as the values change, and do the same for a
+batch of value sets at once. This document records the comparison that
+chooses the solver behind that trait, the measurement behind it, and what
+the measurement does not cover.
+
+## The trait
+
+[`capsaicin::solver::SparseLu`](../capsaicin/src/solver/mod.rs) is
+implemented once per solver:
+
+| Method | Runs | Allocates |
+|---|---|---|
+| `analyze(pattern)` | Once per pattern: ordering, block triangular form, symbolic factorization | Yes |
+| `factor(symbolic, values)` | Once per value set: chooses the pivots, allocates the numeric factors and their workspace | Yes |
+| `refactor(symbolic, numeric, values)` | Every Newton iteration, time step or frequency: numeric only, with the pivots of the last `factor` | No |
+| `solve(numeric, rhs, out)` | After every refactorization and for every right-hand side | No |
+| `factor_batch`, `refactor_batch`, `solve_batch` | The same for many value sets that share the pattern; a loop over the scalar methods today, the place a parallel backend goes later | As the scalar methods |
+
+The values are one `f64` per entry of the pattern, in the order of its
+`row_idx`; an entry may be an explicit zero, as an MNA slot is when nothing
+stamps into it. Real values only: complex values for AC share the pattern
+and are not implemented yet.
+
+A refactorization with the pivots of an earlier `factor` is only valid while
+those pivots stay acceptable. The in-house solver reports this through
+`Numeric::quality()`: the pivot growth, the largest magnitude in `U` over the
+largest in the matrix, and the smallest ratio of a pivot to the largest
+entry of its reduced column; when that ratio falls below the threshold,
+`needs_refactor()` is true and a new `factor` chooses new pivots.
+`faer` does not expose the magnitudes of its factors, and its numeric
+phase chooses pivots anew on every call, so neither check applies to it.
+The residual, `solver::Residual`, is computed from the matrix and does not
+depend on the solver.
+
+## The two solvers
+
+**The in-house left-looking LU** (`solver::left_looking::LeftLooking`) is
+written from the publications in [`sources.md`](sources.md) and from no
+solver's source. The pattern is permuted into block upper triangular form
+(a maximum matching, then the strongly connected components of the matched
+matrix); each diagonal block is ordered by minimum degree on its
+symmetrized structure with its matched diagonal kept on the diagonal; and
+every block is factored column by column: the reach of the column in the
+graph of `L` gives its pattern, and the earlier columns in that reach reduce
+its values. The pivot is the matched diagonal entry unless it falls below
+`0.1` times the largest entry of the reduced column, in which case the
+largest entry is taken. A refactorization keeps the pivots and the pattern
+and redoes only the arithmetic. The minimum-degree ordering is the plain
+algorithm with an explicit elimination graph; the approximate and multiple
+variants are not implemented.
+
+**`faer`'s sparse LU** (`solver::faer_lu::FaerLu`) is the permissively
+licensed candidate, `faer` 0.24.4 from crates.io with only its `std` and
+`sparse-linalg` features, so it runs single-threaded. It analyses the
+pattern once (a COLAMD column ordering and a symbolic factorization that
+predicts the fill for any row permutation) and then chooses simplicial or
+supernodal factorization per pattern. Its numeric phase allocates nothing
+when it reuses the numeric factors and the workspace, and it picks pivots
+afresh on every call.
+
+## Method
+
+Every number below is the median of the stated number of runs, with the
+minimum in parentheses, on one thread, and carries the eight fields of
+[`benchmarks.md`](benchmarks.md):
+
+1. **Matrices.** Public circuit-simulation matrices of the SuiteSparse
+   Matrix Collection, listed below with their size and entries. The matrices
+   from this project's deck corpus are not among them: on 2026-12-15 the
+   corpus (#9), the parser (#13) and the MNA assembly (#14) are not on
+   `main`, and the pinned ngspice has no command that writes its matrix, so
+   no deck could be turned into a matrix. That measurement is the first item
+   under [Not covered](#not-covered).
+2. **Hardware.** Intel Xeon Platinum 8488C, 8 cores and 16 threads, 61 GB of
+   memory, on an AWS shared worker with other jobs running. No clock or
+   governor setting was fixed.
+3. **Thread count.** One thread per side: `faer` is built without `rayon`
+   and runs with `Par::Seq`; the in-house solver has no threading.
+4. **Versions.** `faer` 0.24.4 from crates.io; rustc 1.100.0
+   (0ef1bc386 2026-11-09) on the stable channel named by
+   `rust-toolchain.toml`; the capsaicin commit is the one that adds this
+   file; no `RUSTFLAGS`, so the x86-64 baseline.
+5. **Command.** Listed under [Reproducing](#reproducing), from a clean
+   checkout.
+6. **What is timed.** Each phase on its own, with `Instant::now` around the
+   one call: `analyze` from the pattern to the symbolic phase, `factor` from
+   the values to the numeric factors including their allocation,
+   `refactor` the same values into the existing factors, `solve` one
+   right-hand side with the factors of the last refactorization. Reading the
+   file, the residual check and the batch methods' own checks are outside
+   the timed regions. The right-hand side is the same deterministic vector
+   for both solvers.
+7. **Repetitions.** Seven runs per phase for the matrices up to 105,676
+   rows and for the batch, five for the two larger ones; the median and the
+   minimum are reported.
+8. **Date.** 2026-12-15.
+
+| Matrix | Group | Rows | Entries | Kind |
+|---|---|---:|---:|---|
+| `fpga_dcop_06` | `Sandia` | 1,220 | 5,860 | Subsequent circuit simulation problem (an FPGA DC operating point) |
+| `memplus` | `Hamm` | 17,758 | 126,150 | Circuit simulation problem |
+| `bcircuit` | `Hamm` | 68,902 | 375,558 | Circuit simulation problem |
+| `hcircuit` | `Hamm` | 105,676 | 513,072 | Circuit simulation problem |
+| `scircuit` | `Hamm` | 170,998 | 958,936 | Circuit simulation problem |
+| `ASIC_320ks` | `Sandia` | 321,671 | 1,827,807 | Circuit simulation problem |
+| `oscil_dcop_01` to `oscil_dcop_53` | `Sandia` | 430 | 1,544 | A circuit simulation problem sequence: 53 value sets with one pattern, the batch case |
+
+The entry counts are those the Matrix Market files hold; the collection's
+pages list some of them differently because they do not count explicit zeros.
+
+## Results
+
+Times in milliseconds, median (minimum). The relative residual is
+`‖b − A x‖∞ / (‖A‖∞ ‖x‖∞ + ‖b‖∞)`. Pivot growth is reported for the
+in-house solver only.
+
+RESULTS_TABLE
+
+The batch: 53 value sets that share the 430-row pattern of the oscillator.
+
+BATCH_TABLE
+
+## Decision
+
+On these matrices the in-house left-looking LU is the solver behind the
+trait for the per-iteration work, `refactor` and `solve`, and `faer` stays as
+the comparison it was measured against. The decision rests on the columns
+that repeat inside a Newton loop and was taken on the matrices where the
+two are comparable; it names the exceptions:
+
+- `refactor`: DECISION_REFACTOR
+- `solve`: DECISION_SOLVE
+- `analyze`: `faer`'s COLAMD is faster on every matrix, by 1.5 to 3 times
+  on the smaller ones and by far more on the two largest, where the plain
+  minimum-degree ordering over an explicit elimination graph takes 0.9 s on
+  `scircuit` and 17 s on `ASIC_320ks`. Analysis runs once per pattern, so
+  this matters for a job of one variant and not for a sweep of thousands,
+  and it is the first thing to replace.
+- `factor` (the first factorization with fresh pivots): DECISION_FACTOR
+
+Both solvers pass the same tests against dense LU, on random matrices whose
+magnitudes span fourteen decades, and the counting allocator in
+`capsaicin/tests/solver_alloc.rs` sees no allocation in either solver's
+`refactor` or `solve`.
+
+## Findings the tests pin
+
+- A refactorization with the same values reproduces the first factorization
+  bit for bit, and a refactorization with new values has a residual at
+  round-off while keeping the pattern and the pivots.
+- The growth matrix whose LU with partial pivoting grows by the Fibonacci
+  numbers reports a pivot growth above 1 with a residual of `1e-14`, and the
+  ill-conditioned tridiagonal matrix with a condition number near `1e20`
+  has a relative residual below `1e-12` and a reported growth: a small
+  residual and a large growth are what a Newton loop needs to see together.
+- Pivots that fall below the threshold after a refactorization are reported
+  through `needs_refactor()`, and a fresh `factor` of the same values is
+  clean again.
+- In a batch, a value set whose pivot is exactly zero under the pivots of
+  another member fails with `FactorizeError::Singular`; the Newton loop
+  factors that member afresh. The batch benchmark refactorizes every member
+  with its own values for that reason.
+- `faer` 0.24.4 factors the rank-one matrix `[[1, 1], [1, 1]]` without an
+  error, where the in-house solver reports `Singular { column: 1 }`. A
+  caller that relies on `faer` rejecting a singular matrix gets a solution
+  with a residual of order one instead.
+
+## Not covered
+
+- **Matrices from the deck corpus.** The first increment of this comparison
+  waits on the parser and the MNA assembly; once they land, the same
+  benchmark runs on corpus decks with their circuits named in the table.
+- **Complex values** for AC analyses, which share the real pattern.
+- **A threaded or GPU batch.** `factor_batch`, `refactor_batch` and
+  `solve_batch` are sequential loops; the measurement that justifies a
+  parallel backend is #23's.
+- **The ordering and the kernel of the in-house solver.** AMD or COLAMD in
+  place of the plain minimum degree, and supernodes or a column-count
+  symbolic phase in place of the per-column depth-first search, are each a
+  measured change to make after this baseline.
+- **The reference simulator.** No time of ngspice on the same matrices is
+  reported: this is a comparison of two solvers behind one trait, and a
+  number against the oracle needs the oracle's own matrices (the item above).
+
+## Reproducing
+
+From a clean checkout, with the matrices downloaded into a directory outside
+the tree:
+
+```sh
+mkdir -p matrices && cd matrices
+base=https://suitesparse-collection-website.herokuapp.com/MM
+for m in Sandia/fpga_dcop_06 Hamm/memplus Hamm/bcircuit Hamm/hcircuit \
+         Hamm/scircuit Sandia/ASIC_320ks; do
+  n=${m#*/}
+  curl -sSL "$base/$m.tar.gz" | tar xz --strip-components=1 "$n/$n.mtx"
+done
+mkdir -p oscil && cd oscil
+for i in $(seq -w 1 53); do
+  n=oscil_dcop_$i
+  curl -sSL "$base/Sandia/$n.tar.gz" | tar xz --strip-components=1 "$n/$n.mtx"
+done
+cd ../..
+cargo bench --bench solver -- \
+  --dir matrices --batch matrices/oscil --repeats 7
+cargo bench --bench solver -- \
+  --dir matrices-large --repeats 5
+```
+
+`matrices-large` holds the last two matrices; the first command times the
+other four and the batch. The benchmark prints the tables above, in the
+order of the matrix names.
