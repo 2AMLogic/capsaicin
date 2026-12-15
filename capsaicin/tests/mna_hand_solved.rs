@@ -379,6 +379,44 @@ fn a_current_source_with_an_ac_spec_only_excites_the_ac_system() {
 }
 
 #[test]
+fn a_dc_only_voltage_source_is_a_zero_volt_short_in_the_ac_system() {
+    // 5 V DC bias, no AC spec, loaded by 1 kohm. Unknowns: 0 v(in), 1 i(v1).
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 5.0)
+        .resistor("r1", "in", "0", 1e3);
+    let assembly = circuit.assemble().unwrap();
+    assert_eq!(assembly.dimension(), 2);
+
+    let mut dc = assembly.matrix::<f64>();
+    assembly.stamp_dc(&mut dc);
+    assert_system(
+        &dc,
+        3,
+        &[(0, 0, 1e-3), (0, 1, 1.0), (1, 0, 1.0)],
+        &[(1, 5.0)],
+    );
+
+    // At AC the source is v(in) = 0: the branch row and the incidence
+    // entries stay, the right-hand side is zero.
+    let mut ac = assembly.matrix::<Complex>();
+    assembly.stamp_ac(1e3, &mut ac);
+    assert_system(
+        &ac,
+        3,
+        &[
+            (0, 0, c(1e-3, 0.0)),
+            (0, 1, c(1.0, 0.0)),
+            (1, 0, c(1.0, 0.0)),
+        ],
+        &[],
+    );
+    let x = solve(&ac, Complex::magnitude, cdiv);
+    close(x[0], c(0.0, 0.0), "v(in)");
+    close(x[1], c(0.0, 0.0), "i(v1)");
+}
+
+#[test]
 fn a_resistor_with_both_ends_on_ground_writes_nothing() {
     let mut circuit = Circuit::new();
     circuit

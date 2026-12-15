@@ -201,14 +201,18 @@ impl VoltageSources {
         }
     }
 
-    /// Stamps every source that has an AC specification with its phasor.
-    /// A source without one is left at zero.
+    /// Stamps every source with its phasor, or with zero when it has no AC
+    /// specification. A DC-only voltage source is a 0 V short at AC, so its
+    /// branch equation and incidence entries must still be stamped; only the
+    /// right-hand side is zero. Skipping it would leave the branch row empty
+    /// and the AC matrix structurally singular.
     pub fn stamp_ac(&self, m: &mut Matrix<Complex>) {
         for (slots, ac) in self.slots.iter().zip(&self.ac) {
-            if let Some(ac) = ac {
-                let value = [Complex::from_polar(ac.magnitude, ac.phase_deg.to_radians())];
-                stamp::voltage_sources(std::slice::from_ref(slots), &value, m);
-            }
+            let value = [match ac {
+                Some(ac) => Complex::from_polar(ac.magnitude, ac.phase_deg.to_radians()),
+                None => Complex::ZERO,
+            }];
+            stamp::voltage_sources(std::slice::from_ref(slots), &value, m);
         }
     }
 }
@@ -243,7 +247,10 @@ impl CurrentSources {
     }
 
     /// Stamps every source that has an AC specification with its phasor.
-    /// A source without one is left at zero.
+    /// A source without one is skipped, which is correct here: a current
+    /// source writes only to the right-hand side, so a DC-only one
+    /// contributes the zero excitation it should and omits no structural
+    /// entry. (A voltage source differs; see [`VoltageSources::stamp_ac`].)
     pub fn stamp_ac(&self, m: &mut Matrix<Complex>) {
         for (slots, ac) in self.slots.iter().zip(&self.ac) {
             if let Some(ac) = ac {
