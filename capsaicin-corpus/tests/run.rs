@@ -38,7 +38,7 @@ fn fake_oracle(body: &str) -> Oracle {
     shift\n\
     done\n\
     printenv CAPSAICIN_PDK_FIX > pdk_env.txt\n\
-    ls -a > listing.txt\n\
+    ls -a > entries.txt\n\
     {body}\n\
     exit \"${{FAKE_EXIT:-0}}\"\n"
     );
@@ -217,7 +217,7 @@ fn the_runner_injects_the_pdk_directory_and_skips_every_spiceinit() {
         args.last().is_some_and(|a| a.ends_with("decks/one.spice")),
         "{args:?}"
     );
-    let entries = fs::read_to_string(dir.join("listing.txt")).unwrap();
+    let entries = fs::read_to_string(dir.join("entries.txt")).unwrap();
     assert!(!entries.lines().any(|l| l == ".spiceinit"), "{entries}");
 }
 
@@ -288,4 +288,80 @@ fn a_relative_oracle_path_is_made_absolute() {
     assert!(got.path.is_absolute(), "{}", got.path.display());
     assert!(got.path.ends_with("tools/oracle/ngspice"));
     assert!(!got.pinned_at(Path::new("/nowhere")));
+}
+
+#[test]
+fn selection_narrows_to_a_pdk_and_honours_only_and_ci() {
+    let (mut m, corpus, home) = fixture();
+    let mut other = m.deck[0].clone();
+    other.id = "other-1".into();
+    other.pdk = "other".into();
+    m.deck.push(other);
+    let mut unverified = m.deck[0].clone();
+    unverified.id = "fix-unverified".into();
+    unverified.verified = false;
+    unverified.ci = false;
+    m.deck.push(unverified);
+    let none: Vec<String> = Vec::new();
+    assert_eq!(run::selection(&m, None, &none, false), Selection::Verified);
+    assert_eq!(run::selection(&m, None, &none, true), Selection::Ci);
+    assert_eq!(
+        run::selection(&m, Some("fix"), &none, false),
+        Selection::Ids(vec!["one".into(), "slow".into()])
+    );
+    assert_eq!(
+        run::selection(&m, Some("other"), &none, false),
+        Selection::Ids(vec!["other-1".into()])
+    );
+    assert_eq!(
+        run::selection(&m, Some("fix"), &none, true),
+        Selection::Ids(vec!["one".into()])
+    );
+    assert_eq!(
+        run::selection(&m, Some("fix"), &["slow".to_string()], true),
+        Selection::Ids(vec![])
+    );
+    let oracle = fake_oracle("echo raw > \"$raw\"");
+    let report = run_with(
+        oracle,
+        &m,
+        &corpus,
+        &home,
+        run::selection(&m, Some("other"), &none, false),
+    );
+    assert_eq!(report.decks.len(), 1);
+    assert_eq!(report.decks[0].id, "other-1");
+}
+
+#[test]
+fn the_listing_run_skips_every_spiceinit_too() {
+    let (m, corpus, home) = fixture();
+    let oracle = fake_oracle("printf 'fixture listing\\n'");
+    let dir = temp_dir("listing-run");
+    let env = run::pdk_env(&m, &home);
+    let deck = corpus.join("decks/one.spice");
+    let text = run::expanded_listing(&oracle, &deck, &dir, &env).unwrap();
+    assert_eq!(text, "fixture listing\n");
+    let args: Vec<String> = fs::read_to_string(dir.join("args.txt"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(&args[..2], ["-n", "-b"], "{args:?}");
+    assert!(args[2].ends_with("listing.spice"), "{args:?}");
+}
+
+#[test]
+fn a_failing_listing_run_is_an_error_not_a_partial_count() {
+    let (m, corpus, home) = fixture();
+    let oracle = fake_oracle("echo 'Error: boom' > \"$log\"; exit 3");
+    let dir = temp_dir("listing-fail");
+    let env = run::pdk_env(&m, &home);
+    let deck = corpus.join("decks/one.spice");
+    let err = match run::expanded_listing(&oracle, &deck, &dir, &env) {
+        Err(e) => e,
+        Ok(t) => panic!("a failing oracle produced a listing: {t:?}"),
+    };
+    let text = err.to_string();
+    assert!(text.contains("exited 3"), "{text}");
 }

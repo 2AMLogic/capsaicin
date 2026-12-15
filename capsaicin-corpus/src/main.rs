@@ -11,7 +11,7 @@ use capsaicin_corpus::{
     fetch::{self, Fetched},
     listing,
     manifest::{self, Deck, Manifest, Source},
-    run::{self, Oracle, Report, Selection, Status},
+    run::{self, Oracle, Report, Status},
 };
 
 const USAGE: &str = "\
@@ -353,13 +353,7 @@ fn run_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
         Ok(o) => o,
         Err(code) => return code,
     };
-    let selection = if !opts.only.is_empty() {
-        Selection::Ids(opts.only.clone())
-    } else if opts.ci {
-        Selection::Ci
-    } else {
-        Selection::Verified
-    };
+    let selection = run::selection(m, opts.pdk.as_deref(), &opts.only, opts.ci);
     let report = match run::run_all(&oracle, m, corpus, &opts.home, &selection) {
         Ok(r) => r,
         Err(e) => {

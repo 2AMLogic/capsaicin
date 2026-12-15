@@ -32,7 +32,15 @@ const LOG_TAIL_BYTES: usize = 2000;
 #[derive(Debug)]
 pub enum Error {
     UnknownDeck(String),
-    MissingDeck { id: String, path: PathBuf },
+    /// The oracle failed or hung while listing a deck for `size`.
+    Listing {
+        id: String,
+        detail: String,
+    },
+    MissingDeck {
+        id: String,
+        path: PathBuf,
+    },
     Io(String),
 }
 
@@ -40,6 +48,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::UnknownDeck(id) => write!(f, "no deck {id:?} in the manifest"),
+            Error::Listing { id, detail } => {
+                write!(f, "listing of deck {id}: {detail}")
+            }
             Error::MissingDeck { id, path } => {
                 write!(
                     f,
@@ -164,7 +175,7 @@ pub fn oracle_version(path: &Path) -> Option<String> {
     (!digits.is_empty()).then_some(digits)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
     /// Every deck recorded as verified under the oracle.
     Verified,
@@ -344,6 +355,33 @@ fn tail(path: &Path, fallback: &Path) -> String {
     String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 
+/// What `run` executes. Every verified deck by default; `--ci` narrows to
+/// the CI gate; `--only` names decks explicitly, whatever their flags, and
+/// combines with `--ci`; `--pdk` narrows any of these to one PDK.
+pub fn selection(m: &Manifest, pdk: Option<&str>, only: &[String], ci: bool) -> Selection {
+    let ids: Vec<String> = m
+        .deck
+        .iter()
+        .filter(|d| pdk.is_none_or(|p| p == d.pdk))
+        .filter(|d| only.is_empty() || only.iter().any(|i| i == &d.id))
+        // Without --only a deck must be verified; --ci then keeps only those
+        // in the gate. A deck named by --only runs whatever its flags say,
+        // and --ci still narrows it.
+        .filter(|d| {
+            let named = only.iter().any(|i| i == &d.id);
+            (named || d.verified) && (!ci || d.ci)
+        })
+        .map(|d| d.id.clone())
+        .collect();
+    if only.is_empty() && !ci && pdk.is_none() {
+        Selection::Verified
+    } else if only.is_empty() && ci && pdk.is_none() {
+        Selection::Ci
+    } else {
+        Selection::Ids(ids)
+    }
+}
+
 /// Run every deck in `selection`, in manifest order.
 pub fn run_all(
     oracle: &Oracle,
@@ -453,13 +491,38 @@ pub fn expanded_listing(
     fs::write(&listing_deck, injected)
         .map_err(|e| Error::Io(format!("{}: {e}", listing_deck.display())))?;
     let stdout = dir.join("listing.txt");
-    spawn_timed(
+    // `-n`, as in `run_deck`, so a .spiceinit cannot change what is counted.
+    let exited = spawn_timed(
         oracle,
-        [std::ffi::OsStr::new("-b"), listing_deck.as_os_str()].as_slice(),
+        [
+            std::ffi::OsStr::new("-n"),
+            std::ffi::OsStr::new("-b"),
+            listing_deck.as_os_str(),
+        ]
+        .as_slice(),
         dir,
         env,
         Duration::from_secs(120),
         &stdout,
     )?;
+    if exited.timed_out {
+        return Err(Error::Listing {
+            id: dir.display().to_string(),
+            detail: "the oracle was killed after 120 s".into(),
+        });
+    }
+    if exited.exit_code != Some(0) {
+        return Err(Error::Listing {
+            id: dir.display().to_string(),
+            detail: format!(
+                "the oracle exited {}\n{}",
+                exited
+                    .exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "on a signal".into()),
+                tail(&dir.join("stdout.err.txt"), &stdout)
+            ),
+        });
+    }
     fs::read_to_string(&stdout).map_err(|e| Error::Io(format!("{}: {e}", stdout.display())))
 }
