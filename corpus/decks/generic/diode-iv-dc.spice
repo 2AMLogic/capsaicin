@@ -1,0 +1,7 @@
+* Diode I-V over forward and reverse bias, with series resistance
+* SPDX-License-Identifier: MIT
+V1 in 0 0
+D1 in 0 dmod
+.model dmod D(is=1e-14 n=1.2 rs=10 bv=100 ibv=1u cj0=10p tt=10n)
+.dc V1 -0.2 1.2 0.005
+.end

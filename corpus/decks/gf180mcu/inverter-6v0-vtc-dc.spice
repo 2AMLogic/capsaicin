@@ -1,0 +1,11 @@
+* gf180mcu 6 V inverter on the 6.5 V devices at a 5 V supply
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+Vdd vdd 0 5
+Vin in 0 2.5
+Mp out in vdd vdd pfet_06v0 w=20u l=0.60u
+Mn out in 0 0 nfet_06v0 w=10u l=0.60u
+.dc Vin 0 5 0.02
+.op
+.end

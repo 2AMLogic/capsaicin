@@ -1,0 +1,11 @@
+* IHP SG13G2 HBT current mirror with a 1:4 emitter ratio: operating point and sweep
+* SPDX-License-Identifier: MIT
+.lib "$CAPSAICIN_PDK_SG13G2/cornerHBT.lib" hbt_typ
+Vcc vcc 0 3
+Iref vcc n1 100u
+XQ1 n1 n1 0 0 npn13G2 Nx=1
+XQ2 n2 n1 0 0 npn13G2 Nx=4
+Rl n2 0 10k
+.op
+.dc Iref 10u 500u 10u
+.end

@@ -2,6 +2,7 @@ name: Spec route gate
 
 on:
   pull_request:
+  merge_group:
 
 permissions:
   contents: read
@@ -16,9 +17,16 @@ jobs:
           fetch-depth: 0
       - name: Test the gate script
         run: scripts/tests/test-check-spec-route.sh
-      - name: List the paths this pull request changes
-        run: |
-          git -c core.quotePath=false diff --no-renames --name-only \
-            "origin/${{ github.base_ref }}...HEAD" > changed-paths.txt
+      - name: Test the range script
+        run: scripts/tests/test-spec-route-range.sh
+      # A pull request is one change: its merge base with the target against
+      # its head. A merge group can hold several pull requests, so each one is
+      # checked on its own diff. Event values reach the script as environment
+      # variables, never interpolated into the shell text.
       - name: Check the spec route
-        run: scripts/check-spec-route.sh < changed-paths.txt
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: scripts/spec-route-range.sh

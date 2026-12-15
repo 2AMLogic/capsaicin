@@ -1,0 +1,15 @@
+* Switched-capacitor integrator with complementary clock phases
+* SPDX-License-Identifier: MIT
+V1 in 0 1
+Vp phi1 0 PULSE(0 5 0 1n 1n 499n 1u)
+Vn phi2 0 PULSE(0 5 500n 1n 1n 499n 1u)
+S1 in n1 phi1 0 sw
+S2 n1 n2 phi2 0 sw
+C1 n2 0 1p
+S3 n2 n3 phi1 0 sw
+S4 n3 0 phi2 0 sw
+C2 n3 0 1p
+E1 out 0 n3 0 1
+.model sw SW(ron=1k roff=1g vt=2.5)
+.tran 5n 40u
+.end
