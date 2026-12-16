@@ -8,8 +8,10 @@ many cores.
 
 **Status: no deck is simulated yet.** The `capsaicin` library assembles a
 circuit's system and finds the DC operating point of a circuit whose
-nonlinear devices are blocks, checked against ngspice; no production
-device model exists, so nothing reads a deck end to end. This repository
+nonlinear devices are blocks, checked against ngspice; the first
+increment of the BSIM4 DC core (`capsaicin::bsim4`) holds its
+threshold-voltage model to the oracle and no drain current yet, so
+nothing reads a deck end to end. This repository
 holds the plan and the rules, and the tools made so far, among them
 `capsaicin-diff`, the raw-file reader and waveform comparator the tests
 against ngspice are made with, `capsaicin-netlist`, the netlist parser for
