@@ -67,6 +67,15 @@ measured.
 6. **GPU backend** for batched solves, if milestone 1 and 4 measurements
    justify it.
 
+**Reviewed against the measured profile (2026-12-16).** The profile moves
+none of these milestones: the review in
+[`docs/roadmap-review.md`](docs/roadmap-review.md) keeps this order and
+sets what each milestone is measured against. On the oracle a small PDK
+deck's run is its library, a transient-dominated run is device evaluation,
+and below a thousand equations the matrix is a small share of either. So
+the GPU backend's case rests on the sweep benchmark that milestone 4
+measures, and not on the profile's.
+
 ## Correctness
 
 Every analysis and every device model is differentially tested against
@@ -133,6 +142,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/profile.md`](docs/profile.md): how the phase-timing harness splits a
   deck's wall time, how the split was checked, where it stops being reliable,
   and the measured profile of ngspice over the deck corpus by size class.
+- [`docs/roadmap-review.md`](docs/roadmap-review.md): the milestones and
+  epics read against the measured profile: the order it keeps, the measured
+  target it sets each epic, and what the single-run target asks.
 - [`docs/pdk-models.md`](docs/pdk-models.md): the device classes the open
   PDKs need, the compact model behind each, and the form each PDK ships it
   in.
