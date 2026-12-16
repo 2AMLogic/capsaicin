@@ -285,14 +285,116 @@ the increment implements; each line is held to the oracle by
 | Surface potential and built-in voltage, both at `tnom` | 2.2.7, 2.4.2 | yes, `tempmod` 0 | `threshold_potentials.sp` isolates the surface potential at two nominal temperatures and checks the built-in voltage through the short-channel term |
 | Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | `2e-4` relative on the committed decks. `threshold_terms.sp` covers individual terms, `threshold_temperature.sp` covers operation at 127 °C, `threshold_limits.sp` covers omitted `dsub` and the lower body-bias limit, and `threshold_potentials.sp` covers oxide scaling, both body-bias limits, and DIBL with zero and negative effective coefficients. |
 | Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shift (`kvth0`, `stk2`, `steta0`, with `sa`, `sb` given), `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0` or `dvt0w`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
-| Poly-gate depletion (`ngate`, `toxp`) | 1.2 | no | — |
-| Channel charge, bulk charge, mobility, source/drain resistance, `Vdsat`, drain current, impact ionisation, GIDL | 3, 5, 6 | no: the draft was not held to the oracle and is not in the public API; it returns with the current and conductance sweep of #120 | — |
+| Poly-gate depletion (`ngate`, `toxp`) | 1.2 | no: refused (`ngate` above `1e18`) | — |
+| Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl` | 3.1, 3.2 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`) |
+| Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm` | 1.1, 3.1 | yes, as the oracle forms it | through the current of every deck; `current_terms.sp` |
+| Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
+| Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
+| Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0 only | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases |
+| `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds` | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs` |
+| Source/drain resistance, `rdsmod` 0 (5.3.1, 5.4.5, 5.6.2): `rdsw`, `prwg`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp`: `id`, `vdsat`, `vdseff` at `Vds = 0.5 V` |
+| Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `fprout`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp`: `id` and `gds` at `Vds = 3 V`, two lengths for CLM, with and without body bias for DIBL |
+| Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths |
+| Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`, `tvoff`, `prt`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
+| Drain-current features not yet held to the oracle: SCBE (5.7.14; `gds` off by `2e-2`), DITS (5.7.15; refused), the slope of the CLM current in deep saturation (`gds` off by `7e-4` at `pclm = 1e-6`, `5e-3` on a 5 µm device at `pclm = 2`), `rdswmin` and `prwb` (`id` off by `1e-2` and `3e-2`), `Vdsat` with a resistance on a 0.15 µm device (`4e-3`), `wr` in `Vdsat` (`3e-4`), `rsh` with diffusion squares (refused), velocity overshoot (`lambda`, refused), a p-channel current (refused) | 5.3, 5.6, 5.7 | `Dc::evaluate` returns `Unsupported` for the refused ones; the others are numbers within the error given | — |
+| GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
 
-`Dc::vth` is the only evaluation the increment exposes. Terminal currents
-and conductances arrive with the part of #120 that holds them to the oracle
-and to current conservation.
+`Dc::evaluate` exposes the threshold, the gate overdrive, `Vdsat`, `Vdseff`,
+the channel current `id`, the substrate current `isub`, and `gm`, `gds` and
+`gmb` as central differences of the channel current. Conventions: the
+current is positive for an n-channel device in forward operation and is
+the channel current the oracle prints as `@m[id]` (the drain terminal
+current is `id + isub`, since the impact-ionisation electrons reach the
+drain); a reversed `Vds` interchanges drain and source, so `id` is
+negative and the derivatives are taken in the gate, drain and body
+voltages referred to the external drain; the oracle's `@m[id]` keeps its
+sign in reverse operation, and `capsaicin/tests/bsim4_oracle.rs` compares
+like with like. `gm`, `gds` and `gmb` are positive for an n-channel
+device in forward operation. The p-channel threshold is a magnitude as
+the oracle prints it; the p-channel current is refused until an oracle
+deck holds it (the oracle's p-channel sign convention is an open point,
+below). Current conservation is a property of the device block (#123).
+
+### What the oracle settled for the drain current (ngspice-47, 2026-12-16)
+
+Each statement comes from running the oracle on a deck written for the
+purpose; the committed decks re-check the consequence. The cards are the
+intrinsic card of `current_terms.sp` (`vth0 = 0.3`, `toxe = toxm = toxp =
+4e-9`, `u0 = 0.04`, `k1 = 0.275`, `k2 = 0`, every coefficient of the
+mobility, the resistance, the output conductance and impact ionisation
+zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
+
+- **Thermal voltage.** `8.617087e-5 V/K` at every temperature: with the SI
+  constants the subthreshold swing and `Vdsat` differ by `6e-4`.
+- **The swing factor (3.2.3).** `n = 1 + nfactor·Cdep/Coxe +
+  cdsc-term/Coxe + cit/Coxe` with `Cdep = sqrt(eps_si q ndep / (2 (phis
+  - vbseff)))` and `cdsc-term = (cdsc + cdscd Vds + cdscb Vbseff) /
+  (2 (cosh(dvt1 Leff / lt) - 1))`: the `1 +` the manual prints in front
+  of the `cosh` term is not in the oracle (at `L = 1 µm` the term is
+  zero; `cdsc` has no effect there).
+- **The gate overdrive (3.1.6a).** `m* = 0.5 + atan(minv)/pi`, not
+  `5.0 + ...`: fitted to `7e-11` on `vgsteff` from 0.5 V below threshold
+  to strong inversion, for `minv` of `-0.5`, `0`, `0.5`, `1` and `2`.
+  The exponent is `exp(-((1 - m*) x - voff') / (n vt))` with `x = Vgs -
+  Vth`, as printed.
+- **The charge thickness (3.1.5).** `XDC = 1.9e-9 / (1 + T^0.7)` metres
+  in series with `eps_si`, where `T` is the field of the manual in
+  MV/cm, `(vgsteff + 4 max(0, vth0 - vfb - phis)) / (2 toxp)` with the
+  flat-band voltage derived from `vth0` when the card omits it: the
+  manual's `9.1e-9` and exponent `7.0` give no effect. `Cox` of the
+  current is `eps_ox / toxp`, not `toxe`. Isolated from the linear
+  current with every mobility coefficient zero (`ueff = u0` exactly):
+  the current is `0.9332` of `W/L u0 Cox(toxe) Vgsteff Vds` at `Vgs -
+  Vth = 0.5 V` and `0.9644` at `3.7 V`, and scales as `1 / toxp`.
+- **`Vdsat` (5.6.1) carries `2 vt` in the numerator.**
+  `Vdsat = Esat Leff (Vgsteff + 2 vt) / (Abulk Esat Leff + Vgsteff +
+  2 vt)`; the thermal term without the factor 2 misses by `1.5e-6`.
+- **The linear current (5.4.4).** `Ids0 = W/L ueff Coxeff Vgsteff Vdseff
+  (1 - Vdseff / (2 Vb)) / (1 + Vdseff / (Esat Leff))` with `Vb =
+  (Vgsteff + 2 vt) / Abulk`: the fit meets the oracle to `5e-8` over
+  `Vds` from 0.02 V to 1 V.
+- **The bulk charge factor (5.1.1).** `Abulk = (1 + F_doping (A0 r (1 -
+  AGS Vgsteff r²) + B0 / (W'eff + B1))) / (1 + keta Vbseff)` with `r =
+  Leff / (Leff + 2 sqrt(xj Xdep))` and `F_doping = sqrt(1 + LPEB/Leff)
+  K1ox / (2 sqrt(phis - vbseff)) + K2ox - K3B phis TOXE / (W'eff + w0)`.
+  The oracle scales the length term by `A0` and adds the width term
+  outside it; `K3` itself does not enter. Each term isolated from
+  `Vdsat` at four lengths agrees to `1e-5`.
+- **The mobility (5.2.4).** `ud` enters as `ud (Vth TOXE / (Vgsteff +
+  Vth))²`, as the manual prints.
+- **Channel-length modulation.** `Ids = Ids0 (1 + ln(1 + (Vds - Vdseff)
+  / VAsat) / Cclm)` with `Cclm = pclm litl / (Leff + Vdsat / Esat) (1 +
+  Rds Ids0 / Vdseff)`, as the manual's (5.8.1) prints and not the linear
+  `(Vds - Vdseff) / VACLM` of (5.7.4); `PVAG` and `FPROUT` do not enter
+  `Cclm`. Without a series resistance `VAsat = Esat litl / (4 pclm)`,
+  fitted to `7e-7` over `Vds` from 1.3 V to 10 V for two gate voltages,
+  two lengths and two `pclm`. With a resistance the oracle's `VAsat` is
+  not identified: the code interpolates `1 / VAsat` linearly in `Rds`.
+- **SCBE.** `VASCBE = Leff / PSCBE2 · exp(PSCBE1 litl / (Vds - Vdsat))`,
+  the exponent positive and `PSCBE2` in the denominator, as the units
+  require; the manual prints the inverse.
+- **Impact ionisation.** The oracle's `@m[id]` is the channel current
+  alone; the drain terminal current is `@m[id] + @m[isub]` (`i(vd)` in
+  a deck), and its `gds` is the slope of the channel current.
+- **The series resistance (5.3.1).** `Rds = (rdswmin + rdsw) / (1e6
+  Weffcj)^wr / (1 + prwg vgsteff) / (1 + prwb (sqrt(phis - vbseff) -
+  sqrt(phis)))`, `rdswmin` divided by the width factor like `rdsw`, and
+  multiplied by `1 / 0.9975132`, a constant seen identically in the
+  current and in `Vdsat`, of unknown origin. `Weffcj` (1.3.9) is `W/NF
+  + XW - 2 (dwj + wlc/L^wln + wwc/W^wwn + wwlc/(L^wln W^wwn))`, the
+  C-V reductions defaulting to `wl`, `ww`, `wwl`.
+- **`Vdsat` with a series resistance (5.6.2).** Not the quadratic the
+  manual prints (which does not reduce to (5.6.1) at `Rds = 0`). The
+  oracle solves `x (V - Vb) (V - 2 Vb) + Vb (V - Vdsat,i) = 0` for the
+  smaller root, with `Vdsat,i` from (5.6.1) and `x = 1.00249 Rds Weff
+  Cox vsat_card² / (vsat(T) Abulk Esat Leff) Vdsat,i`; fitted to
+  `1e-12` over `Rds` from 0 to 10 kOhm at three `vsat`, four lengths,
+  three widths, nine `Abulk` and three temperatures.
+- **The current with a series resistance (5.4.5).** `Ids = NF Ids0 / (1
+  + 1.00249 Rds Ids0 / Vdseff)`, `Ids0` per finger; met to `1e-6` over
+  the same sweep.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 
@@ -584,7 +686,17 @@ parameters the cards use can reach.
 3. **A card without `version`.** The oracle runs BSIM4.8.3 for it. The
    single-device oracle harness should refuse such a card rather than compare
    against a model this epic does not build.
-4. **Version-dependent fixes.** The oracle picks its code by the `version` on
+5. **The p-channel sign convention.** With `vth0 = -0.3` on a `pmos` card
+   the oracle prints `vth = -0.3`, `vgsteff = 1.8` and a positive `id`
+   at `Vgs = +1.5 V`, `Vds = +0.5 V`, and nothing at `Vgs = -1.5 V`: the
+   p-channel card is not evaluated with its voltages negated and
+   `vth0` as given. How a p-channel device is biased for the oracle is
+   not settled; the p-channel current is refused until it is.
+6. **The resistance scale `1 / 0.9975132`.** Independent of temperature,
+   width, length, `toxe`, `toxp`, `vsat`, `u0` and `vgs` in the probes;
+   proportional to `epsrox`. Whether it belongs to `Rds` or to `Cox` is
+   open.
+7. **Version-dependent fixes.** The oracle picks its code by the `version` on
    the card, so a later bug fix changes the result for a card that names an
    earlier release, as the zero-area diode shows. The seven 4.6.x cards have
    to be checked against the 4.6.5 behaviour and every other card against

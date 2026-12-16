@@ -13,7 +13,17 @@
 //! Each deck isolates one part of the model, so that a disagreement names
 //! the equation. `threshold_terms.sp` holds the threshold-voltage model of
 //! chapter 2 of the BSIM4.5.0 manual, one card per term of equation
-//! (2.5.5).
+//! (2.5.5); the `current_*`, `gate_overdrive`, `mobility_terms`,
+//! `resistance_terms`, `output_conductance`, `impact_ionisation` and
+//! `operating_temperature` decks hold the drain current of chapters 3 and 5,
+//! the substrate current of chapter 6 and the temperature mapping of
+//! chapter 12 the same way, on the internal quantities the oracle prints
+//! (`@m1[vgsteff]`, `@m1[vdsat]`, `@m1[vdseff]`) before the current and its
+//! conductances.
+//!
+//! A current or a conductance at or below the floor of its class in
+//! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
+//! oracle's own roundoff is a large fraction of the value.
 
 use std::collections::HashMap;
 use std::fs;
@@ -161,6 +171,10 @@ fn parse(path: &Path) -> Deck {
             _ => {}
         }
     }
+    // `.temp` may follow the instances in the deck.
+    for (_, inst, ..) in &mut deck.instances {
+        inst.temp = deck.temp;
+    }
     deck
 }
 
@@ -196,6 +210,26 @@ fn expected(path: &Path) -> Vec<(String, String, f64)> {
         .collect()
 }
 
+/// One observable against the oracle, with the floor of its class.
+fn check(
+    deck_name: &str,
+    instance: &str,
+    parameter: &str,
+    got: f64,
+    want: f64,
+    floor: f64,
+    rtol: f64,
+) {
+    if want.abs() <= floor && got.abs() <= floor {
+        return;
+    }
+    let error = (got - want).abs() / want.abs().max(floor).max(1e-30);
+    assert!(
+        error <= rtol,
+        "{deck_name}: @{instance}[{parameter}] = {got:.9e}, oracle {want:.9e}, error {error:.2e} > {rtol:.0e}"
+    );
+}
+
 #[test]
 fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     let decks = decks();
@@ -204,6 +238,14 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "threshold_potentials.sp",
         "threshold_temperature.sp",
         "threshold_terms.sp",
+        "current_terms.sp",
+        "gate_overdrive.sp",
+        "mobility_terms.sp",
+        "resistance_terms.sp",
+        "output_conductance.sp",
+        "impact_ionisation.sp",
+        "operating_temperature.sp",
+        "operating_temperature_high.sp",
     ] {
         assert!(decks
             .iter()
@@ -256,23 +298,46 @@ fn operating_point_parameters_match_the_oracle() {
                 .unwrap_or_else(|| panic!("{deck_name}: no model {model}"));
             let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
             let dc = Dc::new(params.clone(), *polarity, inst.temp);
+            if parameter == "vth" && *polarity == Polarity::Pmos {
+                let got = dc
+                    .vth(
+                        inst,
+                        node(d) - node(s),
+                        node(g) - node(s),
+                        node(b) - node(s),
+                    )
+                    .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
+                check(&deck_name, &instance, &parameter, got, want, 0.0, rtol);
+                continue;
+            }
+            // The oracle's `id`, `gm`, `gds` and `gmbs` belong to the
+            // operating mode: in reverse operation they are the current
+            // from the external drain (the operating source) to the
+            // external source, and its derivatives in the gate, drain and
+            // body voltages referred to the operating source. The model is
+            // evaluated the same way, so the comparison is of like terms.
+            let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
+            let (vds, vgs, vbs) = if vds < 0.0 {
+                (-vds, vgs - vds, vbs - vds)
+            } else {
+                (vds, vgs, vbs)
+            };
             let point = dc
-                .vth(
-                    inst,
-                    node(d) - node(s),
-                    node(g) - node(s),
-                    node(b) - node(s),
-                )
+                .evaluate(inst, vds, vgs, vbs)
                 .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
-            let got = match parameter.as_str() {
-                "vth" => point,
+            let (got, floor) = match parameter.as_str() {
+                "vth" => (point.vth, 0.0),
+                "vgsteff" => (point.vgsteff, 0.0),
+                "vdsat" => (point.vdsat, 0.0),
+                "vdseff" => (point.vdseff, 0.0),
+                "id" => (point.id, 1e-12),
+                "isub" => (point.isub, 1e-12),
+                "gm" => (point.gm, 1e-14),
+                "gds" => (point.gds, 1e-14),
+                "gmbs" => (point.gmb, 1e-14),
                 other => panic!("{deck_name}: {other} is not compared yet"),
             };
-            let error = (got - want).abs() / want.abs().max(1e-12);
-            assert!(
-                error <= rtol,
-                "{deck_name}: @{instance}[{parameter}] = {got:.9e}, oracle {want:.9e}, error {error:.2e} > {rtol:.0e}"
-            );
+            check(&deck_name, &instance, &parameter, got, want, floor, rtol);
         }
     }
 }

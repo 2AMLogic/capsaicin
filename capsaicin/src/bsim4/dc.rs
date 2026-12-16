@@ -1,16 +1,19 @@
-//! The BSIM4 DC core, so far its threshold voltage.
+//! The BSIM4 DC core: threshold voltage, drain current and its conductances.
 //!
 //! Written from the equations of the BSIM4.5.0 manual (BSIM Group, UC
 //! Berkeley, 2005; `docs/sources.md`, row "BSIM4.5.0 manual"). Each
 //! function names the equation it implements. The equations are those of an
-//! n-channel device with its source at ground; [`Dc::vth`] applies a
+//! n-channel device with its source at ground; [`Dc::evaluate`] applies a
 //! p-channel card by negating the voltages, and interchanges drain and
 //! source when `Vds` is reversed, as the oracle does.
 //!
-//! The drain current, the conductances and the body currents are not part
-//! of this increment (#120): they were not held to the oracle, so no public
-//! entry point returns them. A card or instance that needs a feature the
-//! oracle decks do not yet cover gets [`Unsupported`], not a number.
+//! Where the oracle differs from the page as printed, the code follows the
+//! oracle; `docs/bsim4.md` lists each such difference with the probe that
+//! settled it. A card or instance that needs a feature the oracle decks do
+//! not yet cover gets [`Unsupported`], not a number.
+//!
+//! The conductances are central differences of the drain current, which is
+//! one smooth equation on each side of `Vds = 0`.
 
 use super::params::{Instance, Params, Polarity};
 
@@ -25,22 +28,24 @@ pub const EPS_SI: f64 = 11.7 * EPS0;
 /// Celsius to kelvin.
 pub const KELVIN: f64 = 273.15;
 
-/// The BSIM4.5 nominal thermal-voltage coefficient in V/K, recovered from
-/// the oracle's surface potential at two dopings (see `docs/bsim4.md`).
-const NOMINAL_THERMAL_VOLTAGE_PER_KELVIN: f64 = 8.617087e-5;
+/// The thermal-voltage coefficient, in V/K, the oracle uses everywhere:
+/// `8.617087e-5`, recovered from its surface potential at two dopings and
+/// from `Vdsat` at two temperatures (see `docs/bsim4.md`).
+pub const THERMAL_VOLTAGE_PER_KELVIN: f64 = 8.617087e-5;
 
-/// A feature of the card or the instance that the threshold voltage here is
-/// not yet held to the oracle for.
+/// The factor the oracle multiplies the series resistance of (5.3.1) by
+/// (`1/0.9975132`), seen identically in the drain current and in the
+/// saturation voltage; `docs/bsim4.md` records the probes.
+const ORACLE_RDS_SCALE: f64 = 1.0 / 0.9975132;
+
+/// A feature of the card or the instance that the DC core is not yet held
+/// to the oracle for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported(pub &'static str);
 
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "BSIM4 threshold voltage: {} is not supported yet",
-            self.0
-        )
+        write!(f, "BSIM4 DC core: {} is not supported yet", self.0)
     }
 }
 
@@ -55,17 +60,67 @@ pub struct Dc {
     pub temp_k: f64,
 }
 
+/// The operating point of one instance: the drain current into the drain
+/// terminal, its bias derivatives, and the internal quantities the oracle
+/// prints, for the decks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OperatingPoint {
+    /// The threshold voltage, a magnitude as the oracle's `@m[vth]`.
+    pub vth: f64,
+    /// The effective gate overdrive (3.1.6a).
+    pub vgsteff: f64,
+    /// The saturation voltage (5.6.1) or (5.6.2a).
+    pub vdsat: f64,
+    /// The effective drain voltage (5.6.3).
+    pub vdseff: f64,
+    /// The channel current (5.8.1) of the operating mode, in amperes,
+    /// positive for an n-channel device: what the oracle prints as `id`.
+    /// The drain terminal current is `id + isub` for an n-channel device
+    /// in forward operation, with the sign conventions of [`Dc::evaluate`].
+    pub id: f64,
+    /// The substrate current of impact ionisation (6.1.1), into the bulk of
+    /// an n-channel device in forward operation, in amperes.
+    pub isub: f64,
+    /// `dId/dVgs` of the channel current, in siemens, at constant `Vds`
+    /// and `Vbs`, as the oracle's `gm`.
+    pub gm: f64,
+    /// `dId/dVds` of the channel current, in siemens, at constant `Vgs`
+    /// and `Vbs`, as the oracle's `gds`.
+    pub gds: f64,
+    /// `dId/dVbs` of the channel current, in siemens, at constant `Vgs`
+    /// and `Vds`, as the oracle's `gmbs`.
+    pub gmb: f64,
+    /// The bulk charge factor (5.1.1).
+    pub abulk: f64,
+    /// The effective mobility (5.2.4), in m²/(V·s).
+    pub ueff: f64,
+    /// The effective channel length, in metres.
+    pub leff: f64,
+    /// The effective channel width at this bias (1.3.2a), in metres.
+    pub weff: f64,
+}
+
 /// The quantities that depend on the instance geometry and the temperature
 /// but not on the bias: section 1.3 and the doping terms of 2.2 and 2.4.
 struct Sized {
     leff: f64,
-    weff: f64,
     weffp: f64,
+    weffcj: f64,
     phis: f64,
     sqrt_phis: f64,
     vbi: f64,
     /// `type · vth0`: the threshold of the equivalent n-channel device.
     vth0: f64,
+    /// The flat-band voltage of the equivalent n-channel device: `vfb`
+    /// when the card gives it, else from `vth0` (2.1.4).
+    vfb: f64,
+}
+
+/// The quantities of the threshold model that the current needs too.
+struct Body {
+    vbs_eff: f64,
+    xdep: f64,
+    lt: f64,
 }
 
 impl Params {
@@ -91,7 +146,7 @@ impl Dc {
 
     /// Thermal voltage at the temperature of evaluation.
     pub fn vt(&self) -> f64 {
-        K_B * self.temp_k / Q
+        THERMAL_VOLTAGE_PER_KELVIN * self.temp_k
     }
 
     /// The gate capacitance per unit area the DC core uses (section 1.1).
@@ -100,24 +155,20 @@ impl Dc {
         (p.epsrox * EPS0) / p.toxe
     }
 
-    /// The threshold voltage (2.5.5) of the instance at the terminal
-    /// voltages `vds`, `vgs`, `vbs` (source at ground, each in volts as
-    /// applied). The result is the magnitude, positive for either polarity,
-    /// as the oracle's `@m[vth]` reports it.
-    pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
-        self.check(inst)?;
-        let sign = match self.polarity {
+    fn sign(&self) -> f64 {
+        match self.polarity {
             Polarity::Nmos => 1.0,
             Polarity::Pmos => -1.0,
-        };
-        let (mut vds, mut vgs, mut vbs) = (sign * vds, sign * vgs, sign * vbs);
-        if vds < 0.0 {
-            // Reverse operation: the drain acts as the source.
-            vgs -= vds;
-            vbs -= vds;
-            vds = -vds;
         }
-        Ok(self.vth_n(inst, vds, vgs, vbs))
+    }
+
+    /// `dsub`; a card that omits it uses `drout`.
+    fn dsub(&self) -> f64 {
+        if self.params.dsub_given {
+            self.params.dsub
+        } else {
+            self.params.drout
+        }
     }
 
     /// What the oracle decks do not reach is refused, not approximated.
@@ -125,6 +176,21 @@ impl Dc {
         let p = &self.params;
         if p.tempmod != 0 {
             return Err(Unsupported("tempmod other than 0"));
+        }
+        if p.mobmod != 0 {
+            return Err(Unsupported("mobmod other than 0"));
+        }
+        if p.rdsmod != 0 {
+            return Err(Unsupported("rdsmod other than 0"));
+        }
+        if p.lambda_ != 0.0 {
+            return Err(Unsupported("velocity overshoot (lambda)"));
+        }
+        if p.ngate > 1.0e18 {
+            return Err(Unsupported("poly-gate depletion (ngate)"));
+        }
+        if p.pdits != 0.0 {
+            return Err(Unsupported("the DITS output conductance (pdits)"));
         }
         if !p.k1_given || !p.k2_given {
             return Err(Unsupported("a card that omits k1 or k2"));
@@ -160,10 +226,26 @@ impl Dc {
         if inst.dtemp != 0.0 {
             return Err(Unsupported("dtemp"));
         }
+        if p.rsh != 0.0 && (inst.nrd != 0.0 || inst.nrs != 0.0) {
+            return Err(Unsupported("the diffusion sheet resistance rsh"));
+        }
+        if (p.ku0 != 0.0 || p.kvsat != 0.0) && self.stress_active(inst) {
+            return Err(Unsupported(
+                "the stress shift of the mobility and the velocity (chapter 13)",
+            ));
+        }
         if self.stress_active(inst) && (p.kvth0 != 0.0 || p.stk2 != 0.0 || p.steta0 != 0.0) {
             return Err(Unsupported(
                 "the stress shift of the threshold (chapter 13)",
             ));
+        }
+        Ok(())
+    }
+
+    /// What the current, beyond the threshold, is not held to the oracle for.
+    fn check_current(&self) -> Result<(), Unsupported> {
+        if self.polarity == Polarity::Pmos {
+            return Err(Unsupported("the drain current of a p-channel card"));
         }
         Ok(())
     }
@@ -194,52 +276,58 @@ impl Dc {
         let dwp = p.wint + p.wl / l_wln + p.ww / w_wwn + p.wwl / (l_wln * w_wwn);
         let leff = (le - 2.0 * dl).max(1e-9);
         let weffp = (we - 2.0 * dwp).max(1e-9);
-        let weff = weffp;
+        // (1.3.9): the diffusion width takes the C-V reductions, which
+        // default to their DC counterparts.
+        let (wlc, wwc, wwlc) = if p.wlc_given {
+            (p.wlc, p.wwc, p.wwlc)
+        } else {
+            (p.wl, p.ww, p.wwl)
+        };
+        let weffcj =
+            inst.w / nf + p.xw - 2.0 * (p.dwj + wlc / l_wln + wwc / w_wwn + wwlc / (l_wln * w_wwn));
 
         // (2.2.7), (2.4.2): the surface potential and the built-in voltage
         // are both nominal-temperature quantities.
         let tnom = p.tnom + KELVIN;
-        let vt_nom = NOMINAL_THERMAL_VOLTAGE_PER_KELVIN * tnom;
+        let vt_nom = THERMAL_VOLTAGE_PER_KELVIN * tnom;
         let ni = intrinsic(tnom, vt_nom);
         let phis = 0.4 + vt_nom * (ndep / ni).ln() + p.phin;
         let vbi = vt_nom * (ndep * nsd / (ni * ni)).ln();
 
+        let vth0 = self.sign() * p.vth0;
+        let vfb = if p.vfb_given {
+            self.sign() * p.vfb
+        } else {
+            vth0 - phis - p.k1 * phis.sqrt()
+        };
         Sized {
             leff,
-            weff,
             weffp,
+            weffcj,
             phis,
             sqrt_phis: phis.sqrt(),
             vbi,
-            vth0: self.sign() * p.vth0,
+            vth0,
+            vfb,
         }
     }
 
-    fn sign(&self) -> f64 {
-        match self.polarity {
-            Polarity::Nmos => 1.0,
-            Polarity::Pmos => -1.0,
-        }
+    /// The threshold voltage (2.5.5) of the instance at the terminal
+    /// voltages `vds`, `vgs`, `vbs` (source at ground, each in volts as
+    /// applied). The result is the magnitude, positive for either polarity,
+    /// as the oracle's `@m[vth]` reports it.
+    pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
+        self.check(inst)?;
+        let polarity = self.sign();
+        let core = self.forward(inst, polarity * vds, polarity * vgs, polarity * vbs)?;
+        Ok(core.vth)
     }
 
-    /// `dsub`; a card that omits it uses `drout`.
-    fn dsub(&self) -> f64 {
-        if self.params.dsub_given {
-            self.params.dsub
-        } else {
-            self.params.drout
-        }
-    }
-
-    fn vth_n(&self, inst: &Instance, vds: f64, _vgs: f64, vbs: f64) -> f64 {
+    /// The body bias seen by the model (2.5.8 to 2.5.10), the depletion
+    /// width (2.4.5) and the characteristic length `lt` (2.4.4), for an
+    /// n-channel device.
+    fn body(&self, s: &Sized, vbs: f64) -> Body {
         let p = &self.params;
-        let ndep = p.ndep * 1.0e6;
-        let s = self.size(inst);
-        let epsox = p.epsrox * EPS0;
-
-        // ---- (2.5.8) to (2.5.10): the body bias seen by the model.
-        let k1ox = p.k1 * p.toxe / p.toxm();
-        let k2ox = p.k2 * p.toxe / p.toxm();
         let delta1 = 0.001;
         // `Vbc` is limited to -3..-30 V for a negative `k2`, and is -30 V
         // for a non-negative one.
@@ -258,16 +346,28 @@ impl Dc {
         let vbs_eff =
             upper_limit - 0.5 * (upper + (upper * upper + 4.0 * delta1 * upper_limit).sqrt());
 
-        // (2.4.5), (2.4.13): depletion widths.
-        let phis_m_vbs = s.phis - vbs_eff;
-        let xdep = (2.0 * EPS_SI * phis_m_vbs / (Q * ndep)).sqrt();
-        let xdep0 = (2.0 * EPS_SI * s.phis / (Q * ndep)).sqrt();
-        // (2.4.4), (2.4.9), (2.4.12), (2.5.4): characteristic lengths.
-        let lt0 = (EPS_SI * p.toxe * xdep0 / epsox).sqrt();
-        let lt = (EPS_SI * p.toxe * xdep / epsox).sqrt() * body_scale(p.dvt2 * vbs_eff);
-        let ltw = (EPS_SI * p.toxe * xdep / epsox).sqrt() * body_scale(p.dvt2w * vbs_eff);
+        let ndep = p.ndep * 1.0e6;
+        let xdep = (2.0 * EPS_SI * (s.phis - vbs_eff) / (Q * ndep)).sqrt();
+        let epsox = p.epsrox * EPS0;
+        let lt = ((EPS_SI * p.toxe * xdep) / epsox).sqrt();
+        Body { vbs_eff, xdep, lt }
+    }
 
-        // ---- (2.5.5): threshold voltage.
+    /// The threshold voltage of the equivalent n-channel device, (2.5.5)
+    /// with the temperature term (12.1.1).
+    fn vth_n(&self, s: &Sized, b: &Body, vds: f64) -> f64 {
+        let p = &self.params;
+        let epsox = p.epsrox * EPS0;
+        let k1ox = p.k1 * p.toxe / p.toxm();
+        let k2ox = p.k2 * p.toxe / p.toxm();
+        let vbs_eff = b.vbs_eff;
+        let phis_m_vbs = s.phis - vbs_eff;
+        let ndep = p.ndep * 1.0e6;
+        let xdep0 = (2.0 * EPS_SI * s.phis / (Q * ndep)).sqrt();
+        let lt0 = ((EPS_SI * p.toxe * xdep0) / epsox).sqrt();
+        let lt = b.lt * body_scale(p.dvt2 * vbs_eff);
+        let ltw = b.lt * body_scale(p.dvt2w * vbs_eff);
+
         let lpeb = (1.0 + p.lpeb / s.leff).sqrt();
         let lpe0 = (1.0 + p.lpe0 / s.leff).sqrt();
         let mut vth = s.vth0 + (k1ox * phis_m_vbs.sqrt() - p.k1 * s.sqrt_phis) * lpeb
@@ -279,7 +379,7 @@ impl Dc {
         // oracle does: a card with `dvt0w = 0` and `dvt1w = 0` (most of
         // gf180mcu's `nfet_03v3` bins) would otherwise divide 0 by 0.
         let theta_scw = if p.dvt0w > 0.0 {
-            0.5 * p.dvt0w / (cosh_bounded(p.dvt1w * s.weff * s.leff / ltw) - 1.0)
+            0.5 * p.dvt0w / (cosh_bounded(p.dvt1w * s.weffp * s.leff / ltw) - 1.0)
         } else {
             0.0
         };
@@ -301,9 +401,320 @@ impl Dc {
         let theta_dibl = 0.5 / (cosh_bounded(self.dsub() * s.leff / lt0) - 1.0);
         vth -= eta * theta_dibl * vds;
         // (12.1): the temperature dependence.
-        let tnom = p.tnom + KELVIN;
-        vth += (p.kt1 + p.kt1l / s.leff + p.kt2 * vbs_eff) * (self.temp_k / tnom - 1.0);
+        vth +=
+            (p.kt1 + p.kt1l / s.leff + p.kt2 * vbs_eff) * (self.temp_k / (p.tnom + KELVIN) - 1.0);
         vth
+    }
+
+    /// The operating point at the terminal voltages `vds`, `vgs`, `vbs`
+    /// (source at ground, each in volts as applied). The current and its
+    /// derivatives carry the sign of the operating mode: an n-channel
+    /// device in forward operation has `id`, `isub`, `gm`, `gds` and `gmb`
+    /// as the oracle prints them; reversed, the current flows from the
+    /// external drain to the external source, so `id` and `isub` are
+    /// negative and the derivatives are taken in the gate, drain and body
+    /// voltages of the operating mode (the external gate and body referred
+    /// to the external drain).
+    pub fn evaluate(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<OperatingPoint, Unsupported> {
+        self.check(inst)?;
+        self.check_current()?;
+        // The sign of the current: a p-channel device carries its current
+        // out of the drain, and a reversed device out of whichever
+        // terminal acts as the drain.
+        let polarity = self.sign();
+        let reversed = (polarity * vds) < 0.0;
+        let sign = polarity * if reversed { -1.0 } else { 1.0 };
+        let core = self.forward(inst, polarity * vds, polarity * vgs, polarity * vbs)?;
+
+        // Central differences of the drain current in the terminal
+        // voltages. The step is small against the thermal voltage and
+        // large against the roundoff of the current.
+        let h = 1.0e-5;
+        // The differences are taken in the terminal voltages as applied.
+        let id = |d: f64, g: f64, b: f64| self.drain_current(inst, d, g, b);
+        let (gm_p, gm_m) = (id(vds, vgs + h, vbs)?, id(vds, vgs - h, vbs)?);
+        let (gds_p, gds_m) = (id(vds + h, vgs, vbs)?, id(vds - h, vgs, vbs)?);
+        let (gmb_p, gmb_m) = (id(vds, vgs, vbs + h)?, id(vds, vgs, vbs - h)?);
+        Ok(OperatingPoint {
+            vth: core.vth,
+            vgsteff: core.vgsteff,
+            vdsat: core.vdsat,
+            vdseff: core.vdseff,
+            id: sign * core.id,
+            isub: if reversed {
+                // The substrate current follows the field at the drain,
+                // which is the source of the reversed device: none.
+                0.0
+            } else {
+                polarity * core.isub
+            },
+            gm: (gm_p - gm_m) / (2.0 * h),
+            gds: (gds_p - gds_m) / (2.0 * h),
+            gmb: (gmb_p - gmb_m) / (2.0 * h),
+            abulk: core.abulk,
+            ueff: core.ueff,
+            leff: core.leff,
+            weff: core.weff,
+        })
+    }
+
+    /// The channel current of the operating mode at the terminal voltages
+    /// as applied, with the sign convention of [`Dc::evaluate`]: the
+    /// quantity the oracle prints as `@m[id]`.
+    pub fn drain_current(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<f64, Unsupported> {
+        self.check(inst)?;
+        self.check_current()?;
+        let polarity = self.sign();
+        let reversed = (polarity * vds) < 0.0;
+        let sign = polarity * if reversed { -1.0 } else { 1.0 };
+        Ok(sign
+            * self
+                .forward(inst, polarity * vds, polarity * vgs, polarity * vbs)?
+                .id)
+    }
+
+    /// The n-channel core in forward operation: a p-channel card has its
+    /// voltages negated (they arrive negated), and a reversed `Vds`
+    /// interchanges drain and source.
+    fn forward(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<Core, Unsupported> {
+        let (vds, vgs, vbs) = if vds < 0.0 {
+            (-vds, vgs - vds, vbs - vds)
+        } else {
+            (vds, vgs, vbs)
+        };
+        self.core_n(inst, vds, vgs, vbs)
+    }
+
+    /// The DC core of the equivalent n-channel device in forward operation
+    /// (`vds` at or above zero). `id` is the current into the drain, `isub`
+    /// the substrate current of impact ionisation, both positive.
+    fn core_n(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<Core, Unsupported> {
+        let p = &self.params;
+        let s = self.size(inst);
+        let b = self.body(&s, vbs);
+        let vt = self.vt();
+        let ratio = self.temp_k / (p.tnom + KELVIN);
+        let phis_m_vbs = s.phis - b.vbs_eff;
+
+        // (12.2.1) to (12.2.5), (12.3.1): the temperature mapping.
+        let (uat, ubt, uct, udt) = (
+            p.ua + p.ua1 * (ratio - 1.0),
+            p.ub + p.ub1 * (ratio - 1.0),
+            p.uc + p.uc1 * (ratio - 1.0),
+            p.ud + p.ud1 * (ratio - 1.0),
+        );
+        let vsat = p.vsat - p.at_ * (ratio - 1.0);
+
+        let vth = self.vth_n(&s, &b, vds);
+        let ndep = p.ndep * 1.0e6;
+        let epsox = p.epsrox * EPS0;
+        let coxe = epsox / p.toxe;
+
+        // (3.2.3): the subthreshold swing factor.
+        let cdsc = (p.cdsc + p.cdscd * vds + p.cdscb * b.vbs_eff) * 0.5
+            / (cosh_bounded(p.dvt1 * s.leff / b.lt) - 1.0);
+        let cdep = (EPS_SI * Q * ndep / (2.0 * phis_m_vbs)).sqrt();
+        let n = 1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe;
+        let voff = p.voff + p.tvoff * (ratio - 1.0) + p.voffl / s.leff;
+
+        // (3.1.6a), (3.1.6b): the effective gate overdrive.
+        let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
+        let nvt = n * vt;
+        let overdrive = vgs - vth;
+        let t1 = nvt * ln_1p_exp(m_star * overdrive / nvt);
+        let exponent = -((1.0 - m_star) * overdrive - voff) / nvt;
+        let t2 =
+            m_star + n * coxe * (2.0 * s.phis / (EPS_SI * Q * ndep)).sqrt() * bounded_exp(exponent);
+        let vgsteff = t1 / t2;
+
+        // (3.1.3) to (3.1.5): the channel charge and the charge thickness.
+        // The oracle's thickness is `1.9 nm / (1 + T^0.7)`, with `T` the
+        // field of (3.1.5) in MV/cm; `docs/bsim4.md` records the probes.
+        let toxm = p.toxm();
+        let k1ox = p.k1 * p.toxe / toxm;
+        let k2ox = p.k2 * p.toxe / toxm;
+        let offset = 4.0 * (s.vth0 - s.vfb - s.phis).max(0.0);
+        let field = (vgsteff + offset) / (2.0 * p.toxp) * 1.0e-8;
+        let xdc = 1.9e-9 / (1.0 + field.powf(0.7));
+        let coxeff = 1.0 / (p.toxp / epsox + xdc / EPS_SI);
+
+        // (1.3.2a): the width of one finger at this bias.
+        let weff = s.weffp - 2.0 * (p.dwg * vgsteff + p.dwb * (phis_m_vbs.sqrt() - s.sqrt_phis));
+
+        // (5.1.1), (5.1.2): the bulk charge factor, as the oracle forms it.
+        let r = s.leff / (s.leff + 2.0 * (p.xj * b.xdep).sqrt());
+        let f_doping = (1.0 + p.lpeb / s.leff).sqrt() * k1ox / (2.0 * phis_m_vbs.sqrt()) + k2ox
+            - p.k3b * s.phis * p.toxe / (s.weffp + p.w0);
+        // The oracle scales the length term by `A0` and adds the width term
+        // outside it; `docs/bsim4.md` records the probe.
+        let abulk = (1.0
+            + f_doping * (p.a0 * r * (1.0 - p.ags * vgsteff * r * r) + p.b0 / (s.weffp + p.b1)))
+            / (1.0 + p.keta * b.vbs_eff);
+
+        // (5.2.4), (5.2.7): the mobility.
+        let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
+        let ueff = s_temp_u0(p, ratio) * (1.0 - p.up * (-s.leff / p.lp).exp())
+            / (1.0
+                + (uat + uct * b.vbs_eff) * field_arg
+                + ubt * field_arg * field_arg
+                + udt * (vth * p.toxe / (vgsteff + vth)).powi(2));
+        let esat = 2.0 * vsat / ueff;
+        let esatl = esat * s.leff;
+
+        // (5.3.1): the source/drain resistance.
+        let prt = p.prt * (ratio - 1.0);
+        let mut rds = 0.0;
+        if p.rdsw != 0.0 || p.rdswmin != 0.0 || prt != 0.0 {
+            rds = (p.rdswmin + prt + (p.rdsw + prt) / (1.0e6 * s.weffcj).powf(p.wr))
+                / ((1.0 + p.prwg * vgsteff) * (1.0 + p.prwb * (phis_m_vbs.sqrt() - s.sqrt_phis)))
+                * ORACLE_RDS_SCALE;
+        }
+        if p.rsh != 0.0 {
+            rds += p.rsh * (inst.nrd + inst.nrs) / s.weffcj;
+        }
+
+        // (5.6.1), (5.6.2a): the saturation voltage.
+        let v2 = vgsteff + 2.0 * vt;
+        let vbsat = v2 / abulk;
+        let vdsat_intrinsic = esatl * v2 / (abulk * esatl + v2);
+        let vdsat = if rds == 0.0 {
+            vdsat_intrinsic
+        } else {
+            // The quadratic the oracle solves: `x (V - Vbsat)(V - 2 Vbsat)
+            // + Vbsat (V - Vdsat_intrinsic) = 0`, taking the smaller root.
+            // Its `x` carries the saturation velocity of the card over the
+            // one at the temperature of evaluation (`docs/bsim4.md`).
+            let x = ORACLE_RDS_SCALE * rds * weff * coxe * p.vsat * p.vsat / vsat * vdsat_intrinsic
+                / (abulk * esatl);
+            let a = x;
+            let b = vbsat * (1.0 - 3.0 * x);
+            let c = vbsat * (2.0 * x * vbsat - vdsat_intrinsic);
+            // The smaller root, in the form that keeps it finite as the
+            // resistance goes to zero.
+            let disc = (b * b - 4.0 * a * c).max(0.0);
+            2.0 * c / (-b - disc.sqrt())
+        };
+
+        // (5.6.3): the effective drain voltage.
+        let t0 = vdsat - vds - p.delta;
+        let vdseff = vdsat - 0.5 * (t0 + (t0 * t0 + 4.0 * p.delta * vdsat).sqrt());
+
+        // (5.4.4): the current without the series resistance.
+        let qch0 = coxeff * vgsteff;
+        // Per finger; (5.8.1) multiplies by NF, and the resistance is per
+        // finger too (`Weffcj` is the width of one).
+        let ids0 = weff / s.leff * ueff * qch0 * vdseff * (1.0 - vdseff / (2.0 * vbsat))
+            / (1.0 + vdseff / esatl);
+        let nf = inst.nf.max(1.0);
+        let idso = nf * ids0 / (1.0 + rds * ids0 / vdseff);
+
+        // (5.7.5) to (5.7.7): channel-length modulation.
+        let f_clm = 1.0 / (1.0 + p.fprout * s.leff / v2);
+        let litl = (EPS_SI * p.toxe * p.xj / epsox).sqrt();
+        let cclm = (s.leff + vdsat / esat) / (p.pclm * litl * f_clm * (1.0 + rds * idso / vdseff));
+        // The oracle's `VAsat` without a series resistance is
+        // `Esat · litl / (4 PCLM)`; with one, `1/VAsat` grows with it
+        // (`docs/bsim4.md`).
+        let vaclm =
+            1.0 / (4.0 * p.pclm / (esat * litl) + rds * weff * vsat * coxe / (8.0 * abulk * vbsat));
+
+        // (5.7.9), (5.7.10): DIBL output conductance.
+        let theta_rout = p.pdiblc1 / (cosh_bounded(p.drout * s.leff / b.lt) - 2.0) + p.pdiblc2;
+        let vadibl = if theta_rout == 0.0 {
+            f64::INFINITY
+        } else {
+            v2 / (theta_rout * (1.0 + p.pdiblcb * b.vbs_eff))
+                * (1.0 - abulk * vdsat / (abulk * vdsat + v2))
+                * (1.0 + p.pvag * vgsteff / esatl)
+        };
+        // (5.7.15): DITS is refused by `check`.
+        let vadits = f64::INFINITY;
+        // (5.7.14): SCBE.
+        let vascbe = if vds > vdsat {
+            s.leff / p.pscbe2 * (p.pscbe1 * litl / (vds - vdsat)).exp()
+        } else {
+            f64::INFINITY
+        };
+
+        // (5.8.1): the channel current, with the logarithmic CLM term the
+        // oracle evaluates and linear DIBL, DITS and SCBE terms.
+        let over = vds - vdseff;
+        let ids_clm = idso * (1.0 + (1.0 / cclm) * (1.0 + over / vaclm).ln());
+        let ids = ids_clm * (1.0 + over / vadibl) * (1.0 + over / vadits);
+        // (6.1.1): impact ionisation.
+        let alpha = (p.alpha0 + p.alpha1 * s.leff) / s.leff;
+        let isub = if alpha != 0.0 && vds > vdseff {
+            ids * alpha * (vds - vdseff) * (-p.beta0 / (vds - vdseff)).exp()
+        } else {
+            0.0
+        };
+        let ids = ids * (1.0 + over / vascbe);
+
+        Ok(Core {
+            vth,
+            vgsteff,
+            abulk,
+            ueff,
+            vdsat,
+            vdseff,
+            id: ids,
+            isub,
+            leff: s.leff,
+            weff,
+        })
+    }
+}
+
+/// The result of the n-channel core.
+struct Core {
+    vth: f64,
+    vgsteff: f64,
+    abulk: f64,
+    ueff: f64,
+    vdsat: f64,
+    vdseff: f64,
+    id: f64,
+    isub: f64,
+    leff: f64,
+    weff: f64,
+}
+
+/// `u0(T)` of (12.2.1).
+fn s_temp_u0(p: &Params, ratio: f64) -> f64 {
+    p.u0 * ratio.powf(p.ute)
+}
+
+/// `ln(1 + exp(x))`, without overflow.
+fn ln_1p_exp(x: f64) -> f64 {
+    if x > 30.0 {
+        x
+    } else if x < -30.0 {
+        x.exp()
+    } else {
+        x.exp().ln_1p()
+    }
+}
+
+/// `exp(x)`, flushing below the range.
+fn bounded_exp(x: f64) -> f64 {
+    if x < -700.0 {
+        0.0
+    } else if x > 700.0 {
+        f64::INFINITY
+    } else {
+        x.exp()
     }
 }
 
@@ -421,5 +832,253 @@ mod tests {
         // Given, dsub wins over drout.
         let both = card(&[("eta0", 0.08), ("drout", 0.9), ("dsub", 0.25)]);
         assert_eq!(a, vth(&both, 0.15e-6, 1.5, 0.0).unwrap());
+    }
+
+    /// A card with no series resistance, no output-conductance terms and no
+    /// impact ionisation: the current is (5.4.4) alone.
+    fn intrinsic_card() -> Dc {
+        card(&[
+            ("toxm", 4e-9),
+            ("toxp", 4e-9),
+            ("lpe0", 0.0),
+            ("k3", 0.0),
+            ("eta0", 0.0),
+            ("etab", 0.0),
+            ("dvt0", 0.0),
+            ("dvt0w", 0.0),
+            ("ua", 0.0),
+            ("ub", 0.0),
+            ("uc", 0.0),
+            ("ud", 0.0),
+            ("up", 0.0),
+            ("rdsw", 0.0),
+            ("rdswmin", 0.0),
+            ("a0", 1.0),
+            ("ags", 0.0),
+            ("b0", 0.0),
+            ("b1", 0.0),
+            ("keta", 0.0),
+            ("pclm", 1e-6),
+            ("pdiblc1", 0.0),
+            ("pdiblc2", 0.0),
+            ("alpha0", 0.0),
+            ("a1", 0.0),
+            ("a2", 1.0),
+            ("delta", 0.01),
+            ("vsat", 2e7),
+            ("u0", 0.04),
+        ])
+    }
+
+    fn wide(inst_l: f64) -> Instance {
+        Instance {
+            w: 10e-6,
+            l: inst_l,
+            ..Instance::default()
+        }
+    }
+
+    #[test]
+    fn the_linear_current_is_the_charge_times_the_field() {
+        let dc = intrinsic_card();
+        let inst = wide(1e-6);
+        let op = dc.evaluate(&inst, 0.01, 1.5, 0.0).unwrap();
+        // Vgsteff = 1.2 V, Abulk = 1.1246, Vdsat = Esat Leff (Vgsteff + 2 vt)
+        // / (Abulk Esat Leff + Vgsteff + 2 vt), all from the oracle deck
+        // `current_terms.sp`.
+        assert!((op.vgsteff - 1.2).abs() < 1e-8);
+        assert!((op.vdsat - 1.11179).abs() < 2e-6);
+        // Id = W/L ueff Coxeff Vgsteff Vdseff (1 - Vdseff / 2 Vb) / (1 + Vdseff / Esat Leff):
+        // the oracle prints 3.885022e-05 A for this bias.
+        assert!(
+            (op.id - 3.885022e-5).abs() / 3.885022e-5 < 2e-6,
+            "{}",
+            op.id
+        );
+    }
+
+    #[test]
+    fn the_saturation_current_is_flat_and_positive() {
+        let dc = intrinsic_card();
+        let inst = wide(1e-6);
+        let a = dc.evaluate(&inst, 2.0, 1.5, 0.0).unwrap();
+        let b = dc.evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+        assert!((a.id - 2.188742e-3).abs() / 2.188742e-3 < 2e-6, "{}", a.id);
+        // pclm = 1e-6: 0.1 mA/V of residual output conductance, gds > 0.
+        assert!(b.id > a.id && a.gds > 0.0 && a.gds < 1e-6);
+        assert!(a.gm > 1e-3, "{}", a.gm);
+    }
+
+    #[test]
+    fn subthreshold_current_follows_the_swing_and_the_derivative_agrees() {
+        let dc = intrinsic_card();
+        let inst = wide(1e-6);
+        let a = dc.evaluate(&inst, 0.01, -0.4, 0.0).unwrap();
+        let b = dc.evaluate(&inst, 0.01, -0.3, 0.0).unwrap();
+        // Deep in subthreshold the swing is n vt with n = 1 + NFACTOR
+        // Cdep / Cox = 1.1518 (`gate_overdrive.sp`), to the 1e-4 that the
+        // `ln(1 + exp)` of (3.1.6a) adds this far below threshold.
+        let swing = (b.id / a.id).ln();
+        assert!(
+            (swing / (0.1 / (1.1518 * dc.vt())) - 1.0).abs() < 5e-4,
+            "{}",
+            swing
+        );
+        // gm is the slope of the current the oracle prints (3.664405e-08 A
+        // at Vgs = 0.2 V, met to 1e-5): a coarse difference agrees with it.
+        let mid = dc.evaluate(&inst, 0.01, 0.2, 0.0).unwrap();
+        assert!(
+            (mid.id - 3.664405e-8).abs() / 3.664405e-8 < 1e-5,
+            "{}",
+            mid.id
+        );
+        // In deep subthreshold gm = Id / (n vt), which the difference meets.
+        assert!(
+            (a.gm * 1.1518 * dc.vt() / a.id - 1.0).abs() < 1e-4,
+            "{}",
+            a.gm
+        );
+    }
+
+    #[test]
+    fn a_p_channel_threshold_is_a_magnitude_and_reverse_operation_swaps() {
+        let mut p = Params::with_polarity(Polarity::Pmos);
+        for (n, v) in [
+            ("vth0", -0.3),
+            ("toxe", 4e-9),
+            ("toxm", 4e-9),
+            ("toxp", 4e-9),
+            ("u0", 0.04),
+            ("k1", 0.275),
+            ("k2", 0.0),
+            ("lpe0", 0.0),
+            ("k3", 0.0),
+            ("eta0", 0.0),
+            ("etab", 0.0),
+            ("dvt0", 0.0),
+            ("dvt0w", 0.0),
+            ("ua", 0.0),
+            ("ub", 0.0),
+            ("uc", 0.0),
+            ("ud", 0.0),
+            ("up", 0.0),
+            ("rdsw", 0.0),
+            ("rdswmin", 0.0),
+            ("pclm", 1e-6),
+            ("pdiblc1", 0.0),
+            ("pdiblc2", 0.0),
+            ("alpha0", 0.0),
+            ("vsat", 2e7),
+            ("etab", 0.0),
+            ("dvt0", 0.0),
+            ("dvt0w", 0.0),
+        ] {
+            p.set(n, v);
+        }
+        let inst = wide(1e-6);
+        // The p-channel threshold is a magnitude, as the oracle prints it;
+        // its current is refused until an oracle deck holds it.
+        let pmos_card = Dc::new(p.clone(), Polarity::Pmos, 27.0);
+        assert_eq!(
+            pmos_card.evaluate(&inst, -0.01, -1.5, 0.0).unwrap_err(),
+            Unsupported("the drain current of a p-channel card")
+        );
+        let pmos_vth = pmos_card.vth(&inst, -0.01, -1.5, 0.0).unwrap();
+        let nmos_vth = intrinsic_card().vth(&inst, 0.01, 1.5, 0.0).unwrap();
+        assert!((pmos_vth - nmos_vth).abs() < 1e-12);
+        // A p-channel card is the n-channel device with the voltages
+        // negated: with the sign restored, the currents coincide.
+        let mut as_n = p.clone();
+        as_n.vth0 = 0.3;
+        let n_equivalent = Dc::new(as_n, Polarity::Nmos, 27.0)
+            .evaluate(&inst, 0.01, 1.5, 0.0)
+            .unwrap();
+        let nmos = intrinsic_card().evaluate(&inst, 0.01, 1.5, 0.0).unwrap();
+        assert!((n_equivalent.id - nmos.id).abs() < 1e-15);
+        // In terminal voltages an n-channel device has gm, gds and gmb
+        // positive in forward operation.
+        assert!(nmos.gm > 0.0 && nmos.gds > 0.0 && nmos.gmb > 0.0);
+        // Vds reversed: the drain acts as the source, the current reverses.
+        let dc = intrinsic_card();
+        let forward = dc.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
+        // The same gate and body voltages referred to the new source, the
+        // old drain: Vgs = 0.5 V and Vbs = -1 V.
+        let reverse = dc.evaluate(&inst, -1.0, 0.5, -1.0).unwrap();
+        assert!((reverse.id + forward.id).abs() < 1e-15 * forward.id.abs());
+        assert!((reverse.vdsat - forward.vdsat).abs() < 1e-12);
+        // With the gate and body referred to the external source, the
+        // terminal derivative carries the gate and body derivatives too:
+        // dId/dVds = gds + gm + gmb of the forward device.
+        let mixed = forward.gds + forward.gm + forward.gmb;
+        assert!(
+            (reverse.gds / mixed - 1.0).abs() < 1e-9,
+            "{} vs {}",
+            reverse.gds,
+            mixed
+        );
+    }
+
+    #[test]
+    fn the_current_scales_with_the_fingers_and_the_multiplicity() {
+        let dc = intrinsic_card();
+        let one = Instance {
+            w: 10e-6,
+            l: 1e-6,
+            ..Instance::default()
+        };
+        let split = Instance {
+            w: 10e-6,
+            l: 1e-6,
+            nf: 2.0,
+            ..Instance::default()
+        };
+        let doubled = Instance {
+            w: 20e-6,
+            l: 1e-6,
+            ..Instance::default()
+        };
+        let a = dc.evaluate(&one, 0.5, 1.5, 0.0).unwrap().id;
+        let b = dc.evaluate(&split, 0.5, 1.5, 0.0).unwrap().id;
+        let c = dc.evaluate(&doubled, 0.5, 1.5, 0.0).unwrap().id;
+        // nf shares the width: two fingers of 5 um each, not twice the width.
+        assert!((b - a).abs() / a < 1e-12);
+        assert!((c - a).abs() / a > 0.9);
+    }
+
+    #[test]
+    fn what_is_not_held_to_the_oracle_is_refused() {
+        let inst = wide(1e-6);
+        for extra in [
+            ("rdsmod", 1.0),
+            ("mobmod", 1.0),
+            ("lambda", 0.1),
+            ("ngate", 1e20),
+            ("rsh", 10.0),
+        ] {
+            let mut c = intrinsic_card();
+            c.params.set(extra.0, extra.1);
+            let mut i = inst.clone();
+            if extra.0 == "rsh" {
+                i.nrd = 1.0;
+            }
+            assert!(
+                c.evaluate(&i, 1.0, 1.5, 0.0).is_err(),
+                "{} should be refused",
+                extra.0
+            );
+        }
+        // rsh without diffusion squares adds nothing.
+        let mut c = intrinsic_card();
+        c.params.set("rsh", 10.0);
+        let bare = Instance {
+            nrd: 0.0,
+            nrs: 0.0,
+            ..inst.clone()
+        };
+        let a = c.evaluate(&bare, 1.0, 1.5, 0.0).unwrap().id;
+        assert_eq!(
+            a,
+            intrinsic_card().evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id
+        );
     }
 }

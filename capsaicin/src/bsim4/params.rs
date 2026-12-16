@@ -57,11 +57,13 @@ macro_rules! parameters {
             /// electrical thickness follows from it and `dtox`.
             pub toxe_given: bool,
             pub toxp_given: bool,
+            /// Whether the card wrote any of `wlc`, `wwc`, `wwlc`.
+            pub wlc_given: bool,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false }
+                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false }
             }
         }
 
@@ -106,6 +108,9 @@ macro_rules! parameters {
                 }
                 if name.eq_ignore_ascii_case("toxp") {
                     self.toxp_given = true;
+                }
+                if matches!(name.to_ascii_lowercase().as_str(), "wlc" | "wwc" | "wwlc") {
+                    self.wlc_given = true;
                 }
                 let lower = name.to_ascii_lowercase();
                 // `at` and `lambda` are fields spelled with a trailing
@@ -261,6 +266,8 @@ parameters! {
     pub uc: f64 = -4.65e-11,
     /// `ud`: mobility degradation due to vertical field, for `mobmod` 0.
     pub ud: f64 = 1.0e14,
+    /// `ud1`: temperature coefficient of `ud` (12.2.5).
+    pub ud1: f64 = 0.0,
     /// `up`: pocket-implant mobility degradation coefficient.
     pub up: f64 = 0.0,
     /// `lp`: its channel-length reference, in metres.
@@ -285,6 +292,8 @@ parameters! {
     pub rsw: f64 = 100.0,
     /// `prt`: temperature coefficient of the resistance, in ohm/°C.
     pub prt: f64 = 0.0,
+    /// `wr`: exponent of the width in the source/drain resistance (5.3.1).
+    pub wr: f64 = 1.0,
 
     // Drain current and output conductance (Chapters 5.4 to 5.8).
     /// `a1`, `a2`: the non-saturation coefficients of λ (5.6.2e).
@@ -404,6 +413,15 @@ parameters! {
     pub dlc: f64 = 0.0,
     /// `dwc`: channel width reduction, in metres.
     pub dwc: f64 = 0.0,
+    /// `dwg`, `dwb`: gate- and body-bias dependence of the width (1.3.4).
+    pub dwg: f64 = 0.0,
+    pub dwb: f64 = 0.0,
+    /// `wlc`, `wwc`, `wwlc`: width reductions with length and width of the
+    /// source/drain diffusion width (1.3.9); a card that omits them uses the
+    /// DC counterparts `wl`, `ww` and `wwl`.
+    pub wlc: f64 = 0.0,
+    pub wwc: f64 = 0.0,
+    pub wwlc: f64 = 0.0,
     /// `dwcj`: ... see `dwj`.
     pub dwj: f64 = 0.0,
     /// `dwpc`: channel width reduction for the charge model, in metres.
