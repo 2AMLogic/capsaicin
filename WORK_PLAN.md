@@ -7,12 +7,15 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T20:06:33Z (snapshot; compare against live labels)_
+_Generated: 2026-12-16T05:51:12Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#59**: chore: gate merges on the notice scan of the merge tree *(held: champion merge-risk hold)*
+- **#85**: feat: add the tag-triggered release workflow and the changelog *(held: champion critical-file hold)*
+- **#139**: docs(sources): Xyce provenance for the six spec-route specs *(held: champion merge-risk hold: merge after spec PR)*
+- **#145**: fix: let the notice scan pass a specification's header Licence line *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -26,6 +29,7 @@ _None._
 
 - **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
 - **#56**: A base-caused CI red cannot be cleared by a rerun: stranded PRs need a branch update, and no role is told to do it
+- **#140**: The notice scan rejects the licence header that docs/specs/README.md requires, so no spec-route spec can merge
 
 ## Ready
 
@@ -43,27 +47,38 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#13**: [Epic #12] Netlist parser for the linear subset
 - **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
-- **#18**: [Epic #16] Model-card and library reader for sky130 and gf180mcu
 - **#52**: Two green pull requests can land a red main: the licence gate is not checked against the merge tree
 - **#63**: device-oracle: bound the bias-axis point count before allocating, and self-check a cache hit
 - **#80**: [Epic #3] Benchmark harness (criterion) wired to docs/benchmarks.md
 - **#81**: [Epic #3] Release workflow and changelog for the first functional crate version
+- **#100**: capsaicin-modelcard: `statistical` misses a draw bound as a subcircuit parameter
+- **#114**: capsaicin-netlist fuzz targets are not hermetic: check_parser and check_includes read the real file system
+- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
+- **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
+- **#140**: The notice scan rejects the licence header that docs/specs/README.md requires, so no spec-route spec can merge
+- **#149**: Netlist expression printer can exceed the parser nesting limit on round trip
+- **#157**: capsaicin-netlist reads a sectionless `.lib <file>` as a whole-file include; ngspice 47 contributes nothing from it
+- **#158**: check_pins trims Unicode white space, so a trailing nonbreaking space hides a drifted runner or checkout pin
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#82**: feat: add the solver trait with in-house and faer sparse LU
-- **#86**: feat: add the criterion benchmark harness and its CI run
+- **#133**: docs(specs): Xyce DC operating-point continuation (spec route)
+- **#142**: fix(modelcard): report a draw bound as a subcircuit parameter
+- **#159**: test: trim only space and tab in the workflow pin guard
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#59**: chore: gate merges on the notice scan of the merge tree — closes #52 *(held: champion merge-risk hold)*
+- **#85**: feat: add the tag-triggered release workflow and the changelog — closes #81 *(held: champion critical-file hold)*
 - **#102**: fix: harden device-oracle axis limit, cache hit check and schema line — closes #63
+- **#139**: docs(sources): Xyce provenance for the six spec-route specs *(held: champion merge-risk hold: merge after spec PR)*
+- **#145**: fix: let the notice scan pass a specification's header Licence line — closes #140 *(held: champion merge-risk hold)*
+- **#146**: test: resolve netlist fuzz includes against an in-memory tree — closes #114
 
 ## Proposed
 
@@ -71,11 +86,18 @@ Issues carrying `loom:curated`.
 
 - **#52**: Two green pull requests can land a red main: the licence gate is not checked against the merge tree *(curated)*
 - **#63**: device-oracle: bound the bias-axis point count before allocating, and self-check a cache hit *(curated)*
+- **#100**: capsaicin-modelcard: `statistical` misses a draw bound as a subcircuit parameter *(curated)*
+- **#114**: capsaicin-netlist fuzz targets are not hermetic: check_parser and check_includes read the real file system *(curated)*
+- **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
+- **#127**: Spec: Xyce DC operating-point continuation (gmin, source and pseudo-transient stepping, arc length) *(curated)* *(held)*
+- **#140**: The notice scan rejects the licence header that docs/specs/README.md requires, so no spec-route spec can merge *(curated)*
+- **#149**: Netlist expression printer can exceed the parser nesting limit on round trip *(curated)*
+- **#157**: capsaicin-netlist reads a sectionless `.lib <file>` as a whole-file include; ngspice 47 contributes nothing from it *(curated)*
+- **#158**: check_pins trims Unicode white space, so a trailing nonbreaking space hides a drifted runner or checkout pin *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#110**: [Epic #8] Phase 2: Publish the corpus-wide ngspice profile in docs/profile.md *(architect)*
-- **#111**: [Epic #8] Phase 2: Roadmap review against the measured profile *(architect)*
+_None._
 
 ## Epics
 
@@ -90,15 +112,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 4 |
 | Very important | 0 |
-| Important | 2 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 7 |
-| Held, no other bucket | 6 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 2 |
-| Curated | 2 |
-| Architect / Hermit proposals | 2 |
+| In Progress (`loom:building`) | 13 |
+| Held, no other bucket | 7 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 6 |
+| Curated | 10 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 6 |
 <!-- guide:plan-body:end -->
