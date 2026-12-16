@@ -620,3 +620,162 @@ fn the_direct_path_is_the_first_tried() {
     let root = cardano(20.0, -50.0);
     near(op.node_voltage("a").unwrap(), root, 1e-6, "v(a)");
 }
+
+#[test]
+fn an_initial_guess_selects_the_state_of_a_latch() {
+    // Unknowns: 0 v(vdd), 1 v(q), 2 v(qb), 3 i(vdd). A guess near one
+    // stable state settles into it: that node at the supply, the other
+    // at the ground.
+    for (guess, high, low) in [
+        (vec![1.8, 1.7, 0.1, 0.0], "q", "qb"),
+        (vec![1.8, 0.1, 1.7, 0.0], "qb", "q"),
+    ] {
+        let (assembly, pull_up, pull_down) = latch();
+        let mut op = OperatingPoint::new(&assembly, &exact())
+            .with_initial_guess(guess)
+            .unwrap();
+        place_latch(&mut op, &assembly, &pull_up, &pull_down);
+        let converged = op.solve().unwrap();
+        assert_eq!(converged.path, Path::Direct);
+        assert!(
+            (op.node_voltage(high).unwrap() - 1.8).abs() < 1e-5,
+            "v({high}) = {:?}",
+            op.node_voltage(high)
+        );
+        assert!(
+            op.node_voltage(low).unwrap().abs() < 1e-5,
+            "v({low}) = {:?}",
+            op.node_voltage(low)
+        );
+    }
+
+    // A guess of the wrong length is refused.
+    let (assembly, _pull_up, _pull_down) = latch();
+    let error = OperatingPoint::new(&assembly, &exact())
+        .with_initial_guess(vec![0.0; 3])
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SetupError::InitialGuess {
+            expected: 4,
+            got: 3
+        }
+    );
+    assert!(!error.to_string().is_empty());
+}
+
+#[test]
+fn a_solver_of_the_callers_choice_solves_once_per_iteration() {
+    use std::cell::Cell;
+
+    use capsaicin::newton::{DenseLu, Singular};
+
+    /// Counts the systems it is given.
+    struct Counting<'a> {
+        solves: &'a Cell<usize>,
+        inner: DenseLu,
+    }
+
+    impl LinearSolver for Counting<'_> {
+        fn solve(
+            &mut self,
+            matrix: &capsaicin::mna::Matrix<f64>,
+            rhs: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), Singular> {
+            self.solves.set(self.solves.get() + 1);
+            self.inner.solve(matrix, rhs, out)
+        }
+    }
+
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 5.0)
+        .resistor("r1", "in", "a", 1e3)
+        .nonlinear("n1", ["a", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = Polynomial::new(1e-3, 1e-4);
+    let solves = Cell::new(0);
+    let mut op = OperatingPoint::with_solver(
+        &assembly,
+        &exact(),
+        Counting {
+            solves: &solves,
+            inner: DenseLu::new(assembly.dimension()),
+        },
+    );
+    place(&mut op, &assembly, "n1", &block);
+    let converged = op.solve().unwrap();
+    assert_eq!(converged.iterations, solves.get());
+    near(
+        op.node_voltage("a").unwrap(),
+        cardano(20.0, -50.0),
+        1e-12,
+        "v(a)",
+    );
+}
+
+#[test]
+fn a_limiter_naming_a_missing_terminal_is_refused() {
+    use capsaicin::newton::{Limiter, Linearized};
+
+    struct Stray {
+        limiters: Vec<Limiter>,
+    }
+
+    impl Block for Stray {
+        fn terminals(&self) -> usize {
+            2
+        }
+
+        fn limiters(&self) -> &[Limiter] {
+            &self.limiters
+        }
+
+        fn evaluate(&self, _v: &[f64], _gmin: f64, _out: &mut Linearized) {}
+    }
+
+    let mut circuit = Circuit::new();
+    circuit.nonlinear("n1", ["a", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let stray = Stray {
+        limiters: vec![Limiter::fet(5, 0, vec![0.0])],
+    };
+    let mut op = OperatingPoint::new(&assembly, &Options::default());
+    assert_eq!(
+        op.block(&stray, &[0]),
+        Err(SetupError::LimiterTerminal {
+            limiter: 0,
+            terminal: 5
+        })
+    );
+}
+
+#[test]
+fn a_failure_names_the_paths_and_why_they_stopped() {
+    let assembly = cycle_circuit();
+    let block = cycle_block();
+    let options = Options {
+        source_steps: 0,
+        ..Options::default()
+    };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    place(&mut op, &assembly, "n1", &block);
+    let error = op.solve().unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("the direct iteration"), "{text}");
+    assert!(text.contains("gmin stepping"), "{text}");
+    assert_eq!(
+        text.matches("the iteration limit was reached").count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(
+        Reason::Singular { unknown: 3 }.to_string(),
+        "the Jacobian is singular at unknown 3"
+    );
+    assert_eq!(
+        Reason::NonFinite { instance: Some(1) }.to_string(),
+        "the current of nonlinear instance 1 is not finite"
+    );
+}

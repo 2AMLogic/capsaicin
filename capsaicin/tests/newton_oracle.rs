@@ -8,13 +8,14 @@
 //! the same circuit here, from the blocks in `tests/common`, solves it,
 //! and compares every observable.
 //!
-//! The committed tolerance is the oracle's own convergence criterion for
-//! the quantity (ngspice-47 manual, section 1.4): a voltage within `reltol`
-//! of its magnitude or `vntol`, a current within `reltol` or `abstol`, with
-//! the oracle's defaults. The oracle stops iterating when its update meets
-//! that criterion, so its printed value is the true solution to within it;
-//! the operating point here is solved to round-off first. ngspice is the
-//! oracle: a disagreement is a bug here until shown otherwise.
+//! The committed tolerance, in each expected file's header, is the oracle's
+//! own convergence criterion for the quantity (ngspice-47 manual, section
+//! 1.4): a voltage within `reltol` of its magnitude or `vntol`, a current
+//! within `reltol` or `abstol`, with the oracle's defaults. The oracle stops
+//! iterating when its update meets that criterion, so its printed value is
+//! the true solution to within it; the operating point here is solved to
+//! round-off first. ngspice is the oracle: a disagreement is a bug here
+//! until shown otherwise.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,10 +26,6 @@ use capsaicin::newton::{Block, OperatingPoint, Options};
 
 mod common;
 use common::{Diode, Polynomial, KELVIN};
-
-const RELTOL: f64 = 1e-3;
-const VNTOL: f64 = 1e-6;
-const ABSTOL: f64 = 1e-12;
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/newton_decks")
@@ -42,6 +39,24 @@ fn decks() -> Vec<PathBuf> {
         .collect();
     decks.sort();
     decks
+}
+
+/// The tolerance the expected file commits: (`reltol`, `vntol`, `abstol`),
+/// from its `# tolerance:` line.
+fn tolerance(path: &Path) -> (f64, f64, f64) {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("# tolerance:"))
+        .unwrap_or_else(|| panic!("{}: no `# tolerance:` line", path.display()));
+    let value = |name: &str| {
+        line.split_whitespace()
+            .find_map(|field| field.strip_prefix(&format!("{name}=")))
+            .unwrap_or_else(|| panic!("{}: no {name} in {line:?}", path.display()))
+            .parse::<f64>()
+            .unwrap()
+    };
+    (value("reltol"), value("vntol"), value("abstol"))
 }
 
 /// Parses `v(node) = value` and `i(v1) = value` lines.
@@ -170,6 +185,12 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
             "{}: the expected file names the oracle version",
             expected_path.display()
         );
+        assert_eq!(
+            tolerance(&expected_path),
+            (1e-3, 1e-6, 1e-12),
+            "{}: the oracle's defaults",
+            expected_path.display()
+        );
         let deck_text = fs::read_to_string(deck).unwrap();
         let observe = deck_text
             .lines()
@@ -213,6 +234,7 @@ fn operating_points_match_the_oracle() {
         }
         op.solve().unwrap_or_else(|e| panic!("{name}: {e}"));
 
+        let (reltol, vntol, abstol) = tolerance(&deck.with_extension("expected"));
         for (observable, oracle) in expected_values(&deck.with_extension("expected")) {
             let inside = |prefix: &str| {
                 observable
@@ -220,21 +242,21 @@ fn operating_points_match_the_oracle() {
                     .and_then(|r| r.strip_suffix(')'))
             };
             let (ours, absolute) = match inside("v(") {
-                Some(node) => (op.node_voltage(node).unwrap(), VNTOL),
+                Some(node) => (op.node_voltage(node).unwrap(), vntol),
                 None => (
                     op.branch_current(inside("i(").expect("v(...) or i(...)"))
                         .unwrap(),
-                    ABSTOL,
+                    abstol,
                 ),
             };
             assert!(
-                within(ours, oracle, RELTOL, absolute),
+                within(ours, oracle, reltol, absolute),
                 "{name}: {observable} = {ours:e} here, {oracle:e} in the oracle"
             );
             // The oracle's own error is second order against its
             // criterion: a tenth of the tolerance would be a real
             // disagreement showing through it.
-            let margin = (ours - oracle).abs() / (RELTOL * ours.abs().max(oracle.abs()) + absolute);
+            let margin = (ours - oracle).abs() / (reltol * ours.abs().max(oracle.abs()) + absolute);
             assert!(
                 margin <= 0.1,
                 "{name}: {observable} is {margin:.3} of the tolerance away"

@@ -356,6 +356,18 @@ pub struct OperatingPoint<'a, S = DenseLu> {
     saved: Vec<f64>,
 }
 
+impl<S> fmt::Debug for OperatingPoint<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OperatingPoint")
+            .field("unknowns", &self.x.len())
+            .field("nonlinear_instances", &self.placed.len())
+            .field("blocks", &self.groups.len())
+            .field("options", &self.options)
+            .field("solution", &self.x)
+            .finish()
+    }
+}
+
 impl<'a> OperatingPoint<'a, DenseLu> {
     /// An operating point of `assembly`, solved with a dense LU.
     pub fn new(assembly: &'a Assembly, options: &Options) -> Self {
