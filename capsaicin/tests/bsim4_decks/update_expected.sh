@@ -18,6 +18,7 @@ NGSPICE="${NGSPICE:-$(../../../tools/oracle/ngspice --path)}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 version="$("$NGSPICE" --version 2>&1 | grep -oE 'ngspice-[0-9]+' | head -1)"
+[ -n "$version" ] || { echo "ngspice --version printed no ngspice-NN banner" >&2; exit 1; }
 for deck in *.sp; do
   name="${deck%.sp}"
   observe="$(grep -E '^\* observe:' "$deck" | sed -E 's/^\* observe: *//')"

@@ -129,6 +129,13 @@ impl Dc {
         if !p.k1_given || !p.k2_given {
             return Err(Unsupported("a card that omits k1 or k2"));
         }
+        if p.vfb_given && !p.vth0_given {
+            return Err(Unsupported("a card that gives vfb but omits vth0"));
+        }
+        if (p.dvt0 > 0.0 && p.dvt1 == 0.0) || (p.dvt0w > 0.0 && p.dvt1w == 0.0) {
+            // The shift is infinite; the oracle's value there is not held.
+            return Err(Unsupported("dvt0 or dvt0w above 0 with dvt1 or dvt1w at 0"));
+        }
         if p.dvtp0 != 0.0 {
             return Err(Unsupported("the drain-induced threshold shift dvtp0"));
         }
@@ -245,8 +252,19 @@ impl Dc {
             + k1ox * (lpe0 - 1.0) * s.sqrt_phis
             + (p.k3 + p.k3b * vbs_eff) * (p.toxe / (s.weffp + p.w0)) * s.phis;
         // (2.4.7), (2.4.8), (2.5.3): short-channel and narrow-width effects.
-        let theta_scw = 0.5 * p.dvt0w / (cosh_bounded(p.dvt1w * s.weff * s.leff / ltw) - 1.0);
-        let theta_sce = 0.5 * p.dvt0 / (cosh_bounded(p.dvt1 * s.leff / lt) - 1.0);
+        // Each term is skipped unless its coefficient is positive, as the
+        // oracle does: a card with `dvt0w = 0` and `dvt1w = 0` (most of
+        // gf180mcu's `nfet_03v3` bins) would otherwise divide 0 by 0.
+        let theta_scw = if p.dvt0w > 0.0 {
+            0.5 * p.dvt0w / (cosh_bounded(p.dvt1w * s.weff * s.leff / ltw) - 1.0)
+        } else {
+            0.0
+        };
+        let theta_sce = if p.dvt0 > 0.0 {
+            0.5 * p.dvt0 / (cosh_bounded(p.dvt1 * s.leff / lt) - 1.0)
+        } else {
+            0.0
+        };
         vth -= (theta_scw + theta_sce) * (s.vbi - s.phis);
         // (2.4.10), (2.4.11): DIBL.
         let theta_dibl = 0.5 / (cosh_bounded(p.dsub * s.leff / lt0) - 1.0);
@@ -307,6 +325,25 @@ mod tests {
         assert!(Dc::new(q, Polarity::Nmos, 27.0)
             .vth(&inst, 1.0, 1.0, 0.0)
             .is_err());
+        // vfb without vth0 is refused; with both given vth0 wins.
+        let mut vfb = p.clone();
+        vfb.set("vfb", -0.9);
+        assert!(Dc::new(vfb.clone(), Polarity::Nmos, 27.0)
+            .vth(&inst, 1.0, 1.0, 0.0)
+            .is_err());
+        vfb.set("vth0", 0.3);
+        assert!(Dc::new(vfb, Polarity::Nmos, 27.0)
+            .vth(&inst, 1.0, 1.0, 0.0)
+            .is_ok());
+        // dvt1 = dvt1w = 0 with dvt0 = dvt0w = 0 is a number, not a NaN.
+        let mut z = p.clone();
+        for n in ["dvt0", "dvt1", "dvt0w", "dvt1w"] {
+            z.set(n, 0.0);
+        }
+        let v = Dc::new(z, Polarity::Nmos, 27.0)
+            .vth(&inst, 1.0, 1.0, 0.0)
+            .unwrap();
+        assert!(v.is_finite());
         let mut derived = Params::with_polarity(Polarity::Nmos);
         derived.set("k2", 0.0);
         assert!(Dc::new(derived, Polarity::Nmos, 27.0)

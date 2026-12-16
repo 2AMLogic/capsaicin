@@ -267,18 +267,14 @@ pub fn ln1p(x: Dual) -> Dual {
     }
 }
 
-/// `exp(x)` that saturates instead of overflowing: for `x` above `cut` the
-/// value is `exp(x)` only where it matters as a ratio.
+/// `exp(x)` continued linearly above `cut`: value and slope of `exp(cut)`
+/// extended by its tangent, so it stays finite for any `x`.
 pub fn bounded_exp(x: Dual, cut: f64) -> Dual {
     if x.v > cut {
         let e = cut.exp();
-        // exp(x) = exp(cut) * exp(x - cut); keep the slope exact.
-        let ratio = (x.v - cut).exp();
-        let v = e * ratio;
-        let dv = v;
         Dual {
-            v,
-            d: x.d.map(|d| d * dv),
+            v: e * (1.0 + (x.v - cut)),
+            d: x.d.map(|d| d * e),
         }
     } else {
         x.exp()

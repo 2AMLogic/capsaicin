@@ -44,6 +44,8 @@ macro_rules! parameters {
             /// Whether the card wrote `vfb`: without it the flat-band
             /// voltage follows from `vth0` (2.1.4).
             pub vfb_given: bool,
+            /// Whether the card wrote `vth0`; with both given `vth0` wins.
+            pub vth0_given: bool,
             /// Whether the card wrote `k1` and `k2`: without them the two
             /// follow from `ndep`, `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12).
             pub k1_given: bool,
@@ -52,7 +54,7 @@ macro_rules! parameters {
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vfb_given: false, k1_given: false, k2_given: false }
+                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false }
             }
         }
 
@@ -80,6 +82,9 @@ macro_rules! parameters {
                 if name.eq_ignore_ascii_case("vfb") {
                     self.vfb_given = true;
                 }
+                if name.eq_ignore_ascii_case("vth0") {
+                    self.vth0_given = true;
+                }
                 if name.eq_ignore_ascii_case("k1") {
                     self.k1_given = true;
                 }
@@ -106,9 +111,9 @@ macro_rules! parameters {
 
 parameters! {
     // Model selectors reached by the cards (Appendix A.1).
-    /// `mobmod`: mobility model; 0 and 1 are implemented.
+    /// `mobmod`: mobility model; accepted; no consumer yet.
     pub mobmod: i32 = 0,
-    /// `rdsmod`: where the source/drain resistance lives; 0 and 1.
+    /// `rdsmod`: where the source/drain resistance lives; accepted, no consumer yet.
     pub rdsmod: i32 = 0,
     /// `tempmod`: temperature model; 0 only.
     pub tempmod: i32 = 0,
@@ -132,13 +137,13 @@ parameters! {
     pub dtox: f64 = 0.0,
     /// `epsrox`: the relative permittivity of the gate dielectric.
     pub epsrox: f64 = 3.9,
-    /// `ndep`: channel doping at the depletion edge, in m⁻³.
+    /// `ndep`: channel doping at the depletion edge, in cm⁻³ as the card writes it.
     pub ndep: f64 = 1.7e17,
-    /// `nsd`: source/drain doping, in m⁻³.
+    /// `nsd`: source/drain doping, in cm⁻³.
     pub nsd: f64 = 1.0e20,
-    /// `ngate`: poly-gate doping, in m⁻³; the gate-depletion model is on above `1e18`.
+    /// `ngate`: poly-gate doping, in cm⁻³; the gate-depletion model is on above `1e18`.
     pub ngate: f64 = 0.0,
-    /// `nsub`: substrate doping for the derived `k1` and `k2`, in m⁻³.
+    /// `nsub`: substrate doping for the derived `k1` and `k2`, in cm⁻³.
     pub nsub: f64 = 6.0e16,
     /// `vbm`: the body bias at which the depletion width equals the doping profile depth, in volts.
     pub vbm: f64 = -3.0,
