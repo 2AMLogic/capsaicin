@@ -303,7 +303,7 @@ the increment implements; each line is held to the oracle by
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below) | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C |
 | The pinned gf180mcu `nfet_06v0` card | — | yes, both corners meet the current and conductance tolerances of `docs/models.md` | `pinned_gf180mcu_nfet_06v0.sp` and `pinned_gf180mcu_nfet_06v0_ss.sp` hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and `pinned_gf180mcu_nfet_06v0_current_ss.sp` hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
-| The stress effect (chapter 13): the threshold shift (13.1.6) and the saturation-velocity factor (13.1.5), the finger average (13.1.8) and the stress factors (13.1.3, 13.1.5) with the width of one finger, on a card of either polarity; the oracle leaves the mobility (13.1.4) unchanged | 13 | yes, as the oracle applies it | `2e-4` relative. `stress_effect.sp`: distances from 0.5 µm to 10 µm about references of 3 µm and 1.04 µm, two and four fingers with and without `sd`, a 1 µm width, reverse body bias, reverse operation, a `pmos` card, near threshold, `kvsat` of 0, 0.2, 1 and 2, a width reference of 0.5 and 1.1, and the length, product and `u0` width terms of the stress factors. `stress_effect_temperature.sp` repeats the first twenty-one at 127 °C with `at` of 0, `3.3e4` and `1e5` |
+| The stress effect (chapter 13): the threshold shift (13.1.6) and the saturation-velocity factor (13.1.5), the finger average (13.1.8) and the stress factors (13.1.3, 13.1.5) with the width of one finger, on a card of either polarity; the oracle leaves the mobility (13.1.4) unchanged | 13 | yes, as the oracle applies it | `2e-4` relative. `stress_effect.sp`: distances from 0.5 µm to 10 µm about references of 3 µm and 1.04 µm, two and four fingers with and without `sd`, a 1 µm width, reverse body bias, reverse operation, a `pmos` card, near threshold, `kvsat` of 0, 0.2, 1 and 2, a width exponent of 0.5 at both 10 µm and 1 µm and an exponent of 1.1 at 10 µm, and the length, product and `u0` width terms of the stress factors. `stress_effect_temperature.sp` repeats selected biases at 127 °C with `at` of 0, `3.3e4` and `1e5` |
 | The pinned sky130 `nfet_01v8` card | — | yes at the `tt` corner and 27 °C, stress effect included | `pinned_sky130_nfet_01v8.sp` holds `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` of 22 instances at `1e-3`, with the `docs/models.md` floors. It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
@@ -639,8 +639,7 @@ Chapter 13 of the manual, probed on the intrinsic card of
 `k1 = 0.275`, `k2 = 0`, `vsat = 1e5 m/s`, every other coefficient zero)
 with the stress coefficients of the pinned sky130 `nfet_01v8` card:
 `saref = sbref = 3e-6`, `kvth0 = 9.8e-9`, `wkvth0 = 2e-7`, `wlodvth = 1`,
-`ku0 = -2.7e-8`, `kvsat = 0.2` and `wlodku0 = 1`. The committed deck
-re-checks each statement.
+`ku0 = -2.7e-8`, `kvsat = 0.2` and `wlodku0 = 1` unless varied below.
 
 - **When it applies.** Only when the instance gives both `sa` and `sb`
   above zero, and `sd` above zero with several fingers. With `sa = 1 µm`
@@ -662,27 +661,29 @@ re-checks each statement.
   −0.103896 µm⁻¹ for two fingers with `sd` of 1 µm and 2 µm at `sa = sb =
   1 µm`, and at `sa = sb = 3 µm` with `sd = 1 µm`, and 0.062338, −0.012698
   and −0.218364 µm⁻¹ for the same three cases with four fingers.
-- **The stress factors (13.1.3, 13.1.5).** Both see the width of one
-  finger: `W/NF + XW + WLOD` (`nf = 2` at `W = 10 µm` gives the factor of
-  5 µm, `xw = 2 µm` that of 12 µm, `wlod = 5 µm` that of 15 µm). The width
-  term is `Wk · 10^(5 (WLOD − 1)) / (W/NF + XW + WLOD)`, with `k` either
-  `vth0` or `u0`: the reference enters as a power of ten, so `wlod = 1`
-  divides by one and `wlod = 0.5` leaves 0.00316 of the term
-  (`wlodvth` of 0.98, 0.9, 0.5, 1.02, 1.1, 1.5 and 2 give 0.794, 0.398,
-  0.00316, 1.259, 3.162, 316 and `1e5` times it), and a zero coefficient
-  gives no term. The length term is `Lk/(L + XL)` at `llod = 1` and the
-  product term `Pk/((L + XL)(W/NF + XW + WLOD))` at `llod = wlod = 1`
-  (`lkvth0 = 2e-7` gives 0.2, 0.4, 0.1 and 0.02 at `L` of 1, 0.5, 2 and
-  10 µm; `pkvth0 = 2e-9` gives 200, 100 and 400 at 1 × 10, 2 × 10 and
-  1 × 5 µm²). At other references the oracle departs from the page by a
-  form no probe has pinned (at `llodvth = 2` the length term is `lkvth0 ·
-  1e6/L²` with `L` in metres; at `llodvth = 1e-6` there is no term), so a
-  nonzero length or product
-  coefficient at a reference other than 1 is refused. `tku0` has no effect
-  at `tnom`; away from it the oracle's dependence follows no form that was
-  pinned either (`tku0 = 0.01` at 127 °C moves the factor below from
-  1.072072 to 1.071846, where the manual's `1 + Tku0 (T − Tnom)` would
-  halve `ρ`), so `tku0` away from `tnom` is refused.
+- **The stress factors (13.1.3, 13.1.5).** Both use the adjusted width of
+  one finger, `Wf = W/NF + XW + WLOD`, in metres. The threshold factor
+  includes `wkvth0 / Wf^wlodvth` and the mobility factor includes
+  `wku0 / Wf^wlodku0`. An omitted exponent defaults to zero, leaving the
+  coefficient undivided. In `stress_effect.sp`, `m22` and `m30` have the
+  same card (`wlodvth = 0.5`, `wkvth0 = 2e-3`, `kvth0 = 9.8e-8`),
+  length and bias. At 10 µm and 1 µm the width terms are 0.63246 and 2,
+  and ngspice prints `vth` of 0.345738867 V and 0.324888889 V.
+- **Length and product exponents.** The oracle's length term is consistent
+  with `lkvth0 / (L + XL)^llodvth`. On the intrinsic card at `L = 1 µm`,
+  `XL = 0`, `sa = sb = 1 µm` and zero width and product coefficients,
+  `lkvth0 = 1e-13` with `llodvth = 2` gives a term of 0.1 and
+  `vth = 0.306787879 V`. The implementation supports a nonzero length
+  coefficient at length exponent 1, and a nonzero product coefficient
+  when both exponents are 1, giving `Pk / ((L + XL) Wf)`.
+- **Temperature dependence of the stress factor.** With `ku0 = 1e-7`,
+  `kvsat = 1`, `tku0 = 0.01` and `tnom = 27 °C`, the oracle matches a
+  control card with `tku0 = 0` and `ku0` divided by
+  `1 + tku0 (T/Tnom − 1)` (temperatures in kelvin). On the intrinsic
+  card with `W = L = sa = sb = 1 µm`, `kvth0 = 0`, `Vgs = 1.5 V`
+  and `Vds = 1 V`, both cards give `vdsat = 0.970865194 V` at 77 °C
+  and `1.012940990 V` at 127 °C. The evaluator still returns
+  `Unsupported` for a nonzero `tku0` away from `tnom`.
 - **The mobility (13.1.4) is not applied.** The linear current at
   `Vds = 0.02 V` is the same to `1e-6` for `ku0` from `-2.7e-8` to `2e-7`,
   at every `sa`, `sb` and temperature probed. The current follows the

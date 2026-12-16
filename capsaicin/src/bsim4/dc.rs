@@ -370,17 +370,18 @@ impl Dc {
         if !inv.is_finite() || !inv_ref.is_finite() || inv <= 0.0 || inv_ref <= 0.0 {
             return Err(Unsupported("a non-positive stress distance or reference"));
         }
-        // The stress factors see the length and the width of one finger.
-        // In the oracle the width reference enters as a power of ten,
-        // `10^(5 (WLOD - 1))`; a length or product term is held only at the
-        // reference 1 (`docs/bsim4.md`).
+        // (13.1.3): each stress factor raises the adjusted width of one
+        // finger to its own exponent (wlodvth or wlodku0).
         let (length, width) = (l + p.xl, inst.w / fingers + p.xw + p.wlod);
         if length <= 0.0 || width <= 0.0 {
             return Err(Unsupported("a non-positive stress length or width"));
         }
         let factor =
             |lk: f64, llod: f64, wk: f64, wlod: f64, pk: f64| -> Result<f64, Unsupported> {
-                let mut k = 1.0 + wk * 10.0_f64.powf(5.0 * (wlod - 1.0)) / width;
+                let mut k = 1.0;
+                if wk != 0.0 {
+                    k += wk / width.powf(wlod);
+                }
                 if lk != 0.0 {
                     if llod != 1.0 {
                         return Err(Unsupported(
