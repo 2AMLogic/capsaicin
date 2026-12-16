@@ -1,7 +1,11 @@
 //! Every error names its file, line and column, and nothing unsupported
 //! is skipped silently.
 
-use capsaicin_netlist::{expand, parse_str, ErrorKind, FlatElement, MemResolver, Parser};
+use std::{io, path::Path};
+
+use capsaicin_netlist::{
+    expand, parse_str, ErrorKind, FileResolver, FlatElement, MemResolver, Parser,
+};
 
 fn err(text: &str) -> capsaicin_netlist::Error {
     parse_str(text).expect_err("the deck must not parse")
@@ -351,6 +355,246 @@ fn a_lib_card_inside_a_section_still_reads_the_file_it_names() {
         ),
         (3.0, 0.5),
         "an `.include` inside a section reads the file"
+    );
+}
+
+/// An in-memory tree whose root is the working directory and whose deck is
+/// `top/dx.sp`, so that directory differs from the deck's and the library's.
+#[derive(Default, Clone)]
+struct Tree(Vec<(&'static str, String)>);
+
+impl Tree {
+    fn add(&mut self, path: &'static str, text: impl Into<String>) -> &mut Self {
+        self.0.push((path, text.into()));
+        self
+    }
+
+    fn with(&self, copies: &[(&'static str, &str)]) -> Tree {
+        let mut tree = self.clone();
+        for (path, text) in copies {
+            tree.add(path, *text);
+        }
+        tree
+    }
+
+    fn files(&self) -> MemResolver {
+        let mut resolver = MemResolver::new();
+        for (path, text) in &self.0 {
+            resolver.add(path, text.as_str());
+        }
+        resolver
+    }
+
+    fn deck(&self) -> capsaicin_netlist::Result<capsaicin_netlist::Deck> {
+        Parser::with_resolver(Box::new(self.files())).parse_file("top/dx.sp")
+    }
+}
+
+/// The DC value of `V1`, the one element of every deck below.
+fn dc_of(deck: capsaicin_netlist::Deck) -> f64 {
+    let [FlatElement::VoltageSource { dc, .. }] = expand(&deck).unwrap().elements[..] else {
+        panic!("{:?}", deck.statements)
+    };
+    dc
+}
+
+fn voltage(tree: &Tree) -> f64 {
+    dc_of(tree.deck().unwrap())
+}
+
+#[test]
+fn a_nested_relative_include_is_looked_up_as_ngspice_looks_it_up() {
+    struct Card {
+        what: &'static str,
+        deck: &'static str,
+        corners: &'static str,
+        more: &'static str,
+        at: &'static str,
+    }
+    const CARDS: [Card; 2] = [
+        Card {
+            what: "a `.lib file section` inside a section",
+            deck: "t\n.lib lib/corners.sp slow\nV1 o 0 {v}\n",
+            corners: ".lib slow\n.lib more.sp inner\n.param speed=0.5\n.endl slow\n",
+            more: ".lib inner\n.param v=V\n.endl inner\n",
+            at: "top/lib/corners.sp:2:1",
+        },
+        Card {
+            what: "an `.include` inside a file",
+            deck: "t\n.include lib/corners.sp\nV1 o 0 {v}\n",
+            corners: ".include more.sp\n.param speed=0.5\n",
+            more: ".param v=V\n",
+            at: "top/lib/corners.sp:1:1",
+        },
+    ];
+    for card in CARDS {
+        let Card {
+            what,
+            deck,
+            corners,
+            more,
+            at,
+        } = card;
+        let mut base = Tree::default();
+        base.add("top/dx.sp", deck)
+            .add("top/lib/corners.sp", corners);
+        let copy = |v: &str| more.replace('V', v);
+        assert_eq!(
+            voltage(&base.with(&[("top/more.sp", &copy("3"))])),
+            3.0,
+            "{what}: a copy beside the deck only is found"
+        );
+        assert_eq!(
+            voltage(&base.with(&[("top/lib/more.sp", &copy("5"))])),
+            5.0,
+            "{what}: a copy beside the including file only is found"
+        );
+        assert_eq!(
+            voltage(&base.with(&[("top/more.sp", &copy("3")), ("top/lib/more.sp", &copy("5")),])),
+            3.0,
+            "{what}: a copy beside the deck wins over one beside the including file"
+        );
+        assert_eq!(
+            voltage(&base.with(&[("more.sp", &copy("9"))])),
+            9.0,
+            "{what}: a copy in the working directory only is found"
+        );
+        assert_eq!(
+            voltage(&base.with(&[
+                ("more.sp", &copy("9")),
+                ("top/more.sp", &copy("3")),
+                ("top/lib/more.sp", &copy("5")),
+            ])),
+            9.0,
+            "{what}: a copy in the working directory wins over both"
+        );
+        let e = base.deck().unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Io, "{what}");
+        assert_eq!(
+            e.to_string(),
+            format!("{at}: error[io]: cannot read 'top/lib/more.sp': top/lib/more.sp"),
+            "{what}: a target that is nowhere names the including file's copy"
+        );
+    }
+}
+
+#[test]
+fn the_directories_of_the_files_read_so_far_stay_in_the_include_search() {
+    let mut chain = Tree::default();
+    chain
+        .add("top/dx.sp", "t\n.include lib/a.sp\nV1 o 0 {v}\n")
+        .add("top/lib/a.sp", ".include sub/b.sp\n")
+        .add("top/lib/sub/b.sp", ".include more.sp\n");
+    assert_eq!(
+        voltage(&chain.with(&[
+            ("top/more.sp", ".param v=3\n"),
+            ("top/lib/more.sp", ".param v=7\n"),
+            ("top/lib/sub/more.sp", ".param v=5\n"),
+        ])),
+        3.0,
+        "two levels down, a copy beside the deck still comes first"
+    );
+    assert_eq!(
+        voltage(&chain.with(&[("top/lib/more.sp", ".param v=7\n")])),
+        7.0,
+        "the directory of a file between the deck and the including file is searched"
+    );
+    assert_eq!(
+        voltage(&chain.with(&[
+            ("top/lib/more.sp", ".param v=7\n"),
+            ("top/lib/sub/more.sp", ".param v=5\n"),
+        ])),
+        7.0,
+        "the directory reached first is searched first"
+    );
+
+    let mut sibling = Tree::default();
+    sibling
+        .add(
+            "top/dx.sp",
+            "t\n.include lib/a.sp\n.include sub/b.sp\nV1 o 0 {v}\n",
+        )
+        .add("top/lib/a.sp", ".param a=1\n")
+        .add("top/sub/b.sp", ".include more.sp\n");
+    assert_eq!(
+        voltage(&sibling.with(&[("top/lib/more.sp", ".param v=7\n")])),
+        7.0,
+        "the directory of an earlier file is still searched once it has been read"
+    );
+
+    let mut reopened = Tree::default();
+    reopened
+        .add(
+            "top/dx.sp",
+            "t\n.include xa/a.sp\n.include yb/b.sp\n.include xa/c.sp\nV1 o 0 {v}\n",
+        )
+        .add("top/xa/a.sp", ".param a=1\n")
+        .add("top/yb/b.sp", ".param b=1\n")
+        .add("top/xa/c.sp", ".include more.sp\n");
+    assert_eq!(
+        voltage(&reopened.with(&[
+            ("top/xa/more.sp", ".param v=3\n"),
+            ("top/yb/more.sp", ".param v=5\n"),
+        ])),
+        3.0,
+        "a directory keeps the place of its first read"
+    );
+    let e = reopened.deck().unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "top/xa/c.sp:1:1: error[io]: cannot read 'top/xa/more.sp': top/xa/more.sp",
+        "a target that is nowhere names the copy beside the file that carries the card"
+    );
+}
+
+/// Serves a tree but cannot read `top/more.sp`. With `there` set, that is
+/// a file beside the deck that exists but is unreadable; without it, a
+/// path nothing can be found at, as in a directory that cannot be searched.
+struct Unreadable {
+    tree: MemResolver,
+    there: bool,
+}
+
+impl FileResolver for Unreadable {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if path == Path::new("top/more.sp") {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "more.sp"));
+        }
+        self.tree.read(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        if path == Path::new("top/more.sp") {
+            self.there
+        } else {
+            self.tree.exists(path)
+        }
+    }
+}
+
+#[test]
+fn a_copy_that_is_there_but_unreadable_is_an_error_not_a_reason_to_read_another() {
+    let mut tree = Tree::default();
+    tree.add("top/dx.sp", "t\n.include lib/corners.sp\nV1 o 0 {v}\n")
+        .add("top/lib/corners.sp", ".include more.sp\n")
+        .add("top/lib/more.sp", ".param v=5\n");
+    let parser = |there| {
+        Parser::with_resolver(Box::new(Unreadable {
+            tree: tree.files(),
+            there,
+        }))
+    };
+    let e = parser(true).parse_file("top/dx.sp").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Io);
+    assert_eq!(
+        e.to_string(),
+        "top/lib/corners.sp:1:1: error[io]: cannot read 'top/more.sp': more.sp",
+        "a copy beside the deck that is there but unreadable is an error, not a reason to read the one in lib/"
+    );
+    assert_eq!(
+        dc_of(parser(false).parse_file("top/dx.sp").unwrap()),
+        5.0,
+        "a path where nothing can be found is passed over for the copy in lib/"
     );
 }
 
