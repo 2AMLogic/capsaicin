@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use capsaicin_netlist::{expand, parse_str, FlatElement};
+use capsaicin_netlist::{expand, FlatElement, Parser};
 
 fn probes_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/probes")
@@ -101,8 +101,9 @@ fn probe_decks_match_ngspice() {
     let mut compared = 0;
     for deck_path in decks {
         let expected_path = deck_path.with_extension("expected");
-        let text = fs::read_to_string(&deck_path).unwrap();
-        let deck = parse_str(&text).unwrap_or_else(|e| panic!("{}: {e}", deck_path.display()));
+        let deck = Parser::new()
+            .parse_file(&deck_path)
+            .unwrap_or_else(|e| panic!("{}: {e}", deck_path.display()));
         let flat = expand(&deck).unwrap_or_else(|e| panic!("{}: {e}", deck_path.display()));
         for (node, expected) in expected_values(&expected_path) {
             let got = dc_at(&flat.elements, &node)
@@ -170,6 +171,12 @@ fn committed_expected_files_match_a_live_ngspice() {
         if path.extension().is_some_and(|e| e == "sp" || e == "sh") {
             fs::copy(&path, work.join(path.file_name().unwrap())).unwrap();
         }
+    }
+    let lib = source.join("lib");
+    fs::create_dir_all(work.join("lib")).unwrap();
+    for entry in fs::read_dir(&lib).unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, work.join("lib").join(path.file_name().unwrap())).unwrap();
     }
     let script = work.join("update_expected.sh");
     let status = Command::new("bash")
