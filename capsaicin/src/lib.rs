@@ -10,4 +10,5 @@
 
 pub mod mna;
 pub mod monte_carlo;
+pub mod newton;
 pub mod study;
