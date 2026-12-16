@@ -140,10 +140,11 @@ macro_rules! parameters {
                 // The card boundary: dopings written in m⁻³ and a mobility
                 // written in cm²/(V s) are taken to cm⁻³ and m²/(V s), as the
                 // oracle does (above 1e20 cm⁻³ for `ndep`, 1e23 for `nsd`,
-                // and above 1 for `u0`).
+                // 1e24 for `ngate`, and above 1 for `u0`).
                 match lower.as_str() {
                     "ndep" if self.ndep > 1.0e20 => self.ndep *= 1.0e-6,
                     "nsd" if self.nsd > 1.0e23 => self.nsd *= 1.0e-6,
+                    "ngate" if self.ngate > 1.0e24 => self.ngate *= 1.0e-6,
                     "u0" if self.u0 > 1.0 => self.u0 *= 1.0e-4,
                     _ => {}
                 }
@@ -165,7 +166,7 @@ parameters! {
     pub diomod: i32 = 1,
     /// `binunit`: recorded, without effect on the DC core.
     pub binunit: i32 = 1,
-    /// `paramchk`: recorded; the parameter check is not implemented.
+    /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1).
     pub paramchk: i32 = 1,
     /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter.
     pub permod: i32 = 1,

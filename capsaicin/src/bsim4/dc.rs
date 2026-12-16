@@ -254,9 +254,6 @@ impl Dc {
         if p.lambda_ != 0.0 {
             return Err(Unsupported("velocity overshoot (lambda)"));
         }
-        if p.ngate > 1.0e18 {
-            return Err(Unsupported("poly-gate depletion (ngate)"));
-        }
         if p.pdits != 0.0 {
             return Err(Unsupported("the DITS output conductance (pdits)"));
         }
@@ -281,8 +278,16 @@ impl Dc {
                 "body dependence of source/drain resistance (prwb)",
             ));
         }
-        if p.a1 != 0.0 || p.a2 != 1.0 {
-            return Err(Unsupported("non-saturation coefficients (a1 or a2)"));
+        if p.a1 != 0.0 {
+            // The oracle departs from (5.6.2e) once A1 is nonzero
+            // (`docs/bsim4.md`, the A1/A2 probe).
+            return Err(Unsupported("the non-saturation coefficient a1"));
+        }
+        if p.a2 <= 0.0 {
+            // Lambda of (5.6.2e) leaves (5.6.2) without a positive root.
+            return Err(Unsupported(
+                "a non-positive non-saturation coefficient (a2)",
+            ));
         }
         if p.pclm <= 0.0 {
             return Err(Unsupported(
@@ -473,6 +478,33 @@ impl Dc {
         vth
     }
 
+    /// The gate overdrive of (3.1.6a), `Vgs - Vth`, less the poly-gate
+    /// depletion of 1.2 when the card dopes the gate above `1e18 cm⁻³`.
+    ///
+    /// (1.2.4) to (1.2.6) give `Vpoly = a (Vgvo - Vpoly)²` with `Vgvo =
+    /// Vgs - Vfb - Φs` and `a = εox² / (2 q NGATE εsi Toxe²)`, for a
+    /// positive `Vgvo`. The bandgap limit measured in `docs/bsim4.md`
+    /// applies to this depletion before it is subtracted from the overdrive.
+    fn gate_overdrive(&self, s: &Sized, vgs: f64, vth: f64) -> f64 {
+        let vgvo = vgs - s.vfb - s.phis;
+        if self.params.ngate <= 1.0e18 || vgvo <= 0.0 {
+            return vgs - vth;
+        }
+
+        let ngate = self.params.ngate * 1.0e6;
+        let a = self.coxe().powi(2) / (2.0 * Q * ngate * EPS_SI);
+        let vox = 2.0 * vgvo / (1.0 + (1.0 + 4.0 * a * vgvo).sqrt());
+        let depletion = a * vox * vox;
+
+        // The smaller root of (depletion - drop)(bandgap - drop) = width · drop.
+        // Rationalizing it preserves small drops near the onset of depletion.
+        let bandgap = 1.12;
+        let width = 0.05;
+        let root = ((depletion - bandgap + width).powi(2) + 4.0 * width * bandgap).sqrt();
+        let drop = 2.0 * bandgap * depletion / (depletion + bandgap + width + root);
+        vgs - vth - drop
+    }
+
     /// The operating point at the applied terminal voltages `vds`, `vgs`
     /// and `vbs` in volts, all relative to the external source, of a card
     /// of either polarity.
@@ -494,9 +526,10 @@ impl Dc {
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
-    /// `rdswmin = prwb = a1 = 0`, `a2 = 1` and positive `pclm`. Effective
-    /// channel dimensions and junction width must be positive. Active SCBE and DITS
-    /// return [`Unsupported`], as do other deferred features.
+    /// `rdswmin = prwb = a1 = 0`, a positive `a2` and positive `pclm`.
+    /// Effective channel dimensions and junction width must be positive.
+    /// Active SCBE and DITS return [`Unsupported`], as do other deferred
+    /// features.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -619,7 +652,7 @@ impl Dc {
         // (3.1.6a), (3.1.6b): the effective gate overdrive.
         let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
         let nvt = n * vt;
-        let overdrive = vgs - vth;
+        let overdrive = self.gate_overdrive(&s, vgs, vth);
         let t1 = nvt * ln_1p_exp(m_star * overdrive / nvt);
         let exponent = -((1.0 - m_star) * overdrive - voff) / nvt;
         let t2 =
@@ -698,15 +731,27 @@ impl Dc {
             p.rdsw / (1.0e6 * s.weffcj).powf(p.wr) * smoothed
         };
 
-        // (5.6.1), (5.6.2a): with a1 = 0 and a2 = 1, the resistance
-        // adds A (V - Vb) (V - 2 Vb) to the intrinsic saturation equation.
+        // (5.6.2): Vdsat is the smaller root of a V² - linear V + constant.
+        // With lambda = A1 Vgsteff + A2 (5.6.2e) and A1 = 0, the oracle's
+        // coefficients carry Abulk on every term of `a` (`docs/bsim4.md`).
+        // Only paramchk = 1 applies the checked-card limits from the oracle.
+        let a2 = if p.paramchk == 1 {
+            p.a2.clamp(0.01, 1.0)
+        } else {
+            p.a2
+        };
         let v2 = vgsteff + 2.0 * vt;
         let vbsat = v2 / abulk;
-        let a = abulk * abulk * rds * weff * coxe * vsat;
-        let linear = v2 + abulk * esatl + 3.0 * a * vbsat;
-        let constant = esatl * v2 + 2.0 * a * vbsat * vbsat;
-        // Rationalize the smaller root so it tends to constant / linear as Rds vanishes.
-        let vdsat = 2.0 * constant / (linear + (linear * linear - 4.0 * a * constant).sqrt());
+        let k = rds * weff * coxe * vsat;
+        let a = abulk * (abulk * k + 1.0 / a2 - 1.0);
+        let linear = v2 * (2.0 / a2 - 1.0) + abulk * esatl + 3.0 * abulk * v2 * k;
+        let constant = v2 * esatl + 2.0 * v2 * v2 * k;
+        // Rationalize the smaller root so it tends to constant / linear as `a` vanishes.
+        let discriminant = linear * linear - 4.0 * a * constant;
+        let vdsat = 2.0 * constant / (linear + discriminant.sqrt());
+        if discriminant < 0.0 || !vdsat.is_finite() || vdsat <= 0.0 {
+            return Err(Unsupported("a saturation voltage without a positive root"));
+        }
 
         // (5.6.3): rationalize the subtraction to reach zero at Vds = 0.
         let t0 = vdsat - vds - p.delta;
@@ -727,11 +772,17 @@ impl Dc {
         let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl);
         let cclm = pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
             / (p.pclm * litl);
-        // (5.8.4) for a1 = 0, a2 = 1. The Early voltage at saturation
-        // includes the drop across the series resistance of one finger.
+        // (5.8.4) for a1 = 0, with lambda = a2. The Early voltage at
+        // saturation includes the drop across the series resistance of one
+        // finger.
         let rds_vsat_coxw = rds * vsat * coxe * weff;
         let vasat = (esatl + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
-            / (1.0 + rds_vsat_coxw * abulk);
+            / (2.0 / a2 - 1.0 + rds_vsat_coxw * abulk);
+        if !vasat.is_finite() || vasat <= 0.0 {
+            return Err(Unsupported(
+                "a saturation Early voltage outside the positive finite range",
+            ));
+        }
 
         // (5.7.9), (5.7.10): DIBL output conductance.
         let theta_rout = p.pdiblc1 * short_channel_factor(p.drout * s.leff / s.lt0) + p.pdiblc2;
@@ -1181,7 +1232,6 @@ mod tests {
             ("rdsmod", 1.0, "rdsmod other than 0"),
             ("mobmod", 1.0, "mobmod other than 0"),
             ("lambda", 0.1, "velocity overshoot (lambda)"),
-            ("ngate", 1e20, "poly-gate depletion (ngate)"),
             ("rsh", 10.0, "the diffusion sheet resistance rsh"),
             (
                 "rdswmin",
@@ -1199,8 +1249,9 @@ mod tests {
                 "non-positive channel-length modulation coefficient (pclm)",
             ),
             ("pdits", 1.0, "the DITS output conductance (pdits)"),
-            ("a1", 0.1, "non-saturation coefficients (a1 or a2)"),
-            ("a2", 0.6, "non-saturation coefficients (a1 or a2)"),
+            ("a1", 0.1, "the non-saturation coefficient a1"),
+            ("a2", 0.0, "a non-positive non-saturation coefficient (a2)"),
+            ("a2", -0.5, "a non-positive non-saturation coefficient (a2)"),
             (
                 "fprout",
                 100.0,
@@ -1386,5 +1437,142 @@ mod tests {
         assert_eq!(inherited, size(&[("wint", 7e-8), ("dwj", 7e-8)]).weffcj);
         assert_ne!(inherited, size(&[("wint", 7e-8), ("dwj", 0.0)]).weffcj);
         assert_eq!(size(&[("dwc", 7e-8)]).weffcj, size(&[("dwj", 7e-8)]).weffcj);
+    }
+
+    /// ngspice-47 on `poly_gate_depletion.sp`: the intrinsic card with
+    /// `ngate = 1e21` at `Vds = 0.05 V`.
+    #[test]
+    fn poly_gate_depletion_lowers_the_overdrive_as_the_oracle_does() {
+        let inst = wide(1e-6);
+        let mut dc = intrinsic_card();
+        dc.params.set("ngate", 1e21);
+        let low = dc.evaluate(&inst, 0.05, 1.0, 0.0).unwrap();
+        assert!((low.vgsteff - 0.69806672).abs() < 1e-5, "{}", low.vgsteff);
+        assert!(
+            (low.id - 1.0787516e-4).abs() / 1.0787516e-4 < 2e-5,
+            "{}",
+            low.id
+        );
+        let high = dc.evaluate(&inst, 0.05, 6.0, 0.0).unwrap();
+        assert!((high.vgsteff - 5.62612587).abs() < 1e-5, "{}", high.vgsteff);
+        assert!(
+            (high.id - 9.3707746e-4).abs() / 9.3707746e-4 < 2e-5,
+            "{}",
+            high.id
+        );
+        // The threshold is not moved.
+        assert_eq!(
+            low.vth,
+            intrinsic_card()
+                .evaluate(&inst, 0.05, 1.0, 0.0)
+                .unwrap()
+                .vth
+        );
+
+        // ngate = 1e18 is off, and a doping above 1e24 is read in m^-3.
+        let mut off = intrinsic_card();
+        off.params.set("ngate", 1e18);
+        assert_eq!(
+            off.evaluate(&inst, 0.05, 3.0, 0.0).unwrap().vgsteff,
+            intrinsic_card()
+                .evaluate(&inst, 0.05, 3.0, 0.0)
+                .unwrap()
+                .vgsteff
+        );
+        let mut p = Params::with_polarity(Polarity::Nmos);
+        assert!(p.set("ngate", 1e30) && p.set("ngate", 1e24));
+        assert_eq!(p.ngate, 1e24);
+        assert!(p.set("ngate", 1.01e24));
+        assert!((p.ngate / 1.01e18 - 1.0).abs() < 1e-12, "{}", p.ngate);
+        let mut weak = intrinsic_card();
+        weak.params.set("ngate", 1e30);
+        assert!((weak.evaluate(&inst, 0.05, 3.0, 0.0).unwrap().vgsteff - 2.7).abs() < 1e-4);
+    }
+
+    /// ngspice-47 on `nonsaturation_effect.sp`: `a2` below one lowers `Vdsat`
+    /// without and with the series resistance; above one it raises it.
+    #[test]
+    fn the_non_saturation_coefficient_moves_vdsat_as_the_oracle_does() {
+        let inst = wide(1e-6);
+        let mut dc = intrinsic_card();
+        dc.params.set("a2", 0.96);
+        let op = dc.evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+        assert!((op.vdsat - 1.111738394).abs() < 1e-6, "{}", op.vdsat);
+        assert!(
+            (op.id - 1.9070639e-4).abs() / 1.9070639e-4 < 2e-5,
+            "{}",
+            op.id
+        );
+        dc.params.set("paramchk", 0.0);
+        dc.params.set("a2", 1.1);
+        let raised = dc.evaluate(&inst, 3.0, 1.5, 0.0).unwrap().vdsat;
+        assert!((raised - 1.111902450).abs() < 1e-6, "{}", raised);
+        // With the resistance: 0.483978 V against 0.501524 V at a2 = 1.
+        let short = Instance {
+            w: 10e-6,
+            l: 0.15e-6,
+            ..Instance::default()
+        };
+        let mut resistive = intrinsic_card();
+        resistive.params.set("rdsw", 200.0);
+        resistive.params.set("vsat", 8e4);
+        resistive.params.set("prwg", 0.0);
+        resistive.params.set("a2", 0.96);
+        let op = resistive.evaluate(&short, 0.05, 1.5, 0.0).unwrap();
+        assert!((op.vdsat - 0.483978309).abs() < 2e-6, "{}", op.vdsat);
+        assert!(
+            (op.id - 7.8685097e-4).abs() / 7.8685097e-4 < 2e-5,
+            "{}",
+            op.id
+        );
+        resistive.params.set("a2", 0.5);
+        let op = resistive.evaluate(&short, 3.0, 1.5, 0.0).unwrap();
+        assert!((op.vdsat - 0.255767406).abs() < 2e-6, "{}", op.vdsat);
+        assert!(
+            (op.id - 3.1501719e-3).abs() / 3.1501719e-3 < 2e-5,
+            "{}",
+            op.id
+        );
+    }
+
+    #[test]
+    fn an_invalid_saturation_early_voltage_is_refused_at_both_current_entry_points() {
+        let inst = wide(1e-6);
+        let mut dc = intrinsic_card();
+        dc.params.set("paramchk", 0.0);
+        // At Vds = 3 V ngspice-47 prints a finite Vdsat but NaN current.
+        for a2 in [2.1, 2.0] {
+            dc.params.set("a2", a2);
+            let reason =
+                Unsupported("a saturation Early voltage outside the positive finite range");
+            assert_eq!(dc.drain_current(&inst, 3.0, 1.5, 0.0), Err(reason.clone()));
+            assert_eq!(dc.evaluate(&inst, 3.0, 1.5, 0.0), Err(reason));
+        }
+    }
+
+    /// ngspice-47: a checked card (`paramchk = 1`) holds `a2` to 0.01
+    /// through 1; the unchecked card keeps the value as written
+    /// (`a2_clm_limits.sp`).
+    #[test]
+    fn a_checked_card_limits_a2_and_an_unchecked_card_does_not() {
+        let short = Instance {
+            w: 10e-6,
+            l: 0.15e-6,
+            ..Instance::default()
+        };
+        let vdsat = |paramchk: f64, a2: f64| {
+            let mut dc = intrinsic_card();
+            dc.params.set("rdsw", 200.0);
+            dc.params.set("vsat", 8e4);
+            dc.params.set("prwg", 0.0);
+            dc.params.set("paramchk", paramchk);
+            dc.params.set("a2", a2);
+            dc.evaluate(&short, 3.0, 1.5, 0.0).unwrap().vdsat
+        };
+        assert!((vdsat(1.0, 1.0) - 0.501523540).abs() < 2e-6);
+        assert_eq!(vdsat(1.0, 1.1), vdsat(1.0, 1.0));
+        assert_eq!(vdsat(1.0, 0.005), vdsat(1.0, 0.01));
+        assert!((vdsat(0.0, 1.1) - 0.543296075).abs() < 2e-6);
+        assert!((vdsat(0.0, 0.005) - 0.002369310).abs() < 2e-6);
     }
 }
