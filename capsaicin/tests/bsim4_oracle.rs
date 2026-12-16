@@ -254,6 +254,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "p_channel_terms.sp",
         "p_channel_temperature.sp",
         "p_channel_defaults.sp",
+        "poly_gate_depletion.sp",
+        "nonsaturation_effect.sp",
     ] {
         assert!(decks
             .iter()

@@ -12,6 +12,10 @@
 # The oracle is the repository's pinned ngspice (`tools/oracle/ngspice`),
 # the one CI uses; NGSPICE=/path/to/ngspice overrides it.
 #
+# A deck that reads a PDK library names it through a `$CAPSAICIN_PDK_<ID>`
+# variable, as the corpus's decks do; the script needs the variable set to the
+# library directory of the pinned commit and skips the deck otherwise.
+#
 # Usage: tests/bsim4_decks/update_expected.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -22,6 +26,16 @@ version="$("$NGSPICE" --version 2>&1 | grep -oE 'ngspice-[0-9]+' | head -1)"
 [ -n "$version" ] || { echo "ngspice --version printed no ngspice-NN banner" >&2; exit 1; }
 for deck in *.sp; do
   name="${deck%.sp}"
+  # A deck that reads a PDK library goes through a `$CAPSAICIN_PDK_*` variable,
+  # the corpus's convention. Without the variable the oracle cannot open the
+  # library, so the deck is left as committed.
+  if grep -q -E '^\.(lib|include) "\$CAPSAICIN_PDK_' "$deck"; then
+    variable="$(grep -o -E '^\.lib "\$CAPSAICIN_PDK_[A-Z0-9]+' "$deck" | head -1 | sed 's/^\.lib "\$//')"
+    if [ -z "${!variable:-}" ]; then
+      echo "$name: skipped, $variable is not set" >&2
+      continue
+    fi
+  fi
   observe="$(grep -E '^\* observe:' "$deck" | sed -E 's/^\* observe: *//')"
   # An optional `* reltol:` comment sets the tolerance; 2e-4 otherwise.
   rtol="$(grep -E '^\* reltol:' "$deck" | sed -E 's/^\* reltol: *//' | tr -d '[:space:]' || true)"

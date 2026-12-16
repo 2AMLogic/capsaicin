@@ -285,20 +285,22 @@ the increment implements; each line is held to the oracle by
 | Surface potential and built-in voltage, both at `tnom` | 2.2.7, 2.4.2 | yes, `tempmod` 0 | `threshold_potentials.sp` isolates the surface potential at two nominal temperatures and checks the built-in voltage through the short-channel term |
 | Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | `2e-4` relative on the committed decks. `threshold_terms.sp` covers individual terms, `threshold_temperature.sp` covers operation at 127 °C, `threshold_limits.sp` covers omitted `dsub` and the lower body-bias limit, and `threshold_potentials.sp` covers oxide scaling, both body-bias limits, and DIBL with zero and negative effective coefficients. |
 | Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shift (`kvth0`, `stk2`, `steta0`, with `sa`, `sb` given), `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0` or `dvt0w`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
-| Poly-gate depletion (`ngate`, `toxp`) | 1.2 | no: refused (`ngate` above `1e18`) | — |
+| Poly-gate depletion (1.2.4 to 1.2.6): `ngate` above `1e18 cm⁻³` | 1.2 | yes, as the oracle forms it (below): `0.95726` of (1.2.4), with the first term of the oracle's limit; a depletion beyond the measured region returns `Unsupported` | `poly_gate_depletion.sp` from below threshold to 6 V at `ngate = 1e21`, to 1 V at `1e20`, at `1e18` and `1e30` (off), with `toxp` above `toxe`, a given `vfb`, `k1 = 0.6`, and on a `pmos` card at the mirrored biases |
 | Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl` | 3.1, 3.2 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length) |
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
 | Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
 | Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
 | Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0 only | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases |
+| The non-saturation coefficient (5.6.2): `a2` at `a1 = 0` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.4.5, 5.6.2): `rdsw`, `prwg`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s` |
 | Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
-| Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
+| Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
+| The pinned gf180mcu `nfet_06v0` card | — | `vth` and `vgsteff` agree; `Vdsat`, `Vdseff` and the current do not (below) | Not committed: the deck and the oracle's values are recorded below for the next increment |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
@@ -522,12 +524,99 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   positive in either direction and polarity. `p_channel_terms.sp` holds
   all of this at `2e-4` on 148 observables, and its `nmos` mirror, with
   every source negated, passes against the same values.
+- **Poly-gate depletion.** With `ngate` above `1e18 cm⁻³` (and not
+  above `1e24`, which the oracle reads in m⁻³), the overdrive of (3.1.6a)
+  is `Vgs - Vth - Vpoly`, where `Vpoly = a (Vgvo - Vpoly)²` with `Vgvo =
+  Vgs - Vfb - Φs` and `Vfb` from `vth0` when the card omits it, for a
+  positive `Vgvo`; at `Vgvo ≤ 0` there is no depletion, and `vth` as the
+  oracle prints it does not move. The oracle's `a` is `0.95726` times the
+  `εox² / (2 q NGATE εsi Toxe²)` of (1.2.5), equal to `1 - 1 / 23.4` to
+  `1e-5`: from threshold to strong inversion at `ngate` of `1e21`, `1e22`
+  and `1e23`, `toxe` of 3, 4 and 5 nm and `epsrox` of 3.9, 5 and 7, at
+  27, −40 and 125 °C, the ratio is `0.95726 ± 0.00005`, independent of
+  all of them; `toxp` does not enter. On `ngate = 1e23` at 4 nm, where the
+  depletion is 20 µV to 0.8 mV, the oracle's `Vdsat` follows the
+  depletion to `1e-8`.
+  The oracle also limits the depletion toward the bandgap: at `ngate =
+  1.5e18` it approaches 1.115 V from 5 V of gate bias on, and `Eg(300 K)`
+  is 1.1151 V. The limit's first term is a shortfall of `0.056 Vpoly` of
+  the depletion, measured at `ngate = 1e21` from 5 to 10 V of oxide
+  voltage (`poly_gate_depletion.sp` holds it at `2e-4` from threshold to
+  6 V). The rest of the limit is not modelled: at `ngate = 1e20` below
+  2 V of oxide voltage it is as large as the first term, and it grows
+  with the depletion, so a depletion beyond the measured region returns
+  `Unsupported`; the gate is the envelope of those measurements.
+- **The non-saturation coefficient (5.6.2).** With `λ = a1 Vgsteff + a2`
+  (5.6.2e), `Vdsat` is the smaller root of `a V² - b V + c` with `a =
+  Abulk (Abulk K + 1/λ - 1)`, `b = -[Vgsteff' (2/λ - 1) + Abulk Esat Leff
+  + 3 Abulk Vgsteff' K]`, `c = Vgsteff' Esat Leff + 2 Vgsteff'² K`, `K =
+  Rds Weff Coxe vsat` and `Vgsteff' = Vgsteff + 2 vt`. The page prints
+  `Abulk Weff VSAT Coxe Rds` for the first term of `a`; with that, `Vdsat`
+  at `a2 = 1` misses the oracle by 0.2 % and the `λ = 1` form above by
+  a factor of `Abulk` in `b` and `c`, so the oracle carries `Abulk` on
+  every term of `a`. At `a1 = 0` the form meets the oracle: without a
+  resistance at `a2` of `0.5`, `0.7`, `0.9`, `0.96`, `1` and `1.1`, and
+  with `rdsw = 200` at `0.5`, `0.96`, `1` and `1.1`, to `1e-8` on
+  `Vdsat`; `a2 = 0.96` lowers `Vdsat` from 0.501524 V to 0.483978 V on
+  the 0.15 µm device of `nonsaturation_effect.sp`.
+  At a nonzero `a1` the oracle leaves (5.6.2e): at `a1 = 0.2`, `a2 = 1`
+  it prints the `a2 = 1` value, and at `a1 = 0.1`, `a2 = 0.9` (`λ = 1.02`)
+  `Vdsat` is 0.501313 V against 0.501524 V at `λ = 1`, where the form
+  gives 0.509072 V. Every card of both PDKs writes `a1 = 0` but five
+  sky130 cards, so a nonzero `a1` is refused.
 - **`vfb` given with `vth0`.** The card's `vfb` enters the charge
   thickness (3.1.3 to 3.1.5) as given, for either polarity: a `pmos`
   card with `vfb = -0.9` prints `id = 1.515902e-3 A`, the same as the
   `nmos` card with `vfb = -0.9`, while `vfb = 0.9`, `0` and `-0.3` on
   either card all print `1.486404e-3 A`, the current at the clamp of
   `vth0 - vfb - Φs` at zero (`m30` to `m32`).
+
+### The pinned gf180mcu `nfet_06v0` card (ngspice-47, 2026-12-16)
+
+The card is the first pinned card the oracle was asked about beyond the
+synthetic decks. A deck reads it as the corpus's decks do, with
+`CAPSAICIN_PDK_GF180MCU` the `models/ngspice` directory of the pinned
+commit:
+
+```spice
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+x1 d1 g1 0 b1 nfet_06v0 w=10u l=1u
+vd1 d1 0 0.1
+vg1 g1 0 3.3
+vb1 b1 0 0
+.op
+```
+
+The bulk needs its source even at zero bias: with the node floating, the
+impact-ionisation current of `alpha0 = -1.88e-7`, `alpha1 = 19` forward
+biases the body by 0.65 V and `@m[vth]` falls from 0.70635 V to 0.32442 V
+at 6.6 V.
+
+At the `typical` corner and 27 °C, on a 10 µm × 1 µm device at `Vbs = 0`,
+the oracle prints:
+
+| `Vds` | `Vgs` | `vth` | `vgsteff` | `vdsat` | `vdseff` | `id` |
+|---|---|---|---|---|---|---|
+| 0.1 V | 3.3 V | 7.252159667e-01 | 2.557338809 | 1.283439169 | 9.916267296e-02 | 2.302635783e-04 |
+| 3.3 V | 3.3 V | 7.252157293e-01 | 2.557339047 | 1.283439245 | 1.277125823 | 1.778746124e-03 |
+| 6.6 V | 6.6 V | 7.252154844e-01 | 5.808672573 | 2.588309740 | 2.581884131 | 5.303225500e-03 |
+
+With the poly-gate depletion above, `vth` meets the oracle to `3e-5` and
+`vgsteff` to `2.1e-4` at these biases. `Vdsat` does not: the DC core gives
+1.503228 V at the first point, 17 % above the oracle, and the `λ = 0.96`
+of the card moves it by 2 % only; the linear current follows, 17 % low.
+The subthreshold point at `Vgs = 0.5 V`, where the resistance of
+`rdsw = 2175` and `prwg = 1` is 218 Ω, is 12 % to 20 % off in `Vdsat`,
+`Vdseff` and the current, and at 6.6 V the saturated `gmbs` is 48 % and
+`isub` 91 % low. The synthetic decks do not reach the
+card's combination of `a2` below one with a resistance, `toxp` above
+`toxe`, `vsat = 1.04e5 m/s` and `tnom = 25 °C`: `nonsaturation_effect.sp`
+holds `a2 = 0.96` with a resistance on a 0.15 µm device whose `Esat Leff`
+is 0.6 V, and this device's is 5 V. The deck, 24 points over bias,
+geometry, bin, `nf` and `m` at the `typical` and `ss` corners, and the
+oracle's 216 values per corner are kept for the increment that closes the
+gap; they are not committed, as a deck that fails is not a regression.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 
