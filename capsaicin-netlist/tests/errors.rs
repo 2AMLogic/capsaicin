@@ -1,7 +1,7 @@
 //! Every error names its file, line and column, and nothing unsupported
 //! is skipped silently.
 
-use capsaicin_netlist::{expand, parse_str, ErrorKind, MemResolver, Parser};
+use capsaicin_netlist::{expand, parse_str, ErrorKind, FlatElement, MemResolver, Parser};
 
 fn err(text: &str) -> capsaicin_netlist::Error {
     parse_str(text).expect_err("the deck must not parse")
@@ -181,6 +181,50 @@ fn include_cycles_missing_sections_and_depth_limits_are_errors() {
     parser.options().max_file_bytes = 11;
     let e = parser.parse_str("t\nR1 1 0 1k\n").unwrap_err();
     assert_eq!(e.kind, ErrorKind::FileTooLarge);
+}
+
+fn speed_of(text: &str, library: &str) -> f64 {
+    let mut resolver = MemResolver::new();
+    resolver.add("lib/corners.sp", library);
+    let mut parser = Parser::with_resolver(Box::new(resolver));
+    let deck = parser.parse_str(text).unwrap();
+    let flat = expand(&deck).unwrap();
+    let [FlatElement::Resistor { ohms, .. }] = flat.elements[..] else {
+        panic!("{:?}", flat.elements)
+    };
+    ohms
+}
+
+#[test]
+fn an_endl_closes_the_section_whatever_its_name() {
+    let library = ".lib fast\n.param speed=2\n.endl slow\n.param speed=0.5\n.lib slow\n.param speed=0.5\n.endl slow\n";
+    assert_eq!(
+        speed_of("t\n.lib lib/corners.sp fast\nR1 1 0 {speed}\n", library),
+        2.0,
+        "the section ends at its `.endl slow`; what follows is not read"
+    );
+    assert_eq!(
+        speed_of("t\n.lib lib/corners.sp slow\nR1 1 0 {speed}\n", library),
+        0.5
+    );
+    assert_eq!(
+        speed_of(
+            "t\n.lib lib/corners.sp fast\nR1 1 0 {speed}\n",
+            ".endl\n.lib fast\n.param speed=2\n.endl\n"
+        ),
+        2.0,
+        "an `.endl` outside the selected section, and a bare one closing it, are accepted"
+    );
+
+    let mut resolver = MemResolver::new();
+    resolver.add("lib/stray.sp", ".param speed=1\n.endl\n");
+    let mut parser = Parser::with_resolver(Box::new(resolver));
+    let e = parser.parse_str("t\n.include lib/stray.sp\n").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::MisplacedEndl);
+    assert_eq!(
+        e.to_string(),
+        "lib/stray.sp:2:1: error[misplaced_endl]: .endl outside a library section"
+    );
 }
 
 #[test]
