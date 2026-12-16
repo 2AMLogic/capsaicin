@@ -2,8 +2,10 @@
 //! repository's wrapper tells about the binary it provides, and what the
 //! binary reports about itself.
 //!
-//! `capsaicin-bench` and `capsaicin-profile` both identify the oracle here,
-//! with [`identify`], so that they report the same one: the oracle is found
+//! `capsaicin-bench` and `capsaicin-profile corpus` both identify the oracle
+//! here, with [`identify`], so that they report the same one (the single-deck
+//! form of `capsaicin-profile` calls [`probe`] on its path directly and does
+//! not check a wrapper's release): the oracle is found
 //! from `--ngspice`, else from the environment in the order of
 //! [`ORACLE_ENV`], else by each tool's own search.
 
@@ -191,7 +193,10 @@ pub fn identify(path: &Path, launcher: Launcher) -> Result<Identity, IdentifyErr
         path: binary,
         error,
     })?;
-    if !oracle.version.ends_with(&wrapper.version) {
+    // The banner names `ngspice-<release>`; the wrapper says `ngspice
+    // <release>`. The whole release must match: a suffix test would accept
+    // `7` for `ngspice-47`.
+    if oracle.version.strip_prefix("ngspice-") != Some(wrapper.version.as_str()) {
         return Err(IdentifyError::Release {
             wrapper: wrapper.path,
             wrapper_version: wrapper.version,

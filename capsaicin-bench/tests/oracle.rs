@@ -121,8 +121,11 @@ fn assert_same_identity(wrapper: &Path) {
 #[test]
 fn bench_and_profile_report_the_same_identity_for_the_pinned_wrapper() {
     let wrapper = repo().join("tools/oracle/ngspice");
-    // The wrapper builds the oracle on a host that has none yet; when it
-    // cannot (no toolchain, no network) there is no pinned oracle to identify.
+    // The wrapper builds the oracle on a host that has none yet. The default suite may run where the wrapper cannot build the oracle (no
+    // toolchain, no network): it skips there. A job that provisions the oracle
+    // sets CAPSAICIN_REQUIRE_ORACLE, and a failure to provide or identify the
+    // pinned oracle then fails the test instead of skipping it.
+    let required = std::env::var_os("CAPSAICIN_REQUIRE_ORACLE").is_some_and(|v| !v.is_empty());
     let provided = Command::new(&wrapper).arg("--path").output();
     let unavailable = match &provided {
         Ok(output) if output.status.success() => None,
@@ -134,6 +137,10 @@ fn bench_and_profile_report_the_same_identity_for_the_pinned_wrapper() {
         Err(error) => Some(error.to_string()),
     };
     if let Some(why) = unavailable {
+        assert!(
+            !required,
+            "the pinned oracle is required but not available: {why}"
+        );
         eprintln!("skipping: the pinned oracle is not available: {why}");
         return;
     }
@@ -158,6 +165,23 @@ fn a_wrapper_whose_binary_reports_another_release_is_refused_by_both_crates() {
         .to_string();
     assert!(
         refused.contains("says ngspice 46, but its binary reports ngspice-47"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_release_that_is_only_a_suffix_of_the_binarys_is_refused_by_both_crates() {
+    let other = fixture("suffix-release-wrapper.sh");
+    let refused = capsaicin_bench::oracle::resolve_path(&other).unwrap_err();
+    assert!(
+        refused.contains("says ngspice 7, but its binary reports ngspice-47"),
+        "{refused}"
+    );
+    let refused = capsaicin_profile::corpus::resolve_oracle(Some(other.to_str().unwrap()), repo())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("says ngspice 7, but its binary reports ngspice-47"),
         "{refused}"
     );
 }
