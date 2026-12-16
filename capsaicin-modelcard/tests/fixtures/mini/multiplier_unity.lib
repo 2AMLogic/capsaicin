@@ -8,3 +8,21 @@ m0 d g s b n l=1u w=1u m='1 + vary*agauss(0,0.1,1)'
 .param gain='1 + enable*agauss(0,0.1,1)'
 x0 d g s b leaf m={gain}
 .ends outer
+
+.subckt declared_leaf d g s b m=1
+m0 d g s b n l=1u w='m*1u' m={m}
+.ends declared_leaf
+
+.subckt outer_declared d g s b
+.param gain='1 + agauss(0,0.1,1)'
+x0 d g s b declared_leaf m={gain}
+.ends outer_declared
+
+.subckt middle d g s b
+x1 d g s b leaf m=0
+.ends middle
+
+.subckt outer_zero d g s b enable=1
+.param gain='enable*abs(agauss(0,0.1,1))'
+x0 d g s b middle m={gain}
+.ends outer_zero

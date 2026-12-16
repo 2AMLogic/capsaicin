@@ -217,8 +217,12 @@ a comparison.
 - **`m` on a subcircuit call.** When the subcircuit declares `m`, it is
   a parameter and the wrapper passes it on. When it does not, as with
   sky130's `nfet_01v8`, ngspice reads it as the call's multiplier and
-  applies it to every device inside; the reader does the same, and
-  `instance_params["m"]` always holds the result.
+  passes it to the elements inside. In default mode this inherited value
+  overrides a nested call's or MOSFET's own `m`, even for an explicit
+  outer `m=1`. In HSPICE mode the two factors multiply. A nested wrapper
+  that declares `m` binds the result as its parameter.
+  `instance_params["m"]` holds the final nominal MOSFET multiplier. A draw
+  contributes to `statistical` when it changes a resolved value.
 - **Wrappers with more than a MOSFET.** The gf180mcu DSS devices add
   source and drain resistors and a nested resistor subcircuit; sky130's
   20 V devices add a drift resistor and diodes. The reader resolves the

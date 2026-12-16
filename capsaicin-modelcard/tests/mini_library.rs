@@ -269,6 +269,7 @@ fn an_implicit_call_multiplier_reports_a_draw_in_the_final_mosfet_multiplier() {
         (outer.clone(), 2.0, true),
         (outer.m(0.0), 0.0, false),
         (varying_leaf.clone(), 1.0, true),
+        (varying_leaf.clone().m(1.0), 1.0, false),
         (varying_leaf.m(0.0), 0.0, false),
     ] {
         let fet = resolve(&lib, &instance);
@@ -287,6 +288,52 @@ fn an_explicit_outer_multiplier_hides_a_nested_implicit_draw() {
         let fet = resolve(&lib, &instance);
         assert_eq!(fet.instance_param("m"), Some(1.0), "{instance:?}");
         assert_eq!(fet.statistical, statistical, "{instance:?}");
+    }
+}
+
+#[test]
+fn inherited_multiplier_binds_a_declared_m() {
+    let outer = Instance::subckt("outer_declared");
+    for rule in [BinRule::Ngspice, BinRule::Hspice] {
+        let lib = Library::load(fixture("multiplier_unity.lib"))
+            .unwrap()
+            .with_bin_rule(rule);
+        for (instance, nominal, statistical) in [
+            (outer.clone(), 1.0, true),
+            (outer.clone().m(1.0), 1.0, rule == BinRule::Hspice),
+            (outer.clone().m(3.0), 3.0, rule == BinRule::Hspice),
+        ] {
+            let fet = resolve(&lib, &instance);
+            assert_eq!(
+                fet.instance_param("m"),
+                Some(nominal),
+                "{rule:?} {instance:?}"
+            );
+            assert_eq!(fet.w, nominal * 1e-6, "{rule:?} {instance:?}");
+            assert_eq!(fet.statistical, statistical, "{rule:?} {instance:?}");
+        }
+    }
+}
+
+#[test]
+fn an_inner_zero_masks_an_outer_draw_only_in_hspice_mode() {
+    for rule in [BinRule::Ngspice, BinRule::Hspice] {
+        let lib = Library::load(fixture("multiplier_unity.lib"))
+            .unwrap()
+            .with_bin_rule(rule);
+        for enable in [0.0, 1.0] {
+            let fet = resolve(&lib, &Instance::subckt("outer_zero").with("enable", enable));
+            assert_eq!(
+                fet.instance_param("m"),
+                Some(0.0),
+                "{rule:?} enable={enable}"
+            );
+            assert_eq!(
+                fet.statistical,
+                enable == 1.0 && rule == BinRule::Ngspice,
+                "{rule:?} enable={enable}"
+            );
+        }
     }
 }
 

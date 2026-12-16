@@ -29,7 +29,6 @@
 //!   definition order wins, as in the default mode. A family defined at the
 //!   top level, as gf180mcu's are, always follows the default rule.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -47,7 +46,7 @@ pub const BIN_EDGE_TOLERANCE: f64 = 1e-9;
 /// compatibility: between 1e-14 m and 1e-13 m at sky130's 1 µm edge.
 const LITERAL_EDGE_TOLERANCE: f64 = 1e-8;
 
-/// Which of ngspice's two ways of picking a bin to follow.
+/// The ngspice parsing mode used for bin selection and multiplier inheritance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BinRule {
     /// ngspice's default parsing mode: the total width, the last matching
@@ -231,9 +230,8 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
         .iter()
         .map(|(n, v)| Passed {
             name: n.to_ascii_lowercase().into_boxed_str(),
-            value: ParamValue::Num(*v),
+            bound: (*v, None),
             literal: true,
-            shifted: None,
         })
         .collect();
     let nowhere = Location::default();
@@ -252,10 +250,8 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                 path: Vec::new(),
                 calls: Vec::new(),
                 wrapper: Vec::new(),
-                multiplier: (1.0, None),
-                multiplier_supplied: false,
             };
-            walk.subckt(id, &passed)?
+            walk.subckt(id, &passed, None)?
                 .ok_or_else(|| Error::new(format!("subcircuit `{name}` holds no MOSFET")))?
         }
         (None, Some((_, family))) => {
@@ -264,7 +260,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                 .iter()
                 .map(|p| Param {
                     name: p.name.clone(),
-                    value: p.value.clone(),
+                    value: ParamValue::Num(p.bound.0),
                     location: nowhere.clone(),
                 })
                 .collect();
@@ -276,7 +272,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                     params: &line,
                     location: None,
                     who: "the MOSFET line",
-                    multiplier: (1.0, None),
+                    multiplier: None,
                     sizes_literal: true,
                 },
                 &bindings,
@@ -296,13 +292,10 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
 /// A parameter bound for a subcircuit call: its value, and whether it was
 /// a bare number on the call's line, which ngspice's HSPICE mode treats
 /// differently from an expression when it picks a bin.
-#[derive(Clone)]
 struct Passed {
     name: Box<str>,
-    value: ParamValue,
+    bound: Bound,
     literal: bool,
-    /// The value with every draw it depends on shifted, when it has one.
-    shifted: Option<f64>,
 }
 
 /// The subcircuits walked through to the MOSFET.
@@ -311,14 +304,6 @@ struct Walk<'a> {
     path: Vec<Box<str>>,
     calls: Vec<Box<str>>,
     wrapper: Vec<Box<str>>,
-    /// The product of the multipliers of the calls on the way: an `m` on
-    /// a subcircuit call whose subcircuit does not declare `m`, which
-    /// ngspice applies to every device inside.
-    multiplier: Bound,
-    /// Whether a call on the way supplied `m` itself. ngspice lets the
-    /// outermost such `m` override an implicit multiplier of a nested
-    /// call, so a draw in the nested one never reaches the device.
-    multiplier_supplied: bool,
 }
 
 impl Walk<'_> {
@@ -328,6 +313,7 @@ impl Walk<'_> {
         &mut self,
         id: ScopeId,
         passed: &[Passed],
+        inherited_m: Option<Bound>,
     ) -> Result<Option<ResolvedInstance>, Error> {
         let lib = self.lib;
         let scope = lib.scope(id);
@@ -337,34 +323,10 @@ impl Walk<'_> {
                 scope.name
             )));
         }
-        let declares_m = scope.params.iter().any(|p| &*p.name == "m");
-        let (call_m, passed) = split_multiplier(passed, declares_m, &scope.name)?;
-        let parent_multiplier = self.multiplier;
-        let parent_supplied = self.multiplier_supplied;
-        if let Some((m, shifted)) = call_m {
-            // The nominal product is kept (issue #147 tracks it); only
-            // the draw is dropped under an outer explicit `m`.
-            let shifted = if parent_supplied { None } else { shifted };
-            self.multiplier = multiply(parent_multiplier, (m, shifted));
-            self.multiplier_supplied = true;
-        }
-        let found = self.subckt_body(id, &passed);
-        self.multiplier = parent_multiplier;
-        self.multiplier_supplied = parent_supplied;
-        found
-    }
-
-    fn subckt_body(
-        &mut self,
-        id: ScopeId,
-        passed: &[Passed],
-    ) -> Result<Option<ResolvedInstance>, Error> {
-        let lib = self.lib;
-        let scope = lib.scope(id);
         let header = || scope.location.clone();
         for given in passed {
-            let name = &given.name;
-            if !scope.params.iter().any(|p| *p.name == **name) {
+            let name = given.name.as_ref();
+            if name != "m" && !scope.params.iter().any(|p| p.name.as_ref() == name) {
                 let declared: Vec<&str> = scope.params.iter().map(|p| &*p.name).collect();
                 let declared = if declared.is_empty() {
                     "none".to_owned()
@@ -378,15 +340,20 @@ impl Walk<'_> {
                 .at(header()));
             }
         }
+        let argument = |name: &str| passed.iter().find(|p| &*p.name == name).map(|p| p.bound);
+        let mut multiplier = effective_multiplier(lib.bin_rule(), inherited_m, argument("m"));
         let bindings = Bindings::new(lib);
         for param in &scope.params {
-            let bound = match passed.iter().find(|p| p.name == param.name) {
-                Some(Passed {
-                    value: ParamValue::Num(v),
-                    shifted,
-                    ..
-                }) => (*v, *shifted),
-                _ => bindings.eval_pair(&param.value, &param.location)?,
+            // A declared m consumes the call's multiplier as a normal parameter.
+            // Only an undeclared m propagates implicitly to the elements below.
+            let given = if &*param.name == "m" {
+                multiplier.take()
+            } else {
+                argument(&param.name)
+            };
+            let bound = match given {
+                Some(bound) => bound,
+                None => bindings.eval_pair(&param.value, &param.location)?,
             };
             bindings
                 .bound
@@ -398,11 +365,11 @@ impl Walk<'_> {
         for element in &scope.elements {
             match element.kind() {
                 'm' => {
-                    found = Some(self.mosfet(id, element, passed, &bindings)?);
+                    found = Some(self.mosfet(id, element, passed, &bindings, multiplier)?);
                     break;
                 }
                 'x' => {
-                    let nested = self.call(id, element, &bindings)?;
+                    let nested = self.call(id, element, &bindings, multiplier)?;
                     if let Some(out) = nested {
                         found = Some(out);
                         break;
@@ -426,6 +393,7 @@ impl Walk<'_> {
         id: ScopeId,
         element: &Element,
         bindings: &Bindings<'_>,
+        multiplier: Option<Bound>,
     ) -> Result<Option<ResolvedInstance>, Error> {
         let Some(target) = element.target.as_deref() else {
             return Err(
@@ -455,16 +423,14 @@ impl Walk<'_> {
         }
         let mut passed = Vec::with_capacity(element.params.len());
         for param in &element.params {
-            let (number, shifted) = bindings.eval_pair(&param.value, &param.location)?;
             passed.push(Passed {
                 name: param.name.clone(),
-                value: ParamValue::Num(number),
-                shifted,
+                bound: bindings.eval_pair(&param.value, &param.location)?,
                 literal: matches!(param.value, ParamValue::Num(_)),
             });
         }
         self.calls.push(element.name.clone());
-        let nested = self.subckt(callee, &passed)?;
+        let nested = self.subckt(callee, &passed, multiplier)?;
         if nested.is_none() {
             self.calls.pop();
         }
@@ -477,6 +443,7 @@ impl Walk<'_> {
         element: &Element,
         passed: &[Passed],
         bindings: &Bindings<'_>,
+        multiplier: Option<Bound>,
     ) -> Result<ResolvedInstance, Error> {
         let Some(target) = element.target.as_deref() else {
             return Err(
@@ -496,7 +463,7 @@ impl Walk<'_> {
                 params: &element.params,
                 location: Some(element.location.clone()),
                 who: &element.name,
-                multiplier: self.multiplier,
+                multiplier,
                 sizes_literal: sizes_are_literal(element, passed),
             },
             bindings,
@@ -512,6 +479,19 @@ impl Walk<'_> {
 /// A bound parameter's value, and its value with every draw it depends on
 /// shifted when it has one.
 type Bound = (f64, Option<f64>);
+
+/// ngspice's default mode gives the enclosing call's m precedence, including
+/// explicit unity. HSPICE compatibility multiplies the two factors instead.
+fn effective_multiplier(
+    rule: BinRule,
+    outer: Option<Bound>,
+    inner: Option<Bound>,
+) -> Option<Bound> {
+    match (rule, outer, inner) {
+        (BinRule::Hspice, Some(a), Some(b)) => Some(multiply(a, b)),
+        _ => outer.or(inner),
+    }
+}
 
 /// Multiply the nominal factors together and, if either carries a draw,
 /// multiply the factors from the shifted evaluation together as well.
@@ -596,7 +576,7 @@ struct MosLine<'a> {
     params: &'a [Param],
     location: Option<Location>,
     who: &'a str,
-    multiplier: Bound,
+    multiplier: Option<Bound>,
     sizes_literal: bool,
 }
 
@@ -618,12 +598,10 @@ fn mos(
     let line_location = location.unwrap_or_else(|| first_card(lib, owner, family).location.clone());
     let mut instance_params = BTreeMap::new();
     let mut statistical = false;
-    // An absent MOSFET-line `m` leaves the inherited multiplier intact.
-    let mut m = multiplier;
+    let mut line_m = None;
     for param in params {
         if &*param.name == "m" {
-            let line_m = bindings.eval_pair(&param.value, &param.location)?;
-            m = multiply(multiplier, line_m);
+            line_m = Some(bindings.eval_pair(&param.value, &param.location)?);
             continue;
         }
         let Value {
@@ -633,7 +611,8 @@ fn mos(
         statistical |= draw;
         instance_params.insert(param.name.clone(), number);
     }
-    let (nominal_m, shifted_m) = m;
+    let (nominal_m, shifted_m) =
+        effective_multiplier(lib.bin_rule(), multiplier, line_m).unwrap_or((1.0, None));
     statistical |= shifted_m.is_some_and(|shifted| shifted != nominal_m);
     instance_params.insert("m".into(), nominal_m);
     let scale = lib.scale();
@@ -699,31 +678,6 @@ fn mos(
         wrapper: Vec::new(),
         location: line_location,
     })
-}
-
-/// Takes `m` out of a call's parameters when the subcircuit does not
-/// declare it: ngspice reads it as the call's multiplier, not as a
-/// parameter, and applies it to every device inside.
-fn split_multiplier<'p>(
-    passed: &'p [Passed],
-    declares_m: bool,
-    subckt: &str,
-) -> Result<(Option<Bound>, Cow<'p, [Passed]>), Error> {
-    let Some(index) = (!declares_m)
-        .then(|| passed.iter().position(|p| &*p.name == "m"))
-        .flatten()
-    else {
-        return Ok((None, Cow::Borrowed(passed)));
-    };
-    let argument = &passed[index];
-    let ParamValue::Num(m) = argument.value else {
-        return Err(Error::new(format!(
-            "the multiplier of the call to `{subckt}` is not a number"
-        )));
-    };
-    let mut rest = passed.to_vec();
-    rest.remove(index);
-    Ok((Some((m, argument.shifted)), Cow::Owned(rest)))
 }
 
 fn first_card<'a>(lib: &'a Library, scope: ScopeId, family: &Family) -> &'a SharedCard {
