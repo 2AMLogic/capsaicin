@@ -391,6 +391,8 @@ the result. The continuation strategies themselves are another spec.
 
 ## Considerations for capsaicin
 
+Xyce is studied here as a source of ideas, not as a target. capsaicin does not aim to reproduce Xyce: its reference and differential-test oracle stays ngspice, its goal stays a faster engine, and an idea below is adopted only where capsaicin's own measurements (the profile and benchmarks) justify it. Where a test against Xyce is mentioned, it is an optional experiment for judging whether an idea is worth having, never a parity requirement. Behaviour described in this spec is not a compatibility contract.
+
 Ranked by how much each would improve capsaicin's `docs/newton.md` design
 (SPICE-style per-unknown `reltol`/`vntol`/`abstol` update test, device-current
 check, limiter-blocks-convergence rule, `itl1`=100, full steps, gmin then
