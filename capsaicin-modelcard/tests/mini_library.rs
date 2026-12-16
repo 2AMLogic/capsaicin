@@ -260,6 +260,24 @@ fn a_draw_bound_as_a_subcircuit_parameter_is_reported_as_statistical() {
 }
 
 #[test]
+fn an_implicit_call_multiplier_reports_a_draw_in_the_final_mosfet_multiplier() {
+    let lib = Library::load(fixture("multiplier.lib")).unwrap();
+    let outer = Instance::subckt("outer");
+    let varying_leaf = Instance::subckt("leaf").with("vary", 1.0);
+    for (instance, nominal, statistical) in [
+        (outer.clone().with("enable", 0.0), 2.0, false),
+        (outer.clone(), 2.0, true),
+        (outer.m(0.0), 0.0, false),
+        (varying_leaf.clone(), 1.0, true),
+        (varying_leaf.m(0.0), 0.0, false),
+    ] {
+        let fet = resolve(&lib, &instance);
+        assert_eq!(fet.instance_param("m"), Some(nominal), "{instance:?}");
+        assert_eq!(fet.statistical, statistical, "{instance:?}");
+    }
+}
+
+#[test]
 fn wrappers_are_followed_and_reported() {
     let tt = load("tt");
     // dev_n_wide doubles the width through braces, so the inner sizes are

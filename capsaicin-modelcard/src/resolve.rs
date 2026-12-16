@@ -252,7 +252,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                 path: Vec::new(),
                 calls: Vec::new(),
                 wrapper: Vec::new(),
-                multiplier: 1.0,
+                multiplier: (1.0, None),
             };
             walk.subckt(id, &passed)?
                 .ok_or_else(|| Error::new(format!("subcircuit `{name}` holds no MOSFET")))?
@@ -275,7 +275,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                     params: &line,
                     location: None,
                     who: "the MOSFET line",
-                    multiplier: 1.0,
+                    multiplier: (1.0, None),
                     sizes_literal: true,
                 },
                 &bindings,
@@ -313,7 +313,7 @@ struct Walk<'a> {
     /// The product of the multipliers of the calls on the way: an `m` on
     /// a subcircuit call whose subcircuit does not declare `m`, which
     /// ngspice applies to every device inside.
-    multiplier: f64,
+    multiplier: Bound,
 }
 
 impl Walk<'_> {
@@ -334,9 +334,10 @@ impl Walk<'_> {
         }
         let declares_m = scope.params.iter().any(|p| &*p.name == "m");
         let (call_m, passed) = split_multiplier(passed, declares_m, &scope.name)?;
-        self.multiplier *= call_m;
+        let parent_multiplier = self.multiplier;
+        self.multiplier = multiply(parent_multiplier, call_m);
         let found = self.subckt_body(id, &passed);
-        self.multiplier /= call_m;
+        self.multiplier = parent_multiplier;
         found
     }
 
@@ -499,6 +500,16 @@ impl Walk<'_> {
 /// shifted when it has one.
 type Bound = (f64, Option<f64>);
 
+/// Multiply the nominal factors together and, if either carries a draw,
+/// multiply the factors from the shifted evaluation together as well.
+fn multiply((a, a_shifted): Bound, (b, b_shifted): Bound) -> Bound {
+    let shifted = match (a_shifted, b_shifted) {
+        (None, None) => None,
+        (left, right) => Some(left.unwrap_or(a) * right.unwrap_or(b)),
+    };
+    (a * b, shifted)
+}
+
 /// The parameters bound in the subcircuit a MOSFET sits in, over the
 /// library's global parameters.
 struct Bindings<'a> {
@@ -572,7 +583,7 @@ struct MosLine<'a> {
     params: &'a [Param],
     location: Option<Location>,
     who: &'a str,
-    multiplier: f64,
+    multiplier: Bound,
     sizes_literal: bool,
 }
 
@@ -594,7 +605,14 @@ fn mos(
     let line_location = location.unwrap_or_else(|| first_card(lib, owner, family).location.clone());
     let mut instance_params = BTreeMap::new();
     let mut statistical = false;
+    // An absent MOSFET-line `m` leaves the inherited multiplier intact.
+    let mut m = multiplier;
     for param in params {
+        if &*param.name == "m" {
+            let line_m = bindings.eval_pair(&param.value, &param.location)?;
+            m = multiply(multiplier, line_m);
+            continue;
+        }
         let Value {
             number,
             statistical: draw,
@@ -602,10 +620,9 @@ fn mos(
         statistical |= draw;
         instance_params.insert(param.name.clone(), number);
     }
-    // `m` is the line's own multiplier, 1 unless written, times that of
-    // the subcircuit calls around it.
-    let m = instance_params.get("m").copied().unwrap_or(1.0) * multiplier;
-    instance_params.insert("m".into(), m);
+    let (nominal_m, shifted_m) = m;
+    statistical |= shifted_m.is_some_and(|shifted| shifted != nominal_m);
+    instance_params.insert("m".into(), nominal_m);
     let scale = lib.scale();
     for key in SCALED_BY_LENGTH {
         if let Some(v) = instance_params.get_mut(key) {
@@ -678,21 +695,22 @@ fn split_multiplier<'p>(
     passed: &'p [Passed],
     declares_m: bool,
     subckt: &str,
-) -> Result<(f64, Cow<'p, [Passed]>), Error> {
+) -> Result<(Bound, Cow<'p, [Passed]>), Error> {
     let Some(index) = (!declares_m)
         .then(|| passed.iter().position(|p| &*p.name == "m"))
         .flatten()
     else {
-        return Ok((1.0, Cow::Borrowed(passed)));
+        return Ok(((1.0, None), Cow::Borrowed(passed)));
     };
-    let ParamValue::Num(m) = passed[index].value else {
+    let argument = &passed[index];
+    let ParamValue::Num(m) = argument.value else {
         return Err(Error::new(format!(
             "the multiplier of the call to `{subckt}` is not a number"
         )));
     };
     let mut rest = passed.to_vec();
     rest.remove(index);
-    Ok((m, Cow::Owned(rest)))
+    Ok(((m, argument.shifted), Cow::Owned(rest)))
 }
 
 fn first_card<'a>(lib: &'a Library, scope: ScopeId, family: &Family) -> &'a SharedCard {
