@@ -81,6 +81,8 @@ struct Deck {
     instances: Vec<(String, Instance, String, String, String, String, String)>,
     /// node voltage of every voltage source whose negative node is ground
     nodes: HashMap<String, f64>,
+    /// the `.temp` of the deck, in degrees Celsius
+    temp: f64,
 }
 
 fn parse(path: &Path) -> Deck {
@@ -89,6 +91,7 @@ fn parse(path: &Path) -> Deck {
         models: HashMap::new(),
         instances: Vec::new(),
         nodes: HashMap::new(),
+        temp: 27.0,
     };
     for raw in text.lines() {
         let line = raw.split('*').next().unwrap_or("").trim();
@@ -97,6 +100,7 @@ fn parse(path: &Path) -> Deck {
         }
         let fields: Vec<&str> = line.split_whitespace().collect();
         match fields[0].to_ascii_lowercase().as_str() {
+            ".temp" => deck.temp = spice_number(fields[1]),
             ".model" => {
                 let polarity = match fields[2] {
                     "nmos" => Polarity::Nmos,
@@ -127,7 +131,10 @@ fn parse(path: &Path) -> Deck {
                     .is_some_and(|c| c.is_ascii_digit() || c.is_ascii_alphabetic()) =>
             {
                 let model = fields[5].to_string();
-                let mut instance = Instance::default();
+                let mut instance = Instance {
+                    temp: deck.temp,
+                    ..Instance::default()
+                };
                 for item in &fields[6..] {
                     let (name, value) = item.split_once('=').expect("`name=value`");
                     assert!(
@@ -192,9 +199,11 @@ fn expected(path: &Path) -> Vec<(String, String, f64)> {
 #[test]
 fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     let decks = decks();
-    assert!(decks
-        .iter()
-        .any(|d| d.file_name().is_some_and(|n| n == "threshold_terms.sp")));
+    for name in ["threshold_terms.sp", "threshold_temperature.sp"] {
+        assert!(decks
+            .iter()
+            .any(|d| d.file_name().is_some_and(|n| n == name)));
+    }
     for deck in &decks {
         let expected_path = deck.with_extension("expected");
         let text = fs::read_to_string(&expected_path)
@@ -242,14 +251,16 @@ fn operating_point_parameters_match_the_oracle() {
                 .unwrap_or_else(|| panic!("{deck_name}: no model {model}"));
             let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
             let dc = Dc::new(params.clone(), *polarity, inst.temp);
-            let point = dc.evaluate(
-                inst,
-                node(d) - node(s),
-                node(g) - node(s),
-                node(b) - node(s),
-            );
+            let point = dc
+                .vth(
+                    inst,
+                    node(d) - node(s),
+                    node(g) - node(s),
+                    node(b) - node(s),
+                )
+                .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
             let got = match parameter.as_str() {
-                "vth" => point.vth,
+                "vth" => point,
                 other => panic!("{deck_name}: {other} is not compared yet"),
             };
             let error = (got - want).abs() / want.abs().max(1e-12);

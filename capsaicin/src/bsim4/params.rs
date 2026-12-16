@@ -58,7 +58,13 @@ macro_rules! parameters {
 
         impl Params {
             /// Every parameter with its name on a card.
-            pub const NAMES: &'static [&'static str] = &[ $(stringify!($name),)* ];
+            pub fn names() -> impl Iterator<Item = &'static str> {
+                [ $(stringify!($name),)* ].into_iter().map(|n| match n {
+                    "at_" => "at",
+                    "lambda_" => "lambda",
+                    n => n,
+                })
+            }
 
             /// The parameters that change with polarity.
             pub fn with_polarity(p: Polarity) -> Self {
@@ -81,6 +87,14 @@ macro_rules! parameters {
                     self.k2_given = true;
                 }
                 let lower = name.to_ascii_lowercase();
+                // `at` and `lambda` are fields spelled with a trailing
+                // underscore; a card spells them without it.
+                let lower = match lower.as_str() {
+                    "at" => "at_".to_string(),
+                    "lambda" => "lambda_".to_string(),
+                    "at_" | "lambda_" => return false,
+                    _ => lower,
+                };
                 match lower.as_str() {
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
@@ -361,6 +375,10 @@ parameters! {
     pub xl: f64 = 0.0,
     /// `xw`: channel width offset, in metres.
     pub xw: f64 = 0.0,
+    /// `lint`: channel length reduction of the DC model, in metres.
+    pub lint: f64 = 0.0,
+    /// `wint`: channel width reduction of the DC model, in metres.
+    pub wint: f64 = 0.0,
     /// `dlc`: channel length reduction, in metres.
     pub dlc: f64 = 0.0,
     /// `dwc`: channel width reduction, in metres.
@@ -563,6 +581,9 @@ mod tests {
         assert!(p.set("TOXE", 4e-9));
         assert!(p.set("Vth0", 0.3));
         assert!(!p.set("cvchargemod", 1.0));
+        assert!(p.set("at", 1.0) && p.set("lambda", 2.0) && p.set("lint", 1e-8));
+        assert!(!p.set("at_", 1.0) && !p.set("lambda_", 1.0));
+        assert_eq!((p.at_, p.lambda_, p.lint), (1.0, 2.0, 1e-8));
         assert_eq!((p.toxe, p.vth0), (4e-9, 0.3));
     }
 

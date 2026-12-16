@@ -8,10 +8,13 @@
 # deck under the tolerance they are held to. `tests/bsim4_oracle.rs` reads
 # both and compares the values the model here computes against them.
 #
-# Usage: tests/bsim4_decks/update_expected.sh   (NGSPICE=/path/to/ngspice to override)
+# The oracle is the repository's pinned ngspice (`tools/oracle/ngspice`),
+# the one CI uses; NGSPICE=/path/to/ngspice overrides it.
+#
+# Usage: tests/bsim4_decks/update_expected.sh
 set -euo pipefail
 cd "$(dirname "$0")"
-NGSPICE="${NGSPICE:-ngspice}"
+NGSPICE="${NGSPICE:-$(../../../tools/oracle/ngspice --path)}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 version="$("$NGSPICE" --version 2>&1 | grep -oE 'ngspice-[0-9]+' | head -1)"

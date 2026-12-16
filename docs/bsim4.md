@@ -281,27 +281,18 @@ the increment implements; each line is held to the oracle by
 
 | Feature | Manual | In the increment | Held to the oracle |
 |---|---|---|---|
-| Geometry: `Leff`, `Weff`, `Weff'`, `WeffCJ` | 1.3 | yes | no |
-| Surface potential and built-in voltage | 2.2.7, 2.4.2 | yes, `tempmod` 0 | no |
-| Threshold voltage (2.5.5): body effect, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`), DIBL (`eta0`, `etab`, `dsub`), DITS (`dvtp0`, `dvtp1`) | 2.3 to 2.5 | yes | yes, `threshold_terms.sp`, each term on its own card, within `2e-4` |
-| `k1`, `k2` derived from `ndep`, `nsub`, `xt`, `vbx`, `vbm` | 2.2.8 to 2.2.12 | no: a card that omits them is not yet matched; every card of the two PDKs writes them | — |
-| Poly-gate depletion (`ngate`, `toxp`) | 1.2 | yes | no; the oracle's default `ngate` is 0, so no card reaches it unless it writes `ngate` |
-| Channel charge: `n`, `CdscTerm`, `Vgsteff`, `m*` | 3.1, 3.2 | yes | no |
-| Bulk charge effect `Abulk` | 5.1 | yes | no |
-| Mobility `mobmod` 0, with the stress ratio | 5.2, 13.1.4 | yes; `mobmod` 1 is not | no |
-| Source/drain resistance `rdsmod` 0 and 1 | 5.3 | yes | no |
-| `Vdsat`, `Vdseff`, `Esat` | 5.5, 5.6 | yes | no |
-| Drain current with CLM, DIBL, DITS and SCBE | 5.7, 5.8 | yes; the current does not yet match the oracle, so the equations of the output conductance are the first thing to probe | no |
-| Impact ionisation, GIDL and GISL | 6 | yes, unverified | no |
+| Geometry: `Leff`, `Weff'` with `lint`, `wint` and the `ll`, `lw`, `lwl`, `wlp`, `wwp`, `wwlp` terms | 1.3 | yes (the DC reductions are `lint` and `wint`; `dlc` and `dwc` belong to the charge model) | `lint` only, `threshold_terms.sp` (`m15`); `dlc` is checked to leave the threshold unchanged (`m14`) |
+| Surface potential (at `tnom`) and built-in voltage (at the device temperature) | 2.2.7, 2.4.2 | yes, `tempmod` 0 | through the threshold |
+| Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | yes, `threshold_terms.sp` (one card per term, 16 values) and `threshold_temperature.sp` (127 °C, zero and negative body bias), within `2e-4` |
+| Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shift (`kvth0`, `stk2`, `steta0`, with `sa`, `sb` given), `delvto`, `dtemp`, `tempmod` other than 0, and a card that omits `k1` or `k2` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
+| Poly-gate depletion (`ngate`, `toxp`) | 1.2 | no | — |
+| Channel charge, bulk charge, mobility, source/drain resistance, `Vdsat`, drain current, impact ionisation, GIDL | 3, 5, 6 | no: the draft was not held to the oracle and is not in the public API; it returns with the current and conductance sweep of #120 | — |
 | Source and drain junction currents | 10.1 | no | — |
-| Stress effect, chapter 13 (`ku0`, `kvth0`, `kvsat`, `stk2`, `steta0`) | 13 | yes, unverified | no |
-| Temperature, `tempmod` 0 | 12 | the mobility, velocity, resistance, `voff` and threshold mappings; unverified | no |
 | Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
 
-The derivatives are carried through every equation by forward-mode
-automatic differentiation on the three terminal voltages
-(`capsaicin/src/bsim4/dual.rs`), so the conductances `Dc::evaluate`
-returns are the exact derivatives of the current it returns.
+`Dc::vth` is the only evaluation the increment exposes. Terminal currents
+and conductances arrive with the part of #120 that holds them to the oracle
+and to current conservation.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 
@@ -322,6 +313,15 @@ threshold_terms.sp`, whose cards isolate one term of (2.5.5) each at
 - **`ud` sits inside the mobility denominator with `toxe²`.** `ud = 1e14`
   against `ud = 0` changes the drain current by 4.2e-5 relative; with
   `toxe` to the first power it would change it by a factor of thousands.
+- **`k1` and `k2` of the body effect, `Vbc`, `dlc` and temperature.** The
+  first term of (2.5.5) is `k1ox √(Φs − Vbseff) − k1 √Φs`, so `toxm`
+  shifts `Vth` at zero bias; `Vbc` is `-30 V` for `k2 ≥ 0` and is
+  limited to `-3 … -30 V` otherwise; `dvt1w` multiplies `Weff · Leff`;
+  the DC length and width reductions are `lint` and `wint`, not `dlc` and
+  `dwc`; the temperature enters as `(kt1 + kt1l/Leff + kt2 Vbseff)(T/Tnom − 1)`
+  with `Φs` taken at `tnom`; the stress shift applies only when the
+  instance gives `sa` and `sb`; and a reversed `Vds` interchanges drain and
+  source. The oracle's `@m[vth]` is a magnitude for a p-channel card.
 - **`toxm` is `toxe` when the card omits it**, although `showmod` prints
   `toxm 3e-09` beside a `toxe` of `4e-09`: a card with `k1 = 0.275`
   shows the body effect of `k1 = 0.275`, not of `0.275 · 4/3`.
