@@ -545,8 +545,8 @@ impl Params {
             Polarity::Pmos => {
                 self.vth0 = -0.7;
                 self.u0 = 0.025;
-                self.vsat = 1.0e5;
-                self.uc = -5.6e-11;
+                self.vsat = 8.0e4;
+                self.uc = -4.65e-11;
             }
         }
     }
@@ -655,7 +655,9 @@ mod tests {
         let p = Params::with_polarity(Polarity::Pmos);
         assert_eq!(n.vth0, 0.7);
         assert_eq!(p.vth0, -0.7);
-        assert_eq!(p.vsat, 1.0e5);
-        assert_eq!(n.vsat, 8.0e4);
+        assert_eq!(p.u0, 0.025);
+        // The oracle gives both polarities the same `vsat` and `uc` (#179 review).
+        assert_eq!((p.vsat, p.uc), (8.0e4, -4.65e-11));
+        assert_eq!((n.vsat, n.uc), (8.0e4, -4.65e-11));
     }
 }

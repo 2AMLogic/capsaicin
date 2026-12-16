@@ -287,17 +287,17 @@ the increment implements; each line is held to the oracle by
 | Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shift (`kvth0`, `stk2`, `steta0`, with `sa`, `sb` given), `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0` or `dvt0w`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
 | Poly-gate depletion (`ngate`, `toxp`) | 1.2 | no: refused (`ngate` above `1e18`) | — |
 | Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl` | 3.1, 3.2 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length) |
-| Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox` |
+| Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
 | Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
 | Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
 | Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0 only | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases |
-| `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds` | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity |
+| `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.4.5, 5.6.2): `rdsw`, `prwg`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s` |
 | Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
-| Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, p-channel current, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
+| Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
@@ -305,26 +305,43 @@ the increment implements; each line is held to the oracle by
 
 `Dc::evaluate` exposes the threshold, gate overdrive, `Vdsat`, `Vdseff`,
 channel current `id`, substrate current `isub`, and `gm`, `gds` and
-`gmb`. The conductances are central differences of the channel current
-in the applied voltages relative to the external source, taken with a
-10 µV step and, where that disagrees with a 10 nV step beyond the
-roundoff of the current (the pole of `1 + prwg Vgsteff` and the
-source/drain swap at zero drain bias, held by `derivative_branches.sp`),
-with the 10 nV step; a stencil that still straddles a jump returns
-`Unsupported`. A negative `rdsw` is refused. A reversed
-`Vds` makes the external drain the operating source and reverses the sign
-of `id`. The oracle reports `@m[id]` as positive in both directions
-and expresses the derivatives relative to the operating source. The
-oracle test passes the applied voltages to the public API and converts
-the results by the chain rule for comparison.
+`gmb`, for a card of either polarity. The conductances are central
+differences of the channel current in the applied voltages relative to
+the external source, taken with a 10 µV step and, where that disagrees
+with a 10 nV step beyond the roundoff of the current (the pole of
+`1 + prwg Vgsteff` and the source/drain swap at zero drain bias, held by
+`derivative_branches.sp`), with the 10 nV step; a stencil that still
+straddles a jump returns `Unsupported`. A negative `rdsw` is refused.
 
-Impact ionisation gives a positive `isub` in both directions, representing
-hole current out of the bulk terminal. Its electrons reach the operating
-drain. The external drain current is `id + isub` in forward operation
-and `id` in reverse operation. Parallel multiplicity `m` scales both
-currents and the conductances. The p-channel threshold is a magnitude as
-the oracle prints it. Current conservation in the full terminal stamp is
-tracked in #123.
+**Sign convention.** `id` is the channel current into the external drain
+terminal: positive in the forward operation of an n-channel card, with
+the drain above the source, negative in that of a p-channel card, with
+the drain below the source, and the reverse of each when the device
+conducts in reverse, which makes the external drain the operating
+source. `gm`, `gds` and `gmb` are the derivatives of that current in the
+applied `vgs`, `vds` and `vbs`; in forward operation they are those of
+the equivalent n-channel device for either polarity. A p-channel card is
+evaluated as the n-channel device with `vds`, `vgs`, `vbs` and `vth0`
+negated; every other card value is used as given, `vfb` included. The
+oracle reports `@m[vth]` as a magnitude, `@m[id]` as positive in both
+directions and for either polarity, and the derivatives relative to the
+operating source. With `t = +1` for an n-channel card and `−1` for a
+p-channel card, the oracle test passes the applied voltages to the
+public API and converts the results for comparison:
+
+| Operation | `@m[id]` | `@m[gm]` | `@m[gds]` | `@m[gmbs]` |
+|---|---|---|---|---|
+| forward, `t · vds ≥ 0` | `t · id` | `gm` | `gds` | `gmb` |
+| reverse, `t · vds < 0` | `−t · id` | `−gm` | `gds + gm + gmb` | `−gmb` |
+
+Impact ionisation gives a positive `isub` in both directions and for
+either polarity: hole current out of the bulk of an n-channel card and
+electron current into the bulk of a p-channel card. The carriers of the
+channel type reach the operating drain, so the current into the external
+drain is `id + isub` for an n-channel card and `id − isub` for a
+p-channel card in forward operation, and `id` in reverse operation.
+Parallel multiplicity `m` scales both currents and the conductances.
+Current conservation in the full terminal stamp is tracked in #123.
 
 ### What the oracle settled for the drain current (ngspice-47, 2026-12-16)
 
@@ -491,6 +508,26 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   above. The implementation evaluates `Ids0 / Vdseff` as a conductance,
   which keeps the current zero and the drain conductance finite at
   `Vds = 0`.
+- **The p-channel card (2026-12-16).** A `pmos` card with `vth0 = -0.3`
+  at `Vgs = -1.5 V`, `Vds = -0.5 V` prints the same fifteen digits for
+  `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs` as
+  the `nmos` card with `vth0 = 0.3` at `+1.5 V` and `+0.5 V`, and the
+  same with the body at `+1.5 V` against `-1.5 V`. `vth` is a magnitude,
+  `id` and `isub` are positive, and the conductances are those of the
+  equivalent n-channel device. In reverse operation, with the drain
+  above the source, the oracle reports the same magnitudes relative to
+  the operating source as for an n-channel card in reverse; with the
+  body at the external source it gives `gmbs = -1.04276e-4 S` at
+  `Vds = 1 V`, `Vgs = -0.5 V` (`m6`). The impact-ionisation `isub` is
+  positive in either direction and polarity. `p_channel_terms.sp` holds
+  all of this at `2e-4` on 148 observables, and its `nmos` mirror, with
+  every source negated, passes against the same values.
+- **`vfb` given with `vth0`.** The card's `vfb` enters the charge
+  thickness (3.1.3 to 3.1.5) as given, for either polarity: a `pmos`
+  card with `vfb = -0.9` prints `id = 1.515902e-3 A`, the same as the
+  `nmos` card with `vfb = -0.9`, while `vfb = 0.9`, `0` and `-0.3` on
+  either card all print `1.486404e-3 A`, the current at the clamp of
+  `vth0 - vfb - Φs` at zero (`m30` to `m32`).
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 
@@ -782,12 +819,21 @@ parameters the cards use can reach.
 3. **A card without `version`.** The oracle runs BSIM4.8.3 for it. The
    single-device oracle harness should refuse such a card rather than compare
    against a model this epic does not build.
-5. **The p-channel sign convention.** With `vth0 = -0.3` on a `pmos` card
-   the oracle prints `vth = -0.3`, `vgsteff = 1.8` and a positive `id`
-   at `Vgs = +1.5 V`, `Vds = +0.5 V`, and nothing at `Vgs = -1.5 V`: the
-   p-channel card is not evaluated with its voltages negated and
-   `vth0` as given. How a p-channel device is biased for the oracle is
-   not settled; the p-channel current is refused until it is.
+5. **The p-channel sign convention.** Resolved by the p-channel
+   increment of #120; the observation that raised it does not reproduce.
+   With `vth0 = -0.3` on a `pmos` card the oracle prints `vth = 0.3 V`
+   and `id = 1.508605e-3 A` at `Vgs = -1.5 V`, `Vds = -0.5 V`, the
+   digits of the `nmos` card with `vth0 = 0.3` at `+1.5 V` and `+0.5 V`.
+   At `Vgs = +1.5 V`, `Vds = +0.5 V` it prints `vth = 0.2071 V`,
+   `vgsteff = 2.3e-18 V` and `id = 1.6e-22 A`: the external drain is
+   there the operating source, its `0.5 V` forward-biases the body of
+   the equivalent n-channel device, and the gate sits `1 V` below that
+   source. The p-channel card is the n-channel device with its voltages
+   negated and `vth0` negated (`-0.3` on the card is `0.3` on the
+   equivalent device); every other card value, `vfb` included, is used as
+   given. A card that omits `vsat` or `uc` takes the oracle's default for
+   either polarity, `8e4 m/s` and `-4.65e-11` (`p_channel_defaults.sp`). "The DC core: feature set and status" above has the
+   convention and `p_channel_terms.sp` holds it.
 6. **The resistance scale `1 / 0.9975132`.** Resolved by the review of
    #177: it is the smooth floor of the gate factor at `prwg = 0`, `(1 +
    sqrt(1.01)) / 2`, and belongs to `Rds` (5.3.1).
