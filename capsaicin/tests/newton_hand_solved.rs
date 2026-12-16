@@ -14,7 +14,9 @@ use capsaicin::newton::{
 };
 
 mod common;
-use common::{fet_bound, Diode, InverterHalf, Polynomial, SquareLawFet, KELVIN};
+use common::{
+    fet_bound, Diode, InverterHalf, Polynomial, SquareLawFet, SquareLawFetWithBulk, KELVIN,
+};
 
 /// Tolerances tight enough that the accepted iterate is at the root to
 /// round-off, so a voltage can be compared with its closed form. The
@@ -479,6 +481,255 @@ fn fet_limiting_bounds_the_expansion_point() {
         (9.0 - 41f64.sqrt()) / 2.0,
         1e-12,
         "v(out)",
+    );
+}
+
+/// A square-law FET of 1e-3 A/V^2 and 1 V threshold with its bulk, both
+/// junctions of 1e-14 A and `n` = 1: drain at `d` through 1 kOhm to 5 V,
+/// gate at 3 V, source grounded, bulk at `b` through 1 kOhm to 5 V.
+fn bulk_fet_circuit() -> Assembly {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "dd", "0", 5.0)
+        .voltage_source("v2", "gate", "0", 3.0)
+        .resistor("r1", "dd", "b", 1e3)
+        .resistor("r2", "dd", "d", 1e3)
+        .nonlinear("m1", ["d", "gate", "0", "b"]);
+    circuit.assemble().unwrap()
+}
+
+fn bulk_fet(limiting: bool, source_first: bool) -> SquareLawFetWithBulk {
+    let block = SquareLawFetWithBulk::new(
+        vec![1e-3],
+        vec![1.0],
+        vec![1e-14],
+        vec![1e-14],
+        vec![1.0],
+        KELVIN,
+        limiting,
+    );
+    if source_first {
+        block.source_first()
+    } else {
+        block
+    }
+}
+
+/// The bulk and the drain of the FET-with-bulk circuit whose source
+/// junction is of `saturation`, worked out from the lone diode's root.
+/// The drain sits at 3 V, so the drain junction is 2.3 V reverse: its gmin
+/// brings 2.3 pA into the bulk, with its `-I_s`. The source junction's
+/// slope there is `i / v_t`, 167 mS, with the resistor's 1 mS: the bulk
+/// rises by that current over that slope, and the drain sits 1 kOhm times
+/// it below 3 V.
+fn bulk_fet_point(saturation: f64, drain_saturation: f64) -> (f64, f64) {
+    let lone = diode_voltage(saturation, 1.0, 5.0, 1e3);
+    let from_drain = 1e-12 * (3.0 - lone) + drain_saturation;
+    let slope = ((5.0 - lone) / 1e3) / thermal_voltage(KELVIN) + 1e-3;
+    (lone + from_drain / slope, 3.0 - 1e3 * from_drain)
+}
+
+#[test]
+fn junctions_on_one_terminal_are_limited_together() {
+    let assembly = bulk_fet_circuit();
+    let block = bulk_fet(true, false);
+    let mut op = OperatingPoint::new(&assembly, &exact());
+    place(&mut op, &assembly, "m1", &block);
+    let converged = op.solve().unwrap();
+    assert_eq!(converged.path, Path::Direct);
+
+    // The drain takes the channel's 2 mA in saturation, and the bulk its
+    // junction's 4.3 mA: by any estimate of a silicon junction.
+    let (b, d) = bulk_fet_point(1e-14, 1e-14);
+    near(op.node_voltage("b").unwrap(), b, 1e-13, "v(b)");
+    near(op.node_voltage("d").unwrap(), d, 1e-13, "v(d)");
+    near(
+        op.branch_current("v1").unwrap(),
+        -((5.0 - b) / 1e3 + (5.0 - d) / 1e3),
+        1e-15,
+        "i(v1)",
+    );
+    assert_eq!(op.branch_current("v2"), Some(0.0));
+
+    // From zero the channel is off: the initial guess has the gate at
+    // zero too. The first linearisation proposes the supply at the drain
+    // and at the bulk, and the drain-source limiter caps its first step
+    // at 2 V. Each junction then asks for the bulk from its own
+    // logarithmic step: the source one v_t ln(1 + 5 / v_t) = 0.136 V, the
+    // drain one 2 + v_t ln(1 + 3 / v_t) = 2.13 V. The lower request is the
+    // expansion point, and the drain junction is expanded 1.86 V reverse.
+    let vt = thermal_voltage(KELVIN);
+    let step = vt * (1.0 + 5.0 / vt).ln();
+    let evaluated = block.evaluated.borrow();
+    assert_eq!(evaluated[0], (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(evaluated[1].1, 2.0);
+    near(
+        evaluated[1].3,
+        step,
+        1e-8,
+        "v_bs at the second expansion point",
+    );
+    near(
+        evaluated[1].2,
+        step - 2.0,
+        1e-8,
+        "v_bd at the second expansion point",
+    );
+    // No expansion point puts either junction far forward.
+    assert!(
+        evaluated.iter().all(|e| e.2 < 1.0 && e.3 < 1.0),
+        "{evaluated:?}"
+    );
+    assert!(evaluated.len() <= 40, "{} evaluations", evaluated.len());
+    drop(evaluated);
+
+    // Listed the other way round, the two junctions are still limited
+    // together: every expansion point is the same.
+    let reversed = bulk_fet(true, true);
+    let mut op = OperatingPoint::new(&assembly, &exact());
+    place(&mut op, &assembly, "m1", &reversed);
+    assert_eq!(op.solve().unwrap().path, Path::Direct);
+    assert_eq!(*block.evaluated.borrow(), *reversed.evaluated.borrow());
+    near(op.node_voltage("b").unwrap(), b, 1e-13, "v(b)");
+    near(op.node_voltage("d").unwrap(), d, 1e-13, "v(d)");
+}
+
+#[test]
+fn the_bulk_junctions_need_limiting() {
+    let assembly = bulk_fet_circuit();
+
+    // Unlimited: the second expansion point is the supply, and from there
+    // the direct iteration walks down by about a thermal voltage a step.
+    let unlimited = bulk_fet(false, false);
+    let mut op = OperatingPoint::new(&assembly, &exact());
+    place(&mut op, &assembly, "m1", &unlimited);
+    assert_eq!(op.iterate(1e-12, 1.0).unwrap_err(), Reason::IterationLimit);
+    let evaluated = unlimited.evaluated.borrow();
+    assert_eq!(evaluated[0], (0.0, 0.0, 0.0, 0.0));
+    assert!(evaluated[1].3 >= 4.9, "{evaluated:?}");
+    drop(evaluated);
+    // At 1e-2 S the first step lands below the critical voltage.
+    assert_eq!(op.solve().unwrap().path, Path::GminStepping);
+}
+
+#[test]
+fn a_block_of_fets_with_bulks_holds_a_limit_per_junction_per_instance() {
+    // Two of the FETs above on one supply and gate, each with its own
+    // drain resistor and bulk resistor: m1's junctions of 1e-14 A, m2's of
+    // 1e-13 A to the source and 1e-15 A to the drain.
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "dd", "0", 5.0)
+        .voltage_source("v2", "gate", "0", 3.0)
+        .resistor("r1", "dd", "b1", 1e3)
+        .resistor("r2", "dd", "d1", 1e3)
+        .resistor("r3", "dd", "b2", 1e3)
+        .resistor("r4", "dd", "d2", 1e3)
+        .nonlinear("m1", ["d1", "gate", "0", "b1"])
+        .nonlinear("m2", ["d2", "gate", "0", "b2"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = SquareLawFetWithBulk::new(
+        vec![1e-3, 1e-3],
+        vec![1.0, 1.0],
+        vec![1e-14, 1e-15],
+        vec![1e-14, 1e-13],
+        vec![1.0, 1.0],
+        KELVIN,
+        true,
+    );
+    let mut op = OperatingPoint::new(&assembly, &exact());
+    let instances: Vec<usize> = ["m1", "m2"]
+        .iter()
+        .map(|name| assembly.nonlinear.find(name).unwrap())
+        .collect();
+    op.block(&block, &instances).unwrap();
+    assert_eq!(op.solve().unwrap().path, Path::Direct);
+
+    for (bulk, drain, saturation, drain_saturation) in
+        [("b1", "d1", 1e-14, 1e-14), ("b2", "d2", 1e-13, 1e-15)]
+    {
+        let (b, d) = bulk_fet_point(saturation, drain_saturation);
+        near(op.node_voltage(bulk).unwrap(), b, 1e-13, bulk);
+        near(op.node_voltage(drain).unwrap(), d, 1e-13, drain);
+    }
+    // Two lanes per evaluation, and neither junction of either lane is
+    // ever expanded far forward.
+    let evaluated = block.evaluated.borrow();
+    assert_eq!(evaluated.len() % 2, 0);
+    assert!(
+        evaluated.iter().all(|e| e.2 < 1.0 && e.3 < 1.0),
+        "{evaluated:?}"
+    );
+}
+
+#[test]
+fn junctions_on_one_terminal_are_limited_together_only_when_listed_together() {
+    use capsaicin::newton::{Limiter, Linearized};
+
+    struct Stray {
+        limiters: Vec<Limiter>,
+    }
+
+    impl Block for Stray {
+        fn terminals(&self) -> usize {
+            4
+        }
+
+        fn limiters(&self) -> &[Limiter] {
+            &self.limiters
+        }
+
+        fn evaluate(&self, _v: &[f64], _gmin: f64, _out: &mut Linearized) {}
+    }
+
+    let vt = [0.026];
+    let vcrit = [0.73];
+    let fet_gs = || Limiter::fet(1, 2, vec![1.0]);
+    let fet_ds = || Limiter::fet(0, 2, vec![0.0]);
+    let on_drain = || Limiter::junction(3, 0, vt.to_vec(), vcrit.to_vec());
+    let on_source = || Limiter::junction(3, 2, vt.to_vec(), vcrit.to_vec());
+    let mut circuit = Circuit::new();
+    circuit.nonlinear("n1", ["d", "g", "s", "b"]);
+    let assembly = circuit.assemble().unwrap();
+    let register = |limiters: Vec<Limiter>| {
+        let stray = Stray { limiters };
+        let mut op = OperatingPoint::new(&assembly, &Options::default());
+        op.block(&stray, &[0]).map(|()| "registered")
+    };
+
+    // A FET's control voltages first, then any number of junctions on one
+    // terminal: registered, whichever junction comes first.
+    for limiters in [
+        vec![fet_gs(), fet_ds(), on_drain(), on_source()],
+        vec![fet_gs(), fet_ds(), on_source(), on_drain()],
+        vec![fet_gs(), fet_ds(), on_source(), on_drain(), on_drain()],
+    ] {
+        assert_eq!(register(limiters), Ok("registered"));
+    }
+    // A limiter between the two junctions reads a bulk the second one has
+    // not limited yet, or moves a terminal the first one reads.
+    assert_eq!(
+        register(vec![on_drain(), fet_ds(), on_source()]),
+        Err(SetupError::LimiterOrder {
+            limiter: 1,
+            earlier: 0
+        })
+    );
+    assert_eq!(
+        register(vec![fet_gs(), on_drain(), on_source(), fet_ds()]),
+        Err(SetupError::LimiterOrder {
+            limiter: 3,
+            earlier: 1
+        })
+    );
+    // Two FET voltages on one terminal are not limited together: the bound
+    // is two-sided and the lower request would not satisfy both.
+    assert_eq!(
+        register(vec![fet_gs(), Limiter::fet(1, 0, vec![1.0])]),
+        Err(SetupError::LimiterOrder {
+            limiter: 1,
+            earlier: 0
+        })
     );
 }
 
