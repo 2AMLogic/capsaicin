@@ -30,7 +30,7 @@ fn exact() -> Options {
 }
 
 /// The real root of `v^3 + p v + q = 0` when it is the only real one.
-fn cardano(p: f64, q: f64) -> f64 {
+fn cubic_root(p: f64, q: f64) -> f64 {
     let discriminant = (q / 2.0).powi(2) + (p / 3.0).powi(3);
     (-q / 2.0 + discriminant.sqrt()).cbrt() + (-q / 2.0 - discriminant.sqrt()).cbrt()
 }
@@ -87,7 +87,7 @@ fn a_cubic_resistor_matches_its_closed_form() {
     let converged = op.solve().unwrap();
 
     // (5 - v) / 1k = 1e-3 v + 1e-4 v^3 is v^3 + 20 v - 50 = 0.
-    let root = cardano(20.0, -50.0);
+    let root = cubic_root(20.0, -50.0);
     assert_eq!(converged.path, Path::Direct);
     near(op.node_voltage("a").unwrap(), root, 1e-12, "v(a)");
     near(
@@ -392,7 +392,7 @@ fn a_newton_cycle_is_broken_by_source_stepping() {
     // branch and follows it to full scale.
     let converged = op.source_stepping().unwrap();
     assert_eq!(converged.path, Path::SourceStepping);
-    let root = cardano(-2.0, 2.0);
+    let root = cubic_root(-2.0, 2.0);
     assert!(root < -1.7 && root > -1.8, "{root}");
     near(op.node_voltage("a").unwrap(), root, 1e-9, "v(a)");
 
@@ -617,7 +617,7 @@ fn the_direct_path_is_the_first_tried() {
     assert_eq!(converged.path, Path::Direct);
     assert_eq!(converged.steps, 0);
     assert_eq!(converged.iterations, 4);
-    let root = cardano(20.0, -50.0);
+    let root = cubic_root(20.0, -50.0);
     near(op.node_voltage("a").unwrap(), root, 1e-6, "v(a)");
 }
 
@@ -709,7 +709,7 @@ fn a_solver_of_the_callers_choice_solves_once_per_iteration() {
     assert_eq!(converged.iterations, solves.get());
     near(
         op.node_voltage("a").unwrap(),
-        cardano(20.0, -50.0),
+        cubic_root(20.0, -50.0),
         1e-12,
         "v(a)",
     );
