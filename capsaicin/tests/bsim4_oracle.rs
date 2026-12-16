@@ -636,6 +636,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "vsat_at.sp",
         "u0_0.sp",
         "u0_scaled.sp",
+        "u0_pocket.sp",
         "ndep_0.sp",
         "nsd_0.sp",
         "epsrox_0.sp",

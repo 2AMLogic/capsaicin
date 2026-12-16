@@ -11,8 +11,9 @@
 //! bsim4_oracle.rs` holds each to the oracle on the decks of
 //! `capsaicin/tests/bsim4_decks/`; `docs/bsim4.md` records what is covered
 //! and where the oracle differs from the page. Features that the oracle
-//! decks do not yet reach return [`Unsupported`], as does a degenerate
-//! card value the oracle refuses or cannot solve, naming the parameter.
+//! decks do not yet reach return [`Unsupported`]. For each card in
+//! `bsim4_decks/aborted/`, both current entry points name the parameter
+//! that prevents evaluation.
 //! Charge and the remaining output-conductance terms follow under #120
 //! and #121.
 //!

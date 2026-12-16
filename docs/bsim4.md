@@ -299,7 +299,7 @@ the increment implements; each line is held to the oracle by
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
 | Deferred current features: an SCBE term above `1e-6`, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), `rsh` with diffusion squares, velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), nonzero `mobmod` or `rdsmod`, and the geometry terms of `ud`, `ud1`, `prt` and `tvoff` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
-| Degenerate card values: an effective `xj`, `toxp`, `toxe`, `epsrox`, `vsat` or `u0` outside the positive finite range, the last two after the temperature mapping; `ndep` and `nsd` likewise | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` that names the parameter; `Dc::vth` refuses `toxe`, `epsrox`, `ndep` and `nsd`, which enter the threshold, and keeps the threshold for the other four | The `aborted/` decks (below): one degenerate value on the `base` card of `current_terms.sp`, each with the diagnostic ngspice-47 printed as it aborted the operating point. Unit tests check the error and its parameter name on every row |
+| Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep` and `nsd` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below) | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C |
@@ -319,9 +319,8 @@ are taken with a 10 µV step and, where that disagrees
 with a 10 nV step beyond the roundoff of the current (the pole of
 `1 + prwg Vgsteff` and the source/drain swap at zero drain bias, held by
 `derivative_branches.sp`), with the 10 nV step; a stencil that still
-straddles a jump returns `Unsupported`. A negative `rdsw` is refused, and
-so is a card whose `xj`, `toxp`, `toxe`, `epsrox`, `vsat` or `u0` leaves the
-range of positive finite values (below).
+straddles a jump returns `Unsupported`. The core also refuses a negative
+`rdsw` and the degenerate card values measured below.
 The stress effect of chapter 13 is on when the instance gives `sa` and
 `sb` (and `sd` with several fingers); it moves `vth0` by (13.1.6) with the
 sign of the card's own `vth0` and scales the saturation velocity by
@@ -634,11 +633,11 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `nmos` card with `vfb = -0.9`, while `vfb = 0.9`, `0` and `-0.3` on
   either card all print `1.486404e-3 A`, the current at the clamp of
   `vth0 - vfb - Φs` at zero (`m30` to `m32`).
-- **Degenerate card values (2026-12-16, review of #177).** The `base` card
-  with `pclm = 0.5` and `paramchk = 0`, one 10 µm × 1 µm device at
-  (2, 1.5, 0) V and 27 °C, one parameter replaced at a time and each
-  variant in its own operating-point deck, because one such card aborts
-  the operating point of the whole circuit. The committed decks are
+- **Degenerate card values (2026-12-16, review of #177).** Each row below
+  changes one parameter of the `base` card with `pclm = 0.5` and
+  `paramchk = 0`, on a 10 µm × 1 µm device at (2, 1.5, 0) V and 27 °C.
+  Each abort needs its own deck because it stops the operating point of
+  the whole circuit. The committed abort decks are in
   `tests/bsim4_decks/aborted/`: each names the parameter in a `* refuse:`
   comment and carries the diagnostic the oracle printed in a `.abort`
   file (`aborted/update_abort.sh`).
@@ -681,6 +680,22 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   threshold; `xj`, `toxp`, `vsat` and `u0` do not, and it returns the
   control's threshold for them, as it does for the deferred current
   features.
+
+  The pocket-implant factor `1 − up × exp(−Leff / lp)` reverses the sign
+  of the low-field mobility at `up = 4`, `lp = 1 µm` and `Leff = 1 µm`.
+  With `u0 = −0.04`, ngspice-47 solves at `id = 1.033076768 mA`. Both
+  current entry points match it at the deck's `2e-4` relative tolerance
+  (`current_terms.sp`, device `m9`). With `u0 = 0.04`, the oracle reports
+  an effective mobility of `−0.0188607` and aborts. Both entry points
+  return `Unsupported` naming `u0` (`aborted/u0_pocket.sp`).
+
+  On the same base card with `epsrox = −1`, `u0 = 0.04` and `up = 0`,
+  ngspice-47 solves at `id = −5.991137827e-4 A`. The DC core requires
+  positive gate permittivity and returns `Unsupported` naming `epsrox`.
+  With positive infinity passed through `Params::set` for any one of
+  `xj`, `vsat`, `u0`, `ndep` or `nsd`, geometry scaling returns
+  `Unsupported("a geometry-scaled parameter outside the finite range")`
+  before the parameter-specific checks.
 
 ### What the oracle settled for the stress effect (ngspice-47, 2026-12-16)
 

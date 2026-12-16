@@ -230,9 +230,8 @@ impl Dc {
         if !p.toxe_given && (p.toxp_given || p.dtox != 0.0) {
             return Err(Unsupported("a card that gives toxp or dtox but omits toxe"));
         }
-        // The oxide thickness and the gate permittivity enter the
-        // threshold through `lt0` (2.4.10); a card at or below zero in
-        // either is refused by the oracle or gives it no operating point.
+        // The threshold length lt0 (2.4.10) requires positive oxide
+        // thickness and gate permittivity in the supported model.
         if !p.toxe.is_finite() || p.toxe <= 0.0 {
             return Err(Unsupported(
                 "electrical oxide thickness toxe outside the positive finite range",
@@ -292,12 +291,8 @@ impl Dc {
     /// What the current, beyond the threshold, is not held to the oracle for.
     fn check_current(&self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &self.params;
-        // A degenerate value leaves an equation of the current without a
-        // meaning: `litl` and `r` take `xj`, `Coxeff` takes `toxp`, and
-        // `Esat` and `ueff` take the saturation velocity and the mobility
-        // after the temperature mapping. The oracle refuses the card, or
-        // its operating point fails; before these checks `xj = 0` and
-        // `toxp = 0` returned a NaN current.
+        // `litl` and `r` use xj, Coxeff uses toxp, and Esat uses the
+        // saturation velocity at the evaluation temperature.
         if !p.xj.is_finite() || p.xj <= 0.0 {
             return Err(Unsupported(
                 "effective junction depth xj outside the positive finite range",
@@ -314,12 +309,6 @@ impl Dc {
         if !vsat.is_finite() || vsat <= 0.0 {
             return Err(Unsupported(
                 "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
-            ));
-        }
-        let u0 = s_temp_u0(p, ratio);
-        if !u0.is_finite() || u0 <= 0.0 {
-            return Err(Unsupported(
-                "low-field mobility u0 at the temperature of evaluation outside the positive finite range",
             ));
         }
         if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
@@ -817,10 +806,11 @@ impl Dc {
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
     /// `rdswmin = prwb = a1 = 0`, a positive `a2` and positive `pclm`.
-    /// Effective channel dimensions and junction width must be positive,
-    /// and so must `xj`, `toxp`, `toxe` and `epsrox`, and `vsat` and `u0`
-    /// after the temperature mapping: the oracle refuses such a card or
-    /// cannot solve it, and the refusal names the parameter.
+    /// The model requires positive effective dimensions, junction depth,
+    /// oxide thicknesses and gate permittivity. Saturation velocity must
+    /// be positive at the operating temperature, as must low-field mobility
+    /// after the pocket-implant and temperature adjustments. `docs/bsim4.md`
+    /// lists the measured cards and their diagnostics.
     /// Active SCBE and DITS return [`Unsupported`], as do other deferred
     /// features.
     pub fn evaluate(
@@ -959,6 +949,14 @@ impl Dc {
         let b = self.body(&s, vbs);
         let vt = self.vt();
         let ratio = self.temp_k / (p.tnom + KELVIN);
+        // Low-field mobility including temperature (12.2.1) and the
+        // length-dependent pocket-implant factor (5.2.7).
+        let u0 = p.u0 * ratio.powf(p.ute) * (1.0 - p.up * (-s.leff / p.lp).exp());
+        if !u0.is_finite() || u0 <= 0.0 {
+            return Err(Unsupported(
+                "low-field mobility u0 at the temperature of evaluation outside the positive finite range",
+            ));
+        }
         let phis_m_vbs = s.phis - b.vbs_eff;
 
         // (12.2.1) to (12.2.5), (12.3.1): the temperature mapping.
@@ -1030,7 +1028,7 @@ impl Dc {
             (0.6 + degradation) / (7.0 + 10.0 * degradation)
         };
         // The stress effect leaves the mobility unchanged in the oracle.
-        let ueff = s_temp_u0(p, ratio) * (1.0 - p.up * (-s.leff / p.lp).exp()) / denominator;
+        let ueff = u0 / denominator;
         let esat = 2.0 * vsat / ueff;
         let esatl = esat * s.leff;
 
@@ -1245,11 +1243,6 @@ struct Core {
     isub: f64,
     leff: f64,
     weff: f64,
-}
-
-/// `u0(T)` of (12.2.1).
-fn s_temp_u0(p: &Params, ratio: f64) -> f64 {
-    p.u0 * ratio.powf(p.ute)
 }
 
 /// `ln(1 + exp(x))`, without overflow.
