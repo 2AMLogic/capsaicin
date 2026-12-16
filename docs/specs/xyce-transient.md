@@ -3,7 +3,7 @@
 ```
 Source:    Xyce, https://github.com/Xyce/Xyce
 Revision:  master at 69b987840a143cf20162421e5011db7a9580c437 (2026-12-07)
-Licence:   GPL-3.0
+Licence:   GPL (see the Xyce row in ../sources.md for the version)
 Read on:   2026-12-16
 Scope:     Transient analysis time integration: DAE form, methods and orders, LTE estimate and norm, step and order control, rejection, breakpoints, start-up, output interpolation, options and defaults
 ```
