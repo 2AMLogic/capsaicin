@@ -5,6 +5,13 @@
 # cannot: the libFuzzer targets under nightly, each for a bounded time, and
 # the probe decks re-run against a live ngspice so the committed expected
 # values are checked against the oracle rather than only against this crate.
+#
+# The oracle is the pinned build, tools/oracle/ngspice (tools/oracle/README.md),
+# restored from the cache oracle.yml fills, so the values are checked against
+# the build the pin names and the build is not paid again per pull request.
+# No ngspice version and no system package is written here.
+#
+# capsaicin/tests/ci_workflow.rs holds this job to that contract.
 
 name: Netlist fuzz and oracle
 
@@ -53,9 +60,26 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install the toolchain named by rust-toolchain.toml
         run: rustup toolchain install
-      - name: Install ngspice
-        run: sudo apt-get update && sudo apt-get install -y ngspice
+      - name: Install build prerequisites the runner image lacks
+        # The ubuntu-24.04 images ship bison and flex; this runs only if one
+        # of them is ever dropped.
+        run: |
+          if ! command -v bison >/dev/null || ! command -v flex >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq bison flex
+          fi
+      - name: Restore the cached oracle
+        # The same path and key as oracle.yml, so this job reuses the oracle
+        # that job built; on a miss it builds once here.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/capsaicin/oracle
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}
+      - name: Provide the pinned oracle
+        # Builds on a cache miss and fails unless the binary reports the
+        # pinned version, so no version is asserted here.
+        run: tools/oracle/ngspice --version
       - name: Re-derive the expected values and compare
         run: cargo test -p capsaicin-netlist --test probes -- --ignored
         env:
-          CAPSAICIN_NGSPICE: ngspice
+          CAPSAICIN_NGSPICE: ${{ github.workspace }}/tools/oracle/ngspice
