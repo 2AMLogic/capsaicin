@@ -109,6 +109,7 @@ fn record_names_the_reproducing_command_with_its_environment() {
     environment.command = command(
         "capsaicin-criterion",
         "solver",
+        None,
         Some(std::ffi::OsStr::new("-C target-cpu=native")),
         &words(&["--sample-size", "10"]),
     );
@@ -259,6 +260,7 @@ fn the_reproducing_command_replays_with_its_values_intact() {
     let command = command(
         "bench-consumer",
         "solver",
+        Some("dev"),
         Some(std::ffi::OsStr::new("-C target-cpu=native")),
         &words(&[
             "--sample-size",
@@ -274,6 +276,8 @@ fn the_reproducing_command_replays_with_its_values_intact() {
         [
             "RUSTFLAGS=-C target-cpu=native",
             "bench",
+            "--profile",
+            "dev",
             "-p",
             "bench-consumer",
             "--bench",
@@ -291,16 +295,70 @@ fn the_reproducing_command_replays_with_its_values_intact() {
 
 #[test]
 fn the_reproducing_command_names_the_package_of_the_calling_target() {
-    let command = command("bench-consumer", "solver", None, &[]);
+    let command = command("bench-consumer", "solver", None, None, &[]);
     assert_eq!(command.line, "cargo bench -p bench-consumer --bench solver");
     assert!(command.environment.is_empty());
 }
 
 #[test]
 fn the_reproducing_command_drops_the_bench_flag_cargo_adds() {
-    let command = command("c", "b", None, &words(&["--bench", "--sample-size", "10"]));
+    let command = command(
+        "c",
+        "b",
+        None,
+        None,
+        &words(&["--bench", "--sample-size", "10"]),
+    );
     assert_eq!(
         command.line,
         "cargo bench -p c --bench b -- --sample-size 10"
     );
+}
+
+#[test]
+fn the_reproducing_command_names_a_profile_that_is_not_the_default() {
+    let command = command("c", "b", Some("dev"), None, &[]);
+    assert_eq!(command.line, "cargo bench --profile dev -p c --bench b");
+}
+
+#[test]
+fn the_profile_is_read_from_where_cargo_put_the_executable() {
+    use std::path::Path;
+    let exe = |path: &str| capsaicin_criterion::profile(Path::new(path));
+    assert_eq!(exe("/t/release/deps/placeholder-1a2b"), None);
+    assert_eq!(
+        exe("/t/debug/deps/placeholder-1a2b").as_deref(),
+        Some("dev")
+    );
+    assert_eq!(
+        exe("/t/aarch64-unknown-linux-gnu/debug/deps/placeholder-1a2b").as_deref(),
+        Some("dev")
+    );
+    assert_eq!(
+        exe("/t/x86_64-unknown-linux-gnu/release/deps/placeholder-1a2b"),
+        None
+    );
+    assert_eq!(
+        exe("/t/profiling/deps/placeholder-1a2b").as_deref(),
+        Some("profiling")
+    );
+    assert_eq!(exe("/t/debug/placeholder"), None);
+    assert_eq!(
+        exe("/t/debug/build/pkg/0a1b/out/placeholder-0a1b").as_deref(),
+        Some("dev")
+    );
+    assert_eq!(exe("/t/release/build/pkg/0a1b/out/placeholder-0a1b"), None);
+    assert_eq!(
+        exe("/t/x86_64-unknown-linux-gnu/profiling/build/pkg/0a1b/out/p-0a1b").as_deref(),
+        Some("profiling")
+    );
+}
+
+#[test]
+fn the_profile_of_this_test_executable_matches_how_it_was_built() {
+    let exe = std::env::current_exe().unwrap();
+    let profile = capsaicin_criterion::profile(&exe);
+    if cfg!(debug_assertions) {
+        assert_eq!(profile.as_deref(), Some("dev"), "{}", exe.display());
+    }
 }

@@ -87,6 +87,11 @@ pub fn probe(package: &str, bench: &str) -> Environment {
         command: command(
             package,
             bench,
+            std::env::current_exe()
+                .ok()
+                .as_deref()
+                .and_then(profile)
+                .as_deref(),
             std::env::var_os("RUSTFLAGS").as_deref(),
             &std::env::args().skip(1).collect::<Vec<_>>(),
         ),
@@ -242,20 +247,53 @@ fn enabled(feature: &str) -> bool {
     }
 }
 
+/// The cargo profile `--profile` must name to rebuild the executable `exe`,
+/// or `None` when it is the profile `cargo bench` uses unasked. Cargo keeps a
+/// target's executable in `<target>/[<triple>/]<profile directory>/deps/` or,
+/// under the build-directory layout of newer cargo, in
+/// `<profile directory>/build/<package>/<hash>/out/`. The directory is `debug`
+/// for `dev`, `release` for `release` and `bench`, and the profile's own name
+/// for any other. `release` is read as `bench` because the two share a
+/// directory; a `--profile release` run replays under `bench`, which differs
+/// only where a manifest sets `[profile.bench]` apart.
+pub fn profile(exe: &Path) -> Option<String> {
+    let layout = exe
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))?;
+    let directory = layout.parent()?.file_name()?.to_str()?;
+    match directory {
+        "release" => None,
+        "debug" => Some("dev".to_owned()),
+        other => Some(other.to_owned()),
+    }
+}
+
 /// The command that reruns the bench target `bench` of `package` as this
-/// process ran: the arguments criterion received follow a `--`, and the
-/// environment a number depends on comes first. Every value is quoted for a
-/// POSIX shell, so the line replays as it prints.
-pub fn command(package: &str, bench: &str, rustflags: Option<&OsStr>, args: &[String]) -> Command {
+/// process ran, under `profile` where it is not the default `bench` profile:
+/// the arguments criterion received follow a `--`, and the environment a
+/// number depends on comes first. Every value is quoted for a POSIX shell, so
+/// the line replays as it prints.
+pub fn command(
+    package: &str,
+    bench: &str,
+    profile: Option<&str>,
+    rustflags: Option<&OsStr>,
+    args: &[String],
+) -> Command {
     let mut environment = Vec::new();
     if let Some(flags) = rustflags {
         environment.push(format!("RUSTFLAGS={}", quoted(&flags.to_string_lossy())));
     }
-    let mut line = format!(
-        "cargo bench -p {} --bench {}",
+    let mut line = String::from("cargo bench");
+    if let Some(profile) = profile {
+        line.push_str(&format!(" --profile {}", quoted(profile)));
+    }
+    line.push_str(&format!(
+        " -p {} --bench {}",
         quoted(package),
         quoted(bench)
-    );
+    ));
     let mut args = args.iter().filter(|arg| *arg != "--bench").peekable();
     if args.peek().is_some() {
         line.push_str(" --");

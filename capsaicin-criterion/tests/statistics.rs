@@ -99,7 +99,7 @@ fn saved_reads_what_criterion_wrote_since_the_run_started() {
 
     let rows = saved(&dir, start).unwrap();
     let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-    assert_eq!(ids, ["a_first", "solver/lu/1000"]);
+    assert_eq!(ids, ["a_first", "a_first/after", "solver/lu/1000"]);
     assert!(rows.iter().all(|row| row.summary.samples == 4), "{rows:?}");
 }
 
@@ -164,4 +164,18 @@ fn a_baseline_saved_without_new_is_read_when_it_is_the_only_fresh_sample() {
     let rows = saved(&dir, start).unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].summary.max, 125.0);
+}
+
+#[test]
+fn a_benchmark_and_the_benchmarks_filed_beneath_it_each_get_a_row() {
+    // `bench_function("solver")` and `bench_with_input(BenchmarkId::new("solver", 64))`
+    // in one run: criterion writes `solver/new` and `solver/64/new`.
+    let dir = scratch("parent-and-child");
+    write(&dir.join("solver/new/sample.json"), SAMPLE);
+    write(&dir.join("solver/base/sample.json"), SAMPLE);
+    write(&dir.join("solver/64/new/sample.json"), SAMPLE);
+    write(&dir.join("solver/64/base/sample.json"), SAMPLE);
+    write(&dir.join("solver/report/index.html"), "");
+    let ids: Vec<String> = rows(&dir).into_iter().map(|row| row.id).collect();
+    assert_eq!(ids, ["solver", "solver/64"]);
 }

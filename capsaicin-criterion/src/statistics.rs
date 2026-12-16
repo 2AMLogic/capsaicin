@@ -165,7 +165,9 @@ pub fn table(rows: &[Statistic]) -> String {
 }
 
 /// Reads every benchmark directory under `directory`: one that holds a
-/// sample, filed under the path it sits at in the criterion directory.
+/// sample, filed under the path it sits at in the criterion directory. A
+/// benchmark's directory also holds the benchmarks filed beneath it (`solver`
+/// and `solver/64`), so it is read and then searched for more.
 fn walk(
     directory: &Path,
     prefix: &str,
@@ -208,9 +210,11 @@ fn walk(
                 });
             }
         }
-        return Ok(());
     }
-    for child in children {
+    for child in &children {
+        if baselines.contains(&child.as_path()) {
+            continue;
+        }
         let name = child.file_name().unwrap_or_default().to_string_lossy();
         if name == "report" {
             continue;
@@ -220,7 +224,7 @@ fn walk(
         } else {
             format!("{prefix}/{name}")
         };
-        walk(&child, &prefix, since, rows)?;
+        walk(child, &prefix, since, rows)?;
     }
     Ok(())
 }

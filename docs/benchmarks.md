@@ -94,6 +94,10 @@ cargo bench -p capsaicin-criterion --bench placeholder
 Criterion's arguments follow a `--`, and the record's `command:` line
 repeats them: `-- --sample-size 10` cuts the samples. `RUSTFLAGS` is part of
 the line when it is set, so a run built with `-C target-cpu=native` says so.
+A run under a profile other than the default `bench` carries it as
+`--profile <name>` (`--profile dev` for an unoptimized run); the harness reads
+it from where cargo put the executable, which cannot tell `--profile release`
+from `bench`.
 The reference line asks `tools/oracle/ngspice --version`, which builds the
 oracle on first use. `CRITERION_HOME` moves where criterion keeps its
 samples.
