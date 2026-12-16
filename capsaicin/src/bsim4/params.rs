@@ -192,10 +192,14 @@ macro_rules! geometry_scaled {
             /// The first unheld parameter with a nonzero term, as the card
             /// spells it.
             pub fn unheld(&self) -> Option<&'static str> {
+                self.unheld_terms().next()
+            }
+
+            pub(super) fn unheld_terms(&self) -> impl Iterator<Item = &'static str> + '_ {
                 Self::UNHELD
                     .iter()
-                    .find(|name| self.term(name).is_some_and(|t| t != [0.0; 3]))
                     .copied()
+                    .filter(|name| self.term(name).is_some_and(|t| t != [0.0; 3]))
             }
         }
 

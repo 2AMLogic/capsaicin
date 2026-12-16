@@ -2,6 +2,16 @@
 * Changing vtl leaves impact ionisation upstream of the channel current limit.
 * The two-finger device exercises bias-dependent width and a separate physical oxide.
 * The mob card isolates the UD small-signal threshold factor under body and drain bias.
+.model near_limit nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 lvtl=-19999
+.model negative_length nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 lvtl=-20001
+.model negative_width nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 wvtl=-200010
+.model negative_product nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 pvtl=-200010
+.model negative_backscatter nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 xn=0.01
+.model positive_product nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 lvtl=-20001 xn=0.01
+.model threshold_ud nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 lud=1e15
+.model threshold_ud1 nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 lud1=1e15
+.model threshold_prt nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 lprt=1
+.model threshold_tvoff nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0 ltvoff=0.01
 .model control nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 pscbe2=0
 .model slow nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=2e4 pscbe2=0
 .model fast nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxe=4e-9 u0=0.04 lpe0=0 dvt0=0 k3=0 eta0=0 ud=0 rdsw=0 vtl=4e4 pscbe2=0
@@ -64,6 +74,16 @@ m13 d13 g13 0 b13 slow w=10u l=1u
 vd13 d13 0 -2
 vg13 g13 0 -0.5
 vb13 b13 0 -2
+m14 d2 g2 0 b2 near_limit w=10u l=1u
+m15 d2 g2 0 b2 negative_length w=10u l=1u
+m16 d2 g2 0 b2 negative_width w=10u l=1u
+m17 d2 g2 0 b2 negative_product w=10u l=1u
+m18 d2 g2 0 b2 negative_backscatter w=10u l=1u
+m19 d2 g2 0 b2 positive_product w=10u l=1u
+m20 d2 g2 0 b2 threshold_ud w=10u l=1u
+m21 d2 g2 0 b2 threshold_ud1 w=10u l=1u
+m22 d2 g2 0 b2 threshold_prt w=10u l=1u
+m23 d2 g2 0 b2 threshold_tvoff w=10u l=1u
 .op
-* observe: @m1[id] @m1[gm] @m1[gds] @m1[gmbs] @m2[id] @m2[gm] @m2[gds] @m2[gmbs] @m3[id] @m3[gm] @m3[gds] @m3[gmbs] @m4[id] @m4[gm] @m4[gds] @m4[gmbs] @m5[id] @m5[gm] @m5[gds] @m5[gmbs] @m6[id] @m6[gm] @m6[gds] @m6[gmbs] @m6[isub] @m7[id] @m7[gm] @m7[gds] @m7[gmbs] @m8[id] @m8[gm] @m8[gds] @m8[gmbs] @m9[id] @m9[gm] @m9[gds] @m9[gmbs] @m10[id] @m10[gm] @m10[gds] @m10[gmbs] @m11[id] @m11[gm] @m11[gds] @m11[gmbs] @m12[id] @m12[gm] @m12[gds] @m12[gmbs] @m13[id] @m13[gm] @m13[gds] @m13[gmbs]
+* observe: @m1[id] @m1[gm] @m1[gds] @m1[gmbs] @m2[id] @m2[gm] @m2[gds] @m2[gmbs] @m3[id] @m3[gm] @m3[gds] @m3[gmbs] @m4[id] @m4[gm] @m4[gds] @m4[gmbs] @m5[id] @m5[gm] @m5[gds] @m5[gmbs] @m6[id] @m6[gm] @m6[gds] @m6[gmbs] @m6[isub] @m7[id] @m7[gm] @m7[gds] @m7[gmbs] @m8[id] @m8[gm] @m8[gds] @m8[gmbs] @m9[id] @m9[gm] @m9[gds] @m9[gmbs] @m10[id] @m10[gm] @m10[gds] @m10[gmbs] @m11[id] @m11[gm] @m11[gds] @m11[gmbs] @m12[id] @m12[gm] @m12[gds] @m12[gmbs] @m13[id] @m13[gm] @m13[gds] @m13[gmbs] @m14[id] @m14[gm] @m14[gds] @m14[gmbs] @m15[id] @m15[gm] @m15[gds] @m15[gmbs] @m16[id] @m16[gm] @m16[gds] @m16[gmbs] @m17[id] @m17[gm] @m17[gds] @m17[gmbs] @m18[id] @m18[gm] @m18[gds] @m18[gmbs] @m19[id] @m19[gm] @m19[gds] @m19[gmbs] @m20[vth] @m21[vth] @m22[vth] @m23[vth]
 .end

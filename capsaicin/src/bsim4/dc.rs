@@ -210,21 +210,17 @@ impl Dc {
                 "dsub (or drout, when dsub is omitted) at or below 0",
             ));
         }
-        if let Some(name) = p.geometry.unheld() {
-            // The oracle scales it like the others, but no deck holds it.
-            return Err(Unsupported(match name {
-                "dvt0w" => "the geometry scaling of dvt0w (ldvt0w)",
-                "dvt1w" => "the geometry scaling of dvt1w (ldvt1w)",
-                "dvt2w" => "the geometry scaling of dvt2w (ldvt2w)",
-                "dvtp1" => "the geometry scaling of dvtp1 (ldvtp1)",
-                "vbm" => "the geometry scaling of vbm (lvbm)",
-                "nsub" => "the geometry scaling of nsub (lnsub)",
-                "xt" => "the geometry scaling of xt (lxt)",
-                "ud" => "the geometry scaling of ud (lud)",
-                "ud1" => "the geometry scaling of ud1 (lud1)",
-                "prt" => "the geometry scaling of prt (lprt)",
-                _ => "the geometry scaling of tvoff (ltvoff)",
-            }));
+        if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
+            "dvt0w" => Some("the geometry scaling of dvt0w"),
+            "dvt1w" => Some("the geometry scaling of dvt1w"),
+            "dvt2w" => Some("the geometry scaling of dvt2w"),
+            "dvtp1" => Some("the geometry scaling of dvtp1"),
+            "vbm" => Some("the geometry scaling of vbm"),
+            "nsub" => Some("the geometry scaling of nsub"),
+            "xt" => Some("the geometry scaling of xt"),
+            _ => None,
+        }) {
+            return Err(Unsupported(feature));
         }
         if p.k2 < 0.0 && p.vbm != -3.0 {
             return Err(Unsupported("a negative k2 with vbm other than -3"));
@@ -253,6 +249,15 @@ impl Dc {
     /// What the current, beyond the threshold, is not held to the oracle for.
     fn check_current(&self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &self.params;
+        if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
+            "ud" => Some("the geometry scaling of ud"),
+            "ud1" => Some("the geometry scaling of ud1"),
+            "prt" => Some("the geometry scaling of prt"),
+            "tvoff" => Some("the geometry scaling of tvoff"),
+            _ => None,
+        }) {
+            return Err(Unsupported(feature));
+        }
         if p.mobmod != 0 {
             return Err(Unsupported("mobmod other than 0"));
         }
@@ -370,21 +375,23 @@ impl Dc {
         let params = self.params.scaled(leff, weffp).ok_or(Unsupported(
             "a geometry-scaled parameter outside the finite range",
         ))?;
-        // A card that enables the source-end velocity limit (base `vtl`
-        // above zero) and whose geometry terms cancel it is singular in the
-        // oracle (failed operating point, NaN conductances); only a base
-        // `vtl` of zero or an omitted one disables the model.
-        if self.params.vtl_given && self.params.vtl > 0.0 && params.vtl <= 0.0 {
-            return Err(Unsupported(
-                "a source-end velocity limit vtl that the geometry terms scale to zero or below",
-            ));
-        }
         let dc = Dc {
             params,
             polarity: self.polarity,
             temp_k: self.temp_k,
         };
         dc.check(inst)?;
+        Ok(dc)
+    }
+
+    fn for_current(&self, inst: &Instance) -> Result<Dc, Unsupported> {
+        let dc = self.for_instance(inst)?;
+        // The oracle's current limit is singular if geometry cancels an
+        // explicitly enabled vtl. An omitted or nonpositive base disables it.
+        if self.params.vtl_given && self.params.vtl > 0.0 && dc.params.vtl == 0.0 {
+            return Err(Unsupported("source-end velocity vtl scaled to zero"));
+        }
+        dc.check_current(inst)?;
         Ok(dc)
     }
 
@@ -397,6 +404,21 @@ impl Dc {
         let ndep = p.ndep * 1.0e6;
         let nsd = p.nsd * 1.0e6;
         let (leff, weffp, weffcj) = self.dimensions(inst)?;
+        if !ndep.is_finite() || ndep <= 0.0 {
+            return Err(Unsupported(
+                "effective channel doping ndep outside the positive finite range",
+            ));
+        }
+        if !nsd.is_finite() || nsd <= 0.0 {
+            return Err(Unsupported(
+                "effective source/drain doping nsd outside the positive finite range",
+            ));
+        }
+        if p.lpe0 < -leff || p.lpeb < -leff {
+            return Err(Unsupported(
+                "an effective pocket length lpe0 or lpeb below -Leff",
+            ));
+        }
 
         // (2.2.7), (2.4.2): the surface potential and the built-in voltage
         // are both nominal-temperature quantities.
@@ -405,6 +427,9 @@ impl Dc {
         let ni = intrinsic(tnom, vt_nom);
         let phis = 0.4 + vt_nom * (ndep / ni).ln() + p.phin;
         let vbi = vt_nom * (ndep * nsd / (ni * ni)).ln();
+        if !phis.is_finite() || phis <= 0.0 || !vbi.is_finite() {
+            return Err(Unsupported("invalid surface potential or built-in voltage"));
+        }
         let xdep0 = (2.0 * EPS_SI * phis / (Q * ndep)).sqrt();
         let lt0 = (EPS_SI * p.toxe * xdep0 / (p.epsrox * EPS0)).sqrt();
 
@@ -440,7 +465,7 @@ impl Dc {
         let (vds, _, vbs) = dc.equivalent_biases(vds, vgs, vbs);
         let sized = dc.size(inst)?;
         let body = dc.body(&sized, vbs);
-        Ok(dc.vth_n(&sized, &body, vds))
+        dc.vth_n(&sized, &body, vds)
     }
 
     /// The body bias seen by the model (2.5.8 to 2.5.10), the depletion
@@ -480,7 +505,7 @@ impl Dc {
 
     /// The threshold voltage of the equivalent n-channel device, (2.5.5)
     /// with the temperature term (12.1.1).
-    fn vth_n(&self, s: &Sized, b: &Body, vds: f64) -> f64 {
+    fn vth_n(&self, s: &Sized, b: &Body, vds: f64) -> Result<f64, Unsupported> {
         let p = &self.params;
         let k1ox = p.k1 * p.toxe / p.toxm();
         let k2ox = p.k2 * p.toxe / p.toxm();
@@ -524,7 +549,10 @@ impl Dc {
         // (12.1): the temperature dependence.
         vth +=
             (p.kt1 + p.kt1l / s.leff + p.kt2 * vbs_eff) * (self.temp_k / (p.tnom + KELVIN) - 1.0);
-        vth
+        if !vth.is_finite() {
+            return Err(Unsupported("a non-finite threshold voltage"));
+        }
+        Ok(vth)
     }
 
     /// The gate overdrive of (3.1.6a), `Vgs - Vth`, less the poly-gate
@@ -587,8 +615,7 @@ impl Dc {
         vgs: f64,
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
-        let dc = self.for_instance(inst)?;
-        dc.check_current(inst)?;
+        let dc = self.for_current(inst)?;
         let (d, g, b) = dc.equivalent_biases(vds, vgs, vbs);
         let core = dc.core_n(inst, d, g, b, None)?;
         let sign = dc.current_sign(vds);
@@ -646,8 +673,7 @@ impl Dc {
         vgs: f64,
         vbs: f64,
     ) -> Result<f64, Unsupported> {
-        let dc = self.for_instance(inst)?;
-        dc.check_current(inst)?;
+        let dc = self.for_current(inst)?;
         dc.signed_current(inst, vds, vgs, vbs, None)
     }
 
@@ -671,7 +697,7 @@ impl Dc {
         vgs: f64,
     ) -> Result<(f64, f64), Unsupported> {
         let p = &self.params;
-        let vth = self.vth_n(s, b, vds);
+        let vth = self.vth_n(s, b, vds)?;
         let ndep = p.ndep * 1.0e6;
         let coxe = self.coxe();
         let phis_m_vbs = s.phis - b.vbs_eff;
@@ -894,11 +920,23 @@ impl Dc {
         };
 
         // (5.9.4)–(5.9.7): the source-end velocity limit acts on channel
-        // current after impact ionisation. The oracle uses a sixth power.
+        // current after impact ionisation. The oracle uses a sixth power
+        // for positive adjusted velocity and leaves the current unlimited
+        // when the adjusted velocity is negative.
         let charge_width = coxeff * weff;
-        let ids = if p.vtl > 0.0 && ids > 0.0 {
+        let velocity = if p.vtl != 0.0 {
             let backscatter = 1.0 / (p.xn + p.lc.max(0.0) / s.leff);
             let velocity = p.vtl * (1.0 - backscatter) / (1.0 + backscatter);
+            if !velocity.is_finite() || velocity == 0.0 {
+                return Err(Unsupported(
+                    "a zero or non-finite backscattering-adjusted source-end velocity",
+                ));
+            }
+            velocity
+        } else {
+            0.0
+        };
+        let ids = if velocity > 0.0 && ids > 0.0 {
             // The reported small-signal limit holds W*Coxeff fixed and uses
             // the derivative of Vgsteff with respect to effective body bias.
             let limit_overdrive = match op {
@@ -1151,6 +1189,56 @@ mod tests {
     }
 
     #[test]
+    fn invalid_effective_doping_and_pocket_lengths_are_refused() {
+        let short = Instance::default();
+        let long = Instance {
+            l: 4.0e-6,
+            ..short.clone()
+        };
+        for (terms, parameter) in [
+            (&[("ndep", 1.0e17), ("lndep", -2.0e17)][..], "ndep"),
+            (&[("ndep", 1.0e17), ("wndep", -2.0e18)], "ndep"),
+            (&[("ndep", 1.0e17), ("pndep", -2.0e18)], "ndep"),
+            (&[("nsd", 1.0e20), ("lnsd", -2.0e20)], "nsd"),
+            (&[("lphin", -2.0)], "surface potential"),
+            (&[("llpe0", -2.0e-6)], "lpe0"),
+            (&[("llpeb", -2.0e-6)], "lpeb"),
+        ] {
+            let dc = card(terms);
+            let errors = [
+                dc.vth(&short, 0.1, 1.5, 0.0).unwrap_err(),
+                dc.drain_current(&short, 0.1, 1.5, 0.0).unwrap_err(),
+                dc.evaluate(&short, 0.1, 1.5, 0.0).unwrap_err(),
+            ];
+            assert!(errors.iter().all(|e| e.0.contains(parameter)), "{errors:?}");
+        }
+        let dc = card(&[("ndep", 1.0e17), ("lndep", -2.0e17), ("llpeb", -2.0e-6)]);
+        assert!(dc.vth(&long, 0.1, 1.5, 0.0).unwrap().is_finite());
+    }
+
+    #[test]
+    fn current_only_geometry_terms_leave_threshold_available() {
+        let inst = Instance::default();
+        let want = card(&[]).vth(&inst, 0.1, 1.5, 0.0).unwrap();
+        for (name, value) in [
+            ("ud", 1.0e15),
+            ("ud1", 1.0e15),
+            ("prt", 1.0),
+            ("tvoff", 0.01),
+        ] {
+            for prefix in ['l', 'w', 'p'] {
+                let dc = card(&[(&format!("{prefix}{name}"), value)]);
+                assert_eq!(dc.vth(&inst, 0.1, 1.5, 0.0).unwrap(), want);
+                let errors = [
+                    dc.drain_current(&inst, 0.1, 1.5, 0.0).unwrap_err(),
+                    dc.evaluate(&inst, 0.1, 1.5, 0.0).unwrap_err(),
+                ];
+                assert!(errors.iter().all(|e| e.0.contains(name)), "{errors:?}");
+            }
+        }
+    }
+
+    #[test]
     fn dsub_omitted_follows_drout() {
         let by_drout = card(&[("eta0", 0.08), ("drout", 0.25)]);
         let by_dsub = card(&[("eta0", 0.08), ("dsub", 0.25)]);
@@ -1179,16 +1267,30 @@ mod tests {
         assert_eq!(p.ngate, 5.0e23);
     }
 
-    /// An enabled source-end velocity limit that the geometry terms scale
-    /// to zero is refused; a base `vtl` of zero disables the model.
     #[test]
-    fn vtl_scaled_to_zero_is_refused() {
-        let inst = Instance::default();
-        let leff_um = card(&[]).dimensions(&inst).unwrap().0 * 1.0e6;
-        let cancelled = card(&[("vtl", 2.0e4), ("lvtl", -2.0001e4 * leff_um)]);
-        assert!(cancelled.drain_current(&inst, 1.0, 1.5, 0.0).is_err());
-        let disabled = card(&[("vtl", 0.0), ("lvtl", 1.0)]);
-        assert!(disabled.drain_current(&inst, 1.0, 1.5, 0.0).is_ok());
+    fn zero_source_end_velocity_is_singular_only_for_current() {
+        let inst = Instance {
+            w: 8.0e-6,
+            ..Instance::default()
+        };
+        let want = card(&[]).vth(&inst, 2.0, 1.5, 0.0).unwrap();
+        for (term, value) in [
+            ("lvtl", -2.0e4),
+            ("wvtl", -1.6e5),
+            ("pvtl", -1.6e5),
+            ("xn", 0.995),
+        ] {
+            let dc = card(&[("vtl", 2.0e4), ("pscbe2", 0.0), (term, value)]);
+            assert_eq!(dc.vth(&inst, 2.0, 1.5, 0.0).unwrap(), want);
+            let errors = [
+                dc.drain_current(&inst, 2.0, 1.5, 0.0).unwrap_err(),
+                dc.evaluate(&inst, 2.0, 1.5, 0.0).unwrap_err(),
+            ];
+            assert!(
+                errors.iter().all(|e| e.0.contains("source-end velocity")),
+                "{errors:?}"
+            );
+        }
     }
 
     /// The scaling the oracle applies to a card (the geometry probe in
@@ -1232,17 +1334,12 @@ mod tests {
         let shift = 0.1 / 0.8 + 0.1 / 10.0;
         assert!((a - (c - 0.1 + shift)).abs() < 1e-12, "{a}");
 
-        // Mobility coefficients keep their card units. The geometry of the
-        // device itself and an unheld parameter are refused.
+        // Mobility coefficients keep their card units. The device's own
+        // geometry parameters do not take geometry scaling.
         let mut q = Params::default();
         assert!(q.set("lu0", 2.0e7));
         assert_eq!(q.geometry.u0[0], 2.0e7);
         assert!(!q.set("llint", 1.0e-8));
-        assert!(q.set("lud", 1.0e14));
-        assert_eq!(q.geometry.ud[0], 1.0e14);
-        let unheld = card(&[("lud", 1.0e14)]);
-        assert!(unheld.vth(&one, 0.0, 1.5, 0.0).is_err());
-        assert!(unheld.evaluate(&one, 1.0, 1.5, 0.0).is_err());
     }
 
     /// A card with no series resistance, no output-conductance terms and no

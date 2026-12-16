@@ -298,11 +298,11 @@ the increment implements; each line is held to the oracle by
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
-| Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, nonzero `mobmod` or `rdsmod`, and the geometry terms of `dvt0w`, `dvt1w`, `dvt2w`, `dvtp1`, `vbm`, `nsub`, `xt`, `ud`, `ud1`, `prt` and `tvoff`, which the oracle scales like the others but no deck holds yet | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
+| Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, nonzero `mobmod` or `rdsmod`, and the geometry terms of `ud`, `ud1`, `prt` and `tvoff` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below) | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C |
-| The pinned gf180mcu `nfet_06v0` card | — | yes, both corners meet the current and conductance tolerances of `docs/models.md` | `pinned_gf180mcu_nfet_06v0.sp` and `pinned_gf180mcu_nfet_06v0_ss.sp` hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and `pinned_gf180mcu_nfet_06v0_current_ss.sp` hold the current and conductances at `1e-3`, at 24 points each. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
+| The pinned gf180mcu `nfet_06v0` card | — | yes, both corners meet the current and conductance tolerances of `docs/models.md` | `pinned_gf180mcu_nfet_06v0.sp` and `pinned_gf180mcu_nfet_06v0_ss.sp` hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and `pinned_gf180mcu_nfet_06v0_current_ss.sp` hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
@@ -531,6 +531,9 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   all of this at `2e-4` on 148 observables, and its `nmos` mirror, with
   every source negated, passes against the same values.
 - **Poly-gate depletion.** The oracle reads `ngate` above `1e24` in m⁻³.
+  The geometry coefficients `lngate`, `wngate` and `pngate` switch units
+  above `1e23`. `poly_gate_depletion.sp` checks each at `0.9999e23` and
+  `1.0001e23`, on either side of the cutoff.
   At gate doping above `1e18 cm⁻³` and positive `Vgvo = Vgs - Vfb - Φs`,
   (1.2.4) to (1.2.6) give an unlimited drop `U = a (Vgvo - U)²`, with
   `a = Coxe² / (2 q NGATE εsi)` in SI units. The oracle subtracts a
@@ -645,14 +648,16 @@ impact-ionisation current of `alpha0 = -1.88e-7`, `alpha1 = 19` forward
 biases the body by 0.65 V and `@m[vth]` falls from 0.70635 V to 0.32442 V
 at 6.6 V.
 
-Four decks are committed, each with 24 instances at 27 °C: subthreshold,
+Four decks share 24 instances at 27 °C covering subthreshold,
 moderate inversion, linear and saturation bias, reverse body bias, both
 bins (0.65 µm against 0.7 µm and above), a 10 µm length, widths of 1 and
 100 µm, `nf` of 2 and 4, and `m = 3`. `pinned_gf180mcu_nfet_06v0.sp` and
 its `_ss` copy hold `vth`, `vgsteff`, `vdsat`, `vdseff` and `isub` at
 `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and its `_ss` copy hold
 `id`, `gm`, `gds` and `gmbs` at `1e-3` with floors of `1e-12 A` for current
-and `1e-14 S` for conductance. To regenerate and compare:
+and `1e-14 S` for conductance. The typical current deck adds `x25`, which
+uses the wrapper defaults (10 µm × 0.7 µm) and gives 13.3914 nA in ngspice
+at `Vds = 0.1 V`, `Vgs = 0.5 V` and `Vbs = 0`. To regenerate and compare:
 
 ```sh
 cargo run -q -p capsaicin-corpus -- fetch --source gf180mcu_fd_pr
@@ -675,7 +680,7 @@ high and the linear current 17 % low.
 | 3.3 V | 3.3 V | 7.252157293e-01 | 2.557339047 | 1.283439245 | 1.277125823 | 1.778746124e-03 (`8.9e-7`) |
 | 6.6 V | 6.6 V | 7.252154844e-01 | 5.808672573 | 2.588309740 | 2.581884131 | 5.303225500e-03 (`8.4e-7`) |
 
-Across the 48 operating points, the largest relative errors above the
+Across the 48 shared operating points, the largest relative errors above the
 comparison floors are `1.43e-5` for `id`, `1.25e-5` for `gm`, `1.35e-5`
 for `gds` and `1.30e-5` for `gmbs`. The companion decks agree within
 `2e-5` on `vth`, `vgsteff`, `vdsat`, `vdseff` and `isub`.
@@ -690,8 +695,16 @@ For the unlimited current `I` of one finger, form the limiting current
 `J = Weff Coxeff Vgsteff · vtl · (1 − r)/(1 + r)` using the width at bias
 and `r = 1/(xn + max(lc, 0)/Leff)` (5.9.4–5.9.6). The oracle defaults
 `lc` to 5 nm. The two thermal velocities in `source_velocity.sp` give
-`I / (1 + (I/J)⁶)^(1/6)` for the limited current. An explicit positive
-base `vtl` enables the model. Its small-signal conductances hold
+`I / (1 + (I/J)⁶)^(1/6)` for positive `J`. An explicit positive base
+`vtl` enables the model. Negative `J` leaves the current unlimited.
+At `W = 10 µm`, `L = 1 µm`, `Vds = 2 V`, `Vgs = 1.5 V`, and `Vbs = 0`,
+the `slow` card gives 49.2846 nA with `lvtl = -19999` and 1.356801 mA with
+`lvtl = -20001`. With `lvtl = -20000` the ngspice operating point fails
+and both current entry points return `Unsupported`. With `xn = 0.01`,
+the backscattering factor is negative, so the current is unlimited with
+the base `vtl` and limited with `lvtl = -20001`.
+
+The small-signal conductances of the limit hold
 `Weff Coxeff` fixed in `J` and take the body derivative of `Vgsteff`
 with respect to effective body bias. The `wide` card exercises all three
 conductances with two fingers at reverse body bias.
@@ -701,6 +714,13 @@ conductances with two fingers at reverse body bias.
 The cards in `capsaicin/tests/bsim4_decks/threshold_terms.sp`
 isolate individual terms of (2.5.5) at
 `vth0 = 0.3`, `toxe = 4e-9`, `u0 = 0.04`, `k1 = 0.275`, `k2 = 0`.
+
+- **Threshold parameter domains.** The oracle rejects nonpositive
+  effective `ndep` and pocket lengths `lpe0` or `lpeb` below `-Leff`.
+  On the 10 µm × 1 µm `slow` card of `source_velocity.sp`, the
+  combinations `ndep=1e17 lndep=-2e17`, `llpe0=-2e-6`, and
+  `llpeb=-2e-6` each fail the operating point. The evaluator checks these
+  domains after geometry scaling at all three public entry points.
 
 - **The narrow-width term carries `Φs`, not its square root.** With
   `lpe0 = 0`, `dvt0 = 0`, `eta0 = 0`, `k3 = 80` and `W = 1 µm`, the
