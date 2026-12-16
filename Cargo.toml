@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["capsaicin", "capsaicin-bench", "capsaicin-corpus", "capsaicin-criterion", "capsaicin-diff", "capsaicin-profile", "device-oracle"]
+members = ["capsaicin", "capsaicin-bench", "capsaicin-corpus", "capsaicin-criterion", "capsaicin-diff", "capsaicin-modelcard", "capsaicin-netlist", "capsaicin-profile", "device-oracle"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.0.0"

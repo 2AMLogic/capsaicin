@@ -99,3 +99,16 @@ left out.
 The file is generated, never edited: `--write` regenerates it and `--check`
 fails when the committed copy differs. With no third-party dependencies it
 says so.
+
+## The fuzz crate is outside the gate
+
+`fuzz/` is a separate Cargo project: the root `Cargo.toml` lists it in
+`exclude` and `fuzz/Cargo.toml` declares its own `[workspace]`, so `cargo deny`
+and `cargo-about` at the repository root never resolve its dependency graph,
+and `fuzz/Cargo.lock` is not committed. That graph is `libfuzzer-sys`
+(MIT OR Apache-2.0, from crates.io) and what it pulls in (`arbitrary`, `cc`,
+`libc`, ...). None of it is linked into a published crate; it is built only by
+the fuzz workflow. Because the gate cannot see it, a dependency added to
+`fuzz/Cargo.toml` is checked by the reviewer against the licence list in
+[`deny.toml`](../deny.toml) by hand, and `THIRD_PARTY_LICENSES.md` does not
+list it.

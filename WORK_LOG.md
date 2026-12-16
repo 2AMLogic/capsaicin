@@ -12,6 +12,31 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-15
 
+- **PR #84**: feat: add the sweep benchmark protocol, reference runner and baseline
+- **PR #106**: docs: attribute the reference tables to the pinned ngspice oracle
+- **PR #109**: docs: sync README.md's document list and tool count with the tree
+- **PR #65**: feat: add counter-based Monte Carlo sampling and oracle protocol
+- **PR #107**: docs: link pdk-models.md from architecture.md's Related documents
+- **PR #101**: test(corpus): name test temp dirs from a counter, not the clock
+- **PR #99**: ci: take the device-oracle pdks commit from the oracle pin
+- **PR #79**: feat: add MNA circuit assembly with a fixed sparse pattern
+- **PR #46**: docs: survey SG13G2 and ASAP7 device models and Verilog-A features
+- **PR #96**: docs: make architecture.md's crate and document lists match the tree
+- **PR #93**: fix: add a merge_group trigger to the corpus workflow
+- **PR #50**: feat: add the single-device oracle harness and reference-table metric
+- **Issue #23** (closed): [Epic #20] Sweep benchmark protocol
+- **Issue #103** (closed): docs: models.md names pdks' bootstrap.sh as the build the reference tables came from, but the job runs the pinned wrapper
+- **Issue #98** (closed): docs: README.md's Documentation list and status paragraph have the same drift architecture.md just had
+- **Issue #22** (closed): [Epic #20] Monte Carlo semantics in open PDKs and reproducible sampling
+- **Issue #108** (closed): docs: architecture.md does not link pdk-models.md, so every_document_in_docs_is_a_related_document fails on main
+- **Issue #105** (closed): main is red: docs/pdk-models.md is not linked from architecture.md's Related documents
+- **Issue #97** (closed): test flake: capsaicin-corpus a_failing_listing_run_is_an_error_not_a_partial_count fails on cargo test (ubuntu-24.04)
+- **Issue #71** (closed): device-oracle CI pins a second pdks commit, which can drift from tools/oracle/ngspice.lock
+- **Issue #14** (closed): [Epic #12] Circuit representation and MNA assembly with a fixed pattern
+- **Issue #25** (closed): [Epic #24] Which models the open PDKs need, and in what form they ship
+- **Issue #95** (closed): docs: architecture.md 'What exists' and 'Planned' lists have drifted from the tree
+- **Issue #91** (closed): main is red: corpus.yml gates pull requests without a merge_group trigger
+- **Issue #19** (closed): [Epic #16] Single-device oracle harness
 - **PR #77**: test: pin oracle.yml's trigger and cancellation contract
 - **PR #74**: test: hold licence.yml to the same trigger as ci.yml
 - **PR #75**: fix: read a block-sequence matrix in the workflow pin guard
