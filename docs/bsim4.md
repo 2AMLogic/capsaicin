@@ -1439,3 +1439,19 @@ parameters the cards use can reach.
    to be checked against the 4.6.5 behaviour and every other card against
    4.5.0, and each fix in the table above placed on one side or the other by
    a probe.
+8. **The temperature coefficient of the offset voltage, `tvoff` (12.1.3).**
+   The core forms `voff + tvoff (T/Tnom - 1)` and refuses to evaluate a
+   nonzero coefficient, because the oracle departs from that form. On the
+   intrinsic card of `gate_overdrive.sp` at `Vds = 50 mV`,
+   `Vgs = 0.1 V`: at 125 °C and `tvoff = 0.1` the oracle prints
+   `vgsteff = 5.0980e-3 V` against `1.6406e-4 V` at `tvoff = 0`, where
+   the form gives `7.31e-5 V`; at −40 °C it prints `5.14e-16 V` against
+   `5.79e-6 V`. With `tvoff = 0.2` at `voff = -0.08` and with `tvoff = 0.1`
+   at `voff = -0.2` it prints the same `4.0701e-20 V`, so the coefficient
+   and the offset combine other than by addition. Nor is the effect a
+   constant shift of `voff`: the logarithm of the ratio to the card
+   without `tvoff` falls from 3.44 to 2.83 between `Vgs = 0.05 V` and
+   `0.1 V` at 125 °C. 582 sky130 bins and the 192 bins of the gf180mcu
+   3.3 V cards write a nonzero numeric `tvoff`; holding it is the next
+   feature after `rdswmin`, and it needs the oracle's shift inverted
+   against temperature, `tvoff` and `voff` before any form is coded.
