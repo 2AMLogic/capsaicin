@@ -259,6 +259,14 @@ impl Dc {
         if p.a1 != 0.0 || p.a2 != 1.0 {
             return Err(Unsupported("non-saturation coefficients (a1 or a2)"));
         }
+        if p.fprout != 0.0 {
+            return Err(Unsupported("the output-conductance routing term (fprout)"));
+        }
+        if p.prt != 0.0 {
+            return Err(Unsupported(
+                "the temperature coefficient of the series resistance (prt)",
+            ));
+        }
         Ok(())
     }
 
@@ -580,12 +588,10 @@ impl Dc {
         let esatl = esat * s.leff;
 
         // (5.3.1): the source/drain resistance.
-        let prt = p.prt * (ratio - 1.0);
-        let rds = if p.rdsw == 0.0 && prt == 0.0 {
+        let rds = if p.rdsw == 0.0 {
             0.0
         } else {
-            (p.rdsw + prt) / (1.0e6 * s.weffcj).powf(p.wr) / (1.0 + p.prwg * vgsteff)
-                * ORACLE_RDS_SCALE
+            p.rdsw / (1.0e6 * s.weffcj).powf(p.wr) / (1.0 + p.prwg * vgsteff) * ORACLE_RDS_SCALE
         };
 
         // (5.6.1), (5.6.2a): with a1 = 0 and a2 = 1, the resistance
@@ -611,10 +617,8 @@ impl Dc {
         let idso = linear_conductance * vdseff;
 
         // (5.7.5) to (5.7.7): channel-length modulation.
-        let f_clm = 1.0 / (1.0 + p.fprout * s.leff / v2);
         let litl = (EPS_SI * p.toxe * p.xj / epsox).sqrt();
-        let cclm =
-            (s.leff + vdsat / esat) / (p.pclm * litl * f_clm * (1.0 + rds * linear_conductance));
+        let cclm = (s.leff + vdsat / esat) / (p.pclm * litl * (1.0 + rds * linear_conductance));
         // The oracle's `VAsat` without a series resistance is
         // `Esat · litl / (4 PCLM)`; with one, `1/VAsat` grows with it
         // (`docs/bsim4.md`).
@@ -1076,6 +1080,16 @@ mod tests {
             ("pdits", 1.0, "the DITS output conductance (pdits)"),
             ("a1", 0.1, "non-saturation coefficients (a1 or a2)"),
             ("a2", 0.6, "non-saturation coefficients (a1 or a2)"),
+            (
+                "fprout",
+                100.0,
+                "the output-conductance routing term (fprout)",
+            ),
+            (
+                "prt",
+                500.0,
+                "the temperature coefficient of the series resistance (prt)",
+            ),
         ] {
             let mut dc = intrinsic_card();
             assert!(dc.params.set(parameter, value));

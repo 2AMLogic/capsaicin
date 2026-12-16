@@ -293,10 +293,10 @@ the increment implements; each line is held to the oracle by
 | Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0 only | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds` | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.4.5, 5.6.2): `rdsw`, `prwg`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s` |
-| Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `fprout`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp`: `id` and `gds` at `Vds = 3 V`, two lengths for CLM. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
+| Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp`: `id` and `gds` at `Vds = 3 V`, two lengths for CLM. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
-| Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`, `tvoff`, `prt`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
-| Deferred current features: active SCBE, DITS, `rdswmin`, `prwb`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, p-channel current, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
+| Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
+| Deferred current features: active SCBE, DITS, `rdswmin`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, p-channel current, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
 | Remaining comparison gaps in the supported equations: CLM slope in deep saturation and long-channel conditions, and high-precision `Vdsat` with non-default `wr` | 5.6, 5.7 | Outside the committed bias and geometry cases | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
@@ -373,8 +373,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
 - **Channel-length modulation.** `Ids = Ids0 (1 + ln(1 + (Vds - Vdseff)
   / VAsat) / Cclm)` with `Cclm = pclm litl / (Leff + Vdsat / Esat) (1 +
   Rds Ids0 / Vdseff)`, as the manual's (5.8.1) prints and not the linear
-  `(Vds - Vdseff) / VACLM` of (5.7.4); `PVAG` and `FPROUT` do not enter
-  `Cclm`. Without a series resistance `VAsat = Esat litl / (4 pclm)`,
+  `(Vds - Vdseff) / VACLM` of (5.7.4); `PVAG` does not enter
+  `Cclm`. `FPROUT` does in the oracle, but this increment refuses a card that sets it. Without a series resistance `VAsat = Esat litl / (4 pclm)`,
   fitted to `7e-7` over `Vds` from 1.3 V to 10 V for two gate voltages,
   two lengths and two `pclm`. With a resistance the oracle's `VAsat` is
   not identified: the code interpolates `1 / VAsat` linearly in `Rds`.
@@ -393,8 +393,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   the external drain current. In reverse operation the substrate
   current still leaves the bulk and its electrons reach the external
   source.
-- **The series resistance (5.3.1).** With `rdswmin = prwb = 0`,
-  `Rds = (rdsw + prt(T/Tnom - 1)) / ((1e6 Weffcj)^wr (1 + prwg
+- **The series resistance (5.3.1).** With `rdswmin = prwb = prt = 0`,
+  `Rds = rdsw / ((1e6 Weffcj)^wr (1 + prwg
   vgsteff))` with the measured scale `1 / 0.9975132`. `Weffcj`
   (1.3.9) is `W/NF + XW - 2 (dwj + wlc/L^wln + wwc/W^wwn +
   wwlc/(L^wln W^wwn))`, where the C-V reductions default to `wl`,
