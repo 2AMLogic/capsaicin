@@ -20,7 +20,7 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the first increment of the BSIM4 DC core, held to the oracle on its threshold voltage (`src/bsim4/`, [`bsim4.md`](bsim4.md#the-dc-core-feature-set-and-status)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
 | `capsaicin-bench/` | The reference side of the sweep benchmark (`docs/benchmarks.md`): the job file, the derived decks, the two reference arrangements and the JSON report, with the benchmark decks under `benchmarks/`. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
@@ -140,6 +140,9 @@ per signal against committed tolerances, and the deck comes from the corpus
   wall time, how the split was checked, where it stops being reliable (#10),
   and the measured profile of the oracle over the deck corpus, by size class,
   with its raw outputs under `profile/` (#110).
+- [`roadmap-review.md`](roadmap-review.md): the milestones and epics read
+  against the measured profile: the order it keeps, the measured target it
+  sets each epic, and what the single-run target asks (#111).
 - [`models.md`](models.md): the single-device reference tables, how the
   oracle harness produces them, and the metric and tolerances a device
   model must meet (#19).

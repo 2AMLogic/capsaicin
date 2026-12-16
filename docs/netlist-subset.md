@@ -4,8 +4,9 @@
 evaluates its parameters the way ngspice does, and refuses everything else
 with an error that names file, line and column. This page records what the
 subset contains and which behaviours were measured against ngspice-47 on
-2026-12-15 (the oracle). Where this crate is deliberately different, the
-difference is listed under [Divergences](#divergences-from-ngspice).
+2026-12-15 and 2026-12-16 (the oracle). Where this crate is deliberately
+different, the difference is listed under
+[Divergences](#divergences-from-ngspice).
 
 ## Elements
 
@@ -39,8 +40,8 @@ sources are outside the subset and are reported as errors.
 |---|---|
 | `.subckt` / `.ends` | `.subckt name n1 n2 ... [param[s]: p=v ...]` ... `.ends [name]` |
 | `.param` | `.param name=value ...`, top level and inside `.subckt` |
-| `.include` | `.include file`, or `.inc`; relative to the including file |
-| `.lib` | `.lib file [section]`; inside a library, `.lib section` ... `.endl [section]` |
+| `.include` | `.include file`, or `.inc`; a relative path is looked up in the working directory, then beside the deck, then beside the including file |
+| `.lib` | `.lib file section`; inside a library, `.lib section` ... `.endl [section]` |
 | `.global` | `.global n1 n2 ...` |
 | `.ic`, `.nodeset` | `v(node)=value ...` |
 | `.temp` | `.temp value` |
@@ -147,14 +148,73 @@ but not applied by `expand`.
 ## Includes and libraries
 
 `.include` and `.lib` are followed through a `FileResolver`; the default
-reads the file system and tests use an in-memory tree. Paths are relative
-to the including file. `.lib file section` reads only the lines between
-`.lib section` and `.endl`; a missing section is
-`error[lib_section_not_found]`. An include chain that revisits a file is
-`error[include_cycle]`; more than 50 nested includes, a file over 16 MiB
-or 64 MiB in total are errors, never a crash. Included files are inlined
-in the tree and keep their own name in error messages and in
-`Deck::sources`.
+reads the file system and tests use an in-memory tree. A relative path is
+looked up in the working directory first and then in the directory of
+every file read so far, the deck's own first, in the order each was first
+read. The first candidate that exists is the one read: a candidate that
+is there but cannot be read is `error[io]` for that path and not a reason
+to read another copy, and when no candidate exists the error names the
+copy beside the file that carries the card. Measured on ngspice-47
+(2026-12-16) in its default mode, from a working directory holding no
+copy and with the deck given by an absolute path: the deck reads
+`lib/corners.sp` with `.lib lib/corners.sp slow` or `.include
+lib/corners.sp`, the nested card inside it names `more.sp`, the copy
+beside the deck sets `v=3`, the copy beside it in `lib/` sets `v=5`, and
+the observable is `v(o)` of `V1 o 0 {v}`.
+
+| Where `more.sp` is | Nested `.include` | Nested `.lib file section` |
+|---|---|---|
+| Beside the deck only | 3 V | 3 V |
+| Beside the including file only | 5 V | 5 V |
+| In both directories | 3 V | 3 V |
+
+The rest of the rule was measured the same way through `.include`: a copy
+in the working directory was read before any other three files deep, and
+a card written in the deck itself found its target there; with `lib/a.sp`
+and `lib/sub/b.sp` between the deck and the card, the copies beside the
+deck, beside `a.sp` and beside `b.sp` were read in that order; the
+directory of a file stayed in the search after that file had been read,
+and a directory kept the place of its first read; a copy beside the deck
+with mode 000 was an error although the copy in `lib/` was readable; and
+a deck-side candidate whose parent is a regular file, or that sits in a
+directory that cannot be searched, was passed over for the one in `lib/`.
+
+`.lib file section` reads only the lines between `.lib section` and the
+next `.endl`; a missing section is `error[lib_section_not_found]`. A
+`.lib` that names a file but no section is `error[unexpected_token]` at
+that card and the file is not read; `.include` reads a whole file.
+Measured on ngspice-47 (2026-12-16): in
+its default mode the oracle stops on that card with `unimplemented dot
+command '.lib'` and exits 1, whether or not the file exists, and so does
+`set ngbehavior=hsa`, the mode sky130's `spinit` selects; only the `ps`
+and `lt` compatibility modes read the file as `.inc`. An include chain
+that revisits a file is `error[include_cycle]`; more than 50 nested
+includes, a file over 16 MiB or 64 MiB in total are errors, never a
+crash. Included files are inlined in the tree and keep their own name in
+error messages and in `Deck::sources`.
+
+Inside a library, a one-word `.lib name` is a section header only where
+no section is being read. While the requested section is open, the card
+is the same `error[unexpected_token]` as a sectionless `.lib` anywhere
+else, reported at its own line of the library file, and nothing after it
+is read: a `.lib devices.sp` written inside a section neither closes the
+section nor drops the lines that follow it. Measured on ngspice-47 on
+2026-12-16, in its default mode and in `set ngbehavior=hsa`: the oracle
+stops on that card with `unimplemented dot command '.lib'` and exits 1,
+whether or not a file of that name exists and whether or not the deck
+uses anything the section defines. The same card in a section that was
+not selected is passed over, and sections that follow one another still
+resolve each on its own.
+
+The name on the `.endl` is not held against the section. Measured on
+ngspice-47 on 2026-12-16: a section closed under another name, or by a
+bare `.endl`, loads and runs with neither an error nor a warning, and the
+section ends at that `.endl`, so what follows it in the library is not
+read. `tests/probes/endl_other_name.sp` holds the deck, and this parser
+matches the oracle and accepts the mismatch silently. An `.endl` where no
+section is being read is `error[misplaced_endl]`; for one at the top
+level or in a file reached by `.include`, ngspice stops with an error as
+well.
 
 ## Errors
 
@@ -163,7 +223,7 @@ Every error prints as `path:line:column: error[kind]: message` with a
 
 ```
 deck.sp:12:5: error[unsupported_element]: unsupported element 'm1': element type 'm' is outside the linear subset (r l c v i k e f g h x)
-lib/corners.sp:3:1: error[misplaced_endl]: .endl slow closes a section that is not open
+lib/corners.sp:3:1: error[misplaced_endl]: .endl outside a library section
 deck.sp:7:11: error[undefined_parameter]: undefined parameter 'r'
 ```
 
@@ -190,24 +250,47 @@ where the oracle is inconsistent.
 * Unknown dot cards and `1e400` are errors here; ngspice warns on the
   former and propagates infinity from the latter until an element fails.
 * Include cycles and deep nesting are errors here; ngspice would loop.
+* A `.lib file` with no section is an error here, as it is in ngspice's
+  default mode; that includes a one-word `.lib` inside the library
+  section being read, which does not open a section there. ngspice's `ps`
+  and `lt` compatibility modes (`set ngbehavior=ps`, `set
+  ngbehavior=lt`) read the file as `.inc`, and a library's `.lib file
+  section` the same way, so a library has no sections for them; this
+  parser has no compatibility modes.
 
 ## The oracle
 
 The test set is `capsaicin-netlist/tests/decks` (round trip through the
 debug printer) and `capsaicin-netlist/tests/probes` (values). Every probe
 deck ends in `.op` and names its observable nodes in an `* observe:`
-comment. `tests/probes/update_expected.sh` runs ngspice on each probe,
-prints the nodes with 15 digits and writes the result to
-`<deck>.expected` next to the deck. `tests/probes.rs` compares the DC
-values this crate evaluates against those files at a relative tolerance
-of 1e-12, and with `CAPSAICIN_NGSPICE` set it re-derives the files from
-the live oracle and compares them to the committed ones.
+comment. A probe may also take its parameters from a library under
+`tests/probes/lib`, named by a path relative to the deck, as
+`endl_other_name.sp` does. `tests/probes/update_expected.sh` runs the pinned
+oracle, [`tools/oracle/ngspice`](../tools/oracle/README.md), on each probe,
+prints the nodes with 15 digits and writes the result to `<deck>.expected`
+next to the deck, under a first line naming the ngspice version that printed
+them. `tests/probes.rs` compares the DC values this crate evaluates against
+those files at a relative tolerance of 1e-12.
 
-To re-record after a model change or with a new ngspice:
+With `CAPSAICIN_NGSPICE` set, the same test re-derives the files from a
+live ngspice and holds them to the committed ones, version line included,
+so another ngspice version fails it. From the repository root:
 
 ```sh
-cd capsaicin-netlist/tests/probes && NGSPICE=ngspice ./update_expected.sh
+CAPSAICIN_NGSPICE=tools/oracle/ngspice cargo test -p capsaicin-netlist --test probes -- --ignored
 ```
+
+CI runs exactly that in `.github/workflows/netlist.yml`, against the
+pinned oracle from the cache the Oracle workflow fills.
+
+To re-record after a model change, or with a new ngspice once the pin has
+moved:
+
+```sh
+./capsaicin-netlist/tests/probes/update_expected.sh
+```
+
+`NGSPICE=/path/to/ngspice` names another binary for the generator.
 
 ## Fuzzing
 

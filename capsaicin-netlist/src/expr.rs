@@ -96,6 +96,15 @@ pub enum UnaryOp {
     Not,
 }
 
+impl UnaryOp {
+    fn symbol(self) -> &'static str {
+        match self {
+            UnaryOp::Neg => "-",
+            UnaryOp::Not => "!",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinaryOp {
     Add,
@@ -763,16 +772,24 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8) -> fmt::Res
         }
         ExprKind::Ident(name) => f.write_str(name)?,
         ExprKind::Unary(op, operand) => {
-            f.write_str(match op {
-                UnaryOp::Neg => "-",
-                UnaryOp::Not => "!",
-            })?;
+            f.write_str(op.symbol())?;
             write_expr(operand, f, 8)?;
         }
         ExprKind::Binary(op, left, right) => {
             write_expr(left, f, op.precedence())?;
             write!(f, " {} ", op.symbol())?;
-            write_expr(right, f, op.precedence() + 1)?;
+            if let (BinaryOp::Pow, ExprKind::Unary(prefix, operand)) = (op, &right.kind) {
+                // `power` reads one `-` or `!` prefix on an exponent as
+                // written and charges no depth for it, so the prefix goes
+                // right after the operator and only what follows it is
+                // held to the exponent rule. Parenthesizing it instead
+                // nests deeper on reparse (`a ^ (-b)`: three levels) and
+                // can push an accepted expression past `MAX_DEPTH`.
+                f.write_str(prefix.symbol())?;
+                write_expr(operand, f, 10)
+            } else {
+                write_expr(right, f, op.precedence() + 1)
+            }?;
         }
         ExprKind::Ternary(cond, then, otherwise) => {
             write_expr(cond, f, 2)?;
@@ -1031,6 +1048,114 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::ExpressionTooDeep);
         let ok = "(".repeat(100).to_string() + "1" + &")".repeat(100);
         assert!(parse(&ok, &file, 0).is_ok());
+    }
+
+    type Family = fn(usize) -> String;
+
+    fn skeleton(expr: &Expr) -> String {
+        let join = |parts: &[String]| format!("({})", parts.join(" "));
+        match &expr.kind {
+            ExprKind::Num(v) => v.to_string(),
+            ExprKind::Ident(name) => name.clone(),
+            ExprKind::Unary(op, a) => join(&[format!("{op:?}"), skeleton(a)]),
+            ExprKind::Binary(op, a, b) => join(&[format!("{op:?}"), skeleton(a), skeleton(b)]),
+            ExprKind::Ternary(a, b, c) => {
+                join(&["?:".into(), skeleton(a), skeleton(b), skeleton(c)])
+            }
+            ExprKind::Call(name, args) => join(
+                &[name.clone()]
+                    .into_iter()
+                    .chain(args.iter().map(skeleton))
+                    .collect::<Vec<_>>(),
+            ),
+        }
+    }
+
+    fn assert_round_trip(expr: &Expr, text: &str, file: &SourceFile) {
+        let printed = expr.to_string();
+        let reparsed = parse(&printed, file, 0)
+            .unwrap_or_else(|e| panic!("{text} printed as {printed} must parse: {e}"));
+        assert_eq!(
+            skeleton(&reparsed),
+            skeleton(expr),
+            "{text} printed as {printed}"
+        );
+        assert_eq!(reparsed.to_string(), printed, "{text} printed as {printed}");
+    }
+
+    #[test]
+    fn a_prefix_on_an_exponent_prints_without_parentheses() {
+        let file = SourceFile::new(0, "e.sp", String::new());
+        for (text, printed) in [
+            ("4^-2", "4.0 ^ -2.0"),
+            ("2**-x", "2.0 ^ -x"),
+            ("a^!b", "a ^ !b"),
+            ("a^-b^c", "a ^ -b ^ c"),
+            ("a^-(b)", "a ^ -b"),
+            ("-x**-y", "-x ^ -y"),
+            ("a^-(b^c)", "a ^ -(b ^ c)"),
+            ("a^-(-b)", "a ^ -(-b)"),
+            ("a^-(!b)", "a ^ -(!b)"),
+            ("a^-(a+b)", "a ^ -(a + b)"),
+            ("a^-sqrt(b)", "a ^ -sqrt(b)"),
+            ("(-a)^b", "(-a) ^ b"),
+        ] {
+            let expr = parse(text, &file, 0).unwrap();
+            assert_round_trip(&expr, text, &file);
+            assert_eq!(expr.to_string(), printed, "{text}");
+        }
+    }
+
+    /// Each family nests one or more levels deeper per step. Every member
+    /// the parser accepts must round-trip, the first rejection must be the
+    /// depth limit, and nothing deeper may be accepted after it.
+    #[test]
+    fn nesting_at_the_depth_limit_round_trips_and_beyond_it_is_rejected() {
+        let file = SourceFile::new(0, "e.sp", String::new());
+        let families: [(&str, Family); 10] = [
+            ("negated exponents", |n| format!("a{}", " ^-a".repeat(n))),
+            ("negated negated exponents", |n| {
+                format!("a{}", " ^-(-a)".repeat(n))
+            }),
+            ("exponents", |n| format!("a{}", " ^a".repeat(n))),
+            ("sums", |n| format!("a{}", " +a".repeat(n))),
+            ("products of negated terms", |n| {
+                format!("a{}", " *-a".repeat(n))
+            }),
+            ("negations", |n| format!("{}a", "-".repeat(n))),
+            ("logical nots", |n| format!("{}a", "!".repeat(n))),
+            ("parentheses", |n| {
+                format!("{}a{}", "(".repeat(n), ")".repeat(n))
+            }),
+            ("negated parenthesised bases", |n| {
+                format!("{}a{}", "(-".repeat(n), ")^-a".repeat(n))
+            }),
+            ("products of not-toggled powers", |n| {
+                format!("-a**-a{}", " *!!-a*!!a**-a".repeat(n))
+            }),
+        ];
+        for (name, family) in families {
+            let mut limit = None;
+            for n in 0..=600 {
+                let text = family(n);
+                match parse(&text, &file, 0) {
+                    Ok(expr) => {
+                        assert!(
+                            limit.is_none(),
+                            "{name}: depth {n} accepted after depth {} was rejected",
+                            limit.unwrap_or(0)
+                        );
+                        assert_round_trip(&expr, &text, &file);
+                    }
+                    Err(err) => {
+                        assert_eq!(err.kind, ErrorKind::ExpressionTooDeep, "{name} {n}: {err}");
+                        limit.get_or_insert(n);
+                    }
+                }
+            }
+            let limit = limit.unwrap_or_else(|| panic!("{name}: never reached the depth limit"));
+            assert!(limit > 0, "{name}: rejected at depth 0");
+        }
     }
 
     #[test]

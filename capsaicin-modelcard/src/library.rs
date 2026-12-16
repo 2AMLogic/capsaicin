@@ -467,7 +467,7 @@ impl ScopeId {
 }
 
 /// A resolved parameter and, when it depends on a draw, its value with the draw shifted.
-type Resolved = (f64, Option<f64>);
+pub(crate) type Resolved = (f64, Option<f64>);
 
 /// The global `.param` statements of a library, each resolved once on
 /// first use. A parameter may refer to another whatever order they were

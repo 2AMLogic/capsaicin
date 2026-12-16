@@ -16,7 +16,9 @@
 //!   succeeds or returns an error;
 //! * parsing any expression never panics; when it succeeds, evaluating it
 //!   with no parameters never panics, and the printed form parses to the
-//!   same tree.
+//!   same tree. The same holds for the expression prefixed with `!` up to
+//!   the depth limit, where a printed form that nests deeper than its
+//!   input is rejected.
 //!
 //! Every parser here resolves `.include` and `.lib` against an in-memory
 //! tree and reads nothing from the host. A finding therefore reproduces on
@@ -153,6 +155,30 @@ pub fn check_expression(data: &[u8]) {
     );
 }
 
+/// Parses `data` as an expression prefixed with as many `!` as the depth
+/// limit still allows, and asserts the round-trip invariants there. Each
+/// `!` nests one level deeper, so the last accepted padding sits just
+/// under `MAX_DEPTH`, where a printed form that nests deeper than its
+/// input fails while the plain input passes.
+pub fn check_expression_at_depth_limit(data: &[u8]) {
+    let text = text(data);
+    let file = SourceFile::new(0, "fuzz.expr", text.clone());
+    let padded = |bangs: usize| format!("{}{text}", "!".repeat(bangs));
+    if expr::parse(&text, &file, 0).is_err() {
+        return;
+    }
+    let (mut low, mut high) = (0, expr::MAX_DEPTH as usize);
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if expr::parse(&padded(mid), &file, 0).is_ok() {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    check_expression(padded(low).as_bytes());
+}
+
 /// Parses `data` as a deck with a tiny include limit and asserts that
 /// expansions of `.include` chains terminate with an error.
 pub fn check_includes(data: &[u8]) {
@@ -246,6 +272,8 @@ const VOCABULARY: &[&str] = &[
     "é",
     "^",
     "**",
+    "^-a",
+    "**-b",
     "?:",
     "||",
     "&&",
@@ -285,6 +313,7 @@ pub fn smoke(seeds: &[&str], iterations: usize) {
         };
         check_lexer(&bytes);
         check_expression(&bytes);
+        check_expression_at_depth_limit(&bytes);
         check_parser(&bytes);
         check_includes(&bytes);
     }

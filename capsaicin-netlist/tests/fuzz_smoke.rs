@@ -8,9 +8,11 @@
 //! in-memory tree in `fuzz_check`, never the file system, so a run reads
 //! the same files wherever it runs.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use capsaicin_netlist::{fuzz_check, Deck, ErrorKind, Statement};
+use capsaicin_netlist::source::SourceFile;
+use capsaicin_netlist::{expr, fuzz_check, Deck, ErrorKind, Statement};
 
 const SEEDS: &[&str] = &[
     "RC low-pass\nV1 in 0 PULSE(0 5 0 1n 1n 5u 10u)\nR1 in out 1k\nC1 out 0 1n\n.tran 10n 20u uic\n.end\n",
@@ -68,6 +70,7 @@ fn lexer_invariants_hold_on_edge_inputs() {
         fuzz_check::check_lexer(input.as_bytes());
         fuzz_check::check_parser(input.as_bytes());
         fuzz_check::check_expression(input.as_bytes());
+        fuzz_check::check_expression_at_depth_limit(input.as_bytes());
         fuzz_check::check_includes(input.as_bytes());
     }
 }
@@ -178,7 +181,8 @@ fn include_errors_are_reachable_from_the_in_memory_tree() {
         kind("t\n.lib lib.sp typical\n", 50),
         ErrorKind::LibSectionNotFound
     );
-    assert_eq!(kind("t\n.include lib.sp\n", 50), ErrorKind::Io);
+    // Reading the whole file treats its first .lib header as a card with no section.
+    assert_eq!(kind("t\n.include lib.sp\n", 50), ErrorKind::UnexpectedToken);
 }
 
 fn tags(deck: &Deck) -> Vec<&str> {
@@ -260,4 +264,36 @@ fn deep_nesting_is_an_error_not_a_crash() {
         "1+".repeat(100)
     );
     assert!(capsaicin_netlist::parse_str(&ok).is_ok());
+}
+
+fn fuzz_regressions_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fuzz_regressions")
+}
+
+/// Every `tests/fuzz_regressions/*.expr` is an input that failed a
+/// libFuzzer run of the expression target, kept byte for byte. The first
+/// is the crash of 2026-12-16: 2,528 bytes, SHA-1
+/// `e10cce73db6268def2b699d8bf37072c19f44641`, from
+/// https://github.com/2AMLogic/capsaicin/actions/runs/49720609224/job/153162994679.
+#[test]
+fn recorded_fuzz_crashes_keep_their_invariants() {
+    let mut inputs: Vec<PathBuf> = fs::read_dir(fuzz_regressions_dir())
+        .expect("tests/fuzz_regressions exists")
+        .map(|e| e.expect("directory entry").path())
+        .filter(|p| p.extension().is_some_and(|e| e == "expr"))
+        .collect();
+    inputs.sort();
+    assert!(!inputs.is_empty(), "no recorded fuzz crashes");
+    for path in inputs {
+        let data = fs::read(&path).expect("regression input");
+        let text = String::from_utf8_lossy(&data).into_owned();
+        let file = SourceFile::new(0, "fuzz.expr", text.clone());
+        assert!(
+            expr::parse(&text, &file, 0).is_ok(),
+            "{} no longer parses",
+            path.display()
+        );
+        fuzz_check::check_expression(&data);
+        fuzz_check::check_expression_at_depth_limit(&data);
+    }
 }

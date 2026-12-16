@@ -77,7 +77,10 @@ numbers with engineering suffixes or expressions in braces or quotes,
 with the arithmetic, relational and logical operators, `?:`, and the
 usual functions. Statistical functions take their nominal value and
 `ResolvedInstance::statistical` says whether the value depended on the
-draw. Definitions inside a `.subckt` belong to it and are looked up
+draw, written where it is evaluated or reached through a parameter of
+the subcircuit or of a call on the way: gf180mcu's `fets_mm` draws
+`mis_vth` in the body of its wrapper and reads it on the MOSFET line.
+Definitions inside a `.subckt` belong to it and are looked up
 there first, then in the subcircuits it is written in, then in the
 library. Every error names its file, line and column.
 
@@ -161,6 +164,12 @@ oracle built, these tests print why and pass.
   Two sky130 RF wrappers (`rf_nfet_g5v0d10v5_bm02w5p00`, `..._bm04w5p00`)
   have a default size outside the one card in their scope, which ngspice
   refuses too, so they are probed at their bin's centre `l`.
+- **Nested multipliers** (`tests/multiplier_oracle.rs`): a deck with no
+  PDK in it, `tests/fixtures/stacked.sp`, run as committed under the
+  pinned oracle in the default mode and under `hsa`, and once more with
+  `m = 7` on its MOSFET line: the reader's `instance_params["m"]` against
+  the value `print` reports, at the same tolerance. It needs the oracle
+  and no PDK; without the oracle it prints why and passes.
 
 Three things `showmod` reports differently from the card, none a
 disagreement: `tnom` is printed in Kelvin where the card has Celsius
@@ -214,8 +223,17 @@ a comparison.
 - **`m` on a subcircuit call.** When the subcircuit declares `m`, it is
   a parameter and the wrapper passes it on. When it does not, as with
   sky130's `nfet_01v8`, ngspice reads it as the call's multiplier and
-  applies it to every device inside; the reader does the same, and
-  `instance_params["m"]` always holds the result.
+  passes it to the elements inside. How that multiplier combines with
+  a nested call's or MOSFET's own `m` depends on the mode
+  (`tests/multiplier_oracle.rs`, ngspice-47). In the default mode the
+  outermost explicit multiplier takes precedence, including `m=1`.
+  Under `set ngbehavior=hsa` the factors multiply. For example,
+  `xtop ... outer m=3` over `x0 ... leaf m=2` resolves to 3 in default
+  mode and 6 under HSPICE compatibility. A nested wrapper that declares
+  `m` binds the effective argument as a parameter, so expressions such
+  as `w='m*1u'` use that value. `instance_params["m"]` holds the final
+  nominal MOSFET multiplier. A draw contributes to `statistical` when
+  it changes a resolved value.
 - **Wrappers with more than a MOSFET.** The gf180mcu DSS devices add
   source and drain resistors and a nested resistor subcircuit; sky130's
   20 V devices add a drift resistor and diodes. The reader resolves the

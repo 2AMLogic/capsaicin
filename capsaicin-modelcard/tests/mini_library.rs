@@ -37,6 +37,15 @@ fn load_m(corner: &str) -> Library {
         .unwrap_or_else(|e| panic!("loading {corner}: {e}"))
 }
 
+/// The gf180mcu-style design with the mismatch switch on.
+fn load_mm(corner: &str) -> Library {
+    LibraryBuilder::new()
+        .include(fixture("design_mm.spice"))
+        .lib_section(root_m(), corner)
+        .load()
+        .unwrap_or_else(|e| panic!("loading {corner}: {e}"))
+}
+
 fn resolve(lib: &Library, instance: &Instance) -> ResolvedInstance {
     lib.resolve(instance)
         .unwrap_or_else(|e| panic!("resolving {}: {e}", instance.name))
@@ -210,6 +219,125 @@ fn a_gf180mcu_style_instance_resolves_through_its_wrapper() {
 }
 
 #[test]
+fn a_draw_bound_as_a_subcircuit_parameter_is_reported_as_statistical() {
+    let mm = load_mm("typical");
+    // The shape of gf180mcu's `fets_mm`: `.param mis_vth='agauss(0,...)'`
+    // in the body, read on the MOSFET line.
+    let fet = resolve(&mm, &Instance::subckt("dev_p").w(1e-6).l(5e-7));
+    assert!(
+        fet.statistical,
+        "a draw in a body `.param` reaches the MOSFET line"
+    );
+    assert_eq!(
+        fet.instance_param("delvto"),
+        Some(0.0),
+        "and is taken at its nominal value"
+    );
+    assert_eq!(fet.instance_param("mulu0"), Some(1.0));
+
+    // The same draw as a default on the `.subckt` line.
+    let fet = resolve(&mm, &Instance::subckt("dev_p_mis").w(1e-6).l(5e-7));
+    assert!(
+        fet.statistical,
+        "a draw in a header default reaches the MOSFET line"
+    );
+
+    // Bound in an outer wrapper and passed in by the call.
+    let fet = resolve(&mm, &Instance::subckt("dev_p_call").w(1e-6).l(5e-7));
+    assert_eq!(fet.path, ["dev_p_call", "dev_p"]);
+    assert_eq!(fet.calls, ["x0"]);
+    assert!(
+        fet.statistical,
+        "a draw passed through a call reaches the MOSFET line"
+    );
+
+    // With the switch off, the same shapes stay deterministic.
+    let typical = load_m("typical");
+    for name in ["dev_p", "dev_p_mis", "dev_p_call"] {
+        let fet = resolve(&typical, &Instance::subckt(name).w(1e-6).l(5e-7));
+        assert!(!fet.statistical, "{name}: mc_switch is 0");
+    }
+}
+
+#[test]
+fn an_implicit_call_multiplier_reports_a_draw_in_the_final_mosfet_multiplier() {
+    let lib = Library::load(fixture("multiplier.lib")).unwrap();
+    let outer = Instance::subckt("outer");
+    let varying_leaf = Instance::subckt("leaf").with("vary", 1.0);
+    for (instance, nominal, statistical) in [
+        (outer.clone().with("enable", 0.0), 2.0, false),
+        (outer.clone(), 2.0, true),
+        (outer.m(0.0), 0.0, false),
+        (varying_leaf.clone(), 1.0, true),
+        (varying_leaf.clone().m(1.0), 1.0, false),
+        (varying_leaf.m(0.0), 0.0, false),
+    ] {
+        let fet = resolve(&lib, &instance);
+        assert_eq!(fet.instance_param("m"), Some(nominal), "{instance:?}");
+        assert_eq!(fet.statistical, statistical, "{instance:?}");
+    }
+}
+
+#[test]
+fn an_explicit_outer_multiplier_hides_a_nested_implicit_draw() {
+    // Same wrapper with a nominal gain of 1: ngspice-47 prints m=1 under
+    // an explicit outer `m=1`, and a drawn m without one.
+    let lib = Library::load(fixture("multiplier_unity.lib")).unwrap();
+    let outer = Instance::subckt("outer");
+    for (instance, statistical) in [(outer.clone(), true), (outer.m(1.0), false)] {
+        let fet = resolve(&lib, &instance);
+        assert_eq!(fet.instance_param("m"), Some(1.0), "{instance:?}");
+        assert_eq!(fet.statistical, statistical, "{instance:?}");
+    }
+}
+
+#[test]
+fn inherited_multiplier_binds_a_declared_m() {
+    let outer = Instance::subckt("outer_declared");
+    for rule in [BinRule::Ngspice, BinRule::Hspice] {
+        let lib = Library::load(fixture("multiplier_unity.lib"))
+            .unwrap()
+            .with_bin_rule(rule);
+        for (instance, nominal, statistical) in [
+            (outer.clone(), 1.0, true),
+            (outer.clone().m(1.0), 1.0, rule == BinRule::Hspice),
+            (outer.clone().m(3.0), 3.0, rule == BinRule::Hspice),
+        ] {
+            let fet = resolve(&lib, &instance);
+            assert_eq!(
+                fet.instance_param("m"),
+                Some(nominal),
+                "{rule:?} {instance:?}"
+            );
+            assert_eq!(fet.w, nominal * 1e-6, "{rule:?} {instance:?}");
+            assert_eq!(fet.statistical, statistical, "{rule:?} {instance:?}");
+        }
+    }
+}
+
+#[test]
+fn an_inner_zero_masks_an_outer_draw_only_in_hspice_mode() {
+    for rule in [BinRule::Ngspice, BinRule::Hspice] {
+        let lib = Library::load(fixture("multiplier_unity.lib"))
+            .unwrap()
+            .with_bin_rule(rule);
+        for enable in [0.0, 1.0] {
+            let fet = resolve(&lib, &Instance::subckt("outer_zero").with("enable", enable));
+            assert_eq!(
+                fet.instance_param("m"),
+                Some(0.0),
+                "{rule:?} enable={enable}"
+            );
+            assert_eq!(
+                fet.statistical,
+                enable == 1.0 && rule == BinRule::Ngspice,
+                "{rule:?} enable={enable}"
+            );
+        }
+    }
+}
+
+#[test]
 fn wrappers_are_followed_and_reported() {
     let tt = load("tt");
     // dev_n_wide doubles the width through braces, so the inner sizes are
@@ -232,6 +360,13 @@ fn wrappers_are_followed_and_reported() {
     assert_eq!(pair.calls, ["xa"], "the first MOSFET reached");
     assert_eq!(pair.instance_param("m"), Some(4.0));
     assert_eq!(pair.ngspice_name("x1"), "m.x1.xa.mdev_n");
+
+    // Under HSPICE compatibility the same: one multiplier has nothing to meet.
+    let hsa = tt.with_bin_rule(BinRule::Hspice);
+    let fet = resolve(&hsa, &Instance::subckt("dev_n_wide").w(0.2).l(0.15).m(5.0));
+    assert_eq!(fet.instance_param("m"), Some(1.0));
+    let pair = resolve(&hsa, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
+    assert_eq!(pair.instance_param("m"), Some(4.0));
 }
 
 #[test]
@@ -270,7 +405,9 @@ fn mos_devices_lists_families_and_wrappers() {
         [
             ("", "dev_p", vec![], 2),
             ("dev_p", "dev_p", vec![], 2),
+            ("dev_p_call", "dev_p", vec!["dev_p"], 2),
             ("dev_p_dss", "dev_p", vec![], 2),
+            ("dev_p_mis", "dev_p", vec![], 2),
         ]
     );
     let subckt = tm.subckt("dev_p").unwrap();
