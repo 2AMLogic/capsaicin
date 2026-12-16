@@ -650,6 +650,15 @@ parameters! {
     pub sbref: f64 = 1.0e-6,
     /// `wlod`: width of the stress-free region, in metres.
     pub wlod: f64 = 0.0,
+    /// `llodku0`, `wlodku0`: the length and width parameters of `Kstress_u0` (13.1.3).
+    pub llodku0: f64 = 0.0,
+    pub wlodku0: f64 = 0.0,
+    /// `llodvth`, `wlodvth`: the length and width parameters of `Kstress_vth0`.
+    pub llodvth: f64 = 0.0,
+    pub wlodvth: f64 = 0.0,
+    /// `lodk2`, `lodeta0`: the divisors of the `stk2` and `steta0` shifts (13.1.7), (13.1.8).
+    pub lodk2: f64 = 1.0,
+    pub lodeta0: f64 = 1.0,
 
     // Temperature (Chapter 12, `tempmod` 0).
     /// `ute`: temperature exponent of mobility.
