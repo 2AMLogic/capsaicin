@@ -26,7 +26,8 @@
 //! the oracle: the threshold shift and the saturation-velocity factor, with
 //! one and several fingers, on cards of either polarity and at two
 //! temperatures. `resistance_body.sp` and `resistance_body_temperature.sp`
-//! hold the body dependence of the source/drain resistance (`prwb`), and
+//! hold the body dependence of the source/drain resistance (`prwb`), the
+//! `resistance_minimum` decks its minimum (`rdswmin`), and
 //! the `pinned_*` decks hold the DC core to the pinned sky130 and gf180mcu
 //! cards: `nfet_01v8` and `pfet_01v8` at five corners and three
 //! temperatures, `nfet_06v0` at two corners and three temperatures.
@@ -523,6 +524,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_pfet_01v8_tt_hot.sp",
         "resistance_body.sp",
         "resistance_body_temperature.sp",
+        "resistance_minimum.sp",
+        "resistance_minimum_temperature.sp",
+        "resistance_minimum_cold.sp",
     ] {
         assert!(decks
             .iter()
