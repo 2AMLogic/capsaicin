@@ -144,7 +144,7 @@ fn workflows() -> Option<Vec<(String, String)>> {
 }
 
 fn indent(line: &str) -> usize {
-    line.len() - line.trim_start().len()
+    line.len() - line.trim_start_matches(' ').len()
 }
 
 /// The lines under the first line whose trimmed text is `key`, up to the next
@@ -213,21 +213,39 @@ fn matrix_os(job: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// `text` without the spaces and tabs at either end. Only those two are
+/// white space in YAML, so a nonbreaking space stays: it is part of the value
+/// a line asks for.
+fn trim_yaml_white(text: &str) -> &str {
+    text.trim_matches([' ', '\t'])
+}
+
 /// The items of the block sequence under `os`, a line with nothing after its
 /// colon: the `- ` lines that follow, indented no less than it, up to the
-/// first line that is neither one nor blank or a comment.
-fn block_sequence<'a>(lines: &[&'a str], os: usize) -> Vec<&'a str> {
+/// first line that is neither one nor blank or a comment. A line indented
+/// deeper than the item above it continues that item's plain scalar, as YAML
+/// folds it, so its text joins the item after a space: a continuation the
+/// guard cannot read as an image is then reported, not skipped.
+fn block_sequence(lines: &[&str], os: usize) -> Vec<String> {
     let depth = indent(lines[os]);
-    lines[os + 1..]
-        .iter()
-        .copied()
-        .take_while(|line| {
-            let text = line.trim();
-            text.is_empty()
-                || text.starts_with('#')
-                || (indent(line) >= depth && text.starts_with("- "))
-        })
-        .filter_map(|line| line.trim().strip_prefix("- "))
+    let mut items: Vec<(usize, String)> = Vec::new();
+    for line in &lines[os + 1..] {
+        let text = trim_yaml_white(line);
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        if indent(line) >= depth && text.starts_with("- ") {
+            items.push((indent(line), text["- ".len()..].to_string()));
+        } else if let Some((_, item)) = items.last_mut().filter(|(at, _)| indent(line) > *at) {
+            item.push(' ');
+            item.push_str(text);
+        } else {
+            break;
+        }
+    }
+    items
+        .into_iter()
+        .map(|(_, item)| trim_yaml_white(&item).to_string())
         .collect()
 }
 
@@ -238,11 +256,11 @@ fn check_pins(name: &str, contents: &str) -> Result<(), String> {
     let mut pins = 0;
     for (index, line) in lines.iter().enumerate() {
         // A step's first key carries the list dash; later keys do not.
-        let line = line.trim();
+        let line = trim_yaml_white(line);
         let line = line.strip_prefix("- ").unwrap_or(line);
         if let Some(runner) = line.strip_prefix("runs-on:") {
             pins += 1;
-            let runner = runner.trim();
+            let runner = trim_yaml_white(runner);
             if !(RUNNER_IMAGES.contains(&runner) || runner == "${{ matrix.os }}") {
                 return Err(format!(
                     "{name} runs on {runner}, not a pinned runner image"
@@ -252,19 +270,19 @@ fn check_pins(name: &str, contents: &str) -> Result<(), String> {
             pins += 1;
             // Inline, the images follow the colon; as a block sequence, the
             // line is bare and they are the items below it.
-            let images: Vec<&str> = if matrix.trim().is_empty() {
+            let images: Vec<String> = if trim_yaml_white(matrix).is_empty() {
                 block_sequence(&lines, index)
             } else {
-                matrix
-                    .trim()
+                trim_yaml_white(matrix)
                     .trim_matches(['[', ']'])
                     .split(',')
-                    .map(str::trim)
+                    .map(trim_yaml_white)
                     .filter(|image| !image.is_empty())
+                    .map(str::to_string)
                     .collect()
             };
             for image in images {
-                if !RUNNER_IMAGES.contains(&image) {
+                if !RUNNER_IMAGES.contains(&image.as_str()) {
                     return Err(format!(
                         "{name} puts {image} in its matrix, not a pinned runner image"
                     ));
@@ -715,6 +733,71 @@ fn a_checkout_at_another_tag_or_another_ref_fails() {
             "{reference}"
         );
     }
+}
+
+#[test]
+fn a_trailing_nonbreaking_space_on_a_checkout_pin_fails() {
+    let reference = format!("{CHECKOUT_MAJOR}\u{a0}");
+    assert_eq!(
+        check_pins("ci.yml", &workflow_with_checkout(&reference)),
+        Err(checkout_drift(&reference))
+    );
+}
+
+#[test]
+fn a_trailing_nonbreaking_space_on_a_runner_label_fails() {
+    for runner in ["ubuntu-24.04", "${{ matrix.os }}"] {
+        let workflow = workflow_with_checkout(CHECKOUT_MAJOR)
+            .replace("runs-on: ubuntu-24.04", &format!("runs-on: {runner}\u{a0}"));
+        assert_eq!(
+            check_pins("ci.yml", &workflow),
+            Err(format!(
+                "ci.yml runs on {runner}\u{a0}, not a pinned runner image"
+            )),
+            "{runner}"
+        );
+    }
+}
+
+/// The drift of a workflow that puts `image` in its matrix.
+fn matrix_drift(image: &str) -> String {
+    format!("ci.yml puts {image} in its matrix, not a pinned runner image")
+}
+
+#[test]
+fn a_trailing_nonbreaking_space_in_a_matrix_fails_in_every_spelling() {
+    let (pinned, drifted) = ("ubuntu-24.04", "ubuntu-24.04-arm\u{a0}");
+    for matrix in matrix_forms(pinned, drifted) {
+        assert_eq!(
+            check_pins("ci.yml", &workflow_with_matrix(&matrix)),
+            Err(matrix_drift(drifted)),
+            "{matrix:?}"
+        );
+    }
+    for (matrix, image) in [
+        (
+            format!("        os: [{pinned}, ubuntu-24.04-arm]\u{a0}"),
+            "ubuntu-24.04-arm]\u{a0}",
+        ),
+        ("        os:\u{a0}".to_string(), "\u{a0}"),
+    ] {
+        assert_eq!(
+            check_pins("ci.yml", &workflow_with_matrix(&matrix)),
+            Err(matrix_drift(image)),
+            "{matrix:?}"
+        );
+    }
+}
+
+#[test]
+fn a_nonbreaking_space_continuation_in_a_block_sequence_fails_and_keeps_scanning() {
+    // YAML folds the indented line into the first item, so it reads as
+    // `ubuntu-24.04 \u{a0}`; the scan must not stop there and skip the rest.
+    let os = "        os:\n          - ubuntu-24.04\n            \u{a0}\n          - ubuntu-22.04";
+    assert_eq!(
+        check_pins("ci.yml", &workflow_with_matrix(os)),
+        Err(matrix_drift("ubuntu-24.04 \u{a0}"))
+    );
 }
 
 #[test]
