@@ -804,7 +804,7 @@ impl Dc {
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
-    /// `rdswmin = a1 = 0`, a positive `a2` and positive `pclm`.
+    /// `a1 = 0`, a nonnegative `rdswmin`, a positive `a2` and positive `pclm`.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
     /// velocity must be positive at the operating temperature, as must
