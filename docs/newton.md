@@ -157,6 +157,8 @@ operating point was worked out before the code ran:
 | A square-law FET at 3 V and at 4.5 V gate | the quadratic formula | saturation and the linear region; the limiter bounds every step |
 | A resistor of `i = v^3 - 2 v` with 2 A into it | Cardano: the root of `v^3 - 2 v + 2 = 0` | a Newton cycle of period two that gmin stepping cannot break and source stepping can |
 | A latch of two behavioural inverters | by symmetry, both nodes at 0.9 V | gmin stepping and source stepping each find the metastable point the direct iteration cycles around |
+| The same latch from a guess near a stable state | that node at the supply, the other at the ground | `with_initial_guess` selects the state |
+| A diode fed through a resistor and an inductor, a capacitor across it, and a controlled source beside it | each linear element's DC stamp by hand | every linear element beside a block; a circuit with no block converges in two iterations |
 
 **The oracle** (`capsaicin/tests/newton_oracle.rs`, decks under
 `capsaicin/tests/newton_decks/`). Six decks of the oracle's own devices, a
