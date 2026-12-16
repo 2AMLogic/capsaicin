@@ -369,7 +369,10 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   outside it; `K3` itself does not enter. Each term isolated from
   `Vdsat` at four lengths agrees to `1e-5`.
 - **The mobility (5.2.4).** `ud` enters as `ud (Vth TOXE / (Vgsteff +
-  Vth))²`, as the manual prints.
+  2 Vth))²`, the same `Vgsteff + 2 Vth` as `ua`, `ub` and `uc`. At
+  `Vgs = 0.15 V`, `Vds = 0.05 V` the oracle's `ud = 1e14` against `ud = 0`
+  gives `3.995e-4`, which this form meets to `4.6e-5`; `Vgsteff + Vth`
+  would give `1.6e-3`.
 - **Channel-length modulation.** `Ids = Ids0 (1 + ln(1 + (Vds - Vdseff)
   / VAsat) / Cclm)` with `Cclm = pclm litl / (Leff + Vdsat / Esat) (1 +
   Rds Ids0 / Vdseff)`, as the manual's (5.8.1) prints and not the linear

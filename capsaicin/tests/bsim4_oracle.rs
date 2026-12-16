@@ -242,6 +242,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "dc_edge_cases.sp",
         "gate_overdrive.sp",
         "mobility_terms.sp",
+        "mobility_ud_low_overdrive.sp",
         "resistance_terms.sp",
         "output_conductance.sp",
         "impact_ionisation.sp",

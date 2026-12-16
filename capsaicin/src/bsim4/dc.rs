@@ -298,11 +298,9 @@ impl Dc {
         let weffp = (we - 2.0 * dwp).max(1e-9);
         // (1.3.9): the diffusion width takes the C-V reductions, which
         // default to their DC counterparts.
-        let (wlc, wwc, wwlc) = if p.wlc_given {
-            (p.wlc, p.wwc, p.wwlc)
-        } else {
-            (p.wl, p.ww, p.wwl)
-        };
+        let wlc = if p.wlc_given { p.wlc } else { p.wl };
+        let wwc = if p.wwc_given { p.wwc } else { p.ww };
+        let wwlc = if p.wwlc_given { p.wwlc } else { p.wwl };
         let weffcj =
             inst.w / nf + p.xw - 2.0 * (p.dwj + wlc / l_wln + wwc / w_wwn + wwlc / (l_wln * w_wwn));
 
@@ -583,7 +581,7 @@ impl Dc {
             / (1.0
                 + (uat + uct * b.vbs_eff) * field_arg
                 + ubt * field_arg * field_arg
-                + udt * (vth * p.toxe / (vgsteff + vth)).powi(2));
+                + udt * (vth * p.toxe / (vgsteff + 2.0 * vth)).powi(2));
         let esat = 2.0 * vsat / ueff;
         let esatl = esat * s.leff;
 

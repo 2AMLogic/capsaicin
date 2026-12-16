@@ -57,13 +57,16 @@ macro_rules! parameters {
             /// electrical thickness follows from it and `dtox`.
             pub toxe_given: bool,
             pub toxp_given: bool,
-            /// Whether the card wrote any of `wlc`, `wwc`, `wwlc`.
+            /// Whether the card wrote `wlc`, `wwc` or `wwlc`; each falls back
+            /// to its DC counterpart on its own.
             pub wlc_given: bool,
+            pub wwc_given: bool,
+            pub wwlc_given: bool,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false }
+                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false }
             }
         }
 
@@ -109,8 +112,11 @@ macro_rules! parameters {
                 if name.eq_ignore_ascii_case("toxp") {
                     self.toxp_given = true;
                 }
-                if matches!(name.to_ascii_lowercase().as_str(), "wlc" | "wwc" | "wwlc") {
-                    self.wlc_given = true;
+                match name.to_ascii_lowercase().as_str() {
+                    "wlc" => self.wlc_given = true,
+                    "wwc" => self.wwc_given = true,
+                    "wwlc" => self.wwlc_given = true,
+                    _ => {}
                 }
                 let lower = name.to_ascii_lowercase();
                 // `at` and `lambda` are fields spelled with a trailing
