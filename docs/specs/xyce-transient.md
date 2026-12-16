@@ -271,10 +271,12 @@ step is left unchanged rather than set to a near-zero value.
 
 - Without `UIC`/`NOOP` on the `.TRAN` line, a dedicated operating point is
   computed first (sources at their $t=0$ values, which may differ from their
-  DC values); `.IC` and `.NODESET` values participate. With `UIC` or `NOOP`
-  (synonyms) the operating point is skipped: the initial state is the `.IC`
-  values and device `IC=` parameters, with every unspecified unknown at zero;
-  only voltages, not currents, can be set this way.
+  DC values). `.IC` and `.NODESET` values participate in this calculation.
+- With `UIC` or `NOOP` (synonyms), Xyce skips the operating point. Unspecified
+  unknowns start at zero. The `.IC` statement sets node voltages. A device's
+  `IC=` parameter sets the quantity defined for that device. For example, on
+  Xyce 7.10.0, `L1 n 0 1m IC=1` in parallel with `R1 n 0 1` under
+  `.TRAN 1u 1m UIC` gave $I(L1)=1$ A at $t=0$.
 - The history is made constant at the initial state.
 
 ### 6.2 Step size at a restart
@@ -459,8 +461,8 @@ A non-positive final ceiling is a fatal internal error.
 
 `.TRAN TSTEP TSTOP [TSTART [DTMAX]] [NOOP|UIC] [{schedule(...)}]`
 
-- `TSTEP`: only an upper bound on the very first step (section 6.2). Unlike
-  SPICE it is **not** the print interval.
+- `TSTEP`: an upper bound on the very first step (section 6.2). Section 11
+  describes how Xyce selects output times.
 - `TSTOP`: the end. `TSTOP` must be positive and greater than `TSTART`, and
   `TSTART` must not be negative, or the analysis is rejected.
 - `TSTART`: output suppression before it; simulation always starts at 0.
@@ -496,8 +498,12 @@ within $4\times10^{-15}$ s (absolute) of the step end takes the computed value.
 used) when `INTERPOUTPUT=0`, or when the last attempted step divided by the
 order is at most $10\,h_{min}$.
 
-**`OUTPUTTIMEPOINTS=t1,t2,...`:** only those times are output, and they are
-computed points (they are breakpoints), not interpolated.
+**`OUTPUTTIMEPOINTS=t1,t2,...`.** Each listed time is a breakpoint and gets a
+computed value. The Reference Guide at the pinned revision describes output
+as limited to the list. Xyce 7.10.0 also emitted the final time on the RC
+deck below. With `.TRAN 1n 10n`, `.OPTIONS OUTPUT OUTPUTTIMEPOINTS=2n,6n`
+and `.PRINT TRAN FORMAT=CSV V(out)`, both `TRAP` and `GEAR` wrote three rows
+at 2, 6 and 10 ns.
 
 An output time counts as reached when the current time is within
 $4\times10^{-15}$ s of it or past it.
@@ -531,7 +537,7 @@ All under `.OPTIONS TIMEINT` unless stated.
 | `PASSNLSTALL` | accept stalled steps near the floor | off | |
 | `NLNEARCONV` | treat near-convergence as Newton success | 0 | |
 | `NLSMALLUPDATE` | treat tiny-update stall as Newton success | 1 | |
-| `RESETTRANNLS` | use the lighter transient Newton settings | 1 | |
+| `RESETTRANNLS` | reset Newton settings for transient analysis | 1 in the pinned Reference Guide | Xyce 7.10.0 rejected `.OPTIONS TIMEINT RESETTRANNLS=1` during parsing. Acceptance at the pinned revision is unverified. |
 | `BPENABLE` | breakpoints on | 1 | debugging |
 | `CONSTSTEP` | fixed step (debug builds) | 0 | failures then end the run |
 | `EXITTIME`, `EXITSTEP` | stop early (debugging) | unset | |
@@ -612,13 +618,15 @@ docs describe:
    breakpoints are already decided in `sweeps.md`; this gives the rules.
    Source waveform evaluation should report corner times, and `PULSE` should
    cap the step, because both change step sequences visibly.
-5. **Output semantics (sections 10 and 11).** Xyce's `TSTEP` is a first-step
-   bound and it prints every accepted step, whereas ngspice treats `TSTEP` as
-   the print interval. capsaicin is gated against ngspice, so it should follow
-   ngspice's output semantics, and `capsaicin-diff` should compare on a common
-   time base (interpolate one result onto the other's grid) rather than row
-   by row. If an Xyce-compatible mode is ever offered, linear interpolation
-   inside the last step is enough to match it.
+5. **Output semantics (sections 10 and 11).** Both Xyce and ngspice 47 write
+   adaptive time points by default. Xyce uses `TSTEP` as a first-step bound
+   and has a separate `INITIAL_INTERVAL` for regular output. In ngspice,
+   `.OPTIONS INTERP` selects interpolated output spaced by `TSTEP`.
+   Check capsaicin's output times for the chosen ngspice mode. For adaptive
+   runs, compare waveforms with `capsaicin-diff`, which interpolates onto the
+   union of the sample times within the shared time range. An optional
+   Xyce-compatible interval mode could use the linear interpolation in
+   section 11.
 
 **Differential tests that would check these behaviours** (deck shape, then
 what to compare; the Xyce runs are optional cross-checks, ngspice remains the
@@ -644,9 +652,22 @@ gate):
   example a behavioural step) at a tight `RELTOL`; compare where each
   simulator reports a time-step-too-small failure, and that capsaicin fails
   with a clear status instead of looping.
-- *Output grid:* `.OPTIONS OUTPUT INITIAL_INTERVAL` in Xyce against ngspice's
-  `TSTEP` printing, and `TSTART` greater than zero: first row at `TSTART`,
-  values interpolated linearly in between.
+- *Output grid.* Use `V1 in 0 SIN(0 1 20meg)`, `R1 in out 1k` and
+  `C1 out 0 1p`. With the pinned ngspice 47, use `run` followed by
+  `write out.raw time v(out)` in a control block to capture the output.
+
+  - Default output with `.TRAN 1n 10n` gave 59 adaptive points. With
+    `.TRAN 1n 10n 2n` the first saved time was 2.016 ns. Check increasing
+    timestamps in the output window and compare the voltage on the common
+    time base. The exact number of adaptive steps is specific to this run.
+  - With `.OPTIONS INTERP`, the first deck gave 11 points from 0 through
+    10 ns. The deck with `TSTART=2n` gave eight, from 3 through 10 ns.
+    Check each timestamp against its expected multiple of 1 ns, allowing
+    for floating-point roundoff.
+  - As an Xyce cross-check, `.OPTIONS OUTPUT INITIAL_INTERVAL=1n` on the
+    deck with `TSTART=2n` gave nine rows on Xyce 7.10.0, from 2 through
+    10 ns. The first row is the computed breakpoint value (section 11).
+
 - *Masked and current unknowns:* a deck with many voltage-source branch
   currents, run with Xyce at `MASKIVARS=0` and `1`, to measure how much the
   norm choice changes the step count, before capsaicin fixes its own norm.
