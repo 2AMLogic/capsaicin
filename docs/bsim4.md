@@ -303,10 +303,10 @@ the increment implements; each line is held to the oracle by
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below) | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C |
-| The pinned gf180mcu `nfet_06v0` card | — | yes, both corners meet the current and conductance tolerances of `docs/models.md` | `pinned_gf180mcu_nfet_06v0.sp` and `pinned_gf180mcu_nfet_06v0_ss.sp` hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and `pinned_gf180mcu_nfet_06v0_current_ss.sp` hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it; the Corpus workflow compares them in CI (below) |
+| The pinned gf180mcu `nfet_06v0` card | — | yes, both corners meet the current and conductance tolerances of `docs/models.md`, and the typical corner meets them at −40 °C and 125 °C | `pinned_gf180mcu_nfet_06v0.sp` and `pinned_gf180mcu_nfet_06v0_ss.sp` hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and `pinned_gf180mcu_nfet_06v0_current_ss.sp` hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner; `pinned_gf180mcu_nfet_06v0_current_cold.sp` and `pinned_gf180mcu_nfet_06v0_current_hot.sp` hold them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it; the Corpus workflow compares them in CI (below) |
 | The stress effect (chapter 13): the threshold shift (13.1.6) and the saturation-velocity factor (13.1.5), the finger average (13.1.8) and the stress factors (13.1.3, 13.1.5) with the width of one finger, on a card of either polarity; the oracle leaves the mobility (13.1.4) unchanged | 13 | yes, as the oracle applies it | `2e-4` relative. `stress_effect.sp`: distances from 0.5 µm to 10 µm about references of 3 µm and 1.04 µm, two and four fingers with and without `sd`, a 1 µm width, reverse body bias, reverse operation, a `pmos` card, near threshold, `kvsat` of 0, 0.2, 1 and 2 and the pair −2 and −1 that the lower limit makes equal, a width exponent of 0.5 at both 10 µm and 1 µm and an exponent of 1.1 at 10 µm, and the length, product and `u0` width terms of the stress factors. `stress_effect_temperature.sp` repeats selected biases at 127 °C with `at` of 0, `3.3e4` and `1e5` |
 | The pinned sky130 `nfet_01v8` card | — | yes at the five corners and at −40, 27 and 125 °C, stress effect included | `pinned_sky130_nfet_01v8.sp` holds `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` of 22 instances at the `tt` corner and 27 °C at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
-| The pinned sky130 `pfet_01v8` card | — | yes at the `tt` corner and 27 °C, the body-dependent resistance included | `pinned_sky130_pfet_01v8.sp` holds the nine quantities of 23 instances at `1e-3`. It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
+| The pinned sky130 `pfet_01v8` card | — | yes at the five corners and at −40, 27 and 125 °C, the body-dependent resistance included | `pinned_sky130_pfet_01v8.sp` holds the nine quantities of 23 instances at the `tt` corner and 27 °C at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
@@ -840,7 +840,7 @@ eval "$(cargo run -q -p capsaicin-corpus -- env)"
 cargo test -p capsaicin --test bsim4_oracle
 ```
 
-Without `CAPSAICIN_PDK_GF180MCU` the test skips the four decks by name, and
+Without `CAPSAICIN_PDK_GF180MCU` the test skips the six decks by name, and
 the synthetic geometry and source-velocity decks run in either environment.
 CI does not skip them: the Corpus workflow (`.github/workflows/corpus.yml`)
 materializes and verifies the gf180mcu source at the commit
@@ -871,6 +871,14 @@ Across the 48 shared operating points, the largest relative errors above the
 comparison floors are `1.43e-5` for `id`, `1.25e-5` for `gm`, `1.35e-5`
 for `gds` and `1.30e-5` for `gmbs`. The companion decks agree within
 `2e-5` on `vth`, `vgsteff`, `vdsat`, `vdseff` and `isub`.
+
+Two further decks repeat the 25 instances of the typical current deck at
+other temperatures: `pinned_gf180mcu_nfet_06v0_current_cold.sp` at −40 °C
+and `pinned_gf180mcu_nfet_06v0_current_hot.sp` at 125 °C, 65 °C below and
+100 °C above the `tnom` of 25 °C of the card. Each passes at `1e-3` with no
+change to the DC core. The largest relative errors above the floors are
+`1.5e-5` for `id`, `1.3e-5` for `gm`, `1.4e-5` for `gds` and `1.4e-5` for
+`gmbs` at −40 °C, and `3.5e-6`, `1.8e-6`, `4.5e-6` and `7.1e-6` at 125 °C.
 
 The card enables the source-end velocity limit with `vtl = 200000 m/s`.
 At the 0.65 µm point (`typical`, `Vds = Vgs = 3.3 V`), changing only
@@ -961,7 +969,7 @@ cargo test -p capsaicin --test bsim4_oracle
 The six companion decks repeat the 22 instances. `pinned_sky130_nfet_01v8_ss.sp`,
 `_ff.sp`, `_sf.sp` and `_fs.sp` select the other four corners of
 `sky130.lib.spice` at 27 °C; `pinned_sky130_nfet_01v8_tt_cold.sp` and
-`_tt_hot.sp` select `tt` at −40 °C and 125 °C, 67 °C below and 95 °C above
+`_tt_hot.sp` select `tt` at −40 °C and 125 °C, 70 °C below and 95 °C above
 the `tnom` of 30 °C of the card, whose saturation velocity halves by 125 °C
 at `at = 1.4e5`. Each passes at `1e-3` with no change to the DC core. The
 largest relative errors above the floors are:
@@ -1056,11 +1064,36 @@ eval "$(cargo run -q -p capsaicin-corpus -- env)"
 cargo test -p capsaicin --test bsim4_oracle
 ```
 
-Without `CAPSAICIN_PDK_SKY130`, as in CI, the test skips the deck by name.
-Not held yet on this card: the other corners and temperatures, and the
-bins the oracle refuses. The gf180mcu `pfet_06v0` card is a 4.6 card, which
-the oracle runs as 4.6.5, and the gf180mcu 3.3 V cards carry `tvoff`;
-both remain for the next increments.
+The six companion decks repeat the 23 instances.
+`pinned_sky130_pfet_01v8_ss.sp`, `_ff.sp`, `_sf.sp` and `_fs.sp` select the
+other four corners of `sky130.lib.spice` at 27 °C;
+`pinned_sky130_pfet_01v8_tt_cold.sp` and `_tt_hot.sp` select `tt` at −40 °C
+and 125 °C, 70 °C below and 95 °C above the `tnom` of 30 °C of the card.
+Each passes at `1e-3` with no change to the DC core. The largest relative
+errors above the floors are:
+
+| Deck | `vth` | `vgsteff` | `vdsat` | `id` | `isub` | `gm` | `gds` | `gmbs` |
+|---|---|---|---|---|---|---|---|---|
+| `ss` | 2.4e-6 | 2.6e-5 | 5.0e-6 | 2.6e-5 | 1.8e-5 | 2.6e-5 | 3.0e-5 | 2.3e-5 |
+| `ff` | 6.7e-6 | 2.3e-5 | 1.1e-5 | 2.7e-5 | 2.3e-5 | 2.2e-5 | 2.5e-5 | 3.7e-4 |
+| `sf` | 2.1e-6 | 1.9e-5 | 5.2e-6 | 1.8e-5 | 1.8e-5 | 2.0e-5 | 2.4e-5 | 1.8e-5 |
+| `fs` | 9.2e-6 | 2.5e-5 | 1.1e-5 | 2.5e-5 | 2.3e-5 | 2.4e-5 | 2.7e-5 | 4.8e-5 |
+| `tt`, −40 °C | 9.7e-6 | 4.0e-5 | 7.8e-6 | 3.9e-5 | 2.5e-5 | 3.8e-5 | 4.2e-5 | 3.4e-5 |
+| `tt`, 125 °C | 6.8e-6 | 1.6e-5 | 6.2e-6 | 1.5e-5 | 1.5e-5 | 1.5e-5 | 1.8e-5 | 1.2e-5 |
+
+The `gmbs` entry of the `ff` row is `x5` (`Vds = Vgs = -1.8 V`,
+`Vbs = +0.9 V`), where the oracle prints `gmbs = 5.497011e-6 S` against
+`1.166136e-4 S` at `tt` and `-4.443070e-5 S` at `fs`: the body
+transconductance crosses zero between the two corners at this bias, so the
+relative error of a quantity near its zero is the largest of the seven
+decks; in conductance it is `2e-9 S`.
+
+Without `CAPSAICIN_PDK_SKY130`, as in CI, the test skips the seven decks by
+name.
+
+Not held yet on this card: the bins the oracle refuses. The gf180mcu
+`pfet_06v0` card is a 4.6 card, which the oracle runs as 4.6.5, and the
+gf180mcu 3.3 V cards carry `tvoff`; both remain for the next increments.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 

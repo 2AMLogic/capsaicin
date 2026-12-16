@@ -28,8 +28,8 @@
 //! temperatures. `resistance_body.sp` and `resistance_body_temperature.sp`
 //! hold the body dependence of the source/drain resistance (`prwb`), and
 //! the `pinned_*` decks hold the DC core to the pinned sky130 and gf180mcu
-//! cards: `nfet_01v8` at five corners and three temperatures, `pfet_01v8`
-//! and `nfet_06v0` at one each.
+//! cards: `nfet_01v8` and `pfet_01v8` at five corners and three
+//! temperatures, `nfet_06v0` at two corners and three temperatures.
 //!
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
@@ -503,6 +503,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_nfet_06v0_current.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
         "pinned_gf180mcu_nfet_06v0_current_ss.sp",
+        "pinned_gf180mcu_nfet_06v0_current_cold.sp",
+        "pinned_gf180mcu_nfet_06v0_current_hot.sp",
         "stress_effect.sp",
         "stress_effect_temperature.sp",
         "pinned_sky130_nfet_01v8.sp",
@@ -513,6 +515,12 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_01v8_tt_cold.sp",
         "pinned_sky130_nfet_01v8_tt_hot.sp",
         "pinned_sky130_pfet_01v8.sp",
+        "pinned_sky130_pfet_01v8_ss.sp",
+        "pinned_sky130_pfet_01v8_ff.sp",
+        "pinned_sky130_pfet_01v8_sf.sp",
+        "pinned_sky130_pfet_01v8_fs.sp",
+        "pinned_sky130_pfet_01v8_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_tt_hot.sp",
         "resistance_body.sp",
         "resistance_body_temperature.sp",
     ] {
