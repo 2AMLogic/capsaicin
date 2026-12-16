@@ -213,6 +213,13 @@ fn matrix_os(job: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// `text` without the spaces and tabs at either end. Only those two are
+/// white space in YAML, so a nonbreaking space stays: it is part of the value
+/// a line asks for.
+fn trim_yaml_white(text: &str) -> &str {
+    text.trim_matches([' ', '\t'])
+}
+
 /// The items of the block sequence under `os`, a line with nothing after its
 /// colon: the `- ` lines that follow, indented no less than it, up to the
 /// first line that is neither one nor blank or a comment.
@@ -222,12 +229,12 @@ fn block_sequence<'a>(lines: &[&'a str], os: usize) -> Vec<&'a str> {
         .iter()
         .copied()
         .take_while(|line| {
-            let text = line.trim();
+            let text = trim_yaml_white(line);
             text.is_empty()
                 || text.starts_with('#')
                 || (indent(line) >= depth && text.starts_with("- "))
         })
-        .filter_map(|line| line.trim().strip_prefix("- "))
+        .filter_map(|line| trim_yaml_white(line).strip_prefix("- "))
         .collect()
 }
 
@@ -238,11 +245,11 @@ fn check_pins(name: &str, contents: &str) -> Result<(), String> {
     let mut pins = 0;
     for (index, line) in lines.iter().enumerate() {
         // A step's first key carries the list dash; later keys do not.
-        let line = line.trim();
+        let line = trim_yaml_white(line);
         let line = line.strip_prefix("- ").unwrap_or(line);
         if let Some(runner) = line.strip_prefix("runs-on:") {
             pins += 1;
-            let runner = runner.trim();
+            let runner = trim_yaml_white(runner);
             if !(RUNNER_IMAGES.contains(&runner) || runner == "${{ matrix.os }}") {
                 return Err(format!(
                     "{name} runs on {runner}, not a pinned runner image"
@@ -252,14 +259,13 @@ fn check_pins(name: &str, contents: &str) -> Result<(), String> {
             pins += 1;
             // Inline, the images follow the colon; as a block sequence, the
             // line is bare and they are the items below it.
-            let images: Vec<&str> = if matrix.trim().is_empty() {
+            let images: Vec<&str> = if trim_yaml_white(matrix).is_empty() {
                 block_sequence(&lines, index)
             } else {
-                matrix
-                    .trim()
+                trim_yaml_white(matrix)
                     .trim_matches(['[', ']'])
                     .split(',')
-                    .map(str::trim)
+                    .map(trim_yaml_white)
                     .filter(|image| !image.is_empty())
                     .collect()
             };
@@ -713,6 +719,60 @@ fn a_checkout_at_another_tag_or_another_ref_fails() {
             check_pins("ci.yml", &workflow_with_checkout(reference)),
             Err(checkout_drift(reference)),
             "{reference}"
+        );
+    }
+}
+
+#[test]
+fn a_trailing_nonbreaking_space_on_a_checkout_pin_fails() {
+    let reference = format!("{CHECKOUT_MAJOR}\u{a0}");
+    assert_eq!(
+        check_pins("ci.yml", &workflow_with_checkout(&reference)),
+        Err(checkout_drift(&reference))
+    );
+}
+
+#[test]
+fn a_trailing_nonbreaking_space_on_a_runner_label_fails() {
+    for runner in ["ubuntu-24.04", "${{ matrix.os }}"] {
+        let workflow = workflow_with_checkout(CHECKOUT_MAJOR)
+            .replace("runs-on: ubuntu-24.04", &format!("runs-on: {runner}\u{a0}"));
+        assert_eq!(
+            check_pins("ci.yml", &workflow),
+            Err(format!(
+                "ci.yml runs on {runner}\u{a0}, not a pinned runner image"
+            )),
+            "{runner}"
+        );
+    }
+}
+
+/// The drift of a workflow that puts `image` in its matrix.
+fn matrix_drift(image: &str) -> String {
+    format!("ci.yml puts {image} in its matrix, not a pinned runner image")
+}
+
+#[test]
+fn a_trailing_nonbreaking_space_in_a_matrix_fails_in_every_spelling() {
+    let (pinned, drifted) = ("ubuntu-24.04", "ubuntu-24.04-arm\u{a0}");
+    for matrix in matrix_forms(pinned, drifted) {
+        assert_eq!(
+            check_pins("ci.yml", &workflow_with_matrix(&matrix)),
+            Err(matrix_drift(drifted)),
+            "{matrix:?}"
+        );
+    }
+    for (matrix, image) in [
+        (
+            format!("        os: [{pinned}, ubuntu-24.04-arm]\u{a0}"),
+            "ubuntu-24.04-arm]\u{a0}",
+        ),
+        ("        os:\u{a0}".to_string(), "\u{a0}"),
+    ] {
+        assert_eq!(
+            check_pins("ci.yml", &workflow_with_matrix(&matrix)),
+            Err(matrix_drift(image)),
+            "{matrix:?}"
         );
     }
 }
