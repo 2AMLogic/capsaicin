@@ -446,7 +446,8 @@ parameters! {
     // Source/drain resistance (Chapter 5.3).
     /// `prwg`: gate bias dependence of the resistance, in 1/V.
     pub prwg: f64 = 1.0,
-    /// `prwb`: body bias dependence of the resistance, in 1/V.
+    /// `prwb`: body bias dependence of the resistance; it multiplies
+    /// `√(Φs − Vbseff) − √Φs`, in 1/√V.
     pub prwb: f64 = 0.0,
     /// `rdswmin`: minimum source/drain resistance, in ohms.
     pub rdswmin: f64 = 0.0,
