@@ -243,6 +243,11 @@ impl Dc {
                 "the stress shift of the mobility and the velocity (chapter 13)",
             ));
         }
+        if p.rdsw < 0.0 {
+            // The oracle sets a negative resistance to zero only on a checked
+            // card; the unchecked card is not held to it.
+            return Err(Unsupported("a negative source/drain resistance (rdsw)"));
+        }
         if p.rdswmin != 0.0 {
             return Err(Unsupported("minimum source/drain resistance (rdswmin)"));
         }
@@ -469,14 +474,33 @@ impl Dc {
         let sign = if vds < 0.0 { -1.0 } else { 1.0 };
 
         // Central differences of the drain current in the terminal
-        // voltages. The step is small against the thermal voltage and
-        // large against the roundoff of the current.
-        let h = 1.0e-5;
-        // The differences are taken in the terminal voltages as applied.
-        let id = |d: f64, g: f64, b: f64| self.signed_current(inst, d, g, b);
-        let (gm_p, gm_m) = (id(vds, vgs + h, vbs)?, id(vds, vgs - h, vbs)?);
-        let (gds_p, gds_m) = (id(vds + h, vgs, vbs)?, id(vds - h, vgs, vbs)?);
-        let (gmb_p, gmb_m) = (id(vds, vgs, vbs + h)?, id(vds, vgs, vbs - h)?);
+        // voltages, as applied. The wide step is accurate for a smooth
+        // current and quiet against its roundoff, but the gate resistance
+        // factor has a pole at `1 + prwg Vgsteff = 0` and the source/drain
+        // swap sits at zero drain bias: a wide stencil there reports a jump
+        // as a slope. So the narrow step, which stays on the local branch, is
+        // taken whenever the two disagree beyond what its roundoff allows.
+        let i0 = sign * core.id;
+        let slope = |f: &dyn Fn(f64) -> Result<f64, Unsupported>| -> Result<f64, Unsupported> {
+            let central = |h: f64| -> Result<f64, Unsupported> { Ok((f(h)? - f(-h)?) / (2.0 * h)) };
+            let (wide, narrow) = (central(1.0e-5)?, central(1.0e-8)?);
+            let noise = 8.0 * f64::EPSILON * i0.abs() / 1.0e-8;
+            if (wide - narrow).abs() <= 1.0e-3 * wide.abs() + noise {
+                return Ok(wide);
+            }
+            // The narrow stencil must itself sit on one branch: its
+            // one-sided slopes agree beyond the roundoff of the current.
+            let (fwd, bwd) = ((f(1.0e-8)? - i0) / 1.0e-8, (i0 - f(-1.0e-8)?) / 1.0e-8);
+            if (fwd - bwd).abs() > 1.0e-3 * narrow.abs() + 4.0 * noise {
+                return Err(Unsupported(
+                    "a conductance across a discontinuity of the current",
+                ));
+            }
+            Ok(narrow)
+        };
+        let gm = slope(&|h| self.signed_current(inst, vds, vgs + h, vbs))?;
+        let gds = slope(&|h| self.signed_current(inst, vds + h, vgs, vbs))?;
+        let gmb = slope(&|h| self.signed_current(inst, vds, vgs, vbs + h))?;
         Ok(OperatingPoint {
             vth: core.vth,
             vgsteff: core.vgsteff,
@@ -484,9 +508,9 @@ impl Dc {
             vdseff: core.vdseff,
             id: sign * core.id,
             isub: core.isub,
-            gm: (gm_p - gm_m) / (2.0 * h),
-            gds: (gds_p - gds_m) / (2.0 * h),
-            gmb: (gmb_p - gmb_m) / (2.0 * h),
+            gm,
+            gds,
+            gmb,
             abulk: core.abulk,
             ueff: core.ueff,
             leff: core.leff,
@@ -1224,6 +1248,35 @@ mod tests {
         assert_eq!(
             a,
             intrinsic_card().evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id
+        );
+    }
+
+    #[test]
+    fn a_negative_source_drain_resistance_is_refused_at_both_entry_points() {
+        let inst = wide(1e-6);
+        for rdsw in [-1.0, -10.0, -100.0] {
+            let mut c = intrinsic_card();
+            c.params.set("rdsw", rdsw);
+            let reason = Err(Unsupported("a negative source/drain resistance (rdsw)"));
+            assert_eq!(c.drain_current(&inst, 0.5, 1.5, 0.0), reason);
+            assert_eq!(c.evaluate(&inst, 0.5, 1.5, 0.0).map(|op| op.id), reason);
+        }
+    }
+
+    #[test]
+    fn the_conductances_stay_on_the_branch_of_the_gate_resistance_pole() {
+        // With prwg = -1 the factor 1/(1 + prwg Vgsteff) has a pole near
+        // Vgsteff = 1; the oracle's gm there is -0.0459676 S.
+        let mut c = intrinsic_card();
+        c.params.set("rdsw", 200.0);
+        c.params.set("prwg", -1.0);
+        c.params.set("vsat", 8.0e4);
+        let inst = wide(1e-6);
+        let op = c.evaluate(&inst, 1.5, 1.3, 0.0).unwrap();
+        assert!(
+            (op.gm - -0.0459676).abs() < 1e-3 * 0.0459676,
+            "gm = {}",
+            op.gm
         );
     }
 

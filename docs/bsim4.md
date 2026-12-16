@@ -297,7 +297,7 @@ the increment implements; each line is held to the oracle by
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
-| Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, p-channel current, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
+| Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, p-channel current, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
@@ -306,7 +306,12 @@ the increment implements; each line is held to the oracle by
 `Dc::evaluate` exposes the threshold, gate overdrive, `Vdsat`, `Vdseff`,
 channel current `id`, substrate current `isub`, and `gm`, `gds` and
 `gmb`. The conductances are central differences of the channel current
-in the applied voltages relative to the external source. A reversed
+in the applied voltages relative to the external source, taken with a
+10 µV step and, where that disagrees with a 10 nV step beyond the
+roundoff of the current (the pole of `1 + prwg Vgsteff` and the
+source/drain swap at zero drain bias, held by `derivative_branches.sp`),
+with the 10 nV step; a stencil that still straddles a jump returns
+`Unsupported`. A negative `rdsw` is refused. A reversed
 `Vds` makes the external drain the operating source and reverses the sign
 of `id`. The oracle reports `@m[id]` as positive in both directions
 and expresses the derivatives relative to the operating source. The
