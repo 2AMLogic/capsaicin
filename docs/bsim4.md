@@ -236,7 +236,7 @@ above bound the implementation to.
 | `fnoimod` | 1 everywhere | 1 (the default) is the unified flicker-noise model, 0 a simpler one. Chapter 9. | 1 only |
 | `tnoimod` | 1 on every sky130 card, 0 on every gf180mcu card | 0 is the charge-based thermal-noise model, 1 the holistic one. Chapter 9. | 0 and 1 |
 | `tempmod` | 0 where written; unwritten on the sky130 `pfet_g5v0d16v0` cards (`sky130-4`) and the gf180mcu 3.3 V FETs (`gf180mcu-1`) | 0 (the default) is the original temperature model; 1, 2 and 3 change parts of it. Chapter 12. | 0 only |
-| `paramchk` | unwritten on every sky130 card, 1 on every gf180mcu card | 1 (the default) checks parameter values. | See the oracle notes |
+| `paramchk` | unwritten on every sky130 card, 1 on every gf180mcu card | 1 (the default) checks parameter values. | See the oracle notes; only the `a2` limits (0.01 to 1) are applied |
 | `binunit` | 2 on every sky130 card; 1 or 2 on gf180mcu | "Binning unit selector", default 1. The manuals do not say what each value means. | See the oracle notes |
 | `mtrlmod`, `cvchargemod` | unwritten everywhere | Added in 4.6.1: a new-material model and an alternative threshold definition for C-V; 0 keeps the earlier model. Both are listed by the oracle only at `version` 4.6.x. | Off (0) |
 | `rgeomod` | unwritten everywhere | An instance parameter: the source/drain diffusion resistance and contact type; 0 generates no diffusion resistance. Chapter 11. | Off (0) |
@@ -291,7 +291,7 @@ the increment implements; each line is held to the oracle by
 | Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
 | Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
 | Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0 only | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases |
-| The non-saturation coefficient (5.6.2): `a2` at `a1 = 0` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity |
+| The non-saturation coefficient (5.6.2): `a2` at `a1 = 0` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2` |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.4.5, 5.6.2): `rdsw`, `prwg`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s` |
 | Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
@@ -548,8 +548,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `Unsupported`; the gate is the envelope of those measurements.
 - **The non-saturation coefficient (5.6.2).** With `λ = a1 Vgsteff + a2`
   (5.6.2e), `Vdsat` is the smaller root of `a V² - b V + c` with `a =
-  Abulk (Abulk K + 1/λ - 1)`, `b = -[Vgsteff' (2/λ - 1) + Abulk Esat Leff
-  + 3 Abulk Vgsteff' K]`, `c = Vgsteff' Esat Leff + 2 Vgsteff'² K`, `K =
+  Abulk (Abulk K + 1/λ - 1)`, `b = Vgsteff' (2/λ - 1) + Abulk Esat Leff
+  + 3 Abulk Vgsteff' K`, `c = Vgsteff' Esat Leff + 2 Vgsteff'² K`, `K =
   Rds Weff Coxe vsat` and `Vgsteff' = Vgsteff + 2 vt`. The page prints
   `Abulk Weff VSAT Coxe Rds` for the first term of `a`; with that, `Vdsat`
   at `a2 = 1` misses the oracle by 0.2 % and the `λ = 1` form above by
@@ -564,6 +564,19 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `Vdsat` is 0.501313 V against 0.501524 V at `λ = 1`, where the form
   gives 0.509072 V. Every card of both PDKs writes `a1 = 0` but five
   sky130 cards, so a nonzero `a1` is refused.
+  The saturation Early voltage (5.8.4) carries `a2` only in its
+  denominator, `2/λ - 1 + Rds vsat Coxe Weff Abulk`; the factor
+  `1 - Vdsat/(2 Vbsat)` in its numerator takes no `λ`. With
+  `pclm = 1.3` the form meets the oracle to `2e-4` on the current and the
+  conductances at `a2` of `0.5`, `0.96` and `1.1`, with and without
+  `rdsw = 200` (`a2_clm_limits.sp`); the `λ = 1` form missed `id` by 0.77 %
+  at `a2 = 0.96`, and by 11 % at `a2 = 0.5`. On a card with `paramchk`
+  nonzero (the default) the oracle holds `a2` to 0.01 through 1:
+  `a2 = 1.1` prints the `a2 = 1` `Vdsat` (0.501524 V), and `a2 = 0.005`
+  the `a2 = 0.01` one (0.004743932 V). The model applies the same limits;
+  `a2_clm_limits.sp` holds both on checked cards, with and without the
+  resistance, and the unchecked cards of `nonsaturation_effect.sp` keep
+  the value as written. A non-positive `a2` is still refused.
 - **`vfb` given with `vth0`.** The card's `vfb` enters the charge
   thickness (3.1.3 to 3.1.5) as given, for either polarity: a `pmos`
   card with `vfb = -0.9` prints `id = 1.515902e-3 A`, the same as the

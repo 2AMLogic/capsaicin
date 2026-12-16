@@ -758,11 +758,18 @@ impl Dc {
         // (5.6.2): Vdsat is the smaller root of a V² - linear V + constant.
         // With lambda = A1 Vgsteff + A2 (5.6.2e) and A1 = 0, the oracle's
         // coefficients carry Abulk on every term of `a` (`docs/bsim4.md`).
+        // A checked card (`paramchk` nonzero) holds a2 to [0.01, 1]; the
+        // unchecked card keeps the value as written.
+        let a2 = if p.paramchk != 0 {
+            p.a2.clamp(0.01, 1.0)
+        } else {
+            p.a2
+        };
         let v2 = vgsteff + 2.0 * vt;
         let vbsat = v2 / abulk;
         let k = rds * weff * coxe * vsat;
-        let a = abulk * (abulk * k + 1.0 / p.a2 - 1.0);
-        let linear = v2 * (2.0 / p.a2 - 1.0) + abulk * esatl + 3.0 * abulk * v2 * k;
+        let a = abulk * (abulk * k + 1.0 / a2 - 1.0);
+        let linear = v2 * (2.0 / a2 - 1.0) + abulk * esatl + 3.0 * abulk * v2 * k;
         let constant = v2 * esatl + 2.0 * v2 * v2 * k;
         // Rationalize the smaller root so it tends to constant / linear as `a` vanishes.
         let discriminant = linear * linear - 4.0 * a * constant;
@@ -790,11 +797,12 @@ impl Dc {
         let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl);
         let cclm = pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
             / (p.pclm * litl);
-        // (5.8.4) for a1 = 0, a2 = 1. The Early voltage at saturation
-        // includes the drop across the series resistance of one finger.
+        // (5.8.4) for a1 = 0, with lambda = a2. The Early voltage at
+        // saturation includes the drop across the series resistance of one
+        // finger.
         let rds_vsat_coxw = rds * vsat * coxe * weff;
         let vasat = (esatl + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
-            / (1.0 + rds_vsat_coxw * abulk);
+            / (2.0 / a2 - 1.0 + rds_vsat_coxw * abulk);
 
         // (5.7.9), (5.7.10): DIBL output conductance.
         let theta_rout = p.pdiblc1 * short_channel_factor(p.drout * s.leff / s.lt0) + p.pdiblc2;
@@ -1528,6 +1536,7 @@ mod tests {
             "{}",
             op.id
         );
+        dc.params.set("paramchk", 0.0);
         dc.params.set("a2", 1.1);
         let raised = dc.evaluate(&inst, 3.0, 1.5, 0.0).unwrap().vdsat;
         assert!((raised - 1.111902450).abs() < 1e-6, "{}", raised);
@@ -1557,5 +1566,31 @@ mod tests {
             "{}",
             op.id
         );
+    }
+
+    /// ngspice-47: a checked card (`paramchk` nonzero) holds `a2` to 0.01
+    /// through 1; the unchecked card keeps the value as written
+    /// (`a2_clm_limits.sp`).
+    #[test]
+    fn a_checked_card_limits_a2_and_an_unchecked_card_does_not() {
+        let short = Instance {
+            w: 10e-6,
+            l: 0.15e-6,
+            ..Instance::default()
+        };
+        let vdsat = |paramchk: f64, a2: f64| {
+            let mut dc = intrinsic_card();
+            dc.params.set("rdsw", 200.0);
+            dc.params.set("vsat", 8e4);
+            dc.params.set("prwg", 0.0);
+            dc.params.set("paramchk", paramchk);
+            dc.params.set("a2", a2);
+            dc.evaluate(&short, 3.0, 1.5, 0.0).unwrap().vdsat
+        };
+        assert!((vdsat(1.0, 1.0) - 0.501523540).abs() < 2e-6);
+        assert_eq!(vdsat(1.0, 1.1), vdsat(1.0, 1.0));
+        assert_eq!(vdsat(1.0, 0.005), vdsat(1.0, 0.01));
+        assert!((vdsat(0.0, 1.1) - 0.543296075).abs() < 2e-6);
+        assert!((vdsat(0.0, 0.005) - 0.002369310).abs() < 2e-6);
     }
 }

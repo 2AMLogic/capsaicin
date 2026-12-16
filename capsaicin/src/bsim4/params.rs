@@ -166,7 +166,7 @@ parameters! {
     pub diomod: i32 = 1,
     /// `binunit`: recorded, without effect on the DC core.
     pub binunit: i32 = 1,
-    /// `paramchk`: recorded; the parameter check is not implemented.
+    /// `paramchk`: recorded; only the limits of `a2` (0.01 to 1) are applied.
     pub paramchk: i32 = 1,
     /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter.
     pub permod: i32 = 1,
