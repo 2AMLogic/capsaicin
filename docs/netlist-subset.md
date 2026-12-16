@@ -163,6 +163,19 @@ includes, a file over 16 MiB or 64 MiB in total are errors, never a
 crash. Included files are inlined in the tree and keep their own name in
 error messages and in `Deck::sources`.
 
+Inside a library, a one-word `.lib name` is a section header only where
+no section is being read. While the requested section is open, the card
+is the same `error[unexpected_token]` as a sectionless `.lib` anywhere
+else, reported at its own line of the library file, and nothing after it
+is read: a `.lib devices.sp` written inside a section neither closes the
+section nor drops the lines that follow it. Measured on ngspice-47 on
+2026-12-16, in its default mode and in `set ngbehavior=hsa`: the oracle
+stops on that card with `unimplemented dot command '.lib'` and exits 1,
+whether or not a file of that name exists and whether or not the deck
+uses anything the section defines. The same card in a section that was
+not selected is passed over, and sections that follow one another still
+resolve each on its own.
+
 The name on the `.endl` is not held against the section. Measured on
 ngspice-47 on 2026-12-16: a section closed under another name, or by a
 bare `.endl`, loads and runs with neither an error nor a warning, and the
@@ -208,8 +221,11 @@ where the oracle is inconsistent.
   former and propagates infinity from the latter until an element fails.
 * Include cycles and deep nesting are errors here; ngspice would loop.
 * A `.lib file` with no section is an error here, as it is in ngspice's
-  default mode. ngspice's `ps` and `lt` compatibility modes (`set
-  ngbehavior=ps`, `set ngbehavior=lt`) read the file as `.inc`; this
+  default mode; that includes a one-word `.lib` inside the library
+  section being read, which does not open a section there. ngspice's `ps`
+  and `lt` compatibility modes (`set ngbehavior=ps`, `set
+  ngbehavior=lt`) read the file as `.inc`, and a library's `.lib file
+  section` the same way, so a library has no sections for them; this
   parser has no compatibility modes.
 
 ## The oracle

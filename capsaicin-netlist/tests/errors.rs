@@ -273,6 +273,88 @@ fn section_headers_inside_a_library_are_not_lib_cards() {
 }
 
 #[test]
+fn a_one_word_lib_inside_the_section_being_read_is_an_error() {
+    const REFUSAL: &str =
+        "error[unexpected_token]: .lib devices.sp names no section: use .lib file section, or .include file to read a whole file";
+    let parse = |library: &str, text: &str| {
+        let mut resolver = MemResolver::new();
+        resolver
+            .add("lib/corners.sp", library)
+            .add("lib/devices.sp", ".param v=3\n");
+        Parser::with_resolver(Box::new(resolver)).parse_str(text)
+    };
+    let issue = ".lib slow\n.lib devices.sp\n.param speed=0.5\n.endl slow\n";
+    let e = parse(issue, "t\n.lib lib/corners.sp slow\nR1 1 0 {speed}\n").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::UnexpectedToken);
+    assert_eq!(e.to_string(), format!("lib/corners.sp:2:1: {REFUSAL}"));
+    let e = parse(
+        issue,
+        "t\n.param speed=9\n.lib lib/corners.sp slow\nR1 1 0 {speed}\n",
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("lib/corners.sp:2:1: {REFUSAL}"),
+        "the error is the card, not a parameter that only the dropped lines would have defined"
+    );
+
+    let unended = ".lib slow\n.param speed=0.5\n.lib fast\n.param speed=2\n.endl fast\n";
+    let e = parse(unended, "t\n.lib lib/corners.sp slow\nR1 1 0 {speed}\n").unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "lib/corners.sp:3:1: error[unexpected_token]: .lib fast names no section: use .lib file section, or .include file to read a whole file",
+        "a header inside the requested section is refused at the card"
+    );
+    assert_eq!(
+        speed_of("t\n.lib lib/corners.sp fast\nR1 1 0 {speed}\n", unended),
+        2.0,
+        "the same card is a section header when its section is the one requested"
+    );
+
+    let other = ".lib fast\n.lib devices.sp\n.param speed=2\n.endl fast\n.lib slow\n.param speed=0.5\n.endl slow\n";
+    assert_eq!(
+        speed_of("t\n.lib lib/corners.sp slow\nR1 1 0 {speed}\n", other),
+        0.5,
+        "a one-word `.lib` in a section that is not being read is not a card"
+    );
+}
+
+#[test]
+fn a_lib_card_inside_a_section_still_reads_the_file_it_names() {
+    let read = |corners: &str, more: &str| {
+        let mut resolver = MemResolver::new();
+        resolver
+            .add("lib/corners.sp", corners)
+            .add("lib/more.sp", more);
+        let deck = Parser::with_resolver(Box::new(resolver))
+            .parse_str("t\n.lib lib/corners.sp slow\nV1 o 0 {v}\nR1 o 0 {speed}\n")
+            .unwrap();
+        let [FlatElement::VoltageSource { dc, .. }, FlatElement::Resistor { ohms, .. }] =
+            expand(&deck).unwrap().elements[..]
+        else {
+            panic!("{:?}", deck.statements)
+        };
+        (dc, ohms)
+    };
+    assert_eq!(
+        read(
+            ".lib slow\n.lib more.sp inner\n.param speed=0.5\n.endl slow\n",
+            ".lib inner\n.param v=3\n.endl inner\n",
+        ),
+        (3.0, 0.5),
+        "a `.lib file section` inside a section reads that section"
+    );
+    assert_eq!(
+        read(
+            ".lib slow\n.include more.sp\n.param speed=0.5\n.endl slow\n",
+            ".param v=3\n",
+        ),
+        (3.0, 0.5),
+        "an `.include` inside a section reads the file"
+    );
+}
+
+#[test]
 fn expression_errors_report_line_and_column_inside_braces() {
     let e = err("t\n.param a = {1 + 2 * (3 - )}\n");
     assert_eq!(
