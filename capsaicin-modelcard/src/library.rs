@@ -227,17 +227,29 @@ impl LibraryBuilder {
     /// Reads the entry points.
     pub fn load(self) -> Result<Library, Error> {
         let mut loader = Loader::new();
+        // Discover the directories of every whole-file entry's `.include`
+        // chain first, as a deck does before it reads any `.lib` card.
+        // Section entries are read afterwards, in entry order, so the
+        // directory of one never shadows a later include entry's.
+        let mut prepared = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
-            let file = loader.locate(match entry {
-                Entry::Include(path) => path,
-                Entry::Section(path, _) => path,
-            })?;
-            match entry {
-                Entry::Include(_) => loader.read(&file, None)?,
-                Entry::Section(_, section) => {
+            prepared.push(match entry {
+                Entry::Include(path) => {
+                    let file = loader.locate(path)?;
+                    Some(loader.prepare(&file, None)?)
+                }
+                Entry::Section(..) => None,
+            });
+        }
+        for (entry, prepared) in self.entries.iter().zip(prepared) {
+            match (entry, prepared) {
+                (_, Some(prepared)) => loader.apply(prepared)?,
+                (Entry::Section(path, section), None) => {
+                    let file = loader.locate(path)?;
                     let section = section.to_ascii_lowercase();
                     loader.read(&file, Some(&section))?
                 }
+                (Entry::Include(_), None) => unreachable!("an include entry is prepared"),
             }
         }
         loader.finish()
@@ -1586,6 +1598,49 @@ m1 d g s b dev_p__model l = {l} w = {w}
             assert_eq!(library.global("v"), Some(expected), "{first}");
             assert_eq!(library.global("a"), Some(1.0), "{first}");
         }
+    }
+
+    #[test]
+    fn entry_points_share_one_include_discovery_pass() {
+        let dir = scratch("search-entries-lib-then-include");
+        write(&dir, "a/first.lib", ".lib tt\n.param a=1\n.endl tt\n");
+        write(&dir, "a/first.sp", ".param a=1\n");
+        write(&dir, "a/more.sp", ".param v=3\n");
+        write(&dir, "b/second.sp", ".include \"more.sp\"\n");
+        write(&dir, "b/more.sp", ".param v=5\n");
+        let first = dir.join("a/first.lib");
+        let whole = dir.join("a/first.sp");
+        let second = dir.join("b/second.sp");
+        let library = LibraryBuilder::new()
+            .lib_section(&first, "tt")
+            .include(&second)
+            .load()
+            .unwrap();
+        assert_eq!(library.global("v"), Some(5.0), "section entry then include");
+        assert_eq!(library.global("a"), Some(1.0));
+        let library = LibraryBuilder::new()
+            .include(&whole)
+            .include(&second)
+            .load()
+            .unwrap();
+        assert_eq!(library.global("v"), Some(3.0), "include entry then include");
+
+        // A section entry may name a file found only beside a later include.
+        let dir = scratch("search-entries-lib-later-dir");
+        write(
+            &dir,
+            "a/root.lib",
+            ".lib tt\n.lib \"first.lib\" tt\n.endl tt\n",
+        );
+        write(&dir, "b/first.lib", ".lib tt\n.param v=3\n.endl tt\n");
+        write(&dir, "b/second.sp", ".param w=5\n");
+        let library = LibraryBuilder::new()
+            .lib_section(dir.join("a/root.lib"), "tt")
+            .include(dir.join("b/second.sp"))
+            .load()
+            .unwrap();
+        assert_eq!(library.global("v"), Some(3.0));
+        assert_eq!(library.global("w"), Some(5.0));
     }
 
     #[test]
