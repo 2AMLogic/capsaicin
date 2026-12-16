@@ -289,16 +289,18 @@ fn names_checkout_major(comment: &str) -> bool {
 }
 
 /// A `uses:` reference with its YAML comment split off: a `#` that follows
-/// white space starts one, and YAML reads nothing after it.
+/// a space or tab starts one, and YAML reads nothing after it. Only those
+/// two count as white space, as in YAML: a nonbreaking space is part of the
+/// reference.
 fn split_off_comment(reference: &str) -> (&str, Option<&str>) {
     let comment = reference
         .match_indices('#')
-        .find_map(|(at, _)| reference[..at].ends_with(char::is_whitespace).then_some(at));
+        .find_map(|(at, _)| reference[..at].ends_with([' ', '\t']).then_some(at));
     let Some(comment) = comment else {
         return (reference, None);
     };
     (
-        reference[..comment].trim_end(),
+        reference[..comment].trim_end_matches([' ', '\t']),
         Some(reference[comment + 1..].trim()),
     )
 }
@@ -606,6 +608,10 @@ fn a_checkout_at_a_commit_no_comment_places_in_the_major_fails() {
         CHECKOUT_COMMIT.to_string(),
         format!("{CHECKOUT_COMMIT} # v6"),
         format!("{CHECKOUT_COMMIT}# {CHECKOUT_MAJOR}"),
+        // A nonbreaking space is not YAML white space: it stays in the
+        // reference, which then names no commit.
+        format!("{CHECKOUT_COMMIT}\u{a0}# {CHECKOUT_MAJOR}"),
+        format!("{CHECKOUT_COMMIT}\u{a0} # {CHECKOUT_MAJOR}"),
     ] {
         assert_eq!(
             check_pins("ci.yml", &workflow_with_checkout(&reference)),
@@ -617,7 +623,7 @@ fn a_checkout_at_a_commit_no_comment_places_in_the_major_fails() {
 
 #[test]
 fn a_checkout_at_another_tag_or_another_ref_fails() {
-    for reference in ["v4", "main", "3d3c42e5aac5ba805825d"] {
+    for reference in ["v4", "main", "3d3c42e5aac5ba805825d # v7"] {
         assert_eq!(
             check_pins("ci.yml", &workflow_with_checkout(reference)),
             Err(checkout_drift(reference)),
