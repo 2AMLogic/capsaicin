@@ -1,0 +1,10 @@
+* As multiplier.lib with a nominal gain of 1.
+.model n nmos level=1
+.subckt leaf d g s b vary=0
+m0 d g s b n l=1u w=1u m='1 + vary*agauss(0,0.1,1)'
+.ends leaf
+
+.subckt outer d g s b enable=1
+.param gain='1 + enable*agauss(0,0.1,1)'
+x0 d g s b leaf m={gain}
+.ends outer

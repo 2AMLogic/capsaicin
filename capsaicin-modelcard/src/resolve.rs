@@ -253,6 +253,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                 calls: Vec::new(),
                 wrapper: Vec::new(),
                 multiplier: (1.0, None),
+                multiplier_supplied: false,
             };
             walk.subckt(id, &passed)?
                 .ok_or_else(|| Error::new(format!("subcircuit `{name}` holds no MOSFET")))?
@@ -314,6 +315,10 @@ struct Walk<'a> {
     /// a subcircuit call whose subcircuit does not declare `m`, which
     /// ngspice applies to every device inside.
     multiplier: Bound,
+    /// Whether a call on the way supplied `m` itself. ngspice lets the
+    /// outermost such `m` override an implicit multiplier of a nested
+    /// call, so a draw in the nested one never reaches the device.
+    multiplier_supplied: bool,
 }
 
 impl Walk<'_> {
@@ -335,9 +340,17 @@ impl Walk<'_> {
         let declares_m = scope.params.iter().any(|p| &*p.name == "m");
         let (call_m, passed) = split_multiplier(passed, declares_m, &scope.name)?;
         let parent_multiplier = self.multiplier;
-        self.multiplier = multiply(parent_multiplier, call_m);
+        let parent_supplied = self.multiplier_supplied;
+        if let Some((m, shifted)) = call_m {
+            // The nominal product is kept (issue #147 tracks it); only
+            // the draw is dropped under an outer explicit `m`.
+            let shifted = if parent_supplied { None } else { shifted };
+            self.multiplier = multiply(parent_multiplier, (m, shifted));
+            self.multiplier_supplied = true;
+        }
         let found = self.subckt_body(id, &passed);
         self.multiplier = parent_multiplier;
+        self.multiplier_supplied = parent_supplied;
         found
     }
 
@@ -695,12 +708,12 @@ fn split_multiplier<'p>(
     passed: &'p [Passed],
     declares_m: bool,
     subckt: &str,
-) -> Result<(Bound, Cow<'p, [Passed]>), Error> {
+) -> Result<(Option<Bound>, Cow<'p, [Passed]>), Error> {
     let Some(index) = (!declares_m)
         .then(|| passed.iter().position(|p| &*p.name == "m"))
         .flatten()
     else {
-        return Ok(((1.0, None), Cow::Borrowed(passed)));
+        return Ok((None, Cow::Borrowed(passed)));
     };
     let argument = &passed[index];
     let ParamValue::Num(m) = argument.value else {
@@ -710,7 +723,7 @@ fn split_multiplier<'p>(
     };
     let mut rest = passed.to_vec();
     rest.remove(index);
-    Ok(((m, argument.shifted), Cow::Owned(rest)))
+    Ok((Some((m, argument.shifted)), Cow::Owned(rest)))
 }
 
 fn first_card<'a>(lib: &'a Library, scope: ScopeId, family: &Family) -> &'a SharedCard {

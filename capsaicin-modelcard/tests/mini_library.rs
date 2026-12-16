@@ -278,6 +278,19 @@ fn an_implicit_call_multiplier_reports_a_draw_in_the_final_mosfet_multiplier() {
 }
 
 #[test]
+fn an_explicit_outer_multiplier_hides_a_nested_implicit_draw() {
+    // Same wrapper with a nominal gain of 1: ngspice-47 prints m=1 under
+    // an explicit outer `m=1`, and a drawn m without one.
+    let lib = Library::load(fixture("multiplier_unity.lib")).unwrap();
+    let outer = Instance::subckt("outer");
+    for (instance, statistical) in [(outer.clone(), true), (outer.m(1.0), false)] {
+        let fet = resolve(&lib, &instance);
+        assert_eq!(fet.instance_param("m"), Some(1.0), "{instance:?}");
+        assert_eq!(fet.statistical, statistical, "{instance:?}");
+    }
+}
+
+#[test]
 fn wrappers_are_followed_and_reported() {
     let tt = load("tt");
     // dev_n_wide doubles the width through braces, so the inner sizes are
