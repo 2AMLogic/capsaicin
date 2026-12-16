@@ -358,6 +358,52 @@ fn a_lib_card_inside_a_section_still_reads_the_file_it_names() {
     );
 }
 
+#[test]
+fn a_file_name_keeps_its_case_on_include_inc_and_lib_cards() {
+    let parse = |card: &str| {
+        let mut resolver = MemResolver::new();
+        resolver
+            .add("Case/Deck.sp", format!("t\n{card}\nV1 O 0 {{V}}\n"))
+            .add("Case/Lib/More.sp", ".PARAM V=3\n")
+            .add(
+                "Case/Lib/Corners.sp",
+                ".lib tt\n.param v=3\n.endl tt\n.lib ss\n.param v=5\n.endl ss\n",
+            );
+        Parser::with_resolver(Box::new(resolver)).parse_file("Case/Deck.sp")
+    };
+    let cases = [
+        ("a `.include`", ".include Lib/More.sp", 3.0),
+        (
+            "an `.inc` with a `..` component",
+            ".inc ./Lib/../Lib/More.sp",
+            3.0,
+        ),
+        ("a `.lib file section`", ".lib Lib/Corners.sp tt", 3.0),
+        ("a section name in capitals", ".lib Lib/Corners.sp TT", 3.0),
+        (
+            "another section name in capitals",
+            ".lib Lib/Corners.sp Ss",
+            5.0,
+        ),
+        ("a card name in capitals", ".INCLUDE Lib/More.sp", 3.0),
+        (
+            "a `.lib` card name in capitals",
+            ".LIB Lib/Corners.sp tt",
+            3.0,
+        ),
+    ];
+    for (what, card, expected) in cases {
+        assert_eq!(dc_of(parse(card).unwrap()), expected, "{what}: {card}");
+    }
+    let e = parse(".include lib/more.sp").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Io);
+    assert_eq!(
+        e.to_string(),
+        "Case/Deck.sp:2:1: error[io]: cannot read 'Case/lib/more.sp': Case/lib/more.sp",
+        "a path is read as written: the lowercased spelling does not find `Lib/More.sp`"
+    );
+}
+
 /// An in-memory tree whose root is the working directory and whose deck is
 /// `top/dx.sp`, so that directory differs from the deck's and the library's.
 #[derive(Default, Clone)]
