@@ -126,6 +126,10 @@ struct Body {
     lt: f64,
 }
 
+/// The smallest threshold stress factor `1 + wkvth0 / Wf^wlodvth` the
+/// shift is evaluated at; a smaller one is refused (13.1.6).
+const MIN_STRESS_VTH_FACTOR: f64 = 0.01;
+
 /// The geometry the stress effect of one instance depends on, shared by
 /// the threshold shift and the velocity factor: the distance sums of
 /// (13.1.3) and (13.1.8) and the length and one-finger width of the stress
@@ -345,11 +349,16 @@ impl Dc {
     fn stress_geometry(&self, inst: &Instance) -> Result<StressGeometry, Unsupported> {
         let p = &self.params;
         let l = inst.l;
-        let fingers = inst.nf.max(1.0);
-        if fingers.fract() != 0.0 {
+        // Check the finger count as given: a count below one or a
+        // fractional one aborts the oracle, so it is not rounded up.
+        if inst.nf < 1.0 || inst.nf.fract() != 0.0 {
             return Err(Unsupported(
                 "a fractional finger count with the stress effect",
             ));
+        }
+        let fingers = inst.nf;
+        if p.saref <= 0.0 || p.sbref <= 0.0 {
+            return Err(Unsupported("a non-positive stress distance or reference"));
         }
         let mean_inverse = |s: f64| -> f64 {
             (0..fingers as usize)
@@ -362,9 +371,10 @@ impl Dc {
         if !inv.is_finite() || !inv_ref.is_finite() || inv <= 0.0 || inv_ref <= 0.0 {
             return Err(Unsupported("a non-positive stress distance or reference"));
         }
-        // (13.1.3): each stress factor raises the adjusted width of one
+        // (13.1.3): the oracle uses zero for a negative `wlod`. Each stress
+        // factor raises the adjusted width of one
         // finger to its own exponent (wlodvth or wlodku0).
-        let (length, width) = (l + p.xl, inst.w / fingers + p.xw + p.wlod);
+        let (length, width) = (l + p.xl, inst.w / fingers + p.xw + p.wlod.max(0.0));
         if length <= 0.0 || width <= 0.0 {
             return Err(Unsupported("a non-positive stress length or width"));
         }
@@ -423,6 +433,15 @@ impl Dc {
             Self::stress_factor(&g, (p.lkvth0, p.llodvth), (p.wkvth0, p.wlodvth), p.pkvth0)?;
         if kstress_vth0 <= 0.0 {
             return Err(Unsupported("a non-positive stress factor"));
+        }
+        // The shift divides by this factor, so a near-cancellation (`1 +
+        // wkvth0 / Wf^wlodvth` close to zero) magnifies a tiny difference
+        // in the width into the threshold. At 1e-4 the oracle differs by
+        // 0.95%; below this bound the quotient is not held to it.
+        if kstress_vth0 < MIN_STRESS_VTH_FACTOR {
+            return Err(Unsupported(
+                "a stress factor too close to zero to hold to the oracle",
+            ));
         }
         let shift = p.kvth0 / kstress_vth0 * (g.inv - g.inv_ref);
         if !shift.is_finite() {
@@ -2277,6 +2296,18 @@ mod tests {
         );
         assert!(hot.vth(&inst, 1.0, 1.5, 0.0).is_ok());
         let dc = stress_card(Polarity::Nmos, &[]);
+        // A count below one, and references at or below zero, abort the
+        // oracle; none is rounded or shifted into range.
+        let below_one = stressed(10e-6, 0.5, 1e-6, 1e-6, 0.0);
+        assert!(dc.vth(&below_one, 1.0, 1.5, 0.0).is_err());
+        for (parameter, value) in [("saref", 0.0), ("sbref", 0.0), ("saref", -0.1e-6)] {
+            let bad = stress_card(Polarity::Nmos, &[(parameter, value)]);
+            assert!(bad.vth(&inst, 1.0, 1.5, 0.0).is_err(), "{parameter}");
+            assert!(bad.evaluate(&inst, 1.0, 1.5, 0.0).is_err(), "{parameter}");
+        }
+        // A threshold factor of 1e-4 is not held to the oracle.
+        let near = stress_card(Polarity::Nmos, &[("wkvth0", -0.9999e-5), ("kvth0", 1e-11)]);
+        assert!(near.vth(&inst, 1.0, 1.5, 0.0).is_err());
         let half = stressed(10e-6, 2.5, 1e-6, 1e-6, 1e-6);
         assert_eq!(
             dc.vth(&half, 1.0, 1.5, 0.0),

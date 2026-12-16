@@ -662,10 +662,13 @@ with the stress coefficients of the pinned sky130 `nfet_01v8` card:
   1 µm`, and at `sa = sb = 3 µm` with `sd = 1 µm`, and 0.062338, −0.012698
   and −0.218364 µm⁻¹ for the same three cases with four fingers.
 - **The stress factors (13.1.3, 13.1.5).** Both use the adjusted width of
-  one finger, `Wf = W/NF + XW + WLOD`, in metres. The threshold factor
+  one finger, `Wf = W/NF + XW + max(WLOD, 0)`, in metres (the oracle uses zero for a
+  negative `wlod`). The threshold factor
   includes `wkvth0 / Wf^wlodvth` and the mobility factor includes
   `wku0 / Wf^wlodku0`. An omitted exponent defaults to zero, leaving the
-  coefficient undivided. In `stress_effect.sp`, `m22` and `m30` have the
+  coefficient undivided. A threshold factor below 0.01 (1e-4 differs from
+  the oracle by 0.95% in `vth`), a finger count below one or fractional,
+  and `saref` or `sbref` at or below zero return `Unsupported`. In `stress_effect.sp`, `m22` and `m30` have the
   same card (`wlodvth = 0.5`, `wkvth0 = 2e-3`, `kvth0 = 9.8e-8`),
   length and bias. At 10 µm and 1 µm the width terms are 0.63246 and 2,
   and ngspice prints `vth` of 0.345738867 V and 0.324888889 V.
