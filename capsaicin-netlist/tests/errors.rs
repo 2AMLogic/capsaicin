@@ -119,6 +119,10 @@ fn errors_report_file_line_and_column() {
             "<string>:2:1: error[io]: cannot read 'missing.sp': No such file or directory (os error 2)",
         ),
         (
+            "t\n.lib missing.sp\n",
+            "<string>:2:1: error[unexpected_token]: .lib missing.sp names no section: use .lib file section, or .include file to read a whole file",
+        ),
+        (
             "t\n.endl\n",
             "<string>:2:1: error[misplaced_endl]: .endl outside a library section",
         ),
@@ -224,6 +228,47 @@ fn an_endl_closes_the_section_whatever_its_name() {
     assert_eq!(
         e.to_string(),
         "lib/stray.sp:2:1: error[misplaced_endl]: .endl outside a library section"
+    );
+}
+
+#[test]
+fn a_lib_card_that_names_no_section_is_an_error_before_the_file_is_read() {
+    let mut resolver = MemResolver::new();
+    resolver.add("lib/plain_inc.sp", ".param v=3\n");
+    let mut parser = Parser::with_resolver(Box::new(resolver));
+    let e = parser
+        .parse_str("t\n.lib lib/plain_inc.sp\nR1 1 0 {v}\n")
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::UnexpectedToken);
+    assert_eq!(
+        e.to_string(),
+        "<string>:2:1: error[unexpected_token]: .lib lib/plain_inc.sp names no section: use .lib file section, or .include file to read a whole file"
+    );
+
+    let mut resolver = MemResolver::new();
+    resolver.add("inc/params.sp", ".lib lib/plain_inc.sp\n");
+    let mut parser = Parser::with_resolver(Box::new(resolver));
+    let e = parser.parse_str("t\n.include inc/params.sp\n").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::UnexpectedToken);
+    assert_eq!(
+        e.to_string(),
+        "inc/params.sp:1:1: error[unexpected_token]: .lib lib/plain_inc.sp names no section: use .lib file section, or .include file to read a whole file"
+    );
+}
+
+#[test]
+fn section_headers_inside_a_library_are_not_lib_cards() {
+    let library =
+        ".lib fast\n.param speed=2\n.endl fast\n.lib slow\n.param speed=0.5\n.endl slow\n";
+    assert_eq!(
+        speed_of("t\n.lib lib/corners.sp slow\nR1 1 0 {speed}\n", library),
+        0.5,
+        "the `.lib fast` header of the other section is not a `.lib file` card"
+    );
+    assert_eq!(
+        speed_of("t\n.include lib/corners.sp\nR1 1 0 {v}\n", ".param v=3\n"),
+        3.0,
+        "`.include` reads a whole file"
     );
 }
 

@@ -67,7 +67,7 @@ pub enum ErrorKind {
     /// A `.lib section` card outside a library file.
     MisplacedLibSection,
     /// An `.endl` where no library section is being read: at the top level,
-    /// or in a file reached by `.include` or by `.lib` without a section.
+    /// or in a file reached by `.include`.
     MisplacedEndl,
     /// An `.ends` with no open `.subckt`, or naming another subcircuit.
     MisplacedEnds,
