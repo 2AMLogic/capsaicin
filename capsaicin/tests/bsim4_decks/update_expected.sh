@@ -56,7 +56,8 @@ for deck in *.sp; do
     cat "$deck"
     printf '.control\nset numdgt=15\nop\n%bquit\n.endc\n.end\n' "$prints"
   } >"$TMP/$deck"
-  "$NGSPICE" -b -o "$TMP/$name.out" "$TMP/$deck" >/dev/null 2>&1 || true
+  # -n: ignore any user or system .spiceinit (see aborted/update_abort.sh).
+  "$NGSPICE" -n -b -o "$TMP/$name.out" "$TMP/$deck" >/dev/null 2>&1 || true
   # Validate the printed count before the committed file is replaced.
   count="$(grep -c -E '^@' "$TMP/$name.out" || true)"
   if [ "$count" != "$want" ]; then
