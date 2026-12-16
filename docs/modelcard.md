@@ -72,7 +72,11 @@ active `.include` chain before opening its `.lib file section` references.
 Directories discovered through a section become available to later
 section references. Definitions are applied in card order.
 Filesystem lookup traverses each path as written, including parent
-components and symbolic links.
+components and symbolic links. When a whole-file `.include` opens a
+symbolic link, the link's directory joins the search. When a `.lib`
+card opens a section through the same link, the target's directory
+joins the search. Both forms use the resolved file path to cache parsed
+cards and detect recursive reads.
 
 The measurement, in the oracle's default mode, from a working directory
 holding no copy and with the deck given by an absolute path: the deck

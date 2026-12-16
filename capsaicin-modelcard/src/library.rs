@@ -234,10 +234,7 @@ impl LibraryBuilder {
         let mut prepared = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
             prepared.push(match entry {
-                Entry::Include(path) => {
-                    let file = loader.locate(path)?;
-                    Some(loader.prepare(&file, None)?)
-                }
+                Entry::Include(path) => Some(loader.prepare(path, None)?),
                 Entry::Section(..) => None,
             });
         }
@@ -245,9 +242,8 @@ impl LibraryBuilder {
             match (entry, prepared) {
                 (_, Some(prepared)) => loader.apply(prepared)?,
                 (Entry::Section(path, section), None) => {
-                    let file = loader.locate(path)?;
                     let section = section.to_ascii_lowercase();
-                    loader.read(&file, Some(&section))?
+                    loader.read_section(path, &section)?
                 }
                 (Entry::Include(_), None) => unreachable!("an include entry is prepared"),
             }
@@ -622,7 +618,8 @@ fn is_mos(kind: &str) -> bool {
 }
 
 struct PreparedFile {
-    path: Arc<Path>,
+    canonical_path: Arc<Path>,
+    search_path: PathBuf,
     section: Option<Box<str>>,
     statements: Arc<Vec<Statement>>,
     cards: Vec<PreparedCard>,
@@ -661,11 +658,6 @@ impl Loader {
         }
     }
 
-    fn locate(&self, path: &Path) -> Result<Arc<Path>, Error> {
-        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        Ok(Arc::from(canonical.as_path()))
-    }
-
     fn statements(&mut self, file: &Arc<Path>) -> Result<Arc<Vec<Statement>>, Error> {
         if let Some(cached) = self.cache.get(file) {
             return Ok(Arc::clone(cached));
@@ -677,32 +669,44 @@ impl Loader {
         Ok(statements)
     }
 
-    fn read(&mut self, file: &Arc<Path>, section: Option<&str>) -> Result<(), Error> {
-        let prepared = self.prepare(file, section)?;
+    fn read_section(&mut self, path: &Path, section: &str) -> Result<(), Error> {
+        let prepared = self.prepare(path, Some(section))?;
         self.apply(prepared)
     }
 
     // Resolve the active .include chain first. Directories discovered
     // through .lib cards only become visible when those cards are applied.
-    fn prepare(&mut self, file: &Arc<Path>, section: Option<&str>) -> Result<PreparedFile, Error> {
+    fn prepare(&mut self, opened_as: &Path, section: Option<&str>) -> Result<PreparedFile, Error> {
+        let canonical_path: Arc<Path> = std::fs::canonicalize(opened_as)
+            .unwrap_or_else(|_| opened_as.to_owned())
+            .into();
         if self
             .stack
             .iter()
-            .any(|(f, s)| f == file && s.as_deref() == section)
+            .any(|(f, s)| *f == canonical_path && s.as_deref() == section)
         {
             let what = match section {
-                Some(s) => format!("section `{s}` of {}", file.display()),
-                None => file.display().to_string(),
+                Some(s) => format!("section `{s}` of {}", canonical_path.display()),
+                None => canonical_path.display().to_string(),
             };
             return Err(Error::new(format!("{what} includes itself")));
         }
-        let statements = self.statements(file)?;
-        self.search.enter(file);
-        self.stack.push((Arc::clone(file), section.map(Into::into)));
-        let cards = self.prepare_cards(&statements, file, section);
+        let statements = self.statements(&canonical_path)?;
+        // ngspice registers a whole-file include by the path it opened.
+        // A .lib section registers the directory of the resolved file.
+        let search_path = if section.is_some() {
+            canonical_path.as_ref()
+        } else {
+            opened_as
+        };
+        self.search.enter(search_path);
+        self.stack
+            .push((Arc::clone(&canonical_path), section.map(Into::into)));
+        let cards = self.prepare_cards(&statements, search_path, section);
         self.stack.pop();
         Ok(PreparedFile {
-            path: Arc::clone(file),
+            search_path: search_path.to_owned(),
+            canonical_path,
             section: section.map(Into::into),
             statements,
             cards: cards?,
@@ -712,7 +716,7 @@ impl Loader {
     fn prepare_cards(
         &mut self,
         statements: &[Statement],
-        file: &Arc<Path>,
+        file: &Path,
         section: Option<&str>,
     ) -> Result<Vec<PreparedCard>, Error> {
         let mut open: Vec<Box<str>> = Vec::new();
@@ -775,14 +779,15 @@ impl Loader {
 
     fn apply(&mut self, prepared: PreparedFile) -> Result<(), Error> {
         let PreparedFile {
-            path,
+            canonical_path,
+            search_path,
             section,
             statements,
             cards,
         } = prepared;
-        self.stack.push((Arc::clone(&path), section));
+        self.stack.push((canonical_path, section));
         let outcome = cards.into_iter().try_for_each(|card| match card {
-            PreparedCard::Statement(index) => self.consume(&statements[index], &path),
+            PreparedCard::Statement(index) => self.consume(&statements[index], &search_path),
             PreparedCard::Include(file, location) => {
                 self.apply(file).map_err(|e| e.with_fallback(location))
             }
@@ -795,7 +800,7 @@ impl Loader {
         outcome
     }
 
-    fn consume(&mut self, statement: &Statement, file: &Arc<Path>) -> Result<(), Error> {
+    fn consume(&mut self, statement: &Statement, file: &Path) -> Result<(), Error> {
         let location = statement.location().clone();
         match statement {
             Statement::Param(pairs, _) => {
@@ -868,7 +873,7 @@ impl Loader {
             Statement::LibReference(reference, section, location) => {
                 let target = self.resolve_reference(file, reference, location)?;
                 let section = section.to_ascii_lowercase();
-                self.read(&target, Some(&section))
+                self.read_section(&target, &section)
                     .map_err(|e| e.with_fallback(location.clone()))?;
             }
             Statement::Option(options, _) => {
@@ -896,29 +901,21 @@ impl Loader {
     /// none is, the error names the copy beside `file`.
     fn resolve_reference(
         &self,
-        file: &Arc<Path>,
+        file: &Path,
         reference: &str,
         location: &Location,
-    ) -> Result<Arc<Path>, Error> {
-        let target = if Path::new(reference).is_absolute() {
-            self.locate(Path::new(reference))?
-        } else {
-            let found = self
-                .search
-                .candidates(reference)
-                .into_iter()
-                .find(|candidate| candidate.is_file())
-                .unwrap_or_else(|| IncludeSearch::beside(file, reference));
-            self.locate(&found)?
-        };
-        if !target.is_file() {
-            return Err(Error::new(format!(
-                "cannot find `{reference}` (looked at {})",
-                target.display()
-            ))
-            .at(location.clone()));
-        }
-        Ok(target)
+    ) -> Result<PathBuf, Error> {
+        self.search
+            .candidates(reference)
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "cannot find `{reference}` (looked at {})",
+                    IncludeSearch::beside(file, reference).display()
+                ))
+                .at(location.clone())
+            })
     }
 
     fn finish(mut self) -> Result<Library, Error> {
@@ -1658,6 +1655,90 @@ m1 d g s b dev_p__model l = {l} w = {w}
             library.global("v"),
             Some(5.0),
             "definition order is preserved"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlinked_include_registers_the_directory_it_was_opened_from() {
+        let dir = scratch("search-include-link");
+        write(&dir, "real/first.sp", ".param a=1\n");
+        std::fs::create_dir(dir.join("alias")).unwrap();
+        let first = dir.join("alias/first.sp");
+        std::os::unix::fs::symlink("../real/first.sp", &first).unwrap();
+        let root = write(
+            &dir,
+            "root.sp",
+            ".include \"alias/first.sp\"\n.include \"b/second.sp\"\n",
+        );
+
+        for (card, reference) in [
+            (Card::Include, ".include \"more.sp\"\n"),
+            (Card::Lib, ".lib \"more.sp\" inner\n"),
+        ] {
+            let second = write(&dir, "b/second.sp", reference);
+            write(&dir, "b/more.sp", &more(5, card));
+            write(&dir, "real/more.sp", &more(7, card));
+            forget(&dir, &["alias/more.sp"]);
+            let check = |expected| {
+                let entries = LibraryBuilder::new().include(&first).include(&second);
+                for library in [Library::load(&root), entries.load()] {
+                    assert_eq!(library.unwrap().global("v"), Some(expected), "{card:?}");
+                }
+            };
+            check(5.0);
+            write(&dir, "alias/more.sp", &more(3, card));
+            check(3.0);
+        }
+
+        write(&dir, "real/first.sp", ".lib tt\n.param a=1\n.endl tt\n");
+        write(
+            &dir,
+            "b/second.sp",
+            ".lib tt\n.include \"more.sp\"\n.endl tt\n",
+        );
+        for (path, value) in [("alias/more.sp", 3), ("b/more.sp", 5), ("real/more.sp", 7)] {
+            write(&dir, path, &format!(".param v={value}\n"));
+        }
+        let root = write(
+            &dir,
+            "root.sp",
+            ".lib \"alias/first.sp\" tt\n.lib \"b/second.sp\" tt\n",
+        );
+        assert_eq!(Library::load(root).unwrap().global("v"), Some(7.0));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlinked_include_uses_canonical_identity_only_for_the_file() {
+        let dir = scratch("search-include-link-identity");
+        let file = write(&dir, "real/first.sp", ".param a=1\n");
+        std::fs::create_dir(dir.join("alias")).unwrap();
+        let link = dir.join("alias/first.sp");
+        std::os::unix::fs::symlink("../real/first.sp", &link).unwrap();
+        let library = LibraryBuilder::new()
+            .include(&file)
+            .include(&link)
+            .load()
+            .unwrap();
+        assert_eq!(library.stats().files, 1);
+
+        write(&dir, "real/first.sp", ".include \"../real/first.sp\"\n");
+        let err = Library::load(&link).unwrap_err();
+        assert_eq!(
+            err.message(),
+            format!("{} includes itself", canonical(&file).display())
+        );
+
+        write(&dir, "real/first.sp", ".include \"more.sp\"\n");
+        write(&dir, "real/more.sp", ".param v=7\n");
+        let err = Library::load(&link).unwrap_err();
+        assert_eq!(
+            err.message(),
+            format!(
+                "cannot find `more.sp` (looked at {})",
+                dir.join("alias/more.sp").display()
+            )
         );
     }
 
