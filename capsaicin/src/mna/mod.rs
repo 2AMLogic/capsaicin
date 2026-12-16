@@ -57,7 +57,7 @@ pub mod pattern;
 pub mod scalar;
 pub mod stamp;
 
-pub use assembly::Assembly;
+pub use assembly::{Assembly, NonlinearInstances};
 pub use circuit::{Ac, BuildError, Circuit, Element, GROUND};
 pub use pattern::{Matrix, Pattern, NO_SLOT};
 pub use scalar::{Complex, Scalar};
