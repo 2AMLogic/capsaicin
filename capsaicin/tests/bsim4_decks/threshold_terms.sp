@@ -1,0 +1,21 @@
+* BSIM4.5.0 threshold-voltage terms, one card per term of (2.5.5)
+.model body nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 dvt0=0 eta0=0 dvt2=0 keta=0
+.model pocket nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=1.74e-7 k3=0 dvt0=0 eta0=0 dvt2=0 keta=0
+.model narrow nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=80 dvt0=0 eta0=0 dvt2=0 keta=0
+.model sce nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 dvt0=2.2 eta0=0 dvt2=0 keta=0
+.model dibl nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 dvt0=0 eta0=0.08 dvt2=0 keta=0 dsub=0.56
+m1 d g 0 0 pocket w=1u l=1u
+m2 d g 0 0 pocket w=1u l=0.15u
+m3 d g 0 0 narrow w=1u l=1u
+m4 d g 0 0 sce w=1u l=0.15u
+m5 d g 0 0 sce w=1u l=0.3u
+m6 d g 0 0 dibl w=1u l=0.15u
+m7 d g 0 0 dibl w=1u l=0.3u
+m8 d g 0 b8 body w=1u l=1u
+m9 d g 0 b9 body w=1u l=1u
+vg g 0 1.5
+vd d 0 1.5
+vb8 b8 0 -0.5
+vb9 b9 0 -1
+.op
+* observe: @m1[vth] @m2[vth] @m3[vth] @m4[vth] @m5[vth] @m6[vth] @m7[vth] @m8[vth] @m9[vth]
