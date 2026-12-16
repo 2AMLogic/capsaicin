@@ -26,12 +26,21 @@
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
 //! oracle's own roundoff is a large fraction of the value.
+//!
+//! A deck that reads a PDK library names it through a `$CAPSAICIN_PDK_<ID>`
+//! variable and instantiates a wrapped device (`x1 d g 0 b nfet_06v0 w=10u
+//! l=1u`). The model-card reader (`capsaicin-modelcard`) loads the library's
+//! entry points, selects the corner section and the bin and evaluates the
+//! card for the instance; the MOSFET inside the wrapper is the oracle's
+//! `m.x1.m0`. Without the variable the deck is skipped, as CI has no PDK
+//! installed; its `.expected` file is still checked for shape.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use capsaicin::bsim4::{Dc, Instance, Params, Polarity};
+use capsaicin_modelcard::{Instance as Call, Library, LibraryBuilder};
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsim4_decks")
@@ -87,23 +96,57 @@ fn split_suffix(text: &str) -> (String, f64) {
     (number.to_string(), scale)
 }
 
+/// One MOSFET of a deck: the four nodes it is connected to, and either the
+/// instance parameters of an `m` line or the call parameters of an `x`
+/// line, which the model-card reader resolves.
+struct Device {
+    name: String,
+    model: String,
+    /// drain, gate, source, bulk
+    nodes: [String; 4],
+    instance: Instance,
+    call: Vec<(String, f64)>,
+    /// Whether the line is an `x` subcircuit call, which may carry no
+    /// overrides and still resolves through the library defaults.
+    is_call: bool,
+}
+
+/// A PDK library a deck reads: the environment variable that names its
+/// root, and the `.include` files and the `.lib` section to load.
+struct PdkLibrary {
+    variable: String,
+    includes: Vec<String>,
+    lib: (String, String),
+}
+
 struct Deck {
     models: HashMap<String, (Params, Polarity)>,
-    /// (name, instance, model, drain, gate, source, bulk)
-    instances: Vec<(String, Instance, String, String, String, String, String)>,
+    devices: Vec<Device>,
     /// node voltage of every voltage source whose negative node is ground
     nodes: HashMap<String, f64>,
     /// the `.temp` of the deck, in degrees Celsius
     temp: f64,
+    library: Option<PdkLibrary>,
+}
+
+/// `"$CAPSAICIN_PDK_<ID>/rest"`: the variable and the path under it.
+fn pdk_path(text: &str) -> Option<(String, String)> {
+    let rest = text.strip_prefix("\"$CAPSAICIN_PDK_")?;
+    let (id, rest) = rest.split_once('/')?;
+    Some((
+        format!("CAPSAICIN_PDK_{id}"),
+        rest.trim_end_matches('"').to_string(),
+    ))
 }
 
 fn parse(path: &Path) -> Deck {
     let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut deck = Deck {
         models: HashMap::new(),
-        instances: Vec::new(),
+        devices: Vec::new(),
         nodes: HashMap::new(),
         temp: 27.0,
+        library: None,
     };
     for raw in text.lines() {
         let line = raw.split('*').next().unwrap_or("").trim();
@@ -135,6 +178,26 @@ fn parse(path: &Path) -> Deck {
                 deck.models
                     .insert(fields[1].to_string(), (params, polarity));
             }
+            ".include" | ".lib" => {
+                if let Some((variable, rest)) = pdk_path(fields[1]) {
+                    let library = deck.library.get_or_insert_with(|| PdkLibrary {
+                        variable: variable.clone(),
+                        includes: Vec::new(),
+                        lib: (String::new(), String::new()),
+                    });
+                    assert_eq!(
+                        library.variable,
+                        variable,
+                        "{}: one PDK library per deck",
+                        path.display()
+                    );
+                    if fields[0] == ".include" {
+                        library.includes.push(rest);
+                    } else {
+                        library.lib = (rest, fields[2].to_string());
+                    }
+                }
+            }
             card if card.starts_with('m')
                 && card.len() >= 2
                 && card[1..]
@@ -142,7 +205,6 @@ fn parse(path: &Path) -> Deck {
                     .next()
                     .is_some_and(|c| c.is_ascii_digit() || c.is_ascii_alphabetic()) =>
             {
-                let model = fields[5].to_string();
                 let mut instance = Instance {
                     temp: deck.temp,
                     ..Instance::default()
@@ -156,15 +218,40 @@ fn parse(path: &Path) -> Deck {
                         name
                     );
                 }
-                deck.instances.push((
-                    fields[0].to_string(),
+                deck.devices.push(Device {
+                    name: fields[0].to_string(),
+                    model: fields[5].to_string(),
+                    nodes: nodes(&fields),
                     instance,
-                    model,
-                    fields[1].to_string(),
-                    fields[2].to_string(),
-                    fields[3].to_string(),
-                    fields[4].to_string(),
-                ));
+                    call: Vec::new(),
+                    is_call: false,
+                });
+            }
+            card if card.starts_with('x')
+                && card.len() >= 2
+                && card[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit() || c.is_ascii_alphabetic()) =>
+            {
+                let call = fields[6..]
+                    .iter()
+                    .map(|item| {
+                        let (name, value) = item.split_once('=').expect("`name=value`");
+                        (name.to_ascii_lowercase(), spice_number(value))
+                    })
+                    .collect();
+                deck.devices.push(Device {
+                    name: fields[0].to_string(),
+                    model: fields[5].to_string(),
+                    nodes: nodes(&fields),
+                    instance: Instance {
+                        temp: deck.temp,
+                        ..Instance::default()
+                    },
+                    call,
+                    is_call: true,
+                });
             }
             source if source.starts_with('v') && (fields[2] == "0" || fields[2] == "gnd") => {
                 deck.nodes
@@ -174,10 +261,129 @@ fn parse(path: &Path) -> Deck {
         }
     }
     // `.temp` may follow the instances in the deck.
-    for (_, inst, ..) in &mut deck.instances {
-        inst.temp = deck.temp;
+    for device in &mut deck.devices {
+        device.instance.temp = deck.temp;
     }
     deck
+}
+
+fn nodes(fields: &[&str]) -> [String; 4] {
+    [
+        fields[1].to_string(),
+        fields[2].to_string(),
+        fields[3].to_string(),
+        fields[4].to_string(),
+    ]
+}
+
+/// A deck's PDK library, when its variable is set, with the variable's
+/// name; `None` when the deck reads none or the variable is not set, in
+/// which case the deck cannot be run.
+fn load_library(deck: &Deck, deck_name: &str) -> Option<(String, Library)> {
+    let library = deck.library.as_ref()?;
+    let variable = library.variable.clone();
+    let root = PathBuf::from(std::env::var_os(&variable).filter(|value| !value.is_empty())?);
+    let mut builder = LibraryBuilder::new();
+    for file in &library.includes {
+        builder = builder.include(root.join(file));
+    }
+    let (file, section) = &library.lib;
+    let loaded = builder
+        .lib_section(root.join(file), section.clone())
+        .load()
+        .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", root.join(file).display()));
+    Some((variable, loaded))
+}
+
+/// The card and the instance of a device of the deck, as the oracle
+/// resolves them: the `.model` of an `m` line, or the bin and the
+/// evaluated card of a subcircuit call. Returns the oracle's name of the
+/// MOSFET beside them.
+fn resolve(
+    deck: &Deck,
+    library: Option<&Library>,
+    deck_name: &str,
+    device: &Device,
+) -> (Params, Polarity, Instance, String) {
+    if !device.is_call {
+        let (params, polarity) = deck
+            .models
+            .get(&device.model)
+            .unwrap_or_else(|| panic!("{deck_name}: no model {}", device.model));
+        return (
+            params.clone(),
+            *polarity,
+            device.instance.clone(),
+            device.name.clone(),
+        );
+    }
+    let library =
+        library.unwrap_or_else(|| panic!("{deck_name}: {} needs a PDK library", device.name));
+    let mut call = Call::subckt(device.model.clone());
+    for (name, value) in &device.call {
+        call = call.with(name, *value);
+    }
+    resolve_call(
+        library,
+        deck_name,
+        &device.name,
+        device.instance.temp,
+        &call,
+    )
+}
+
+fn resolve_call(
+    library: &Library,
+    deck_name: &str,
+    name: &str,
+    temp: f64,
+    call: &Call,
+) -> (Params, Polarity, Instance, String) {
+    let fet = library
+        .resolve(call)
+        .unwrap_or_else(|e| panic!("{deck_name}: {name}: {e}"));
+    assert_eq!(fet.level, Some(54.0), "{deck_name}: level");
+    assert_eq!(
+        fet.param("version"),
+        Some(4.5),
+        "{deck_name}: the oracle runs the 4.5.0 code"
+    );
+    assert!(!fet.statistical, "{deck_name}: {name} is statistical");
+    let polarity = match fet.kind.as_str() {
+        "nmos" => Polarity::Nmos,
+        "pmos" => Polarity::Pmos,
+        other => panic!("{deck_name}: model type {other}"),
+    };
+    let mut params = Params::with_polarity(polarity);
+    // A PDK card carries the capacitance, noise, junction and tunnelling
+    // parameters too; the DC core reads what it implements and the rest
+    // does not reach the channel current.
+    for (name, value) in &fet.params {
+        if !params.set(name, *value) && *value != 0.0 {
+            if let Some(base) = name.strip_prefix(['l', 'w', 'p']) {
+                assert!(
+                    !Params::names().any(|param| param == base),
+                    "{deck_name}: unhandled geometry coefficient {name}"
+                );
+            }
+        }
+    }
+    let mut instance = Instance {
+        temp,
+        ..Instance::default()
+    };
+    for (name, value) in &fet.instance_params {
+        if !instance.set(name, *value) {
+            assert!(
+                (name == "mulu0" && *value == 1.0),
+                "{deck_name}: {} is outside the DC core",
+                name
+            );
+        }
+    }
+    instance.w = fet.w;
+    instance.l = fet.l;
+    (params, polarity, instance, fet.ngspice_name(name))
 }
 
 fn tolerance(path: &Path) -> f64 {
@@ -257,6 +463,14 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "poly_gate_depletion.sp",
         "nonsaturation_effect.sp",
         "a2_clm_limits.sp",
+        "geometry_scaling.sp",
+        "geometry_scaling_temperature.sp",
+        "geometry_units.sp",
+        "source_velocity.sp",
+        "pinned_gf180mcu_nfet_06v0.sp",
+        "pinned_gf180mcu_nfet_06v0_current.sp",
+        "pinned_gf180mcu_nfet_06v0_ss.sp",
+        "pinned_gf180mcu_nfet_06v0_current_ss.sp",
     ] {
         assert!(decks
             .iter()
@@ -296,18 +510,33 @@ fn operating_point_parameters_match_the_oracle() {
         let rtol = tolerance(&expected_path);
         let deck_name = deck.file_name().unwrap().to_string_lossy().to_string();
         let circuit = parse(&deck);
+        let library = match load_library(&circuit, &deck_name) {
+            Some((_, library)) => Some(library),
+            None if circuit.library.is_some() => {
+                eprintln!(
+                    "skipping {deck_name}: {} is not set",
+                    circuit.library.as_ref().unwrap().variable
+                );
+                continue;
+            }
+            None => None,
+        };
+        let devices: Vec<_> = circuit
+            .devices
+            .iter()
+            .map(|device| {
+                let (params, polarity, instance, oracle) =
+                    resolve(&circuit, library.as_ref(), &deck_name, device);
+                (oracle, params, polarity, instance, &device.nodes)
+            })
+            .collect();
+        let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         for (instance, parameter, want) in expected(&expected_path) {
-            let found = circuit
-                .instances
+            let found = devices
                 .iter()
-                .find(|(name, ..)| *name == instance)
+                .find(|(oracle, ..)| oracle == &instance)
                 .unwrap_or_else(|| panic!("{deck_name}: no instance {instance}"));
-            let (_, inst, model, d, g, s, b) = found;
-            let (params, polarity) = circuit
-                .models
-                .get(model)
-                .unwrap_or_else(|| panic!("{deck_name}: no model {model}"));
-            let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+            let (_, params, polarity, inst, [d, g, s, b]) = found;
             let dc = Dc::new(params.clone(), *polarity, inst.temp);
             let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
             if parameter == "vth" {
@@ -356,6 +585,27 @@ fn operating_point_parameters_match_the_oracle() {
             };
             check(&deck_name, &instance, &parameter, got, want, floor, rtol);
         }
+    }
+}
+
+#[test]
+fn resolved_channel_geometry_terms_reach_the_dc_core() {
+    let library = Library::load(decks_dir().join("channel_geometry.lib")).unwrap();
+    let evaluate = |coefficient, value| {
+        let call = Call::subckt("wrapped").with(coefficient, value);
+        let (params, polarity, inst, _) =
+            resolve_call(&library, "channel_geometry", "x1", 27.0, &call);
+        Dc::new(params, polarity, inst.temp).evaluate(&inst, 0.1, 1.5, 0.0)
+    };
+    assert_eq!(
+        evaluate("length_a2", -0.4).unwrap().vdsat,
+        evaluate("base_a2", 0.6).unwrap().vdsat
+    );
+    for (coefficient, parameter) in [("length_a1", "a1"), ("length_tvoff", "tvoff")] {
+        assert!(evaluate(coefficient, 0.1)
+            .unwrap_err()
+            .0
+            .contains(parameter));
     }
 }
 
