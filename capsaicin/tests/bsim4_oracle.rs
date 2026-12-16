@@ -38,12 +38,16 @@
 //! card for the instance; the MOSFET inside the wrapper is the oracle's
 //! `m.x1.m0` (`m.x1.msky130_fd_pr__nfet_01v8` for the sky130 wrapper, whose
 //! body-resistance network needs a bulk source on every instance). Without
-//! the variable the deck is skipped, as CI has no PDK installed; its
-//! `.expected` file is still checked for shape.
+//! the variable the deck is skipped, as on a checkout that has no PDK
+//! installed. The test still checks the shape of its `.expected` file.
+//! The Corpus workflow provides the verified libraries and sets
+//! `CAPSAICIN_BSIM4_REQUIRE_PDK`, which fails the comparison if any PDK deck
+//! would be skipped.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use capsaicin::bsim4::{Dc, Instance, Params, Polarity};
 use capsaicin_modelcard::{Instance as Call, Library, LibraryBuilder};
@@ -301,6 +305,13 @@ fn load_library(deck: &Deck, deck_name: &str) -> Option<(String, Library)> {
     Some((variable, loaded))
 }
 
+/// Whether a deck that reads a PDK library must be compared: set where the
+/// PDK is provided, so that a deck that would skip fails the run instead of
+/// leaving the run to pass on the decks that need no PDK.
+fn require_pdk() -> bool {
+    std::env::var_os("CAPSAICIN_BSIM4_REQUIRE_PDK").is_some_and(|value| !value.is_empty())
+}
+
 /// The card and the instance of a device of the deck, as the oracle
 /// resolves them: the `.model` of an `m` line, or the bin and the
 /// evaluated card of a subcircuit call. Returns the oracle's name of the
@@ -522,10 +533,12 @@ fn operating_point_parameters_match_the_oracle() {
         let library = match load_library(&circuit, &deck_name) {
             Some((_, library)) => Some(library),
             None if circuit.library.is_some() => {
-                eprintln!(
-                    "skipping {deck_name}: {} is not set",
-                    circuit.library.as_ref().unwrap().variable
+                let variable = &circuit.library.as_ref().unwrap().variable;
+                assert!(
+                    !require_pdk(),
+                    "{deck_name}: {variable} is not set, and this run requires every PDK deck to be compared"
                 );
+                eprintln!("skipping {deck_name}: {variable} is not set");
                 continue;
             }
             None => None,
@@ -595,6 +608,37 @@ fn operating_point_parameters_match_the_oracle() {
             check(&deck_name, &instance, &parameter, got, want, floor, rtol);
         }
     }
+}
+
+/// The comparison, run again as a child process with no PDK variable and
+/// the requirement on, fails and names a pinned deck: the skip cannot pass
+/// for a comparison that must cover every deck.
+#[test]
+fn a_required_pdk_deck_fails_rather_than_skips() {
+    let mut command = Command::new(std::env::current_exe().expect("the test binary"));
+    command.args(["--exact", "operating_point_parameters_match_the_oracle"]);
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"CAPSAICIN_PDK_") {
+            command.env_remove(name);
+        }
+    }
+    let output = command
+        .env("CAPSAICIN_BSIM4_REQUIRE_PDK", "1")
+        .output()
+        .expect("the test binary runs");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "the comparison passed without a PDK:\n{text}"
+    );
+    assert!(
+        text.contains("pinned_gf180mcu_nfet_06v0.sp"),
+        "the failure does not name the deck that could not run:\n{text}"
+    );
 }
 
 #[test]
