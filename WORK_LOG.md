@@ -10,8 +10,48 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-16
+
+- **PR #162**: fix(netlist): refuse a .lib that names no section
+- **PR #159**: test: trim only space and tab in the workflow pin guard
+- **PR #156**: docs: review the roadmap against the measured profile
+- **PR #155**: fix(modelcard): follow ngspice on nested subcircuit multipliers
+- **PR #153**: fix(netlist): accept an .endl that names another section
+- **PR #152**: test: let the workflow guard accept a commit-pinned checkout
+- **PR #150**: fix: derive the netlist probe values from the pinned ngspice oracle
+- **PR #143**: fix(modelcard): accept an .endl that names another section
+- **PR #142**: fix(modelcard): report a draw bound as a subcircuit parameter
+- **PR #141**: feat: limit a FET's bulk junctions together in the Newton iteration
+- **PR #138**: docs(specs): Xyce features beyond the roadmap (spec route)
+- **PR #136**: docs(specs): Xyce linear solver strategy (spec route)
+- **PR #135**: docs(specs): Xyce transient integration (spec route)
+- **PR #125**: feat: Newton iteration with device limiting, gmin and source stepping
+- **Issue #158** (closed): check_pins trims Unicode white space, so a trailing nonbreaking space hides a drifted runner or checkout pin
+- **Issue #157** (closed): capsaicin-netlist reads a sectionless `.lib <file>` as a whole-file include; ngspice 47 contributes nothing from it
+- **Issue #151** (closed): notice-scan exempts no Licence line when a spec header has two, though code and docs say each
+- **Issue #148** (closed): capsaicin-netlist: a mismatched `.endl <name>` is still an error, unlike ngspice and capsaicin-modelcard
+- **Issue #147** (closed): Modelcard disagrees with ngspice on nested constant multipliers
+- **Issue #132** (closed): Spec: Xyce features beyond the current roadmap (harmonic balance, multi-time PDE, parallel partitioning)
+- **Issue #130** (closed): Spec: Xyce linear solver strategy (direct and iterative, reuse, ordering, large circuits)
+- **Issue #129** (closed): Spec: Xyce transient integration (variable-order BDF and trapezoid, error control, breakpoints)
+- **Issue #116** (closed): capsaicin-modelcard: a mismatched `.endl <name>` is an error, but ngspice accepts it
+- **Issue #111** (closed): [Epic #8] Phase 2: Roadmap review against the measured profile
+- **Issue #100** (closed): capsaicin-modelcard: `statistical` misses a draw bound as a subcircuit parameter
+- **Issue #90** (closed): netlist.yml's oracle job checks the probe values against an apt ngspice, not the pinned tools/oracle build
+- **Issue #88** (closed): Decide whether the workflow pin guard should accept (or require) a commit-SHA pin for actions/checkout, which it currently rejects
+
 ### 2026-12-15
 
+- **PR #119**: feat: measure the oracle over the deck corpus and publish the profile
+- **PR #118**: refactor(corpus): drop the duplicate deck_file resolver
+- **PR #117**: chore: drop unused sha2 dependency from capsaicin-bench
+- **PR #78**: feat: add capsaicin-modelcard, the PDK model-card and library reader
+- **PR #51**: feat: add capsaicin-netlist netlist parser for the linear subset
+- **Issue #115** (closed): Dedupe deck_file path resolution in capsaicin-corpus
+- **Issue #113** (closed): Remove unused sha2 dependency from capsaicin-bench
+- **Issue #110** (closed): [Epic #8] Phase 2: Publish the corpus-wide ngspice profile in docs/profile.md
+- **Issue #18** (closed): [Epic #16] Model-card and library reader for sky130 and gf180mcu
+- **Issue #13** (closed): [Epic #12] Netlist parser for the linear subset
 - **PR #84**: feat: add the sweep benchmark protocol, reference runner and baseline
 - **PR #106**: docs: attribute the reference tables to the pinned ngspice oracle
 - **PR #109**: docs: sync README.md's document list and tool count with the tree
