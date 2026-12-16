@@ -603,6 +603,13 @@ impl Dc {
         let abulk = (1.0
             + f_doping * (p.a0 * r * (1.0 - p.ags * vgsteff * r * r) + p.b0 / (s.weffp + p.b1)))
             * keta_factor;
+        // The oracle floors the factor smoothly near zero; `docs/bsim4.md`
+        // records the probe. Without it `vdsat` diverges for a small factor.
+        let abulk = if abulk < 0.1 {
+            (0.2 - abulk) / (3.0 - 20.0 * abulk)
+        } else {
+            abulk
+        };
 
         // (5.2.4), (5.2.7): the mobility.
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
@@ -668,7 +675,7 @@ impl Dc {
         // (5.7.9), (5.7.10): DIBL output conductance.
         let theta_rout = p.pdiblc1 * short_channel_factor(p.drout * s.leff / s.lt0) + p.pdiblc2;
         let vadibl = if theta_rout > 0.0 {
-            v2 / (theta_rout * body_scale(p.pdiblcb * b.vbs_eff))
+            v2 / (theta_rout * dibl_body_scale(p.pdiblcb * b.vbs_eff))
                 * (1.0 - abulk * vdsat / (abulk * vdsat + v2))
                 * pvag_term
         } else {
@@ -789,6 +796,17 @@ fn body_scale(t: f64) -> f64 {
         1.0 + t
     } else {
         (1.0 + 3.0 * t) / (3.0 + 8.0 * t)
+    }
+}
+
+/// The body factor `1 + t` of the DIBL output term, which the oracle floors
+/// smoothly below 0.1 rather than at the length helper's -0.5.
+fn dibl_body_scale(t: f64) -> f64 {
+    let x = 1.0 + t;
+    if x >= 0.1 {
+        x
+    } else {
+        (0.2 - x) / (3.0 - 20.0 * x)
     }
 }
 

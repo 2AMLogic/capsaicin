@@ -421,6 +421,19 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   depletion width at zero body bias. The explicit body dependence in
   `VADIBL` comes through `pdiblcb`. The 0.15 µm probes in
   `dc_edge_cases.sp` distinguish these terms through `gds` and `gmbs`.
+  The body factor `x = 1 + pdiblcb Vbseff` is not the length helper's:
+  with `pdiblc2 = 0.01` at (3, 1.5, −1.5) V, the oracle's factor, from
+  the ratio of the DIBL increment to its value at `pdiblcb = 0`, is
+  0.70014, 0.25036, 0.10043 at `x = 0.7, 0.25, 0.1`, then 0.06253,
+  0.05715, 0.05385 and 0.05116 at `x = −0.05, −0.2, −0.5, −2`. That
+  matches `x` above 0.1 and `(0.2 − x) / (3 − 20 x)` below it. The
+  `dibl_b*` models in `dc_edge_cases.sp` hold `pdiblcb = 0.2` to `1.5`.
+- **Small bulk charge factor (5.1.1).** With `ags = 5` at
+  (0.5, 3.3, 0) V the factor falls below zero and the unlimited
+  saturation voltage diverges; the oracle gives `Vdsat = 49.38 V`. The
+  factor `A` is used above 0.1 and `(0.2 − A) / (3 − 20 A)` below. The
+  `abulk_*` models in `dc_edge_cases.sp` reach it through `ags`, `a0`
+  and `b0`, and at `vsat = 8e4`.
 - **SCBE.** The current entry points return `Unsupported` when positive
   `pscbe2` and the bias activate the exponential branch
   (`pscbe1 litl < 34 (Vds - Vdseff)`). The other current probes set
