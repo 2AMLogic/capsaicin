@@ -1,6 +1,6 @@
 [package]
 name = "capsaicin"
-description = "A from-scratch circuit simulator in the SPICE problem class. Early: MNA assembly of linear circuits, no solve yet."
+description = "A from-scratch circuit simulator in the SPICE problem class. Early: MNA assembly and the Newton iteration of the DC operating point, driven by device blocks; no production device model yet."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,3 +13,6 @@ categories = ["science", "simulation"]
 [[bench]]
 name = "scalar_call"
 harness = false
+
+[dev-dependencies]
+capsaicin-modelcard = { path = "../capsaicin-modelcard" }

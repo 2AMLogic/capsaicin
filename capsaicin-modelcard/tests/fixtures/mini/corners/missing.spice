@@ -1,0 +1,2 @@
+* Broken corner: an include that is not there.
+.include "devices/missing.lib"

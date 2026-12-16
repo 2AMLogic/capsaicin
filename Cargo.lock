@@ -14,6 +14,19 @@ dependencies = [
 [[package]]
 name = "capsaicin"
 version = "0.0.0"
+dependencies = [
+ "capsaicin-modelcard",
+]
+
+[[package]]
+name = "capsaicin-bench"
+version = "0.0.0"
+dependencies = [
+ "capsaicin-profile",
+ "libc",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "capsaicin-corpus"
@@ -37,9 +50,18 @@ name = "capsaicin-diff"
 version = "0.0.0"
 
 [[package]]
+name = "capsaicin-modelcard"
+version = "0.0.0"
+
+[[package]]
+name = "capsaicin-netlist"
+version = "0.0.0"
+
+[[package]]
 name = "capsaicin-profile"
 version = "0.0.0"
 dependencies = [
+ "capsaicin-corpus",
  "libc",
  "serde",
  "serde_json",

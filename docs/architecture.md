@@ -1,12 +1,15 @@
 # Architecture
 
-**Status: nothing simulates yet.** The `capsaicin` library crate holds one
-stage of the engine, the assembly of a linear circuit's system
-([`mna.md`](mna.md)); no deck is parsed and no system is solved. This
-document describes the layout that exists, the crate layout the filed
-issues build towards, and the data-flow from netlist to results that the
-engine is designed around. A stage is _planned_ until the issue that builds
-it has landed; this file is updated as each one does, and
+**Status: the library finds an operating point, no deck is simulated yet.**
+The `capsaicin` library crate holds two stages of the engine: the assembly
+of a circuit's system ([`mna.md`](mna.md)) and the Newton iteration that
+solves the DC operating point of a circuit whose nonlinear devices are
+blocks ([`newton.md`](newton.md)), with a dense LU until the sparse solver
+lands. No deck is parsed into device blocks and no production device model
+exists. This document describes the layout that exists, the crate layout
+the filed issues build towards, and the data-flow from netlist to results
+that the engine is designed around. A stage is _planned_ until the issue
+that builds it has landed; this file is updated as each one does, and
 `capsaicin/tests/docs_architecture.rs` fails when a list here and the tree
 disagree.
 
@@ -17,13 +20,16 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)), the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`), and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the first increment of the BSIM4 DC core, held to the oracle on its threshold voltage (`src/bsim4/`, [`bsim4.md`](bsim4.md#the-dc-core-feature-set-and-status)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
+| `capsaicin-bench/` | The reference side of the sweep benchmark (`docs/benchmarks.md`): the job file, the derived decks, the two reference arrangements and the JSON report, with the benchmark decks under `benchmarks/`. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
-| `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went ([`profile.md`](profile.md)) |
+| `capsaicin-netlist/` | The netlist parser for the linear subset: lexer, parameter expressions and the parser, with errors that name file, line and column ([`netlist-subset.md`](netlist-subset.md)) |
+| `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went; `corpus` runs every deck of the manifest under the pinned oracle into `docs/profile/corpus/`, and `summarize` derives the tables of the profile from those files again ([`profile.md`](profile.md)) |
+| `capsaicin-modelcard/` | The PDK library reader (#18): `.model` cards and binned families, the `.lib` sections that hold a corner, and the wrappers around each device, resolved to one instance's bin and parameter set ([`modelcard.md`](modelcard.md)) |
 | `device-oracle/` | Single-device oracle harness: reference tables of currents, conductances and capacitances from the pinned ngspice, and the comparison metric a model must meet ([`models.md`](models.md)) |
 | `corpus/` | `manifest.toml` and the self-authored decks. The PDK model libraries are materialized outside the tree |
-| `docs/` | This document, the other documents beside it, each linked under [Related documents](#related-documents), and the specifications under `specs/`. |
+| `docs/` | This document, the other documents beside it (including `benchmarks.md`), each linked under [Related documents](#related-documents), the specifications under `specs/`, and the raw timing outputs of the corpus profile under `profile/` ([`profile.md`](profile.md)). |
 | `tools/oracle/` | The pinned ngspice oracle: the pin, and the script that provides it and prints what it resolved |
 
 Planned, in the order the issues build them. Where an issue does not name
@@ -31,7 +37,6 @@ a crate, the stage is listed under `capsaicin` as its default home.
 
 | Crate or directory | Holds | Issues |
 |---|---|---|
-| `capsaicin-netlist` | Lexer and parser for the SPICE subset; `.model` cards, binned model families and `.lib` sections | #13, #18 |
 | `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
 | undecided | Compiled Verilog-A models, by the route the study selects | #24, #27 |
 
@@ -56,7 +61,11 @@ stamp writes to. Stages 4 and 6 are the solver trait (#15): `analyze` runs
 once per pattern, `refactor` and `solve` run per iteration, and
 `refactor_batch` and `solve_batch` do the same for many matrices that share
 the pattern. Real values (DC, transient) and complex values (AC) share the
-pattern.
+pattern. The loop that runs stages 5 and 6 for the DC operating point is
+[`newton.md`](newton.md): one `Block` call per model group per iteration,
+then the stamps, the solve and the convergence test, with gmin stepping and
+source stepping as the aids that find an operating point the direct
+iteration does not.
 
 The same path, drawn:
 
@@ -112,6 +121,12 @@ per signal against committed tolerances, and the deck comes from the corpus
   the spec route.
 - [`mna.md`](mna.md): the MNA formulation, its sign conventions and the
   stamp table.
+- [`newton.md`](newton.md): the Newton iteration of the DC operating point,
+  its convergence criterion, device limiting, gmin stepping and source
+  stepping, and how it is held to the oracle (#123).
+- [`netlist-subset.md`](netlist-subset.md): the SPICE subset the netlist
+  parser reads, what was measured against the oracle, and where it differs
+  (#13).
 - [`benchmarks.md`](benchmarks.md): the rules every published performance
   number follows.
 - [`monte-carlo.md`](monte-carlo.md): how the open PDKs express Monte Carlo
@@ -122,13 +137,20 @@ per signal against committed tolerances, and the deck comes from the corpus
 - [`sweeps.md`](sweeps.md): the sweep job model, and what the runs of one
   sweep share (#21).
 - [`profile.md`](profile.md): how the phase-timing harness splits a deck's
-  wall time, how the split was checked, and where it stops being reliable
-  (#10).
+  wall time, how the split was checked, where it stops being reliable (#10),
+  and the measured profile of the oracle over the deck corpus, by size class,
+  with its raw outputs under `profile/` (#110).
+- [`roadmap-review.md`](roadmap-review.md): the milestones and epics read
+  against the measured profile: the order it keeps, the measured target it
+  sets each epic, and what the single-run target asks (#111).
 - [`models.md`](models.md): the single-device reference tables, how the
   oracle harness produces them, and the metric and tolerances a device
   model must meet (#19).
 - [`verilog-a.md`](verilog-a.md): the Verilog-A route study, with the
   measurement behind its recommendation (#27).
+- [`modelcard.md`](modelcard.md): how the PDK library reader resolves an
+  instance to its bin and parameter set, and how it was checked against the
+  oracle (#18).
 - [`osdi.md`](osdi.md): the licence status of the OSDI interface and the
   routes for declaring it, for the maintainers to decide on.
 - [`pdk-models.md`](pdk-models.md): the fact table of device models the

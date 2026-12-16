@@ -28,14 +28,17 @@ is the register and holds no rules.
 | OSDI specification | The Open Source Device Interface: the binary interface between a simulator and OpenVAF-compiled models ([`docs/osdi.md`](osdi.md)) | Copyright © 2022 SemiMod GmbH, all rights reserved; no licence granted | 2026-12-15 | Read as documentation; not redistributed, its text not copied | version 0.3, working draft of 2022-07-27 | — |
 | Xyce | Parallel circuit simulator | GPL-3.0 | 2026-12-14 | Papers, documentation and published benchmarks; source only through the spec route | — | — |
 | SuiteSparse KLU | Sparse LU library; the solver literature named in the README | LGPL | 2026-12-14 | Papers, documentation and published benchmarks; source only through the spec route | — | — |
-| Nagel, SPICE2: A Computer Program to Simulate Semiconductor Circuits (UCB/ERL M520, 1975) | Published formulation of modified nodal analysis, cited by [`docs/mna.md`](mna.md) | Copyright held by its authors or publisher; all rights reserved, no licence granted | 2026-12-15 | Cited only; not opened for #14, not copied or redistributed | — | — |
+| Nagel, SPICE2: A Computer Program to Simulate Semiconductor Circuits (UCB/ERL M520, 1975) | Published formulation of modified nodal analysis, cited by [`docs/mna.md`](mna.md), and the published origin of a pn junction's voltage limiting and its critical voltage, cited by [`docs/newton.md`](newton.md) | Copyright held by its authors or publisher; all rights reserved, no licence granted | 2026-12-16 | Cited only; not opened for #14 or #123, not copied or redistributed | — | — |
 | Vlach and Singhal, Computer Methods for Circuit Analysis and Design (Van Nostrand Reinhold, 1983) | Textbook formulation of modified nodal analysis and its stamps, cited by [`docs/mna.md`](mna.md) | Copyright held by its authors or publisher; all rights reserved, no licence granted | 2026-12-15 | Cited only; not opened for #14, not copied or redistributed | — | — |
+| ngspice-47 user manual, sections 1.4, 5.1, 7.2.2, 11.1.2 and 11.3.5 | The oracle's convergence criterion and its default tolerances, the options of the operating-point solve, the order of its convergence aids, the DC equation of its diode with its gmin term, and the behavioural source's expression syntax, its ternary function: what [`docs/newton.md`](newton.md) holds the Newton iteration to | CC-BY-SA-4.0 | 2026-12-16 | Yes. Documentation. | `ngspice-47-manual.pdf` from `ngspice.sourceforge.io/docs.html`, SHA-256 `6be9ad36be99dc3234dc44464cce6a38ba2e98266539dda5bae3212752e036ca`, the file the BSIM4 row below names | — |
 
 - **Date read** is the day a source was read for a specification, or the
-  day its licence was last checked. The two MNA references record the day
-  their licence position was checked: neither text was opened for the
+  day its licence position was checked. The two MNA references record the
+  day their licence position was checked: neither text was opened for the
   assembly work (#14), which follows the textbook formulation, and the
-  rows record where a reader finds it.
+  rows record where a reader finds it. Nor was Nagel's opened for the
+  Newton iteration (#123), which derives its limiters in
+  [`newton.md`](newton.md) and takes its tolerances from the ngspice manual.
 - **Revision read** is where the row's facts were last read. A licence
   check records the repository, the revision (a release tag, or a branch
   head where the project publishes no release) and the licence file it

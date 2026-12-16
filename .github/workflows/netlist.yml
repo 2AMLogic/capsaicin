@@ -1,0 +1,85 @@
+# Fuzzing and the live oracle for capsaicin-netlist.
+#
+# CI runs the formatter, clippy and the tests, which include the stable fuzz
+# smoke test and the committed ngspice values. This workflow adds what those
+# cannot: the libFuzzer targets under nightly, each for a bounded time, and
+# the probe decks re-run against a live ngspice so the committed expected
+# values are checked against the oracle rather than only against this crate.
+#
+# The oracle is the pinned build, tools/oracle/ngspice (tools/oracle/README.md),
+# restored from the cache oracle.yml fills, so the values are checked against
+# the build the pin names and the build is not paid again per pull request.
+# No ngspice version and no system package is written here.
+#
+# capsaicin/tests/ci_workflow.rs holds this job to that contract.
+
+name: Netlist fuzz and oracle
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: libFuzzer targets (60 s each)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+      - name: Build every target
+        run: cargo +nightly fuzz build
+      - name: Run each target for a bounded time
+        run: |
+          for target in lexer parser expression; do
+            cargo +nightly fuzz run "$target" -- -max_total_time=60 -rss_limit_mb=4096
+          done
+
+  oracle:
+    name: ngspice probe values
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain named by rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Install build prerequisites the runner image lacks
+        # The ubuntu-24.04 images ship bison and flex; this runs only if one
+        # of them is ever dropped.
+        run: |
+          if ! command -v bison >/dev/null || ! command -v flex >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq bison flex
+          fi
+      - name: Restore the cached oracle
+        # The same path and key as oracle.yml, so this job reuses the oracle
+        # that job built; on a miss it builds once here.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/capsaicin/oracle
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}
+      - name: Provide the pinned oracle
+        # Builds on a cache miss and fails unless the binary reports the
+        # pinned version, so no version is asserted here.
+        run: tools/oracle/ngspice --version
+      - name: Re-derive the expected values and compare
+        run: cargo test -p capsaicin-netlist --test probes -- --ignored
+        env:
+          CAPSAICIN_NGSPICE: ${{ github.workspace }}/tools/oracle/ngspice
