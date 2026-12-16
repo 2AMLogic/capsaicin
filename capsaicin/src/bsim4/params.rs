@@ -387,20 +387,20 @@ parameters! {
     pub dwj: f64 = 0.0,
     /// `dwpc`: channel width reduction for the charge model, in metres.
     pub dwpc: f64 = 0.0,
-    /// `ll`, `lw`, `lwl`, `lln`: length reduction coefficients.
+    /// `ll`, `lw`, `lwl`, `lln`, `lwn`: length reduction coefficients and
+    /// the exponents of `L` and `W` they are divided by.
     pub ll: f64 = 0.0,
     pub lw: f64 = 0.0,
     pub lwl: f64 = 0.0,
     pub lln: f64 = 1.0,
-    /// `wl`, `ww`, `wwl`, `wwn`: width reduction coefficients.
+    pub lwn: f64 = 1.0,
+    /// `wl`, `ww`, `wwl`, `wln`, `wwn`: width reduction coefficients and
+    /// their exponents.
     pub wl: f64 = 0.0,
     pub ww: f64 = 0.0,
     pub wwl: f64 = 0.0,
+    pub wln: f64 = 1.0,
     pub wwn: f64 = 1.0,
-    /// `wlp`, `wwp`, `wwlp`, `wwpc`... the prime-width counterparts.
-    pub wlp: f64 = 0.0,
-    pub wwp: f64 = 0.0,
-    pub wwlp: f64 = 0.0,
     /// `dwjc`: ... the junction width reduction.
     pub dwjc: f64 = 0.0,
     /// `rshg`, `rsh`: sheet resistances, recorded.

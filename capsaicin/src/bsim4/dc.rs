@@ -166,18 +166,20 @@ impl Dc {
         let we = inst.w / nf + p.xw;
 
         // (1.3.5) to (1.3.8)
-        let dl = p.lint + (p.ll + p.lw / we + p.lwl / (le * we)) / le.powf(p.lln);
-        let dwp = p.wint + (p.wlp + p.wwp / we + p.wwlp / (le * we)) / we.powf(p.wwn);
+        let (l_lln, w_lwn) = (le.powf(p.lln), we.powf(p.lwn));
+        let dl = p.lint + p.ll / l_lln + p.lw / w_lwn + p.lwl / (l_lln * w_lwn);
+        let (l_wln, w_wwn) = (le.powf(p.wln), we.powf(p.wwn));
+        let dwp = p.wint + p.wl / l_wln + p.ww / w_wwn + p.wwl / (l_wln * w_wwn);
         let leff = (le - 2.0 * dl).max(1e-9);
         let weffp = (we - 2.0 * dwp).max(1e-9);
         let weff = weffp;
 
-        // (2.2.7): the surface potential is taken at the nominal
-        // temperature; the built-in voltage (2.4.2) follows the temperature.
+        // (2.2.7), (2.4.2): the surface potential and the built-in voltage
+        // are both nominal-temperature quantities.
         let tnom = p.tnom + KELVIN;
-        let ni = intrinsic(self.temp_k);
-        let phis = 0.4 + self.vt_nom() * (ndep / intrinsic(tnom)).ln() + p.phin;
-        let vbi = self.vt() * (ndep * nsd / (ni * ni)).ln();
+        let ni = intrinsic(tnom);
+        let phis = 0.4 + self.vt_nom() * (ndep / ni).ln() + p.phin;
+        let vbi = self.vt_nom() * (ndep * nsd / (ni * ni)).ln();
 
         Sized {
             leff,
