@@ -151,6 +151,16 @@ impl Params {
             self.toxm
         }
     }
+
+    /// `toxp`, the physical oxide thickness the charge thickness (3.1.5)
+    /// and the current's `Cox` use; a card that omits it uses `toxe - dtox`.
+    pub fn toxp(&self) -> f64 {
+        if self.toxp_given {
+            self.toxp
+        } else {
+            self.toxe - self.dtox
+        }
+    }
 }
 
 impl Dc {
@@ -220,6 +230,18 @@ impl Dc {
         if !p.toxe_given && (p.toxp_given || p.dtox != 0.0) {
             return Err(Unsupported("a card that gives toxp or dtox but omits toxe"));
         }
+        // The threshold length lt0 (2.4.10) requires positive oxide
+        // thickness and gate permittivity in the supported model.
+        if !p.toxe.is_finite() || p.toxe <= 0.0 {
+            return Err(Unsupported(
+                "electrical oxide thickness toxe outside the positive finite range",
+            ));
+        }
+        if !p.epsrox.is_finite() || p.epsrox <= 0.0 {
+            return Err(Unsupported(
+                "gate dielectric permittivity epsrox outside the positive finite range",
+            ));
+        }
         if p.dsub <= 0.0 {
             return Err(Unsupported(
                 "dsub (or drout, when dsub is omitted) at or below 0",
@@ -269,6 +291,26 @@ impl Dc {
     /// What the current, beyond the threshold, is not held to the oracle for.
     fn check_current(&self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &self.params;
+        // `litl` and `r` use xj, Coxeff uses toxp, and Esat uses the
+        // saturation velocity at the evaluation temperature.
+        if !p.xj.is_finite() || p.xj <= 0.0 {
+            return Err(Unsupported(
+                "effective junction depth xj outside the positive finite range",
+            ));
+        }
+        let toxp = p.toxp();
+        if !toxp.is_finite() || toxp <= 0.0 {
+            return Err(Unsupported(
+                "physical oxide thickness toxp outside the positive finite range",
+            ));
+        }
+        let ratio = self.temp_k / (p.tnom + KELVIN);
+        let vsat = p.vsat - p.at_ * (ratio - 1.0);
+        if !vsat.is_finite() || vsat <= 0.0 {
+            return Err(Unsupported(
+                "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
+            ));
+        }
         if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
             "ud" => Some("the geometry scaling of ud"),
             "ud1" => Some("the geometry scaling of ud1"),
@@ -759,7 +801,12 @@ impl Dc {
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
     /// `rdswmin = a1 = 0`, a positive `a2` and positive `pclm`.
-    /// Effective channel dimensions and junction width must be positive.
+    /// Effective channel dimensions, junction width and depth, oxide
+    /// thicknesses and gate permittivity must be positive. Saturation
+    /// velocity must be positive at the operating temperature, as must
+    /// low-field mobility after the pocket-implant and temperature
+    /// adjustments. `docs/bsim4.md` lists the measured cards and their
+    /// diagnostics.
     /// Active SCBE and DITS return [`Unsupported`], as do other deferred
     /// features.
     pub fn evaluate(
@@ -898,6 +945,14 @@ impl Dc {
         let b = self.body(&s, vbs);
         let vt = self.vt();
         let ratio = self.temp_k / (p.tnom + KELVIN);
+        // Low-field mobility including temperature (12.2.1) and the
+        // length-dependent pocket-implant factor (5.2.7).
+        let u0 = p.u0 * ratio.powf(p.ute) * (1.0 - p.up * (-s.leff / p.lp).exp());
+        if !u0.is_finite() || u0 <= 0.0 {
+            return Err(Unsupported(
+                "low-field mobility u0 at the temperature of evaluation outside the positive finite range",
+            ));
+        }
         let phis_m_vbs = s.phis - b.vbs_eff;
 
         // (12.2.1) to (12.2.5), (12.3.1): the temperature mapping.
@@ -920,11 +975,7 @@ impl Dc {
         let k1ox = p.k1 * p.toxe / toxm;
         let k2ox = p.k2 * p.toxe / toxm;
         let offset = 4.0 * (s.vth0 - s.vfb - s.phis).max(0.0);
-        let toxp = if p.toxp_given {
-            p.toxp
-        } else {
-            p.toxe - p.dtox
-        };
+        let toxp = p.toxp();
         let field = (vgsteff + offset) / (2.0 * toxp) * 1.0e-8;
         let xdc = 1.9e-9 / (1.0 + field.powf(0.7));
         let coxeff = 1.0 / (toxp / epsox + xdc / EPS_SI);
@@ -973,7 +1024,7 @@ impl Dc {
             (0.6 + degradation) / (7.0 + 10.0 * degradation)
         };
         // The stress effect leaves the mobility unchanged in the oracle.
-        let ueff = s_temp_u0(p, ratio) * (1.0 - p.up * (-s.leff / p.lp).exp()) / denominator;
+        let ueff = u0 / denominator;
         let esat = 2.0 * vsat / ueff;
         let esatl = esat * s.leff;
 
@@ -1188,11 +1239,6 @@ struct Core {
     isub: f64,
     leff: f64,
     weff: f64,
-}
-
-/// `u0(T)` of (12.2.1).
-fn s_temp_u0(p: &Params, ratio: f64) -> f64 {
-    p.u0 * ratio.powf(p.ute)
 }
 
 /// `ln(1 + exp(x))`, without overflow.
@@ -2060,6 +2106,100 @@ mod tests {
                 Unsupported("a saturation Early voltage outside the positive finite range");
             assert_eq!(dc.drain_current(&inst, 3.0, 1.5, 0.0), Err(reason.clone()));
             assert_eq!(dc.evaluate(&inst, 3.0, 1.5, 0.0), Err(reason));
+        }
+    }
+
+    /// The degenerate overrides of the review of #177 on the `base` card of
+    /// `current_terms.sp` with `pclm = 0.5` and `paramchk = 0`: ngspice-47
+    /// aborts the operating point of each (`tests/bsim4_decks/aborted/`),
+    /// and both current entry points refuse the card by the parameter's
+    /// name. `xj`, `toxp`, `vsat` and `u0` enter the current only, so
+    /// `Dc::vth` keeps the threshold of the control; the doping, `toxe`
+    /// and `epsrox` are refused by `Dc::vth` too.
+    #[test]
+    fn degenerate_card_values_are_refused_by_name_at_both_current_entry_points() {
+        let inst = wide(1e-6);
+        let degenerate = |terms: &[(&str, f64)], temp_c: f64| {
+            let mut dc = intrinsic_card();
+            dc.params.set("pclm", 0.5);
+            dc.params.set("paramchk", 0.0);
+            for (name, value) in terms {
+                assert!(dc.params.set(name, *value), "{name}");
+            }
+            Dc::new(dc.params, Polarity::Nmos, temp_c)
+        };
+        const XJ: &str = "effective junction depth xj outside the positive finite range";
+        const VSAT: &str =
+            "saturation velocity vsat at the temperature of evaluation outside the positive finite range";
+        const U0: &str =
+            "low-field mobility u0 at the temperature of evaluation outside the positive finite range";
+        let control = degenerate(&[("xj", 1e-9)], 27.0);
+        for (terms, temp_c, reason) in [
+            (&[("xj", 0.0)][..], 27.0, XJ),
+            (&[("xj", -1e-7)][..], 27.0, XJ),
+            (
+                &[("toxp", 0.0)][..],
+                27.0,
+                "physical oxide thickness toxp outside the positive finite range",
+            ),
+            (
+                &[("toxe", 0.0)][..],
+                27.0,
+                "electrical oxide thickness toxe outside the positive finite range",
+            ),
+            (&[("vsat", 0.0)][..], 27.0, VSAT),
+            (&[("vsat", 1.0e5), ("at", 4.0e5)][..], 127.0, VSAT),
+            (&[("u0", 0.0)][..], 27.0, U0),
+            (&[("lu0", -0.08)][..], 27.0, U0),
+            (
+                &[("ndep", 0.0)][..],
+                27.0,
+                "effective channel doping ndep outside the positive finite range",
+            ),
+            (
+                &[("nsd", 0.0)][..],
+                27.0,
+                "effective source/drain doping nsd outside the positive finite range",
+            ),
+            (
+                &[("epsrox", 0.0)][..],
+                27.0,
+                "gate dielectric permittivity epsrox outside the positive finite range",
+            ),
+        ] {
+            let dc = degenerate(terms, temp_c);
+            let names: Vec<&str> = terms.iter().map(|(name, _)| *name).collect();
+            for error in [
+                dc.drain_current(&inst, 2.0, 1.5, 0.0),
+                dc.evaluate(&inst, 2.0, 1.5, 0.0).map(|op| op.id),
+            ] {
+                assert_eq!(error, Err(Unsupported(reason)), "{names:?}");
+            }
+            let vth = dc.vth(&inst, 2.0, 1.5, 0.0);
+            if names
+                .iter()
+                .all(|name| matches!(*name, "xj" | "toxp" | "vsat" | "at" | "u0" | "lu0"))
+            {
+                let threshold = degenerate(&[("xj", 1e-9)], temp_c)
+                    .vth(&inst, 2.0, 1.5, 0.0)
+                    .unwrap();
+                assert_eq!(vth, Ok(threshold), "{names:?}");
+            } else {
+                assert_eq!(vth, Err(Unsupported(reason)), "{names:?}");
+            }
+        }
+
+        // The positive control: a junction depth of 1 nm solves, at the
+        // oracle's `id = 2.143753e-3 A` (`m8` in `current_terms.sp`).
+        let op = control.evaluate(&inst, 2.0, 1.5, 0.0).unwrap();
+        assert_eq!(control.drain_current(&inst, 2.0, 1.5, 0.0), Ok(op.id));
+        assert!(
+            (op.id - 2.1437527e-3).abs() / 2.1437527e-3 < 2e-4,
+            "{}",
+            op.id
+        );
+        for conductance in [op.gm, op.gds, op.gmb] {
+            assert!(conductance.is_finite() && conductance > 0.0, "{op:?}");
         }
     }
 
