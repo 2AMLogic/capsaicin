@@ -31,10 +31,11 @@ track() {
     git -C "$work/$1" add -- "$2"
 }
 
-# check NAME STATUS DIR [TEXT]: run the scan in $work/DIR, expect exit STATUS
-# and, when TEXT is given, that the output contains TEXT.
+# check NAME STATUS DIR [TEXT [ABSENT]]: run the scan in $work/DIR, expect exit
+# STATUS, that the output contains TEXT, when given, and that it does not
+# contain ABSENT, when given.
 check() {
-    local name="$1" want="$2" text="${4:-}"
+    local name="$1" want="$2" text="${4:-}" absent="${5:-}"
     local status=0 out
     out="$(cd "$work/$3" && "$scan" 2>&1)" || status=$?
     if [ "$status" -ne "$want" ]; then
@@ -42,6 +43,9 @@ check() {
         failed=$((failed + 1))
     elif [ -n "$text" ] && ! grep -qF -- "$text" <<<"$out"; then
         echo "FAIL $name: output does not mention '$text'"
+        failed=$((failed + 1))
+    elif [ -n "$absent" ] && grep -qF -- "$absent" <<<"$out"; then
+        echo "FAIL $name: output mentions '$absent'"
         failed=$((failed + 1))
     else
         echo "ok   $name"
@@ -98,6 +102,47 @@ check "a register page on the list may name a licence" "$clean" osdi
 new_repo sibling
 track sibling docs/osdi-header.md "$register"
 check "the same wording in a page beside it is caught" "$caught" sibling "docs/osdi-header.md:1"
+
+spec='docs/specs/xyce-linear-solver.md'
+header='# Xyce linear solver strategy
+
+```
+Source:    Xyce, https://github.com/Xyce/Xyce
+Revision:  master at 69b987840a143cf20162421e5011db7a9580c437
+Licence:   GPL-3.0
+Read on:   2026-12-16
+Scope:     How Xyce chooses its linear solvers.
+```'
+
+new_repo header
+track header "$spec" "$header
+
+This document describes what Xyce does, in our own words."
+check "a specification's header naming a copyleft licence passes" "$clean" header
+
+new_repo body
+track body "$spec" "$header
+
+The sparse solver is licensed under the GPL."
+check "notice text in a specification's body is caught, its Licence line not" "$caught" body "$spec:11" ":6:"
+
+new_repo field
+track field "$spec" "${header/Revision:  master/Revision:  GPL-3.0 master}"
+check "the identifier in another header field is caught" "$caught" field "$spec:5" ":6:"
+
+new_repo preamble
+track preamble "$spec" '# Xyce linear solver strategy
+
+Prose comes before the header here.
+
+```
+Licence:   GPL-3.0
+```'
+check "a Licence line in a block that follows prose is caught" "$caught" preamble "$spec:6"
+
+new_repo outside
+track outside docs/linear-solver.md "$header"
+check "the same header outside docs/specs/ is caught" "$caught" outside "docs/linear-solver.md:6"
 
 new_repo binary
 mkdir -p "$work/binary"

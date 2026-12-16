@@ -2,7 +2,8 @@
 # Fails when a tracked file outside the vendored trees carries the notice text of
 # a copyleft licence. The project is written from scratch (CONTRIBUTING.md), so a
 # file that carries such a notice is either copied code or a document that names
-# a licence; the second kind belongs on the exemption list below.
+# a licence; the second kind belongs on the exemption list below, or is the
+# Licence field of a specification's header (see header_licence_lines).
 #
 # --list-exempt prints that list, one path per line.
 #
@@ -42,6 +43,37 @@ EXEMPT_FILES=(
     # Plants the notice texts it checks are caught.
     scripts/tests/test-notice-scan.sh
 )
+
+# A specification (docs/specs/*.md) opens with a header block that names the
+# licence of the source it describes (docs/specs/README.md). The Licence lines of
+# that block are the one place a tracked file may name a copyleft licence
+# without being on the list above; the rest of the specification, its other
+# header fields included, is scanned like any other file.
+
+# Prints the line number of each Licence line in the opening header block of the
+# file $1: its first fenced block, which only blank lines and headings may
+# precede. Prints nothing when the file has no such block.
+header_licence_lines() {
+    awk '
+        state == 0 && (/^[[:space:]]*$/ || /^#/) { next }
+        state == 0 { if ($0 !~ /^```/) exit; state = 1; next }
+        /^```/ { exit }
+        /^Licence:/ { print FNR }
+    ' "$1"
+}
+
+# Reads the matches of `git grep -z -n`, each a path, a line number and the
+# line's text, and prints as path:line:text each one that is not a Licence line
+# of a specification's opening header block.
+without_header_licences() {
+    local path line text
+    while IFS= read -rd '' path && IFS= read -rd '' line && IFS= read -r text; do
+        if [[ "$path" == docs/specs/*.md ]] && [[ " $(header_licence_lines "$path") " == *" $line "* ]]; then
+            continue
+        fi
+        printf '%s:%s:%s\n' "$path" "$line" "$text"
+    done
+}
 
 # POSIX extended regular expressions, matched case-insensitively against each
 # line. A bare acronym is a mention and passes; the full name, a versioned
@@ -93,23 +125,29 @@ for pattern in "${PATTERNS[@]}"; do
     grep_args+=(-e "$pattern")
 done
 
+# git grep exits 1 when nothing matches and 0 when something does, kept by the
+# filter or not; any other status is an error.
 status=0
-git grep -n -I -i -E -m "$MAX_MATCHES_PER_FILE" "${grep_args[@]}" -- . "${exclude[@]}" || status=$?
-
+found="$(
+    git grep -z -n -I -i -E -m "$MAX_MATCHES_PER_FILE" "${grep_args[@]}" -- . "${exclude[@]}" \
+        | without_header_licences
+)" || status=$?
 case "$status" in
-    1)
-        tracked="$(git ls-files -- . "${exclude[@]}" | wc -l | tr -d '[:space:]')"
-        echo "notice-scan: no copyleft notice text in $tracked tracked files"
-        ;;
-    0)
-        echo "notice-scan: copyleft notice text found (file:line:text above)" >&2
-        echo "" >&2
-        echo "Nothing is copied or translated from another simulator. Remove copied" >&2
-        echo "code or text. If the file only names a copyleft licence, add it to" >&2
-        echo "EXEMPT_FILES in scripts/notice-scan.sh with a comment saying why." >&2
-        exit 1
-        ;;
-    *)
-        exit "$status"
-        ;;
+    0 | 1) ;;
+    *) exit "$status" ;;
 esac
+
+if [ -z "$found" ]; then
+    tracked="$(git ls-files -- . "${exclude[@]}" | wc -l | tr -d '[:space:]')"
+    echo "notice-scan: no copyleft notice text in $tracked tracked files"
+else
+    printf '%s\n' "$found"
+    {
+        echo "notice-scan: copyleft notice text found (file:line:text above)"
+        echo ""
+        echo "Nothing is copied or translated from another simulator. Remove copied"
+        echo "code or text. If the file only names a copyleft licence, add it to"
+        echo "EXEMPT_FILES in scripts/notice-scan.sh with a comment saying why."
+    } >&2
+    exit 1
+fi
