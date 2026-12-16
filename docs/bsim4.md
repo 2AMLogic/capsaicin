@@ -285,7 +285,7 @@ the increment implements; each line is held to the oracle by
 | Surface potential and built-in voltage, both at `tnom` | 2.2.7, 2.4.2 | yes, `tempmod` 0 | `threshold_potentials.sp` isolates the surface potential at two nominal temperatures and checks the built-in voltage through the short-channel term |
 | Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | `2e-4` relative on the committed decks. `threshold_terms.sp` covers individual terms, `threshold_temperature.sp` covers operation at 127 °C, `threshold_limits.sp` covers omitted `dsub` and the lower body-bias limit, and `threshold_potentials.sp` covers oxide scaling, both body-bias limits, and DIBL with zero and negative effective coefficients. |
 | Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shift (`kvth0`, `stk2`, `steta0`, with `sa`, `sb` given), `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0` or `dvt0w`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
-| Poly-gate depletion (1.2.4 to 1.2.6): `ngate` above `1e18 cm⁻³` | 1.2 | yes, as the oracle forms it (below): `0.95726` of (1.2.4), with the first term of the oracle's limit; a depletion beyond the measured region returns `Unsupported` | `poly_gate_depletion.sp` from below threshold to 6 V at `ngate = 1e21`, to 1 V at `1e20`, at `1e18` and `1e30` (off), with `toxp` above `toxe`, a given `vfb`, `k1 = 0.6`, and on a `pmos` card at the mirrored biases |
+| Poly-gate depletion (1.2.4 to 1.2.6): `ngate` above `1e18 cm⁻³` | 1.2 | yes, with the measured 1.12 V bandgap limit (below) | `poly_gate_depletion.sp` checks drain conductance through saturation, gate bias up to 12 V at `ngate = 5e18`, the doping threshold and units, a separate physical oxide thickness, a given `vfb`, `k1 = 0.6` and mirrored p-channel biases |
 | Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl` | 3.1, 3.2 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length) |
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
 | Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
@@ -524,28 +524,23 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   positive in either direction and polarity. `p_channel_terms.sp` holds
   all of this at `2e-4` on 148 observables, and its `nmos` mirror, with
   every source negated, passes against the same values.
-- **Poly-gate depletion.** With `ngate` above `1e18 cm⁻³` (and not
-  above `1e24`, which the oracle reads in m⁻³), the overdrive of (3.1.6a)
-  is `Vgs - Vth - Vpoly`, where `Vpoly = a (Vgvo - Vpoly)²` with `Vgvo =
-  Vgs - Vfb - Φs` and `Vfb` from `vth0` when the card omits it, for a
-  positive `Vgvo`; at `Vgvo ≤ 0` there is no depletion, and `vth` as the
-  oracle prints it does not move. The oracle's `a` is `0.95726` times the
-  `εox² / (2 q NGATE εsi Toxe²)` of (1.2.5), equal to `1 - 1 / 23.4` to
-  `1e-5`: from threshold to strong inversion at `ngate` of `1e21`, `1e22`
-  and `1e23`, `toxe` of 3, 4 and 5 nm and `epsrox` of 3.9, 5 and 7, at
-  27, −40 and 125 °C, the ratio is `0.95726 ± 0.00005`, independent of
-  all of them; `toxp` does not enter. On `ngate = 1e23` at 4 nm, where the
-  depletion is 20 µV to 0.8 mV, the oracle's `Vdsat` follows the
-  depletion to `1e-8`.
-  The oracle also limits the depletion toward the bandgap: at `ngate =
-  1.5e18` it approaches 1.115 V from 5 V of gate bias on, and `Eg(300 K)`
-  is 1.1151 V. The limit's first term is a shortfall of `0.056 Vpoly` of
-  the depletion, measured at `ngate = 1e21` from 5 to 10 V of oxide
-  voltage (`poly_gate_depletion.sp` holds it at `2e-4` from threshold to
-  6 V). The rest of the limit is not modelled: at `ngate = 1e20` below
-  2 V of oxide voltage it is as large as the first term, and it grows
-  with the depletion, so a depletion beyond the measured region returns
-  `Unsupported`; the gate is the envelope of those measurements.
+- **Poly-gate depletion.** The oracle reads `ngate` above `1e24` in m⁻³.
+  At gate doping above `1e18 cm⁻³` and positive `Vgvo = Vgs - Vfb - Φs`,
+  (1.2.4) to (1.2.6) give an unlimited drop `U = a (Vgvo - U)²`, with
+  `a = Coxe² / (2 q NGATE εsi)` in SI units. The oracle subtracts a
+  smaller drop `D` from `Vgs - Vth` in (3.1.6a). At small depletion the
+  measured ratio `D/U` approaches 0.95726. At large depletion `D`
+  approaches 1.12 V.
+  On the intrinsic card of `poly_gate_depletion.sp` with `k1 = 0`, the
+  strong-inversion drop can be read as `Vgs - @m[vth] - @m[vgsteff]`.
+  At `Vds = 1 V`, `Vgs` from 2.4 to 20 V and gate dopings of `5e18`,
+  `1e19`, `1e20` and `1e21 cm⁻³`, the quantity
+  `(U - D)(1.12 V - D) / D` measures 0.05000 V within 3 µV. Solving this
+  quadratic for the smaller root gives the observed initial slope
+  `1.12 / (1.12 + 0.05)` and the bandgap limit. The deck checks the effect
+  on `gds` at the saturation transition, including 2.634873 µS at
+  `Vds = Vgs = 1 V` and 54.18896 µS at `Vds = 2 V`, `Vgs = 2.4 V`,
+  `Vbs = −1 V`.
 - **The non-saturation coefficient (5.6.2).** With `λ = a1 Vgsteff + a2`
   (5.6.2e), `Vdsat` is the smaller root of `a V² - b V + c` with `a =
   Abulk (Abulk K + 1/λ - 1)`, `b = Vgsteff' (2/λ - 1) + Abulk Esat Leff
@@ -570,13 +565,15 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `pclm = 1.3` the form meets the oracle to `2e-4` on the current and the
   conductances at `a2` of `0.5`, `0.96` and `1.1`, with and without
   `rdsw = 200` (`a2_clm_limits.sp`); the `λ = 1` form missed `id` by 0.77 %
-  at `a2 = 0.96`, and by 11 % at `a2 = 0.5`. On a card with `paramchk`
-  nonzero (the default) the oracle holds `a2` to 0.01 through 1:
-  `a2 = 1.1` prints the `a2 = 1` `Vdsat` (0.501524 V), and `a2 = 0.005`
-  the `a2 = 0.01` one (0.004743932 V). The model applies the same limits;
-  `a2_clm_limits.sp` holds both on checked cards, with and without the
-  resistance, and the unchecked cards of `nonsaturation_effect.sp` keep
-  the value as written. A non-positive `a2` is still refused.
+  at `a2 = 0.96`, and by 11 % at `a2 = 0.5`. The default selector
+  `paramchk = 1` clamps positive `a2` to the interval [0.01, 1]. On the resistive card in
+  `a2_clm_limits.sp`, `a2 = 1.1` and `0.005` produce saturation voltages
+  of 0.501524 V and 0.004743932 V. Selectors 0 and 2 use the card values,
+  giving 0.543296 V and 0.002369309 V at the same bias. The core refuses a
+  non-positive `a2` or a saturation Early voltage outside the positive
+  finite range. For example, on the 1 µm intrinsic device with unchecked
+  `a2 = 2.1`, the oracle prints a finite `Vdsat` but NaN current at
+  `Vds = 3 V`, `Vgs = 1.5 V`.
 - **`vfb` given with `vth0`.** The card's `vfb` enters the charge
   thickness (3.1.3 to 3.1.5) as given, for either polarity: a `pmos`
   card with `vfb = -0.9` prints `id = 1.515902e-3 A`, the same as the
@@ -615,8 +612,9 @@ the oracle prints:
 | 3.3 V | 3.3 V | 7.252157293e-01 | 2.557339047 | 1.283439245 | 1.277125823 | 1.778746124e-03 |
 | 6.6 V | 6.6 V | 7.252154844e-01 | 5.808672573 | 2.588309740 | 2.581884131 | 5.303225500e-03 |
 
-With the poly-gate depletion above, `vth` meets the oracle to `3e-5` and
-`vgsteff` to `2.1e-4` at these biases. `Vdsat` does not: the DC core gives
+The original comparison used the first-order depletion approximation.
+At these biases `vth` matched the oracle to `3e-5` and `vgsteff` to
+`2.1e-4`. For `Vdsat` the DC core gave
 1.503228 V at the first point, 17 % above the oracle, and the `λ = 0.96`
 of the card moves it by 2 % only; the linear current follows, 17 % low.
 The subthreshold point at `Vgs = 0.5 V`, where the resistance of

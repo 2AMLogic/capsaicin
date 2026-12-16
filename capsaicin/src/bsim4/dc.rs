@@ -35,18 +35,6 @@ pub const KELVIN: f64 = 273.15;
 /// from `Vdsat` at two temperatures (see `docs/bsim4.md`).
 pub const THERMAL_VOLTAGE_PER_KELVIN: f64 = 8.617087e-5;
 
-/// The poly-gate depletion of the oracle relative to (1.2.4) of the manual:
-/// `0.95726`, measured from threshold to strong inversion at four gate
-/// dopings, three oxide thicknesses and three dielectric constants, and
-/// equal to `1 - 1 / (2 · 11.7)` there (`docs/bsim4.md`).
-pub const POLY_DEPLETION_SCALE: f64 = 1.0 - 1.0 / 23.4;
-
-/// The first term of the limit the oracle puts on the poly-gate depletion,
-/// toward the bandgap: the depletion falls short of [`POLY_DEPLETION_SCALE`]
-/// times (1.2.4) by `POLY_DEPLETION_LIMIT · Vpoly` of itself
-/// (`docs/bsim4.md`).
-pub const POLY_DEPLETION_LIMIT: f64 = 0.056;
-
 /// A feature of the card or the instance that the DC core is not yet held
 /// to the oracle for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -495,38 +483,26 @@ impl Dc {
     ///
     /// (1.2.4) to (1.2.6) give `Vpoly = a (Vgvo - Vpoly)²` with `Vgvo =
     /// Vgs - Vfb - Φs` and `a = εox² / (2 q NGATE εsi Toxe²)`, for a
-    /// positive `Vgvo`. The oracle's depletion is [`POLY_DEPLETION_SCALE`]
-    /// of that, limited toward the bandgap; the first term of the limit is
-    /// modelled and the rest is not, so a depletion beyond the measured
-    /// region is refused.
-    fn gate_overdrive(&self, s: &Sized, vgs: f64, vth: f64) -> Result<f64, Unsupported> {
-        let p = &self.params;
+    /// positive `Vgvo`. The bandgap limit measured in `docs/bsim4.md`
+    /// applies to this depletion before it is subtracted from the overdrive.
+    fn gate_overdrive(&self, s: &Sized, vgs: f64, vth: f64) -> f64 {
         let vgvo = vgs - s.vfb - s.phis;
-        if p.ngate <= 1.0e18 || vgvo <= 0.0 {
-            return Ok(vgs - vth);
+        if self.params.ngate <= 1.0e18 || vgvo <= 0.0 {
+            return vgs - vth;
         }
-        let epsox = p.epsrox * EPS0;
-        let ngate = p.ngate * 1.0e6;
-        let a = POLY_DEPLETION_SCALE * epsox * epsox / (2.0 * Q * ngate * EPS_SI * p.toxe * p.toxe);
-        let root = ((1.0 + 4.0 * a * vgvo).sqrt() - 1.0) / (2.0 * a.sqrt());
-        let unlimited = root * root;
-        let vpoly = unlimited * (1.0 - POLY_DEPLETION_LIMIT * unlimited);
-        // The remainder of the limit is not modelled. Its relative size was
-        // measured at `a = 2.15e-3 / V` and lies below
-        // `0.045 exp(-(Vox - 0.95 V) / 1.9 V)`, growing with `a`;
-        // it is refused where its effect on the current or its slope could
-        // reach the tolerance, and above 0.1 V of depletion outright.
-        let vox = vgvo - vpoly;
-        let slope = 2.0 * (a * vpoly).sqrt() / (1.0 + 2.0 * (a * vpoly).sqrt());
-        let remainder = 0.045 * ((0.95 - vox) / 1.9).exp() * (a / 2.15e-3).powf(0.75).max(1.0);
-        let shortfall = remainder * unlimited * unlimited;
-        let overdrive = vgs - vth - vpoly;
-        if unlimited > 0.1 || shortfall * (1.0 / overdrive.max(0.05) + 2.0 * slope) > 1.5e-4 {
-            return Err(Unsupported(
-                "poly-gate depletion beyond the held region of its limit",
-            ));
-        }
-        Ok(overdrive)
+
+        let ngate = self.params.ngate * 1.0e6;
+        let a = self.coxe().powi(2) / (2.0 * Q * ngate * EPS_SI);
+        let vox = 2.0 * vgvo / (1.0 + (1.0 + 4.0 * a * vgvo).sqrt());
+        let depletion = a * vox * vox;
+
+        // The smaller root of (depletion - drop)(bandgap - drop) = width · drop.
+        // Rationalizing it preserves small drops near the onset of depletion.
+        let bandgap = 1.12;
+        let width = 0.05;
+        let root = ((depletion - bandgap + width).powi(2) + 4.0 * width * bandgap).sqrt();
+        let drop = 2.0 * bandgap * depletion / (depletion + bandgap + width + root);
+        vgs - vth - drop
     }
 
     /// The operating point at the applied terminal voltages `vds`, `vgs`
@@ -676,7 +652,7 @@ impl Dc {
         // (3.1.6a), (3.1.6b): the effective gate overdrive.
         let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
         let nvt = n * vt;
-        let overdrive = self.gate_overdrive(&s, vgs, vth)?;
+        let overdrive = self.gate_overdrive(&s, vgs, vth);
         let t1 = nvt * ln_1p_exp(m_star * overdrive / nvt);
         let exponent = -((1.0 - m_star) * overdrive - voff) / nvt;
         let t2 =
@@ -758,9 +734,8 @@ impl Dc {
         // (5.6.2): Vdsat is the smaller root of a V² - linear V + constant.
         // With lambda = A1 Vgsteff + A2 (5.6.2e) and A1 = 0, the oracle's
         // coefficients carry Abulk on every term of `a` (`docs/bsim4.md`).
-        // A checked card (`paramchk` nonzero) holds a2 to [0.01, 1]; the
-        // unchecked card keeps the value as written.
-        let a2 = if p.paramchk != 0 {
+        // Only paramchk = 1 applies the checked-card limits from the oracle.
+        let a2 = if p.paramchk == 1 {
             p.a2.clamp(0.01, 1.0)
         } else {
             p.a2
@@ -803,6 +778,11 @@ impl Dc {
         let rds_vsat_coxw = rds * vsat * coxe * weff;
         let vasat = (esatl + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
             / (2.0 / a2 - 1.0 + rds_vsat_coxw * abulk);
+        if !vasat.is_finite() || vasat <= 0.0 {
+            return Err(Unsupported(
+                "a saturation Early voltage outside the positive finite range",
+            ));
+        }
 
         // (5.7.9), (5.7.10): DIBL output conductance.
         let theta_rout = p.pdiblc1 * short_channel_factor(p.drout * s.leff / s.lt0) + p.pdiblc2;
@@ -1507,19 +1487,6 @@ mod tests {
         let mut weak = intrinsic_card();
         weak.params.set("ngate", 1e30);
         assert!((weak.evaluate(&inst, 0.05, 3.0, 0.0).unwrap().vgsteff - 2.7).abs() < 1e-4);
-
-        // Beyond the held region of the oracle's limit the depletion is refused;
-        // ngate = 1e20 is held at Vgs = 1 V and not at 6 V.
-        let mut heavy = intrinsic_card();
-        heavy.params.set("ngate", 1e20);
-        assert!(heavy.evaluate(&inst, 0.05, 1.0, 0.0).is_ok());
-        let reason = Unsupported("poly-gate depletion beyond the held region of its limit");
-        assert_eq!(heavy.evaluate(&inst, 0.05, 6.0, 0.0), Err(reason.clone()));
-        assert_eq!(heavy.drain_current(&inst, 0.05, 6.0, 0.0), Err(reason));
-        assert_eq!(
-            heavy.vth(&inst, 0.05, 6.0, 0.0),
-            intrinsic_card().vth(&inst, 0.05, 6.0, 0.0)
-        );
     }
 
     /// ngspice-47 on `nonsaturation_effect.sp`: `a2` below one lowers `Vdsat`
@@ -1568,7 +1535,22 @@ mod tests {
         );
     }
 
-    /// ngspice-47: a checked card (`paramchk` nonzero) holds `a2` to 0.01
+    #[test]
+    fn an_invalid_saturation_early_voltage_is_refused_at_both_current_entry_points() {
+        let inst = wide(1e-6);
+        let mut dc = intrinsic_card();
+        dc.params.set("paramchk", 0.0);
+        // At Vds = 3 V ngspice-47 prints a finite Vdsat but NaN current.
+        for a2 in [2.1, 2.0] {
+            dc.params.set("a2", a2);
+            let reason =
+                Unsupported("a saturation Early voltage outside the positive finite range");
+            assert_eq!(dc.drain_current(&inst, 3.0, 1.5, 0.0), Err(reason.clone()));
+            assert_eq!(dc.evaluate(&inst, 3.0, 1.5, 0.0), Err(reason));
+        }
+    }
+
+    /// ngspice-47: a checked card (`paramchk = 1`) holds `a2` to 0.01
     /// through 1; the unchecked card keeps the value as written
     /// (`a2_clm_limits.sp`).
     #[test]
