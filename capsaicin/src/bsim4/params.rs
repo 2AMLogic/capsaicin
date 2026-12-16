@@ -57,11 +57,20 @@ macro_rules! parameters {
             /// electrical thickness follows from it and `dtox`.
             pub toxe_given: bool,
             pub toxp_given: bool,
+            /// Whether the card wrote `wlc`, `wwc` or `wwlc`; each falls back
+            /// to its DC counterpart on its own.
+            pub wlc_given: bool,
+            pub wwc_given: bool,
+            pub wwlc_given: bool,
+            /// Whether the card wrote `dwc` or `dwj`: `dwc` defaults to
+            /// `wint` and `dwj` to the effective `dwc`.
+            pub dwc_given: bool,
+            pub dwj_given: bool,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false }
+                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false }
             }
         }
 
@@ -107,6 +116,14 @@ macro_rules! parameters {
                 if name.eq_ignore_ascii_case("toxp") {
                     self.toxp_given = true;
                 }
+                match name.to_ascii_lowercase().as_str() {
+                    "wlc" => self.wlc_given = true,
+                    "wwc" => self.wwc_given = true,
+                    "wwlc" => self.wwlc_given = true,
+                    "dwc" => self.dwc_given = true,
+                    "dwj" => self.dwj_given = true,
+                    _ => {}
+                }
                 let lower = name.to_ascii_lowercase();
                 // `at` and `lambda` are fields spelled with a trailing
                 // underscore; a card spells them without it.
@@ -116,10 +133,21 @@ macro_rules! parameters {
                     "at_" | "lambda_" => return false,
                     _ => lower,
                 };
-                match lower.as_str() {
+                let known = match lower.as_str() {
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
+                };
+                // The card boundary: dopings written in m⁻³ and a mobility
+                // written in cm²/(V s) are taken to cm⁻³ and m²/(V s), as the
+                // oracle does (above 1e20 cm⁻³ for `ndep`, 1e23 for `nsd`,
+                // and above 1 for `u0`).
+                match lower.as_str() {
+                    "ndep" if self.ndep > 1.0e20 => self.ndep *= 1.0e-6,
+                    "nsd" if self.nsd > 1.0e23 => self.nsd *= 1.0e-6,
+                    "u0" if self.u0 > 1.0 => self.u0 *= 1.0e-4,
+                    _ => {}
                 }
+                known
             }
         }
     };
@@ -145,11 +173,11 @@ parameters! {
     // Process parameters (Appendix A.3).
     /// `toxe`: electrical gate-oxide thickness, in metres.
     pub toxe: f64 = 3.0e-9,
-    /// `toxp`: physical gate-oxide thickness, in metres.
+    /// `toxp`: physical gate-oxide thickness, in metres. An omitted value uses `toxe - dtox`.
     pub toxp: f64 = 3.0e-9,
     /// `toxm`: the oxide thickness `k1` and `k2` were extracted at (2.5.6); zero means `toxe`.
     pub toxm: f64 = 0.0,
-    /// `dtox`: `toxe − toxp` when `toxe` is not given.
+    /// `dtox`: the difference between electrical and physical oxide thickness.
     pub dtox: f64 = 0.0,
     /// `epsrox`: the relative permittivity of the gate dielectric.
     pub epsrox: f64 = 3.9,
@@ -261,6 +289,8 @@ parameters! {
     pub uc: f64 = -4.65e-11,
     /// `ud`: mobility degradation due to vertical field, for `mobmod` 0.
     pub ud: f64 = 1.0e14,
+    /// `ud1`: temperature coefficient of `ud` (12.2.5).
+    pub ud1: f64 = 0.0,
     /// `up`: pocket-implant mobility degradation coefficient.
     pub up: f64 = 0.0,
     /// `lp`: its channel-length reference, in metres.
@@ -285,6 +315,8 @@ parameters! {
     pub rsw: f64 = 100.0,
     /// `prt`: temperature coefficient of the resistance, in ohm/°C.
     pub prt: f64 = 0.0,
+    /// `wr`: exponent of the width in the source/drain resistance (5.3.1).
+    pub wr: f64 = 1.0,
 
     // Drain current and output conductance (Chapters 5.4 to 5.8).
     /// `a1`, `a2`: the non-saturation coefficients of λ (5.6.2e).
@@ -404,6 +436,15 @@ parameters! {
     pub dlc: f64 = 0.0,
     /// `dwc`: channel width reduction, in metres.
     pub dwc: f64 = 0.0,
+    /// `dwg`, `dwb`: gate- and body-bias dependence of the width (1.3.4).
+    pub dwg: f64 = 0.0,
+    pub dwb: f64 = 0.0,
+    /// `wlc`, `wwc`, `wwlc`: width reductions with length and width of the
+    /// source/drain diffusion width (1.3.9); a card that omits them uses the
+    /// DC counterparts `wl`, `ww` and `wwl`.
+    pub wlc: f64 = 0.0,
+    pub wwc: f64 = 0.0,
+    pub wwlc: f64 = 0.0,
     /// `dwcj`: ... see `dwj`.
     pub dwj: f64 = 0.0,
     /// `dwpc`: channel width reduction for the charge model, in metres.
