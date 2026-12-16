@@ -143,14 +143,17 @@ fn fuzz_parser_reads_nothing_from_the_file_system() {
         );
     }
     for file in host_files {
-        for target in [file.to_owned(), format!("{}/{file}", crate_dir.display())] {
-            for deck in [
-                format!("t\n.include {target}\n"),
-                format!("t\n.include \"{target}\"\n"),
-                format!("t\n.lib \"{target}\" fast\n"),
-            ] {
-                assert_eq!(miss(&deck).kind, ErrorKind::Io, "{deck:?}");
-            }
+        // The checkout path may contain spaces, so only the fixed relative
+        // filename goes in an unquoted card; every absolute path is quoted.
+        let absolute = format!("{}/{file}", crate_dir.display());
+        for deck in [
+            format!("t\n.include {file}\n"),
+            format!("t\n.include \"{file}\"\n"),
+            format!("t\n.lib \"{file}\" fast\n"),
+            format!("t\n.include \"{absolute}\"\n"),
+            format!("t\n.lib \"{absolute}\" fast\n"),
+        ] {
+            assert_eq!(miss(&deck).kind, ErrorKind::Io, "{deck:?}");
         }
     }
 }
