@@ -3,8 +3,8 @@
 //!
 //! A library is loaded from one or more entry points. An entry point is
 //! either a whole file (`.include`) or one `.lib` section of a file. From
-//! there the loader follows `.include` and `.lib "file" section` references,
-//! relative to the file that carries them, and collects:
+//! there the loader follows `.include` and `.lib "file" section` references
+//! and collects:
 //!
 //! - `.model` cards, grouped into families by the name before a trailing
 //!   `.N`, with each bin's `lmin`, `lmax`, `wmin` and `wmax`;
@@ -12,6 +12,12 @@
 //!   `.subckt` line and the `.param` statements in the body;
 //! - `.param` statements, in order, as the library's global parameters;
 //! - `.option scale`, which sets the unit of the sizes on device lines.
+//!
+//! A relative reference is looked up where ngspice looks for an include
+//! ([`IncludeSearch`]): in the working directory first and then in the
+//! directory of every file read so far, in the order each was first read.
+//! The loader reads no deck, so the entry point takes its place and its
+//! directory is the first of the files'.
 //!
 //! Definitions inside a `.subckt` body belong to that subcircuit: every
 //! sky130 device carries its model family inside its wrapper, and three
@@ -23,6 +29,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use capsaicin_netlist::parser::IncludeSearch;
 
 use crate::ast::{self, Element, ModelCard, Param, ParamValue, Statement};
 use crate::error::{Error, Location};
@@ -603,6 +611,8 @@ struct Loader {
     cache: HashMap<Arc<Path>, Arc<Vec<Statement>>>,
     /// The files being read, with the section asked of each.
     stack: Vec<(Arc<Path>, Option<Box<str>>)>,
+    /// Where a relative reference is looked up.
+    search: IncludeSearch,
     scopes: Vec<ScopeData>,
     scope_stack: Vec<ScopeId>,
     scale: Option<(ParamValue, Location)>,
@@ -615,6 +625,7 @@ impl Loader {
         Self {
             cache: HashMap::new(),
             stack: Vec::new(),
+            search: IncludeSearch::new(),
             scopes: vec![ScopeData::default()],
             scope_stack: vec![ScopeId::ROOT],
             scale: None,
@@ -641,6 +652,7 @@ impl Loader {
 
     fn read(&mut self, file: &Arc<Path>, section: Option<&str>) -> Result<(), Error> {
         let statements = self.statements(file)?;
+        self.search.enter(file);
         if self
             .stack
             .iter()
@@ -814,23 +826,32 @@ impl Loader {
         Ok(())
     }
 
+    /// The file a `.include` or `.lib "file" section` card in `file`
+    /// names. A relative reference is looked up by the search
+    /// [`IncludeSearch`] records: the first of its candidates that is
+    /// there is the one read, and one that is there but cannot be read is
+    /// an error for that path, not a reason to read another copy. Where
+    /// none is, the error names the copy beside `file`.
     fn resolve_reference(
         &self,
         file: &Arc<Path>,
         reference: &str,
         location: &Location,
     ) -> Result<Arc<Path>, Error> {
-        let reference = Path::new(reference);
-        let joined = if reference.is_absolute() {
-            reference.to_path_buf()
+        let target = if Path::new(reference).is_absolute() {
+            self.locate(Path::new(reference))?
         } else {
-            file.parent().unwrap_or(Path::new(".")).join(reference)
+            let found = self
+                .search
+                .candidates(reference)
+                .into_iter()
+                .find(|candidate| candidate.is_file())
+                .unwrap_or_else(|| IncludeSearch::beside(file, reference));
+            self.locate(&found)?
         };
-        let target = self.locate(&joined)?;
         if !target.is_file() {
             return Err(Error::new(format!(
-                "cannot find `{}` (looked at {})",
-                reference.display(),
+                "cannot find `{reference}` (looked at {})",
                 target.display()
             ))
             .at(location.clone()));
@@ -1300,5 +1321,223 @@ m1 d g s b dev_p__model l = {l} w = {w}
             ["l", "w"]
         );
         assert_eq!(lib.subckt("dev_n").unwrap().ports().count(), 4);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Entry {
+        Lib,
+        Include,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Card {
+        Lib,
+        Include,
+    }
+
+    fn load_entry(dir: &Path, entry: Entry) -> Result<Library, Error> {
+        let root = dir.join("root.spice");
+        match entry {
+            Entry::Lib => Library::load_section(root, "tt"),
+            Entry::Include => Library::load(root),
+        }
+    }
+
+    /// The tree of the oracle measurement (`docs/modelcard.md`): the entry
+    /// file reads `devices/nmos.lib`, whose card names `more.sp`.
+    fn search_tree(dir: &Path, entry: Entry, card: Card) {
+        write(
+            dir,
+            "root.spice",
+            match entry {
+                Entry::Lib => ".lib tt\n.include \"devices/nmos.lib\"\n.endl tt\n",
+                Entry::Include => ".include \"devices/nmos.lib\"\n",
+            },
+        );
+        write(
+            dir,
+            "devices/nmos.lib",
+            match card {
+                Card::Lib => ".lib \"more.sp\" inner\n",
+                Card::Include => ".include \"more.sp\"\n",
+            },
+        );
+    }
+
+    /// `more.sp` with `v` and the threshold of its model card set from
+    /// `value`.
+    fn more(value: u32, card: Card) -> String {
+        let body = format!(
+            ".subckt dev d g s b\n.param l = 1 w = 1\nm1 d g s b moremod l = {{l}} w = {{w}}\n.model moremod nmos level = 1 vt0 = 0.{value}\n.ends dev\n.param v = {value}\n"
+        );
+        match card {
+            Card::Lib => format!(".lib inner\n{body}.endl inner\n"),
+            Card::Include => body,
+        }
+    }
+
+    fn forget(dir: &Path, paths: &[&str]) {
+        for at in paths {
+            let _ = std::fs::remove_file(dir.join(at));
+        }
+    }
+
+    /// `v` and the model card's `vt0` the library reads from `more.sp`,
+    /// with `copies` of it written first.
+    fn read_more(dir: &Path, entry: Entry, card: Card, copies: &[(&str, u32)]) -> (f64, f64) {
+        for (at, value) in copies {
+            write(dir, at, &more(*value, card));
+        }
+        let lib = load_entry(dir, entry).unwrap();
+        let fet = lib
+            .resolve(&Instance::subckt("dev").l(1e-6).w(1e-6))
+            .unwrap();
+        (lib.global("v").unwrap(), fet.param("vt0").unwrap())
+    }
+
+    #[test]
+    fn a_relative_reference_is_looked_up_as_ngspice_looks_it_up() {
+        for entry in [Entry::Lib, Entry::Include] {
+            for card in [Card::Lib, Card::Include] {
+                let what = format!("{entry:?} entry, {card:?} card");
+                let dir = scratch(&format!("search-{entry:?}-{card:?}"));
+                search_tree(&dir, entry, card);
+                let all = ["more.sp", "devices/more.sp"];
+                for (copies, expected, placed) in [
+                    (
+                        vec![("more.sp", 3)],
+                        (3.0, 0.3),
+                        "a copy beside the entry file only is read",
+                    ),
+                    (
+                        vec![("devices/more.sp", 5)],
+                        (5.0, 0.5),
+                        "a copy beside the carrying file only is read",
+                    ),
+                    (
+                        vec![("more.sp", 3), ("devices/more.sp", 5)],
+                        (3.0, 0.3),
+                        "with one beside each, the one beside the entry file is read",
+                    ),
+                ] {
+                    forget(&dir, &all);
+                    assert_eq!(
+                        read_more(&dir, entry, card, &copies),
+                        expected,
+                        "{what}: {placed}"
+                    );
+                }
+                forget(&dir, &all);
+                let err = load_entry(&dir, entry).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!(
+                        "{}:1:1: cannot find `more.sp` (looked at {})",
+                        canonical(&dir.join("devices/nmos.lib")).display(),
+                        canonical(&dir).join("devices/more.sp").display()
+                    ),
+                    "{what}: a target that is nowhere names the carrying file's copy"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_directories_of_the_files_read_so_far_stay_in_the_search() {
+        let dir = scratch("search-chain");
+        write(
+            &dir,
+            "root.spice",
+            ".lib tt\n.include \"devices/nmos.lib\"\n.endl tt\n",
+        );
+        write(&dir, "devices/nmos.lib", ".include \"sub/b.spice\"\n");
+        write(&dir, "devices/sub/b.spice", ".include \"more.sp\"\n");
+        let all = ["more.sp", "devices/more.sp", "devices/sub/more.sp"];
+        let value = |copies: &[(&str, &str)]| {
+            forget(&dir, &all);
+            for (at, text) in copies {
+                write(&dir, at, text);
+            }
+            Library::load_section(dir.join("root.spice"), "tt")
+                .unwrap()
+                .global("v")
+        };
+        assert_eq!(
+            value(&[
+                ("more.sp", ".param v=3\n"),
+                ("devices/more.sp", ".param v=7\n"),
+                ("devices/sub/more.sp", ".param v=5\n"),
+            ]),
+            Some(3.0),
+            "two files below the entry, a copy beside the entry still comes first"
+        );
+        assert_eq!(
+            value(&[
+                ("devices/more.sp", ".param v=7\n"),
+                ("devices/sub/more.sp", ".param v=5\n"),
+            ]),
+            Some(7.0),
+            "the directory of a file between the entry and the carrying file is searched first"
+        );
+        assert_eq!(
+            value(&[("devices/sub/more.sp", ".param v=5\n")]),
+            Some(5.0),
+            "the carrying file's own directory is still searched"
+        );
+
+        // Two entry points in two directories, as gf180mcu is loaded: the
+        // directory of the entry read first is searched first.
+        let dir = scratch("search-entries");
+        write(&dir, "a/design.spice", ".param mc_switch = 0\n");
+        write(
+            &dir,
+            "b/models.spice",
+            ".lib typical\n.include \"more.sp\"\n.endl typical\n",
+        );
+        let value = |copies: &[(&str, &str)]| {
+            forget(&dir, &["a/more.sp", "b/more.sp"]);
+            for (at, text) in copies {
+                write(&dir, at, text);
+            }
+            LibraryBuilder::new()
+                .include(dir.join("a/design.spice"))
+                .lib_section(dir.join("b/models.spice"), "typical")
+                .load()
+                .unwrap()
+                .global("v")
+        };
+        assert_eq!(
+            value(&[("a/more.sp", ".param v=3\n"), ("b/more.sp", ".param v=5\n"),]),
+            Some(3.0),
+            "the directory of the entry read first wins"
+        );
+        assert_eq!(value(&[("b/more.sp", ".param v=5\n")]), Some(5.0));
+    }
+
+    #[test]
+    fn a_copy_that_is_there_but_unreadable_is_an_error_not_a_reason_to_read_another() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("search-unreadable");
+        search_tree(&dir, Entry::Lib, Card::Include);
+        let first = write(&dir, "more.sp", &more(3, Card::Include));
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o000)).unwrap();
+        write(&dir, "devices/more.sp", &more(5, Card::Include));
+        if std::fs::read(&first).is_ok() {
+            eprintln!(
+                "skipping: mode 000 does not make `{}` unreadable",
+                first.display()
+            );
+            return;
+        }
+        let err = load_entry(&dir, Entry::Lib).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{}:1:1: cannot read {}",
+                canonical(&dir.join("devices/nmos.lib")).display(),
+                canonical(&dir).join("more.sp").display()
+            ),
+            "the copy beside the entry file is the one read, and it fails"
+        );
     }
 }

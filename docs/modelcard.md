@@ -57,6 +57,47 @@ PDK's entry points: sky130 is one file with a section per corner;
 gf180mcu is the global switches of `design.spice` followed by a corner
 section. `Library::section_names` lists the sections a file defines.
 
+Where a relative reference inside the library is looked up was measured
+on ngspice-47 (2026-12-16) and is the rule of
+[`capsaicin-netlist`](netlist-subset.md#includes-and-libraries), which the
+loader shares: the working directory first, then the directory of every
+file read so far, in the order each was first read; the first of them
+where the file is there is the one read, and where none is the error
+names the copy beside the file that carries the card. The loader reads
+no deck, so the entry point takes the deck's place and its directory is
+the first of the files'. That is the oracle's search for a deck run from
+the directory it sits in; a deck in another directory adds that
+directory, between the working directory and the entry file's, and the
+loader cannot know it.
+
+The measurement, in the oracle's default mode, from a working directory
+holding no copy and with the deck given by an absolute path: the deck
+reads `root.spice` beside it, which reads `devices/nmos.lib`, whose card
+names `more.sp`; the copy beside the deck sets `v = 3` and the copy in
+`devices/` sets `v = 5`; the observables are `v(o)` of `V1 o 0 {v}` and
+the threshold of a `.model` card in the file, which agreed throughout.
+The entry card was `.lib root.spice tt` or `.include root.spice` and the
+nested card `.lib "more.sp" inner` or `.include "more.sp"`; all four
+pairs gave:
+
+| Where `more.sp` is | Oracle |
+|---|---|
+| Beside the deck and the entry file only | 3 V |
+| Beside `nmos.lib` only | 5 V |
+| In both | 3 V |
+
+A copy in the working directory (`v = 9`) was read before any other,
+alone or beside both. Two files below the entry, with the card in
+`devices/sub/b.spice` read through `nmos.lib`, the copies beside the
+entry file, beside `nmos.lib` and beside `b.spice` were read in that
+order; two entry points in two directories, as gf180mcu is loaded, read
+the copy beside the one read first; and a copy beside the entry file
+with mode 000 was an error although the one beside `nmos.lib` was
+readable. With the deck in a directory of its own, the oracle read a copy
+beside the deck before the one beside `nmos.lib`: the case the loader
+cannot follow. The tests are in `src/library.rs` and
+`tests/include_search.rs`.
+
 An [`Instance`] goes in as a deck would write it. Parameters are given
 in the library's own unit, micrometres for sky130 and metres for
 gf180mcu; `scale()` says which. What comes out is in metres:
