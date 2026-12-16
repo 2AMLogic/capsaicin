@@ -340,8 +340,12 @@ impl Dc {
             // card; the unchecked card is not held to it.
             return Err(Unsupported("a negative source/drain resistance (rdsw)"));
         }
-        if p.rdswmin != 0.0 {
-            return Err(Unsupported("minimum source/drain resistance (rdswmin)"));
+        if p.rdswmin < 0.0 {
+            // The oracle subtracts a negative minimum on an unchecked card and
+            // fails the operating point once the resistance turns negative.
+            return Err(Unsupported(
+                "a negative minimum source/drain resistance (rdswmin)",
+            ));
         }
         if p.a1 != 0.0 {
             // The oracle departs from (5.6.2e) once A1 is nonzero
@@ -800,7 +804,7 @@ impl Dc {
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
-    /// `rdswmin = a1 = 0`, a positive `a2` and positive `pclm`.
+    /// `a1 = 0`, a nonnegative `rdswmin`, a positive `a2` and positive `pclm`.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
     /// velocity must be positive at the operating temperature, as must
@@ -1032,13 +1036,16 @@ impl Dc {
         // factor and the body term of `prwb` are summed, and the sum is
         // floored smoothly at zero, so a negative `1 + prwg Vgsteff` leaves
         // a small positive resistance; at `prwg = prwb = 0` it is 1.002494.
+        // The minimum `rdswmin` is added per junction width outside that
+        // floor and the gate and body factors (`resistance_minimum.sp`).
         let t = 1.0 / (1.0 + p.prwg * vgsteff) + p.prwb * (phis_m_vbs.sqrt() - s.sqrt_phis);
         let smoothed = 0.5 * (t + (t * t + 0.01).sqrt());
+        let junction_width = (1.0e6 * s.weffcj).powf(p.wr);
         let rds = if p.rdsw == 0.0 {
             0.0
         } else {
-            p.rdsw / (1.0e6 * s.weffcj).powf(p.wr) * smoothed
-        };
+            p.rdsw / junction_width * smoothed
+        } + p.rdswmin / junction_width;
 
         // (5.6.2): Vdsat is the smaller root of a V² - linear V + constant.
         // With lambda = A1 Vgsteff + A2 (5.6.2e) and A1 = 0, the oracle's
@@ -1759,8 +1766,8 @@ mod tests {
             ("rsh", 10.0, "the diffusion sheet resistance rsh"),
             (
                 "rdswmin",
-                100.0,
-                "minimum source/drain resistance (rdswmin)",
+                -100.0,
+                "a negative minimum source/drain resistance (rdswmin)",
             ),
             (
                 "pclm",
@@ -1902,6 +1909,50 @@ mod tests {
             stressed.vth(&inst, 3.0, 1.5, -0.6),
             card.vth(&inst, 3.0, 1.5, -0.6)
         );
+    }
+
+    /// (5.3.1): the oracle adds `rdswmin / (1e6 Weffcj)^wr` to the gated and
+    /// floored `rdsw` term, outside the gate and body factors. The operating
+    /// point with a minimum is so the one of the card without it whose
+    /// `rdsw` is larger by `rdswmin` over the floored gate factor.
+    #[test]
+    fn the_minimum_resistance_is_added_per_junction_width_outside_the_gate_factor() {
+        let inst = wide(1e-6);
+        let evaluate = |rdsw: f64, rdswmin: f64, prwg: f64, vbs: f64| {
+            let mut c = intrinsic_card();
+            for (name, value) in [
+                ("rdsw", rdsw),
+                ("rdswmin", rdswmin),
+                ("vsat", 8.0e4),
+                ("prwg", prwg),
+            ] {
+                assert!(c.params.set(name, value));
+            }
+            c.evaluate(&inst, 1.5, 1.5, vbs).unwrap()
+        };
+        for (prwg, vbs) in [(0.0, 0.0), (0.5, 0.0), (2.0, 0.0), (-1.0, 0.0), (0.5, -0.6)] {
+            let t = 1.0 / (1.0 + prwg * evaluate(200.0, 0.0, prwg, vbs).vgsteff);
+            let floor = 0.5 * (t + (t * t + 0.01).sqrt());
+            let minimum = evaluate(200.0, 100.0, prwg, vbs);
+            let shifted = evaluate(200.0 + 100.0 / floor, 0.0, prwg, vbs);
+            assert!(
+                ((minimum.vdsat - shifted.vdsat) / shifted.vdsat).abs() < 1e-12
+                    && ((minimum.id - shifted.id) / shifted.id).abs() < 1e-12,
+                "prwg = {prwg}, Vbs = {vbs}: vdsat {} against {}, id {} against {}",
+                minimum.vdsat,
+                shifted.vdsat,
+                minimum.id,
+                shifted.id
+            );
+        }
+        // The minimum alone is a resistance.
+        let alone = evaluate(0.0, 200.0, 0.0, 0.0);
+        let gated = evaluate(200.0 / (0.5 * (1.0 + 1.01f64.sqrt())), 0.0, 0.0, 0.0);
+        assert!(((alone.vdsat - gated.vdsat) / gated.vdsat).abs() < 1e-12);
+        assert!(((alone.id - gated.id) / gated.id).abs() < 1e-12);
+        // The minimum leaves the threshold and the gate overdrive alone.
+        assert_eq!(alone.vth, evaluate(0.0, 0.0, 0.0, 0.0).vth);
+        assert_eq!(alone.vgsteff, evaluate(0.0, 0.0, 0.0, 0.0).vgsteff);
     }
 
     /// The rows of the review of #177 whose oracle value is not held: each
