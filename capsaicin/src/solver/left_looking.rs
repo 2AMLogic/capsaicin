@@ -140,6 +140,20 @@ impl Symbolic {
     pub fn col_perm(&self) -> &[u32] {
         &self.col_perm
     }
+
+    /// Translates an error of block `block`, whose `Singular` column is the
+    /// block-local position in the block's own ordering, to the column of the
+    /// whole permuted matrix in the solver's order, as
+    /// [`FactorizeError::Singular`] documents: the block's first column plus
+    /// the local position.
+    fn global(&self, block: usize, error: FactorizeError) -> FactorizeError {
+        match error {
+            FactorizeError::Singular { column } => FactorizeError::Singular {
+                column: self.block_ptr[block] as usize + column,
+            },
+            other => other,
+        }
+    }
 }
 
 impl Numeric {
@@ -300,8 +314,8 @@ impl SparseLu for LeftLooking {
 
     fn factor(symbolic: &Arc<Symbolic>, values: &[f64]) -> Result<Numeric, FactorizeError> {
         let mut blocks = Vec::with_capacity(symbolic.blocks.len());
-        for block in &symbolic.blocks {
-            blocks.push(first_factor(block, values)?);
+        for (i, block) in symbolic.blocks.iter().enumerate() {
+            blocks.push(first_factor(block, values).map_err(|e| symbolic.global(i, e))?);
         }
         let quality = combine_quality(values, &blocks);
         Ok(Numeric {
@@ -318,8 +332,13 @@ impl SparseLu for LeftLooking {
         values: &[f64],
     ) -> Result<(), FactorizeError> {
         debug_assert!(Arc::ptr_eq(symbolic, &numeric.symbolic));
-        for (block, numeric) in symbolic.blocks.iter().zip(numeric.blocks.iter_mut()) {
-            refactor_block(block, numeric, values)?;
+        for (i, (block, numeric)) in symbolic
+            .blocks
+            .iter()
+            .zip(numeric.blocks.iter_mut())
+            .enumerate()
+        {
+            refactor_block(block, numeric, values).map_err(|e| symbolic.global(i, e))?;
         }
         numeric.quality = combine_quality(values, &numeric.blocks);
         Ok(())
@@ -536,8 +555,11 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
         }
     }
     // `U` entries and the diagonal only: the `L` multipliers are bounded by
-    // the pivot threshold and are not part of the pivot growth.
-    let mut max_u = 0.0f64;
+    // the pivot threshold and are not part of the pivot growth. The entries
+    // above the diagonal block are rows of `U` of the whole permuted matrix,
+    // unchanged by the factorization, so they count.
+    let off_x: Vec<f64> = block.off_val.iter().map(|&v| values[v as usize]).collect();
+    let mut max_u = max_abs(&off_x);
     for k in 0..n {
         let (lo, hi) = (col_ptr[k] as usize, (col_ptr[k] + u_len[k]) as usize);
         for v in &vals[lo..=hi] {
@@ -550,7 +572,6 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
         .map(|&e| pos[e as usize] as u32)
         .collect();
     let pivot_pos: Vec<u32> = pos.iter().map(|&p| p as u32).collect();
-    let off_x: Vec<f64> = block.off_val.iter().map(|&v| values[v as usize]).collect();
 
     Ok(BlockNumeric {
         col_ptr,
@@ -593,7 +614,9 @@ fn refactor_block(
     for (t, &v) in block.off_val.iter().enumerate() {
         off_x[t] = values[v as usize];
     }
-    let mut max_u: f64 = 0.0;
+    // The entries above the diagonal block are part of `U`, as in
+    // `first_factor`.
+    let mut max_u: f64 = max_abs(off_x);
     let mut min_ratio = f64::INFINITY;
     for k in 0..n {
         let stamp = k as u32 + 1;

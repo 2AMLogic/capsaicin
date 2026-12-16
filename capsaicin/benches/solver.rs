@@ -212,11 +212,11 @@ fn run_batch<S: SparseLu>(batch: &[Matrix], repeats: usize, label: &str) {
     }
     black_box(&outs);
 
-    let mut worst = 0.0f64;
-    for (out, (matrix, rhs)) in outs.iter().zip(batch.iter().zip(rhss.iter())) {
-        let residual = Residual::new(&matrix.pattern, &matrix.values, out, rhs);
-        worst = worst.max(residual.relative);
-    }
+    let worst = Residual::worst_relative(
+        outs.iter()
+            .zip(batch.iter().zip(rhss.iter()))
+            .map(|(out, (matrix, rhs))| Residual::new(&matrix.pattern, &matrix.values, out, rhs)),
+    );
     println!(
         "| {} x{} | {} | {} | {} | {} | {:.1e} |",
         batch[0]

@@ -511,3 +511,95 @@ fn pattern_validation_rejects_duplicates_and_bad_points() {
     assert_eq!(pattern.col_ptr, vec![0, 2, 3]);
     assert_eq!(values, vec![2.0, 4.0, 4.0]);
 }
+
+/// A singular matrix that `faer` factors without an error: its solution is
+/// NaN, and the residual of that solution must fail every tolerance, in the
+/// scalar check and in the worst residual of a batch.
+#[test]
+fn non_finite_solution_fails_the_residual_check() {
+    let (pattern, values) =
+        Pattern::from_triplets(2, &[(0, 0, 1.0), (0, 1, 1.0), (1, 0, 1.0), (1, 1, 1.0)]);
+    let rhs = [2.0, 2.0];
+
+    let residual = Residual::new(&pattern, &values, &[f64::NAN, f64::NAN], &rhs);
+    assert!(
+        residual.relative == f64::INFINITY,
+        "NaN solution accepted: {residual:?}"
+    );
+    assert!(
+        residual.norm_inf == f64::INFINITY,
+        "NaN solution accepted: {residual:?}"
+    );
+
+    // `faer` 0.24.4 factors this matrix and returns a NaN solution (see
+    // `docs/solver.md`); the residual of that solution must not pass.
+    let symbolic = FaerLu::analyze(&pattern).unwrap();
+    let mut numeric = FaerLu::factor(&symbolic, &values).unwrap();
+    let mut x = [0.0; 2];
+    FaerLu::solve(&mut numeric, &rhs, &mut x);
+    assert!(
+        x.iter().any(|v| !v.is_finite()),
+        "faer solved exactly: {x:?}"
+    );
+    let residual = Residual::new(&pattern, &values, &x, &rhs);
+    assert!(residual.relative == f64::INFINITY, "x {x:?}: {residual:?}");
+
+    let mut numerics = FaerLu::factor_batch(&symbolic, [&values[..], &values[..]]).unwrap();
+    let mut outs = vec![Vec::new(); 2];
+    FaerLu::solve_batch(&mut numerics, [&rhs[..], &rhs[..]], &mut outs);
+    let worst = Residual::worst_relative(
+        outs.iter()
+            .map(|out| Residual::new(&pattern, &values, out, &rhs)),
+    );
+    assert!(worst == f64::INFINITY, "batch worst {worst}");
+
+    let good = Residual::new(&pattern, &values, &[1.0, 1.0], &rhs);
+    assert_eq!(good.relative, 0.0);
+    let nan = Residual {
+        norm_inf: f64::NAN,
+        relative: f64::NAN,
+    };
+    assert_eq!(Residual::worst_relative([good, nan, good]), f64::INFINITY);
+}
+
+/// `[[1, 1e8], [0, 1]]` is reducible: two 1x1 blocks with `1e8` above them.
+/// With the identity ordering `U = A`, so the growth is 1 on both paths.
+#[test]
+fn pivot_growth_counts_entries_above_the_diagonal_blocks() {
+    let (pattern, values) = Pattern::from_triplets(2, &[(0, 0, 1.0), (0, 1, 1e8), (1, 1, 1.0)]);
+    let symbolic = LeftLooking::analyze(&pattern).unwrap();
+    assert_eq!(symbolic.block_count(), 2);
+    let mut numeric = LeftLooking::factor(&symbolic, &values).unwrap();
+    for path in ["factor", "refactor"] {
+        if path == "refactor" {
+            LeftLooking::refactor(&symbolic, &mut numeric, &values).unwrap();
+        }
+        let quality = numeric.quality();
+        assert_eq!(quality.max_abs_a, 1e8, "{path}");
+        assert_eq!(quality.max_abs_u, 1e8, "{path}");
+        assert_eq!(quality.pivot_growth(), 1.0, "{path}");
+    }
+}
+
+/// `diag(3, 4, 0)` with the zero present in the pattern: three 1x1 blocks in
+/// the identity order, so the zero pivot is column 2 of the permuted matrix,
+/// not column 0 of its own block, on both paths.
+#[test]
+fn singular_column_is_the_permuted_matrix_column() {
+    let (pattern, singular) = Pattern::from_triplets(3, &[(0, 0, 3.0), (1, 1, 4.0), (2, 2, 0.0)]);
+    let symbolic = LeftLooking::analyze(&pattern).unwrap();
+    assert_eq!(symbolic.block_count(), 3);
+    assert_eq!(symbolic.col_perm(), [0, 1, 2]);
+
+    assert_eq!(
+        LeftLooking::factor(&symbolic, &singular).err(),
+        Some(FactorizeError::Singular { column: 2 }),
+        "factor"
+    );
+    let mut numeric = LeftLooking::factor(&symbolic, &[3.0, 4.0, 5.0]).unwrap();
+    assert_eq!(
+        LeftLooking::refactor(&symbolic, &mut numeric, &singular),
+        Err(FactorizeError::Singular { column: 2 }),
+        "refactor"
+    );
+}

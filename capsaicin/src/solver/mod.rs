@@ -354,6 +354,10 @@ pub trait SparseLu {
 
 /// The residual of an approximate solution, as `‖b − A x‖∞` and relative to
 /// the scale of the equation, `‖A‖∞ ‖x‖∞ + ‖b‖∞`.
+///
+/// A solution or residual with a non-finite entry (a NaN or an infinity, as
+/// a solver returns for a singular matrix it did not reject) reports both
+/// norms as infinite, so it fails every tolerance check `relative < tol`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Residual {
     /// `‖b − A x‖∞`.
@@ -378,17 +382,39 @@ impl Residual {
                 row_sum[row] += a.abs();
             }
         }
+        if x[..n].iter().chain(&r).any(|v| !v.is_finite()) {
+            return Self::NON_FINITE;
+        }
         let a_inf = row_sum.iter().fold(0.0f64, |m, v| f64::max(m, *v));
         let norm_inf = r.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()));
         let scale = a_inf * x.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()))
             + rhs.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()));
-        Self {
-            norm_inf,
-            relative: if scale > 0.0 {
-                norm_inf / scale
-            } else {
-                norm_inf
-            },
+        let relative = if scale > 0.0 {
+            norm_inf / scale
+        } else {
+            norm_inf
+        };
+        if !relative.is_finite() {
+            return Self::NON_FINITE;
         }
+        Self { norm_inf, relative }
     }
+
+    /// The largest relative residual of a batch. A non-finite member makes
+    /// the result infinite rather than being skipped, as `f64::max` would
+    /// skip a NaN.
+    pub fn worst_relative(residuals: impl IntoIterator<Item = Residual>) -> f64 {
+        residuals.into_iter().fold(0.0f64, |worst, r| {
+            if r.relative.is_nan() {
+                f64::INFINITY
+            } else {
+                worst.max(r.relative)
+            }
+        })
+    }
+
+    const NON_FINITE: Self = Self {
+        norm_inf: f64::INFINITY,
+        relative: f64::INFINITY,
+    };
 }
