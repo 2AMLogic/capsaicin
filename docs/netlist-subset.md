@@ -301,3 +301,14 @@ moved:
 checks over mutated and vocabulary-generated decks with a fixed seed, and
 the deep-nesting inputs that would otherwise overflow the stack are
 asserted to be errors.
+
+The parser checks build their parsers with
+`fuzz_check::in_memory_parser()`, which resolves `.include` and `.lib`
+against a fixed in-memory tree and never the file system: a chain `a` →
+`b` → `c`, a library `lib.sp` whose `fast` section includes `a` and whose
+`slow` section stands alone, and `loop.sp`, which includes itself. A run
+therefore reads the same files on every machine, and a finding reproduces
+anywhere. The tree lets the checks reach a successful include, a sectioned
+library, the include-depth limit and an include cycle; the smoke test
+asserts each outcome on fixed decks, and that a file next to the tests is
+still a miss.
