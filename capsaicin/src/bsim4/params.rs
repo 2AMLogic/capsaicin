@@ -50,11 +50,18 @@ macro_rules! parameters {
             /// follow from `ndep`, `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12).
             pub k1_given: bool,
             pub k2_given: bool,
+            /// Whether the card wrote `dsub`: without it `dsub` takes the
+            /// value of `drout`.
+            pub dsub_given: bool,
+            /// Whether the card wrote `toxe` or `toxp`: with only `toxp` the
+            /// electrical thickness follows from it and `dtox`.
+            pub toxe_given: bool,
+            pub toxp_given: bool,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false }
+                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false }
             }
         }
 
@@ -90,6 +97,15 @@ macro_rules! parameters {
                 }
                 if name.eq_ignore_ascii_case("k2") {
                     self.k2_given = true;
+                }
+                if name.eq_ignore_ascii_case("dsub") {
+                    self.dsub_given = true;
+                }
+                if name.eq_ignore_ascii_case("toxe") {
+                    self.toxe_given = true;
+                }
+                if name.eq_ignore_ascii_case("toxp") {
+                    self.toxp_given = true;
                 }
                 let lower = name.to_ascii_lowercase();
                 // `at` and `lambda` are fields spelled with a trailing

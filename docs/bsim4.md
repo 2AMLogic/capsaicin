@@ -283,8 +283,8 @@ the increment implements; each line is held to the oracle by
 |---|---|---|---|
 | Geometry: `Leff`, `Weff'` with `lint`, `wint` and the `ll`, `lw`, `lwl`, `wl`, `ww`, `wwl` terms and their exponents `lln`, `lwn`, `wln`, `wwn` (1.3.5, 1.3.7) | 1.3 | yes (`dlc` and `dwc` belong to the charge model) | `lint` (`m15`); every length and width term, at default exponents (`m17`) and at non-default ones (`m18`), in `threshold_terms.sp`; `dlc` is checked to leave the threshold unchanged (`m14`) |
 | Surface potential and built-in voltage, both at `tnom` | 2.2.7, 2.4.2 | yes, `tempmod` 0 | through the threshold |
-| Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | yes, `threshold_terms.sp` (one card per term, 19 values, including the `dvt1 = dvt1w = 0` cards real gf180mcu bins write) and `threshold_temperature.sp` (127 °C: zero and negative body bias, short channel, narrow-width short channel), within `2e-4` |
-| Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shift (`kvth0`, `stk2`, `steta0`, with `sa`, `sb` given), `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1` or `k2`, a card that gives `vfb` without `vth0`, and `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0 | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
+| Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | yes, `threshold_terms.sp` (one card per term, 19 values, including the `dvt1 = dvt1w = 0` cards real gf180mcu bins write) `threshold_temperature.sp` (127 °C: zero and negative body bias, short channel, narrow-width short channel) and `threshold_limits.sp` (`dsub` omitted so it follows `drout`; a negative `k2` at `Vbs` below, at and above the `Vbc` limiter), within `2e-4` |
+| Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shift (`kvth0`, `stk2`, `steta0`, with `sa`, `sb` given), `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0` or `dvt0w`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a negative `eta0 + etab·Vbseff` whose term exceeds 10 µV, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
 | Poly-gate depletion (`ngate`, `toxp`) | 1.2 | no | — |
 | Channel charge, bulk charge, mobility, source/drain resistance, `Vdsat`, drain current, impact ionisation, GIDL | 3, 5, 6 | no: the draft was not held to the oracle and is not in the public API; it returns with the current and conductance sweep of #120 | — |
 | Source and drain junction currents | 10.1 | no | — |
@@ -316,7 +316,10 @@ threshold_terms.sp`, whose cards isolate one term of (2.5.5) each at
 - **`k1` and `k2` of the body effect, `Vbc`, `dlc` and temperature.** The
   first term of (2.5.5) is `k1ox √(Φs − Vbseff) − k1 √Φs`, so `toxm`
   shifts `Vth` at zero bias; `Vbc` is `-30 V` for `k2 ≥ 0` and is
-  limited to `-3 … -30 V` otherwise; `dvt1w` multiplies `Weff · Leff`;
+  limited to `-3 … -30 V` otherwise, and the smoothing of `Vbseff` applies
+  to every `Vbs ≤ 0`, so a negative `k2` at `Vbs = Vbc` or just above it
+  carries it (`vbm` moves the limiter in a way not yet derived, hence the
+  refusal above); `dsub` takes the value of `drout` when the card omits it; `dvt1w` multiplies `Weff · Leff`;
   the DC length and width reductions are `lint` and `wint`, not `dlc` and
   `dwc`; the temperature enters as `(kt1 + kt1l/Leff + kt2 Vbseff)(T/Tnom − 1)`
   with `Φs` taken at `tnom`; the stress shift applies only when the

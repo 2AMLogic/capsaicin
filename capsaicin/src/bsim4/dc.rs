@@ -25,6 +25,11 @@ pub const EPS_SI: f64 = 11.7 * EPS0;
 /// Celsius to kelvin.
 pub const KELVIN: f64 = 273.15;
 
+/// A negative DIBL coefficient is refused unless its term is below this, in
+/// volts: a tenth of what the committed tolerance of `2e-4` on a 0.3 V
+/// threshold can see.
+const NEGATIVE_DIBL_NEGLIGIBLE: f64 = 1.0e-5;
+
 /// A feature of the card or the instance that the threshold voltage here is
 /// not yet held to the oracle for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,7 +122,7 @@ impl Dc {
             vbs -= vds;
             vds = -vds;
         }
-        Ok(self.vth_n(inst, vds, vgs, vbs))
+        self.vth_n(inst, vds, vgs, vbs)
     }
 
     /// What the oracle decks do not reach is refused, not approximated.
@@ -129,8 +134,23 @@ impl Dc {
         if !p.k1_given || !p.k2_given {
             return Err(Unsupported("a card that omits k1 or k2"));
         }
-        if p.vfb_given && !p.vth0_given {
-            return Err(Unsupported("a card that gives vfb but omits vth0"));
+        if !p.vth0_given {
+            // `vth0` then follows from `vfb` (2.1.4), given or defaulted.
+            return Err(Unsupported("a card that omits vth0"));
+        }
+        if p.dvt0 < 0.0 || p.dvt0w < 0.0 {
+            return Err(Unsupported("a negative dvt0 or dvt0w"));
+        }
+        if !p.toxe_given && (p.toxp_given || p.dtox != 0.0) {
+            return Err(Unsupported("a card that gives toxp or dtox but omits toxe"));
+        }
+        if self.dsub() <= 0.0 {
+            return Err(Unsupported(
+                "dsub (or drout, when dsub is omitted) at or below 0",
+            ));
+        }
+        if p.k2 < 0.0 && p.vbm != -3.0 {
+            return Err(Unsupported("a negative k2 with vbm other than -3"));
         }
         if (p.dvt0 > 0.0 && p.dvt1 == 0.0) || (p.dvt0w > 0.0 && p.dvt1w == 0.0) {
             // The shift is infinite; the oracle's value there is not held.
@@ -206,7 +226,16 @@ impl Dc {
         }
     }
 
-    fn vth_n(&self, inst: &Instance, vds: f64, _vgs: f64, vbs: f64) -> f64 {
+    /// `dsub`; a card that omits it uses `drout`.
+    fn dsub(&self) -> f64 {
+        if self.params.dsub_given {
+            self.params.dsub
+        } else {
+            self.params.drout
+        }
+    }
+
+    fn vth_n(&self, inst: &Instance, vds: f64, _vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
         let p = &self.params;
         let ndep = p.ndep * 1.0e6;
         let s = self.size(inst);
@@ -224,7 +253,10 @@ impl Dc {
         } else {
             -30.0
         };
-        let vbs_eff = if vbs < vbc {
+        // The smoothing applies to every `Vbs <= 0`, not only below `Vbc`:
+        // the oracle's values just above `Vbc` carry it. Far above `Vbc`
+        // it is negligible, which is why a limiter at -30 V never showed.
+        let vbs_eff = if vbs <= 0.0 {
             let t = vbs - vbc - delta1;
             vbc + 0.5 * (t + (t * t - 4.0 * delta1 * vbc).sqrt())
         } else if vbs > 0.0 {
@@ -267,12 +299,19 @@ impl Dc {
         };
         vth -= (theta_scw + theta_sce) * (s.vbi - s.phis);
         // (2.4.10), (2.4.11): DIBL.
-        let theta_dibl = 0.5 / (cosh_bounded(p.dsub * s.leff / lt0) - 1.0);
-        vth -= (p.eta0 + p.etab * vbs_eff) * theta_dibl * vds;
+        let eta = p.eta0 + p.etab * vbs_eff;
+        let theta_dibl = 0.5 / (cosh_bounded(self.dsub() * s.leff / lt0) - 1.0);
+        let dibl = eta * theta_dibl * vds;
+        if eta < 0.0 && dibl.abs() > NEGATIVE_DIBL_NEGLIGIBLE {
+            // The oracle's value for a negative effective coefficient is
+            // not held; a long device, where the term vanishes, still is.
+            return Err(Unsupported("a negative eta0 + etab * Vbseff"));
+        }
+        vth -= dibl;
         // (12.1): the temperature dependence.
         let tnom = p.tnom + KELVIN;
         vth += (p.kt1 + p.kt1l / s.leff + p.kt2 * vbs_eff) * (self.temp_k / tnom - 1.0);
-        vth
+        Ok(vth)
     }
 }
 
@@ -307,47 +346,95 @@ fn intrinsic(t: f64) -> f64 {
 mod tests {
     use super::*;
 
+    fn card(extra: &[(&str, f64)]) -> Dc {
+        let mut p = Params::with_polarity(Polarity::Nmos);
+        for (n, v) in [("vth0", 0.3), ("k1", 0.275), ("k2", 0.0), ("toxe", 4e-9)] {
+            p.set(n, v);
+        }
+        for (n, v) in extra {
+            p.set(n, *v);
+        }
+        Dc::new(p, Polarity::Nmos, 27.0)
+    }
+
+    fn vth(dc: &Dc, l: f64, vds: f64, vbs: f64) -> Result<f64, Unsupported> {
+        let inst = Instance {
+            l,
+            ..Instance::default()
+        };
+        dc.vth(&inst, vds, 1.5, vbs)
+    }
+
     #[test]
     fn what_the_oracle_decks_do_not_reach_is_refused() {
-        let mut p = Params::with_polarity(Polarity::Nmos);
-        p.set("k1", 0.275);
-        p.set("k2", 0.0);
-        let dc = Dc::new(p.clone(), Polarity::Nmos, 27.0);
         let inst = Instance::default();
+        let dc = card(&[]);
         assert!(dc.vth(&inst, 1.0, 1.0, 0.0).is_ok());
         let shifted = Instance {
             delvto: 0.01,
             ..Instance::default()
         };
         assert!(dc.vth(&shifted, 1.0, 1.0, 0.0).is_err());
-        let mut q = p.clone();
-        q.set("dvtp0", 1e-7);
-        assert!(Dc::new(q, Polarity::Nmos, 27.0)
-            .vth(&inst, 1.0, 1.0, 0.0)
-            .is_err());
-        // vfb without vth0 is refused; with both given vth0 wins.
-        let mut vfb = p.clone();
-        vfb.set("vfb", -0.9);
-        assert!(Dc::new(vfb.clone(), Polarity::Nmos, 27.0)
-            .vth(&inst, 1.0, 1.0, 0.0)
-            .is_err());
-        vfb.set("vth0", 0.3);
-        assert!(Dc::new(vfb, Polarity::Nmos, 27.0)
-            .vth(&inst, 1.0, 1.0, 0.0)
-            .is_ok());
+        assert!(card(&[("dvtp0", 1e-7)]).vth(&inst, 1.0, 1.0, 0.0).is_err());
         // dvt1 = dvt1w = 0 with dvt0 = dvt0w = 0 is a number, not a NaN.
-        let mut z = p.clone();
-        for n in ["dvt0", "dvt1", "dvt0w", "dvt1w"] {
-            z.set(n, 0.0);
-        }
-        let v = Dc::new(z, Polarity::Nmos, 27.0)
-            .vth(&inst, 1.0, 1.0, 0.0)
-            .unwrap();
-        assert!(v.is_finite());
+        let z = card(&[("dvt0", 0.0), ("dvt1", 0.0), ("dvt0w", 0.0), ("dvt1w", 0.0)]);
+        assert!(z.vth(&inst, 1.0, 1.0, 0.0).unwrap().is_finite());
         let mut derived = Params::with_polarity(Polarity::Nmos);
+        derived.set("vth0", 0.3);
         derived.set("k2", 0.0);
         assert!(Dc::new(derived, Polarity::Nmos, 27.0)
             .vth(&inst, 1.0, 1.0, 0.0)
             .is_err());
+    }
+
+    /// Each row of the review of #144 where the oracle's threshold differs
+    /// from the equations of 2.5.5 as written is refused, never a number.
+    #[test]
+    fn inputs_whose_oracle_value_is_not_held_are_refused() {
+        // No vth0, with or without vfb: vth0 then follows from vfb (2.1.4).
+        let mut p = Params::with_polarity(Polarity::Nmos);
+        p.set("k1", 0.275);
+        p.set("k2", 0.0);
+        assert!(Dc::new(p.clone(), Polarity::Nmos, 27.0)
+            .vth(&Instance::default(), 1.0, 1.0, 0.0)
+            .is_err());
+        p.set("vfb", -0.9);
+        assert!(Dc::new(p, Polarity::Nmos, 27.0)
+            .vth(&Instance::default(), 1.0, 1.0, 0.0)
+            .is_err());
+        // dsub = 0 divided by zero at Vds = 0.
+        assert!(vth(&card(&[("dsub", 0.0)]), 1e-6, 0.0, 0.0).is_err());
+        // Negative short-channel and narrow-width coefficients.
+        assert!(vth(&card(&[("dvt0", -1.0)]), 0.15e-6, 1.5, 0.0).is_err());
+        assert!(vth(&card(&[("dvt0w", -1.0)]), 0.15e-6, 1.5, 0.0).is_err());
+        // A negative effective DIBL coefficient: etab = -0.07 at Vbs = +0.3.
+        let dibl = card(&[("eta0", 0.0)]);
+        assert!(vth(&dibl, 0.15e-6, 1.5, 0.3).is_err());
+        // A long device, where the term vanishes, still returns a number.
+        assert!(vth(&dibl, 1e-6, 1.5, 0.3).is_ok());
+        assert!(vth(&dibl, 0.15e-6, 1.5, 0.0).is_ok());
+        // toxp without toxe: the electrical thickness is not the default.
+        let mut p = Params::with_polarity(Polarity::Nmos);
+        for (n, v) in [("vth0", 0.3), ("k1", 0.275), ("k2", 0.0), ("toxp", 6e-9)] {
+            p.set(n, v);
+        }
+        assert!(Dc::new(p, Polarity::Nmos, 27.0)
+            .vth(&Instance::default(), 1.0, 1.0, 0.0)
+            .is_err());
+        // A negative k2 moves its limiter with vbm.
+        assert!(vth(&card(&[("k2", -0.1), ("vbm", -8.0)]), 1e-6, 1.5, -6.0).is_err());
+        assert!(vth(&card(&[("k2", -0.1)]), 1e-6, 1.5, -6.0).is_ok());
+    }
+
+    #[test]
+    fn dsub_omitted_follows_drout() {
+        let by_drout = card(&[("eta0", 0.08), ("drout", 0.25)]);
+        let by_dsub = card(&[("eta0", 0.08), ("dsub", 0.25)]);
+        let a = vth(&by_drout, 0.15e-6, 1.5, 0.0).unwrap();
+        let b = vth(&by_dsub, 0.15e-6, 1.5, 0.0).unwrap();
+        assert_eq!(a, b);
+        // Given, dsub wins over drout.
+        let both = card(&[("eta0", 0.08), ("drout", 0.9), ("dsub", 0.25)]);
+        assert_eq!(a, vth(&both, 0.15e-6, 1.5, 0.0).unwrap());
     }
 }
