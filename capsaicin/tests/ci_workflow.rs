@@ -26,6 +26,18 @@
 //! the build the pin names and the build is not paid again per pull request.
 //! That contract is pinned here too.
 //!
+//! The corpus workflow compares the decks on the pinned gf180mcu card of
+//! `capsaicin/tests/bsim4_oracle.rs` against their committed oracle
+//! references. That harness skips a deck whose `$CAPSAICIN_PDK_*` variable is
+//! unset, so `cargo test --workspace`, which has no PDK, passes without ever
+//! running them. The corpus workflow has the verified sources on disk: its
+//! `fetch` and `verify` materialize and digest-check the pins of
+//! `corpus/manifest.toml`, `capsaicin-corpus env` resolves each PDK variable
+//! to the root its manifest entry names, and `CAPSAICIN_BSIM4_REQUIRE_PDK`
+//! makes a skip fail the comparison. The workflow is filtered by paths, so
+//! the same check holds its filters to every path that can move the
+//! comparison.
+//!
 //! The trigger and cancellation contracts name their workflows one at a time
 //! rather than walking `.github/workflows/`. A walk needs a table of expected
 //! values that reconciles the per-workflow exceptions: `licence.yml` cancels
@@ -47,6 +59,7 @@ const LICENCE_WORKFLOW: &str = ".github/workflows/licence.yml";
 const ORACLE_WORKFLOW: &str = ".github/workflows/oracle.yml";
 const DEVICE_ORACLE_WORKFLOW: &str = ".github/workflows/device-oracle.yml";
 const NETLIST_WORKFLOW: &str = ".github/workflows/netlist.yml";
+const CORPUS_WORKFLOW: &str = ".github/workflows/corpus.yml";
 const WORKFLOWS: &str = ".github/workflows";
 /// The one file that names the pdks commit the oracle, and the device-oracle
 /// workflow's PDK install, are built from.
@@ -58,6 +71,21 @@ const ORACLE: &str = "tools/oracle/ngspice";
 const ORACLE_CACHE_PATH: &str = "path: ~/.cache/capsaicin/oracle";
 const ORACLE_CACHE_KEY: &str = "key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}";
 const NETLIST_PROBES: &str = "cargo test -p capsaicin-netlist --test probes -- --ignored";
+/// The comparison of the BSIM4 decks on the pinned gf180mcu card, and what
+/// the corpus workflow runs to hand it the PDK roots of the manifest's pins
+/// and to make a skipped deck fail it.
+const BSIM4_ORACLE_TEST: &str = "cargo test -p capsaicin --test bsim4_oracle";
+const CORPUS_ENV: &str = "capsaicin-corpus -- env";
+const REQUIRE_PDK: &str = "CAPSAICIN_BSIM4_REQUIRE_PDK";
+/// What a change to can move that comparison: the DC core, its decks and
+/// harness, and the model-card reader that resolves the pinned card. The
+/// corpus workflow is filtered by paths, so each filter must name them.
+const CORPUS_BSIM4_PATHS: [&str; 4] = [
+    "capsaicin/src/bsim4/**",
+    "capsaicin/tests/bsim4_oracle.rs",
+    "capsaicin/tests/bsim4_decks/**",
+    "capsaicin-modelcard/**",
+];
 const TOOLCHAIN: &str = "rust-toolchain.toml";
 
 const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 3] =
@@ -164,6 +192,14 @@ fn block<'a>(lines: &[&'a str], key: &str) -> Vec<&'a str> {
 
 fn has(lines: &[&str], text: &str) -> bool {
     lines.iter().any(|line| line.trim() == text)
+}
+
+/// [`block`] as an `Option`: `None` when no line's trimmed text is `key`.
+fn maybe_block<'a>(lines: &[&'a str], key: &str) -> Option<Vec<&'a str>> {
+    lines
+        .iter()
+        .any(|line| line.trim() == key)
+        .then(|| block(lines, key))
 }
 
 /// The branches a `push:` block is limited to, from either spelling of its
@@ -483,6 +519,77 @@ fn check_pinned_oracle_job(name: &str, contents: &str, command: &str) -> Result<
             key + 1,
             provide + 1
         ));
+    }
+    Ok(())
+}
+
+/// Checks that the corpus workflow materializes and verifies the sources the
+/// manifest pins, then compares the pinned BSIM4 decks under the PDK
+/// variables resolved from them and required not to skip, or names the first
+/// line that drifts.
+fn check_pinned_bsim4_job(name: &str, contents: &str) -> Result<(), String> {
+    let lines: Vec<&str> = contents.lines().collect();
+    let line = |texts: &[&str], drift: &str| {
+        first_line_with(&lines, texts).ok_or_else(|| format!("{name} {drift}"))
+    };
+    let fetch = line(
+        &["capsaicin-corpus -- fetch"],
+        "does not materialize the pinned sources",
+    )?;
+    let verify = line(
+        &["capsaicin-corpus -- verify"],
+        "does not verify the sources against their pins",
+    )?;
+    let env = line(
+        &[CORPUS_ENV],
+        "does not resolve the PDK variables from the manifest",
+    )?;
+    let compare = line(
+        &[BSIM4_ORACLE_TEST, REQUIRE_PDK],
+        &format!("does not run `{BSIM4_ORACLE_TEST}` with {REQUIRE_PDK} set"),
+    )?;
+    if verify < fetch {
+        return Err(format!(
+            "{name} verifies the sources on line {}, before it materializes them on line {}",
+            verify + 1,
+            fetch + 1
+        ));
+    }
+    if compare < verify {
+        return Err(format!(
+            "{name} compares the pinned BSIM4 decks on line {}, before the sources are verified on line {}",
+            compare + 1,
+            verify + 1
+        ));
+    }
+    if compare < env {
+        return Err(format!(
+            "{name} compares the pinned BSIM4 decks on line {}, before the PDK variables are resolved on line {}",
+            compare + 1,
+            env + 1
+        ));
+    }
+    Ok(())
+}
+
+/// Checks that every `paths:` filter of a pull request or of a push to main
+/// in the corpus workflow names each path that can move the pinned BSIM4
+/// comparison, or names the first path a filter lacks. An unfiltered trigger
+/// runs on every change, so it needs no entry.
+fn check_corpus_paths(name: &str, contents: &str) -> Result<(), String> {
+    let lines: Vec<&str> = contents.lines().collect();
+    let on = block(&lines, "on:");
+    for trigger in ["pull_request:", "push:"] {
+        let Some(paths) = maybe_block(&on, trigger).and_then(|t| maybe_block(&t, "paths:")) else {
+            continue;
+        };
+        for path in CORPUS_BSIM4_PATHS {
+            if !has(&paths, &format!("- {path}")) {
+                return Err(format!(
+                    "{name} filters {trigger} without `{path}`: a change to it would not run the pinned BSIM4 comparison"
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -1033,6 +1140,165 @@ fn probe_values_rederived_before_the_oracle_was_provided_fail() {
         ),
         Err(format!(
             "{NETLIST_WORKFLOW} provides the pinned oracle on line 16, after the command runs on line 12"
+        ))
+    );
+}
+
+/// The corpus steps the comparison of the pinned BSIM4 decks rests on, as the
+/// corpus workflow writes them: the sources materialized and verified, then
+/// the PDK variables resolved from them and the comparison required not to
+/// skip.
+const CORPUS_SOURCES: &str = concat!(
+    "      - name: Materialize and verify the sources\n",
+    "        run: |\n",
+    "          cargo run -q -p capsaicin-corpus -- fetch --home \"$CAPSAICIN_CORPUS_HOME\"\n",
+    "          cargo run -q -p capsaicin-corpus -- verify --home \"$CAPSAICIN_CORPUS_HOME\"\n",
+);
+const CORPUS_COMPARE: &str = concat!(
+    "      - name: Compare the pinned BSIM4 decks against the oracle references\n",
+    "        run: |\n",
+    "          eval \"$(cargo run -q -p capsaicin-corpus -- env --home \"$CAPSAICIN_CORPUS_HOME\")\"\n",
+    "          CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle\n",
+);
+
+#[test]
+fn corpus_compares_the_pinned_bsim4_decks_under_the_verified_pdks() {
+    let Some(workflow) = repo_file(CORPUS_WORKFLOW) else {
+        return;
+    };
+    for check in [check_pinned_bsim4_job, check_corpus_paths] {
+        if let Err(drift) = check(CORPUS_WORKFLOW, &workflow) {
+            panic!("{drift}");
+        }
+    }
+}
+
+#[test]
+fn a_corpus_job_that_compares_the_pinned_bsim4_decks_passes() {
+    let workflow = workflow_with_steps(&[CHECKOUT, CORPUS_SOURCES, CORPUS_COMPARE]);
+    assert_eq!(check_pinned_bsim4_job(CORPUS_WORKFLOW, &workflow), Ok(()));
+}
+
+#[test]
+fn a_comparison_that_may_skip_fails() {
+    let may_skip = CORPUS_COMPARE.replace("CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test", "cargo test");
+    assert_eq!(
+        check_pinned_bsim4_job(
+            CORPUS_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, CORPUS_SOURCES, &may_skip]),
+        ),
+        Err(format!(
+            "{CORPUS_WORKFLOW} does not run `{BSIM4_ORACLE_TEST}` with {REQUIRE_PDK} set"
+        ))
+    );
+}
+
+#[test]
+fn a_comparison_without_the_resolved_pdks_fails() {
+    let unresolved = CORPUS_COMPARE.replace(
+        "          eval \"$(cargo run -q -p capsaicin-corpus -- env --home \"$CAPSAICIN_CORPUS_HOME\")\"\n",
+        "",
+    );
+    assert_eq!(
+        check_pinned_bsim4_job(
+            CORPUS_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, CORPUS_SOURCES, &unresolved]),
+        ),
+        Err(format!(
+            "{CORPUS_WORKFLOW} does not resolve the PDK variables from the manifest"
+        ))
+    );
+}
+
+#[test]
+fn a_comparison_before_the_sources_are_verified_fails() {
+    assert_eq!(
+        check_pinned_bsim4_job(
+            CORPUS_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, CORPUS_COMPARE, CORPUS_SOURCES]),
+        ),
+        Err(format!(
+            "{CORPUS_WORKFLOW} compares the pinned BSIM4 decks on line 9, before the sources are verified on line 14"
+        ))
+    );
+}
+
+/// `CORPUS_SOURCES` with the verification before the materialization.
+const CORPUS_SOURCES_SWAPPED: &str = concat!(
+    "      - name: Materialize and verify the sources\n",
+    "        run: |\n",
+    "          cargo run -q -p capsaicin-corpus -- verify --home \"$CAPSAICIN_CORPUS_HOME\"\n",
+    "          cargo run -q -p capsaicin-corpus -- fetch --home \"$CAPSAICIN_CORPUS_HOME\"\n",
+);
+
+#[test]
+fn sources_verified_before_they_are_materialized_fail() {
+    assert_eq!(
+        check_pinned_bsim4_job(
+            CORPUS_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, CORPUS_SOURCES_SWAPPED, CORPUS_COMPARE]),
+        ),
+        Err(format!(
+            "{CORPUS_WORKFLOW} verifies the sources on line 8, before it materializes them on line 9"
+        ))
+    );
+}
+
+/// A `paths:` filter over `paths`, as a workflow writes it under a trigger.
+fn paths_filter(paths: &[&str]) -> String {
+    let mut filter = String::from("    paths:\n");
+    for path in paths {
+        filter.push_str(&format!("      - {path}\n"));
+    }
+    filter
+}
+
+/// A workflow whose pull requests, and its pushes to main when `push` is
+/// `Some`, are filtered by `paths`, and whose one job checks out.
+fn workflow_filtered_by(pull_request: &[&str], push: Option<&[&str]>) -> String {
+    format!(
+        "on:\n  pull_request:\n{}  push:\n    branches:\n      - main\n{}jobs:\n  oracle-gate:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v7\n",
+        paths_filter(pull_request),
+        push.map(paths_filter).unwrap_or_default(),
+    )
+}
+
+#[test]
+fn a_paths_filter_naming_the_bsim4_sources_passes() {
+    let mut paths = vec!["corpus/**", "capsaicin-corpus/**", "tools/oracle/**"];
+    paths.extend(CORPUS_BSIM4_PATHS);
+    assert_eq!(
+        check_corpus_paths(CORPUS_WORKFLOW, &workflow_filtered_by(&paths, Some(&paths))),
+        Ok(())
+    );
+}
+
+#[test]
+fn an_unfiltered_push_needs_no_entry() {
+    let mut paths = vec!["corpus/**"];
+    paths.extend(CORPUS_BSIM4_PATHS);
+    assert_eq!(
+        check_corpus_paths(CORPUS_WORKFLOW, &workflow_filtered_by(&paths, None)),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_paths_filter_that_omits_the_bsim4_sources_fails() {
+    let mut complete = vec!["corpus/**"];
+    complete.extend(CORPUS_BSIM4_PATHS);
+    let lacking: Vec<&str> = complete
+        .iter()
+        .copied()
+        .filter(|path| *path != "capsaicin/src/bsim4/**")
+        .collect();
+    assert_eq!(
+        check_corpus_paths(
+            CORPUS_WORKFLOW,
+            &workflow_filtered_by(&complete, Some(&lacking)),
+        ),
+        Err(format!(
+            "{CORPUS_WORKFLOW} filters push: without `capsaicin/src/bsim4/**`: a change to it would not run the pinned BSIM4 comparison"
         ))
     );
 }
