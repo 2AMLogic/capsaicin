@@ -9,9 +9,9 @@
 //! hundreds of volts away, where the device current overflows. Device
 //! limiting bounds the expansion point instead: the iterate is kept as the
 //! solution vector, and the device is evaluated at a limited voltage near
-//! the previous expansion point. The scheme is SPICE's (Nagel, SPICE2,
-//! UCB/ERL M520, 1975); the forms below are derived in [`junction`] and
-//! [`fet`].
+//! the previous expansion point. Limiting a junction above a critical
+//! voltage is SPICE's (Nagel, SPICE2, UCB/ERL M520, 1975); the forms below
+//! are derived in [`junction`] and [`fet`].
 
 use std::f64::consts::SQRT_2;
 

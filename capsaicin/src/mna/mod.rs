@@ -11,8 +11,11 @@
 //!
 //! Each element writes a fixed set of entries, its stamp. Assembly gives
 //! every element the slot of each of its entries once, so that writing the
-//! element's values later is a handful of additions to known indices. The
-//! stamps, with their signs, are tabulated in `docs/mna.md`.
+//! element's values later is a handful of additions to known indices. A
+//! nonlinear instance has no stamp of its own: assembly reserves every pair
+//! of its terminals, and the Newton iteration ([`crate::newton`]) writes
+//! the companion model into those slots. The stamps, with their signs, are
+//! tabulated in `docs/mna.md`.
 //!
 //! ```
 //! use capsaicin::mna::{Ac, Circuit, Complex};
@@ -44,7 +47,8 @@
 //!   [`circuit::Element`]s with node names and values, and the errors
 //!   assembly can report.
 //! - [`assembly`]: [`Assembly`], the numbered unknowns, the pattern and the
-//!   slot records, grouped by element kind.
+//!   slot records, grouped by element kind, and the nonlinear instances'
+//!   terminals and slots ([`NonlinearInstances`]).
 //! - [`pattern`]: the compressed sparse column [`Pattern`], and the
 //!   [`Matrix`] that holds real or complex values in its slots.
 //! - [`stamp`]: the slot records and the kernels that write one value array

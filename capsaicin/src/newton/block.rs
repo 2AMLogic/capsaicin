@@ -145,8 +145,8 @@ impl Linearized {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Limiter {
     /// A pn junction between `positive` and `negative`: limited by
-    /// [`junction`](super::limiting::junction) with the thermal voltage
-    /// `vt` and the critical voltage `vcrit` of each instance, in volts.
+    /// [`junction`] with the thermal voltage `vt` and the critical voltage
+    /// `vcrit` of each instance, in volts.
     Junction {
         /// The terminal at the positive side of the junction.
         positive: usize,
@@ -158,8 +158,7 @@ pub enum Limiter {
         vcrit: Vec<f64>,
     },
     /// A FET control voltage between `positive` and `negative`: limited
-    /// by [`fet`](super::limiting::fet) about the `reference` voltage of
-    /// each instance, in volts.
+    /// by [`fet`] about the `reference` voltage of each instance, in volts.
     Fet {
         /// The terminal at the positive side of the voltage.
         positive: usize,

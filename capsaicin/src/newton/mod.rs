@@ -67,9 +67,10 @@
 //! - [`solver`]: the [`LinearSolver`] the iteration needs, and [`DenseLu`].
 //! - [`tolerance`]: the convergence criterion.
 //!
-//! The method is the published one (Nagel, SPICE2, UCB/ERL M520, 1975),
-//! and the tolerances and convergence criteria are the oracle's as its
-//! manual documents them. `docs/newton.md` sets out the whole scheme.
+//! A junction's voltage limiting is SPICE's (Nagel, SPICE2, UCB/ERL M520,
+//! 1975). The tolerances, the convergence criterion and the two stepping
+//! aids follow the oracle's manual (ngspice-47, sections 1.4, 11.1.2 and
+//! 11.3.5). `docs/newton.md` sets out the whole scheme.
 
 pub mod block;
 pub mod limiting;
