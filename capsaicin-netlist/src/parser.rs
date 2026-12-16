@@ -291,7 +291,9 @@ impl Parser {
     /// are parsed; everything else in the file is skipped. `request` is the
     /// span of the `.lib` card that asked for the section, where a missing
     /// section is reported. A `.lib` card that names a file but no section
-    /// is an error at that card: nothing is read from the file.
+    /// is an error at that card: nothing is read from the file. Inside a
+    /// library, a one-word `.lib name` is a section header only where no
+    /// section is open; inside the section it is that error.
     fn parse_source(
         &mut self,
         file: FileId,
@@ -332,7 +334,7 @@ impl Parser {
                     cur.bump();
                     let args = self.card_words(&mut cur)?;
                     match args.as_slice() {
-                        [one] if section.is_some() => {
+                        [one] if section.is_some() && !including => {
                             including = one == section.unwrap();
                             found_section |= including;
                         }
