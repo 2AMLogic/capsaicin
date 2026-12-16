@@ -864,6 +864,29 @@ fn a_linear_circuit_solves_without_a_block() {
 }
 
 #[test]
+fn source_stepping_with_zero_steps_is_refused_not_looped() {
+    // The cubic i = v^3 - 2v fed 2 A: with no raise to take, the schedule
+    // must be refused instead of asking for the full scale forever.
+    let mut circuit = Circuit::new();
+    circuit
+        .current_source("i1", "0", "a", 2.0)
+        .nonlinear("b1", ["a", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = Polynomial::new(-2.0, 1.0);
+    let options = Options {
+        source_steps: 0,
+        max_iterations: 20,
+        ..Options::default()
+    };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    op.block(&block, &[0]).unwrap();
+    assert_eq!(
+        op.source_stepping().unwrap_err().attempts[0].reason,
+        Reason::InvalidSourceSchedule
+    );
+}
+
+#[test]
 fn the_linear_elements_keep_their_dc_stamps_beside_a_block() {
     // A diode fed through a resistor and an inductor, which is a short at
     // DC, with a capacitor across it, which is open at DC; and a

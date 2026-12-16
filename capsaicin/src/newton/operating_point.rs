@@ -107,6 +107,8 @@ pub enum Reason {
     UnplacedInstance(usize),
     /// The requested gmin schedule has no finite, nonnegative starting point.
     InvalidGminSchedule,
+    /// The requested source schedule has no finite, positive raise (zero steps).
+    InvalidSourceSchedule,
     /// The iteration limit was reached.
     IterationLimit,
     /// The Jacobian had no acceptable pivot for `unknown`.
@@ -132,6 +134,9 @@ impl fmt::Display for Reason {
                 f,
                 "gmin stepping needs a finite nonnegative starting conductance"
             ),
+            Self::InvalidSourceSchedule => {
+                write!(f, "source stepping needs at least one step")
+            }
             Self::IterationLimit => write!(f, "the iteration limit was reached"),
             Self::Singular { unknown } => {
                 write!(f, "the Jacobian is singular at unknown {unknown}")
@@ -800,6 +805,14 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     pub fn source_stepping(&mut self) -> Result<Converged, NonConvergence> {
         self.reset();
         let mut schedule = SourceSchedule::new(self.options.source_steps);
+        if !schedule.is_valid() {
+            return Err(NonConvergence {
+                attempts: vec![Attempt {
+                    path: Path::SourceStepping,
+                    reason: Reason::InvalidSourceSchedule,
+                }],
+            });
+        }
         let gmin = self.options.gmin;
         let mut attempts = Vec::new();
         let mut iterations = 0;

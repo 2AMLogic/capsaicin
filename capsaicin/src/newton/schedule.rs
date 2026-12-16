@@ -117,6 +117,12 @@ impl SourceSchedule {
         }
     }
 
+    /// Whether the raise is finite and positive. `SourceSchedule::new(0)`
+    /// is not: its raise is infinite and no retreat can shrink it.
+    pub fn is_valid(&self) -> bool {
+        self.raise.is_finite() && self.raise > 0.0
+    }
+
     /// The source scale of the next solve, or `None` once the sources
     /// have been solved at full scale.
     pub fn next(&self) -> Option<f64> {
@@ -146,7 +152,7 @@ impl SourceSchedule {
     /// Records that the solve at the last [`next`](Self::next) failed, and
     /// returns whether a smaller raise remains.
     pub fn retreat(&mut self) -> bool {
-        if self.alpha.is_none() {
+        if self.alpha.is_none() || !self.is_valid() {
             return false;
         }
         self.raise *= 0.5;

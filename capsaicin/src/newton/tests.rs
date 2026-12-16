@@ -321,6 +321,15 @@ fn source_stepping_gives_up_when_the_raise_is_too_small() {
 }
 
 #[test]
+fn a_zero_step_source_schedule_is_invalid_and_cannot_retreat() {
+    let mut schedule = SourceSchedule::new(0);
+    assert!(!schedule.is_valid());
+    schedule.advance();
+    assert!(!schedule.retreat());
+    assert!(SourceSchedule::new(1).is_valid());
+}
+
+#[test]
 fn a_failed_first_source_step_cannot_retreat() {
     let mut schedule = SourceSchedule::new(4);
     assert_eq!(schedule.next(), Some(0.0));
