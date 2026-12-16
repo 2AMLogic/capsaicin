@@ -47,7 +47,8 @@ pub const BIN_EDGE_TOLERANCE: f64 = 1e-9;
 /// compatibility: between 1e-14 m and 1e-13 m at sky130's 1 µm edge.
 const LITERAL_EDGE_TOLERANCE: f64 = 1e-8;
 
-/// Which of ngspice's two ways of picking a bin to follow.
+/// Which of ngspice's two ways of picking a bin to follow. The mode also
+/// decides how the multipliers of nested subcircuit calls meet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BinRule {
     /// ngspice's default parsing mode: the total width, the last matching
@@ -249,7 +250,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                 path: Vec::new(),
                 calls: Vec::new(),
                 wrapper: Vec::new(),
-                multiplier: 1.0,
+                multiplier: None,
             };
             walk.subckt(id, &passed)?
                 .ok_or_else(|| Error::new(format!("subcircuit `{name}` holds no MOSFET")))?
@@ -272,7 +273,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                     params: &line,
                     location: None,
                     who: "the MOSFET line",
-                    multiplier: 1.0,
+                    multiplier: None,
                     sizes_literal: true,
                 },
                 &bindings,
@@ -305,10 +306,11 @@ struct Walk<'a> {
     path: Vec<Box<str>>,
     calls: Vec<Box<str>>,
     wrapper: Vec<Box<str>>,
-    /// The product of the multipliers of the calls on the way: an `m` on
-    /// a subcircuit call whose subcircuit does not declare `m`, which
-    /// ngspice applies to every device inside.
-    multiplier: f64,
+    /// The multiplier in force: that of the outermost call on the way
+    /// that carries an `m` its subcircuit does not declare, or `None`
+    /// when no call does. ngspice applies such an `m` to the MOSFET inside;
+    /// how it meets what the calls below it say is [`combine`].
+    multiplier: Option<f64>,
 }
 
 impl Walk<'_> {
@@ -329,9 +331,15 @@ impl Walk<'_> {
         }
         let declares_m = scope.params.iter().any(|p| &*p.name == "m");
         let (call_m, passed) = split_multiplier(passed, declares_m, &scope.name)?;
-        self.multiplier *= call_m;
+        let outer = self.multiplier;
+        if let Some(m) = call_m {
+            self.multiplier = Some(match outer {
+                Some(outer) => combine(lib.bin_rule(), outer, m),
+                None => m,
+            });
+        }
         let found = self.subckt_body(id, &passed);
-        self.multiplier /= call_m;
+        self.multiplier = outer;
         found
     }
 
@@ -548,13 +556,28 @@ impl ExprScope for Bindings<'_> {
 /// One MOSFET line to evaluate: its parameters, where it was written (or
 /// `None` for an `M` line, whose errors then point at the family's first
 /// card), how to name it in errors, the multiplier of the subcircuit calls
-/// around it, and whether its `l` and `w` are literals.
+/// around it when one carries one, and whether its `l` and `w` are
+/// literals.
 struct MosLine<'a> {
     params: &'a [Param],
     location: Option<Location>,
     who: &'a str,
-    multiplier: f64,
+    multiplier: Option<f64>,
     sizes_literal: bool,
+}
+
+/// How the multiplier `outer` of a call meets the one below it, `inner`:
+/// that of a nested call, or of the MOSFET line. Under HSPICE
+/// compatibility they multiply. In ngspice's default mode the outer one is
+/// the device's `m` and the inner counts for nothing: measured on
+/// ngspice-47 in `tests/multiplier_oracle.rs`, `xtop ... outer m=3` over
+/// `x0 ... leaf m=2` reports 3, and 6 under `set ngbehavior=hsa`; with
+/// `m = 7` on the MOSFET line as well, 3 and 42.
+fn combine(rule: BinRule, outer: f64, inner: f64) -> f64 {
+    match rule {
+        BinRule::Ngspice => outer,
+        BinRule::Hspice => outer * inner,
+    }
 }
 
 /// Evaluates a MOSFET line on `family` and selects the bin.
@@ -583,9 +606,11 @@ fn mos(
         statistical |= draw;
         instance_params.insert(param.name.clone(), number);
     }
-    // `m` is the line's own multiplier, 1 unless written, times that of
-    // the subcircuit calls around it.
-    let m = instance_params.get("m").copied().unwrap_or(1.0) * multiplier;
+    // `m` is what a call around the line says when one carries an `m` its
+    // subcircuit does not declare, and otherwise the line's own, 1 unless
+    // written.
+    let own = instance_params.get("m").copied().unwrap_or(1.0);
+    let m = multiplier.map_or(own, |outer| combine(lib.bin_rule(), outer, own));
     instance_params.insert("m".into(), m);
     let scale = lib.scale();
     for key in SCALED_BY_LENGTH {
@@ -654,17 +679,18 @@ fn mos(
 
 /// Takes `m` out of a call's parameters when the subcircuit does not
 /// declare it: ngspice reads it as the call's multiplier, not as a
-/// parameter, and applies it to every device inside.
+/// parameter, and applies it to every device inside. `None` when the call
+/// carries no such `m`, and then `passed` is borrowed as it is.
 fn split_multiplier<'p>(
     passed: &'p [Passed],
     declares_m: bool,
     subckt: &str,
-) -> Result<(f64, Cow<'p, [Passed]>), Error> {
+) -> Result<(Option<f64>, Cow<'p, [Passed]>), Error> {
     let Some(index) = (!declares_m)
         .then(|| passed.iter().position(|p| &*p.name == "m"))
         .flatten()
     else {
-        return Ok((1.0, Cow::Borrowed(passed)));
+        return Ok((None, Cow::Borrowed(passed)));
     };
     let ParamValue::Num(m) = passed[index].value else {
         return Err(Error::new(format!(
@@ -673,7 +699,7 @@ fn split_multiplier<'p>(
     };
     let mut rest = passed.to_vec();
     rest.remove(index);
-    Ok((m, Cow::Owned(rest)))
+    Ok((Some(m), Cow::Owned(rest)))
 }
 
 fn first_card<'a>(lib: &'a Library, scope: ScopeId, family: &Family) -> &'a SharedCard {
