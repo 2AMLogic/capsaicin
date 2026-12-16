@@ -510,7 +510,7 @@ impl<'a> Bindings<'a> {
             },
             ParamValue::Expr(text) => Expr::parse(text)
                 .and_then(|e| e.eval(self))
-                .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
+                .map_err(|e| Error::new(format!("{} (`{text}`)", e.message())).at(at.clone()))?,
         };
         if !out.number.is_finite() {
             return Err(Error::new(format!(

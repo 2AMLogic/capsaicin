@@ -4,8 +4,11 @@
 evaluates its parameters the way ngspice does, and refuses everything else
 with an error that names file, line and column. This page records what the
 subset contains and which behaviours were measured against ngspice-47 on
-2026-12-15 (the oracle). Where this crate is deliberately different, the
-difference is listed under [Divergences](#divergences-from-ngspice).
+2026-12-15 and 2026-12-16 (the oracle). Its parameter-expression evaluator
+is the workspace's one: `capsaicin-modelcard` reads a library's expressions
+with it, so every rule below holds in both crates. Where this crate is
+deliberately different, the difference is listed under
+[Divergences](#divergences-from-ngspice).
 
 ## Elements
 
@@ -75,7 +78,7 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 
 | Suffix | Factor | Suffix | Factor |
 |---|---|---|---|
-| `t` | 1e12 | `u` | 1e-6 |
+| `t` | 1e12 | `u`, `µ` | 1e-6 |
 | `g` | 1e9 | `n` | 1e-9 |
 | `meg` | 1e6 | `p` | 1e-12 |
 | `k` | 1e3 | `f` | 1e-15 |
@@ -83,7 +86,11 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 
 The value is `mantissa * factor`, as in ngspice, so `5u` is the double
 below 5e-6 that `5.0 * 1e-6` yields. `1e3k` is 1e6: an exponent may be
-followed by a suffix.
+followed by a suffix. The micro sign `µ` (U+00B5) reads as `u`, as in
+ngspice; any other character outside ASCII after the digits is unit text,
+so `1kΩ` is 1e3 and `1μ`, the Greek mu, leaves 1. A digit after the
+letters ends the number: `1k3` is `1k` then `3`, and an error, as it is
+in ngspice.
 
 ## Expressions
 
@@ -97,17 +104,31 @@ The grammar inside `{...}` is C-like with two differences, both measured:
 
 Precedence, loosest first: `?:`, `||`, `&&`, `== != < <= > >=`, `+ -`,
 `* / %`, unary `- + !`, `^`. The condition of `?:` is true for any
-non-zero value and only the taken branch is evaluated. Comparisons and
-boolean operators yield 1 or 0. Arithmetic follows IEEE 754 as ngspice
-does; a value that reaches an element as infinity or not-a-number is
-`error[non_finite_value]`, and a literal too large for a double
-(`1e400`) is `error[number_out_of_range]`.
+non-zero value. Nothing is short-circuited: both operands of `&&` and
+`||` and both branches of `?:` are evaluated, and every identifier of an
+expression must be defined, because ngspice refuses `1 ? 2 : nosuch` as it
+refuses `0 && nosuch` (measured). Comparisons and boolean operators yield
+1 or 0. Arithmetic follows IEEE 754 as ngspice does; a value that reaches
+an element as infinity or not-a-number is `error[non_finite_value]`, and a
+literal too large for a double (`1e400`) is `error[number_out_of_range]`.
 
-Functions: `abs acos acosh asin asinh atan atanh ceil cos cosh exp floor
-int limit ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan tanh`.
-`log` is the natural logarithm, `int` truncates toward zero, `pwr(x, y)`
-is `|x|^y`, `max` and `min` take exactly two arguments. `limit(x, lo,
-hi)` clamps.
+Functions ngspice defines: `abs acos acosh asin asinh atan atanh ceil cos
+cosh exp floor int ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan
+tanh ternary_fcn`. `log` is the natural logarithm, `int` truncates toward
+zero, `pwr(x, y)` is `|x|^y`, `max` and `min` take exactly two arguments,
+and `ternary_fcn(c, a, b)` is `a` when `c` is not zero and `b` otherwise.
+Extensions, which ngspice's `.param` evaluator does not define (it answers
+`Undefined parameter`, measured in the default mode and under
+`ngbehavior=hsa`): `atan2(y, x)`, `hypot(x, y)`, `inv(x)`, `pwrs(x, y)`,
+which keeps the sign of its base, `stp(x)`, `uramp(x)`, and
+`limit(x, lo, hi)`, which clamps.
+
+Statistical functions `agauss(nom, rvar, sigma)`, `aunif(nom, avar)`,
+`gauss(rvar)`, `gauss(nom, rvar, sigma)`, `unif(rvar)`, `unif(nom, rvar)`
+and `limit(nom, avar)` take their nominal value: `nom`, or 1.0 for the
+one-argument `gauss` and `unif`. A draw belongs to a Monte Carlo run, and
+[`capsaicin-modelcard`](modelcard.md) is what reports whether a value
+depended on one.
 
 An expression may refer to parameters defined later: `.param` cards are
 evaluated in order and an assignment whose parameters are not yet known
@@ -178,10 +199,23 @@ where the oracle is inconsistent.
 * Unparenthesized `?:` inside the taken branch: `1 ? 0 ? 1 : 2 : 3` is 1
   in ngspice and 2 here (C semantics, the same value ngspice gives for
   `1 ? (0 ? 1 : 2) : 3`).
-* `limit(5, 0, 3)` returned 2 in one ngspice run and 8 in another; here
-  it is 3. It is excluded from the probe decks.
+* `limit(5, 0, 3)` returned 2 in one ngspice run and 8 in another:
+  ngspice's `limit` is statistical at any argument count. Here three
+  arguments clamp, to 3, and `limit(nom, avar)` with two is the statistical
+  function. Neither is in the probe decks.
 * `min` and `max` with three arguments give `min(3, -2, 1) = 1` in
   ngspice; here they are an arity error.
+* `atan2`, `hypot`, `inv`, `stp`, `uramp` and `pwrs` are extensions:
+  ngspice's `.param` evaluator answers `Undefined parameter` to each, and
+  so does its behavioural source to all but `uramp`. `gauss(2, 0.1)`,
+  `agauss(2, 0.1)` and `aunif(2, 0.1, 3)` are accepted there and are
+  errors here: only the documented argument counts are.
+* A bare value on an element line is read by another scanner in ngspice:
+  `1mil` is 25.4e-6 there, and 1e-3 here as in ngspice's `.param`
+  evaluator; `1k3` and `1da` are 1e3 and 1e-18 there and errors here. In a
+  `.param` expression ngspice refuses `1k3` too.
+* `!-1` is an error in ngspice and `!(-1)`, 0, here; `2^- -1` is 0.5 there
+  and an error here.
 * A `;`-comment line between a statement and its `+` continuation ends
   the statement in ngspice; here it is transparent, like a `$` line.
 * Nested braces `{2*{3+1}}` are a syntax error in ngspice and group here.
@@ -202,6 +236,14 @@ prints the nodes with 15 digits and writes the result to
 values this crate evaluates against those files at a relative tolerance
 of 1e-12, and with `CAPSAICIN_NGSPICE` set it re-derives the files from
 the live oracle and compares them to the committed ones.
+
+`atto.sp`, `mil.sp` and `micro.sp` each probe one input on which the
+evaluator of `capsaicin-modelcard` disagreed with this one before the two
+became one (`1a`, `1mil`, `1µ`). `capsaicin-modelcard` reads every deck of
+the `v(o<id>)` convention as a library and compares each parameter with
+the same expected files (`tests/expr_probes.rs` there). `atan2` and
+`hypot` were the other two: ngspice has no value for them, so their decks
+are beside that test, with what the oracle printed instead.
 
 To re-record after a model change or with a new ngspice:
 
