@@ -136,20 +136,8 @@ impl Block for Diode {
         let lanes = out.lanes();
         for lane in 0..lanes {
             let voltage = v[lane] - v[lanes + lane];
-            let vt = self.vt[lane];
-            let saturation = self.saturation[lane];
-            let exponent = (voltage / vt).exp();
-            let (current, conductance) = if voltage >= -3.0 * vt {
-                (saturation * (exponent - 1.0), saturation * exponent / vt)
-            } else {
-                let ratio = 3.0 * vt / (std::f64::consts::E * voltage);
-                (
-                    -saturation * (1.0 + ratio.powi(3)),
-                    3.0 * saturation * ratio.powi(3) / voltage,
-                )
-            };
-            let current = current + gmin * voltage;
-            let conductance = conductance + gmin;
+            let (current, conductance) =
+                junction_current(voltage, self.vt[lane], self.saturation[lane], gmin);
             out.set_current(0, lane, current);
             out.set_current(1, lane, -current);
             out.set_conductance(0, 0, lane, conductance);
@@ -159,6 +147,22 @@ impl Block for Diode {
             self.evaluated.borrow_mut().push(voltage);
         }
     }
+}
+
+/// The current into a junction and its slope at `voltage`: the equation
+/// of the oracle's diode that [`Diode`] follows, at `vt = n k T / q`.
+pub fn junction_current(voltage: f64, vt: f64, saturation: f64, gmin: f64) -> (f64, f64) {
+    let exponent = (voltage / vt).exp();
+    let (current, conductance) = if voltage >= -3.0 * vt {
+        (saturation * (exponent - 1.0), saturation * exponent / vt)
+    } else {
+        let ratio = 3.0 * vt / (std::f64::consts::E * voltage);
+        (
+            -saturation * (1.0 + ratio.powi(3)),
+            3.0 * saturation * ratio.powi(3) / voltage,
+        )
+    };
+    (current + gmin * voltage, conductance + gmin)
 }
 
 /// A square-law FET with the terminals drain, gate, source: no current
@@ -233,6 +237,153 @@ impl Block for SquareLawFet {
                 out.set_conductance(into, 2, lane, scale * -(gm + gds));
             }
             self.evaluated.borrow_mut().push((vgs, vds));
+        }
+    }
+}
+
+/// A square-law FET with its bulk, the terminals drain, gate, source, bulk.
+/// The channel is [`SquareLawFet`]'s, from the drain to the source. The
+/// bulk carries a junction to the drain and one to the source, each of the
+/// oracle's diode equation, as a four-terminal MOSFET's bulk does: the two
+/// share the bulk as their positive terminal. One `beta`, `vth` and
+/// emission coefficient per instance, and one saturation current per
+/// junction per instance.
+#[derive(Debug, Clone)]
+pub struct SquareLawFetWithBulk {
+    pub beta: Vec<f64>,
+    pub vth: Vec<f64>,
+    /// The saturation current of the bulk-drain junction of each instance.
+    pub drain_saturation: Vec<f64>,
+    /// The saturation current of the bulk-source junction of each instance.
+    pub source_saturation: Vec<f64>,
+    pub emission: Vec<f64>,
+    pub kelvin: f64,
+    /// Whether the voltages are limited.
+    pub limiting: bool,
+    /// Whether the bulk-source junction is listed before the bulk-drain one.
+    pub source_first: bool,
+    vt: Vec<f64>,
+    limiters: Vec<Limiter>,
+    /// Every `(v_gs, v_ds, v_bd, v_bs)` the block was evaluated at, per lane.
+    pub evaluated: RefCell<Vec<(f64, f64, f64, f64)>>,
+}
+
+impl SquareLawFetWithBulk {
+    pub fn new(
+        beta: Vec<f64>,
+        vth: Vec<f64>,
+        drain_saturation: Vec<f64>,
+        source_saturation: Vec<f64>,
+        emission: Vec<f64>,
+        kelvin: f64,
+        limiting: bool,
+    ) -> Self {
+        let vt: Vec<f64> = emission
+            .iter()
+            .map(|n| n * thermal_voltage(kelvin))
+            .collect();
+        let limiters = if limiting {
+            let count = vt.len();
+            let drain = Limiter::junction(
+                3,
+                0,
+                vt.clone(),
+                vt.iter()
+                    .zip(&drain_saturation)
+                    .map(|(&vt, &is)| critical_voltage(vt, is))
+                    .collect(),
+            );
+            let source = Limiter::junction(
+                3,
+                2,
+                vt.clone(),
+                vt.iter()
+                    .zip(&source_saturation)
+                    .map(|(&vt, &is)| critical_voltage(vt, is))
+                    .collect(),
+            );
+            vec![
+                Limiter::fet(1, 2, vth.clone()),
+                Limiter::fet(0, 2, vec![0.0; count]),
+                drain,
+                source,
+            ]
+        } else {
+            Vec::new()
+        };
+        Self {
+            beta,
+            vth,
+            drain_saturation,
+            source_saturation,
+            emission,
+            kelvin,
+            limiting,
+            source_first: false,
+            vt,
+            limiters,
+            evaluated: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Lists the bulk-source junction before the bulk-drain one. The two are
+    /// limited together, so the expansion points are the same either way.
+    pub fn source_first(mut self) -> Self {
+        if self.limiting {
+            self.limiters.swap(2, 3);
+        }
+        self.source_first = true;
+        self
+    }
+}
+
+impl Block for SquareLawFetWithBulk {
+    fn terminals(&self) -> usize {
+        4
+    }
+
+    fn limiters(&self) -> &[Limiter] {
+        &self.limiters
+    }
+
+    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let vgs = v[lanes + lane] - v[2 * lanes + lane];
+            let vds = v[lane] - v[2 * lanes + lane];
+            let vbd = v[3 * lanes + lane] - v[lane];
+            let vbs = v[3 * lanes + lane] - v[2 * lanes + lane];
+            self.evaluated.borrow_mut().push((vgs, vds, vbd, vbs));
+            let overdrive = vgs - self.vth[lane];
+            let beta = self.beta[lane];
+            let (drain, gm, gds) = if overdrive <= 0.0 || vds < 0.0 {
+                (0.0, 0.0, 0.0)
+            } else if vds < overdrive {
+                (
+                    beta * (overdrive * vds - vds * vds / 2.0),
+                    beta * vds,
+                    beta * (overdrive - vds),
+                )
+            } else {
+                (beta * overdrive * overdrive / 2.0, beta * overdrive, 0.0)
+            };
+            let vt = self.vt[lane];
+            let (to_drain, g_bd) = junction_current(vbd, vt, self.drain_saturation[lane], gmin);
+            let (to_source, g_bs) = junction_current(vbs, vt, self.source_saturation[lane], gmin);
+            out.set_current(0, lane, drain - to_drain);
+            out.set_current(1, lane, 0.0);
+            out.set_current(2, lane, -drain - to_source);
+            out.set_current(3, lane, to_drain + to_source);
+            for (into, values) in [
+                (0, [gds + g_bd, gm, -(gm + gds), -g_bd]),
+                (1, [0.0; 4]),
+                (2, [-gds, -gm, gm + gds + g_bs, -g_bs]),
+                (3, [-g_bd, 0.0, -g_bs, g_bd + g_bs]),
+            ] {
+                for (with_respect_to, value) in values.into_iter().enumerate() {
+                    out.set_conductance(into, with_respect_to, lane, value);
+                }
+            }
         }
     }
 }
