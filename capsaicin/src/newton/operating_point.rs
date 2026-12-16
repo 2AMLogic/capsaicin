@@ -227,7 +227,8 @@ pub enum SetupError {
     },
     /// A limiter rewrites a terminal that an earlier limiter of the same
     /// block reads, so it could undo the earlier limit. List the limiter
-    /// that rewrites the shared terminal first.
+    /// that rewrites the shared terminal first, or junction limiters that
+    /// share their positive terminal one after the other.
     LimiterOrder {
         /// The later limiter, in the order the block lists them.
         limiter: usize,
@@ -498,11 +499,17 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         }
         // A limiter rewrites its positive terminal. One that rewrites a
         // terminal an earlier limiter reads would change that limiter's
-        // voltage after it was limited, past the limit it declared.
+        // voltage after it was limited, past the limit it declared. The
+        // junctions listed one after the other on the same terminal are
+        // limited as one, so they do not count against each other.
         let limiters = block.limiters();
+        let mut together_from = 0;
         for (index, limiter) in limiters.iter().enumerate() {
+            if index > 0 && !limiter.limited_with(&limiters[index - 1]) {
+                together_from = index;
+            }
             let rewritten = limiter.terminals().0;
-            for (earlier, other) in limiters[..index].iter().enumerate() {
+            for (earlier, other) in limiters[..together_from].iter().enumerate() {
                 let (positive, negative) = other.terminals();
                 if rewritten == positive || rewritten == negative {
                     return Err(SetupError::LimiterOrder {
@@ -640,20 +647,43 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             );
             let lanes = group.lanes;
             let mut limited = false;
-            for limiter in group.block.limiters() {
-                let (positive, negative) = limiter.terminals();
+            let limiters = group.block.limiters();
+            let mut index = 0;
+            while index < limiters.len() {
+                let (positive, _) = limiters[index].terminals();
+                // The junctions listed after this one that rewrite the same
+                // terminal are limited with it.
+                let together = 1 + limiters[index + 1..]
+                    .iter()
+                    .take_while(|later| limiters[index].limited_with(later))
+                    .count();
                 for lane in 0..lanes {
-                    let new = group.present[positive * lanes + lane]
-                        - group.present[negative * lanes + lane];
-                    let old = group.expansion[positive * lanes + lane]
-                        - group.expansion[negative * lanes + lane];
-                    let voltage = limiter.limit(lane, new, old);
-                    if voltage != new {
-                        group.present[positive * lanes + lane] =
-                            group.present[negative * lanes + lane] + voltage;
+                    let shared = group.present[positive * lanes + lane];
+                    let mut lowest = shared;
+                    let mut changed = false;
+                    for limiter in &limiters[index..index + together] {
+                        let (_, negative) = limiter.terminals();
+                        let present = group.present[negative * lanes + lane];
+                        let new = shared - present;
+                        let old = group.expansion[positive * lanes + lane]
+                            - group.expansion[negative * lanes + lane];
+                        let voltage = limiter.limit(lane, new, old);
+                        if voltage != new {
+                            let request = present + voltage;
+                            lowest = if changed {
+                                lowest.min(request)
+                            } else {
+                                request
+                            };
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        group.present[positive * lanes + lane] = lowest;
                         limited = true;
                     }
                 }
+                index += together;
             }
             converged &= !limited;
             if converged {
