@@ -3,7 +3,7 @@
 ```
 Source:    Xyce, https://github.com/Xyce/Xyce
 Revision:  master at 69b987840a143cf20162421e5011db7a9580c437 (2026-12-07)
-Licence:   GPL-3.0
+Licence:   as recorded in the Xyce row of docs/sources.md
 Read on:   2026-12-16
 Scope:     How Xyce chooses, configures, reuses and recovers its linear solvers (direct and iterative), orderings, preconditioners, scaling and singular-matrix handling, for DC, transient, AC and HB.
 ```
