@@ -320,6 +320,52 @@ gain_sources!(
     cccs
 );
 
+/// Every nonlinear instance of the circuit, in circuit order: the
+/// unknown of each of its terminals and the slot of every pair of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NonlinearInstances {
+    /// The name of each instance.
+    pub names: Vec<String>,
+    /// The unknown of every terminal of every instance, in the order the
+    /// element names them: `terminals[instance][terminal]`, [`NO_SLOT`] for
+    /// the ground.
+    pub terminals: Vec<Vec<u32>>,
+    /// The slot of `A[t_i][t_j]` of every instance, row by row over its
+    /// terminals: `slots[instance][i * terminals + j]`, [`NO_SLOT`] where
+    /// either terminal is the ground.
+    pub slots: Vec<Vec<u32>>,
+}
+
+impl NonlinearInstances {
+    /// The number of instances.
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// `true` when the circuit has no nonlinear instance.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// The index of the instance called `name`.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|candidate| candidate == name)
+    }
+
+    /// The unknowns of `instance`'s terminals, in the order the element
+    /// names them.
+    pub fn terminals(&self, instance: usize) -> &[u32] {
+        &self.terminals[instance]
+    }
+
+    /// The slot of `A[t_i][t_j]` of `instance`, for terminals `row` and
+    /// `col`, or [`NO_SLOT`] where either is the ground.
+    pub fn slot(&self, instance: usize, row: usize, col: usize) -> u32 {
+        let terminals = self.terminals(instance).len();
+        self.slots[instance][row * terminals + col]
+    }
+}
+
 /// A circuit with its unknowns numbered, its matrix pattern and its slots.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Assembly {
@@ -348,10 +394,12 @@ pub struct Assembly {
     pub ccvss: Ccvss,
     /// The current-controlled current sources.
     pub cccss: Cccss,
+    /// The nonlinear instances.
+    pub nonlinear: NonlinearInstances,
 }
 
 /// Which unknowns an element's stamp touches, resolved from its names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Geometry {
     Admittance {
         p: u32,
@@ -399,6 +447,9 @@ enum Geometry {
         m: u32,
         s: u32,
     },
+    Nonlinear {
+        terminals: Vec<u32>,
+    },
 }
 
 impl Geometry {
@@ -414,8 +465,19 @@ impl Geometry {
             Geometry::Vccs { p, m, cp, cm } => VccsSlots::entries(p, m, cp, cm).to_vec(),
             Geometry::Ccvs { p, m, s, b } => CcvsSlots::entries(p, m, s, b).to_vec(),
             Geometry::Cccs { p, m, s } => CccsSlots::entries(p, m, s).to_vec(),
+            Geometry::Nonlinear { ref terminals } => terminal_pairs(terminals),
         }
     }
+}
+
+/// The `(row, col)` pair of every two terminals, the same terminal
+/// included: the entries a companion model `g_ij` writes between terminal
+/// `i` and terminal `j`.
+fn terminal_pairs(terminals: &[u32]) -> Vec<(u32, u32)> {
+    terminals
+        .iter()
+        .flat_map(|row| terminals.iter().map(move |col| (*row, *col)))
+        .collect()
 }
 
 impl Assembly {
@@ -552,6 +614,9 @@ impl Assembly {
                         m: node(b),
                         s: sensed_branch(element, sensing)?,
                     },
+                    Element::Nonlinear { terminals, .. } => Geometry::Nonlinear {
+                        terminals: terminals.iter().map(|name| node(name)).collect(),
+                    },
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -575,6 +640,7 @@ impl Assembly {
             vccss: Vccss::default(),
             ccvss: Ccvss::default(),
             cccss: Cccss::default(),
+            nonlinear: NonlinearInstances::default(),
         };
         assembly.node_index = assembly
             .nodes
@@ -675,6 +741,16 @@ impl Assembly {
                         .slots
                         .push(CccsSlots::new(&pattern, *p, *m, *s));
                     assembly.cccss.gain.push(*gain);
+                }
+                (Element::Nonlinear { name, .. }, Geometry::Nonlinear { terminals }) => {
+                    assembly.nonlinear.names.push(name.clone());
+                    assembly.nonlinear.slots.push(
+                        terminal_pairs(terminals)
+                            .into_iter()
+                            .map(|(row, col)| pattern.slot_or_ground(row, col))
+                            .collect(),
+                    );
+                    assembly.nonlinear.terminals.push(terminals.clone());
                 }
                 // Each element kind pairs with one geometry, by construction above.
                 _ => unreachable!("an element and its geometry disagree"),
@@ -835,5 +911,11 @@ fn check(element: &Element) -> Result<(), BuildError> {
         | Element::Ccvs { gain, .. }
         | Element::Cccs { gain, .. } => finite(*gain, "gain"),
         Element::Coupling { k, .. } => finite(*k, "coupling coefficient"),
+        Element::Nonlinear { terminals, .. } => {
+            if terminals.len() < 2 {
+                return Err(BuildError::NonlinearTerminals(name.to_owned()));
+            }
+            Ok(())
+        }
     }
 }

@@ -390,3 +390,57 @@ fn a_failing_listing_run_is_an_error_not_a_partial_count() {
     let text = err.to_string();
     assert!(text.contains("exited 3"), "{text}");
 }
+
+#[test]
+fn the_cli_reports_a_missing_deck_file_for_size() {
+    let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
+    let corpus = temp_dir("corpus-missing");
+    fs::write(
+        corpus.join("manifest.toml"),
+        r#"
+[schema]
+version = 1
+
+[policy]
+min_decks = 1
+min_pdks = 1
+min_ci_decks = 0
+
+[[pdk]]
+id = "generic"
+title = "No PDK"
+licence = "MIT"
+
+[[deck]]
+id = "gone"
+title = "gone"
+pdk = "generic"
+path = "decks/gone.spice"
+licence = "MIT"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+analyses = ["op"]
+devices = 2
+nodes = 1
+runtime = "short"
+"#,
+    )
+    .unwrap();
+    let home = temp_dir("home-missing");
+    let out = std::process::Command::new(bin)
+        .args(["size", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .arg("--home")
+        .arg(&home)
+        .args(["--ngspice", "/nonexistent/ngspice"])
+        .output()
+        .expect("the binary runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let path = corpus.join("decks/gone.spice");
+    assert!(
+        err.contains(&format!("deck gone: {} does not exist", path.display())),
+        "{err}"
+    );
+    assert!(err.contains("capsaicin-corpus fetch"), "{err}");
+    assert!(!home.join("run/gone").exists(), "{err}");
+}

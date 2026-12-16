@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub schema_version: u32,
     pub tool: Tool,
@@ -17,6 +17,9 @@ pub struct Report {
     pub fallback: Option<Fallback>,
     pub host: Host,
     pub run: Option<RunReport>,
+    /// What the process samples say about the run, when it was sampled.
+    #[serde(default)]
+    pub sampling: Option<SamplingReport>,
     pub phases: Option<PhasesReport>,
     pub phase_sum_s: Option<f64>,
     pub coverage: Option<f64>,
@@ -30,27 +33,54 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Checks {
     pub transient_end_predicted_s: f64,
     pub transient_end_observed_s: f64,
     pub difference_s: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SamplingReport {
+    /// The median time between two samples.
+    pub period_ms: Option<f64>,
+    /// The transient and AC jobs, from the arrival of the transient marker
+    /// to its predicted end: the one interval of a run whose boundaries are
+    /// known from outside the oracle. Its CPU time is what the process used
+    /// between the two bracketing samples, so `cpu_s` over `after_s -
+    /// before_s` is the on-CPU ratio, to within a sampling period on each
+    /// side.
+    pub transient: Option<IntervalReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IntervalReport {
+    pub start_s: f64,
+    pub end_s: f64,
+    pub before_s: f64,
+    pub after_s: f64,
+    pub cpu_s: f64,
+    pub cpu_clock: String,
+    pub samples: usize,
+    pub on_cpu_fraction: f64,
+    pub written_before_bytes: u64,
+    pub written_inside_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     pub version: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
     pub path: String,
     pub sha256: String,
     pub bytes: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OracleReport {
     pub path: String,
     pub version: String,
@@ -60,26 +90,26 @@ pub struct OracleReport {
     pub banner: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fallback {
     pub reason: String,
     pub first_run: FirstRun,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FirstRun {
     pub exit_code: Option<i32>,
     pub wall_s: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Host {
     pub cpu: Option<String>,
     pub logical_cpus: Option<u64>,
     pub kernel: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunReport {
     pub wall_s: f64,
     pub ngspice_elapsed_s: Option<f64>,
@@ -101,7 +131,7 @@ pub struct RunReport {
     pub samples: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PhasesReport {
     pub parse: f64,
     pub setup: f64,
@@ -116,7 +146,45 @@ pub struct PhasesReport {
     pub other: f64,
 }
 
-#[derive(Serialize)]
+impl PhasesReport {
+    /// The phases in the order the tables show them, with `output` only
+    /// when the run could separate it from `other`.
+    pub fn entries(&self) -> Vec<(&'static str, f64)> {
+        let mut entries: Vec<(&'static str, f64)> = vec![
+            ("parse", self.parse),
+            ("setup", self.setup),
+            ("load", self.load),
+            ("sync", self.sync),
+            ("reorder", self.reorder),
+            ("factor", self.factor),
+            ("solve", self.solve),
+            ("truncation", self.truncation),
+            ("analysis_other", self.analysis_other),
+        ];
+        if let Some(output) = self.output {
+            entries.push(("output", output));
+        }
+        entries.push(("other", self.other));
+        entries
+    }
+
+    /// The phases the oracle's own timers give directly, and the residuals.
+    pub const ALL: [&'static str; 11] = [
+        "parse",
+        "setup",
+        "load",
+        "sync",
+        "reorder",
+        "factor",
+        "solve",
+        "truncation",
+        "analysis_other",
+        "output",
+        "other",
+    ];
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Split {
     pub total_s: f64,
     pub transient_s: Option<f64>,
@@ -124,7 +192,7 @@ pub struct Split {
     pub dc_op_s: Option<f64>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParseSplit {
     pub total_s: f64,
     pub loading_s: f64,
@@ -132,7 +200,7 @@ pub struct ParseSplit {
     pub parsing_s_inside_prep: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisSplit {
     pub total_s: f64,
     pub pre_transient_s: f64,
@@ -140,7 +208,7 @@ pub struct AnalysisSplit {
     pub ac_s: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Breakdown {
     pub parse: ParseSplit,
     pub analysis: AnalysisSplit,
@@ -152,7 +220,7 @@ pub struct Breakdown {
     pub truncation: Split,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Counts {
     pub total_iterations: u64,
     pub transient_iterations: u64,
@@ -168,7 +236,7 @@ pub struct Counts {
     pub data_rows: Vec<u64>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Markers {
     pub circuit_s: Option<f64>,
     pub doing_analysis_s: Vec<f64>,
@@ -176,7 +244,7 @@ pub struct Markers {
     pub data_rows_s: Vec<f64>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogReport {
     pub error_lines: Vec<String>,
     pub warning_lines: usize,

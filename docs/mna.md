@@ -3,8 +3,11 @@
 **Status: assembled, not solved.** `capsaicin::mna` numbers a linear
 circuit's unknowns, fixes the sparsity pattern of its system matrix and
 writes every element's stamp into that matrix, for real and complex
-values. Nothing solves the system yet: that is the solver issue (#15), and
-the analyses that drive it are phase 2 of epic #12.
+values. A nonlinear instance adds its terminals to the pattern and no
+stamp; the Newton iteration computes its companion model
+([`newton.md`](newton.md)). Nothing solves the linear circuit as a deck
+describes it yet: that is the solver issue (#15), and the analyses that
+drive it are phase 2 of epic #12.
 
 This document is the reference for what the module does: the formulation
 and its sign conventions, the stamp table the tests are checked against,
@@ -79,6 +82,7 @@ the sensed branch. An entry whose row or column is the ground is dropped.
 | `H`, gain `g` | `A[p][i] += 1`, `A[m][i] -= 1` | `A[i][p] += 1`, `A[i][m] -= 1`, `A[i][s] -= g` | |
 | `F`, gain `g` | `A[p][s] += g`, `A[m][s] -= g` | | |
 | `K`, mutual impedance `Z_M` | | `A[i1][i2] -= Z_M`, `A[i2][i1] -= Z_M` | |
+| A nonlinear instance of `t` terminals, expanded at `v~` | `A[n_i][n_j] += g_ij` for every pair of its terminals `i`, `j` | | `b[n_i] += sum_j g_ij v~_j - I_i` for every terminal |
 
 Notes on the table:
 
@@ -96,6 +100,13 @@ Notes on the table:
 - **A capacitor at DC** keeps its slots in the pattern and leaves them at
   zero. The pattern does not change between the DC, the AC and the
   transient system of one circuit.
+- **A nonlinear instance** carries no value of its own: `Element::Nonlinear`
+  names its terminals, and assembly reserves every pair of them in the
+  pattern, so that whatever the device's companion model at an iteration
+  (the currents `I_i` into its terminals and the conductances
+  `g_ij = dI_i / dV_j` at the expansion point `v~`), its stamp has a slot.
+  An entry on the ground is dropped as for any element. The instance adds
+  no unknown.
 
 The tests in `capsaicin/tests/mna_hand_solved.rs` assemble circuits whose
 systems are written out by hand from this table and compare every entry,
@@ -164,6 +175,10 @@ values, so that they allocate nothing either.
   non-finite value, an empty node name, a controlled source sensing
   something that is not a voltage source, or a coupling naming something
   that is not an inductor is a `BuildError` before anything is numbered.
+- **A nonlinear instance reserves its terminals.** `Assembly::nonlinear`
+  holds, for each instance in circuit order, the unknown of every terminal
+  and the slot of every pair, with the ground as `NO_SLOT`
+  (`capsaicin/src/mna/tests.rs`).
 
 ## Not in this module
 
@@ -174,5 +189,8 @@ values, so that they allocate nothing either.
   compute and pass to the kernels.
 - **Source waveforms.** A transient waveform is not a parameter of the
   matrix; the transient analysis evaluates it into the source slots.
+- **The companion model of a nonlinear device.** The currents and
+  conductances at the expansion point, and the expansion point itself, are
+  the Newton iteration's ([`newton.md`](newton.md)).
 - **Aliases and multipliers.** Ground aliases, `m`, temperature and
   `tc` belong to the expander or to a later device model.

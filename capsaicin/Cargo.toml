@@ -1,6 +1,6 @@
 [package]
 name = "capsaicin"
-description = "A from-scratch circuit simulator in the SPICE problem class. Early: MNA assembly of linear circuits and a sparse LU solver; no analysis runs yet."
+description = "A from-scratch circuit simulator in the SPICE problem class. Early: MNA assembly, a sparse LU solver, and the Newton iteration of the DC operating point, driven by device blocks; no production device model yet."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

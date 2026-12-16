@@ -65,7 +65,6 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -90,9 +89,18 @@ name = "capsaicin-diff"
 version = "0.0.0"
 
 [[package]]
+name = "capsaicin-modelcard"
+version = "0.0.0"
+
+[[package]]
+name = "capsaicin-netlist"
+version = "0.0.0"
+
+[[package]]
 name = "capsaicin-profile"
 version = "0.0.0"
 dependencies = [
+ "capsaicin-corpus",
  "libc",
  "serde",
  "serde_json",

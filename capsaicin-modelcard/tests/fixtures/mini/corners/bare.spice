@@ -1,0 +1,2 @@
+* Broken corner: a .param with a bare word.
+.param l 1

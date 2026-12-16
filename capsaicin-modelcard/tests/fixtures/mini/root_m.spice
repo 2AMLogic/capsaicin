@@ -1,0 +1,11 @@
+* The gf180mcu-style corners: each section sets its parameters and pulls in
+* the devices.
+.lib typical
+.include "corners_m/typical.spice"
+.include "devices/pmos.lib"
+.endl typical
+
+.lib ff
+.include "corners_m/ff.spice"
+.include "devices/pmos.lib"
+.endl ff

@@ -10,8 +10,77 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-16
+
+- **PR #144**: feat: add the BSIM4 DC core, threshold voltage held to the oracle
+- **PR #165**: fix(netlist): refuse a one-word .lib inside the section being read
+- **Issue #163** (closed): capsaicin-netlist: a sectionless `.lib <file>` inside a library section silently closes the section; ngspice 47 refuses the card
+- **Issue #8** (closed): Epic: Reference profile and differential-test harness
+- **PR #162**: fix(netlist): refuse a .lib that names no section
+- **PR #159**: test: trim only space and tab in the workflow pin guard
+- **PR #156**: docs: review the roadmap against the measured profile
+- **PR #155**: fix(modelcard): follow ngspice on nested subcircuit multipliers
+- **PR #153**: fix(netlist): accept an .endl that names another section
+- **PR #152**: test: let the workflow guard accept a commit-pinned checkout
+- **PR #150**: fix: derive the netlist probe values from the pinned ngspice oracle
+- **PR #143**: fix(modelcard): accept an .endl that names another section
+- **PR #142**: fix(modelcard): report a draw bound as a subcircuit parameter
+- **PR #141**: feat: limit a FET's bulk junctions together in the Newton iteration
+- **PR #138**: docs(specs): Xyce features beyond the roadmap (spec route)
+- **PR #136**: docs(specs): Xyce linear solver strategy (spec route)
+- **PR #135**: docs(specs): Xyce transient integration (spec route)
+- **PR #125**: feat: Newton iteration with device limiting, gmin and source stepping
+- **Issue #158** (closed): check_pins trims Unicode white space, so a trailing nonbreaking space hides a drifted runner or checkout pin
+- **Issue #157** (closed): capsaicin-netlist reads a sectionless `.lib <file>` as a whole-file include; ngspice 47 contributes nothing from it
+- **Issue #151** (closed): notice-scan exempts no Licence line when a spec header has two, though code and docs say each
+- **Issue #148** (closed): capsaicin-netlist: a mismatched `.endl <name>` is still an error, unlike ngspice and capsaicin-modelcard
+- **Issue #147** (closed): Modelcard disagrees with ngspice on nested constant multipliers
+- **Issue #132** (closed): Spec: Xyce features beyond the current roadmap (harmonic balance, multi-time PDE, parallel partitioning)
+- **Issue #130** (closed): Spec: Xyce linear solver strategy (direct and iterative, reuse, ordering, large circuits)
+- **Issue #129** (closed): Spec: Xyce transient integration (variable-order BDF and trapezoid, error control, breakpoints)
+- **Issue #116** (closed): capsaicin-modelcard: a mismatched `.endl <name>` is an error, but ngspice accepts it
+- **Issue #111** (closed): [Epic #8] Phase 2: Roadmap review against the measured profile
+- **Issue #100** (closed): capsaicin-modelcard: `statistical` misses a draw bound as a subcircuit parameter
+- **Issue #90** (closed): netlist.yml's oracle job checks the probe values against an apt ngspice, not the pinned tools/oracle build
+- **Issue #88** (closed): Decide whether the workflow pin guard should accept (or require) a commit-SHA pin for actions/checkout, which it currently rejects
+
 ### 2026-12-15
 
+- **PR #119**: feat: measure the oracle over the deck corpus and publish the profile
+- **PR #118**: refactor(corpus): drop the duplicate deck_file resolver
+- **PR #117**: chore: drop unused sha2 dependency from capsaicin-bench
+- **PR #78**: feat: add capsaicin-modelcard, the PDK model-card and library reader
+- **PR #51**: feat: add capsaicin-netlist netlist parser for the linear subset
+- **Issue #115** (closed): Dedupe deck_file path resolution in capsaicin-corpus
+- **Issue #113** (closed): Remove unused sha2 dependency from capsaicin-bench
+- **Issue #110** (closed): [Epic #8] Phase 2: Publish the corpus-wide ngspice profile in docs/profile.md
+- **Issue #18** (closed): [Epic #16] Model-card and library reader for sky130 and gf180mcu
+- **Issue #13** (closed): [Epic #12] Netlist parser for the linear subset
+- **PR #84**: feat: add the sweep benchmark protocol, reference runner and baseline
+- **PR #106**: docs: attribute the reference tables to the pinned ngspice oracle
+- **PR #109**: docs: sync README.md's document list and tool count with the tree
+- **PR #65**: feat: add counter-based Monte Carlo sampling and oracle protocol
+- **PR #107**: docs: link pdk-models.md from architecture.md's Related documents
+- **PR #101**: test(corpus): name test temp dirs from a counter, not the clock
+- **PR #99**: ci: take the device-oracle pdks commit from the oracle pin
+- **PR #79**: feat: add MNA circuit assembly with a fixed sparse pattern
+- **PR #46**: docs: survey SG13G2 and ASAP7 device models and Verilog-A features
+- **PR #96**: docs: make architecture.md's crate and document lists match the tree
+- **PR #93**: fix: add a merge_group trigger to the corpus workflow
+- **PR #50**: feat: add the single-device oracle harness and reference-table metric
+- **Issue #23** (closed): [Epic #20] Sweep benchmark protocol
+- **Issue #103** (closed): docs: models.md names pdks' bootstrap.sh as the build the reference tables came from, but the job runs the pinned wrapper
+- **Issue #98** (closed): docs: README.md's Documentation list and status paragraph have the same drift architecture.md just had
+- **Issue #22** (closed): [Epic #20] Monte Carlo semantics in open PDKs and reproducible sampling
+- **Issue #108** (closed): docs: architecture.md does not link pdk-models.md, so every_document_in_docs_is_a_related_document fails on main
+- **Issue #105** (closed): main is red: docs/pdk-models.md is not linked from architecture.md's Related documents
+- **Issue #97** (closed): test flake: capsaicin-corpus a_failing_listing_run_is_an_error_not_a_partial_count fails on cargo test (ubuntu-24.04)
+- **Issue #71** (closed): device-oracle CI pins a second pdks commit, which can drift from tools/oracle/ngspice.lock
+- **Issue #14** (closed): [Epic #12] Circuit representation and MNA assembly with a fixed pattern
+- **Issue #25** (closed): [Epic #24] Which models the open PDKs need, and in what form they ship
+- **Issue #95** (closed): docs: architecture.md 'What exists' and 'Planned' lists have drifted from the tree
+- **Issue #91** (closed): main is red: corpus.yml gates pull requests without a merge_group trigger
+- **Issue #19** (closed): [Epic #16] Single-device oracle harness
 - **PR #77**: test: pin oracle.yml's trigger and cancellation contract
 - **PR #74**: test: hold licence.yml to the same trigger as ci.yml
 - **PR #75**: fix: read a block-sequence matrix in the workflow pin guard

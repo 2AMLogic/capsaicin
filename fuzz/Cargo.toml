@@ -1,0 +1,39 @@
+[package]
+name = "capsaicin-netlist-fuzz"
+description = "libFuzzer targets for capsaicin-netlist; run with cargo-fuzz under nightly"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace root: the targets are excluded from the main workspace
+# and must build wherever the checkout lives.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+capsaicin-netlist = { path = "../capsaicin-netlist" }
+
+[[bin]]
+name = "lexer"
+path = "fuzz_targets/lexer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parser"
+path = "fuzz_targets/parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expression"
+path = "fuzz_targets/expression.rs"
+test = false
+doc = false
+bench = false

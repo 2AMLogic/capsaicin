@@ -1,0 +1,2 @@
+* Broken corner: a parameter that never gets a value.
+.param vth_shift = nope
