@@ -625,6 +625,8 @@ tolerance $10^{-12}$ by default.
 
 ## Considerations for capsaicin
 
+Xyce is studied here as a source of ideas, not as a target. capsaicin does not aim to reproduce Xyce: its reference and differential-test oracle stays ngspice, its goal stays a faster engine, and an idea below is adopted only where capsaicin's own measurements (the profile and benchmarks) justify it. Where a test against Xyce is mentioned, it is an optional experiment for judging whether an idea is worth having, never a parity requirement. Behaviour described in this spec is not a compatibility contract.
+
 capsaicin's documents already settle that the pattern is fixed, there is
 one symbolic phase per pattern, numeric refactoring happens per
 iteration, batched refactor and solve share a pattern, the pivot policy
