@@ -293,12 +293,12 @@ the increment implements; each line is held to the oracle by
 | Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0 only | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds` | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.4.5, 5.6.2): `rdsw`, `prwg`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s` |
-| Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp`: `id` and `gds` at `Vds = 3 V`, two lengths for CLM. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
+| Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
-| Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative. Rows with `alpha0` observe the currents only: `gds` of the saturated 3 V point is `7e-8 S` and differs by `7e-4` |
-| Deferred current features: active SCBE, DITS, a series resistance with a CLM term above `1e-4` of the current, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, p-channel current, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
-| Remaining comparison gaps in the supported equations: CLM slope in deep saturation and long-channel conditions, and high-precision `Vdsat` with non-default `wr` | 5.6, 5.7 | Outside the committed bias and geometry cases | — |
+| Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
+| Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, p-channel current, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
+| Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
@@ -374,23 +374,47 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `Vgs = 0.15 V`, `Vds = 0.05 V` the oracle's `ud = 1e14` against `ud = 0`
   gives `3.995e-4`, which this form meets to `4.6e-5`; `Vgsteff + Vth`
   would give `1.6e-3`.
-- **Channel-length modulation.** `Ids = Ids0 (1 + ln(1 + (Vds - Vdseff)
-  / VAsat) / Cclm)` with `Cclm = pclm litl / (Leff + Vdsat / Esat) (1 +
-  Rds Ids0 / Vdseff)`, as the manual's (5.8.1) prints and not the linear
-  `(Vds - Vdseff) / VACLM` of (5.7.4). `PVAG` enters through `P = 1 +
-  PVAG Vgsteff / (Esat Leff)`, which multiplies `Cclm` and divides the
-  `VAsat` of the logarithm: `Ids = Ids0 (1 + ln(1 + P (Vds - Vdseff) /
-  VAsat) / (P Cclm))`. At `pclm = 0.5`, `vsat = 8e4 m/s`, `pvag = 3` and
-  `Vds = 3 V` and `0.5 V` this meets the oracle to `2e-4`, where
-  `pvag = 0` already did. In the finger-scaled form the series
-  resistance and `Cclm` see one finger: `Rds Ids0 / Vdseff` takes the
-  per-finger conductance. `FPROUT` does in the oracle, but this increment refuses a card that sets it. Without a series resistance `VAsat = Esat litl / (4 pclm)`,
-  fitted to `7e-7` over `Vds` from 1.3 V to 10 V for two gate voltages,
-  two lengths and two `pclm`. With a resistance the oracle's `VAsat` is
-  not identified. At `rdsw = 200`, `pclm = 0.5`, `Vds = 1.2 V` the
-  `1 / VAsat` interpolation is 0.4 % off in the current and 23 % in
-  `gds`, so a card with a series resistance and a CLM term above `1e-4`
-  of the current is refused; with `pclm = 1e-6` the resistance is held.
+- **Width at bias (1.3.2a).** In `synthetic_cards.sp` the 10 µm
+  control `m1` and the 0.1 µm device `m7` differ in width and `dwg`.
+  Their other current factors are width-independent, so the oracle's
+  `10 µm × Id(m7) / Id(m1)` measures the limited width directly.
+  Rerunning `m7` at `dwg = 2e-8, 4e-8, 6e-8, 3e-7` gives 52.000,
+  13.846, 11.351 and 10.154 nm for raw widths of 52, 4, −44 and
+  −620 nm. Below 20 nm these values follow `20 (40 − W) / (60 − 2W)`
+  with all widths in nm.
+- **Body-bias limit of the bulk charge factor (5.1.1).** At the
+  `m5` bias in `synthetic_cards.sp`, recover `Abulk` from the oracle's
+  `(Vgsteff + 2 vt) (1/Vdsat − 1/(Esat Leff))`. Divide by the
+  result at `keta = 0` to isolate the multiplier. The ordinary
+  reciprocal at `keta = 0.1` gives `Vbseff = −1.49929 V`. With
+  `t = keta Vbseff`, sweeping `keta = 0.5, 0.8, 2, 5` gives
+  3.99432, 17.49644, 19.54516 and 19.85067. The reciprocal
+  `1/(1 + t)` joins `(17 + 20t)/(0.8 + t)` at `t = −0.9`.
+- **Mobility denominator (5.2.4).** At the `m6` bias in
+  `synthetic_cards.sp`, changing only `ua` leaves the bulk charge
+  factor unchanged. Subtract the reciprocal saturation voltages at
+  `ua` and at zero. Multiplication by `2 vsat Leff` gives
+  `ueff − u0`. The measured denominator `u0/ueff` is 0.55, 0.15,
+  0.115385 and 0.102632 at `ua = −1e-9, −2e-9, −3e-9, −1e-8`.
+  Here `T = ua (Vgsteff + 2 Vth)/toxe` is −0.45, −0.9, −1.35
+  and −4.5. The denominator follows `1 + T` down to −0.8 and
+  `(0.6 + T)/(7 + 10T)` below it.
+- **Channel-length modulation (5.7.4–5.7.7, 5.8.1–5.8.4).** The
+  multiplier on the channel current is
+  `1 + ln(1 + Cclm (Vds − Vdseff)/VAsat)/Cclm`. The manual's
+  saturation Early voltage (5.8.4) reduces to `Esat Leff + Vdsat`
+  at zero resistance. For finite resistance use the same equation with
+  the resistance and bias-dependent width of one finger. In (5.7.5),
+  `Cclm = P (1 + Rds G) (Leff + Vdsat/Esat)/(pclm litl)`, where
+  `G` is the per-finger conductance including series resistance.
+  Using the intrinsic conductance here misses the oracle's `gds`
+  by 0.12% on `mpvag` in `output_conductance.sp`.
+  For `x = pvag Vgsteff/(Esat Leff)`, the gate factor `P` is
+  `1 + x` down to −0.9 and `(0.8 + x)/(17 + 20x)` below it.
+  The `mpvagn` probe exercises this continuation with DIBL enabled.
+  The same deck gives `gds = 3.31556e-7 S` at `rdsw = 200`,
+  `pclm = 1e-3` and 3 V, and four times that for four equal fingers.
+  The oracle rejects `pclm = 0` even with `paramchk = 0`.
 - **DIBL output conductance (5.7.9).** The length factor in
   `theta_rout` is `1 / (2 (cosh(drout Leff / lt0) - 1))` with the
   exponential floor. The characteristic length `lt0` uses the
@@ -416,7 +440,10 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   (1.3.9) is `W/NF + XW - 2 (dwj + wlc/L^wln + wwc/W^wwn +
   wwlc/(L^wln W^wwn))`, where the C-V reductions default to `wl`,
   `ww`, `wwl`, `dwc` to `wint` and `dwj` to the effective `dwc`; an
-  explicit zero is kept.
+  explicit zero is kept. At `W = 0.1 µm`, setting either `wint` or
+  `dwj` to 50 or 60 nm makes ngspice-47 reject the geometry. A zero
+  or negative effective channel length, channel width or junction width
+  returns `Unsupported` before the bias equations are evaluated.
 - **`Vdsat` with a series resistance (5.6.2).** For `a1 = 0` and
   `a2 = 1`, solve `A (V - Vb)(V - 2 Vb) + (v2 + Abulk Esat Leff)V
   - Esat Leff v2 = 0`, with `v2 = Vgsteff + 2 vt`, `Vb = v2 / Abulk`

@@ -254,6 +254,11 @@ impl Dc {
         if p.a1 != 0.0 || p.a2 != 1.0 {
             return Err(Unsupported("non-saturation coefficients (a1 or a2)"));
         }
+        if p.pclm <= 0.0 {
+            return Err(Unsupported(
+                "non-positive channel-length modulation coefficient (pclm)",
+            ));
+        }
         if p.fprout != 0.0 {
             return Err(Unsupported("the output-conductance routing term (fprout)"));
         }
@@ -278,7 +283,7 @@ impl Dc {
     /// quantities derived from the doping (2.2.7, 2.4.2). The drawn size is
     /// reduced by `lint` and `wint` with their length and width terms; `dlc`
     /// and `dwc` belong to the charge model.
-    fn size(&self, inst: &Instance) -> Sized {
+    fn size(&self, inst: &Instance) -> Result<Sized, Unsupported> {
         let p = &self.params;
         // The cards write dopings in cm⁻³; the equations are in metres.
         let ndep = p.ndep * 1.0e6;
@@ -292,8 +297,14 @@ impl Dc {
         let dl = p.lint + p.ll / l_lln + p.lw / w_lwn + p.lwl / (l_lln * w_lwn);
         let (l_wln, w_wwn) = (le.powf(p.wln), we.powf(p.wwn));
         let dwp = p.wint + p.wl / l_wln + p.ww / w_wwn + p.wwl / (l_wln * w_wwn);
-        let leff = (le - 2.0 * dl).max(1e-9);
-        let weffp = (we - 2.0 * dwp).max(1e-9);
+        let leff = le - 2.0 * dl;
+        if !leff.is_finite() || leff <= 0.0 {
+            return Err(Unsupported("invalid effective channel length"));
+        }
+        let weffp = we - 2.0 * dwp;
+        if !weffp.is_finite() || weffp <= 0.0 {
+            return Err(Unsupported("invalid effective channel width"));
+        }
         // (1.3.9): the diffusion width takes the C-V reductions, which
         // default to their DC counterparts.
         let wlc = if p.wlc_given { p.wlc } else { p.wl };
@@ -303,8 +314,10 @@ impl Dc {
         // explicit zero is kept.
         let dwc = if p.dwc_given { p.dwc } else { p.wint };
         let dwj = if p.dwj_given { p.dwj } else { dwc };
-        let weffcj =
-            inst.w / nf + p.xw - 2.0 * (dwj + wlc / l_wln + wwc / w_wwn + wwlc / (l_wln * w_wwn));
+        let weffcj = we - 2.0 * (dwj + wlc / l_wln + wwc / w_wwn + wwlc / (l_wln * w_wwn));
+        if !weffcj.is_finite() || weffcj <= 0.0 {
+            return Err(Unsupported("invalid effective junction width"));
+        }
 
         // (2.2.7), (2.4.2): the surface potential and the built-in voltage
         // are both nominal-temperature quantities.
@@ -322,7 +335,7 @@ impl Dc {
         } else {
             vth0 - phis - p.k1 * phis.sqrt()
         };
-        Sized {
+        Ok(Sized {
             leff,
             weffp,
             weffcj,
@@ -332,7 +345,7 @@ impl Dc {
             vbi,
             vth0,
             vfb,
-        }
+        })
     }
 
     /// The threshold voltage (2.5.5) of the instance at the terminal
@@ -344,7 +357,7 @@ impl Dc {
         self.check(inst)?;
         let polarity = self.sign();
         let (vds, _, vbs) = forward_biases(polarity * vds, polarity * vgs, polarity * vbs);
-        let sized = self.size(inst);
+        let sized = self.size(inst)?;
         let body = self.body(&sized, vbs);
         Ok(self.vth_n(&sized, &body, vds))
     }
@@ -440,7 +453,8 @@ impl Dc {
     /// added to the external drain current in forward operation.
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
-    /// `rdswmin = prwb = a1 = 0` and `a2 = 1`. Active SCBE and DITS
+    /// `rdswmin = prwb = a1 = 0`, `a2 = 1` and positive `pclm`. Effective
+    /// channel dimensions and junction width must be positive. Active SCBE and DITS
     /// return [`Unsupported`], as do other deferred features.
     pub fn evaluate(
         &self,
@@ -510,7 +524,7 @@ impl Dc {
     /// the substrate current of impact ionisation, both positive.
     fn core_n(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<Core, Unsupported> {
         let p = &self.params;
-        let s = self.size(inst);
+        let s = self.size(inst)?;
         let b = self.body(&s, vbs);
         let vt = self.vt();
         let ratio = self.temp_k / (p.tnom + KELVIN);
@@ -584,13 +598,8 @@ impl Dc {
             - p.k3b * s.phis * p.toxe / (s.weffp + p.w0);
         // The oracle scales the length term by `A0` and adds the width term
         // outside it; `docs/bsim4.md` records the probe.
-        let keta_term = p.keta * b.vbs_eff;
         // The oracle limits the reciprocal of `1 + keta Vbseff` below -0.9.
-        let keta_factor = if keta_term >= -0.9 {
-            1.0 / (1.0 + keta_term)
-        } else {
-            (17.0 + 20.0 * keta_term) / (0.8 + keta_term)
-        };
+        let keta_factor = 1.0 / limited_one_plus(p.keta * b.vbs_eff);
         let abulk = (1.0
             + f_doping * (p.a0 * r * (1.0 - p.ags * vgsteff * r * r) + p.b0 / (s.weffp + p.b1)))
             * keta_factor;
@@ -647,22 +656,21 @@ impl Dc {
 
         // (5.7.5) to (5.7.7): channel-length modulation.
         let litl = (EPS_SI * p.toxe * p.xj / epsox).sqrt();
-        let pvag_term = 1.0 + p.pvag * vgsteff / esatl;
-        let cclm = (s.leff + vdsat / esat) / (p.pclm * litl * (1.0 + rds * finger_conductance))
-            * pvag_term;
-        // The oracle's `VAsat` without a series resistance is
-        // `Esat · litl / (4 PCLM)`; with one, `1/VAsat` grows with it
-        // (`docs/bsim4.md`).
-        let vaclm = 1.0
-            / (4.0 * p.pclm / (esat * litl) + rds * weff * vsat * coxe / (8.0 * abulk * vbsat))
-            / pvag_term;
+        let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl);
+        let cclm = pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
+            / (p.pclm * litl);
+        // (5.8.4) for a1 = 0, a2 = 1. The Early voltage at saturation
+        // includes the drop across the series resistance of one finger.
+        let rds_vsat_coxw = rds * vsat * coxe * weff;
+        let vasat = (esatl + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
+            / (1.0 + rds_vsat_coxw * abulk);
 
         // (5.7.9), (5.7.10): DIBL output conductance.
         let theta_rout = p.pdiblc1 * short_channel_factor(p.drout * s.leff / s.lt0) + p.pdiblc2;
         let vadibl = if theta_rout > 0.0 {
             v2 / (theta_rout * body_scale(p.pdiblcb * b.vbs_eff))
                 * (1.0 - abulk * vdsat / (abulk * vdsat + v2))
-                * (1.0 + p.pvag * vgsteff / esatl)
+                * pvag_term
         } else {
             f64::INFINITY
         };
@@ -677,15 +685,7 @@ impl Dc {
         }
 
         // (5.8.1): the channel current with logarithmic CLM and linear DIBL.
-        let clm = (over / vaclm).ln_1p() / cclm;
-        if rds != 0.0 && clm > 1.0e-4 {
-            // The oracle's CLM factor with a series resistance is not held:
-            // at `rdsw = 200`, `pclm = 0.5`, `Vds = 1.2 V` the fit here is
-            // 0.4 % off in the current and 23 % in `gds`.
-            return Err(Unsupported(
-                "channel-length modulation with a series resistance (rdsw and pclm)",
-            ));
-        }
+        let clm = (cclm * over / vasat).ln_1p() / cclm;
         let ids = idso * (1.0 + clm) * (1.0 + over / vadibl);
         // (6.1.1): impact ionisation.
         let alpha = (p.alpha0 + p.alpha1 * s.leff) / s.leff;
@@ -719,6 +719,16 @@ fn forward_biases(vds: f64, vgs: f64, vbs: f64) -> (f64, f64, f64) {
         (-vds, vgs - vds, vbs - vds)
     } else {
         (vds, vgs, vbs)
+    }
+}
+
+/// Smooth positive continuation of `1 + t` for the KETA and PVAG factors.
+/// The value and slope match at `t = -0.9` (see the probes in `docs/bsim4.md`).
+fn limited_one_plus(t: f64) -> f64 {
+    if t >= -0.9 {
+        1.0 + t
+    } else {
+        (0.8 + t) / (17.0 + 20.0 * t)
     }
 }
 
@@ -959,7 +969,7 @@ mod tests {
         let a = dc.evaluate(&inst, 2.0, 1.5, 0.0).unwrap();
         let b = dc.evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
         assert!((a.id - 2.188742e-3).abs() / 2.188742e-3 < 2e-6, "{}", a.id);
-        // pclm = 1e-6: 0.1 mA/V of residual output conductance, gds > 0.
+        // With small positive pclm, the saturated channel still has a positive slope.
         assert!(b.id > a.id && a.gds > 0.0 && a.gds < 1e-6);
         assert!(a.gm > 1e-3, "{}", a.gm);
     }
@@ -1093,7 +1103,12 @@ mod tests {
             l: 1e-6,
             ..Instance::default()
         };
+        let parallel = Instance {
+            m: 2.0,
+            ..one.clone()
+        };
         let a = dc.evaluate(&one, 0.5, 1.5, 0.0).unwrap().id;
+        assert_eq!(dc.evaluate(&parallel, 0.5, 1.5, 0.0).unwrap().id, 2.0 * a);
         let b = dc.evaluate(&split, 0.5, 1.5, 0.0).unwrap().id;
         let c = dc.evaluate(&doubled, 0.5, 1.5, 0.0).unwrap().id;
         // nf shares the width: two fingers of 5 um each, not twice the width.
@@ -1119,6 +1134,11 @@ mod tests {
                 "prwb",
                 0.1,
                 "body dependence of source/drain resistance (prwb)",
+            ),
+            (
+                "pclm",
+                0.0,
+                "non-positive channel-length modulation coefficient (pclm)",
             ),
             ("pdits", 1.0, "the DITS output conductance (pdits)"),
             ("a1", 0.1, "non-saturation coefficients (a1 or a2)"),
@@ -1191,19 +1211,33 @@ mod tests {
             swing.evaluate(&inst, 0.5, 0.15, 0.0),
             Err(Unsupported("a subthreshold swing factor below 0.5"))
         );
-        // A series resistance with an active CLM; with `pclm` near zero, as
-        // in `current_terms.sp`, the same resistance is held.
-        let mut clm = intrinsic_card();
-        clm.params.set("rdsw", 200.0);
-        clm.params.set("pclm", 0.5);
-        assert_eq!(
-            clm.evaluate(&inst, 1.2, 1.5, 0.0),
-            Err(Unsupported(
-                "channel-length modulation with a series resistance (rdsw and pclm)"
-            ))
-        );
-        clm.params.set("pclm", 1e-6);
-        assert!(clm.evaluate(&inst, 1.2, 1.5, 0.0).is_ok());
+    }
+
+    #[test]
+    fn nonpositive_device_dimensions_are_refused_before_evaluating_the_bias() {
+        let inst = Instance {
+            w: 0.1e-6,
+            ..wide(1e-6)
+        };
+        for (name, dimension, reason) in [
+            ("lint", inst.l, "invalid effective channel length"),
+            ("wint", inst.w, "invalid effective channel width"),
+            ("dwc", inst.w, "invalid effective junction width"),
+            ("dwj", inst.w, "invalid effective junction width"),
+        ] {
+            for reduction in [0.5 * dimension, 0.6 * dimension] {
+                let mut dc = intrinsic_card();
+                dc.params.set("rdsw", 200.0);
+                dc.params.set("wr", 0.5);
+                dc.params.set(name, reduction);
+                assert_eq!(dc.vth(&inst, 0.5, 1.5, 0.0), Err(Unsupported(reason)));
+                assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.0), Err(Unsupported(reason)));
+                assert_eq!(
+                    dc.drain_current(&inst, 0.5, 1.5, 0.0),
+                    Err(Unsupported(reason))
+                );
+            }
+        }
     }
 
     #[test]
@@ -1240,11 +1274,13 @@ mod tests {
         assert_eq!((n.ndep, n.nsd), (1.7e17, 1e20));
         // `dwj` follows `dwc`, which follows `wint`, until it is written.
         let size = |extra: &[(&str, f64)]| {
-            card(extra).size(&Instance {
-                w: 0.5e-6,
-                l: 1e-6,
-                ..Instance::default()
-            })
+            card(extra)
+                .size(&Instance {
+                    w: 0.5e-6,
+                    l: 1e-6,
+                    ..Instance::default()
+                })
+                .unwrap()
         };
         let inherited = size(&[("wint", 7e-8)]).weffcj;
         assert_eq!(inherited, size(&[("wint", 7e-8), ("dwj", 7e-8)]).weffcj);
