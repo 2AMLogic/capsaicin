@@ -89,7 +89,8 @@ pub struct LoadStats {
     pub params: usize,
 }
 
-/// A definition the loader kept the first copy of.
+/// A definition the loader kept the first copy of, or a `.ends` or
+/// `.endl` whose name is not the one it closes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
     pub message: String,
@@ -672,21 +673,26 @@ impl Loader {
                     found |= Some(&*name) == section;
                     open.push(name.into_boxed_str());
                 }
-                Statement::EndLib(name, location) => match open.pop() {
-                    Some(closed) => {
-                        if let Some(given) = name {
-                            if given.to_ascii_lowercase() != *closed {
-                                return Err(Error::new(format!(
-                                    "`.endl {given}` closes section `{closed}`"
-                                ))
-                                .at(location.clone()));
+                Statement::EndLib(name, location) => {
+                    let is_read = in_section(&open, section);
+                    match open.pop() {
+                        Some(closed) => {
+                            if let Some(given) = name {
+                                if is_read && given.to_ascii_lowercase() != *closed {
+                                    self.warnings.push(Warning {
+                                        message: format!(
+                                            "`.endl {given}` closes section `{closed}`"
+                                        ),
+                                        location: location.clone(),
+                                    });
+                                }
                             }
                         }
+                        None => {
+                            return Err(Error::new("`.endl` without a `.lib`").at(location.clone()));
+                        }
                     }
-                    None => {
-                        return Err(Error::new("`.endl` without a `.lib`").at(location.clone()));
-                    }
-                },
+                }
                 Statement::End(_) => break,
                 _ => {
                     if !in_section(&open, section) {
@@ -1000,6 +1006,37 @@ m1 d g s b dev_p__model l = {l} w = {w}
             "statements inside a `.lib` section are not read by `.include`"
         );
         assert_eq!(lib.subckt_names().count(), 0);
+    }
+
+    #[test]
+    fn an_endl_closes_the_section_whatever_its_name() {
+        let dir = scratch("endl");
+        let root = write(
+            &dir,
+            "sections.spice",
+            ".lib a\n.param vsupply = 1\n.endl b\n.lib c\n.param vsupply = 2\n.endl c\n",
+        );
+        let a = Library::load_section(&root, "a").unwrap();
+        assert_eq!(a.global("vsupply"), Some(1.0), "read as far as the `.endl`");
+        assert_eq!(a.global_names().collect::<Vec<_>>(), ["vsupply"]);
+        let messages: Vec<&str> = a.warnings().iter().map(|w| w.message.as_str()).collect();
+        assert_eq!(messages, ["`.endl b` closes section `a`"]);
+        assert_eq!(
+            a.warnings()[0].location.to_string(),
+            format!("{}:3:1", canonical(&root).display())
+        );
+
+        let c = Library::load_section(&root, "c").unwrap();
+        assert_eq!(c.global("vsupply"), Some(2.0));
+        assert!(
+            c.warnings().is_empty(),
+            "the other section's `.endl` is not read: {:?}",
+            c.warnings()
+        );
+
+        let whole = Library::load(&root).unwrap();
+        assert!(whole.global("vsupply").is_none());
+        assert!(whole.warnings().is_empty(), "{:?}", whole.warnings());
     }
 
     #[test]

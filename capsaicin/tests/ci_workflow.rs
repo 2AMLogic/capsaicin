@@ -22,6 +22,13 @@
 //! contract is pinned here too: the workflow writes no commit of its own, and
 //! reads the pin after its checkout and before the PDK install is cached.
 //!
+//! The simulator a workflow runs is the pinned oracle, `tools/oracle/ngspice`:
+//! no workflow installs an ngspice or hands a job one that is not that
+//! wrapper. The netlist workflow re-derives the committed probe values under
+//! it, from the cache `oracle.yml` fills, so the values are checked against
+//! the build the pin names and the build is not paid again per pull request.
+//! That contract is pinned here too.
+//!
 //! The trigger and cancellation contracts name their workflows one at a time
 //! rather than walking `.github/workflows/`. A walk needs a table of expected
 //! values that reconciles the per-workflow exceptions: `licence.yml` cancels
@@ -44,10 +51,18 @@ const ORACLE_WORKFLOW: &str = ".github/workflows/oracle.yml";
 const DEVICE_ORACLE_WORKFLOW: &str = ".github/workflows/device-oracle.yml";
 const BENCH_WORKFLOW: &str = ".github/workflows/bench.yml";
 const BENCHMARKS_DOC: &str = "docs/benchmarks.md";
+const NETLIST_WORKFLOW: &str = ".github/workflows/netlist.yml";
 const WORKFLOWS: &str = ".github/workflows";
 /// The one file that names the pdks commit the oracle, and the device-oracle
 /// workflow's PDK install, are built from.
 const ORACLE_PIN: &str = "tools/oracle/ngspice.lock";
+/// The wrapper every workflow runs the oracle through.
+const ORACLE: &str = "tools/oracle/ngspice";
+/// Where `oracle.yml` caches the oracle build and the key it saves it under,
+/// which a workflow must share to reuse the build rather than repeat it.
+const ORACLE_CACHE_PATH: &str = "path: ~/.cache/capsaicin/oracle";
+const ORACLE_CACHE_KEY: &str = "key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}";
+const NETLIST_PROBES: &str = "cargo test -p capsaicin-netlist --test probes -- --ignored";
 const TOOLCHAIN: &str = "rust-toolchain.toml";
 const WORKSPACE: &str = "Cargo.toml";
 
@@ -349,6 +364,76 @@ fn check_pdks_pin(name: &str, contents: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a line installs a package with `apt`, in either spelling of the
+/// command.
+fn runs_apt(line: &str) -> bool {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .any(|word| word == "apt" || word == "apt-get")
+}
+
+/// Checks that a workflow installs no ngspice and hands no job an `NGSPICE`
+/// variable that is not the pinned wrapper, or names the first line that
+/// drifts.
+fn check_no_system_ngspice(name: &str, contents: &str) -> Result<(), String> {
+    for line in contents.lines().map(str::trim) {
+        if line.starts_with('#') {
+            continue;
+        }
+        let installs = runs_apt(line) && line.contains("ngspice");
+        let names_another =
+            (line.contains("NGSPICE:") || line.contains("NGSPICE=")) && !line.contains(ORACLE);
+        if installs || names_another {
+            let source = if installs {
+                format!("apt, not {ORACLE}")
+            } else {
+                format!("a name that is not {ORACLE}")
+            };
+            return Err(format!("{name} takes its ngspice from {source}: {line}"));
+        }
+    }
+    Ok(())
+}
+
+/// Checks that a workflow restores the oracle from the cache `oracle.yml`
+/// fills, provides the pinned oracle, and only then runs `command` under a
+/// `CAPSAICIN_NGSPICE` that names the wrapper, or names the first line that
+/// drifts.
+fn check_pinned_oracle_job(name: &str, contents: &str, command: &str) -> Result<(), String> {
+    let lines: Vec<&str> = contents.lines().collect();
+    let line = |texts: &[&str], drift: &str| {
+        first_line_with(&lines, texts).ok_or_else(|| format!("{name} {drift}"))
+    };
+    line(&[ORACLE_CACHE_PATH], "does not restore the oracle cache")?;
+    let key = line(&["key: oracle-"], "keys no oracle cache")?;
+    if lines[key].trim() != ORACLE_CACHE_KEY {
+        return Err(format!(
+            "{name} keys the oracle cache `{}`, so it shares no build with oracle.yml: `{ORACLE_CACHE_KEY}`",
+            lines[key].trim()
+        ));
+    }
+    let provide = line(&[ORACLE, "--version"], "does not provide the pinned oracle")?;
+    let run = line(&[command], "does not run `{command}`")?;
+    line(
+        &["CAPSAICIN_NGSPICE:", ORACLE],
+        "does not hand the command the pinned oracle",
+    )?;
+    if provide > run {
+        return Err(format!(
+            "{name} provides the pinned oracle on line {}, after the command runs on line {}",
+            provide + 1,
+            run + 1
+        ));
+    }
+    if key > provide {
+        return Err(format!(
+            "{name} restores the oracle cache on line {}, after the pinned oracle is provided on line {}",
+            key + 1,
+            provide + 1
+        ));
+    }
+    Ok(())
+}
+
 /// The same `matrix.os` over two images, as an inline list, a block sequence,
 /// and a block sequence indented level with its `os:` key, which YAML allows.
 fn matrix_forms(first: &str, last: &str) -> [String; 3] {
@@ -617,6 +702,148 @@ fn a_pdks_commit_handed_over_after_the_cache_fails() {
         check_pdks_pin(DEVICE_ORACLE_WORKFLOW, &late),
         Err(format!(
             "{DEVICE_ORACLE_WORKFLOW} hands the pdks commit to the job on line 16, after the PDK install is cached on line 9"
+        ))
+    );
+}
+
+/// The oracle restored from the cache `oracle.yml` fills.
+const CACHE_RESTORE: &str = concat!(
+    "      - name: Restore the cached oracle\n",
+    "        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9\n",
+    "        with:\n",
+    "          path: ~/.cache/capsaicin/oracle\n",
+    "          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}",
+);
+
+/// The pinned oracle, built on a cache miss and checked against the pin.
+const PROVIDE_ORACLE: &str = concat!(
+    "      - name: Provide the pinned oracle\n",
+    "        run: tools/oracle/ngspice --version",
+);
+
+/// The probe values re-derived under the pinned oracle.
+const PROBE_VALUES: &str = concat!(
+    "      - name: Re-derive the expected values and compare\n",
+    "        run: cargo test -p capsaicin-netlist --test probes -- --ignored\n",
+    "        env:\n",
+    "          CAPSAICIN_NGSPICE: ${{ github.workspace }}/tools/oracle/ngspice",
+);
+
+#[test]
+fn no_workflow_runs_an_ngspice_that_is_not_the_pinned_oracle() {
+    let Some(workflows) = workflows() else {
+        return;
+    };
+    for (name, contents) in &workflows {
+        if let Err(drift) = check_no_system_ngspice(name, contents) {
+            panic!("{drift}");
+        }
+    }
+}
+
+#[test]
+fn netlist_probe_values_are_rederived_under_the_pinned_oracle() {
+    let Some(workflow) = repo_file(NETLIST_WORKFLOW) else {
+        return;
+    };
+    if let Err(drift) = check_pinned_oracle_job(NETLIST_WORKFLOW, &workflow, NETLIST_PROBES) {
+        panic!("{drift}");
+    }
+}
+
+#[test]
+fn a_job_on_the_pinned_oracle_passes() {
+    let workflow = workflow_with_steps(&[CHECKOUT, CACHE_RESTORE, PROVIDE_ORACLE, PROBE_VALUES]);
+    assert_eq!(
+        check_pinned_oracle_job(NETLIST_WORKFLOW, &workflow, NETLIST_PROBES),
+        Ok(())
+    );
+    assert_eq!(check_no_system_ngspice(NETLIST_WORKFLOW, &workflow), Ok(()));
+}
+
+#[test]
+fn an_ngspice_installed_with_apt_fails() {
+    let install = concat!(
+        "      - name: Install ngspice\n",
+        "        run: sudo apt-get update && sudo apt-get install -y ngspice",
+    );
+    assert_eq!(
+        check_no_system_ngspice(
+            NETLIST_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, install]),
+        ),
+        Err(format!(
+            "{NETLIST_WORKFLOW} takes its ngspice from apt, not {ORACLE}: run: sudo apt-get update && sudo apt-get install -y ngspice"
+        ))
+    );
+}
+
+#[test]
+fn an_ngspice_handed_over_by_name_fails() {
+    let bare = concat!(
+        "      - name: Re-derive the expected values and compare\n",
+        "        run: cargo test -p capsaicin-netlist --test probes -- --ignored\n",
+        "        env:\n",
+        "          CAPSAICIN_NGSPICE: ngspice",
+    );
+    let workflow = workflow_with_steps(&[CHECKOUT, CACHE_RESTORE, PROVIDE_ORACLE, bare]);
+    assert_eq!(
+        check_no_system_ngspice(NETLIST_WORKFLOW, &workflow),
+        Err(format!(
+            "{NETLIST_WORKFLOW} takes its ngspice from a name that is not {ORACLE}: CAPSAICIN_NGSPICE: ngspice"
+        ))
+    );
+    assert_eq!(
+        check_pinned_oracle_job(NETLIST_WORKFLOW, &workflow, NETLIST_PROBES),
+        Err(format!(
+            "{NETLIST_WORKFLOW} does not hand the command the pinned oracle"
+        ))
+    );
+}
+
+#[test]
+fn an_oracle_cache_of_its_own_fails() {
+    const OWN_KEY: &str = "key: oracle-${{ runner.os }}-${{ runner.arch }}-netlist";
+    let own = CACHE_RESTORE.replace(
+        "key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}",
+        OWN_KEY,
+    );
+    assert_eq!(
+        check_pinned_oracle_job(
+            NETLIST_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, &own, PROVIDE_ORACLE, PROBE_VALUES]),
+            NETLIST_PROBES,
+        ),
+        Err(format!(
+            "{NETLIST_WORKFLOW} keys the oracle cache `{OWN_KEY}`, so it shares no build with oracle.yml: `{ORACLE_CACHE_KEY}`"
+        ))
+    );
+}
+
+#[test]
+fn an_oracle_cache_restored_after_it_was_provided_fails() {
+    assert_eq!(
+        check_pinned_oracle_job(
+            NETLIST_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, PROVIDE_ORACLE, CACHE_RESTORE, PROBE_VALUES]),
+            NETLIST_PROBES,
+        ),
+        Err(format!(
+            "{NETLIST_WORKFLOW} restores the oracle cache on line 12, after the pinned oracle is provided on line 7"
+        ))
+    );
+}
+
+#[test]
+fn probe_values_rederived_before_the_oracle_was_provided_fail() {
+    assert_eq!(
+        check_pinned_oracle_job(
+            NETLIST_WORKFLOW,
+            &workflow_with_steps(&[CHECKOUT, CACHE_RESTORE, PROBE_VALUES, PROVIDE_ORACLE]),
+            NETLIST_PROBES,
+        ),
+        Err(format!(
+            "{NETLIST_WORKFLOW} provides the pinned oracle on line 16, after the command runs on line 12"
         ))
     );
 }
