@@ -248,6 +248,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "impact_ionisation.sp",
         "operating_temperature.sp",
         "operating_temperature_high.sp",
+        "synthetic_cards.sp",
     ] {
         assert!(decks
             .iter()

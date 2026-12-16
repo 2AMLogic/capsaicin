@@ -62,11 +62,15 @@ macro_rules! parameters {
             pub wlc_given: bool,
             pub wwc_given: bool,
             pub wwlc_given: bool,
+            /// Whether the card wrote `dwc` or `dwj`: `dwc` defaults to
+            /// `wint` and `dwj` to the effective `dwc`.
+            pub dwc_given: bool,
+            pub dwj_given: bool,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false }
+                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false }
             }
         }
 
@@ -116,6 +120,8 @@ macro_rules! parameters {
                     "wlc" => self.wlc_given = true,
                     "wwc" => self.wwc_given = true,
                     "wwlc" => self.wwlc_given = true,
+                    "dwc" => self.dwc_given = true,
+                    "dwj" => self.dwj_given = true,
                     _ => {}
                 }
                 let lower = name.to_ascii_lowercase();
@@ -127,10 +133,21 @@ macro_rules! parameters {
                     "at_" | "lambda_" => return false,
                     _ => lower,
                 };
-                match lower.as_str() {
+                let known = match lower.as_str() {
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
+                };
+                // The card boundary: dopings written in m⁻³ and a mobility
+                // written in cm²/(V s) are taken to cm⁻³ and m²/(V s), as the
+                // oracle does (above 1e20 cm⁻³ for `ndep`, 1e23 for `nsd`,
+                // and above 1 for `u0`).
+                match lower.as_str() {
+                    "ndep" if self.ndep > 1.0e20 => self.ndep *= 1.0e-6,
+                    "nsd" if self.nsd > 1.0e23 => self.nsd *= 1.0e-6,
+                    "u0" if self.u0 > 1.0 => self.u0 *= 1.0e-4,
+                    _ => {}
                 }
+                known
             }
         }
     };

@@ -296,7 +296,8 @@ the increment implements; each line is held to the oracle by
 | Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp`: `id` and `gds` at `Vds = 3 V`, two lengths for CLM. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
-| Deferred current features: active SCBE, DITS, `rdswmin`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, p-channel current, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
+| Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative. Rows with `alpha0` observe the currents only: `gds` of the saturated 3 V point is `7e-8 S` and differs by `7e-4` |
+| Deferred current features: active SCBE, DITS, a series resistance with a CLM term above `1e-4` of the current, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, `prwb`, `prt`, `fprout`, non-default `a1` or `a2`, `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, p-channel current, and nonzero `mobmod` or `rdsmod` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
 | Remaining comparison gaps in the supported equations: CLM slope in deep saturation and long-channel conditions, and high-precision `Vdsat` with non-default `wr` | 5.6, 5.7 | Outside the committed bias and geometry cases | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
@@ -376,11 +377,20 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
 - **Channel-length modulation.** `Ids = Ids0 (1 + ln(1 + (Vds - Vdseff)
   / VAsat) / Cclm)` with `Cclm = pclm litl / (Leff + Vdsat / Esat) (1 +
   Rds Ids0 / Vdseff)`, as the manual's (5.8.1) prints and not the linear
-  `(Vds - Vdseff) / VACLM` of (5.7.4); `PVAG` does not enter
-  `Cclm`. `FPROUT` does in the oracle, but this increment refuses a card that sets it. Without a series resistance `VAsat = Esat litl / (4 pclm)`,
+  `(Vds - Vdseff) / VACLM` of (5.7.4). `PVAG` enters through `P = 1 +
+  PVAG Vgsteff / (Esat Leff)`, which multiplies `Cclm` and divides the
+  `VAsat` of the logarithm: `Ids = Ids0 (1 + ln(1 + P (Vds - Vdseff) /
+  VAsat) / (P Cclm))`. At `pclm = 0.5`, `vsat = 8e4 m/s`, `pvag = 3` and
+  `Vds = 3 V` and `0.5 V` this meets the oracle to `2e-4`, where
+  `pvag = 0` already did. In the finger-scaled form the series
+  resistance and `Cclm` see one finger: `Rds Ids0 / Vdseff` takes the
+  per-finger conductance. `FPROUT` does in the oracle, but this increment refuses a card that sets it. Without a series resistance `VAsat = Esat litl / (4 pclm)`,
   fitted to `7e-7` over `Vds` from 1.3 V to 10 V for two gate voltages,
   two lengths and two `pclm`. With a resistance the oracle's `VAsat` is
-  not identified: the code interpolates `1 / VAsat` linearly in `Rds`.
+  not identified. At `rdsw = 200`, `pclm = 0.5`, `Vds = 1.2 V` the
+  `1 / VAsat` interpolation is 0.4 % off in the current and 23 % in
+  `gds`, so a card with a series resistance and a CLM term above `1e-4`
+  of the current is refused; with `pclm = 1e-6` the resistance is held.
 - **DIBL output conductance (5.7.9).** The length factor in
   `theta_rout` is `1 / (2 (cosh(drout Leff / lt0) - 1))` with the
   exponential floor. The characteristic length `lt0` uses the
@@ -398,10 +408,15 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   source.
 - **The series resistance (5.3.1).** With `rdswmin = prwb = prt = 0`,
   `Rds = rdsw / ((1e6 Weffcj)^wr (1 + prwg
-  vgsteff))` with the measured scale `1 / 0.9975132`. `Weffcj`
+  vgsteff))` is floored smoothly at zero: with `t = 1 / (1 + prwg
+  vgsteff)`, `Rds = rdsw / (1e6 Weffcj)^wr · (t + sqrt(t² + 0.01)) / 2`.
+  At `prwg = 0` the factor is `1.002494 = 1 / 0.9975132`, the scale the
+  first probes measured; it also leaves a small positive resistance for
+  `prwg = -1`, where `1 + prwg vgsteff` is negative. `Weffcj`
   (1.3.9) is `W/NF + XW - 2 (dwj + wlc/L^wln + wwc/W^wwn +
   wwlc/(L^wln W^wwn))`, where the C-V reductions default to `wl`,
-  `ww`, `wwl`.
+  `ww`, `wwl`, `dwc` to `wint` and `dwj` to the effective `dwc`; an
+  explicit zero is kept.
 - **`Vdsat` with a series resistance (5.6.2).** For `a1 = 0` and
   `a2 = 1`, solve `A (V - Vb)(V - 2 Vb) + (v2 + Abulk Esat Leff)V
   - Esat Leff v2 = 0`, with `v2 = Vgsteff + 2 vt`, `Vb = v2 / Abulk`
@@ -710,10 +725,9 @@ parameters the cards use can reach.
    p-channel card is not evaluated with its voltages negated and
    `vth0` as given. How a p-channel device is biased for the oracle is
    not settled; the p-channel current is refused until it is.
-6. **The resistance scale `1 / 0.9975132`.** Independent of temperature,
-   width, length, `toxe`, `toxp`, `vsat`, `u0` and `vgs` in the probes;
-   proportional to `epsrox`. Whether it belongs to `Rds` or to `Cox` is
-   open.
+6. **The resistance scale `1 / 0.9975132`.** Resolved by the review of
+   #177: it is the smooth floor of the gate factor at `prwg = 0`, `(1 +
+   sqrt(1.01)) / 2`, and belongs to `Rds` (5.3.1).
 7. **Version-dependent fixes.** The oracle picks its code by the `version` on
    the card, so a later bug fix changes the result for a card that names an
    earlier release, as the zero-area diode shows. The seven 4.6.x cards have

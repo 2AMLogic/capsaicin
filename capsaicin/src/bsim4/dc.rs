@@ -32,11 +32,6 @@ pub const KELVIN: f64 = 273.15;
 /// from `Vdsat` at two temperatures (see `docs/bsim4.md`).
 pub const THERMAL_VOLTAGE_PER_KELVIN: f64 = 8.617087e-5;
 
-/// The factor the oracle multiplies the series resistance of (5.3.1) by
-/// (`1/0.9975132`), seen identically in the drain current and in the
-/// saturation voltage; `docs/bsim4.md` records the probes.
-const ORACLE_RDS_SCALE: f64 = 1.0 / 0.9975132;
-
 /// A feature of the card or the instance that the DC core is not yet held
 /// to the oracle for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,6 +257,9 @@ impl Dc {
         if p.fprout != 0.0 {
             return Err(Unsupported("the output-conductance routing term (fprout)"));
         }
+        if p.tvoff != 0.0 {
+            return Err(Unsupported("the temperature coefficient of voff (tvoff)"));
+        }
         if p.prt != 0.0 {
             return Err(Unsupported(
                 "the temperature coefficient of the series resistance (prt)",
@@ -301,8 +299,12 @@ impl Dc {
         let wlc = if p.wlc_given { p.wlc } else { p.wl };
         let wwc = if p.wwc_given { p.wwc } else { p.ww };
         let wwlc = if p.wwlc_given { p.wwlc } else { p.wwl };
+        // `dwc` defaults to `wint` and `dwj` to the effective `dwc`; an
+        // explicit zero is kept.
+        let dwc = if p.dwc_given { p.dwc } else { p.wint };
+        let dwj = if p.dwj_given { p.dwj } else { dwc };
         let weffcj =
-            inst.w / nf + p.xw - 2.0 * (p.dwj + wlc / l_wln + wwc / w_wwn + wwlc / (l_wln * w_wwn));
+            inst.w / nf + p.xw - 2.0 * (dwj + wlc / l_wln + wwc / w_wwn + wwlc / (l_wln * w_wwn));
 
         // (2.2.7), (2.4.2): the surface potential and the built-in voltage
         // are both nominal-temperature quantities.
@@ -534,6 +536,11 @@ impl Dc {
             * short_channel_factor(p.dvt1 * s.leff / swing_length);
         let cdep = (EPS_SI * Q * ndep / (2.0 * phis_m_vbs)).sqrt();
         let n = 1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe;
+        if n < 0.5 {
+            // The oracle limits the swing factor below this; the limit is
+            // not held to it yet.
+            return Err(Unsupported("a subthreshold swing factor below 0.5"));
+        }
         let voff = p.voff + p.tvoff * (ratio - 1.0) + p.voffl / s.leff;
 
         // (3.1.6a), (3.1.6b): the effective gate overdrive.
@@ -564,6 +571,12 @@ impl Dc {
 
         // (1.3.2a): the width of one finger at this bias.
         let weff = s.weffp - 2.0 * (p.dwg * vgsteff + p.dwb * (phis_m_vbs.sqrt() - s.sqrt_phis));
+        // The oracle keeps the width positive below 20 nm.
+        let weff = if weff < 2.0e-8 {
+            2.0e-8 * (4.0e-8 - weff) / (6.0e-8 - 2.0 * weff)
+        } else {
+            weff
+        };
 
         // (5.1.1), (5.1.2): the bulk charge factor, as the oracle forms it.
         let r = s.leff / (s.leff + 2.0 * (p.xj * b.xdep).sqrt());
@@ -571,17 +584,29 @@ impl Dc {
             - p.k3b * s.phis * p.toxe / (s.weffp + p.w0);
         // The oracle scales the length term by `A0` and adds the width term
         // outside it; `docs/bsim4.md` records the probe.
+        let keta_term = p.keta * b.vbs_eff;
+        // The oracle limits the reciprocal of `1 + keta Vbseff` below -0.9.
+        let keta_factor = if keta_term >= -0.9 {
+            1.0 / (1.0 + keta_term)
+        } else {
+            (17.0 + 20.0 * keta_term) / (0.8 + keta_term)
+        };
         let abulk = (1.0
             + f_doping * (p.a0 * r * (1.0 - p.ags * vgsteff * r * r) + p.b0 / (s.weffp + p.b1)))
-            / (1.0 + p.keta * b.vbs_eff);
+            * keta_factor;
 
         // (5.2.4), (5.2.7): the mobility.
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
-        let ueff = s_temp_u0(p, ratio) * (1.0 - p.up * (-s.leff / p.lp).exp())
-            / (1.0
-                + (uat + uct * b.vbs_eff) * field_arg
-                + ubt * field_arg * field_arg
-                + udt * (vth * p.toxe / (vgsteff + 2.0 * vth)).powi(2));
+        let degradation = (uat + uct * b.vbs_eff) * field_arg
+            + ubt * field_arg * field_arg
+            + udt * (vth * p.toxe / (vgsteff + 2.0 * vth)).powi(2);
+        // The oracle limits the denominator below `1 + T = 0.2`.
+        let denominator = if degradation >= -0.8 {
+            1.0 + degradation
+        } else {
+            (0.6 + degradation) / (7.0 + 10.0 * degradation)
+        };
+        let ueff = s_temp_u0(p, ratio) * (1.0 - p.up * (-s.leff / p.lp).exp()) / denominator;
         let esat = 2.0 * vsat / ueff;
         let esatl = esat * s.leff;
 
@@ -589,7 +614,12 @@ impl Dc {
         let rds = if p.rdsw == 0.0 {
             0.0
         } else {
-            p.rdsw / (1.0e6 * s.weffcj).powf(p.wr) / (1.0 + p.prwg * vgsteff) * ORACLE_RDS_SCALE
+            // (5.3.1): the gate-dependent factor is floored smoothly at
+            // zero, so a negative `1 + prwg Vgsteff` leaves a small positive
+            // resistance; at `prwg = 0` it is 1.002494.
+            let t = 1.0 / (1.0 + p.prwg * vgsteff);
+            let smoothed = 0.5 * (t + (t * t + 0.01).sqrt());
+            p.rdsw / (1.0e6 * s.weffcj).powf(p.wr) * smoothed
         };
 
         // (5.6.1), (5.6.2a): with a1 = 0 and a2 = 1, the resistance
@@ -611,17 +641,21 @@ impl Dc {
         let qch0 = coxeff * vgsteff;
         let gch =
             weff / s.leff * ueff * qch0 * (1.0 - vdseff / (2.0 * vbsat)) / (1.0 + vdseff / esatl);
-        let linear_conductance = inst.nf.max(1.0) * gch / (1.0 + rds * gch);
-        let idso = linear_conductance * vdseff;
+        // The series resistance and the CLM factor see one finger.
+        let finger_conductance = gch / (1.0 + rds * gch);
+        let idso = inst.nf.max(1.0) * finger_conductance * vdseff;
 
         // (5.7.5) to (5.7.7): channel-length modulation.
         let litl = (EPS_SI * p.toxe * p.xj / epsox).sqrt();
-        let cclm = (s.leff + vdsat / esat) / (p.pclm * litl * (1.0 + rds * linear_conductance));
+        let pvag_term = 1.0 + p.pvag * vgsteff / esatl;
+        let cclm = (s.leff + vdsat / esat) / (p.pclm * litl * (1.0 + rds * finger_conductance))
+            * pvag_term;
         // The oracle's `VAsat` without a series resistance is
         // `Esat · litl / (4 PCLM)`; with one, `1/VAsat` grows with it
         // (`docs/bsim4.md`).
-        let vaclm =
-            1.0 / (4.0 * p.pclm / (esat * litl) + rds * weff * vsat * coxe / (8.0 * abulk * vbsat));
+        let vaclm = 1.0
+            / (4.0 * p.pclm / (esat * litl) + rds * weff * vsat * coxe / (8.0 * abulk * vbsat))
+            / pvag_term;
 
         // (5.7.9), (5.7.10): DIBL output conductance.
         let theta_rout = p.pdiblc1 * short_channel_factor(p.drout * s.leff / s.lt0) + p.pdiblc2;
@@ -643,10 +677,21 @@ impl Dc {
         }
 
         // (5.8.1): the channel current with logarithmic CLM and linear DIBL.
-        let ids = idso * (1.0 + (over / vaclm).ln_1p() / cclm) * (1.0 + over / vadibl);
+        let clm = (over / vaclm).ln_1p() / cclm;
+        if rds != 0.0 && clm > 1.0e-4 {
+            // The oracle's CLM factor with a series resistance is not held:
+            // at `rdsw = 200`, `pclm = 0.5`, `Vds = 1.2 V` the fit here is
+            // 0.4 % off in the current and 23 % in `gds`.
+            return Err(Unsupported(
+                "channel-length modulation with a series resistance (rdsw and pclm)",
+            ));
+        }
+        let ids = idso * (1.0 + clm) * (1.0 + over / vadibl);
         // (6.1.1): impact ionisation.
         let alpha = (p.alpha0 + p.alpha1 * s.leff) / s.leff;
-        let isub = if alpha != 0.0 && over > 0.0 {
+        // The oracle gives no substrate current for a non-positive `alpha`
+        // or `beta0`, including the omitted `beta0`.
+        let isub = if alpha > 0.0 && p.beta0 > 0.0 && over > 0.0 {
             ids * alpha * over * (-p.beta0 / over).exp()
         } else {
             0.0
@@ -1127,5 +1172,83 @@ mod tests {
             a,
             intrinsic_card().evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id
         );
+    }
+
+    /// The rows of the review of #177 whose oracle value is not held: each
+    /// is a refusal naming the feature, never a number.
+    #[test]
+    fn accepted_cards_with_unheld_oracle_values_are_refused() {
+        let inst = wide(1e-6);
+        let mut tvoff = intrinsic_card();
+        tvoff.params.set("tvoff", 1e-3);
+        assert_eq!(
+            tvoff.evaluate(&inst, 0.5, 0.15, 0.0),
+            Err(Unsupported("the temperature coefficient of voff (tvoff)"))
+        );
+        let mut swing = intrinsic_card();
+        swing.params.set("nfactor", -8.0);
+        assert_eq!(
+            swing.evaluate(&inst, 0.5, 0.15, 0.0),
+            Err(Unsupported("a subthreshold swing factor below 0.5"))
+        );
+        // A series resistance with an active CLM; with `pclm` near zero, as
+        // in `current_terms.sp`, the same resistance is held.
+        let mut clm = intrinsic_card();
+        clm.params.set("rdsw", 200.0);
+        clm.params.set("pclm", 0.5);
+        assert_eq!(
+            clm.evaluate(&inst, 1.2, 1.5, 0.0),
+            Err(Unsupported(
+                "channel-length modulation with a series resistance (rdsw and pclm)"
+            ))
+        );
+        clm.params.set("pclm", 1e-6);
+        assert!(clm.evaluate(&inst, 1.2, 1.5, 0.0).is_ok());
+    }
+
+    #[test]
+    fn limits_keep_the_current_finite() {
+        let inst = wide(1e-6);
+        for (parameter, value, vbs) in [("keta", 0.8, -1.5), ("ua", -3e-9, 0.0)] {
+            let mut dc = intrinsic_card();
+            dc.params.set(parameter, value);
+            let op = dc.evaluate(&inst, 0.5, 1.5, vbs).unwrap();
+            assert!(op.id.is_finite() && op.id > 0.0 && op.vdsat.is_finite());
+        }
+        // A width below 20 nm at bias stays positive.
+        let mut dc = intrinsic_card();
+        dc.params.set("dwg", 6e-8);
+        let narrow = Instance {
+            w: 0.1e-6,
+            l: 1e-6,
+            ..Instance::default()
+        };
+        assert!(dc.evaluate(&narrow, 0.5, 1.5, 0.0).unwrap().id > 0.0);
+    }
+
+    #[test]
+    fn card_units_and_diffusion_defaults_follow_the_oracle() {
+        // A doping in m^-3 and a mobility in cm^2/(V s) are converted.
+        let inst = wide(1e-6);
+        let control = intrinsic_card().evaluate(&inst, 0.5, 1.5, 0.0).unwrap().id;
+        let mut c = intrinsic_card();
+        c.params.set("u0", 400.0);
+        assert_eq!(c.evaluate(&inst, 0.5, 1.5, 0.0).unwrap().id, control);
+        let mut n = Params::with_polarity(Polarity::Nmos);
+        n.set("ndep", 1.7e23);
+        n.set("nsd", 1e26);
+        assert_eq!((n.ndep, n.nsd), (1.7e17, 1e20));
+        // `dwj` follows `dwc`, which follows `wint`, until it is written.
+        let size = |extra: &[(&str, f64)]| {
+            card(extra).size(&Instance {
+                w: 0.5e-6,
+                l: 1e-6,
+                ..Instance::default()
+            })
+        };
+        let inherited = size(&[("wint", 7e-8)]).weffcj;
+        assert_eq!(inherited, size(&[("wint", 7e-8), ("dwj", 7e-8)]).weffcj);
+        assert_ne!(inherited, size(&[("wint", 7e-8), ("dwj", 0.0)]).weffcj);
+        assert_eq!(size(&[("dwc", 7e-8)]).weffcj, size(&[("dwj", 7e-8)]).weffcj);
     }
 }
