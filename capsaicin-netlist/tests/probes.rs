@@ -90,8 +90,11 @@ fn dc_at(flat: &[FlatElement], node: &str) -> Option<f64> {
     })
 }
 
+/// Relative to the larger value, with a floor far below the smallest scale
+/// factor (the atto suffix is 1e-18), so a value off by orders of magnitude
+/// near zero, such as `0` or `1e-15` for `1e-18`, is not accepted.
 fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0)
+    (a - b).abs() <= 1e-12 * a.abs().max(b.abs()) + 1e-30
 }
 
 #[test]

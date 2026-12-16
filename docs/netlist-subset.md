@@ -120,8 +120,10 @@ and `ternary_fcn(c, a, b)` is `a` when `c` is not zero and `b` otherwise.
 Extensions, which ngspice's `.param` evaluator does not define (it answers
 `Undefined parameter`, measured in the default mode and under
 `ngbehavior=hsa`): `atan2(y, x)`, `hypot(x, y)`, `inv(x)`, `pwrs(x, y)`,
-which keeps the sign of its base, `stp(x)`, `uramp(x)`, and
-`limit(x, lo, hi)`, which clamps.
+which keeps the sign of its base, `stp(x)` and `uramp(x)`.
+Three-argument `limit(x, lo, hi)` clamps here; ngspice accepts that form
+too but treats it as a statistical draw (`limit(5, 0, 3)` printed 8 and 2
+on two runs), so it is a divergence, not an undefined parameter.
 
 Statistical functions `agauss(nom, rvar, sigma)`, `aunif(nom, avar)`,
 `gauss(rvar)`, `gauss(nom, rvar, sigma)`, `unif(rvar)`, `unif(nom, rvar)`
@@ -222,10 +224,13 @@ where the oracle is inconsistent.
   errors here: only the documented argument counts are.
 * A bare value on an element line is read by another scanner in ngspice:
   `1mil` is 25.4e-6 there, and 1e-3 here as in ngspice's `.param`
-  evaluator; `1k3` and `1da` are 1e3 and 1e-18 there and errors here. In a
+  evaluator; `1k3` and `1da` are 1e3 and 1e-18 there. Here a bare `1k3` is
+  an error and a bare `1da` is 1, where ngspice prints 1e-18. In a
   `.param` expression ngspice refuses `1k3` too.
-* `!-1` is an error in ngspice and `!(-1)`, 0, here; `2^- -1` is 0.5 there
-  and an error here.
+* `!-1` is an error in ngspice and `!(-1)`, 0, here. After `^` a run of
+  minus signs is one negation in both (`2^- -1`, `2^--1` and `2^- - -1`
+  are all 0.5, probe deck `unary.sp`); `sgn` of a not-a-number is -1 in
+  both.
 * A `;`-comment line between a statement and its `+` continuation ends
   the statement in ngspice; here it is transparent, like a `$` line.
 * Nested braces `{2*{3+1}}` are a syntax error in ngspice and group here.

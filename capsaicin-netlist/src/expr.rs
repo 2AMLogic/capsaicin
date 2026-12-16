@@ -436,13 +436,16 @@ enum Eval {
 /// one form per count.
 struct Builtin(&'static str, usize, Eval);
 
+/// ngspice-47 prints -1 for `sgn(0/0)` and `sgn(sqrt(-1))`: only an exact
+/// zero gives 0, and anything that is neither positive nor zero (not-a-number
+/// included) gives -1.
 fn sign(x: f64) -> f64 {
     if x > 0.0 {
         1.0
-    } else if x < 0.0 {
-        -1.0
-    } else {
+    } else if x == 0.0 {
         0.0
+    } else {
+        -1.0
     }
 }
 
@@ -903,6 +906,11 @@ impl ExprParser {
             if prefix.is_some() || matches!(self.peek(), ETok::Op(BinaryOp::Add)) {
                 self.pos += 1;
             }
+            // ngspice-47 reads a run of minus signs after `^` as one negation:
+            // `2^- -1`, `2^--1` and `2^- - -1` are all 0.5.
+            if prefix == Some(UnaryOp::Neg) {
+                while self.eat(&ETok::Op(BinaryOp::Sub)) {}
+            }
             let exponent = self.primary(offset)?;
             let exponent = match prefix {
                 Some(op) => Expr {
@@ -1189,6 +1197,10 @@ mod tests {
             ("2^3^2", 64.0),
             ("2^2^3", 64.0),
             ("2^-2^2", 0.0625),
+            // ngspice-47 reads a run of minus signs after `^` as one negation.
+            ("2^- -1", 0.5),
+            ("2^--1", 0.5),
+            ("2^- - -1", 0.5),
             ("4^-2", 0.0625),
             ("(-2)^2", 4.0),
             ("-2**2", -4.0),
@@ -1333,6 +1345,13 @@ mod tests {
             let got = eval(text);
             assert!(close(got, value), "{text}: {got} vs {value}");
         }
+    }
+
+    /// ngspice-47 prints -1 for `sgn` of a not-a-number, not 0.
+    #[test]
+    fn sgn_of_not_a_number_is_minus_one() {
+        assert_eq!(eval("sgn(0/0)"), -1.0);
+        assert_eq!(eval("sgn(sqrt(-1))"), -1.0);
     }
 
     /// Every argument count a builtin takes, and no other.
