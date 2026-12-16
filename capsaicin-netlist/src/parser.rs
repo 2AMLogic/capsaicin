@@ -35,6 +35,17 @@ pub trait FileResolver {
     fn exists(&self, path: &Path) -> bool {
         self.read(path).is_ok()
     }
+
+    /// Converts an include candidate to the path used by this resolver.
+    /// Virtual trees use lexical keys and filesystem lookups keep the components.
+    fn include_path(&self, path: PathBuf) -> PathBuf {
+        normalize_path(&path)
+    }
+
+    /// The identity of a file already read, for cycle detection.
+    fn file_identity(&self, path: &Path) -> PathBuf {
+        normalize_path(path)
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -47,6 +58,14 @@ impl FileResolver for FsResolver {
 
     fn exists(&self, path: &Path) -> bool {
         path.is_file()
+    }
+
+    fn include_path(&self, path: PathBuf) -> PathBuf {
+        path
+    }
+
+    fn file_identity(&self, path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
 }
 
@@ -61,9 +80,8 @@ impl MemResolver {
         Self::default()
     }
 
-    /// Adds (or replaces) a file. `path` is normalized the same way the
-    /// parser normalizes include targets, so `lib/x.sp` and `./lib/x.sp`
-    /// are the same key.
+    /// Adds (or replaces) a file under its normalized include path, so
+    /// `lib/x.sp` and `./lib/x.sp` are the same key.
     pub fn add(&mut self, path: impl AsRef<Path>, content: impl Into<Vec<u8>>) -> &mut Self {
         self.files
             .insert(normalize_path(path.as_ref()), content.into());
@@ -105,8 +123,7 @@ impl Default for ParseOptions {
     }
 }
 
-/// Lexically resolves `.` and `..` components without touching the file
-/// system, so the same rules apply to every [`FileResolver`].
+/// Lexically resolves `.` and `..` components for virtual paths.
 pub fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -124,12 +141,10 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
-/// The directory a file sits in: its parent, or the working directory for
-/// a bare file name.
+/// The file's parent path. An empty path joins targets relative to the
+/// working directory.
 fn directory_of(file: &Path) -> &Path {
-    file.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
+    file.parent().unwrap_or_else(|| Path::new(""))
 }
 
 /// Where a relative include target is looked up, as ngspice 47 was
@@ -137,16 +152,13 @@ fn directory_of(file: &Path) -> &Path {
 /// libraries").
 ///
 /// The working directory is tried first and then the directories of the
-/// files read so far, the deck's own first, in the order each was first
-/// read; the first candidate that is there is the one read. Which
-/// candidate is there, and reading it, are the caller's to decide: a file
-/// that is there but cannot be read is an error for that path, not a
-/// reason to read another copy. Where no candidate is there,
-/// [`beside`](Self::beside) names the copy to report.
+/// files the caller has entered, in the order they were entered. The
+/// caller reads the first existing candidate and reports any read error
+/// for that path. Where no candidate exists, [`beside`](Self::beside)
+/// names the copy to report.
 ///
-/// `capsaicin-modelcard` loads a library with no deck around it and
-/// searches by the same rule: there the first entry point takes the
-/// deck's place.
+/// The deck parser enters its deck first. The modelcard loader enters
+/// its first library entry point first.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct IncludeSearch {
     /// The directory of every file read so far, in the order each was
@@ -162,19 +174,23 @@ impl IncludeSearch {
     /// Notes that `file` has been read. The first file read from a
     /// directory puts it there, and it stays for the rest of the deck.
     pub fn enter(&mut self, file: &Path) {
-        let dir = normalize_path(directory_of(file));
+        let dir = directory_of(file);
+        if dir == Path::new("") || dir == Path::new(".") {
+            return;
+        }
+        let dir = dir.to_path_buf();
         if !self.dirs.contains(&dir) {
             self.dirs.push(dir);
         }
     }
 
     /// Where a relative `target` is looked up, in order: the working
-    /// directory, then each directory entered. A path is listed once,
-    /// whichever of them it was reached through.
+    /// directory, then each directory entered. The path keeps its
+    /// components for the resolver to traverse.
     pub fn candidates(&self, target: &str) -> Vec<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
-        for dir in std::iter::once(Path::new(".")).chain(self.dirs.iter().map(PathBuf::as_path)) {
-            let candidate = normalize_path(&dir.join(target));
+        for dir in std::iter::once(Path::new("")).chain(self.dirs.iter().map(PathBuf::as_path)) {
+            let candidate = dir.join(target);
             if !candidates.contains(&candidate) {
                 candidates.push(candidate);
             }
@@ -184,7 +200,7 @@ impl IncludeSearch {
 
     /// Where a relative `target` sits beside `file`.
     pub fn beside(file: &Path, target: &str) -> PathBuf {
-        normalize_path(&directory_of(file).join(target))
+        directory_of(file).join(target)
     }
 }
 
@@ -199,7 +215,7 @@ pub struct Parser {
     options: ParseOptions,
     deck: Deck,
     frames: Vec<SubcktDef>,
-    include_stack: Vec<PathBuf>,
+    include_stack: Vec<(PathBuf, PathBuf)>,
     /// Where a relative include is looked up.
     search: IncludeSearch,
     total_bytes: usize,
@@ -265,7 +281,8 @@ impl Parser {
             )
         })?;
         let file = self.load_text(&display, text, Span::new(0, 0, 0))?;
-        self.include_stack.push(normalize_path(path));
+        self.include_stack
+            .push((path.to_path_buf(), self.resolver.file_identity(path)));
         self.parse_top(file)
     }
 
@@ -481,11 +498,12 @@ impl Parser {
             ));
         }
         let (path, bytes) = self.locate(target, span)?;
-        if self.include_stack.contains(&path) {
+        let identity = self.resolver.file_identity(&path);
+        if self.include_stack.iter().any(|(_, id)| id == &identity) {
             let mut chain: Vec<String> = self
                 .include_stack
                 .iter()
-                .map(|p| p.display().to_string())
+                .map(|(p, _)| p.display().to_string())
                 .collect();
             chain.push(path.display().to_string());
             return Err(self.err(
@@ -505,7 +523,7 @@ impl Parser {
         })?;
         let file = self.load_text(&display, text, span)?;
         self.search.enter(&path);
-        self.include_stack.push(path);
+        self.include_stack.push((path, identity));
         let result = self.parse_source(file, false, section, span);
         self.include_stack.pop();
         result
@@ -519,8 +537,12 @@ impl Parser {
             .search
             .candidates(target)
             .into_iter()
+            .map(|candidate| self.resolver.include_path(candidate))
             .find(|candidate| self.resolver.exists(candidate))
-            .unwrap_or_else(|| IncludeSearch::beside(carrying, target));
+            .unwrap_or_else(|| {
+                self.resolver
+                    .include_path(IncludeSearch::beside(carrying, target))
+            });
         let bytes = self
             .resolver
             .read(&path)
@@ -1577,9 +1599,15 @@ mod tests {
             "each directory once, in the order it was first read"
         );
         assert_eq!(
-            search.candidates("./lib/../more.sp"),
-            search.candidates("more.sp"),
-            "candidates are normalized, so the same path is not listed twice"
+            search.candidates("../more.sp"),
+            [
+                "../more.sp",
+                "top/../more.sp",
+                "top/lib/../more.sp",
+                "top/lib/sub/../more.sp",
+            ]
+            .map(Path::new),
+            "parent components are kept for filesystem lookup"
         );
         assert_eq!(
             search.candidates("/abs/more.sp"),

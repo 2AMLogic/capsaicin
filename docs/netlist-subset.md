@@ -194,9 +194,10 @@ and a directory kept the place of its first read; a copy beside the deck
 with mode 000 was an error although the copy in `lib/` was readable; and
 a deck-side candidate whose parent is a regular file, or that sits in a
 directory that cannot be searched, was passed over for the one in `lib/`.
-The search itself is [`IncludeSearch`](../capsaicin-netlist/src/parser.rs);
-the model-library reader, [`capsaicin-modelcard`](modelcard.md), looks up
-the references inside a library by it too.
+[`IncludeSearch`](../capsaicin-netlist/src/parser.rs) forms the candidate
+paths. The filesystem resolver traverses their components as written.
+[`capsaicin-modelcard`](modelcard.md) uses the same candidate order and
+describes when it adds directories while reading library sections.
 
 `.lib file section` reads only the lines between `.lib section` and the
 next `.endl`; a missing section is `error[lib_section_not_found]`. A

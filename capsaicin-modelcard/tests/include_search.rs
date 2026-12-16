@@ -84,6 +84,13 @@ fn the_working_directory_is_looked_in_first() {
             Some(9.0),
             "and one in the working directory first"
         );
+        let parent = write(&dir, "lib/parent.spice", ".include \"../more.sp\"\n");
+        write(&dir, "more.sp", ".param v=7\n");
+        assert_eq!(
+            Library::load(parent).unwrap().global("v"),
+            Some(7.0),
+            "a leading parent component changes the working-directory candidate"
+        );
     });
     std::env::set_current_dir(&home).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
