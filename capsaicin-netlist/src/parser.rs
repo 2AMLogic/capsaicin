@@ -290,7 +290,8 @@ impl Parser {
     /// With `section`, only the lines between `.lib section` and `.endl`
     /// are parsed; everything else in the file is skipped. `request` is the
     /// span of the `.lib` card that asked for the section, where a missing
-    /// section is reported.
+    /// section is reported. A `.lib` card that names a file but no section
+    /// is an error at that card: nothing is read from the file.
     fn parse_source(
         &mut self,
         file: FileId,
@@ -335,6 +336,15 @@ impl Parser {
                             including = one == section.unwrap();
                             found_section |= including;
                         }
+                        [file] => {
+                            return Err(self.err(
+                                ErrorKind::UnexpectedToken,
+                                head.span,
+                                format!(
+                                    ".lib {file} names no section: use .lib file section, or .include file to read a whole file"
+                                ),
+                            ))
+                        }
                         _ if including => self.include(&args, head.span)?,
                         _ => {}
                     }
@@ -355,6 +365,8 @@ impl Parser {
         Ok(())
     }
 
+    /// Reads the file an `.include` card names, or the section of it a
+    /// `.lib file section` card names.
     fn include(&mut self, args: &[String], span: Span) -> Result<()> {
         let (target, section) = match args {
             [file] => (file, None),
@@ -363,7 +375,7 @@ impl Parser {
                 return Err(self.err(
                     ErrorKind::UnexpectedToken,
                     span,
-                    ".lib and .include need a file name and an optional section",
+                    ".include needs a file name; .lib needs a file name and a section name",
                 ))
             }
         };
