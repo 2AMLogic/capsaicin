@@ -779,3 +779,55 @@ fn a_failure_names_the_paths_and_why_they_stopped() {
         "the current of nonlinear instance 1 is not finite"
     );
 }
+
+#[test]
+fn a_linear_circuit_solves_without_a_block() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 5.0)
+        .resistor("r1", "in", "a", 1e3)
+        .resistor("r2", "a", "0", 1e3);
+    let assembly = circuit.assemble().unwrap();
+    let mut op = OperatingPoint::new(&assembly, &Options::default());
+    let converged = op.solve().unwrap();
+    assert_eq!(converged.path, Path::Direct);
+    assert_eq!(converged.iterations, 2);
+    near(op.node_voltage("a").unwrap(), 2.5, 1e-15, "v(a)");
+    near(op.branch_current("v1").unwrap(), -2.5e-3, 1e-18, "i(v1)");
+}
+
+#[test]
+fn the_linear_elements_keep_their_dc_stamps_beside_a_block() {
+    // A diode fed through a resistor and an inductor, which is a short at
+    // DC, with a capacitor across it, which is open at DC; and a
+    // voltage-controlled current source drawing 1e-3 v(a) out of a node
+    // held up through 2 kOhm, so v(c) = 5 - 2 v(a).
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 5.0)
+        .resistor("r1", "in", "b", 1e3)
+        .inductor("l1", "b", "a", 1e-3)
+        .capacitor("c1", "a", "0", 1e-6)
+        .resistor("r3", "in", "c", 2e3)
+        .vccs("g1", "c", "0", "a", "0", 1e-3)
+        .nonlinear("d1", ["a", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = diode(1e-14, 1.0, true);
+    let mut op = OperatingPoint::new(&assembly, &exact());
+    place(&mut op, &assembly, "d1", &block);
+    op.solve().unwrap();
+
+    let a = diode_voltage(1e-14, 1.0, 5.0, 1e3);
+    let through = (5.0 - a) / 1e3;
+    near(op.node_voltage("a").unwrap(), a, 1e-12, "v(a)");
+    near(op.node_voltage("c").unwrap(), 5.0 - 2.0 * a, 1e-12, "v(c)");
+    near(op.branch_current("l1").unwrap(), through, 1e-15, "i(l1)");
+    // The source supplies the diode branch and the controlled source.
+    near(
+        op.branch_current("v1").unwrap(),
+        -(through + 1e-3 * a),
+        1e-15,
+        "i(v1)",
+    );
+    assert_eq!(op.branch_current("c1"), None);
+}
