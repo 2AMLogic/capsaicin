@@ -4,16 +4,17 @@
 //! threshold voltage of chapter 2, the gate overdrive and channel charge
 //! of chapter 3, the bulk charge factor, mobility, series resistance,
 //! `Vdsat`, `Vdseff` and drain current of chapter 5, the output
-//! conductance of 5.7, the substrate current of chapter 6 and the
-//! temperature mapping of chapter 12 (`tempmod` 0), with `gm`, `gds` and
-//! `gmb` as differences of the current. `capsaicin/tests/
+//! conductance of 5.7, the substrate current of chapter 6, the
+//! temperature mapping of chapter 12 (`tempmod` 0) and the stress effect
+//! of chapter 13, with `gm`, `gds` and `gmb` as differences of the
+//! current. `capsaicin/tests/
 //! bsim4_oracle.rs` holds each to the oracle on the decks of
 //! `capsaicin/tests/bsim4_decks/`; `docs/bsim4.md` records what is covered
 //! and where the oracle differs from the page. Features that the oracle
 //! decks do not yet reach return [`Unsupported`], as does a degenerate
 //! card value the oracle refuses or cannot solve, naming the parameter.
-//! Charge, the stress effect and the remaining output-conductance terms
-//! follow under #120 and #121.
+//! Charge and the remaining output-conductance terms follow under #120
+//! and #121.
 //!
 //! The reference is the BSIM4.5.0 manual (BSIM Group, UC Berkeley, 2005,
 //! `docs/sources.md`, row "BSIM4.5.0 manual"). The Berkeley reference code
