@@ -292,13 +292,14 @@ the increment implements; each line is held to the oracle by
 | Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
 | Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0 only | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases |
 | The non-saturation coefficient (5.6.2): `a2` at `a1 = 0` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2` |
-| `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
+| `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device, and `m8`, the control of the degenerate cards (below) with `xj = 1e-9` and `pclm = 0.5`; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.4.5, 5.6.2): `rdsw`, `prwg`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s` |
 | Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
 | Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, nonzero `mobmod` or `rdsmod`, and the geometry terms of `ud`, `ud1`, `prt` and `tvoff` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
+| Degenerate card values: an effective `xj`, `toxp`, `toxe`, `epsrox`, `vsat` or `u0` outside the positive finite range, the last two after the temperature mapping; `ndep` and `nsd` likewise | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` that names the parameter; `Dc::vth` refuses `toxe`, `epsrox`, `ndep` and `nsd`, which enter the threshold, and keeps the threshold for the other four | The `aborted/` decks (below): one degenerate value on the `base` card of `current_terms.sp`, each with the diagnostic ngspice-47 printed as it aborted the operating point. Unit tests check the error and its parameter name on every row |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below) | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C |
@@ -316,7 +317,9 @@ are taken with a 10 µV step and, where that disagrees
 with a 10 nV step beyond the roundoff of the current (the pole of
 `1 + prwg Vgsteff` and the source/drain swap at zero drain bias, held by
 `derivative_branches.sp`), with the 10 nV step; a stencil that still
-straddles a jump returns `Unsupported`. A negative `rdsw` is refused.
+straddles a jump returns `Unsupported`. A negative `rdsw` is refused, and
+so is a card whose `xj`, `toxp`, `toxe`, `epsrox`, `vsat` or `u0` leaves the
+range of positive finite values (below).
 
 **Sign convention.** `id` is the channel current into the external drain
 terminal: positive in the forward operation of an n-channel card, with
@@ -621,6 +624,53 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `nmos` card with `vfb = -0.9`, while `vfb = 0.9`, `0` and `-0.3` on
   either card all print `1.486404e-3 A`, the current at the clamp of
   `vth0 - vfb - Φs` at zero (`m30` to `m32`).
+- **Degenerate card values (2026-12-16, review of #177).** The `base` card
+  with `pclm = 0.5` and `paramchk = 0`, one 10 µm × 1 µm device at
+  (2, 1.5, 0) V and 27 °C, one parameter replaced at a time and each
+  variant in its own operating-point deck, because one such card aborts
+  the operating point of the whole circuit. The committed decks are
+  `tests/bsim4_decks/aborted/`: each names the parameter in a `* refuse:`
+  comment and carries the diagnostic the oracle printed in a `.abort`
+  file (`aborted/update_abort.sh`).
+
+  | Override | ngspice-47 | `Dc::evaluate`, `Dc::drain_current` |
+  |---|---|---|
+  | `xj = 0` | `Fatal: Xj = 0 is not positive.`; operating point aborted | `Unsupported` naming `xj` |
+  | `toxp = 0` | `Fatal: Toxp = 0 is not positive.`; aborted | `Unsupported` naming `toxp` |
+  | `xj = -1e-7` | `Fatal: Xj = -1e-07 is not positive.`; aborted | `Unsupported` naming `xj` |
+  | `toxe = 0` | `Fatal: Toxe = 0 is not positive.`; aborted | `Unsupported` naming `toxe` |
+  | `vsat = 0` | `Fatal: Vsat at current temperature = 0 is not positive.`; aborted | `Unsupported` naming `vsat` |
+  | `u0 = 0` | `Fatal: u0 at current temperature = 0 is not positive.`; aborted | `Unsupported` naming `u0` |
+  | `ndep = 0` | `Fatal: Ndep = 0 is not positive.`; aborted | `Unsupported` naming `ndep` |
+  | `nsd = 0` | card accepted; `Error: The operating point could not be simulated successfully.` | `Unsupported` naming `nsd` |
+  | `epsrox = 0` | card accepted; the operating point could not be simulated | `Unsupported` naming `epsrox` |
+  | `xj = 1e-9` | `id = 2.143753e-3 A`, `gm = 3.518292e-3 S`, `gds = 1.924325e-6 S`, `gmbs = 3.628968e-4 S` | `id = 2.1437545e-3 A` from both entry points; finite conductances |
+
+  `paramchk = 0` does not switch the oracle's parameter check off: seven
+  rows are fatal there, after which it prints zeros for the device, and it
+  accepts two whose operating point then fails to converge, printing
+  `-nan`. Neither is a solved operating point. Before the check was added,
+  the two current entry points returned `Ok(NaN)`, conductances included,
+  for `xj = 0` and `toxp = 0`; `Unsupported` naming a saturation voltage
+  without a positive root for `xj = -1e-7`, `toxe = 0`, `vsat = 0` and
+  `u0 = 0`; and the doping errors and a non-finite threshold voltage for
+  the last three. The positive control is `m8` of `current_terms.sp`,
+  held at `2e-4` with the current and conductance floors of the other
+  decks.
+
+  The oracle checks the values after the geometry scaling and the
+  temperature mapping, and so does the core. With `vsat = 1e5` and
+  `at = 4e5` at 127 °C it prints `Fatal: Vsat at current temperature =
+  -33266.7 is not positive.` (`vsat_at.sp`); with `lu0 = -0.08`, which
+  scales `u0` to `-0.04` at `L = 1 µm`, `Fatal: u0 at current temperature
+  = -0.04 is not positive.` (`u0_scaled.sp`); and with `toxp` omitted and
+  `dtox = 5e-9`, `Fatal: Toxp = -1e-09 is not positive.`
+  (`toxp_dtox.sp`), so the thickness checked is the effective one. Each is
+  refused by name at both current entry points. `Dc::vth` refuses `toxe`,
+  `epsrox`, `ndep` and `nsd` with the same message, since they enter the
+  threshold; `xj`, `toxp`, `vsat` and `u0` do not, and it returns the
+  control's threshold for them, as it does for the deferred current
+  features.
 
 ### The pinned gf180mcu `nfet_06v0` card (ngspice-47, 2026-12-16)
 

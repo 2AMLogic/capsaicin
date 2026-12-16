@@ -34,12 +34,20 @@
 //! card for the instance; the MOSFET inside the wrapper is the oracle's
 //! `m.x1.m0`. Without the variable the deck is skipped, as CI has no PDK
 //! installed; its `.expected` file is still checked for shape.
+//!
+//! The decks of `bsim4_decks/aborted/` are cards the oracle cannot solve:
+//! the `base` card of `current_terms.sp` with one degenerate value, each in
+//! its own deck because one such card aborts the operating point of the
+//! whole circuit. The `.abort` file beside each holds the diagnostic the
+//! oracle printed (`aborted/update_abort.sh`), not the values it printed
+//! after the abort; the test requires both DC current entry points to
+//! refuse the card by the parameter the deck names.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use capsaicin::bsim4::{Dc, Instance, Params, Polarity};
+use capsaicin::bsim4::{Dc, Instance, Params, Polarity, Unsupported};
 use capsaicin_modelcard::{Instance as Call, Library, LibraryBuilder};
 
 fn decks_dir() -> PathBuf {
@@ -584,6 +592,118 @@ fn operating_point_parameters_match_the_oracle() {
                 other => panic!("{deck_name}: {other} is not compared yet"),
             };
             check(&deck_name, &instance, &parameter, got, want, floor, rtol);
+        }
+    }
+}
+
+/// The decks of `bsim4_decks/aborted/`, sorted: the `base` card of
+/// `current_terms.sp` with `pclm = 0.5`, `paramchk = 0` and one degenerate
+/// value, on one device at one bias.
+fn aborted_decks() -> Vec<PathBuf> {
+    let mut decks: Vec<PathBuf> = fs::read_dir(decks_dir().join("aborted"))
+        .expect("tests/bsim4_decks/aborted exists")
+        .map(|e| e.expect("directory entry").path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sp"))
+        .collect();
+    decks.sort();
+    decks
+}
+
+/// The oracle aborts the operating point of each degenerate card, and both
+/// DC current entry points refuse the card by the parameter of the deck's
+/// `* refuse:` comment. Where the oracle's parameter check is fatal, it
+/// names the same parameter; otherwise the oracle accepts the card and
+/// fails to solve its operating point.
+#[test]
+fn degenerate_cards_the_oracle_aborts_on_are_refused() {
+    let decks = aborted_decks();
+    for name in [
+        "xj_0.sp",
+        "xj_negative.sp",
+        "toxp_0.sp",
+        "toxp_dtox.sp",
+        "toxe_0.sp",
+        "vsat_0.sp",
+        "vsat_at.sp",
+        "u0_0.sp",
+        "u0_scaled.sp",
+        "ndep_0.sp",
+        "nsd_0.sp",
+        "epsrox_0.sp",
+    ] {
+        assert!(
+            decks
+                .iter()
+                .any(|d| d.file_name().is_some_and(|n| n == name)),
+            "{name}"
+        );
+    }
+    for deck in decks {
+        let deck_name = deck.file_name().unwrap().to_string_lossy().to_string();
+        let abort = deck.with_extension("abort");
+        let diagnostic =
+            fs::read_to_string(&abort).unwrap_or_else(|e| panic!("{}: {e}", abort.display()));
+        assert!(
+            diagnostic.lines().next().unwrap().starts_with("# ngspice-"),
+            "{}: the abort file names the oracle version",
+            abort.display()
+        );
+        assert!(
+            diagnostic.lines().any(|l| l == "op simulation(s) aborted"),
+            "{deck_name}: the oracle did not abort the operating point\n{diagnostic}"
+        );
+        // The zeros or NaNs the oracle prints after an abort are not a
+        // solved operating point, so the file does not carry them.
+        assert!(
+            !diagnostic.lines().any(|l| l.starts_with('@')),
+            "{deck_name}: the abort file records printed values\n{diagnostic}"
+        );
+        let text = fs::read_to_string(&deck).unwrap();
+        let refuse: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("* refuse:"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(refuse.len(), 1, "{deck_name}: one `* refuse:` parameter");
+        let refuse = refuse[0];
+        let fatal: Vec<&str> = diagnostic
+            .lines()
+            .filter(|l| l.starts_with("Fatal:"))
+            .collect();
+        if fatal.is_empty() {
+            assert!(
+                diagnostic.lines().any(|l| l.starts_with("Error:")),
+                "{deck_name}: neither a fatal parameter check nor a failed operating point"
+            );
+        } else {
+            assert!(
+                fatal.iter().any(|l| l
+                    .to_ascii_lowercase()
+                    .contains(&refuse.to_ascii_lowercase())),
+                "{deck_name}: the oracle's fatal check {fatal:?} does not name {refuse}"
+            );
+        }
+
+        // One device, so that the abort is this card's alone.
+        let circuit = parse(&deck);
+        assert_eq!(circuit.devices.len(), 1, "{deck_name}");
+        let device = &circuit.devices[0];
+        let (params, polarity, inst, _) = resolve(&circuit, None, &deck_name, device);
+        let dc = Dc::new(params, polarity, inst.temp);
+        let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+        let [d, g, s, b] = &device.nodes;
+        let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
+        for result in [
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            let Err(error @ Unsupported(_)) = result else {
+                panic!("{deck_name}: the degenerate card returned a value");
+            };
+            assert!(
+                error.0.contains(refuse),
+                "{deck_name}: {error} does not name {refuse}"
+            );
         }
     }
 }
