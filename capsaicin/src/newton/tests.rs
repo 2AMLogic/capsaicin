@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::mna::{Matrix, Pattern};
 
+use super::block::Limiter;
 use super::limiting::{critical_voltage, fet, junction, thermal_voltage};
 use super::schedule::{GminSchedule, SourceSchedule};
 use super::solver::{DenseLu, LinearSolver, Singular};
@@ -126,6 +127,22 @@ fn a_huge_junction_step_stays_finite() {
         (limited - 0.025 * (4.0e301f64).ln()).abs() < 1e-12,
         "{limited}"
     );
+}
+
+#[test]
+fn only_junctions_that_rewrite_one_terminal_are_limited_together() {
+    let on_drain = Limiter::junction(3, 0, vec![0.026], vec![0.73]);
+    let on_source = Limiter::junction(3, 2, vec![0.026], vec![0.73]);
+    let source_from_drain = Limiter::junction(2, 0, vec![0.026], vec![0.73]);
+    let fet = Limiter::fet(3, 2, vec![0.0]);
+    assert!(on_drain.limited_with(&on_source));
+    assert!(on_source.limited_with(&on_drain));
+    // The same two terminals with the source as the positive one rewrite
+    // another terminal.
+    assert!(!on_drain.limited_with(&source_from_drain));
+    // A FET's bound is two-sided, so no FET limiter is limited with another.
+    assert!(!fet.limited_with(&Limiter::fet(3, 0, vec![0.0])));
+    assert!(!on_drain.limited_with(&fet));
 }
 
 #[test]
