@@ -4,13 +4,15 @@
 //! A circuit shares the sparsity pattern of its MNA matrix across every
 //! Newton iteration, time step and sweep variant. The pattern is analysed
 //! once ([`SparseLu::analyze`]), the numeric factorization is recomputed per
-//! iteration without allocating ([`SparseLu::refactor`]), and a batch of
+//! iteration into the stored factors ([`SparseLu::refactor`], allocation-free
+//! within the limits it documents), and a batch of
 //! matrices that share the pattern is factored and solved through
 //! `refactor_batch` and `solve_batch`.
 //!
 //! Two solvers implement the trait: [`left_looking::LeftLooking`], the
 //! in-house left-looking LU with minimum-degree ordering and block triangular
-//! form, and [`faer_lu::FaerLu`], the sparse LU of the `faer` crate. The
+//! form, and [`faer_lu::FaerLu`], the sparse LU of the `faier` crate (a fork
+//! of `faer` 0.24.4). The
 //! measurement that chooses between them is in `docs/solver.md`.
 //!
 //! Real values only; complex values for AC share the pattern later.
@@ -266,7 +268,13 @@ pub trait SparseLu {
     fn factor(symbolic: &Self::Symbolic, values: &[f64]) -> Result<Self::Numeric, FactorizeError>;
 
     /// Factors a value set into existing numeric factors, reusing the
-    /// symbolic phase and the stored workspace. It does not allocate.
+    /// symbolic phase and the stored workspace.
+    ///
+    /// The in-house [`left_looking::LeftLooking`] does not allocate here.
+    /// [`faer_lu::FaerLu`] does not allocate while the pivot sequence is
+    /// unchanged, and may allocate when the new values alter it, until a
+    /// `faier` release fixes that
+    /// ([faier#53](https://github.com/2AMLogic/faier/issues/53)).
     ///
     /// The pivots are those of the last [`SparseLu::factor`]; the in-house
     /// solver reports through [`left_looking::Numeric::quality`] when they

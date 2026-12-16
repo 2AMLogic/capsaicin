@@ -1,5 +1,6 @@
-//! The sparse LU of the `faer` crate (MIT, version pinned in
-//! `capsaicin/Cargo.toml`) behind [`SparseLu`].
+//! The sparse LU of the `faier` crate, a fork of `faer` 0.24.4 (MIT, version
+//! in `capsaicin/Cargo.toml`, imported under the name `faer`), behind
+//! [`SparseLu`].
 //!
 //! `faer` analyses the pattern once: a COLAMD column ordering and the
 //! symbolic factorization, which predicts the fill of `L` and `U` for any
@@ -8,10 +9,17 @@
 //! workspace but does not keep the pivots of the call before it. The
 //! library does not expose the magnitudes of its factors, so no pivot growth
 //! is reported for it.
+//!
+//! [`FaerLu::refactor`](SparseLu::refactor) is allocation-free only while the
+//! pivot sequence is unchanged: when the new values alter it, the library
+//! may grow the private storage of `U`. That stays so until a `faier`
+//! release fixes it ([faier#53](https://github.com/2AMLogic/faier/issues/53)).
 
 use super::{AnalyzeError, FactorizeError, Pattern, SparseLu};
 use dyn_stack::{MemBuffer, MemStack, StackReq};
-use faer::sparse::linalg::lu::{factorize_symbolic_lu, LuRef, NumericLu, SymbolicLu};
+use faer::sparse::linalg::lu::{
+    factorize_symbolic_lu, LuColOrdering, LuRef, NumericLu, SymbolicLu,
+};
 use faer::sparse::linalg::LuError;
 use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
 use faer::{Conj, MatMut, Par};
@@ -93,7 +101,7 @@ impl SparseLu for FaerLu {
             None,
             &pattern.row_idx,
         );
-        let lu = factorize_symbolic_lu(symbolic_ref, Default::default())
+        let lu = factorize_symbolic_lu(symbolic_ref, LuColOrdering::Colamd, Default::default())
             .map_err(|_| AnalyzeError { index: 0 })?;
         let factor_scratch = lu.factorize_numeric_lu_scratch::<f64>(PAR, Default::default());
         let solve_scratch = lu.solve_in_place_scratch::<f64>(1, PAR);

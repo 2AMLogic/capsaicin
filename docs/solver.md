@@ -4,7 +4,7 @@ The linear core of a circuit simulator solves one linear system per Newton
 iteration, per time step or frequency, per sweep variant, and every one of
 those systems has the sparsity pattern of the same MNA matrix. So the solver
 is organised around the pattern: analyse it once, factor a value set,
-refactor it without allocating as the values change, and do the same for a
+refactor it into the same storage as the values change, and do the same for a
 batch of value sets at once. This document records the comparison that
 chooses the solver behind that trait, the measurement behind it, and what
 the measurement does not cover.
@@ -18,7 +18,7 @@ implemented once per solver:
 |---|---|---|
 | `analyze(pattern)` | Once per pattern: ordering, block triangular form, symbolic factorization | Yes |
 | `factor(symbolic, values)` | Once per value set: chooses the pivots, allocates the numeric factors and their workspace | Yes |
-| `refactor(symbolic, numeric, values)` | Every Newton iteration, time step or frequency: numeric only, with the pivots of the last `factor` | No |
+| `refactor(symbolic, numeric, values)` | Every Newton iteration, time step or frequency: numeric only, with the pivots of the last `factor` | No for the in-house solver; for `faer`, only while the pivot sequence is unchanged (see below) |
 | `solve(numeric, rhs, out)` | After every refactorization and for every right-hand side | No |
 | `factor_batch`, `refactor_batch`, `solve_batch` | The same for many value sets that share the pattern; a loop over the scalar methods today, the place a parallel backend goes later | As the scalar methods |
 
@@ -56,13 +56,17 @@ algorithm with an explicit elimination graph; the approximate and multiple
 variants are not implemented.
 
 **`faer`'s sparse LU** (`solver::faer_lu::FaerLu`) is the permissively
-licensed candidate, `faer` 0.24.4 from crates.io with only its `std` and
+licensed candidate, taken as `faier` 0.25 from crates.io (a fork of `faer`
+0.24.4; imported under the name `faer`) with only its `std` and
 `sparse-linalg` features, so it runs single-threaded. It analyses the
 pattern once (a COLAMD column ordering and a symbolic factorization that
 predicts the fill for any row permutation) and then chooses simplicial or
-supernodal factorization per pattern. Its numeric phase allocates nothing
-when it reuses the numeric factors and the workspace, and it picks pivots
-afresh on every call.
+supernodal factorization per pattern. Its numeric phase picks pivots afresh
+on every call and reuses the numeric factors and the workspace. It allocates
+nothing while the pivot sequence is unchanged, but may allocate (192 bytes
+on a 4×4 example) when changed values alter it, until a `faier` release
+fixes that ([faier#53](https://github.com/2AMLogic/faier/issues/53)). The
+in-house solver keeps its pivots and never allocates in `refactor`.
 
 ## Method
 

@@ -1,5 +1,9 @@
 //! A refactorization and a solve reuse the symbolic phase and the workspace
-//! of the numeric factors, so they take no memory from the allocator. The
+//! of the numeric factors, so they take no memory from the allocator. This
+//! test refactors the same values it factored, so it covers an unchanged
+//! pivot sequence only; `solver_alloc_changed_values.rs` covers changed
+//! values for the in-house solver, and `FaerLu` may allocate on those
+//! (faier#53). The
 //! counting allocator below sees every allocation in the process, so this is
 //! the only test in this binary and it runs alone.
 

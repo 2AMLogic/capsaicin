@@ -54,7 +54,7 @@ name = "capsaicin"
 version = "0.0.0"
 dependencies = [
  "dyn-stack",
- "faer",
+ "faier",
 ]
 
 [[package]]
@@ -224,15 +224,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
-name = "faer"
-version = "0.24.4"
+name = "faier"
+version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ab6df3dd147fe8d702a288b95bcd8fcc499ab572fc80da6828f60cd4d524d67"
+checksum = "ee4082de98cfcd62e5c7eee5cbd0969852f9a8a63645fae102abc5196c061300"
 dependencies = [
  "bytemuck",
  "dyn-stack",
  "equator 0.6.0",
- "faer-traits",
+ "faier-traits",
  "gemm",
  "generativity",
  "libm",
@@ -245,10 +245,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "faer-traits"
-version = "0.24.0"
+name = "faier-traits"
+version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b87d23ed7ab1f26c0cba0e5b9e061a796fbb7dc170fa8bee6970055a1308bb0f"
+checksum = "cdc52082454599d90275893c92ac7182211ead440168c2d071604af2bc7a4cd2"
 dependencies = [
  "bytemuck",
  "dyn-stack",

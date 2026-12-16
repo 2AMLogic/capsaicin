@@ -19,5 +19,5 @@ name = "solver"
 harness = false
 
 [dependencies]
-faer = { version = "=0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
+faer = { package = "faier", version = "0.25", default-features = false, features = ["std", "sparse-linalg"] }
 dyn-stack = { version = "=0.13.2" }
