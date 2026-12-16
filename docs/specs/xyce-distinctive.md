@@ -3,7 +3,7 @@
 ```
 Source:    Xyce, https://github.com/Xyce/Xyce
 Revision:  master at 69b987840a143cf20162421e5011db7a9580c437 (2026-12-07)
-Licence:   GPL-3.0
+Licence:   as recorded in the Xyce row of docs/sources.md
 Read on:   2026-12-16
 Scope:     Survey of Xyce capabilities outside capsaicin epics #3-#24; behaviour of harmonic balance, small-signal noise, measurement and spectral post-processing, and behavioural sources
 ```
