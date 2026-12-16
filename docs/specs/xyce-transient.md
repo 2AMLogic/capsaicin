@@ -349,8 +349,11 @@ $T_{stop}$ be the next stop time after the current time $t$.
   within $\tau$ of `TSTOP`, the next step is a restart (section 6.2).
 
 **Behaviour the user sees:** source edges always appear as computed time
-points; the step collapses right after each edge and regrows at most by
-doubling; a periodic `PULSE` produces at least two restarts per period.
+points; the step after a restart is sized by the rule of section 6.2 and
+regrows at most by doubling; a periodic `PULSE` produces at least two restarts
+per period. The step that lands on a corner can itself be much shorter than
+its predecessor, because it is clipped to the stop time, so the sizes of the
+steps either side of a corner are not a reliable signature of a restart.
 
 `BPENABLE=0` (a debugging option) disables breakpoints, leaving only the pause
 and final times as stop times.
@@ -637,8 +640,9 @@ what to compare; the Xyce runs are optional cross-checks, ngspice remains the
 gate):
 
 - *RC driven by a `PULSE`:* every corner time appears as an output point in
-  both simulators; the step right after each corner is much smaller than the
-  one before; with Xyce, the first step equals
+  both simulators (the sizes of the steps either side of a corner are not
+  asserted, since the landing step is clipped and the restart step follows
+  section 6.2); with Xyce, the first step equals
   $\min(\mathrm{TSTEP}, (t_{first\ corner})/200)$.
 - *Undamped LC ring-down over many periods* under trapezoid, under BDF2, and
   under BE only (`MAXORD=1`): amplitude decay per period (none for
