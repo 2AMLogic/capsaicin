@@ -40,7 +40,7 @@ sources are outside the subset and are reported as errors.
 |---|---|
 | `.subckt` / `.ends` | `.subckt name n1 n2 ... [param[s]: p=v ...]` ... `.ends [name]` |
 | `.param` | `.param name=value ...`, top level and inside `.subckt` |
-| `.include` | `.include file`, or `.inc`; relative to the including file |
+| `.include` | `.include file`, or `.inc`; a relative path is looked up in the working directory, then beside the deck, then beside the including file |
 | `.lib` | `.lib file section`; inside a library, `.lib section` ... `.endl [section]` |
 | `.global` | `.global n1 n2 ...` |
 | `.ic`, `.nodeset` | `v(node)=value ...` |
@@ -164,12 +164,42 @@ but not applied by `expand`.
 ## Includes and libraries
 
 `.include` and `.lib` are followed through a `FileResolver`; the default
-reads the file system and tests use an in-memory tree. Paths are relative
-to the including file. `.lib file section` reads only the lines between
-`.lib section` and the next `.endl`; a missing section is
-`error[lib_section_not_found]`. A `.lib` that names a file but no section
-is `error[unexpected_token]` at that card and the file is not read;
-`.include` reads a whole file. Measured on ngspice-47 (2026-12-16): in
+reads the file system and tests use an in-memory tree. A relative path is
+looked up in the working directory first and then in the directory of
+every file read so far, the deck's own first, in the order each was first
+read. The first candidate that exists is the one read: a candidate that
+is there but cannot be read is `error[io]` for that path and not a reason
+to read another copy, and when no candidate exists the error names the
+copy beside the file that carries the card. Measured on ngspice-47
+(2026-12-16) in its default mode, from a working directory holding no
+copy and with the deck given by an absolute path: the deck reads
+`lib/corners.sp` with `.lib lib/corners.sp slow` or `.include
+lib/corners.sp`, the nested card inside it names `more.sp`, the copy
+beside the deck sets `v=3`, the copy beside it in `lib/` sets `v=5`, and
+the observable is `v(o)` of `V1 o 0 {v}`.
+
+| Where `more.sp` is | Nested `.include` | Nested `.lib file section` |
+|---|---|---|
+| Beside the deck only | 3 V | 3 V |
+| Beside the including file only | 5 V | 5 V |
+| In both directories | 3 V | 3 V |
+
+The rest of the rule was measured the same way through `.include`: a copy
+in the working directory was read before any other three files deep, and
+a card written in the deck itself found its target there; with `lib/a.sp`
+and `lib/sub/b.sp` between the deck and the card, the copies beside the
+deck, beside `a.sp` and beside `b.sp` were read in that order; the
+directory of a file stayed in the search after that file had been read,
+and a directory kept the place of its first read; a copy beside the deck
+with mode 000 was an error although the copy in `lib/` was readable; and
+a deck-side candidate whose parent is a regular file, or that sits in a
+directory that cannot be searched, was passed over for the one in `lib/`.
+
+`.lib file section` reads only the lines between `.lib section` and the
+next `.endl`; a missing section is `error[lib_section_not_found]`. A
+`.lib` that names a file but no section is `error[unexpected_token]` at
+that card and the file is not read; `.include` reads a whole file.
+Measured on ngspice-47 (2026-12-16): in
 its default mode the oracle stops on that card with `unimplemented dot
 command '.lib'` and exits 1, whether or not the file exists, and so does
 `set ngbehavior=hsa`, the mode sky130's `spinit` selects; only the `ps`

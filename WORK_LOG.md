@@ -12,6 +12,10 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-16
 
+- **PR #144**: feat: add the BSIM4 DC core, threshold voltage held to the oracle
+- **PR #165**: fix(netlist): refuse a one-word .lib inside the section being read
+- **Issue #163** (closed): capsaicin-netlist: a sectionless `.lib <file>` inside a library section silently closes the section; ngspice 47 refuses the card
+- **Issue #8** (closed): Epic: Reference profile and differential-test harness
 - **PR #162**: fix(netlist): refuse a .lib that names no section
 - **PR #159**: test: trim only space and tab in the workflow pin guard
 - **PR #156**: docs: review the roadmap against the measured profile
