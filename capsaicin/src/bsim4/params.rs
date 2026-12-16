@@ -150,11 +150,11 @@ parameters! {
     // Process parameters (Appendix A.3).
     /// `toxe`: electrical gate-oxide thickness, in metres.
     pub toxe: f64 = 3.0e-9,
-    /// `toxp`: physical gate-oxide thickness, in metres.
+    /// `toxp`: physical gate-oxide thickness, in metres. An omitted value uses `toxe - dtox`.
     pub toxp: f64 = 3.0e-9,
     /// `toxm`: the oxide thickness `k1` and `k2` were extracted at (2.5.6); zero means `toxe`.
     pub toxm: f64 = 0.0,
-    /// `dtox`: `toxe − toxp` when `toxe` is not given.
+    /// `dtox`: the difference between electrical and physical oxide thickness.
     pub dtox: f64 = 0.0,
     /// `epsrox`: the relative permittivity of the gate dielectric.
     pub epsrox: f64 = 3.9,

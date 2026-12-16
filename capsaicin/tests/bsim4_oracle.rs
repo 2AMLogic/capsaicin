@@ -239,6 +239,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "threshold_temperature.sp",
         "threshold_terms.sp",
         "current_terms.sp",
+        "dc_edge_cases.sp",
         "gate_overdrive.sp",
         "mobility_terms.sp",
         "resistance_terms.sp",
@@ -298,43 +299,42 @@ fn operating_point_parameters_match_the_oracle() {
                 .unwrap_or_else(|| panic!("{deck_name}: no model {model}"));
             let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
             let dc = Dc::new(params.clone(), *polarity, inst.temp);
-            if parameter == "vth" && *polarity == Polarity::Pmos {
+            let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
+            if parameter == "vth" {
                 let got = dc
-                    .vth(
-                        inst,
-                        node(d) - node(s),
-                        node(g) - node(s),
-                        node(b) - node(s),
-                    )
+                    .vth(inst, vds, vgs, vbs)
                     .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
                 check(&deck_name, &instance, &parameter, got, want, 0.0, rtol);
                 continue;
             }
-            // The oracle's `id`, `gm`, `gds` and `gmbs` belong to the
-            // operating mode: in reverse operation they are the current
-            // from the external drain (the operating source) to the
-            // external source, and its derivatives in the gate, drain and
-            // body voltages referred to the operating source. The model is
-            // evaluated the same way, so the comparison is of like terms.
-            let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
-            let (vds, vgs, vbs) = if vds < 0.0 {
-                (-vds, vgs - vds, vbs - vds)
-            } else {
-                (vds, vgs, vbs)
-            };
             let point = dc
                 .evaluate(inst, vds, vgs, vbs)
                 .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
+            // The oracle reports current and conductances referenced to the
+            // operating source. Convert the applied-terminal derivatives by
+            // the chain rule when the external drain becomes that source.
+            let (id, gm, gds, gmb) = if vds < 0.0 {
+                (
+                    -point.id,
+                    -point.gm,
+                    point.gds + point.gm + point.gmb,
+                    -point.gmb,
+                )
+            } else {
+                (point.id, point.gm, point.gds, point.gmb)
+            };
             let (got, floor) = match parameter.as_str() {
-                "vth" => (point.vth, 0.0),
                 "vgsteff" => (point.vgsteff, 0.0),
                 "vdsat" => (point.vdsat, 0.0),
                 "vdseff" => (point.vdseff, 0.0),
-                "id" => (point.id, 1e-12),
+                "id" => {
+                    assert_eq!(dc.drain_current(inst, vds, vgs, vbs).unwrap(), point.id);
+                    (id, 1e-12)
+                }
                 "isub" => (point.isub, 1e-12),
-                "gm" => (point.gm, 1e-14),
-                "gds" => (point.gds, 1e-14),
-                "gmbs" => (point.gmb, 1e-14),
+                "gm" => (gm, 1e-14),
+                "gds" => (gds, 1e-14),
+                "gmbs" => (gmb, 1e-14),
                 other => panic!("{deck_name}: {other} is not compared yet"),
             };
             check(&deck_name, &instance, &parameter, got, want, floor, rtol);
