@@ -338,6 +338,7 @@ impl Parser {
     ) -> Result<()> {
         let tokens = lexer::lex(self.deck.sources.file(file), skip_title)?;
         let mut cur = Cursor { tokens, pos: 0 };
+        let section_key = section.map(str::to_lowercase);
         let mut including = section.is_none();
         let mut found_section = false;
         loop {
@@ -369,8 +370,8 @@ impl Parser {
                     cur.bump();
                     let args = self.include_words(&mut cur)?;
                     match args.as_slice() {
-                        [one] if section.is_some() && !including => {
-                            including = one.to_lowercase() == section.unwrap();
+                        [header] if section_key.is_some() && !including => {
+                            including = Some(header.to_lowercase()) == section_key;
                             found_section |= including;
                         }
                         [file] => {
@@ -1159,8 +1160,8 @@ impl Parser {
     /// Reads the words of an `.include`, `.inc` or `.lib` card up to the
     /// end of its line. The first word is a file name and keeps the case
     /// it is written with: names are case-insensitive and a path is not,
-    /// and ngspice reads it as spelled. The words after it are section
-    /// names, lowercased like every word.
+    /// and ngspice reads it as spelled. The section selector keeps the
+    /// lexer's spelling for diagnostics and is lowercased when matched.
     fn include_words(&mut self, cur: &mut Cursor) -> Result<Vec<String>> {
         let mut words = Vec::new();
         while let TokenKind::Word(w) | TokenKind::Str(w) = &cur.peek().kind {

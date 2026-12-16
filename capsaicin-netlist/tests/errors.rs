@@ -367,7 +367,8 @@ fn a_file_name_keeps_its_case_on_include_inc_and_lib_cards() {
             .add("Case/Lib/More.sp", ".PARAM V=3\n")
             .add(
                 "Case/Lib/Corners.sp",
-                ".lib tt\n.param v=3\n.endl tt\n.lib ss\n.param v=5\n.endl ss\n",
+                ".lib tt\n.param v=3\n.endl tt\n.lib ss\n.param v=5\n.endl ss\n\
+                 .lib \"Fast\"\n.param v=7\n.endl Fast\n",
             );
         Parser::with_resolver(Box::new(resolver)).parse_file("Case/Deck.sp")
     };
@@ -384,6 +385,16 @@ fn a_file_name_keeps_its_case_on_include_inc_and_lib_cards() {
             "another section name in capitals",
             ".lib Lib/Corners.sp Ss",
             5.0,
+        ),
+        (
+            "a quoted section selector matching the header's case",
+            ".lib Lib/Corners.sp \"Fast\"",
+            7.0,
+        ),
+        (
+            "a quoted section selector in a different case",
+            ".lib \"Lib/Corners.sp\" \"FAST\"",
+            7.0,
         ),
         ("a card name in capitals", ".INCLUDE Lib/More.sp", 3.0),
         (
