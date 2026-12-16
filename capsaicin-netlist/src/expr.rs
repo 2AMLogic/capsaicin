@@ -807,14 +807,21 @@ impl<'a> ExprParser<'a> {
 
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_expr(self, f, 0)
+        write_expr(self, f, 0, true)
     }
 }
 
 /// Writes `expr`, parenthesizing it when its binding strength is below
 /// `min_prec`.
-fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8) -> fmt::Result {
-    let parens = expr.precedence() < min_prec;
+///
+/// `leading` is true where a `-` negates its whole operand: at the start of
+/// an expression and just inside a bracket or argument. After an operator a
+/// `-` negates only the next number (see `Parser::unary`), so a negation
+/// printed there is bracketed to keep its operand together.
+fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8, leading: bool) -> fmt::Result {
+    let negation = matches!(expr.kind, ExprKind::Unary(UnaryOp::Neg, _));
+    let parens = expr.precedence() < min_prec || (negation && !leading);
+    let leading = leading || parens;
     if parens {
         f.write_str("(")?;
     }
@@ -835,19 +842,19 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8) -> fmt::Res
                 UnaryOp::Neg => "-",
                 UnaryOp::Not => "!",
             })?;
-            write_expr(operand, f, 8)?;
+            write_expr(operand, f, 8, false)?;
         }
         ExprKind::Binary(op, left, right) => {
-            write_expr(left, f, op.precedence())?;
+            write_expr(left, f, op.precedence(), leading)?;
             write!(f, " {} ", op.symbol())?;
-            write_expr(right, f, op.precedence() + 1)?;
+            write_expr(right, f, op.precedence() + 1, false)?;
         }
         ExprKind::Ternary(cond, then, otherwise) => {
-            write_expr(cond, f, 2)?;
+            write_expr(cond, f, 2, leading)?;
             f.write_str(" ? ")?;
-            write_expr(then, f, 1)?;
+            write_expr(then, f, 1, false)?;
             f.write_str(" : ")?;
-            write_expr(otherwise, f, 1)?;
+            write_expr(otherwise, f, 1, false)?;
         }
         ExprKind::Call(name, args) => {
             f.write_str(name)?;
@@ -856,7 +863,7 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8) -> fmt::Res
                 if i > 0 {
                     f.write_str(", ")?;
                 }
-                write_expr(arg, f, 1)?;
+                write_expr(arg, f, 1, true)?;
             }
             f.write_str(")")?;
         }
@@ -1211,6 +1218,12 @@ mod tests {
             "{a + b} * c",
             "2^-(3)+1",
             "(-4)^0.5",
+            "2*(-(3+1))+1",
+            "1?(-abs(3)):4",
+            "0?4:(-abs(3))",
+            "1+2*(-(3+1))",
+            "(-(3+1))^2",
+            "max(-(3+1), -(2))",
         ] {
             let expr = parse(text, &file, 0).unwrap();
             let printed = expr.to_string();

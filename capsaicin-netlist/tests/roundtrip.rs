@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use capsaicin_netlist::{expand, parse_str, Deck, Parser};
+use capsaicin_netlist::{expand, parse_str, Deck, FlatElement, Parser};
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/decks")
@@ -147,4 +147,45 @@ fn printed_decks_are_valid_decks() {
 fn text_has_end_card(text: &str) -> bool {
     text.lines()
         .any(|l| l.trim_start().eq_ignore_ascii_case(".end"))
+}
+
+/// The DC value of every voltage source after expansion.
+fn source_volts(deck: &Deck) -> Vec<f64> {
+    expand(deck)
+        .unwrap()
+        .elements
+        .iter()
+        .filter_map(|e| match e {
+            FlatElement::VoltageSource { dc, .. } => Some(*dc),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A negation after an operator negates the next number, so the printer
+/// must keep a bracketed negation together: printing, reparsing and
+/// expanding gives the same source voltage.
+#[test]
+fn printed_negations_keep_their_operands_in_operator_positions() {
+    for (text, volts) in [
+        ("2*(-(3+1))+1", -7.0),
+        ("1?(-abs(3)):4", -3.0),
+        ("0?4:(-abs(3))", -3.0),
+        ("1+2*(-(3+1))", -7.0),
+        ("2^(-(3))+1", 1.125),
+        ("max(-(3+1), -(2))", -2.0),
+        ("-(3+1)*2", -8.0),
+    ] {
+        let deck = parse_str(&format!("t\nV1 o 0 {{{text}}}\nR1 o 0 1\n.end\n")).unwrap();
+        assert_eq!(source_volts(&deck), [volts], "{text}");
+        let printed = deck.to_string();
+        let reparsed = parse_str(&printed)
+            .unwrap_or_else(|e| panic!("{text}: printed deck does not parse: {e}\n{printed}"));
+        assert_eq!(
+            source_volts(&reparsed),
+            [volts],
+            "{text} printed as\n{printed}"
+        );
+        assert_eq!(reparsed.to_string(), printed, "{text}");
+    }
 }
