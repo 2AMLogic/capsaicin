@@ -17,12 +17,41 @@
 //! * parsing any expression never panics; when it succeeds, evaluating it
 //!   with no parameters never panics, and the printed form parses to the
 //!   same tree.
+//!
+//! Every parser here resolves `.include` and `.lib` against an in-memory
+//! tree and reads nothing from the host. A finding therefore reproduces on
+//! any machine, and the checks can reach a successful include.
 
 use crate::expand::expand;
 use crate::expr::{self, NoParams};
 use crate::lexer::{self, TokenKind};
-use crate::parser::Parser;
+use crate::parser::{MemResolver, Parser};
 use crate::source::SourceFile;
+
+/// The files the fuzz parsers resolve against, in place of the file system.
+/// `a` includes `b`, which includes `c`; the `fast` section of `lib.sp`
+/// includes `a` and its `slow` section stands alone; `loop.sp` includes
+/// itself. The names are short so a mutated seed deck still resolves them.
+const TREE: &[(&str, &str)] = &[
+    (
+        "lib.sp",
+        ".lib fast\n.param speed=2\n.include a\n.endl fast\n.lib slow\n.param speed=0.5\n.endl slow\n",
+    ),
+    ("a", ".param a=1\n.include b\n"),
+    ("b", ".include c\n.param b={a*2}\n"),
+    ("c", "R9 1 0 1k\nC9 1 0 1u\n"),
+    ("loop.sp", ".include loop.sp\n"),
+];
+
+/// A parser whose `.include` and `.lib` resolve against the in-memory tree
+/// only, never the file system.
+pub fn in_memory_parser() -> Parser {
+    let mut resolver = MemResolver::new();
+    for (path, content) in TREE {
+        resolver.add(path, *content);
+    }
+    Parser::with_resolver(Box::new(resolver))
+}
 
 fn text(data: &[u8]) -> String {
     String::from_utf8_lossy(data).into_owned()
@@ -95,11 +124,11 @@ pub fn check_lexer(data: &[u8]) {
 /// Parses `data` as a deck and asserts the round-trip invariants.
 pub fn check_parser(data: &[u8]) {
     let text = text(data);
-    let Ok(deck) = Parser::new().parse_str(&text) else {
+    let Ok(deck) = in_memory_parser().parse_str(&text) else {
         return;
     };
     let printed = deck.to_string();
-    let reparsed = Parser::new().parse_str(&printed).unwrap_or_else(|e| {
+    let reparsed = in_memory_parser().parse_str(&printed).unwrap_or_else(|e| {
         panic!("a printed deck must parse: {e}\noriginal: {text:?}\nprinted: {printed:?}")
     });
     assert_eq!(reparsed, deck, "round trip changed the deck:\n{printed}");
@@ -128,7 +157,7 @@ pub fn check_expression(data: &[u8]) {
 /// expansions of `.include` chains terminate with an error.
 pub fn check_includes(data: &[u8]) {
     let text = text(data);
-    let mut parser = Parser::new();
+    let mut parser = in_memory_parser();
     parser.options().max_include_depth = 3;
     if let Ok(deck) = parser.parse_str(&text) {
         let _ = expand(&deck);
