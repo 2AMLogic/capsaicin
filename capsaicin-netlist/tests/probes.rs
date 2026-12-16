@@ -226,13 +226,14 @@ fn a_version_mismatch_is_reported_though_the_values_match() {
 }
 
 /// A stand-in for ngspice that needs no simulator: it answers `--version`
-/// with `banner`, prints the two nodes of the deck `generator` writes for
+/// with `banner` (after `@LOG@` on stderr, exiting `@STATUS@`), prints the two nodes of the deck `generator` writes for
 /// every batch run, and appends the arguments of each call to `<itself>.calls`.
 const STUB: &str = r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >>"$0.calls"
 if [ "${1:-}" = --version ]; then
+  printf '%b\n' '@LOG@' >&2
   printf '%b\n' '@BANNER@'
-  exit 0
+  exit @STATUS@
 fi
 out=
 while [ $# -gt 0 ]; do
@@ -243,7 +244,15 @@ printf 'v(a) = 1.0\nv(b) = 2.0\n' >"$out"
 "#;
 
 fn write_stub(path: &Path, banner: &str) {
-    fs::write(path, STUB.replace("@BANNER@", banner)).unwrap();
+    write_stub_with(path, banner, "", 0);
+}
+
+fn write_stub_with(path: &Path, banner: &str, log: &str, status: u8) {
+    let text = STUB
+        .replace("@BANNER@", banner)
+        .replace("@LOG@", log)
+        .replace("@STATUS@", &status.to_string());
+    fs::write(path, text).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -252,7 +261,8 @@ fn write_stub(path: &Path, banner: &str) {
 /// lives. Returns the root.
 fn generator(banner: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let root = std::env::temp_dir().join(format!(
+    // CARGO_TARGET_TMPDIR, not the system temp directory, which may be noexec.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "capsaicin-generator-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
@@ -356,5 +366,51 @@ fn the_generator_refuses_an_ngspice_that_prints_no_version() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("no ngspice version"), "{stderr}");
     assert_eq!(generated(&root), "");
+    assert_eq!(calls(&root.join("tools/oracle/ngspice")), ["--version"]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_generator_ignores_the_download_log_the_wrapper_prints_first() {
+    let root = generator("ngspice 47\npin example\n");
+    let stub = root.join("tools/oracle/ngspice");
+    write_stub_with(
+        &stub,
+        "ngspice 47\npin example\n",
+        "oracle: downloading https://example.org/ngspice-99.tar.gz",
+        0,
+    );
+    let output = generate(&root, None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        generated(&root),
+        format!("# ngspice-47{HEADER}\nv(a) = 1.0\nv(b) = 2.0\n")
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_failing_version_command_stops_before_any_fixture_is_touched() {
+    let root = generator("ngspice 47\n");
+    let stub = root.join("tools/oracle/ngspice");
+    write_stub_with(
+        &stub,
+        "",
+        "oracle: binary reports ngspice-46, expected ngspice-47",
+        1,
+    );
+    let fixture = root.join("capsaicin-netlist/tests/probes/deck.expected");
+    let committed = format!("# ngspice-47{HEADER}\nv(a) = 1.0\nv(b) = 2.0\n");
+    fs::write(&fixture, &committed).unwrap();
+    let output = generate(&root, None);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("binary reports ngspice-46"), "{stderr}");
+    assert_eq!(fs::read_to_string(&fixture).unwrap(), committed);
+    assert_eq!(calls(&stub), ["--version"]);
     fs::remove_dir_all(&root).unwrap();
 }

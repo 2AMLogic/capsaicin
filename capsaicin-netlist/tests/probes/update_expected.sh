@@ -20,16 +20,28 @@ cd "$HERE"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# version_of BINARY: "ngspice-<version>", from the pinned wrapper's first line
-# (`ngspice <version>`) or from a system banner (`** ngspice-<version> :`).
+# version_of BINARY: "ngspice-<version>", read from the stdout of a successful
+# `BINARY --version`: the pinned wrapper's `ngspice <version>` line or a system
+# banner `** ngspice-<version> :`. Stderr (the wrapper's build and download
+# log, which names ngspice-<version>.tar.gz) is never searched; it is shown
+# when the command fails or prints no version.
 version_of() {
-  local text re='(^|[^[:alnum:]_])ngspice[- ]([0-9][0-9A-Za-z.]*)'
-  text=$("$1" --version 2>&1) || true
-  if ! [[ $text =~ $re ]]; then
-    printf '%s --version prints no ngspice version:\n%s\n' "$1" "$text" >&2
+  local out err status=0 line
+  err=$(mktemp "$TMP/version.XXXXXX")
+  out=$("$1" --version 2>"$err") || status=$?
+  if [ "$status" != 0 ]; then
+    printf '%s --version failed (exit %s):\n%s\n%s\n' "$1" "$status" "$out" "$(cat "$err")" >&2
     return 1
   fi
-  printf 'ngspice-%s\n' "${BASH_REMATCH[2]}"
+  while IFS= read -r line; do
+    if [[ $line =~ ^ngspice\ ([0-9][0-9A-Za-z.]*)[[:space:]]*$ ]] ||
+      [[ $line =~ ^\*\*\ ngspice-([0-9][0-9A-Za-z.]*)\ : ]]; then
+      printf 'ngspice-%s\n' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done <<<"$out"
+  printf '%s --version prints no ngspice version:\n%s\n%s\n' "$1" "$out" "$(cat "$err")" >&2
+  return 1
 }
 version="$(version_of "$NGSPICE")" || exit 1
 
