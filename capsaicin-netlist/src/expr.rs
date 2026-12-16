@@ -1,14 +1,16 @@
 //! Parameter expressions: the language inside `{...}` and after `.param name=`.
 //!
 //! The grammar follows what ngspice-47 accepts in `.param` expressions,
-//! measured on 2026-12-15 (see `docs/netlist-subset.md` for the probe
-//! method): C-style operators with `^` and `**` as a left-associative power
-//! operator that binds tighter than unary minus, a lazy `?:`, and the
-//! function set `abs acos acosh asin asinh atan atanh ceil cos cosh exp
-//! floor int limit ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan
-//! tanh`. Numbers carry SPICE scale factors. One departure from C: `==`
-//! and `!=` bind at the level of the relational operators, not below
-//! them, so `0 == 0 > 1` is `(0 == 0) > 1`.
+//! measured on 2026-12-15 and 2026-12-16 (see `docs/netlist-subset.md` for
+//! the probe method): C-style operators with `^` and `**` as a
+//! left-associative power operator that binds tighter than unary minus and
+//! raises the magnitude of its base, a lazy `?:`, and the function set
+//! `abs acos acosh asin asinh atan atanh ceil cos cosh exp floor int limit
+//! ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan tanh`. Numbers
+//! carry SPICE scale factors. Two departures from C: `==` and `!=` bind at
+//! the level of the relational operators, not below them, so `0 == 0 > 1`
+//! is `(0 == 0) > 1`; and a `-` after an operator negates the next number
+//! rather than the operand after it, so `2^-(3)+1` is `2^3 + (-1)`.
 
 use std::fmt;
 
@@ -188,8 +190,10 @@ impl Expr {
     /// `scope`.
     ///
     /// Arithmetic follows IEEE 754, as ngspice does: `1/0` is infinity and
-    /// `0/0` is not a number. The expander rejects such values when they
-    /// reach an element. Only the taken branch of a `?:` is evaluated.
+    /// `0/0` is not a number. `^` raises the magnitude of its base, as
+    /// ngspice does: `(-4)^0.5` is 2. The expander rejects non-finite values
+    /// when they reach an element. Only the taken branch of a `?:` is
+    /// evaluated.
     pub fn eval(&self, scope: &dyn ParamScope, file: &SourceFile) -> Result<f64> {
         let err = |msg: String| Error::new(ErrorKind::UndefinedParameter, self.span, file, msg);
         Ok(match &self.kind {
@@ -213,7 +217,7 @@ impl Expr {
                     BinaryOp::Mul => l * r,
                     BinaryOp::Div => l / r,
                     BinaryOp::Rem => l % r,
-                    BinaryOp::Pow => l.powf(r),
+                    BinaryOp::Pow => l.abs().powf(r),
                     BinaryOp::Lt => f64::from(l < r),
                     BinaryOp::Le => f64::from(l <= r),
                     BinaryOp::Gt => f64::from(l > r),
@@ -331,21 +335,26 @@ pub fn parse(text: &str, file: &SourceFile, offset: usize) -> Result<Expr> {
         pos: 0,
         file,
         depth: 0,
+        negation: false,
     };
-    let expr = parser.ternary(offset)?;
+    let expr = parser.ternary(offset, false)?;
     match parser.peek() {
-        ETok::End => Ok(expr),
-        tok => Err(Error::new(
-            ErrorKind::TrailingTokens,
-            Span::new(
-                file.id,
-                offset + parser.tokens[parser.pos].start,
-                offset + parser.tokens[parser.pos].end,
-            ),
-            file,
-            format!("unexpected {} after expression", tok.describe()),
-        )),
+        ETok::End => {}
+        tok => {
+            return Err(Error::new(
+                ErrorKind::TrailingTokens,
+                Span::new(
+                    file.id,
+                    offset + parser.tokens[parser.pos].start,
+                    offset + parser.tokens[parser.pos].end,
+                ),
+                file,
+                format!("unexpected {} after expression", tok.describe()),
+            ));
+        }
     }
+    parser.settle_negation(offset)?;
+    Ok(expr)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -501,6 +510,8 @@ struct ExprParser<'a> {
     pos: usize,
     file: &'a SourceFile,
     depth: u32,
+    /// Whether a `-` after an operator has not yet met the number it negates.
+    negation: bool,
 }
 
 impl<'a> ExprParser<'a> {
@@ -531,21 +542,23 @@ impl<'a> ExprParser<'a> {
         )
     }
 
-    fn ternary(&mut self, offset: usize) -> Result<Expr> {
+    /// Parses an expression, or the operand of an operator when
+    /// `restricted` (see `unary`).
+    fn ternary(&mut self, offset: usize, restricted: bool) -> Result<Expr> {
         self.enter(offset)?;
-        let result = self.ternary_inner(offset);
+        let result = self.ternary_inner(offset, restricted);
         self.depth -= 1;
         result
     }
 
-    fn ternary_inner(&mut self, offset: usize) -> Result<Expr> {
-        let cond = self.binary(2, offset)?;
+    fn ternary_inner(&mut self, offset: usize, restricted: bool) -> Result<Expr> {
+        let cond = self.binary(2, offset, restricted)?;
         if self.eat(&ETok::Question) {
-            let then = self.ternary(offset)?;
+            let then = self.ternary(offset, true)?;
             if !self.eat(&ETok::Colon) {
                 return Err(self.unexpected("':' in '?:'", offset));
             }
-            let otherwise = self.ternary(offset)?;
+            let otherwise = self.ternary(offset, true)?;
             return Ok(Expr {
                 span: cond.span.to(otherwise.span),
                 kind: ExprKind::Ternary(Box::new(cond), Box::new(then), Box::new(otherwise)),
@@ -555,8 +568,8 @@ impl<'a> ExprParser<'a> {
     }
 
     /// Parses binary operators with precedence at least `min_prec`.
-    fn binary(&mut self, min_prec: u8, offset: usize) -> Result<Expr> {
-        let mut left = self.unary(offset)?;
+    fn binary(&mut self, min_prec: u8, offset: usize, restricted: bool) -> Result<Expr> {
+        let mut left = self.unary(offset, restricted)?;
         // Each operator folded into `left` nests the tree one level deeper
         // even though this loop is flat, so it counts against `MAX_DEPTH`.
         let mut entered = 0;
@@ -568,7 +581,7 @@ impl<'a> ExprParser<'a> {
             self.enter(offset)?;
             entered += 1;
             self.pos += 1;
-            let right = self.binary(op.precedence() + 1, offset)?;
+            let right = self.binary(op.precedence() + 1, offset, true)?;
             left = Expr {
                 span: left.span.to(right.span),
                 kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
@@ -578,8 +591,20 @@ impl<'a> ExprParser<'a> {
         Ok(left)
     }
 
-    fn unary(&mut self, offset: usize) -> Result<Expr> {
+    /// A unary operator or a power. At the start of an expression `-`
+    /// negates its operand; after an operator (`restricted`) it negates the
+    /// next number instead, which `primary` applies: ngspice-47 reads
+    /// `2^-(3)+1` as `2^3 + (-1)`.
+    fn unary(&mut self, offset: usize, restricted: bool) -> Result<Expr> {
         let op_tok = self.tokens[self.pos].clone();
+        if restricted && op_tok.tok == ETok::Op(BinaryOp::Sub) {
+            self.enter(offset)?;
+            self.pos += 1;
+            self.negation = true;
+            let operand = self.unary(offset, true);
+            self.depth -= 1;
+            return operand;
+        }
         let unary_op = match op_tok.tok {
             ETok::Op(BinaryOp::Sub) => Some(UnaryOp::Neg),
             ETok::Op(BinaryOp::Add) => None,
@@ -588,7 +613,7 @@ impl<'a> ExprParser<'a> {
         };
         self.enter(offset)?;
         self.pos += 1;
-        let operand = self.unary(offset)?;
+        let operand = self.unary(offset, true)?;
         self.depth -= 1;
         Ok(match unary_op {
             Some(op) => Expr {
@@ -599,29 +624,14 @@ impl<'a> ExprParser<'a> {
         })
     }
 
-    /// `primary ('^' unary-prefix primary)*`, left-associative.
+    /// `primary ('^' exponent)*`, left-associative.
     fn power(&mut self, offset: usize) -> Result<Expr> {
         let mut base = self.primary(offset)?;
         let mut entered = 0;
         while self.eat(&ETok::Op(BinaryOp::Pow)) {
             self.enter(offset)?;
             entered += 1;
-            let prefix = match self.peek() {
-                ETok::Op(BinaryOp::Sub) => Some(UnaryOp::Neg),
-                ETok::Not => Some(UnaryOp::Not),
-                _ => None,
-            };
-            if prefix.is_some() || matches!(self.peek(), ETok::Op(BinaryOp::Add)) {
-                self.pos += 1;
-            }
-            let exponent = self.primary(offset)?;
-            let exponent = match prefix {
-                Some(op) => Expr {
-                    span: exponent.span,
-                    kind: ExprKind::Unary(op, Box::new(exponent)),
-                },
-                None => exponent,
-            };
+            let exponent = self.exponent(offset)?;
             let end = exponent.span;
             base = Expr {
                 span: base.span.to(end),
@@ -632,6 +642,32 @@ impl<'a> ExprParser<'a> {
         Ok(base)
     }
 
+    /// The operand of `^`: the signs an operator may be followed by, an
+    /// optional `!`, and a primary. A `-` negates the next number, so
+    /// `2^-3` and `2^--3` are both 0.125.
+    fn exponent(&mut self, offset: usize) -> Result<Expr> {
+        loop {
+            match self.peek() {
+                ETok::Op(BinaryOp::Sub) => {
+                    self.pos += 1;
+                    self.negation = true;
+                }
+                ETok::Op(BinaryOp::Add) => self.pos += 1,
+                _ => break,
+            }
+        }
+        let not = self.eat(&ETok::Not);
+        let operand = self.primary(offset)?;
+        Ok(if not {
+            Expr {
+                span: operand.span,
+                kind: ExprKind::Unary(UnaryOp::Not, Box::new(operand)),
+            }
+        } else {
+            operand
+        })
+    }
+
     fn primary(&mut self, offset: usize) -> Result<Expr> {
         self.enter(offset)?;
         let tok = self.tokens[self.pos].clone();
@@ -639,26 +675,38 @@ impl<'a> ExprParser<'a> {
         let expr = match tok.tok {
             ETok::Num(v) => {
                 self.pos += 1;
-                Expr {
-                    span: tok.span(offset, self.file),
+                let num = Expr {
+                    span,
                     kind: ExprKind::Num(v),
+                };
+                if std::mem::take(&mut self.negation) {
+                    Expr {
+                        span,
+                        kind: ExprKind::Unary(UnaryOp::Neg, Box::new(num)),
+                    }
+                } else {
+                    num
                 }
             }
             ETok::Ident(name) => {
                 self.pos += 1;
                 if self.eat(&ETok::LParen) {
+                    let waiting = self.negation;
+                    self.negation = false;
                     let mut args = Vec::new();
                     if !self.eat(&ETok::RParen) {
                         loop {
-                            args.push(self.ternary(offset)?);
+                            args.push(self.ternary(offset, false)?);
                             if !self.eat(&ETok::Comma) {
                                 break;
                             }
+                            self.settle_negation(offset)?;
                         }
                         if !self.eat(&ETok::RParen) {
                             return Err(self.unexpected("')' to close the argument list", offset));
                         }
                     }
+                    self.settle_negation(offset)?;
                     let arity = function_arity(&name).ok_or_else(|| {
                         Error::new(
                             ErrorKind::UnknownFunction,
@@ -679,6 +727,7 @@ impl<'a> ExprParser<'a> {
                             ),
                         ));
                     }
+                    self.negation = waiting;
                     Expr {
                         span: span.to(self.tokens[self.pos - 1].span(offset, self.file)),
                         kind: ExprKind::Call(name, args),
@@ -692,10 +741,7 @@ impl<'a> ExprParser<'a> {
             }
             ETok::LParen => {
                 self.pos += 1;
-                let inner = self.ternary(offset)?;
-                if !self.eat(&ETok::RParen) {
-                    return Err(self.unexpected("')'", offset));
-                }
+                let inner = self.bracketed(offset, ETok::RParen, "')'")?;
                 Expr {
                     span: tok
                         .span(offset, self.file)
@@ -705,10 +751,7 @@ impl<'a> ExprParser<'a> {
             }
             ETok::LBrace => {
                 self.pos += 1;
-                let inner = self.ternary(offset)?;
-                if !self.eat(&ETok::RBrace) {
-                    return Err(self.unexpected("'}'", offset));
-                }
+                let inner = self.bracketed(offset, ETok::RBrace, "'}'")?;
                 Expr {
                     span: tok
                         .span(offset, self.file)
@@ -720,6 +763,31 @@ impl<'a> ExprParser<'a> {
         };
         self.depth -= 1;
         Ok(expr)
+    }
+
+    /// The expression inside a bracketed group, after its opening token.
+    /// The group hides its contents from a waiting negation, which must
+    /// have found its number by the closing token.
+    fn bracketed(&mut self, offset: usize, close: ETok, what: &str) -> Result<Expr> {
+        let waiting = self.negation;
+        self.negation = false;
+        let inner = self.ternary(offset, false)?;
+        if !self.eat(&close) {
+            return Err(self.unexpected(what, offset));
+        }
+        self.settle_negation(offset)?;
+        self.negation = waiting;
+        Ok(inner)
+    }
+
+    /// Fails when a `-` after an operator reaches the end of an
+    /// expression, an argument or a bracketed group without a number to
+    /// negate. ngspice stops on the same input.
+    fn settle_negation(&mut self, offset: usize) -> Result<()> {
+        if self.negation {
+            return Err(self.unexpected("a number for '-' to negate", offset));
+        }
+        Ok(())
     }
 
     fn enter(&mut self, offset: usize) -> Result<()> {
@@ -898,6 +966,94 @@ mod tests {
         }
     }
 
+    /// After an operator, `-` negates the next number, not the operand
+    /// that follows it (measured on ngspice-47; `tests/probes/expressions.sp`
+    /// holds the series `n` against the oracle). Where a number follows
+    /// directly the two readings agree: `2^-3+1` is 1.125.
+    #[test]
+    fn a_minus_after_an_operator_negates_the_next_number() {
+        for (text, value) in [
+            ("2^-(3)+1", 7.0),
+            ("2**-(3)+1", 7.0),
+            ("2^-(3)-1", 9.0),
+            ("2^-(3)*2", -16.0),
+            ("2^-(3)/2", -4.0),
+            ("2^-(3)^2", 0.015625),
+            ("2^-(3)^2^-(1)+1", -0.984375),
+            ("2^--3", 0.125),
+            ("2^-(3)?1:2", -1.0),
+            ("0 ? 2^-(3) : 3", -3.0),
+            ("1+-(3)+1", 3.0),
+            ("2*-(3)+1", 5.0),
+            ("2^-(3)+1*2", 6.0),
+            ("2^-!0+1", 3.0),
+            ("2^-abs(-3)+1", 7.0),
+            ("min(2^-(3)+1, 5)", 5.0),
+        ] {
+            assert_eq!(eval(text), value, "{text}");
+        }
+        assert_eq!(eval_with("2^-a+1", &[("a", 3.0)]), 7.0);
+        assert_eq!(eval_with("2^-a*2", &[("a", 3.0)]), -16.0);
+        // The readings that stay with the operand.
+        for (text, value) in [
+            ("2^-3+1", 1.125),
+            ("2^(-(3))+1", 1.125),
+            ("2^(-3)+1", 1.125),
+            ("2^-3^2", 0.015625),
+            ("-(3)+1", -2.0),
+            ("2^-3k+1", 1.0),
+        ] {
+            assert_eq!(eval(text), value, "{text}");
+        }
+        // No number left for the sign: ngspice stops on each of these.
+        for text in [
+            "2^-(3)",
+            "1+2^-(3)",
+            "2^-(3+1)",
+            "1+-(3)",
+            "2*-a",
+            "2^-(3)+(1)",
+            "(2^-(3))",
+            "abs(2^-(3))",
+            "min(2^-(3), 1)",
+            "1 ? 2 : 2^-(3)",
+        ] {
+            let file = SourceFile::new(0, "e.sp", format!("{{{text}}}"));
+            let err = parse(text, &file, 1).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::UnexpectedToken, "{text}");
+        }
+        let file = SourceFile::new(0, "e.sp", "{2^-(3)}".to_string());
+        let err = parse("2^-(3)", &file, 1).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "e.sp:1:8: error[unexpected_token]: expected a number for '-' to negate, found end of expression"
+        );
+    }
+
+    /// `^` raises the magnitude of its base, as `pwr` does: `(-4)^0.5` is
+    /// 2 in ngspice-47 (`tests/probes/expressions.sp`, series `m`). `pow`
+    /// keeps the sign of its base and is not a number for this input.
+    #[test]
+    fn power_raises_the_magnitude_of_its_base() {
+        for (text, value) in [
+            ("(-4)^0.5", 2.0),
+            ("(-4)**0.5", 2.0),
+            ("(-4)^3", 64.0),
+            ("(-4)^-1", 0.25),
+            ("(-4)^1.5", 8.0),
+            ("(-1)^0.5", 1.0),
+            ("-4^0.5", -2.0),
+            ("(2-6)^0.5", 2.0),
+            ("(0-4)^3", 64.0),
+            ("(-0)^0.5", 0.0),
+        ] {
+            assert_eq!(eval(text), value, "{text}");
+        }
+        assert_eq!(eval("(-3)^0.37"), eval("3^0.37"));
+        assert_eq!(eval_with("m^0.5", &[("m", -4.0)]), 2.0);
+        assert!(eval("pow(-4, 0.5)").is_nan());
+    }
+
     /// `?:` follows C: the condition is any non-zero value, only the taken
     /// branch is evaluated, and the operator is right-associative.
     /// ngspice-47 agrees on every case here except an unparenthesized `?:`
@@ -1053,6 +1209,8 @@ mod tests {
             "10k + 2.5m",
             "1 < 2 == 1",
             "{a + b} * c",
+            "2^-(3)+1",
+            "(-4)^0.5",
         ] {
             let expr = parse(text, &file, 0).unwrap();
             let printed = expr.to_string();
