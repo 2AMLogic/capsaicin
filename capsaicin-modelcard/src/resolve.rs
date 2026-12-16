@@ -183,9 +183,11 @@ pub struct ResolvedInstance {
     /// The model card's parameters, evaluated.
     pub params: BTreeMap<String, f64>,
     /// A resolved value depends on a statistical function, whose nominal
-    /// value it took. A mismatch term that a global switches off by
-    /// multiplying it by zero, as sky130's `tt` corner does, leaves the
-    /// values deterministic, and this is `false`.
+    /// value it took: written on the card or the MOSFET line, or reached
+    /// through a parameter of the subcircuit or of a call on the way, as
+    /// gf180mcu's `fets_mm` reaches its `mis_vth`. A mismatch term that a
+    /// global switches off by multiplying it by zero, as sky130's `tt`
+    /// corner does, leaves the values deterministic, and this is `false`.
     pub statistical: bool,
     /// Elements met in the wrappers that are not the MOSFET, as
     /// `letter:name`, in the order met.
@@ -231,6 +233,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
             name: n.to_ascii_lowercase().into_boxed_str(),
             value: ParamValue::Num(*v),
             literal: true,
+            shifted: None,
         })
         .collect();
     let nowhere = Location::default();
@@ -297,6 +300,8 @@ struct Passed {
     name: Box<str>,
     value: ParamValue,
     literal: bool,
+    /// The value with every draw it depends on shifted, when it has one.
+    shifted: Option<f64>,
 }
 
 /// The subcircuits walked through to the MOSFET.
@@ -361,17 +366,18 @@ impl Walk<'_> {
         }
         let bindings = Bindings::new(lib);
         for param in &scope.params {
-            let value = match passed.iter().find(|p| p.name == param.name) {
+            let bound = match passed.iter().find(|p| p.name == param.name) {
                 Some(Passed {
                     value: ParamValue::Num(v),
+                    shifted,
                     ..
-                }) => *v,
-                _ => bindings.eval(&param.value, &param.location)?.number,
+                }) => (*v, *shifted),
+                _ => bindings.eval_pair(&param.value, &param.location)?,
             };
             bindings
                 .bound
                 .borrow_mut()
-                .insert(param.name.clone(), value);
+                .insert(param.name.clone(), bound);
         }
         self.path.push(scope.name.clone());
         let mut found = None;
@@ -435,9 +441,11 @@ impl Walk<'_> {
         }
         let mut passed = Vec::with_capacity(element.params.len());
         for param in &element.params {
+            let (number, shifted) = bindings.eval_pair(&param.value, &param.location)?;
             passed.push(Passed {
                 name: param.name.clone(),
-                value: ParamValue::Num(bindings.eval(&param.value, &param.location)?.number),
+                value: ParamValue::Num(number),
+                shifted,
                 literal: matches!(param.value, ParamValue::Num(_)),
             });
         }
@@ -487,11 +495,15 @@ impl Walk<'_> {
     }
 }
 
+/// A bound parameter's value, and its value with every draw it depends on
+/// shifted when it has one.
+type Bound = (f64, Option<f64>);
+
 /// The parameters bound in the subcircuit a MOSFET sits in, over the
 /// library's global parameters.
 struct Bindings<'a> {
     lib: &'a Library,
-    bound: RefCell<BTreeMap<Box<str>, f64>>,
+    bound: RefCell<BTreeMap<Box<str>, Bound>>,
 }
 
 impl<'a> Bindings<'a> {
@@ -503,23 +515,30 @@ impl<'a> Bindings<'a> {
     }
 
     fn eval(&self, value: &ParamValue, at: &Location) -> Result<Value, Error> {
+        let (number, shifted) = self.eval_pair(value, at)?;
+        Ok(Value {
+            number,
+            statistical: shifted.is_some_and(|s| s != number),
+        })
+    }
+
+    /// The value, and the value with every draw shifted when it depends on
+    /// one.
+    fn eval_pair(&self, value: &ParamValue, at: &Location) -> Result<Bound, Error> {
         let out = match value {
-            ParamValue::Num(n) => Value {
-                number: *n,
-                statistical: false,
-            },
+            ParamValue::Num(n) => (*n, None),
             ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval(self))
+                .and_then(|e| e.eval_pair(self, 27.0))
                 .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
         };
-        if !out.number.is_finite() {
+        if !out.0.is_finite() {
             return Err(Error::new(format!(
                 "`{}` does not evaluate to a finite number, but to {}",
                 match value {
                     ParamValue::Num(_) => "the value",
                     ParamValue::Expr(text) => text,
                 },
-                out.number
+                out.0
             ))
             .at(at.clone()));
         }
@@ -530,7 +549,7 @@ impl<'a> Bindings<'a> {
 impl ExprScope for Bindings<'_> {
     fn lookup(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
-        if let Some(v) = self.bound.borrow().get(lower.as_str()) {
+        if let Some((v, _)) = self.bound.borrow().get(lower.as_str()) {
             return Some(*v);
         }
         self.lib.globals().value(&lower).ok()
@@ -538,10 +557,10 @@ impl ExprScope for Bindings<'_> {
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
-        if self.bound.borrow().contains_key(lower.as_str()) {
-            return None;
+        match self.bound.borrow().get(lower.as_str()) {
+            Some((_, shifted)) => *shifted,
+            None => self.lib.globals().shifted(&lower),
         }
-        self.lib.globals().shifted(&lower)
     }
 }
 

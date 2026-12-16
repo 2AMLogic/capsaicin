@@ -77,7 +77,10 @@ numbers with engineering suffixes or expressions in braces or quotes,
 with the arithmetic, relational and logical operators, `?:`, and the
 usual functions. Statistical functions take their nominal value and
 `ResolvedInstance::statistical` says whether the value depended on the
-draw. Definitions inside a `.subckt` belong to it and are looked up
+draw, written where it is evaluated or reached through a parameter of
+the subcircuit or of a call on the way: gf180mcu's `fets_mm` draws
+`mis_vth` in the body of its wrapper and reads it on the MOSFET line.
+Definitions inside a `.subckt` belong to it and are looked up
 there first, then in the subcircuits it is written in, then in the
 library. Every error names its file, line and column.
 

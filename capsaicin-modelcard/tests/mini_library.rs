@@ -37,6 +37,15 @@ fn load_m(corner: &str) -> Library {
         .unwrap_or_else(|e| panic!("loading {corner}: {e}"))
 }
 
+/// The gf180mcu-style design with the mismatch switch on.
+fn load_mm(corner: &str) -> Library {
+    LibraryBuilder::new()
+        .include(fixture("design_mm.spice"))
+        .lib_section(root_m(), corner)
+        .load()
+        .unwrap_or_else(|e| panic!("loading {corner}: {e}"))
+}
+
 fn resolve(lib: &Library, instance: &Instance) -> ResolvedInstance {
     lib.resolve(instance)
         .unwrap_or_else(|e| panic!("resolving {}: {e}", instance.name))
@@ -210,6 +219,47 @@ fn a_gf180mcu_style_instance_resolves_through_its_wrapper() {
 }
 
 #[test]
+fn a_draw_bound_as_a_subcircuit_parameter_is_reported_as_statistical() {
+    let mm = load_mm("typical");
+    // The shape of gf180mcu's `fets_mm`: `.param mis_vth='agauss(0,...)'`
+    // in the body, read on the MOSFET line.
+    let fet = resolve(&mm, &Instance::subckt("dev_p").w(1e-6).l(5e-7));
+    assert!(
+        fet.statistical,
+        "a draw in a body `.param` reaches the MOSFET line"
+    );
+    assert_eq!(
+        fet.instance_param("delvto"),
+        Some(0.0),
+        "and is taken at its nominal value"
+    );
+    assert_eq!(fet.instance_param("mulu0"), Some(1.0));
+
+    // The same draw as a default on the `.subckt` line.
+    let fet = resolve(&mm, &Instance::subckt("dev_p_mis").w(1e-6).l(5e-7));
+    assert!(
+        fet.statistical,
+        "a draw in a header default reaches the MOSFET line"
+    );
+
+    // Bound in an outer wrapper and passed in by the call.
+    let fet = resolve(&mm, &Instance::subckt("dev_p_call").w(1e-6).l(5e-7));
+    assert_eq!(fet.path, ["dev_p_call", "dev_p"]);
+    assert_eq!(fet.calls, ["x0"]);
+    assert!(
+        fet.statistical,
+        "a draw passed through a call reaches the MOSFET line"
+    );
+
+    // With the switch off, the same shapes stay deterministic.
+    let typical = load_m("typical");
+    for name in ["dev_p", "dev_p_mis", "dev_p_call"] {
+        let fet = resolve(&typical, &Instance::subckt(name).w(1e-6).l(5e-7));
+        assert!(!fet.statistical, "{name}: mc_switch is 0");
+    }
+}
+
+#[test]
 fn wrappers_are_followed_and_reported() {
     let tt = load("tt");
     // dev_n_wide doubles the width through braces, so the inner sizes are
@@ -270,7 +320,9 @@ fn mos_devices_lists_families_and_wrappers() {
         [
             ("", "dev_p", vec![], 2),
             ("dev_p", "dev_p", vec![], 2),
+            ("dev_p_call", "dev_p", vec!["dev_p"], 2),
             ("dev_p_dss", "dev_p", vec![], 2),
+            ("dev_p_mis", "dev_p", vec![], 2),
         ]
     );
     let subckt = tm.subckt("dev_p").unwrap();
