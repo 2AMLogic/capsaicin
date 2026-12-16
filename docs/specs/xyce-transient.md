@@ -391,9 +391,13 @@ Newton failure. `NLSMALLUPDATE` (default on) treats a stall with tiny updates
 as converged and leaves the decision to the error test; `NLNEARCONV` (default
 off, although the option table's prose calls it on) does the same for
 "nearly converged". `MAXSTEP` (`.OPTIONS NONLIN-TRAN`, default 20 Newton
-iterations per step) and `DELTAXTOL` (default 0.33, a weighted update norm
-using the time-integration weights) govern the per-step Newton solve; see the
-nonlinear solver documentation.
+iterations per step) and `DELTAXTOL` (default 0.33, the threshold for the
+nonlinear solver's weighted update norm) govern the per-step Newton solve.
+That norm takes its relative and absolute tolerances from
+`.OPTIONS NONLIN-TRAN` (`RELTOL`, `ABSTOL`), not from the time-integration
+tolerances of section 4.2; setting the two pairs differently changes Newton's
+stopping test independently of the error test. See the nonlinear solver
+documentation.
 
 ## 8. The non-LTE strategy (`ERROPTION=1`)
 
