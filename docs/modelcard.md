@@ -197,7 +197,7 @@ Measured on 2026-12-16 with `tests/timing.rs`, by the rules in
   `design.spice` (2 files, 1,795 statements, 40 cards, 15 subcircuits),
   at the pins above. A card carries 139 to 356 parameters.
 - **Hardware**: one core of an Intel Xeon Platinum 8488C (16 threads,
-  61 GB), shared with other work at a load average of 4.8; clocks as the
+  61 GB), shared with other work at a load average of 5.2; clocks as the
   host sets them.
 - **Threads**: 1. Nothing in the crate spawns work.
 - **Versions**: the pinned ngspice 47 above, which the reader is checked
@@ -217,8 +217,8 @@ Measured on 2026-12-16 with `tests/timing.rs`, by the rules in
 
 | PDK corner | files | statements | cards | load | resolve, one bin |
 |---|---|---|---|---|---|
-| sky130 tt | 170 | 3,511 | 1,019 | 148.8 ms (147.8 to 151.9) | 89 µs (89 to 92) |
-| gf180mcu typical | 2 | 1,795 | 40 | 16.4 ms (16.0 to 16.6) | 57 µs (56 to 58) |
+| sky130 tt | 170 | 3,511 | 1,019 | 151.0 ms (149.6 to 152.9) | 91 µs (88 to 92) |
+| gf180mcu typical | 2 | 1,795 | 40 | 16.3 ms (16.0 to 16.4) | 57 µs (56 to 57) |
 
 A resolution was 81 µs (sky130) and 54 µs (gf180mcu) in the measurement
 of 2026-12-15, before the library's expressions moved from this crate's
