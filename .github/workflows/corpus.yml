@@ -6,6 +6,15 @@
 # The oracle is built the way oracle.yml builds it, from the same cache, so a
 # run that follows a green Oracle run finds it already built.
 #
+# With the verified sources on disk, the BSIM4 harness
+# (capsaicin/tests/bsim4_oracle.rs) compares the decks on the pinned gf180mcu
+# card against their committed oracle references. On its own that harness
+# skips a deck whose `$CAPSAICIN_PDK_*` variable is unset, so the
+# `cargo test --workspace` of ci.yml passes without running them;
+# CAPSAICIN_BSIM4_REQUIRE_PDK makes the skip fail here. The paths filter
+# names the BSIM4 implementation, its decks and the model-card reader that
+# resolves the pinned card, so a change to any of them runs this comparison.
+#
 # On a pull request and a push to main, the paths filter limits a run to a
 # change that can move a corpus result. The merge_group trigger carries no
 # such filter because a merge_group event ignores `paths:`: on a merge-queue
@@ -25,6 +34,10 @@ on:
       - corpus/**
       - capsaicin-corpus/**
       - tools/oracle/**
+      - capsaicin/src/bsim4/**
+      - capsaicin/tests/bsim4_oracle.rs
+      - capsaicin/tests/bsim4_decks/**
+      - capsaicin-modelcard/**
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/corpus.yml
@@ -36,6 +49,10 @@ on:
       - corpus/**
       - capsaicin-corpus/**
       - tools/oracle/**
+      - capsaicin/src/bsim4/**
+      - capsaicin/tests/bsim4_oracle.rs
+      - capsaicin/tests/bsim4_decks/**
+      - capsaicin-modelcard/**
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/corpus.yml
@@ -101,6 +118,17 @@ jobs:
         run: |
           cargo run -q -p capsaicin-corpus -- fetch --home "$CAPSAICIN_CORPUS_HOME"
           cargo run -q -p capsaicin-corpus -- verify --home "$CAPSAICIN_CORPUS_HOME"
+
+      # The pinned_gf180mcu_* decks of the BSIM4 harness read their card
+      # through CAPSAICIN_PDK_GF180MCU: `capsaicin-corpus env` resolves that
+      # variable, and the other PDKs', to the verified trees of the
+      # manifest's pins. CAPSAICIN_BSIM4_REQUIRE_PDK fails the comparison on
+      # a deck that would skip, so the wiring cannot regress to a pass on the
+      # decks that need no PDK.
+      - name: Compare the pinned BSIM4 decks against the oracle references
+        run: |
+          eval "$(cargo run -q -p capsaicin-corpus -- env --home "$CAPSAICIN_CORPUS_HOME")"
+          CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle
 
       - name: Run every CI-gate deck
         run: cargo run -q -p capsaicin-corpus -- run --ci --home "$CAPSAICIN_CORPUS_HOME" --ngspice tools/oracle/ngspice --json corpus-report.json

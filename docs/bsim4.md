@@ -302,7 +302,7 @@ the increment implements; each line is held to the oracle by
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below) | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C |
-| The pinned gf180mcu `nfet_06v0` card | — | yes, both corners meet the current and conductance tolerances of `docs/models.md` | `pinned_gf180mcu_nfet_06v0.sp` and `pinned_gf180mcu_nfet_06v0_ss.sp` hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and `pinned_gf180mcu_nfet_06v0_current_ss.sp` hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
+| The pinned gf180mcu `nfet_06v0` card | — | yes, both corners meet the current and conductance tolerances of `docs/models.md` | `pinned_gf180mcu_nfet_06v0.sp` and `pinned_gf180mcu_nfet_06v0_ss.sp` hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and `pinned_gf180mcu_nfet_06v0_current_ss.sp` hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it; the Corpus workflow compares them in CI (below) |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
@@ -666,8 +666,21 @@ eval "$(cargo run -q -p capsaicin-corpus -- env)"
 cargo test -p capsaicin --test bsim4_oracle
 ```
 
-Without `CAPSAICIN_PDK_GF180MCU`, as in CI, the test skips the four decks
-by name; the synthetic geometry and source-velocity decks run in either environment.
+Without `CAPSAICIN_PDK_GF180MCU` the test skips the four decks by name, and
+the synthetic geometry and source-velocity decks run in either environment.
+CI does not skip them: the Corpus workflow (`.github/workflows/corpus.yml`)
+materializes and verifies the gf180mcu source at the commit
+`corpus/manifest.toml` pins, resolves the variable to its `models/ngspice`
+directory with `capsaicin-corpus env`, and runs the harness with
+`CAPSAICIN_BSIM4_REQUIRE_PDK=1`, which fails the test on a deck that would
+skip: a wiring regression cannot pass on the decks that need no PDK.
+`capsaicin/tests/ci_workflow.rs` holds the workflow to that step and to the
+path filters that route a change to the BSIM4 implementation, the decks or
+the model-card reader to it. A local run can be held to the same:
+
+```sh
+CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle
+```
 
 At the `typical` corner, on a 10 µm × 1 µm device at `Vbs = 0`, the
 oracle prints the values below, with the relative error of the DC core in
