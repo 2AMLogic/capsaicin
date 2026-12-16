@@ -293,7 +293,7 @@ the increment implements; each line is held to the oracle by
 | Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0 only | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds` | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.4.5, 5.6.2): `rdsw`, `prwg`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s` |
-| Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
+| Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
@@ -374,6 +374,11 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `Vgs = 0.15 V`, `Vds = 0.05 V` the oracle's `ud = 1e14` against `ud = 0`
   gives `3.995e-4`, which this form meets to `4.6e-5`; `Vgsteff + Vth`
   would give `1.6e-3`.
+  With `ud = 1.2e14` on `m1` in `current_terms.sp`, the oracle reports
+  `gmbs = 2.14773e-4 S` at zero body bias. Its drain currents at
+  `Vbs = ±1 mV` give a central difference of `2.14854e-4 S`. On UD
+  cards, compare the evaluator’s body conductance to the slope of the
+  oracle’s drain current.
 - **Width at bias (1.3.2a).** In `synthetic_cards.sp` the 10 µm
   control `m1` and the 0.1 µm device `m7` differ in width and `dwg`.
   Their other current factors are width-independent, so the oracle's
@@ -414,6 +419,12 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   The `mpvagn` probe exercises this continuation with DIBL enabled.
   The same deck gives `gds = 3.31556e-7 S` at `rdsw = 200`,
   `pclm = 1e-3` and 3 V, and four times that for four equal fingers.
+  The oracle uses the Si/SiO₂ permittivity ratio of 3 in
+  `litl = sqrt(3 TOXE XJ)` for both CLM and SCBE. The gate capacitance
+  still depends on the card’s `epsrox`. In `output_conductance.sp`,
+  setting `a0 = b0 = 0` isolates `XJ` in this length. At 3 V the oracle
+  gives `gds = 1.54021e-6 S` for `epsrox = 2.5` and `3.09522e-6 S`
+  for `epsrox = 5.2`.
   The oracle rejects `pclm = 0` even with `paramchk = 0`.
 - **DIBL output conductance (5.7.9).** The length factor in
   `theta_rout` is `1 / (2 (cosh(drout Leff / lt0) - 1))` with the

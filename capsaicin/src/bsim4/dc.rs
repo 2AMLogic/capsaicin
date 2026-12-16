@@ -662,7 +662,8 @@ impl Dc {
         let idso = inst.nf.max(1.0) * finger_conductance * vdseff;
 
         // (5.7.5) to (5.7.7): channel-length modulation.
-        let litl = (EPS_SI * p.toxe * p.xj / epsox).sqrt();
+        // The CLM and SCBE length uses the fixed Si/SiO2 permittivity ratio (11.7/3.9).
+        let litl = (3.0 * p.toxe * p.xj).sqrt();
         let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl);
         let cclm = pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
             / (p.pclm * litl);
@@ -1191,11 +1192,24 @@ mod tests {
         assert!(scbe.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
         let reason = Unsupported("active SCBE output conductance (pscbe1, pscbe2)");
         assert_eq!(scbe.evaluate(&inst, 3.0, 1.5, 0.0), Err(reason.clone()));
-        assert_eq!(scbe.drain_current(&inst, 3.0, 1.5, 0.0), Err(reason));
+        assert_eq!(
+            scbe.drain_current(&inst, 3.0, 1.5, 0.0),
+            Err(reason.clone())
+        );
         assert_eq!(
             scbe.vth(&inst, 3.0, 1.5, 0.0),
             intrinsic_card().vth(&inst, 3.0, 1.5, 0.0)
         );
+
+        // At 3 V the SCBE boundary is pscbe1 ≈ 1.52e9 for this geometry.
+        // Using the gate dielectric in the length would reject the 5.2 card
+        // at 1.6e9 and accept the 2.5 card at 1.4e9.
+        scbe.params.set("epsrox", 5.2);
+        scbe.params.set("pscbe1", 1.6e9);
+        assert!(scbe.evaluate(&inst, 3.0, 1.5, 0.0).is_ok());
+        scbe.params.set("epsrox", 2.5);
+        scbe.params.set("pscbe1", 1.4e9);
+        assert_eq!(scbe.evaluate(&inst, 3.0, 1.5, 0.0), Err(reason));
 
         // rsh without diffusion squares adds nothing.
         let mut c = intrinsic_card();
