@@ -25,7 +25,11 @@
 //! `stress_effect_temperature.sp` hold the stress effect of chapter 13 to
 //! the oracle: the threshold shift and the saturation-velocity factor, with
 //! one and several fingers, on cards of either polarity and at two
-//! temperatures.
+//! temperatures. `resistance_body.sp` and `resistance_body_temperature.sp`
+//! hold the body dependence of the source/drain resistance (`prwb`), and
+//! the `pinned_*` decks hold the DC core to the pinned sky130 and gf180mcu
+//! cards: `nfet_01v8` at five corners and three temperatures, `pfet_01v8`
+//! and `nfet_06v0` at one each.
 //!
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
@@ -367,8 +371,11 @@ fn resolve_call(
     for (name, value) in &fet.params {
         if !params.set(name, *value) && *value != 0.0 {
             if let Some(base) = name.strip_prefix(['l', 'w', 'p']) {
+                // The geometry terms of the gate-induced drain leakage
+                // (chapter 6) do not reach the channel current.
+                let leakage = ["agidl", "bgidl", "cgidl", "egidl"];
                 assert!(
-                    !Params::names().any(|param| param == base),
+                    leakage.contains(&base) || !Params::names().any(|param| param == base),
                     "{deck_name}: unhandled geometry coefficient {name}"
                 );
             }
@@ -480,6 +487,15 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "stress_effect.sp",
         "stress_effect_temperature.sp",
         "pinned_sky130_nfet_01v8.sp",
+        "pinned_sky130_nfet_01v8_ss.sp",
+        "pinned_sky130_nfet_01v8_ff.sp",
+        "pinned_sky130_nfet_01v8_sf.sp",
+        "pinned_sky130_nfet_01v8_fs.sp",
+        "pinned_sky130_nfet_01v8_tt_cold.sp",
+        "pinned_sky130_nfet_01v8_tt_hot.sp",
+        "pinned_sky130_pfet_01v8.sp",
+        "resistance_body.sp",
+        "resistance_body_temperature.sp",
     ] {
         assert!(decks
             .iter()
