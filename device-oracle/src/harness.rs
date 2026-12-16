@@ -91,7 +91,7 @@ impl Harness {
         let key = cache_key(&self.oracle, &fingerprint, request);
         let path = self.cache_dir.join(format!("{}.csv", &key[..16]));
         if !refresh && path.is_file() {
-            match ReferenceTable::read_file(&path) {
+            match cached_table(&path, request, &key) {
                 Ok(table) => {
                     return Ok(Generated {
                         table,
@@ -99,10 +99,7 @@ impl Harness {
                         from_cache: true,
                     })
                 }
-                Err(e) => eprintln!(
-                    "ignoring the unreadable cached table {}: {e}",
-                    path.display()
-                ),
+                Err(e) => eprintln!("ignoring the cached table {}: {e}", path.display()),
             }
         }
         let table = self.run(request, &library, &fingerprint, &stamp, &key)?;
@@ -368,6 +365,20 @@ pub fn attach_bias(points: &mut [Point], biases: &[[f64; 3]]) -> Result<(), Stri
     Ok(())
 }
 
+/// Read a cached table, checking that it is the one `key` names and that
+/// its points are the request's grid.
+fn cached_table(path: &Path, request: &Request, key: &str) -> Result<ReferenceTable, String> {
+    let table = ReferenceTable::read_file(path)?;
+    if table.get("key") != Some(key) {
+        return Err(format!(
+            "its key header is {:?}, not the computed key",
+            table.get("key")
+        ));
+    }
+    matches_request(&table, request)?;
+    Ok(table)
+}
+
 /// Check that a table's points are the request's grid, in order.
 pub fn matches_request(table: &ReferenceTable, request: &Request) -> Result<(), String> {
     let grid = request.grid.points();
@@ -379,12 +390,15 @@ pub fn matches_request(table: &ReferenceTable, request: &Request) -> Result<(), 
         ));
     }
     for (point, bias) in table.points.iter().zip(&grid) {
-        let d = [
+        let differences = [
             point.vgs - bias.vgs,
             point.vds - bias.vds,
             point.vbs - bias.vbs,
         ];
-        if d.iter().any(|v| v.abs() > BIAS_MATCH_V) {
+        if differences
+            .iter()
+            .any(|difference| !difference.is_finite() || difference.abs() > BIAS_MATCH_V)
+        {
             return Err(format!(
                 "table point vgs={} vds={} vbs={} is not on the requested grid",
                 point.vgs, point.vds, point.vbs
@@ -550,5 +564,102 @@ mod tests {
         let mut short = table.clone();
         short.points.pop();
         assert!(matches_request(&short, &request).is_err());
+    }
+
+    /// A gf180mcu root with an empty library file and nothing else: enough
+    /// for `generate` to find the library and fingerprint the PDK without an
+    /// install.
+    fn fake_pdk_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "capsaicin-device-oracle-pdk-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("gf180mcu/gf180mcu_fd_pr/models/ngspice")).unwrap();
+        std::fs::write(root.join(PdkId::Gf180mcu.catalog().library), "").unwrap();
+        root
+    }
+
+    /// A well-formed table for `request` whose key header is `key`.
+    fn table_for(request: &Request, key: &str) -> ReferenceTable {
+        let zero = || Point {
+            vgs: 0.0,
+            vds: 0.0,
+            vbs: 0.0,
+            current: [0.0; N],
+            conductance: [[0.0; N]; N],
+            capacitance: [[0.0; N]; N],
+        };
+        let mut points: Vec<Point> = (0..request.grid.len()).map(|_| zero()).collect();
+        let biases: Vec<[f64; 3]> = request
+            .grid
+            .points()
+            .iter()
+            .map(|b| [b.vgs, b.vds, b.vbs])
+            .collect();
+        attach_bias(&mut points, &biases).unwrap();
+        ReferenceTable {
+            meta: vec![("key".to_string(), key.to_string())],
+            points,
+        }
+    }
+
+    #[test]
+    fn a_cached_table_is_served_only_under_its_key_and_grid() {
+        let root = fake_pdk_root();
+        let oracle = Oracle {
+            path: root.join("no-such-ngspice"),
+            banner: "ngspice-47".to_string(),
+        };
+        let cache = root.join("cache");
+        let harness = Harness::new(oracle.clone(), root.clone(), cache.clone());
+        let request = request();
+        let key = cache_key(
+            &oracle,
+            &fingerprint_pdk(request.pdk.catalog(), &root).unwrap(),
+            &request,
+        );
+        let path = cache.join(format!("{}.csv", &key[..16]));
+        let store = |table: &ReferenceTable| table.write_file(&path).unwrap();
+
+        store(&table_for(&request, &key));
+        let served = harness.generate(&request, false).unwrap();
+        assert!(served.from_cache);
+        assert_eq!(served.path, path);
+
+        store(&table_for(&request, &"0".repeat(64)));
+        let error = harness.generate(&request, false).unwrap_err();
+        assert!(
+            error.contains("no-such-ngspice"),
+            "a table under another key was served or read: {error}"
+        );
+
+        let mut truncated = table_for(&request, &key);
+        truncated.points.pop();
+        store(&truncated);
+        let error = harness.generate(&request, false).unwrap_err();
+        assert!(
+            error.contains("no-such-ngspice"),
+            "a truncated table was served or read: {error}"
+        );
+
+        let mut non_finite = table_for(&request, &key);
+        for (axis, [vgs, vds, vbs]) in [
+            ("vgs", [f64::NAN, 0.5, 0.0]),
+            ("vds", [1.0, f64::NAN, 0.0]),
+            ("vbs", [1.0, 0.5, f64::NAN]),
+        ] {
+            let point = non_finite.points.last_mut().unwrap();
+            point.vgs = vgs;
+            point.vds = vds;
+            point.vbs = vbs;
+            store(&non_finite);
+            let error = harness
+                .generate(&request, false)
+                .expect_err("a table with a NaN bias must be regenerated");
+            assert!(
+                error.contains("no-such-ngspice"),
+                "a table with NaN in {axis} did not reach the oracle: {error}"
+            );
+        }
     }
 }
