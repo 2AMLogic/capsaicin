@@ -21,6 +21,10 @@
 //! * A source carries a DC value and, optionally, an AC magnitude and
 //!   phase for the small-signal analysis. A transient waveform is not a
 //!   parameter of the matrix and is left to the transient analysis.
+//! * A [`Nonlinear`](Element::Nonlinear) instance is the connectivity of a
+//!   device whose currents and conductances depend on its terminal
+//!   voltages. Assembly reserves every pair of its terminals in the
+//!   pattern; the Newton iteration computes its stamp.
 
 use std::fmt;
 
@@ -57,7 +61,9 @@ impl Ac {
     pub const ONE: Self = Self::new(1.0, 0.0);
 }
 
-/// A linear element with every parameter resolved to a value.
+/// An element of the flattened circuit, with every parameter resolved to a
+/// value. The linear elements carry their values; a nonlinear instance
+/// carries its terminals alone.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Element {
     Resistor {
@@ -135,6 +141,14 @@ pub enum Element {
         inductor_b: String,
         k: f64,
     },
+    /// A nonlinear device instance: its terminals, in the order its model
+    /// reads them. It stamps nothing itself; the Newton iteration writes
+    /// the companion model of the device into the entries assembly
+    /// reserves for every pair of its terminals.
+    Nonlinear {
+        name: String,
+        terminals: Vec<String>,
+    },
 }
 
 impl Element {
@@ -150,7 +164,8 @@ impl Element {
             | Element::Vccs { name, .. }
             | Element::Ccvs { name, .. }
             | Element::Cccs { name, .. }
-            | Element::Coupling { name, .. } => name,
+            | Element::Coupling { name, .. }
+            | Element::Nonlinear { name, .. } => name,
         }
     }
 
@@ -186,6 +201,11 @@ impl Element {
                 node(b);
                 node(control_a);
                 node(control_b);
+            }
+            Element::Nonlinear { terminals, .. } => {
+                for terminal in terminals {
+                    node(terminal);
+                }
             }
             Element::Coupling { .. } => {}
         }
@@ -442,6 +462,19 @@ impl Circuit {
         })
     }
 
+    /// A nonlinear device instance with its terminals, in the order its
+    /// model reads them.
+    pub fn nonlinear(
+        &mut self,
+        name: impl Into<String>,
+        terminals: impl IntoIterator<Item = impl Into<String>>,
+    ) -> &mut Self {
+        self.push(Element::Nonlinear {
+            name: name.into(),
+            terminals: terminals.into_iter().map(Into::into).collect(),
+        })
+    }
+
     /// Numbers the nodes and the branches, and computes the sparsity
     /// pattern and the slots of every element. See [`Assembly`].
     pub fn assemble(&self) -> Result<Assembly, BuildError> {
@@ -476,6 +509,8 @@ pub enum BuildError {
     SelfCoupling(String),
     /// An element has an empty name.
     EmptyName,
+    /// A nonlinear instance names fewer than two terminals.
+    NonlinearTerminals(String),
 }
 
 impl fmt::Display for BuildError {
@@ -513,6 +548,10 @@ impl fmt::Display for BuildError {
                 write!(f, "coupling '{element}' names the same inductor twice")
             }
             BuildError::EmptyName => write!(f, "an element has an empty name"),
+            BuildError::NonlinearTerminals(name) => write!(
+                f,
+                "nonlinear instance '{name}' names fewer than two terminals"
+            ),
         }
     }
 }

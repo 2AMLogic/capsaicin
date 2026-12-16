@@ -6,13 +6,16 @@ circuits on open PDKs. Built for the way simulation is run now: thousands
 of corner and Monte Carlo variants of one circuit, on wide-vector CPUs with
 many cores.
 
-**Status: nothing simulates yet.** This repository holds the plan and the
-rules, and the tools made so far, among them `capsaicin-diff`, the raw-file
-reader and waveform comparator the tests against ngspice are made with,
-`capsaicin-netlist`, the netlist parser for the linear subset,
-`capsaicin-device-oracle`, which produces the reference tables a device
-model must meet, and `capsaicin-bench`, the reference side of the sweep
-benchmark, whose protocol
+**Status: no deck is simulated yet.** The `capsaicin` library assembles a
+circuit's system and finds the DC operating point of a circuit whose
+nonlinear devices are blocks, checked against ngspice; no production
+device model exists, so nothing reads a deck end to end. This repository
+holds the plan and the rules, and the tools made so far, among them
+`capsaicin-diff`, the raw-file reader and waveform comparator the tests
+against ngspice are made with, `capsaicin-netlist`, the netlist parser for
+the linear subset, `capsaicin-device-oracle`, which produces the reference
+tables a device model must meet, and `capsaicin-bench`, the reference side
+of the sweep benchmark, whose protocol
 [`docs/benchmarks.md`](docs/benchmarks.md#the-sweep-benchmark) sets. Every
 crate has a row in the "What exists" table of
 [`docs/architecture.md`](docs/architecture.md). The first milestones are
@@ -98,6 +101,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
   and the stamp table every element writes.
+- [`docs/newton.md`](docs/newton.md): the Newton iteration of the DC
+  operating point, its convergence criterion, device limiting, gmin
+  stepping and source stepping, and how it is held to the oracle.
 - [`docs/netlist-subset.md`](docs/netlist-subset.md): the SPICE subset the
   netlist parser reads, what was measured against the oracle, and where it
   differs.

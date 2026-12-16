@@ -1,12 +1,15 @@
 # Architecture
 
-**Status: nothing simulates yet.** The `capsaicin` library crate holds one
-stage of the engine, the assembly of a linear circuit's system
-([`mna.md`](mna.md)); no deck is parsed and no system is solved. This
-document describes the layout that exists, the crate layout the filed
-issues build towards, and the data-flow from netlist to results that the
-engine is designed around. A stage is _planned_ until the issue that builds
-it has landed; this file is updated as each one does, and
+**Status: the library finds an operating point, no deck is simulated yet.**
+The `capsaicin` library crate holds two stages of the engine: the assembly
+of a circuit's system ([`mna.md`](mna.md)) and the Newton iteration that
+solves the DC operating point of a circuit whose nonlinear devices are
+blocks ([`newton.md`](newton.md)), with a dense LU until the sparse solver
+lands. No deck is parsed into device blocks and no production device model
+exists. This document describes the layout that exists, the crate layout
+the filed issues build towards, and the data-flow from netlist to results
+that the engine is designed around. A stage is _planned_ until the issue
+that builds it has landed; this file is updated as each one does, and
 `capsaicin/tests/docs_architecture.rs` fails when a list here and the tree
 disagree.
 
@@ -17,7 +20,7 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)), the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`), and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
 | `capsaicin-bench/` | The reference side of the sweep benchmark (`docs/benchmarks.md`): the job file, the derived decks, the two reference arrangements and the JSON report, with the benchmark decks under `benchmarks/`. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
@@ -58,7 +61,11 @@ stamp writes to. Stages 4 and 6 are the solver trait (#15): `analyze` runs
 once per pattern, `refactor` and `solve` run per iteration, and
 `refactor_batch` and `solve_batch` do the same for many matrices that share
 the pattern. Real values (DC, transient) and complex values (AC) share the
-pattern.
+pattern. The loop that runs stages 5 and 6 for the DC operating point is
+[`newton.md`](newton.md): one `Block` call per model group per iteration,
+then the stamps, the solve and the convergence test, with gmin stepping and
+source stepping as the aids that find an operating point the direct
+iteration does not.
 
 The same path, drawn:
 
@@ -114,6 +121,9 @@ per signal against committed tolerances, and the deck comes from the corpus
   the spec route.
 - [`mna.md`](mna.md): the MNA formulation, its sign conventions and the
   stamp table.
+- [`newton.md`](newton.md): the Newton iteration of the DC operating point,
+  its convergence criterion, device limiting, gmin stepping and source
+  stepping, and how it is held to the oracle (#123).
 - [`netlist-subset.md`](netlist-subset.md): the SPICE subset the netlist
   parser reads, what was measured against the oracle, and where it differs
   (#13).
