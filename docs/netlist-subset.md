@@ -88,11 +88,27 @@ followed by a suffix.
 
 ## Expressions
 
-The grammar inside `{...}` is C-like with two differences, both measured:
+The grammar inside `{...}` is C-like with these differences, each measured
+on ngspice-47:
 
 * `^` (also `**`) is left-associative and binds tighter than unary minus:
-  `2^3^2` is 64 and `-2^2` is -4. A unary minus is allowed in the exponent:
-  `4^-2` is 0.0625.
+  `2^3^2` is 64 and `-2^2` is -4. It raises the magnitude of its base, as
+  `pwr` does: `(-4)^0.5` is 2 and `(-4)^3` is 64. `pow` keeps the sign of
+  its base, so `pow(-4, 0.5)` is not a number.
+* A unary minus is allowed in the exponent, and after an operator `-`
+  negates a number, not the expression that follows it. Where a number
+  follows directly the two readings agree: `4^-2` is 0.0625 and
+  `2^-3+1` is 1.125. Otherwise the operand is taken unnegated and the
+  sign waits for the next number outside any bracket opened after it:
+  `2^-(3)+1` is 7 (`2^3 + (-1)`), `2^-(3)-1` is 9, `2^-(3)*2` is -16,
+  `2^-(3)^2` is 0.015625 and `0 ? 2^-(3) : 3` is -3. The rule holds
+  after every operator: `1+-(3)+1` is 3. When the expression, an
+  argument or a bracketed group ends while the sign still waits
+  (`2^-(3)`, `(2^-(3))`, `min(2^-(3), 1)`), ngspice stops with
+  `wrongly determined negation` and this parser reports
+  `error[unexpected_token]`. At the start of an expression, and after
+  `(`, `{` or `,`, `-` negates what follows it: `-(3)` is -3 and
+  `2^(-(3))+1` is 1.125.
 * `==` and `!=` bind at the level of `< <= > >=`, all left-associative:
   `0 == 0 > 1` is 0.
 
@@ -245,6 +261,8 @@ where the oracle is inconsistent.
 * A `;`-comment line between a statement and its `+` continuation ends
   the statement in ngspice; here it is transparent, like a `$` line.
 * Nested braces `{2*{3+1}}` are a syntax error in ngspice and group here.
+* A `+` after an operator (`1++3`, `2^+3`) is accepted here; ngspice
+  rejects it with `Misplaced operator`.
 * `param:` (singular) is accepted beside `params:`.
 * `R1 1 2 1k 2k` is an error here; ngspice reads `1k` as a model name.
 * Unknown dot cards and `1e400` are errors here; ngspice warns on the
@@ -301,3 +319,14 @@ moved:
 checks over mutated and vocabulary-generated decks with a fixed seed, and
 the deep-nesting inputs that would otherwise overflow the stack are
 asserted to be errors.
+
+The parser checks build their parsers with
+`fuzz_check::in_memory_parser()`, which resolves `.include` and `.lib`
+against a fixed in-memory tree and never the file system: a chain `a` →
+`b` → `c`, a library `lib.sp` whose `fast` section includes `a` and whose
+`slow` section stands alone, and `loop.sp`, which includes itself. A run
+therefore reads the same files on every machine, and a finding reproduces
+anywhere. The tree lets the checks reach a successful include, a sectioned
+library, the include-depth limit and an include cycle; the smoke test
+asserts each outcome on fixed decks, and that a file next to the tests is
+still a miss.
