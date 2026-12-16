@@ -12,6 +12,31 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-16
 
+- **PR #190**: refactor: one ngspice oracle identification for bench and profile
+- **PR #102**: fix: harden device-oracle axis limit, cache hit check and schema line
+- **PR #187**: fix(bsim4): refuse degenerate card values by name
+- **PR #188**: feat(bsim4): add the resistance body term and more pinned sky130 decks
+- **PR #186**: ci: compare the pinned gf180mcu decks under the verified source
+- **PR #185**: feat(bsim4): add the stress effect and hold the pinned sky130 nfet_01v8
+- **PR #183**: chore(loom): resync installed Loom to v0.20.144
+- **PR #181**: feat(bsim4): scale card parameters by the effective geometry and hold the pinned nfet_06v0
+- **PR #180**: feat(bsim4): evaluate poly-gate depletion and the a2 coefficient
+- **PR #179**: feat(bsim4): evaluate the p-channel drain current and conductances
+- **PR #177**: feat(bsim4): add the drain current and conductances held to the oracle
+- **PR #175**: fix(netlist): keep the case of a file name on .include and .lib cards
+- **PR #172**: fix: read signs after operators and negative power bases as ngspice
+- **PR #146**: test: resolve netlist fuzz includes against an in-memory tree
+- **PR #169**: fix(netlist): print a prefixed exponent as the parser reads it
+- **PR #168**: fix(netlist): search for include files the way ngspice does
+- **Issue #184** (closed): Share one ngspice oracle-identification path across capsaicin-bench and capsaicin-profile
+- **Issue #63** (closed): device-oracle: bound the bias-axis point count before allocating, and self-check a cache hit
+- **Issue #178** (closed): bsim4: the DC current returns Ok(NaN) for degenerate card values the oracle refuses
+- **Issue #182** (closed): CI never runs the committed pinned GF180MCU nfet_06v0 decks
+- **Issue #173** (closed): capsaicin-netlist lowercases the file name on .include and .lib cards; ngspice 47 reads a path with capitals
+- **Issue #166** (closed): Two power expressions disagree with ngspice-47 on operating-point voltage
+- **Issue #114** (closed): capsaicin-netlist fuzz targets are not hermetic: check_parser and check_includes read the real file system
+- **Issue #149** (closed): Netlist expression printer can exceed the parser nesting limit on round trip
+- **Issue #167** (closed): capsaicin-netlist: a nested relative include resolves only against the including file; ngspice 47 also finds it beside the deck
 - **PR #144**: feat: add the BSIM4 DC core, threshold voltage held to the oracle
 - **PR #165**: fix(netlist): refuse a one-word .lib inside the section being read
 - **Issue #163** (closed): capsaicin-netlist: a sectionless `.lib <file>` inside a library section silently closes the section; ngspice 47 refuses the card
