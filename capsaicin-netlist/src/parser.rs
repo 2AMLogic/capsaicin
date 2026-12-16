@@ -399,7 +399,8 @@ impl Parser {
     /// section is reported. A `.lib` card that names a file but no section
     /// is an error at that card: nothing is read from the file. Inside a
     /// library, a one-word `.lib name` is a section header only where no
-    /// section is open; inside the section it is that error.
+    /// section is open; inside the section it is that error. The name of
+    /// the header is matched without regard to case.
     fn parse_source(
         &mut self,
         file: FileId,
@@ -409,6 +410,7 @@ impl Parser {
     ) -> Result<()> {
         let tokens = lexer::lex(self.deck.sources.file(file), skip_title)?;
         let mut cur = Cursor { tokens, pos: 0 };
+        let section_key = section.map(str::to_lowercase);
         let mut including = section.is_none();
         let mut found_section = false;
         loop {
@@ -438,10 +440,10 @@ impl Parser {
                 }
                 Some(".lib") => {
                     cur.bump();
-                    let args = self.card_words(&mut cur)?;
+                    let args = self.include_words(&mut cur)?;
                     match args.as_slice() {
-                        [one] if section.is_some() && !including => {
-                            including = one == section.unwrap();
+                        [header] if section_key.is_some() && !including => {
+                            including = Some(header.to_lowercase()) == section_key;
                             found_section |= including;
                         }
                         [file] => {
@@ -622,7 +624,7 @@ impl Parser {
                 return Ok(());
             }
             ".include" | ".inc" => {
-                let args = self.card_words(cur)?;
+                let args = self.include_words(cur)?;
                 return self.include(&args, span);
             }
             ".lib" | ".endl" => {
@@ -1208,6 +1210,27 @@ impl Parser {
         Ok(words)
     }
 
+    /// Reads the words of an `.include`, `.inc` or `.lib` card up to the
+    /// end of its line. The first word is a file name and keeps the case
+    /// it is written with: names are case-insensitive and a path is not,
+    /// and ngspice reads it as spelled. The section selector keeps the
+    /// lexer's spelling for diagnostics and is lowercased when matched.
+    fn include_words(&mut self, cur: &mut Cursor) -> Result<Vec<String>> {
+        let mut words = Vec::new();
+        while let TokenKind::Word(w) | TokenKind::Str(w) = &cur.peek().kind {
+            let tok = cur.peek().clone();
+            let word = if words.is_empty() {
+                tok.written_word(&self.deck.sources)
+            } else {
+                w.clone()
+            };
+            words.push(word);
+            cur.bump();
+        }
+        self.end_of_statement(cur)?;
+        Ok(words)
+    }
+
     /// Reads `key=value` pairs until the end of the line. With `allowed`,
     /// every key must be in that list.
     fn key_values(
@@ -1424,6 +1447,18 @@ impl Token {
             TokenKind::Word(w) => w.clone(),
             TokenKind::Str(s) => s.clone(),
             _ => String::new(),
+        }
+    }
+
+    /// The word as it is written in its file, before the lexer lowercased
+    /// it. A quoted string keeps its case and is given as it is.
+    fn written_word(&self, sources: &SourceMap) -> String {
+        match &self.kind {
+            TokenKind::Word(_) => {
+                let text = &sources.file(self.span.file).text;
+                text[self.span.start as usize..self.span.end as usize].to_string()
+            }
+            _ => self.kind_word(),
         }
     }
 }

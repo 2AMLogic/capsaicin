@@ -67,7 +67,9 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
   and comment-only lines between a statement and its continuation are
   transparent.
 * Names are case-insensitive: every word and every expression is
-  lowercased. The title keeps its case.
+  lowercased, except the file name of an `.include`, `.inc` or
+  `.lib file section` card, which keeps its case because a path is read
+  as it is spelled. The title keeps its case.
 * Commas are whitespace. `{...}` is one token holding an expression;
   the braces may nest.
 * Numbers: `[digits][.digits][e[+-]digits][letters]`. The letters are a
@@ -198,6 +200,18 @@ directory that cannot be searched, was passed over for the one in `lib/`.
 paths. The filesystem resolver traverses their components as written.
 [`capsaicin-modelcard`](modelcard.md) uses the same candidate order and
 describes when it adds directories while reading library sections.
+
+The file name on an `.include`, `.inc` or `.lib` card is read as it is
+spelled and keeps its case, as ngspice does on a case-sensitive file
+system: a path is not a name. The section name is a name and is matched
+without regard to case. Measured on ngspice-47 (2026-12-16) in its
+default mode, from a working directory holding no copy, with the deck
+given by an absolute path and `v(o)` of `V1 o 0 {v}` the observable: a
+deck in `Case/` read `Case/Lib/More.sp` with `.include Lib/More.sp`,
+with `.inc ./Lib/../Lib/More.sp` and with `.include` of the absolute
+path, and `.lib Lib/Corners.sp TT` read the section headed `.lib tt`,
+each for 3 V; the same card written `.include lib/more.sp` stopped with
+`Could not find include file lib/more.sp` and exited 1.
 
 `.lib file section` reads only the lines between `.lib section` and the
 next `.endl`; a missing section is `error[lib_section_not_found]`. A
