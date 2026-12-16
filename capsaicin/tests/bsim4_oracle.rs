@@ -21,7 +21,11 @@
 //! (`@m1[vgsteff]`, `@m1[vdsat]`, `@m1[vdseff]`) before the current and its
 //! conductances. The `p_channel_*` decks repeat the current coverage on
 //! `pmos` cards at the mirrored biases, where the oracle prints the same
-//! digits as on the `nmos` cards.
+//! digits as on the `nmos` cards. `stress_effect.sp` and
+//! `stress_effect_temperature.sp` hold the stress effect of chapter 13 to
+//! the oracle: the threshold shift and the saturation-velocity factor, with
+//! one and several fingers, on cards of either polarity and at two
+//! temperatures.
 //!
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
@@ -32,12 +36,13 @@
 //! l=1u`). The model-card reader (`capsaicin-modelcard`) loads the library's
 //! entry points, selects the corner section and the bin and evaluates the
 //! card for the instance; the MOSFET inside the wrapper is the oracle's
-//! `m.x1.m0`. Without the variable the deck is skipped, as on a checkout
-//! that has no PDK installed; its `.expected` file is still checked for
-//! shape. With `CAPSAICIN_BSIM4_REQUIRE_PDK` set, as the Corpus workflow
-//! sets it where it provides the verified libraries, a skip fails the
-//! comparison instead, so a run that should compare every deck cannot pass
-//! on the decks that need no PDK.
+//! `m.x1.m0` (`m.x1.msky130_fd_pr__nfet_01v8` for the sky130 wrapper, whose
+//! body-resistance network needs a bulk source on every instance). Without
+//! the variable the deck is skipped, as on a checkout that has no PDK
+//! installed. The test still checks the shape of its `.expected` file.
+//! The Corpus workflow provides the verified libraries and sets
+//! `CAPSAICIN_BSIM4_REQUIRE_PDK`, which fails the comparison if any PDK deck
+//! would be skipped.
 
 use std::collections::HashMap;
 use std::fs;
@@ -483,6 +488,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_nfet_06v0_current.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
         "pinned_gf180mcu_nfet_06v0_current_ss.sp",
+        "stress_effect.sp",
+        "stress_effect_temperature.sp",
+        "pinned_sky130_nfet_01v8.sp",
     ] {
         assert!(decks
             .iter()
