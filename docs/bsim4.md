@@ -270,6 +270,75 @@ and others), and which further parameter-activated features the cards
 exercise, is for the model-card reader and the single-device oracle harness
 to inventory.
 
+## The DC core: feature set and status
+
+The first increment of phase 2 (#120) is `capsaicin::bsim4`
+(`capsaicin/src/bsim4/`), written from the BSIM4.5.0 manual. It records
+here, before the code, which features the cards enable and which of them
+the increment implements; each line is held to the oracle by
+`capsaicin/tests/bsim4_oracle.rs` on the decks of
+`capsaicin/tests/bsim4_decks/`, or is marked as not yet verified.
+
+| Feature | Manual | In the increment | Held to the oracle |
+|---|---|---|---|
+| Geometry: `Leff`, `Weff`, `Weff'`, `WeffCJ` | 1.3 | yes | no |
+| Surface potential and built-in voltage | 2.2.7, 2.4.2 | yes, `tempmod` 0 | no |
+| Threshold voltage (2.5.5): body effect, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`), DIBL (`eta0`, `etab`, `dsub`), DITS (`dvtp0`, `dvtp1`) | 2.3 to 2.5 | yes | yes, `threshold_terms.sp`, each term on its own card, within `2e-4` |
+| `k1`, `k2` derived from `ndep`, `nsub`, `xt`, `vbx`, `vbm` | 2.2.8 to 2.2.12 | no: a card that omits them is not yet matched; every card of the two PDKs writes them | — |
+| Poly-gate depletion (`ngate`, `toxp`) | 1.2 | yes | no; the oracle's default `ngate` is 0, so no card reaches it unless it writes `ngate` |
+| Channel charge: `n`, `CdscTerm`, `Vgsteff`, `m*` | 3.1, 3.2 | yes | no |
+| Bulk charge effect `Abulk` | 5.1 | yes | no |
+| Mobility `mobmod` 0, with the stress ratio | 5.2, 13.1.4 | yes; `mobmod` 1 is not | no |
+| Source/drain resistance `rdsmod` 0 and 1 | 5.3 | yes | no |
+| `Vdsat`, `Vdseff`, `Esat` | 5.5, 5.6 | yes | no |
+| Drain current with CLM, DIBL, DITS and SCBE | 5.7, 5.8 | yes; the current does not yet match the oracle, so the equations of the output conductance are the first thing to probe | no |
+| Impact ionisation, GIDL and GISL | 6 | yes, unverified | no |
+| Source and drain junction currents | 10.1 | no | — |
+| Stress effect, chapter 13 (`ku0`, `kvth0`, `kvsat`, `stk2`, `steta0`) | 13 | yes, unverified | no |
+| Temperature, `tempmod` 0 | 12 | the mobility, velocity, resistance, `voff` and threshold mappings; unverified | no |
+| Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
+
+The derivatives are carried through every equation by forward-mode
+automatic differentiation on the three terminal voltages
+(`capsaicin/src/bsim4/dual.rs`), so the conductances `Dc::evaluate`
+returns are the exact derivatives of the current it returns.
+
+### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
+
+Each point was obtained with the deck `capsaicin/tests/bsim4_decks/
+threshold_terms.sp`, whose cards isolate one term of (2.5.5) each at
+`vth0 = 0.3`, `toxe = 4e-9`, `u0 = 0.04`, `k1 = 0.275`, `k2 = 0`.
+
+- **The narrow-width term carries `Φs`, not its square root.** With
+  `lpe0 = 0`, `dvt0 = 0`, `eta0 = 0`, `k3 = 80` and `W = 1 µm`, the
+  oracle raises `Vth` by 0.0750624 V: `k3 · toxe / (W + w0) · Φs`.
+  The square root the page shows would give 0.0828 V.
+- **DIBL's length factor has no `Leff` in the numerator.** With `dvt0 = 0`
+  and `eta0 = 0.08`, the drop at `L = 0.15 µm` is 0.0089796 V at
+  `Vds = 1.5 V` and 0.0029929 V at `Vds = 0.5 V`, and 0.0005169 V at
+  `L = 0.3 µm`: `0.5 / (cosh(dsub · Leff / lt0) − 1) · (eta0 + etab ·
+  Vbseff) · Vds`, linear in `Vds`. The short-channel term does carry
+  `Leff`, as (2.4.7) shows.
+- **`ud` sits inside the mobility denominator with `toxe²`.** `ud = 1e14`
+  against `ud = 0` changes the drain current by 4.2e-5 relative; with
+  `toxe` to the first power it would change it by a factor of thousands.
+- **`toxm` is `toxe` when the card omits it**, although `showmod` prints
+  `toxm 3e-09` beside a `toxe` of `4e-09`: a card with `k1 = 0.275`
+  shows the body effect of `k1 = 0.275`, not of `0.275 · 4/3`.
+- **The defaults the oracle resolves** on a bare `version = 4.5` card
+  differ from common recollection in `ngate 0`, `vfb 0`, `xw 0`,
+  `lpe0 1.74e-7`, `lpeb 0`, `minv 0`, `ua 1e-9`, `ub 1e-19`,
+  `uc -4.65e-11`, `ud 1e14`, `lp 1e-8`, `prwg 1`, `rdsw 200`, `rsw 100`,
+  `rdw 100`, `fprout 0`, `pscbe2 1e-5`, `beta0 0`, `bgidl 2.3e9` and
+  `kvsat 0`. `capsaicin/src/bsim4/params.rs` carries these.
+
+**Open:** the body-effect term is 1.3e-4 above the oracle at
+`Vbs = −0.5 V` and `−1 V`, which is the `2e-4` the deck is held to. The
+difference is 1.5 mV of `Φs`: the oracle's surface potential is about
+0.8225 V where (2.2.7) with the intrinsic concentration of 12.7 gives
+0.8210 V. The next increment probes `ni` before it tightens the
+tolerance.
+
 ## Oracle notes (ngspice-47, 2026-12-15)
 
 Each note was obtained by running the oracle on a small deck written for the
