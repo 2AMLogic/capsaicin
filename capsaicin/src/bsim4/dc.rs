@@ -598,11 +598,8 @@ impl Dc {
             - p.k3b * s.phis * p.toxe / (s.weffp + p.w0);
         // The oracle scales the length term by `A0` and adds the width term
         // outside it; `docs/bsim4.md` records the probe.
-        // The oracle limits the reciprocal of `1 + keta Vbseff` below -0.9.
-        let keta_factor = 1.0 / limited_one_plus(p.keta * b.vbs_eff);
-        let abulk = (1.0
-            + f_doping * (p.a0 * r * (1.0 - p.ags * vgsteff * r * r) + p.b0 / (s.weffp + p.b1)))
-            * keta_factor;
+        let abulk =
+            1.0 + f_doping * (p.a0 * r * (1.0 - p.ags * vgsteff * r * r) + p.b0 / (s.weffp + p.b1));
         // The oracle floors the factor smoothly near zero; `docs/bsim4.md`
         // records the probe. Without it `vdsat` diverges for a small factor.
         let abulk = if abulk < 0.1 {
@@ -610,6 +607,10 @@ impl Dc {
         } else {
             abulk
         };
+        // The body-bias multiplier acts after the floor, so the product can
+        // sit below 0.1. The oracle limits the reciprocal of `1 + keta Vbseff`
+        // below -0.9.
+        let abulk = abulk / limited_one_plus(p.keta * b.vbs_eff);
 
         // (5.2.4), (5.2.7): the mobility.
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;

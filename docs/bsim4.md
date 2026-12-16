@@ -369,6 +369,13 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   The oracle scales the length term by `A0` and adds the width term
   outside it; `K3` itself does not enter. Each term isolated from
   `Vdsat` at four lengths agrees to `1e-5`.
+  The smooth floor below `0.1` acts on the numerator, before the division
+  by `1 + keta Vbseff`, so the product can sit below `0.1`. On the
+  `abulk_keta` card of `dc_edge_cases.sp` (`ags = 5`, `keta = 0.3`, `Vbs =
+  -0.3 V`) the floored factor is 0.0892 and the `keta` multiplier 1.0988:
+  their product, 0.0980, is the factor recovered from the oracle's
+  `Vdsat`. Flooring after the multiplier misses `Vdsat` by 2.8 % and `gmbs`
+  by 13 %.
 - **The mobility (5.2.4).** `ud` enters as `ud (Vth TOXE / (Vgsteff +
   2 Vth))²`, the same `Vgsteff + 2 Vth` as `ua`, `ub` and `uc`. At
   `Vgs = 0.15 V`, `Vds = 0.05 V` the oracle's `ud = 1e14` against `ud = 0`
