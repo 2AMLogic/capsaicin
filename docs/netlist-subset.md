@@ -43,7 +43,7 @@ sources are outside the subset and are reported as errors.
 | `.subckt` / `.ends` | `.subckt name n1 n2 ... [param[s]: p=v ...]` ... `.ends [name]` |
 | `.param` | `.param name=value ...`, top level and inside `.subckt` |
 | `.include` | `.include file`, or `.inc`; relative to the including file |
-| `.lib` | `.lib file [section]`; inside a library, `.lib section` ... `.endl [section]` |
+| `.lib` | `.lib file section`; inside a library, `.lib section` ... `.endl [section]` |
 | `.global` | `.global n1 n2 ...` |
 | `.ic`, `.nodeset` | `v(node)=value ...` |
 | `.temp` | `.temp value` |
@@ -173,11 +173,17 @@ but not applied by `expand`.
 reads the file system and tests use an in-memory tree. Paths are relative
 to the including file. `.lib file section` reads only the lines between
 `.lib section` and the next `.endl`; a missing section is
-`error[lib_section_not_found]`. An include chain that revisits a file is
-`error[include_cycle]`; more than 50 nested includes, a file over 16 MiB
-or 64 MiB in total are errors, never a crash. Included files are inlined
-in the tree and keep their own name in error messages and in
-`Deck::sources`.
+`error[lib_section_not_found]`. A `.lib` that names a file but no section
+is `error[unexpected_token]` at that card and the file is not read;
+`.include` reads a whole file. Measured on ngspice-47 (2026-12-16): in
+its default mode the oracle stops on that card with `unimplemented dot
+command '.lib'` and exits 1, whether or not the file exists, and so does
+`set ngbehavior=hsa`, the mode sky130's `spinit` selects; only the `ps`
+and `lt` compatibility modes read the file as `.inc`. An include chain
+that revisits a file is `error[include_cycle]`; more than 50 nested
+includes, a file over 16 MiB or 64 MiB in total are errors, never a
+crash. Included files are inlined in the tree and keep their own name in
+error messages and in `Deck::sources`.
 
 The name on the `.endl` is not held against the section. Measured on
 ngspice-47 on 2026-12-16: a section closed under another name, or by a
@@ -239,6 +245,10 @@ where the oracle is inconsistent.
 * Unknown dot cards and `1e400` are errors here; ngspice warns on the
   former and propagates infinity from the latter until an element fails.
 * Include cycles and deep nesting are errors here; ngspice would loop.
+* A `.lib file` with no section is an error here, as it is in ngspice's
+  default mode. ngspice's `ps` and `lt` compatibility modes (`set
+  ngbehavior=ps`, `set ngbehavior=lt`) read the file as `.inc`; this
+  parser has no compatibility modes.
 
 ## The oracle
 
