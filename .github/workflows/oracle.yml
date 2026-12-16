@@ -68,8 +68,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Identify the pinned oracle from both tools
-        # The real-wrapper identity test skips where no oracle can be built;
-        # here one is provided, so a broken oracle must fail it.
+        # Opt in to the real-wrapper identity test with the provisioned pin.
         run: cargo test -j2 -p capsaicin-bench --test oracle
         env:
           CAPSAICIN_REQUIRE_ORACLE: "1"

@@ -120,30 +120,26 @@ fn assert_same_identity(wrapper: &Path) {
 
 #[test]
 fn bench_and_profile_report_the_same_identity_for_the_pinned_wrapper() {
-    let wrapper = repo().join("tools/oracle/ngspice");
-    // The wrapper builds the oracle on a host that has none yet. The default suite may run where the wrapper cannot build the oracle (no
-    // toolchain, no network): it skips there. A job that provisions the oracle
-    // sets CAPSAICIN_REQUIRE_ORACLE, and a failure to provide or identify the
-    // pinned oracle then fails the test instead of skipping it.
+    // The wrapper can build ngspice on first use. The oracle CI job opts in
+    // after provisioning the pin. The default suite uses the stand-in below.
     let required = std::env::var_os("CAPSAICIN_REQUIRE_ORACLE").is_some_and(|v| !v.is_empty());
-    let provided = Command::new(&wrapper).arg("--path").output();
-    let unavailable = match &provided {
-        Ok(output) if output.status.success() => None,
-        Ok(output) => Some(format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )),
-        Err(error) => Some(error.to_string()),
-    };
-    if let Some(why) = unavailable {
-        assert!(
-            !required,
-            "the pinned oracle is required but not available: {why}"
-        );
-        eprintln!("skipping: the pinned oracle is not available: {why}");
+    if !required {
+        eprintln!("skipping: set CAPSAICIN_REQUIRE_ORACLE to test the pinned oracle");
         return;
     }
+
+    let wrapper = repo().join("tools/oracle/ngspice");
+    let provided = Command::new(&wrapper)
+        .arg("--path")
+        .output()
+        .expect("run the pinned oracle wrapper");
+    assert!(
+        provided.status.success(),
+        "the pinned oracle is required but unavailable ({})\n{}{}",
+        provided.status,
+        String::from_utf8_lossy(&provided.stdout),
+        String::from_utf8_lossy(&provided.stderr)
+    );
     assert_same_identity(&wrapper);
 }
 
