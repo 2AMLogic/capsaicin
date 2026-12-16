@@ -33,9 +33,11 @@ for deck in *.sp; do
     cat "$deck"
     printf '.control\nset numdgt=15\nop\nprint %s\nquit\n.endc\n.end\n' "${items[*]}"
   } >"$TMP/$deck"
+  # -n: ignore any user or system .spiceinit, so the fixtures do not depend on
+  # the machine that regenerates them.
   # Run from the temporary directory: a parameter check that warns leaves a
   # `bsim4v5.out` debug file in the working directory of the oracle.
-  (cd "$TMP" && "$NGSPICE" -b -o "$name.out" "$deck") >/dev/null 2>&1 || true
+  (cd "$TMP" && "$NGSPICE" -n -b -o "$name.out" "$deck") >/dev/null 2>&1 || true
   if ! grep -q -E '^op simulation\(s\) aborted' "$TMP/$name.out"; then
     echo "$name: the oracle solved the operating point; $name.abort left as committed" >&2
     exit 1
