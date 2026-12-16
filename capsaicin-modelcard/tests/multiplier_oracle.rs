@@ -79,12 +79,14 @@ fn resolve(deck: &str, rule: BinRule, m: Option<f64>) -> ResolvedInstance {
         .unwrap_or_else(|e| panic!("resolving outer: {e}"))
 }
 
-/// The value ngspice printed for `@mos[m]`.
-fn printed(out: &str, mos: &str) -> Option<f64> {
-    let line = out
-        .lines()
-        .find(|line| line.starts_with(&format!("@{mos}[m] =")))?;
-    line.split('=').nth(1)?.trim().parse().ok()
+/// The value ngspice printed for a MOSFET parameter.
+fn printed(out: &str, mos: &str, param: &str) -> Option<f64> {
+    let prefix = format!("@{mos}[{param}] =");
+    out.lines()
+        .find_map(|line| line.strip_prefix(&prefix))?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Runs `deck` in `rule`'s mode and checks the reader's `m` against the
@@ -95,7 +97,7 @@ fn check(oracle: &Oracle, name: &str, deck: &str, rule: BinRule, top: Option<f64
     let out = run_deck(name, deck, settings, oracle).expect("ngspice run");
     let fet = resolve(deck, rule, top);
     let mos = fet.ngspice_name("xtop");
-    let printed = printed(&out, &mos).unwrap_or_else(|| panic!("no `{mos}[m]` in:\n{out}"));
+    let printed = printed(&out, &mos, "m").unwrap_or_else(|| panic!("no `{mos}[m]` in:\n{out}"));
     let mine = fet.instance_param("m").unwrap();
     assert!(
         close(mine, printed),
@@ -144,6 +146,37 @@ fn a_call_multiplier_meets_the_mosfet_line_like_a_nested_call() {
     let own = changed(&own, "outer m=3", "outer");
     let mine = check(&oracle, "stacked-own", &own, BinRule::Ngspice, None);
     assert_eq!(mine, 7.0);
+}
+
+#[test]
+fn a_declared_multiplier_sets_width_and_is_consumed_once() {
+    let Some(oracle) = oracle() else {
+        return;
+    };
+    let declared = changed(DECK, ".subckt leaf d g s b", ".subckt leaf d g s b m=5");
+    let declared = changed(&declared, "w=1u l=1u", "w='m*1u' l=1u m={m}");
+    let declared = changed(
+        &declared,
+        "print @m.xtop.x0.m0[m]",
+        "print @m.xtop.x0.m0[m] @m.xtop.x0.m0[w]",
+    );
+    let width_only = changed(&declared, " l=1u m={m}", " l=1u");
+    for (rule, settings) in SETTINGS {
+        for (name, deck) in [("declared", &declared), ("width-only", &width_only)] {
+            let out = run_deck(&format!("{name}-{rule:?}"), deck, settings, &oracle)
+                .expect("ngspice run");
+            let fet = resolve(deck, rule, Some(3.0));
+            let mos = fet.ngspice_name("xtop");
+            for (param, actual) in [("w", fet.w), ("m", fet.instance_param("m").unwrap())] {
+                let reference = printed(&out, &mos, param)
+                    .unwrap_or_else(|| panic!("no `{mos}[{param}]` in:\n{out}"));
+                assert!(
+                    close(actual, reference),
+                    "{name}, {rule:?}: {mos}[{param}]: mine {actual}, ngspice {reference}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

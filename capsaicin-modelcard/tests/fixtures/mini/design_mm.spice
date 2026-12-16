@@ -1,0 +1,3 @@
+* The design with the mismatch switch on: what a deck that asks for
+* mismatch sets. Sizes are in metres.
+.param mc_switch = 1
