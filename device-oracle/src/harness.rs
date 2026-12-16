@@ -390,12 +390,15 @@ pub fn matches_request(table: &ReferenceTable, request: &Request) -> Result<(), 
         ));
     }
     for (point, bias) in table.points.iter().zip(&grid) {
-        let d = [
+        let differences = [
             point.vgs - bias.vgs,
             point.vds - bias.vds,
             point.vbs - bias.vbs,
         ];
-        if d.iter().any(|v| v.abs() > BIAS_MATCH_V) {
+        if differences
+            .iter()
+            .any(|difference| !difference.is_finite() || difference.abs() > BIAS_MATCH_V)
+        {
             return Err(format!(
                 "table point vgs={} vds={} vbs={} is not on the requested grid",
                 point.vgs, point.vds, point.vbs
@@ -638,5 +641,25 @@ mod tests {
             error.contains("no-such-ngspice"),
             "a truncated table was served or read: {error}"
         );
+
+        let mut non_finite = table_for(&request, &key);
+        for (axis, [vgs, vds, vbs]) in [
+            ("vgs", [f64::NAN, 0.5, 0.0]),
+            ("vds", [1.0, f64::NAN, 0.0]),
+            ("vbs", [1.0, 0.5, f64::NAN]),
+        ] {
+            let point = non_finite.points.last_mut().unwrap();
+            point.vgs = vgs;
+            point.vds = vds;
+            point.vbs = vbs;
+            store(&non_finite);
+            let error = harness
+                .generate(&request, false)
+                .expect_err("a table with a NaN bias must be regenerated");
+            assert!(
+                error.contains("no-such-ngspice"),
+                "a table with NaN in {axis} did not reach the oracle: {error}"
+            );
+        }
     }
 }
