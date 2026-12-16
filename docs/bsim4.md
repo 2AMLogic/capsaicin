@@ -237,7 +237,7 @@ above bound the implementation to.
 | `tnoimod` | 1 on every sky130 card, 0 on every gf180mcu card | 0 is the charge-based thermal-noise model, 1 the holistic one. Chapter 9. | 0 and 1 |
 | `tempmod` | 0 where written; unwritten on the sky130 `pfet_g5v0d16v0` cards (`sky130-4`) and the gf180mcu 3.3 V FETs (`gf180mcu-1`) | 0 (the default) is the original temperature model; 1, 2 and 3 change parts of it. Chapter 12. | 0 only |
 | `paramchk` | unwritten on every sky130 card, 1 on every gf180mcu card | 1 (the default) checks parameter values. | See the oracle notes; only the `a2` limits (0.01 to 1) are applied |
-| `binunit` | 2 on every sky130 card; 1 or 2 on gf180mcu | "Binning unit selector", default 1. The manuals do not say what each value means. | See the oracle notes |
+| `binunit` | 2 on every sky130 card; 1 or 2 on gf180mcu | Binning unit selector, default 1. The geometry coefficients use micrometres at 1 and metres otherwise. | See the oracle notes |
 | `mtrlmod`, `cvchargemod` | unwritten everywhere | Added in 4.6.1: a new-material model and an alternative threshold definition for C-V; 0 keeps the earlier model. Both are listed by the oracle only at `version` 4.6.x. | Off (0) |
 | `rgeomod` | unwritten everywhere | An instance parameter: the source/drain diffusion resistance and contact type; 0 generates no diffusion resistance. Chapter 11. | Off (0) |
 | `wpemod` | unwritten everywhere | "Flag for WPE model (WPEMOD=1 to activate this model)", default 0. Chapter 14. | Off (0); see the oracle notes |
@@ -299,9 +299,10 @@ the increment implements; each line is held to the oracle by
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
 | Deferred current features: active SCBE, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, `rdswmin`, negative `rdsw`, `prwb`, `prt`, `fprout`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), `rsh` with diffusion squares, velocity overshoot (`lambda`), mobility and velocity stress, nonzero `mobmod` or `rdsmod`, and the geometry terms of `dvt0w`, `dvt1w`, `dvt2w`, `dvtp1`, `vbm`, `nsub`, `xt`, `ud`, `ud1`, `prt` and `tvoff`, which the oracle scales like the others but no deck holds yet | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1` |
+| Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below) | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C |
-| The pinned gf180mcu `nfet_06v0` card | — | yes: `vth`, `vgsteff`, `Vdsat`, `Vdseff` and `isub` to `2e-5`, `id` to `1.4e-3`, `gm` to `3.3e-3`, `gds` and `gmbs` to `1e-2` (below) | `pinned_gf180mcu_nfet_06v0.sp` and `pinned_gf180mcu_nfet_06v0_ss.sp` hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and `pinned_gf180mcu_nfet_06v0_current_ss.sp` hold the current and conductances at `1e-2`, at 24 points each. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
+| The pinned gf180mcu `nfet_06v0` card | — | yes, both corners meet the current and conductance tolerances of `docs/models.md` | `pinned_gf180mcu_nfet_06v0.sp` and `pinned_gf180mcu_nfet_06v0_ss.sp` hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and `pinned_gf180mcu_nfet_06v0_current_ss.sp` hold the current and conductances at `1e-3`, at 24 points each. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
@@ -309,8 +310,9 @@ the increment implements; each line is held to the oracle by
 `Dc::evaluate` exposes the threshold, gate overdrive, `Vdsat`, `Vdseff`,
 channel current `id`, substrate current `isub`, and `gm`, `gds` and
 `gmb`, for a card of either polarity. The conductances are central
-differences of the channel current in the applied voltages relative to
-the external source, taken with a 10 µV step and, where that disagrees
+differences in the applied voltages relative to the external source, using
+the small-signal conventions for `ud` and `vtl` described below. They
+are taken with a 10 µV step and, where that disagrees
 with a 10 nV step beyond the roundoff of the current (the pole of
 `1 + prwg Vgsteff` and the source/drain swap at zero drain bias, held by
 `derivative_branches.sp`), with the 10 nV step; a stencil that still
@@ -321,7 +323,7 @@ terminal: positive in the forward operation of an n-channel card, with
 the drain above the source, negative in that of a p-channel card, with
 the drain below the source, and the reverse of each when the device
 conducts in reverse, which makes the external drain the operating
-source. `gm`, `gds` and `gmb` are the derivatives of that current in the
+source. `gm`, `gds` and `gmb` are the small-signal responses to the
 applied `vgs`, `vds` and `vbs`; in forward operation they are those of
 the equivalent n-channel device for either polarity. A p-channel card is
 evaluated as the n-channel device with `vds`, `vgs`, `vbs` and `vth0`
@@ -408,9 +410,12 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   would give `1.6e-3`.
   With `ud = 1.2e14` on `m1` in `current_terms.sp`, the oracle reports
   `gmbs = 2.14773e-4 S` at zero body bias. Its drain currents at
-  `Vbs = ±1 mV` give a central difference of `2.14854e-4 S`. On UD
-  cards, compare the evaluator’s body conductance to the slope of the
-  oracle’s drain current.
+  `Vbs = ±1 mV` give a central difference of `2.14854e-4 S`. In the small-signal calculation the numerator's `Vth`
+  stays at its operating-point value while the denominator follows bias.
+  On the `mob` card of `source_velocity.sp`, changing body bias tests this
+  partial derivative separately from the DC value. On the pinned 10 µm ×
+  1 µm device at (0.1, 3.3, 0) V, the slope of the oracle's current at
+  ±10 µV exceeds its reported `gmbs` by 0.314%.
 - **Width at bias (1.3.2a).** In `synthetic_cards.sp` the 10 µm
   control `m1` and the 0.1 µm device `m7` differ in width and `dwg`.
   Their other current factors are width-independent, so the oracle's
@@ -581,7 +586,13 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   these names: the 4.5.0, 4.6.0 and 4.6.4 manuals and section 7.6.3.4 of
   the ngspice manual were searched for `lu0` on 2026-12-16 and none has
   it. `Leff` is (1.3.5) and `Weff'` is (1.3.6), of one finger, in
-  micrometres. On the intrinsic card: `lu0 = 0.02` raises the linear
+  micrometres when `binunit = 1`, and metres at 0 and 2. All three terms
+  follow the selector. In `geometry_units.sp` the same coefficients add
+  0.6 V to the threshold in metres and only 0.3 µV in micrometres.
+  An omitted `dsub` takes the unscaled `drout` before its own coefficients
+  are added. The same deck crosses the `u0` unit boundary in both directions.
+  The sum of the base and geometry terms is multiplied by `1e-4` when it
+  exceeds 1. On the intrinsic card: `lu0 = 0.02` raises the linear
   current of a 1 µm device by 47 %, and `wu0 = 1e-4` at `W = 1`, `10` and
   `100 µm` by `2.4e-3`, `2.4e-4` and `2.4e-5`, each the change `wu0/W` of
   `u0` predicts. With `lint = 0.1 µm` the term sees `Leff`: a 0.5 µm
@@ -596,9 +607,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   the names of the device geometry itself (`llint`, `lxl`, `lll`,
   `ltoxe`, `ltnom`), `rsh`, `voffl`, the `*min` resistances and the
   stress, junction and tunnelling parameters, and `llambda` changes
-  nothing. `Params::scaled` applies the form, after the card boundary and
-  before the temperature mapping, and the "skip unless positive" tests of
-  the threshold see the scaled value. This scaling is why the pinned
+  nothing. `Params::scaled` applies the form before temperature mapping,
+  and the threshold and current support checks see the effective values. This scaling is why the pinned
   `nfet_06v0` card disagreed: its `lu0 = 0.02` raises `u0` from 0.0525 to
   0.0713 m²/(V s) at `L = 1 µm`, and its `lpclm = 0.89` raises `pclm`
   from 0.01 to 0.88.
@@ -641,7 +651,8 @@ bins (0.65 µm against 0.7 µm and above), a 10 µm length, widths of 1 and
 100 µm, `nf` of 2 and 4, and `m = 3`. `pinned_gf180mcu_nfet_06v0.sp` and
 its `_ss` copy hold `vth`, `vgsteff`, `vdsat`, `vdseff` and `isub` at
 `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and its `_ss` copy hold
-`id`, `gm`, `gds` and `gmbs` at `1e-2`. To regenerate and compare:
+`id`, `gm`, `gds` and `gmbs` at `1e-3` with floors of `1e-12 A` for current
+and `1e-14 S` for conductance. To regenerate and compare:
 
 ```sh
 cargo run -q -p capsaicin-corpus -- fetch --source gf180mcu_fd_pr
@@ -651,7 +662,7 @@ cargo test -p capsaicin --test bsim4_oracle
 ```
 
 Without `CAPSAICIN_PDK_GF180MCU`, as in CI, the test skips the four decks
-by name; the two `geometry_scaling` decks hold the scaling itself.
+by name; the synthetic geometry and source-velocity decks run in either environment.
 
 At the `typical` corner, on a 10 µm × 1 µm device at `Vbs = 0`, the
 oracle prints the values below, with the relative error of the DC core in
@@ -661,48 +672,29 @@ high and the linear current 17 % low.
 | `Vds` | `Vgs` | `vth` | `vgsteff` | `vdsat` | `vdseff` | `id` |
 |---|---|---|---|---|---|---|
 | 0.1 V | 3.3 V | 7.252159667e-01 (`-7.7e-8`) | 2.557338809 (`1.0e-8`) | 1.283439169 (`8.8e-8`) | 9.916267296e-02 (`8e-9`) | 2.302635783e-04 (`7.6e-7`) |
-| 3.3 V | 3.3 V | 7.252157293e-01 | 2.557339047 | 1.283439245 | 1.277125823 | 1.778746124e-03 (`2.1e-4`) |
-| 6.6 V | 6.6 V | 7.252154844e-01 | 5.808672573 | 2.588309740 | 2.581884131 | 5.303225500e-03 (`1.0e-3`) |
+| 3.3 V | 3.3 V | 7.252157293e-01 | 2.557339047 | 1.283439245 | 1.277125823 | 1.778746124e-03 (`8.9e-7`) |
+| 6.6 V | 6.6 V | 7.252154844e-01 | 5.808672573 | 2.588309740 | 2.581884131 | 5.303225500e-03 (`8.4e-7`) |
 
-At the 48 points of the two corners, `vth`, `vgsteff`, `vdsat`, `vdseff`
-and `isub` agree to `2e-5`, `id` to `1.4e-3`, `gm` to `3.3e-3`, `gds` to
-`9.9e-3` and `gmbs` to `4.3e-3`. Two residuals keep the current and
-conductance decks at `1e-2` and the `1e-3` of `docs/models.md` open:
+Across the 48 operating points, the largest relative errors above the
+comparison floors are `1.43e-5` for `id`, `1.25e-5` for `gm`, `1.35e-5`
+for `gds` and `1.30e-5` for `gmbs`. The companion decks agree within
+`2e-5` on `vth`, `vgsteff`, `vdsat`, `vdseff` and `isub`.
 
-1. **The `ud` term of the mobility.** The oracle departs from (5.2.4) as
-   the page prints it, `UD (Vth TOXE / (Vgsteff + 2 Vth))²`, and the
-   departure grows with `Vth` and `Vgsteff`. On a copy of the card with
-   `ua = ub = uc = rdsw = 0`, `ud = 1e16` against `ud = 0` measures the
-   term as `id(0) / id(1e16) - 1`; with `Vgs = vth0 + overdrive` the
-   overdrive is the same at every `vth0`. The table gives the term over
-   `ud`, in 1e-18, as measured and as (5.2.4) gives it:
+The card enables the source-end velocity limit with `vtl = 200000 m/s`.
+At the 0.65 µm point (`typical`, `Vds = Vgs = 3.3 V`), changing only
+`vtl` to zero in the oracle raises `id` from 2.452923 to 2.456378 mA.
+Both runs give `isub = 8.223650 nA`. Impact ionisation uses the
+channel current before this limit.
 
-   | `vth0` | `Vth` | overdrive 0.5 V | 2.0 V | 4.0 V |
-   |---|---|---|---|---|
-   | 0.3 V | 0.352 V | 21.04 against 21.70 | 3.822 against 4.108 | 1.137 against 1.343 |
-   | 0.673 V | 0.725 V | 32.26 against 33.83 | 9.558 against 10.59 | 3.415 against 4.223 |
-   | 0.973 V | 1.025 V | 36.49 against 39.01 | 13.39 against 15.28 | 5.306 against 6.826 |
-
-   It is not `(Vth TOXE / (Vgsteff + k Vth))²` for any one `k` (`k` comes
-   out between 2.05 and 3.14), nor a power of `Vgsteff + 2 Vth`, nor a
-   quadratic form in `Vgsteff` and `Vth`. `ngate`, `tnom`, `lpe0`, `dvt0`,
-   `k3` and `kt1` at zero leave the ratios unchanged. The term is small
-   (`7.6e-4` of the mobility denominator on this card) but its derivative
-   in `Vth` is not, so `gmbs` reads `2.5e-3` to `4.3e-3` high wherever the
-   device is on; with `ud = 0` on a copy of the card the linear `gmbs`
-   agrees to `6e-7`. `mobility_terms.sp` passes because there the term is
-   `4e-4` of the denominator, under its `2e-4` tolerance at a 15 % error.
-2. **The short-channel output conductance.** At the 0.65 µm bin with
-   `Vds = Vgs = 3.3 V`, `id` is `1.4e-3` high, `gm` `3.3e-3` and `gds`
-   `9.9e-3`; at 0.7 µm, `9.5e-4`, `2.3e-3` and `6.7e-3`. From 1 µm up,
-   `id` is within `3.3e-4` and `gds` within `1.5e-3`. The card scales
-   `pclm` from 0.01 to 0.88 at 1 µm and to 1.37 at 0.65 µm, so the
-   channel-length modulation and DIBL terms dominate `gds` there; which
-   of them departs from (5.7) is the next probe.
-
-The decks at `1e-2` are a regression of the scaling, not a pass of the
-`1e-3` target: the issue stays open until both residuals are closed and
-the four decks are held at the tolerance of `docs/models.md`.
+For the unlimited current `I` of one finger, form the limiting current
+`J = Weff Coxeff Vgsteff · vtl · (1 − r)/(1 + r)` using the width at bias
+and `r = 1/(xn + max(lc, 0)/Leff)` (5.9.4–5.9.6). The oracle defaults
+`lc` to 5 nm. The two thermal velocities in `source_velocity.sp` give
+`I / (1 + (I/J)⁶)^(1/6)` for the limited current. An explicit positive
+base `vtl` enables the model. Its small-signal conductances hold
+`Weff Coxeff` fixed in `J` and take the body derivative of `Vgsteff`
+with respect to effective body bias. The `wide` card exercises all three
+conductances with two fingers at reverse body bias.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 
@@ -989,8 +981,6 @@ parameters the cards use can reach.
    join the licences an implementer may read for design ideas, and whether
    ngspice's BSIM4 directories count as Modified BSD as its `COPYING` says,
    are for an operator. This record applies the stricter reading.
-2. **`binunit`.** Its values have no documented meaning and no effect in two
-   probes. The bin selection of the real cards settles it.
 3. **A card without `version`.** The oracle runs BSIM4.8.3 for it. The
    single-device oracle harness should refuse such a card rather than compare
    against a model this epic does not build.

@@ -318,20 +318,32 @@ fn resolve(
     for (name, value) in &device.call {
         call = call.with(name, *value);
     }
+    resolve_call(
+        library,
+        deck_name,
+        &device.name,
+        device.instance.temp,
+        &call,
+    )
+}
+
+fn resolve_call(
+    library: &Library,
+    deck_name: &str,
+    name: &str,
+    temp: f64,
+    call: &Call,
+) -> (Params, Polarity, Instance, String) {
     let fet = library
-        .resolve(&call)
-        .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", device.name));
+        .resolve(call)
+        .unwrap_or_else(|e| panic!("{deck_name}: {name}: {e}"));
     assert_eq!(fet.level, Some(54.0), "{deck_name}: level");
     assert_eq!(
         fet.param("version"),
         Some(4.5),
         "{deck_name}: the oracle runs the 4.5.0 code"
     );
-    assert!(
-        !fet.statistical,
-        "{deck_name}: {} is statistical",
-        device.name
-    );
+    assert!(!fet.statistical, "{deck_name}: {name} is statistical");
     let polarity = match fet.kind.as_str() {
         "nmos" => Polarity::Nmos,
         "pmos" => Polarity::Pmos,
@@ -342,10 +354,17 @@ fn resolve(
     // parameters too; the DC core reads what it implements and the rest
     // does not reach the channel current.
     for (name, value) in &fet.params {
-        params.set(name, *value);
+        if !params.set(name, *value) && *value != 0.0 {
+            if let Some(base) = name.strip_prefix(['l', 'w', 'p']) {
+                assert!(
+                    !Params::names().any(|param| param == base),
+                    "{deck_name}: unhandled geometry coefficient {name}"
+                );
+            }
+        }
     }
     let mut instance = Instance {
-        temp: device.instance.temp,
+        temp,
         ..Instance::default()
     };
     for (name, value) in &fet.instance_params {
@@ -359,7 +378,7 @@ fn resolve(
     }
     instance.w = fet.w;
     instance.l = fet.l;
-    (params, polarity, instance, fet.ngspice_name(&device.name))
+    (params, polarity, instance, fet.ngspice_name(name))
 }
 
 fn tolerance(path: &Path) -> f64 {
@@ -441,6 +460,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "a2_clm_limits.sp",
         "geometry_scaling.sp",
         "geometry_scaling_temperature.sp",
+        "geometry_units.sp",
+        "source_velocity.sp",
         "pinned_gf180mcu_nfet_06v0.sp",
         "pinned_gf180mcu_nfet_06v0_current.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
@@ -559,6 +580,27 @@ fn operating_point_parameters_match_the_oracle() {
             };
             check(&deck_name, &instance, &parameter, got, want, floor, rtol);
         }
+    }
+}
+
+#[test]
+fn resolved_channel_geometry_terms_reach_the_dc_core() {
+    let library = Library::load(decks_dir().join("channel_geometry.lib")).unwrap();
+    let evaluate = |coefficient, value| {
+        let call = Call::subckt("wrapped").with(coefficient, value);
+        let (params, polarity, inst, _) =
+            resolve_call(&library, "channel_geometry", "x1", 27.0, &call);
+        Dc::new(params, polarity, inst.temp).evaluate(&inst, 0.1, 1.5, 0.0)
+    };
+    assert_eq!(
+        evaluate("length_a2", -0.4).unwrap().vdsat,
+        evaluate("base_a2", 0.6).unwrap().vdsat
+    );
+    for (coefficient, parameter) in [("length_a1", "a1"), ("length_tvoff", "tvoff")] {
+        assert!(evaluate(coefficient, 0.1)
+            .unwrap_err()
+            .0
+            .contains(parameter));
     }
 }
 

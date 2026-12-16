@@ -41,6 +41,8 @@ macro_rules! parameters {
         #[derive(Clone, Debug, PartialEq)]
         pub struct Params {
             $( $(#[$meta])* pub $name: $ty, )*
+            /// An explicit positive `vtl` enables the source-end velocity limit.
+            pub vtl_given: bool,
             /// Whether the card wrote `vfb`: without it the flat-band
             /// voltage follows from `vth0` (2.1.4).
             pub vfb_given: bool,
@@ -72,7 +74,7 @@ macro_rules! parameters {
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, geometry: Geometry::default() }
+                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, geometry: Geometry::default() }
             }
         }
 
@@ -119,6 +121,7 @@ macro_rules! parameters {
                     self.toxp_given = true;
                 }
                 match name.to_ascii_lowercase().as_str() {
+                    "vtl" => self.vtl_given = true,
                     "wlc" => self.wlc_given = true,
                     "wwc" => self.wwc_given = true,
                     "wwlc" => self.wwlc_given = true,
@@ -138,22 +141,11 @@ macro_rules! parameters {
                 if self.set_geometry(&lower, value) {
                     return true;
                 }
-                let known = match lower.as_str() {
+                let value = Self::at_card_boundary(&lower, value);
+                match lower.as_str() {
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
-                };
-                // The card boundary: dopings written in m⁻³ and a mobility
-                // written in cm²/(V s) are taken to cm⁻³ and m²/(V s), as the
-                // oracle does (above 1e20 cm⁻³ for `ndep`, 1e23 for `nsd`,
-                // 1e24 for `ngate`, and above 1 for `u0`).
-                match lower.as_str() {
-                    "ndep" if self.ndep > 1.0e20 => self.ndep *= 1.0e-6,
-                    "nsd" if self.nsd > 1.0e23 => self.nsd *= 1.0e-6,
-                    "ngate" if self.ngate > 1.0e24 => self.ngate *= 1.0e-6,
-                    "u0" if self.u0 > 1.0 => self.u0 *= 1.0e-4,
-                    _ => {}
                 }
-                known
             }
         }
     };
@@ -163,12 +155,12 @@ macro_rules! parameters {
 /// finger: a card's `l<p>`, `w<p>` and `p<p>` enter `Vth`, `Vgsteff`,
 /// `Vdsat` and the current through `p + lp/Leff + wp/Weff' + pp/(Leff
 /// Weff')`, with `Leff` and `Weff'` of (1.3.5) and (1.3.6) in
-/// micrometres. No manual lists these names; `docs/bsim4.md` records the
+/// micrometres for `binunit = 1` and metres otherwise. `docs/bsim4.md` records the
 /// probes that settled the form, the geometry and the set.
 macro_rules! geometry_scaled {
     ($($(#[$meta:meta])* $name:ident),* $(,)?) => {
         /// The length, width and product terms of the geometry scaling, as
-        /// `[l, w, p]`, in the unit of the parameter times micrometres to
+        /// `[l, w, p]`, in the unit of the parameter times the selected length unit to
         /// the power of the term.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Geometry {
@@ -228,17 +220,13 @@ macro_rules! geometry_scaled {
                 false
             }
 
-            /// A value as written on a card, in the unit the card
-            /// writes above the card boundary (above 1e20 cm⁻³ for
-            /// `ndep`, 1e23 for `nsd`, 1e24 for `ngate`, and above 1 for
-            /// `u0`): dopings in m⁻³ and a mobility in cm²/(V s) are
-            /// taken to cm⁻³ and m²/(V s), as the oracle does.
+            /// Convert doping inputs from m⁻³ to cm⁻³ at the card boundary.
+            /// Mobility uses the units of the combined instance value.
             fn at_card_boundary(name: &str, value: f64) -> f64 {
                 match name {
                     "ndep" if value > 1.0e20 => value * 1.0e-6,
                     "nsd" if value > 1.0e23 => value * 1.0e-6,
                     "ngate" if value > 1.0e24 => value * 1.0e-6,
-                    "u0" if value > 1.0 => value * 1.0e-4,
                     _ => value,
                 }
             }
@@ -250,7 +238,11 @@ macro_rules! geometry_scaled {
             /// finite range.
             pub fn scaled(&self, leff: f64, weff: f64) -> Option<Params> {
                 let mut p = self.clone();
-                let (l, w) = (leff * 1.0e6, weff * 1.0e6);
+                if !p.dsub_given {
+                    p.dsub = p.drout;
+                }
+                let unit = if p.binunit == 1 { 1.0e6 } else { 1.0 };
+                let (l, w) = (leff * unit, weff * unit);
                 $(
                     let [lt, wt, pt] = self.geometry.$name;
                     p.$name = p.$name + lt / l + wt / w + pt / (l * w);
@@ -260,6 +252,12 @@ macro_rules! geometry_scaled {
                         return None;
                     }
                 )*
+                if p.u0 > 1.0 {
+                    p.u0 *= 1.0e-4;
+                }
+                if !self.vtl_given || self.vtl <= 0.0 {
+                    p.vtl = 0.0;
+                }
                 Some(p)
             }
         }
@@ -274,13 +272,13 @@ geometry_scaled! {
     dvt0, dvt1, dvt2, dvt0w, dvt1w, dvt2w, dvtp0, dvtp1,
     eta0, etab, dsub, phin, kt1, kt1l, kt2,
     // Channel charge and subthreshold swing (Chapter 3).
-    minv, voff, nfactor, cdsc, cdscd, cdscb, cit,
+    minv, voff, tvoff, nfactor, cdsc, cdscd, cdscb, cit,
     // Bulk charge, mobility and source/drain resistance (Chapter 5).
     a0, ags, b0, b1, keta,
     u0, ua, ub, uc, ud, ud1, up, lp, ute, ua1, ub1, uc1,
     prwg, prwb, rdsw, wr, prt,
-    // Saturation velocity and smoothing (5.6).
-    vsat, at_, delta,
+    // Saturation (5.6) and source-end velocity limit (5.9.2).
+    a1, a2, vsat, at_, delta, vtl, xn,
     // Output conductance (5.7) and impact ionisation (6.1).
     pclm, pdiblc1, pdiblc2, pdiblcb, drout, pvag, fprout, pdits, pditsd, pscbe1, pscbe2,
     alpha0, alpha1, beta0,
@@ -298,7 +296,7 @@ parameters! {
     pub tempmod: i32 = 0,
     /// `diomod`: junction diode model; 0, 1 and 2.
     pub diomod: i32 = 1,
-    /// `binunit`: recorded, without effect on the DC core.
+    /// `binunit`: geometry coefficients use micrometres at 1, metres otherwise.
     pub binunit: i32 = 1,
     /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1).
     pub paramchk: i32 = 1,
@@ -414,7 +412,7 @@ parameters! {
     pub keta: f64 = -0.047,
 
     // Mobility (Chapter 5.2).
-    /// `u0`: low-field mobility, in m²/(V·s).
+    /// `u0`: low-field mobility in card units, converted to m²/(V·s) by `scaled`.
     pub u0: f64 = 0.067,
     /// `ua`: first mobility degradation coefficient, in m/V for `mobmod` 0 and 1.
     pub ua: f64 = 1.0e-9,
@@ -465,6 +463,12 @@ parameters! {
     pub delta: f64 = 0.01,
     /// `lambda`: velocity overshoot coefficient.
     pub lambda_: f64 = 0.0,
+    /// `vtl`: source-end thermal velocity, in m/s (5.9.5).
+    pub vtl: f64 = 2.0e5,
+    /// `xn`: dimensionless backscattering coefficient (5.9.6).
+    pub xn: f64 = 3.0,
+    /// `lc`: backscattering length in metres (5.9.6).
+    pub lc: f64 = 5.0e-9,
     /// `pclm`: channel-length modulation coefficient.
     pub pclm: f64 = 1.3,
     /// `pdiblc1`: DIBL output-conductance coefficient, first.
