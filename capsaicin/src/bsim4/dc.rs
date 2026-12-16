@@ -3,8 +3,11 @@
 //! Written from the equations of the BSIM4.5.0 manual (BSIM Group, UC
 //! Berkeley, 2005; `docs/sources.md`, row "BSIM4.5.0 manual"). Each
 //! function names the equation it implements. The equations are those of an
-//! n-channel device with its source at ground. [`Dc::vth`] also accepts
-//! p-channel cards. Reversing `Vds` interchanges drain and source.
+//! n-channel device with its source at ground. A p-channel card is that
+//! device with its voltages and its `vth0` negated; the oracle prints the
+//! same digits for the two cards at mirrored biases. The current is then
+//! signed back into the external drain of the card's polarity. Reversing
+//! `Vds` interchanges drain and source.
 //!
 //! Where the oracle differs from the page as printed, the code follows the
 //! oracle; `docs/bsim4.md` lists each such difference with the probe that
@@ -67,11 +70,15 @@ pub struct OperatingPoint {
     pub vdsat: f64,
     /// The effective drain voltage (5.6.3).
     pub vdseff: f64,
-    /// Channel current (5.8.1) into the external drain, in amperes.
-    /// Positive in forward operation and negative in reverse operation.
+    /// Channel current (5.8.1) into the external drain, in amperes, positive
+    /// when it flows into the terminal: positive in the forward operation of
+    /// an n-channel card and negative for a p-channel card; the reverse of
+    /// each in reverse operation.
     pub id: f64,
-    /// Impact-ionisation current (6.1.1) carried out of the bulk terminal
-    /// by holes, positive in both operating directions, in amperes.
+    /// Impact-ionisation current (6.1.1) as a magnitude, in amperes, in both
+    /// operating directions: holes out of the bulk of an n-channel card and
+    /// electrons into the bulk of a p-channel card. Its carriers of the
+    /// channel type reach the operating drain.
     pub isub: f64,
     /// `dId/dVgs` of the channel current, in siemens, at constant `Vds`
     /// and `Vbs`.
@@ -156,6 +163,27 @@ impl Dc {
         }
     }
 
+    /// The terminal voltages, as applied, of the equivalent n-channel
+    /// device in forward operation: negated for a p-channel card, then
+    /// referred to the operating source, which is the external drain when
+    /// the device conducts in reverse.
+    fn equivalent_biases(&self, vds: f64, vgs: f64, vbs: f64) -> (f64, f64, f64) {
+        let sign = self.sign();
+        forward_biases(sign * vds, sign * vgs, sign * vbs)
+    }
+
+    /// The factor that turns the channel current of the equivalent n-channel
+    /// device, into its drain, into the current into the external drain of
+    /// the card's polarity: the operating drain is the external drain in
+    /// forward operation and the external source in reverse operation.
+    fn current_sign(&self, vds: f64) -> f64 {
+        if self.sign() * vds < 0.0 {
+            -self.sign()
+        } else {
+            self.sign()
+        }
+    }
+
     /// `dsub`; a card that omits it uses `drout`.
     fn dsub(&self) -> f64 {
         if self.params.dsub_given {
@@ -217,9 +245,6 @@ impl Dc {
     fn check_current(&self, inst: &Instance) -> Result<(), Unsupported> {
         self.check(inst)?;
         let p = &self.params;
-        if self.polarity == Polarity::Pmos {
-            return Err(Unsupported("the drain current of a p-channel card"));
-        }
         if p.mobmod != 0 {
             return Err(Unsupported("mobmod other than 0"));
         }
@@ -335,8 +360,11 @@ impl Dc {
         let lt0 = (EPS_SI * p.toxe * xdep0 / (p.epsrox * EPS0)).sqrt();
 
         let vth0 = self.sign() * p.vth0;
+        // `vfb` on the card is a value of the equivalent n-channel device
+        // for either polarity: the oracle prints the same digits for a
+        // `pmos` card and an `nmos` one that give the same `vfb`.
         let vfb = if p.vfb_given {
-            self.sign() * p.vfb
+            p.vfb
         } else {
             vth0 - phis - p.k1 * phis.sqrt()
         };
@@ -360,8 +388,7 @@ impl Dc {
     /// are checked by this entry point.
     pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
         self.check(inst)?;
-        let polarity = self.sign();
-        let (vds, _, vbs) = forward_biases(polarity * vds, polarity * vgs, polarity * vbs);
+        let (vds, _, vbs) = self.equivalent_biases(vds, vgs, vbs);
         let sized = self.size(inst)?;
         let body = self.body(&sized, vbs);
         Ok(self.vth_n(&sized, &body, vds))
@@ -447,15 +474,22 @@ impl Dc {
     }
 
     /// The operating point at the applied terminal voltages `vds`, `vgs`
-    /// and `vbs` in volts, all relative to the external source.
+    /// and `vbs` in volts, all relative to the external source, of a card
+    /// of either polarity.
     ///
-    /// The channel current is signed into the external drain, and the
-    /// conductances are its derivatives in the applied voltages. With
-    /// reverse bias, the oracle reports the current magnitude and the
-    /// derivatives in voltages relative to the operating source.
-    /// Impact-ionisation current leaves the bulk in either direction of
-    /// operation. Its electrons reach the operating drain, so `isub` is
-    /// added to the external drain current in forward operation.
+    /// The channel current is signed into the external drain and the
+    /// conductances are its derivatives in the applied voltages. An n-channel
+    /// card conducts in forward operation at positive drain bias and a
+    /// p-channel card at negative drain bias; the forward current is positive
+    /// into the drain of the n-channel card and negative into that of the
+    /// p-channel card, and the conductances are those of the equivalent
+    /// n-channel device for both. With reverse bias, the oracle reports the
+    /// current magnitude and the derivatives in voltages relative to the
+    /// operating source; `docs/bsim4.md` gives the conversion.
+    /// Impact-ionisation current is a magnitude in either direction of
+    /// operation. Its carriers of the channel type reach the operating
+    /// drain, so `isub` adds to the external drain current in forward
+    /// operation.
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
     /// `rdswmin = prwb = a1 = 0`, `a2 = 1` and positive `pclm`. Effective
@@ -469,9 +503,9 @@ impl Dc {
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
         self.check_current(inst)?;
-        let (d, g, b) = forward_biases(vds, vgs, vbs);
+        let (d, g, b) = self.equivalent_biases(vds, vgs, vbs);
         let core = self.core_n(inst, d, g, b)?;
-        let sign = if vds < 0.0 { -1.0 } else { 1.0 };
+        let sign = self.current_sign(vds);
 
         // Central differences of the drain current in the terminal
         // voltages, as applied. The wide step is accurate for a smooth
@@ -538,9 +572,8 @@ impl Dc {
         vgs: f64,
         vbs: f64,
     ) -> Result<f64, Unsupported> {
-        let (d, g, b) = forward_biases(vds, vgs, vbs);
-        let sign = if vds < 0.0 { -1.0 } else { 1.0 };
-        Ok(sign * self.core_n(inst, d, g, b)?.id)
+        let (d, g, b) = self.equivalent_biases(vds, vgs, vbs);
+        Ok(self.current_sign(vds) * self.core_n(inst, d, g, b)?.id)
     }
 
     /// The DC core of the equivalent n-channel device in forward operation
@@ -1051,81 +1084,60 @@ mod tests {
 
     #[test]
     fn a_p_channel_threshold_is_a_magnitude_and_reverse_operation_swaps() {
-        let mut p = Params::with_polarity(Polarity::Pmos);
-        for (n, v) in [
-            ("vth0", -0.3),
-            ("toxe", 4e-9),
-            ("toxm", 4e-9),
-            ("toxp", 4e-9),
-            ("u0", 0.04),
-            ("k1", 0.275),
-            ("k2", 0.0),
-            ("lpe0", 0.0),
-            ("k3", 0.0),
-            ("eta0", 0.0),
-            ("etab", 0.0),
-            ("dvt0", 0.0),
-            ("dvt0w", 0.0),
-            ("ua", 0.0),
-            ("ub", 0.0),
-            ("uc", 0.0),
-            ("ud", 0.0),
-            ("up", 0.0),
-            ("rdsw", 0.0),
-            ("rdswmin", 0.0),
-            ("pclm", 1e-6),
-            ("pscbe2", 0.0),
-            ("pdiblc1", 0.0),
-            ("pdiblc2", 0.0),
-            ("alpha0", 0.0),
-            ("vsat", 2e7),
-            ("etab", 0.0),
-            ("dvt0", 0.0),
-            ("dvt0w", 0.0),
-        ] {
-            p.set(n, v);
-        }
+        // The intrinsic n-channel card, with the threshold of a p-channel one.
+        let mut p = intrinsic_card().params.clone();
+        p.vth0 = -0.3;
+        let pmos_card = Dc::new(p, Polarity::Pmos, 27.0);
+        let nmos_card = intrinsic_card();
         let inst = wide(1e-6);
-        // The p-channel threshold is a magnitude, as the oracle prints it;
-        // its current is refused until an oracle deck holds it.
-        let pmos_card = Dc::new(p.clone(), Polarity::Pmos, 27.0);
-        assert_eq!(
-            pmos_card.evaluate(&inst, -0.01, -1.5, 0.0).unwrap_err(),
-            Unsupported("the drain current of a p-channel card")
-        );
-        let pmos_vth = pmos_card.vth(&inst, -0.01, -1.5, 0.0).unwrap();
-        let nmos_vth = intrinsic_card().vth(&inst, 0.01, 1.5, 0.0).unwrap();
-        assert!((pmos_vth - nmos_vth).abs() < 1e-12);
         // A p-channel card is the n-channel device with the voltages
-        // negated: with the sign restored, the currents coincide.
-        let mut as_n = p.clone();
-        as_n.vth0 = 0.3;
-        let n_equivalent = Dc::new(as_n, Polarity::Nmos, 27.0)
-            .evaluate(&inst, 0.01, 1.5, 0.0)
-            .unwrap();
-        let nmos = intrinsic_card().evaluate(&inst, 0.01, 1.5, 0.0).unwrap();
-        assert!((n_equivalent.id - nmos.id).abs() < 1e-15);
-        // In terminal voltages an n-channel device has gm, gds and gmb
-        // positive in forward operation.
-        assert!(nmos.gm > 0.0 && nmos.gds > 0.0 && nmos.gmb > 0.0);
+        // negated: the threshold, a magnitude as the oracle prints it, and
+        // the internal quantities and the conductances coincide.
+        let nmos = nmos_card.evaluate(&inst, 0.01, 1.5, 0.0).unwrap();
+        let pmos = pmos_card.evaluate(&inst, -0.01, -1.5, 0.0).unwrap();
+        for (a, b) in [
+            (pmos.vth, nmos.vth),
+            (pmos.vgsteff, nmos.vgsteff),
+            (pmos.vdsat, nmos.vdsat),
+            (pmos.vdseff, nmos.vdseff),
+            (pmos.gm, nmos.gm),
+            (pmos.gds, nmos.gds),
+            (pmos.gmb, nmos.gmb),
+        ] {
+            assert!((a - b).abs() <= 1e-15 * b.abs(), "{a} vs {b}");
+        }
+        // The current is positive into the drain of the n-channel card and
+        // negative into that of the p-channel card; both have gm, gds and
+        // gmb positive in forward operation.
+        assert!((pmos.id + nmos.id).abs() < 1e-15 * nmos.id.abs());
+        assert!(nmos.id > 0.0 && pmos.id < 0.0);
+        for op in [&nmos, &pmos] {
+            assert!(op.gm > 0.0 && op.gds > 0.0 && op.gmb > 0.0);
+        }
         // Vds reversed: the drain acts as the source, the current reverses.
-        let dc = intrinsic_card();
-        let forward = dc.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
-        // The same gate and body voltages referred to the new source, the
-        // old drain: Vgs = 0.5 V and Vbs = -1 V.
-        let reverse = dc.evaluate(&inst, -1.0, 0.5, -1.0).unwrap();
-        assert!((reverse.id + forward.id).abs() < 1e-15 * forward.id.abs());
-        assert!((reverse.vdsat - forward.vdsat).abs() < 1e-12);
-        // With the gate and body referred to the external source, the
-        // terminal derivative carries the gate and body derivatives too:
-        // dId/dVds = gds + gm + gmb of the forward device.
-        let mixed = forward.gds + forward.gm + forward.gmb;
-        assert!(
-            (reverse.gds / mixed - 1.0).abs() < 1e-9,
-            "{} vs {}",
-            reverse.gds,
-            mixed
-        );
+        for (dc, forward_bias, reverse_bias) in [
+            (nmos_card, (1.0, 1.5, 0.0), (-1.0, 0.5, -1.0)),
+            (pmos_card, (-1.0, -1.5, 0.0), (1.0, -0.5, 1.0)),
+        ] {
+            let (vds, vgs, vbs) = forward_bias;
+            let forward = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            // The same gate and body voltages referred to the new source,
+            // the old drain.
+            let (vds, vgs, vbs) = reverse_bias;
+            let reverse = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            assert!((reverse.id + forward.id).abs() < 1e-15 * forward.id.abs());
+            assert!((reverse.vdsat - forward.vdsat).abs() < 1e-12);
+            // With the gate and body referred to the external source, the
+            // terminal derivative carries the gate and body derivatives too:
+            // dId/dVds = gds + gm + gmb of the forward device.
+            let mixed = forward.gds + forward.gm + forward.gmb;
+            assert!(
+                (reverse.gds / mixed - 1.0).abs() < 1e-9,
+                "{} vs {}",
+                reverse.gds,
+                mixed
+            );
+        }
     }
 
     #[test]

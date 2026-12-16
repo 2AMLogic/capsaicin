@@ -19,7 +19,9 @@
 //! the substrate current of chapter 6 and the temperature mapping of
 //! chapter 12 the same way, on the internal quantities the oracle prints
 //! (`@m1[vgsteff]`, `@m1[vdsat]`, `@m1[vdseff]`) before the current and its
-//! conductances.
+//! conductances. The `p_channel_*` decks repeat the current coverage on
+//! `pmos` cards at the mirrored biases, where the oracle prints the same
+//! digits as on the `nmos` cards.
 //!
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
@@ -249,6 +251,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "operating_temperature.sp",
         "operating_temperature_high.sp",
         "synthetic_cards.sp",
+        "p_channel_terms.sp",
+        "p_channel_temperature.sp",
     ] {
         assert!(decks
             .iter()
@@ -312,18 +316,25 @@ fn operating_point_parameters_match_the_oracle() {
             let point = dc
                 .evaluate(inst, vds, vgs, vbs)
                 .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
-            // The oracle reports current and conductances referenced to the
-            // operating source. Convert the applied-terminal derivatives by
-            // the chain rule when the external drain becomes that source.
-            let (id, gm, gds, gmb) = if vds < 0.0 {
+            // The oracle reports the conductances of the equivalent n-channel
+            // device in voltages relative to the operating source, which is
+            // the external drain when the device conducts in reverse, and
+            // `id` as positive into that device's drain for either polarity
+            // of the card. Convert the applied-terminal values by the chain
+            // rule and the sign of the card.
+            let type_sign = match polarity {
+                Polarity::Nmos => 1.0,
+                Polarity::Pmos => -1.0,
+            };
+            let (id, gm, gds, gmb) = if type_sign * vds < 0.0 {
                 (
-                    -point.id,
+                    -type_sign * point.id,
                     -point.gm,
                     point.gds + point.gm + point.gmb,
                     -point.gmb,
                 )
             } else {
-                (point.id, point.gm, point.gds, point.gmb)
+                (type_sign * point.id, point.gm, point.gds, point.gmb)
             };
             let (got, floor) = match parameter.as_str() {
                 "vgsteff" => (point.vgsteff, 0.0),
