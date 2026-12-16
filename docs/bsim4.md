@@ -282,9 +282,9 @@ the increment implements; each line is held to the oracle by
 | Feature | Manual | In the increment | Held to the oracle |
 |---|---|---|---|
 | Geometry: `Leff`, `Weff'` with `lint`, `wint` and the `ll`, `lw`, `lwl`, `wl`, `ww`, `wwl` terms and their exponents `lln`, `lwn`, `wln`, `wwn` (1.3.5, 1.3.7) | 1.3 | yes (`dlc` and `dwc` belong to the charge model) | `lint` (`m15`); every length and width term, at default exponents (`m17`) and at non-default ones (`m18`), in `threshold_terms.sp`; `dlc` is checked to leave the threshold unchanged (`m14`) |
-| Surface potential and built-in voltage, both at `tnom` | 2.2.7, 2.4.2 | yes, `tempmod` 0 | through the threshold |
-| Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | yes, `threshold_terms.sp` (one card per term, 19 values, including the `dvt1 = dvt1w = 0` cards real gf180mcu bins write) `threshold_temperature.sp` (127 °C: zero and negative body bias, short channel, narrow-width short channel) and `threshold_limits.sp` (`dsub` omitted so it follows `drout`; a negative `k2` at `Vbs` below, at and above the `Vbc` limiter), within `2e-4` |
-| Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shift (`kvth0`, `stk2`, `steta0`, with `sa`, `sb` given), `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0` or `dvt0w`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a negative `eta0 + etab·Vbseff` whose term exceeds 10 µV, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
+| Surface potential and built-in voltage, both at `tnom` | 2.2.7, 2.4.2 | yes, `tempmod` 0 | `threshold_potentials.sp` isolates the surface potential at two nominal temperatures and checks the built-in voltage through the short-channel term |
+| Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | `2e-4` relative on the committed decks. `threshold_terms.sp` covers individual terms, `threshold_temperature.sp` covers operation at 127 °C, `threshold_limits.sp` covers omitted `dsub` and the lower body-bias limit, and `threshold_potentials.sp` covers oxide scaling, both body-bias limits, and DIBL with zero and negative effective coefficients. |
+| Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shift (`kvth0`, `stk2`, `steta0`, with `sa`, `sb` given), `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0` or `dvt0w`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
 | Poly-gate depletion (`ngate`, `toxp`) | 1.2 | no | — |
 | Channel charge, bulk charge, mobility, source/drain resistance, `Vdsat`, drain current, impact ionisation, GIDL | 3, 5, 6 | no: the draft was not held to the oracle and is not in the public API; it returns with the current and conductance sweep of #120 | — |
 | Source and drain junction currents | 10.1 | no | — |
@@ -296,8 +296,8 @@ and to current conservation.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 
-Each point was obtained with the deck `capsaicin/tests/bsim4_decks/
-threshold_terms.sp`, whose cards isolate one term of (2.5.5) each at
+The cards in `capsaicin/tests/bsim4_decks/threshold_terms.sp`
+isolate individual terms of (2.5.5) at
 `vth0 = 0.3`, `toxe = 4e-9`, `u0 = 0.04`, `k1 = 0.275`, `k2 = 0`.
 
 - **The narrow-width term carries `Φs`, not its square root.** With
@@ -309,17 +309,24 @@ threshold_terms.sp`, whose cards isolate one term of (2.5.5) each at
   `Vds = 1.5 V` and 0.0029929 V at `Vds = 0.5 V`, and 0.0005169 V at
   `L = 0.3 µm`: `0.5 / (cosh(dsub · Leff / lt0) − 1) · (eta0 + etab ·
   Vbseff) · Vds`, linear in `Vds`. The short-channel term does carry
-  `Leff`, as (2.4.7) shows.
+  `Leff`, as (2.4.7) shows. Below `η = 10⁻⁴`, where
+  `η = eta0 + etab · Vbseff`, the oracle uses
+  `5×10⁻⁵ + 2.5×10⁻⁹ / (1.5×10⁻⁴ − η)`. With `eta0 = 0` and zero body
+  bias, varying `Vds` from 0 to 1.5 V shifts the threshold of the
+  0.1 µm device in `threshold_potentials.sp` by 23.12 µV.
 - **`ud` sits inside the mobility denominator with `toxe²`.** `ud = 1e14`
   against `ud = 0` changes the drain current by 4.2e-5 relative; with
   `toxe` to the first power it would change it by a factor of thousands.
 - **`k1` and `k2` of the body effect, `Vbc`, `dlc` and temperature.** The
   first term of (2.5.5) is `k1ox √(Φs − Vbseff) − k1 √Φs`, so `toxm`
   shifts `Vth` at zero bias; `Vbc` is `-30 V` for `k2 ≥ 0` and is
-  limited to `-3 … -30 V` otherwise, and the smoothing of `Vbseff` applies
-  to every `Vbs ≤ 0`, so a negative `k2` at `Vbs = Vbc` or just above it
-  carries it (`vbm` moves the limiter in a way not yet derived, hence the
-  refusal above); `dsub` takes the value of `drout` when the card omits it; `dvt1w` multiplies `Weff · Leff`;
+  limited to `-3 … -30 V` otherwise. The smoothing toward `Vbc` feeds the
+  smoothing toward `0.95 · Φs` for either sign of `Vbs`. With
+  `toxe/toxm = 2` and `k2 = 0.3`, the threshold at `Vbs = −1 V`
+  is 1.392540070 V and both smoothing steps are measurable.
+  The effect of changing `vbm` on the lower limit remains open.
+  `dsub` takes the value of `drout` when the card omits it, and `dvt1w`
+  multiplies `Weff · Leff`.
   the DC length and width reductions are `lint` and `wint`, not `dlc` and
   `dwc`; the temperature enters as `(kt1 + kt1l/Leff + kt2 Vbseff)(T/Tnom − 1)`
   with `Φs` taken at `tnom`; the stress shift applies only when the
@@ -335,12 +342,15 @@ threshold_terms.sp`, whose cards isolate one term of (2.5.5) each at
   `rdw 100`, `fprout 0`, `pscbe2 1e-5`, `beta0 0`, `bgidl 2.3e9` and
   `kvsat 0`. `capsaicin/src/bsim4/params.rs` carries these.
 
-**Open:** the body-effect term is 1.3e-4 above the oracle at
-`Vbs = −0.5 V` and `−1 V`, which is the `2e-4` the deck is held to. The
-difference is 1.5 mV of `Φs`: the oracle's surface potential is about
-0.8225 V where (2.2.7) with the intrinsic concentration of 12.7 gives
-0.8210 V. The next increment probes `ni` before it tightens the
-tolerance.
+- **Nominal thermal voltage.** In `threshold_potentials.sp` the last two
+  cards set `k3 · toxe / (W + w0) = 1` and zero drain and body bias,
+  leaving `Vth − vth0 = Φs`. At `tnom = 27 °C` and
+  `ndep = 1.7×10¹⁷ cm⁻³`, this yields 0.820995508 V. Varying `ndep` at
+  fixed `tnom` gives a slope of `8.617087×10⁻⁵ · Tnom` against
+  `ln(ndep)`. Using that thermal voltage in (12.7.4), (2.2.7) and (2.4.2)
+  reproduces the measured surface potential to the precision shown here.
+  With the short-channel term isolated at zero drain bias, varying
+  `nsd` gives the same built-in voltage as (2.4.2).
 
 ## Oracle notes (ngspice-47, 2026-12-15)
 

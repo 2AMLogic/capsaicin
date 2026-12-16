@@ -25,10 +25,9 @@ pub const EPS_SI: f64 = 11.7 * EPS0;
 /// Celsius to kelvin.
 pub const KELVIN: f64 = 273.15;
 
-/// A negative DIBL coefficient is refused unless its term is below this, in
-/// volts: a tenth of what the committed tolerance of `2e-4` on a 0.3 V
-/// threshold can see.
-const NEGATIVE_DIBL_NEGLIGIBLE: f64 = 1.0e-5;
+/// The BSIM4.5 nominal thermal-voltage coefficient in V/K, recovered from
+/// the oracle's surface potential at two dopings (see `docs/bsim4.md`).
+const NOMINAL_THERMAL_VOLTAGE_PER_KELVIN: f64 = 8.617087e-5;
 
 /// A feature of the card or the instance that the threshold voltage here is
 /// not yet held to the oracle for.
@@ -101,10 +100,6 @@ impl Dc {
         (p.epsrox * EPS0) / p.toxe
     }
 
-    fn vt_nom(&self) -> f64 {
-        K_B * (self.params.tnom + KELVIN) / Q
-    }
-
     /// The threshold voltage (2.5.5) of the instance at the terminal
     /// voltages `vds`, `vgs`, `vbs` (source at ground, each in volts as
     /// applied). The result is the magnitude, positive for either polarity,
@@ -122,7 +117,7 @@ impl Dc {
             vbs -= vds;
             vds = -vds;
         }
-        self.vth_n(inst, vds, vgs, vbs)
+        Ok(self.vth_n(inst, vds, vgs, vbs))
     }
 
     /// What the oracle decks do not reach is refused, not approximated.
@@ -204,9 +199,10 @@ impl Dc {
         // (2.2.7), (2.4.2): the surface potential and the built-in voltage
         // are both nominal-temperature quantities.
         let tnom = p.tnom + KELVIN;
-        let ni = intrinsic(tnom);
-        let phis = 0.4 + self.vt_nom() * (ndep / ni).ln() + p.phin;
-        let vbi = self.vt_nom() * (ndep * nsd / (ni * ni)).ln();
+        let vt_nom = NOMINAL_THERMAL_VOLTAGE_PER_KELVIN * tnom;
+        let ni = intrinsic(tnom, vt_nom);
+        let phis = 0.4 + vt_nom * (ndep / ni).ln() + p.phin;
+        let vbi = vt_nom * (ndep * nsd / (ni * ni)).ln();
 
         Sized {
             leff,
@@ -235,7 +231,7 @@ impl Dc {
         }
     }
 
-    fn vth_n(&self, inst: &Instance, vds: f64, _vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
+    fn vth_n(&self, inst: &Instance, vds: f64, _vgs: f64, vbs: f64) -> f64 {
         let p = &self.params;
         let ndep = p.ndep * 1.0e6;
         let s = self.size(inst);
@@ -253,19 +249,14 @@ impl Dc {
         } else {
             -30.0
         };
-        // The smoothing applies to every `Vbs <= 0`, not only below `Vbc`:
-        // the oracle's values just above `Vbc` carry it. Far above `Vbc`
-        // it is negligible, which is why a limiter at -30 V never showed.
-        let vbs_eff = if vbs <= 0.0 {
-            let t = vbs - vbc - delta1;
-            vbc + 0.5 * (t + (t * t - 4.0 * delta1 * vbc).sqrt())
-        } else if vbs > 0.0 {
-            let t0 = 0.95 * s.phis;
-            let t1 = t0 - vbs - delta1;
-            t0 - 0.5 * (t1 + (t1 * t1 + 4.0 * delta1 * t0).sqrt())
-        } else {
-            vbs
-        };
+        // Smooth the lower limit first, then the upper limit. Both steps
+        // contribute at either sign of the applied body bias.
+        let lower = vbs - vbc - delta1;
+        let vbs_limited = vbc + 0.5 * (lower + (lower * lower - 4.0 * delta1 * vbc).sqrt());
+        let upper_limit = 0.95 * s.phis;
+        let upper = upper_limit - vbs_limited - delta1;
+        let vbs_eff =
+            upper_limit - 0.5 * (upper + (upper * upper + 4.0 * delta1 * upper_limit).sqrt());
 
         // (2.4.5), (2.4.13): depletion widths.
         let phis_m_vbs = s.phis - vbs_eff;
@@ -300,18 +291,19 @@ impl Dc {
         vth -= (theta_scw + theta_sce) * (s.vbi - s.phis);
         // (2.4.10), (2.4.11): DIBL.
         let eta = p.eta0 + p.etab * vbs_eff;
+        // The oracle smooths small coefficients toward a positive floor,
+        // including at zero and for negative coefficients.
+        let eta = if eta < 1.0e-4 {
+            5.0e-5 + 2.5e-9 / (1.5e-4 - eta)
+        } else {
+            eta
+        };
         let theta_dibl = 0.5 / (cosh_bounded(self.dsub() * s.leff / lt0) - 1.0);
-        let dibl = eta * theta_dibl * vds;
-        if eta < 0.0 && dibl.abs() > NEGATIVE_DIBL_NEGLIGIBLE {
-            // The oracle's value for a negative effective coefficient is
-            // not held; a long device, where the term vanishes, still is.
-            return Err(Unsupported("a negative eta0 + etab * Vbseff"));
-        }
-        vth -= dibl;
+        vth -= eta * theta_dibl * vds;
         // (12.1): the temperature dependence.
         let tnom = p.tnom + KELVIN;
         vth += (p.kt1 + p.kt1l / s.leff + p.kt2 * vbs_eff) * (self.temp_k / tnom - 1.0);
-        Ok(vth)
+        vth
     }
 }
 
@@ -336,9 +328,8 @@ fn cosh_bounded(x: f64) -> f64 {
 
 /// The intrinsic carrier concentration of silicon at `t` kelvin, in m⁻³
 /// (12.7.3, 12.7.4).
-fn intrinsic(t: f64) -> f64 {
+fn intrinsic(t: f64, vt: f64) -> f64 {
     let eg = 1.16 - 7.02e-4 * t.powi(2) / (t + 1108.0);
-    let vt = K_B * t / Q;
     1.45e16 * (t / 300.15).powf(1.5) * (21.5565981 - eg / (2.0 * vt)).exp()
 }
 
@@ -407,12 +398,6 @@ mod tests {
         // Negative short-channel and narrow-width coefficients.
         assert!(vth(&card(&[("dvt0", -1.0)]), 0.15e-6, 1.5, 0.0).is_err());
         assert!(vth(&card(&[("dvt0w", -1.0)]), 0.15e-6, 1.5, 0.0).is_err());
-        // A negative effective DIBL coefficient: etab = -0.07 at Vbs = +0.3.
-        let dibl = card(&[("eta0", 0.0)]);
-        assert!(vth(&dibl, 0.15e-6, 1.5, 0.3).is_err());
-        // A long device, where the term vanishes, still returns a number.
-        assert!(vth(&dibl, 1e-6, 1.5, 0.3).is_ok());
-        assert!(vth(&dibl, 0.15e-6, 1.5, 0.0).is_ok());
         // toxp without toxe: the electrical thickness is not the default.
         let mut p = Params::with_polarity(Polarity::Nmos);
         for (n, v) in [("vth0", 0.3), ("k1", 0.275), ("k2", 0.0), ("toxp", 6e-9)] {

@@ -199,7 +199,12 @@ fn expected(path: &Path) -> Vec<(String, String, f64)> {
 #[test]
 fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     let decks = decks();
-    for name in ["threshold_terms.sp", "threshold_temperature.sp"] {
+    for name in [
+        "threshold_limits.sp",
+        "threshold_potentials.sp",
+        "threshold_temperature.sp",
+        "threshold_terms.sp",
+    ] {
         assert!(decks
             .iter()
             .any(|d| d.file_name().is_some_and(|n| n == name)));
