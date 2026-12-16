@@ -90,6 +90,13 @@ pull requests and on `main`, on Linux x86-64 and arm64. It restores
 and the script, so a change to either builds once; then it runs
 `tools/oracle/ngspice --version` and the tests.
 
+[`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
+[`.github/workflows/corpus.yml`](../../.github/workflows/corpus.yml) restore
+that same cache and run their simulator through the wrapper, for the netlist
+probe values and the deck corpus. No workflow installs ngspice from a package
+or hands a job an ngspice that is not the wrapper;
+`capsaicin/tests/ci_workflow.rs` holds them to that.
+
 [`.github/workflows/device-oracle.yml`](../../.github/workflows/device-oracle.yml)
 installs the PDK model files with the pdks `bootstrap.sh` at the commit
 `ngspice.lock` names, read from the lock when the job runs, and runs the
