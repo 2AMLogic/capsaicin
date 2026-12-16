@@ -94,6 +94,13 @@ fn build(name: &str) -> Built {
             blocks.push(Box::new(Diode::new(vec![1e-14], vec![1.0], KELVIN, true)));
             names.push(vec!["d1"]);
         }
+        "diode_reverse" => {
+            circuit
+                .voltage_source("v1", "a", "0", -0.08)
+                .nonlinear("d1", ["a", "0"]);
+            blocks.push(Box::new(Diode::new(vec![1e-9], vec![1.0], KELVIN, true)));
+            names.push(vec!["d1"]);
+        }
         "diode_hard" => {
             circuit
                 .voltage_source("v1", "in", "0", 12.0)

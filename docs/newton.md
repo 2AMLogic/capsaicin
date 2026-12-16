@@ -64,7 +64,10 @@ gmin stepping varies.
 
 `Block::limiters` declares the limits on the block's voltages; each
 instance carries its own limiter parameters, so one block holds a binned
-family.
+family. A limiter rewrites its positive terminal, so it must be listed
+before any limiter that reads that terminal; the other order could undo the
+first limit, and registering such a block is refused with
+`SetupError::LimiterOrder`.
 
 ## Device limiting
 

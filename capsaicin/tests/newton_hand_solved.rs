@@ -73,6 +73,132 @@ fn diode(saturation: f64, emission: f64, limiting: bool) -> Diode {
     Diode::new(vec![saturation], vec![emission], KELVIN, limiting)
 }
 
+/// Two identical junctions in series as one block with the terminals
+/// `a`, `b`, `0`; `reversed` lists the limiter on `(b, 0)` first.
+struct SeriesJunctions {
+    limiters: Vec<capsaicin::newton::Limiter>,
+    vt: f64,
+    /// Every `(v_ab, v_b0)` the block was evaluated at.
+    evaluated: std::cell::RefCell<Vec<(f64, f64)>>,
+}
+
+impl SeriesJunctions {
+    fn new(reversed: bool) -> Self {
+        let vt = thermal_voltage(KELVIN);
+        let vcrit = capsaicin::newton::limiting::critical_voltage(vt, 1e-14);
+        let upper = capsaicin::newton::Limiter::junction(0, 1, vec![vt], vec![vcrit]);
+        let lower = capsaicin::newton::Limiter::junction(1, 2, vec![vt], vec![vcrit]);
+        Self {
+            limiters: if reversed {
+                vec![lower, upper]
+            } else {
+                vec![upper, lower]
+            },
+            vt,
+            evaluated: Default::default(),
+        }
+    }
+}
+
+impl Block for SeriesJunctions {
+    fn terminals(&self) -> usize {
+        3
+    }
+
+    fn limiters(&self) -> &[capsaicin::newton::Limiter] {
+        &self.limiters
+    }
+
+    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut capsaicin::newton::Linearized) {
+        let (v1, v2) = (v[0] - v[1], v[1] - v[2]);
+        self.evaluated.borrow_mut().push((v1, v2));
+        let junction = |v: f64| {
+            let exponent = (v / self.vt).exp();
+            (
+                1e-14 * (exponent - 1.0) + gmin * v,
+                1e-14 * exponent / self.vt + gmin,
+            )
+        };
+        let ((i1, g1), (i2, g2)) = (junction(v1), junction(v2));
+        out.set_current(0, 0, i1);
+        out.set_current(1, 0, i2 - i1);
+        out.set_current(2, 0, -i2);
+        for (row, col, g) in [
+            (0, 0, g1),
+            (0, 1, -g1),
+            (1, 0, -g1),
+            (1, 1, g1 + g2),
+            (1, 2, -g2),
+            (2, 1, -g2),
+            (2, 2, g2),
+        ] {
+            out.set_conductance(row, col, 0, g);
+        }
+    }
+}
+
+fn series_junction_circuit() -> Assembly {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 48.0)
+        .resistor("r1", "in", "a", 1e3)
+        .nonlinear("d", ["a", "b", "0"]);
+    circuit.assemble().unwrap()
+}
+
+#[test]
+fn limiters_honor_their_limits_together_or_are_refused() {
+    let assembly = series_junction_circuit();
+
+    // The limiter on (b, 0) rewrites b, which the limiter on (a, b) has
+    // already used: refused at registration.
+    let block = SeriesJunctions::new(false);
+    let mut op = OperatingPoint::new(&assembly, &Options::default());
+    let error = op.block(&block, &[0]).unwrap_err();
+    assert_eq!(
+        error,
+        SetupError::LimiterOrder {
+            limiter: 1,
+            earlier: 0
+        }
+    );
+    assert!(!error.to_string().is_empty());
+
+    // Listed the other way round, no evaluation sees a junction past its
+    // limit, and the operating point is the oracle's (ngspice-47:
+    // v(a) = 1.5088433, v(b) = 0.7544216).
+    let block = SeriesJunctions::new(true);
+    let mut op = OperatingPoint::new(&assembly, &Options::default());
+    op.block(&block, &[0]).unwrap();
+    let converged = op.solve().unwrap();
+    assert_eq!(converged.path, Path::Direct);
+    for (v1, v2) in block.evaluated.borrow().iter() {
+        assert!(*v1 < 1.0 && *v2 < 1.0, "evaluated at ({v1}, {v2})");
+    }
+    near(op.node_voltage("a").unwrap(), 1.5088433, 1e-5, "v(a)");
+    near(op.node_voltage("b").unwrap(), 0.7544216, 1e-5, "v(b)");
+}
+
+#[test]
+fn an_initial_guess_is_where_the_first_iteration_starts() {
+    // v^3 = 1 A at node a has the root v = 1; started on it the iteration
+    // has nothing to do, instead of starting from zero where the tangent
+    // is flat.
+    let mut circuit = Circuit::new();
+    circuit
+        .current_source("i1", "0", "a", 1.0)
+        .nonlinear("b1", ["a", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = Polynomial::new(0.0, 1.0);
+    let mut op = OperatingPoint::new(&assembly, &exact())
+        .with_initial_guess(vec![1.0])
+        .unwrap();
+    op.block(&block, &[0]).unwrap();
+    assert_eq!(op.solution(), [1.0]);
+    op.iterate(1e-12, 1.0).unwrap();
+    near(op.node_voltage("a").unwrap(), 1.0, 1e-9, "v(a)");
+}
+
 #[test]
 fn a_cubic_resistor_matches_its_closed_form() {
     let mut circuit = Circuit::new();

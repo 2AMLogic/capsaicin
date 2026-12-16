@@ -225,6 +225,15 @@ pub enum SetupError {
         /// The terminal.
         terminal: usize,
     },
+    /// A limiter rewrites a terminal that an earlier limiter of the same
+    /// block reads, so it could undo the earlier limit. List the limiter
+    /// that rewrites the shared terminal first.
+    LimiterOrder {
+        /// The later limiter, in the order the block lists them.
+        limiter: usize,
+        /// The earlier limiter whose terminal it rewrites.
+        earlier: usize,
+    },
     /// These nonlinear instances belong to no block, by name.
     UnplacedInstances(Vec<String>),
     /// The initial guess does not have one value per unknown.
@@ -261,6 +270,10 @@ impl fmt::Display for SetupError {
                     "limiter {limiter} names terminal {terminal}, which the block does not have"
                 )
             }
+            Self::LimiterOrder { limiter, earlier } => write!(
+                f,
+                "limiter {limiter} rewrites a terminal limiter {earlier} reads; list it before limiter {earlier}"
+            ),
             Self::UnplacedInstances(names) => {
                 write!(f, "nonlinear instances in no block: {}", names.join(", "))
             }
@@ -427,6 +440,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 got: guess.len(),
             });
         }
+        self.x.copy_from_slice(&guess);
         self.initial = guess;
         Ok(self)
     }
@@ -478,6 +492,22 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                     return Err(SetupError::LimiterTerminal {
                         limiter: index,
                         terminal,
+                    });
+                }
+            }
+        }
+        // A limiter rewrites its positive terminal. One that rewrites a
+        // terminal an earlier limiter reads would change that limiter's
+        // voltage after it was limited, past the limit it declared.
+        let limiters = block.limiters();
+        for (index, limiter) in limiters.iter().enumerate() {
+            let rewritten = limiter.terminals().0;
+            for (earlier, other) in limiters[..index].iter().enumerate() {
+                let (positive, negative) = other.terminals();
+                if rewritten == positive || rewritten == negative {
+                    return Err(SetupError::LimiterOrder {
+                        limiter: index,
+                        earlier,
                     });
                 }
             }

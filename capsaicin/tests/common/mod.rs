@@ -75,8 +75,9 @@ impl Block for Polynomial {
 /// A junction diode, terminal 0 the anode and terminal 1 the cathode. The
 /// DC current of the oracle's diode without series resistance, breakdown,
 /// high injection or recombination: `I_s (exp(v / (n v_t)) - 1) + v GMIN`
-/// for `v >= -3 n v_t`, and `-I_s (1 + (3 n v_t / v)^3) + v GMIN` below
-/// it. One saturation current and emission coefficient per instance.
+/// for `v >= -3 n v_t`, and `-I_s (1 + (3 n v_t / (e v))^3) + v GMIN` below
+/// it. The `e` makes the reverse branch continuous with the forward one in
+/// value and slope at `v = -3 n v_t`, where `exp(-3) = e^-3`. One saturation current and emission coefficient per instance.
 #[derive(Debug, Clone)]
 pub struct Diode {
     pub saturation: Vec<f64>,
@@ -141,7 +142,7 @@ impl Block for Diode {
             let (current, conductance) = if voltage >= -3.0 * vt {
                 (saturation * (exponent - 1.0), saturation * exponent / vt)
             } else {
-                let ratio = 3.0 * vt / voltage;
+                let ratio = 3.0 * vt / (std::f64::consts::E * voltage);
                 (
                     -saturation * (1.0 + ratio.powi(3)),
                     3.0 * saturation * ratio.powi(3) / voltage,
