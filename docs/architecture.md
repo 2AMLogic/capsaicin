@@ -141,6 +141,9 @@ per signal against committed tolerances, and the deck comes from the corpus
   wall time, how the split was checked, where it stops being reliable (#10),
   and the measured profile of the oracle over the deck corpus, by size class,
   with its raw outputs under `profile/` (#110).
+- [`roadmap-review.md`](roadmap-review.md): the milestones and epics read
+  against the measured profile: the order it keeps, the measured target it
+  sets each epic, and what the single-run target asks (#111).
 - [`models.md`](models.md): the single-device reference tables, how the
   oracle harness produces them, and the metric and tolerances a device
   model must meet (#19).

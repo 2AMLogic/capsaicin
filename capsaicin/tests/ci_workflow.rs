@@ -276,12 +276,11 @@ fn check_pins(name: &str, contents: &str) -> Result<(), String> {
                     ));
                 }
             }
-        } else if let Some(major) = line.strip_prefix("uses: actions/checkout@") {
+        } else if let Some(reference) = line.strip_prefix("uses: actions/checkout@") {
             pins += 1;
-            let major = major.trim();
-            if major != CHECKOUT_MAJOR {
+            if !checkout_at_major(reference) {
                 return Err(format!(
-                    "{name} checks out with actions/checkout@{major}, not @{CHECKOUT_MAJOR}"
+                    "{name} checks out with actions/checkout@{reference}, not @{CHECKOUT_MAJOR} or a commit SHA with a `# {CHECKOUT_MAJOR}` comment"
                 ));
             }
         }
@@ -292,6 +291,48 @@ fn check_pins(name: &str, contents: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Whether `text` is a full commit SHA: 40 lowercase hexadecimal digits.
+fn is_commit_sha(text: &str) -> bool {
+    text.len() == 40
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Whether a comment names the `actions/checkout` major: the major alone,
+/// or the start of a full version, `v7.0.0`.
+fn names_checkout_major(comment: &str) -> bool {
+    comment
+        .strip_prefix(CHECKOUT_MAJOR)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// A `uses:` reference with its YAML comment split off: a `#` that follows
+/// a space or tab starts one, and YAML reads nothing after it. Only those
+/// two count as white space, as in YAML: a nonbreaking space is part of the
+/// reference.
+fn split_off_comment(reference: &str) -> (&str, Option<&str>) {
+    let comment = reference
+        .match_indices('#')
+        .find_map(|(at, _)| reference[..at].ends_with([' ', '\t']).then_some(at));
+    let Some(comment) = comment else {
+        return (reference, None);
+    };
+    (
+        reference[..comment].trim_end_matches([' ', '\t']),
+        Some(reference[comment + 1..].trim()),
+    )
+}
+
+/// Whether the text that follows `actions/checkout@` pins the major as
+/// `CONTRIBUTING.md` records: by its tag, or by a full commit SHA that a
+/// trailing comment places in the major.
+fn checkout_at_major(reference: &str) -> bool {
+    let (reference, comment) = split_off_comment(reference);
+    reference == CHECKOUT_MAJOR
+        || (is_commit_sha(reference) && comment.is_some_and(names_checkout_major))
 }
 
 /// The 40-hexadecimal-digit runs of a line: full commit SHAs.
@@ -608,6 +649,77 @@ fn a_drifted_block_sequence_matrix_fails_as_an_inline_one_does() {
                 "{matrix:?}"
             );
         }
+    }
+}
+
+/// A full commit SHA, as the checkout action may be pinned by.
+const CHECKOUT_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A workflow whose one job checks out at `reference`, the text that follows
+/// `actions/checkout@`.
+fn workflow_with_checkout(reference: &str) -> String {
+    let step = format!("      - uses: actions/checkout@{reference}");
+    [
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-24.04",
+        "    steps:",
+        step.as_str(),
+        "",
+    ]
+    .join("\n")
+}
+
+/// The drift of a workflow that checks out at `reference`.
+fn checkout_drift(reference: &str) -> String {
+    format!(
+        "ci.yml checks out with actions/checkout@{reference}, not @{CHECKOUT_MAJOR} or a commit SHA with a `# {CHECKOUT_MAJOR}` comment"
+    )
+}
+
+#[test]
+fn a_checkout_at_the_major_passes_by_tag_or_by_commented_commit() {
+    for reference in [
+        CHECKOUT_MAJOR.to_string(),
+        format!("{CHECKOUT_MAJOR} # {CHECKOUT_MAJOR}.0.0"),
+        format!("{CHECKOUT_COMMIT} # {CHECKOUT_MAJOR}"),
+        format!("{CHECKOUT_COMMIT} # {CHECKOUT_MAJOR}.0.0"),
+    ] {
+        assert_eq!(
+            check_pins("ci.yml", &workflow_with_checkout(&reference)),
+            Ok(()),
+            "{reference}"
+        );
+    }
+}
+
+#[test]
+fn a_checkout_at_a_commit_no_comment_places_in_the_major_fails() {
+    for reference in [
+        CHECKOUT_COMMIT.to_string(),
+        format!("{CHECKOUT_COMMIT} # v6"),
+        format!("{CHECKOUT_COMMIT}# {CHECKOUT_MAJOR}"),
+        // A nonbreaking space is not YAML white space: it stays in the
+        // reference, which then names no commit.
+        format!("{CHECKOUT_COMMIT}\u{a0}# {CHECKOUT_MAJOR}"),
+        format!("{CHECKOUT_COMMIT}\u{a0} # {CHECKOUT_MAJOR}"),
+    ] {
+        assert_eq!(
+            check_pins("ci.yml", &workflow_with_checkout(&reference)),
+            Err(checkout_drift(&reference)),
+            "{reference}"
+        );
+    }
+}
+
+#[test]
+fn a_checkout_at_another_tag_or_another_ref_fails() {
+    for reference in ["v4", "main", "3d3c42e5aac5ba805825d # v7"] {
+        assert_eq!(
+            check_pins("ci.yml", &workflow_with_checkout(reference)),
+            Err(checkout_drift(reference)),
+            "{reference}"
+        );
     }
 }
 

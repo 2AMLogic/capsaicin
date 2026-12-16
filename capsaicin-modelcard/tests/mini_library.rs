@@ -232,6 +232,13 @@ fn wrappers_are_followed_and_reported() {
     assert_eq!(pair.calls, ["xa"], "the first MOSFET reached");
     assert_eq!(pair.instance_param("m"), Some(4.0));
     assert_eq!(pair.ngspice_name("x1"), "m.x1.xa.mdev_n");
+
+    // Under HSPICE compatibility the same: one multiplier has nothing to meet.
+    let hsa = tt.with_bin_rule(BinRule::Hspice);
+    let fet = resolve(&hsa, &Instance::subckt("dev_n_wide").w(0.2).l(0.15).m(5.0));
+    assert_eq!(fet.instance_param("m"), Some(1.0));
+    let pair = resolve(&hsa, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
+    assert_eq!(pair.instance_param("m"), Some(4.0));
 }
 
 #[test]
