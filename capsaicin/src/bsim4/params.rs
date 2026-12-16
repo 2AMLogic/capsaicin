@@ -66,11 +66,13 @@ macro_rules! parameters {
             /// `wint` and `dwj` to the effective `dwc`.
             pub dwc_given: bool,
             pub dwj_given: bool,
+            /// The `l`, `w` and `p` terms of the geometry scaling.
+            pub geometry: Geometry,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false }
+                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, geometry: Geometry::default() }
             }
         }
 
@@ -133,6 +135,9 @@ macro_rules! parameters {
                     "at_" | "lambda_" => return false,
                     _ => lower,
                 };
+                if self.set_geometry(&lower, value) {
+                    return true;
+                }
                 let known = match lower.as_str() {
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
@@ -152,6 +157,135 @@ macro_rules! parameters {
             }
         }
     };
+}
+
+/// The parameters the oracle scales by the effective geometry of one
+/// finger: a card's `l<p>`, `w<p>` and `p<p>` enter `Vth`, `Vgsteff`,
+/// `Vdsat` and the current through `p + lp/Leff + wp/Weff' + pp/(Leff
+/// Weff')`, with `Leff` and `Weff'` of (1.3.5) and (1.3.6) in
+/// micrometres. No manual lists these names; `docs/bsim4.md` records the
+/// probes that settled the form, the geometry and the set.
+macro_rules! geometry_scaled {
+    ($($(#[$meta:meta])* $name:ident),* $(,)?) => {
+        /// The length, width and product terms of the geometry scaling, as
+        /// `[l, w, p]`, in the unit of the parameter times micrometres to
+        /// the power of the term.
+        #[derive(Clone, Debug, Default, PartialEq)]
+        pub struct Geometry {
+            $(
+                $(#[$meta])*
+                #[doc = concat!("The `l", stringify!($name), "`, `w", stringify!($name), "` and `p", stringify!($name), "` terms.")]
+                pub $name: [f64; 3],
+            )*
+        }
+
+        impl Geometry {
+            /// The parameters whose scaling no committed deck holds yet
+            /// (`docs/bsim4.md`); a nonzero term of theirs is refused.
+            pub const UNHELD: [&'static str; 11] = [
+                "dvt0w", "dvt1w", "dvt2w", "dvtp1", "vbm", "nsub", "xt", "ud", "ud1", "prt", "tvoff",
+            ];
+
+            /// The `[l, w, p]` terms of the parameter the card spells
+            /// `name`.
+            pub fn term(&self, name: &str) -> Option<[f64; 3]> {
+                $(
+                    if name.eq_ignore_ascii_case(stringify!($name).trim_end_matches('_')) {
+                        return Some(self.$name);
+                    }
+                )*
+                None
+            }
+
+            /// The first unheld parameter with a nonzero term, as the card
+            /// spells it.
+            pub fn unheld(&self) -> Option<&'static str> {
+                Self::UNHELD
+                    .iter()
+                    .find(|name| self.term(name).is_some_and(|t| t != [0.0; 3]))
+                    .copied()
+            }
+        }
+
+        impl Params {
+            /// Sets a `l<p>`, `w<p>` or `p<p>` term of the geometry
+            /// scaling. Returns `false` for any other name.
+            fn set_geometry(&mut self, name: &str, value: f64) -> bool {
+                $(
+                    if name == concat!("l", stringify!($name)).trim_end_matches('_') {
+                        self.geometry.$name[0] = Self::at_card_boundary(stringify!($name).trim_end_matches('_'), value);
+                        return true;
+                    }
+                    if name == concat!("w", stringify!($name)).trim_end_matches('_') {
+                        self.geometry.$name[1] = Self::at_card_boundary(stringify!($name).trim_end_matches('_'), value);
+                        return true;
+                    }
+                    if name == concat!("p", stringify!($name)).trim_end_matches('_') {
+                        self.geometry.$name[2] = Self::at_card_boundary(stringify!($name).trim_end_matches('_'), value);
+                        return true;
+                    }
+                )*
+                false
+            }
+
+            /// A value as written on a card, in the unit the card
+            /// writes above the card boundary (above 1e20 cm⁻³ for
+            /// `ndep`, 1e23 for `nsd`, 1e24 for `ngate`, and above 1 for
+            /// `u0`): dopings in m⁻³ and a mobility in cm²/(V s) are
+            /// taken to cm⁻³ and m²/(V s), as the oracle does.
+            fn at_card_boundary(name: &str, value: f64) -> f64 {
+                match name {
+                    "ndep" if value > 1.0e20 => value * 1.0e-6,
+                    "nsd" if value > 1.0e23 => value * 1.0e-6,
+                    "ngate" if value > 1.0e24 => value * 1.0e-6,
+                    "u0" if value > 1.0 => value * 1.0e-4,
+                    _ => value,
+                }
+            }
+
+            /// The card as the oracle scales it for one finger of
+            /// effective length `leff` and width `weff`, in metres: every
+            /// parameter of [`Geometry`] becomes `p + lp/Leff + wp/Weff' +
+            /// pp/(Leff Weff')`. `None` when a scaled value leaves the
+            /// finite range.
+            pub fn scaled(&self, leff: f64, weff: f64) -> Option<Params> {
+                let mut p = self.clone();
+                let (l, w) = (leff * 1.0e6, weff * 1.0e6);
+                $(
+                    let [lt, wt, pt] = self.geometry.$name;
+                    p.$name = p.$name + lt / l + wt / w + pt / (l * w);
+                )*
+                $(
+                    if !p.$name.is_finite() {
+                        return None;
+                    }
+                )*
+                Some(p)
+            }
+        }
+    };
+}
+
+geometry_scaled! {
+    // Process parameters.
+    ndep, nsd, ngate, nsub, vbm, xt, xj,
+    // Threshold voltage (Chapter 2).
+    vth0, vfb, k1, k2, k3, k3b, w0, lpe0, lpeb,
+    dvt0, dvt1, dvt2, dvt0w, dvt1w, dvt2w, dvtp0, dvtp1,
+    eta0, etab, dsub, phin, kt1, kt1l, kt2,
+    // Channel charge and subthreshold swing (Chapter 3).
+    minv, voff, nfactor, cdsc, cdscd, cdscb, cit,
+    // Bulk charge, mobility and source/drain resistance (Chapter 5).
+    a0, ags, b0, b1, keta,
+    u0, ua, ub, uc, ud, ud1, up, lp, ute, ua1, ub1, uc1,
+    prwg, prwb, rdsw, wr, prt,
+    // Saturation velocity and smoothing (5.6).
+    vsat, at_, delta,
+    // Output conductance (5.7) and impact ionisation (6.1).
+    pclm, pdiblc1, pdiblc2, pdiblcb, drout, pvag, fprout, pdits, pditsd, pscbe1, pscbe2,
+    alpha0, alpha1, beta0,
+    // Width at bias (1.3.2a).
+    dwg, dwb,
 }
 
 parameters! {

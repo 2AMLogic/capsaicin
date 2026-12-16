@@ -11,8 +11,10 @@
 //!
 //! Where the oracle differs from the page as printed, the code follows the
 //! oracle; `docs/bsim4.md` lists each such difference with the probe that
-//! settled it. A card or instance that needs a feature the oracle decks do
-//! not yet cover gets [`Unsupported`], not a number.
+//! settled it. A card's `l<p>`, `w<p>` and `p<p>` terms scale the parameter
+//! by the effective length and the width of one finger before the equations
+//! see it (`Params::scaled`). A card or instance that needs a feature the
+//! oracle decks do not yet cover gets [`Unsupported`], not a number.
 //!
 //! The conductances are central differences of the drain current, which is
 //! one smooth equation on each side of `Vds = 0`.
@@ -217,6 +219,28 @@ impl Dc {
                 "dsub (or drout, when dsub is omitted) at or below 0",
             ));
         }
+        if !p.dsub_given && p.geometry.dsub != [0.0; 3] {
+            // How a `ldsub` term meets the `drout` default is not held.
+            return Err(Unsupported(
+                "a geometry term of dsub on a card that omits dsub",
+            ));
+        }
+        if let Some(name) = p.geometry.unheld() {
+            // The oracle scales it like the others, but no deck holds it.
+            return Err(Unsupported(match name {
+                "dvt0w" => "the geometry scaling of dvt0w (ldvt0w)",
+                "dvt1w" => "the geometry scaling of dvt1w (ldvt1w)",
+                "dvt2w" => "the geometry scaling of dvt2w (ldvt2w)",
+                "dvtp1" => "the geometry scaling of dvtp1 (ldvtp1)",
+                "vbm" => "the geometry scaling of vbm (lvbm)",
+                "nsub" => "the geometry scaling of nsub (lnsub)",
+                "xt" => "the geometry scaling of xt (lxt)",
+                "ud" => "the geometry scaling of ud (lud)",
+                "ud1" => "the geometry scaling of ud1 (lud1)",
+                "prt" => "the geometry scaling of prt (lprt)",
+                _ => "the geometry scaling of tvoff (ltvoff)",
+            }));
+        }
         if p.k2 < 0.0 && p.vbm != -3.0 {
             return Err(Unsupported("a negative k2 with vbm other than -3"));
         }
@@ -314,15 +338,14 @@ impl Dc {
         inst.sa > 0.0 && inst.sb > 0.0 && (inst.nf <= 1.0 || inst.sd > 0.0)
     }
 
-    /// The effective channel length and width (1.3.1 to 1.3.9) and the
-    /// quantities derived from the doping (2.2.7, 2.4.2). The drawn size is
-    /// reduced by `lint` and `wint` with their length and width terms; `dlc`
-    /// and `dwc` belong to the charge model.
-    fn size(&self, inst: &Instance) -> Result<Sized, Unsupported> {
+    /// The effective channel length, the effective width of one finger and
+    /// the effective junction width (1.3.1 to 1.3.9), in metres. The drawn
+    /// size is reduced by `lint` and `wint` with their length and width
+    /// terms; `dlc` and `dwc` belong to the charge model. None of these
+    /// takes the geometry scaling, so they are the same on the card and
+    /// on its scaled copy.
+    fn dimensions(&self, inst: &Instance) -> Result<(f64, f64, f64), Unsupported> {
         let p = &self.params;
-        // The cards write dopings in cm⁻³; the equations are in metres.
-        let ndep = p.ndep * 1.0e6;
-        let nsd = p.nsd * 1.0e6;
         let nf = inst.nf.max(1.0);
         let le = inst.l + p.xl;
         let we = inst.w / nf + p.xw;
@@ -353,6 +376,34 @@ impl Dc {
         if !weffcj.is_finite() || weffcj <= 0.0 {
             return Err(Unsupported("invalid effective junction width"));
         }
+        Ok((leff, weffp, weffcj))
+    }
+
+    /// The core for one instance: the card as the oracle scales it by the
+    /// effective length and the effective width of one finger, in
+    /// micrometres. A term that leaves the finite range is refused.
+    fn for_instance(&self, inst: &Instance) -> Result<Dc, Unsupported> {
+        self.check(inst)?;
+        let (leff, weffp, _) = self.dimensions(inst)?;
+        let params = self.params.scaled(leff, weffp).ok_or(Unsupported(
+            "a geometry-scaled parameter outside the finite range",
+        ))?;
+        Ok(Dc {
+            params,
+            polarity: self.polarity,
+            temp_k: self.temp_k,
+        })
+    }
+
+    /// The effective channel length and width (1.3.1 to 1.3.9) and the
+    /// quantities derived from the doping (2.2.7, 2.4.2), on a card
+    /// already scaled to the instance.
+    fn size(&self, inst: &Instance) -> Result<Sized, Unsupported> {
+        let p = &self.params;
+        // The cards write dopings in cm⁻³; the equations are in metres.
+        let ndep = p.ndep * 1.0e6;
+        let nsd = p.nsd * 1.0e6;
+        let (leff, weffp, weffcj) = self.dimensions(inst)?;
 
         // (2.2.7), (2.4.2): the surface potential and the built-in voltage
         // are both nominal-temperature quantities.
@@ -392,11 +443,11 @@ impl Dc {
     /// as the oracle's `@m[vth]` reports it. Only the threshold features
     /// are checked by this entry point.
     pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
-        self.check(inst)?;
-        let (vds, _, vbs) = self.equivalent_biases(vds, vgs, vbs);
-        let sized = self.size(inst)?;
-        let body = self.body(&sized, vbs);
-        Ok(self.vth_n(&sized, &body, vds))
+        let dc = self.for_instance(inst)?;
+        let (vds, _, vbs) = dc.equivalent_biases(vds, vgs, vbs);
+        let sized = dc.size(inst)?;
+        let body = dc.body(&sized, vbs);
+        Ok(dc.vth_n(&sized, &body, vds))
     }
 
     /// The body bias seen by the model (2.5.8 to 2.5.10), the depletion
@@ -537,10 +588,11 @@ impl Dc {
         vgs: f64,
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
-        self.check_current(inst)?;
-        let (d, g, b) = self.equivalent_biases(vds, vgs, vbs);
-        let core = self.core_n(inst, d, g, b)?;
-        let sign = self.current_sign(vds);
+        let dc = self.for_instance(inst)?;
+        dc.check_current(inst)?;
+        let (d, g, b) = dc.equivalent_biases(vds, vgs, vbs);
+        let core = dc.core_n(inst, d, g, b)?;
+        let sign = dc.current_sign(vds);
 
         // Central differences of the drain current in the terminal
         // voltages, as applied. The wide step is accurate for a smooth
@@ -567,9 +619,9 @@ impl Dc {
             }
             Ok(narrow)
         };
-        let gm = slope(&|h| self.signed_current(inst, vds, vgs + h, vbs))?;
-        let gds = slope(&|h| self.signed_current(inst, vds + h, vgs, vbs))?;
-        let gmb = slope(&|h| self.signed_current(inst, vds, vgs, vbs + h))?;
+        let gm = slope(&|h| dc.signed_current(inst, vds, vgs + h, vbs))?;
+        let gds = slope(&|h| dc.signed_current(inst, vds + h, vgs, vbs))?;
+        let gmb = slope(&|h| dc.signed_current(inst, vds, vgs, vbs + h))?;
         Ok(OperatingPoint {
             vth: core.vth,
             vgsteff: core.vgsteff,
@@ -596,8 +648,9 @@ impl Dc {
         vgs: f64,
         vbs: f64,
     ) -> Result<f64, Unsupported> {
-        self.check_current(inst)?;
-        self.signed_current(inst, vds, vgs, vbs)
+        let dc = self.for_instance(inst)?;
+        dc.check_current(inst)?;
+        dc.signed_current(inst, vds, vgs, vbs)
     }
 
     fn signed_current(
@@ -1026,6 +1079,60 @@ mod tests {
         // Given, dsub wins over drout.
         let both = card(&[("eta0", 0.08), ("drout", 0.9), ("dsub", 0.25)]);
         assert_eq!(a, vth(&both, 0.15e-6, 1.5, 0.0).unwrap());
+    }
+
+    /// The scaling the oracle applies to a card (the geometry probe in
+    /// `docs/bsim4.md`): `p + lp/Leff + wp/Weff' + pp/(Leff Weff')`, with
+    /// the effective length and the width of one finger in micrometres.
+    #[test]
+    fn geometry_terms_scale_a_card_by_the_effective_size_of_one_finger() {
+        let mut p = Params::with_polarity(Polarity::Nmos);
+        for (n, v) in [
+            ("vth0", 0.3),
+            ("lvth0", 0.01),
+            ("wvth0", 0.1),
+            ("pvth0", 0.1),
+            ("lat", 1.0e4),
+        ] {
+            assert!(p.set(n, v), "{n}");
+        }
+        let scaled = p.scaled(0.8e-6, 2.5e-6).unwrap();
+        let want = 0.3 + 0.01 / 0.8 + 0.1 / 2.5 + 0.1 / (0.8 * 2.5);
+        assert!((scaled.vth0 - want).abs() < 1e-15);
+        assert_eq!(
+            scaled.geometry.at_[0], 1.0e4,
+            "the terms themselves are kept"
+        );
+        assert_eq!(p.vth0, 0.3, "the card is not changed");
+
+        // Through the core: four fingers of 1 um and one finger of 1 um
+        // see the same width, and `lint` shortens the length the terms see.
+        let scaled = card(&[("lvth0", 0.1), ("wvth0", 0.1), ("lint", 1.0e-7)]);
+        let plain = card(&[("vth0", 0.4), ("lint", 1.0e-7)]);
+        let one = Instance::default();
+        let four = Instance {
+            w: 4.0e-5,
+            nf: 4.0,
+            ..Instance::default()
+        };
+        let a = scaled.vth(&one, 0.0, 1.5, 0.0).unwrap();
+        let b = scaled.vth(&four, 0.0, 1.5, 0.0).unwrap();
+        let c = plain.vth(&one, 0.0, 1.5, 0.0).unwrap();
+        assert!((a - b).abs() < 1e-3 * a, "{a} vs {b}");
+        let shift = 0.1 / 0.8 + 0.1 / 10.0;
+        assert!((a - (c - 0.1 + shift)).abs() < 1e-12, "{a}");
+
+        // The card boundary applies to the terms, and the geometry of the
+        // device itself and an unheld parameter are refused.
+        let mut q = Params::default();
+        assert!(q.set("lu0", 2.0e7));
+        assert_eq!(q.geometry.u0[0], 2.0e3);
+        assert!(!q.set("llint", 1.0e-8));
+        assert!(q.set("lud", 1.0e14));
+        assert_eq!(q.geometry.ud[0], 1.0e14);
+        let unheld = card(&[("lud", 1.0e14)]);
+        assert!(unheld.vth(&one, 0.0, 1.5, 0.0).is_err());
+        assert!(unheld.evaluate(&one, 1.0, 1.5, 0.0).is_err());
     }
 
     /// A card with no series resistance, no output-conductance terms and no
