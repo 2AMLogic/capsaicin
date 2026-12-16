@@ -39,6 +39,7 @@ fn environment() -> Environment {
         command: Command {
             environment: Vec::new(),
             line: "cargo bench".to_owned(),
+            caveat: None,
         },
         date: "2026-12-15".to_owned(),
     }

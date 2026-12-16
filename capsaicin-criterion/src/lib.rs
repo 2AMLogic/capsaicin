@@ -19,7 +19,10 @@ pub mod reference;
 pub mod statistics;
 pub mod time;
 
-pub use record::{command, probe, profile, record, Command, Environment, Subject};
+pub use record::{
+    captured_command, cargo_bench_args, command, probe, profile, record, run_environment, Command,
+    Environment, Subject,
+};
 pub use reference::Reference;
 
 use criterion::Criterion;

@@ -91,13 +91,16 @@ From the root of the workspace:
 cargo bench -p capsaicin-criterion --bench placeholder
 ```
 
-Criterion's arguments follow a `--`, and the record's `command:` line
-repeats them: `-- --sample-size 10` cuts the samples. `RUSTFLAGS` is part of
-the line when it is set, so a run built with `-C target-cpu=native` says so.
-A run under a profile other than the default `bench` carries it as
-`--profile <name>` (`--profile dev` for an unoptimized run); the harness reads
-it from where cargo put the executable, which cannot tell `--profile release`
-from `bench`.
+The record's `command:` line is the `cargo bench` command cargo was given,
+read from the process that started the benchmark, so `--features`,
+`--config`, `--profile` and `-p` replay as typed. Criterion's arguments
+follow a `--`: `-- --sample-size 10` cuts the samples. `RUSTFLAGS` and any
+`CARGO_PROFILE_*` or `CARGO_BUILD_*` variable set in the environment come
+first in the line. Where the parent is not `cargo bench` (the binary run by
+hand, or under another runner) or the host does not let a process read its
+parent's arguments (only Linux does), the harness rebuilds a line from the
+executable alone, which cannot see `--features` or `--config`, and says so
+under it: the run is not reproducible from that record.
 The reference line asks `tools/oracle/ngspice --version`, which builds the
 oracle on first use. `CRITERION_HOME` moves where criterion keeps its
 samples.

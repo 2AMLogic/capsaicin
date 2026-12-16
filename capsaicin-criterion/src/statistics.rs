@@ -215,10 +215,9 @@ fn walk(
         if baselines.contains(&child.as_path()) {
             continue;
         }
+        // Criterion's own `report` directories hold no `sample.json`, so
+        // walking them finds nothing; a benchmark named `report` is read.
         let name = child.file_name().unwrap_or_default().to_string_lossy();
-        if name == "report" {
-            continue;
-        }
         let prefix = if prefix.is_empty() {
             name.into_owned()
         } else {

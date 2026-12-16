@@ -38,7 +38,14 @@ pub struct Command {
     pub environment: Vec<String>,
     /// The command line.
     pub line: String,
+    /// Why the line may not rebuild what ran, when it is not the command
+    /// cargo was given: cargo hands a bench binary nothing of its own
+    /// arguments, so a process cargo did not start cannot say them.
+    pub caveat: Option<String>,
 }
+
+/// The caveat of a command put together from the executable alone.
+const NOT_CAPTURED: &str = "not reproducible from this record: the cargo command that built this run could not be read (this process was not started by `cargo bench`), so build options such as --features, --config or CARGO_* settings are not in it";
 
 /// Everything the host and the checkout say about a run; [`probe`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,21 +91,37 @@ pub fn probe(package: &str, bench: &str) -> Environment {
         rustc: rustc_version(),
         target_features: target_features(),
         reference,
-        command: command(
-            package,
-            bench,
-            std::env::current_exe()
-                .ok()
-                .as_deref()
-                .and_then(profile)
-                .as_deref(),
-            std::env::var_os("RUSTFLAGS").as_deref(),
-            &std::env::args().skip(1).collect::<Vec<_>>(),
-        ),
+        command: run_command(package, bench),
         date: time::today(),
         hardware,
         commit,
         dirty,
+    }
+}
+
+/// The command of this run: the one cargo was given, read from the parent
+/// process, so `--features`, `--config` and the like replay; or, where the
+/// parent is not `cargo bench`, the command rebuilt from the executable, with
+/// a caveat that it may not be the one that ran.
+fn run_command(package: &str, bench: &str) -> Command {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match parent_cargo_args() {
+        Some(cargo) => captured_command(&cargo, run_environment(std::env::vars_os()), &args),
+        None => {
+            let mut command = command(
+                package,
+                bench,
+                std::env::current_exe()
+                    .ok()
+                    .as_deref()
+                    .and_then(profile)
+                    .as_deref(),
+                std::env::var_os("RUSTFLAGS").as_deref(),
+                &args,
+            );
+            command.caveat = Some(NOT_CAPTURED.to_owned());
+            command
+        }
     }
 }
 
@@ -148,6 +171,10 @@ pub fn record(subject: &Subject, environment: &Environment) -> String {
         command.push(' ');
     }
     command.push_str(&environment.command.line);
+    if let Some(caveat) = &environment.command.caveat {
+        command.push('\n');
+        command.push_str(caveat);
+    }
     field(&mut text, "command:", &command);
     field(&mut text, "timed:", subject.timed);
     field(
@@ -270,7 +297,8 @@ pub fn profile(exe: &Path) -> Option<String> {
 }
 
 /// The command that reruns the bench target `bench` of `package` as this
-/// process ran, under `profile` where it is not the default `bench` profile:
+/// process ran, from the executable alone (what [`captured_command`] reads from
+/// cargo itself is not here: `--features`, `--config`), under `profile` where it is not the default `bench` profile:
 /// the arguments criterion received follow a `--`, and the environment a
 /// number depends on comes first. Every value is quoted for a POSIX shell, so
 /// the line replays as it prints.
@@ -302,7 +330,111 @@ pub fn command(
             line.push_str(&quoted(arg));
         }
     }
-    Command { environment, line }
+    Command {
+        environment,
+        line,
+        caveat: None,
+    }
+}
+
+/// The environment variables that change what cargo builds, as `NAME=value`
+/// words for a POSIX shell, in name order: `RUSTFLAGS`, and the
+/// `CARGO_PROFILE_*` and `CARGO_BUILD_*` settings.
+pub fn run_environment(
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<String> {
+    let mut found: Vec<(String, String)> = vars
+        .into_iter()
+        .filter_map(|(name, value)| {
+            Some((
+                name.into_string().ok()?,
+                value.to_string_lossy().into_owned(),
+            ))
+        })
+        .filter(|(name, _)| {
+            name == "RUSTFLAGS"
+                || name.starts_with("CARGO_PROFILE_")
+                || name.starts_with("CARGO_BUILD_")
+        })
+        .collect();
+    found.sort();
+    found
+        .into_iter()
+        .map(|(name, value)| format!("{name}={}", quoted(&value)))
+        .collect()
+}
+
+/// The command that reruns a run whose cargo arguments are `cargo` (the
+/// words of `cargo bench ...` before any `--`, as [`cargo_bench_args`] reads
+/// them): those arguments as given, then the arguments criterion received
+/// after a `--`. Every value is quoted for a POSIX shell.
+pub fn captured_command(cargo: &[String], environment: Vec<String>, args: &[String]) -> Command {
+    let mut line = String::from("cargo");
+    for word in cargo {
+        line.push(' ');
+        line.push_str(&quoted(word));
+    }
+    let mut args = args.iter().filter(|arg| *arg != "--bench").peekable();
+    if args.peek().is_some() {
+        line.push_str(" --");
+        for arg in args {
+            line.push(' ');
+            line.push_str(&quoted(arg));
+        }
+    }
+    Command {
+        environment,
+        line,
+        caveat: None,
+    }
+}
+
+/// The words cargo was given, from the argument vector `argv` of a process,
+/// when it is `cargo bench`: everything between the program and the first
+/// `--`. `None` for any other process, and for a `cargo` whose subcommand is
+/// not `bench`.
+pub fn cargo_bench_args(argv: &[String]) -> Option<Vec<String>> {
+    let (program, rest) = argv.split_first()?;
+    if Path::new(program).file_stem()?.to_str()? != "cargo" {
+        return None;
+    }
+    let words: Vec<String> = rest
+        .iter()
+        .take_while(|word| *word != "--")
+        .cloned()
+        .collect();
+    let mut words_iter = words.iter();
+    let subcommand = loop {
+        let word = words_iter.next()?;
+        match word.as_str() {
+            "--config" | "-Z" | "-C" => {
+                words_iter.next();
+            }
+            w if w.starts_with('-') || w.starts_with('+') => {}
+            w => break w,
+        }
+    };
+    (subcommand == "bench").then_some(words)
+}
+
+/// The arguments of the process that started this one, when it is
+/// `cargo bench` and the host lets a process read its parent's (Linux).
+fn parent_cargo_args() -> Option<Vec<String>> {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::os::unix::process::parent_id();
+        let raw = std::fs::read(format!("/proc/{parent}/cmdline")).ok()?;
+        let raw = raw.strip_suffix(&[0]).unwrap_or(&raw);
+        let argv: Vec<String> = raw
+            .split(|byte| *byte == 0)
+            .map(|word| String::from_utf8_lossy(word).into_owned())
+            .collect();
+        cargo_bench_args(&argv)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 /// `value` as one word of a POSIX shell: bare when it holds only characters

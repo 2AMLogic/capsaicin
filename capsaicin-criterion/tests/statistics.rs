@@ -179,3 +179,15 @@ fn a_benchmark_and_the_benchmarks_filed_beneath_it_each_get_a_row() {
     let ids: Vec<String> = rows(&dir).into_iter().map(|row| row.id).collect();
     assert_eq!(ids, ["solver", "solver/64"]);
 }
+
+#[test]
+fn a_benchmark_named_report_gets_a_row_beside_criterions_report_directories() {
+    let dir = scratch("named-report");
+    write(&dir.join("solver/new/sample.json"), SAMPLE);
+    write(&dir.join("solver/64/new/sample.json"), SAMPLE);
+    write(&dir.join("report/new/sample.json"), SAMPLE);
+    write(&dir.join("report/index.html"), "");
+    write(&dir.join("solver/report/index.html"), "");
+    let ids: Vec<String> = rows(&dir).into_iter().map(|row| row.id).collect();
+    assert_eq!(ids, ["report", "solver", "solver/64"]);
+}
