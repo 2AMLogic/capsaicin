@@ -166,6 +166,15 @@ mod tests {
     /// extensions ngspice's `.param` does not define, and are the same
     /// functions in both crates.
     #[test]
+    fn overflow_is_infinity_and_repeated_minus_before_a_group_is_refused() {
+        assert_eq!(eval("1/1e400"), 0.0);
+        assert_eq!(parse_number("1e400"), Some(f64::INFINITY));
+        assert_eq!(eval("2^--1"), 0.5);
+        assert!(Expr::parse("2^--(2)").is_err());
+        assert!(Expr::parse("2^--(2)+1").is_err());
+    }
+
+    #[test]
     fn the_inputs_the_two_evaluators_disagreed_on_agree_with_ngspice() {
         assert_eq!(eval("1a"), 1e-18);
         assert_eq!(eval("1mil"), 1e-3);

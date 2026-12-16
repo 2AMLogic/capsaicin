@@ -701,16 +701,12 @@ fn lex_expression(
         let at = |end: usize| Span::new(file, offset + start, offset + end);
         let tok = if c.is_ascii_digit() || c == '.' {
             match scan_number(text, i) {
-                Some((v, end)) if v.is_finite() => {
+                // An overflowing literal is infinity, as in ngspice
+                // (`1/1e400` is 0); an infinite value reaching an element is
+                // still `non_finite_value`.
+                Some((v, end)) => {
                     i = end;
                     ETok::Num(v)
-                }
-                Some(_) => {
-                    return Err(ExprError {
-                        kind: ErrorKind::NumberOutOfRange,
-                        span: at(start + 1),
-                        message: "number too large for a double".to_string(),
-                    });
                 }
                 None => {
                     return Err(ExprError {
@@ -908,8 +904,19 @@ impl ExprParser {
             }
             // ngspice-47 reads a run of minus signs after `^` as one negation:
             // `2^- -1`, `2^--1` and `2^- - -1` are all 0.5.
+            // Only before a number: ngspice answers `2^--(2)` inconsistently
+            // (3 V in `2^--(2)+1`, "wrongly determined negation" alone), so
+            // a run before anything else is refused rather than guessed.
             if prefix == Some(UnaryOp::Neg) {
-                while self.eat(&ETok::Op(BinaryOp::Sub)) {}
+                let mut extra = 0;
+                while self.eat(&ETok::Op(BinaryOp::Sub)) {
+                    extra += 1;
+                }
+                if extra > 0 && !matches!(self.peek(), ETok::Num(_)) {
+                    return Err(
+                        self.unexpected("a number after repeated '-' following '^'", offset)
+                    );
+                }
             }
             let exponent = self.primary(offset)?;
             let exponent = match prefix {
@@ -1046,8 +1053,11 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8) -> fmt::Res
     }
     match &expr.kind {
         ExprKind::Num(v) => {
-            if !v.is_finite() {
+            if v.is_nan() {
                 f.write_str("0/0")?;
+            } else if v.is_infinite() {
+                // A literal that overflows reads back as infinity.
+                f.write_str(if *v < 0.0 { "-1e400" } else { "1e400" })?;
             } else if *v < 0.0 {
                 f.write_str("-")?;
                 write!(f, "{}", v.abs())?;
@@ -1512,11 +1522,9 @@ mod tests {
             parse("max(1,2,3)", &file, 1).unwrap_err().kind,
             ErrorKind::UnknownFunctionArity
         );
-        let file = SourceFile::new(0, "e.sp", "{1e400}".to_string());
-        assert_eq!(
-            parse("1e400", &file, 1).unwrap_err().kind,
-            ErrorKind::NumberOutOfRange
-        );
+        assert_eq!(eval("1/1e400"), 0.0);
+        let file = SourceFile::new(0, "e.sp", "{2^--(2)}".to_string());
+        assert!(parse("2^--(2)", &file, 1).is_err());
         let file = SourceFile::new(0, "e.sp", "{1k3}".to_string());
         assert_eq!(
             parse("1k3", &file, 1).unwrap_err().kind,

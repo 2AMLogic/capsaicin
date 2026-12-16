@@ -59,8 +59,8 @@ fn errors_report_file_line_and_column() {
             "<string>:2:9: error[unknown_function]: 'nosuch' is not a parameter and not a known function",
         ),
         (
-            "t\nR1 1 0 {1e400}\n",
-            "<string>:2:9: error[number_out_of_range]: number too large for a double",
+            "t\nR1 1 0 {2^--(2)}\n",
+            "<string>:2:13: error[unexpected_token]: expected a number after repeated '-' following '^', found '('",
         ),
         (
             "t\nR1 1 0 {1\n",

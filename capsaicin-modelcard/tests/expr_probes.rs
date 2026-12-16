@@ -71,7 +71,7 @@ fn dc_at(flat: &[FlatElement], node: &str) -> Option<f64> {
 /// factor (the atto suffix is 1e-18), so a value off by orders of magnitude
 /// near zero, such as `0` or `1e-15` for `1e-18`, is not accepted.
 fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-12 * a.abs().max(b.abs()) + 1e-30
+    a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-12 * a.abs().max(b.abs()) + 1e-30
 }
 
 /// Every expression probe deck of `capsaicin-netlist`, each parameter as

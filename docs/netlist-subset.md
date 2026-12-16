@@ -109,8 +109,14 @@ non-zero value. Nothing is short-circuited: both operands of `&&` and
 expression must be defined, because ngspice refuses `1 ? 2 : nosuch` as it
 refuses `0 && nosuch` (measured). Comparisons and boolean operators yield
 1 or 0. Arithmetic follows IEEE 754 as ngspice does; a value that reaches
-an element as infinity or not-a-number is `error[non_finite_value]`, and a
-literal too large for a double (`1e400`) is `error[number_out_of_range]`.
+an element as infinity or not-a-number is `error[non_finite_value]`. A
+literal too large for a double (`1e400`), bare or inside an expression, is
+infinity, so `{1/1e400}` and `q=1e400` with `{1/q}` are 0 (ngspice-47 prints
+0 V for both); the model-card reader does the same, and `R1 1 2 1e400` is
+`error[non_finite_value]`. A run of minus signs
+after `^` is one negation only before a number (`2^--1` is 0.5); before
+anything else (`2^--(2)`) it is `error[unexpected_token]`, because ngspice
+answers it inconsistently.
 
 Functions ngspice defines: `abs acos acosh asin asinh atan atanh ceil cos
 cosh exp floor int ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan
@@ -242,8 +248,7 @@ where the oracle is inconsistent.
 * Nested braces `{2*{3+1}}` are a syntax error in ngspice and group here.
 * `param:` (singular) is accepted beside `params:`.
 * `R1 1 2 1k 2k` is an error here; ngspice reads `1k` as a model name.
-* Unknown dot cards and `1e400` are errors here; ngspice warns on the
-  former and propagates infinity from the latter until an element fails.
+* Unknown dot cards are errors here; ngspice warns on them.
 * Include cycles and deep nesting are errors here; ngspice would loop.
 * A `.lib file` with no section is an error here, as it is in ngspice's
   default mode. ngspice's `ps` and `lt` compatibility modes (`set

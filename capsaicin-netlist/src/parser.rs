@@ -1171,7 +1171,9 @@ impl Parser {
                     .first()
                     .is_some_and(|b| b.is_ascii_digit() || *b == b'.');
                 match expr::parse_number(body) {
-                    Some(v) if v.is_finite() => {
+                    // An overflowing literal is infinity, as in ngspice; an
+                    // element that receives it is `non_finite_value`.
+                    Some(v) => {
                         let span = tok.span;
                         if negate {
                             Ok(Expr {
@@ -1191,11 +1193,6 @@ impl Parser {
                             })
                         }
                     }
-                    Some(_) => Err(self.err(
-                        ErrorKind::NumberOutOfRange,
-                        tok.span,
-                        format!("'{w}' is too large for a double"),
-                    )),
                     None if numeric => Err(self.err(
                         ErrorKind::MalformedNumber,
                         tok.span,
@@ -1384,8 +1381,7 @@ mod tests {
         assert!(matches!(sweeps[0].step.kind, ExprKind::Num(0.5)));
         let err = parse("t\nR1 1 2 1k5\n").unwrap_err();
         assert_eq!(err.kind, ErrorKind::MalformedNumber);
-        let err = parse("t\nR1 1 2 1e999\n").unwrap_err();
-        assert_eq!(err.kind, ErrorKind::NumberOutOfRange);
+        assert!(parse("t\nR1 1 2 1e999\n").is_ok());
     }
 
     #[test]
