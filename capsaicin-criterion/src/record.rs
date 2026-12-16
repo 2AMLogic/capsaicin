@@ -1,6 +1,7 @@
 //! The record of a run: the eight fields `docs/benchmarks.md` requires of a
 //! published number, printed before any.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
@@ -8,9 +9,6 @@ use crate::format::gib;
 use crate::host::{self, Hardware};
 use crate::reference::{self, Reference};
 use crate::time;
-
-/// The name cargo knows this crate by, for the reproducing command.
-const PACKAGE: &str = env!("CARGO_PKG_NAME");
 
 /// The target features that, enabled, are named in the record.
 const BEYOND_BASELINE: [&str; 6] = ["avx", "avx2", "fma", "avx512f", "sve", "sve2"];
@@ -65,8 +63,10 @@ pub struct Environment {
     pub date: String,
 }
 
-/// Reads the environment of a run of the bench target `bench`.
-pub fn probe(bench: &str) -> Environment {
+/// Reads the environment of a run of the bench target `bench` of the cargo
+/// package `package`: the package of the crate that holds the target, which
+/// its `main` names with `env!("CARGO_PKG_NAME")`.
+pub fn probe(package: &str, bench: &str) -> Environment {
     let hardware = host::hardware();
     let root = repository_root();
     let (commit, dirty) = root.as_deref().map_or((None, None), git);
@@ -84,7 +84,12 @@ pub fn probe(bench: &str) -> Environment {
         rustc: rustc_version(),
         target_features: target_features(),
         reference,
-        command: command(bench),
+        command: command(
+            package,
+            bench,
+            std::env::var_os("RUSTFLAGS").as_deref(),
+            &std::env::args().skip(1).collect::<Vec<_>>(),
+        ),
         date: time::today(),
         hardware,
         commit,
@@ -237,33 +242,40 @@ fn enabled(feature: &str) -> bool {
     }
 }
 
-/// The command that reruns the bench target `bench` as this process runs:
-/// the arguments criterion received follow a `--`, and the environment a
-/// number depends on comes first.
-fn command(bench: &str) -> Command {
+/// The command that reruns the bench target `bench` of `package` as this
+/// process ran: the arguments criterion received follow a `--`, and the
+/// environment a number depends on comes first. Every value is quoted for a
+/// POSIX shell, so the line replays as it prints.
+pub fn command(package: &str, bench: &str, rustflags: Option<&OsStr>, args: &[String]) -> Command {
     let mut environment = Vec::new();
-    if let Some(flags) = std::env::var_os("RUSTFLAGS") {
-        environment.push(format!("RUSTFLAGS={}", flags.to_string_lossy()));
+    if let Some(flags) = rustflags {
+        environment.push(format!("RUSTFLAGS={}", quoted(&flags.to_string_lossy())));
     }
-    let mut line = format!("cargo bench -p {PACKAGE} --bench {bench}");
-    let args: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|arg| arg != "--bench")
-        .collect();
-    if !args.is_empty() {
+    let mut line = format!(
+        "cargo bench -p {} --bench {}",
+        quoted(package),
+        quoted(bench)
+    );
+    let mut args = args.iter().filter(|arg| *arg != "--bench").peekable();
+    if args.peek().is_some() {
         line.push_str(" --");
-        for arg in &args {
+        for arg in args {
             line.push(' ');
-            if arg.contains(char::is_whitespace) {
-                line.push('"');
-            }
-            line.push_str(arg);
-            if arg.contains(char::is_whitespace) {
-                line.push('"');
-            }
+            line.push_str(&quoted(arg));
         }
     }
     Command { environment, line }
+}
+
+/// `value` as one word of a POSIX shell: bare when it holds only characters
+/// the shell leaves alone, otherwise in single quotes.
+fn quoted(value: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !value.is_empty() && value.chars().all(plain) {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
 }
 
 /// The trimmed standard output of a process that exited successfully.

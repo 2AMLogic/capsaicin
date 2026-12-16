@@ -1,4 +1,4 @@
-use capsaicin_criterion::record::{record, Command, Environment, Subject};
+use capsaicin_criterion::record::{command, record, Command, Environment, Subject};
 use capsaicin_criterion::reference::Reference;
 
 fn subject() -> Subject<'static> {
@@ -106,12 +106,15 @@ fn a_dirty_checkout_is_named() {
 #[test]
 fn record_names_the_reproducing_command_with_its_environment() {
     let mut environment = environment();
-    environment.command.environment = vec!["RUSTFLAGS=-C target-cpu=native".to_owned()];
-    environment.command.line =
-        "cargo bench -p capsaicin-criterion --bench solver -- --sample-size 10".to_owned();
+    environment.command = command(
+        "capsaicin-criterion",
+        "solver",
+        Some(std::ffi::OsStr::new("-C target-cpu=native")),
+        &words(&["--sample-size", "10"]),
+    );
     assert_eq!(
         line(&record(&subject(), &environment), "command:"),
-        "command:     RUSTFLAGS=-C target-cpu=native cargo bench -p capsaicin-criterion --bench solver -- --sample-size 10"
+        "command:     RUSTFLAGS='-C target-cpu=native' cargo bench -p capsaicin-criterion --bench solver -- --sample-size 10"
     );
 }
 
@@ -206,4 +209,98 @@ fn a_multi_line_field_keeps_its_lines_inside_the_record() {
     let circuit = line(&text, "circuit:");
     assert!(circuit.contains("first line"), "{text}");
     assert!(text.contains("\n               second line"), "{text}");
+}
+
+fn words(strings: &[&str]) -> Vec<String> {
+    strings.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// Replays `command` in bash with a stand-in `cargo` that prints the
+/// `RUSTFLAGS` it was given and then each argument on a line of its own.
+#[cfg(unix)]
+fn replay(command: &Command, tag: &str) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!(
+        "capsaicin-criterion-test-{}-{tag}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cargo = dir.join("cargo");
+    std::fs::write(
+        &cargo,
+        "#!/bin/sh\nprintf '%s\\n' \"RUSTFLAGS=$RUSTFLAGS\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let line = format!("{} {}", command.environment.join(" "), command.line);
+    let output = std::process::Command::new("bash")
+        .args(["-c", &line])
+        .env("PATH", path)
+        .env_remove("RUSTFLAGS")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "`{line}` failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_reproducing_command_replays_with_its_values_intact() {
+    let command = command(
+        "bench-consumer",
+        "solver",
+        Some(std::ffi::OsStr::new("-C target-cpu=native")),
+        &words(&[
+            "--sample-size",
+            "10",
+            "--save-baseline",
+            "it's a name",
+            "dot product",
+            "$HOME",
+        ]),
+    );
+    assert_eq!(
+        replay(&command, "replay"),
+        [
+            "RUSTFLAGS=-C target-cpu=native",
+            "bench",
+            "-p",
+            "bench-consumer",
+            "--bench",
+            "solver",
+            "--",
+            "--sample-size",
+            "10",
+            "--save-baseline",
+            "it's a name",
+            "dot product",
+            "$HOME",
+        ]
+    );
+}
+
+#[test]
+fn the_reproducing_command_names_the_package_of_the_calling_target() {
+    let command = command("bench-consumer", "solver", None, &[]);
+    assert_eq!(command.line, "cargo bench -p bench-consumer --bench solver");
+    assert!(command.environment.is_empty());
+}
+
+#[test]
+fn the_reproducing_command_drops_the_bench_flag_cargo_adds() {
+    let command = command("c", "b", None, &words(&["--bench", "--sample-size", "10"]));
+    assert_eq!(
+        command.line,
+        "cargo bench -p c --bench b -- --sample-size 10"
+    );
 }

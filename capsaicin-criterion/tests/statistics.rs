@@ -130,3 +130,38 @@ fn the_table_gives_each_benchmark_its_median_minimum_and_maximum() {
 fn the_table_says_when_nothing_was_saved() {
     assert!(table(&[]).contains("no samples were saved"));
 }
+
+#[test]
+fn a_named_baseline_saved_beside_an_older_default_is_read() {
+    let dir = scratch("named");
+    let start = SystemTime::now() - Duration::from_secs(1);
+    let old = r#"{"sampling_mode":"Linear","iters":[1.0],"times":[999.0]}"#;
+    age(
+        &write(&dir.join("dot/base/sample.json"), old),
+        start - Duration::from_secs(60),
+    );
+    // The second run: `new` and the saved baseline are fresh, `base` is not.
+    write(&dir.join("dot/new/sample.json"), SAMPLE);
+    write(&dir.join("dot/revised/sample.json"), SAMPLE);
+
+    let rows = saved(&dir, start).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].id, "dot");
+    assert_eq!(rows[0].summary.samples, 4);
+    assert_eq!(rows[0].summary.max, 125.0);
+}
+
+#[test]
+fn a_baseline_saved_without_new_is_read_when_it_is_the_only_fresh_sample() {
+    let dir = scratch("revised-only");
+    let start = SystemTime::now() - Duration::from_secs(1);
+    let old = r#"{"sampling_mode":"Linear","iters":[1.0],"times":[999.0]}"#;
+    age(
+        &write(&dir.join("dot/base/sample.json"), old),
+        start - Duration::from_secs(60),
+    );
+    write(&dir.join("dot/revised/sample.json"), SAMPLE);
+    let rows = saved(&dir, start).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].summary.max, 125.0);
+}

@@ -191,13 +191,8 @@ fn walk(
         .filter(|child| child.join(SAMPLE).is_file())
         .map(PathBuf::as_path)
         .collect();
-    if let Some(baseline) = baselines
-        .iter()
-        .find(|baseline| baseline.ends_with("base"))
-        .or_else(|| baselines.first())
-    {
-        let path = baseline.join(SAMPLE);
-        if fs::metadata(&path)?.modified()? >= since {
+    if !baselines.is_empty() {
+        if let Some(path) = current(&baselines, since)? {
             let json = fs::read_to_string(&path)?;
             let sample = Sample::parse(&json).map_err(|error| {
                 io::Error::new(
@@ -228,6 +223,28 @@ fn walk(
         walk(&child, &prefix, since, rows)?;
     }
     Ok(())
+}
+
+/// The sample this run wrote for one benchmark, among the baselines that hold
+/// one: criterion writes `new`, and the baseline a run saves to, so an older
+/// baseline from a previous run sits beside them. Of the samples modified
+/// since `since`, `new` if it is one, else the latest.
+fn current(baselines: &[&Path], since: SystemTime) -> io::Result<Option<PathBuf>> {
+    let mut latest: Option<(SystemTime, PathBuf)> = None;
+    for baseline in baselines {
+        let path = baseline.join(SAMPLE);
+        let modified = fs::metadata(&path)?.modified()?;
+        if modified < since {
+            continue;
+        }
+        if baseline.ends_with("new") {
+            return Ok(Some(path));
+        }
+        if latest.as_ref().is_none_or(|(time, _)| modified > *time) {
+            latest = Some((modified, path));
+        }
+    }
+    Ok(latest.map(|(_, path)| path))
 }
 
 /// The file criterion writes a sample to, in a benchmark's baseline directory.

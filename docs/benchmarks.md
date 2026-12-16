@@ -127,7 +127,8 @@ this section.
 1. Declare the target in the crate's `Cargo.toml` with `harness = false`, and
    make `capsaicin-criterion` a dev-dependency of that crate.
 2. In `benches/<name>.rs`, call `capsaicin_criterion::run` once from `main` with
-   the target's name, a `Subject` whose three fields say what is measured,
+   `env!("CARGO_PKG_NAME")` (the record's command names the package that
+   holds the target), the target's name, a `Subject` whose three fields say what is measured,
    and the closure that registers the benchmarks on criterion.
 3. Name the target in the command of `bench.yml`, so CI runs it. The test
    above fails until this document gives the same command.
