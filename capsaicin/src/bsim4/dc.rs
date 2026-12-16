@@ -370,6 +370,15 @@ impl Dc {
         let params = self.params.scaled(leff, weffp).ok_or(Unsupported(
             "a geometry-scaled parameter outside the finite range",
         ))?;
+        // A card that enables the source-end velocity limit (base `vtl`
+        // above zero) and whose geometry terms cancel it is singular in the
+        // oracle (failed operating point, NaN conductances); only a base
+        // `vtl` of zero or an omitted one disables the model.
+        if self.params.vtl_given && self.params.vtl > 0.0 && params.vtl <= 0.0 {
+            return Err(Unsupported(
+                "a source-end velocity limit vtl that the geometry terms scale to zero or below",
+            ));
+        }
         let dc = Dc {
             params,
             polarity: self.polarity,
@@ -1151,6 +1160,35 @@ mod tests {
         // Given, dsub wins over drout.
         let both = card(&[("eta0", 0.08), ("drout", 0.9), ("dsub", 0.25)]);
         assert_eq!(a, vth(&both, 0.15e-6, 1.5, 0.0).unwrap());
+    }
+
+    /// The geometry coefficients of `ngate` convert from m⁻³ above `1e23`,
+    /// the base parameter above `1e24`.
+    #[test]
+    fn ngate_geometry_terms_use_their_own_unit_threshold() {
+        let mut p = Params::with_polarity(Polarity::Nmos);
+        assert!(p.set("ngate", 5.0e18));
+        assert!(p.set("lngate", 2.0e23));
+        assert!((p.geometry.ngate[0] - 2.0e17).abs() < 1.0e3);
+        assert!(p.set("wngate", 1.0e23));
+        assert_eq!(p.geometry.ngate[1], 1.0e23);
+        assert!(p.set("pngate", 1.0001e23));
+        assert!((p.geometry.ngate[2] - 1.0001e17).abs() < 1.0e5);
+        // The base keeps its `1e24` threshold.
+        assert!(p.set("ngate", 5.0e23));
+        assert_eq!(p.ngate, 5.0e23);
+    }
+
+    /// An enabled source-end velocity limit that the geometry terms scale
+    /// to zero is refused; a base `vtl` of zero disables the model.
+    #[test]
+    fn vtl_scaled_to_zero_is_refused() {
+        let inst = Instance::default();
+        let leff_um = card(&[]).dimensions(&inst).unwrap().0 * 1.0e6;
+        let cancelled = card(&[("vtl", 2.0e4), ("lvtl", -2.0001e4 * leff_um)]);
+        assert!(cancelled.drain_current(&inst, 1.0, 1.5, 0.0).is_err());
+        let disabled = card(&[("vtl", 0.0), ("lvtl", 1.0)]);
+        assert!(disabled.drain_current(&inst, 1.0, 1.5, 0.0).is_ok());
     }
 
     /// The scaling the oracle applies to a card (the geometry probe in

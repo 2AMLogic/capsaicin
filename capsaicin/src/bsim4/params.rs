@@ -205,15 +205,15 @@ macro_rules! geometry_scaled {
             fn set_geometry(&mut self, name: &str, value: f64) -> bool {
                 $(
                     if name == concat!("l", stringify!($name)).trim_end_matches('_') {
-                        self.geometry.$name[0] = Self::at_card_boundary(stringify!($name).trim_end_matches('_'), value);
+                        self.geometry.$name[0] = Self::at_geometry_boundary(stringify!($name).trim_end_matches('_'), value);
                         return true;
                     }
                     if name == concat!("w", stringify!($name)).trim_end_matches('_') {
-                        self.geometry.$name[1] = Self::at_card_boundary(stringify!($name).trim_end_matches('_'), value);
+                        self.geometry.$name[1] = Self::at_geometry_boundary(stringify!($name).trim_end_matches('_'), value);
                         return true;
                     }
                     if name == concat!("p", stringify!($name)).trim_end_matches('_') {
-                        self.geometry.$name[2] = Self::at_card_boundary(stringify!($name).trim_end_matches('_'), value);
+                        self.geometry.$name[2] = Self::at_geometry_boundary(stringify!($name).trim_end_matches('_'), value);
                         return true;
                     }
                 )*
@@ -228,6 +228,16 @@ macro_rules! geometry_scaled {
                     "nsd" if value > 1.0e23 => value * 1.0e-6,
                     "ngate" if value > 1.0e24 => value * 1.0e-6,
                     _ => value,
+                }
+            }
+
+            /// The same conversion for an `l<p>`, `w<p>` or `p<p>` term.
+            /// The oracle's threshold for `ngate` is `1e23` there, against
+            /// `1e24` for the base parameter.
+            fn at_geometry_boundary(name: &str, value: f64) -> f64 {
+                match name {
+                    "ngate" if value > 1.0e23 => value * 1.0e-6,
+                    _ => Self::at_card_boundary(name, value),
                 }
             }
 

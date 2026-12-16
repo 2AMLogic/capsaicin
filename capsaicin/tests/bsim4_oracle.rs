@@ -106,6 +106,9 @@ struct Device {
     nodes: [String; 4],
     instance: Instance,
     call: Vec<(String, f64)>,
+    /// Whether the line is an `x` subcircuit call, which may carry no
+    /// overrides and still resolves through the library defaults.
+    is_call: bool,
 }
 
 /// A PDK library a deck reads: the environment variable that names its
@@ -221,6 +224,7 @@ fn parse(path: &Path) -> Deck {
                     nodes: nodes(&fields),
                     instance,
                     call: Vec::new(),
+                    is_call: false,
                 });
             }
             card if card.starts_with('x')
@@ -246,6 +250,7 @@ fn parse(path: &Path) -> Deck {
                         ..Instance::default()
                     },
                     call,
+                    is_call: true,
                 });
             }
             source if source.starts_with('v') && (fields[2] == "0" || fields[2] == "gnd") => {
@@ -300,7 +305,7 @@ fn resolve(
     deck_name: &str,
     device: &Device,
 ) -> (Params, Polarity, Instance, String) {
-    if device.call.is_empty() {
+    if !device.is_call {
         let (params, polarity) = deck
             .models
             .get(&device.model)
