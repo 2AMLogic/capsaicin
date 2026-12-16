@@ -488,8 +488,10 @@ impl Dc {
     /// operating source; `docs/bsim4.md` gives the conversion.
     /// Impact-ionisation current is a magnitude in either direction of
     /// operation. Its carriers of the channel type reach the operating
-    /// drain, so `isub` adds to the external drain current in forward
-    /// operation.
+    /// drain, so `isub` adds to the channel current of the equivalent
+    /// n-channel device in forward operation. `isub` is returned as a
+    /// magnitude: the signed external drain current of a forward p-channel
+    /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
     /// `rdswmin = prwb = a1 = 0`, `a2 = 1` and positive `pclm`. Effective

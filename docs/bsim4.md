@@ -829,8 +829,10 @@ parameters the cards use can reach.
    there the operating source, its `0.5 V` forward-biases the body of
    the equivalent n-channel device, and the gate sits `1 V` below that
    source. The p-channel card is the n-channel device with its voltages
-   negated and `vth0` as given; every other card value, `vfb` included,
-   is used as given. "The DC core: feature set and status" above has the
+   negated and `vth0` negated (`-0.3` on the card is `0.3` on the
+   equivalent device); every other card value, `vfb` included, is used as
+   given. A card that omits `vsat` or `uc` takes the oracle's default for
+   either polarity, `8e4 m/s` and `-4.65e-11` (`p_channel_defaults.sp`). "The DC core: feature set and status" above has the
    convention and `p_channel_terms.sp` holds it.
 6. **The resistance scale `1 / 0.9975132`.** Resolved by the review of
    #177: it is the smooth floor of the gate factor at `prwg = 0`, `(1 +
