@@ -14,10 +14,11 @@
 //!
 //! The iteration has converged when every node voltage moved by less than
 //! `reltol` of its magnitude or `vntol`, every branch current by less than
-//! `reltol` or `abstol`, and every device current by less than `reltol` or
-//! `abstol` between its value at the expansion point and the linear
-//! prediction of it at the new solution. This is the criterion the oracle
-//! documents (ngspice-47 manual, section 1.4), with its defaults.
+//! `reltol` or `abstol`, and each device's predicted current change meets
+//! the current tolerance. At the candidate itself, the device's actual
+//! current must also agree with that prediction. The oracle describes
+//! the voltage and current criteria in its manual
+//! (ngspice-47, section 1.4).
 //!
 //! When the direct iteration fails, the operating point is sought along a
 //! path of easier circuits ([`OperatingPoint::solve`]):
@@ -102,6 +103,10 @@ impl fmt::Display for Path {
 /// Why a solve did not converge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reason {
+    /// The nonlinear instance at this assembly index has no device block.
+    UnplacedInstance(usize),
+    /// The requested gmin schedule has no finite, nonnegative starting point.
+    InvalidGminSchedule,
     /// The iteration limit was reached.
     IterationLimit,
     /// The Jacobian had no acceptable pivot for `unknown`.
@@ -120,6 +125,13 @@ pub enum Reason {
 impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnplacedInstance(instance) => {
+                write!(f, "nonlinear instance {instance} has no block")
+            }
+            Self::InvalidGminSchedule => write!(
+                f,
+                "gmin stepping needs a finite nonnegative starting conductance"
+            ),
             Self::IterationLimit => write!(f, "the iteration limit was reached"),
             Self::Singular { unknown } => {
                 write!(f, "the Jacobian is singular at unknown {unknown}")
@@ -171,7 +183,7 @@ impl std::error::Error for NonConvergence {}
 pub struct Converged {
     /// The path that found it.
     pub path: Path,
-    /// The Newton iterations the path took, over all of its steps.
+    /// Linear solves attempted on this path, including failed steps and retries.
     pub iterations: usize,
     /// The steps of the path: zero for the direct iteration.
     pub steps: usize,
@@ -296,8 +308,8 @@ struct Group<'a> {
     /// The expansion point of the last evaluation, the limited voltages:
     /// `[terminal][instance]`.
     expansion: Vec<f64>,
-    /// Whether any limiter changed a voltage in the last evaluation.
-    limited: bool,
+    /// Currents the last linearisation predicts at the candidate solution.
+    predicted: Vec<f64>,
     output: Linearized,
 }
 
@@ -449,11 +461,11 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             }
         }
         for (index, limiter) in block.limiters().iter().enumerate() {
-            if limiter.lanes() != instances.len() {
+            if let Some(got) = limiter.mismatched_length(instances.len()) {
                 return Err(SetupError::LimiterLength {
                     limiter: index,
                     expected: instances.len(),
-                    got: limiter.lanes(),
+                    got,
                 });
             }
             for terminal in [limiter.terminals().0, limiter.terminals().1] {
@@ -486,7 +498,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             slots,
             present: vec![0.0; lanes * terminals],
             expansion: vec![0.0; lanes * terminals],
-            limited: false,
+            predicted: vec![0.0; lanes * terminals],
             output: Linearized::new(terminals, lanes),
         });
         let group = self.groups.len() - 1;
@@ -502,8 +514,23 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     ///
     /// # Errors
     ///
-    /// [`Reason`] when the iteration does not converge.
+    /// [`Reason::UnplacedInstance`] when a device has no block, or the
+    /// numerical reason the iteration could not converge.
     pub fn iterate(&mut self, gmin: f64, source_scale: f64) -> Result<usize, Reason> {
+        let mut iterations = 0;
+        self.run_iterations(gmin, source_scale, &mut iterations)?;
+        Ok(iterations)
+    }
+
+    fn run_iterations(
+        &mut self,
+        gmin: f64,
+        source_scale: f64,
+        total: &mut usize,
+    ) -> Result<(), Reason> {
+        if let Some(instance) = self.placed.iter().position(Option::is_none) {
+            return Err(Reason::UnplacedInstance(instance));
+        }
         for group in &mut self.groups {
             gather(
                 &self.x,
@@ -513,30 +540,33 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 &mut group.expansion,
             );
         }
-        let mut iterations = 0;
-        loop {
-            let limited = self.load(gmin, source_scale)?;
+        let mut check_currents = false;
+        for _ in 0..self.options.max_iterations {
+            if self.load(gmin, source_scale, check_currents)? {
+                return Ok(());
+            }
             self.form_update();
+            *total += 1;
             self.solver
                 .solve(&self.matrix, &self.newton_rhs, &mut self.update)
                 .map_err(|Singular { unknown }| Reason::Singular { unknown })?;
-            let converged = self.converged(limited)?;
-            for (x, update) in self.x.iter_mut().zip(&self.update) {
-                *x += update;
+            check_currents = self.apply_update()?;
+            if check_currents && self.groups.is_empty() {
+                return Ok(());
             }
-            iterations += 1;
-            if converged {
-                return Ok(iterations);
-            }
-            if iterations >= self.options.max_iterations {
-                return Err(Reason::IterationLimit);
-            }
+        }
+        // The last allowed solve can still produce a valid candidate.
+        if check_currents && self.load(gmin, source_scale, true)? {
+            Ok(())
+        } else {
+            Err(Reason::IterationLimit)
         }
     }
 
     /// Stamps the linear circuit and every block at the solution, and
-    /// returns whether a limiter changed a voltage.
-    fn load(&mut self, gmin: f64, source_scale: f64) -> Result<bool, Reason> {
+    /// checks the previous tangent against actual device currents when the
+    /// unknowns have settled. On a mismatch the matrix is ready for the next solve.
+    fn load(&mut self, gmin: f64, source_scale: f64, check_currents: bool) -> Result<bool, Reason> {
         let assembly = self.assembly;
         let matrix = &mut self.matrix;
         matrix.clear();
@@ -564,7 +594,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             slots.stamp(source_scale * dc, matrix);
         }
 
-        let mut any_limited = false;
+        let mut converged = check_currents;
         for group in &mut self.groups {
             gather(
                 &self.x,
@@ -590,8 +620,10 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                     }
                 }
             }
-            group.limited = limited;
-            any_limited |= limited;
+            converged &= !limited;
+            if converged {
+                converged = group.predict_currents(&self.options);
+            }
             // The solution's voltages, limited where a limiter applied, are
             // the new expansion point; the one before becomes history.
             std::mem::swap(&mut group.present, &mut group.expansion);
@@ -610,6 +642,14 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             let output = &group.output;
             for lane in 0..lanes {
                 for row in 0..terminals {
+                    if converged {
+                        converged = within(
+                            output.current(row, lane),
+                            group.predicted[row * lanes + lane],
+                            self.options.reltol,
+                            self.options.abstol,
+                        );
+                    }
                     let node = group.nodes[lane * terminals + row];
                     if node == NO_SLOT {
                         continue;
@@ -627,7 +667,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 }
             }
         }
-        Ok(any_limited)
+        Ok(converged)
     }
 
     /// The right-hand side of the update, `b - J x`.
@@ -639,10 +679,11 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         }
     }
 
-    /// Whether the last update meets the convergence criterion.
-    fn converged(&self, limited: bool) -> Result<bool, Reason> {
+    /// Applies the update and checks every unknown at its own tolerance.
+    fn apply_update(&mut self) -> Result<bool, Reason> {
         let options = &self.options;
         let node_count = self.assembly.node_count();
+        let mut settled = true;
         for (k, &update) in self.update.iter().enumerate() {
             let next = self.x[k] + update;
             if !next.is_finite() {
@@ -653,39 +694,10 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             } else {
                 options.abstol
             };
-            if !within(next, self.x[k], options.reltol, absolute) {
-                return Ok(false);
-            }
+            settled &= within(next, self.x[k], options.reltol, absolute);
+            self.x[k] = next;
         }
-        if limited {
-            return Ok(false);
-        }
-        for group in &self.groups {
-            let lanes = group.lanes;
-            let terminals = group.terminals;
-            for lane in 0..lanes {
-                for into in 0..terminals {
-                    let current = group.output.current(into, lane);
-                    let mut predicted = current;
-                    for (col, &node) in group.nodes[lane * terminals..]
-                        .iter()
-                        .take(terminals)
-                        .enumerate()
-                    {
-                        let next = match node {
-                            NO_SLOT => 0.0,
-                            node => self.x[node as usize] + self.update[node as usize],
-                        };
-                        predicted += group.output.conductance(into, col, lane)
-                            * (next - group.expansion[col * lanes + lane]);
-                    }
-                    if !within(predicted, current, options.reltol, options.abstol) {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        Ok(true)
+        Ok(settled)
     }
 
     /// The solution vector: every node voltage, then every branch current,
@@ -738,17 +750,24 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     ///
     /// # Errors
     ///
-    /// Every solve that failed, when no gmin was solved at down to the
-    /// final one.
+    /// The reason the schedule could not start, or the failed attempts
+    /// when the iteration did not reach the final gmin.
     pub fn gmin_stepping(&mut self) -> Result<Converged, NonConvergence> {
         self.reset();
         let mut schedule = GminSchedule::new(self.options.gmin, self.options.gmin_steps);
+        if schedule.next().is_none() {
+            return Err(NonConvergence {
+                attempts: vec![Attempt {
+                    path: Path::GminStepping,
+                    reason: Reason::InvalidGminSchedule,
+                }],
+            });
+        }
         let mut attempts = Vec::new();
         let mut iterations = 0;
         while let Some(gmin) = schedule.next() {
-            match self.iterate(gmin, 1.0) {
-                Ok(count) => {
-                    iterations += count;
+            match self.run_iterations(gmin, 1.0, &mut iterations) {
+                Ok(()) => {
                     self.saved.copy_from_slice(&self.x);
                     schedule.advance();
                 }
@@ -786,9 +805,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         let mut iterations = 0;
         let mut steps = 0;
         while let Some(scale) = schedule.next() {
-            match self.iterate(gmin, scale) {
-                Ok(count) => {
-                    iterations += count;
+            match self.run_iterations(gmin, scale, &mut iterations) {
+                Ok(()) => {
                     self.saved.copy_from_slice(&self.x);
                     if scale > 0.0 {
                         steps += 1;
@@ -852,6 +870,29 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             }
         }
         Err(SolveError::NonConvergence(NonConvergence { attempts }))
+    }
+}
+
+impl Group<'_> {
+    /// Check how far the old tangent moves each current and save its prediction
+    /// for comparison with the device evaluation at the candidate.
+    fn predict_currents(&mut self, options: &Options) -> bool {
+        for lane in 0..self.lanes {
+            for row in 0..self.terminals {
+                let old = self.output.current(row, lane);
+                let mut current = old;
+                for col in 0..self.terminals {
+                    let index = col * self.lanes + lane;
+                    current += self.output.conductance(row, col, lane)
+                        * (self.present[index] - self.expansion[index]);
+                }
+                self.predicted[row * self.lanes + lane] = current;
+                if !within(current, old, options.reltol, options.abstol) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 

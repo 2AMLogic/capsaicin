@@ -33,7 +33,7 @@ The iteration stops when the update meets the oracle's criterion
 |---|---|---|---|
 | Node voltage | the update is within the tolerance | `reltol` = 1e-3 | `vntol` = 1e-6 V |
 | Branch current | the same | `reltol` | `abstol` = 1e-12 A |
-| Device current | the linear prediction of the current at the new solution is within the tolerance of the current at the expansion point | `reltol` | `abstol` |
+| Device current | the tangent's prediction at the candidate is within tolerance of the previous current, and the device's actual current there is within tolerance of that prediction | `reltol` | `abstol` |
 
 The relative tolerance is taken of the larger of the two magnitudes. The
 iteration also refuses to call an iterate converged when a limiter changed
@@ -50,8 +50,9 @@ block with any corner ([`sweeps.md`](sweeps.md), section 9.2):
 
 - its instances' voltages arrive contiguous, in the `[terminal][instance]`
   layout, and its currents and conductances leave the same way;
-- it is called once per iteration, after limiting, at voltages the loop
-  chose;
+- each linearisation evaluates the block once, after limiting. A final
+  evaluation checks the currents at the candidate. If the check fails,
+  that evaluation supplies the next linearisation;
 - it never writes the matrix and keeps no state outside its arguments;
 - it is given the circuit's `gmin`, the conductance it places across its
   own nonlinear branches.
@@ -121,7 +122,9 @@ conductance that dwarfs its own, the circuit is nearly linear, and the
 first solve converges from zero; the solution is then carried down to the
 circuit as it is. A failed step is retried from the last converged solution
 with the square root of the factor, until the factor is within 0.1 % of
-one.
+one. The schedule scales the final conductance one decade at a time to
+obtain its start. Gmin stepping reports an error if that start cannot be
+represented as a finite, nonnegative conductance.
 
 ## Source stepping
 
@@ -135,7 +138,8 @@ converged solution, down to 1e-6 of the full scale.
 
 `OperatingPoint::solve` tries the circuit as it is from the initial guess,
 then gmin stepping, then source stepping, each from the initial guess, and
-reports the path that converged and the iterations it took. When none
+reports the path that converged and the linear solves attempted on that
+path, including failed steps and retries. When none
 does, it reports every solve that failed and why: the iteration limit, a
 singular Jacobian (naming the unknown), or a current that is not finite
 (naming the instance). This is the order the oracle documents (manual,
@@ -161,26 +165,29 @@ operating point was worked out before the code ran:
 | A diode fed through a resistor and an inductor, a capacitor across it, and a controlled source beside it | each linear element's DC stamp by hand | every linear element beside a block; a circuit with no block converges in two iterations |
 
 **The oracle** (`capsaicin/tests/newton_oracle.rs`, decks under
-`capsaicin/tests/newton_decks/`). Six decks of the oracle's own devices, a
+`capsaicin/tests/newton_decks/`). Seven decks of the oracle's own devices, a
 junction diode and a behavioural cubic resistor, are run through the pinned
 oracle by `update_expected.sh`, which commits what it printed with 15
-digits. The same circuits are built here from the test blocks and solved to
-round-off, and every observable is held to the oracle's own criterion for
-it: `reltol` of its magnitude or `vntol` for a voltage, `reltol` or
-`abstol` for a current, at the oracle's defaults. The oracle stops
-iterating when its update meets that criterion, so its printed value is the
-solution to within it, and the distance measured is the oracle's. Of the
-sixteen observables the widest is 9.3e-6 relative (`diode_branches`,
-`v(b)`), under a hundredth of the tolerance. The test also fails above a
-tenth of the tolerance, which a real disagreement would show through.
-`CAPSAICIN_NGSPICE=<binary> cargo test -p capsaicin --test newton_oracle --
---ignored` re-derives the committed values from a live oracle and holds
-them byte for byte; the pinned build reproduces them.
+digits. Each circuit runs with the default solver tolerances and again
+with tighter tolerances approaching round-off. Both runs compare all
+18 observables with the committed values, allowing at most a tenth of the
+oracle's tolerance. In `cubic_flat_tangent` the initial tangent predicts
+zero current at 0.5 µV. That voltage step is below `vntol`, but the device
+draws 1 µA there. Checking the device current makes the solver continue
+until the source supplies that current.
 
-**Two circuits the oracle does not solve.** Run through the pinned oracle
-on 2026-12-16 with its default aids, these print `DC solution failed`; the
-iteration here finds a solution of each, checked above by its closed form
-or symmetry. The decks are given so the result can be re-checked:
+Run this from the repository root to regenerate and compare every fixture
+byte for byte with the pinned oracle.
+
+```sh
+CAPSAICIN_NGSPICE=tools/oracle/ngspice cargo test -p capsaicin --test newton_oracle -- --ignored
+```
+
+**The cycle and the latch.** With its default aids, the pinned oracle
+reports `DC solution failed` for the cubic cycle. Source stepping here
+finds the root of its cubic. For the symmetric latch, both solvers find
+0.9 V at each output. The pull-up current flows from supply to output
+when the output voltage is below the supply.
 
 ```spice
 * a Newton cycle: the oracle fails; source stepping here finds -1.769 V
@@ -190,11 +197,11 @@ b1 a 0 i = V(a)^3 - 2*V(a)
 ```
 
 ```spice
-* a symmetric latch: the oracle fails; gmin and source stepping here find 0.9 V at both nodes
+* a symmetric latch with a 0.9 V metastable point
 vdd vdd 0 1.8
-b1 q vdd i = 1e-3*(V(vdd)-V(q))*0.5*(1-tanh((V(qb)-0.9)/0.1))
+b1 vdd q i = 1e-3*(V(vdd)-V(q))*0.5*(1-tanh((V(qb)-0.9)/0.1))
 b2 q 0 i = 1e-3*V(q)*0.5*(1+tanh((V(qb)-0.9)/0.1))
-b3 qb vdd i = 1e-3*(V(vdd)-V(qb))*0.5*(1-tanh((V(q)-0.9)/0.1))
+b3 vdd qb i = 1e-3*(V(vdd)-V(qb))*0.5*(1-tanh((V(q)-0.9)/0.1))
 b4 qb 0 i = 1e-3*V(qb)*0.5*(1+tanh((V(q)-0.9)/0.1))
 .op
 ```

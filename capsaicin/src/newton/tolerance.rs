@@ -10,5 +10,9 @@
 /// `relative * max(|new|, |old|) + absolute`. A value that is not finite
 /// never passes.
 pub fn within(new: f64, old: f64, relative: f64, absolute: f64) -> bool {
-    (new - old).abs() <= relative * new.abs().max(old.abs()) + absolute
+    new.is_finite()
+        && old.is_finite()
+        && relative.is_finite()
+        && absolute.is_finite()
+        && (new - old).abs() <= relative * new.abs().max(old.abs()) + absolute
 }

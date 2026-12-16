@@ -13,9 +13,8 @@
 //! 1.4): a voltage within `reltol` of its magnitude or `vntol`, a current
 //! within `reltol` or `abstol`, with the oracle's defaults. The oracle stops
 //! iterating when its update meets that criterion, so its printed value is
-//! the true solution to within it; the operating point here is solved to
-//! round-off first. ngspice is the oracle: a disagreement is a bug here
-//! until shown otherwise.
+//! compared with the operating point here both at the default solve
+//! tolerances and after tightening them to approach round-off.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -134,6 +133,13 @@ fn build(name: &str) -> Built {
             )));
             names.push(vec!["d1", "d2", "d3"]);
         }
+        "cubic_flat_tangent" => {
+            circuit
+                .voltage_source("v1", "a", "0", 0.5e-6)
+                .nonlinear("b1", ["a", "0"]);
+            blocks.push(Box::new(Polynomial::new(0.0, 8e12)));
+            names.push(vec!["b1"]);
+        }
         "cubic_resistor" => {
             circuit
                 .voltage_source("v1", "in", "0", 5.0)
@@ -175,7 +181,8 @@ fn build(name: &str) -> Built {
 #[test]
 fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     let decks = decks();
-    assert!(decks.len() >= 6);
+    assert!(decks.len() >= 7);
+    assert!(decks_dir().join("cubic_flat_tangent.sp").is_file());
     for deck in &decks {
         let expected_path = deck.with_extension("expected");
         let text = fs::read_to_string(&expected_path)
@@ -213,6 +220,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
 
 #[test]
 fn operating_points_match_the_oracle() {
+    compare_decks(&Options::default());
+}
+
+#[test]
+fn operating_points_solved_to_roundoff_match_the_oracle() {
+    compare_decks(&Options {
+        reltol: 1e-12,
+        abstol: 1e-15,
+        vntol: 1e-15,
+        ..Options::default()
+    });
+}
+
+fn compare_decks(options: &Options) {
     for deck in decks() {
         let name = deck.file_stem().unwrap().to_string_lossy();
         let Built {
@@ -220,15 +241,7 @@ fn operating_points_match_the_oracle() {
             blocks,
             instances,
         } = build(&name);
-        // Solved to round-off, so that what is compared is the oracle's
-        // distance from the solution, not this iteration's stopping point.
-        let options = Options {
-            reltol: 1e-12,
-            abstol: 1e-15,
-            vntol: 1e-15,
-            ..Options::default()
-        };
-        let mut op = OperatingPoint::new(&assembly, &options);
+        let mut op = OperatingPoint::new(&assembly, options);
         for (block, instances) in blocks.iter().zip(&instances) {
             op.block(block.as_ref(), instances).unwrap();
         }
@@ -271,7 +284,19 @@ fn operating_points_match_the_oracle() {
 #[test]
 #[ignore = "needs ngspice; run with CAPSAICIN_NGSPICE set"]
 fn committed_expected_files_match_a_live_ngspice() {
-    let ngspice = std::env::var("CAPSAICIN_NGSPICE").expect("set CAPSAICIN_NGSPICE to a ngspice");
+    let ngspice = PathBuf::from(
+        std::env::var_os("CAPSAICIN_NGSPICE").expect("set CAPSAICIN_NGSPICE to a ngspice"),
+    );
+    // Cargo runs this test from the crate. Resolve repository-relative
+    // paths before starting the generator in its temporary directory.
+    // A bare executable name still uses PATH.
+    let ngspice = if ngspice.is_relative() && ngspice.components().count() > 1 {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(ngspice)
+    } else {
+        ngspice
+    };
     let work = std::env::temp_dir().join(format!("capsaicin-newton-decks-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).unwrap();

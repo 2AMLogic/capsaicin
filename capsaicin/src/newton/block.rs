@@ -209,6 +209,17 @@ impl Limiter {
         }
     }
 
+    /// The length of the first per-instance parameter that does not fit.
+    pub(crate) fn mismatched_length(&self, expected: usize) -> Option<usize> {
+        if self.lanes() != expected {
+            return Some(self.lanes());
+        }
+        match self {
+            Self::Junction { vcrit, .. } if vcrit.len() != expected => Some(vcrit.len()),
+            _ => None,
+        }
+    }
+
     /// The limited voltage of `lane`.
     pub(crate) fn limit(&self, lane: usize, vnew: f64, vold: f64) -> f64 {
         match self {

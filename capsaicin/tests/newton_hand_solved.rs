@@ -565,6 +565,13 @@ fn an_instance_without_a_block_refuses_to_solve() {
         ]))
     );
     assert!(!format!("{error}").is_empty());
+    assert_eq!(op.iterate(1e-12, 1.0), Err(Reason::UnplacedInstance(0)));
+    for failure in [op.gmin_stepping(), op.source_stepping()] {
+        assert_eq!(
+            failure.unwrap_err().attempts[0].reason,
+            Reason::UnplacedInstance(0)
+        );
+    }
 
     let block = Polynomial::new(1e-3, 0.0);
     assert_eq!(
@@ -673,6 +680,7 @@ fn a_solver_of_the_callers_choice_solves_once_per_iteration() {
     /// Counts the systems it is given.
     struct Counting<'a> {
         solves: &'a Cell<usize>,
+        fail_on: Option<usize>,
         inner: DenseLu,
     }
 
@@ -684,6 +692,9 @@ fn a_solver_of_the_callers_choice_solves_once_per_iteration() {
             out: &mut [f64],
         ) -> Result<(), Singular> {
             self.solves.set(self.solves.get() + 1);
+            if Some(self.solves.get()) == self.fail_on {
+                return Err(Singular { unknown: 0 });
+            }
             self.inner.solve(matrix, rhs, out)
         }
     }
@@ -701,6 +712,7 @@ fn a_solver_of_the_callers_choice_solves_once_per_iteration() {
         &exact(),
         Counting {
             solves: &solves,
+            fail_on: None,
             inner: DenseLu::new(assembly.dimension()),
         },
     );
@@ -713,10 +725,32 @@ fn a_solver_of_the_callers_choice_solves_once_per_iteration() {
         1e-12,
         "v(a)",
     );
+
+    // Fail during a later step, after the path has a solution to retreat to.
+    for path in [Path::SourceStepping, Path::GminStepping] {
+        solves.set(0);
+        let mut op = OperatingPoint::with_solver(
+            &assembly,
+            &exact(),
+            Counting {
+                solves: &solves,
+                fail_on: Some(if path == Path::SourceStepping { 3 } else { 8 }),
+                inner: DenseLu::new(assembly.dimension()),
+            },
+        );
+        place(&mut op, &assembly, "n1", &block);
+        let converged = match path {
+            Path::SourceStepping => op.source_stepping(),
+            Path::GminStepping => op.gmin_stepping(),
+            Path::Direct => unreachable!(),
+        }
+        .unwrap();
+        assert_eq!(converged.iterations, solves.get());
+    }
 }
 
 #[test]
-fn a_limiter_naming_a_missing_terminal_is_refused() {
+fn a_limiter_with_a_missing_terminal_or_wrong_parameter_count_is_refused() {
     use capsaicin::newton::{Limiter, Linearized};
 
     struct Stray {
@@ -749,6 +783,21 @@ fn a_limiter_naming_a_missing_terminal_is_refused() {
             terminal: 5
         })
     );
+    for vcrit in [vec![], vec![0.7, 0.7]] {
+        let got = vcrit.len();
+        let malformed = Stray {
+            limiters: vec![Limiter::junction(0, 1, vec![0.026], vcrit)],
+        };
+        let mut op = OperatingPoint::new(&assembly, &Options::default());
+        assert_eq!(
+            op.block(&malformed, &[0]),
+            Err(SetupError::LimiterLength {
+                limiter: 0,
+                expected: 1,
+                got
+            })
+        );
+    }
 }
 
 #[test]
@@ -794,6 +843,24 @@ fn a_linear_circuit_solves_without_a_block() {
     assert_eq!(converged.iterations, 2);
     near(op.node_voltage("a").unwrap(), 2.5, 1e-15, "v(a)");
     near(op.branch_current("v1").unwrap(), -2.5e-3, 1e-18, "i(v1)");
+
+    let options = Options {
+        gmin_steps: 310,
+        ..Options::default()
+    };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    assert_eq!(op.gmin_stepping().unwrap().steps, 310);
+    near(op.node_voltage("a").unwrap(), 2.5, 1e-15, "v(a)");
+
+    let options = Options {
+        gmin: 1.0,
+        ..options
+    };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    assert_eq!(
+        op.gmin_stepping().unwrap_err().attempts[0].reason,
+        Reason::InvalidGminSchedule
+    );
 }
 
 #[test]

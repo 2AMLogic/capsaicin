@@ -185,6 +185,42 @@ fn a_tolerance_is_relative_to_the_larger_magnitude_plus_an_absolute_floor() {
     // A value that is not a number never passes.
     assert!(!within(f64::NAN, 0.0, 1e-3, 1e-6));
     assert!(!within(f64::INFINITY, f64::INFINITY, 1e-3, 1e-6));
+    for infinite in [f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!within(infinite, 1.0, 1e-3, 1e-12));
+        assert!(!within(1.0, infinite, 1e-3, 1e-12));
+    }
+    assert!(!within(1.0, 0.0, f64::INFINITY, 0.0));
+    assert!(!within(1.0, 0.0, 0.0, f64::INFINITY));
+}
+
+#[test]
+fn large_gmin_schedules_make_finite_progress() {
+    let mut schedule = GminSchedule::new(1e-12, 310);
+    assert!(near(schedule.next().unwrap(), 1e298));
+    for _ in 0..310 {
+        let before = schedule.next().unwrap();
+        schedule.advance();
+        assert!(schedule.next().unwrap() < before);
+    }
+    assert_eq!(schedule.next(), Some(1e-12));
+    schedule.advance();
+    assert_eq!(schedule.next(), None);
+    assert_eq!(GminSchedule::new(1.0, usize::MAX).next(), None);
+}
+
+#[test]
+fn a_small_gmin_reduction_still_advances_at_subnormal_precision() {
+    let smallest = f64::from_bits(1);
+    let mut schedule = GminSchedule::new(smallest, 1);
+    schedule.advance();
+    for _ in 0..8 {
+        assert!(schedule.retreat());
+    }
+    for bits in (1..10).rev() {
+        assert_eq!(schedule.next(), Some(f64::from_bits(bits)));
+        schedule.advance();
+    }
+    assert_eq!(schedule.next(), None);
 }
 
 #[test]

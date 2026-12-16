@@ -21,18 +21,30 @@ const SOURCE_MIN_RAISE: f64 = 1e-6;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GminSchedule {
     final_gmin: f64,
-    decades: usize,
+    start: Option<f64>,
     current: Option<f64>,
     factor: f64,
     steps: usize,
 }
 
 impl GminSchedule {
-    /// The schedule that starts `decades` above `final_gmin`.
+    /// The schedule that starts `decades` above `final_gmin`. A negative
+    /// or nonfinite conductance, or an unrepresentable start, yields no steps.
     pub fn new(final_gmin: f64, decades: usize) -> Self {
+        // Scale the conductance itself: 10^310 overflows even though
+        // 10^-12 S raised by 310 decades is representable.
+        let mut start = final_gmin;
+        if start > 0.0 {
+            for _ in 0..decades {
+                start *= GMIN_FACTOR;
+                if !start.is_finite() {
+                    break;
+                }
+            }
+        }
         Self {
             final_gmin,
-            decades,
+            start: (start.is_finite() && start >= 0.0).then_some(start),
             current: None,
             factor: GMIN_FACTOR,
             steps: 0,
@@ -43,22 +55,18 @@ impl GminSchedule {
     /// solved at.
     pub fn next(&self) -> Option<f64> {
         let Some(current) = self.current else {
-            return Some(self.start());
+            return self.start;
         };
         if current <= self.final_gmin {
             return None;
         }
-        let next = current / self.factor;
+        // A subnormal can round back to itself after a retreat.
+        let next = (current / self.factor).min(current.next_down());
         Some(if next <= self.final_gmin * (1.0 + 1e-12) {
             self.final_gmin
         } else {
             next
         })
-    }
-
-    /// The gmin of the first solve.
-    fn start(&self) -> f64 {
-        self.final_gmin * GMIN_FACTOR.powi(self.decades as i32)
     }
 
     /// Records that the solve at the last [`next`](Self::next) converged.
