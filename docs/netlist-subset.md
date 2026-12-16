@@ -209,18 +209,32 @@ debug printer) and `capsaicin-netlist/tests/probes` (values). Every probe
 deck ends in `.op` and names its observable nodes in an `* observe:`
 comment. A probe may also take its parameters from a library under
 `tests/probes/lib`, named by a path relative to the deck, as
-`endl_other_name.sp` does. `tests/probes/update_expected.sh` runs ngspice
-on each probe, prints the nodes with 15 digits and writes the result to
-`<deck>.expected` next to the deck. `tests/probes.rs` compares the DC
-values this crate evaluates against those files at a relative tolerance
-of 1e-12, and with `CAPSAICIN_NGSPICE` set it re-derives the files from
-the live oracle and compares them to the committed ones.
+`endl_other_name.sp` does. `tests/probes/update_expected.sh` runs the pinned
+oracle, [`tools/oracle/ngspice`](../tools/oracle/README.md), on each probe,
+prints the nodes with 15 digits and writes the result to `<deck>.expected`
+next to the deck, under a first line naming the ngspice version that printed
+them. `tests/probes.rs` compares the DC values this crate evaluates against
+those files at a relative tolerance of 1e-12.
 
-To re-record after a model change or with a new ngspice:
+With `CAPSAICIN_NGSPICE` set, the same test re-derives the files from a
+live ngspice and holds them to the committed ones, version line included,
+so another ngspice version fails it. From the repository root:
 
 ```sh
-cd capsaicin-netlist/tests/probes && NGSPICE=ngspice ./update_expected.sh
+CAPSAICIN_NGSPICE=tools/oracle/ngspice cargo test -p capsaicin-netlist --test probes -- --ignored
 ```
+
+CI runs exactly that in `.github/workflows/netlist.yml`, against the
+pinned oracle from the cache the Oracle workflow fills.
+
+To re-record after a model change, or with a new ngspice once the pin has
+moved:
+
+```sh
+./capsaicin-netlist/tests/probes/update_expected.sh
+```
+
+`NGSPICE=/path/to/ngspice` names another binary for the generator.
 
 ## Fuzzing
 
