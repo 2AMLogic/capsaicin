@@ -40,7 +40,7 @@ sources are outside the subset and are reported as errors.
 |---|---|
 | `.subckt` / `.ends` | `.subckt name n1 n2 ... [param[s]: p=v ...]` ... `.ends [name]` |
 | `.param` | `.param name=value ...`, top level and inside `.subckt` |
-| `.include` | `.include file`, or `.inc`; relative to the including file |
+| `.include` | `.include file`, or `.inc`; a relative path is looked up in the working directory, then beside the deck, then beside the including file |
 | `.lib` | `.lib file section`; inside a library, `.lib section` ... `.endl [section]` |
 | `.global` | `.global n1 n2 ...` |
 | `.ic`, `.nodeset` | `v(node)=value ...` |
@@ -67,7 +67,9 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
   and comment-only lines between a statement and its continuation are
   transparent.
 * Names are case-insensitive: every word and every expression is
-  lowercased. The title keeps its case.
+  lowercased, except the file name of an `.include`, `.inc` or
+  `.lib file section` card, which keeps its case because a path is read
+  as it is spelled. The title keeps its case.
 * Commas are whitespace. `{...}` is one token holding an expression;
   the braces may nest.
 * Numbers: `[digits][.digits][e[+-]digits][letters]`. The letters are a
@@ -88,11 +90,27 @@ followed by a suffix.
 
 ## Expressions
 
-The grammar inside `{...}` is C-like with two differences, both measured:
+The grammar inside `{...}` is C-like with these differences, each measured
+on ngspice-47:
 
 * `^` (also `**`) is left-associative and binds tighter than unary minus:
-  `2^3^2` is 64 and `-2^2` is -4. A unary minus is allowed in the exponent:
-  `4^-2` is 0.0625.
+  `2^3^2` is 64 and `-2^2` is -4. It raises the magnitude of its base, as
+  `pwr` does: `(-4)^0.5` is 2 and `(-4)^3` is 64. `pow` keeps the sign of
+  its base, so `pow(-4, 0.5)` is not a number.
+* A unary minus is allowed in the exponent, and after an operator `-`
+  negates a number, not the expression that follows it. Where a number
+  follows directly the two readings agree: `4^-2` is 0.0625 and
+  `2^-3+1` is 1.125. Otherwise the operand is taken unnegated and the
+  sign waits for the next number outside any bracket opened after it:
+  `2^-(3)+1` is 7 (`2^3 + (-1)`), `2^-(3)-1` is 9, `2^-(3)*2` is -16,
+  `2^-(3)^2` is 0.015625 and `0 ? 2^-(3) : 3` is -3. The rule holds
+  after every operator: `1+-(3)+1` is 3. When the expression, an
+  argument or a bracketed group ends while the sign still waits
+  (`2^-(3)`, `(2^-(3))`, `min(2^-(3), 1)`), ngspice stops with
+  `wrongly determined negation` and this parser reports
+  `error[unexpected_token]`. At the start of an expression, and after
+  `(`, `{` or `,`, `-` negates what follows it: `-(3)` is -3 and
+  `2^(-(3))+1` is 1.125.
 * `==` and `!=` bind at the level of `< <= > >=`, all left-associative:
   `0 == 0 > 1` is 0.
 
@@ -148,12 +166,54 @@ but not applied by `expand`.
 ## Includes and libraries
 
 `.include` and `.lib` are followed through a `FileResolver`; the default
-reads the file system and tests use an in-memory tree. Paths are relative
-to the including file. `.lib file section` reads only the lines between
-`.lib section` and the next `.endl`; a missing section is
-`error[lib_section_not_found]`. A `.lib` that names a file but no section
-is `error[unexpected_token]` at that card and the file is not read;
-`.include` reads a whole file. Measured on ngspice-47 (2026-12-16): in
+reads the file system and tests use an in-memory tree. A relative path is
+looked up in the working directory first and then in the directory of
+every file read so far, the deck's own first, in the order each was first
+read. The first candidate that exists is the one read: a candidate that
+is there but cannot be read is `error[io]` for that path and not a reason
+to read another copy, and when no candidate exists the error names the
+copy beside the file that carries the card. Measured on ngspice-47
+(2026-12-16) in its default mode, from a working directory holding no
+copy and with the deck given by an absolute path: the deck reads
+`lib/corners.sp` with `.lib lib/corners.sp slow` or `.include
+lib/corners.sp`, the nested card inside it names `more.sp`, the copy
+beside the deck sets `v=3`, the copy beside it in `lib/` sets `v=5`, and
+the observable is `v(o)` of `V1 o 0 {v}`.
+
+| Where `more.sp` is | Nested `.include` | Nested `.lib file section` |
+|---|---|---|
+| Beside the deck only | 3 V | 3 V |
+| Beside the including file only | 5 V | 5 V |
+| In both directories | 3 V | 3 V |
+
+The rest of the rule was measured the same way through `.include`: a copy
+in the working directory was read before any other three files deep, and
+a card written in the deck itself found its target there; with `lib/a.sp`
+and `lib/sub/b.sp` between the deck and the card, the copies beside the
+deck, beside `a.sp` and beside `b.sp` were read in that order; the
+directory of a file stayed in the search after that file had been read,
+and a directory kept the place of its first read; a copy beside the deck
+with mode 000 was an error although the copy in `lib/` was readable; and
+a deck-side candidate whose parent is a regular file, or that sits in a
+directory that cannot be searched, was passed over for the one in `lib/`.
+
+The file name on an `.include`, `.inc` or `.lib` card is read as it is
+spelled and keeps its case, as ngspice does on a case-sensitive file
+system: a path is not a name. The section name is a name and is matched
+without regard to case. Measured on ngspice-47 (2026-12-16) in its
+default mode, from a working directory holding no copy, with the deck
+given by an absolute path and `v(o)` of `V1 o 0 {v}` the observable: a
+deck in `Case/` read `Case/Lib/More.sp` with `.include Lib/More.sp`,
+with `.inc ./Lib/../Lib/More.sp` and with `.include` of the absolute
+path, and `.lib Lib/Corners.sp TT` read the section headed `.lib tt`,
+each for 3 V; the same card written `.include lib/more.sp` stopped with
+`Could not find include file lib/more.sp` and exited 1.
+
+`.lib file section` reads only the lines between `.lib section` and the
+next `.endl`; a missing section is `error[lib_section_not_found]`. A
+`.lib` that names a file but no section is `error[unexpected_token]` at
+that card and the file is not read; `.include` reads a whole file.
+Measured on ngspice-47 (2026-12-16): in
 its default mode the oracle stops on that card with `unimplemented dot
 command '.lib'` and exits 1, whether or not the file exists, and so does
 `set ngbehavior=hsa`, the mode sky130's `spinit` selects; only the `ps`
@@ -215,6 +275,8 @@ where the oracle is inconsistent.
 * A `;`-comment line between a statement and its `+` continuation ends
   the statement in ngspice; here it is transparent, like a `$` line.
 * Nested braces `{2*{3+1}}` are a syntax error in ngspice and group here.
+* A `+` after an operator (`1++3`, `2^+3`) is accepted here; ngspice
+  rejects it with `Misplaced operator`.
 * `param:` (singular) is accepted beside `params:`.
 * `R1 1 2 1k 2k` is an error here; ngspice reads `1k` as a model name.
 * Unknown dot cards and `1e400` are errors here; ngspice warns on the
@@ -271,3 +333,14 @@ moved:
 checks over mutated and vocabulary-generated decks with a fixed seed, and
 the deep-nesting inputs that would otherwise overflow the stack are
 asserted to be errors.
+
+The parser checks build their parsers with
+`fuzz_check::in_memory_parser()`, which resolves `.include` and `.lib`
+against a fixed in-memory tree and never the file system: a chain `a` →
+`b` → `c`, a library `lib.sp` whose `fast` section includes `a` and whose
+`slow` section stands alone, and `loop.sp`, which includes itself. A run
+therefore reads the same files on every machine, and a finding reproduces
+anywhere. The tree lets the checks reach a successful include, a sectioned
+library, the include-depth limit and an include cycle; the smoke test
+asserts each outcome on fixed decks, and that a file next to the tests is
+still a miss.

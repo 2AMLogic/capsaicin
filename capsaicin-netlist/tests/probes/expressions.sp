@@ -1,5 +1,5 @@
 * expression probes: every value is v(o<id>) at the operating point
-* observe: os01 os02 os03 os04 os05 os06 os07 os08 os09 os10 os11 os12 os13 os14 os15 os16 os17 os18 os19 os20 os21 os22 os23 os24 os25 op01 op02 op03 op04 op05 op06 op07 op08 op09 op10 op11 op12 op13 op14 op15 op16 op17 op18 op19 op20 op21 op22 op23 ob01 ob02 ob03 ob04 ob05 ob06 ob07 ob08 ob09 ob10 ob11 ob12 ob13 ob14 ob15 ob16 ob17 ob18 ob19 ob20 ot01 ot02 ot03 ot04 ot05 ot06 ot07 ot08 ot09 ot10 ot11 ot12 ot13 ot14 of01 of02 of03 of04 of05 of06 of07 of08 of09 of10 of11 of12 of13 of14 of15 of16 of17 of18 of19 of20 of21 of22 of23 of24 of25 of26 of27 of28 of29 of30 of31 of32 of33 of34 of35 of36 of37 of38 of39 of40 oq01 oq02 oq03 oq05 oq06
+* observe: os01 os02 os03 os04 os05 os06 os07 os08 os09 os10 os11 os12 os13 os14 os15 os16 os17 os18 os19 os20 os21 os22 os23 os24 os25 op01 op02 op03 op04 op05 op06 op07 op08 op09 op10 op11 op12 op13 op14 op15 op16 op17 op18 op19 op20 op21 op22 op23 ob01 ob02 ob03 ob04 ob05 ob06 ob07 ob08 ob09 ob10 ob11 ob12 ob13 ob14 ob15 ob16 ob17 ob18 ob19 ob20 ot01 ot02 ot03 ot04 ot05 ot06 ot07 ot08 ot09 ot10 ot11 ot12 ot13 ot14 of01 of02 of03 of04 of05 of06 of07 of08 of09 of10 of11 of12 of13 of14 of15 of16 of17 of18 of19 of20 of21 of22 of23 of24 of25 of26 of27 of28 of29 of30 of31 of32 of33 of34 of35 of36 of37 of38 of39 of40 oq01 oq02 oq03 oq05 oq06 on01 on02 on03 on04 on05 on06 on07 on08 on09 on10 on11 om01 om02 om03 om04 om05 om06
 * compared against ngspice in <id>.expected (tests/probes/update_expected.sh)
 .param Alpha=2
 .param q2=5
@@ -134,6 +134,25 @@
 .param q03 = {q2 + 1}
 .param q05 = {q3*2}
 .param q06 = {fwd}
+* a '-' after an operator negates the next number, not the operand after it
+.param n01 = {2^-3+1}
+.param n02 = {2^-(3)+1}
+.param n03 = {2^(-(3))+1}
+.param n04 = {2**-(3)+1}
+.param n05 = {2^-(3)-1}
+.param n06 = {2^-(3)*2}
+.param n07 = {2^-(3)^2}
+.param n08 = {2^-3^2}
+.param n09 = {1+-(3)+1}
+.param n10 = {0 ? 2^-(3) : 3}
+.param n11 = {2^-abs(-3)+1}
+* ^ and ** raise the magnitude of their base
+.param m01 = {(-4)^0.5}
+.param m02 = {(-4)**0.5}
+.param m03 = {(-4)^3}
+.param m04 = {(-4)^-1}
+.param m05 = {-4^0.5}
+.param m06 = {(2-6)^0.5}
 vs01 os01 0 {s01}
 vs02 os02 0 {s02}
 vs03 os03 0 {s03}
@@ -261,4 +280,21 @@ vq02 oq02 0 {q02}
 vq03 oq03 0 {q03}
 vq05 oq05 0 {q05}
 vq06 oq06 0 {q06}
+vn01 on01 0 {n01}
+vn02 on02 0 {n02}
+vn03 on03 0 {n03}
+vn04 on04 0 {n04}
+vn05 on05 0 {n05}
+vn06 on06 0 {n06}
+vn07 on07 0 {n07}
+vn08 on08 0 {n08}
+vn09 on09 0 {n09}
+vn10 on10 0 {n10}
+vn11 on11 0 {n11}
+vm01 om01 0 {m01}
+vm02 om02 0 {m02}
+vm03 om03 0 {m03}
+vm04 om04 0 {m04}
+vm05 om05 0 {m05}
+vm06 om06 0 {m06}
 .op
