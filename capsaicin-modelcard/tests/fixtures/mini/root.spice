@@ -33,9 +33,13 @@
 .endl cycle
 
 .lib wrongend
-.include "corners/wrongend.spice"
+.lib "corners/wrongend.spice" a
 .endl wrongend
 
 .lib bare
 .include "corners/bare.spice"
 .endl bare
+
+.lib stray
+.include "corners/stray.spice"
+.endl stray

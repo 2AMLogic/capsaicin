@@ -47,7 +47,7 @@ fn section_names_come_in_order() {
     let names = Library::section_names(root()).unwrap();
     assert_eq!(
         names,
-        ["tt", "tt_mm", "ff", "broken", "missing", "cycle", "wrongend", "bare"]
+        ["tt", "tt_mm", "ff", "broken", "missing", "cycle", "wrongend", "bare", "stray"]
     );
 }
 
@@ -431,16 +431,35 @@ fn resolve_errors_say_what_and_where() {
 }
 
 #[test]
+fn a_mismatched_endl_closes_the_section() {
+    let lib = load("wrongend");
+    assert_eq!(
+        lib.global("vth_shift"),
+        Some(0.11),
+        "the parameter inside the section is read"
+    );
+    assert_eq!(lib.stats().files, 2, "root and the corner");
+    let warnings = lib.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].message, "`.endl b` closes section `a`");
+    assert_eq!(
+        warnings[0].location.to_string(),
+        format!("{}:4:1", fixture("corners/wrongend.spice").display()),
+        "the `.endl` itself"
+    );
+}
+
+#[test]
 fn load_errors_carry_file_line_and_column() {
     let cases = [
         ("missing", "cannot find `devices/missing.lib`"),
         ("cycle", "includes itself"),
-        ("wrongend", "`.endl b` closes section `a`"),
         (
             "bare",
             "`.param` needs `name = value` pairs, found bare `l`",
         ),
         ("broken", "undefined parameter `nope`"),
+        ("stray", "`.endl` without a `.lib`"),
     ];
     for (corner, expected) in cases {
         let err = Library::load_section(root(), corner).unwrap_err();
@@ -464,6 +483,14 @@ fn load_errors_carry_file_line_and_column() {
             );
         }
     }
+    let err = Library::load_section(root(), "stray").unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "{}:3:1: `.endl` without a `.lib`",
+            fixture("corners/stray.spice").display()
+        )
+    );
     let err = Library::load_section(root(), "ss").unwrap_err();
     assert_eq!(
         err.message(),
