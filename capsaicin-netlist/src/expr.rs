@@ -184,6 +184,17 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// Magnitude of a literal that can take a minus directly after an operator.
+    fn negated_literal(&self) -> Option<f64> {
+        let ExprKind::Unary(UnaryOp::Neg, operand) = &self.kind else {
+            return None;
+        };
+        match operand.kind {
+            ExprKind::Num(v) if v.is_finite() && v.is_sign_positive() => Some(v),
+            _ => None,
+        }
+    }
+
     /// Binding strength of this node, used by the printer to decide where
     /// parentheses are needed.
     pub fn precedence(&self) -> u8 {
@@ -607,9 +618,15 @@ impl<'a> ExprParser<'a> {
     fn unary(&mut self, offset: usize, restricted: bool) -> Result<Expr> {
         let op_tok = self.tokens[self.pos].clone();
         if restricted && op_tok.tok == ETok::Op(BinaryOp::Sub) {
-            self.enter(offset)?;
             self.pos += 1;
             self.negation = true;
+            // A sign on a literal belongs to that primary. Charging a unary
+            // level around the whole power chain would make the depth depend
+            // on whether the sign arrived here directly or was deferred.
+            if matches!(self.peek(), ETok::Num(_)) {
+                return self.power(offset);
+            }
+            self.enter(offset)?;
             let operand = self.unary(offset, true);
             self.depth -= 1;
             return operand;
@@ -825,16 +842,16 @@ impl fmt::Display for Expr {
 ///
 /// `leading` is true where a `-` negates its whole operand: at the start of
 /// an expression and just inside a bracket or argument. After an operator a
-/// `-` negates only the next number (see `Parser::unary`), so a negation
-/// printed there is bracketed to keep its operand together.
+/// `-` negates only the next number (see `ExprParser::unary`). A signed
+/// literal there binds even to the base of a power. Other negations need
+/// parentheses to keep their operand together.
 fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8, leading: bool) -> fmt::Result {
-    // `-5` after an operator negates its number as the parser reads it, so
-    // only a negation of something else needs the brackets.
-    let negation = matches!(
-        &expr.kind,
-        ExprKind::Unary(UnaryOp::Neg, operand)
-            if !matches!(operand.kind, ExprKind::Num(v) if v.is_finite() && v >= 0.0)
-    );
+    if !leading {
+        if let Some(magnitude) = expr.negated_literal() {
+            return write!(f, "-{magnitude:?}");
+        }
+    }
+    let negation = matches!(expr.kind, ExprKind::Unary(UnaryOp::Neg, _));
     let parens = expr.precedence() < min_prec || (negation && !leading);
     let leading = leading || parens;
     if parens {
@@ -859,22 +876,17 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8, leading: bo
         ExprKind::Binary(op, left, right) => {
             write_expr(left, f, op.precedence(), leading)?;
             write!(f, " {} ", op.symbol())?;
-            // `power` reads one `-` or `!` prefix on an exponent as written
-            // and charges no depth for it, so the prefix goes right after
-            // the operator and only what follows it is held to the exponent
-            // rule. Parenthesizing it instead nests deeper on reparse
-            // (`a ^ (-b)`: three levels) and can push an accepted
-            // expression past `MAX_DEPTH`. A `-` shortcuts only onto a
-            // number: before anything else it would wait for a later
-            // number (`2^-(3)`), so that negation is bracketed instead.
-            match (op, &right.kind) {
-                (BinaryOp::Pow, ExprKind::Unary(prefix, operand))
-                    if *prefix == UnaryOp::Not || matches!(operand.kind, ExprKind::Num(_)) =>
-                {
-                    f.write_str(prefix.symbol())?;
-                    write_expr(operand, f, 10, false)?;
+            // An exponent accepts signs before `!`, then requires a primary.
+            // Use that spelling to avoid adding a group at the depth limit.
+            if let (BinaryOp::Pow, ExprKind::Unary(UnaryOp::Not, operand)) = (op, &right.kind) {
+                if let Some(magnitude) = operand.negated_literal() {
+                    write!(f, "-!{magnitude:?}")?;
+                } else {
+                    f.write_str("!")?;
+                    write_expr(operand, f, 10, true)?;
                 }
-                _ => write_expr(right, f, op.precedence() + 1, false)?,
+            } else {
+                write_expr(right, f, op.precedence() + 1, false)?;
             }
         }
         ExprKind::Ternary(cond, then, otherwise) => {
@@ -1290,7 +1302,16 @@ mod tests {
     #[test]
     fn nesting_at_the_depth_limit_round_trips_and_beyond_it_is_rejected() {
         let file = SourceFile::new(0, "e.sp", String::new());
-        let families: [(&str, Family); 10] = [
+        let families: [(&str, Family); 13] = [
+            ("deferred minus on a power base", |n| {
+                format!("{}2^-(3)+1^2", "1+".repeat(n))
+            }),
+            ("powers of a signed literal after an operator", |n| {
+                format!("2^-(3)+1{}", "^2".repeat(n))
+            }),
+            ("logical not of a signed exponent", |n| {
+                format!("2{}", "^-!3".repeat(n))
+            }),
             ("negated exponents", |n| format!("a{}", " ^-2".repeat(n))),
             ("negated negated exponents", |n| {
                 format!("a{}", " ^(-(-a))".repeat(n))

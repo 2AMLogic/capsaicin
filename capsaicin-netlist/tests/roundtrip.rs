@@ -189,3 +189,12 @@ fn printed_negations_keep_their_operands_in_operator_positions() {
         assert_eq!(reparsed.to_string(), printed, "{text}");
     }
 }
+
+#[test]
+fn a_signed_power_base_round_trips_at_the_depth_limit() {
+    let expr = "1+".repeat(251) + "2^-(3)+1^2";
+    let deck = parse_str(&format!("t\nV1 o 0 {{{expr}}}\n.end\n")).unwrap();
+    assert_eq!(source_volts(&deck), [260.0]);
+    let reparsed = parse_str(&deck.to_string()).unwrap();
+    assert_eq!(source_volts(&reparsed), [260.0]);
+}
