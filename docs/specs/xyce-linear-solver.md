@@ -15,10 +15,13 @@ partitioning). It does not describe what those libraries do internally.
 The bundled Sparse 1.3 derivative (the `KSPARSE` solver type) is part of
 Xyce's tree, so its pivoting and scaling policy is described.
 
-Throughout, the linear system is $A x = b$. $A$ is the Jacobian of the MNA
-residual (or, in AC, the real-equivalent of $G + j\omega C$), $b$ is the
-negative residual, and $x$ is the Newton update. $n$ is the global number of
-unknowns.
+Write the linear system as $A x = b$, with $n$ the global number of
+unknowns. In a nonlinear Newton solve, $A$ is the Jacobian of the MNA
+residual, $b$ is the negative residual, and $x$ is the Newton update. AC
+linearizes around the converged DC operating point. Its matrix is the
+real-equivalent form of $G + j\omega C$, and $b$ and $x$ contain the real
+and imaginary parts of the excitation and response phasors, respectively
+(§7.1).
 
 ---
 
@@ -83,9 +86,12 @@ efficient up to tens to hundreds of thousands of unknowns and almost never
 fail to produce a solution. Iterative solvers pay off only above roughly
 $10^4$ unknowns, need a good preconditioner, and are less robust. For a
 parallel build run on one processor whose system is above the threshold
-and fails to converge, the guide advises switching to KLU by hand. A
-direct solver used in a parallel build assembles in parallel, gathers the
-matrix to one process, and solves there.
+and fails to converge, the guide advises switching to KLU by hand. KLU and
+`KSPARSE` gather the distributed system onto one MPI rank for the solve
+and distribute the solution afterward. Serial SuperLU and Pardiso also
+solve on one rank. The optional SuperLU DIST and CSS backends redistribute
+the matrix for a solve across MPI ranks.
+[Xyce Users’ Guide, chapter 13](https://github.com/Xyce/Xyce/blob/69b987840a143cf20162421e5011db7a9580c437/doc/Users_Guide/Xyce_UG_ch13.tex#L271-L318)
 
 ---
 
@@ -99,13 +105,14 @@ moves the solution back.
 
 ### 2.1 Available stages, in the order they are applied
 
-1. **Singleton filtering** (`TR_SINGLETON_FILTER`). Rows and columns that
-   hold exactly one nonzero are taken out of the system. A column
-   singleton fixes its unknown from that one equation, and a row singleton
-   gives an unknown directly. The reduced system is solved, and the removed
-   unknowns are recovered before or after the solve. In a parallel run with
-   partitioning, this stage is followed straight away by a column remap and
-   reindex, because the partitioner needs contiguous indices.
+1. **Singleton filtering** (`TR_SINGLETON_FILTER`). A row with one nonzero
+   fixes its unknown immediately. Substitute that value into the remaining
+   equations before solving the reduced system. A column with one nonzero
+   means its unknown appears in only one equation. Set that equation aside
+   and recover the unknown from it after the other terms are known. In a
+   parallel run with partitioning, this stage is followed straight away by
+   a column remap and reindex, because the partitioner needs contiguous
+   indices.
 2. **Global AMD** (`TR_GLOBAL_AMD`). Parallel builds only: a fill-reducing
    symmetric ordering of the whole graph.
 3. **Global BTF** (`TR_GLOBAL_BTF` = 1 or 2). Parallel builds with the
@@ -131,13 +138,14 @@ moves the solution back.
    left and/or right diagonal scaling whose type, exponent and iteration
    count are those of the underlying library. Xyce applies no scaling
    transform of its own by default.
-8. **Column remap** (`TR_SOLVERMAP`, default on) and **reindex**
-   (`TR_REINDEX`, default on). Bookkeeping that makes the transformed
-   problem's indices contiguous. These two run only when at least one of
-   the earlier stages is active.
+8. **Final column remap** (`TR_SOLVERMAP`, default on) and **reindex**
+   (`TR_REINDEX`, default on). These align the column map with the solver's
+   requirements and renumber the global indices contiguously, respectively.
+   Each runs only when enabled and at least one of stages 1–7 was applied.
 
-If none of stages 1–7 is active, there is no transform and the assembled
-problem goes to the solver unchanged.
+If none of stages 1–7 runs, the assembled problem reaches the backend
+with its original indices. The backend can still redistribute the system
+for the solve (§1.4).
 
 ### 2.2 Defaults by solver class
 
@@ -148,16 +156,16 @@ problem goes to the solver unchanged.
 | Local AMD | off | off | off | **on** |
 | BTF, global AMD, global BTF, scaling | off | off | off | off |
 
-For the Amesos and IR direct solvers, AMD, partitioning and the singleton
-filter are forced off unless the user set them explicitly. A user who sets
-them turns them on even for a direct solver. With KLU, Xyce adds no
-ordering of its own. KLU's own symbolic analysis (its ordering and
-block-triangular decomposition) runs with the library's default settings,
-because Xyce passes no ordering or scaling parameters. The `KSPARSE` path
-ignores the transform options and uses no transform.
+For the Amesos, Amesos2 and IR direct solvers, AMD, partitioning and the
+singleton filter default to off. Users can explicitly enable them. KLU
+normally uses the library's own ordering, block-triangular decomposition
+and scaling settings.
 
-A direct solver in a parallel build always gets a reindex stage, so that
-the gathered matrix has contiguous indices.
+In MPI builds, the Amesos, Amesos2 and IR paths force `TR_REINDEX=1`.
+For KLU through Amesos, this enables the final reindex in §2.1 only if
+at least one of stages 1–7 runs. With those stages off, Amesos receives
+the original indices. The `KSPARSE` path bypasses the transform sequence
+and gathers the system through its own serial map (§3.5).
 
 ---
 
@@ -177,22 +185,23 @@ the gathered matrix has contiguous indices.
 - If symbolic factorization fails on the first solve, the failure is
   passed back as a linear-solve failure and the step goes no further.
 
-### 3.2 Numeric factorization on every solve
+### 3.2 When direct solves refactor
 
-Each solve request says whether to *reuse the factors*:
+Each solve request says whether to reuse the factors.
 
-- **Newton iterations always ask for a fresh numeric factorization.**
-  Every Newton step in DC, transient, two-level and HB-direct solves
-  refactors the current Jacobian. Xyce has no "skip the factorization when
-  the Jacobian barely changed" policy by default; only the `IR` type
-  (§3.4) has one.
-- **Reuse of factors** is requested only by secondary solves that need the
-  same matrix for another right-hand side:
-  - adjoint (transpose) sensitivity solves, DC and AC;
-  - the conductance-extraction solves that build a port conductance
-    matrix (the first column factors, the rest reuse);
-  - model-order-reduction operators, which apply $A^{-1}$ or $A^{-T}$
-    repeatedly.
+- **Newton solves request fresh factors from a direct backend.** On the
+  ordinary LU path, each solve request factors the current Jacobian once
+  and uses those factors for every right-hand side in that call. `TYPE=IR`
+  can accept a solution computed with stale factors (§3.4). GMRES applies
+  the Jacobian by matrix-vector multiplication. Any factors built for
+  GMRES belong to its preconditioner (§4.3).
+- **Separate solve requests can reuse factors** when they use the same
+  matrix for another right-hand side. This includes adjoint sensitivity
+  solves in DC and AC and direct AC sensitivity solves when reuse is
+  enabled (§7.1). Conductance extraction factors for the first column of
+  the port conductance matrix and reuses the factors for the others.
+  Model-order-reduction operators reuse factors when applying $A^{-1}$
+  or $A^{-T}$ repeatedly.
 - **Transpose solves** use the same factors with the library's transpose
   mode. The mode is toggled only when it differs from the previous call.
 
@@ -328,9 +337,9 @@ Xyce's settings and the policy around it:
 | `AZ_output`, `AZ_diagnostics` | Verbosity | none |
 
 The convergence test is $\lVert r_i\rVert / \lVert r_0\rVert \le$
-`AZ_tol`. The Newton update vector is zeroed before each solve, so
-$r_0 = b$. GMRES judges convergence by its recursive residual estimate;
-afterwards Xyce records the **true** residual and the iteration count.
+`AZ_tol`. For a Newton solve the update vector starts at zero, so
+$r_0 = b$. GMRES judges convergence by its recursive residual estimate.
+Afterwards Xyce records the **true** residual and the iteration count.
 
 **Restart-length guard.** Before creating the Krylov solver, Xyce works
 out the largest restart length whose basis,
@@ -511,20 +520,23 @@ builds, for display.
   $$\begin{pmatrix} G & -\omega C\\ \omega C & G\end{pmatrix}\begin{pmatrix}x_r\\ x_i\end{pmatrix} = \begin{pmatrix}b_r\\ b_i\end{pmatrix},$$
   of size $2N$, with $\omega = 2\pi f$. The block graph is the union of
   the patterns of $G$ and $C$, repeated in all four blocks. It is built
-  once.
+  once. The right-hand side is the AC source excitation, and the solution
+  is the small-signal response about the DC operating point.
 - The solver comes from the same selection rule (§1.1), applied to $2N$,
   with `.OPTIONS LINSOL-AC`. It has the same option set and defaults as
-  `LINSOL`. One solver object, and so one symbolic analysis, serves every
+  `LINSOL`. One solver object serves every frequency. An Amesos direct
+  solver reuses its symbolic analysis across the sweep.
+- At each frequency Xyce reloads the block values. Ordinary AC issues one
+  solve for the excitation at that frequency. On the ordinary LU path,
+  this gives one fresh numeric factorization. For GMRES, any numeric
+  factorization is part of preconditioning.
+- **Multi-port network parameters** (S/Y/Z extraction) use one solve per
+  port, each with a unit right-hand side. Each call requests fresh factors,
+  so the ordinary LU path factors once per port per frequency even though
+  all ports at a frequency share the matrix.
+- AC adjoint sensitivity and noise use transpose solves. AC sensitivity
+  defaults to reusing the direct factors of the forward solve at that
   frequency.
-- At each frequency the block values are reloaded and there is **one
-  fresh numeric factorization**.
-- **Multi-port network parameters** (S/Y/Z extraction): one solve per
-  port, each with a unit right-hand side. Every port solve asks for a
-  fresh factorization, even though the matrix is the same at that
-  frequency. This is observed behaviour and looks inefficient; I could
-  find no reason for it.
-- AC adjoint sensitivity and noise use transpose solves. Sensitivity
-  reuses the factors of the forward solve at that frequency.
 
 ### 7.2 Harmonic balance
 
@@ -560,8 +572,10 @@ builds, for display.
 ### 7.3 DC and transient
 
 DC and transient both use `.OPTIONS LINSOL` and share one solver object
-(§3.1). Every Newton iteration does exactly one numeric factorization and
-one solve (unless `TYPE=IR`).
+(§3.1). Each Newton iteration requests one linear solve for the current
+residual. KLU normally refactors once for that request. `TYPE=IR` can
+reuse prior factors, and an iterative solver factors only its preconditioner
+if the selected preconditioner requires it (§§3.2, 4.3).
 
 ---
 
@@ -591,7 +605,8 @@ one solve (unless `TYPE=IR`).
 | `TR_GLOBAL_BTF` | 0 | 0, 1, 2 | Parallel only |
 | `TR_GLOBAL_BTF_DROPTOL` | machine epsilon | real ≥ 0 | |
 | `TR_GLOBAL_AMD`, `TR_BTF`, `TR_SCALE*`, `TR_RCM` | 0 | | Undocumented; `TR_RCM` is accepted but I found no effect |
-| `TR_REINDEX`, `TR_SOLVERMAP` | 1 | 0 or 1 | Only with an active transform |
+| `TR_REINDEX` | 1 | 0 or 1 | Final stage requires one of stages 1–7. Forced on by MPI Amesos, Amesos2 and IR. `KSPARSE` bypasses transforms (§2.2). |
+| `TR_SOLVERMAP` | 1 | 0 or 1 | Final stage requires one of stages 1–7. `KSPARSE` bypasses transforms (§2.2). |
 | `IR_SOLVER_TYPE`, `IR_SOLVER_TOL`, `IR_MIN_TOL` | KLU, $10^{-9}$, $10^{-2}$ | | `TYPE=IR` only |
 | `SHYLU_RTHRESH` | $10^{-3}$ | real | ShyLU Schur-complement drop tolerance |
 | `OUTPUT_LS`, `OUTPUT_BASE_LS`, `OUTPUT_FAILED_LS` | 0 | integer ≥ 0 | §6 |
