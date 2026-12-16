@@ -7,7 +7,6 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use capsaicin_corpus::{digest, manifest::Deck, manifest::Manifest, run};
 use serde::{Deserialize, Serialize};
@@ -21,7 +20,6 @@ use crate::summary;
 
 pub const DECK_SCHEMA_VERSION: u32 = 1;
 pub const DECK_KIND: &str = "capsaicin-profile-corpus-deck";
-const ORACLE_ENV: [&str; 2] = ["CAPSAICIN_NGSPICE", "NGSPICE"];
 
 #[derive(Debug)]
 pub enum Error {
@@ -188,76 +186,39 @@ fn corpus_home(given: Option<&Path>) -> PathBuf {
 /// A wrapper script is asked for the binary it provides, so that the runs
 /// measure the oracle and not the wrapper.
 pub fn resolve_oracle(given: Option<&str>, workspace: &Path) -> Result<(Oracle, OraclePin), Error> {
-    let named = given
-        .map(str::to_owned)
-        .or_else(|| ORACLE_ENV.iter().find_map(|name| std::env::var(name).ok()));
-    let path = match named {
-        Some(name) => PathBuf::from(name),
-        None => {
-            let wrapper = workspace.join(run::WORKSPACE_ORACLE);
-            if wrapper.is_file() {
-                wrapper
-            } else {
-                oracle::locate(None).ok_or_else(|| {
-                    Error::Usage(
-                        "no oracle: no --ngspice, no $CAPSAICIN_NGSPICE or $NGSPICE, no tools/oracle/ngspice and no ngspice on PATH"
-                            .to_owned(),
-                    )
-                })?
-            }
-        }
-    };
+    let wrapper = workspace.join(run::WORKSPACE_ORACLE);
+    let path = given
+        .map(PathBuf::from)
+        .or_else(oracle::from_env)
+        .or_else(|| wrapper.is_file().then_some(wrapper))
+        .or_else(|| oracle::on_path("ngspice"))
+        .ok_or_else(|| {
+            Error::Usage(
+                "no oracle: no --ngspice, no $CAPSAICIN_NGSPICE or $NGSPICE, no tools/oracle/ngspice and no ngspice on PATH"
+                    .to_owned(),
+            )
+        })?;
     identify(&path)
 }
 
+/// The oracle at `path` and the pin it came from: a script is the
+/// repository's wrapper only when `--version` names the binary it provides;
+/// any other script (a launcher) is measured as it is.
 fn identify(path: &Path) -> Result<(Oracle, OraclePin), Error> {
-    if !path.is_file() {
-        return Err(Error::Usage(format!(
-            "ngspice not found: {} is not a file",
-            path.display()
-        )));
-    }
-    // A script is the repository's wrapper only when `--version` names the
-    // binary it provides; any other script (a launcher) is measured as it is.
-    let wrapped = Command::new(path)
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .filter(|text| text.lines().any(|line| line.starts_with("binary")));
-    let Some(text) = wrapped else {
-        return identify_binary(path);
-    };
-    let field = |key: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(key).map(str::trim))
-    };
-    let binary = PathBuf::from(
-        field("binary")
-            .ok_or_else(|| Error::Io(format!("{} --version names no binary", path.display())))?,
-    );
-    let oracle = oracle::probe(&binary).map_err(|e| io_error(&binary, e))?;
+    let identity =
+        oracle::identify(path, oracle::Launcher::AsOracle).map_err(|error| match error {
+            oracle::IdentifyError::Probe { path, error } => io_error(&path, error),
+            error => Error::Usage(error.to_string()),
+        })?;
+    let wrapper = identity.wrapper.as_ref();
     let pin = OraclePin {
-        wrapper: Some(path.display().to_string()),
-        binary: binary.display().to_string(),
-        version: oracle.version.clone(),
-        configure: field("configure").map(str::to_owned),
-        pin: field("pin").map(str::to_owned),
+        wrapper: wrapper.map(|wrapper| wrapper.path.display().to_string()),
+        binary: identity.oracle.path.display().to_string(),
+        version: identity.oracle.version.clone(),
+        configure: wrapper.and_then(|wrapper| wrapper.configure.clone()),
+        pin: wrapper.and_then(|wrapper| wrapper.pin.clone()),
     };
-    Ok((oracle, pin))
-}
-
-fn identify_binary(path: &Path) -> Result<(Oracle, OraclePin), Error> {
-    let oracle = oracle::probe(path).map_err(|e| io_error(path, e))?;
-    let pin = OraclePin {
-        wrapper: None,
-        binary: oracle.path.display().to_string(),
-        version: oracle.version.clone(),
-        configure: None,
-        pin: None,
-    };
-    Ok((oracle, pin))
+    Ok((identity.oracle, pin))
 }
 
 /// The decks the options select, in manifest order, with the selection

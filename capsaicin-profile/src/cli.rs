@@ -88,7 +88,8 @@ accounting enabled and prints where the wall time went as JSON.
                 reports
 
 OPTIONS (one deck):
-    --ngspice <PATH>        oracle executable (default: $NGSPICE, else ngspice on PATH)
+    --ngspice <PATH>        oracle executable (default: $CAPSAICIN_NGSPICE, then
+                            $NGSPICE, else ngspice on PATH)
     --cwd <DIR>             working directory for the run (default: the deck's directory)
     --no-spiceinit          do not load .spiceinit (passes -n to ngspice)
     --output <FILE>         write the JSON to FILE instead of stdout
@@ -102,8 +103,8 @@ OPTIONS (corpus):
     --manifest <PATH>       corpus/manifest.toml, found upwards from here by default
     --home <DIR>            corpus home: $CAPSAICIN_CORPUS_HOME, else
                             $XDG_CACHE_HOME/capsaicin/corpus
-    --ngspice <PATH>        oracle (default: $CAPSAICIN_NGSPICE, $NGSPICE, else the
-                            pinned tools/oracle/ngspice)
+    --ngspice <PATH>        oracle (default: $CAPSAICIN_NGSPICE, then $NGSPICE, else
+                            the pinned tools/oracle/ngspice, else ngspice on PATH)
     --only <ID>             this deck only (repeatable)
     --pdk <ID>              decks of this PDK only
     --ci                    only the decks in the CI gate
