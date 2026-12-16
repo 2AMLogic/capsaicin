@@ -24,7 +24,7 @@ use capsaicin::newton::tolerance::within;
 use capsaicin::newton::{Block, OperatingPoint, Options};
 
 mod common;
-use common::{Diode, Polynomial, KELVIN};
+use common::{Diode, Polynomial, SquareLawFetWithBulk, KELVIN};
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/newton_decks")
@@ -166,6 +166,24 @@ fn build(name: &str) -> Built {
             names.push(vec!["d1"]);
             blocks.push(Box::new(Polynomial::new(1e-3, 1e-4)));
             names.push(vec!["b1"]);
+        }
+        "fet_bulk" => {
+            circuit
+                .voltage_source("v1", "in", "0", 5.0)
+                .voltage_source("v2", "gate", "0", 3.0)
+                .resistor("r1", "in", "b", 1e3)
+                .resistor("r2", "in", "d", 1e3)
+                .nonlinear("m1", ["d", "gate", "0", "b"]);
+            blocks.push(Box::new(SquareLawFetWithBulk::new(
+                vec![1e-3],
+                vec![1.0],
+                vec![1e-14],
+                vec![1e-14],
+                vec![1.0],
+                KELVIN,
+                true,
+            )));
+            names.push(vec!["m1"]);
         }
         other => panic!("no circuit is built for the deck {other}"),
     }
