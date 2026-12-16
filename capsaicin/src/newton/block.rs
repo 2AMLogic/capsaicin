@@ -142,6 +142,16 @@ impl Linearized {
 /// A limit on how far one voltage of a block's instances moves in one
 /// iteration. The voltage is between two terminals of the instance, and
 /// each instance carries its own parameters.
+///
+/// A limiter lowers or raises the voltage by rewriting its positive
+/// terminal, so a block lists a limiter before any other that reads that
+/// terminal ([`OperatingPoint::block`](crate::newton::OperatingPoint::block)).
+/// Junction limiters that share their positive terminal, listed one after
+/// the other, are limited together instead: the bulk-drain and bulk-source
+/// junctions of a four-terminal FET, or the two junctions of a BJT. Each
+/// asks for the shared terminal at its own limit, and the lowest request
+/// wins. A junction limiter only ever lowers its terminal, so the lowest
+/// request leaves every junction of the set at or below its own limit.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Limiter {
     /// A pn junction between `positive` and `negative`: limited by
@@ -201,6 +211,18 @@ impl Limiter {
         }
     }
 
+    /// Whether this limiter and `next` are junction limiters that rewrite
+    /// the same terminal. Listed one after the other they are limited
+    /// together: each asks for the shared terminal from its own junction,
+    /// and the lowest request leaves both junctions at or below their
+    /// limits. A FET limiter's bound is two-sided, so none is.
+    pub(crate) fn limited_with(&self, next: &Limiter) -> bool {
+        match (self, next) {
+            (Self::Junction { positive: a, .. }, Self::Junction { positive: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
     /// The number of instances the limiter has parameters for.
     pub fn lanes(&self) -> usize {
         match self {
@@ -236,6 +258,13 @@ pub trait Block {
 
     /// The limits on how far the instances' voltages move in one
     /// iteration. None by default.
+    ///
+    /// Each is applied in turn and rewrites its positive terminal, so a
+    /// limiter must be listed before any other that reads that terminal:
+    /// a FET's `v_ds` limiter rewrites the drain its bulk-drain junction
+    /// reads, so it comes first. Junction limiters that share their
+    /// positive terminal are the exception when listed one after the
+    /// other: they are limited together.
     fn limiters(&self) -> &[Limiter] {
         &[]
     }
