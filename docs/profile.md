@@ -728,8 +728,9 @@ whose two boundaries are known from outside the oracle.
   is at most 23 ms a run. A deck that prints its results is another matter:
   the 98 013-row table of the method section above was 12% of its deck.
 
-These are the measurements the roadmap review (#111) reads; they order
-nothing by themselves.
+These are the measurements the roadmap review (#111) reads, in
+[`roadmap-review.md`](roadmap-review.md); they order nothing by
+themselves.
 
 ## Limits
 

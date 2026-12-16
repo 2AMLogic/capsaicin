@@ -170,12 +170,22 @@ but not applied by `expand`.
 `.include` and `.lib` are followed through a `FileResolver`; the default
 reads the file system and tests use an in-memory tree. Paths are relative
 to the including file. `.lib file section` reads only the lines between
-`.lib section` and `.endl`; a missing section is
+`.lib section` and the next `.endl`; a missing section is
 `error[lib_section_not_found]`. An include chain that revisits a file is
 `error[include_cycle]`; more than 50 nested includes, a file over 16 MiB
 or 64 MiB in total are errors, never a crash. Included files are inlined
 in the tree and keep their own name in error messages and in
 `Deck::sources`.
+
+The name on the `.endl` is not held against the section. Measured on
+ngspice-47 on 2026-12-16: a section closed under another name, or by a
+bare `.endl`, loads and runs with neither an error nor a warning, and the
+section ends at that `.endl`, so what follows it in the library is not
+read. `tests/probes/endl_other_name.sp` holds the deck, and this parser
+matches the oracle and accepts the mismatch silently. An `.endl` where no
+section is being read is `error[misplaced_endl]`; for one at the top
+level or in a file reached by `.include`, ngspice stops with an error as
+well.
 
 ## Errors
 
@@ -184,7 +194,7 @@ Every error prints as `path:line:column: error[kind]: message` with a
 
 ```
 deck.sp:12:5: error[unsupported_element]: unsupported element 'm1': element type 'm' is outside the linear subset (r l c v i k e f g h x)
-lib/corners.sp:3:1: error[misplaced_endl]: .endl slow closes a section that is not open
+lib/corners.sp:3:1: error[misplaced_endl]: .endl outside a library section
 deck.sp:7:11: error[undefined_parameter]: undefined parameter 'r'
 ```
 
@@ -230,12 +240,14 @@ where the oracle is inconsistent.
 The test set is `capsaicin-netlist/tests/decks` (round trip through the
 debug printer) and `capsaicin-netlist/tests/probes` (values). Every probe
 deck ends in `.op` and names its observable nodes in an `* observe:`
-comment. `tests/probes/update_expected.sh` runs ngspice on each probe,
-prints the nodes with 15 digits and writes the result to
-`<deck>.expected` next to the deck. `tests/probes.rs` compares the DC
-values this crate evaluates against those files at a relative tolerance
-of 1e-12, and with `CAPSAICIN_NGSPICE` set it re-derives the files from
-the live oracle and compares them to the committed ones.
+comment. A probe may also take its parameters from a library under
+`tests/probes/lib`, named by a path relative to the deck, as
+`endl_other_name.sp` does. `tests/probes/update_expected.sh` runs the pinned
+oracle, [`tools/oracle/ngspice`](../tools/oracle/README.md), on each probe,
+prints the nodes with 15 digits and writes the result to `<deck>.expected`
+next to the deck, under a first line naming the ngspice version that printed
+them. `tests/probes.rs` compares the DC values this crate evaluates against
+those files at a relative tolerance of 1e-12.
 
 `atto.sp`, `mil.sp` and `micro.sp` each probe one input on which the
 evaluator of `capsaicin-modelcard` disagreed with this one before the two
@@ -245,11 +257,25 @@ the same expected files (`tests/expr_probes.rs` there). `atan2` and
 `hypot` were the other two: ngspice has no value for them, so their decks
 are beside that test, with what the oracle printed instead.
 
-To re-record after a model change or with a new ngspice:
+With `CAPSAICIN_NGSPICE` set, the same test re-derives the files from a
+live ngspice and holds them to the committed ones, version line included,
+so another ngspice version fails it. From the repository root:
 
 ```sh
-cd capsaicin-netlist/tests/probes && NGSPICE=ngspice ./update_expected.sh
+CAPSAICIN_NGSPICE=tools/oracle/ngspice cargo test -p capsaicin-netlist --test probes -- --ignored
 ```
+
+CI runs exactly that in `.github/workflows/netlist.yml`, against the
+pinned oracle from the cache the Oracle workflow fills.
+
+To re-record after a model change, or with a new ngspice once the pin has
+moved:
+
+```sh
+./capsaicin-netlist/tests/probes/update_expected.sh
+```
+
+`NGSPICE=/path/to/ngspice` names another binary for the generator.
 
 ## Fuzzing
 

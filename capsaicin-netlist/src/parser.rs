@@ -315,21 +315,9 @@ impl Parser {
             match card.as_deref() {
                 Some(".endl") => {
                     cur.bump();
-                    let names = self.card_words(&mut cur)?;
+                    self.card_words(&mut cur)?;
                     match section {
-                        Some(open) if including => {
-                            if let Some(given) = names.first() {
-                                if given != open {
-                                    return Err(self.err(
-                                        ErrorKind::MisplacedEndl,
-                                        head.span,
-                                        format!(".endl {given} closes a section that is not open"),
-                                    ));
-                                }
-                            }
-                            including = false;
-                        }
-                        Some(_) => {}
+                        Some(_) => including = false,
                         None => {
                             return Err(self.err(
                                 ErrorKind::MisplacedEndl,

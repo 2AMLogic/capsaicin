@@ -32,5 +32,6 @@ differences are documented in [`docs/netlist-subset.md`](../docs/netlist-subset.
 Development: `cargo test -p capsaicin-netlist` runs the unit tests, the
 round-trip corpus in `tests/decks`, the ngspice value probes in
 `tests/probes` (expected values committed; set `CAPSAICIN_NGSPICE` to
-also re-derive them live) and the fuzz smoke test. The libFuzzer targets
-in `fuzz/` run with `cargo +nightly fuzz run <target>`.
+`tools/oracle/ngspice`, the pinned oracle, to also re-derive them live) and
+the fuzz smoke test. The libFuzzer targets in `fuzz/` run with
+`cargo +nightly fuzz run <target>`.
