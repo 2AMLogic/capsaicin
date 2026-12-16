@@ -301,11 +301,6 @@ impl Dc {
         if p.rdswmin != 0.0 {
             return Err(Unsupported("minimum source/drain resistance (rdswmin)"));
         }
-        if p.prwb != 0.0 {
-            return Err(Unsupported(
-                "body dependence of source/drain resistance (prwb)",
-            ));
-        }
         if p.a1 != 0.0 {
             // The oracle departs from (5.6.2e) once A1 is nonzero
             // (`docs/bsim4.md`, the A1/A2 probe).
@@ -763,7 +758,7 @@ impl Dc {
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
-    /// `rdswmin = prwb = a1 = 0`, a positive `a2` and positive `pclm`.
+    /// `rdswmin = a1 = 0`, a positive `a2` and positive `pclm`.
     /// Effective channel dimensions and junction width must be positive.
     /// Active SCBE and DITS return [`Unsupported`], as do other deferred
     /// features.
@@ -982,15 +977,15 @@ impl Dc {
         let esat = 2.0 * vsat / ueff;
         let esatl = esat * s.leff;
 
-        // (5.3.1): the source/drain resistance.
+        // (5.3.1), (5.3.2): the source/drain resistance. The reciprocal gate
+        // factor and the body term of `prwb` are summed, and the sum is
+        // floored smoothly at zero, so a negative `1 + prwg Vgsteff` leaves
+        // a small positive resistance; at `prwg = prwb = 0` it is 1.002494.
+        let t = 1.0 / (1.0 + p.prwg * vgsteff) + p.prwb * (phis_m_vbs.sqrt() - s.sqrt_phis);
+        let smoothed = 0.5 * (t + (t * t + 0.01).sqrt());
         let rds = if p.rdsw == 0.0 {
             0.0
         } else {
-            // (5.3.1): the gate-dependent factor is floored smoothly at
-            // zero, so a negative `1 + prwg Vgsteff` leaves a small positive
-            // resistance; at `prwg = 0` it is 1.002494.
-            let t = 1.0 / (1.0 + p.prwg * vgsteff);
-            let smoothed = 0.5 * (t + (t * t + 0.01).sqrt());
             p.rdsw / (1.0e6 * s.weffcj).powf(p.wr) * smoothed
         };
 
@@ -1722,11 +1717,6 @@ mod tests {
                 "minimum source/drain resistance (rdswmin)",
             ),
             (
-                "prwb",
-                0.1,
-                "body dependence of source/drain resistance (prwb)",
-            ),
-            (
                 "pclm",
                 0.0,
                 "non-positive channel-length modulation coefficient (pclm)",
@@ -1824,6 +1814,47 @@ mod tests {
             (op.gm - -0.0459676).abs() < 1e-3 * 0.0459676,
             "gm = {}",
             op.gm
+        );
+    }
+
+    /// (5.3.2): the body term of the resistance is `prwb` times the body
+    /// helper of the width at bias, added to the reciprocal gate factor before
+    /// the smooth floor. The oracle's `Vdsat` on the 10 um x 1 um device of
+    /// `resistance_body.sp` at `Vds = 3 V`, `Vgs = 1.5 V` and `vsat = 8e4 m/s`.
+    #[test]
+    fn the_body_dependence_of_the_resistance_moves_vdsat_as_the_oracle_does() {
+        let inst = wide(1e-6);
+        let mut card = intrinsic_card();
+        for (name, value) in [("rdsw", 200.0), ("vsat", 8.0e4), ("prwg", 0.0)] {
+            assert!(card.params.set(name, value));
+        }
+        let vdsat = |prwb: f64, vbs: f64| {
+            let mut c = card.clone();
+            assert!(c.params.set("prwb", prwb));
+            c.evaluate(&inst, 3.0, 1.5, vbs).unwrap().vdsat
+        };
+        let at = |prwb: f64, vbs: f64, oracle: f64| {
+            assert!(
+                ((vdsat(prwb, vbs) - oracle) / oracle).abs() < 1e-7,
+                "prwb = {prwb}, Vbs = {vbs}: vdsat = {}",
+                vdsat(prwb, vbs)
+            );
+        };
+        at(0.0, -0.3, 0.868448380);
+        at(0.3, -0.3, 0.868838236);
+        at(-0.3, -0.3, 0.868057041);
+        at(0.0, 0.6, 0.870278604);
+        at(0.3, 0.6, 0.869028769);
+        // A reverse body bias raises the resistance of a positive `prwb`, so
+        // the saturation voltage rises; a forward bias lowers it.
+        assert!(vdsat(0.3, -0.3) > vdsat(0.0, -0.3));
+        assert!(vdsat(0.3, 0.6) < vdsat(0.0, 0.6));
+        // The resistance leaves the threshold alone.
+        let mut stressed = card.clone();
+        stressed.params.set("prwb", 0.3);
+        assert_eq!(
+            stressed.vth(&inst, 3.0, 1.5, -0.6),
+            card.vth(&inst, 3.0, 1.5, -0.6)
         );
     }
 
