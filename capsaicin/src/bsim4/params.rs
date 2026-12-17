@@ -24,8 +24,9 @@ pub enum RdsMod {
     /// `Ids` (the "internal" case of the manual, section 5.4.2).
     #[default]
     Internal,
-    /// `rdsmod = 1`: a constant external resistance and the bias-dependent
-    /// one in series.
+    /// `rdsmod = 1`: the oracle puts `rsw` and `rdw` outside the drain-current
+    /// equation and leaves `rdsw` out; each takes the gate and body voltages
+    /// relative to its own internal node.
     External,
 }
 
@@ -187,6 +188,14 @@ macro_rules! parameters {
                 if name.eq_ignore_ascii_case("toxp") {
                     self.toxp_given = true;
                 }
+                // The external resistances of `rdsmod = 1` are plain fields.
+                match name.to_ascii_lowercase().as_str() {
+                    "rsw" => self.rsw = value,
+                    "rdw" => self.rdw = value,
+                    "rswmin" => self.rswmin = value,
+                    "rdwmin" => self.rdwmin = value,
+                    _ => {}
+                }
                 match name.to_ascii_lowercase().as_str() {
                     "vtl" => self.vtl_given = true,
                     "wlc" => self.wlc_given = true,
@@ -210,6 +219,7 @@ macro_rules! parameters {
                 }
                 let value = Self::at_card_boundary(&lower, value);
                 match lower.as_str() {
+                    "rsw" | "rdw" | "rswmin" | "rdwmin" => true,
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
                 }
@@ -371,7 +381,7 @@ parameters! {
     // Model selectors reached by the cards (Appendix A.1).
     /// `mobmod`: mobility model; accepted; no consumer yet.
     pub mobmod: i32 = 0,
-    /// `rdsmod`: where the source/drain resistance lives; accepted, no consumer yet.
+    /// `rdsmod`: where the source/drain resistance lives; 0 or 1.
     pub rdsmod: i32 = 0,
     /// `tempmod`: temperature model; 0 only.
     pub tempmod: i32 = 0,
