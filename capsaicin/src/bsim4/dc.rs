@@ -20,7 +20,7 @@
 //! conventions measured in `docs/bsim4.md`. The drain conductance
 //! differentiates the source-end velocity limit relative to the operating source.
 
-use super::params::{Instance, Params, Polarity};
+use super::params::{Instance, Params, Polarity, Release};
 
 /// Elementary charge, in coulomb (SI 2019).
 pub const Q: f64 = 1.602176634e-19;
@@ -379,10 +379,27 @@ impl Dc {
                 "a negative pocket-implant output-conductance coefficient (fprout)",
             ));
         }
-        if p.prt != 0.0 {
+        if p.prt != 0.0 && self.temp_k != p.tnom + KELVIN {
+            // The coefficient is inert at the nominal temperature, where
+            // the pinned decks hold it; its temperature law is not held.
             return Err(Unsupported(
-                "the temperature coefficient of the series resistance (prt)",
+                "the temperature coefficient of the series resistance (prt) away from tnom",
             ));
+        }
+        if p.release == Release::Bsim46 {
+            // The oracle's 4.6.5 code departs from its 4.5.0 code here
+            // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
+            // with a `ud` term, the CLM and SCBE length away from
+            // `epsrox = 3.9`, and the conductances under stress.
+            if p.ud != 0.0 {
+                return Err(Unsupported("the ud mobility term on a 4.6 card"));
+            }
+            if p.epsrox != 3.9 {
+                return Err(Unsupported("epsrox other than 3.9 on a 4.6 card"));
+            }
+            if self.stress_active(inst) {
+                return Err(Unsupported("the stress effect on a 4.6 card"));
+            }
         }
         Ok(())
     }
@@ -816,7 +833,10 @@ impl Dc {
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
     /// `a1 = 0`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
-    /// positive `a2` and positive `pclm`.
+    /// positive `a2` and positive `pclm`. A nonzero `prt` is accepted only
+    /// at the nominal temperature, where it changes nothing. A card of the
+    /// 4.6 line is held to the oracle's 4.6.5 code with `ud = 0`,
+    /// `epsrox = 3.9` and the stress effect off.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
     /// velocity must be positive at the operating temperature, as must
@@ -1909,11 +1929,6 @@ mod tests {
                 -100.0,
                 "a negative pocket-implant output-conductance coefficient (fprout)",
             ),
-            (
-                "prt",
-                500.0,
-                "the temperature coefficient of the series resistance (prt)",
-            ),
         ] {
             let mut dc = intrinsic_card();
             assert!(dc.params.set(parameter, value));
@@ -2748,5 +2763,68 @@ mod tests {
                 "a fractional finger count with the stress effect"
             ))
         );
+    }
+
+    #[test]
+    fn a_4_6_card_takes_the_4_6_defaults_and_refuses_where_the_paths_differ() {
+        let inst = wide(1e-6);
+        let reference = intrinsic_card();
+        // An omitted `ud` is 0 on a 4.6 card, so the card is the 4.5 card
+        // with `ud = 0`: same current, same threshold.
+        let mut c = intrinsic_card();
+        c.params.ud_given = false;
+        c.params.ud = 1.0e14;
+        assert!(c.params.set("version", 4.6));
+        assert_eq!(c.params.ud, 0.0);
+        assert_eq!(
+            c.evaluate(&inst, 0.1, 1.5, 0.0).unwrap(),
+            reference.evaluate(&inst, 0.1, 1.5, 0.0).unwrap()
+        );
+        assert_eq!(
+            c.vth(&inst, 0.1, 1.5, 0.0),
+            reference.vth(&inst, 0.1, 1.5, 0.0)
+        );
+
+        // `prt` is inert at `tnom` and not held away from it.
+        c.params.set("prt", 454.0);
+        assert!(c.drain_current(&inst, 0.1, 1.5, 0.0).is_ok());
+        let hot = Dc {
+            temp_k: 125.0 + KELVIN,
+            ..c.clone()
+        };
+        let reason = Err(Unsupported(
+            "the temperature coefficient of the series resistance (prt) away from tnom",
+        ));
+        assert_eq!(hot.drain_current(&inst, 0.1, 1.5, 0.0).map(|_| ()), reason);
+        assert_eq!(hot.evaluate(&inst, 0.1, 1.5, 0.0).map(|_| ()), reason);
+        assert!(hot.vth(&inst, 0.1, 1.5, 0.0).is_ok());
+        c.params.set("prt", 0.0);
+
+        // What the 4.6.5 code forms differently from the 4.5.0 code.
+        for (parameter, value, restored, why) in [
+            ("ud", 1.0e14, 0.0, "the ud mobility term on a 4.6 card"),
+            ("epsrox", 2.5, 3.9, "epsrox other than 3.9 on a 4.6 card"),
+        ] {
+            c.params.set(parameter, value);
+            assert_eq!(
+                c.drain_current(&inst, 1.0, 1.5, 0.0),
+                Err(Unsupported(why)),
+                "{parameter}"
+            );
+            assert_eq!(
+                c.evaluate(&inst, 1.0, 1.5, 0.0).map(|_| ()),
+                Err(Unsupported(why)),
+                "{parameter}"
+            );
+            // The threshold entry point checks the threshold only.
+            assert!(c.vth(&inst, 1.0, 1.5, 0.0).is_ok(), "{parameter}");
+            c.params.set(parameter, restored);
+        }
+        let stressed = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
+        assert_eq!(
+            c.evaluate(&stressed, 1.0, 1.5, 0.0).map(|_| ()),
+            Err(Unsupported("the stress effect on a 4.6 card"))
+        );
+        assert!(c.vth(&stressed, 1.0, 1.5, 0.0).is_ok());
     }
 }
