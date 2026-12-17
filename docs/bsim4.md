@@ -324,7 +324,7 @@ the increment implements; each line is held to the oracle by
 | The other pinned sky130 devices | — | not held: the p-channel and 5 V RF FETs, the 20 V devices, the ESD and the special devices | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
-| Gate resistance, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card; not needed | — |
+| Gate resistance, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card but the RF n-channel FETs (`rgatemod = 3`, no direct current: the intrinsic gate sits at the terminal); not needed | — |
 | Substrate resistance network (`rbodymod = 1` on every binned sky130 card, `0` on the gf180mcu cards) | 9 | no: the oracle reports `@m[...]` at the intrinsic bulk nodes and the core takes the external body bias | Located on the g5v0d10v5 devices (below); the pinned decks keep the body currents within the tolerance |
 
 `Dc::evaluate` exposes the threshold, gate overdrive, `Vdsat`, `Vdseff`,
@@ -828,7 +828,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   On the first RF cell the areas and perimeters are smaller, 0.23 µm² and
   0.46 µm² with 1.9 µm and 3.9 µm: they move no observable by more than
   `2e-11` at `Vbs = 0` and `Vbs = -0.9 V` and by `2.9e-6` at
-  `Vbs = +0.5 V`, 27 °C, so the pinned RF deck leaves them out (below).
+  `Vbs = +0.5 V`, 27 °C (at `Vds = 1.8 V`, `Vgs = 1.8 V`; at
+  `(Vds, Vgs, Vbs) = (1.8, 0, 0) V` `vgsteff` moves by `6.0e-11`), so the pinned RF deck leaves them out (below).
 - **Gate-edge junction and gate-induced leakage through a terminal
   resistance (ngspice-47, 2026-12-17).** With `jswgs = 1e-9` and zero
   `as/ad/ps/pd`, `m10` at `Vbs = 0.5 V` carries `ibs = 1.999946 mA` and
@@ -1712,8 +1713,8 @@ counterpart or at biases scaled to the device:
   and perimeters are left out, as the core refuses them behind a terminal
   resistance; "Junction current through a terminal resistance" measures
   what they move. The gate-resistance network carries no direct current.
-  The nine quantities pass at `1e-3`, within `1.3e-4` (`gmbs` of the
-  5 µm core without squares).
+  The nine quantities pass at `1e-3`, within `6.9e-5` (`gmbs` of the
+  first cell's core without squares, X27 and X28).
 
 All of them need `CAPSAICIN_PDK_SKY130` and are skipped without it. Not
 held yet: the p-channel and 5 V RF FETs, the 20 V devices, the ESD and the
@@ -1854,7 +1855,7 @@ the intrinsic body, the threshold drops by more than half, and `gmbs`
 changes by two orders. At `Vgs = 5 V` the current is larger, 19 µA at
 8 V, and there `gmbs` is the first observable past the tolerance
 (`1.04e-3`, on a threshold shift of `1.9e-4`). The pinned deck therefore
-stops at 7 V on the 0.7 µm device, where the substrate current is 4 µA
+stops at 7 V on the 0.7 µm device, where the substrate current is about 4 µA
 or below and the threshold agrees to `4e-5`.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
