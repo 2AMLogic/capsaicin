@@ -363,8 +363,12 @@ impl Dc {
                 "non-positive channel-length modulation coefficient (pclm)",
             ));
         }
-        if p.fprout != 0.0 {
-            return Err(Unsupported("the output-conductance routing term (fprout)"));
+        if p.fprout < 0.0 {
+            // The oracle stops on a negative value on a checked and an
+            // unchecked card alike.
+            return Err(Unsupported(
+                "a negative pocket-implant output-conductance coefficient (fprout)",
+            ));
         }
         if p.tvoff != 0.0 {
             return Err(Unsupported("the temperature coefficient of voff (tvoff)"));
@@ -1086,7 +1090,10 @@ impl Dc {
         // The CLM and SCBE length uses the fixed Si/SiO2 permittivity ratio (11.7/3.9).
         let litl = (3.0 * p.toxe * p.xj).sqrt();
         let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl);
-        let cclm = pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
+        // (5.7.6): the pocket-implant factor, as the oracle forms it with the
+        // square root of `Leff` in metres (`docs/bsim4.md`).
+        let pocket = 1.0 / (1.0 + p.fprout * s.leff.sqrt() / (vgsteff + 2.0 * vt));
+        let cclm = pocket * pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
             / (p.pclm * litl);
         // (5.8.4) for a1 = 0, with lambda = a2. The Early voltage at
         // saturation includes the drop across the series resistance of one
@@ -1780,8 +1787,8 @@ mod tests {
             ("a2", -0.5, "a non-positive non-saturation coefficient (a2)"),
             (
                 "fprout",
-                100.0,
-                "the output-conductance routing term (fprout)",
+                -100.0,
+                "a negative pocket-implant output-conductance coefficient (fprout)",
             ),
             (
                 "prt",

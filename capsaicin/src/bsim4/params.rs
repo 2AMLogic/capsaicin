@@ -496,7 +496,8 @@ parameters! {
     pub drout: f64 = 0.56,
     /// `pvag`: gate bias dependence of the output conductance, in 1/V.
     pub pvag: f64 = 0.0,
-    /// `fprout`: coefficient of the routing resistance in the output conductance.
+    /// `fprout`: the pocket-implant coefficient of the channel-length-modulation
+    /// output conductance (5.7.6).
     pub fprout: f64 = 0.0,
     /// `pdits`: DITS output-conductance coefficient.
     pub pdits: f64 = 0.0,
