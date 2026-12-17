@@ -722,6 +722,20 @@ fn junctions_on_one_terminal_are_limited_together_only_when_listed_together() {
             earlier: 1
         })
     );
+    // Listed together after a limiter that reads their terminal, the
+    // junctions are refused against the first of them, by its list index.
+    assert_eq!(
+        register(vec![
+            fet_gs(),
+            Limiter::fet(3, 1, vec![1.0]),
+            on_drain(),
+            on_source()
+        ]),
+        Err(SetupError::LimiterOrder {
+            limiter: 2,
+            earlier: 1
+        })
+    );
     // Two FET voltages on one terminal are not limited together: the bound
     // is two-sided and the lower request would not satisfy both.
     assert_eq!(
