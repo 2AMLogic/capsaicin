@@ -308,6 +308,9 @@ the increment implements; each line is held to the oracle by
 | The stress effect (chapter 13): the threshold shift (13.1.6) and the saturation-velocity factor (13.1.5), the finger average (13.1.8) and the stress factors (13.1.3, 13.1.5) with the width of one finger, on a card of either polarity; the oracle leaves the mobility (13.1.4) unchanged | 13 | yes, as the oracle applies it | `2e-4` relative. `stress_effect.sp`: distances from 0.5 µm to 10 µm about references of 3 µm and 1.04 µm, two and four fingers with and without `sd`, a 1 µm width, reverse body bias, reverse operation, a `pmos` card, near threshold, `kvsat` of 0, 0.2, 1 and 2 and the pair −2 and −1 that the lower limit makes equal, a width exponent of 0.5 at both 10 µm and 1 µm and an exponent of 1.1 at 10 µm, and the length, product and `u0` width terms of the stress factors. `stress_effect_temperature.sp` repeats selected biases at 127 °C with `at` of 0, `3.3e4` and `1e5` |
 | The pinned sky130 `nfet_01v8` card | — | yes at the five corners and at −40, 27 and 125 °C, stress effect included | `pinned_sky130_nfet_01v8.sp` holds `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` of 22 instances at the `tt` corner and 27 °C at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 `pfet_01v8` card | — | yes at the five corners and at −40, 27 and 125 °C, the body-dependent resistance included | `pinned_sky130_pfet_01v8.sp` holds the nine quantities of 23 instances at the `tt` corner and 27 °C at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
+| The pinned sky130 `nfet_g5v0d10v5` card | — | yes at the `tt` corner and 27 °C, the pocket-implant factor included | `pinned_sky130_nfet_g5v0d10v5.sp` holds the nine quantities of 22 instances at `1e-3`, with the lengths and biases scaled to the device (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
+| The pinned sky130 `pfet_01v8_lvt` card | — | yes at the `tt` corner and 27 °C, a numeric `tvoff` included | `pinned_sky130_pfet_01v8_lvt.sp` holds the nine quantities of 23 instances at `1e-3`, with the two shortest lengths moved to 0.35 µm (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
+| The other pinned sky130 devices | — | partly: `nfet_01v8_lvt`, `pfet_01v8_hvt` and `pfet_g5v0d10v5` are not held (below) | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, substrate network, well proximity, NQS, noise, gate tunnelling | 8, 9, 14, 4 | off on every card; not needed | — |
@@ -1197,13 +1200,50 @@ from 0.22 µm to 100 µm. `pinned_gf180mcu_nfet_03v3.sp` holds 29 instances
 at the `typical` corner and 27 °C in eight of the bins at `1e-3`: at
 3.3 V in linear and saturation bias, in subthreshold at `Vgs = 0.5 V`
 and near threshold, at reverse body bias of −3.3 V, at `L` of 0.3, 0.7,
-1, 10 and 20 µm and `W` of 0.3, 1, 10, 50 and 100 µm, on two and four
+1, 10 and 20 µm and `W` of 0.3, 1, 2, 10, 40, 50 and 100 µm, on two and four
 fingers, at `m = 3`, and with the wrapper defaults (`W = 10 µm`,
 `L = 0.28 µm`). The threshold, the gate overdrive, `Vdsat`, `Vdseff`, the
 current and all three conductances agree below `3e-5` relative. The deck
 needs `CAPSAICIN_PDK_GF180MCU` and is skipped without it. Not held yet
 on this card: the `ss`, `ff` and `sf` corners, other temperatures, and
 the eight bins it does not reach.
+
+### Other pinned sky130 devices (ngspice-47, 2026-12-17)
+
+Two further devices of the pinned sky130 library are held at the `tt`
+corner and 27 °C, each with the instances of the deck of its 1.8 V
+counterpart:
+
+- `pinned_sky130_nfet_g5v0d10v5.sp`: the 22 instances of
+  `pinned_sky130_nfet_01v8.sp` with the 0.15 µm and 0.25 µm lengths moved
+  to 0.5 µm, the shortest the device is binned at, and the drain, gate
+  and reverse body biases scaled by 2.5. The card writes `fprout =
+  10.125`, the pocket-implant factor of (5.7.6), and `tvoff` as
+  expressions that are zero at this corner. The nine quantities pass at
+  `1e-3` and agree below `1e-4`.
+- `pinned_sky130_pfet_01v8_lvt.sp`: the 23 instances of
+  `pinned_sky130_pfet_01v8.sp` with the two shortest lengths moved to
+  0.35 µm. Its bins write a nonzero numeric `tvoff`. The nine quantities
+  pass at `1e-3` and agree below `1e-4`.
+
+Both need `CAPSAICIN_PDK_SKY130` and are skipped without it.
+
+Three devices were tried and not held:
+
+- `nfet_01v8_lvt` and `pfet_01v8_hvt`: at the `tt` corner the oracle
+  refuses many of the bins the 1.8 V decks reach, with `Fatal: Pclm =
+  -0.361549 is not positive` on the `w = 4`, `l = 0.15 µm`, four-finger
+  instance of the former and `Fatal: u0 at current temperature =
+  -0.0105285 is not positive` on the `w = 8`, `l = 0.15 µm`, four-finger
+  instance of the latter; a fatal on one instance leaves the operating
+  point unprinted for all. Around `W` of 3 µm to 10 µm the probes also
+  met non-positive `dsub` and `vsat`. A deck for these devices has to
+  choose its geometries bin by bin.
+- `pfet_g5v0d10v5`: the same instances as the n-channel deck give a
+  threshold that differs by `1.28e-3` relative at `Vds = -2.25 V`,
+  `Vgs = -4.5 V` and `Vbs = -1.25 V` (a reverse body bias of 1.25 V),
+  above the `1e-3` tolerance. A disagreement is a bug here until shown
+  otherwise; it is not yet located.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 
