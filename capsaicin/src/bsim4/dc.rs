@@ -142,6 +142,19 @@ struct Body<const TRACK: bool> {
 /// terminal resistance is refused.
 const GIDL_REFUSAL_CURRENT: f64 = 1.0e-9;
 const MIN_STRESS_VTH_FACTOR: f64 = 0.01;
+/// The floor the oracle gives each resistance of the substrate network, in
+/// ohms; a zero or negative value takes it too.
+const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
+/// The saturation current of the zero-area body junctions in the oracle's
+/// 4.5.0 path, in amperes per device and whatever the card's `jss` and
+/// `jsd`: their current is this times `exp(V / (n Vt))` with the emission
+/// coefficient `njs` or `njd` (`docs/bsim4.md`, the substrate-resistance
+/// network). The DC core does not model it.
+const ZERO_AREA_JUNCTION_CURRENT: f64 = 1.0e-14;
+/// The displacement of the intrinsic body, in volts, that the unmodelled
+/// current of a forward-biased body junction may leave across the substrate
+/// network: below the tolerance on a threshold of 0.1 V.
+const JUNCTION_DISPLACEMENT: f64 = 1.0e-4;
 
 /// The geometry the stress effect of one instance depends on, shared by
 /// the threshold shift and the velocity factor: the distance sums of
@@ -208,6 +221,24 @@ impl Dc {
         let p = &self.params;
         if p.tempmod != 0 {
             return Err(Unsupported("tempmod other than 0"));
+        }
+        if p.rbodymod != 0 && p.rbodymod != 1 {
+            return Err(Unsupported("rbodymod other than 0 or 1"));
+        }
+        if p.rbodymod == 1 {
+            if !(p.gbmin >= 0.0 && p.gbmin.is_finite()) {
+                return Err(Unsupported(
+                    "a negative or non-finite body conductance (gbmin)",
+                ));
+            }
+            if [p.rbpb, p.rbps, p.rbpd, p.rbsb, p.rbdb]
+                .iter()
+                .any(|r| !r.is_finite())
+            {
+                return Err(Unsupported(
+                    "a non-finite substrate resistance (rbpb, rbps, rbpd, rbsb, rbdb)",
+                ));
+            }
         }
         if !p.k1_given || !p.k2_given {
             return Err(Unsupported("a card that omits k1 or k2"));
@@ -685,8 +716,9 @@ impl Dc {
     /// voltages `vds`, `vgs`, `vbs` (source at ground, each in volts as
     /// applied). The result is the magnitude, positive for either polarity,
     /// as the oracle's `@m[vth]` reports it. With external or diffusion
-    /// source/drain resistances, solving the internal biases also requires
-    /// a supported current model.
+    /// source/drain resistances, or the substrate-resistance network of a
+    /// `rbodymod = 1` card, solving the internal biases also requires a
+    /// supported current model.
     pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
         let dc = self.for_instance(inst)?;
         let (vds, vgs, vbs) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
@@ -717,10 +749,112 @@ impl Dc {
             || Self::diffusion_resistance(self.params.rsh, inst.nrd) > 0.0
     }
 
+    /// Whether the card puts the substrate-resistance network between the
+    /// external bulk node and the intrinsic body (8.3.2, `rbodymod = 1`).
+    fn has_body_network(&self) -> bool {
+        self.params.rbodymod == 1
+    }
+
+    /// The resistance the substrate current crosses between the intrinsic
+    /// body and the external bulk node of one device, in ohms: three
+    /// parallel paths, `rbpb`, `rbsb + rbps` and `rbdb + rbpd` (8.3.2), each
+    /// resistance with `gbmin` in parallel and floored at 1 mΩ. The fingers
+    /// and the width do not scale it. `None` without the network.
+    fn body_resistance(&self) -> Option<f64> {
+        if !self.has_body_network() {
+            return None;
+        }
+        let p = &self.params;
+        let one = |r: f64| 1.0 / (1.0 / r.max(MIN_SUBSTRATE_RESISTANCE) + p.gbmin);
+        let [rbpb, rbps, rbpd, rbsb, rbdb] = [p.rbpb, p.rbps, p.rbpd, p.rbsb, p.rbdb];
+        Some(
+            1.0 / (1.0 / one(rbpb) + 1.0 / (one(rbsb) + one(rbps)) + 1.0 / (one(rbdb) + one(rbpd))),
+        )
+    }
+
+    /// The body bias the model sees, relative to the operating source, at
+    /// the biases `vds`, `vgs`, `vbs` of the equivalent n-channel device
+    /// whose body bias is that of the external bulk node: with the
+    /// substrate-resistance network, the substrate current of one device
+    /// lifts the intrinsic body by its drop across the network. The current
+    /// depends on the bias it moves, so the drop is solved for; without the
+    /// network the bias is `vbs` as given.
+    fn body_node(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
+        let Some(resistance) = self.body_resistance() else {
+            return Ok(vbs);
+        };
+        let (d, g, b) = forward_biases(vds, vgs, vbs);
+        let residual = |body: f64| -> Result<f64, Unsupported> {
+            let core = self.core_n::<false>(inst, d, g, body, None)?;
+            Ok(body - b - resistance * core.isub)
+        };
+        let mut body = b;
+        for _ in 0..50 {
+            let r = residual(body)?;
+            if r.abs() <= 1.0e-13 * (1.0 + body.abs()) {
+                return Ok(vbs + body - b);
+            }
+            // The slope of the residual is 1 - R dIsub/dVbs, near 1.
+            let step = 1.0e-7 * (1.0 + body.abs());
+            let slope = (residual(body + step)? - r) / step;
+            let newton = if slope.is_finite() && slope != 0.0 {
+                r / slope
+            } else {
+                r
+            }
+            .clamp(-0.5, 0.5);
+            // Damped Newton: halve the step until the residual shrinks.
+            let mut damping = 1.0;
+            let trial = loop {
+                let trial = body - damping * newton;
+                match residual(trial) {
+                    Ok(r_trial) if r_trial.abs() < r.abs() => break trial,
+                    _ if damping > 1.0e-4 => damping *= 0.5,
+                    _ => break trial,
+                }
+            };
+            body = trial;
+        }
+        Err(Unsupported(
+            "the substrate-resistance network without a converged intrinsic body potential",
+        ))
+    }
+
+    /// Whether a body junction, at the intrinsic body bias `vbs` against
+    /// the operating source and the drain bias `vds` (the frame of
+    /// [`forward_biases`]), would push a current the DC core does not model
+    /// through the substrate-resistance network: that of the oracle's
+    /// zero-area body diode on a card of the 4.5 line, which crosses the
+    /// network too and would move the body by more than
+    /// [`JUNCTION_DISPLACEMENT`].
+    fn check_body_junctions(&self, vds: f64, vbs: f64) -> Result<(), Unsupported> {
+        let Some(resistance) = self.body_resistance() else {
+            return Ok(());
+        };
+        let p = &self.params;
+        if p.release != Release::Bsim45 {
+            return Ok(());
+        }
+        let vt = self.vt();
+        for (forward, emission) in [(vbs, p.njs), (vbs - vds, p.njd)] {
+            if forward > 0.0 && emission > 0.0 {
+                let current =
+                    ZERO_AREA_JUNCTION_CURRENT * (forward / (emission * vt)).min(40.0).exp();
+                if resistance * current > JUNCTION_DISPLACEMENT {
+                    return Err(Unsupported(
+                        "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The biases of the intrinsic device: the terminal voltages of the
     /// equivalent n-channel card referred to the external source, and with
     /// terminal resistances the voltages at their internal ends, which the
-    /// oracle reports.
+    /// oracle reports; with the substrate-resistance network, the body bias
+    /// at the intrinsic body node.
     fn intrinsic_biases(
         &self,
         inst: &Instance,
@@ -730,12 +864,18 @@ impl Dc {
     ) -> Result<(f64, f64, f64), Unsupported> {
         let sign = self.sign();
         let (d, g, b) = (sign * vds, sign * vgs, sign * vbs);
-        if !self.has_terminal_resistance(inst) {
+        if !self.has_terminal_resistance(inst) && !self.has_body_network() {
             return Ok((d, g, b));
         }
         let dc = self.for_current(inst)?;
-        let (source, drain) = dc.external_nodes(inst, d, g, b)?;
-        Ok((drain - source, g - source, b - source))
+        let (source, drain) = if self.has_terminal_resistance(inst) {
+            dc.external_nodes(inst, d, g, b)?
+        } else {
+            (0.0, d)
+        };
+        let body = dc.body_node(inst, drain - source, g - source, b - source)?;
+        dc.check_body_junctions(drain - source, body)?;
+        Ok((drain - source, g - source, body))
     }
 
     /// The voltages at the internal ends of the source and drain
@@ -805,7 +945,10 @@ impl Dc {
         } else {
             0.0
         };
-        let resistance = |node: f64, nominal: f64, minimum: f64, diffusion: f64| {
+        // The body term sees the intrinsic body node: with the
+        // substrate-resistance network it is lifted above the external bulk
+        // node (`docs/bsim4.md`, the substrate-resistance network).
+        let resistance = |node: f64, body: f64, nominal: f64, minimum: f64, diffusion: f64| {
             if !external {
                 return diffusion;
             }
@@ -814,7 +957,7 @@ impl Dc {
             } else {
                 let gate =
                     smooth_positive(Tangent::<false>::from(vgs - node - flat_band), 0.01).value;
-                let t = 1.0 / (1.0 + p.prwg * gate) + p.prwb * (node - vbs);
+                let t = 1.0 / (1.0 + p.prwg * gate) + p.prwb * (node - body);
                 nominal * smooth_positive(Tangent::<false>::from(t), 0.1).value
             };
             // The oracle substitutes 1000 S when there is no diffusion
@@ -823,8 +966,9 @@ impl Dc {
             contact + (variable + minimum) / width + diffusion
         };
         let residual = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
-            let (intrinsic_vds, intrinsic_vgs, intrinsic_vbs) =
+            let (intrinsic_vds, intrinsic_vgs, external_vbs) =
                 (x[1] - x[0], vgs - x[0], vbs - x[0]);
+            let intrinsic_vbs = self.body_node(inst, intrinsic_vds, intrinsic_vgs, external_vbs)?;
             let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
             let core = self.core_n::<false>(inst, d, g, b, None)?;
             let (at_source, at_drain) = if intrinsic_vds < 0.0 {
@@ -832,9 +976,10 @@ impl Dc {
             } else {
                 (core.id, core.id + core.isub)
             };
+            let body = x[0] + intrinsic_vbs;
             Ok([
-                x[0] - resistance(x[0], p.rsw, p.rswmin, source_diffusion) * at_source,
-                x[1] - vds + resistance(x[1], p.rdw, p.rdwmin, drain_diffusion) * at_drain,
+                x[0] - resistance(x[0], body, p.rsw, p.rswmin, source_diffusion) * at_source,
+                x[1] - vds + resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion) * at_drain,
             ])
         };
         let norm = |r: [f64; 2]| r[0].abs() + r[1].abs();
@@ -1053,6 +1198,18 @@ impl Dc {
     /// resistances and the substrate current the one at the operating
     /// drain. A terminal with a resistance requires zero junction area and
     /// perimeter. The internal-node solve requires a positive finite `m`.
+    ///
+    /// With the substrate-resistance network (`rbodymod = 1`, 8.3.2) the
+    /// substrate current of one device lifts the intrinsic body by its
+    /// drop across the network, `rbpb`, `rbsb + rbps` and `rbdb + rbpd` in
+    /// parallel with `gbmin` across each resistance, and every quantity is
+    /// that of the intrinsic device at the lifted body bias; the lift is
+    /// solved for with the terminal resistances. The network needs
+    /// `rbodymod` 0 or 1, a finite resistance and a non-negative `gbmin`.
+    /// The junction current of a forward-biased body junction crosses the
+    /// network too and is not modelled: a junction whose current, as the
+    /// oracle's zero-area diode forms it, would move the body by more than
+    /// `1e-4 V` is refused.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -3625,5 +3782,378 @@ mod tests {
             Err(Unsupported("the stress effect on a 4.6 card"))
         );
         assert!(c.vth(&stressed, 1.0, 1.5, 0.0).is_ok());
+    }
+
+    /// The intrinsic card with impact ionisation and the substrate-resistance
+    /// network of the probes, on `extra` resistances.
+    fn network(extra: &[(&str, f64)]) -> Dc {
+        let mut dc = intrinsic_card();
+        dc.params.set("alpha0", 1.0e-6);
+        dc.params.set("beta0", 10.0);
+        dc.params.set("rbodymod", 1.0);
+        for (name, value) in extra {
+            assert!(dc.params.set(name, *value), "{name}");
+        }
+        dc
+    }
+
+    /// Every observable of a card with the substrate-resistance network is
+    /// that of the card without it at the body bias the substrate current
+    /// lifts the intrinsic body to (`docs/bsim4.md`, the substrate
+    /// network), and those are the oracle's digits.
+    #[test]
+    fn the_substrate_network_lifts_the_intrinsic_body_by_its_resistance_times_the_substrate_current(
+    ) {
+        let inst = wide(1e-6);
+        // `gds` is a difference of currents in the oracle and here, at an
+        // error of about 1e-6.
+        let near = |what: &str, got: f64, oracle: f64| {
+            assert!(
+                (got - oracle).abs() / oracle.abs().max(1e-30) < 1.0e-5,
+                "{what}: {got:e} against the oracle's {oracle:e}"
+            );
+        };
+        let net = network(&[]);
+        assert!((net.body_resistance().unwrap() - 25.0).abs() < 1.0e-8);
+        let mut bare = intrinsic_card();
+        bare.params.set("alpha0", 1.0e-6);
+        bare.params.set("beta0", 10.0);
+        for (vds, vgs, vbs, oracle) in [
+            (
+                3.0,
+                1.5,
+                0.0,
+                [
+                    2.999199690473e-1, // vth
+                    2.189161776729e-3, // id
+                    2.111967340441e-5, // isub
+                    3.594178733272e-3, // gm
+                    6.983288979695e-8, // gds
+                    3.841832066472e-4, // gmbs
+                ],
+            ),
+            (
+                3.0,
+                1.5,
+                -1.0,
+                [
+                    4.218055991844e-1,
+                    1.845479609413e-3,
+                    2.205453542266e-5,
+                    3.364123306603e-3,
+                    5.298463995568e-8,
+                    3.010967177931e-4,
+                ],
+            ),
+        ] {
+            let op = net.evaluate(&inst, vds, vgs, vbs).unwrap();
+            let lifted = bare
+                .evaluate(&inst, vds, vgs, vbs + 25.0 * op.isub)
+                .unwrap();
+            // A conductance is a difference of currents, so it carries the
+            // roundoff of the stencil; the other quantities are exact to
+            // digits.
+            let same = |what: &str, a: f64, b: f64, roundoff: f64| {
+                assert!(
+                    (a - b).abs() <= roundoff * b.abs().max(1.0e-30),
+                    "Vbs = {vbs}: {what}: {a:e} against {b:e} without the network"
+                );
+            };
+            for (what, a, b) in [
+                ("vth", op.vth, lifted.vth),
+                ("vgsteff", op.vgsteff, lifted.vgsteff),
+                ("vdsat", op.vdsat, lifted.vdsat),
+                ("vdseff", op.vdseff, lifted.vdseff),
+                ("id", op.id, lifted.id),
+                ("isub", op.isub, lifted.isub),
+            ] {
+                same(what, a, b, 1.0e-11);
+            }
+            for (what, a, b) in [
+                ("gm", op.gm, lifted.gm),
+                ("gds", op.gds, lifted.gds),
+                ("gmbs", op.gmb, lifted.gmb),
+            ] {
+                same(what, a, b, 1.0e-5);
+            }
+            let [vth, id, isub, gm, gds, gmbs] = oracle;
+            near("vth", op.vth, vth);
+            near(
+                "vth at the threshold entry point",
+                net.vth(&inst, vds, vgs, vbs).unwrap(),
+                vth,
+            );
+            near("id", op.id, id);
+            near(
+                "drain_current",
+                net.drain_current(&inst, vds, vgs, vbs).unwrap(),
+                id,
+            );
+            near("isub", op.isub, isub);
+            near("gm", op.gm, gm);
+            near("gds", op.gds, gds);
+            near("gmbs", op.gmb, gmbs);
+        }
+    }
+
+    /// The network is three parallel paths from the intrinsic body to the
+    /// external bulk node: `rbpb`, `rbsb + rbps` and `rbdb + rbpd`, each
+    /// resistance with `gbmin` in parallel and floored at 1 mΩ, for the
+    /// whole device.
+    #[test]
+    fn the_substrate_resistances_form_three_parallel_paths_per_device() {
+        // `gbmin` shunts each 50 ohm path by 5e-8 relative.
+        let near = |what: &str, got: f64, want: f64| {
+            assert!(
+                (got - want).abs() <= 1.0e-7 * want.abs(),
+                "{what}: {got:e} against {want:e}"
+            );
+        };
+        let network_of = |extra: &[(&str, f64)]| network(extra).body_resistance();
+        near("all 50 ohm", network_of(&[]).unwrap(), 25.0);
+        near(
+            "rbpb = 10",
+            network_of(&[("rbpb", 10.0)]).unwrap(),
+            100.0 / 12.0,
+        );
+        for name in ["rbps", "rbsb", "rbpd", "rbdb"] {
+            let mut extra = vec![
+                ("rbpb", 50.0),
+                ("rbps", 50.0),
+                ("rbpd", 50.0),
+                ("rbsb", 50.0),
+                ("rbdb", 50.0),
+            ];
+            extra.retain(|(n, _)| *n != name);
+            extra.push((name, 10.0));
+            near(name, network_of(&extra).unwrap(), 150.0 / 7.0);
+        }
+        let all = |value: f64, gbmin: f64| {
+            network_of(&[
+                ("rbpb", value),
+                ("rbps", value),
+                ("rbpd", value),
+                ("rbsb", value),
+                ("rbdb", value),
+                ("gbmin", gbmin),
+            ])
+        };
+        // The floor at 1 mΩ takes a zero and a negative resistance alike,
+        // and `gbmin` shunts the floor too: 1 mΩ with 1 mS, 1 mΩ with 1 pS.
+        near(
+            "the floor",
+            all(0.0, 1.0e-3).unwrap(),
+            0.5 / (1000.0 + 1.0e-3),
+        );
+        near(
+            "a negative resistance",
+            all(-50.0, 1.0e-12).unwrap(),
+            0.5 / (1000.0 + 1.0e-9),
+        );
+        near(
+            "one path",
+            network_of(&[
+                ("rbps", 1.0e9),
+                ("rbpd", 1.0e9),
+                ("rbsb", 1.0e9),
+                ("rbdb", 1.0e9),
+            ])
+            .unwrap(),
+            50.0,
+        );
+        // `gbmin` shunts each resistance: 1 MΩ in parallel with 1 kΩ.
+        let shunted = 999.001;
+        near(
+            "gbmin",
+            all(1.0e6, 1.0e-3).unwrap(),
+            1.0 / (1.0 / shunted + 2.0 / (2.0 * shunted)),
+        );
+        assert_eq!(network(&[("rbodymod", 0.0)]).body_resistance(), None);
+
+        // The multiplicity is m networks in parallel: the lift per device is
+        // the same, so every observable but the currents and conductances
+        // is that of one device.
+        let inst = wide(1e-6);
+        let one = network(&[]).evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+        let three = Instance {
+            m: 3.0,
+            ..inst.clone()
+        };
+        let scaled = network(&[]).evaluate(&three, 3.0, 1.5, 0.0).unwrap();
+        for (what, a, b) in [
+            ("vth", scaled.vth, one.vth),
+            ("vgsteff", scaled.vgsteff, one.vgsteff),
+            ("vdsat", scaled.vdsat, one.vdsat),
+            ("vdseff", scaled.vdseff, one.vdseff),
+            ("id", scaled.id / 3.0, one.id),
+            ("isub", scaled.isub / 3.0, one.isub),
+            ("gm", scaled.gm / 3.0, one.gm),
+            ("gds", scaled.gds / 3.0, one.gds),
+            ("gmbs", scaled.gmb / 3.0, one.gmb),
+        ] {
+            assert!(
+                (a - b).abs() <= 1.0e-11 * b.abs().max(1.0e-30),
+                "m = 3: {what}: {a:e} against {b:e}"
+            );
+        }
+    }
+
+    /// The body term of an external source/drain resistance sees the
+    /// intrinsic body node, which the substrate network lifts, and not the
+    /// external bulk node: the oracle's digits at a lift of about 0.087 V.
+    #[test]
+    fn the_body_term_of_an_external_resistance_sees_the_intrinsic_body() {
+        let inst = wide(1e-6);
+        let near = |what: &str, got: f64, oracle: f64| {
+            assert!(
+                (got - oracle).abs() / oracle.abs().max(1e-30) < 1.0e-5,
+                "{what}: {got:e} against the oracle's {oracle:e}"
+            );
+        };
+        let external = [
+            ("rdsmod", 1.0),
+            ("rsw", 100.0),
+            ("rdw", 100.0),
+            ("prwb", 0.3),
+        ];
+        let gated = [
+            ("rdsmod", 1.0),
+            ("rsw", 100.0),
+            ("rdw", 100.0),
+            ("prwg", 0.5),
+            ("prwb", 0.3),
+        ];
+        for (extra, (vds, vgs, vbs), oracle) in [
+            (
+                &external[..],
+                (3.0, 1.5, 0.0),
+                [
+                    2.898607529172372e-1,
+                    2.139048288363055e-3,
+                    1.748742918265209e-4,
+                    3.543587660266329e-3,
+                    7.347131182801793e-8,
+                    3.825319507147607e-4,
+                ],
+            ),
+            (
+                &external[..],
+                (3.0, 1.5, -1.0),
+                [
+                    4.149094361590536e-1,
+                    1.789135026015721e-3,
+                    1.82867998020642e-4,
+                    3.309451563428966e-3,
+                    5.519162137680759e-8,
+                    3.008517602585322e-4,
+                ],
+            ),
+            (
+                &gated[..],
+                (3.0, 1.5, 0.0),
+                [
+                    2.882173665343293e-1,
+                    2.174868883240578e-3,
+                    1.7773985758215e-4,
+                    3.571805419436845e-3,
+                    7.47633471407208e-8,
+                    3.842357228637588e-4,
+                ],
+            ),
+        ] {
+            let mut dc = network(&[
+                ("alpha0", 1.0e-5),
+                ("prwg", 0.0),
+                ("rbpb", 500.0),
+                ("rbps", 500.0),
+                ("rbpd", 500.0),
+                ("rbsb", 1.0e5),
+                ("rbdb", 1.0e5),
+            ]);
+            for (name, value) in extra {
+                dc.params.set(name, *value);
+            }
+            let op = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            let [vth, id, isub, gm, gds, gmbs] = oracle;
+            near("vth", op.vth, vth);
+            near("id", op.id, id);
+            near("isub", op.isub, isub);
+            near("gm", op.gm, gm);
+            near("gds", op.gds, gds);
+            near("gmbs", op.gmb, gmbs);
+        }
+    }
+
+    /// What is not held to the oracle is refused: the scalable network, and
+    /// a forward-biased body junction whose current, which the DC core does
+    /// not model, would move the intrinsic body through the network. That
+    /// current is the oracle's zero-area diode, a decade per 60 mV and
+    /// larger at a colder temperature; a card of the 4.6 line has none.
+    #[test]
+    fn the_substrate_network_refuses_what_is_not_held_to_the_oracle() {
+        let inst = wide(1e-6);
+        let scalable = network(&[("rbodymod", 2.0)]);
+        let reason = Unsupported("rbodymod other than 0 or 1");
+        assert_eq!(scalable.vth(&inst, 1.0, 1.5, 0.0).unwrap_err(), reason);
+        assert_eq!(
+            scalable.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
+            reason
+        );
+        assert_eq!(
+            scalable
+                .evaluate(&inst, 1.0, 1.5, 0.0)
+                .map(|_| ())
+                .unwrap_err(),
+            reason
+        );
+
+        let net = network(&[]);
+        let reason = Unsupported(
+            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+        );
+        // The source junction at 0.7 V, and the drain junction of the same
+        // bias in reverse operation.
+        for (vds, vgs, vbs) in [(3.0, 1.5, 0.7), (-0.7, 1.5, 0.0)] {
+            assert_eq!(
+                net.vth(&inst, vds, vgs, vbs).unwrap_err(),
+                reason,
+                "Vbs = {vbs}"
+            );
+            assert_eq!(net.drain_current(&inst, vds, vgs, vbs).unwrap_err(), reason);
+            assert_eq!(
+                net.evaluate(&inst, vds, vgs, vbs).map(|_| ()).unwrap_err(),
+                reason
+            );
+        }
+        // 0.5 V at 27 C is held. The diode is smaller at a hotter
+        // temperature: 0.65 V is refused at 27 C and held at 125 C, and the
+        // 0.5 V is refused at -40 C.
+        assert!(net.evaluate(&inst, 3.0, 1.5, 0.5).is_ok());
+        assert!(net.evaluate(&inst, -0.5, 1.5, 0.0).is_ok());
+        assert!(net.evaluate(&inst, 3.0, 1.5, 0.65).is_err());
+        let hot = Dc {
+            temp_k: 125.0 + KELVIN,
+            ..net.clone()
+        };
+        assert!(hot.evaluate(&inst, 3.0, 1.5, 0.65).is_ok());
+        let cold = Dc {
+            temp_k: -40.0 + KELVIN,
+            ..net.clone()
+        };
+        assert_eq!(cold.vth(&inst, 3.0, 1.5, 0.5).unwrap_err(), reason);
+        assert_eq!(
+            cold.evaluate(&inst, 3.0, 1.5, 0.5).map(|_| ()).unwrap_err(),
+            reason
+        );
+        // Without the network the junction current does not reach these
+        // observables, and the oracle's 4.6 path has no zero-area diode.
+        let mut bare = intrinsic_card();
+        bare.params.set("alpha0", 1.0e-6);
+        bare.params.set("beta0", 10.0);
+        assert!(bare.evaluate(&inst, 3.0, 1.5, 0.7).is_ok());
+        assert!(bare.evaluate(&inst, -0.7, 1.5, 0.0).is_ok());
+        let mut later = network(&[]);
+        later.params.set("version", 4.6);
+        assert!(later.evaluate(&inst, 3.0, 1.5, 0.7).is_ok());
     }
 }
