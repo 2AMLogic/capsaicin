@@ -746,6 +746,15 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   the terminal voltage drops. The DC core returns `Unsupported` for a
   nonzero junction area or perimeter on a terminal with diffusion or
   external resistance. The junction model is tracked in #121.
+- **Gate-edge junction and gate-induced leakage through a terminal
+  resistance (ngspice-47, 2026-12-17).** With `jswgs = 1e-9` and zero
+  `as/ad/ps/pd`, `m10` at `Vbs = 0.5 V` carries `ibs = 1.999946 mA` and
+  `id = 936.402 µA`; with `agidl = 1e-5` and `bgidl = 1e8` at
+  `(2.5, 0.5, -0.5) V`, `igidl = 3.404309 mA` and `gds` moves by 4.26 %.
+  Neither current is in the DC core. It returns `Unsupported` for a nonzero
+  `jswgs` or `jswgd` on a terminal with a resistance, and for a terminal
+  resistance where the manual's GIDL/GISL expression estimates more than
+  1 nA; the pinned cards estimate under 1e-17 A at their biases.
 - **The diffusion and the external resistances together (ngspice-47,
   2026-12-17).** With `rdsmod = 1` the diffusion resistance is in series
   with the external resistance of its terminal and takes the place of

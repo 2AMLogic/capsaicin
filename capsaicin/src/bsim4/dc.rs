@@ -129,6 +129,9 @@ struct Body {
 
 /// The smallest threshold stress factor `1 + wkvth0 / Wf^wlodvth` the
 /// shift is evaluated at; a smaller one is refused (13.1.6).
+/// The estimated gate-induced leakage current, in amperes, above which a
+/// terminal resistance is refused.
+const GIDL_REFUSAL_CURRENT: f64 = 1.0e-9;
 const MIN_STRESS_VTH_FACTOR: f64 = 0.01;
 
 /// The geometry the stress effect of one instance depends on, shared by
@@ -757,6 +760,38 @@ impl Dc {
         {
             return Err(Unsupported(
                 "junction area or perimeter behind a terminal resistance",
+            ));
+        }
+        // The gate-edge sidewall current flows with no explicit geometry.
+        if ((external || source_diffusion > 0.0) && p.jswgs != 0.0)
+            || ((external || drain_diffusion > 0.0) && p.jswgd != 0.0)
+        {
+            return Err(Unsupported(
+                "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance",
+            ));
+        }
+        // Gate-induced drain/source leakage crosses the resistances, and the
+        // DC core does not model it. Refuse when its magnitude, estimated
+        // from the manual's expression, could move the terminal drops.
+        let weff_nf = self.size(inst)?.weffcj * inst.nf.max(1.0);
+        let leak = |a: f64, b: f64, c: f64, e: f64, vdg: f64, vdb: f64| {
+            let t0 = (vdg - e) / (3.0 * p.toxe);
+            if a == 0.0 || t0 <= 0.0 || vdb <= 0.0 {
+                return 0.0;
+            }
+            let t2 = vdb.powi(3) / (c + vdb.powi(3));
+            weff_nf * a * t0 * (-b / t0).exp() * t2
+        };
+        // Either parameter set may apply to the terminal at the higher
+        // potential, which the operating drain swaps with the source.
+        let high = vds.max(0.0);
+        let (drain, source) = (
+            leak(p.agidl, p.bgidl, p.cgidl, p.egidl, high - vgs, high - vbs),
+            leak(p.agisl, p.bgisl, p.cgisl, p.egisl, high - vgs, high - vbs),
+        );
+        if drain.max(source) > GIDL_REFUSAL_CURRENT {
+            return Err(Unsupported(
+                "gate-induced drain or source leakage (agidl, agisl) behind a terminal resistance",
             ));
         }
         let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
@@ -2472,6 +2507,47 @@ mod tests {
             assert_eq!(dc.drain_current(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
             assert_eq!(dc.vth(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
         }
+    }
+
+    #[test]
+    fn gate_edge_junction_and_gidl_behind_resistance_are_refused() {
+        // ngspice-47: with jswgs = 1e-9 the m10 device at Vbs = 0.5 V carries
+        // 1.999946 mA and id = 936.402 uA; with agidl = 1e-5, bgidl = 1e8 at
+        // (2.5, 0.5, -0.5) V igidl = 3.404309 mA and gds moves by 4.26 %.
+        let inst = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            ..Instance::default()
+        };
+        let junction =
+            Unsupported("a gate-edge junction current (jswgs, jswgd) behind a terminal resistance");
+        let leakage = Unsupported(
+            "gate-induced drain or source leakage (agidl, agisl) behind a terminal resistance",
+        );
+        for rdsmod in [0.0, 1.0] {
+            for name in ["jswgs", "jswgd"] {
+                let mut dc = intrinsic_card();
+                dc.params.set("rsh", 10.0);
+                dc.params.set("rdsmod", rdsmod);
+                dc.params.set(name, 1.0e-9);
+                assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.5), Err(junction.clone()));
+            }
+            // Drain side forward, and the mirrored source side in reverse.
+            for (name, bias) in [("agidl", (2.5, 0.5, -0.5)), ("agisl", (-2.5, -2.0, -0.5))] {
+                let mut dc = intrinsic_card();
+                dc.params.set("rsh", 10.0);
+                dc.params.set("rdsmod", rdsmod);
+                dc.params.set(name, 1.0e-5);
+                dc.params.set(&name.replace("agi", "bgi"), 1.0e8);
+                let got = dc.evaluate(&inst, bias.0, bias.1, bias.2);
+                assert_eq!(got, Err(leakage.clone()), "{name} rdsmod={rdsmod}");
+            }
+        }
+        // Negligible leakage at a bias below the band-bending threshold.
+        let mut dc = intrinsic_card();
+        dc.params.set("rsh", 10.0);
+        dc.params.set("agidl", 1.0e-5);
+        assert!(dc.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
     }
 
     #[test]
