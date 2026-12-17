@@ -17,8 +17,8 @@
 //! oracle decks do not yet cover gets [`Unsupported`], not a number.
 //!
 //! The conductances use central differences with the small-signal mobility
-//! conventions measured in `docs/bsim4.md`. The forward drain conductance
-//! differentiates the source-end velocity limit separately.
+//! conventions measured in `docs/bsim4.md`. The drain conductance
+//! differentiates the source-end velocity limit relative to the operating source.
 
 use super::params::{Instance, Params, Polarity};
 
@@ -855,9 +855,12 @@ impl Dc {
         let gm = slope(i0, &|h| {
             dc.signed_current(inst, vds, vgs + h, vbs, Some(&core))
         })?;
+        let gmb = slope(i0, &|h| {
+            dc.signed_current(inst, vds, vgs, vbs + h, Some(&core))
+        })?;
         let gds = match &core.source_limit {
-            Some(limit) if d > WIDE_STEP && sign == dc.sign() => {
-                // The drain stencil stays in forward operation. For the
+            Some(limit) if d > WIDE_STEP => {
+                // The stencil keeps the same operating source. For the
                 // limiter Iout = (I^-6 + J^-6)^(-1/6), the partial slopes
                 // are (Iout/I)^7 and (Iout/J)^7. This resolves the drain
                 // response when nearby limited currents round together.
@@ -867,16 +870,21 @@ impl Dc {
                         .core_n(inst, d + h, g, b, Some(&core))?
                         .id_before_velocity_limit)
                 })?;
-                (core.id / ids).powi(7) * ids_drain_slope
-                    + (core.id / limit.current).powi(7) * limit.drain_slope
+                let operating_gds = (core.id / ids).powi(7) * ids_drain_slope
+                    + (core.id / limit.current).powi(7) * limit.drain_slope;
+                if sign == dc.sign() {
+                    operating_gds
+                } else {
+                    // Moving the external drain also shifts the operating
+                    // gate and body biases. gm and gmb already carry the
+                    // reverse current sign in external-terminal coordinates.
+                    operating_gds - (gm + gmb)
+                }
             }
             _ => slope(i0, &|h| {
                 dc.signed_current(inst, vds + h, vgs, vbs, Some(&core))
             })?,
         };
-        let gmb = slope(i0, &|h| {
-            dc.signed_current(inst, vds, vgs, vbs + h, Some(&core))
-        })?;
         Ok(OperatingPoint {
             vth: core.vth,
             vgsteff: core.vgsteff,

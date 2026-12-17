@@ -1005,14 +1005,18 @@ The small-signal conductances of the limit hold
 with respect to effective body bias. The `wide` card exercises all three
 conductances with two fingers at reverse body bias.
 
-The forward drain conductance uses the chain rule for the limited current
-`Iout`, with partial derivatives `(Iout/I)^7` and `(Iout/J)^7` for
-the unlimited current and the current limit, respectively. This retains
+When the drain-bias stencil stays on one side of zero, the model
+differentiates the limited current `Iout` relative to the operating
+source. The partial derivatives are `(Iout/I)^7` for the unlimited
+current and `(Iout/J)^7` for the current limit. This retains
 the drain dependence of `Vgsteff` and resolves slopes on the current
 plateau. With active SCBE, `impact_ionisation_scbe.sp` checks ngspice-47's
 `gds` of `3.766644982e-12 S` at `vtl = 4e4` and `3.010959537e-14 S`
 at `vtl = 2e4`, both at `2e-4` relative, alongside controls with SCBE
-disabled.
+disabled. Swapping drain and source on the NMOS devices and their mirrored
+PMOS counterparts gives the same oracle slopes. In reverse operation the
+external drain conductance is this slope minus the sum of the signed
+external `gm` and `gmb`.
 
 ### The pinned sky130 `nfet_01v8` card (ngspice-47, 2026-12-16)
 
