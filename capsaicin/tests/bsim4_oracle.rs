@@ -803,12 +803,12 @@ fn resolved_channel_geometry_terms_reach_the_dc_core() {
         evaluate("length_a2", -0.4).unwrap().vdsat,
         evaluate("base_a2", 0.6).unwrap().vdsat
     );
-    for (coefficient, parameter) in [("length_a1", "a1"), ("length_tvoff", "tvoff")] {
-        assert!(evaluate(coefficient, 0.1)
-            .unwrap_err()
-            .0
-            .contains(parameter));
-    }
+    assert!(evaluate("length_a1", 0.1).unwrap_err().0.contains("a1"));
+    // At the nominal temperature the coefficient leaves the offset alone.
+    assert_eq!(
+        evaluate("length_tvoff", 0.1).unwrap().vgsteff,
+        evaluate("length_tvoff", 0.0).unwrap().vgsteff
+    );
 }
 
 #[test]

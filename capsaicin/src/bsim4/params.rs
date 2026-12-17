@@ -174,8 +174,8 @@ macro_rules! geometry_scaled {
         impl Geometry {
             /// The parameters whose scaling no committed deck holds yet
             /// (`docs/bsim4.md`); a nonzero term of theirs is refused.
-            pub const UNHELD: [&'static str; 11] = [
-                "dvt0w", "dvt1w", "dvt2w", "dvtp1", "vbm", "nsub", "xt", "ud", "ud1", "prt", "tvoff",
+            pub const UNHELD: [&'static str; 10] = [
+                "dvt0w", "dvt1w", "dvt2w", "dvtp1", "vbm", "nsub", "xt", "ud", "ud1", "prt",
             ];
 
             /// The `[l, w, p]` terms of the parameter the card spells
@@ -673,7 +673,8 @@ parameters! {
     pub uc1: f64 = -5.6e-11,
     /// `at`: temperature coefficient of the saturation velocity, in m/s per kelvin.
     pub at_: f64 = 3.3e4,
-    /// `tvoff`: temperature coefficient of `voff`, in V.
+    /// `tvoff`: temperature coefficient of `voff`; the oracle scales `voff`
+    /// by `1 + tvoff (T/Tnom - 1)`.
     pub tvoff: f64 = 0.0,
     /// `kt1`... above. `tnom` above.
     /// `tcj`, `tcjsw`, `tcjswg`: junction capacitance temperature coefficients; recorded.

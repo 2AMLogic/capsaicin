@@ -315,7 +315,6 @@ impl Dc {
             "ud" => Some("the geometry scaling of ud"),
             "ud1" => Some("the geometry scaling of ud1"),
             "prt" => Some("the geometry scaling of prt"),
-            "tvoff" => Some("the geometry scaling of tvoff"),
             _ => None,
         }) {
             return Err(Unsupported(feature));
@@ -369,9 +368,6 @@ impl Dc {
             return Err(Unsupported(
                 "a negative pocket-implant output-conductance coefficient (fprout)",
             ));
-        }
-        if p.tvoff != 0.0 {
-            return Err(Unsupported("the temperature coefficient of voff (tvoff)"));
         }
         if p.prt != 0.0 {
             return Err(Unsupported(
@@ -808,7 +804,8 @@ impl Dc {
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
-    /// `a1 = 0`, a nonnegative `rdswmin`, a positive `a2` and positive `pclm`.
+    /// `a1 = 0`, nonnegative `rdswmin` and `fprout`, a positive `a2` and
+    /// positive `pclm`.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
     /// velocity must be positive at the operating temperature, as must
@@ -923,7 +920,10 @@ impl Dc {
             // not held to it yet.
             return Err(Unsupported("a subthreshold swing factor below 0.5"));
         }
-        let voff = p.voff + p.tvoff * (ratio - 1.0) + p.voffl / s.leff;
+        // The oracle scales the offset by `1 + tvoff (T - Tnom)`, the
+        // temperature difference in kelvin, instead of adding the
+        // coefficient (`docs/bsim4.md`).
+        let voff = p.voff * (1.0 + p.tvoff * (self.temp_k - (p.tnom + KELVIN))) + p.voffl / s.leff;
 
         // (3.1.6a), (3.1.6b): the effective gate overdrive.
         let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
@@ -1444,12 +1444,7 @@ mod tests {
     fn current_only_geometry_terms_leave_threshold_available() {
         let inst = Instance::default();
         let want = card(&[]).vth(&inst, 0.1, 1.5, 0.0).unwrap();
-        for (name, value) in [
-            ("ud", 1.0e15),
-            ("ud1", 1.0e15),
-            ("prt", 1.0),
-            ("tvoff", 0.01),
-        ] {
+        for (name, value) in [("ud", 1.0e15), ("ud1", 1.0e15), ("prt", 1.0)] {
             for prefix in ['l', 'w', 'p'] {
                 let dc = card(&[(&format!("{prefix}{name}"), value)]);
                 assert_eq!(dc.vth(&inst, 0.1, 1.5, 0.0).unwrap(), want);
@@ -1967,18 +1962,38 @@ mod tests {
     #[test]
     fn accepted_cards_with_unheld_oracle_values_are_refused() {
         let inst = wide(1e-6);
-        let mut tvoff = intrinsic_card();
-        tvoff.params.set("tvoff", 1e-3);
-        assert_eq!(
-            tvoff.evaluate(&inst, 0.5, 0.15, 0.0),
-            Err(Unsupported("the temperature coefficient of voff (tvoff)"))
-        );
         let mut swing = intrinsic_card();
         swing.params.set("nfactor", -8.0);
         assert_eq!(
             swing.evaluate(&inst, 0.5, 0.15, 0.0),
             Err(Unsupported("a subthreshold swing factor below 0.5"))
         );
+    }
+
+    /// The oracle scales the offset by `1 + tvoff (T - Tnom)`; the card
+    /// with the scaled offset gives the same operating point.
+    #[test]
+    fn the_offset_scales_with_its_temperature_coefficient() {
+        let inst = wide(1e-6);
+        let evaluate = |voff: f64, tvoff: f64, temp_c: f64| {
+            let mut params = intrinsic_card().params;
+            params.set("voff", voff);
+            params.set("tvoff", tvoff);
+            Dc::new(params, Polarity::Nmos, temp_c)
+                .evaluate(&inst, 0.05, 0.1, 0.0)
+                .unwrap()
+        };
+        let plain = evaluate(-0.08, 0.0, 27.0);
+        let nominal = evaluate(-0.08, 0.01, 27.0);
+        assert_eq!(nominal.vgsteff, plain.vgsteff);
+        assert_eq!(nominal.id, plain.id);
+        for (temp_c, difference) in [(125.0, 98.0), (-40.0, -67.0)] {
+            let scaled = evaluate(-0.08, 0.01, temp_c);
+            let shifted = evaluate(-0.08 * (1.0 + 0.01 * difference), 0.0, temp_c);
+            assert!((scaled.vgsteff / shifted.vgsteff - 1.0).abs() < 1e-12);
+            assert!((scaled.id / shifted.id - 1.0).abs() < 1e-12);
+            assert!((scaled.gm / shifted.gm - 1.0).abs() < 1e-12);
+        }
     }
 
     #[test]
