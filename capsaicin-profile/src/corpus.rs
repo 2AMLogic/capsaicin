@@ -8,7 +8,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use capsaicin_corpus::{digest, manifest::Deck, manifest::Manifest, run};
+use capsaicin_corpus::{digest, manifest::Deck, manifest::Manifest, paths, run};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{CorpusOptions, Options, DEFAULT_SUMMARY_FILE};
@@ -139,46 +139,18 @@ fn io_error(path: &Path, error: impl fmt::Display) -> Error {
     Error::Io(format!("{}: {error}", path.display()))
 }
 
-/// The manifest: `--manifest`, else `$CAPSAICIN_CORPUS_MANIFEST`, else
-/// `corpus/manifest.toml` found upwards from the current directory.
+/// The manifest: `--manifest`, which must be a file, else
+/// `$CAPSAICIN_CORPUS_MANIFEST`, else `corpus/manifest.toml` found upwards
+/// from the current directory.
 fn find_manifest(given: Option<&Path>) -> Result<PathBuf, Error> {
-    if let Some(path) = given {
-        return path
-            .is_file()
-            .then(|| path.to_path_buf())
-            .ok_or_else(|| Error::Usage(format!("manifest not found: {}", path.display())));
-    }
-    if let Some(path) = std::env::var_os("CAPSAICIN_CORPUS_MANIFEST") {
-        return Ok(PathBuf::from(path));
-    }
-    let mut dir = std::env::current_dir().map_err(|e| Error::Io(e.to_string()))?;
-    loop {
-        let candidate = dir.join("corpus/manifest.toml");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-        if !dir.pop() {
-            return Err(Error::Usage(
+    paths::find_manifest(given)
+        .map_err(|e| Error::Io(e.to_string()))?
+        .ok_or_else(|| match given {
+            Some(path) => Error::Usage(format!("manifest not found: {}", path.display())),
+            None => Error::Usage(
                 "no manifest: --manifest PATH, or run inside the repository".to_owned(),
-            ));
-        }
-    }
-}
-
-/// The corpus home: `--home`, else `$CAPSAICIN_CORPUS_HOME`, else
-/// `$XDG_CACHE_HOME/capsaicin/corpus`.
-fn corpus_home(given: Option<&Path>) -> PathBuf {
-    if let Some(path) = given {
-        return path.to_path_buf();
-    }
-    if let Some(path) = std::env::var_os("CAPSAICIN_CORPUS_HOME") {
-        return PathBuf::from(path);
-    }
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("capsaicin/corpus")
+            ),
+        })
 }
 
 /// The oracle: `--ngspice`, then `$CAPSAICIN_NGSPICE`, then `$NGSPICE`, then
@@ -350,7 +322,7 @@ pub fn run(options: &CorpusOptions, argv: &[String]) -> Result<Outcome, Error> {
         )));
     }
     let workspace = corpus_dir.parent().unwrap_or(Path::new("")).to_path_buf();
-    let home = corpus_home(options.home.as_deref());
+    let home = paths::corpus_home(options.home.as_deref());
     let (_oracle, mut pin) = resolve_oracle(options.ngspice.as_deref(), &workspace)?;
     // The wrapper is recorded from the workspace root, like the manifest, so
     // a committed report names `tools/oracle/ngspice` and not the checkout
