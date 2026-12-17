@@ -37,7 +37,9 @@
 //! `nrs` and `nrd`, at internal nodes), `version_defaults.sp` the
 //! defaults that separate the 4.5 and 4.6 lines, and the
 //! `swing_factor_limit` decks the limit the oracle applies to the swing
-//! factor below 0.5, with the charge of its depletion capacitance. The `pinned_*` decks
+//! factor below 0.5, with the charge of its depletion capacitance.
+//! `nonsaturation_gate.sp` checks the gate-dependent saturation coefficient
+//! on both sides of its upper and lower knees. The `pinned_*` decks
 //! hold the DC core to the pinned sky130 and gf180mcu cards: `nfet_01v8`
 //! and `pfet_01v8` at five corners and three temperatures, `nfet_06v0`
 //! at two corners and three temperatures, `nfet_03v3`, `pfet_03v3` and
@@ -526,6 +528,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "p_channel_defaults.sp",
         "poly_gate_depletion.sp",
         "nonsaturation_effect.sp",
+        "nonsaturation_gate.sp",
+        "nonsaturation_gate_temperature.sp",
         "a2_clm_limits.sp",
         "geometry_scaling.sp",
         "geometry_scaling_temperature.sp",
@@ -890,7 +894,9 @@ fn resolved_channel_geometry_terms_reach_the_dc_core() {
         evaluate("length_a2", -0.4).unwrap().vdsat,
         evaluate("base_a2", 0.6).unwrap().vdsat
     );
-    assert!(evaluate("length_a1", 0.1).unwrap_err().0.contains("a1"));
+    let scaled = evaluate("length_a1", -0.4).unwrap();
+    assert_eq!(scaled, evaluate("base_a1", -0.4).unwrap());
+    assert!(scaled.vdsat < evaluate("base_a1", 0.0).unwrap().vdsat);
     // At the nominal temperature the coefficient leaves the offset alone.
     assert_eq!(
         evaluate("length_tvoff", 0.1).unwrap().vgsteff,

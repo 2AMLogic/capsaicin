@@ -359,11 +359,6 @@ impl Dc {
                 "a negative minimum source/drain resistance (rdswmin)",
             ));
         }
-        if p.a1 != 0.0 {
-            // The oracle departs from (5.6.2e) once A1 is nonzero
-            // (`docs/bsim4.md`, the A1/A2 probe).
-            return Err(Unsupported("the non-saturation coefficient a1"));
-        }
         if p.a2 <= 0.0 {
             // Lambda of (5.6.2e) leaves (5.6.2) without a positive root.
             return Err(Unsupported(
@@ -1019,8 +1014,7 @@ impl Dc {
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
     /// The current model requires `mobmod` 0 or 1, `tempmod = 0`, `rdsmod`
-    /// 0 or 1,
-    /// `a1 = 0`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
+    /// 0 or 1, finite `a1`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
     /// positive `a2` and positive `pclm`. A nonzero `prt` is accepted only
     /// at the nominal temperature, where it changes nothing. A card of the
     /// 4.6 line is held to the oracle's 4.6.5 code with `ud = 0`,
@@ -1078,12 +1072,29 @@ impl Dc {
         // as a slope. So the narrow step, which stays on the local branch, is
         // taken whenever the two disagree beyond what its roundoff allows.
         const WIDE_STEP: f64 = 1.0e-5;
-        let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
+        let slope = |i0: f64, larger_steps: &[f64], f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
             let central = |h: f64| -> Result<f64, Unsupported> { Ok((f(h)? - f(-h)?) / (2.0 * h)) };
             let (wide, narrow) = (central(WIDE_STEP)?, central(1.0e-8)?);
             let noise = 8.0 * f64::EPSILON * i0.abs() / 1.0e-8;
             if (wide - narrow).abs() <= 1.0e-3 * wide.abs() + noise {
-                return Ok(wide);
+                // A body-independent threshold can leave pS of body response
+                // on a mA current. Increase the step while roundoff limits
+                // the measurement and successive stencils agree within it.
+                let mut estimate = wide;
+                let mut step = WIDE_STEP;
+                for &h in larger_steps {
+                    let roundoff = 8.0 * f64::EPSILON * i0.abs() / step;
+                    if roundoff <= 1e-4 * estimate.abs() {
+                        break;
+                    }
+                    let Ok(wider) = central(h) else { break };
+                    if (wider - estimate).abs() > roundoff {
+                        break;
+                    }
+                    estimate = wider;
+                    step = h;
+                }
+                return Ok(estimate);
             }
             // The narrow stencil must itself sit on one branch: its
             // one-sided slopes agree beyond the roundoff of the current.
@@ -1096,10 +1107,10 @@ impl Dc {
             Ok(narrow)
         };
         let i0 = sign * core.id;
-        let gm = slope(i0, &|h| {
+        let gm = slope(i0, &[], &|h| {
             self.signed_biased(inst, vds, vgs + polarity * h, vbs, Some(&core))
         })?;
-        let gmb = slope(i0, &|h| {
+        let gmb = slope(i0, &[1e-4, 1e-3, 4e-3], &|h| {
             self.signed_biased(inst, vds, vgs, vbs + polarity * h, Some(&core))
         })?;
         let gds = match &core.source_limit {
@@ -1109,7 +1120,7 @@ impl Dc {
                 // are (Iout/I)^7 and (Iout/J)^7. This resolves the drain
                 // response when nearby limited currents round together.
                 let ids = core.id_before_velocity_limit;
-                let ids_drain_slope = slope(ids, &|h| {
+                let ids_drain_slope = slope(ids, &[], &|h| {
                     Ok(self
                         .core_n(inst, d + h, g, b, Some(&core))?
                         .id_before_velocity_limit)
@@ -1125,7 +1136,7 @@ impl Dc {
                     operating_gds - (gm + gmb)
                 }
             }
-            _ => slope(i0, &|h| {
+            _ => slope(i0, &[], &|h| {
                 self.signed_biased(inst, vds + polarity * h, vgs, vbs, Some(&core))
             })?,
         };
@@ -1372,19 +1383,13 @@ impl Dc {
         };
 
         // (5.6.2): Vdsat is the smaller root of a V² - linear V + constant.
-        // With lambda = A1 Vgsteff + A2 (5.6.2e) and A1 = 0, the oracle's
-        // coefficients carry Abulk on every term of `a` (`docs/bsim4.md`).
-        // Only paramchk = 1 applies the checked-card limits from the oracle.
-        let a2 = if p.paramchk == 1 {
-            p.a2.clamp(0.01, 1.0)
-        } else {
-            p.a2
-        };
+        // The oracle's coefficients carry Abulk on every term of `a`.
+        let lambda = nonsaturation_coefficient(p, vgsteff);
         let v2 = vgsteff + 2.0 * vt;
         let vbsat = v2 / abulk;
         let k = rds * weff * coxe * vsat;
-        let a = abulk * (abulk * k + 1.0 / a2 - 1.0);
-        let linear = v2 * (2.0 / a2 - 1.0) + abulk * esatl + 3.0 * abulk * v2 * k;
+        let a = abulk * (abulk * k + 1.0 / lambda - 1.0);
+        let linear = v2 * (2.0 / lambda - 1.0) + abulk * esatl + 3.0 * abulk * v2 * k;
         let constant = v2 * esatl + 2.0 * v2 * v2 * k;
         // Rationalize the smaller root so it tends to constant / linear as `a` vanishes.
         let discriminant = linear * linear - 4.0 * a * constant;
@@ -1415,12 +1420,11 @@ impl Dc {
         let pocket = 1.0 / (1.0 + p.fprout * s.leff.sqrt() / (vgsteff + 2.0 * vt));
         let cclm = pocket * pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
             / (p.pclm * litl);
-        // (5.8.4) for a1 = 0, with lambda = a2. The Early voltage at
-        // saturation includes the drop across the series resistance of one
-        // finger.
+        // (5.8.4): the Early voltage at saturation uses the same lambda
+        // and includes the drop across the series resistance of one finger.
         let rds_vsat_coxw = rds * vsat * coxe * weff;
         let vasat = (esatl + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
-            / (2.0 / a2 - 1.0 + rds_vsat_coxw * abulk);
+            / (2.0 / lambda - 1.0 + rds_vsat_coxw * abulk);
         if !vasat.is_finite() || vasat <= 0.0 {
             return Err(Unsupported(
                 "a saturation Early voltage outside the positive finite range",
@@ -1551,6 +1555,33 @@ impl Dc {
     fn impact_ionisation_coefficient(&self, leff: f64) -> f64 {
         (self.params.alpha0 + self.params.alpha1 * leff) / leff
     }
+}
+
+/// Gate-dependent λ in (5.6.2) and (5.8.4). The two quadratics and their
+/// smoothing constant are measured on `nonsaturation_gate.sp` (docs/bsim4.md).
+fn nonsaturation_coefficient(p: &Params, vgsteff: f64) -> f64 {
+    const SMOOTHING: f64 = 1e-4;
+    let mut a2 = p.a2;
+    if p.paramchk == 1 {
+        if a2 > 1.0 {
+            // The upper check also clears a1. The lower check retains it.
+            return 1.0;
+        }
+        a2 = a2.clamp(0.01, 1.0);
+    }
+    if p.a1 == 0.0 || (p.a1 > 0.0 && a2 == 1.0) {
+        return a2;
+    }
+    let shift = p.a1 * vgsteff;
+    let raw = a2 + shift;
+    if p.a1 < 0.0 {
+        // λ (λ - raw) = smoothing (a2 - λ), positive root.
+        return smooth_positive(raw - SMOOTHING, 2.0 * (SMOOTHING * a2).sqrt());
+    }
+    // (λ - raw) (λ - 1) = smoothing (λ - a2), smaller root.
+    // Rationalize the root to preserve a small λ near zero overdrive.
+    let root = (1.0 - raw + SMOOTHING).hypot(2.0 * (SMOOTHING * shift).sqrt());
+    (raw + SMOOTHING * a2) / (0.5 * (1.0 + raw + SMOOTHING + root))
 }
 
 /// Smooth the positive part of a value. The conjugate form retains the
@@ -2175,7 +2206,6 @@ mod tests {
                 0.0,
                 "non-positive channel-length modulation coefficient (pclm)",
             ),
-            ("a1", 0.1, "the non-saturation coefficient a1"),
             ("a2", 0.0, "a non-positive non-saturation coefficient (a2)"),
             ("a2", -0.5, "a non-positive non-saturation coefficient (a2)"),
             (
