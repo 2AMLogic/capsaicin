@@ -14,8 +14,6 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sha2::{Digest, Sha256};
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Oracle {
     pub path: PathBuf,
@@ -274,9 +272,7 @@ pub fn probe(path: &Path) -> io::Result<Oracle> {
 }
 
 pub fn sha256_file(path: impl AsRef<Path>) -> io::Result<String> {
-    let bytes = std::fs::read(path)?;
-    let digest = Sha256::digest(&bytes);
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    capsaicin_corpus::digest::sha256_file(path.as_ref())
 }
 
 #[cfg(test)]
@@ -313,5 +309,38 @@ mod tests {
         ] {
             assert_eq!(describe(Path::new("w"), text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn sha256_file_matches_independent_digests_and_reports_a_missing_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "capsaicin-profile-oracle-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        let large = dir.join("large");
+        let bytes: Vec<u8> = (0..=u8::MAX).cycle().take(131_328).collect();
+        std::fs::write(&large, &bytes).unwrap();
+
+        assert_eq!(
+            sha256_file(&empty).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "empty file"
+        );
+        assert_eq!(
+            sha256_file(&large).unwrap(),
+            "91f86bc16210e6eab1715b5e77465cc1a906243e758bcecb884060dbe9a26fe3",
+            "131,328-byte file"
+        );
+        assert_eq!(
+            sha256_file(dir.join("missing")).unwrap_err().kind(),
+            io::ErrorKind::NotFound,
+            "missing path"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
