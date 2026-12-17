@@ -1132,16 +1132,17 @@ impl Dc {
 
         // (5.8.1): the channel current with logarithmic CLM and linear DIBL.
         let clm = (cclm * over / vasat).ln_1p() / cclm;
-        let ids = idso * (1.0 + clm) * (1.0 + over / vadibl) * (1.0 + scbe);
+        let ids_before_scbe = idso * (1.0 + clm) * (1.0 + over / vadibl);
         // (6.1.1): impact ionisation.
         let alpha = (p.alpha0 + p.alpha1 * s.leff) / s.leff;
         // The oracle gives no substrate current for a non-positive `alpha`
         // or `beta0`, including the omitted `beta0`.
         let isub = if alpha > 0.0 && p.beta0 > 0.0 && over > 0.0 {
-            ids * alpha * over * (-p.beta0 / over).exp()
+            ids_before_scbe * alpha * over * (-p.beta0 / over).exp()
         } else {
             0.0
         };
+        let ids = ids_before_scbe * (1.0 + scbe);
 
         // (5.9.4)–(5.9.7): the source-end velocity limit acts on channel
         // current after impact ionisation. The oracle uses a sixth power
@@ -1262,12 +1263,12 @@ fn ln_1p_exp(x: f64) -> f64 {
     }
 }
 
-/// `exp(x)`, flushing below the range.
+/// The gate-overdrive denominator exponential, which saturates above 34.
 fn bounded_exp(x: f64) -> f64 {
     if x < -700.0 {
         0.0
-    } else if x > 700.0 {
-        f64::INFINITY
+    } else if x > 34.0 {
+        34.0_f64.exp()
     } else {
         x.exp()
     }

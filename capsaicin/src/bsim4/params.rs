@@ -673,8 +673,8 @@ parameters! {
     pub uc1: f64 = -5.6e-11,
     /// `at`: temperature coefficient of the saturation velocity, in m/s per kelvin.
     pub at_: f64 = 3.3e4,
-    /// `tvoff`: temperature coefficient of `voff`; the oracle scales `voff`
-    /// by `1 + tvoff (T/Tnom - 1)`.
+    /// `tvoff`: temperature coefficient of `voff` in inverse kelvin. The
+    /// oracle scales `voff` by `1 + tvoff (T - Tnom)` using temperatures in kelvin.
     pub tvoff: f64 = 0.0,
     /// `kt1`... above. `tnom` above.
     /// `tcj`, `tcjsw`, `tcjswg`: junction capacitance temperature coefficients; recorded.

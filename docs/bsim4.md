@@ -383,8 +383,9 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
 - **The gate overdrive (3.1.6a).** `m* = 0.5 + atan(minv)/pi`, not
   `5.0 + ...`: fitted to `7e-11` on `vgsteff` from 0.5 V below threshold
   to strong inversion, for `minv` of `-0.5`, `0`, `0.5`, `1` and `2`.
-  The exponent is `exp(-((1 - m*) x - voff') / (n vt))` with `x = Vgs -
-  Vth`, as printed.
+  The denominator uses `exp(-((1 - m*) x - voff') / (n vt))` with
+  `x = Vgs - Vth`. In the cold offset probes the exponential saturates
+  at `exp(34)`.
 - **The offset at another temperature (12.1.3), `tvoff` (ngspice-47,
   2026-12-17).** The manual adds `tvoff (T/Tnom - 1)` to `voff`; the
   oracle scales the offset instead, `voff (1 + tvoff (T - Tnom))`, with
@@ -568,7 +569,11 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `2e-15` at `Vds = 1.8 V`. The other current probes set `pscbe2 = 0` to
   disable it explicitly.
 - **Impact ionisation.** The oracle reports the channel `@m[id]` and the
-  substrate `@m[isub]` separately. In forward operation their sum is
+  substrate `@m[isub]` separately. The substrate current uses the channel
+  current before the SCBE factor. At 27 °C, `impact_ionisation_scbe.sp`
+  raises `pscbe2` from 0 to 0.01 and the oracle's `id` rises from
+  2.19682 mA to 63.0550 mA while `isub` stays at 0.661073 mA. The deck
+  holds both currents at `2e-4`. In forward operation their sum is
   the external drain current. In reverse operation the substrate
   current still leaves the bulk and its electrons reach the external
   source.
@@ -1572,6 +1577,7 @@ parameters the cards use can reach.
     earlier observation that the coefficient and the offset combine other
     than by addition came from two cards at −40 °C that scale the offset
     to `+0.99 V` and `+1.14 V` (`tvoff = 0.2` at `voff = -0.08` and
-    `tvoff = 0.1` at `voff = -0.2`): there the swing factor's exponential
-    saturates and `Vgsteff` no longer follows the offset, so both print
-    the same value.
+    `tvoff = 0.1` at `voff = -0.2`). At `Vds = 0.05 V` and
+    `Vgs = 0.1 V` the denominator exponential saturates and both cards
+    give `Vgsteff = 4.0701002e-20 V`. The cold deck compares both
+    values at `2e-4`, along with a scaled offset just below saturation.
