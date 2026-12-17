@@ -46,9 +46,10 @@
 //! the 4.6 card `pfet_06v0` at five corners (the first two also at three
 //! temperatures), and `nfet_g5v0d10v5` and `pfet_g5v0d10v5` at the `tt`
 //! corner. `nfet_01v8_lvt` and `pfet_01v8_hvt` take the instances of the
-//! 1.8 V decks at geometries chosen bin by bin, and the 16 V pair
-//! `nfet_g5v0d16v0` and `pfet_g5v0d16v0` is the first pinned `rdsmod = 1`
-//! card. The two `*_squares` decks repeat the `nfet_03v3` and
+//! 1.8 V decks at geometries chosen bin by bin, the 16 V pair
+//! `nfet_g5v0d16v0` and `pfet_g5v0d16v0` and the RF n-channel FETs
+//! `rf_nfet_01v8` are the pinned `rdsmod = 1` cards. The two `*_squares`
+//! decks repeat the `nfet_03v3` and
 //! `nfet_01v8` instances with diffusion squares on the wrapper.
 //!
 //! A current or a conductance at or below the floor of its class in
@@ -580,6 +581,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_pfet_01v8_hvt.sp",
         "pinned_sky130_nfet_g5v0d16v0.sp",
         "pinned_sky130_pfet_g5v0d16v0.sp",
+        "pinned_sky130_rf_nfet_01v8.sp",
         "pinned_sky130_pfet_01v8.sp",
         "pinned_sky130_pfet_01v8_ss.sp",
         "pinned_sky130_pfet_01v8_ff.sp",
@@ -685,9 +687,11 @@ fn operating_point_parameters_match_the_oracle() {
             .collect();
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         for (instance, parameter, want) in expected(&expected_path) {
+            // ngspice prints element names in lower case; the RF cores
+            // spell their MOSFET with upper-case letters.
             let found = devices
                 .iter()
-                .find(|(oracle, ..)| oracle == &instance)
+                .find(|(oracle, ..)| oracle.eq_ignore_ascii_case(&instance))
                 .unwrap_or_else(|| panic!("{deck_name}: no instance {instance}"));
             let (_, params, polarity, inst, [d, g, s, b]) = found;
             let dc = Dc::new(params.clone(), *polarity, inst.temp);

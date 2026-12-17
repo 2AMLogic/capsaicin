@@ -320,7 +320,8 @@ the increment implements; each line is held to the oracle by
 | The pinned sky130 `nfet_01v8_lvt` card | — | yes at the `tt` corner and 27 °C, at geometries chosen bin by bin | `pinned_sky130_nfet_01v8_lvt.sp` holds the nine quantities of the 24 instances of the `nfet_01v8` deck at `1e-3`, with the two-finger instances at 3 µm and the four-finger one at 2 µm (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 `pfet_01v8_hvt` card | — | yes at the `tt` corner and 27 °C, at geometries chosen bin by bin | `pinned_sky130_pfet_01v8_hvt.sp` holds the nine quantities of the 23 instances of the `pfet_01v8` deck at `1e-3`, with the four-finger stress instance at 4 µm (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 16 V pair, `nfet_g5v0d16v0` and `pfet_g5v0d16v0` | — | yes at the `tt` corner and 27 °C: the first pinned `rdsmod = 1` cards, with the external source and drain resistances, diffusion squares in series, and the stress effect | `pinned_sky130_nfet_g5v0d16v0.sp` and `pinned_sky130_pfet_g5v0d16v0.sp` hold the nine quantities of 21 instances each at `1e-3`, with the `docs/models.md` floors; every instance gives its size, because the wrapper defaults lie in no bin. The n-channel drain bias stops at 7 V, where the substrate current stays below 4 µA (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
-| The other pinned sky130 devices | — | not held: the RF FETs (`rgatemod = 3`, more terminals than the harness reads), the 20 V devices, the ESD and the special devices | — |
+| The pinned sky130 RF n-channel FETs, `rf_nfet_01v8` | — | yes at the `tt` corner and 27 °C: `rdsmod = 1` with `rsw = rdw`, `rgatemod = 3`, the cells' multipliers and diffusion squares; the junction areas and perimeters left out | `pinned_sky130_rf_nfet_01v8.sp` holds the nine quantities of 28 instances at `1e-3`: the calls of the 18 cells and the first cell at seven biases, without squares and at `m = 1`. It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
+| The other pinned sky130 devices | — | not held: the p-channel and 5 V RF FETs, the 20 V devices, the ESD and the special devices | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card; not needed | — |
@@ -818,7 +819,16 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `322.196 µA` and `@m10[id]` is `978.067 µA`. Junction currents enter
   the terminal voltage drops. The DC core returns `Unsupported` for a
   nonzero junction area or perimeter on a terminal with diffusion or
-  external resistance. The junction model is tracked in #121.
+  external resistance. The junction model is tracked in #121. The
+  refusal stays at zero and reverse bias: the same geometry at `Vbs = 0`
+  leaves the current of the 10 µm by 1 µm device at `(0.5, 1.5, 0) V`
+  unchanged at 27 °C (`1.421649455e-3 A` against `1.421649460e-3 A`,
+  `3.5e-9`) and moves it by `2.0e-3` at 125 °C (`9.160724426e-4 A`
+  against `9.178707212e-4 A`; `vth` by `2.8e-4`, `gmbs` by `2.6e-3`).
+  On the first RF cell the areas and perimeters are smaller, 0.23 µm² and
+  0.46 µm² with 1.9 µm and 3.9 µm: they move no observable by more than
+  `2e-11` at `Vbs = 0` and `Vbs = -0.9 V` and by `2.9e-6` at
+  `Vbs = +0.5 V`, 27 °C, so the pinned RF deck leaves them out (below).
 - **Gate-edge junction and gate-induced leakage through a terminal
   resistance (ngspice-47, 2026-12-17).** With `jswgs = 1e-9` and zero
   `as/ad/ps/pd`, `m10` at `Vbs = 0.5 V` carries `ibs = 1.999946 mA` and
@@ -1687,10 +1697,27 @@ counterpart or at biases scaled to the device:
   and `Vds = 7 V`, on a substrate current of 4 µA) and `9.8e-6` on the
   p-channel one.
 
+- `pinned_sky130_rf_nfet_01v8.sp`: the RF n-channel FETs, `rgatemod = 3`
+  with `rdsmod = 1`, 28 instances. The library entry point carries the
+  cores the fixed-size cells wrap (`sky130_fd_pr__rf_nfet_01v8_bM02`,
+  `_bM02W3p00`, `_bM02W5p00` and the three `_bM04` ones), so the deck
+  instantiates the calls of the 18 cells: `w = 1.65 µm` or the core's own
+  3.01 µm and 5.05 µm, `l` of 0.15, 0.18 and 0.25 µm, `m = 2` or 4, and
+  the cells' diffusion squares, 12 to 73 Ω of `rsh` in series with the
+  external resistances (`rsw = rdw = 98.95` per junction width of a
+  finger). The biases cycle over the cells; the first cell is taken at all
+  seven, without squares and at `m = 1`. The oracle prints the MOSFETs'
+  names in lower case (`msky130_fd_pr__rf_nfet_01v8_bm02`), so the harness
+  finds an instance by a case-insensitive name. The cells' junction areas
+  and perimeters are left out, as the core refuses them behind a terminal
+  resistance; "Junction current through a terminal resistance" measures
+  what they move. The gate-resistance network carries no direct current.
+  The nine quantities pass at `1e-3`, within `1.3e-4` (`gmbs` of the
+  5 µm core without squares).
+
 All of them need `CAPSAICIN_PDK_SKY130` and are skipped without it. Not
-held yet: the RF FETs (`rgatemod = 3`, whose wrappers have more terminals
-than the harness reads), the 20 V devices, the ESD and the special
-devices.
+held yet: the p-channel and 5 V RF FETs, the 20 V devices, the ESD and the
+special devices.
 
 The oracle stops on the narrow fingers above during its parameter check,
 after the geometry scaling, and the core refuses the same instances by the
@@ -1764,9 +1791,14 @@ carries the current at both terminals. The p-channel card writes
 `rsw = 100` and `rdw = 10` with `prwb = -4e-4`, and the instances with
 `nrd = 2`, `nrs = 1` on either deck put the diffusion resistances in
 series with the external ones. The n-channel instance at `Vds = -0.5 V`
-holds reverse operation through the resistances within `1.3e-5`. A
-pinned oracle deck for the sky130 RF FETs, which also set `rgatemod = 3`,
-is still open.
+holds reverse operation through the resistances within `1.3e-5`.
+
+The RF n-channel FETs are held by `pinned_sky130_rf_nfet_01v8.sp`
+("Other pinned sky130 devices" above): `rdsmod = 1` with `rsw = rdw =
+98.95` per junction width of a finger and the cells' diffusion squares in
+series, on 1.65 µm, 3.01 µm and 5.05 µm widths with `m = 2` and `m = 4`.
+Their `rgatemod = 3` network carries no direct current and moves nothing
+in the operating point.
 
 ### The body-resistance network of the sky130 cards (ngspice-47, 2026-12-17)
 
