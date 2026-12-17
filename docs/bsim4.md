@@ -294,11 +294,11 @@ the increment implements; each line is held to the oracle by
 | The non-saturation coefficient (5.6.2): `a2` at `a1 = 0` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2` |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device, and `m8`, the control of the degenerate cards (below) with `xj = 1e-9` and `pclm = 0.5`; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.3.2, 5.4.5, 5.6.2): `rdsw`, `prwg`, `prwb`, `rdswmin`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s`; `resistance_body.sp` holds `prwb` at `2e-4` with and without `prwg`, at reverse and forward body bias, in the linear and the saturated region, with `wr`, on two fingers and on a `pmos` card, on `vdsat`, `id`, `gm`, `gds` and `gmbs`; `resistance_body_temperature.sp` repeats it at 125 °C; `resistance_minimum.sp` holds `rdswmin` at `2e-4` with and without `rdsw`, with `prwg`, with `prwb`, with `wr`, at three widths, on fingers, on a checked card and on `pmos` cards, on `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs`, and `resistance_minimum_temperature.sp` and `resistance_minimum_cold.sp` repeat it at 125 °C and −40 °C |
-| Channel-length modulation (5.7.5) and the DIBL output conductance (5.7.9): `pclm`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases |
+| Channel-length modulation (5.7.5) with the pocket-implant factor (5.7.6) and the DIBL output conductance (5.7.9): `pclm`, `fprout`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases. `pocket_output_resistance.sp` holds `fprout` on 16 instances at `2e-4` (below), and `pocket_output_resistance_temperature.sp` and `pocket_output_resistance_cold.sp` repeat them at 125 °C and −40 °C |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
-| Deferred current features: an SCBE term above `1e-6`, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, negative `rdsw` or `rdswmin`, `prt`, `fprout`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), `rsh` with diffusion squares, velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), nonzero `mobmod` or `rdsmod`, and the geometry terms of `ud`, `ud1`, `prt` and `tvoff` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
+| Deferred current features: an SCBE term above `1e-6`, DITS, non-positive `pclm`, `tvoff`, a swing factor `n` below 0.5, negative `rdsw`, `rdswmin` or `fprout`, `prt`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), `rsh` with diffusion squares, velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), nonzero `mobmod` or `rdsmod`, and the geometry terms of `ud`, `ud1`, `prt` and `tvoff` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
 | Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep` and `nsd` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
@@ -472,6 +472,40 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   gives `gds = 1.54021e-6 S` for `epsrox = 2.5` and `3.09522e-6 S`
   for `epsrox = 5.2`.
   The oracle rejects `pclm = 0` even with `paramchk = 0`.
+- **The pocket-implant factor of the CLM coefficient (5.7.6), `fprout`
+  (ngspice-47, 2026-12-17).** `Cclm` carries
+  `F = 1 / (1 + fprout sqrt(Leff) / (Vgsteff + 2 Vt))`, with `Leff` in
+  metres and `Vt` the thermal voltage at the temperature of evaluation.
+  The manual prints the radical over `Leff`, which a text extraction of
+  the page flattens into a fraction `Leff / (Vgsteff + 2 Vt)`: the oracle
+  has the square root, and `vt` there is the thermal voltage, not `vth`.
+  Measured as the `pclm` whose card reproduces the current: on the `clm`
+  card of `output_conductance.sp` (`W = 10 µm`, `L = 1 µm`, `pclm = 0.5`)
+  at `Vds = 3 V`, `fprout = 1e5` acts as `pclm = 143.3` at `Vgs = 0.6 V`,
+  `67.0` at `1.0 V`, `40.44` at `1.5 V` and `22.70` at `2.5 V`, so
+  `1/F − 1` is `285.6`, `133.0`, `79.89` and `44.41`: `1e5 · sqrt(1 µm)`
+  over `Vgsteff + 2 Vt`, which gives `285.6`, `133.0`, `79.89` and
+  `44.41`. The form meets the measurement to `5e-6` or better at
+  `L = 0.15`, `1` and `10 µm` (the square root of the length, not the
+  length), at `fprout = 1e4` and `1e5`, at `Vds = 0.1 V` and `3 V`, at
+  −40, 27 and 125 °C (the thermal voltage of the evaluation), on a `pmos`
+  card with mirrored biases, and with `lint = 20 nm` (`Leff = 0.96 µm`,
+  not the drawn length). The width from `1 µm` to `100 µm`, `nf` and `m`
+  leave the factor alone. `Vdsat` and `Vdseff` do not move. With
+  `pclm = 1e-6`, where the modulation is weak, `fprout = 1e5` still
+  moves `id` by `2.1e-5` relative and `gds` by `5.6e-3`, and `fprout = 1e8`
+  moves them by `1.5e-3` and a factor of 21. The geometry terms scale
+  `fprout` as the other parameters, in micrometres
+  at `binunit = 1`: `fprout = 1e5` with `lfprout = 2e5`, `wfprout = 1e6`
+  and `pfprout = 1e6` at `L = 1 µm`, `W = 10 µm` gives the current of
+  `fprout = 5e5` (`2.193098871880646e-3 A` at 3 V and 1.5 V). The
+  `10.125` that 704 bins write moves `id` by `6.0e-7` relative and `gds`
+  by `6.4e-4` on that card at 3 V and 1.5 V. A negative value stops the
+  oracle on a checked and an unchecked card alike (`Fatal: fprout =
+  -100000 is negative.`); the DC core refuses it.
+  `pocket_output_resistance.sp` holds the factor at `2e-4` on 16
+  instances; the largest relative error is `3.4e-6` (`vgsteff` near
+  threshold), and the two temperature copies repeat them.
 - **DIBL output conductance (5.7.9).** The length factor in
   `theta_rout` is `1 / (2 (cosh(drout Leff / lt0) - 1))` with the
   exponential floor. The characteristic length `lt0` uses the
