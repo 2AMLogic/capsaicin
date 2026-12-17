@@ -317,7 +317,10 @@ the increment implements; each line is held to the oracle by
 | The pinned sky130 `nfet_g5v0d10v5` card | — | yes at the `tt` corner and 27 °C, the pocket-implant factor included | `pinned_sky130_nfet_g5v0d10v5.sp` holds the nine quantities of 22 instances at `1e-3`, with the lengths and biases scaled to the device (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 `pfet_g5v0d10v5` card | — | yes at the `tt` corner and 27 °C, at geometries chosen bin by bin; the body network is located and not modelled | `pinned_sky130_pfet_g5v0d10v5.sp` holds the nine quantities of 22 instances at `1e-3`, with the `docs/models.md` floors (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 `pfet_01v8_lvt` card | — | yes at the `tt` corner and 27 °C, a numeric `tvoff` included | `pinned_sky130_pfet_01v8_lvt.sp` holds the nine quantities of 23 instances at `1e-3`, with the two shortest lengths moved to 0.35 µm (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
-| The other pinned sky130 devices | — | partly: `nfet_01v8_lvt` and `pfet_01v8_hvt` are not held (below) | — |
+| The pinned sky130 `nfet_01v8_lvt` card | — | yes at the `tt` corner and 27 °C, at geometries chosen bin by bin | `pinned_sky130_nfet_01v8_lvt.sp` holds the nine quantities of the 24 instances of the `nfet_01v8` deck at `1e-3`, with the two-finger instances at 3 µm and the four-finger one at 2 µm (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
+| The pinned sky130 `pfet_01v8_hvt` card | — | yes at the `tt` corner and 27 °C, at geometries chosen bin by bin | `pinned_sky130_pfet_01v8_hvt.sp` holds the nine quantities of the 23 instances of the `pfet_01v8` deck at `1e-3`, with the four-finger stress instance at 4 µm (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
+| The pinned sky130 16 V pair, `nfet_g5v0d16v0` and `pfet_g5v0d16v0` | — | yes at the `tt` corner and 27 °C: the first pinned `rdsmod = 1` cards, with the external source and drain resistances, diffusion squares in series, and the stress effect | `pinned_sky130_nfet_g5v0d16v0.sp` and `pinned_sky130_pfet_g5v0d16v0.sp` hold the nine quantities of 21 instances each at `1e-3`, with the `docs/models.md` floors; every instance gives its size, because the wrapper defaults lie in no bin. The n-channel drain bias stops at 7 V, where the substrate current stays below 4 µA (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
+| The other pinned sky130 devices | — | not held: the RF FETs (`rgatemod = 3`, more terminals than the harness reads), the 20 V devices, the ESD and the special devices | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card; not needed | — |
@@ -1622,9 +1625,9 @@ Not held yet on these cards: the eight bins neither deck reaches.
 
 ### Other pinned sky130 devices (ngspice-47, 2026-12-17)
 
-Three further devices of the pinned sky130 library are held at the `tt`
+Further devices of the pinned sky130 library are held at the `tt`
 corner and 27 °C, each with the instances of the deck of its 1.8 V
-counterpart:
+counterpart or at biases scaled to the device:
 
 - `pinned_sky130_nfet_g5v0d10v5.sp`: the 22 instances of
   `pinned_sky130_nfet_01v8.sp` with the 0.15 µm and 0.25 µm lengths moved
@@ -1649,17 +1652,53 @@ counterpart:
   The nine quantities pass at `1e-3`, within `1.7e-4` (`gmbs` of the
   4 µm device at `Vds = -4.5 V` and `Vgs = -2.25 V`).
 
-All three need `CAPSAICIN_PDK_SKY130` and are skipped without it.
+- `pinned_sky130_nfet_01v8_lvt.sp`: the 24 instances of
+  `pinned_sky130_nfet_01v8.sp`. The device is binned from 0.15 µm, and
+  every one-finger instance keeps its geometry: at the `tt` corner the
+  core accepts every one-finger candidate probed in all 88 bins, and the
+  oracle solves the deck. What the oracle refuses is a narrow finger at
+  the shortest length, where the fitted width terms of the card take the
+  mobility and the channel-length modulation below zero: `Fatal: u0 at
+  current temperature = -0.0052531 is not positive` on `w = 1 µm`,
+  `l = 0.15 µm` with two fingers, and `Fatal: Pclm = -0.361549 is not
+  positive` on `w = 4 µm` with four fingers. The two-finger instances
+  take 3 µm and the four-finger one 2 µm. The nine quantities pass at
+  `1e-3`, within `2.6e-6`.
+- `pinned_sky130_pfet_01v8_hvt.sp`: the 23 instances of
+  `pinned_sky130_pfet_01v8.sp`, with the four-finger stress instance at
+  4 µm instead of 8 µm, where the 2 µm fingers give `Fatal: u0 at current
+  temperature = -0.0105285 is not positive`. Every one-finger instance
+  keeps its geometry. The nine quantities pass at `1e-3`, within
+  `5.9e-7`.
+- The 16 V pair, `pinned_sky130_nfet_g5v0d16v0.sp` and
+  `pinned_sky130_pfet_g5v0d16v0.sp`: 21 instances each. The cards set
+  `rdsmod = 1` and are binned to 0.7 µm and 2.2 µm lengths on the
+  n-channel device and 0.66 µm and 2.16 µm on the p-channel one, with
+  widths of 5 µm, 20 µm and 50 µm; the wrapper defaults (`w = l = 1 µm`)
+  lie in no bin, so every instance gives its size. The p-channel
+  instances are the n-channel ones with the drain, gate and body sources
+  negated. Linear and saturation bias, reverse and forward body bias, the
+  off state, subthreshold, every bin, fingers, the stress distances (both
+  cards carry the stress effect), reverse operation and diffusion squares
+  in series with the external resistances. The n-channel deck takes the
+  drain bias to 7 V on the 0.7 µm device and 10 V on the 2.2 µm one, the
+  p-channel deck to 8 V and 10 V (below). The nine quantities pass at
+  `1e-3`: within `1.2e-4` on the n-channel deck (`gmbs` at `Vgs = 2.5 V`
+  and `Vds = 7 V`, on a substrate current of 4 µA) and `9.8e-6` on the
+  p-channel one.
 
-Two devices were tried and not held: `nfet_01v8_lvt` and `pfet_01v8_hvt`.
-At the `tt` corner the oracle refuses many of the bins the 1.8 V decks
-reach, with `Fatal: Pclm = -0.361549 is not positive` on the `w = 4`,
-`l = 0.15 µm`, four-finger instance of the former and `Fatal: u0 at
-current temperature = -0.0105285 is not positive` on the `w = 8`,
-`l = 0.15 µm`, four-finger instance of the latter; a fatal on one instance
-leaves the operating point unprinted for all. Around `W` of 3 µm to 10 µm
-the probes also met non-positive `dsub` and `vsat`. A deck for these
-devices has to choose its geometries bin by bin.
+All of them need `CAPSAICIN_PDK_SKY130` and are skipped without it. Not
+held yet: the RF FETs (`rgatemod = 3`, whose wrappers have more terminals
+than the harness reads), the 20 V devices, the ESD and the special
+devices.
+
+The oracle stops on the narrow fingers above during its parameter check,
+after the geometry scaling, and the core refuses the same instances by the
+same parameter (`u0` at the temperature of evaluation, `pclm`), as
+"Degenerate card values" records. The earlier observation that the oracle
+refuses many bins of these two devices came from decks whose finger
+instances carried the refusal; with one finger per instance the oracle
+solves both decks.
 
 ### The external source/drain resistance (ngspice-47, 2026-12-17)
 
@@ -1714,9 +1753,20 @@ reproduce on these cards. `m24` to `m30` of `diffusion_resistance.sp`
 hold it: at the fixed contacts alone, at the default external
 resistances, with the diffusion resistances too, in reverse operation,
 on the 10 µm by 1 µm device, and with a gate- and body-dependent external
-resistance; the largest relative error is `2.1e-6`, on `gds`. Pinned
-oracle decks for the sky130 RF FETs, which also set `rgatemod = 3`, and
-the 16 V pair are still open.
+resistance; the largest relative error is `2.1e-6`, on `gds`.
+
+The pinned 16 V pair, `pinned_sky130_nfet_g5v0d16v0.sp` and
+`pinned_sky130_pfet_g5v0d16v0.sp`, is held ("Other pinned sky130
+devices" above). The n-channel card writes `rdw = 1` and no `rsw`, and
+the wrapper's squares default to zero, so the oracle prints `Warning:
+Drain conductance reset to 1.0e3 mho` and the fallback contact of 1000 S
+carries the current at both terminals. The p-channel card writes
+`rsw = 100` and `rdw = 10` with `prwb = -4e-4`, and the instances with
+`nrd = 2`, `nrs = 1` on either deck put the diffusion resistances in
+series with the external ones. The n-channel instance at `Vds = -0.5 V`
+holds reverse operation through the resistances within `1.3e-5`. A
+pinned oracle deck for the sky130 RF FETs, which also set `rgatemod = 3`,
+is still open.
 
 ### The body-resistance network of the sky130 cards (ngspice-47, 2026-12-17)
 
@@ -1762,6 +1812,18 @@ at 11.7 µA `#body` shows 25 Ω on a 10 µm device). Until they are, the
 pinned sky130 decks hold the observables where the body currents are small
 enough for the tolerance, and a comparison at a forward body bias beyond
 0.5 V or at a substrate current above a few microamperes is a known gap.
+
+The 16 V n-channel card shows where that gap begins. With `alpha0 =
+3.03e-5` and `beta0 = 75` its substrate current at `Vgs = 10 V` on the
+20 µm by 0.7 µm device is 0.17 µA at `Vds = 8 V`, 62 µA at 10 V, 1.4 mA
+at 12 V and 41 mA at 16 V, and the printed threshold falls from 0.7854 V
+to 0.7846 V, 0.7735 V and 0.3644 V: at 16 V the current forward-biases
+the intrinsic body, the threshold drops by more than half, and `gmbs`
+changes by two orders. At `Vgs = 5 V` the current is larger, 19 µA at
+8 V, and there `gmbs` is the first observable past the tolerance
+(`1.04e-3`, on a threshold shift of `1.9e-4`). The pinned deck therefore
+stops at 7 V on the 0.7 µm device, where the substrate current is 4 µA
+or below and the threshold agrees to `4e-5`.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 
