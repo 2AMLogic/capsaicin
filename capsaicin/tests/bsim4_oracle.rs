@@ -34,8 +34,10 @@
 //! the `mobility_body_factor` decks the body factor of the mobility at
 //! `mobmod = 1`, as the oracle computes it and not as (5.2.5) has it,
 //! the `diffusion_resistance` decks the diffusion resistance (`rsh` with
-//! `nrs` and `nrd`, at internal nodes), and `version_defaults.sp` the
-//! defaults that separate the 4.5 and 4.6 lines. The `pinned_*` decks
+//! `nrs` and `nrd`, at internal nodes), `version_defaults.sp` the
+//! defaults that separate the 4.5 and 4.6 lines, and the
+//! `swing_factor_limit` decks the limit the oracle applies to the swing
+//! factor below 0.5, with the charge of its depletion capacitance. The `pinned_*` decks
 //! hold the DC core to the pinned sky130 and gf180mcu cards: `nfet_01v8`
 //! and `pfet_01v8` at five corners and three temperatures, `nfet_06v0`
 //! at two corners and three temperatures, `nfet_03v3`, `pfet_03v3` and
