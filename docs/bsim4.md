@@ -333,12 +333,12 @@ with a 10 nV step beyond the roundoff of the current (the pole of
 `1 + prwg Vgsteff` and the source/drain swap at zero drain bias, held by
 `derivative_branches.sp`), with the 10 nV step; a stencil that still
 straddles a jump returns `Unsupported`. For a body conductance of a few
-pS on a drain current of several mA, even the 10 µV step can lose digits
-to subtraction. When its roundoff estimate exceeds one part in ten
-thousand of the slope, the body derivative tries 0.1, 1 and 4 mV in
-turn. It accepts a wider step only while its estimate agrees within the
-previous step’s roundoff. On `m20` in `nonsaturation_gate.sp` the oracle
-gives −4.9281 pS and the 10 µV step gives −4.9006 pS.
+pS or less on a drain current of several mA, the 10 µV step can lose
+digits to subtraction. When the estimated roundoff exceeds one part in
+ten thousand of the slope, the body derivative applies the chain rule to
+the current equations at the operating point. The four 1.58 V gate probes
+in `nonsaturation_gate.sp` check this case, including a body conductance
+of −7.679741863e-14 S on the `at_one` card.
 The core also refuses a negative
 `rdsw` and the degenerate card values measured below.
 The stress effect of chapter 13 is on when the instance gives `sa` and
@@ -921,8 +921,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `nonsaturation_gate_temperature.sp` varies channel length and width
   per finger to move the effective `a1` through zero. The decks compare
   nine operating-point quantities on 24 devices at 27 °C and eight at
-  125 °C. Their largest relative errors above the current and conductance
-  floors are `6.8e-5` and `1.9e-8` (rounded up), at a tolerance of `2e-4`.
+  125 °C. The 27 °C deck also compares body conductance on four devices
+  at 1.58 V gate bias. Both decks use a relative tolerance of `2e-4`.
   The saturation Early voltage (5.8.4) carries the same `λ` in its
   denominator, `2/λ - 1 + Rds vsat Coxe Weff Abulk`; the factor
   `1 - Vdsat/(2 Vbsat)` in its numerator takes no `λ`. With
