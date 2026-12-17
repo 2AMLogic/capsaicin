@@ -1,13 +1,14 @@
-* BSIM4.5.0 temperature coefficient of the subthreshold offset (12.1.3): `tvoff`, as the
-* oracle applies it. The manual adds `tvoff (T/Tnom - 1)` to `voff`; the oracle scales the
-* offset instead, `voff (1 + tvoff (T/Tnom - 1))`, a pure shift of the offset that the card
-* with the scaled `voff` reproduces at every gate bias; `docs/bsim4.md` records the probes.
-* At the nominal temperature nothing changes; below it and above it, linearly in `tvoff`.
-* In subthreshold, near threshold, at moderate inversion and in saturation, for a positive
-* offset and a large negative one, with the length term of `tvoff`, with `voffl`, with a
-* nondefault swing factor, on a p-channel card with mirrored biases, at another `tnom`, at
-* reverse body bias and at three lengths and two widths. The threshold does not move; the
-* gate overdrive, the current and all three conductances are held.
+* BSIM4.5.0 temperature coefficient of the subthreshold offset (12.1.3): `tvoff`, as
+* the oracle applies it. The manual adds `tvoff (T/Tnom - 1)` to `voff`; the oracle scales
+* the offset instead, `voff (1 + tvoff (T - Tnom))`, the difference from the card's `tnom`
+* in kelvin. The scaling is a pure shift of the offset that the card with the scaled `voff`
+* reproduces at every gate bias; `docs/bsim4.md` records the probes. At the nominal
+* temperature nothing changes; below it and above it, linearly in `tvoff`. In subthreshold,
+* near threshold, at moderate inversion and in saturation, for a positive offset and a
+* large negative one, with the length term of `tvoff`, with `voffl`, with a nondefault
+* swing factor, on a p-channel card with mirrored biases, at another `tnom`, at reverse
+* body bias and at three lengths and two widths. The threshold does not move; the gate
+* overdrive, the current and all three conductances are held.
 * The same instances at -40 C, 67 K below the nominal temperature.
 .model plain nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 voff=-0.08 tvoff=0
 .model scaled nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 voff=-0.08 tvoff=0.01
