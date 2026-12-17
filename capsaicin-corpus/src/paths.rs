@@ -140,15 +140,19 @@ mod tests {
             fs::canonicalize(here.join("../corpus/manifest.toml")).unwrap()
         );
 
-        // The nearest directory that has it is the one found, and a tree
-        // without one has none.
-        let scratch =
-            std::env::temp_dir().join(format!("capsaicin-corpus-paths-{}", std::process::id()));
+        // The temp directory may itself be inside a checkout. Its nearest
+        // manifest, if any, is visible until the fixture supplies a closer one.
+        let temp_dir = std::env::temp_dir();
+        let inherited_manifest = temp_dir
+            .ancestors()
+            .map(|dir| dir.join("corpus/manifest.toml"))
+            .find(|path| path.is_file());
+        let scratch = temp_dir.join(format!("capsaicin-corpus-paths-{}", std::process::id()));
         let outer = scratch.join("outer");
         let inner = outer.join("inner/deeper");
         fs::create_dir_all(outer.join("corpus")).unwrap();
         fs::create_dir_all(inner.join("corpus")).unwrap();
-        assert_eq!(manifest_upwards(&inner), None);
+        assert_eq!(manifest_upwards(&inner), inherited_manifest);
         fs::write(outer.join("corpus/manifest.toml"), "").unwrap();
         assert_eq!(
             manifest_upwards(&inner),
