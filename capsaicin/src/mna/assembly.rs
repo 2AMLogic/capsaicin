@@ -486,7 +486,7 @@ impl Assembly {
         let mut by_name: HashMap<&str, &Element> = HashMap::new();
         let mut node_index: HashMap<String, u32> = HashMap::new();
         let mut node_names: Vec<String> = Vec::new();
-        let mut branch_index: HashMap<&str, u32> = HashMap::new();
+        let mut branch_index: HashMap<String, u32> = HashMap::new();
         let mut branches: Vec<Branch> = Vec::new();
 
         for (index, element) in elements.iter().enumerate() {
@@ -503,7 +503,7 @@ impl Assembly {
             });
             if element.has_branch() {
                 let k = branches.len() as u32;
-                branch_index.insert(element.name(), k);
+                branch_index.insert(element.name().to_owned(), k);
                 branches.push(Branch {
                     name: element.name().to_owned(),
                     element: index,
@@ -626,9 +626,9 @@ impl Assembly {
 
         let mut assembly = Self {
             nodes: node_names,
-            node_index: HashMap::new(),
+            node_index,
             branches,
-            branch_index: HashMap::new(),
+            branch_index,
             pattern: Arc::clone(&pattern),
             resistors: Resistors::default(),
             capacitors: Capacitors::default(),
@@ -642,19 +642,6 @@ impl Assembly {
             cccss: Cccss::default(),
             nonlinear: NonlinearInstances::default(),
         };
-        assembly.node_index = assembly
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(k, name)| (name.clone(), k as u32))
-            .collect();
-        assembly.branch_index = assembly
-            .branches
-            .iter()
-            .enumerate()
-            .map(|(k, branch)| (branch.name.clone(), k as u32))
-            .collect();
-
         for (element, geometry) in elements.iter().zip(&geometries) {
             match (element, geometry) {
                 (Element::Resistor { ohms, .. }, Geometry::Admittance { p, m }) => {
