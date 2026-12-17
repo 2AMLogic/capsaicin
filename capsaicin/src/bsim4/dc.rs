@@ -16,11 +16,12 @@
 //! see it (`Params::scaled`). A card or instance that needs a feature the
 //! oracle decks do not yet cover gets [`Unsupported`], not a number.
 //!
-//! The conductances use central differences with the small-signal mobility
-//! conventions measured in `docs/bsim4.md`. The drain conductance
-//! differentiates the source-end velocity limit relative to the operating source.
+//! The conductances follow the small-signal conventions in `docs/bsim4.md`.
+//! Central differences handle ordinary slopes, and the chain rule resolves
+//! weak body slopes that would lose precision in the current subtraction.
 
 use super::params::{Instance, Params, Polarity, Release};
+use super::tangent::Tangent;
 
 /// Elementary charge, in coulomb (SI 2019).
 pub const Q: f64 = 1.602176634e-19;
@@ -129,10 +130,10 @@ struct Sized {
 }
 
 /// The quantities of the threshold model that the current needs too.
-struct Body {
-    vbs_eff: f64,
-    xdep: f64,
-    lt: f64,
+struct Body<const TRACK: bool> {
+    vbs_eff: Tangent<TRACK>,
+    xdep: Tangent<TRACK>,
+    lt: Tangent<TRACK>,
 }
 
 /// The smallest threshold stress factor `1 + wkvth0 / Wf^wlodvth` the
@@ -358,11 +359,6 @@ impl Dc {
             return Err(Unsupported(
                 "a negative minimum source/drain resistance (rdswmin)",
             ));
-        }
-        if p.a1 != 0.0 {
-            // The oracle departs from (5.6.2e) once A1 is nonzero
-            // (`docs/bsim4.md`, the A1/A2 probe).
-            return Err(Unsupported("the non-saturation coefficient a1"));
         }
         if p.a2 <= 0.0 {
             // Lambda of (5.6.2e) leaves (5.6.2) without a positive root.
@@ -696,8 +692,8 @@ impl Dc {
         let (vds, vgs, vbs) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
         let (vds, _, vbs) = forward_biases(vds, vgs, vbs);
         let sized = dc.size(inst)?;
-        let body = dc.body(&sized, vbs);
-        dc.vth_n(&sized, &body, vds).map(|(vth, _)| vth)
+        let body = dc.body::<false>(&sized, vbs);
+        dc.vth_n(&sized, &body, vds).map(|(vth, _)| vth.value)
     }
 
     /// The diffusion resistance of one terminal: `rsh` times its squares,
@@ -816,9 +812,10 @@ impl Dc {
             let variable = if nominal == 0.0 {
                 0.0
             } else {
-                let gate = smooth_positive(vgs - node - flat_band, 0.01);
+                let gate =
+                    smooth_positive(Tangent::<false>::from(vgs - node - flat_band), 0.01).value;
                 let t = 1.0 / (1.0 + p.prwg * gate) + p.prwb * (node - vbs);
-                nominal * smooth_positive(t, 0.1)
+                nominal * smooth_positive(Tangent::<false>::from(t), 0.1).value
             };
             // The oracle substitutes 1000 S when there is no diffusion
             // conductance. The contact is per device, independent of nf.
@@ -829,7 +826,7 @@ impl Dc {
             let (intrinsic_vds, intrinsic_vgs, intrinsic_vbs) =
                 (x[1] - x[0], vgs - x[0], vbs - x[0]);
             let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
-            let core = self.core_n(inst, d, g, b, None)?;
+            let core = self.core_n::<false>(inst, d, g, b, None)?;
             let (at_source, at_drain) = if intrinsic_vds < 0.0 {
                 (-core.id - core.isub, -core.id)
             } else {
@@ -885,7 +882,8 @@ impl Dc {
     /// The body bias seen by the model (2.5.8 to 2.5.10), the depletion
     /// width (2.4.5) and the characteristic length `lt` (2.4.4), for an
     /// n-channel device.
-    fn body(&self, s: &Sized, vbs: f64) -> Body {
+    fn body<const TRACK: bool>(&self, s: &Sized, vbs: f64) -> Body<TRACK> {
+        let vbs = Tangent::new(vbs, 1.0);
         let p = &self.params;
         let delta1 = 0.001;
         // `Vbc` is limited to -3..-30 V for a negative `k2`, and is -30 V
@@ -908,7 +906,11 @@ impl Dc {
         self.at_effective_body_bias(s, vbs_eff)
     }
 
-    fn at_effective_body_bias(&self, s: &Sized, vbs_eff: f64) -> Body {
+    fn at_effective_body_bias<const TRACK: bool>(
+        &self,
+        s: &Sized,
+        vbs_eff: Tangent<TRACK>,
+    ) -> Body<TRACK> {
         let p = &self.params;
         let ndep = p.ndep * 1.0e6;
         let xdep = (2.0 * ORACLE_EPS_SI * (s.phis - vbs_eff) / (ORACLE_CHARGE * ndep)).sqrt();
@@ -918,7 +920,12 @@ impl Dc {
 
     /// The threshold voltage and its drain slope for the equivalent n-channel
     /// device, (2.5.5) with the temperature term (12.1.1).
-    fn vth_n(&self, s: &Sized, b: &Body, vds: f64) -> Result<(f64, f64), Unsupported> {
+    fn vth_n<const TRACK: bool>(
+        &self,
+        s: &Sized,
+        b: &Body<TRACK>,
+        vds: f64,
+    ) -> Result<(Tangent<TRACK>, f64), Unsupported> {
         let p = &self.params;
         let k1ox = p.k1 * p.toxe / p.toxm();
         let k2ox = p.k2 * p.toxe / p.toxm();
@@ -941,33 +948,34 @@ impl Dc {
         let theta_scw = if p.dvt0w != 0.0 {
             0.5 * p.dvt0w / (cosh_bounded(p.dvt1w * s.weffp * s.leff / ltw) - 1.0)
         } else {
-            0.0
+            Tangent::from(0.0)
         };
         let theta_sce = if p.dvt0 > 0.0 {
             0.5 * p.dvt0 / (cosh_bounded(p.dvt1 * s.leff / lt) - 1.0)
         } else {
-            0.0
+            Tangent::from(0.0)
         };
         vth -= (theta_scw + theta_sce) * (s.vbi - s.phis);
         // (2.4.10), (2.4.11): DIBL.
         let eta = p.eta0 + p.etab * vbs_eff;
         // The oracle smooths small coefficients toward a positive floor,
         // including at zero and for negative coefficients.
-        let eta = if eta < 1.0e-4 {
+        let eta = if eta.value < 1.0e-4 {
             5.0e-5 + 2.5e-9 / (1.5e-4 - eta)
         } else {
             eta
         };
-        let theta_dibl = 0.5 / (cosh_bounded(p.dsub * s.leff / s.lt0) - 1.0);
+        let theta_dibl =
+            0.5 / (cosh_bounded(Tangent::<false>::from(p.dsub * s.leff / s.lt0)).value - 1.0);
         let drain_slope = -eta * theta_dibl;
         vth += drain_slope * vds;
         // (12.1): the temperature dependence.
         vth +=
             (p.kt1 + p.kt1l / s.leff + p.kt2 * vbs_eff) * (self.temp_k / (p.tnom + KELVIN) - 1.0);
-        if !vth.is_finite() {
+        if !vth.value.is_finite() {
             return Err(Unsupported("a non-finite threshold voltage"));
         }
-        Ok((vth, drain_slope))
+        Ok((vth, drain_slope.value))
     }
 
     /// The gate overdrive of (3.1.6a), `Vgs - Vth`, less the poly-gate
@@ -977,7 +985,12 @@ impl Dc {
     /// Vgs - Vfb - Φs` and `a = εox² / (2 q NGATE εsi Toxe²)`, for a
     /// positive `Vgvo`. The bandgap limit measured in `docs/bsim4.md`
     /// applies to this depletion before it is subtracted from the overdrive.
-    fn gate_overdrive(&self, s: &Sized, vgs: f64, vth: f64) -> f64 {
+    fn gate_overdrive<const TRACK: bool>(
+        &self,
+        s: &Sized,
+        vgs: f64,
+        vth: Tangent<TRACK>,
+    ) -> Tangent<TRACK> {
         let vgvo = vgs - s.vfb - s.phis;
         if self.params.ngate <= 1.0e18 || vgvo <= 0.0 {
             return vgs - vth;
@@ -1019,8 +1032,7 @@ impl Dc {
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
     /// The current model requires `mobmod` 0 or 1, `tempmod = 0`, `rdsmod`
-    /// 0 or 1,
-    /// `a1 = 0`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
+    /// 0 or 1, finite `a1`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
     /// positive `a2` and positive `pclm`. A nonzero `prt` is accepted only
     /// at the nominal temperature, where it changes nothing. A card of the
     /// 4.6 line is held to the oracle's 4.6.5 code with `ud = 0`,
@@ -1064,7 +1076,7 @@ impl Dc {
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
         let (d, g, b) = forward_biases(vds, vgs, vbs);
-        let core = self.core_n(inst, d, g, b, None)?;
+        let core = self.core_n::<false>(inst, d, g, b, None)?;
         let forward = frame_sign(vds) > 0.0;
         let sign = if forward { self.sign() } else { -self.sign() };
         // The conductances are taken in the applied terminal voltages, so
@@ -1078,10 +1090,11 @@ impl Dc {
         // as a slope. So the narrow step, which stays on the local branch, is
         // taken whenever the two disagree beyond what its roundoff allows.
         const WIDE_STEP: f64 = 1.0e-5;
+        let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
         let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
             let central = |h: f64| -> Result<f64, Unsupported> { Ok((f(h)? - f(-h)?) / (2.0 * h)) };
             let (wide, narrow) = (central(WIDE_STEP)?, central(1.0e-8)?);
-            let noise = 8.0 * f64::EPSILON * i0.abs() / 1.0e-8;
+            let noise = current_roundoff(i0) / 1.0e-8;
             if (wide - narrow).abs() <= 1.0e-3 * wide.abs() + noise {
                 return Ok(wide);
             }
@@ -1102,6 +1115,18 @@ impl Dc {
         let gmb = slope(i0, &|h| {
             self.signed_biased(inst, vds, vgs, vbs + polarity * h, Some(&core))
         })?;
+        let gmb = if current_roundoff(i0) / WIDE_STEP > 1.0e-4 * gmb.abs() {
+            // A sub-pS body response on mA currents can round away in the
+            // stencil. Differentiate the same local equations at the bias.
+            // The polarity of the current cancels that of the body voltage.
+            let body_slope = self.core_n::<true>(inst, d, g, b, Some(&core))?.body_slope;
+            if !body_slope.is_finite() {
+                return Err(Unsupported("a non-finite body conductance"));
+            }
+            frame_sign(vds) * body_slope
+        } else {
+            gmb
+        };
         let gds = match &core.source_limit {
             Some(limit) if d > WIDE_STEP => {
                 // The stencil keeps the same operating source. For the
@@ -1111,7 +1136,7 @@ impl Dc {
                 let ids = core.id_before_velocity_limit;
                 let ids_drain_slope = slope(ids, &|h| {
                     Ok(self
-                        .core_n(inst, d + h, g, b, Some(&core))?
+                        .core_n::<false>(inst, d + h, g, b, Some(&core))?
                         .id_before_velocity_limit)
                 })?;
                 let operating_gds = (core.id / ids).powi(7) * ids_drain_slope
@@ -1172,17 +1197,17 @@ impl Dc {
         op: Option<&Core>,
     ) -> Result<f64, Unsupported> {
         let (d, g, b) = forward_biases(vds, vgs, vbs);
-        Ok(self.sign() * frame_sign(vds) * self.core_n(inst, d, g, b, op)?.id)
+        Ok(self.sign() * frame_sign(vds) * self.core_n::<false>(inst, d, g, b, op)?.id)
     }
 
-    fn threshold_and_overdrive(
+    fn threshold_and_overdrive<const TRACK: bool>(
         &self,
         s: &Sized,
-        b: &Body,
+        b: &Body<TRACK>,
         vds: f64,
         vgs: f64,
         op: Option<&Core>,
-    ) -> Result<GateOverdrive, Unsupported> {
+    ) -> Result<GateOverdrive<TRACK>, Unsupported> {
         let p = &self.params;
         let (vth, vth_drain_slope) = self.vth_n(s, b, vds)?;
         let coxe = self.coxe();
@@ -1194,8 +1219,9 @@ impl Dc {
         let cdep = ORACLE_EPS_SI / b.xdep;
         // Below 0.5 the oracle limits the swing factor with the function
         // that limits the body factor of `lt` (`docs/bsim4.md`).
-        let (n, n_limited_slope) =
-            limited_below_half(1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe);
+        let raw_n = 1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe;
+        let (n, n_limited_slope) = limited_below_half(raw_n.value);
+        let n = raw_n.chain(n, || n_limited_slope);
         // The oracle scales the offset by `1 + tvoff (T - Tnom)`, the
         // temperature difference in kelvin, instead of adding the
         // coefficient (`docs/bsim4.md`).
@@ -1211,28 +1237,37 @@ impl Dc {
         let denominator_arg = -((1.0 - m_star) * overdrive - voff) / nvt;
         let denominator_term = n * coxe / s.cdep0 * bounded_exp(denominator_arg);
         let denominator = m_star + denominator_term;
-        let voltage = nvt * numerator / denominator;
+        let mut numerator_voltage = nvt * numerator;
+        if TRACK && numerator_arg.value > 34.0 {
+            // In strong inversion the factor n·Vt cancels exactly. Preserve
+            // that cancellation in the derivative even when n has body slope.
+            numerator_voltage.slope = m_star * overdrive.slope + numerator_roundoff * nvt.slope;
+        }
+        let voltage = numerator_voltage / denominator;
         let mut drain_slope = 0.0;
         if p.vtl != 0.0 && op.is_none() {
             // Differentiate at fixed gate and body bias. Poly depletion
             // then stays fixed, and Vds enters through Vth and the swing factor.
-            let n_drain_relative = p.cdscd * swing_factor / coxe * n_limited_slope / n;
-            let numerator_drain_slope = match numerator_arg {
+            let n_drain_relative = p.cdscd * swing_factor.value / coxe * n_limited_slope / n.value;
+            let numerator_drain_slope = match numerator_arg.value {
                 x if x > 34.0 => -m_star * vth_drain_slope,
-                x if x < -34.0 => nvt * n_drain_relative * numerator,
+                x if x < -34.0 => nvt.value * n_drain_relative * numerator.value,
                 x => {
-                    let arg_drain = -m_star * vth_drain_slope / nvt - x * n_drain_relative;
-                    nvt * (n_drain_relative * numerator + arg_drain / (1.0 + (-x).exp()))
+                    let arg_drain = -m_star * vth_drain_slope / nvt.value - x * n_drain_relative;
+                    nvt.value
+                        * (n_drain_relative * numerator.value + arg_drain / (1.0 + (-x).exp()))
                 }
             };
-            let denominator_exp_drain = if (-700.0..=34.0).contains(&denominator_arg) {
-                (1.0 - m_star) * vth_drain_slope / nvt - denominator_arg * n_drain_relative
+            let denominator_exp_drain = if (-700.0..=34.0).contains(&denominator_arg.value) {
+                (1.0 - m_star) * vth_drain_slope / nvt.value
+                    - denominator_arg.value * n_drain_relative
             } else {
                 0.0
             };
             let denominator_drain_slope =
-                denominator_term * (n_drain_relative + denominator_exp_drain);
-            drain_slope = (numerator_drain_slope - voltage * denominator_drain_slope) / denominator;
+                denominator_term.value * (n_drain_relative + denominator_exp_drain);
+            drain_slope = (numerator_drain_slope - voltage.value * denominator_drain_slope)
+                / denominator.value;
         }
         Ok(GateOverdrive {
             vth,
@@ -1245,7 +1280,7 @@ impl Dc {
     /// The DC core of the equivalent n-channel device in forward operation
     /// (`vds` at or above zero). `id` is the current into the drain, `isub`
     /// the substrate current of impact ionisation, both positive.
-    fn core_n(
+    fn core_n<const TRACK: bool>(
         &self,
         inst: &Instance,
         vds: f64,
@@ -1255,7 +1290,7 @@ impl Dc {
     ) -> Result<Core, Unsupported> {
         let p = &self.params;
         let s = self.size(inst)?;
-        let b = self.body(&s, vbs);
+        let b = self.body::<TRACK>(&s, vbs);
         let vt = self.vt();
         let ratio = self.temp_k / (p.tnom + KELVIN);
         // Low-field mobility including temperature (12.2.1) and the
@@ -1298,7 +1333,7 @@ impl Dc {
         // (1.3.2a): the width of one finger at this bias.
         let weff = s.weffp - 2.0 * (p.dwg * vgsteff + p.dwb * (phis_m_vbs.sqrt() - s.sqrt_phis));
         // The oracle keeps the width positive below 20 nm.
-        let weff = if weff < 2.0e-8 {
+        let weff = if weff.value < 2.0e-8 {
             2.0e-8 * (4.0e-8 - weff) / (6.0e-8 - 2.0 * weff)
         } else {
             weff
@@ -1314,7 +1349,7 @@ impl Dc {
             1.0 + f_doping * (p.a0 * r * (1.0 - p.ags * vgsteff * r * r) + p.b0 / (s.weffp + p.b1));
         // The oracle floors the factor smoothly near zero; `docs/bsim4.md`
         // records the probe. Without it `vdsat` diverges for a small factor.
-        let abulk = if abulk < 0.1 {
+        let abulk = if abulk.value < 0.1 {
             (0.2 - abulk) / (3.0 - 20.0 * abulk)
         } else {
             abulk
@@ -1331,7 +1366,7 @@ impl Dc {
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
         // In the small-signal model the numerator of the UD term retains
         // the operating-point threshold (see the body-bias probe in docs/bsim4.md).
-        let ud_vth = op.map_or(vth, |op| op.vth);
+        let ud_vth = op.map_or(vth.value, |op| op.vth);
         let ud_term = udt * (ud_vth * p.toxe / (vgsteff + 2.0 * vth)).powi(2);
         let degradation = if p.mobmod == 1 {
             (uat * field_arg + ubt * field_arg * field_arg) * (1.0 + uct * b.vbs_eff) + ud_term
@@ -1339,7 +1374,7 @@ impl Dc {
             (uat + uct * b.vbs_eff) * field_arg + ubt * field_arg * field_arg + ud_term
         };
         // The oracle limits the denominator below `1 + T = 0.2`.
-        let denominator = if degradation >= -0.8 {
+        let denominator = if degradation.value >= -0.8 {
             1.0 + degradation
         } else {
             (0.6 + degradation) / (7.0 + 10.0 * degradation)
@@ -1359,37 +1394,31 @@ impl Dc {
         // the current and puts `rsw` and `rdw` outside the device
         // (`external_resistance.sp`).
         let rds = if p.rdsmod == 1 {
-            0.0
+            Tangent::from(0.0)
         } else {
             let t = 1.0 / (1.0 + p.prwg * vgsteff) + p.prwb * (phis_m_vbs.sqrt() - s.sqrt_phis);
             let smoothed = 0.5 * (t + (t * t + 0.01).sqrt());
             let junction_width = (1.0e6 * s.weffcj).powf(p.wr);
             (if p.rdsw == 0.0 {
-                0.0
+                Tangent::from(0.0)
             } else {
                 p.rdsw / junction_width * smoothed
             }) + p.rdswmin / junction_width
         };
 
         // (5.6.2): Vdsat is the smaller root of a V² - linear V + constant.
-        // With lambda = A1 Vgsteff + A2 (5.6.2e) and A1 = 0, the oracle's
-        // coefficients carry Abulk on every term of `a` (`docs/bsim4.md`).
-        // Only paramchk = 1 applies the checked-card limits from the oracle.
-        let a2 = if p.paramchk == 1 {
-            p.a2.clamp(0.01, 1.0)
-        } else {
-            p.a2
-        };
+        // The oracle's coefficients carry Abulk on every term of `a`.
+        let lambda = nonsaturation_coefficient(p, vgsteff);
         let v2 = vgsteff + 2.0 * vt;
         let vbsat = v2 / abulk;
         let k = rds * weff * coxe * vsat;
-        let a = abulk * (abulk * k + 1.0 / a2 - 1.0);
-        let linear = v2 * (2.0 / a2 - 1.0) + abulk * esatl + 3.0 * abulk * v2 * k;
+        let a = abulk * (abulk * k + 1.0 / lambda - 1.0);
+        let linear = v2 * (2.0 / lambda - 1.0) + abulk * esatl + 3.0 * abulk * v2 * k;
         let constant = v2 * esatl + 2.0 * v2 * v2 * k;
         // Rationalize the smaller root so it tends to constant / linear as `a` vanishes.
         let discriminant = linear * linear - 4.0 * a * constant;
         let vdsat = 2.0 * constant / (linear + discriminant.sqrt());
-        if discriminant < 0.0 || !vdsat.is_finite() || vdsat <= 0.0 {
+        if discriminant.value < 0.0 || !vdsat.value.is_finite() || vdsat.value <= 0.0 {
             return Err(Unsupported("a saturation voltage without a positive root"));
         }
 
@@ -1415,26 +1444,27 @@ impl Dc {
         let pocket = 1.0 / (1.0 + p.fprout * s.leff.sqrt() / (vgsteff + 2.0 * vt));
         let cclm = pocket * pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
             / (p.pclm * litl);
-        // (5.8.4) for a1 = 0, with lambda = a2. The Early voltage at
-        // saturation includes the drop across the series resistance of one
-        // finger.
+        // (5.8.4): the Early voltage at saturation uses the same lambda
+        // and includes the drop across the series resistance of one finger.
         let rds_vsat_coxw = rds * vsat * coxe * weff;
         let vasat = (esatl + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
-            / (2.0 / a2 - 1.0 + rds_vsat_coxw * abulk);
-        if !vasat.is_finite() || vasat <= 0.0 {
+            / (2.0 / lambda - 1.0 + rds_vsat_coxw * abulk);
+        if !vasat.value.is_finite() || vasat.value <= 0.0 {
             return Err(Unsupported(
                 "a saturation Early voltage outside the positive finite range",
             ));
         }
 
         // (5.7.9), (5.7.10): DIBL output conductance.
-        let theta_rout = p.pdiblc1 * short_channel_factor(p.drout * s.leff / s.lt0) + p.pdiblc2;
+        let theta_rout = p.pdiblc1
+            * short_channel_factor(Tangent::<false>::from(p.drout * s.leff / s.lt0)).value
+            + p.pdiblc2;
         let vadibl = if theta_rout > 0.0 {
             v2 / (theta_rout * dibl_body_scale(p.pdiblcb * b.vbs_eff))
                 * (1.0 - abulk * vdsat / (abulk * vdsat + v2))
                 * pvag_term
         } else {
-            f64::INFINITY
+            Tangent::from(f64::INFINITY)
         };
 
         // (5.7.15): the Early voltage of DITS, the drain-induced threshold
@@ -1445,22 +1475,22 @@ impl Dc {
         let vadits = if p.pdits > 0.0 {
             pocket / p.pdits * (1.0 + (1.0 + p.pditsl * s.leff) * (p.pditsd * vds).exp())
         } else {
-            f64::INFINITY
+            Tangent::from(f64::INFINITY)
         };
 
         let over = vds - vdseff;
         // (5.7.14): 1/Vascbe = Pscbe2 · exp(-Pscbe1 · litl / (Vds - Vdseff)) / Leff.
         // The oracle flushes the exponential where its argument passes -34.
-        let scbe = if p.pscbe2 > 0.0 && over > 0.0 && p.pscbe1 * litl < 34.0 * over {
+        let scbe = if p.pscbe2 > 0.0 && over.value > 0.0 && p.pscbe1 * litl < 34.0 * over.value {
             let term = over * p.pscbe2 / s.leff * (-(p.pscbe1 * litl) / over).exp();
-            if !term.is_finite() {
+            if !term.value.is_finite() {
                 return Err(Unsupported(
                     "a non-finite SCBE output conductance (pscbe1, pscbe2)",
                 ));
             }
             term
         } else {
-            0.0
+            Tangent::from(0.0)
         };
 
         // (5.8.1): the channel current with logarithmic CLM, linear DIBL
@@ -1471,10 +1501,10 @@ impl Dc {
         let alpha = self.impact_ionisation_coefficient(s.leff);
         // The oracle gives no substrate current for a non-positive `alpha`
         // or `beta0`, including the omitted `beta0`.
-        let isub = if alpha > 0.0 && p.beta0 > 0.0 && over > 0.0 {
+        let isub = if alpha > 0.0 && p.beta0 > 0.0 && over.value > 0.0 {
             ids_before_scbe * alpha * over * (-p.beta0 / over).exp()
         } else {
-            0.0
+            Tangent::from(0.0)
         };
         let ids = ids_before_scbe * (1.0 + scbe);
 
@@ -1495,33 +1525,37 @@ impl Dc {
         } else {
             0.0
         };
-        let (id, source_limit) = if velocity > 0.0 && ids > 0.0 {
+        let (id, source_limit) = if velocity > 0.0 && ids.value > 0.0 {
             // The reported small-signal limit holds W*Coxeff fixed and uses
             // the derivative of Vgsteff with respect to effective body bias.
             let limit_overdrive = match op {
-                Some(op) if vbs != op.vbs => {
-                    let body = self.at_effective_body_bias(&s, op.vbs_eff + (vbs - op.vbs));
+                Some(op) if TRACK || vbs != op.vbs => {
+                    let body = self
+                        .at_effective_body_bias(&s, Tangent::new(op.vbs_eff + (vbs - op.vbs), 1.0));
                     self.threshold_and_overdrive(&s, &body, vds, vgs, Some(op))?
                         .voltage
                 }
                 _ => vgsteff,
             };
             let limit = velocity
-                * op.map_or(charge_width, |op| op.charge_width)
+                * op.map_or(charge_width.value, |op| op.charge_width)
                 * limit_overdrive
                 * inst.nf.max(1.0);
-            if !limit.is_finite() || limit <= 0.0 {
+            if !limit.value.is_finite() || limit.value <= 0.0 {
                 return Err(Unsupported(
                     "a non-positive or non-finite source-end current limit",
                 ));
             }
             // Use a ratio of at most one to keep the sixth power bounded.
-            let low = ids.min(limit);
-            let high = ids.max(limit);
+            let (low, high) = if ids.value <= limit.value {
+                (ids, limit)
+            } else {
+                (limit, ids)
+            };
             let id = low / (1.0 + (low / high).powi(6)).powf(1.0 / 6.0);
             let source_limit = SourceLimit {
-                current: limit,
-                drain_slope: limit * (overdrive.drain_slope / limit_overdrive),
+                current: limit.value,
+                drain_slope: limit.value * (overdrive.drain_slope / limit_overdrive.value),
             };
             (id, Some(source_limit))
         } else {
@@ -1530,21 +1564,22 @@ impl Dc {
 
         Ok(Core {
             vbs,
-            vbs_eff: b.vbs_eff,
-            charge_width,
+            vbs_eff: b.vbs_eff.value,
+            charge_width: charge_width.value,
             numerator_roundoff: overdrive.numerator_roundoff,
-            vth,
-            vgsteff,
-            abulk,
-            ueff,
-            vdsat,
-            vdseff,
-            id,
-            id_before_velocity_limit: ids,
+            vth: vth.value,
+            vgsteff: vgsteff.value,
+            abulk: abulk.value,
+            ueff: ueff.value,
+            vdsat: vdsat.value,
+            vdseff: vdseff.value,
+            id: id.value,
+            id_before_velocity_limit: ids.value,
+            body_slope: id.slope,
             source_limit,
-            isub,
+            isub: isub.value,
             leff: s.leff,
-            weff,
+            weff: weff.value,
         })
     }
 
@@ -1553,11 +1588,41 @@ impl Dc {
     }
 }
 
+/// Gate-dependent λ in (5.6.2) and (5.8.4). The two quadratics and their
+/// smoothing constant are measured on `nonsaturation_gate.sp` (docs/bsim4.md).
+fn nonsaturation_coefficient<const TRACK: bool>(
+    p: &Params,
+    vgsteff: Tangent<TRACK>,
+) -> Tangent<TRACK> {
+    const SMOOTHING: f64 = 1e-4;
+    let mut a2 = p.a2;
+    if p.paramchk == 1 {
+        if a2 > 1.0 {
+            // The upper check also clears a1. The lower check retains it.
+            return Tangent::from(1.0);
+        }
+        a2 = a2.clamp(0.01, 1.0);
+    }
+    if p.a1 == 0.0 || (p.a1 > 0.0 && a2 == 1.0) {
+        return Tangent::from(a2);
+    }
+    let shift = p.a1 * vgsteff;
+    let raw = a2 + shift;
+    if p.a1 < 0.0 {
+        // λ (λ - raw) = smoothing (a2 - λ), positive root.
+        return smooth_positive(raw - SMOOTHING, 2.0 * (SMOOTHING * a2).sqrt());
+    }
+    // (λ - raw) (λ - 1) = smoothing (λ - a2), smaller root.
+    // Rationalize the root to preserve a small λ near zero overdrive.
+    let root = (1.0 - raw + SMOOTHING).hypot(2.0 * (SMOOTHING * shift).sqrt());
+    (raw + SMOOTHING * a2) / (0.5 * (1.0 + raw + SMOOTHING + root))
+}
+
 /// Smooth the positive part of a value. The conjugate form retains the
 /// small positive limit without cancellation on the negative side.
-fn smooth_positive(value: f64, smoothing: f64) -> f64 {
-    let magnitude = value.hypot(smoothing);
-    if value < 0.0 {
+fn smooth_positive<const TRACK: bool>(value: Tangent<TRACK>, smoothing: f64) -> Tangent<TRACK> {
+    let magnitude = value.hypot(Tangent::from(smoothing));
+    if value.value < 0.0 {
         0.5 * smoothing * smoothing / (magnitude - value)
     } else {
         0.5 * (magnitude + value)
@@ -1587,8 +1652,8 @@ fn frame_sign(vds: f64) -> f64 {
 
 /// Smooth positive continuation of `1 + t` for the KETA and PVAG factors.
 /// The value and slope match at `t = -0.9` (see the probes in `docs/bsim4.md`).
-fn limited_one_plus(t: f64) -> f64 {
-    if t >= -0.9 {
+fn limited_one_plus<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
+    if t.value >= -0.9 {
         1.0 + t
     } else {
         (0.8 + t) / (17.0 + 20.0 * t)
@@ -1597,8 +1662,13 @@ fn limited_one_plus(t: f64) -> f64 {
 
 /// The length factor 1 / (2 (cosh(x) - 1)) with the oracle's exponential
 /// floor. The expm1 form resolves small arguments without cancellation.
-fn short_channel_factor(x: f64) -> f64 {
-    let exponent = -x.abs().min(34.0);
+fn short_channel_factor<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
+    let magnitude = x.value.abs();
+    let exponent = if magnitude <= 34.0 {
+        x.chain(-magnitude, || -x.value.signum())
+    } else {
+        Tangent::from(-34.0)
+    };
     let exp_neg = exponent.exp();
     let delta = exponent.exp_m1();
     exp_neg / (delta * delta + 2.0 * (-34.0_f64).exp() * exp_neg)
@@ -1619,15 +1689,17 @@ struct Core {
     vdseff: f64,
     id: f64,
     id_before_velocity_limit: f64,
+    /// The channel-current derivative in the forward body voltage, when tracked.
+    body_slope: f64,
     source_limit: Option<SourceLimit>,
     isub: f64,
     leff: f64,
     weff: f64,
 }
 
-struct GateOverdrive {
-    vth: f64,
-    voltage: f64,
+struct GateOverdrive<const TRACK: bool> {
+    vth: Tangent<TRACK>,
+    voltage: Tangent<TRACK>,
     drain_slope: f64,
     numerator_roundoff: f64,
 }
@@ -1640,27 +1712,30 @@ struct SourceLimit {
 /// The normalized gate-overdrive numerator and the rounding of the sum
 /// with 1. The stencil holds that rounding at the operating point for a
 /// smooth small-signal slope.
-fn overdrive_numerator(x: f64, roundoff_at_op: Option<f64>) -> (f64, f64) {
-    if x > 34.0 {
+fn overdrive_numerator<const TRACK: bool>(
+    x: Tangent<TRACK>,
+    roundoff_at_op: Option<f64>,
+) -> (Tangent<TRACK>, f64) {
+    if x.value > 34.0 {
         let roundoff = roundoff_at_op.unwrap_or(0.0);
         return (x + roundoff, roundoff);
     }
-    let exp = if x < -34.0 {
-        (-34.0_f64).exp()
+    let exp = if x.value < -34.0 {
+        Tangent::from((-34.0_f64).exp())
     } else {
         x.exp()
     };
     let smooth = exp.ln_1p();
-    let roundoff = roundoff_at_op.unwrap_or_else(|| (1.0 + exp).ln() - smooth);
+    let roundoff = roundoff_at_op.unwrap_or_else(|| (1.0 + exp.value).ln() - smooth.value);
     (smooth + roundoff, roundoff)
 }
 
 /// The gate-overdrive denominator exponential, which saturates above 34.
-fn bounded_exp(x: f64) -> f64 {
-    if x < -700.0 {
-        0.0
-    } else if x > 34.0 {
-        34.0_f64.exp()
+fn bounded_exp<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
+    if x.value < -700.0 {
+        Tangent::from(0.0)
+    } else if x.value > 34.0 {
+        Tangent::from(34.0_f64.exp())
     } else {
         x.exp()
     }
@@ -1668,8 +1743,9 @@ fn bounded_exp(x: f64) -> f64 {
 
 /// The body-bias factor `1 + T` of `lt` and `ltw`, limited as the manual
 /// limits it below `T = -0.5`.
-fn body_scale(t: f64) -> f64 {
-    limited_below_half(1.0 + t).0
+fn body_scale<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
+    let (value, slope) = limited_below_half(1.0 + t.value);
+    t.chain(value, || slope)
 }
 
 /// A factor limited below 0.5 as `(3x - 2) / (8x - 5)`: the value and its
@@ -1689,9 +1765,9 @@ fn limited_below_half(x: f64) -> (f64, f64) {
 
 /// The body factor `1 + t` of the DIBL output term, which the oracle floors
 /// smoothly below 0.1 rather than at the length helper's -0.5.
-fn dibl_body_scale(t: f64) -> f64 {
+fn dibl_body_scale<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
     let x = 1.0 + t;
-    if x >= 0.1 {
+    if x.value >= 0.1 {
         x
     } else {
         (0.2 - x) / (3.0 - 20.0 * x)
@@ -1699,9 +1775,9 @@ fn dibl_body_scale(t: f64) -> f64 {
 }
 
 /// `cosh(x)` that stays finite for the large arguments a long device gives.
-fn cosh_bounded(x: f64) -> f64 {
-    if x > 300.0 {
-        1.0e300
+fn cosh_bounded<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
+    if x.value > 300.0 {
+        Tangent::from(1.0e300)
     } else {
         x.cosh()
     }
@@ -2175,7 +2251,6 @@ mod tests {
                 0.0,
                 "non-positive channel-length modulation coefficient (pclm)",
             ),
-            ("a1", 0.1, "the non-saturation coefficient a1"),
             ("a2", 0.0, "a non-positive non-saturation coefficient (a2)"),
             ("a2", -0.5, "a non-positive non-saturation coefficient (a2)"),
             (
@@ -2324,7 +2399,10 @@ mod tests {
         let inst = wide(1e-6);
         let (vds, vgs, vbs) = (0.05, 0.8, -1.5);
         let mobmod_1 = mobility_card(1, 1e-10, 0.0, 0.0, -0.05);
-        let vbseff = mobmod_1.body(&mobmod_1.size(&inst).unwrap(), vbs).vbs_eff;
+        let vbseff = mobmod_1
+            .body::<false>(&mobmod_1.size(&inst).unwrap(), vbs)
+            .vbs_eff
+            .value;
         assert!(vbseff < -1.49 && vbseff > -1.5);
         let close = |a: f64, b: f64| {
             assert!(

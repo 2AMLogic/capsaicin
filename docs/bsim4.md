@@ -291,7 +291,7 @@ the increment implements; each line is held to the oracle by
 | Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
 | Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
 | Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0, and `mobmod` 1 as the oracle computes it (below) | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases. `mobility_body_factor.sp` and its 125 °C and −40 °C copies hold `mobmod = 1` on 29 and 16 instances at `2e-4` (largest error `4.1e-6`): the body factor at reverse, zero and forward body bias, with `ub`, with `ud`, at the denominator limit, in saturation, in reverse operation, on a short channel, on fingers, with `m = 3`, on `pmos` cards at mirrored biases, on the 4.6 line, on a checked card, with the internal and the external resistance, and with the temperature coefficients `ua1`, `ub1` and `uc1` |
-| The non-saturation coefficient (5.6.2): `a2` at `a1 = 0` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2` |
+| The non-saturation coefficient (5.6.2) for either sign of `a1` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2`. The two `nonsaturation_gate` decks hold both limits of the gate-dependent coefficient, including its size dependence at 125 °C. |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device, and `m8`, the control of the degenerate cards (below) with `xj = 1e-9` and `pclm = 0.5`; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.3.2, 5.4.5, 5.6.2): `rdsw`, `prwg`, `prwb`, `rdswmin`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s`; `resistance_body.sp` holds `prwb` at `2e-4` with and without `prwg`, at reverse and forward body bias, in the linear and the saturated region, with `wr`, on two fingers and on a `pmos` card, on `vdsat`, `id`, `gm`, `gds` and `gmbs`; `resistance_body_temperature.sp` repeats it at 125 °C; `resistance_minimum.sp` holds `rdswmin` at `2e-4` with and without `rdsw`, with `prwg`, with `prwb`, with `wr`, at three widths, on fingers, on a checked card and on `pmos` cards, on `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs`, and `resistance_minimum_temperature.sp` and `resistance_minimum_cold.sp` repeat it at 125 °C and −40 °C |
 | The external source/drain resistance, `rdsmod = 1`, with fixed contacts, `rsw`, `rdw`, `rswmin`, `rdwmin`, `prwg`, `prwb` and `wr` | 5.3 | yes, as the oracle forms it (below) | Three `external_resistance` decks hold 15 instances each at 27, 125 and −40 °C. They cover default, unequal and minimum resistances, two body biases, width scaling, negative `prwg`, low drain bias, four fingers, `m = 3` and both directions for both polarities. `external_resistance_limits.sp` covers the gate–drain smoothing at 3 and 3.5 V, the fixed contacts on a wide device and the gate flat-band offset. Each device has eight observables at `2e-4` relative. Impact ionisation on these cards is held by `m24` to `m30` of `diffusion_resistance.sp`, with the substrate current crossing the drain-side resistance. |
@@ -303,7 +303,7 @@ the increment implements; each line is held to the oracle by
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
 | The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes for a card with `ud = 0`, `epsrox = 3.9` and the stress effect off; a nonzero `ud`, another `epsrox` and the stress effect are refused, as the three differ between the oracle's two code paths (below) | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below) |
 | The temperature coefficient of the series resistance `prt` (5.3.1, 12): inert at `tnom` | 5.3, 12 | accepted only at `tnom`, where it changes nothing in the oracle; refused away from it, as its temperature law is not held | `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned card, which writes `prt = 454`, at its `tnom` of 25 °C |
-| Deferred current features: non-positive `pclm`, negative `rdsw`, `rdswmin` or `fprout`, `prt` away from `tnom`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), `mobmod` other than 0 or 1, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, a 4.6 release on an `rdsmod = 1` card, and the geometry terms of `ud`, `ud1` and `prt` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
+| Deferred current features: non-positive `pclm`, negative `rdsw`, `rdswmin` or `fprout`, `prt` away from `tnom`, non-positive `a2`, velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), `mobmod` other than 0 or 1, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, a 4.6 release on an `rdsmod = 1` card, and the geometry terms of `ud`, `ud1` and `prt` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
 | Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep` and `nsd` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
@@ -332,7 +332,14 @@ are taken with a 10 µV step and, where that disagrees
 with a 10 nV step beyond the roundoff of the current (the pole of
 `1 + prwg Vgsteff` and the source/drain swap at zero drain bias, held by
 `derivative_branches.sp`), with the 10 nV step; a stencil that still
-straddles a jump returns `Unsupported`. The core also refuses a negative
+straddles a jump returns `Unsupported`. For a body conductance of a few
+pS or less on a drain current of several mA, the 10 µV step can lose
+digits to subtraction. When the estimated roundoff exceeds one part in
+ten thousand of the slope, the body derivative applies the chain rule to
+the current equations at the operating point. The four 1.58 V gate probes
+in `nonsaturation_gate.sp` check this case, including a body conductance
+of −7.679741863e-14 S on the `at_one` card.
+The core also refuses a negative
 `rdsw` and the degenerate card values measured below.
 The stress effect of chapter 13 is on when the instance gives `sa` and
 `sb` (and `sd` with several fingers); it moves `vth0` by (13.1.6) with the
@@ -879,8 +886,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   on `gds` at the saturation transition, including 2.634873 µS at
   `Vds = Vgs = 1 V` and 54.18896 µS at `Vds = 2 V`, `Vgs = 2.4 V`,
   `Vbs = −1 V`.
-- **The non-saturation coefficient (5.6.2).** With `λ = a1 Vgsteff + a2`
-  (5.6.2e), `Vdsat` is the smaller root of `a V² - b V + c` with `a =
+- **The non-saturation coefficient (5.6.2).** Given the coefficient `λ`
+  of (5.6.2e), `Vdsat` is the smaller root of `a V² - b V + c` with `a =
   Abulk (Abulk K + 1/λ - 1)`, `b = Vgsteff' (2/λ - 1) + Abulk Esat Leff
   + 3 Abulk Vgsteff' K`, `c = Vgsteff' Esat Leff + 2 Vgsteff'² K`, `K =
   Rds Weff Coxe vsat` and `Vgsteff' = Vgsteff + 2 vt`. The page prints
@@ -892,20 +899,41 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   with `rdsw = 200` at `0.5`, `0.96`, `1` and `1.1`, to `1e-8` on
   `Vdsat`; `a2 = 0.96` lowers `Vdsat` from 0.501524 V to 0.483978 V on
   the 0.15 µm device of `nonsaturation_effect.sp`.
-  At a nonzero `a1` the oracle leaves (5.6.2e): at `a1 = 0.2`, `a2 = 1`
-  it prints the `a2 = 1` value, and at `a1 = 0.1`, `a2 = 0.9` (`λ = 1.02`)
-  `Vdsat` is 0.501313 V against 0.501524 V at `λ = 1`, where the form
-  gives 0.509072 V. Every card of both PDKs writes `a1 = 0` but five
-  sky130 cards, so a nonzero `a1` is refused.
-  The saturation Early voltage (5.8.4) carries `a2` only in its
+  At nonzero `a1` the oracle smooths the linear expression
+  `r = a2 + a1 Vgsteff` of (5.6.2e). To measure the coefficient,
+  `nonsaturation_gate.sp` sets `Abulk = 1`, `Rds = 0` and
+  `Esat Leff = 0.6 V` on its first two cards. Solving the saturation
+  equation above for `λ` gives `S (2U − S) / ((U − S)(Esat Leff + S))`,
+  where `S` is the printed saturation voltage and `U = Vgsteff + 2 vt`.
+  At `a2 = 0.5` and `Vgsteff = 0.499901 V`, the two cards give
+  `λ = 0.9929294` for `a1 = +1/V` and `0.0070706` for `a1 = −1/V`.
+  The points on either side of this knee give the same dimensionless
+  smoothing constant `δ = 1e-4` in two quadratics.
+
+  - For positive `a1`, `(λ − r)(λ − 1) = δ (λ − a2)`. The smaller root
+    tends to one as overdrive increases.
+  - For negative `a1`, `λ (λ − r) = δ (a2 − λ)`. The positive root tends
+    to zero and remains positive beyond the zero of the linear expression.
+
+  The deck also exercises the pair `a1 = 0.37848/V`, `a2 = 0.54362`
+  from the five pinned sky130 20 V n-channel cards on a synthetic device
+  with series resistance, CLM and impact ionisation. At 125 °C,
+  `nonsaturation_gate_temperature.sp` varies channel length and width
+  per finger to move the effective `a1` through zero. The decks compare
+  nine operating-point quantities on 24 devices at 27 °C and eight at
+  125 °C. The 27 °C deck also compares body conductance on four devices
+  at 1.58 V gate bias. Both decks use a relative tolerance of `2e-4`.
+  The saturation Early voltage (5.8.4) carries the same `λ` in its
   denominator, `2/λ - 1 + Rds vsat Coxe Weff Abulk`; the factor
   `1 - Vdsat/(2 Vbsat)` in its numerator takes no `λ`. With
   `pclm = 1.3` the form meets the oracle to `2e-4` on the current and the
   conductances at `a2` of `0.5`, `0.96` and `1.1`, with and without
   `rdsw = 200` (`a2_clm_limits.sp`); the `λ = 1` form missed `id` by 0.77 %
   at `a2 = 0.96`, and by 11 % at `a2 = 0.5`. The default selector
-  `paramchk = 1` clamps positive `a2` to the interval [0.01, 1]. On the resistive card in
-  `a2_clm_limits.sp`, `a2 = 1.1` and `0.005` produce saturation voltages
+  `paramchk = 1` clamps positive `a2` to the interval [0.01, 1].
+  Below 0.01 the check preserves `a1`. Above 1 it also sets `a1 = 0`.
+  At exactly 1 a negative `a1` still moves the coefficient. On the
+  resistive card in `a2_clm_limits.sp`, `a2 = 1.1` and `0.005` produce saturation voltages
   of 0.501524 V and 0.004743932 V. Selectors 0 and 2 use the card values,
   giving 0.543296 V and 0.002369309 V at the same bias. The core refuses a
   non-positive `a2` or a saturation Early voltage outside the positive

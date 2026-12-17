@@ -24,6 +24,7 @@
 
 pub mod dc;
 pub mod params;
+mod tangent;
 
 pub use dc::{Dc, OperatingPoint, Unsupported};
 pub use params::{Instance, Params, Polarity, Release};
