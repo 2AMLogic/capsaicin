@@ -38,6 +38,12 @@ pub const KELVIN: f64 = 273.15;
 /// from `Vdsat` at two temperatures (see `docs/bsim4.md`).
 pub const THERMAL_VOLTAGE_PER_KELVIN: f64 = 8.617087e-5;
 
+/// The elementary charge the oracle carries in the depletion capacitance
+/// of the swing factor (3.2.3): its value before SI 2019, measured from the
+/// subthreshold current near the swing-factor limit, where it is
+/// exponentially sensitive to `n` (`docs/bsim4.md`).
+const ORACLE_CHARGE: f64 = 1.6021918e-19;
+
 /// A feature of the card or the instance that the DC core is not yet held
 /// to the oracle for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1185,13 +1191,11 @@ impl Dc {
         let swing_length = b.lt * body_scale(p.dvt2 * b.vbs_eff);
         let swing_factor = short_channel_factor(p.dvt1 * s.leff / swing_length);
         let cdsc = (p.cdsc + p.cdscd * vds + p.cdscb * b.vbs_eff) * swing_factor;
-        let cdep = (EPS_SI * Q * ndep / (2.0 * phis_m_vbs)).sqrt();
-        let n = 1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe;
-        if n < 0.5 {
-            // The oracle limits the swing factor below this; the limit is
-            // not held to it yet.
-            return Err(Unsupported("a subthreshold swing factor below 0.5"));
-        }
+        let cdep = (EPS_SI * ORACLE_CHARGE * ndep / (2.0 * phis_m_vbs)).sqrt();
+        // Below 0.5 the oracle limits the swing factor with the function
+        // that limits the body factor of `lt` (`docs/bsim4.md`).
+        let (n, n_limited_slope) =
+            limited_below_half(1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe);
         // The oracle scales the offset by `1 + tvoff (T - Tnom)`, the
         // temperature difference in kelvin, instead of adding the
         // coefficient (`docs/bsim4.md`).
@@ -1213,7 +1217,7 @@ impl Dc {
         if p.vtl != 0.0 && op.is_none() {
             // Differentiate at fixed gate and body bias. Poly depletion
             // then stays fixed, and Vds enters through Vth and the swing factor.
-            let n_drain_relative = p.cdscd * swing_factor / coxe / n;
+            let n_drain_relative = p.cdscd * swing_factor / coxe * n_limited_slope / n;
             let numerator_drain_slope = match numerator_arg {
                 x if x > 34.0 => -m_star * vth_drain_slope,
                 x if x < -34.0 => nvt * n_drain_relative * numerator,
@@ -1666,10 +1670,21 @@ fn bounded_exp(x: f64) -> f64 {
 /// The body-bias factor `1 + T` of `lt` and `ltw`, limited as the manual
 /// limits it below `T = -0.5`.
 fn body_scale(t: f64) -> f64 {
-    if t >= -0.5 {
-        1.0 + t
+    limited_below_half(1.0 + t).0
+}
+
+/// A factor limited below 0.5 as `(3x - 2) / (8x - 5)`: the value and its
+/// derivative with respect to `x`. The limit is continuous with slope 1
+/// at 0.5 and approaches 3/8 from above as `x` decreases.
+fn limited_below_half(x: f64) -> (f64, f64) {
+    if x >= 0.5 {
+        (x, 1.0)
     } else {
-        (1.0 + 3.0 * t) / (3.0 + 8.0 * t)
+        let denominator = 8.0 * x - 5.0;
+        (
+            (3.0 * x - 2.0) / denominator,
+            1.0 / (denominator * denominator),
+        )
     }
 }
 
@@ -2840,16 +2855,44 @@ mod tests {
         assert_eq!(alone.vgsteff, evaluate(0.0, 0.0, 0.0, 0.0).vgsteff);
     }
 
-    /// The rows of the review of #177 whose oracle value is not held: each
-    /// is a refusal naming the feature, never a number.
+    /// The oracle limits a swing factor below 0.5 with the function that
+    /// limits the body factor of `lt`: it joins the identity with its slope
+    /// at 0.5, approaches 3/8, and shows in the subthreshold swing.
     #[test]
-    fn accepted_cards_with_unheld_oracle_values_are_refused() {
+    fn the_swing_factor_is_limited_below_half() {
+        for x in [-1.0e3, -2.0, -0.5, 0.0, 0.25, 0.499, 0.5, 0.501, 1.0, 3.0] {
+            let (value, slope) = limited_below_half(x);
+            if x.abs() <= 3.0 && x != 0.5 {
+                let step = 1.0e-6;
+                let numeric = (limited_below_half(x + step).0 - limited_below_half(x - step).0)
+                    / (2.0 * step);
+                assert!(
+                    ((numeric - slope) / slope).abs() < 1.0e-6,
+                    "x = {x}: slope {slope} against {numeric}"
+                );
+            }
+            assert!(
+                value >= 0.375 && (x >= 0.5 || value > x),
+                "x = {x}: {value}"
+            );
+        }
+        assert_eq!(limited_below_half(0.5), (0.5, 1.0));
+        assert!((limited_below_half(-1.0e9).0 - 0.375).abs() < 1.0e-9);
+
         let inst = wide(1e-6);
-        let mut swing = intrinsic_card();
-        swing.params.set("nfactor", -8.0);
-        assert_eq!(
-            swing.evaluate(&inst, 0.5, 0.15, 0.0),
-            Err(Unsupported("a subthreshold swing factor below 0.5"))
+        let mut limited = intrinsic_card();
+        limited.params.set("nfactor", -8.0);
+        let sized = limited.size(&inst).unwrap();
+        let ndep = limited.params.ndep * 1.0e6;
+        let cdep = (EPS_SI * ORACLE_CHARGE * ndep / (2.0 * sized.phis)).sqrt();
+        let n = limited_below_half(1.0 - 8.0 * cdep / limited.coxe()).0;
+        let current = |vgs: f64| limited.drain_current(&inst, 0.05, vgs, 0.0).unwrap();
+        let swing = 0.05 / (current(-0.1) / current(-0.15)).ln();
+        assert!(
+            ((swing / limited.vt() - n) / n).abs() < 2.0e-4,
+            "swing factor {} against {}",
+            swing / limited.vt(),
+            n
         );
     }
 
