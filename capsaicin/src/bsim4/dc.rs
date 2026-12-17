@@ -906,7 +906,6 @@ impl Dc {
         let ndep = p.ndep * 1.0e6;
         let coxe = self.coxe();
         let phis_m_vbs = s.phis - b.vbs_eff;
-        let ratio = self.temp_k / (p.tnom + KELVIN);
 
         // (3.2.3): the subthreshold swing factor.
         let swing_length = b.lt * body_scale(p.dvt2 * b.vbs_eff);
