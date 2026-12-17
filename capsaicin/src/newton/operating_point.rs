@@ -36,7 +36,7 @@ use std::fmt;
 
 use crate::mna::{Assembly, Matrix, GROUND, NO_SLOT};
 
-use super::block::{Block, Linearized};
+use super::block::{Block, Limiter, Linearized};
 use super::schedule::{GminSchedule, SourceSchedule};
 use super::solver::{DenseLu, LinearSolver, Singular};
 use super::tolerance::within;
@@ -501,23 +501,23 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         // terminal an earlier limiter reads would change that limiter's
         // voltage after it was limited, past the limit it declared. The
         // junctions listed one after the other on the same terminal are
-        // limited as one, so they do not count against each other.
+        // limited as one, so they do not count against each other. A group
+        // rewrites the terminal of its first limiter, so that one is
+        // checked, against the limiters listed before the group.
         let limiters = block.limiters();
-        let mut together_from = 0;
-        for (index, limiter) in limiters.iter().enumerate() {
-            if index > 0 && !limiter.limited_with(&limiters[index - 1]) {
-                together_from = index;
-            }
-            let rewritten = limiter.terminals().0;
-            for (earlier, other) in limiters[..together_from].iter().enumerate() {
+        let mut first = 0;
+        for together in limiters.chunk_by(Limiter::limited_with) {
+            let rewritten = together[0].terminals().0;
+            for (earlier, other) in limiters[..first].iter().enumerate() {
                 let (positive, negative) = other.terminals();
                 if rewritten == positive || rewritten == negative {
                     return Err(SetupError::LimiterOrder {
-                        limiter: index,
+                        limiter: first,
                         earlier,
                     });
                 }
             }
+            first += together.len();
         }
 
         let lanes = instances.len();
@@ -648,20 +648,15 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             let lanes = group.lanes;
             let mut limited = false;
             let limiters = group.block.limiters();
-            let mut index = 0;
-            while index < limiters.len() {
-                let (positive, _) = limiters[index].terminals();
-                // The junctions listed after this one that rewrite the same
-                // terminal are limited with it.
-                let together = 1 + limiters[index + 1..]
-                    .iter()
-                    .take_while(|later| limiters[index].limited_with(later))
-                    .count();
+            // The junctions listed one after the other that rewrite the
+            // same terminal are limited together.
+            for together in limiters.chunk_by(Limiter::limited_with) {
+                let (positive, _) = together[0].terminals();
                 for lane in 0..lanes {
                     let shared = group.present[positive * lanes + lane];
                     let mut lowest = shared;
                     let mut changed = false;
-                    for limiter in &limiters[index..index + together] {
+                    for limiter in together {
                         let (_, negative) = limiter.terminals();
                         let present = group.present[negative * lanes + lane];
                         let new = shared - present;
@@ -683,7 +678,6 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                         limited = true;
                     }
                 }
-                index += together;
             }
             converged &= !limited;
             if converged {
