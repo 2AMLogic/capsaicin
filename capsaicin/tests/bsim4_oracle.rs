@@ -500,6 +500,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "geometry_scaling_temperature.sp",
         "geometry_units.sp",
         "source_velocity.sp",
+        "pinned_gf180mcu_nfet_03v3.sp",
         "pinned_gf180mcu_nfet_06v0.sp",
         "pinned_gf180mcu_nfet_06v0_current.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
@@ -785,7 +786,7 @@ fn a_required_pdk_deck_fails_rather_than_skips() {
         "the comparison passed without a PDK:\n{text}"
     );
     assert!(
-        text.contains("pinned_gf180mcu_nfet_06v0.sp"),
+        text.contains("pinned_gf180mcu_nfet_03v3.sp"),
         "the failure does not name the deck that could not run:\n{text}"
     );
 }
