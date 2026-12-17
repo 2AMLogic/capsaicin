@@ -10,7 +10,11 @@
 * the substrate current of this card peaks (14 uA on the 5.05 um, ten-finger core at
 * `Vds = 4 V` and `Vgs = 2.25 V`, against 0.7 uA on the 3.01 um one at `Vgs = 4.5 V`): the
 * body-resistance network of the card, which the core does not model, takes `gmbs` past the
-* tolerance there, and at the biases chosen the current is 1.6 uA or below. The MOSFETs
+* tolerance there, and at the biases chosen the current is 1.6 uA or below. At 4 V the
+* limit depends on temperature: at `tt` and 27 C the 4 V instances still pass at `1e-3`
+* (largest, `gmbs` of the 5.05 um core at `Vgs = 2.25 V`, `6.7e-4`), while at `tt` and
+* -40 C the same instance is `1.1e-3` off; 3.5 V is the one drain bias that holds on the
+* grid at every temperature. The MOSFETs
 * inside the wrappers are `msky130_fd_pr__rf_nfet_g5v0d10v5_bM02`, `..._bM04W3p00`,
 * `..._bM04W5p00`, `..._bM04W7p00` and `..._bM10W3p00`, `..._bM10W5p00`,
 * `..._bM10W7p00`, in lower case on the observe line as the oracle prints them. The biases

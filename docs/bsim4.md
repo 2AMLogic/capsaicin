@@ -1748,8 +1748,11 @@ counterpart or at biases scaled to the device:
   5.05 µm; the others in three, to 7.09 µm), 18 instances. The cells
   write `m = 2`, `4` and `10` and diffusion squares of `17.33` to
   `40.44`. The card writes `rsw = rdw = 370` with `prwg = 0.048` and
-  `prwb = 0.05626`, and a body network of another shape, `rbps = rbpd =
-  rbpb`, `140 Ω` to `1000 Ω` per card, where the 1.8 V RF cards write
+  `prwb = 0.05626`, and a body network of another shape, `rbps`, `rbpd`
+  and `rbpb` of `140 Ω` to `1000 Ω` per card (at `tt`; `rbpb` is
+  multiplied by the corner parameter, 0.8 at `ff` and `sf` and 1.2 at `ss`
+  and `fs`, so it is 560 Ω or 840 Ω on X3's card, where `rbps = rbpd =
+  700 Ω`), where the 1.8 V RF cards write
   `0.001 Ω` and the standard cards `50 Ω`. The gate bias is 4.5 V, the
   reverse body bias −2 V and the forward body bias 0.5 V. The drain bias
   is 4 V at the high gate overdrive and 3.5 V at the mid and low one,
@@ -1760,6 +1763,10 @@ counterpart or at biases scaled to the device:
   body-resistance network then takes `gmbs` past the tolerance ("The
   body-resistance network of the sky130 cards" below), so the mid and low
   gate overdrives stop at 3.5 V, where the current is 1.6 µA or below. The
+  limit depends on temperature: at 27 °C the four instances at 4 V still
+  pass at `1e-3` (`gmbs` of X3 at `Vgs = 2.25 V` is the largest, `6.7e-4`),
+  while at −40 °C the same instance is `1.1e-3` off; 3.5 V is the common
+  drain bias of the grid at all temperatures. The
   nine quantities pass at `1e-3`, within `1.1e-4` (`gmbs` of the first
   cell's core at `Vds = 3.5 V` and `Vgs = 1.25 V`, on a substrate current
   of 1.2 µA); the six instances whose substrate current is below `2e-15 A`
@@ -1927,14 +1934,18 @@ stops at 7 V on the 0.7 µm device, where the substrate current is about 4 µA
 or below and the threshold agrees to `4e-5`.
 
 The 5 V RF n-channel card shows the same gap at a far smaller current. Its
-body resistances are of another shape, `rbps = rbpd = rbpb` of `140 Ω` to
-`1000 Ω` per card, against `0.001 Ω` and `200 Ω` to `1800 Ω` on the 1.8 V RF
-cards, and its impact ionisation is strong (`alpha0 = 1.447e-5`,
+body resistances are of another shape, `rbps`, `rbpd` and `rbpb` of
+`140 Ω` to `1000 Ω` per card at `tt` (`rbpb` is multiplied by the corner
+parameter, 0.8 at `ff` and `sf` and 1.2 at `ss` and `fs`: on X3's card
+`rbps = rbpd = 700 Ω` and `rbpb` is 560 Ω or 840 Ω at the four other
+corners, which an implementation has to keep), against `0.001 Ω` and
+`200 Ω` to `1800 Ω` on the 1.8 V RF cards, and its impact ionisation is strong (`alpha0 = 1.447e-5`,
 `beta0 = 36.96`). At `Vgs = 2.25 V` on the 5.05 µm, ten-finger core the
 substrate current is 1.59 µA at `Vds = 3.5 V`, 14.4 µA at 4 V, 34.6 µA at
 4.25 V and 74.6 µA at 4.5 V, and the threshold the core computes at the
 external body exceeds the oracle's by `16.0 Ω × isub` at all four, so that
-`vth` is `1.44e-3` off at 4.5 V and `gmbs` `6.7e-4` off at 4 V; on the
+`vth` is `1.44e-3` off at 4.5 V and, at 27 °C, `gmbs` `6.7e-4` off at 4 V
+(`1.1e-3` off at −40 °C, past the tolerance); on the
 3.01 µm, ten-finger core the factor is `24 Ω`. The pinned deck therefore
 keeps the substrate current at 1.6 µA or below, where the largest error
 is `1.1e-4`.
