@@ -11,9 +11,9 @@
 * 1 um`) lie in a refused bin, so `x10` gives its size.
 * The card's body-resistance network (`rbodymod = 1`) has the oracle report `vth`, `vgsteff`,
 * `Vdsat`, `Vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` at intrinsic bulk nodes, which the
-* substrate current moves off the external body (docs/bsim4.md). The 3.5 um device is taken at
-* `Vds = -2.25 V`, where its substrate current is small; at -4.5 V its `gmbs` leaves the
-* docs/models.md tolerance.
+* substrate current lifts off the external body by 25 Ohm times its value per device
+* (docs/bsim4.md, the substrate-resistance network), which the DC core models; the forward
+* body bias stops at 0.5 V, where the oracle's body junction begins to conduct.
 * The model-card reader (`capsaicin-modelcard`) selects the corner section and the bin and
 * evaluates the bin's expressions and geometry terms; the MOSFET inside the wrapper is
 * `msky130_fd_pr__pfet_g5v0d10v5`. Linear and saturation bias, reverse and forward body bias,
@@ -82,7 +82,7 @@ vd14 d14 0 -0.125
 vg14 g14 0 -4.5
 vb14 b14 0 0.0
 x15 d15 g15 0 b15 sky130_fd_pr__pfet_g5v0d10v5 w=3.5 l=0.5
-vd15 d15 0 -2.25
+vd15 d15 0 -4.5
 vg15 g15 0 -4.5
 vb15 b15 0 0.0
 x16 d16 g16 0 b16 sky130_fd_pr__pfet_g5v0d10v5 w=8 l=0.5 nf=2
