@@ -336,9 +336,6 @@ impl Dc {
                 "a negative DITS channel-length coefficient (pditsl)",
             ));
         }
-        if p.rsh != 0.0 && (inst.nrd != 0.0 || inst.nrs != 0.0) {
-            return Err(Unsupported("the diffusion sheet resistance rsh"));
-        }
         if p.rdsw < 0.0 {
             // The oracle sets a negative resistance to zero only on a checked
             // card; the unchecked card is not held to it.
@@ -679,9 +676,9 @@ impl Dc {
     /// The threshold voltage (2.5.5) of the instance at the terminal
     /// voltages `vds`, `vgs`, `vbs` (source at ground, each in volts as
     /// applied). The result is the magnitude, positive for either polarity,
-    /// as the oracle's `@m[vth]` reports it. With external source/drain
-    /// resistances, solving the internal biases also requires a supported
-    /// current model.
+    /// as the oracle's `@m[vth]` reports it. With external or diffusion
+    /// source/drain resistances, solving the internal biases also requires
+    /// a supported current model.
     pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
         let dc = self.for_instance(inst)?;
         let (vds, vgs, vbs) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
@@ -691,10 +688,31 @@ impl Dc {
         dc.vth_n(&sized, &body, vds).map(|(vth, _)| vth)
     }
 
+    /// The diffusion resistance of one terminal: `rsh` times its squares,
+    /// in ohms per device. The oracle has no resistance unless both are
+    /// positive; neither the fingers nor the width divide it.
+    fn diffusion_resistance(rsh: f64, squares: f64) -> f64 {
+        if rsh > 0.0 && squares > 0.0 {
+            rsh * squares
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether the oracle puts resistances between the terminals and the
+    /// intrinsic device, at internal nodes it solves for: the external
+    /// resistances of an `rdsmod = 1` card, or a diffusion resistance at
+    /// either terminal.
+    fn has_terminal_resistance(&self, inst: &Instance) -> bool {
+        self.params.rdsmod == 1
+            || Self::diffusion_resistance(self.params.rsh, inst.nrs) > 0.0
+            || Self::diffusion_resistance(self.params.rsh, inst.nrd) > 0.0
+    }
+
     /// The biases of the intrinsic device: the terminal voltages of the
     /// equivalent n-channel card referred to the external source, and with
-    /// `rdsmod = 1` the voltages at the internal ends of the external
-    /// source and drain resistances, which the oracle reports.
+    /// terminal resistances the voltages at their internal ends, which the
+    /// oracle reports.
     fn intrinsic_biases(
         &self,
         inst: &Instance,
@@ -704,7 +722,7 @@ impl Dc {
     ) -> Result<(f64, f64, f64), Unsupported> {
         let sign = self.sign();
         let (d, g, b) = (sign * vds, sign * vgs, sign * vbs);
-        if self.params.rdsmod != 1 {
+        if !self.has_terminal_resistance(inst) {
             return Ok((d, g, b));
         }
         let dc = self.for_current(inst)?;
@@ -712,12 +730,15 @@ impl Dc {
         Ok((drain - source, g - source, b - source))
     }
 
-    /// The voltages of the internal ends of the external source and drain
-    /// resistances of a `rdsmod = 1` card, relative to its external source,
-    /// at the terminal biases `vds`, `vgs`, `vbs` of the equivalent
-    /// n-channel device. The oracle forms each resistance from the gate and
-    /// body voltages relative to its own internal node, and adds a fixed
-    /// contact resistance in series (`docs/bsim4.md`).
+    /// The voltages at the internal ends of the source and drain
+    /// resistances, relative to the external source, at the terminal
+    /// biases `vds`, `vgs`, `vbs` of the equivalent n-channel device: the
+    /// diffusion resistances, in series with the external resistances of a
+    /// `rdsmod = 1` card. The oracle forms each external resistance from
+    /// the gate and body voltages relative to its own internal node, and
+    /// adds a fixed contact resistance where there is no diffusion one
+    /// (`docs/bsim4.md`). The channel current crosses both resistances,
+    /// and the impact-ionisation current the one at the operating drain.
     fn external_nodes(
         &self,
         inst: &Instance,
@@ -726,17 +747,17 @@ impl Dc {
         vbs: f64,
     ) -> Result<(f64, f64), Unsupported> {
         let p = &self.params;
-        let s = self.size(inst)?;
-        if p.beta0 > 0.0 && self.impact_ionisation_coefficient(s.leff) > 0.0 {
-            return Err(Unsupported("impact ionisation on an rdsmod 1 card"));
-        }
-        let width = (1.0e6 * s.weffcj).powf(p.wr) * inst.nf.max(1.0);
+        let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
         let flat_band = if p.ngate > 0.0 {
             THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN) * (p.ngate / p.nsd).ln()
         } else {
             0.0
         };
-        let resistance = |node: f64, nominal: f64, minimum: f64| {
+        let resistance = |node: f64, nominal: f64, minimum: f64, squares: f64| {
+            let diffusion = Self::diffusion_resistance(p.rsh, squares);
+            if p.rdsmod != 1 {
+                return diffusion;
+            }
             let variable = if nominal == 0.0 {
                 0.0
             } else {
@@ -746,7 +767,8 @@ impl Dc {
             };
             // The oracle substitutes 1000 S when there is no diffusion
             // conductance. The contact is per device, independent of nf.
-            1.0e-3 + (variable + minimum) / width
+            let contact = if diffusion > 0.0 { 0.0 } else { 1.0e-3 };
+            contact + (variable + minimum) / width + diffusion
         };
         let residual = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
             let (intrinsic_vds, intrinsic_vgs, intrinsic_vbs) =
@@ -754,9 +776,14 @@ impl Dc {
             let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
             let core = self.core_n(inst, d, g, b, None)?;
             let channel = frame_sign(intrinsic_vds) * core.id;
+            let (at_source, at_drain) = if frame_sign(intrinsic_vds) > 0.0 {
+                (channel, channel + core.isub)
+            } else {
+                (channel - core.isub, channel)
+            };
             Ok([
-                x[0] - resistance(x[0], p.rsw, p.rswmin) * channel,
-                x[1] - vds + resistance(x[1], p.rdw, p.rdwmin) * channel,
+                x[0] - resistance(x[0], p.rsw, p.rswmin, inst.nrs) * at_source,
+                x[1] - vds + resistance(x[1], p.rdw, p.rdwmin, inst.nrd) * at_drain,
             ])
         };
         let norm = |r: [f64; 2]| r[0].abs() + r[1].abs();
@@ -778,7 +805,7 @@ impl Dc {
             ];
             let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
             if !det.is_finite() || det == 0.0 {
-                return Err(Unsupported("a singular external source/drain resistance"));
+                return Err(Unsupported("a singular source/drain resistance"));
             }
             let newton = [
                 (j[1][1] * r[0] - j[0][1] * r[1]) / det,
@@ -797,7 +824,7 @@ impl Dc {
             x = trial;
         }
         Err(Unsupported(
-            "external source/drain resistances without a converged operating point",
+            "source/drain resistances without a converged operating point",
         ))
     }
 
@@ -951,10 +978,14 @@ impl Dc {
     /// adjustments. `docs/bsim4.md` lists the measured cards and their
     /// diagnostics.
     ///
-    /// With `rdsmod = 1` the oracle reports the internal quantities and
-    /// the conductances of the intrinsic device, between the external
-    /// source and drain resistances, and `id` as the current through them;
-    /// this evaluates that device at the voltages its resistances leave it.
+    /// With external resistances (`rdsmod = 1`) or diffusion resistances
+    /// (`rsh` with positive `nrs` or `nrd` squares, in ohms per device),
+    /// the oracle reports the internal quantities and the conductances of
+    /// the intrinsic device, behind the source and drain resistances, and
+    /// `id` as the current through them; this evaluates that device at the
+    /// voltages its resistances leave it. The channel current crosses both
+    /// resistances and the substrate current the one at the operating
+    /// drain.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -2067,7 +2098,6 @@ mod tests {
             ("rdsmod", 2.0, "rdsmod other than 0 or 1"),
             ("mobmod", 1.0, "mobmod other than 0"),
             ("lambda", 0.1, "velocity overshoot (lambda)"),
-            ("rsh", 10.0, "the diffusion sheet resistance rsh"),
             (
                 "rdswmin",
                 -100.0,
@@ -2147,11 +2177,11 @@ mod tests {
             );
         }
 
-        // rsh without diffusion squares adds nothing.
+        // rsh without positive diffusion squares adds nothing.
         let mut c = intrinsic_card();
         c.params.set("rsh", 10.0);
-        // The external resistances refuse a negative value, impact
-        // ionisation and a card of the 4.6 line, each before any solve.
+        // The external resistances refuse a negative value and a card of
+        // the 4.6 line, each before any solve.
         let mut external = intrinsic_card();
         external.params.set("rdsmod", 1.0);
         external.params.set("rswmin", 50.0);
@@ -2160,26 +2190,17 @@ mod tests {
             (external.params.rswmin, external.params.rdwmin),
             (50.0, 150.0)
         );
-        for (parameter, value, reason) in [
-            (
-                "rsw",
-                -100.0,
-                "a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)",
-            ),
-            ("alpha0", 1e-6, "impact ionisation on an rdsmod 1 card"),
-            ("alpha1", 7.0, "impact ionisation on an rdsmod 1 card"),
-        ] {
-            let mut dc = intrinsic_card();
-            dc.params.set("rdsmod", 1.0);
-            dc.params.set("beta0", 10.0);
-            dc.params.set(parameter, value);
-            assert_eq!(dc.evaluate(&inst, 1.0, 1.5, 0.0), Err(Unsupported(reason)));
-            assert_eq!(
-                dc.drain_current(&inst, 1.0, 1.5, 0.0),
-                Err(Unsupported(reason))
-            );
-            assert_eq!(dc.vth(&inst, 1.0, 1.5, 0.0), Err(Unsupported(reason)));
-        }
+        let reason =
+            Unsupported("a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)");
+        let mut negative = intrinsic_card();
+        negative.params.set("rdsmod", 1.0);
+        negative.params.set("rsw", -100.0);
+        assert_eq!(negative.evaluate(&inst, 1.0, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(
+            negative.drain_current(&inst, 1.0, 1.5, 0.0),
+            Err(reason.clone())
+        );
+        assert_eq!(negative.vth(&inst, 1.0, 1.5, 0.0), Err(reason));
         // The fixed contacts remain with zero rsw and rdw. The default
         // external resistances lower the current further, independently
         // of rdsw and rdswmin.
@@ -2203,15 +2224,217 @@ mod tests {
         none.params.set("beta0", 10.0);
         assert_eq!(none.evaluate(&inst, 3.0, 1.5, 0.0).unwrap().isub, 0.0);
         assert!(external.evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id < contact_only);
-        let bare = Instance {
-            nrd: 0.0,
-            nrs: 0.0,
-            ..inst.clone()
-        };
-        let a = c.evaluate(&bare, 1.0, 1.5, 0.0).unwrap().id;
+        let a = c.evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id;
         assert_eq!(
             a,
             intrinsic_card().evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id
+        );
+    }
+
+    /// ngspice-47 on `diffusion_resistance.sp`: the intrinsic card with
+    /// `rsh = 10`. The oracle solves a fixed resistance of `rsh` times the
+    /// squares at each terminal that has positive squares, per device, and
+    /// reports the intrinsic device behind it.
+    #[test]
+    fn the_diffusion_resistance_is_a_fixed_resistance_per_device() {
+        let inst = wide(1e-6);
+        let with = |nrs: f64, nrd: f64| Instance {
+            nrs,
+            nrd,
+            ..inst.clone()
+        };
+        let near = |what: &str, got: f64, oracle: f64| {
+            assert!(
+                (got - oracle).abs() / oracle.abs().max(1e-30) < 2e-6,
+                "{what}: {got:e} against the oracle's {oracle:e}"
+            );
+        };
+        let mut dc = intrinsic_card();
+        dc.params.set("rsh", 10.0);
+        // The control: a negative sheet resistance or squares add
+        // nothing, terminal by terminal.
+        let control = intrinsic_card().evaluate(&inst, 0.5, 1.5, 0.0).unwrap();
+        for (rsh, nrs, nrd) in [(10.0, -1.0, -1.0), (-10.0, 1.0, 1.0)] {
+            dc.params.set("rsh", rsh);
+            let bare = dc.evaluate(&with(nrs, nrd), 0.5, 1.5, 0.0).unwrap();
+            assert_eq!(bare, control, "rsh = {rsh}, nrs = {nrs}, nrd = {nrd}");
+        }
+        dc.params.set("rsh", 10.0);
+        assert_eq!(
+            dc.evaluate(&with(-1.0, 1.0), 0.5, 1.5, 0.0).unwrap(),
+            dc.evaluate(&with(0.0, 1.0), 0.5, 1.5, 0.0).unwrap()
+        );
+
+        // Both resistances. The source one raises the intrinsic body
+        // bias, so the threshold and the gate overdrive move with the
+        // current.
+        let op = dc.evaluate(&with(1.0, 1.0), 0.5, 1.5, 0.0).unwrap();
+        near("id", op.id, 1.421649459962245e-3);
+        near("vth", op.vth, 3.021453503780848e-1);
+        near("vgsteff", op.vgsteff, 1.183638152347086);
+        near("vdsat", op.vdsat, 1.098403597013051);
+        near("vdseff", op.vdseff, 4.642463294263679e-1);
+        near("gm", op.gm, 1.54659863082864e-3);
+        near("gds", op.gds, 2.181854816410581e-3);
+        near("gmbs", op.gmb, 2.031842408107985e-4);
+        near(
+            "vth",
+            dc.vth(&with(1.0, 1.0), 0.5, 1.5, 0.0).unwrap(),
+            3.021453503780848e-1,
+        );
+
+        // Each terminal alone, and the squares scaling their own resistance.
+        near(
+            "the source resistance alone",
+            dc.evaluate(&with(1.0, 0.0), 0.5, 1.5, 0.0).unwrap().id,
+            1.451151334483352e-3,
+        );
+        near(
+            "the drain resistance alone",
+            dc.evaluate(&with(0.0, 1.0), 0.5, 1.5, 0.0).unwrap().id,
+            1.476727007530426e-3,
+        );
+        near(
+            "unequal squares",
+            dc.evaluate(&with(3.0, 0.5), 0.5, 1.5, 0.0).unwrap().id,
+            1.337396285814434e-3,
+        );
+
+        // Fingers and multiplicity do not divide the resistance, and
+        // reverse operation swaps the operating source and drain.
+        let fingers = Instance {
+            nf: 4.0,
+            ..with(1.0, 1.0)
+        };
+        near(
+            "four fingers",
+            dc.evaluate(&fingers, 0.5, 1.5, 0.0).unwrap().id,
+            op.id,
+        );
+        let multiple = Instance {
+            m: 3.0,
+            ..with(1.0, 1.0)
+        };
+        near(
+            "m = 3",
+            dc.evaluate(&multiple, 0.5, 1.5, 0.0).unwrap().id,
+            3.0 * op.id,
+        );
+        // In reverse operation the current leaves the external drain.
+        near(
+            "reverse",
+            -dc.evaluate(&with(1.0, 1.0), -0.5, 1.0, -0.5).unwrap().id,
+            op.id,
+        );
+
+        // The substrate current crosses the resistance at the operating
+        // drain only: the 1 µm by 0.15 µm device at 3 V.
+        dc.params.set("alpha0", 1e-6);
+        dc.params.set("beta0", 10.0);
+        let short = Instance {
+            w: 1e-6,
+            l: 0.15e-6,
+            ..inst.clone()
+        };
+        let with = |nrs: f64, nrd: f64| Instance {
+            nrs,
+            nrd,
+            ..short.clone()
+        };
+        let forward = dc.evaluate(&with(1.0, 1.0), 3.0, 1.5, 0.0).unwrap();
+        near(
+            "id with impact ionisation",
+            forward.id,
+            1.493265638911961e-3,
+        );
+        near("isub", forward.isub, 7.478892329487636e-5);
+        let reverse = dc.evaluate(&with(1.0, 1.0), -3.0, -1.5, -3.0).unwrap();
+        near(
+            "reverse id with impact ionisation",
+            -reverse.id,
+            1.493265638911965e-3,
+        );
+        near("reverse isub", reverse.isub, 7.478892329487708e-5);
+        let drain_only = dc.evaluate(&with(0.0, 1.0), 3.0, 1.5, 0.0).unwrap();
+        near(
+            "the drain resistance alone with impact ionisation",
+            drain_only.id,
+            1.535136010028469e-3,
+        );
+        near("its isub", drain_only.isub, 7.672708300192322e-5);
+
+        // The same with the external resistances of an rdsmod 1 card.
+        let mut contact = dc.clone();
+        contact.params.set("rdsmod", 1.0);
+        contact.params.set("rsw", 0.0);
+        contact.params.set("rdw", 0.0);
+        contact.params.set("prwg", 0.0);
+        let alone = contact.evaluate(&with(0.0, 0.0), 3.0, 1.5, 0.0).unwrap();
+        near("the contacts alone, id", alone.id, 1.535133227438246e-3);
+        near("the contacts alone, isub", alone.isub, 8.121212889212825e-5);
+        let mut resistive = contact.clone();
+        resistive.params.set("rsw", 100.0);
+        resistive.params.set("rdw", 100.0);
+        let external_op = resistive.evaluate(&with(0.0, 0.0), 3.0, 1.5, 0.0).unwrap();
+        near(
+            "the external resistances, id",
+            external_op.id,
+            1.211320451533673e-3,
+        );
+        near(
+            "the external resistances, isub",
+            external_op.isub,
+            4.041919266466304e-5,
+        );
+        let both_op = resistive.evaluate(&with(1.0, 1.0), 3.0, 1.5, 0.0).unwrap();
+        near(
+            "external and diffusion, id",
+            both_op.id,
+            1.18760668949937e-3,
+        );
+        near(
+            "external and diffusion, isub",
+            both_op.isub,
+            3.81596781315906e-5,
+        );
+        let backwards = resistive
+            .evaluate(&with(0.0, 0.0), -3.0, -1.5, -3.0)
+            .unwrap();
+        near("reverse, id", -backwards.id, 1.211320453373905e-3);
+        near("reverse, isub", backwards.isub, 4.041919296677221e-5);
+        dc.params.set("alpha0", 0.0);
+        dc.params.set("beta0", 0.0);
+
+        // On an rdsmod 1 card the diffusion resistance replaces the fixed
+        // contact and adds to the external resistances; on an rdsmod 0
+        // card it adds to the internal one.
+        let both = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            ..inst.clone()
+        };
+        let mut external = dc.clone();
+        external.params.set("rdsmod", 1.0);
+        external.params.set("prwg", 0.0);
+        near(
+            "the default external resistances and the diffusion ones",
+            external.evaluate(&both, 0.5, 1.5, 0.0).unwrap().id,
+            1.344056727004215e-3,
+        );
+        external.params.set("rsw", 0.0);
+        external.params.set("rdw", 0.0);
+        near(
+            "no contact beside a diffusion resistance",
+            external.evaluate(&both, 0.5, 1.5, 0.0).unwrap().id,
+            op.id,
+        );
+        let mut internal = dc.clone();
+        internal.params.set("rdsw", 200.0);
+        internal.params.set("prwg", 0.0);
+        near(
+            "the internal and the diffusion resistances",
+            internal.evaluate(&both, 0.5, 1.5, 0.0).unwrap().id,
+            1.343887400187029e-3,
         );
     }
 

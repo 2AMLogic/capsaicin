@@ -808,6 +808,8 @@ pub struct Instance {
     pub sb: f64,
     pub sd: f64,
     /// `nrd`, `nrs`: numbers of squares of the drain and source diffusions.
+    /// The oracle gives an unwritten value no diffusion resistance, so the
+    /// default is zero rather than the manual's one square.
     pub nrd: f64,
     pub nrs: f64,
     /// `ad`, `as`: junction areas, in m².
@@ -834,8 +836,8 @@ impl Default for Instance {
             sa: 0.0,
             sb: 0.0,
             sd: 0.0,
-            nrd: 1.0,
-            nrs: 1.0,
+            nrd: 0.0,
+            nrs: 0.0,
             ad: 0.0,
             as_: 0.0,
             pd: 0.0,

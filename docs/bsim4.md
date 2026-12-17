@@ -239,7 +239,7 @@ above bound the implementation to.
 | `paramchk` | unwritten on every sky130 card, 1 on every gf180mcu card | 1 (the default) checks parameter values. | See the oracle notes; only the `a2` limits (0.01 to 1) are applied |
 | `binunit` | 2 on every sky130 card; 1 or 2 on gf180mcu | Binning unit selector, default 1. The geometry coefficients use micrometres at 1 and metres otherwise. | See the oracle notes |
 | `mtrlmod`, `cvchargemod` | unwritten everywhere | Added in 4.6.1: a new-material model and an alternative threshold definition for C-V; 0 keeps the earlier model. Both are listed by the oracle only at `version` 4.6.x. | Off (0) |
-| `rgeomod` | unwritten everywhere | An instance parameter: the source/drain diffusion resistance and contact type; 0 generates no diffusion resistance. Chapter 11. | Off (0) |
+| `rgeomod` | unwritten everywhere | An instance parameter: the source/drain diffusion resistance and contact type; 0 generates none from the geometry, and the `rsh` times the squares of a terminal still applies. Chapter 11. | Off (0) |
 | `wpemod` | unwritten everywhere | "Flag for WPE model (WPEMOD=1 to activate this model)", default 0. Chapter 14. | Off (0); see the oracle notes |
 
 So the implementation needs mobMod 0, capMod 2, rdsMod 0 and 1, rgateMod 0
@@ -294,7 +294,8 @@ the increment implements; each line is held to the oracle by
 | The non-saturation coefficient (5.6.2): `a2` at `a1 = 0` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2` |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device, and `m8`, the control of the degenerate cards (below) with `xj = 1e-9` and `pclm = 0.5`; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.3.2, 5.4.5, 5.6.2): `rdsw`, `prwg`, `prwb`, `rdswmin`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s`; `resistance_body.sp` holds `prwb` at `2e-4` with and without `prwg`, at reverse and forward body bias, in the linear and the saturated region, with `wr`, on two fingers and on a `pmos` card, on `vdsat`, `id`, `gm`, `gds` and `gmbs`; `resistance_body_temperature.sp` repeats it at 125 °C; `resistance_minimum.sp` holds `rdswmin` at `2e-4` with and without `rdsw`, with `prwg`, with `prwb`, with `wr`, at three widths, on fingers, on a checked card and on `pmos` cards, on `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs`, and `resistance_minimum_temperature.sp` and `resistance_minimum_cold.sp` repeat it at 125 °C and −40 °C |
-| The external source/drain resistance, `rdsmod = 1`, with fixed contacts, `rsw`, `rdw`, `rswmin`, `rdwmin`, `prwg`, `prwb` and `wr` | 5.3 | yes, as the oracle forms it (below) | Three `external_resistance` decks hold 15 instances each at 27, 125 and −40 °C. They cover default, unequal and minimum resistances, two body biases, width scaling, negative `prwg`, low drain bias, four fingers, `m = 3` and both directions for both polarities. `external_resistance_limits.sp` covers the gate–drain smoothing at 3 and 3.5 V, the fixed contacts on a wide device and the gate flat-band offset. Each device has eight observables at `2e-4` relative. |
+| The external source/drain resistance, `rdsmod = 1`, with fixed contacts, `rsw`, `rdw`, `rswmin`, `rdwmin`, `prwg`, `prwb` and `wr` | 5.3 | yes, as the oracle forms it (below) | Three `external_resistance` decks hold 15 instances each at 27, 125 and −40 °C. They cover default, unequal and minimum resistances, two body biases, width scaling, negative `prwg`, low drain bias, four fingers, `m = 3` and both directions for both polarities. `external_resistance_limits.sp` covers the gate–drain smoothing at 3 and 3.5 V, the fixed contacts on a wide device and the gate flat-band offset. Each device has eight observables at `2e-4` relative. Impact ionisation on these cards is held by `m24` to `m30` of `diffusion_resistance.sp`, with the substrate current crossing the drain-side resistance. |
+| The diffusion source/drain resistance: `rsh` with the squares `nrs` and `nrd`, with `rdsmod` 0 or 1 | 5.3, 11 | yes, as the oracle forms it (below) | `diffusion_resistance.sp` and its 125 °C and −40 °C copies hold 30 instances each at `2e-4` (largest error `2.5e-6`): the source and the drain resistance alone and together, unequal and fractional squares, four fingers, `m = 3`, a short and narrow device, reverse operation, a body bias, a low drain bias, impact ionisation forward, in reverse, with the drain resistance alone and on a `pmos` card, the external resistances of `rdsmod = 1` in series, the internal `rdsw` resistance, a 4.6 card, a negative sheet resistance and unwritten squares. `m24` to `m30` hold impact ionisation on the `rdsmod = 1` cards: at the fixed contacts alone, at the default and at a gate- and body-dependent external resistance, with the diffusion resistances in series, in reverse and on the 10 µm by 1 µm device. Each device has eight observables, and `isub` where it is active. `pinned_gf180mcu_nfet_03v3_squares.sp` and `pinned_sky130_nfet_01v8_tt_squares.sp` repeat the instances of the `nfet_03v3` and `nfet_01v8` decks with squares on the wrapper at `1e-3`, with the `docs/models.md` floors: the resistances move `id` by up to 11.5 % and 3.2 %, and the eight and nine quantities agree within `7.7e-6` and `2.6e-5`, the errors of the decks without squares. They need `CAPSAICIN_PDK_GF180MCU` and `CAPSAICIN_PDK_SKY130` and are skipped without them |
 | Channel-length modulation (5.7.5) with the pocket-implant factor (5.7.6), the DIBL output conductance (5.7.9) and SCBE (5.7.7): `pclm`, `fprout`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag`, `pscbe1`, `pscbe2` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases. `pocket_output_resistance.sp` holds `fprout` on 16 instances at `2e-4` (below), and `pocket_output_resistance_temperature.sp` and `pocket_output_resistance_cold.sp` repeat them at 125 °C and −40 °C. `output_conductance_scbe.sp` holds an active SCBE term from `1e-5` to `1e-2` on 27 instances at `2e-4`, and `output_conductance_scbe_temperature.sp` repeats them at 125 °C |
 | Drain-induced threshold shift by pocket implant (5.7.4, 5.7.15): `pdits`, `pditsd`, `pditsl`, with the pocket factor of (5.7.6) | 5.7.4, 5.7.15, 5.8.1 | yes, as the oracle forms it (below) | `dits_output_conductance.sp` holds the term at `2e-4` on 39 instances: `pdits` alone (`Vadits = 2 V`), a positive, a negative and a fast `pditsd` (the output conductance turns negative), `pditsl` at three lengths, `fprout`, the gate-dependent series resistance, `pvag`, DIBL, impact ionisation, SCBE, the geometry terms of `pdits` and `pditsd`, a checked card, the source-end velocity limit, reverse body bias, reverse operation, four fingers, a narrow width, parallel multiplicity and p-channel cards at mirrored biases; `dits_output_conductance_temperature.sp` and `dits_output_conductance_cold.sp` repeat them at 125 °C and −40 °C. The two fatal negative values are `aborted/pdits_negative.sp` and `aborted/pditsl_negative.sp` |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
@@ -302,7 +303,7 @@ the increment implements; each line is held to the oracle by
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
 | The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes for a card with `ud = 0`, `epsrox = 3.9` and the stress effect off; a nonzero `ud`, another `epsrox` and the stress effect are refused, as the three differ between the oracle's two code paths (below) | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below) |
 | The temperature coefficient of the series resistance `prt` (5.3.1, 12): inert at `tnom` | 5.3, 12 | accepted only at `tnom`, where it changes nothing in the oracle; refused away from it, as its temperature law is not held | `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned card, which writes `prt = 454`, at its `tnom` of 25 °C |
-| Deferred current features: non-positive `pclm`, a swing factor `n` below 0.5, negative `rdsw`, `rdswmin` or `fprout`, `prt` away from `tnom`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), `rsh` with diffusion squares, velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), nonzero `mobmod`, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, impact ionisation or a 4.6 release on an `rdsmod = 1` card, and the geometry terms of `ud`, `ud1` and `prt` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
+| Deferred current features: non-positive `pclm`, a swing factor `n` below 0.5, negative `rdsw`, `rdswmin` or `fprout`, `prt` away from `tnom`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), nonzero `mobmod`, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, a 4.6 release on an `rdsmod = 1` card, and the geometry terms of `ud`, `ud1` and `prt` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
 | Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep` and `nsd` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
@@ -683,6 +684,70 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   instances at `vsat = 8e4 m/s`, and `resistance_minimum_temperature.sp` and
   `resistance_minimum_cold.sp` repeat them at 125 °C and −40 °C; the
   largest relative error is `2.5e-5` (`gmbs`, at −40 °C).
+- **The diffusion resistance: `rsh` with `nrs` and `nrd` (ngspice-47,
+  2026-12-17).** The oracle does not add the squares to `Rds` of
+  (5.3.2). It puts a fixed resistance of `rsh · nrs` at the source and
+  `rsh · nrd` at the drain, in ohms per device, between the terminals and
+  an intrinsic device at internal nodes it solves for. A terminal has its
+  resistance only when the sheet resistance and its squares are both
+  positive: a negative value of either, or an unwritten `nrs` or `nrd`,
+  leaves none at that terminal, with no diagnostic on a checked or an
+  unchecked card. Neither the fingers, the width nor `m` divide it. The
+  oracle prints `vth`, `vgsteff`, `vdsat`, `vdseff`, `gm`, `gds` and
+  `gmbs` of the intrinsic device, and `@m[vds]`, `@m[vgs]` and
+  `@m[vbs]` at its nodes, so `Dc::evaluate`, `Dc::drain_current` and
+  `Dc::vth` solve the two nodes for the terminal biases, as for
+  `rdsmod = 1`, and evaluate the intrinsic device there. On the intrinsic
+  card with `rsh = 10` at `W = 10 µm`, `L = 1 µm`, `Vds = 0.5 V`,
+  `Vgs = 1.5 V`: with `nrs = nrd = 1` the source node sits at
+  `10 Ω · id = 14.2165 mV`, which lifts `vth` from `0.3 V` to
+  `0.302145 V` through the body effect and lowers `vgsteff` from `1.2 V`
+  to `1.183638 V`; `vdsat` follows from `1.111790 V` to `1.098404 V` and
+  `id` from `1.508605412e-3 A` to `1.421649460e-3 A`. With `nrd = 1`
+  alone `vdsat` does not move and `id` is `1.476727008e-3 A`; with
+  `nrs = 1` alone it is `1.451151334e-3 A`. Four fingers print the digits
+  of one, and `m = 3` three times the current at the same node voltages.
+  A `pmos` card prints the digits of the `nmos` card at mirrored biases,
+  and a 4.6 card those of the 4.5 card. The gf180mcu `nfet_03v3` card
+  writes `rsh = 7` and the sky130 `nfet_01v8` card `rsh = 1`; both
+  wrappers default the squares to zero and pass a given value to their
+  MOSFET, so the pinned decks reach the resistance only when the call
+  writes it (`pinned_gf180mcu_nfet_03v3_squares.sp`,
+  `pinned_sky130_nfet_01v8_tt_squares.sp`).
+- **The currents through the terminal resistances (ngspice-47,
+  2026-12-17).** The channel current crosses the source-side resistance:
+  the source node sits at `Rs · id` to thirteen digits. The substrate
+  current adds at the operating drain: at `alpha0 = 1e-6`, `beta0 = 10`
+  and `Vds = 3 V` the drain drop is `Rd (id + isub)` to fifteen, on the
+  10 µm by 1 µm device and on the 1 µm by 0.15 µm one. In reverse
+  operation the operating drain is the external source, and `isub`
+  crosses that side instead. The same holds for the external resistances
+  of an `rdsmod = 1` card, which lifts the refusal of impact ionisation
+  there. With the substrate current in the drain-side resistance, the
+  core meets the oracle within `2.1e-6` on every observable at the fixed
+  contacts alone, at the default external resistances of about 100 Ω on
+  the 1 µm by 0.15 µm device, with the diffusion resistances in series,
+  in reverse operation, on the 10 µm by 1 µm device and with a gate- and
+  body-dependent external resistance (`m24` to `m30`). With the channel
+  current alone in the resistance, `isub` at the default external
+  resistances is `4.107411e-5 A` against the oracle's `4.041919266e-5 A`,
+  `1.6 %` high, while `id` still agrees to `1e-6`.
+- **The diffusion and the external resistances together (ngspice-47,
+  2026-12-17).** With `rdsmod = 1` the diffusion resistance is in series
+  with the external resistance of its terminal and takes the place of
+  the fixed contact. With `rsw = rdw = 0` and `rsh = 10` the node drop is
+  `10 Ω · id` exactly, where `nrs = nrd = 0` give the 1 mΩ contact. With
+  the default `rsw = rdw = 100` at `W = 10 µm` the source resistance is
+  `20.0249 Ω`: the `10.0249 Ω` of the external resistance plus ten. With
+  `rswmin = 50` and `rdwmin = 150` the two are `25.0249 Ω` and
+  `35.0249 Ω`, and with `nrs = 2` and `nrd = 0.5` they are `30.0249 Ω`
+  and `15.0249 Ω`. With `rdsmod = 0` the diffusion resistance adds to
+  the internal `rdsw` resistance of the intrinsic device.
+  `diffusion_resistance.sp` and its 125 °C and −40 °C copies hold all of
+  this at `2e-4`; the largest relative error is `2.2e-6` (`gds` at
+  125 °C), the level of the intrinsic current itself.
+  `Instance::default` gives `nrs = nrd = 0`: the manual's one square
+  would put a resistance on every instance that does not write them.
 - **`Vdsat` with a series resistance (5.6.2).** For `a1 = 0` and
   `a2 = 1`, solve `A (V - Vb)(V - 2 Vb) + (v2 + Abulk Esat Leff)V
   - Esat Leff v2 = 0`, with `v2 = Vgsteff + 2 vt`, `Vb = v2 / Abulk`
@@ -1259,7 +1324,15 @@ largest relative errors above the floors are:
 | `tt`, −40 °C | 1.6e-5 | 3.4e-5 | 5.5e-7 | 1.1e-5 | 7.9e-6 | 2.9e-5 | 7.6e-6 | 4.0e-5 |
 | `tt`, 125 °C | 3.1e-6 | 1.9e-5 | 2.5e-7 | 1.5e-5 | 2.3e-6 | 1.4e-5 | 1.3e-5 | 1.6e-5 |
 
-Without `CAPSAICIN_PDK_SKY130`, as in CI, the test skips the seven decks by
+`pinned_sky130_nfet_01v8_tt_squares.sp` repeats the 22 instances at the
+`tt` corner and 27 °C with `nrs = nrd = 5` on the wrapper, whose defaults
+are zero. The card writes `rsh = 1`, so each terminal of most instances
+carries 5 Ω; `x14` and `x15` have `nrs = 10` with `nrd = 1` and the
+reverse, and `x10` keeps the wrapper defaults. The nine quantities agree
+within `2.6e-5` relative at `1e-3`, the error of the deck without squares;
+the resistances lower `id` by 3.2 % on `x11`, the 10 µm by 0.15 µm device.
+
+Without `CAPSAICIN_PDK_SKY130`, as in CI, the test skips the eight decks by
 name.
 
 Not held yet on this card: four fingers of a 1 µm device. The reader puts
@@ -1399,6 +1472,16 @@ fingers, at `m = 3`, and with the wrapper defaults (`W = 10 µm`,
 current and all three conductances agree below `3e-5` relative. The deck
 needs `CAPSAICIN_PDK_GF180MCU` and is skipped without it.
 
+`pinned_gf180mcu_nfet_03v3_squares.sp` repeats the 29 instances at the
+`typical` corner and 27 °C with `nrs = nrd = 1` on the wrapper, whose
+defaults are zero and which passes both to `m0`. The card writes
+`rsh = 7`, so each terminal carries 7 Ω; `x5`, `x14` and `x18` have
+`nrs = 2` with `nrd = 0`, `nrs = 3` with `nrd = 0.5`, and `nrs = 0` with
+`nrd = 2`, while `x25` keeps the wrapper defaults. The eight quantities
+agree within `7.7e-6` relative at `1e-3`; the resistances lower `id` by
+11.5 % on `x19`, the 100 µm-wide device, where 25 mA crosses 7 Ω. It is
+skipped without `CAPSAICIN_PDK_GF180MCU` as well.
+
 The same 29 instances pass at `1e-3` with no change to the DC core at the
 other four corners of the library and at −40 °C and 125 °C: the `_ss`, `_ff`,
 `_sf` and `_fs` copies of the deck hold them at 27 °C, and the `_cold` and
@@ -1469,10 +1552,12 @@ equation. The series resistance at each terminal is
 from `rsw` and `rswmin` at the source and `rdw` and `rdwmin` at the drain.
 `Weffcj` is the junction width in metres of one finger (1.3.9). The oracle
 uses a fallback contact conductance of 1000 S when the diffusion
-conductance is zero. With `rsw = rdw = rsh = 0` on the 300 µm device in
-`external_resistance_limits.sp`, the two 1 mΩ contacts drop the applied
-0.5 V to an intrinsic `@m3[vds]` of 0.499388878 V, and `@m3[id]` is
-0.305560975 A.
+conductance is zero. A diffusion resistance (`rsh` with positive squares,
+"The diffusion resistance" above) takes the place of `Rcontact` and adds
+to the rest of its terminal's resistance. With `rsw = rdw = rsh = 0` on
+the 300 µm device in `external_resistance_limits.sp`, the two 1 mΩ
+contacts drop the applied 0.5 V to an intrinsic `@m3[vds]` of
+0.499388878 V, and `@m3[id]` is 0.305560975 A.
 
 Write `Sε(x) = (x + sqrt(x² + ε²)) / 2`. At either internal node with
 voltage `V`, the oracle uses
@@ -1499,14 +1584,22 @@ relative discrepancy across the four decks is `1.6e-6`, on `gds` at
 3.5 V. To reproduce the comparison, run
 `CAPSAICIN_BSIM4_REPORT=1 cargo test -p capsaicin --test bsim4_oracle -- --nocapture`.
 
-With impact ionisation enabled, the oracle's `isub` on an
-`rdsmod = 1` card differs from the intrinsic device's. At `alpha0 = 1e-6`,
-`beta0 = 10`, `Vds = 3 V` and `Vgs = 1.5 V` on the 0.15 µm device it
-prints `4.125872e-5 A` where the intrinsic device gives `3.416354e-5 A`
-(`id` agrees to `1e-4`). The core refuses `rdsmod = 1` with positive
-`alpha0 + alpha1 Leff` and positive `beta0`. Pinned oracle decks for the
-sky130 RF FETs, which also set `rgatemod = 3`, and the 16 V pair are still
-open.
+Impact ionisation on these cards is held since the diffusion-resistance
+increment of #120: the substrate current crosses the drain-side resistance
+("The currents through the terminal resistances" above). At `alpha0 =
+1e-6`, `beta0 = 10`, `Vds = 3 V` and `Vgs = 1.5 V` on the 1 µm by 0.15 µm
+device with the default external resistances the oracle prints `isub =
+4.041919266e-5 A`; with the channel current alone in the resistance the
+core gave `4.107411e-5 A`, `1.6 %` high, and with the substrate current
+added it agrees within `2e-6`. The earlier probe that found `isub` `20 %
+off on such a card (`4.125872e-5 A` against `3.416354e-5 A`) does not
+reproduce on these cards. `m24` to `m30` of `diffusion_resistance.sp`
+hold it: at the fixed contacts alone, at the default external
+resistances, with the diffusion resistances too, in reverse operation,
+on the 10 µm by 1 µm device, and with a gate- and body-dependent external
+resistance; the largest relative error is `2.1e-6`, on `gds`. Pinned
+oracle decks for the sky130 RF FETs, which also set `rgatemod = 3`, and
+the 16 V pair are still open.
 
 ### The body-resistance network of the sky130 cards (ngspice-47, 2026-12-17)
 
