@@ -516,6 +516,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_01v8_fs.sp",
         "pinned_sky130_nfet_01v8_tt_cold.sp",
         "pinned_sky130_nfet_01v8_tt_hot.sp",
+        "pinned_sky130_nfet_g5v0d10v5.sp",
+        "pinned_sky130_pfet_01v8_lvt.sp",
         "pinned_sky130_pfet_01v8.sp",
         "pinned_sky130_pfet_01v8_ss.sp",
         "pinned_sky130_pfet_01v8_ff.sp",
