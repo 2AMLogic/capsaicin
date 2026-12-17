@@ -26,4 +26,4 @@ pub mod dc;
 pub mod params;
 
 pub use dc::{Dc, OperatingPoint, Unsupported};
-pub use params::{Instance, Params, Polarity};
+pub use params::{Instance, Params, Polarity, Release};

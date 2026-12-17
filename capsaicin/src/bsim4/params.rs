@@ -9,7 +9,9 @@
 //! default is the one Appendix A of the BSIM4.5.0 manual gives (BSIM Group,
 //! UC Berkeley, *BSIM4.5.0 MOSFET Model — User's Manual*, 2005; see row
 //! "BSIM4.5.0 manual" of `docs/sources.md`); a card that omits a parameter
-//! gets the default, as it does in the oracle.
+//! gets the default, as it does in the oracle. A card that declares the
+//! 4.6 line with `version` ([`Release`]) gets that line's default for `ud`
+//! and `vfb`, the two that differ.
 //!
 //! Parameters of the capacitance, gate-tunnelling, non-quasi-static, noise,
 //! well-proximity and 4.6 models are not here: no card of either PDK
@@ -33,6 +35,48 @@ pub enum Polarity {
     #[default]
     Nmos,
     Pmos,
+}
+
+/// The BSIM4 release a card declares with `version`. It selects the code
+/// the oracle runs and the defaults of the parameters the card omits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Release {
+    /// BSIM4.5.0, `version = 4.5`.
+    #[default]
+    Bsim45,
+    /// The 4.6 line, `version = 4.6` to `4.65`: the oracle runs its
+    /// BSIM4.6.5 code for every release of the line.
+    Bsim46,
+}
+
+impl Release {
+    /// The release a card's `version` selects; `None` for a value outside
+    /// the two lines (4.7, 4.8, or no `version` at all, which the oracle
+    /// runs as 4.8.3).
+    pub fn of(version: f64) -> Option<Self> {
+        match version {
+            4.5 => Some(Self::Bsim45),
+            v if (4.6..4.7).contains(&v) => Some(Self::Bsim46),
+            _ => None,
+        }
+    }
+
+    /// The default of an omitted `ud`: the manual's value differs between
+    /// the two lines (`docs/bsim4.md`, the 4.6 defaults).
+    pub fn ud(self) -> f64 {
+        match self {
+            Self::Bsim45 => 1.0e14,
+            Self::Bsim46 => 0.0,
+        }
+    }
+
+    /// The default of an omitted `vfb`.
+    pub fn vfb(self) -> f64 {
+        match self {
+            Self::Bsim45 => 0.0,
+            Self::Bsim46 => -1.0,
+        }
+    }
 }
 
 macro_rules! parameters {
@@ -68,13 +112,18 @@ macro_rules! parameters {
             /// `wint` and `dwj` to the effective `dwc`.
             pub dwc_given: bool,
             pub dwj_given: bool,
+            /// Whether the card wrote `ud`: an omitted value takes the
+            /// default of its [`Release`].
+            pub ud_given: bool,
+            /// The release the card declares with `version`.
+            pub release: Release,
             /// The `l`, `w` and `p` terms of the geometry scaling.
             pub geometry: Geometry,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, geometry: Geometry::default() }
+                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, release: Release::default(), geometry: Geometry::default() }
             }
         }
 
@@ -99,8 +148,26 @@ macro_rules! parameters {
             /// manual, in any case. Returns `false` for a name outside the
             /// DC core; the caller reports it.
             pub fn set(&mut self, name: &str, value: f64) -> bool {
+                if name.eq_ignore_ascii_case("version") {
+                    let Some(release) = Release::of(value) else {
+                        return false;
+                    };
+                    self.release = release;
+                    // An omitted `ud` or `vfb` takes the default of the
+                    // release the card declares.
+                    if !self.ud_given {
+                        self.ud = release.ud();
+                    }
+                    if !self.vfb_given {
+                        self.vfb = release.vfb();
+                    }
+                    return true;
+                }
                 if name.eq_ignore_ascii_case("vfb") {
                     self.vfb_given = true;
+                }
+                if name.eq_ignore_ascii_case("ud") {
+                    self.ud_given = true;
                 }
                 if name.eq_ignore_ascii_case("vth0") {
                     self.vth0_given = true;
@@ -824,5 +891,32 @@ mod tests {
         // The oracle gives both polarities the same `vsat` and `uc` (#179 review).
         assert_eq!((p.vsat, p.uc), (8.0e4, -4.65e-11));
         assert_eq!((n.vsat, n.uc), (8.0e4, -4.65e-11));
+    }
+
+    #[test]
+    fn the_release_selects_the_defaults_of_an_omitted_parameter() {
+        assert_eq!(Release::of(4.5), Some(Release::Bsim45));
+        for version in [4.6, 4.62, 4.65] {
+            assert_eq!(Release::of(version), Some(Release::Bsim46));
+        }
+        for version in [4.55, 4.7, 4.8, 4.0] {
+            assert_eq!(Release::of(version), None);
+        }
+        let mut omitted = Params::with_polarity(Polarity::Nmos);
+        assert!(omitted.set("version", 4.62) && !omitted.set("version", 4.8));
+        assert_eq!(
+            (omitted.ud, omitted.vfb, omitted.release),
+            (0.0, -1.0, Release::Bsim46)
+        );
+        // A written value is kept, whichever of it and `version` the card
+        // writes first.
+        let mut version_first = Params::with_polarity(Polarity::Nmos);
+        assert!(version_first.set("version", 4.6));
+        assert!(version_first.set("ud", 1.0e14) && version_first.set("vfb", 0.5));
+        let mut value_first = Params::with_polarity(Polarity::Nmos);
+        assert!(value_first.set("ud", 1.0e14) && value_first.set("vfb", 0.5));
+        assert!(value_first.set("version", 4.6));
+        assert_eq!(value_first, version_first);
+        assert_eq!((value_first.ud, value_first.vfb), (1.0e14, 0.5));
     }
 }
