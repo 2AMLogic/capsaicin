@@ -30,7 +30,9 @@
 //! `resistance_minimum` decks its minimum (`rdswmin`), and
 //! the `pinned_*` decks hold the DC core to the pinned sky130 and gf180mcu
 //! cards: `nfet_01v8` and `pfet_01v8` at five corners and three
-//! temperatures, `nfet_06v0` at two corners and three temperatures.
+//! temperatures, `nfet_06v0` at two corners and three temperatures,
+//! `nfet_03v3` and `pfet_03v3` at five corners and three temperatures,
+//! and `nfet_g5v0d10v5` and `pfet_g5v0d10v5` at the `tt` corner.
 //!
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
@@ -501,6 +503,19 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "geometry_units.sp",
         "source_velocity.sp",
         "pinned_gf180mcu_nfet_03v3.sp",
+        "pinned_gf180mcu_nfet_03v3_ss.sp",
+        "pinned_gf180mcu_nfet_03v3_ff.sp",
+        "pinned_gf180mcu_nfet_03v3_sf.sp",
+        "pinned_gf180mcu_nfet_03v3_fs.sp",
+        "pinned_gf180mcu_nfet_03v3_cold.sp",
+        "pinned_gf180mcu_nfet_03v3_hot.sp",
+        "pinned_gf180mcu_pfet_03v3.sp",
+        "pinned_gf180mcu_pfet_03v3_ss.sp",
+        "pinned_gf180mcu_pfet_03v3_ff.sp",
+        "pinned_gf180mcu_pfet_03v3_sf.sp",
+        "pinned_gf180mcu_pfet_03v3_fs.sp",
+        "pinned_gf180mcu_pfet_03v3_cold.sp",
+        "pinned_gf180mcu_pfet_03v3_hot.sp",
         "pinned_gf180mcu_nfet_06v0.sp",
         "pinned_gf180mcu_nfet_06v0_current.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
@@ -517,6 +532,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_01v8_tt_cold.sp",
         "pinned_sky130_nfet_01v8_tt_hot.sp",
         "pinned_sky130_nfet_g5v0d10v5.sp",
+        "pinned_sky130_pfet_g5v0d10v5.sp",
         "pinned_sky130_pfet_01v8_lvt.sp",
         "pinned_sky130_pfet_01v8.sp",
         "pinned_sky130_pfet_01v8_ss.sp",
