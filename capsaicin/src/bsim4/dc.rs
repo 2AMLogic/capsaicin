@@ -17,7 +17,8 @@
 //! oracle decks do not yet cover gets [`Unsupported`], not a number.
 //!
 //! The conductances use central differences with the small-signal mobility
-//! and source-end velocity conventions measured in `docs/bsim4.md`.
+//! conventions measured in `docs/bsim4.md`. The forward drain conductance
+//! differentiates the source-end velocity limit separately.
 
 use super::params::{Instance, Params, Polarity};
 
@@ -664,7 +665,7 @@ impl Dc {
         let (vds, _, vbs) = dc.equivalent_biases(vds, vgs, vbs);
         let sized = dc.size(inst)?;
         let body = dc.body(&sized, vbs);
-        dc.vth_n(&sized, &body, vds)
+        dc.vth_n(&sized, &body, vds).map(|(vth, _)| vth)
     }
 
     /// The body bias seen by the model (2.5.8 to 2.5.10), the depletion
@@ -702,9 +703,9 @@ impl Dc {
         Body { vbs_eff, xdep, lt }
     }
 
-    /// The threshold voltage of the equivalent n-channel device, (2.5.5)
-    /// with the temperature term (12.1.1).
-    fn vth_n(&self, s: &Sized, b: &Body, vds: f64) -> Result<f64, Unsupported> {
+    /// The threshold voltage and its drain slope for the equivalent n-channel
+    /// device, (2.5.5) with the temperature term (12.1.1).
+    fn vth_n(&self, s: &Sized, b: &Body, vds: f64) -> Result<(f64, f64), Unsupported> {
         let p = &self.params;
         let k1ox = p.k1 * p.toxe / p.toxm();
         let k2ox = p.k2 * p.toxe / p.toxm();
@@ -745,14 +746,15 @@ impl Dc {
             eta
         };
         let theta_dibl = 0.5 / (cosh_bounded(p.dsub * s.leff / s.lt0) - 1.0);
-        vth -= eta * theta_dibl * vds;
+        let drain_slope = -eta * theta_dibl;
+        vth += drain_slope * vds;
         // (12.1): the temperature dependence.
         vth +=
             (p.kt1 + p.kt1l / s.leff + p.kt2 * vbs_eff) * (self.temp_k / (p.tnom + KELVIN) - 1.0);
         if !vth.is_finite() {
             return Err(Unsupported("a non-finite threshold voltage"));
         }
-        Ok(vth)
+        Ok((vth, drain_slope))
     }
 
     /// The gate overdrive of (3.1.6a), `Vgs - Vth`, less the poly-gate
@@ -831,10 +833,10 @@ impl Dc {
         // swap sits at zero drain bias: a wide stencil there reports a jump
         // as a slope. So the narrow step, which stays on the local branch, is
         // taken whenever the two disagree beyond what its roundoff allows.
-        let i0 = sign * core.id;
-        let slope = |f: &dyn Fn(f64) -> Result<f64, Unsupported>| -> Result<f64, Unsupported> {
+        const WIDE_STEP: f64 = 1.0e-5;
+        let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
             let central = |h: f64| -> Result<f64, Unsupported> { Ok((f(h)? - f(-h)?) / (2.0 * h)) };
-            let (wide, narrow) = (central(1.0e-5)?, central(1.0e-8)?);
+            let (wide, narrow) = (central(WIDE_STEP)?, central(1.0e-8)?);
             let noise = 8.0 * f64::EPSILON * i0.abs() / 1.0e-8;
             if (wide - narrow).abs() <= 1.0e-3 * wide.abs() + noise {
                 return Ok(wide);
@@ -849,19 +851,42 @@ impl Dc {
             }
             Ok(narrow)
         };
-        let gm = slope(&|h| dc.signed_current(inst, vds, vgs + h, vbs, Some(&core)))?;
-        let gds = slope(&|h| dc.signed_current(inst, vds + h, vgs, vbs, Some(&core)))?;
-        let gmb = slope(&|h| dc.signed_current(inst, vds, vgs, vbs + h, Some(&core)))?;
+        let i0 = sign * core.id;
+        let gm = slope(i0, &|h| {
+            dc.signed_current(inst, vds, vgs + h, vbs, Some(&core))
+        })?;
+        let gds = match &core.source_limit {
+            Some(limit) if d > WIDE_STEP && sign == dc.sign() => {
+                // The drain stencil stays in forward operation. For the
+                // limiter Iout = (I^-6 + J^-6)^(-1/6), the partial slopes
+                // are (Iout/I)^7 and (Iout/J)^7. This resolves the drain
+                // response when nearby limited currents round together.
+                let ids = core.id_before_velocity_limit;
+                let ids_drain_slope = slope(ids, &|h| {
+                    Ok(dc
+                        .core_n(inst, d + h, g, b, Some(&core))?
+                        .id_before_velocity_limit)
+                })?;
+                (core.id / ids).powi(7) * ids_drain_slope
+                    + (core.id / limit.current).powi(7) * limit.drain_slope
+            }
+            _ => slope(i0, &|h| {
+                dc.signed_current(inst, vds + h, vgs, vbs, Some(&core))
+            })?,
+        };
+        let gmb = slope(i0, &|h| {
+            dc.signed_current(inst, vds, vgs, vbs + h, Some(&core))
+        })?;
         Ok(OperatingPoint {
             vth: core.vth,
             vgsteff: core.vgsteff,
             vdsat: core.vdsat,
             vdseff: core.vdseff,
-            id: sign * core.id,
+            id: inst.m * i0,
             isub: core.isub,
-            gm,
-            gds,
-            gmb,
+            gm: inst.m * gm,
+            gds: inst.m * gds,
+            gmb: inst.m * gmb,
             abulk: core.abulk,
             ueff: core.ueff,
             leff: core.leff,
@@ -879,7 +904,7 @@ impl Dc {
         vbs: f64,
     ) -> Result<f64, Unsupported> {
         let dc = self.for_current(inst)?;
-        dc.signed_current(inst, vds, vgs, vbs, None)
+        Ok(inst.m * dc.signed_current(inst, vds, vgs, vbs, None)?)
     }
 
     fn signed_current(
@@ -900,17 +925,18 @@ impl Dc {
         b: &Body,
         vds: f64,
         vgs: f64,
-    ) -> Result<(f64, f64), Unsupported> {
+        op: Option<&Core>,
+    ) -> Result<GateOverdrive, Unsupported> {
         let p = &self.params;
-        let vth = self.vth_n(s, b, vds)?;
+        let (vth, vth_drain_slope) = self.vth_n(s, b, vds)?;
         let ndep = p.ndep * 1.0e6;
         let coxe = self.coxe();
         let phis_m_vbs = s.phis - b.vbs_eff;
 
         // (3.2.3): the subthreshold swing factor.
         let swing_length = b.lt * body_scale(p.dvt2 * b.vbs_eff);
-        let cdsc = (p.cdsc + p.cdscd * vds + p.cdscb * b.vbs_eff)
-            * short_channel_factor(p.dvt1 * s.leff / swing_length);
+        let swing_factor = short_channel_factor(p.dvt1 * s.leff / swing_length);
+        let cdsc = (p.cdsc + p.cdscd * vds + p.cdscb * b.vbs_eff) * swing_factor;
         let cdep = (EPS_SI * Q * ndep / (2.0 * phis_m_vbs)).sqrt();
         let n = 1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe;
         if n < 0.5 {
@@ -927,12 +953,42 @@ impl Dc {
         let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
         let nvt = n * self.vt();
         let overdrive = self.gate_overdrive(s, vgs, vth);
-        let t1 = nvt * ln_1p_exp(m_star * overdrive / nvt);
-        let exponent = -((1.0 - m_star) * overdrive - voff) / nvt;
-        let t2 =
-            m_star + n * coxe * (2.0 * s.phis / (EPS_SI * Q * ndep)).sqrt() * bounded_exp(exponent);
-        let vgsteff = t1 / t2;
-        Ok((vth, vgsteff))
+        let numerator_arg = m_star * overdrive / nvt;
+        let (numerator, numerator_roundoff) =
+            overdrive_numerator(numerator_arg, op.map(|op| op.numerator_roundoff));
+        let denominator_arg = -((1.0 - m_star) * overdrive - voff) / nvt;
+        let denominator_term =
+            n * coxe * (2.0 * s.phis / (EPS_SI * Q * ndep)).sqrt() * bounded_exp(denominator_arg);
+        let denominator = m_star + denominator_term;
+        let voltage = nvt * numerator / denominator;
+        let mut drain_slope = 0.0;
+        if p.vtl != 0.0 && op.is_none() {
+            // Differentiate at fixed gate and body bias. Poly depletion
+            // then stays fixed, and Vds enters through Vth and the swing factor.
+            let n_drain_relative = p.cdscd * swing_factor / coxe / n;
+            let numerator_drain_slope = match numerator_arg {
+                x if x > 34.0 => -m_star * vth_drain_slope,
+                x if x < -34.0 => nvt * n_drain_relative * numerator,
+                x => {
+                    let arg_drain = -m_star * vth_drain_slope / nvt - x * n_drain_relative;
+                    nvt * (n_drain_relative * numerator + arg_drain / (1.0 + (-x).exp()))
+                }
+            };
+            let denominator_exp_drain = if (-700.0..=34.0).contains(&denominator_arg) {
+                (1.0 - m_star) * vth_drain_slope / nvt - denominator_arg * n_drain_relative
+            } else {
+                0.0
+            };
+            let denominator_drain_slope =
+                denominator_term * (n_drain_relative + denominator_exp_drain);
+            drain_slope = (numerator_drain_slope - voltage * denominator_drain_slope) / denominator;
+        }
+        Ok(GateOverdrive {
+            vth,
+            voltage,
+            drain_slope,
+            numerator_roundoff,
+        })
     }
 
     /// The DC core of the equivalent n-channel device in forward operation
@@ -970,7 +1026,9 @@ impl Dc {
         );
         let vsat = (p.vsat - p.at_ * (ratio - 1.0)) * self.stress_velocity(inst)?;
 
-        let (vth, vgsteff) = self.threshold_and_overdrive(&s, &b, vds, vgs)?;
+        let overdrive = self.threshold_and_overdrive(&s, &b, vds, vgs, op)?;
+        let vth = overdrive.vth;
+        let vgsteff = overdrive.voltage;
         let epsox = p.epsrox * EPS0;
         let coxe = self.coxe();
 
@@ -1161,13 +1219,14 @@ impl Dc {
         } else {
             0.0
         };
-        let ids = if velocity > 0.0 && ids > 0.0 {
+        let (id, source_limit) = if velocity > 0.0 && ids > 0.0 {
             // The reported small-signal limit holds W*Coxeff fixed and uses
             // the derivative of Vgsteff with respect to effective body bias.
             let limit_overdrive = match op {
                 Some(op) if vbs != op.vbs => {
                     let body = self.at_effective_body_bias(&s, op.vbs_eff + (vbs - op.vbs));
-                    self.threshold_and_overdrive(&s, &body, vds, vgs)?.1
+                    self.threshold_and_overdrive(&s, &body, vds, vgs, Some(op))?
+                        .voltage
                 }
                 _ => vgsteff,
             };
@@ -1180,25 +1239,33 @@ impl Dc {
                     "a non-positive or non-finite source-end current limit",
                 ));
             }
-            // Factor out the larger current to keep the sixth power bounded.
+            // Use a ratio of at most one to keep the sixth power bounded.
             let low = ids.min(limit);
             let high = ids.max(limit);
-            low / (1.0 + (low / high).powi(6)).powf(1.0 / 6.0)
+            let id = low / (1.0 + (low / high).powi(6)).powf(1.0 / 6.0);
+            let source_limit = SourceLimit {
+                current: limit,
+                drain_slope: limit * (overdrive.drain_slope / limit_overdrive),
+            };
+            (id, Some(source_limit))
         } else {
-            ids
+            (ids, None)
         };
 
         Ok(Core {
             vbs,
             vbs_eff: b.vbs_eff,
             charge_width,
+            numerator_roundoff: overdrive.numerator_roundoff,
             vth,
             vgsteff,
             abulk,
             ueff,
             vdsat,
             vdseff,
-            id: inst.m * ids,
+            id,
+            id_before_velocity_limit: ids,
+            source_limit,
             isub: inst.m * isub,
             leff: s.leff,
             weff,
@@ -1235,11 +1302,13 @@ fn short_channel_factor(x: f64) -> f64 {
     exp_neg / (delta * delta + 2.0 * (-34.0_f64).exp() * exp_neg)
 }
 
-/// The result of the n-channel core.
+/// The result of the n-channel core. Channel currents and their limit
+/// include the fingers of one device and are scaled by `m` at the API boundary.
 struct Core {
     vbs: f64,
     vbs_eff: f64,
     charge_width: f64,
+    numerator_roundoff: f64,
     vth: f64,
     vgsteff: f64,
     abulk: f64,
@@ -1247,20 +1316,41 @@ struct Core {
     vdsat: f64,
     vdseff: f64,
     id: f64,
+    id_before_velocity_limit: f64,
+    source_limit: Option<SourceLimit>,
     isub: f64,
     leff: f64,
     weff: f64,
 }
 
-/// `ln(1 + exp(x))`, without overflow.
-fn ln_1p_exp(x: f64) -> f64 {
-    if x > 30.0 {
-        x
-    } else if x < -30.0 {
-        x.exp()
-    } else {
-        x.exp().ln_1p()
+struct GateOverdrive {
+    vth: f64,
+    voltage: f64,
+    drain_slope: f64,
+    numerator_roundoff: f64,
+}
+
+struct SourceLimit {
+    current: f64,
+    drain_slope: f64,
+}
+
+/// The normalized gate-overdrive numerator and the rounding of the sum
+/// with 1. The stencil holds that rounding at the operating point for a
+/// smooth small-signal slope.
+fn overdrive_numerator(x: f64, roundoff_at_op: Option<f64>) -> (f64, f64) {
+    if x > 34.0 {
+        let roundoff = roundoff_at_op.unwrap_or(0.0);
+        return (x + roundoff, roundoff);
     }
+    let exp = if x < -34.0 {
+        (-34.0_f64).exp()
+    } else {
+        x.exp()
+    };
+    let smooth = exp.ln_1p();
+    let roundoff = roundoff_at_op.unwrap_or_else(|| (1.0 + exp).ln() - smooth);
+    (smooth + roundoff, roundoff)
 }
 
 /// The gate-overdrive denominator exponential, which saturates above 34.

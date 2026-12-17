@@ -385,7 +385,15 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   to strong inversion, for `minv` of `-0.5`, `0`, `0.5`, `1` and `2`.
   The denominator uses `exp(-((1 - m*) x - voff') / (n vt))` with
   `x = Vgs - Vth`. In the cold offset probes the exponential saturates
-  at `exp(34)`.
+  at `exp(34)`. The numerator floors its exponential at `exp(-34)`
+  and rounds the sum with 1 before taking the logarithm.
+  `offset_scaling_temperature.sp` checks the transition at 125 °C
+  with `voff = -0.2`, `tvoff = 0.1` and `Vds = 0.05 V`.
+  At gate biases of −2.4, −2.5 and −3.3 V, ngspice-47 gives
+  `Vgsteff` of `1.754982393e-16`, `1.403985871e-16` and
+  `1.402492062e-16 V`, respectively. The denominator still varies
+  with bias after the numerator reaches its floor. Small-signal
+  differences hold the numerator's rounding error at the operating point.
 - **The offset at another temperature (12.1.3), `tvoff` (ngspice-47,
   2026-12-17).** The manual adds `tvoff (T/Tnom - 1)` to `voff`; the
   oracle scales the offset instead, `voff (1 + tvoff (T - Tnom))`, with
@@ -996,6 +1004,15 @@ The small-signal conductances of the limit hold
 `Weff Coxeff` fixed in `J` and take the body derivative of `Vgsteff`
 with respect to effective body bias. The `wide` card exercises all three
 conductances with two fingers at reverse body bias.
+
+The forward drain conductance uses the chain rule for the limited current
+`Iout`, with partial derivatives `(Iout/I)^7` and `(Iout/J)^7` for
+the unlimited current and the current limit, respectively. This retains
+the drain dependence of `Vgsteff` and resolves slopes on the current
+plateau. With active SCBE, `impact_ionisation_scbe.sp` checks ngspice-47's
+`gds` of `3.766644982e-12 S` at `vtl = 4e4` and `3.010959537e-14 S`
+at `vtl = 2e4`, both at `2e-4` relative, alongside controls with SCBE
+disabled.
 
 ### The pinned sky130 `nfet_01v8` card (ngspice-47, 2026-12-16)
 
