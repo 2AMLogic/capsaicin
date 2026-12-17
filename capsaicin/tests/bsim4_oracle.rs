@@ -65,7 +65,7 @@
 //! after the abort; the test requires both DC current entry points to
 //! refuse the card by the parameter the deck names.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -578,6 +578,10 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "resistance_minimum.sp",
         "resistance_minimum_temperature.sp",
         "resistance_minimum_cold.sp",
+        "external_resistance.sp",
+        "external_resistance_cold.sp",
+        "external_resistance_limits.sp",
+        "external_resistance_temperature.sp",
     ] {
         assert!(decks
             .iter()
@@ -600,11 +604,22 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         let observed = observe
             .trim_start_matches("* observe:")
             .split_whitespace()
-            .count();
+            .collect::<Vec<_>>();
+        let unique: HashSet<_> = observed.iter().copied().collect();
         assert_eq!(
-            expected(&expected_path).len(),
+            unique.len(),
+            observed.len(),
+            "{}: each observable must be listed once",
+            deck.display()
+        );
+        let recorded: Vec<_> = expected(&expected_path)
+            .into_iter()
+            .map(|(instance, parameter, _)| format!("@{instance}[{parameter}]"))
+            .collect();
+        assert_eq!(
+            recorded,
             observed,
-            "{}: one expected value per observable",
+            "{}: expected values must match the deck's observable list",
             expected_path.display()
         );
     }
