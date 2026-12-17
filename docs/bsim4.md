@@ -732,6 +732,20 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   current alone in the resistance, `isub` at the default external
   resistances is `4.107411e-5 A` against the oracle's `4.041919266e-5 A`,
   `1.6 %` high, while `id` still agrees to `1e-6`.
+  The voltage drops use both currents per device. Multiplicity scales the
+  reported currents and conductances at the same intrinsic biases.
+  `diffusion_resistance_multiplicity.sp` holds this at `2e-4` with `m = 3`,
+  for forward and reverse operation in both resistance modes. The
+  `aborted/diffusion_multiplier_*.sp` decks record ngspice-47 rejecting
+  `m = 0` and `m = -1`; a terminal-resistance solve requires finite positive
+  `m`.
+- **Junction current through a terminal resistance (ngspice-47,
+  2026-12-17).** On `m10` from `diffusion_resistance_temperature.sp`,
+  set `vb b 0 0.5` and add `as=10p ad=10p`. The source junction carries
+  `322.196 µA` and `@m10[id]` is `978.067 µA`. Junction currents enter
+  the terminal voltage drops. The DC core returns `Unsupported` for a
+  nonzero junction area or perimeter on a terminal with diffusion or
+  external resistance. The junction model is tracked in #121.
 - **The diffusion and the external resistances together (ngspice-47,
   2026-12-17).** With `rdsmod = 1` the diffusion resistance is in series
   with the external resistance of its terminal and takes the place of

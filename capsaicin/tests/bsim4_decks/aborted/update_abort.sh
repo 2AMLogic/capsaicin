@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Regenerates the *.abort files with ngspice as the oracle.
 #
-# Every deck here is the `base` card of ../current_terms.sp with `pclm = 0.5`,
-# `paramchk = 0` and one degenerate value, at one bias and on one device, and
-# names in a `* refuse:` comment the parameter the DC core refuses the card
-# for. This script appends a control block that runs the operating point and
+# Every deck here sets one degenerate card or instance value at one bias
+# and names the parameter the DC core refuses in a `* refuse:` comment.
+# This script appends a control block that runs the operating point and
 # prints the deck's observables, requires the oracle to abort the operating
 # point, and stores the diagnostics the oracle printed (its `Fatal:`, `Error:`
 # and `Warning:` lines and the abort line) beside the deck. The values the

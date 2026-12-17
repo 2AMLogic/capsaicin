@@ -315,11 +315,11 @@ impl Dc {
                     "a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)",
                 ));
             }
-            if inst.m <= 0.0 || inst.m.is_nan() {
-                return Err(Unsupported(
-                    "a non-positive parallel multiplicity m with rdsmod 1",
-                ));
-            }
+        }
+        if self.has_terminal_resistance(inst) && !(inst.m.is_finite() && inst.m > 0.0) {
+            return Err(Unsupported(
+                "a non-positive or non-finite multiplier m with terminal resistances",
+            ));
         }
         if p.lambda_ != 0.0 {
             return Err(Unsupported("velocity overshoot (lambda)"));
@@ -747,15 +747,26 @@ impl Dc {
         vbs: f64,
     ) -> Result<(f64, f64), Unsupported> {
         let p = &self.params;
+        let external = p.rdsmod == 1;
+        let source_diffusion = Self::diffusion_resistance(p.rsh, inst.nrs);
+        let drain_diffusion = Self::diffusion_resistance(p.rsh, inst.nrd);
+        // Junction current also crosses the resistor at its terminal. An
+        // explicit area or perimeter can make that drop appreciable.
+        if ((external || source_diffusion > 0.0) && (inst.as_ != 0.0 || inst.ps != 0.0))
+            || ((external || drain_diffusion > 0.0) && (inst.ad != 0.0 || inst.pd != 0.0))
+        {
+            return Err(Unsupported(
+                "junction area or perimeter behind a terminal resistance",
+            ));
+        }
         let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
         let flat_band = if p.ngate > 0.0 {
             THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN) * (p.ngate / p.nsd).ln()
         } else {
             0.0
         };
-        let resistance = |node: f64, nominal: f64, minimum: f64, squares: f64| {
-            let diffusion = Self::diffusion_resistance(p.rsh, squares);
-            if p.rdsmod != 1 {
+        let resistance = |node: f64, nominal: f64, minimum: f64, diffusion: f64| {
+            if !external {
                 return diffusion;
             }
             let variable = if nominal == 0.0 {
@@ -775,15 +786,14 @@ impl Dc {
                 (x[1] - x[0], vgs - x[0], vbs - x[0]);
             let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
             let core = self.core_n(inst, d, g, b, None)?;
-            let channel = frame_sign(intrinsic_vds) * core.id;
-            let (at_source, at_drain) = if frame_sign(intrinsic_vds) > 0.0 {
-                (channel, channel + core.isub)
+            let (at_source, at_drain) = if intrinsic_vds < 0.0 {
+                (-core.id - core.isub, -core.id)
             } else {
-                (channel - core.isub, channel)
+                (core.id, core.id + core.isub)
             };
             Ok([
-                x[0] - resistance(x[0], p.rsw, p.rswmin, inst.nrs) * at_source,
-                x[1] - vds + resistance(x[1], p.rdw, p.rdwmin, inst.nrd) * at_drain,
+                x[0] - resistance(x[0], p.rsw, p.rswmin, source_diffusion) * at_source,
+                x[1] - vds + resistance(x[1], p.rdw, p.rdwmin, drain_diffusion) * at_drain,
             ])
         };
         let norm = |r: [f64; 2]| r[0].abs() + r[1].abs();
@@ -985,7 +995,8 @@ impl Dc {
     /// `id` as the current through them; this evaluates that device at the
     /// voltages its resistances leave it. The channel current crosses both
     /// resistances and the substrate current the one at the operating
-    /// drain.
+    /// drain. A terminal with a resistance requires zero junction area and
+    /// perimeter. The internal-node solve requires a positive finite `m`.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -1080,7 +1091,7 @@ impl Dc {
             vdsat: core.vdsat,
             vdseff: core.vdseff,
             id: inst.m * i0,
-            isub: core.isub,
+            isub: inst.m * core.isub,
             gm: inst.m * gm,
             gds: inst.m * gds,
             gmb: inst.m * gmb,
@@ -1486,7 +1497,7 @@ impl Dc {
             id,
             id_before_velocity_limit: ids,
             source_limit,
-            isub: inst.m * isub,
+            isub,
             leff: s.leff,
             weff,
         })
@@ -1548,8 +1559,8 @@ fn short_channel_factor(x: f64) -> f64 {
     exp_neg / (delta * delta + 2.0 * (-34.0_f64).exp() * exp_neg)
 }
 
-/// The result of the n-channel core. Channel currents and their limit
-/// include the fingers of one device and are scaled by `m` at the API boundary.
+/// The result of the n-channel core. Channel and substrate currents include
+/// the fingers of one device and are scaled by `m` at the API boundary.
 struct Core {
     vbs: f64,
     vbs_eff: f64,
@@ -2436,6 +2447,31 @@ mod tests {
             internal.evaluate(&both, 0.5, 1.5, 0.0).unwrap().id,
             1.343887400187029e-3,
         );
+    }
+
+    #[test]
+    fn junction_geometry_behind_resistance_is_refused() {
+        // The m10 device of diffusion_resistance_temperature.sp at Vbs = 0.5 V
+        // with as = ad = 10 um². In ngspice-47 the source junction carries
+        // 322.196 uA, changing the voltage drop across the source resistance.
+        let inst = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            as_: 10.0e-12,
+            ad: 10.0e-12,
+            temp: 125.0,
+            ..Instance::default()
+        };
+        let mut dc = intrinsic_card();
+        dc.params.set("rsh", 10.0);
+        dc.temp_k = inst.temp + KELVIN;
+        let reason = Unsupported("junction area or perimeter behind a terminal resistance");
+        for rdsmod in [0.0, 1.0] {
+            dc.params.set("rdsmod", rdsmod);
+            assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
+            assert_eq!(dc.drain_current(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
+            assert_eq!(dc.vth(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
+        }
     }
 
     #[test]

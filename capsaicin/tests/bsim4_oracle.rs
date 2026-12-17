@@ -587,6 +587,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "diffusion_resistance.sp",
         "diffusion_resistance_temperature.sp",
         "diffusion_resistance_cold.sp",
+        "diffusion_resistance_multiplicity.sp",
         "pinned_gf180mcu_nfet_03v3_squares.sp",
         "pinned_sky130_nfet_01v8_tt_squares.sp",
     ] {
@@ -719,9 +720,8 @@ fn operating_point_parameters_match_the_oracle() {
     }
 }
 
-/// The decks of `bsim4_decks/aborted/`, sorted: the `base` card of
-/// `current_terms.sp` with `pclm = 0.5`, `paramchk = 0` and one degenerate
-/// value, on one device at one bias.
+/// The decks of `bsim4_decks/aborted/`, sorted. Each has one device at one
+/// bias and one degenerate card or instance value.
 fn aborted_decks() -> Vec<PathBuf> {
     let mut decks: Vec<PathBuf> = fs::read_dir(decks_dir().join("aborted"))
         .expect("tests/bsim4_decks/aborted exists")
@@ -756,6 +756,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "epsrox_0.sp",
         "pdits_negative.sp",
         "pditsl_negative.sp",
+        "diffusion_multiplier_zero.sp",
+        "diffusion_multiplier_negative.sp",
     ] {
         assert!(
             decks
