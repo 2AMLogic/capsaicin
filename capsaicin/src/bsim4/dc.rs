@@ -38,6 +38,12 @@ pub const KELVIN: f64 = 273.15;
 /// from `Vdsat` at two temperatures (see `docs/bsim4.md`).
 pub const THERMAL_VOLTAGE_PER_KELVIN: f64 = 8.617087e-5;
 
+// BSIM4.5 and 4.6 electrostatic constants measured from the oxide and
+// depletion capacitances and the DIBL length (see docs/bsim4.md).
+const ORACLE_CHARGE: f64 = 1.60219e-19; // C
+const ORACLE_EPS0: f64 = 8.85418e-12; // F/m
+const ORACLE_EPS_SI: f64 = 1.03594e-10; // F/m
+
 /// A feature of the card or the instance that the DC core is not yet held
 /// to the oracle for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +116,8 @@ struct Sized {
     weffcj: f64,
     phis: f64,
     sqrt_phis: f64,
+    /// The zero-body-bias depletion capacitance per unit area (3.1.6a).
+    cdep0: f64,
     /// The zero-body-bias characteristic length (2.4.10, 5.7.10).
     lt0: f64,
     vbi: f64,
@@ -184,7 +192,7 @@ impl Dc {
     /// The gate capacitance per unit area the DC core uses (section 1.1).
     pub fn coxe(&self) -> f64 {
         let p = &self.params;
-        (p.epsrox * EPS0) / p.toxe
+        (p.epsrox * ORACLE_EPS0) / p.toxe
     }
 
     fn sign(&self) -> f64 {
@@ -647,8 +655,8 @@ impl Dc {
         if !phis.is_finite() || phis <= 0.0 || !vbi.is_finite() {
             return Err(Unsupported("invalid surface potential or built-in voltage"));
         }
-        let xdep0 = (2.0 * EPS_SI * phis / (Q * ndep)).sqrt();
-        let lt0 = (EPS_SI * p.toxe * xdep0 / (p.epsrox * EPS0)).sqrt();
+        let xdep0 = (2.0 * ORACLE_EPS_SI * phis / (ORACLE_CHARGE * ndep)).sqrt();
+        let lt0 = (ORACLE_EPS_SI * xdep0 / self.coxe()).sqrt();
 
         // The stress shift (13.1.6) moves the card's `vth0`, so it lowers
         // the magnitude of a p-channel threshold.
@@ -669,6 +677,7 @@ impl Dc {
             weffcj,
             phis,
             sqrt_phis: phis.sqrt(),
+            cdep0: ORACLE_EPS_SI / xdep0,
             lt0,
             vbi,
             vth0,
@@ -902,9 +911,8 @@ impl Dc {
     fn at_effective_body_bias(&self, s: &Sized, vbs_eff: f64) -> Body {
         let p = &self.params;
         let ndep = p.ndep * 1.0e6;
-        let xdep = (2.0 * EPS_SI * (s.phis - vbs_eff) / (Q * ndep)).sqrt();
-        let epsox = p.epsrox * EPS0;
-        let lt = ((EPS_SI * p.toxe * xdep) / epsox).sqrt();
+        let xdep = (2.0 * ORACLE_EPS_SI * (s.phis - vbs_eff) / (ORACLE_CHARGE * ndep)).sqrt();
+        let lt = (ORACLE_EPS_SI * xdep / self.coxe()).sqrt();
         Body { vbs_eff, xdep, lt }
     }
 
@@ -976,7 +984,7 @@ impl Dc {
         }
 
         let ngate = self.params.ngate * 1.0e6;
-        let a = self.coxe().powi(2) / (2.0 * Q * ngate * EPS_SI);
+        let a = self.coxe().powi(2) / (2.0 * ORACLE_CHARGE * ngate * ORACLE_EPS_SI);
         let vox = 2.0 * vgvo / (1.0 + (1.0 + 4.0 * a * vgvo).sqrt());
         let depletion = a * vox * vox;
 
@@ -1177,21 +1185,17 @@ impl Dc {
     ) -> Result<GateOverdrive, Unsupported> {
         let p = &self.params;
         let (vth, vth_drain_slope) = self.vth_n(s, b, vds)?;
-        let ndep = p.ndep * 1.0e6;
         let coxe = self.coxe();
-        let phis_m_vbs = s.phis - b.vbs_eff;
 
         // (3.2.3): the subthreshold swing factor.
         let swing_length = b.lt * body_scale(p.dvt2 * b.vbs_eff);
         let swing_factor = short_channel_factor(p.dvt1 * s.leff / swing_length);
         let cdsc = (p.cdsc + p.cdscd * vds + p.cdscb * b.vbs_eff) * swing_factor;
-        let cdep = (EPS_SI * Q * ndep / (2.0 * phis_m_vbs)).sqrt();
-        let n = 1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe;
-        if n < 0.5 {
-            // The oracle limits the swing factor below this; the limit is
-            // not held to it yet.
-            return Err(Unsupported("a subthreshold swing factor below 0.5"));
-        }
+        let cdep = ORACLE_EPS_SI / b.xdep;
+        // Below 0.5 the oracle limits the swing factor with the function
+        // that limits the body factor of `lt` (`docs/bsim4.md`).
+        let (n, n_limited_slope) =
+            limited_below_half(1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe);
         // The oracle scales the offset by `1 + tvoff (T - Tnom)`, the
         // temperature difference in kelvin, instead of adding the
         // coefficient (`docs/bsim4.md`).
@@ -1205,15 +1209,14 @@ impl Dc {
         let (numerator, numerator_roundoff) =
             overdrive_numerator(numerator_arg, op.map(|op| op.numerator_roundoff));
         let denominator_arg = -((1.0 - m_star) * overdrive - voff) / nvt;
-        let denominator_term =
-            n * coxe * (2.0 * s.phis / (EPS_SI * Q * ndep)).sqrt() * bounded_exp(denominator_arg);
+        let denominator_term = n * coxe / s.cdep0 * bounded_exp(denominator_arg);
         let denominator = m_star + denominator_term;
         let voltage = nvt * numerator / denominator;
         let mut drain_slope = 0.0;
         if p.vtl != 0.0 && op.is_none() {
             // Differentiate at fixed gate and body bias. Poly depletion
             // then stays fixed, and Vds enters through Vth and the swing factor.
-            let n_drain_relative = p.cdscd * swing_factor / coxe / n;
+            let n_drain_relative = p.cdscd * swing_factor / coxe * n_limited_slope / n;
             let numerator_drain_slope = match numerator_arg {
                 x if x > 34.0 => -m_star * vth_drain_slope,
                 x if x < -34.0 => nvt * n_drain_relative * numerator,
@@ -1277,7 +1280,7 @@ impl Dc {
         let overdrive = self.threshold_and_overdrive(&s, &b, vds, vgs, op)?;
         let vth = overdrive.vth;
         let vgsteff = overdrive.voltage;
-        let epsox = p.epsrox * EPS0;
+        let epsox = p.epsrox * ORACLE_EPS0;
         let coxe = self.coxe();
 
         // (3.1.3) to (3.1.5): the channel charge and the charge thickness.
@@ -1290,7 +1293,7 @@ impl Dc {
         let toxp = p.toxp();
         let field = (vgsteff + offset) / (2.0 * toxp) * 1.0e-8;
         let xdc = 1.9e-9 / (1.0 + field.powf(0.7));
-        let coxeff = 1.0 / (toxp / epsox + xdc / EPS_SI);
+        let coxeff = 1.0 / (toxp / epsox + xdc / ORACLE_EPS_SI);
 
         // (1.3.2a): the width of one finger at this bias.
         let weff = s.weffp - 2.0 * (p.dwg * vgsteff + p.dwb * (phis_m_vbs.sqrt() - s.sqrt_phis));
@@ -1666,10 +1669,21 @@ fn bounded_exp(x: f64) -> f64 {
 /// The body-bias factor `1 + T` of `lt` and `ltw`, limited as the manual
 /// limits it below `T = -0.5`.
 fn body_scale(t: f64) -> f64 {
-    if t >= -0.5 {
-        1.0 + t
+    limited_below_half(1.0 + t).0
+}
+
+/// A factor limited below 0.5 as `(3x - 2) / (8x - 5)`: the value and its
+/// derivative with respect to `x`. The limit is continuous with slope 1
+/// at 0.5 and approaches 3/8 from above as `x` decreases.
+fn limited_below_half(x: f64) -> (f64, f64) {
+    if x >= 0.5 {
+        (x, 1.0)
     } else {
-        (1.0 + 3.0 * t) / (3.0 + 8.0 * t)
+        let denominator = 8.0 * x - 5.0;
+        (
+            (3.0 * x - 2.0) / denominator,
+            1.0 / (denominator * denominator),
+        )
     }
 }
 
@@ -2840,16 +2854,44 @@ mod tests {
         assert_eq!(alone.vgsteff, evaluate(0.0, 0.0, 0.0, 0.0).vgsteff);
     }
 
-    /// The rows of the review of #177 whose oracle value is not held: each
-    /// is a refusal naming the feature, never a number.
+    /// The oracle limits a swing factor below 0.5 with the function that
+    /// limits the body factor of `lt`: it joins the identity with its slope
+    /// at 0.5, approaches 3/8, and shows in the subthreshold swing.
     #[test]
-    fn accepted_cards_with_unheld_oracle_values_are_refused() {
+    fn the_swing_factor_is_limited_below_half() {
+        for x in [-1.0e3, -2.0, -0.5, 0.0, 0.25, 0.499, 0.5, 0.501, 1.0, 3.0] {
+            let (value, slope) = limited_below_half(x);
+            if x.abs() <= 3.0 && x != 0.5 {
+                let step = 1.0e-6;
+                let numeric = (limited_below_half(x + step).0 - limited_below_half(x - step).0)
+                    / (2.0 * step);
+                assert!(
+                    ((numeric - slope) / slope).abs() < 1.0e-6,
+                    "x = {x}: slope {slope} against {numeric}"
+                );
+            }
+            assert!(
+                value >= 0.375 && (x >= 0.5 || value > x),
+                "x = {x}: {value}"
+            );
+        }
+        assert_eq!(limited_below_half(0.5), (0.5, 1.0));
+        assert!((limited_below_half(-1.0e9).0 - 0.375).abs() < 1.0e-9);
+
         let inst = wide(1e-6);
-        let mut swing = intrinsic_card();
-        swing.params.set("nfactor", -8.0);
-        assert_eq!(
-            swing.evaluate(&inst, 0.5, 0.15, 0.0),
-            Err(Unsupported("a subthreshold swing factor below 0.5"))
+        let mut limited = intrinsic_card();
+        limited.params.set("nfactor", -8.0);
+        let sized = limited.size(&inst).unwrap();
+        let ndep = limited.params.ndep * 1.0e6;
+        let cdep = (ORACLE_EPS_SI * ORACLE_CHARGE * ndep / (2.0 * sized.phis)).sqrt();
+        let n = limited_below_half(1.0 - 8.0 * cdep / limited.coxe()).0;
+        let current = |vgs: f64| limited.drain_current(&inst, 0.05, vgs, 0.0).unwrap();
+        let swing = 0.05 / (current(-0.1) / current(-0.15)).ln();
+        assert!(
+            ((swing / limited.vt() - n) / n).abs() < 2.0e-4,
+            "swing factor {} against {}",
+            swing / limited.vt(),
+            n
         );
     }
 
