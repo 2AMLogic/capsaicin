@@ -812,8 +812,7 @@ impl Dc {
     /// low-field mobility after the pocket-implant and temperature
     /// adjustments. `docs/bsim4.md` lists the measured cards and their
     /// diagnostics.
-    /// Active SCBE and DITS return [`Unsupported`], as do other deferred
-    /// features.
+    /// DITS returns [`Unsupported`], as do other deferred features.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -1120,13 +1119,11 @@ impl Dc {
         let over = vds - vdseff;
         // (5.7.14): 1/Vascbe = Pscbe2 · exp(-Pscbe1 · litl / (Vds - Vdseff)) / Leff.
         // The oracle flushes the exponential where its argument passes -34.
-        // The term is carried where it is negligible; an active SCBE output
-        // conductance is not held to the oracle and is refused.
         let scbe = if p.pscbe2 > 0.0 && over > 0.0 && p.pscbe1 * litl < 34.0 * over {
             let term = over * p.pscbe2 / s.leff * (-(p.pscbe1 * litl) / over).exp();
-            if !term.is_finite() || term > 1.0e-6 {
+            if !term.is_finite() {
                 return Err(Unsupported(
-                    "active SCBE output conductance (pscbe1, pscbe2)",
+                    "a non-finite SCBE output conductance (pscbe1, pscbe2)",
                 ));
             }
             term
@@ -1807,26 +1804,39 @@ mod tests {
         let mut scbe = intrinsic_card();
         scbe.params.set("pscbe1", 1e8);
         scbe.params.set("pscbe2", 1e-5);
-        assert!(scbe.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
-        let reason = Unsupported("active SCBE output conductance (pscbe1, pscbe2)");
-        assert_eq!(scbe.evaluate(&inst, 3.0, 1.5, 0.0), Err(reason.clone()));
+        // (5.7.14) on the drain bias in excess of Vdseff, beside the current
+        // of the same card without the effect.
+        let plain = |card: &Dc, vds: f64| {
+            let mut params = card.params.clone();
+            params.set("pscbe2", 0.0);
+            Dc::new(params, Polarity::Nmos, 27.0)
+                .evaluate(&inst, vds, 1.5, 0.0)
+                .unwrap()
+                .id
+        };
+        // In the linear region the drain bias has not reached the branch.
         assert_eq!(
-            scbe.drain_current(&inst, 3.0, 1.5, 0.0),
-            Err(reason.clone())
+            scbe.evaluate(&inst, 0.5, 1.5, 0.0).unwrap().id,
+            plain(&scbe, 0.5)
         );
+        assert!(scbe.evaluate(&inst, 3.0, 1.5, 0.0).unwrap().id > plain(&scbe, 3.0));
         assert_eq!(
             scbe.vth(&inst, 3.0, 1.5, 0.0),
             intrinsic_card().vth(&inst, 3.0, 1.5, 0.0)
         );
 
-        // A term below 1e-6 is carried: at 3 V it falls through it near
-        // pscbe1 = 8e8 for this geometry. Using the gate dielectric in the
-        // length would accept the 5.2 card at 7e8, where its term is 2e-8.
+        // The length keeps the Si/SiO2 permittivity ratio: at 3 V and
+        // epsrox = 5.2, pscbe1 = 7e8 leaves a term of 3e-6 where the gate
+        // dielectric would leave 3e-7, and 9e8 flushes it towards zero.
         scbe.params.set("epsrox", 5.2);
-        scbe.params.set("pscbe1", 9e8);
-        assert!(scbe.evaluate(&inst, 3.0, 1.5, 0.0).is_ok());
-        scbe.params.set("pscbe1", 7e8);
-        assert_eq!(scbe.evaluate(&inst, 3.0, 1.5, 0.0), Err(reason));
+        for (pscbe1, below, above) in [(9e8, 0.0, 1.0e-7), (7e8, 1.0e-6, 1.0e-5)] {
+            scbe.params.set("pscbe1", pscbe1);
+            let term = scbe.evaluate(&inst, 3.0, 1.5, 0.0).unwrap().id / plain(&scbe, 3.0) - 1.0;
+            assert!(
+                term > below && term < above,
+                "pscbe1 = {pscbe1}: term {term:e}"
+            );
+        }
 
         // rsh without diffusion squares adds nothing.
         let mut c = intrinsic_card();
