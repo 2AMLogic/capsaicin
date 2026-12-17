@@ -286,7 +286,7 @@ the increment implements; each line is held to the oracle by
 | Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | `2e-4` relative on the committed decks. `threshold_terms.sp` covers individual terms, `threshold_temperature.sp` covers operation at 127 °C, `threshold_limits.sp` covers omitted `dsub` and the lower body-bias limit, and `threshold_potentials.sp` covers oxide scaling, both body-bias limits, and DIBL with zero and negative effective coefficients. `pinned_sky130_nfet_01v8.sp` holds a negative `dvt0w`, which raises the threshold as (2.4.7) has it, at eighteen geometries. |
 | Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shifts of `k2` and `eta0` (`stk2`, `steta0`), the stress length and product references (`llod*`, and `wlod*` for the product term) away from 1 with a nonzero coefficient, `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
 | Poly-gate depletion (1.2.4 to 1.2.6): `ngate` above `1e18 cm⁻³` | 1.2 | yes, with the measured 1.12 V bandgap limit (below) | `poly_gate_depletion.sp` checks drain conductance through saturation, gate bias up to 12 V at `ngate = 5e18`, the doping threshold and units, a separate physical oxide thickness, a given `vfb`, `k1 = 0.6` and mirrored p-channel biases |
-| Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl`, and the temperature coefficient of the offset `tvoff` as the oracle scales it (12.1.3); the swing factor below 0.5 as the oracle limits it | 3.1, 3.2, 12.1.3 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length). `offset_scaling.sp` holds `tvoff` at the nominal temperature, where it changes nothing, and `offset_scaling_temperature.sp` and `offset_scaling_cold.sp` hold it at 125 °C and −40 °C. `swing_factor_limit.sp` and its 125 °C and −40 °C copies hold the limit on 69, 35 and 35 instances (largest error `5.2e-5`) |
+| Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl`, and the temperature coefficient of the offset `tvoff` as the oracle scales it (12.1.3); the swing factor below 0.5 as the oracle limits it | 3.1, 3.2, 12.1.3 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length). `offset_scaling.sp` holds `tvoff` at the nominal temperature, where it changes nothing, and `offset_scaling_temperature.sp` and `offset_scaling_cold.sp` hold it at 125 °C and −40 °C. `swing_factor_limit.sp` and its 125 °C and −40 °C copies hold the limit on 71, 35 and 35 instances (largest relative error below `1.5e-7`) |
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
 | Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
 | Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
@@ -391,10 +391,20 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   limits the sum with the function that limits the body factor of `lt`
   below `T = −0.5`: `n` becomes `(3n − 2) / (8n − 5)`, which joins `n`
   with its slope at 0.5 and approaches 3/8 as `n` decreases; `nfactor`,
-  `cdsc` and `cit` enter the sum before the limit. `Cdep` carries the
-  oracle's elementary charge, `1.6021918e-19 C`, not the SI value: near
-  the limit the subthreshold current is exponentially sensitive to `n`,
-  and with the SI value it misses the oracle by `2e-4`.
+  `cdsc` and `cit` enter the sum before the limit.
+  The nominal and biased depletion capacitances both use `eps_si / Xdep`.
+  To isolate the constants on the `vel` card, set `Vds = Vbs = 0`,
+  `Vgs = vth0 = 0.3 V`, `voff = −10 V` and `nfactor = cdsc = 0`.
+  Equation (3.1.6a) then gives `Vgsteff = 2 ln(2) n vt`. Adding
+  `cit = 0.001 F/m²` raises `n` by `cit / Coxe`, giving
+  `eps0 = 8.85418e-12 F/m`. Setting `nfactor = 1` in place of `cit`
+  raises `n` by `Cdep0 / Coxe`, giving `Cdep0 = 0.00131088134 F/m²`.
+  Raising `Vds` to 1 V shifts the threshold by −75.305845 µV, giving
+  `lt0 = 30.7947321 nm` from the DIBL length factor (2.4.10).
+  With `eps_si = lt0 sqrt(Coxe Cdep0)` and `q = 2 Φs Cdep0² / (eps_si Ndep)`,
+  the 4.5 and 4.6 cards both give `eps_si = 1.03594e-10 F/m` and
+  `q = 1.60219e-19 C` at the measured `Φs = 0.820995508 V`.
+
   `swing_factor_limit.sp` holds the limit on six depths of `nfactor` at
   four gate biases, by way of `cit` and of `cdsc` on a short channel,
   entered and left through the drain bias (`cdscd`) and the body bias
@@ -404,11 +414,15 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   the 4.6 line, on a checked card (whose parameter check warns
   `Nfactor = -4 is negative` and continues), with multiplicity, fingers
   and in reverse operation; its 125 °C and −40 °C copies repeat selected
-  instances. The deep subthreshold swing is the limited `n` times `vt`:
-  the current ratio between `Vgs = −0.1 V` and `−0.15 V` gives
+  instances. At `Vds = 1 V` and zero body bias, `m70` and `m71` bracket
+  the drain-conductance zero on the `vel` card. Ngspice-47 gives
+  `−1.05035452e-11 S` at `Vgs = 0.2993 V` and `1.44930481e-10 S` at
+  `0.2995 V`. The deck holds both at `2e-4` relative.
+  The deep subthreshold swing is the limited `n` times `vt`.
+  The current ratio between `Vgs = −0.1 V` and `−0.15 V` gives
   `0.4156646 vt` at `nfactor = −5` (`n = 0.2408`) and `0.376055 vt` at
-  `nfactor = −100` (`n = −14.18`), where the form gives `0.4156648` and
-  `0.376057`.
+  `nfactor = −100` (`n = −14.18`), where the form gives `0.4156644` and
+  `0.376055`.
 - **The gate overdrive (3.1.6a).** `m* = 0.5 + atan(minv)/pi`, not
   `5.0 + ...`: fitted to `7e-11` on `vgsteff` from 0.5 V below threshold
   to strong inversion, for `minv` of `-0.5`, `0`, `0.5`, `1` and `2`.
@@ -1413,7 +1427,7 @@ subthreshold) reach the limit of the swing factor ("The DC core: feature
 set and status", the swing factor): the reader puts `w = 1 µm` in the
 narrow bin whose fitted `nfactor` is negative, and at a
 quarter-micrometre finger the scaled swing factor falls below 0.5. The
-nine quantities of both agree within `4.3e-6` at the `tt` corner and at
+nine quantities of both agree within `5e-8` at the `tt` corner and at
 every other corner and temperature. The other corners and temperatures
 take the same geometries. The `rdsmod = 1` devices need their
 own decks; the core holds the external resistances on synthetic cards
