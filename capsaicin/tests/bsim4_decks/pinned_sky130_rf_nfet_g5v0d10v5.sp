@@ -6,15 +6,13 @@
 * them, without the cells' junction areas and perimeters (the core refuses them behind a
 * terminal resistance). The biases are those of the 1.8 V deck scaled to the device: the
 * gate bias to 4.5 V, the reverse body bias to -2 V and the forward body bias kept at 0.5 V.
-* The drain bias is 4 V at the high gate overdrive and 3.5 V at the mid and low one, where
-* the substrate current of this card peaks (14 uA on the 5.05 um, ten-finger core at
-* `Vds = 4 V` and `Vgs = 2.25 V`, against 0.7 uA on the 3.01 um one at `Vgs = 4.5 V`): the
-* body-resistance network of the card, which the core does not model, takes `gmbs` past the
-* tolerance there, and at the biases chosen the current is 1.6 uA or below. At 4 V the
-* limit depends on temperature: at `tt` and 27 C the 4 V instances still pass at `1e-3`
-* (largest, `gmbs` of the 5.05 um core at `Vgs = 2.25 V`, `6.7e-4`), while at `tt` and
-* -40 C the same instance is `1.1e-3` off; 3.5 V is the one drain bias that holds on the
-* grid at every temperature. The MOSFETs
+* The drain bias is 4.5 V at the mid gate overdrive, where the substrate current of this card
+* peaks (74.6 uA on the 5.05 um, ten-finger core at `Vds = 4.5 V` and `Vgs = 2.25 V`, against
+* 14.4 uA at `Vds = 4 V` and 0.7 uA on the 3.01 um one at `Vgs = 4.5 V`), and 4 V at the high
+* and the low gate overdrive. The card's body-resistance network lifts the intrinsic body by
+* 16 Ohm times the current on the threshold, 1.2 mV at the peak, and the DC core models it
+* (docs/bsim4.md, the substrate-resistance network); before it did, the mid and low gate
+* overdrives had to stop at 3.5 V, where the current is 1.6 uA or below. The MOSFETs
 * inside the wrappers are `msky130_fd_pr__rf_nfet_g5v0d10v5_bM02`, `..._bM04W3p00`,
 * `..._bM04W5p00`, `..._bM04W7p00` and `..._bM10W3p00`, `..._bM10W5p00`,
 * `..._bM10W7p00`, in lower case on the observe line as the oracle prints them. The biases
@@ -33,7 +31,7 @@ vd2 d2 0 4.0
 vg2 g2 0 4.5
 vb2 b2 0 0.0
 x3 d3 g3 0 b3 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10W5p00 l=0.50 m=10 nrd=24.27 nrs=20.22
-vd3 d3 0 3.5
+vd3 d3 0 4.5
 vg3 g3 0 2.25
 vb3 b3 0 0.0
 x4 d4 g4 0 b4 sky130_fd_pr__rf_nfet_g5v0d10v5_bM04W5p00 l=0.50 m=4 nrd=24.267 nrs=16.178
@@ -49,7 +47,7 @@ vd6 d6 0 4.0
 vg6 g6 0 0.0
 vb6 b6 0 0.0
 x7 d7 g7 0 b7 sky130_fd_pr__rf_nfet_g5v0d10v5_bM02W5p00 l=0.50 m=2 nrd=24.267 nrs=12.133
-vd7 d7 0 3.5
+vd7 d7 0 4.0
 vg7 g7 0 1.25
 vb7 b7 0 0.0
 x8 d8 g8 0 b8 sky130_fd_pr__rf_nfet_g5v0d10v5_bM02 w=3.01 l=0.50 m=2 nrd=40.44 nrs=20.22
@@ -65,7 +63,7 @@ vd10 d10 0 4.0
 vg10 g10 0 4.5
 vb10 b10 0 0.0
 x11 d11 g11 0 b11 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10 w=3.01 l=0.50 m=10 nrd=40.44 nrs=33.70
-vd11 d11 0 3.5
+vd11 d11 0 4.5
 vg11 g11 0 2.25
 vb11 b11 0 0.0
 x12 d12 g12 0 b12 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10 w=3.01 l=0.50 m=10 nrd=40.44 nrs=33.70
@@ -81,7 +79,7 @@ vd14 d14 0 4.0
 vg14 g14 0 0.0
 vb14 b14 0 0.0
 x15 d15 g15 0 b15 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10 w=3.01 l=0.50 m=10 nrd=40.44 nrs=33.70
-vd15 d15 0 3.5
+vd15 d15 0 4.0
 vg15 g15 0 1.25
 vb15 b15 0 0.0
 x16 d16 g16 0 b16 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10 w=3.01 l=0.50 m=10

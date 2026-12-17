@@ -37,7 +37,14 @@
 //! `nrs` and `nrd`, at internal nodes), `version_defaults.sp` the
 //! defaults that separate the 4.5 and 4.6 lines, and the
 //! `swing_factor_limit` decks the limit the oracle applies to the swing
-//! factor below 0.5, with the charge of its depletion capacitance.
+//! factor below 0.5, with the charge of its depletion capacitance, and the
+//! `body_resistance` decks the substrate-resistance network (8.3.2,
+//! `rbodymod = 1`): the substrate current lifts the intrinsic body across
+//! three parallel paths, and the body term of an external resistance sees
+//! the lifted node. Every sky130 card sets the network, so the pinned
+//! sky130 decks hold it too, at the drain biases where the substrate
+//! current is largest: 15 V on the 16 V n-channel device and 4.5 V on the
+//! 5 V RF FETs.
 //! `nonsaturation_gate.sp` checks the gate-dependent saturation coefficient
 //! on both sides of its upper and lower knees. The `pinned_*` decks
 //! hold the DC core to the pinned sky130 and gf180mcu cards: `nfet_01v8`
@@ -502,7 +509,9 @@ fn check(
     }
     let error = (got - want).abs() / want.abs().max(floor).max(1e-30);
     if std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some() {
-        eprintln!("{deck_name} @{instance}[{parameter}] error {error:.3e}");
+        eprintln!(
+            "{deck_name} @{instance}[{parameter}] error {error:.3e} (here {got:.9e}, oracle {want:.9e})"
+        );
     }
     assert!(
         error <= rtol,
@@ -629,6 +638,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "swing_factor_limit.sp",
         "swing_factor_limit_temperature.sp",
         "swing_factor_limit_cold.sp",
+        "body_resistance.sp",
+        "body_resistance_temperature.sp",
+        "body_resistance_cold.sp",
     ] {
         assert!(decks
             .iter()

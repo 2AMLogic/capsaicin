@@ -15,7 +15,7 @@ vd2 d2 0 4.0
 vg2 g2 0 4.5
 vb2 b2 0 0.0
 x3 d3 g3 0 b3 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10W5p00 l=0.50 m=10 nrd=24.27 nrs=20.22
-vd3 d3 0 3.5
+vd3 d3 0 4.5
 vg3 g3 0 2.25
 vb3 b3 0 0.0
 x4 d4 g4 0 b4 sky130_fd_pr__rf_nfet_g5v0d10v5_bM04W5p00 l=0.50 m=4 nrd=24.267 nrs=16.178
@@ -31,7 +31,7 @@ vd6 d6 0 4.0
 vg6 g6 0 0.0
 vb6 b6 0 0.0
 x7 d7 g7 0 b7 sky130_fd_pr__rf_nfet_g5v0d10v5_bM02W5p00 l=0.50 m=2 nrd=24.267 nrs=12.133
-vd7 d7 0 3.5
+vd7 d7 0 4.0
 vg7 g7 0 1.25
 vb7 b7 0 0.0
 x8 d8 g8 0 b8 sky130_fd_pr__rf_nfet_g5v0d10v5_bM02 w=3.01 l=0.50 m=2 nrd=40.44 nrs=20.22
@@ -47,7 +47,7 @@ vd10 d10 0 4.0
 vg10 g10 0 4.5
 vb10 b10 0 0.0
 x11 d11 g11 0 b11 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10 w=3.01 l=0.50 m=10 nrd=40.44 nrs=33.70
-vd11 d11 0 3.5
+vd11 d11 0 4.5
 vg11 g11 0 2.25
 vb11 b11 0 0.0
 x12 d12 g12 0 b12 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10 w=3.01 l=0.50 m=10 nrd=40.44 nrs=33.70
@@ -63,7 +63,7 @@ vd14 d14 0 4.0
 vg14 g14 0 0.0
 vb14 b14 0 0.0
 x15 d15 g15 0 b15 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10 w=3.01 l=0.50 m=10 nrd=40.44 nrs=33.70
-vd15 d15 0 3.5
+vd15 d15 0 4.0
 vg15 g15 0 1.25
 vb15 b15 0 0.0
 x16 d16 g16 0 b16 sky130_fd_pr__rf_nfet_g5v0d10v5_bM10 w=3.01 l=0.50 m=10

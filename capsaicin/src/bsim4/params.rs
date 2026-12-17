@@ -4,8 +4,9 @@
 //! `docs/bsim4.md`: the process, threshold-voltage, channel-charge,
 //! bulk-charge, mobility (`mobmod` 0 and 1), source/drain resistance (`rdsmod` 0
 //! and 1), drain-current, output-conductance, impact-ionisation, GIDL,
-//! junction-diode (`diomod` 0 to 2), layout and stress (chapter 13)
-//! parameters, with the temperature coefficients of `tempmod` 0. Every
+//! junction-diode (`diomod` 0 to 2), layout, stress (chapter 13) and
+//! substrate-resistance network (chapter 8.3) parameters, with the
+//! temperature coefficients of `tempmod` 0. Every
 //! default is the one Appendix A of the BSIM4.5.0 manual gives (BSIM Group,
 //! UC Berkeley, *BSIM4.5.0 MOSFET Model — User's Manual*, 2005; see row
 //! "BSIM4.5.0 manual" of `docs/sources.md`); a card that omits a parameter
@@ -429,6 +430,8 @@ parameters! {
     pub paramchk: i32 = 1,
     /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter.
     pub permod: i32 = 1,
+    /// `rbodymod`: the substrate-resistance network (8.3.2); 0 or 1.
+    pub rbodymod: i32 = 0,
 
     // Process parameters (Appendix A.3).
     /// `toxe`: electrical gate-oxide thickness, in metres.
@@ -580,6 +583,26 @@ parameters! {
     pub prt: f64 = 0.0,
     /// `wr`: exponent of the width in the source/drain resistance (5.3.1).
     pub wr: f64 = 1.0,
+
+    // Substrate resistance network (Chapter 8.3).
+    /// `rbpb`: resistance between the intrinsic body and the external bulk
+    /// node, in ohms per device.
+    pub rbpb: f64 = 50.0,
+    /// `rbps`: resistance between the intrinsic body and the source-side
+    /// body node, in ohms.
+    pub rbps: f64 = 50.0,
+    /// `rbpd`: resistance between the intrinsic body and the drain-side body
+    /// node, in ohms.
+    pub rbpd: f64 = 50.0,
+    /// `rbsb`: resistance between the source-side body node and the external
+    /// bulk node, in ohms.
+    pub rbsb: f64 = 50.0,
+    /// `rbdb`: resistance between the drain-side body node and the external
+    /// bulk node, in ohms.
+    pub rbdb: f64 = 50.0,
+    /// `gbmin`: conductance in parallel with each of the five resistances,
+    /// in siemens.
+    pub gbmin: f64 = 1.0e-12,
 
     // Drain current and output conductance (Chapters 5.4 to 5.8).
     /// `a1`, `a2`: the non-saturation coefficients of λ (5.6.2e).
