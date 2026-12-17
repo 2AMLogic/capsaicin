@@ -191,27 +191,6 @@ impl Dc {
         }
     }
 
-    /// The terminal voltages, as applied, of the equivalent n-channel
-    /// device in forward operation: negated for a p-channel card, then
-    /// referred to the operating source, which is the external drain when
-    /// the device conducts in reverse.
-    fn equivalent_biases(&self, vds: f64, vgs: f64, vbs: f64) -> (f64, f64, f64) {
-        let sign = self.sign();
-        forward_biases(sign * vds, sign * vgs, sign * vbs)
-    }
-
-    /// The factor that turns the channel current of the equivalent n-channel
-    /// device, into its drain, into the current into the external drain of
-    /// the card's polarity: the operating drain is the external drain in
-    /// forward operation and the external source in reverse operation.
-    fn current_sign(&self, vds: f64) -> f64 {
-        if self.sign() * vds < 0.0 {
-            -self.sign()
-        } else {
-            self.sign()
-        }
-    }
-
     /// What the oracle decks do not reach is refused, not approximated.
     fn check(&self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &self.params;
@@ -323,8 +302,24 @@ impl Dc {
         if p.mobmod != 0 {
             return Err(Unsupported("mobmod other than 0"));
         }
-        if p.rdsmod != 0 {
-            return Err(Unsupported("rdsmod other than 0"));
+        if p.rdsmod != 0 && p.rdsmod != 1 {
+            return Err(Unsupported("rdsmod other than 0 or 1"));
+        }
+        if p.rdsmod == 1 {
+            if p.release == Release::Bsim46 {
+                // The external resistances are held on 4.5 cards only.
+                return Err(Unsupported("rdsmod 1 on a 4.6 card"));
+            }
+            if p.rsw < 0.0 || p.rdw < 0.0 || p.rswmin < 0.0 || p.rdwmin < 0.0 {
+                return Err(Unsupported(
+                    "a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)",
+                ));
+            }
+            if inst.m <= 0.0 || inst.m.is_nan() {
+                return Err(Unsupported(
+                    "a non-positive parallel multiplicity m with rdsmod 1",
+                ));
+            }
         }
         if p.lambda_ != 0.0 {
             return Err(Unsupported("velocity overshoot (lambda)"));
@@ -684,14 +679,126 @@ impl Dc {
     /// The threshold voltage (2.5.5) of the instance at the terminal
     /// voltages `vds`, `vgs`, `vbs` (source at ground, each in volts as
     /// applied). The result is the magnitude, positive for either polarity,
-    /// as the oracle's `@m[vth]` reports it. Only the threshold features
-    /// are checked by this entry point.
+    /// as the oracle's `@m[vth]` reports it. With external source/drain
+    /// resistances, solving the internal biases also requires a supported
+    /// current model.
     pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
         let dc = self.for_instance(inst)?;
-        let (vds, _, vbs) = dc.equivalent_biases(vds, vgs, vbs);
+        let (vds, vgs, vbs) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (vds, _, vbs) = forward_biases(vds, vgs, vbs);
         let sized = dc.size(inst)?;
         let body = dc.body(&sized, vbs);
         dc.vth_n(&sized, &body, vds).map(|(vth, _)| vth)
+    }
+
+    /// The biases of the intrinsic device: the terminal voltages of the
+    /// equivalent n-channel card referred to the external source, and with
+    /// `rdsmod = 1` the voltages at the internal ends of the external
+    /// source and drain resistances, which the oracle reports.
+    fn intrinsic_biases(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<(f64, f64, f64), Unsupported> {
+        let sign = self.sign();
+        let (d, g, b) = (sign * vds, sign * vgs, sign * vbs);
+        if self.params.rdsmod != 1 {
+            return Ok((d, g, b));
+        }
+        let dc = self.for_current(inst)?;
+        let (source, drain) = dc.external_nodes(inst, d, g, b)?;
+        Ok((drain - source, g - source, b - source))
+    }
+
+    /// The voltages of the internal ends of the external source and drain
+    /// resistances of a `rdsmod = 1` card, relative to its external source,
+    /// at the terminal biases `vds`, `vgs`, `vbs` of the equivalent
+    /// n-channel device. The oracle forms each resistance from the gate and
+    /// body voltages relative to its own internal node, and adds a fixed
+    /// contact resistance in series (`docs/bsim4.md`).
+    fn external_nodes(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<(f64, f64), Unsupported> {
+        let p = &self.params;
+        let s = self.size(inst)?;
+        if p.beta0 > 0.0 && self.impact_ionisation_coefficient(s.leff) > 0.0 {
+            return Err(Unsupported("impact ionisation on an rdsmod 1 card"));
+        }
+        let width = (1.0e6 * s.weffcj).powf(p.wr) * inst.nf.max(1.0);
+        let flat_band = if p.ngate > 0.0 {
+            THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN) * (p.ngate / p.nsd).ln()
+        } else {
+            0.0
+        };
+        let resistance = |node: f64, nominal: f64, minimum: f64| {
+            let variable = if nominal == 0.0 {
+                0.0
+            } else {
+                let gate = smooth_positive(vgs - node - flat_band, 0.01);
+                let t = 1.0 / (1.0 + p.prwg * gate) + p.prwb * (node - vbs);
+                nominal * smooth_positive(t, 0.1)
+            };
+            // The oracle substitutes 1000 S when there is no diffusion
+            // conductance. The contact is per device, independent of nf.
+            1.0e-3 + (variable + minimum) / width
+        };
+        let residual = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
+            let (intrinsic_vds, intrinsic_vgs, intrinsic_vbs) =
+                (x[1] - x[0], vgs - x[0], vbs - x[0]);
+            let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
+            let core = self.core_n(inst, d, g, b, None)?;
+            let channel = frame_sign(intrinsic_vds) * core.id;
+            Ok([
+                x[0] - resistance(x[0], p.rsw, p.rswmin) * channel,
+                x[1] - vds + resistance(x[1], p.rdw, p.rdwmin) * channel,
+            ])
+        };
+        let norm = |r: [f64; 2]| r[0].abs() + r[1].abs();
+        let scale = 1.0 + vds.abs() + vgs.abs() + vbs.abs();
+        let step = 1.0e-7 * scale;
+        let mut x = [0.0, vds];
+        for _ in 0..50 {
+            let r = residual(x)?;
+            if norm(r) <= 1.0e-14 * scale {
+                return Ok((x[0], x[1]));
+            }
+            let (r_source, r_drain) = (
+                residual([x[0] + step, x[1]])?,
+                residual([x[0], x[1] + step])?,
+            );
+            let j = [
+                [(r_source[0] - r[0]) / step, (r_drain[0] - r[0]) / step],
+                [(r_source[1] - r[1]) / step, (r_drain[1] - r[1]) / step],
+            ];
+            let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+            if !det.is_finite() || det == 0.0 {
+                return Err(Unsupported("a singular external source/drain resistance"));
+            }
+            let newton = [
+                (j[1][1] * r[0] - j[0][1] * r[1]) / det,
+                (j[0][0] * r[1] - j[1][0] * r[0]) / det,
+            ];
+            // Damped Newton: halve the step until the residual shrinks.
+            let mut damping = 1.0;
+            let trial = loop {
+                let trial = [x[0] - damping * newton[0], x[1] - damping * newton[1]];
+                match residual(trial) {
+                    Ok(r_trial) if norm(r_trial) < norm(r) => break trial,
+                    _ if damping > 1.0e-4 => damping *= 0.5,
+                    _ => break trial,
+                }
+            };
+            x = trial;
+        }
+        Err(Unsupported(
+            "external source/drain resistances without a converged operating point",
+        ))
     }
 
     /// The body bias seen by the model (2.5.8 to 2.5.10), the depletion
@@ -831,7 +938,7 @@ impl Dc {
     /// magnitude: the signed external drain current of a forward p-channel
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
-    /// The current model requires `mobmod = rdsmod = tempmod = 0`,
+    /// The current model requires `mobmod = tempmod = 0`, `rdsmod` 0 or 1,
     /// `a1 = 0`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
     /// positive `a2` and positive `pclm`. A nonzero `prt` is accepted only
     /// at the nominal temperature, where it changes nothing. A card of the
@@ -843,6 +950,11 @@ impl Dc {
     /// low-field mobility after the pocket-implant and temperature
     /// adjustments. `docs/bsim4.md` lists the measured cards and their
     /// diagnostics.
+    ///
+    /// With `rdsmod = 1` the oracle reports the internal quantities and
+    /// the conductances of the intrinsic device, between the external
+    /// source and drain resistances, and `id` as the current through them;
+    /// this evaluates that device at the voltages its resistances leave it.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -851,9 +963,27 @@ impl Dc {
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
         let dc = self.for_current(inst)?;
-        let (d, g, b) = dc.equivalent_biases(vds, vgs, vbs);
-        let core = dc.core_n(inst, d, g, b, None)?;
-        let sign = dc.current_sign(vds);
+        let (d, g, b) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        dc.biased(inst, d, g, b)
+    }
+
+    /// [`Dc::evaluate`] on the equivalent n-channel device at the biases
+    /// `vds`, `vgs` and `vbs`, referred to the external source of the
+    /// device it describes.
+    fn biased(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<OperatingPoint, Unsupported> {
+        let (d, g, b) = forward_biases(vds, vgs, vbs);
+        let core = self.core_n(inst, d, g, b, None)?;
+        let forward = frame_sign(vds) > 0.0;
+        let sign = if forward { self.sign() } else { -self.sign() };
+        // The conductances are taken in the applied terminal voltages, so
+        // a p-channel card steps the other way in the equivalent device.
+        let polarity = self.sign();
 
         // Central differences about this small-signal operating point. The wide
         // step suppresses roundoff in smooth regions, but the gate resistance
@@ -881,10 +1011,10 @@ impl Dc {
         };
         let i0 = sign * core.id;
         let gm = slope(i0, &|h| {
-            dc.signed_current(inst, vds, vgs + h, vbs, Some(&core))
+            self.signed_biased(inst, vds, vgs + polarity * h, vbs, Some(&core))
         })?;
         let gmb = slope(i0, &|h| {
-            dc.signed_current(inst, vds, vgs, vbs + h, Some(&core))
+            self.signed_biased(inst, vds, vgs, vbs + polarity * h, Some(&core))
         })?;
         let gds = match &core.source_limit {
             Some(limit) if d > WIDE_STEP => {
@@ -894,13 +1024,13 @@ impl Dc {
                 // response when nearby limited currents round together.
                 let ids = core.id_before_velocity_limit;
                 let ids_drain_slope = slope(ids, &|h| {
-                    Ok(dc
+                    Ok(self
                         .core_n(inst, d + h, g, b, Some(&core))?
                         .id_before_velocity_limit)
                 })?;
                 let operating_gds = (core.id / ids).powi(7) * ids_drain_slope
                     + (core.id / limit.current).powi(7) * limit.drain_slope;
-                if sign == dc.sign() {
+                if forward {
                     operating_gds
                 } else {
                     // Moving the external drain also shifts the operating
@@ -910,7 +1040,7 @@ impl Dc {
                 }
             }
             _ => slope(i0, &|h| {
-                dc.signed_current(inst, vds + h, vgs, vbs, Some(&core))
+                self.signed_biased(inst, vds + polarity * h, vgs, vbs, Some(&core))
             })?,
         };
         Ok(OperatingPoint {
@@ -940,10 +1070,14 @@ impl Dc {
         vbs: f64,
     ) -> Result<f64, Unsupported> {
         let dc = self.for_current(inst)?;
-        Ok(inst.m * dc.signed_current(inst, vds, vgs, vbs, None)?)
+        let (d, g, b) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        Ok(inst.m * dc.signed_biased(inst, d, g, b, None)?)
     }
 
-    fn signed_current(
+    /// The channel current into the drain side of the equivalent n-channel
+    /// device at the biases `vds`, `vgs`, `vbs` referred to its external
+    /// source: negative when the device conducts in reverse.
+    fn signed_biased(
         &self,
         inst: &Instance,
         vds: f64,
@@ -951,8 +1085,8 @@ impl Dc {
         vbs: f64,
         op: Option<&Core>,
     ) -> Result<f64, Unsupported> {
-        let (d, g, b) = self.equivalent_biases(vds, vgs, vbs);
-        Ok(self.current_sign(vds) * self.core_n(inst, d, g, b, op)?.id)
+        let (d, g, b) = forward_biases(vds, vgs, vbs);
+        Ok(self.sign() * frame_sign(vds) * self.core_n(inst, d, g, b, op)?.id)
     }
 
     fn threshold_and_overdrive(
@@ -1134,14 +1268,21 @@ impl Dc {
         // a small positive resistance; at `prwg = prwb = 0` it is 1.002494.
         // The minimum `rdswmin` is added per junction width outside that
         // floor and the gate and body factors (`resistance_minimum.sp`).
-        let t = 1.0 / (1.0 + p.prwg * vgsteff) + p.prwb * (phis_m_vbs.sqrt() - s.sqrt_phis);
-        let smoothed = 0.5 * (t + (t * t + 0.01).sqrt());
-        let junction_width = (1.0e6 * s.weffcj).powf(p.wr);
-        let rds = if p.rdsw == 0.0 {
+        // With `rdsmod = 1` the oracle leaves `rdsw` and `rdswmin` out of
+        // the current and puts `rsw` and `rdw` outside the device
+        // (`external_resistance.sp`).
+        let rds = if p.rdsmod == 1 {
             0.0
         } else {
-            p.rdsw / junction_width * smoothed
-        } + p.rdswmin / junction_width;
+            let t = 1.0 / (1.0 + p.prwg * vgsteff) + p.prwb * (phis_m_vbs.sqrt() - s.sqrt_phis);
+            let smoothed = 0.5 * (t + (t * t + 0.01).sqrt());
+            let junction_width = (1.0e6 * s.weffcj).powf(p.wr);
+            (if p.rdsw == 0.0 {
+                0.0
+            } else {
+                p.rdsw / junction_width * smoothed
+            }) + p.rdswmin / junction_width
+        };
 
         // (5.6.2): Vdsat is the smaller root of a V² - linear V + constant.
         // With lambda = A1 Vgsteff + A2 (5.6.2e) and A1 = 0, the oracle's
@@ -1240,7 +1381,7 @@ impl Dc {
         let clm = (cclm * over / vasat).ln_1p() / cclm;
         let ids_before_scbe = idso * (1.0 + clm) * (1.0 + over / vadibl) * (1.0 + over / vadits);
         // (6.1.1): impact ionisation.
-        let alpha = (p.alpha0 + p.alpha1 * s.leff) / s.leff;
+        let alpha = self.impact_ionisation_coefficient(s.leff);
         // The oracle gives no substrate current for a non-positive `alpha`
         // or `beta0`, including the omitted `beta0`.
         let isub = if alpha > 0.0 && p.beta0 > 0.0 && over > 0.0 {
@@ -1319,6 +1460,21 @@ impl Dc {
             weff,
         })
     }
+
+    fn impact_ionisation_coefficient(&self, leff: f64) -> f64 {
+        (self.params.alpha0 + self.params.alpha1 * leff) / leff
+    }
+}
+
+/// Smooth the positive part of a value. The conjugate form retains the
+/// small positive limit without cancellation on the negative side.
+fn smooth_positive(value: f64, smoothing: f64) -> f64 {
+    let magnitude = value.hypot(smoothing);
+    if value < 0.0 {
+        0.5 * smoothing * smoothing / (magnitude - value)
+    } else {
+        0.5 * (magnitude + value)
+    }
 }
 
 /// Voltages relative to the operating source of the equivalent n-channel
@@ -1328,6 +1484,17 @@ fn forward_biases(vds: f64, vgs: f64, vbs: f64) -> (f64, f64, f64) {
         (-vds, vgs - vds, vbs - vds)
     } else {
         (vds, vgs, vbs)
+    }
+}
+
+/// The factor that turns the current into the operating drain of the
+/// equivalent n-channel device into the current into its external drain:
+/// positive in forward operation and negative in reverse operation.
+fn frame_sign(vds: f64) -> f64 {
+    if vds < 0.0 {
+        -1.0
+    } else {
+        1.0
     }
 }
 
@@ -1897,7 +2064,7 @@ mod tests {
     fn what_is_not_held_to_the_oracle_is_refused() {
         let inst = wide(1e-6);
         for (parameter, value, reason) in [
-            ("rdsmod", 1.0, "rdsmod other than 0"),
+            ("rdsmod", 2.0, "rdsmod other than 0 or 1"),
             ("mobmod", 1.0, "mobmod other than 0"),
             ("lambda", 0.1, "velocity overshoot (lambda)"),
             ("rsh", 10.0, "the diffusion sheet resistance rsh"),
@@ -1983,6 +2150,59 @@ mod tests {
         // rsh without diffusion squares adds nothing.
         let mut c = intrinsic_card();
         c.params.set("rsh", 10.0);
+        // The external resistances refuse a negative value, impact
+        // ionisation and a card of the 4.6 line, each before any solve.
+        let mut external = intrinsic_card();
+        external.params.set("rdsmod", 1.0);
+        external.params.set("rswmin", 50.0);
+        external.params.set("rdwmin", 150.0);
+        assert_eq!(
+            (external.params.rswmin, external.params.rdwmin),
+            (50.0, 150.0)
+        );
+        for (parameter, value, reason) in [
+            (
+                "rsw",
+                -100.0,
+                "a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)",
+            ),
+            ("alpha0", 1e-6, "impact ionisation on an rdsmod 1 card"),
+            ("alpha1", 7.0, "impact ionisation on an rdsmod 1 card"),
+        ] {
+            let mut dc = intrinsic_card();
+            dc.params.set("rdsmod", 1.0);
+            dc.params.set("beta0", 10.0);
+            dc.params.set(parameter, value);
+            assert_eq!(dc.evaluate(&inst, 1.0, 1.5, 0.0), Err(Unsupported(reason)));
+            assert_eq!(
+                dc.drain_current(&inst, 1.0, 1.5, 0.0),
+                Err(Unsupported(reason))
+            );
+            assert_eq!(dc.vth(&inst, 1.0, 1.5, 0.0), Err(Unsupported(reason)));
+        }
+        // The fixed contacts remain with zero rsw and rdw. The default
+        // external resistances lower the current further, independently
+        // of rdsw and rdswmin.
+        let plain = intrinsic_card().evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id;
+        let mut none = intrinsic_card();
+        none.params.set("rdsmod", 1.0);
+        none.params.set("rsw", 0.0);
+        none.params.set("rdw", 0.0);
+        let contact_only = none.evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id;
+        assert!(contact_only < plain);
+        none.params.set("rdsw", 5000.0);
+        none.params.set("rdswmin", 5000.0);
+        assert_eq!(
+            none.evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id,
+            contact_only
+        );
+        // A positive alpha0 alone does not activate substrate current
+        // when the effective coefficient is non-positive.
+        none.params.set("alpha0", 1e-6);
+        none.params.set("alpha1", -10.0);
+        none.params.set("beta0", 10.0);
+        assert_eq!(none.evaluate(&inst, 3.0, 1.5, 0.0).unwrap().isub, 0.0);
+        assert!(external.evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id < contact_only);
         let bare = Instance {
             nrd: 0.0,
             nrs: 0.0,
