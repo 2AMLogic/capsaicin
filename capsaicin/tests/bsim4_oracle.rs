@@ -500,6 +500,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "geometry_scaling_temperature.sp",
         "geometry_units.sp",
         "source_velocity.sp",
+        "pinned_gf180mcu_nfet_03v3.sp",
         "pinned_gf180mcu_nfet_06v0.sp",
         "pinned_gf180mcu_nfet_06v0_current.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
@@ -515,6 +516,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_01v8_fs.sp",
         "pinned_sky130_nfet_01v8_tt_cold.sp",
         "pinned_sky130_nfet_01v8_tt_hot.sp",
+        "pinned_sky130_nfet_g5v0d10v5.sp",
+        "pinned_sky130_pfet_01v8_lvt.sp",
         "pinned_sky130_pfet_01v8.sp",
         "pinned_sky130_pfet_01v8_ss.sp",
         "pinned_sky130_pfet_01v8_ff.sp",
@@ -785,7 +788,7 @@ fn a_required_pdk_deck_fails_rather_than_skips() {
         "the comparison passed without a PDK:\n{text}"
     );
     assert!(
-        text.contains("pinned_gf180mcu_nfet_06v0.sp"),
+        text.contains("pinned_gf180mcu_nfet_03v3.sp"),
         "the failure does not name the deck that could not run:\n{text}"
     );
 }
@@ -803,12 +806,12 @@ fn resolved_channel_geometry_terms_reach_the_dc_core() {
         evaluate("length_a2", -0.4).unwrap().vdsat,
         evaluate("base_a2", 0.6).unwrap().vdsat
     );
-    for (coefficient, parameter) in [("length_a1", "a1"), ("length_tvoff", "tvoff")] {
-        assert!(evaluate(coefficient, 0.1)
-            .unwrap_err()
-            .0
-            .contains(parameter));
-    }
+    assert!(evaluate("length_a1", 0.1).unwrap_err().0.contains("a1"));
+    // At the nominal temperature the coefficient leaves the offset alone.
+    assert_eq!(
+        evaluate("length_tvoff", 0.1).unwrap().vgsteff,
+        evaluate("length_tvoff", 0.0).unwrap().vgsteff
+    );
 }
 
 #[test]
