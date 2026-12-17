@@ -302,8 +302,8 @@ impl Dc {
         }) {
             return Err(Unsupported(feature));
         }
-        if p.mobmod != 0 {
-            return Err(Unsupported("mobmod other than 0"));
+        if p.mobmod != 0 && p.mobmod != 1 {
+            return Err(Unsupported("mobmod other than 0 or 1"));
         }
         if p.rdsmod != 0 && p.rdsmod != 1 {
             return Err(Unsupported("rdsmod other than 0 or 1"));
@@ -1010,7 +1010,8 @@ impl Dc {
     /// magnitude: the signed external drain current of a forward p-channel
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
-    /// The current model requires `mobmod = tempmod = 0`, `rdsmod` 0 or 1,
+    /// The current model requires `mobmod` 0 or 1, `tempmod = 0`, `rdsmod`
+    /// 0 or 1,
     /// `a1 = 0`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
     /// positive `a2` and positive `pclm`. A nonzero `prt` is accepted only
     /// at the nominal temperature, where it changes nothing. A card of the
@@ -1320,14 +1321,20 @@ impl Dc {
         // below -0.9.
         let abulk = abulk / limited_one_plus(p.keta * b.vbs_eff);
 
-        // (5.2.4), (5.2.7): the mobility.
+        // (5.2.4), (5.2.7): the mobility. With `mobmod = 1` the oracle
+        // scales the two vertical-field terms by `1 + uc Vbseff`, `uc` in
+        // 1/V, and leaves the `ud` term outside the factor; the manual's
+        // (5.2.5) is not what it computes (`docs/bsim4.md`).
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
         // In the small-signal model the numerator of the UD term retains
         // the operating-point threshold (see the body-bias probe in docs/bsim4.md).
         let ud_vth = op.map_or(vth, |op| op.vth);
-        let degradation = (uat + uct * b.vbs_eff) * field_arg
-            + ubt * field_arg * field_arg
-            + udt * (ud_vth * p.toxe / (vgsteff + 2.0 * vth)).powi(2);
+        let ud_term = udt * (ud_vth * p.toxe / (vgsteff + 2.0 * vth)).powi(2);
+        let degradation = if p.mobmod == 1 {
+            (uat * field_arg + ubt * field_arg * field_arg) * (1.0 + uct * b.vbs_eff) + ud_term
+        } else {
+            (uat + uct * b.vbs_eff) * field_arg + ubt * field_arg * field_arg + ud_term
+        };
         // The oracle limits the denominator below `1 + T = 0.2`.
         let denominator = if degradation >= -0.8 {
             1.0 + degradation
@@ -2142,7 +2149,7 @@ mod tests {
         let inst = wide(1e-6);
         for (parameter, value, reason) in [
             ("rdsmod", 2.0, "rdsmod other than 0 or 1"),
-            ("mobmod", 1.0, "mobmod other than 0"),
+            ("mobmod", 2.0, "mobmod other than 0 or 1"),
             ("lambda", 0.1, "velocity overshoot (lambda)"),
             (
                 "rdswmin",
@@ -2275,6 +2282,123 @@ mod tests {
             a,
             intrinsic_card().evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id
         );
+    }
+
+    /// The intrinsic card at `mobmod` with the mobility coefficients of the
+    /// vertical field, `uc` written.
+    fn mobility_card(mobmod: i32, ua: f64, ub: f64, ud: f64, uc: f64) -> Dc {
+        let mut dc = intrinsic_card();
+        for (name, value) in [
+            ("mobmod", mobmod as f64),
+            ("ua", ua),
+            ("ub", ub),
+            ("ud", ud),
+            ("uc", uc),
+        ] {
+            assert!(dc.params.set(name, value));
+        }
+        dc
+    }
+
+    /// ngspice-47 on `mobility_body_factor.sp`: at `mobmod = 1` the body
+    /// coefficient scales the two vertical-field terms of the mobility by
+    /// `1 + uc Vbseff`, `ud` stays outside, and the limit acts on the scaled
+    /// degradation. A card of `mobmod = 1` at one body bias is then the card
+    /// of `mobmod = 0` whose `ua` and `ub` carry the factor.
+    #[test]
+    fn the_body_factor_of_mobmod_1_scales_the_vertical_field_terms() {
+        let inst = wide(1e-6);
+        let (vds, vgs, vbs) = (0.05, 0.8, -1.5);
+        let mobmod_1 = mobility_card(1, 1e-10, 0.0, 0.0, -0.05);
+        let vbseff = mobmod_1.body(&mobmod_1.size(&inst).unwrap(), vbs).vbs_eff;
+        assert!(vbseff < -1.49 && vbseff > -1.5);
+        let close = |a: f64, b: f64| {
+            assert!(
+                (a - b).abs() <= 1e-9 * b.abs().max(1e-300),
+                "{a:e} against {b:e}"
+            );
+        };
+        let held = |a: f64, b: f64| {
+            assert!(
+                (a - b).abs() <= 1e-5 * b.abs().max(1e-300),
+                "{a:e} against the oracle's {b:e}"
+            );
+        };
+        for (ua, ub, ud, uc) in [
+            (1e-10, 0.0, 0.0, -0.05),
+            (1e-10, 0.0, 0.0, 0.05),
+            (1e-10, 1e-18, 0.0, -0.05),
+            (1e-10, 0.0, 1e14, -0.05),
+            (-3e-9, 0.0, 0.0, -0.05),
+        ] {
+            let factor = 1.0 + uc * vbseff;
+            let one = mobility_card(1, ua, ub, ud, uc)
+                .evaluate(&inst, vds, vgs, vbs)
+                .unwrap();
+            let zero = mobility_card(0, ua * factor, ub * factor, ud, 0.0)
+                .evaluate(&inst, vds, vgs, vbs)
+                .unwrap();
+            for (a, b) in [
+                (one.id, zero.id),
+                (one.gm, zero.gm),
+                (one.vdsat, zero.vdsat),
+            ] {
+                close(a, b);
+            }
+        }
+        // The body conductance carries the slope of the factor, which the
+        // equivalent card of `mobmod = 0` lacks: `gmbs` is the oracle's.
+        let one = mobility_card(1, 1e-10, 0.0, 0.0, -0.05)
+            .evaluate(&inst, vds, vgs, vbs)
+            .unwrap();
+        held(one.id, 4.663616895610923e-05);
+        held(one.gm, 1.555271006488117e-04);
+        held(one.gds, 8.604107827027235e-04);
+        held(one.gmb, 1.423048480036917e-05);
+        // The `ud` term is outside the factor: scaling it too moves the
+        // current by more than the tolerance of the decks.
+        let factor = 1.0 - 0.05 * vbseff;
+        let one = mobility_card(1, 1e-10, 0.0, 1e15, -0.05)
+            .evaluate(&inst, vds, vgs, vbs)
+            .unwrap()
+            .id;
+        let outside = mobility_card(0, 1e-10 * factor, 0.0, 1e15, 0.0)
+            .evaluate(&inst, vds, vgs, vbs)
+            .unwrap()
+            .id;
+        let inside = mobility_card(0, 1e-10 * factor, 0.0, 1e15 * factor, 0.0)
+            .evaluate(&inst, vds, vgs, vbs)
+            .unwrap()
+            .id;
+        close(one, outside);
+        assert!((one - inside).abs() > 1e-4 * one.abs());
+
+        // At zero body bias the factor is one: `mobmod = 1` repeats `mobmod = 0`
+        // in the current and in the gate and drain conductances. The body
+        // conductance keeps the slope of the factor: `gmbs` is the oracle's.
+        let one = mobility_card(1, 1e-10, 0.0, 0.0, -0.05)
+            .evaluate(&inst, vds, vgs, 0.0)
+            .unwrap();
+        let zero = mobility_card(0, 1e-10, 0.0, 0.0, 0.0)
+            .evaluate(&inst, vds, vgs, 0.0)
+            .unwrap();
+        close(one.id, zero.id);
+        close(one.gm, zero.gm);
+        held(one.id, 7.348008750709362e-05);
+        held(one.gm, 1.567440318800748e-04);
+        held(one.gmb, 2.397032400555698e-05);
+
+        // An omitted `uc` takes `-0.0465` on a `mobmod = 1` card.
+        let mut omitted = intrinsic_card();
+        omitted.params.uc_given = false;
+        assert!(omitted.params.set("mobmod", 1.0) && omitted.params.set("ua", 1e-10));
+        assert_eq!((omitted.params.uc, omitted.params.uc1), (-0.0465, -0.056));
+        let omitted = omitted.evaluate(&inst, vds, vgs, vbs).unwrap();
+        let written = mobility_card(1, 1e-10, 0.0, 0.0, -0.0465)
+            .evaluate(&inst, vds, vgs, vbs)
+            .unwrap();
+        close(omitted.id, written.id);
+        close(omitted.gmb, written.gmb);
     }
 
     /// ngspice-47 on `diffusion_resistance.sp`: the intrinsic card with

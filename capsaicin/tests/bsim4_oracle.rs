@@ -31,6 +31,8 @@
 //! hold the body dependence of the source/drain resistance (`prwb`), the
 //! `resistance_minimum` decks its minimum (`rdswmin`), the
 //! `dits_output_conductance` decks the DITS output conductance (5.7.15),
+//! the `mobility_body_factor` decks the body factor of the mobility at
+//! `mobmod = 1`, as the oracle computes it and not as (5.2.5) has it,
 //! the `diffusion_resistance` decks the diffusion resistance (`rsh` with
 //! `nrs` and `nrd`, at internal nodes), and `version_defaults.sp` the
 //! defaults that separate the 4.5 and 4.6 lines. The `pinned_*` decks
@@ -590,6 +592,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "diffusion_resistance_multiplicity.sp",
         "pinned_gf180mcu_nfet_03v3_squares.sp",
         "pinned_sky130_nfet_01v8_tt_squares.sp",
+        "mobility_body_factor.sp",
+        "mobility_body_factor_temperature.sp",
+        "mobility_body_factor_cold.sp",
     ] {
         assert!(decks
             .iter()
