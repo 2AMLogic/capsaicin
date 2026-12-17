@@ -10,8 +10,26 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-17
+
+- **PR #209**: feat(bsim4): model gate-dependent non-saturation
+- **PR #206**: feat(bsim4): hold the swing factor below 0.5 to the oracle
+- **PR #205**: feat(bsim4): hold the mobmod = 1 mobility to the oracle
+- **PR #204**: feat(bsim4): hold the diffusion source/drain resistance to the oracle
+- **PR #203**: refactor: share the corpus manifest and home resolvers
+- **PR #201**: feat(bsim4): hold the external source/drain resistance to the oracle
+- **PR #198**: feat(bsim4): hold the 4.6 cards to the oracle and the pinned gf180mcu pfet_06v0 card
+- **PR #197**: feat(bsim4): hold the DITS output conductance to the oracle
+- **PR #196**: refactor: share host metadata readers between benchmark and profiler
+- **PR #189**: Bump Repo Skills 0.29.15 -> 0.29.20
+- **PR #194**: test(bsim4): hold the pinned gf180mcu 3.3 V cards at more corners and the pfet_g5v0d10v5 card
+- **PR #193**: feat(bsim4): hold fprout, tvoff and SCBE to the oracle, pin three cards
+- **Issue #202** (closed): Share the corpus manifest and home resolvers between capsaicin-corpus and capsaicin-profile
+- **Issue #195** (closed): Share host metadata readers between the sweep benchmark and corpus profiler
+
 ### 2026-12-16
 
+- **PR #191**: feat(bsim4): add the rdswmin resistance term and more pinned decks
 - **PR #190**: refactor: one ngspice oracle identification for bench and profile
 - **PR #102**: fix: harden device-oracle axis limit, cache hit check and schema line
 - **PR #187**: fix(bsim4): refuse degenerate card values by name
