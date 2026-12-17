@@ -223,7 +223,7 @@ above bound the implementation to.
 
 | Selector | In the cards | Meaning | Needed |
 |---|---|---|---|
-| `mobmod` | 0 everywhere | 0 and 1 are the BSIM3v3.2.2 mobility models; 2 is the universal mobility model added in 4.5.0; 3 (added in 4.6.2) models Coulombic scattering in high-k/metal-gate devices. Chapter 5. | 0 only |
+| `mobmod` | 0 everywhere | 0 and 1 are the BSIM3v3.2.2 mobility models; 2 is the universal mobility model added in 4.5.0; 3 (added in 4.6.2) models Coulombic scattering in high-k/metal-gate devices. Chapter 5. | 0 only; the DC core also holds 1 as the oracle computes it (below) |
 | `capmod` | 2 everywhere | 0 is a simple piecewise capacitance model, 1 a single-equation model, 2 (the default) a single-equation, charge-thickness model. Chapter 7. | 2 only |
 | `igcmod`, `igbmod` | 0 everywhere | Gate-to-channel and gate-to-substrate tunneling currents; 0 turns them off. Chapter 4. | No gate current |
 | `rdsmod` | 0, except 1 for the sky130 RF FETs and the sky130 16 V pair (`sky130-2`, `sky130-3`, `sky130-4`) | 0 puts the bias-dependent source/drain resistance inside the drain-current equation; 1 makes Rs(V) and Rd(V) external. Chapter 5. | 0 and 1 |
@@ -290,7 +290,7 @@ the increment implements; each line is held to the oracle by
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
 | Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
 | Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
-| Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0 only | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases |
+| Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0, and `mobmod` 1 as the oracle computes it (below) | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases. `mobility_body_factor.sp` and its 125 °C and −40 °C copies hold `mobmod = 1` on 29 and 16 instances at `2e-4` (largest error `4.1e-6`): the body factor at reverse, zero and forward body bias, with `ub`, with `ud`, at the denominator limit, in saturation, in reverse operation, on a short channel, on fingers, with `m = 3`, on `pmos` cards at mirrored biases, on the 4.6 line, on a checked card, with the internal and the external resistance, and with the temperature coefficients `ua1`, `ub1` and `uc1` |
 | The non-saturation coefficient (5.6.2): `a2` at `a1 = 0` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2` |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device, and `m8`, the control of the degenerate cards (below) with `xj = 1e-9` and `pclm = 0.5`; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.3.2, 5.4.5, 5.6.2): `rdsw`, `prwg`, `prwb`, `rdswmin`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s`; `resistance_body.sp` holds `prwb` at `2e-4` with and without `prwg`, at reverse and forward body bias, in the linear and the saturated region, with `wr`, on two fingers and on a `pmos` card, on `vdsat`, `id`, `gm`, `gds` and `gmbs`; `resistance_body_temperature.sp` repeats it at 125 °C; `resistance_minimum.sp` holds `rdswmin` at `2e-4` with and without `rdsw`, with `prwg`, with `prwb`, with `wr`, at three widths, on fingers, on a checked card and on `pmos` cards, on `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs`, and `resistance_minimum_temperature.sp` and `resistance_minimum_cold.sp` repeat it at 125 °C and −40 °C |
@@ -303,7 +303,7 @@ the increment implements; each line is held to the oracle by
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
 | The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes for a card with `ud = 0`, `epsrox = 3.9` and the stress effect off; a nonzero `ud`, another `epsrox` and the stress effect are refused, as the three differ between the oracle's two code paths (below) | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below) |
 | The temperature coefficient of the series resistance `prt` (5.3.1, 12): inert at `tnom` | 5.3, 12 | accepted only at `tnom`, where it changes nothing in the oracle; refused away from it, as its temperature law is not held | `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned card, which writes `prt = 454`, at its `tnom` of 25 °C |
-| Deferred current features: non-positive `pclm`, a swing factor `n` below 0.5, negative `rdsw`, `rdswmin` or `fprout`, `prt` away from `tnom`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), nonzero `mobmod`, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, a 4.6 release on an `rdsmod = 1` card, and the geometry terms of `ud`, `ud1` and `prt` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
+| Deferred current features: non-positive `pclm`, a swing factor `n` below 0.5, negative `rdsw`, `rdswmin` or `fprout`, `prt` away from `tnom`, non-positive `a2`, a nonzero `a1` (the oracle leaves (5.6.2e), below), velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), `mobmod` other than 0 or 1, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, a 4.6 release on an `rdsmod = 1` card, and the geometry terms of `ud`, `ud1` and `prt` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
 | Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep` and `nsd` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
@@ -492,6 +492,34 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   Here `T = ua (Vgsteff + 2 Vth)/toxe` is −0.45, −0.9, −1.35
   and −4.5. The denominator follows `1 + T` down to −0.8 and
   `(0.6 + T)/(7 + 10T)` below it.
+- **`mobmod = 1` (ngspice-47, 2026-12-17).** The manual's (5.2.5) divides
+  `UA + UC Vbseff` by `1 + UB Eeff`; the oracle does not compute it.
+  Measured as the degradation `u0/ueff − 1` of the linear current on the
+  intrinsic card at `Vds = 0.05 V`, `Vgs = 0.8 V`, `Vbs = −1.5 V`, with
+  `Eeff = (Vgsteff + 2 Vth)/toxe = 3.1727e8 V/m`:
+  - `ua = 1e-10` gives `0.0317252`, the `ua Eeff` of `mobmod = 0`.
+    With `uc = −0.05` it gives `0.0341035`, the product with
+    `1 + uc Vbs = 1.075`, where (5.2.5) with `uc` in 1/V gives `0.075`.
+  - With `ub = 1e-18` the two terms, `0.1323804` together, scale as one
+    to `0.1423042`.
+  - `ud = 1e15` adds its `0.0021918` outside the factor:
+    `0.0341035 + 0.0021918 = 0.0362952`.
+  - `ua = −3e-9` with `uc = −0.05` takes the limit above at the scaled
+    `T = −1.023`: the current is `0.9373` of its value at `uc = 0`, the
+    limit of the scaled sum, where limiting first and scaling after gives
+    `0.9302`.
+  So at `mobmod = 1` the oracle scales `ua Eeff + ub Eeff²` by
+  `1 + uc Vbseff`, `uc` in 1/V and the `Vbseff` of the threshold at every
+  body bias, adds the `ud` term unchanged, and limits the sum as above.
+  An omitted `uc` takes `−0.0465` and an omitted `uc1` `−0.056`: at
+  `125 °C` the omitted pair scales by `1 − 0.0647 Vbs`. A written `uc` of
+  the `mobmod = 0` size, `−4.65e-11`, changes nothing beyond `1e-10`.
+  The 4.6 line, a checked card and a `pmos` card at mirrored biases print
+  the same digits. The body conductance carries the slope of the factor: at
+  `Vbs = 0`, where the factor is one, `gmbs` is `2.39703e-5 S` against
+  `2.38721e-5 S` at `uc = 0`.
+  `mobility_body_factor.sp` and its 125 °C and −40 °C copies hold all of
+  it at `2e-4`. No pinned card selects `mobmod = 1`.
 - **Channel-length modulation (5.7.4–5.7.7, 5.8.1–5.8.4).** The
   multiplier on the channel current is
   `1 + ln(1 + Cclm (Vds − Vdseff)/VAsat)/Cclm`. The manual's

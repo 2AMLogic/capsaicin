@@ -2,7 +2,7 @@
 //!
 //! The set is the one the two PDKs' cards can reach, as recorded in
 //! `docs/bsim4.md`: the process, threshold-voltage, channel-charge,
-//! bulk-charge, mobility (`mobmod` 0), source/drain resistance (`rdsmod` 0
+//! bulk-charge, mobility (`mobmod` 0 and 1), source/drain resistance (`rdsmod` 0
 //! and 1), drain-current, output-conductance, impact-ionisation, GIDL,
 //! junction-diode (`diomod` 0 to 2), layout and stress (chapter 13)
 //! parameters, with the temperature coefficients of `tempmod` 0. Every
@@ -11,7 +11,8 @@
 //! "BSIM4.5.0 manual" of `docs/sources.md`); a card that omits a parameter
 //! gets the default, as it does in the oracle. A card that declares the
 //! 4.6 line with `version` ([`Release`]) gets that line's default for `ud`
-//! and `vfb`, the two that differ.
+//! and `vfb`, the two that differ, and a card that selects `mobmod = 1`
+//! gets that model's defaults for `uc` and `uc1`.
 //!
 //! Parameters of the capacitance, gate-tunnelling, non-quasi-static, noise,
 //! well-proximity and 4.6 models are not here: no card of either PDK
@@ -116,6 +117,10 @@ macro_rules! parameters {
             /// Whether the card wrote `ud`: an omitted value takes the
             /// default of its [`Release`].
             pub ud_given: bool,
+            /// Whether the card wrote `uc` or `uc1`: an omitted value takes
+            /// the default of the card's `mobmod`.
+            pub uc_given: bool,
+            pub uc1_given: bool,
             /// The release the card declares with `version`.
             pub release: Release,
             /// The `l`, `w` and `p` terms of the geometry scaling.
@@ -124,7 +129,7 @@ macro_rules! parameters {
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, release: Release::default(), geometry: Geometry::default() }
+                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, release: Release::default(), geometry: Geometry::default() }
             }
         }
 
@@ -169,6 +174,24 @@ macro_rules! parameters {
                 }
                 if name.eq_ignore_ascii_case("ud") {
                     self.ud_given = true;
+                }
+                if name.eq_ignore_ascii_case("uc") {
+                    self.uc_given = true;
+                }
+                if name.eq_ignore_ascii_case("uc1") {
+                    self.uc1_given = true;
+                }
+                if name.eq_ignore_ascii_case("mobmod") {
+                    // An omitted `uc` or `uc1` takes the default of the
+                    // mobility model the card selects.
+                    if let Some((uc, uc1)) = Self::uc_defaults(value as i32) {
+                        if !self.uc_given {
+                            self.uc = uc;
+                        }
+                        if !self.uc1_given {
+                            self.uc1 = uc1;
+                        }
+                    }
                 }
                 if name.eq_ignore_ascii_case("vth0") {
                     self.vth0_given = true;
@@ -312,6 +335,18 @@ macro_rules! geometry_scaled {
                 }
             }
 
+            /// The defaults of an omitted `uc` and `uc1` under the mobility
+            /// model `mobmod`: in m/V² at `mobmod` 0 and in 1/V at `mobmod` 1,
+            /// where they scale the vertical-field degradation
+            /// (`docs/bsim4.md`). `None` for any other selector.
+            fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
+                match mobmod {
+                    0 => Some((-4.65e-11, -5.6e-11)),
+                    1 => Some((-0.0465, -0.056)),
+                    _ => None,
+                }
+            }
+
             /// The same conversion for an `l<p>`, `w<p>` or `p<p>` term.
             /// The oracle's threshold for `ngate` is `1e23` there, against
             /// `1e24` for the base parameter.
@@ -379,7 +414,8 @@ geometry_scaled! {
 
 parameters! {
     // Model selectors reached by the cards (Appendix A.1).
-    /// `mobmod`: mobility model; accepted; no consumer yet.
+    /// `mobmod`: mobility model selector; 0 or 1. At 1 the oracle scales the
+    /// vertical-field degradation by `1 + uc Vbseff` (`docs/bsim4.md`).
     pub mobmod: i32 = 0,
     /// `rdsmod`: where the source/drain resistance lives; 0 or 1.
     pub rdsmod: i32 = 0,
@@ -509,9 +545,11 @@ parameters! {
     pub ua: f64 = 1.0e-9,
     /// `ub`: second mobility degradation coefficient, in (m/V)² for `mobmod` 0 and 1.
     pub ub: f64 = 1.0e-19,
-    /// `uc`: body bias dependence of mobility degradation, in 1/V for `mobmod` 0.
+    /// `uc`: body bias dependence of the mobility degradation, in m/V² for
+    /// `mobmod` 0 and in 1/V for `mobmod` 1, where it scales the
+    /// vertical-field degradation; the default is `-0.0465` there.
     pub uc: f64 = -4.65e-11,
-    /// `ud`: mobility degradation due to vertical field, for `mobmod` 0.
+    /// `ud`: mobility degradation due to vertical field, for `mobmod` 0 and 1.
     pub ud: f64 = 1.0e14,
     /// `ud1`: temperature coefficient of `ud` (12.2.5).
     pub ud1: f64 = 0.0,
@@ -746,7 +784,8 @@ parameters! {
     pub ua1: f64 = 1.0e-9,
     /// `ub1`: temperature coefficient of `ub`, in (m/V)².
     pub ub1: f64 = -1.0e-18,
-    /// `uc1`: temperature coefficient of `uc`.
+    /// `uc1`: temperature coefficient of `uc`, in m/(V²·K) for `mobmod` 0 and
+    /// in 1/(V·K) for `mobmod` 1; the default is `-0.056` there.
     pub uc1: f64 = -5.6e-11,
     /// `at`: temperature coefficient of the saturation velocity, in m/s per kelvin.
     pub at_: f64 = 3.3e4,
@@ -930,5 +969,29 @@ mod tests {
         assert!(value_first.set("version", 4.6));
         assert_eq!(value_first, version_first);
         assert_eq!((value_first.ud, value_first.vfb), (1.0e14, 0.5));
+    }
+
+    #[test]
+    fn the_mobility_model_selects_the_defaults_of_an_omitted_uc() {
+        let mut omitted = Params::with_polarity(Polarity::Nmos);
+        assert_eq!((omitted.uc, omitted.uc1), (-4.65e-11, -5.6e-11));
+        assert!(omitted.set("mobmod", 1.0));
+        assert_eq!((omitted.uc, omitted.uc1), (-0.0465, -0.056));
+        // A written value is kept, whichever of it and `mobmod` the card
+        // writes first.
+        let mut selector_first = Params::with_polarity(Polarity::Nmos);
+        assert!(selector_first.set("mobmod", 1.0));
+        assert!(selector_first.set("uc", -0.05) && selector_first.set("uc1", 0.0));
+        let mut value_first = Params::with_polarity(Polarity::Nmos);
+        assert!(value_first.set("uc", -0.05) && value_first.set("uc1", 0.0));
+        assert!(value_first.set("mobmod", 1.0));
+        assert_eq!(value_first, selector_first);
+        // Selecting `mobmod` 0 again restores its defaults where nothing
+        // was written, and a selector the DC core refuses sets neither.
+        let mut again = Params::with_polarity(Polarity::Nmos);
+        assert!(again.set("mobmod", 1.0) && again.set("mobmod", 0.0));
+        assert_eq!((again.uc, again.uc1), (-4.65e-11, -5.6e-11));
+        assert!(again.set("mobmod", 2.0));
+        assert_eq!((again.uc, again.uc1), (-4.65e-11, -5.6e-11));
     }
 }
