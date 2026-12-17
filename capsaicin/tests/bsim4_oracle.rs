@@ -47,8 +47,9 @@
 //! temperatures), and `nfet_g5v0d10v5` and `pfet_g5v0d10v5` at the `tt`
 //! corner. `nfet_01v8_lvt` and `pfet_01v8_hvt` take the instances of the
 //! 1.8 V decks at geometries chosen bin by bin, the 16 V pair
-//! `nfet_g5v0d16v0` and `pfet_g5v0d16v0` and the RF n-channel FETs
-//! `rf_nfet_01v8` are the pinned `rdsmod = 1` cards. The two `*_squares`
+//! `nfet_g5v0d16v0` and `pfet_g5v0d16v0` and the RF FETs `rf_nfet_01v8`,
+//! `rf_pfet_01v8` and `rf_nfet_g5v0d10v5` are the pinned `rdsmod = 1`
+//! cards. The two `*_squares`
 //! decks repeat the `nfet_03v3` and
 //! `nfet_01v8` instances with diffusion squares on the wrapper.
 //!
@@ -582,6 +583,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_g5v0d16v0.sp",
         "pinned_sky130_pfet_g5v0d16v0.sp",
         "pinned_sky130_rf_nfet_01v8.sp",
+        "pinned_sky130_rf_pfet_01v8.sp",
+        "pinned_sky130_rf_nfet_g5v0d10v5.sp",
         "pinned_sky130_pfet_01v8.sp",
         "pinned_sky130_pfet_01v8_ss.sp",
         "pinned_sky130_pfet_01v8_ff.sp",
