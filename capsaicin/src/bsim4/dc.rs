@@ -329,8 +329,17 @@ impl Dc {
         if p.lambda_ != 0.0 {
             return Err(Unsupported("velocity overshoot (lambda)"));
         }
-        if p.pdits != 0.0 {
-            return Err(Unsupported("the DITS output conductance (pdits)"));
+        if p.pdits < 0.0 {
+            // The oracle stops on a negative value on a checked and an
+            // unchecked card alike.
+            return Err(Unsupported(
+                "a negative DITS output-conductance coefficient (pdits)",
+            ));
+        }
+        if p.pditsl < 0.0 {
+            return Err(Unsupported(
+                "a negative DITS channel-length coefficient (pditsl)",
+            ));
         }
         if p.rsh != 0.0 && (inst.nrd != 0.0 || inst.nrs != 0.0) {
             return Err(Unsupported("the diffusion sheet resistance rsh"));
@@ -806,15 +815,14 @@ impl Dc {
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
     /// The current model requires `mobmod = rdsmod = tempmod = 0`,
-    /// `a1 = 0`, nonnegative `rdswmin` and `fprout`, a positive `a2` and
-    /// positive `pclm`.
+    /// `a1 = 0`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
+    /// positive `a2` and positive `pclm`.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
     /// velocity must be positive at the operating temperature, as must
     /// low-field mobility after the pocket-implant and temperature
     /// adjustments. `docs/bsim4.md` lists the measured cards and their
     /// diagnostics.
-    /// DITS returns [`Unsupported`], as do other deferred features.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -1181,6 +1189,17 @@ impl Dc {
             f64::INFINITY
         };
 
+        // (5.7.15): the Early voltage of DITS, the drain-induced threshold
+        // shift a pocket implant leaves in a long channel: `F_rout / pdits`
+        // times `1 + (1 + pditsl Leff) exp(pditsd Vds)`, with the pocket
+        // factor of (5.7.6) and the forward drain bias in volts. A zero
+        // `pdits` switches the term off, as the oracle does.
+        let vadits = if p.pdits > 0.0 {
+            pocket / p.pdits * (1.0 + (1.0 + p.pditsl * s.leff) * (p.pditsd * vds).exp())
+        } else {
+            f64::INFINITY
+        };
+
         let over = vds - vdseff;
         // (5.7.14): 1/Vascbe = Pscbe2 · exp(-Pscbe1 · litl / (Vds - Vdseff)) / Leff.
         // The oracle flushes the exponential where its argument passes -34.
@@ -1196,9 +1215,10 @@ impl Dc {
             0.0
         };
 
-        // (5.8.1): the channel current with logarithmic CLM and linear DIBL.
+        // (5.8.1): the channel current with logarithmic CLM, linear DIBL
+        // and DIBL-like DITS.
         let clm = (cclm * over / vasat).ln_1p() / cclm;
-        let ids_before_scbe = idso * (1.0 + clm) * (1.0 + over / vadibl);
+        let ids_before_scbe = idso * (1.0 + clm) * (1.0 + over / vadibl) * (1.0 + over / vadits);
         // (6.1.1): impact ionisation.
         let alpha = (p.alpha0 + p.alpha1 * s.leff) / s.leff;
         // The oracle gives no substrate current for a non-positive `alpha`
@@ -1871,10 +1891,19 @@ mod tests {
                 0.0,
                 "non-positive channel-length modulation coefficient (pclm)",
             ),
-            ("pdits", 1.0, "the DITS output conductance (pdits)"),
             ("a1", 0.1, "the non-saturation coefficient a1"),
             ("a2", 0.0, "a non-positive non-saturation coefficient (a2)"),
             ("a2", -0.5, "a non-positive non-saturation coefficient (a2)"),
+            (
+                "pdits",
+                -1.0,
+                "a negative DITS output-conductance coefficient (pdits)",
+            ),
+            (
+                "pditsl",
+                -1.0e6,
+                "a negative DITS channel-length coefficient (pditsl)",
+            ),
             (
                 "fprout",
                 -100.0,
@@ -1961,6 +1990,58 @@ mod tests {
             assert_eq!(c.drain_current(&inst, 0.5, 1.5, 0.0), reason);
             assert_eq!(c.evaluate(&inst, 0.5, 1.5, 0.0).map(|op| op.id), reason);
         }
+    }
+
+    /// (5.7.15): the DITS Early voltage is `F_rout / pdits` times
+    /// `1 + (1 + pditsl Leff) exp(pditsd Vds)`, and the current takes a third
+    /// factor on the drain bias in excess of Vdseff. The oracle's 10 um x 1 um
+    /// device of `dits_output_conductance.sp` at `Vds = 3 V`, `Vgs = 1.5 V`.
+    #[test]
+    fn dits_multiplies_the_current_after_the_other_output_terms() {
+        let inst = wide(1e-6);
+        let mut plain = intrinsic_card();
+        plain.params.set("pclm", 0.5);
+        let mut dits = plain.clone();
+        for (name, value) in [("pdits", 1.0), ("pditsd", 0.0), ("pditsl", 0.0)] {
+            assert!(dits.params.set(name, value));
+        }
+        let reference = plain.evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+        let at = |c: &Dc, vds: f64, id: f64, gds: f64| {
+            let op = c.evaluate(&inst, vds, 1.5, 0.0).unwrap();
+            assert!(
+                ((op.id - id) / id).abs() < 1e-5 && ((op.gds - gds) / gds).abs() < 1e-5,
+                "Vds = {vds}: id {} against {id}, gds {} against {gds}",
+                op.id,
+                op.gds
+            );
+        };
+        // `pdits = 1` with the other coefficients at 0 gives 2 V.
+        at(&dits, 3.0, 4.269678385870883e-03, 1.097142596392694e-03);
+        let op = dits.evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+        assert_eq!(op.vth, reference.vth);
+        assert_eq!(op.vdsat, reference.vdsat);
+        assert_eq!(op.vdseff, reference.vdseff);
+        // At zero drain bias the term is off: the oracle's conductance is
+        // that of the card without DITS.
+        let zero = dits.evaluate(&inst, 0.0, 1.5, 0.0).unwrap();
+        assert_eq!(zero.id, 0.0);
+        assert!(((zero.gds - 3.902746586869581e-03) / 3.902746586869581e-03).abs() < 1e-5);
+        // A drain dependence makes the factor fall with Vds: the output
+        // conductance turns negative.
+        dits.params.set("pditsd", 1.0);
+        at(&dits, 3.0, 2.389908473533572e-03, -8.17010699327671e-05);
+        // A negative drain dependence is accepted, and a fast one saturates
+        // within the first volt.
+        dits.params.set("pditsd", -1.0);
+        at(&dits, 3.0, 6.149448298208194e-03, 2.275986262718156e-03);
+        dits.params.set("pditsd", 5.0);
+        at(&dits, 3.0, 2.192926036500245e-03, 2.065383457984097e-06);
+        // `pdits = 0` switches the term off whatever the other two are.
+        dits.params.set("pdits", 0.0);
+        assert_eq!(
+            dits.evaluate(&inst, 3.0, 1.5, 0.0).unwrap().id,
+            reference.id
+        );
     }
 
     #[test]
