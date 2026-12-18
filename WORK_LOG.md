@@ -12,6 +12,21 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-18
 
+- **PR #238**: docs(bsim4): record that every bin of the pfet_01v8 card is held
+- **PR #236**: test(bsim4): hold each bin of the standard devices at two more biases
+- **PR #235**: test(bsim4): hold every bin of the standard devices to the oracle
+- **PR #234**: test(bsim4): hold the sky130 mvt and pass-gate wrappers to the oracle
+- **PR #233**: test(bsim4): hold the sky130 native and ESD FETs to the oracle
+- **PR #232**: refactor(bsim4): set the external resistances by the generated setter
+- **PR #231**: feat(bsim4): add the pocket-implant DITS shift and pin nfet_06v0_nvt
+- **PR #228**: refactor(mna): share the DC stamp groups between assembly and Newton
+- **PR #223**: feat(bsim4): judge the body junctions at their network nodes
+- **PR #225**: refactor(mna): carry the resolved mutual inductance through assembly
+- **Issue #237** (closed): docs(bsim4): the pfet_01v8_hvt section still says its bins are not held
+- **Issue #230** (closed): Use generated BSIM4 parameter setters for external resistances
+- **Issue #227** (closed): Share DC linear stamp groups between assembly and Newton
+- **Issue #229** (closed): Share the controlled-source stamp group with stamp_ac
+- **Issue #224** (closed): Carry the resolved mutual inductance through MNA assembly
 - **PR #222**: docs: pin the sky130 record to the corpus manifest revision
 - **PR #219**: feat(bsim4): scale the series resistances by prt away from tnom
 - **PR #218**: test(bsim4): hold pinned devices at five corners, three temperatures
