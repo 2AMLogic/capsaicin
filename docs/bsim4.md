@@ -388,7 +388,8 @@ the increment implements; each line is held to the oracle by
 | The pinned sky130 RF p-channel FETs, `rf_pfet_01v8` | — | yes at the `tt` corner and 27 °C: `rdsmod = 1` with `rsw = rdw`, a gate and body dependence of the external resistance (`prwg = 0.1376`, `prwb = -0.3235`), `rgatemod = 3`, the cells' multipliers and diffusion squares; the junction areas and perimeters left out. Held at the other four corners and at −40 °C and 125 °C | `pinned_sky130_rf_pfet_01v8.sp` holds the nine quantities of 28 instances at `1e-3`, on the cores and bins of the n-channel deck at the negated biases, and its `_<corner>` and `_tt_cold`/`_tt_hot` copies repeat them (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 5 V RF n-channel FETs, `rf_nfet_g5v0d10v5` | — | yes at the `tt` corner and 27 °C: `rdsmod = 1` with `rsw = rdw` and both a gate and a body dependence of the external resistance, `rgatemod = 3`, the cells' multipliers, `2` to `10`, and diffusion squares. Held at the other four corners and at −40 °C and 125 °C | `pinned_sky130_rf_nfet_g5v0d10v5.sp` holds the nine quantities of 18 instances at `1e-3`: the calls of the eight cells and the first cell at seven biases, without squares and at `m = 1`, and its `_<corner>` and `_tt_cold`/`_tt_hot` copies repeat them. The drain bias goes to 4.5 V where the substrate current of the card peaks (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 native and ESD FETs: `nfet_03v3_nvt`, `nfet_05v0_nvt`, `esd_nfet_05v0_nvt`, `esd_nfet_01v8`, `esd_nfet_g5v0d10v5` and `esd_pfet_g5v0d10v5` | — | yes at the five corners and at −40, 27 and 125 °C, at the centre of every bin of the card, with no engine change; the stress effect on the two nvt FETs and the ESD native 5 V FET | Each `pinned_sky130_<device>.sp` holds the nine quantities of 15 to 23 instances at `1e-3`, with the `docs/models.md` floors: nine biases on the first bin, every other bin in saturation, fingers, the stress distances and diffusion squares; its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them, the cold deck of the ESD 5 V n-channel FET with `x7` at a forward body bias of 0.35 V (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
-| The other pinned sky130 devices | — | not held: the `aF` RF cells and the RF lvt and mvt devices, which put resistors around the standard wrappers, the 20 V devices and the special devices | — |
+| The pinned sky130 standard wrappers `pfet_01v8_mvt`, the core of the `rf_pfet_01v8_mvt` cells, and `special_nfet_pass_lvt` | — | yes at the five corners and at −40, 27 and 125 °C, at the centre of every bin of the card, with no engine change; the stress effect on `pfet_01v8_mvt`, and a pass-gate wrapper that keeps its stress distances from the MOSFET | `pinned_sky130_pfet_01v8_mvt.sp` holds the nine quantities of 16 instances at `1e-3` and `pinned_sky130_special_nfet_pass_lvt.sp` those of 12 instances, with the `docs/models.md` floors: nine biases on the first bin, every other bin in saturation, fingers, the stress distances and diffusion squares; their `_<corner>` copies and their `_tt_cold` and `_tt_hot` copies repeat them, the cold deck of the pass gate with `x7` at a forward body bias of 0.35 V, and their `_bias` decks repeat a grid of 40 biases on the first bin, between the linear and the saturated point, at the same corners and temperatures, within `1.0e-7` (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
+| The other pinned sky130 devices | — | not held: the `aF` cells of the three RF devices, and `rf_nfet_01v8_lvt` and `rf_pfet_01v8_mvt`, whose entry point carries such cells only; each puts resistors and capacitors around a standard wrapper. Not held either: the 20 V devices and the other special devices | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card but the sky130 RF FETs (`rgatemod = 3`, no direct current: the intrinsic gate sits at the terminal); not needed | — |
@@ -1975,6 +1976,59 @@ card therefore takes `x7` at 0.35 V, where the body source carries 0.105 µA
 and `@m[vbs]` is 0.3499987 V; the guard admits the other five cold decks at
 0.5 V.
 
+Two more standard wrappers are held the same way (ngspice-47, 2026-12-18),
+at the centre of every bin, with no engine change. The entry point loads
+both without a further `.include`: `corners/<corner>/specialized_cells.spice`
+includes the corner file of the pass gate, which includes its card, and
+`corners/<corner>/rf.spice` includes the discrete corner file of
+`rf_pfet_01v8_mvt`, which includes the card of `pfet_01v8_mvt`.
+
+- `pinned_sky130_pfet_01v8_mvt.sp`: the 1.8 V medium-threshold p-channel
+  device, the core of the three `rf_pfet_01v8_mvt` cells, in two bins of a
+  0.15 µm length at 1.68 µm and 0.84 µm widths; 16 instances. The biases are
+  those of the `pfet_01v8` deck with the drain and gate sources negated: nine
+  on the first bin, the second bin in saturation, two and four fingers, the
+  two fingers with the stress distances of the RF cells (`sa = sb = 0.265 µm`,
+  `sd = 0.28 µm`), other stress distances and diffusion squares. The nine
+  quantities pass at `1e-3`: within `1.1e-6` at `tt`, `1.8e-6` at the other
+  corners and `3.5e-8` at 125 °C; at −40 °C within `6.8e-5`, the `gmbs` of
+  the forward body bias, where the body source of the oracle carries 0.85 µA
+  and its `@m[vbs]` is 0.49999 V.
+- `pinned_sky130_special_nfet_pass_lvt.sp`: the low-threshold n-channel
+  pass gate, in one bin of a 0.15 µm length at a 0.30 µm width; 12
+  instances, the nine biases of the 1.8 V deck, two stress distances and
+  diffusion squares. The wrapper has no `nf`. Within `4.3e-5` at `tt`, the
+  `gmbs` of the forward body bias of 0.5 V, where the body source of the
+  oracle carries 31 nA; within `5.7e-6` at `ff` and `sf`, `2.9e-7` at `ss`
+  and `fs`, `4.0e-7` at 125 °C and `5.5e-7` at −40 °C. At −40 °C the forward
+  body bias of 0.5 V puts 2.29 µA through the body source of the oracle and
+  its `@m[vbs]` is 0.49997 V, so the cold deck takes `x7` at 0.35 V, where
+  the body source carries 7.1 nA.
+
+Of the 1,764 values of these fourteen decks, 1,673 are above the floors.
+Two are above `1e-5`: the `gmbs` of the forward body bias at −40 °C on
+`pfet_01v8_mvt` and at 27 °C on `special_nfet_pass_lvt`.
+
+Their `_bias` decks, `pinned_sky130_pfet_01v8_mvt_bias.sp` and
+`pinned_sky130_special_nfet_pass_lvt_bias.sp`, take a grid of 40 biases on
+the first bin, where `Vdseff` leaves `Vds` for `Vdsat`: the drain at 0.3 V,
+0.6 V, 0.9 V, 1.2 V and 1.5 V, the gate at 0.6 V, 1.2 V, 1.5 V and 1.8 V,
+and the body at 0 V and at a reverse bias of 0.9 V. Their `_<corner>`,
+`_tt_cold` and `_tt_hot` copies repeat the grid. The fourteen decks hold
+4,568 observables above the floors, within `1.8e-8` on `pfet_01v8_mvt` and
+`1.0e-7` on `special_nfet_pass_lvt`, and none above `1e-5`.
+
+**The stress effect of the two wrappers.** The `pfet_01v8_mvt` card carries
+the stress effect: `kvth0 = 3.29e-8`, `ku0 = 4.5e-8` and `kvsat = 0.5`, with
+`saref = sbref = 1.04 µm`. On the 1.68 µm by 0.15 µm device, `sa = 0.3 µm`
+and `sb = 0.6 µm` move `@m[vth]` from 60.6 mV to −8.6 mV at `tt` and from
+−217.6 mV to −286.8 mV at `ff`: a shift of −69.2 mV at both corners, and
+the drain current rises by 6.1 % and 4.9 % at `Vds = Vgs = −1.8 V`. The
+`special_nfet_pass_lvt` card writes `kvth0 = 7.9e-9`, `ku0 = −2.7e-8` and
+`kvsat = 0.2`, but its wrapper declares `sa`, `sb` and `sd` and passes none
+of them to the MOSFET: `sa = 0.3 µm` and `sb = 0.6 µm` leave `vth` and `id`
+the same to the last digit, at `tt` and at `ff`.
+
 **The stress effect of these cards.** The two nvt FETs carry the stress
 effect: `models/parameters/invariant.spice` gives `nfet_03v3_nvt` a
 `kvth0` of `-2e-9`, a `ku0` of `-3e-8` and a `kvsat` of `0.3`, and
@@ -2035,13 +2089,16 @@ intrinsic body by more than the guard's `1e-4 V`:
   errors are `2.5e-5` at `ff`, `1.3e-5` at `sf` and `9.0e-6` at −40 °C.
 
 All of them need `CAPSAICIN_PDK_SKY130` and are skipped without it. Not
-held yet: the RF cells that put resistors around the standard wrappers
-(the `aF` cells of the three RF devices and the whole of `rf_pfet_01v8_mvt`,
-which the harness does not resolve), `rf_nfet_01v8_lvt`, whose entry point
-carries such cells only, the 20 V devices, whose wrappers put a behavioural
-drift resistor and parasitic diodes around the core and pass `delvto` to it,
-`special_nfet_pass_lvt` and `pfet_01v8_mvt`, which the entry point does not
-load and no deck includes yet, and the other special devices.
+held yet: the `aF` cells of the three RF devices and the two RF devices
+whose entry point carries such cells only, `rf_nfet_01v8_lvt` and
+`rf_pfet_01v8_mvt`. Each `aF` cell puts a gate, a drain and a source
+resistor and three capacitors around a standard wrapper; the harness
+resolves the MOSFET of the cell but evaluates it at the terminal voltages,
+without the drops of the cell's resistors, which move `id` by 5.9 % and
+12 % on the `aF02W0p84L0p15` cells of `rf_nfet_01v8_lvt` and
+`rf_pfet_01v8_mvt` at saturation. Nor are the 20 V devices held, whose
+wrappers put a behavioural drift resistor and parasitic diodes around the
+core and pass `delvto` to it, nor the other special devices.
 
 The oracle stops on the narrow fingers above during its parameter check,
 after the geometry scaling, and the core refuses the same instances by the
