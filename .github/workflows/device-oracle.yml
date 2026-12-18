@@ -85,8 +85,17 @@ jobs:
         # runs: only the PDK model files are used from this install, and the
         # simulator is the pinned oracle provided above.
         run: |
-          git clone --filter=blob:none https://github.com/2AMLogic/pdks /tmp/pdks
-          git -C /tmp/pdks -c advice.detachedHead=false checkout "$PDKS_COMMIT"
+          for attempt in 1 2 3; do
+            rm -rf /tmp/pdks
+            if git clone --filter=blob:none https://github.com/2AMLogic/pdks /tmp/pdks \
+              && git -C /tmp/pdks -c advice.detachedHead=false checkout "$PDKS_COMMIT" \
+              && [ "$(git -C /tmp/pdks rev-parse HEAD)" = "$PDKS_COMMIT" ]; then
+              break
+            fi
+            echo "Install the PDKs: attempt $attempt of 3 to clone 2AMLogic/pdks and check out $PDKS_COMMIT failed" >&2
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep $((attempt * 10))
+          done
           /tmp/pdks/bootstrap.sh --pdk sky130,gf180mcu --prefix "$PDK_ROOT" --no-prereqs --skip-sanity
 
       - name: Build the harness
