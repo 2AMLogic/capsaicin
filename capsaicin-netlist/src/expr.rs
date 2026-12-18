@@ -591,7 +591,8 @@ fn arity_list(counts: &[usize]) -> String {
     }
 }
 
-/// Resolves an identifier to its value during evaluation.
+/// Resolves an identifier to its value during evaluation. Parsed
+/// expressions pass names in the form returned by [`normalize_param_name`].
 pub trait ParamScope {
     fn lookup(&self, name: &str) -> Option<f64>;
 
@@ -711,8 +712,26 @@ impl STok {
     }
 }
 
+/// Normalizes a parameter name as ngspice-47 does when reading a UTF-8
+/// deck. ASCII letters are lowercased, the micro sign becomes `u`, and
+/// every other non-ASCII byte becomes an underscore.
+pub fn normalize_param_name(name: &str) -> String {
+    if name.is_ascii() {
+        return name.to_ascii_lowercase();
+    }
+    let mut normalized = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            MICRO_SIGN => normalized.push('u'),
+            ch if ch.is_ascii() => normalized.push(ch.to_ascii_lowercase()),
+            ch => normalized.extend(std::iter::repeat_n('_', ch.len_utf8())),
+        }
+    }
+    normalized
+}
+
 fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_' || (!c.is_ascii() && !c.is_whitespace())
+    c.is_ascii_alphabetic() || c == '_' || !c.is_ascii()
 }
 
 fn is_ident_continue(c: char) -> bool {
@@ -735,7 +754,7 @@ fn lex_expression(
     while i < n {
         let rest = &text[i..];
         let c = rest.chars().next().unwrap_or('\0');
-        if c.is_whitespace() {
+        if c.is_ascii_whitespace() {
             i += c.len_utf8();
             continue;
         }
@@ -760,7 +779,7 @@ fn lex_expression(
             }
         } else if is_ident_start(c) {
             i += rest.find(|ch| !is_ident_continue(ch)).unwrap_or(rest.len());
-            ETok::Ident(text[start..i].to_ascii_lowercase())
+            ETok::Ident(normalize_param_name(&text[start..i]))
         } else {
             i += 1;
             let mut two = |op: BinaryOp| {

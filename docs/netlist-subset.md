@@ -68,12 +68,15 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 * A line starting with `+` continues the previous statement. Blank lines
   and comment-only lines between a statement and its continuation are
   transparent.
-* ASCII letters in names are case-insensitive. In parameter declarations
-  and references, the readers preserve the spelling of characters outside
-  ASCII. For example, `K` and `k` name separate parameters in
-  `tests/probes/kelvin_sign.sp`. The parser reads numbers, expressions and
-  file names in `.include`, `.inc` and `.lib file section` cards as
-  written. The title keeps its case.
+* ASCII letters in names are case-insensitive. Parameter declarations and
+  references follow ngspice-47 for UTF-8 names. The micro sign `µ` becomes
+  `u`, and each byte of any other non-ASCII character becomes `_`. Thus
+  `gain_µ` and `gain_u` refer to one parameter, as do `gain_é` and
+  `gain___`. The Kelvin sign `K` becomes `___` and remains distinct
+  from `k`. Both readers check bare and braced references in
+  `tests/probes/parameter_names.sp` and `tests/probes/kelvin_sign.sp`.
+  The parser reads numbers, expressions and file names in `.include`,
+  `.inc` and `.lib file section` cards as written. The title keeps its case.
 * Commas are whitespace. `{...}` is one token holding an expression;
   the braces may nest.
 * Numbers: `[digits][.digits][e[+-]digits][letters]`. The letters are a
@@ -160,10 +163,10 @@ one-argument `gauss` and `unif`. A draw belongs to a Monte Carlo run, and
 [`capsaicin-modelcard`](modelcard.md) is what reports whether a value
 depended on one.
 
-An expression may refer to parameters defined later: `.param` cards are
-evaluated in order and an assignment whose parameters are not yet known
-is retried until nothing left resolves (measured: `f1={f2+1}` before
-`.param f2=10` gives 11).
+The last `.param` assignment to a name in a scope supplies its value.
+This applies to aliases as well, even when a reference appears between
+the two assignments. Evaluation retries assignments whose dependencies
+are still unresolved, so `f1={f2+1}` before `.param f2=10` gives 11.
 
 ## Subcircuits and parameters
 
@@ -176,9 +179,9 @@ into a flat circuit:
 3. An `X` instance evaluates its `name=value` arguments in the caller's
    scope and binds them to the subcircuit's parameters. A name that is
    not a parameter of the subcircuit is `error[unknown_parameter]`.
-4. Defaults that were not overridden are evaluated in the new scope, in
-   whatever order resolves; `.param` cards inside the body are then
-   evaluated in order in that scope.
+4. Defaults that were not overridden are evaluated in the new scope.
+   The body then evaluates its `.param` cards in that scope, using the
+   last assignment from those cards for each name.
 5. The instance's formal nodes map to the nodes it connects to. Node `0`
    and `.global` nodes keep their names; every other node of the body is
    prefixed with the instance path, as is every element name: `x1.r1`,

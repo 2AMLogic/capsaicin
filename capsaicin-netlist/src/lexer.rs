@@ -19,7 +19,7 @@ use crate::source::{SourceFile, Span};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
-    /// A maximal run of characters that are neither whitespace nor
+    /// A maximal run of characters that are neither ASCII whitespace nor
     /// delimiters, lowercased.
     Word(String),
     /// A double-quoted string without its quotes, case preserved.
@@ -87,7 +87,7 @@ pub fn lex(src: &SourceFile, skip_first_line: bool) -> Result<Vec<Token>> {
         let line_start = at_line_start;
         at_line_start = false;
         match c {
-            c if c.is_whitespace() && c != '\n' => {
+            c if c.is_ascii_whitespace() && c != '\n' => {
                 i += c.len_utf8();
                 at_line_start = line_start;
             }
@@ -227,7 +227,7 @@ pub fn lex(src: &SourceFile, skip_first_line: bool) -> Result<Vec<Token>> {
                 let start = i;
                 while i < n {
                     let c = text[i..].chars().next().unwrap_or('\0');
-                    if c.is_whitespace() || DELIMITERS.contains(&c) {
+                    if c.is_ascii_whitespace() || DELIMITERS.contains(&c) {
                         break;
                     }
                     i += c.len_utf8();

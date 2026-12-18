@@ -56,6 +56,8 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 
+use capsaicin_netlist::expr::normalize_param_name;
+
 use crate::ast::{Element, Param, ParamValue};
 use crate::error::{Error, Location};
 use crate::expr::{self, Expr, Scope as ExprScope, Value};
@@ -147,8 +149,8 @@ impl Instance {
 
     /// Sets `name` to `value`, replacing an earlier setting.
     pub fn with(mut self, name: &str, value: f64) -> Self {
-        let name = name.to_ascii_lowercase();
-        self.params.retain(|(n, _)| *n != name);
+        let name = normalize_param_name(name);
+        self.params.retain(|(n, _)| normalize_param_name(n) != name);
         self.params.push((name, value));
         self
     }
@@ -170,10 +172,10 @@ impl Instance {
     }
 
     pub fn get(&self, name: &str) -> Option<f64> {
-        let lower = name.to_ascii_lowercase();
+        let name = normalize_param_name(name);
         self.params
             .iter()
-            .find(|(n, _)| **n == lower)
+            .find(|(n, _)| normalize_param_name(n) == name)
             .map(|(_, v)| *v)
     }
 }
@@ -289,7 +291,7 @@ fn resolve_instances(
         .params
         .iter()
         .map(|(n, v)| Passed {
-            name: n.to_ascii_lowercase().into_boxed_str(),
+            name: normalize_param_name(n).into_boxed_str(),
             value: (*v, None),
             literal: true,
         })

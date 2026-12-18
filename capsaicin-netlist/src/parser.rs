@@ -1214,8 +1214,11 @@ impl Parser {
         self.expect(cur, &TokenKind::Equal, "'=' after the parameter name")?;
         let value = self.value(cur)?;
         let file = self.deck.sources.file(key.span.file);
-        // Parameter names follow the same ASCII case folding as references.
-        Ok((key.written_text(file).to_ascii_lowercase(), value, key.span))
+        Ok((
+            expr::normalize_param_name(key.written_text(file)),
+            value,
+            key.span,
+        ))
     }
 
     fn expect(&mut self, cur: &mut Cursor, kind: &TokenKind, what: &str) -> Result<Token> {
@@ -1252,8 +1255,8 @@ impl Parser {
     fn value(&mut self, cur: &mut Cursor) -> Result<Expr> {
         let tok = cur.bump();
         let file = self.deck.sources.file(tok.span.file);
-        // The original spelling distinguishes K and k in both numeric
-        // suffixes and parameter names.
+        // Numeric suffixes and parameter names each interpret the original
+        // spelling according to their own rules.
         match &tok.kind {
             TokenKind::Expr(_) => {
                 expr::parse(tok.written_text(file), file, tok.span.start as usize + 1)
@@ -1298,7 +1301,7 @@ impl Parser {
                         format!("'{written}' looks like a number but is not a valid one"),
                     )),
                     None if expr::is_identifier(written) => Ok(Expr {
-                        kind: ExprKind::Ident(written.to_ascii_lowercase()),
+                        kind: ExprKind::Ident(expr::normalize_param_name(written)),
                         span: tok.span,
                     }),
                     None => Err(self.err(

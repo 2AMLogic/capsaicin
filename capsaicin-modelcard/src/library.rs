@@ -24,6 +24,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use capsaicin_netlist::expr::normalize_param_name;
+
 use crate::ast::{self, Element, ModelCard, Param, ParamValue, Statement};
 use crate::error::{Error, Location};
 use crate::expr::{Expr, Scope as ExprScope, Value};
@@ -285,12 +287,13 @@ impl Library {
         &self.warnings
     }
 
-    /// The value of a global `.param`, resolved.
+    /// The value of a global `.param`, resolved. Accepts the written
+    /// spelling or the normalized name returned by [`Self::global_names`].
     pub fn global(&self, name: &str) -> Option<f64> {
-        self.globals.resolved(&name.to_ascii_lowercase())
+        self.globals.resolved(&normalize_param_name(name))
     }
 
-    /// The global `.param` names, lowercased and sorted.
+    /// The global `.param` names, normalized and sorted.
     pub fn global_names(&self) -> impl Iterator<Item = &str> {
         self.globals.names()
     }

@@ -4,13 +4,12 @@
 //! is a number and every subcircuit instance is replaced by its body, the
 //! way ngspice does it before assembly:
 //!
-//! * top-level `.param` cards are evaluated first, in order, and a
-//!   parameter may refer to one defined later on another card;
+//! * top-level `.param` cards are evaluated first, using the last
+//!   assignment to each name. A parameter may refer to one defined later;
 //! * an `X` instance's `name=value` arguments are evaluated in the caller's
 //!   scope and bound to the subcircuit's parameters; defaults not overridden
 //!   are evaluated in the new scope, in any order that works;
-//! * `.param` cards inside the body are then evaluated in that scope, in
-//!   order;
+//! * `.param` cards inside the body are then evaluated in that scope;
 //! * node `0` and the nodes of `.global` keep their names; every other node
 //!   of an instance is prefixed with the instance path, `x1.n`, `x1.x2.n`;
 //! * element names get the same prefix, so `x1.r1` is unique.
@@ -332,9 +331,9 @@ impl<'a> Expander<'a> {
             .transpose()
     }
 
-    /// Evaluates `assignments` in order on top of `base`. An assignment whose
-    /// parameters are not yet known is deferred and retried until no
-    /// assignment succeeds; what is left is reported as an error.
+    /// Evaluates the last assignment to each name, in order, on top of
+    /// `base`. An assignment whose parameters are not yet known is deferred
+    /// and retried until no assignment succeeds.
     fn resolve_assignments(
         &self,
         assignments: &[(String, Expr)],
@@ -342,8 +341,14 @@ impl<'a> Expander<'a> {
         globals: &HashMap<String, f64>,
     ) -> Result<HashMap<String, f64>> {
         let mut values = base.clone();
+        let mut seen = HashSet::new();
+        let effective: Vec<_> = assignments
+            .iter()
+            .rev()
+            .filter(|(name, _)| seen.insert(name.as_str()))
+            .collect();
         let mut pending: Vec<&(String, Expr)> = Vec::new();
-        for assignment in assignments {
+        for assignment in effective.into_iter().rev() {
             let scope = Scope {
                 locals: &values,
                 globals,

@@ -27,7 +27,9 @@ use capsaicin_netlist::expr::{self as spice, ParamScope};
 
 use crate::error::Error;
 
-/// A binding of parameter names to values for one evaluation.
+/// A binding of parameter names to values for one evaluation. Parsed
+/// expressions pass names in the form returned by
+/// [`capsaicin_netlist::expr::normalize_param_name`].
 pub trait Scope {
     fn lookup(&self, name: &str) -> Option<f64>;
 
@@ -63,7 +65,7 @@ pub struct Expr(spice::Expr);
 /// engineering suffix. Anything else is not, a digit after the suffix
 /// included: ngspice refuses `1k3`.
 pub(crate) fn parse_number(text: &str) -> Option<f64> {
-    let text = text.trim();
+    let text = text.trim_ascii();
     let (negative, body) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
         Some(b'+') => (false, &text[1..]),
