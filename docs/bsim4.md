@@ -82,8 +82,9 @@ tabulated here.
 
 Over `models/` and `cells/*/*.spice`, as the corpus materializes them, the
 install's revision differs from the pin in 216 of the 913 files both
-carry, lacks 5 that the pin has and adds 44. In the twelve devices the
-pinned decks hold, the difference is comments, the mismatch term of each
+carry, lacks 5 that the pin has and adds 44 (a 45th added path, the
+`models/spinit` symlink, is not a file and is not counted). In the twelve
+devices the pinned decks hold, the difference is comments, the mismatch term of each
 card (`<parameter>_slope_spectre*(...)` becomes
 `MC_MM_SWITCH*AGAUSS(0,1.0,1)*(...)`) and the parameter lists of the
 wrappers; the cards are otherwise line for line the same. The pinned
@@ -102,8 +103,8 @@ compare the two:
 git clone https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_pr
 # the install's revision against the pin
 git -C skywater-pdk-libs-sky130_fd_pr diff --stat \
-  f62031a1be9aefe902d6d54cddd6f59b57627436 403964dc7f9cca5ec1a8cc7b4f2a6f532b781676 -- models 'cells/*/*.spice'
-cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr
+  f62031a1be9aefe902d6d54cddd6f59b57627436 403964dc7f9cca5ec1a8cc7b4f2a6f532b781676 -- models ':(glob)cells/*/*.spice'
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
 eval "$(cargo run -q -p capsaicin-corpus -- env)"
 (cd capsaicin/tests/bsim4_decks && ./update_expected.sh)
 git status --short capsaicin/tests/bsim4_decks
@@ -311,7 +312,7 @@ alone; the two probes are in the oracle notes.
 
 | Feature | Chapter | sky130 | gf180mcu |
 |---|---|---|---|
-| Stress effect from the shallow-trench isolation | 13 | On. `ku0`, `kvsat`, `kvth0`, `saref` and `sbref` are nonzero on 6001 of 6085 cards, and the instance distances `sa` and `sb` change the drain current (probe). | Off. `ku0`, `kvth0` and `kvsat` are written as 0 on the four devices that write them, and `sa` and `sb` leave the drain current unchanged (probe). |
+| Stress effect from the shallow-trench isolation | 13 | On. At least one of `ku0`, `kvsat`, `kvth0`, `saref` and `sbref` is nonzero on 6001 of 6085 cards, and the instance distances `sa` and `sb` change the drain current (probe). | Off. `ku0`, `kvth0` and `kvsat` are written as 0 on the four devices that write them, and `sa` and `sb` leave the drain current unchanged (probe). |
 | Well-proximity effect | 14 | Off. No card writes `wpemod` or any of `kvth0we`, `k2we`, `ku0we`, and the oracle applies the effect only at `wpemod = 1` (probe). | Off, the same. |
 | Gate-induced drain leakage | 6 | `agidl` is nonzero on 3674 cards (cards). | `agidl` is nonzero on 197 of 200 cards (cards). |
 | Trap-assisted tunnelling in the source and drain diodes | 10 | `jtssws` is nonzero on the 2 `pfet_g5v0d16v0` cards (cards). | `jtss` and `jtssws` are nonzero on the 96 `pfet_03v3` cards (cards). |
@@ -1249,7 +1250,7 @@ uses the wrapper defaults (10 µm × 0.7 µm) and gives 13.3914 nA in ngspice
 at `Vds = 0.1 V`, `Vgs = 0.5 V` and `Vbs = 0`. To regenerate and compare:
 
 ```sh
-cargo run -q -p capsaicin-corpus -- fetch --source gf180mcu_fd_pr
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
 eval "$(cargo run -q -p capsaicin-corpus -- env)"
 (cd capsaicin/tests/bsim4_decks && ./update_expected.sh)
 cargo test -p capsaicin --test bsim4_oracle
@@ -1540,7 +1541,7 @@ tku0 = 0`, `wlodku0 = 1`, `stk2 = steta0 = 0`. The card also has a
 negative `dvt0w` (−3.58), which the deck holds. To regenerate and compare:
 
 ```sh
-cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
 eval "$(cargo run -q -p capsaicin-corpus -- env)"
 (cd capsaicin/tests/bsim4_decks && ./update_expected.sh)
 cargo test -p capsaicin --test bsim4_oracle
@@ -1649,7 +1650,7 @@ for `vdsat` and `3.3e-6` for `vth`, against the tolerance of `1e-3`. At
 To regenerate and compare:
 
 ```sh
-cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
 eval "$(cargo run -q -p capsaicin-corpus -- env)"
 (cd capsaicin/tests/bsim4_decks && ./update_expected.sh)
 cargo test -p capsaicin --test bsim4_oracle

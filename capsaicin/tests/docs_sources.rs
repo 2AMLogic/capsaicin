@@ -386,7 +386,8 @@ fn the_install_sky130_revision_is_only_named_as_the_install_s() {
     let mut named = 0;
     for doc in PINNED_DOCS {
         let Some(text) = read_doc(doc) else {
-            continue;
+            // A source archive carries no docs: every read is None.
+            return;
         };
         for block in blocks(&text).filter(|block| names_revision(block, INSTALL_SKY130)) {
             named += 1;
