@@ -122,7 +122,24 @@
 //! operation. The reader resolves every MOSFET of a call
 //! (`Library::resolve_each`) with each terminal followed to the port of the
 //! cell, and the comparison evaluates each at the biases of its own ports.
-//! At −40 °C the forward body bias is 0.35 V.
+//! At −40 °C the forward body bias is 0.35 V. The
+//! `pinned_sky130_rf_nfet_01v8_lvt_cm` decks hold the `cM` cores of the
+//! n-channel device, its other per-cell files: a `cM02` cell is a pair back
+//! to back beside two dummies with their gate at the substrate port, and a
+//! `cM04` cell two pairs and the two dummies. The
+//! `pinned_sky130_rf_pfet_01v8_mcm04` decks hold the `mcM04W3p00L0p15` cell
+//! of `rf_pfet_01v8`, two pairs back to back with every terminal at a port.
+//! The `_bias` decks of the cells with series resistors
+//! (`pinned_sky130_rf_nfet_01v8_lvt_af_bias`,
+//! `pinned_sky130_rf_pfet_01v8_af_bias` and
+//! `pinned_sky130_rf_pfet_01v8_mvt_bias`) take every cell at the seven
+//! biases and the first cell in reverse operation, where the decks without
+//! the suffix take one bias of each cell.
+//!
+//! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
+//! fragments, only the decks whose file name contains one of them are
+//! compared, so that one deck or one family can be compared on its own. A
+//! fragment that matches no deck fails the comparison.
 //!
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
@@ -163,7 +180,8 @@ fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsim4_decks")
 }
 
-fn decks() -> Vec<PathBuf> {
+/// Every deck of `tests/bsim4_decks`, sorted.
+fn all_decks() -> Vec<PathBuf> {
     let mut decks: Vec<PathBuf> = fs::read_dir(decks_dir())
         .expect("tests/bsim4_decks exists")
         .map(|e| e.expect("directory entry").path())
@@ -171,6 +189,90 @@ fn decks() -> Vec<PathBuf> {
         .collect();
     decks.sort();
     decks
+}
+
+/// The decks to compare. With `CAPSAICIN_BSIM4_DECK` set to a comma-separated
+/// list of name fragments, only the decks whose file name contains one of
+/// them (either case), so that one deck or one family can be compared while
+/// the rest are left out; every deck otherwise. A fragment that matches no
+/// deck fails the run, so that a typo cannot pass with fewer decks than asked.
+fn decks() -> Vec<PathBuf> {
+    let requested = std::env::var("CAPSAICIN_BSIM4_DECK").unwrap_or_default();
+    select_decks(all_decks(), &requested).unwrap_or_else(|unmatched| {
+        panic!(
+            "CAPSAICIN_BSIM4_DECK fragments that match no deck: {}",
+            unmatched.join(", ")
+        )
+    })
+}
+
+/// The decks of `all` selected by the comma-separated name fragments in
+/// `requested`; all of them when no fragment is given. Each nonempty
+/// fragment that matches no deck is returned in `Err`.
+fn select_decks(all: Vec<PathBuf>, requested: &str) -> Result<Vec<PathBuf>, Vec<String>> {
+    let fragments: Vec<String> = requested
+        .split(',')
+        .map(|fragment| fragment.trim().to_ascii_lowercase())
+        .filter(|fragment| !fragment.is_empty())
+        .collect();
+    if fragments.is_empty() {
+        return Ok(all);
+    }
+    let names: Vec<String> = all
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+        })
+        .collect();
+    let unmatched: Vec<String> = fragments
+        .iter()
+        .filter(|fragment| !names.iter().any(|name| name.contains(fragment.as_str())))
+        .cloned()
+        .collect();
+    if !unmatched.is_empty() {
+        return Err(unmatched);
+    }
+    Ok(all
+        .into_iter()
+        .zip(names)
+        .filter(|(_, name)| {
+            fragments
+                .iter()
+                .any(|fragment| name.contains(fragment.as_str()))
+        })
+        .map(|(p, _)| p)
+        .collect())
+}
+
+#[test]
+fn the_deck_selector_fails_on_a_fragment_that_matches_nothing() {
+    let all: Vec<PathBuf> = ["a_one.sp", "a_two.sp", "b_one.sp"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    assert_eq!(select_decks(all.clone(), "").unwrap(), all);
+    assert_eq!(select_decks(all.clone(), " , ").unwrap(), all);
+    assert_eq!(
+        select_decks(all.clone(), "A_,b_one").unwrap(),
+        all,
+        "fragments match either case"
+    );
+    assert_eq!(
+        select_decks(all.clone(), "two").unwrap(),
+        vec![PathBuf::from("a_two.sp")]
+    );
+    assert_eq!(
+        select_decks(all.clone(), "missing").unwrap_err(),
+        ["missing"]
+    );
+    assert_eq!(
+        select_decks(all, "a_one.sp, Missing ,nope").unwrap_err(),
+        ["missing", "nope"],
+        "a typo in a mixed list is reported, not hidden"
+    );
 }
 
 /// A SPICE number with its scale suffix (`u`, `meg`, ...); trailing
@@ -767,7 +869,7 @@ fn behind(
 
 #[test]
 fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
-    let decks = decks();
+    let decks = all_decks();
     for name in [
         "threshold_limits.sp",
         "threshold_potentials.sp",
@@ -971,6 +1073,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_nfet_01v8_lvt_af_fs.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_af_tt_cold.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_af_tt_hot.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_bias.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_ss.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_ff.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_sf.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_fs.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_tt_cold.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_tt_hot.sp",
         "pinned_sky130_rf_pfet_01v8_af.sp",
         "pinned_sky130_rf_pfet_01v8_af_ss.sp",
         "pinned_sky130_rf_pfet_01v8_af_ff.sp",
@@ -978,6 +1087,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_pfet_01v8_af_fs.sp",
         "pinned_sky130_rf_pfet_01v8_af_tt_cold.sp",
         "pinned_sky130_rf_pfet_01v8_af_tt_hot.sp",
+        "pinned_sky130_rf_pfet_01v8_af_bias.sp",
+        "pinned_sky130_rf_pfet_01v8_af_bias_ss.sp",
+        "pinned_sky130_rf_pfet_01v8_af_bias_ff.sp",
+        "pinned_sky130_rf_pfet_01v8_af_bias_sf.sp",
+        "pinned_sky130_rf_pfet_01v8_af_bias_fs.sp",
+        "pinned_sky130_rf_pfet_01v8_af_bias_tt_cold.sp",
+        "pinned_sky130_rf_pfet_01v8_af_bias_tt_hot.sp",
         "pinned_sky130_rf_pfet_01v8_mvt.sp",
         "pinned_sky130_rf_pfet_01v8_mvt_ss.sp",
         "pinned_sky130_rf_pfet_01v8_mvt_ff.sp",
@@ -985,6 +1101,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_pfet_01v8_mvt_fs.sp",
         "pinned_sky130_rf_pfet_01v8_mvt_tt_cold.sp",
         "pinned_sky130_rf_pfet_01v8_mvt_tt_hot.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_bias.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_bias_ss.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_bias_ff.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_bias_sf.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_bias_fs.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_bias_tt_cold.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_bias_tt_hot.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_ss.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_ff.sp",
@@ -992,6 +1115,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_fs.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_tt_cold.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_tt_hot.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_ss.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_ff.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_sf.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_fs.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_tt_cold.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_tt_hot.sp",
         "pinned_sky130_rf_pfet_01v8_back_to_back.sp",
         "pinned_sky130_rf_pfet_01v8_back_to_back_ss.sp",
         "pinned_sky130_rf_pfet_01v8_back_to_back_ff.sp",
@@ -999,6 +1129,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_pfet_01v8_back_to_back_fs.sp",
         "pinned_sky130_rf_pfet_01v8_back_to_back_tt_cold.sp",
         "pinned_sky130_rf_pfet_01v8_back_to_back_tt_hot.sp",
+        "pinned_sky130_rf_pfet_01v8_mcm04.sp",
+        "pinned_sky130_rf_pfet_01v8_mcm04_ss.sp",
+        "pinned_sky130_rf_pfet_01v8_mcm04_ff.sp",
+        "pinned_sky130_rf_pfet_01v8_mcm04_sf.sp",
+        "pinned_sky130_rf_pfet_01v8_mcm04_fs.sp",
+        "pinned_sky130_rf_pfet_01v8_mcm04_tt_cold.sp",
+        "pinned_sky130_rf_pfet_01v8_mcm04_tt_hot.sp",
         "pinned_sky130_nfet_03v3_nvt.sp",
         "pinned_sky130_nfet_03v3_nvt_ss.sp",
         "pinned_sky130_nfet_03v3_nvt_ff.sp",
@@ -1588,6 +1725,9 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
 fn a_required_pdk_deck_fails_rather_than_skips() {
     let mut command = Command::new(std::env::current_exe().expect("the test binary"));
     command.args(["--exact", "operating_point_parameters_match_the_oracle"]);
+    // The child compares every deck: a deck filter of this run must not
+    // leave the deck it must fail on out of the comparison.
+    command.env_remove("CAPSAICIN_BSIM4_DECK");
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"CAPSAICIN_PDK_") {
             command.env_remove(name);
