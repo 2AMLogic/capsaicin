@@ -3,6 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+mod docs_table;
+use docs_table::{column, tables_with_header};
+
 const REGISTER: &str = "docs/sources.md";
 const PAGE: &str = "docs/bsim4.md";
 const CORPUS_README: &str = "corpus/README.md";
@@ -38,75 +41,11 @@ fn read_doc(relative: &str) -> Option<String> {
     Some(fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
 }
 
-fn cells(line: &str) -> Vec<String> {
-    line.trim()
-        .trim_start_matches('|')
-        .trim_end_matches('|')
-        .split('|')
-        .map(|cell| cell.trim().to_string())
-        .collect()
-}
-
-fn is_separator(line: &str) -> bool {
-    let row = cells(line);
-    !row.is_empty()
-        && row
-            .iter()
-            .all(|cell| cell.trim_start_matches(':').trim_end_matches(':') == "---")
-}
-
-fn tables_with_header(text: &str, header_parts: &[&str]) -> Vec<(Vec<String>, Vec<Vec<String>>)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut tables = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        let line = lines[index];
-        if !line.trim_start().starts_with('|') {
-            index += 1;
-            continue;
-        }
-        let header = cells(line);
-        let wanted = header_parts
-            .iter()
-            .all(|part| header.iter().any(|cell| cell == part));
-        let separator = lines.get(index + 1).is_some_and(|next| is_separator(next));
-        if !wanted || !separator {
-            index += 1;
-            continue;
-        }
-        let mut rows = Vec::new();
-        for row in lines.iter().skip(index + 2) {
-            let trimmed = row.trim();
-            if !trimmed.starts_with('|') {
-                break;
-            }
-            rows.push(cells(row));
-        }
-        assert!(!rows.is_empty(), "table with header {header:?} has no rows");
-        index += 2 + rows.len();
-        tables.push((header, rows));
-    }
-    tables
-}
-
 fn first_table(text: &str, header_parts: &[&str]) -> (Vec<String>, Vec<Vec<String>>) {
     tables_with_header(text, header_parts)
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("no table with header parts {header_parts:?}"))
-}
-
-fn column<'a>(header: &'a [String], row: &'a [String], name: &str) -> &'a str {
-    let index = header
-        .iter()
-        .position(|cell| cell == name)
-        .unwrap_or_else(|| panic!("no column {name:?} in {header:?}"));
-    assert_eq!(
-        row.len(),
-        header.len(),
-        "row {row:?} does not match header {header:?}"
-    );
-    row[index].as_str()
 }
 
 fn manual_tokens(text: &str) -> Vec<String> {
