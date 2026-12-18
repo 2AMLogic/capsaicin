@@ -5,7 +5,8 @@
 * The drain, gate and reverse body biases are those of the 1.8 V deck scaled by 2.5. The card
 * takes the stress coefficients of `nfet_05v0_nvt` through the parameters the model file includes,
 * so the stress effect is on: with `sa = 0.3 um` and `sb = 0.6 um` the threshold of the 10 um by
-* 0.9 um device falls by `10.5 mV`, as on `nfet_05v0_nvt`.
+* 2 um device falls by `5.80 mV` and its drain current by 0.17 % (x13 compared with x2),
+* as on `nfet_05v0_nvt`.
 * The model-card reader (`capsaicin-modelcard`) selects the corner section and the bin and
 * evaluates the bin's expressions and geometry terms.
 * Linear and saturation bias, reverse and forward body bias, the off state, subthreshold, every

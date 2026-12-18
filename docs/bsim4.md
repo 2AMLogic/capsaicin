@@ -1982,10 +1982,12 @@ effect: `models/parameters/invariant.spice` gives `nfet_03v3_nvt` a
 `0.4`, and the cards write them as sums with those parameters. With
 `sa = 0.3 µm` and `sb = 0.6 µm` the threshold of the 10 µm by 0.5 µm
 `nfet_03v3_nvt` falls by `4.0 mV` and its current by 1.1 % at `Vds = Vgs =
-3.3 V`, and that of the 10 µm by 0.9 µm `nfet_05v0_nvt` by `10.5 mV` and its
-current by 0.8 % at `Vds = Vgs = 4.5 V`, by the same amount at `tt` and at
-`ff`. `esd_nfet_05v0_nvt` takes the coefficients of `nfet_05v0_nvt` through
-the parameters the model file includes, and moves the same. The other three
+3.3 V`. On the 10 µm by 2 µm `nfet_05v0_nvt` (`x21` compared with `x2`),
+the threshold falls by `5.80 mV` and the drain current by 0.17 % at
+`Vds = Vgs = 4.5 V`. Both corners, `tt` and `ff`, give these shifts to the
+precision shown. `esd_nfet_05v0_nvt` takes the coefficients of
+`nfet_05v0_nvt` through the parameters the model file includes and shows
+the same shifts (`x13` compared with `x2`). The other three
 ESD cards write no stress coefficient: on them `sa = 0.3 µm` and
 `sb = 0.6 µm` leave `vth` and `id` the same to the last digit, at `tt` and
 at `ff`.

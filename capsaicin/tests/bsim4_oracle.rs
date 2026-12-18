@@ -69,12 +69,12 @@
 //! `nfet_05v0_nvt` and the ESD FETs `esd_nfet_01v8`, `esd_nfet_05v0_nvt`,
 //! `esd_nfet_g5v0d10v5` and `esd_pfet_g5v0d10v5` are held the same way at
 //! the centre of every bin of the card; at −40 °C the ESD 5 V n-channel
-//! device takes its forward body bias at 0.35 V. At −40 °C a forward body bias of 0.5 V is
-//! refused on the cards whose body junction then conducts, and those decks
-//! take 0.35 V; the 16 V n-channel deck stops at 14 V at the `ff` and `sf`
-//! corners and at −40 °C, where the corner or the temperature lifts the
-//! intrinsic body further, and takes 16 V elsewhere (`docs/bsim4.md`). The two `*_squares`
-//! decks repeat the `nfet_03v3` and
+//! device takes its forward body bias at 0.35 V. At −40 °C a forward body
+//! bias of 0.5 V is refused on the cards whose body junction then conducts,
+//! and those decks take 0.35 V. The 16 V n-channel deck stops at 14 V at
+//! the `ff` and `sf` corners and at −40 °C, where the corner or the
+//! temperature lifts the intrinsic body further, and takes 16 V elsewhere
+//! (`docs/bsim4.md`). The two `*_squares` decks repeat the `nfet_03v3` and
 //! `nfet_01v8` instances with diffusion squares on the wrapper.
 //!
 //! A current or a conductance at or below the floor of its class in
