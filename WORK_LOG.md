@@ -12,8 +12,10 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-18
 
+- **PR #222**: docs: pin the sky130 record to the corpus manifest revision
 - **PR #219**: feat(bsim4): scale the series resistances by prt away from tnom
 - **PR #218**: test(bsim4): hold pinned devices at five corners, three temperatures
+- **Issue #220** (closed): docs: reconcile the two recorded sky130 pins (docs/bsim4.md against corpus/manifest.toml)
 
 ### 2026-12-17
 

@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-18T02:58:44Z (snapshot; compare against live labels)_
+_Generated: 2026-12-18T04:43:31Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -58,7 +58,7 @@ Issues currently being built (`loom:building`).
 - **#140**: The notice scan rejects the licence header that docs/specs/README.md requires, so no spec-route spec can merge
 - **#171**: capsaicin-modelcard resolves a relative library reference only against the carrying file
 - **#199**: Reuse the corpus SHA-256 file reader in the profiler and benchmark
-- **#220**: docs: reconcile the two recorded sky130 pins (docs/bsim4.md against corpus/manifest.toml)
+- **#224**: Carry the resolved mutual inductance through MNA assembly
 
 ## PRs Awaiting Review
 
@@ -66,6 +66,7 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#82**: feat: add the solver trait with in-house and faer sparse LU *(held)*
 - **#133**: docs(specs): Xyce DC operating-point continuation (spec route)
+- **#223**: feat(bsim4): judge the body junctions at their network nodes
 
 ## Approved (Awaiting Merge)
 
@@ -77,6 +78,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#145**: fix: let the notice scan pass a specification's header Licence line — closes #140 *(held: champion merge-risk hold)*
 - **#160**: refactor: merge the two SPICE expression evaluators into one — closes #126 *(held: champion critical-file hold)*
 - **#200**: refactor: reuse the corpus SHA-256 file reader in the profiler — closes #199 *(held: champion critical-file hold)*
+- **#225**: refactor(mna): carry the resolved mutual inductance through assembly — closes #224
 
 ## Proposed
 
@@ -88,7 +90,6 @@ Issues carrying `loom:curated`.
 - **#127**: Spec: Xyce DC operating-point continuation (gmin, source and pseudo-transient stepping, arc length) *(curated)* *(held)*
 - **#140**: The notice scan rejects the licence header that docs/specs/README.md requires, so no spec-route spec can merge *(curated)*
 - **#171**: capsaicin-modelcard resolves a relative library reference only against the carrying file *(curated)*
-- **#220**: docs: reconcile the two recorded sky130 pins (docs/bsim4.md against corpus/manifest.toml) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -113,9 +114,9 @@ Issues carrying `loom:curated`.
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 10 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 6 |
-| Curated | 7 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 7 |
+| Curated | 6 |
 | Architect / Hermit proposals | 2 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
