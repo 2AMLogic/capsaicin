@@ -83,6 +83,17 @@ document is exempted by name, not by a marker in its own text, so that each
 exemption is a change to this gate that a reviewer sees, and a new page under
 `docs/` that carries a copied notice still fails the scan.
 
+A specification's header is the one exception, exempted by position rather than
+by file. [`docs/specs/README.md`](specs/README.md) requires every specification
+to open with a header block whose `Licence:` line names the licence of the
+source it describes, and for a copyleft source that is the identifier this scan
+fails on. The scan therefore passes the `Licence:` lines of a specification's
+opening header block: the first fenced block of a `docs/specs/*.md` file, which
+only blank lines and headings may precede. Nothing else in a specification is
+exempt. A notice in its body or in another header field fails the scan, a
+`Licence:` line in a fenced block that follows prose fails it, and the same
+header in any other file fails it too.
+
 When the scan fails, the output names each match as `file:line:text`. Copied
 code or text is removed. A file that only names a licence is exempted.
 
