@@ -134,7 +134,16 @@
 //! `pinned_sky130_rf_pfet_01v8_af_bias` and
 //! `pinned_sky130_rf_pfet_01v8_mvt_bias`) take every cell at the seven
 //! biases and the first cell in reverse operation, where the decks without
-//! the suffix take one bias of each cell.
+//! the suffix take one bias of each cell. The `_bias` decks of the
+//! back-to-back cells and of the `cM` cores
+//! (`pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias`,
+//! `pinned_sky130_rf_pfet_01v8_back_to_back_bias` and
+//! `pinned_sky130_rf_nfet_01v8_lvt_cm_bias`) do the same. The
+//! `pinned_sky130_rf_pfet_01v8_lvt` decks hold the eight `aM` cells of that
+//! device, which the entry point of the library does not load, the same
+//! way. `body_resistance_junction.sp` holds the emission coefficient of
+//! each body junction behind the network: a card that leaves `njd`
+//! unwritten gives its drain junction `njs`, as the oracle does.
 //!
 //! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
 //! fragments, only the decks whose file name contains one of them are
@@ -846,7 +855,11 @@ fn behind(
         }
         panic!("the substrate current behind the resistors of the wrapper did not settle");
     };
-    let mut x = evaluate(0.0).id;
+    // At zero trial current the source resistor has no drop yet. Seed the
+    // current with neither body junction forward biased, since that port
+    // bias can be unsupported even when the loaded device is in range.
+    let seed_body = type_sign * (type_sign * vbs).min(0.0).min(type_sign * vds);
+    let mut x = dc.evaluate(inst, vds, vgs, seed_body).unwrap().id;
     let mut residual = f64::INFINITY;
     for _ in 0..100 {
         let point = evaluate(x);
@@ -1108,6 +1121,27 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_pfet_01v8_mvt_bias_fs.sp",
         "pinned_sky130_rf_pfet_01v8_mvt_bias_tt_cold.sp",
         "pinned_sky130_rf_pfet_01v8_mvt_bias_tt_hot.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_ss.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_ff.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_sf.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_fs.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_tt_cold.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_tt_hot.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_ss.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_ff.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_sf.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_fs.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_tt_cold.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_tt_hot.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_ss.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_ff.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_sf.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_fs.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_tt_cold.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_tt_hot.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_ss.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_ff.sp",
@@ -1136,6 +1170,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_pfet_01v8_mcm04_fs.sp",
         "pinned_sky130_rf_pfet_01v8_mcm04_tt_cold.sp",
         "pinned_sky130_rf_pfet_01v8_mcm04_tt_hot.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_ss.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_ff.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_sf.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_fs.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_tt_cold.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_tt_hot.sp",
         "pinned_sky130_nfet_03v3_nvt.sp",
         "pinned_sky130_nfet_03v3_nvt_ss.sp",
         "pinned_sky130_nfet_03v3_nvt_ff.sp",
@@ -1390,6 +1431,10 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "body_resistance.sp",
         "body_resistance_temperature.sp",
         "body_resistance_cold.sp",
+        "body_resistance_junction.sp",
+        "body_resistance_junction_geometry.sp",
+        "body_resistance_junction_reverse.sp",
+        "body_resistance_junction_zero_bias.sp",
     ] {
         assert!(decks
             .iter()
@@ -1563,13 +1608,18 @@ fn operating_point_parameters_match_the_oracle() {
     }
 }
 
-/// Single-device ngspice-47 probes at these biases exceed the 1e-3
-/// tolerance even though the estimated body displacement is under 100 µV.
-/// The synthetic probe writes zero for both junction areas and perimeters,
-/// as the sky130 wrapper does.
+/// Omitting the body-junction current on these ngspice-47 probes moves a
+/// conductance or current outside the tolerance recorded in the deck.
 #[test]
-fn a_small_junction_drop_can_exceed_the_observable_tolerance() {
-    for deck in ["junction_gmbs.sp", "junction_id_cold.sp"] {
+fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
+    for deck in [
+        "junction_gmbs.sp",
+        "junction_id_cold.sp",
+        "junction_drain_area.sp",
+        "junction_drain_perimeter.sp",
+        "junction_reverse_leakage.sp",
+        "junction_opposing_currents.sp",
+    ] {
         let circuit = parse(&decks_dir().join("refused").join(deck));
         let mut loaded = Libraries::new();
         let library = load_library(&circuit, deck, &mut loaded).map(|(_, library)| library);
