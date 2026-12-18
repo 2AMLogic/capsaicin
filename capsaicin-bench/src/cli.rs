@@ -28,8 +28,8 @@ OPTIONS (run):
     --workers <N>            processes at once for 'processes' (default: the
                              physical cores; `capsaicin-bench workers` prints it)
     --repeats <N>            runs per arrangement; the median is reported (default 3)
-    --ngspice <PATH>         the oracle (default: $NGSPICE, else the repository's
-                             tools/oracle/ngspice, else ngspice on PATH)
+    --ngspice <PATH>         the oracle (default: $CAPSAICIN_NGSPICE, then $NGSPICE, else
+                             the repository's tools/oracle/ngspice, else ngspice on PATH)
     --name <NAME>            the circuit's name in the report (default: the deck's)
     --output <FILE>          write the JSON to FILE instead of stdout
     --compact                one line of JSON instead of pretty-printed

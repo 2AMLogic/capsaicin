@@ -1,4 +1,4 @@
-* Broken corner: a section closed under the wrong name.
+* A section closed under another name: ngspice 47 reads it anyway.
 .lib a
-.include "tt.spice"
+.param vth_shift = 0.11
 .endl b

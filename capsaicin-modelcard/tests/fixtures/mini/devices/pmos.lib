@@ -10,6 +10,17 @@
 m0 d g s b dev_p ad=ad as=as delvto='mis_vth*mc_switch' l='l' m=m mulu0='1-mis_vth*mc_switch' nf=nf w='w'
 .ends dev_p
 
+* The same draw as a default on the header line, not in the body.
+.subckt dev_p_mis d g s b w=1e-6 l=5e-7 mis_vth='agauss(0,vth_slope,1)'
+m0 d g s b dev_p ad=0 as=0 delvto='mis_vth*mc_switch' l='l' w='w' m=1
+.ends dev_p_mis
+
+* The draw bound in an outer wrapper and passed to `dev_p` by its call.
+.subckt dev_p_call d g s b w=1e-6 l=5e-7
+.param mis_vth='agauss(0,vth_slope,1)'
+x0 d g s b dev_p w={w} l={l} mis_vth={mis_vth}
+.ends dev_p_call
+
 * The same MOSFET behind a source and drain resistor, as the gf180mcu
 * DSS devices are: the wrapper holds elements that are not the MOSFET.
 .subckt dev_p_dss d g s b w=1e-6 l=5e-7 s_sab=0.1e-6 d_sab=0.2e-6
