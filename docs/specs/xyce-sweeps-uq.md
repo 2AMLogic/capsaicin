@@ -56,14 +56,20 @@ The point count is computed with a roundoff guard:
 
 1. $k = \lfloor (z - a)/s \rfloor$.
 2. If $|z - (a + (k+1)s)| < 2\varepsilon$ (machine epsilon, an absolute
-   tolerance), increment $k$: the division undercounted by one.
+   tolerance), increment $k$. This compensates for a division that undercounts
+   by one, but because the tolerance is absolute it can also admit a point
+   beyond the requested stop when the sweep values are tiny (see below).
 3. Count $N = k + 1$.
 4. If $N < 1$ (for example $z < a$ with $s > 0$), a warning is issued and the
    sweep has exactly one point, at $a$.
 
 Point $j$ is $a + j\,s$ (computed directly, not by accumulation). Note the guard
 is absolute, so it only helps for values of order one; for very large or very
-small sweep values the last point can still be lost to roundoff. A negative step
+small sweep values the last point can still be lost to roundoff, or an extra
+point can appear past the stop. Observed with Xyce 7.10.0: `.STEP Vx 0 1.5e-18
+1e-18` emits 0, 1e-18 and 2e-18. Here $k = 1$, and $|z - (a + 2s)| = 5\times
+10^{-19} < 2\varepsilon$, so the guard increments $k$ and admits 2e-18, which
+lies beyond the stop of 1.5e-18. A negative step
 with $z < a$ sweeps downward normally.
 
 **Decade** (`DEC`): start $a$, stop $z$, $n$ points per decade. $n$ must be an
@@ -349,13 +355,20 @@ solver: the $N$ copies of the circuit are solved as one stacked system. Only
 All samples share one Newton iteration and one time grid:
 
 - Newton convergence and the local truncation error estimate use weighted RMS
-  norms over all $Nn$ entries at once. A single sample's error enters the RMS
+  norms over all $Nn$ entries at once. The stopping decision, and therefore the
+  iteration count, is shared by all samples. It is not equivalent to the
+  slowest standalone sample converging: for two scalar samples with normalised
+  updates 1.2 and 0 the combined RMS is about 0.85, which passes a threshold of
+  1 while the first sample alone would fail. Equality with the slowest
+  standalone solve may be claimed only where a separate per-sample check has
+  been verified. A single sample's error enters the RMS
   diluted by roughly $1/\sqrt N$, so a time step can be accepted while one
   sample exceeds tolerance by up to about $\sqrt N$ times (inference from the
   norm definition; whether any additional max-norm test applies in this mode
   was not established).
 - A failed Newton solve or rejected step for any sample rejects the step for
-  all; the iteration count of every step is the worst sample's.
+  all; the Newton iteration count of every step is shared (see the RMS caveat
+  above), not the slowest standalone sample's.
 - Breakpoints are the union over samples.
 
 ### 3.4 Output
@@ -604,8 +617,18 @@ Precomputation, once after the operating point:
 
 1. Operating-point direct sensitivities $dx_{op}/dp$ for all parameters
    (needed in full, so the direct method is used here regardless).
-2. For each parameter: if the parameter only affects sources, $J' = 0$ and only
-   $B'$ is needed (analytic or device-numerical). Else, if the device provides
+2. For each parameter: if the parameter changes only the AC excitation (for
+   example the AC magnitude or phase of a source) and leaves the linearised
+   matrix fixed, $J' = 0$ and only $B'$ is needed (analytic or
+   device-numerical). A parameter on an independent source that also moves the
+   operating point (for example the DC value of a source that biases a
+   nonlinear device) is not in this class: $dx_{op}/dp \ne 0$ makes
+   $\partial J/\partial x \cdot dx_{op}/dp$ nonzero. Observed with Xyce 7.10.0:
+   `Vb in 0 DC 0.6 AC 1`, 1 k$\Omega$ from `in` to `x`, a diode from `x` to
+   ground (`IS=1e-12 N=1`); at 1 Hz the direct derivative of the real part of
+   $V(x)$ with respect to the DC value is $-1.00985$, and a central difference
+   of separate AC runs at 0.5999 V and 0.6001 V gives $-1.01174$, whereas the
+   shortcut would give zero. Else, if the device provides
    analytic matrix derivatives, use them. Else, finite differences: perturb
    $p$ by $\delta = \eta|p|$ **and** move the operating point to
    $x_{op} + \frac{dx_{op}}{dp}\delta$, reload $G$, $C$ and $B$, and form
@@ -725,8 +748,10 @@ capsaicin:
    plain Monte Carlo. A true LHS conflicts with "sample $k$ depends only on
    seed and $k$" unless the permutation is itself counter-based (a keyed
    bijection on $0..N-1$), and it makes sample $k$ depend on $N$; that trade-off
-   should be written down. *Tests:* empirical correlation of correlated draws
-   matches $\Sigma$; truncated-normal moments match the analytic truncated
+   should be written down. *Tests:* the sample covariance of correlated draws
+   matches the supplied $\Sigma$ (or normalise the sample covariance to a
+   correlation and compare with the correlation implied by $\Sigma$; for
+   diagonal entries 4 and 9 and off-diagonal 3 that is 0.5); truncated-normal moments match the analytic truncated
    moments; LHS marginal histograms have exactly one sample per stratum.
 
 5. **Random-operator semantics (§2.5).** Xyce documents the same
@@ -745,9 +770,14 @@ capsaicin:
    projection PCE maps directly onto capsaicin's variant table; Smolyak sparse
    grids keep the count manageable (129 nodes for 8 inputs at order 2). Regression
    PCE reuses Monte Carlo variants. The payoff is cheap moments and cheap
-   resampling for smooth figures of merit. *Tests:* a linear divider with one
-   uniform resistor has analytic mean and variance that order-1 projection PCE
-   must reproduce exactly; basis sizes equal $\binom{d+P}{P}$; PCE mean and
+   resampling for smooth figures of merit. *Tests:* the voltage across one
+   uniform resistor driven by a fixed current is affine in the input, so its
+   analytic mean and variance must be reproduced exactly by order-1 projection
+   PCE. A voltage divider is not affine: with a 1 V source, upper resistance
+   uniform on [1, 3] $\Omega$ and lower resistance 1 $\Omega$, the output
+   $1/(1+R)$ has exact mean $\ln 2/2 \approx 0.346574$, while Xyce 7.10.0 with
+   `PROJECTION_PCE=1 ORDER=1` returns 0.346154, as the two-point quadrature of
+   §4.3 predicts, so a divider test needs an approximation tolerance; basis sizes equal $\binom{d+P}{P}$; PCE mean and
    standard deviation agree with 10,000-sample Monte Carlo under the
    `monte-carlo.md` §4 acceptance limits.
 
