@@ -13,6 +13,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const WORKFLOW: &str = ".github/workflows/release.yml";
 
@@ -280,15 +281,35 @@ fn publishes_from_the_publish_job_only_after_the_tag_check() {
         "the publish job runs in no environment"
     );
     let publish_step = position(&publish, &[PUBLISH_COMMAND]);
+    let version_step = "- name: Check the tag names the workspace version";
+    assert!(
+        position(&publish, &[version_step]) < publish_step,
+        "the version check does not come before the publish"
+    );
+    let check = block(&publish, version_step);
+    let script = block(&check, "run: |").join("\n");
     for part in VERSION_CHECK {
-        let check = position(&publish, &[part]);
         assert!(
-            check != usize::MAX,
+            script.contains(part),
             "the tag is never checked against the version: no {part}"
         );
-        assert!(
-            check < publish_step,
-            "{part} does not come before the publish"
+    }
+
+    // Execute the workflow's own shell step in the workspace, with a tag
+    // derived from the crate version and a different version of that tag.
+    let matching_tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let mismatched_tag = format!("{matching_tag}-mismatch");
+    for (tag, expected) in [(matching_tag, 0), (mismatched_tag, 1)] {
+        let output = Command::new("bash")
+            .args(["-e", "-c", &script])
+            .current_dir(repo_root())
+            .env("GITHUB_REF_NAME", &tag)
+            .output()
+            .expect("run the release version check");
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "unexpected version-check result for {tag}: {output:?}"
         );
     }
 }

@@ -132,10 +132,13 @@ order:
 
 1. Set `version` under `[workspace.package]` in `Cargo.toml` to the release
    version, which follows semantic versioning. Every crate takes its version
-   from there, so one tag names the whole workspace.
+   from there, so one tag names the whole workspace. Run
+   `cargo metadata --format-version 1` to refresh `Cargo.lock`, then
+   `cargo metadata --locked --format-version 1` to verify that it is current.
 2. Rename `## Unreleased` to `## X.Y.Z - YYYY-MM-DD` and open a new, empty
    `## Unreleased` above it.
-3. Push the commit, then the tag: `git tag vX.Y.Z` and
+3. Commit `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md` together. Push the
+   commit, then the tag: `git tag vX.Y.Z` and
    `git push origin vX.Y.Z`.
 
 The tag push starts the release workflow, and nothing else does: it has no
@@ -154,7 +157,8 @@ with `cargo publish --workspace --locked`, reading the token from the
 `capsaicin/tests/release_workflow.rs` pins this contract: the tag trigger and
 no other, each gate's command, the publish job's `needs` on every gate, its
 environment, and the version check before the publish. Change the workflow
-and that test together.
+and that test together. The test runs the version check with Bash and jq,
+which must be installed to run it locally.
 
 ## Everything else
 
