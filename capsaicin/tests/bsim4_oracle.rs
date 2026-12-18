@@ -134,7 +134,16 @@
 //! `pinned_sky130_rf_pfet_01v8_af_bias` and
 //! `pinned_sky130_rf_pfet_01v8_mvt_bias`) take every cell at the seven
 //! biases and the first cell in reverse operation, where the decks without
-//! the suffix take one bias of each cell.
+//! the suffix take one bias of each cell. The `_bias` decks of the
+//! back-to-back cells and of the `cM` cores
+//! (`pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias`,
+//! `pinned_sky130_rf_pfet_01v8_back_to_back_bias` and
+//! `pinned_sky130_rf_nfet_01v8_lvt_cm_bias`) do the same. The
+//! `pinned_sky130_rf_pfet_01v8_lvt` decks hold the eight `aM` cells of that
+//! device, which the entry point of the library does not load, the same
+//! way. `body_resistance_junction.sp` holds the emission coefficient of
+//! each body junction behind the network: a card that leaves `njd`
+//! unwritten gives its drain junction `njs`, as the oracle does.
 //!
 //! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
 //! fragments, only the decks whose file name contains one of them are
@@ -1108,6 +1117,27 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_pfet_01v8_mvt_bias_fs.sp",
         "pinned_sky130_rf_pfet_01v8_mvt_bias_tt_cold.sp",
         "pinned_sky130_rf_pfet_01v8_mvt_bias_tt_hot.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_ss.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_ff.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_sf.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_fs.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_tt_cold.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_tt_hot.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_ss.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_ff.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_sf.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_fs.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_tt_cold.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_tt_hot.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_ss.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_ff.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_sf.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_fs.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_tt_cold.sp",
+        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_tt_hot.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_ss.sp",
         "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_ff.sp",
@@ -1136,6 +1166,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_pfet_01v8_mcm04_fs.sp",
         "pinned_sky130_rf_pfet_01v8_mcm04_tt_cold.sp",
         "pinned_sky130_rf_pfet_01v8_mcm04_tt_hot.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_ss.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_ff.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_sf.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_fs.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_tt_cold.sp",
+        "pinned_sky130_rf_pfet_01v8_lvt_tt_hot.sp",
         "pinned_sky130_nfet_03v3_nvt.sp",
         "pinned_sky130_nfet_03v3_nvt_ss.sp",
         "pinned_sky130_nfet_03v3_nvt_ff.sp",
@@ -1390,6 +1427,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "body_resistance.sp",
         "body_resistance_temperature.sp",
         "body_resistance_cold.sp",
+        "body_resistance_junction.sp",
     ] {
         assert!(decks
             .iter()
