@@ -874,19 +874,24 @@ impl Dc {
         Ok(resistance * (current(b + step)? - current(b - step)?) / (2.0 * step))
     }
 
-    /// The displacement of the intrinsic body, in volts and before the
-    /// loop gain of [`Dc::body_loop_gain`] amplifies it, that the current
-    /// of the body junctions would leave across the substrate-resistance
-    /// network. The oracle puts each junction at a node of its own between
-    /// the external bulk node and the intrinsic body: `rbsb` and `rbps` on
-    /// the source side and `rbdb` and `rbpd` on the drain side, so a
+    /// The lower and upper bounds on the displacement of the intrinsic
+    /// body from the junction currents, in volts before amplification by
+    /// [`Dc::body_loop_gain`]. The oracle puts each junction at a node of
+    /// its own between the external bulk and intrinsic body: `rbsb` and
+    /// `rbps` on the source side and `rbdb` and `rbpd` on the drain side. A
     /// junction is forward-biased by its node against its intrinsic
     /// terminal, and not by the intrinsic body (`docs/bsim4.md`, the
     /// substrate-resistance network). `vds` is the intrinsic drain and
     /// `vbs` the intrinsic body, both against the intrinsic source;
     /// `vbulk` is the external bulk node against it. Estimate the current at
     /// the bias before the junction pulls its node toward the terminal.
-    fn junction_displacement(&self, inst: &Instance, vds: f64, vbs: f64, vbulk: f64) -> f64 {
+    fn junction_displacement_bounds(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vbs: f64,
+        vbulk: f64,
+    ) -> [f64; 2] {
         let p = &self.params;
         let g = |r: f64| self.network_conductance(r);
         // To the external bulk node, and to the intrinsic body, on a side.
@@ -918,7 +923,18 @@ impl Dc {
             p.drain_emission_coefficient(),
             p.drain_temperature_exponent(),
         );
-        response(source, drain) * source_current + response(drain, source) * drain_current
+        let source_drop = response(source, drain) * source_current;
+        let drain_drop = response(drain, source) * drain_current;
+        if !source_drop.is_finite() || !drain_drop.is_finite() {
+            return [f64::NEG_INFINITY, f64::INFINITY];
+        }
+        // Each junction can pull its node toward its terminal by a different
+        // amount. Opposing estimates at the unloaded nodes may not cancel
+        // once the junctions conduct, so bound the two directions separately.
+        [
+            source_drop.min(0.0) + drain_drop.min(0.0),
+            source_drop.max(0.0) + drain_drop.max(0.0),
+        ]
     }
 
     /// Bound the junction current omitted from the body-network solve,
@@ -941,9 +957,12 @@ impl Dc {
         if area < 0.0 || perimeter.is_some_and(|length| length < 0.0) {
             return f64::INFINITY;
         }
+        if forward == 0.0 {
+            return 0.0;
+        }
         if perimeter.is_none() && sidewall > 0.0 {
             // The layout supplies the isolation perimeter. Without its length
-            // a nonzero sidewall density cannot bound the forward current.
+            // a nonzero sidewall density cannot bound the current.
             return f64::INFINITY;
         }
         let fixed = match p.release {
@@ -996,7 +1015,7 @@ impl Dc {
         if exponent > 40.0 {
             return f64::INFINITY;
         }
-        if forward <= 0.0 {
+        if forward < 0.0 {
             // A reverse-biased junction leaks up to its saturation current
             // toward the terminal, which moves the node the other way.
             return -saturation * (1.0 - exponent.exp());
@@ -1004,8 +1023,8 @@ impl Dc {
         saturation * exponent.exp()
     }
 
-    /// Refuse a forward diode whose estimated drop leaves the range of the
-    /// displacement estimate, or whose smaller drop appreciably changes a
+    /// Refuse junction currents whose bounded displacement leaves the range
+    /// of the estimate, or whose smaller displacement appreciably changes a
     /// reported observable. Compare in the operating-source frame so that
     /// the small intrinsic gds is judged in reverse operation too.
     fn check_body_junctions(
@@ -1019,8 +1038,8 @@ impl Dc {
         if !self.has_body_network() {
             return Ok(());
         }
-        let drop = self.junction_displacement(inst, vds, vbs, vbulk);
-        if drop == 0.0 {
+        let drops = self.junction_displacement_bounds(inst, vds, vbs, vbulk);
+        if drops == [0.0; 2] {
             return Ok(());
         }
         let reason = Unsupported(
@@ -1031,17 +1050,18 @@ impl Dc {
         if !gain.is_finite() || gain >= 1.0 {
             return Err(reason);
         }
-        let displacement = drop / (1.0 - gain);
-        if !(-JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT).contains(&displacement) {
+        let displacements = drops.map(|drop| drop / (1.0 - gain));
+        let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
+        if displacements.iter().any(|drop| !range.contains(drop)) {
             return Err(reason);
         }
 
         let (d, g, b) = forward_biases(vds, vgs, vbs);
-        if b - displacement == b {
+        let shifted = displacements.map(|drop| b - drop);
+        if shifted == [b; 2] {
             return Ok(());
         }
         let nominal = self.biased(inst, d, g, b)?;
-        let lowered = self.biased(inst, d, g, b - displacement)?;
         // Allow half the docs/models.md tolerance for this omitted current.
         // Use the displaced point as the reference, with the oracle floors.
         let close = |a: f64, b: f64, floor: f64| {
@@ -1050,26 +1070,32 @@ impl Dc {
                 && ((a.abs() <= floor && b.abs() <= floor)
                     || (a - b).abs() <= 5e-4 * b.abs().max(floor))
         };
-        for (a, b, floor) in [
-            (nominal.vth, lowered.vth, 0.0),
-            (nominal.vgsteff, lowered.vgsteff, 0.0),
-            (nominal.vdsat, lowered.vdsat, 0.0),
-            (nominal.vdseff, lowered.vdseff, 0.0),
-            (nominal.id, lowered.id, 1e-12),
-            (nominal.isub, lowered.isub, 1e-12),
-            (nominal.gm, lowered.gm, 1e-14),
-            (nominal.gds, lowered.gds, 1e-14),
-            (nominal.gmb, lowered.gmb, 1e-14),
-        ] {
-            if !close(a, b, floor) {
-                return Err(reason);
-            }
-        }
         // In reverse operation the applied-terminal drain conductance also
         // includes the response to moving the operating source.
         let reverse_gds = |op: &OperatingPoint| op.gds + op.gm + op.gmb;
-        if vds < 0.0 && !close(reverse_gds(&nominal), reverse_gds(&lowered), 1e-14) {
-            return Err(reason);
+        for body in shifted {
+            if body == b {
+                continue;
+            }
+            let displaced = self.biased(inst, d, g, body)?;
+            for (a, b, floor) in [
+                (nominal.vth, displaced.vth, 0.0),
+                (nominal.vgsteff, displaced.vgsteff, 0.0),
+                (nominal.vdsat, displaced.vdsat, 0.0),
+                (nominal.vdseff, displaced.vdseff, 0.0),
+                (nominal.id, displaced.id, 1e-12),
+                (nominal.isub, displaced.isub, 1e-12),
+                (nominal.gm, displaced.gm, 1e-14),
+                (nominal.gds, displaced.gds, 1e-14),
+                (nominal.gmb, displaced.gmb, 1e-14),
+            ] {
+                if !close(a, b, floor) {
+                    return Err(reason);
+                }
+            }
+            if vds < 0.0 && !close(reverse_gds(&nominal), reverse_gds(&displaced), 1e-14) {
+                return Err(reason);
+            }
         }
         Ok(())
     }
@@ -4742,7 +4768,8 @@ mod tests {
             let dc = network(extra);
             let body = dc.body_node(&inst, 0.1, 0.0, 0.5).unwrap();
             let gain = dc.body_loop_gain(&inst, 0.1, 0.0, body).unwrap();
-            let estimated = dc.junction_displacement(&inst, 0.1, body, 0.5) / (1.0 - gain);
+            let [_, drop] = dc.junction_displacement_bounds(&inst, 0.1, body, 0.5);
+            let estimated = drop / (1.0 - gain);
             let oracle = 0.5 - oracle_body;
             assert!(
                 (estimated / oracle - 1.0).abs() < 0.005 && estimated > oracle,
@@ -4760,7 +4787,7 @@ mod tests {
         ] {
             let body = dc.body_node(&inst, 10.0, 5.0, 0.0).unwrap();
             let gain = dc.body_loop_gain(&inst, 10.0, 5.0, body).unwrap();
-            let unamplified = dc.junction_displacement(&inst, 10.0, body, 0.0);
+            let [_, unamplified] = dc.junction_displacement_bounds(&inst, 10.0, body, 0.0);
             let estimated = unamplified / (1.0 - gain);
             let oracle = without_junction - with_junction;
             assert!(
@@ -4772,7 +4799,7 @@ mod tests {
         // estimate is an eighth low.
         let body = forty.body_node(&inst, 10.0, 5.0, 0.0).unwrap();
         let gain = forty.body_loop_gain(&inst, 10.0, 5.0, body).unwrap();
-        let unamplified = forty.junction_displacement(&inst, 10.0, body, 0.0);
+        let [_, unamplified] = forty.junction_displacement_bounds(&inst, 10.0, body, 0.0);
         let oracle = 8.179069745981972e-1 - 8.179061408240956e-1;
         assert!(
             (unamplified / oracle - 1.0).abs() > 0.1 && (0.1..0.15).contains(&gain),
@@ -4790,7 +4817,7 @@ mod tests {
                 ps: 0.0,
                 ..wide(1e-6)
             };
-            let baseline = dc.junction_displacement(&zero, 0.5, 0.5, 0.5);
+            let [_, baseline] = dc.junction_displacement_bounds(&zero, 0.5, 0.5, 0.5);
             for (field, value, source_side) in [
                 ("as", 1e-11, true),
                 ("ps", 1e-5, true),
@@ -4799,8 +4826,8 @@ mod tests {
             ] {
                 let mut inst = zero.clone();
                 assert!(inst.set(field, value));
-                let source = dc.junction_displacement(&inst, 0.5, 0.5, 0.5);
-                let drain = dc.junction_displacement(&inst, -0.5, 0.0, 0.0);
+                let [_, source] = dc.junction_displacement_bounds(&inst, 0.5, 0.5, 0.5);
+                let [_, drain] = dc.junction_displacement_bounds(&inst, -0.5, 0.0, 0.0);
                 let (forward, other) = if source_side {
                     (source, drain)
                 } else {
@@ -4859,14 +4886,14 @@ mod tests {
         unwritten.params.set("njs", 1.3632);
         // The source junction forward by 0.5 V, then the drain junction:
         // on equal resistances the two nodes respond alike.
-        let source = unwritten.junction_displacement(&inst, 0.5, 0.5, 0.5);
-        let drain = unwritten.junction_displacement(&inst, -0.5, 0.0, 0.0);
+        let [_, source] = unwritten.junction_displacement_bounds(&inst, 0.5, 0.5, 0.5);
+        let [_, drain] = unwritten.junction_displacement_bounds(&inst, -0.5, 0.0, 0.0);
         assert!(source > 0.0);
         assert_eq!(drain, source, "the drain junction follows `njs`");
         let mut written = network(&resistances);
         written.params.set("njs", 1.3632);
         written.params.set("njd", 1.0);
-        let stronger = written.junction_displacement(&inst, -0.5, 0.0, 0.0);
+        let [_, stronger] = written.junction_displacement_bounds(&inst, -0.5, 0.0, 0.0);
         let oracle = 2.486981793e-06 / 1.441491524e-08;
         assert!(
             ((stronger / source) / oracle - 1.0).abs() < 1.0e-4,

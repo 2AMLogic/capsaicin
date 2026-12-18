@@ -2558,6 +2558,9 @@ deck and `body_resistance_junction.sp`:
   `body_resistance_junction_geometry.sp` compares the nine operating-point
   quantities for the written perimeter, the gate-edge density and a
   written `jsd = 0` on a nonzero drain area at `2e-4` relative tolerance.
+  With the drain and bulk both at 0 V, the junction current is zero
+  regardless of the perimeter. `body_resistance_junction_zero_bias.sp`
+  compares all nine quantities at that bias with `pd` still omitted.
 - **Reverse leakage at 125 °C.** A reverse-biased junction of nonzero
   area leaks up to its saturation current toward the terminal and raises
   the body. In `refused/junction_reverse_leakage.sp` (`njs = 1`,
@@ -2565,12 +2568,19 @@ deck and `body_resistance_junction.sp`:
   125 °C) the oracle's source junction carries 220.53 nA and gives
   `gmbs = 4.889321499e-5 S`; ignoring it gives `4.910746586e-5 S`, a
   relative error of `4.4e-3`. The guard bounds the leakage by the
-  saturation current, signed against the forward current, and refuses
-  when the displacement leaves the estimate's range or moves an
-  observable. The zero-area control, `body_resistance_junction_reverse.sp`,
+  saturation current and checks the displacement in each direction.
+  The zero-area control, `body_resistance_junction_reverse.sp`,
   leaks 0.31 pA and compares at `2e-4`. A reverse-biased junction whose
   geometry cannot be bounded (an omitted perimeter with a positive
   isolation-sidewall density) is refused as a forward one is.
+- **Opposing junction currents.** In `refused/junction_opposing_currents.sp`,
+  setting `jss = 5` and `jsd = 1.27e-7` on the 125 °C probe gives
+  `gmbs = 4.786113692e-5 S` in ngspice-47. The estimate that omits the
+  junctions misses by 2.60%. The current estimates at the unloaded
+  junction nodes nearly cancel. With the junctions conducting, the oracle
+  gives −11.03 µA at the drawn source and +9.75 µA at the drawn drain.
+  The guard sums the drops that act in each direction and checks both
+  limits against the displacement and observable tolerances.
 
 `pinned_sky130_rf_pfet_01v8_lvt.sp` holds the eight cells at the seven
 biases and the first in reverse operation (57 instances, 170 MOSFETs),

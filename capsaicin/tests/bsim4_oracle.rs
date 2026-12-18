@@ -1434,6 +1434,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "body_resistance_junction.sp",
         "body_resistance_junction_geometry.sp",
         "body_resistance_junction_reverse.sp",
+        "body_resistance_junction_zero_bias.sp",
     ] {
         assert!(decks
             .iter()
@@ -1617,6 +1618,7 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
         "junction_drain_area.sp",
         "junction_drain_perimeter.sp",
         "junction_reverse_leakage.sp",
+        "junction_opposing_currents.sp",
     ] {
         let circuit = parse(&decks_dir().join("refused").join(deck));
         let mut loaded = Libraries::new();
