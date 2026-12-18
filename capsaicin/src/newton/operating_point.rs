@@ -36,7 +36,7 @@ use std::fmt;
 
 use crate::mna::{Assembly, Matrix, GROUND, NO_SLOT};
 
-use super::block::{Block, Linearized};
+use super::block::{Block, Limiter, Linearized};
 use super::schedule::{GminSchedule, SourceSchedule};
 use super::solver::{DenseLu, LinearSolver, Singular};
 use super::tolerance::within;
@@ -227,7 +227,8 @@ pub enum SetupError {
     },
     /// A limiter rewrites a terminal that an earlier limiter of the same
     /// block reads, so it could undo the earlier limit. List the limiter
-    /// that rewrites the shared terminal first.
+    /// that rewrites the shared terminal first, or junction limiters that
+    /// share their positive terminal one after the other.
     LimiterOrder {
         /// The later limiter, in the order the block lists them.
         limiter: usize,
@@ -498,19 +499,25 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         }
         // A limiter rewrites its positive terminal. One that rewrites a
         // terminal an earlier limiter reads would change that limiter's
-        // voltage after it was limited, past the limit it declared.
+        // voltage after it was limited, past the limit it declared. The
+        // junctions listed one after the other on the same terminal are
+        // limited as one, so they do not count against each other. A group
+        // rewrites the terminal of its first limiter, so that one is
+        // checked, against the limiters listed before the group.
         let limiters = block.limiters();
-        for (index, limiter) in limiters.iter().enumerate() {
-            let rewritten = limiter.terminals().0;
-            for (earlier, other) in limiters[..index].iter().enumerate() {
+        let mut first = 0;
+        for together in limiters.chunk_by(Limiter::limited_with) {
+            let rewritten = together[0].terminals().0;
+            for (earlier, other) in limiters[..first].iter().enumerate() {
                 let (positive, negative) = other.terminals();
                 if rewritten == positive || rewritten == negative {
                     return Err(SetupError::LimiterOrder {
-                        limiter: index,
+                        limiter: first,
                         earlier,
                     });
                 }
             }
+            first += together.len();
         }
 
         let lanes = instances.len();
@@ -601,33 +608,19 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     /// Stamps the linear circuit and every block at the solution, and
     /// checks the previous tangent against actual device currents when the
     /// unknowns have settled. On a mismatch the matrix is ready for the next solve.
+    ///
+    /// The linear circuit is written passives, controlled sources,
+    /// independent sources, each source scaled by `source_scale` before it
+    /// is stamped. The order is kept as it is: in round-off it is visible
+    /// where two stamps share an entry, and it is not the order of
+    /// [`Assembly::stamp_dc`].
     fn load(&mut self, gmin: f64, source_scale: f64, check_currents: bool) -> Result<bool, Reason> {
         let assembly = self.assembly;
         let matrix = &mut self.matrix;
         matrix.clear();
-        assembly.resistors.stamp_dc(matrix);
-        assembly.capacitors.stamp_dc(matrix);
-        assembly.inductors.stamp_dc(matrix);
-        assembly.vcvss.stamp(matrix);
-        assembly.vccss.stamp(matrix);
-        assembly.ccvss.stamp(matrix);
-        assembly.cccss.stamp(matrix);
-        for (slots, dc) in assembly
-            .voltage_sources
-            .slots
-            .iter()
-            .zip(&assembly.voltage_sources.dc)
-        {
-            slots.stamp(source_scale * dc, matrix);
-        }
-        for (slots, dc) in assembly
-            .current_sources
-            .slots
-            .iter()
-            .zip(&assembly.current_sources.dc)
-        {
-            slots.stamp(source_scale * dc, matrix);
-        }
+        assembly.stamp_dc_passives(matrix);
+        assembly.stamp_controlled(matrix);
+        assembly.stamp_dc_independent_with(|dc| source_scale * dc, matrix);
 
         let mut converged = check_currents;
         for group in &mut self.groups {
@@ -640,17 +633,34 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             );
             let lanes = group.lanes;
             let mut limited = false;
-            for limiter in group.block.limiters() {
-                let (positive, negative) = limiter.terminals();
+            let limiters = group.block.limiters();
+            // The junctions listed one after the other that rewrite the
+            // same terminal are limited together.
+            for together in limiters.chunk_by(Limiter::limited_with) {
+                let (positive, _) = together[0].terminals();
                 for lane in 0..lanes {
-                    let new = group.present[positive * lanes + lane]
-                        - group.present[negative * lanes + lane];
-                    let old = group.expansion[positive * lanes + lane]
-                        - group.expansion[negative * lanes + lane];
-                    let voltage = limiter.limit(lane, new, old);
-                    if voltage != new {
-                        group.present[positive * lanes + lane] =
-                            group.present[negative * lanes + lane] + voltage;
+                    let shared = group.present[positive * lanes + lane];
+                    let mut lowest = shared;
+                    let mut changed = false;
+                    for limiter in together {
+                        let (_, negative) = limiter.terminals();
+                        let present = group.present[negative * lanes + lane];
+                        let new = shared - present;
+                        let old = group.expansion[positive * lanes + lane]
+                            - group.expansion[negative * lanes + lane];
+                        let voltage = limiter.limit(lane, new, old);
+                        if voltage != new {
+                            let request = present + voltage;
+                            lowest = if changed {
+                                lowest.min(request)
+                            } else {
+                                request
+                            };
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        group.present[positive * lanes + lane] = lowest;
                         limited = true;
                     }
                 }

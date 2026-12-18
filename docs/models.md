@@ -222,6 +222,12 @@ configure options; the job does not run that one, so it is not what these
 tables were checked against. The PDK pins are `2AMLogic/pdks`'
 (`pdks/<pdk>/upstream.lock`, read on 2026-12-15); every table records the
 fingerprint of the files it used, so a moved pin is visible in the header.
+The corpus pins another `sky130_fd_pr` revision, `f62031a1`, in
+[`corpus/manifest.toml`](../corpus/manifest.toml), the single source of
+the pin ([`bsim4.md`](bsim4.md#where-the-model-cards-are-pinned)); these
+tables are not taken on it, which is why the row above names the
+install's revision. The two print the same values on every pinned sky130
+deck.
 
 ## What a table does not cover
 

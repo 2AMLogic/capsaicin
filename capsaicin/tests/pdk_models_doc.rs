@@ -2,6 +2,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod docs_table;
+use docs_table::{cells, is_separator};
+
 const KNOWN_LICENCES: [&str; 5] = [
     "Apache-2.0",
     "BSD-3-Clause",
@@ -20,20 +23,6 @@ fn repo_root() -> PathBuf {
 fn read(relative: &str) -> String {
     let path = repo_root().join(relative);
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
-fn cells(line: &str) -> Vec<String> {
-    line.trim()
-        .trim_start_matches('|')
-        .trim_end_matches('|')
-        .split('|')
-        .map(|cell| cell.trim().to_string())
-        .collect()
-}
-
-fn is_separator(line: &str) -> bool {
-    let cell = line.trim().trim_start_matches('|');
-    cell.starts_with("---") && cell.trim_end_matches('|').ends_with('-')
 }
 
 fn tables(doc: &str) -> Vec<Vec<Vec<String>>> {

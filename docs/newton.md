@@ -67,7 +67,10 @@ instance carries its own limiter parameters, so one block holds a binned
 family. A limiter rewrites its positive terminal, so it must be listed
 before any limiter that reads that terminal; the other order could undo the
 first limit, and registering such a block is refused with
-`SetupError::LimiterOrder`.
+`SetupError::LimiterOrder`. Junction limiters that share their positive
+terminal, listed one after the other, are the exception: they are limited
+together (below), which is what the bulk-drain and bulk-source junctions
+of a four-terminal FET need.
 
 ## Device limiting
 
@@ -105,6 +108,21 @@ is therefore expanded where its true current agrees with what the linearised
 circuit asked for. From 0 V with a proposed 5 V the expansion point is
 `v_t ln(201)`, 0.137 V at 27 °C, not 5 V; a 30 V proposal would overflow
 the exponential, `exp(1160)`, and the logarithm turns it into 0.18 V.
+
+**Several junctions on one terminal.** The bulk-drain and bulk-source
+junctions of a four-terminal FET share the bulk, as the two junctions of
+a BJT share the base. They cannot be limited in turn: the first would set
+the shared terminal, and the second would move it past the first's limit.
+Listed one after the other, they are limited together instead. Each asks
+for the shared terminal at its own limit, `v_n + t` for the junction to
+terminal `n`, and the lowest request is the expansion point. A junction
+limiter only ever lowers its terminal, so the shared terminal then sits at
+or below every request: a junction that asked for more then sits below
+its own limit, by about the distance from its terminal to the one that
+asked for less, where it carries less current still. Neither request
+depends on the other, so the order of the two does not matter. A FET
+lists its control voltages before its junctions: the drain-source limiter
+rewrites the drain that a bulk-drain junction reads.
 
 ### A FET control voltage
 
@@ -162,18 +180,22 @@ operating point was worked out before the code ran:
 | The same diode from 30 V through 10 Ohm | bisection | unlimited, the direct iteration overflows (`NonFinite`, naming the instance); source stepping also rescues it |
 | Three diode branches of one block; two diodes in series | bisection on each equation | a block of several lanes with a parameter per instance; a node two instances share |
 | A square-law FET at 3 V and at 4.5 V gate | the quadratic formula | saturation and the linear region; the limiter bounds every step |
+| A square-law FET with its bulk junctions, the bulk fed through 1 kOhm | the channel's 2 mA; the bulk junction's bisection, lifted 1.4e-11 V by the reverse drain junction's 2.3 pA over the source junction's 167 mS | junctions on one terminal are limited together: from zero the drain asks for the bulk at 2.13 V and the source at 0.136 V, and the lower request wins, the same in either listing order; unlimited, the direct iteration runs out of iterations |
+| Two such FETs in one block, junctions of 1e-14 A and of 1e-13 A | the same, per instance | a limit per junction per instance |
 | A resistor of `i = v^3 - 2 v` with 2 A into it | Cardano: the root of `v^3 - 2 v + 2 = 0` | a Newton cycle of period two that gmin stepping cannot break and source stepping can |
 | A latch of two behavioural inverters | by symmetry, both nodes at 0.9 V | gmin stepping and source stepping each find the metastable point the direct iteration cycles around |
 | The same latch from a guess near a stable state | that node at the supply, the other at the ground | `with_initial_guess` selects the state |
 | A diode fed through a resistor and an inductor, a capacitor across it, and a controlled source beside it | each linear element's DC stamp by hand | every linear element beside a block; a circuit with no block converges in two iterations |
 
 **The oracle** (`capsaicin/tests/newton_oracle.rs`, decks under
-`capsaicin/tests/newton_decks/`). Seven decks of the oracle's own devices, a
-junction diode and a behavioural cubic resistor, are run through the pinned
-oracle by `update_expected.sh`, which commits what it printed with 15
-digits. Each circuit runs with the default solver tolerances and again
-with tighter tolerances approaching round-off. Both runs compare all
-18 observables with the committed values, allowing at most a tenth of the
+`capsaicin/tests/newton_decks/`). Nine decks of the oracle's own devices,
+junction diodes and behavioural sources, among them a square-law FET
+whose channel is a behavioural source and whose bulk junctions are
+diodes, are run through the pinned oracle by `update_expected.sh`, which
+commits what it printed with 15 digits. Each circuit runs with the
+default solver tolerances and again with tighter tolerances approaching
+round-off. Both runs compare all
+24 observables with the committed values, allowing at most a tenth of the
 oracle's tolerance. In `cubic_flat_tangent` the initial tangent predicts
 zero current at 0.5 µV. That voltage step is below `vntol`, but the device
 draws 1 µA there. Checking the device current makes the solver continue
@@ -213,9 +235,9 @@ b4 qb 0 i = 1e-3*V(qb)*0.5*(1+tanh((V(q)-0.9)/0.1))
 
 - **No production device.** The blocks in the tests are small models
   written to be checked by hand. A BSIM4 block implements `Block` with the
-  currents and conductances of #120 and the charges of #121, and declares a
-  junction limiter on its bulk junctions and FET limiters on `v_gs` and
-  `v_ds`; its first circuits are #124.
+  currents and conductances of #120 and the charges of #121, and lists FET
+  limiters on `v_gs` and `v_ds` and then junction limiters on its bulk
+  junctions, which are limited together; its first circuits are #124.
 - **The oracle's own paths are not reproduced.** ngspice-47 steps a
   dynamic gmin and ramps its sources by its own schedule (manual, section
   11.3.5). A path shows in the operating point only through the convergence

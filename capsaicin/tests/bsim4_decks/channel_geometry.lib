@@ -1,0 +1,6 @@
+* A wrapped model for the card-resolution regression in bsim4_oracle.rs.
+.subckt wrapped d g s b w=10u l=1u base_a1=0 base_a2=1 length_a1=0 length_a2=0 length_tvoff=0
+m0 d g s b chan w={w} l={l}
+.model chan nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 pscbe2=0
++ a1={base_a1} a2={base_a2} la1={length_a1} la2={length_a2} ltvoff={length_tvoff}
+.ends wrapped
