@@ -43,3 +43,10 @@
 .lib stray
 .include "corners/stray.spice"
 .endl stray
+
+.lib series
+.param mc_switch = 0
+.include "corners/tt.spice"
+.include "devices/nmos.lib"
+.include "devices/series.lib"
+.endl series

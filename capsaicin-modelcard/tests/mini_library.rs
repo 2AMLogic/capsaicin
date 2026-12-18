@@ -6,7 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use capsaicin_modelcard::{
-    oracle, BinRule, Error, Instance, Library, LibraryBuilder, ResolvedInstance, BIN_EDGE_TOLERANCE,
+    oracle, BinRule, Error, Instance, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
+    BIN_EDGE_TOLERANCE,
 };
 
 fn fixture(path: &str) -> PathBuf {
@@ -56,7 +57,10 @@ fn section_names_come_in_order() {
     let names = Library::section_names(root()).unwrap();
     assert_eq!(
         names,
-        ["tt", "tt_mm", "ff", "broken", "missing", "cycle", "wrongend", "bare", "stray"]
+        [
+            "tt", "tt_mm", "ff", "broken", "missing", "cycle", "wrongend", "bare", "stray",
+            "series",
+        ]
     );
 }
 
@@ -367,6 +371,93 @@ fn wrappers_are_followed_and_reported() {
     assert_eq!(fet.instance_param("m"), Some(1.0));
     let pair = resolve(&hsa, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
     assert_eq!(pair.instance_param("m"), Some(4.0));
+}
+
+/// The port a terminal is wired to, the resistors on the way from it and
+/// their sum.
+fn port(terminal: &Option<SeriesResistance>) -> Option<(String, String, f64)> {
+    terminal
+        .as_ref()
+        .map(|s| (s.port.clone(), s.resistors.join("+"), s.ohms))
+}
+
+fn wired(port: &str, resistors: &str, ohms: f64) -> Option<(String, String, f64)> {
+    Some((port.to_owned(), resistors.to_owned(), ohms))
+}
+
+#[test]
+fn series_resistances_of_the_wrappers_are_resolved() {
+    let tt = load("series");
+    // A plain wrapper wires each terminal to the port of the same name.
+    let plain = resolve(&tt, &Instance::subckt("dev_n").l(0.15));
+    assert_eq!(port(&plain.series[0]), wired("d", "", 0.0));
+    assert_eq!(port(&plain.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&plain.series[2]), wired("s", "", 0.0));
+    assert_eq!(port(&plain.series[3]), wired("b", "", 0.0));
+    // Two wrappers deep: still direct.
+    let wide = resolve(&tt, &Instance::subckt("dev_n_wide").l(0.15));
+    assert_eq!(port(&wide.series[2]), wired("s", "", 0.0));
+    assert_eq!(wide.path, ["dev_n_wide", "dev_n"]);
+
+    // The `aF` shape: the resistors are written after the call they wrap,
+    // with their value as an `r = {expression}` parameter, and capacitors
+    // hang from the nodes on the way.
+    let af = resolve(&tt, &Instance::subckt("dev_n_af"));
+    assert_eq!(af.path, ["dev_n_af", "dev_n"]);
+    assert_eq!(af.calls, ["xcore"]);
+    assert_eq!(af.ngspice_name("x1"), "m.x1.xcore.mdev_n");
+    assert_eq!(port(&af.series[0]), wired("d", "rd", 306.0));
+    assert_eq!(port(&af.series[1]), wired("g", "rg", 384.0));
+    assert_eq!(port(&af.series[2]), wired("s", "rs", 48.0));
+    assert_eq!(port(&af.series[3]), wired("b", "", 0.0));
+    let af = resolve(
+        &tt,
+        &Instance::subckt("dev_n_af")
+            .with("rd_mult", 0.5)
+            .with("rs_mult", 2.0),
+    );
+    assert_eq!(port(&af.series[0]), wired("d", "rd", 153.0));
+    assert_eq!(port(&af.series[2]), wired("s", "rs", 96.0));
+
+    // Two resistors in series on the drain of a nested wrapper, each a
+    // plain number after its nodes; the resistors are named from the port.
+    let af2 = resolve(&tt, &Instance::subckt("dev_n_af2"));
+    assert_eq!(af2.path, ["dev_n_af2", "dev_n_wide", "dev_n"]);
+    assert_eq!(af2.ngspice_name("x1"), "m.x1.xinner.xinner.mdev_n");
+    assert_eq!(port(&af2.series[0]), wired("d", "rd1+rd2", 300.0));
+    assert_eq!(port(&af2.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&af2.series[2]), wired("s", "rs1", 50.0));
+    assert_eq!(port(&af2.series[3]), wired("b", "", 0.0));
+
+    // The call's nodes in another order than the MOSFET's terminals: each
+    // terminal follows its own path to a port.
+    let swapped = resolve(&tt, &Instance::subckt("dev_n_af_swapped"));
+    assert_eq!(swapped.path, ["dev_n_af_swapped", "dev_n_swapped", "dev_n"]);
+    assert_eq!(port(&swapped.series[0]), wired("s", "rs", 48.0));
+    assert_eq!(port(&swapped.series[1]), wired("g", "rg", 384.0));
+    assert_eq!(port(&swapped.series[2]), wired("d", "rd", 306.0));
+    assert_eq!(port(&swapped.series[3]), wired("b", "", 0.0));
+
+    // Not one chain of plain resistors: the terminal is not reported.
+    let fork = resolve(&tt, &Instance::subckt("dev_n_fork"));
+    assert_eq!(
+        port(&fork.series[0]),
+        None,
+        "two resistors meet at the drain"
+    );
+    assert_eq!(port(&fork.series[2]), wired("s", "", 0.0));
+    let tc = resolve(&tt, &Instance::subckt("dev_n_tc"));
+    assert_eq!(port(&tc.series[0]), None, "a temperature coefficient");
+    assert_eq!(port(&tc.series[3]), wired("b", "", 0.0));
+
+    // An `M` line has no wrapper, and the gf180mcu DSS shape puts its
+    // resistors in a subcircuit of their own.
+    let tm = load_m("typical");
+    let line = resolve(&tm, &Instance::mos("dev_p").w(1e-6).l(5e-7));
+    assert_eq!(line.series, [None, None, None, None]);
+    let dss = resolve(&tm, &Instance::subckt("dev_p_dss").w(1e-6).l(5e-7));
+    assert_eq!(port(&dss.series[0]), None);
+    assert_eq!(port(&dss.series[1]), wired("g", "", 0.0));
 }
 
 #[test]

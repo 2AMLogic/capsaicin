@@ -97,6 +97,22 @@
 //! repeat the `nfet_03v3` and `nfet_01v8` instances with diffusion squares
 //! on the wrapper.
 //!
+//! The `pinned_sky130_rf_nfet_01v8_lvt` decks hold the `b` cores of that
+//! device, which the entry point of the library carries, the counterpart
+//! of `pinned_sky130_rf_nfet_01v8.sp`. The `pinned_sky130_rf_nfet_01v8_lvt_af`,
+//! `pinned_sky130_rf_pfet_01v8_af` and `pinned_sky130_rf_pfet_01v8_mvt`
+//! decks hold the fifteen `aF` cells of the three RF devices: each puts a
+//! gate, a drain and a source resistor and three capacitors around a
+//! standard wrapper. The model-card reader reports the resistors on the
+//! way from each port to the MOSFET (`ResolvedInstance::series`), and the
+//! comparison solves the MOSFET's biases behind them (`behind`). These
+//! cells are binned on the width per finger, which the oracle does under
+//! HSPICE compatibility alone, so their decks carry `* ngbehavior: hsa`:
+//! the comparison reads their library with that rule and
+//! `update_expected.sh` runs the oracle from a `.spiceinit` that selects
+//! it. At −40 °C the cold deck of the `b` cores takes its forward body
+//! bias at 0.35 V.
+//!
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
 //! oracle's own roundoff is a large fraction of the value.
@@ -128,7 +144,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use capsaicin::bsim4::{Dc, Instance, Params, Polarity, Unsupported};
-use capsaicin_modelcard::{Instance as Call, Library, LibraryBuilder};
+use capsaicin_modelcard::{BinRule, Instance as Call, Library, LibraryBuilder, SeriesResistance};
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsim4_decks")
@@ -215,6 +231,10 @@ struct Deck {
     /// the `.temp` of the deck, in degrees Celsius
     temp: f64,
     library: Option<PdkLibrary>,
+    /// The deck carries `* ngbehavior: hsa`: the oracle reads it under
+    /// HSPICE compatibility, sky130's own setting, which bins a MOSFET on
+    /// its width per finger.
+    hsa: bool,
 }
 
 /// `"$CAPSAICIN_PDK_<ID>/rest"`: the variable and the path under it.
@@ -235,8 +255,12 @@ fn parse(path: &Path) -> Deck {
         nodes: HashMap::new(),
         temp: 27.0,
         library: None,
+        hsa: false,
     };
     for raw in text.lines() {
+        if raw.trim() == "* ngbehavior: hsa" {
+            deck.hsa = true;
+        }
         let line = raw.split('*').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
@@ -373,11 +397,11 @@ fn nodes(fields: &[&str]) -> [String; 4] {
 }
 
 /// The pinned libraries one comparison has loaded: a deck's variable, its
-/// root, its `.include` files and its `.lib` file and section, and the
-/// library they select. The pinned decks of a library share its few corner
-/// sections, and loading the sky130 entry point costs most of a second, so
-/// each section is parsed once and not once per deck.
-type Libraries = HashMap<(String, PathBuf, Vec<String>, (String, String)), Library>;
+/// root, its `.include` files, its `.lib` file and section and its bin
+/// rule, and the library they select. The pinned decks of a library share
+/// its few corner sections, and loading the sky130 entry point costs most
+/// of a second, so each section is parsed once and not once per deck.
+type Libraries = HashMap<(String, PathBuf, Vec<String>, (String, String), BinRule), Library>;
 
 /// A deck's PDK library, when its variable is set, from `loaded` or parsed
 /// into it, with the variable's name; `None` when the deck reads none or
@@ -390,11 +414,17 @@ fn load_library<'a>(
     let library = deck.library.as_ref()?;
     let variable = library.variable.clone();
     let root = PathBuf::from(std::env::var_os(&variable).filter(|value| !value.is_empty())?);
+    let rule = if deck.hsa {
+        BinRule::Hspice
+    } else {
+        BinRule::Ngspice
+    };
     let key = (
         variable.clone(),
         root.clone(),
         library.includes.clone(),
         library.lib.clone(),
+        rule,
     );
     let library = match loaded.entry(key) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -407,6 +437,7 @@ fn load_library<'a>(
             let parsed = builder
                 .lib_section(root.join(file), section.clone())
                 .load()
+                .map(|lib| lib.with_bin_rule(rule))
                 .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", root.join(file).display()));
             entry.insert(parsed)
         }
@@ -421,16 +452,19 @@ fn require_pdk() -> bool {
     std::env::var_os("CAPSAICIN_BSIM4_REQUIRE_PDK").is_some_and(|value| !value.is_empty())
 }
 
+type Series = [Option<SeriesResistance>; 4];
+
 /// The card and the instance of a device of the deck, as the oracle
 /// resolves them: the `.model` of an `m` line, or the bin and the
 /// evaluated card of a subcircuit call. Returns the oracle's name of the
-/// MOSFET beside them.
+/// MOSFET beside them, and for each of the MOSFET's terminals the port of
+/// the wrapper it is wired to through linear resistors.
 fn resolve(
     deck: &Deck,
     library: Option<&Library>,
     deck_name: &str,
     device: &Device,
-) -> (Params, Polarity, Instance, String) {
+) -> (Params, Polarity, Instance, String, Series) {
     if !device.is_call {
         let (params, polarity) = deck
             .models
@@ -441,6 +475,7 @@ fn resolve(
             *polarity,
             device.instance.clone(),
             device.name.clone(),
+            [None, None, None, None],
         );
     }
     let library =
@@ -464,7 +499,7 @@ fn resolve_call(
     name: &str,
     temp: f64,
     call: &Call,
-) -> (Params, Polarity, Instance, String) {
+) -> (Params, Polarity, Instance, String, Series) {
     let fet = library
         .resolve(call)
         .unwrap_or_else(|e| panic!("{deck_name}: {name}: {e}"));
@@ -518,7 +553,28 @@ fn resolve_call(
     }
     instance.w = fet.w;
     instance.l = fet.l;
-    (params, polarity, instance, fet.ngspice_name(name))
+    let oracle = fet.ngspice_name(name);
+    let series = fet.series;
+    // The harness reads a cell's ports in the order of the deck's line, so
+    // a terminal behind resistors must be wired to the port in its own
+    // position.
+    if series.iter().any(Option::is_some) {
+        let ports: Vec<&str> = library
+            .subckt(&call.name)
+            .unwrap_or_else(|| panic!("{deck_name}: no subcircuit {}", call.name))
+            .ports()
+            .collect();
+        for (terminal, wired) in series.iter().enumerate() {
+            if let Some(wired) = wired {
+                assert_eq!(
+                    ports[terminal], wired.port,
+                    "{deck_name}: {name}: terminal {terminal} is wired to port {}",
+                    wired.port
+                );
+            }
+        }
+    }
+    (params, polarity, instance, oracle, series)
 }
 
 fn tolerance(path: &Path) -> f64 {
@@ -576,6 +632,78 @@ fn check(
         error <= rtol,
         "{deck_name}: @{instance}[{parameter}] = {got:.9e}, oracle {want:.9e}, error {error:.2e} > {rtol:.0e}"
     );
+}
+
+/// The biases of the MOSFET's terminals behind the linear resistors its
+/// wrapper puts between them and the cell's ports: `rd` and `rs` are the
+/// resistances on the drain and the source, and `ports` the port biases
+/// relative to the cell's source. The channel current crosses the
+/// resistor on the source and, with the substrate current, the one on the
+/// operating drain: the external drain in forward operation and the
+/// external source in reverse. The gate carries no direct current, so its
+/// resistor drops nothing. The channel current is the unknown: Newton's
+/// method starts from its value at the port biases and takes its slope
+/// from the conductances the core reports.
+fn behind(
+    dc: &Dc,
+    inst: &Instance,
+    type_sign: f64,
+    (rd, rs): (f64, f64),
+    ports: (f64, f64, f64),
+) -> (f64, f64, f64) {
+    if rd == 0.0 && rs == 0.0 {
+        return ports;
+    }
+    let (vds, vgs, vbs) = ports;
+    // The MOSFET's terminal biases for a channel current `x` into its
+    // drain and a substrate current `isub`.
+    let biases = |x: f64, isub: f64| {
+        let forward = type_sign * (vds - x * (rd + rs)) >= 0.0;
+        let (into_drain, out_of_source) = if forward {
+            (x + type_sign * isub, x)
+        } else {
+            (x, x - type_sign * isub)
+        };
+        let source = out_of_source * rs;
+        (vds - into_drain * rd - source, vgs - source, vbs - source)
+    };
+    // The operating point at `x`. The substrate current shifts the drain
+    // bias through `rd`, so the evaluation is repeated with the current
+    // the previous one gave until that shift stops moving.
+    let evaluate = |x: f64| {
+        let mut isub = 0.0;
+        for _ in 0..50 {
+            let (a, b, c) = biases(x, isub);
+            let point = dc
+                .evaluate(inst, a, b, c)
+                .unwrap_or_else(|e| panic!("behind the resistors of the wrapper: {e}"));
+            let settled = (point.isub - isub).abs() * rd <= 1e-15 * vds.abs().max(1e-3);
+            isub = point.isub;
+            if settled {
+                return point;
+            }
+        }
+        panic!("the substrate current behind the resistors of the wrapper did not settle");
+    };
+    let mut x = evaluate(0.0).id;
+    let mut residual = f64::INFINITY;
+    for _ in 0..100 {
+        let point = evaluate(x);
+        residual = point.id - x;
+        let slope = 1.0 + point.gds * (rd + rs) + (point.gm + point.gmb) * rs;
+        let next = x + residual / slope;
+        let done = next == x || (next - x).abs() <= 1e-13 * x.abs().max(1e-12);
+        x = next;
+        if done {
+            break;
+        }
+    }
+    let point = evaluate(x);
+    assert!(
+        (point.id - x).abs() <= 1e-9 * x.abs().max(1e-15),
+        "the current behind the resistors of the wrapper did not converge: {residual:e}"
+    );
+    biases(x, point.isub)
 }
 
 #[test]
@@ -770,6 +898,34 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_rf_nfet_g5v0d10v5_fs.sp",
         "pinned_sky130_rf_nfet_g5v0d10v5_tt_cold.sp",
         "pinned_sky130_rf_nfet_g5v0d10v5_tt_hot.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_ss.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_ff.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_sf.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_fs.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_tt_cold.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_tt_hot.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_ss.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_ff.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_sf.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_fs.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_tt_cold.sp",
+        "pinned_sky130_rf_nfet_01v8_lvt_af_tt_hot.sp",
+        "pinned_sky130_rf_pfet_01v8_af.sp",
+        "pinned_sky130_rf_pfet_01v8_af_ss.sp",
+        "pinned_sky130_rf_pfet_01v8_af_ff.sp",
+        "pinned_sky130_rf_pfet_01v8_af_sf.sp",
+        "pinned_sky130_rf_pfet_01v8_af_fs.sp",
+        "pinned_sky130_rf_pfet_01v8_af_tt_cold.sp",
+        "pinned_sky130_rf_pfet_01v8_af_tt_hot.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_ss.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_ff.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_sf.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_fs.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_tt_cold.sp",
+        "pinned_sky130_rf_pfet_01v8_mvt_tt_hot.sp",
         "pinned_sky130_nfet_03v3_nvt.sp",
         "pinned_sky130_nfet_03v3_nvt_ss.sp",
         "pinned_sky130_nfet_03v3_nvt_ff.sp",
@@ -1092,9 +1248,9 @@ fn operating_point_parameters_match_the_oracle() {
             .devices
             .iter()
             .map(|device| {
-                let (params, polarity, instance, oracle) =
+                let (params, polarity, instance, oracle, series) =
                     resolve(&circuit, library, &deck_name, device);
-                (oracle, params, polarity, instance, &device.nodes)
+                (oracle, params, polarity, instance, series, &device.nodes)
             })
             .collect();
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
@@ -1115,13 +1271,19 @@ fn operating_point_parameters_match_the_oracle() {
                 .iter()
                 .find(|(oracle, ..)| oracle.eq_ignore_ascii_case(&instance))
                 .unwrap_or_else(|| panic!("{deck_name}: no instance {instance}"));
-            let (_, params, polarity, inst, [d, g, s, b]) = found;
+            let (_, params, polarity, inst, series, [d, g, s, b]) = found;
             let dc = Dc::new(params.clone(), *polarity, inst.temp);
-            let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
             let type_sign = match polarity {
                 Polarity::Nmos => 1.0,
                 Polarity::Pmos => -1.0,
             };
+            let ports = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
+            assert!(
+                series.iter().all(Option::is_some) || series.iter().all(Option::is_none),
+                "{deck_name}: @{instance}: the wrapper connects a terminal otherwise than through linear resistors"
+            );
+            let ohms = |terminal: usize| series[terminal].as_ref().map_or(0.0, |wired| wired.ohms);
+            let (vds, vgs, vbs) = behind(&dc, inst, type_sign, (ohms(0), ohms(2)), ports);
             let mut evaluated = None;
             for (parameter, want) in observables {
                 if parameter == "vth" {
@@ -1190,7 +1352,7 @@ fn a_small_junction_drop_can_exceed_the_observable_tolerance() {
         let [device] = circuit.devices.as_slice() else {
             panic!("{deck}: expected a single-device probe");
         };
-        let (params, polarity, inst, _) = resolve(&circuit, library, deck, device);
+        let (params, polarity, inst, _, _) = resolve(&circuit, library, deck, device);
         let [d, g, s, b] = &device.nodes;
         assert_eq!(s, "0");
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
@@ -1308,7 +1470,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         let circuit = parse(&deck);
         assert_eq!(circuit.devices.len(), 1, "{deck_name}");
         let device = &circuit.devices[0];
-        let (params, polarity, inst, _) = resolve(&circuit, None, &deck_name, device);
+        let (params, polarity, inst, _, _) = resolve(&circuit, None, &deck_name, device);
         let dc = Dc::new(params, polarity, inst.temp);
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         let [d, g, s, b] = &device.nodes;
@@ -1364,7 +1526,7 @@ fn resolved_channel_geometry_terms_reach_the_dc_core() {
     let library = Library::load(decks_dir().join("channel_geometry.lib")).unwrap();
     let evaluate = |coefficient, value| {
         let call = Call::subckt("wrapped").with(coefficient, value);
-        let (params, polarity, inst, _) =
+        let (params, polarity, inst, _, _) =
             resolve_call(&library, "channel_geometry", "x1", 27.0, &call);
         Dc::new(params, polarity, inst.temp).evaluate(&inst, 0.1, 1.5, 0.0)
     };
@@ -1379,6 +1541,70 @@ fn resolved_channel_geometry_terms_reach_the_dc_core() {
     assert_eq!(
         evaluate("length_tvoff", 0.1).unwrap().vgsteff,
         evaluate("length_tvoff", 0.0).unwrap().vgsteff
+    );
+}
+
+/// The biases `behind` returns are those of a MOSFET whose channel and
+/// substrate currents are the currents through the resistors of its
+/// wrapper: the channel current crosses the source resistor, and the
+/// current into the drain crosses the drain resistor, with the substrate
+/// current in forward operation and without it in reverse.
+#[test]
+fn biases_behind_resistances_carry_the_currents_through_them() {
+    let circuit = parse(&decks_dir().join("impact_ionisation.sp"));
+    let device = &circuit.devices[4];
+    assert_eq!(
+        device.model, "ii",
+        "the card with an active substrate current"
+    );
+    let (params, polarity, inst, _, _) = resolve(&circuit, None, "impact_ionisation.sp", device);
+    let dc = Dc::new(params, polarity, inst.temp);
+    assert!(
+        dc.evaluate(&inst, 5.0, 1.5, 0.0).unwrap().isub > 1e-6,
+        "the substrate current is active"
+    );
+    let cases: [(f64, f64, f64); 6] = [
+        (0.05, 1.8, 0.0),
+        (1.5, 1.8, 0.0),
+        (5.0, 1.5, 0.0),
+        (5.0, 1.5, -0.9),
+        (1.8, 0.0, 0.0),
+        (-1.8, 1.5, -1.8),
+    ];
+    for ports in cases {
+        // In reverse operation the cell's source resistor is on the
+        // operating drain, where the substrate current leaves.
+        let (rd, rs) = if ports.0 < 0.0 {
+            (97.0, 48.0)
+        } else {
+            (306.0, 152.5)
+        };
+        let (vds, vgs, vbs) = behind(&dc, &inst, 1.0, (rd, rs), ports);
+        let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+        let source = ports.1 - vgs;
+        let drain = vds + source;
+        let (into_drain, out_of_source) = if ports.0 >= 0.0 {
+            (point.id + point.isub, point.id)
+        } else {
+            (point.id, point.id - point.isub)
+        };
+        let drop = |voltage: f64, current: f64, ohms: f64| (voltage - current * ohms).abs();
+        assert!(
+            drop(source, out_of_source, rs) <= 1e-9
+                && drop(ports.0 - drain, into_drain, rd) <= 1e-9,
+            "{ports:?}: the drops are not the currents through the resistors"
+        );
+        if ports.0 == 5.0 {
+            assert!(
+                (vds - ports.0).abs() > 0.1 && (vgs - ports.1).abs() > 0.05,
+                "{ports:?}: the resistors move the biases"
+            );
+        }
+    }
+    // Without a resistance the MOSFET sits at the port biases.
+    assert_eq!(
+        behind(&dc, &inst, 1.0, (0.0, 0.0), (5.0, 1.5, 0.0)),
+        (5.0, 1.5, 0.0)
     );
 }
 
