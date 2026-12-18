@@ -52,6 +52,12 @@ struct BlockSymbolic {
     off_ptr: Vec<u32>,
     off_col: Vec<u32>,
     off_val: Vec<u32>,
+    /// The off-diagonal entries grouped by column: group `g` is the slots
+    /// `grp_slot[grp_ptr[g]..grp_ptr[g + 1]]` of `off_val`, with the block row
+    /// of each in `grp_row`. Each group is one column of the block's rows of `U`.
+    grp_ptr: Vec<u32>,
+    grp_slot: Vec<u32>,
+    grp_row: Vec<u32>,
     order: Vec<u32>,
 }
 
@@ -291,6 +297,25 @@ impl SparseLu for LeftLooking {
                 off_val[slot] = v;
                 fill[row] += 1;
             }
+            let mut by_col: Vec<(u32, u32, u32)> = Vec::with_capacity(off.len());
+            for r in 0..nb {
+                let (lo, hi) = (off_ptr[r] as usize, off_ptr[r + 1] as usize);
+                for (t, &c) in off_col.iter().enumerate().take(hi).skip(lo) {
+                    by_col.push((c, t as u32, r as u32));
+                }
+            }
+            by_col.sort_unstable();
+            let mut grp_ptr = vec![0u32];
+            for (i, e) in by_col.iter().enumerate() {
+                if i > 0 && by_col[i - 1].0 != e.0 {
+                    grp_ptr.push(i as u32);
+                }
+            }
+            if !by_col.is_empty() {
+                grp_ptr.push(by_col.len() as u32);
+            }
+            let grp_slot = by_col.iter().map(|e| e.1).collect();
+            let grp_row = by_col.iter().map(|e| e.2).collect();
             blocks.push(BlockSymbolic {
                 n: nb,
                 b_ptr: s_ptr,
@@ -299,6 +324,9 @@ impl SparseLu for LeftLooking {
                 off_ptr,
                 off_col,
                 off_val,
+                grp_ptr,
+                grp_slot,
+                grp_row,
                 order,
             });
         }
@@ -424,6 +452,43 @@ fn combine_quality(values: &[f64], blocks: &[BlockNumeric]) -> FactorQuality {
 
 fn max_abs(values: &[f64]) -> f64 {
     values.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()))
+}
+
+/// The largest magnitude among the entries above a block once its rows are
+/// eliminated by `L`: each column of them goes through the forward sweep of
+/// the solve. Uses `x` as scratch and allocates nothing.
+#[allow(clippy::too_many_arguments)]
+fn max_abs_off_u(
+    block: &BlockSymbolic,
+    col_ptr: &[u32],
+    rows: &[u32],
+    vals: &[f64],
+    u_len: &[u32],
+    pivot_pos: &[u32],
+    off_x: &[f64],
+    x: &mut [f64],
+) -> f64 {
+    let n = block.n;
+    let mut max_u: f64 = 0.0;
+    for g in 0..block.grp_ptr.len().saturating_sub(1) {
+        let (lo, hi) = (block.grp_ptr[g] as usize, block.grp_ptr[g + 1] as usize);
+        let mut first = n;
+        for i in lo..hi {
+            first = first.min(pivot_pos[block.grp_row[i] as usize] as usize);
+        }
+        x[first..n].fill(0.0);
+        for i in lo..hi {
+            x[pivot_pos[block.grp_row[i] as usize] as usize] = off_x[block.grp_slot[i] as usize];
+        }
+        for k in first..n {
+            let xk = x[k];
+            max_u = max_u.max(xk.abs());
+            for t in (col_ptr[k] + u_len[k] + 1) as usize..col_ptr[k + 1] as usize {
+                x[rows[t] as usize] -= vals[t] * xk;
+            }
+        }
+    }
+    max_u
 }
 
 /// Factors one block, choosing the pivots and recording the reach of every
@@ -556,10 +621,13 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
     }
     // `U` entries and the diagonal only: the `L` multipliers are bounded by
     // the pivot threshold and are not part of the pivot growth. The entries
-    // above the diagonal block are rows of `U` of the whole permuted matrix,
-    // unchanged by the factorization, so they count.
+    // above the diagonal block are eliminated by `L` of the block, so the `U`
+    // entries there are `L^-1` times them, not the raw entries.
     let off_x: Vec<f64> = block.off_val.iter().map(|&v| values[v as usize]).collect();
-    let mut max_u = max_abs(&off_x);
+    let pivot_pos: Vec<u32> = pos.iter().map(|&p| p as u32).collect();
+    let mut max_u = max_abs_off_u(
+        block, &col_ptr, &rows, &vals, &u_len, &pivot_pos, &off_x, &mut x,
+    );
     for k in 0..n {
         let (lo, hi) = (col_ptr[k] as usize, (col_ptr[k] + u_len[k]) as usize);
         for v in &vals[lo..=hi] {
@@ -571,7 +639,6 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
         .iter()
         .map(|&e| pos[e as usize] as u32)
         .collect();
-    let pivot_pos: Vec<u32> = pos.iter().map(|&p| p as u32).collect();
 
     Ok(BlockNumeric {
         col_ptr,
@@ -606,6 +673,7 @@ fn refactor_block(
         reach_ptr,
         reach,
         scatter,
+        pivot_pos,
         off_x,
         x,
         mark,
@@ -614,9 +682,7 @@ fn refactor_block(
     for (t, &v) in block.off_val.iter().enumerate() {
         off_x[t] = values[v as usize];
     }
-    // The entries above the diagonal block are part of `U`, as in
-    // `first_factor`.
-    let mut max_u: f64 = max_abs(off_x);
+    let mut max_u: f64 = 0.0;
     let mut min_ratio = f64::INFINITY;
     for k in 0..n {
         let stamp = k as u32 + 1;
@@ -662,6 +728,11 @@ fn refactor_block(
             vals[t] = v;
         }
     }
+    // The entries above the diagonal block, eliminated by `L`, as in
+    // `first_factor`. The workspace is free again: the columns are done.
+    max_u = max_u.max(max_abs_off_u(
+        block, col_ptr, rows, vals, u_len, pivot_pos, off_x, x,
+    ));
     numeric.max_u = max_u;
     numeric.min_ratio = min_ratio;
     Ok(())

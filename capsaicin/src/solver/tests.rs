@@ -581,6 +581,35 @@ fn pivot_growth_counts_entries_above_the_diagonal_blocks() {
     }
 }
 
+/// A two-row diagonal block whose rows couple to a third column. The
+/// pivot row is `[1, 2, -8]` and the next is `[1, 1, 8]`, so eliminating gives
+/// `U` entries of magnitude 16, not the raw 8.
+#[test]
+fn pivot_growth_measures_eliminated_off_diagonal_entries() {
+    let entries = |s: f64| {
+        [
+            (0, 0, 1.0),
+            (0, 1, 1.0),
+            (0, 2, 8.0 * s),
+            (1, 0, 1.0),
+            (1, 1, 2.0),
+            (1, 2, -8.0 * s),
+            (2, 2, 1.0),
+        ]
+    };
+    let (pattern, values) = Pattern::from_triplets(3, &entries(1.0));
+    let (_, doubled) = Pattern::from_triplets(3, &entries(2.0));
+    let symbolic = LeftLooking::analyze(&pattern).unwrap();
+    let mut numeric = LeftLooking::factor(&symbolic, &values).unwrap();
+    let quality = numeric.quality();
+    assert_eq!(quality.max_abs_u, 16.0, "factor");
+    assert_eq!(quality.pivot_growth(), 2.0, "factor");
+    LeftLooking::refactor(&symbolic, &mut numeric, &doubled).unwrap();
+    let quality = numeric.quality();
+    assert_eq!(quality.max_abs_u, 32.0, "refactor");
+    assert_eq!(quality.pivot_growth(), 2.0, "refactor");
+}
+
 /// `diag(3, 4, 0)` with the zero present in the pattern: three 1x1 blocks in
 /// the identity order, so the zero pivot is column 2 of the permuted matrix,
 /// not column 0 of its own block, on both paths.
