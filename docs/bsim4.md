@@ -389,7 +389,7 @@ the increment implements; each line is held to the oracle by
 | The pinned sky130 5 V RF n-channel FETs, `rf_nfet_g5v0d10v5` | — | yes at the `tt` corner and 27 °C: `rdsmod = 1` with `rsw = rdw` and both a gate and a body dependence of the external resistance, `rgatemod = 3`, the cells' multipliers, `2` to `10`, and diffusion squares. Held at the other four corners and at −40 °C and 125 °C | `pinned_sky130_rf_nfet_g5v0d10v5.sp` holds the nine quantities of 18 instances at `1e-3`: the calls of the eight cells and the first cell at seven biases, without squares and at `m = 1`, and its `_<corner>` and `_tt_cold`/`_tt_hot` copies repeat them. The drain bias goes to 4.5 V where the substrate current of the card peaks (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 native and ESD FETs: `nfet_03v3_nvt`, `nfet_05v0_nvt`, `esd_nfet_05v0_nvt`, `esd_nfet_01v8`, `esd_nfet_g5v0d10v5` and `esd_pfet_g5v0d10v5` | — | yes at the five corners and at −40, 27 and 125 °C, at the centre of every bin of the card, with no engine change; the stress effect on the two nvt FETs and the ESD native 5 V FET | Each `pinned_sky130_<device>.sp` holds the nine quantities of 15 to 23 instances at `1e-3`, with the `docs/models.md` floors: nine biases on the first bin, every other bin in saturation, fingers, the stress distances and diffusion squares; its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them, the cold deck of the ESD 5 V n-channel FET with `x7` at a forward body bias of 0.35 V (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 standard wrappers `pfet_01v8_mvt`, the core of the `rf_pfet_01v8_mvt` cells, and `special_nfet_pass_lvt` | — | yes at the five corners and at −40, 27 and 125 °C, at the centre of every bin of the card, with no engine change; the stress effect on `pfet_01v8_mvt`, and a pass-gate wrapper that keeps its stress distances from the MOSFET | `pinned_sky130_pfet_01v8_mvt.sp` holds the nine quantities of 16 instances at `1e-3` and `pinned_sky130_special_nfet_pass_lvt.sp` those of 12 instances, with the `docs/models.md` floors: nine biases on the first bin, every other bin in saturation, fingers, the stress distances and diffusion squares; their `_<corner>` copies and their `_tt_cold` and `_tt_hot` copies repeat them, the cold deck of the pass gate with `x7` at a forward body bias of 0.35 V, and their `_bias` decks repeat a grid of 40 biases on the first bin, between the linear and the saturated point, at the same corners and temperatures, within `1.0e-7` (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
-| The centre of every bin of the seven binned standard sky130 devices, `nfet_01v8`, `pfet_01v8`, `nfet_01v8_lvt`, `pfet_01v8_lvt`, `pfet_01v8_hvt`, `nfet_g5v0d10v5` and `pfet_g5v0d10v5`, and of the two gf180mcu 3.3 V cards | — | yes at the five corners and at −40, 27 and 125 °C, one instance per bin at saturation bias, with no engine change | `pinned_sky130_<device>_bins.sp` holds the nine quantities of 48 to 198 instances at `1e-3`, with the `docs/models.md` floors, and its `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them; `pinned_gf180mcu_<device>_bins.sp` holds the sixteen bins of each 3.3 V card the same way, with its `_<corner>`, `_cold` and `_hot` copies (below). They need their PDK variable and are skipped without it |
+| The centre of every bin of the seven binned standard sky130 devices, `nfet_01v8`, `pfet_01v8`, `nfet_01v8_lvt`, `pfet_01v8_lvt`, `pfet_01v8_hvt`, `nfet_g5v0d10v5` and `pfet_g5v0d10v5`, and of the two gf180mcu 3.3 V cards | — | yes at the five corners and at −40, 27 and 125 °C, one instance per bin at saturation bias, at a low drain bias and at a low gate bias, with no engine change | `pinned_sky130_<device>_bins.sp` holds the nine quantities of 48 to 198 instances at `1e-3`, with the `docs/models.md` floors, and its `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them; `pinned_gf180mcu_<device>_bins.sp` holds the sixteen bins of each 3.3 V card the same way, with its `_<corner>`, `_cold` and `_hot` copies (below). Their `_bins_low_drain` and `_bins_low_gate` decks repeat every instance at two other biases of the default grid of `docs/models.md`, each with a reverse body bias: 90,103 observables above the floors within `3.4e-6` (below). They need their PDK variable and are skipped without it |
 | The other pinned sky130 devices | — | not held: the `aF` cells of the three RF devices, and `rf_nfet_01v8_lvt` and `rf_pfet_01v8_mvt`, whose entry point carries such cells only; each puts resistors and capacitors around a standard wrapper. Not held either: the 20 V devices and the other special devices | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
@@ -1769,6 +1769,10 @@ conductances and the internal voltages within `1.3e-6`, and `isub` within
 `2.1e-5` (at `ff`, on the 3.46 µm by 31.6 µm device); on the p-channel
 card within `5.8e-6`, an `isub` again. Of the 1,882 observables above the
 floors, 15 are above `1e-5`, all of them `isub` of the n-channel card.
+The `_bins_low_drain` and `_bins_low_gate` decks of the two cards, with
+the same copies, repeat the sixteen bins at a low drain bias and at a low
+gate bias, within `5.44e-7` and `3.36e-6` ("Every bin at a low drain bias
+and at a low gate bias" below).
 
 ### The pinned gf180mcu `nfet_06v0_nvt` card (ngspice-47, 2026-12-18)
 
@@ -2056,6 +2060,51 @@ device, the largest errors are `6.2e-7` on `nfet_01v8`, `3.4e-8` on
 `pfet_g5v0d10v5`, and `vth` stays within `9e-11` on all seven. The decks
 above reach these devices at 22 to 24 geometries chosen bin by bin; these
 hold every bin of the card.
+
+**Every bin at a low drain bias and at a low gate bias (ngspice-47,
+2026-12-18).** The `pinned_<pdk>_<device>_bins_low_drain` and
+`..._bins_low_gate` decks repeat the instances of the saturation decks at
+two other points of the default grid of [`models.md`](models.md), laid
+out on the supply of the saturation decks, each with the body at half of
+that supply towards reverse bias: `low_drain` with the drain at a quarter
+of the supply and the gate at the supply, and `low_gate` with the drain
+at half of the supply and the gate at a third of it.
+
+| Deck | 1.8 V devices | 5 V pair | gf180mcu 3.3 V cards |
+|---|---|---|---|
+| `_bins_low_drain` | `0.45 V`, `1.8 V`, `−0.9 V` | `1.125 V`, `4.5 V`, `−2.25 V` | `0.825 V`, `3.3 V`, `−1.65 V` |
+| `_bins_low_gate` | `0.9 V`, `0.6 V`, `−0.9 V` | `2.25 V`, `1.5 V`, `−2.25 V` | `1.65 V`, `1.1 V`, `−1.65 V` |
+
+The columns give `Vds`, `Vgs` and `Vbs`, negated on a p-channel card; the
+supply of the 5 V pair is the 4.5 V of its decks. The `_<corner>` copies
+and the cold and hot copies repeat them at the five corners and at −40 °C
+and 125 °C. The two biases take every bin to
+regions that the saturation bias does not reach. At the low drain bias
+the long channels are in the linear region (the 26.46 µm by 44.72 µm bin
+of `nfet_01v8`: `@m[vdsat] = 0.998 V` against `@m[vdseff] = 0.442 V`) and
+the shortest sits at the knee of saturation (the first bin of
+`nfet_01v8`: `@m[vdsat] = 0.416 V` at `Vds = 0.45 V`). At the low gate
+bias the reverse body bias has raised every threshold, and at `tt` and
+27 °C the gate is below it on the first bin of each 1.8 V device: by
+0.30 V on `nfet_01v8` (`@m[vth] = 0.897 V`, `@m[vgsteff] = 5.8e-5 V`,
+`@m[id] = 3.27 nA`), by 0.09 V on `nfet_01v8_lvt`, by 0.22 V on
+`pfet_01v8` and by 0.40 V on `pfet_01v8_hvt` (`@m[id] = 1.81e-10 A`, and
+`8.74e-13 A` at −40 °C). It is 0.24 V above it on the first bin of
+`nfet_g5v0d10v5` (`@m[vth] = 1.259 V`, `@m[vgsteff] = 0.242 V`) and
+0.14 V above it on the first bin of the gf180mcu `nfet_03v3`.
+The oracle solves every instance at every corner and temperature without
+a warning, and no engine change was needed. The nine quantities pass at
+`1e-3`, with the `docs/models.md` floors. Of the 46,480 observables above
+the floors at the low drain bias none is above `1e-6`: the sky130 decks
+are within `9.04e-9` (a `gds` of `pfet_01v8_hvt` at −40 °C) and the
+gf180mcu ones within `5.44e-7` (a `gds` of `nfet_03v3` at −40 °C). Of the
+43,623 at the low gate bias none is above `1e-5`: the sky130 decks are
+within `3.23e-8` (a `gm` of `nfet_01v8` at −40 °C), `pfet_03v3` within
+`2.47e-7` and `nfet_03v3` within `3.36e-6` (an `id` of `1.05e-8 A` at
+−40 °C). `vth` stays within `2.5e-11` on the 5,810 instances at either
+bias, and no `isub` is above the floor at the low drain bias. At the low
+gate bias many observables of `pfet_01v8_hvt` are below the floors: 839
+of its 1,782 at −40 °C.
 
 **The stress effect of the two wrappers.** The `pfet_01v8_mvt` card carries
 the stress effect: `kvth0 = 3.29e-8`, `ku0 = 4.5e-8` and `kvsat = 0.5`, with

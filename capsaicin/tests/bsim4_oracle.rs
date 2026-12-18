@@ -83,7 +83,12 @@
 //! `pinned_gf180mcu_pfet_03v3_bins` decks the sixteen bins of the two 3.3 V
 //! cards the same way; a bin's centre is the geometric mean of its edges.
 //! Their `_<corner>` copies and their cold and hot copies repeat the
-//! instances at the five corners and at −40 °C and 125 °C.
+//! instances at the five corners and at −40 °C and 125 °C. Their
+//! `_bins_low_drain` and `_bins_low_gate` decks repeat every instance at two
+//! biases of the default grid of `docs/models.md` that the saturation decks
+//! do not take, each with a reverse body bias of half the nominal supply:
+//! with the drain at a quarter of the supply and the gate at the supply,
+//! and with the drain at half of it and the gate at a third of it.
 //! At −40 °C a forward body bias of 0.5 V is refused on the
 //! cards whose body junction then conducts, and those decks take 0.35 V. The 16 V
 //! n-channel deck stops at 14 V at the `ff` and `sf` corners and at −40 °C,
@@ -367,23 +372,46 @@ fn nodes(fields: &[&str]) -> [String; 4] {
     ]
 }
 
-/// A deck's PDK library, when its variable is set, with the variable's
-/// name; `None` when the deck reads none or the variable is not set, in
-/// which case the deck cannot be run.
-fn load_library(deck: &Deck, deck_name: &str) -> Option<(String, Library)> {
+/// The pinned libraries one comparison has loaded: a deck's variable, its
+/// root, its `.include` files and its `.lib` file and section, and the
+/// library they select. The pinned decks of a library share its few corner
+/// sections, and loading the sky130 entry point costs most of a second, so
+/// each section is parsed once and not once per deck.
+type Libraries = HashMap<(String, PathBuf, Vec<String>, (String, String)), Library>;
+
+/// A deck's PDK library, when its variable is set, from `loaded` or parsed
+/// into it, with the variable's name; `None` when the deck reads none or
+/// the variable is not set, in which case the deck cannot be run.
+fn load_library<'a>(
+    deck: &Deck,
+    deck_name: &str,
+    loaded: &'a mut Libraries,
+) -> Option<(String, &'a Library)> {
     let library = deck.library.as_ref()?;
     let variable = library.variable.clone();
     let root = PathBuf::from(std::env::var_os(&variable).filter(|value| !value.is_empty())?);
-    let mut builder = LibraryBuilder::new();
-    for file in &library.includes {
-        builder = builder.include(root.join(file));
-    }
-    let (file, section) = &library.lib;
-    let loaded = builder
-        .lib_section(root.join(file), section.clone())
-        .load()
-        .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", root.join(file).display()));
-    Some((variable, loaded))
+    let key = (
+        variable.clone(),
+        root.clone(),
+        library.includes.clone(),
+        library.lib.clone(),
+    );
+    let library = match loaded.entry(key) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            let mut builder = LibraryBuilder::new();
+            for file in &library.includes {
+                builder = builder.include(root.join(file));
+            }
+            let (file, section) = &library.lib;
+            let parsed = builder
+                .lib_section(root.join(file), section.clone())
+                .load()
+                .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", root.join(file).display()));
+            entry.insert(parsed)
+        }
+    };
+    Some((variable, library))
 }
 
 /// Whether a deck that reads a PDK library must be compared: set where the
@@ -598,6 +626,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_nfet_03v3_bins_fs.sp",
         "pinned_gf180mcu_nfet_03v3_bins_cold.sp",
         "pinned_gf180mcu_nfet_03v3_bins_hot.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_drain.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_drain_cold.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_drain_ff.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_drain_fs.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_drain_hot.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_drain_sf.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_drain_ss.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_gate.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_gate_cold.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_gate_ff.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_gate_fs.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_gate_hot.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_gate_sf.sp",
+        "pinned_gf180mcu_nfet_03v3_bins_low_gate_ss.sp",
         "pinned_gf180mcu_pfet_03v3.sp",
         "pinned_gf180mcu_pfet_03v3_ss.sp",
         "pinned_gf180mcu_pfet_03v3_ff.sp",
@@ -612,6 +654,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_pfet_03v3_bins_fs.sp",
         "pinned_gf180mcu_pfet_03v3_bins_cold.sp",
         "pinned_gf180mcu_pfet_03v3_bins_hot.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_drain.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_drain_cold.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_drain_ff.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_drain_fs.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_drain_hot.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_drain_sf.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_drain_ss.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_gate.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_gate_cold.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_gate_ff.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_gate_fs.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_gate_hot.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_gate_sf.sp",
+        "pinned_gf180mcu_pfet_03v3_bins_low_gate_ss.sp",
         "pinned_gf180mcu_nfet_06v0.sp",
         "pinned_gf180mcu_nfet_06v0_current.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
@@ -798,6 +854,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_01v8_bins_fs.sp",
         "pinned_sky130_nfet_01v8_bins_tt_cold.sp",
         "pinned_sky130_nfet_01v8_bins_tt_hot.sp",
+        "pinned_sky130_nfet_01v8_bins_low_drain.sp",
+        "pinned_sky130_nfet_01v8_bins_low_drain_ff.sp",
+        "pinned_sky130_nfet_01v8_bins_low_drain_fs.sp",
+        "pinned_sky130_nfet_01v8_bins_low_drain_sf.sp",
+        "pinned_sky130_nfet_01v8_bins_low_drain_ss.sp",
+        "pinned_sky130_nfet_01v8_bins_low_drain_tt_cold.sp",
+        "pinned_sky130_nfet_01v8_bins_low_drain_tt_hot.sp",
+        "pinned_sky130_nfet_01v8_bins_low_gate.sp",
+        "pinned_sky130_nfet_01v8_bins_low_gate_ff.sp",
+        "pinned_sky130_nfet_01v8_bins_low_gate_fs.sp",
+        "pinned_sky130_nfet_01v8_bins_low_gate_sf.sp",
+        "pinned_sky130_nfet_01v8_bins_low_gate_ss.sp",
+        "pinned_sky130_nfet_01v8_bins_low_gate_tt_cold.sp",
+        "pinned_sky130_nfet_01v8_bins_low_gate_tt_hot.sp",
         "pinned_sky130_pfet_01v8_bins.sp",
         "pinned_sky130_pfet_01v8_bins_ss.sp",
         "pinned_sky130_pfet_01v8_bins_ff.sp",
@@ -805,6 +875,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_pfet_01v8_bins_fs.sp",
         "pinned_sky130_pfet_01v8_bins_tt_cold.sp",
         "pinned_sky130_pfet_01v8_bins_tt_hot.sp",
+        "pinned_sky130_pfet_01v8_bins_low_drain.sp",
+        "pinned_sky130_pfet_01v8_bins_low_drain_ff.sp",
+        "pinned_sky130_pfet_01v8_bins_low_drain_fs.sp",
+        "pinned_sky130_pfet_01v8_bins_low_drain_sf.sp",
+        "pinned_sky130_pfet_01v8_bins_low_drain_ss.sp",
+        "pinned_sky130_pfet_01v8_bins_low_drain_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_bins_low_drain_tt_hot.sp",
+        "pinned_sky130_pfet_01v8_bins_low_gate.sp",
+        "pinned_sky130_pfet_01v8_bins_low_gate_ff.sp",
+        "pinned_sky130_pfet_01v8_bins_low_gate_fs.sp",
+        "pinned_sky130_pfet_01v8_bins_low_gate_sf.sp",
+        "pinned_sky130_pfet_01v8_bins_low_gate_ss.sp",
+        "pinned_sky130_pfet_01v8_bins_low_gate_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_bins_low_gate_tt_hot.sp",
         "pinned_sky130_nfet_01v8_lvt_bins.sp",
         "pinned_sky130_nfet_01v8_lvt_bins_ss.sp",
         "pinned_sky130_nfet_01v8_lvt_bins_ff.sp",
@@ -812,6 +896,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_01v8_lvt_bins_fs.sp",
         "pinned_sky130_nfet_01v8_lvt_bins_tt_cold.sp",
         "pinned_sky130_nfet_01v8_lvt_bins_tt_hot.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_drain.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_drain_ff.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_drain_fs.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_drain_sf.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_drain_ss.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_drain_tt_cold.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_drain_tt_hot.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_gate.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_gate_ff.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_gate_fs.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_gate_sf.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_gate_ss.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_gate_tt_cold.sp",
+        "pinned_sky130_nfet_01v8_lvt_bins_low_gate_tt_hot.sp",
         "pinned_sky130_pfet_01v8_lvt_bins.sp",
         "pinned_sky130_pfet_01v8_lvt_bins_ss.sp",
         "pinned_sky130_pfet_01v8_lvt_bins_ff.sp",
@@ -819,6 +917,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_pfet_01v8_lvt_bins_fs.sp",
         "pinned_sky130_pfet_01v8_lvt_bins_tt_cold.sp",
         "pinned_sky130_pfet_01v8_lvt_bins_tt_hot.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_drain.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_drain_ff.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_drain_fs.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_drain_sf.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_drain_ss.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_drain_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_drain_tt_hot.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_gate.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_gate_ff.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_gate_fs.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_gate_sf.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_gate_ss.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_gate_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_lvt_bins_low_gate_tt_hot.sp",
         "pinned_sky130_pfet_01v8_hvt_bins.sp",
         "pinned_sky130_pfet_01v8_hvt_bins_ss.sp",
         "pinned_sky130_pfet_01v8_hvt_bins_ff.sp",
@@ -826,6 +938,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_pfet_01v8_hvt_bins_fs.sp",
         "pinned_sky130_pfet_01v8_hvt_bins_tt_cold.sp",
         "pinned_sky130_pfet_01v8_hvt_bins_tt_hot.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_drain.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_drain_ff.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_drain_fs.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_drain_sf.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_drain_ss.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_drain_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_drain_tt_hot.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_gate.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_gate_ff.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_gate_fs.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_gate_sf.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_gate_ss.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_gate_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_hvt_bins_low_gate_tt_hot.sp",
         "pinned_sky130_nfet_g5v0d10v5_bins.sp",
         "pinned_sky130_nfet_g5v0d10v5_bins_ss.sp",
         "pinned_sky130_nfet_g5v0d10v5_bins_ff.sp",
@@ -833,6 +959,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_g5v0d10v5_bins_fs.sp",
         "pinned_sky130_nfet_g5v0d10v5_bins_tt_cold.sp",
         "pinned_sky130_nfet_g5v0d10v5_bins_tt_hot.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_drain.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_drain_ff.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_drain_fs.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_drain_sf.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_drain_ss.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_drain_tt_cold.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_drain_tt_hot.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_gate.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_gate_ff.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_gate_fs.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_gate_sf.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_gate_ss.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_gate_tt_cold.sp",
+        "pinned_sky130_nfet_g5v0d10v5_bins_low_gate_tt_hot.sp",
         "pinned_sky130_pfet_g5v0d10v5_bins.sp",
         "pinned_sky130_pfet_g5v0d10v5_bins_ss.sp",
         "pinned_sky130_pfet_g5v0d10v5_bins_ff.sp",
@@ -840,6 +980,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_pfet_g5v0d10v5_bins_fs.sp",
         "pinned_sky130_pfet_g5v0d10v5_bins_tt_cold.sp",
         "pinned_sky130_pfet_g5v0d10v5_bins_tt_hot.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_drain.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_drain_ff.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_drain_fs.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_drain_sf.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_drain_ss.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_drain_tt_cold.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_drain_tt_hot.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_gate.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_gate_ff.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_gate_fs.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_gate_sf.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_gate_ss.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_gate_tt_cold.sp",
+        "pinned_sky130_pfet_g5v0d10v5_bins_low_gate_tt_hot.sp",
         "dits_output_conductance.sp",
         "dits_output_conductance_temperature.sp",
         "dits_output_conductance_cold.sp",
@@ -915,12 +1069,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
 
 #[test]
 fn operating_point_parameters_match_the_oracle() {
+    let mut loaded = Libraries::new();
     for deck in decks() {
         let expected_path = deck.with_extension("expected");
         let rtol = tolerance(&expected_path);
         let deck_name = deck.file_name().unwrap().to_string_lossy().to_string();
         let circuit = parse(&deck);
-        let library = match load_library(&circuit, &deck_name) {
+        let library = match load_library(&circuit, &deck_name, &mut loaded) {
             Some((_, library)) => Some(library),
             None if circuit.library.is_some() => {
                 let variable = &circuit.library.as_ref().unwrap().variable;
@@ -938,12 +1093,22 @@ fn operating_point_parameters_match_the_oracle() {
             .iter()
             .map(|device| {
                 let (params, polarity, instance, oracle) =
-                    resolve(&circuit, library.as_ref(), &deck_name, device);
+                    resolve(&circuit, library, &deck_name, device);
                 (oracle, params, polarity, instance, &device.nodes)
             })
             .collect();
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+        // The observables of one instance, in the order of the expected file.
+        let mut rows: Vec<(String, Vec<(String, f64)>)> = Vec::new();
         for (instance, parameter, want) in expected(&expected_path) {
+            match rows.last_mut() {
+                Some((last, observables)) if last == &instance => {
+                    observables.push((parameter, want));
+                }
+                _ => rows.push((instance, vec![(parameter, want)])),
+            }
+        }
+        for (instance, observables) in rows {
             // ngspice prints element names in lower case; the RF cores
             // spell their MOSFET with upper-case letters.
             let found = devices
@@ -953,51 +1118,57 @@ fn operating_point_parameters_match_the_oracle() {
             let (_, params, polarity, inst, [d, g, s, b]) = found;
             let dc = Dc::new(params.clone(), *polarity, inst.temp);
             let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
-            if parameter == "vth" {
-                let got = dc
-                    .vth(inst, vds, vgs, vbs)
-                    .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
-                check(&deck_name, &instance, &parameter, got, want, 0.0, rtol);
-                continue;
-            }
-            let point = dc
-                .evaluate(inst, vds, vgs, vbs)
-                .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
-            // The oracle reports the conductances of the equivalent n-channel
-            // device in voltages relative to the operating source, which is
-            // the external drain when the device conducts in reverse, and
-            // `id` as positive into that device's drain for either polarity
-            // of the card. Convert the applied-terminal values by the chain
-            // rule and the sign of the card.
             let type_sign = match polarity {
                 Polarity::Nmos => 1.0,
                 Polarity::Pmos => -1.0,
             };
-            let (id, gm, gds, gmb) = if type_sign * vds < 0.0 {
-                (
-                    -type_sign * point.id,
-                    -point.gm,
-                    point.gds + point.gm + point.gmb,
-                    -point.gmb,
-                )
-            } else {
-                (type_sign * point.id, point.gm, point.gds, point.gmb)
-            };
-            let (got, floor) = match parameter.as_str() {
-                "vgsteff" => (point.vgsteff, 0.0),
-                "vdsat" => (point.vdsat, 0.0),
-                "vdseff" => (point.vdseff, 0.0),
-                "id" => {
-                    assert_eq!(dc.drain_current(inst, vds, vgs, vbs).unwrap(), point.id);
-                    (id, 1e-12)
+            let mut evaluated = None;
+            for (parameter, want) in observables {
+                if parameter == "vth" {
+                    let got = dc
+                        .vth(inst, vds, vgs, vbs)
+                        .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
+                    check(&deck_name, &instance, &parameter, got, want, 0.0, rtol);
+                    continue;
                 }
-                "isub" => (point.isub, 1e-12),
-                "gm" => (gm, 1e-14),
-                "gds" => (gds, 1e-14),
-                "gmbs" => (gmb, 1e-14),
-                other => panic!("{deck_name}: {other} is not compared yet"),
-            };
-            check(&deck_name, &instance, &parameter, got, want, floor, rtol);
+                // One evaluation serves the observables of the instance
+                // other than the threshold.
+                let point = evaluated.get_or_insert_with(|| {
+                    dc.evaluate(inst, vds, vgs, vbs)
+                        .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"))
+                });
+                // The oracle reports the conductances of the equivalent n-channel
+                // device in voltages relative to the operating source, which is
+                // the external drain when the device conducts in reverse, and
+                // `id` as positive into that device's drain for either polarity
+                // of the card. Convert the applied-terminal values by the chain
+                // rule and the sign of the card.
+                let (id, gm, gds, gmb) = if type_sign * vds < 0.0 {
+                    (
+                        -type_sign * point.id,
+                        -point.gm,
+                        point.gds + point.gm + point.gmb,
+                        -point.gmb,
+                    )
+                } else {
+                    (type_sign * point.id, point.gm, point.gds, point.gmb)
+                };
+                let (got, floor) = match parameter.as_str() {
+                    "vgsteff" => (point.vgsteff, 0.0),
+                    "vdsat" => (point.vdsat, 0.0),
+                    "vdseff" => (point.vdseff, 0.0),
+                    "id" => {
+                        assert_eq!(dc.drain_current(inst, vds, vgs, vbs).unwrap(), point.id);
+                        (id, 1e-12)
+                    }
+                    "isub" => (point.isub, 1e-12),
+                    "gm" => (gm, 1e-14),
+                    "gds" => (gds, 1e-14),
+                    "gmbs" => (gmb, 1e-14),
+                    other => panic!("{deck_name}: {other} is not compared yet"),
+                };
+                check(&deck_name, &instance, &parameter, got, want, floor, rtol);
+            }
         }
     }
 }
@@ -1010,7 +1181,8 @@ fn operating_point_parameters_match_the_oracle() {
 fn a_small_junction_drop_can_exceed_the_observable_tolerance() {
     for deck in ["junction_gmbs.sp", "junction_id_cold.sp"] {
         let circuit = parse(&decks_dir().join("refused").join(deck));
-        let library = load_library(&circuit, deck);
+        let mut loaded = Libraries::new();
+        let library = load_library(&circuit, deck, &mut loaded).map(|(_, library)| library);
         if circuit.library.is_some() && library.is_none() {
             assert!(!require_pdk(), "{deck} requires its pinned PDK");
             continue;
@@ -1018,8 +1190,7 @@ fn a_small_junction_drop_can_exceed_the_observable_tolerance() {
         let [device] = circuit.devices.as_slice() else {
             panic!("{deck}: expected a single-device probe");
         };
-        let (params, polarity, inst, _) =
-            resolve(&circuit, library.as_ref().map(|(_, lib)| lib), deck, device);
+        let (params, polarity, inst, _) = resolve(&circuit, library, deck, device);
         let [d, g, s, b] = &device.nodes;
         assert_eq!(s, "0");
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
