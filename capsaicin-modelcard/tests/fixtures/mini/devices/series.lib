@@ -60,3 +60,60 @@ xcore s g d b dev_n l = {l} w = {w}
 x0 source gate drain bulk dev_n l = 0.15 w = 0.42
 x1 drain gate source bulk dev_n l = 0.15 w = 0.42
 .ends dev_n_back_to_back
+
+* A pair with a bin error in the second child.
+.subckt dev_n_bad_pair d g s b
+xfirst d g s b dev_n l = 0.15 w = 1
+xsecond d g s b dev_n l = 0.15 w = 20
+.ends dev_n_bad_pair
+
+* The bin error can also occur inside the first call itself.
+.subckt dev_n_bad_leaf_pair d g s b
+mfirst d g s b local l = 0.15 w = 1
+msecond d g s b local l = 0.15 w = 20
+.model local.0 nmos level = 54 lmin = 1e-7 lmax = 1e-6 wmin = 1e-7 wmax = 5e-6
+.ends dev_n_bad_leaf_pair
+
+.subckt dev_n_bad_nested_pair d g s b
+xpair d g s b dev_n_bad_leaf_pair
+.ends dev_n_bad_nested_pair
+
+* A supply resistor shared by every drain of a nested pair.
+.subckt dev_n_shared_drain d g s b
+rshared d internal 100
+xpair internal g s b dev_n_forwarded_pair
+.ends dev_n_shared_drain
+
+.subckt dev_n_forwarded_pair d g s b
+xpair d g s b dev_n_pair l = 0.15
+.ends dev_n_forwarded_pair
+
+* Two literal MOSFETs, with the ports out of terminal order.
+.subckt dev_n_leaf_pair b d g s
+mfirst s g d b local l = 0.15 w = 1
+msecond d g s b local l = 0.15 w = 1
+.model local nmos level = 54
+.ends dev_n_leaf_pair
+
+* Separate drain resistors ending at a common external port.
+.subckt dev_n_separate_drains d g s b
+rfirst d d1 100
+rsecond d d2 50
+mfirst d1 g s b local l = 0.15 w = 1
+msecond d2 g s b local l = 0.15 w = 1
+.model local nmos level = 54
+.ends dev_n_separate_drains
+
+* Wrapper elements are inherited from the enclosing scope, but each
+* child's elements belong only to its own branch.
+.subckt dev_n_marked d g s b
+cmarker d s 1f
+xcore d g s b dev_n l = 0.15
+.ends dev_n_marked
+
+.subckt dev_n_marked_pair d g s b
+couter d s 1f
+xfirst d g s b dev_n_marked
+xsecond d g s b dev_n l = 0.15
+xthird d g s b dev_n_marked
+.ends dev_n_marked_pair

@@ -410,7 +410,8 @@ impl Library {
             .collect()
     }
 
-    /// Resolves an instance to its model bin and parameter set.
+    /// Resolves an instance to the first MOSFET's model bin and parameter
+    /// set, stopping once that MOSFET is resolved.
     pub fn resolve(&self, instance: &Instance) -> Result<ResolvedInstance, Error> {
         resolve::resolve(self, instance)
     }

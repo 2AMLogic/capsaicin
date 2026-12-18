@@ -514,6 +514,12 @@ fn resolve(
         .ports()
         .map(str::to_owned)
         .collect();
+    assert_eq!(
+        ports.len(),
+        device.nodes.len(),
+        "{deck_name}: {} has a different number of nodes than its subcircuit has ports",
+        device.name
+    );
     let mut call = Call::subckt(device.model.clone());
     for (name, value) in &device.call {
         call = call.with(name, *value);
@@ -1349,12 +1355,12 @@ fn operating_point_parameters_match_the_oracle() {
                 Polarity::Pmos => -1.0,
             };
             assert!(
-                series.iter().all(Option::is_some) || series.iter().all(Option::is_none),
-                "{deck_name}: @{instance}: the wrapper connects a terminal otherwise than through linear resistors"
+                cell_ports.is_empty() || series.iter().all(Option::is_some),
+                "{deck_name}: @{instance}: the wrapper has a terminal without an independent path to a port through linear resistors"
             );
             // The voltage of the MOSFET's terminal `terminal`: the deck's
             // node at the port it is wired to, or at its own position on
-            // the line when the wrapper is not followed.
+            // the line for a bare MOSFET.
             let at = |terminal: usize| {
                 let position = series[terminal].as_ref().map_or(terminal, |wired| {
                     cell_ports

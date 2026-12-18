@@ -536,6 +536,79 @@ fn every_mosfet_below_an_instance_is_resolved_in_order() {
 }
 
 #[test]
+fn first_mosfet_lookup_stops_before_a_later_bin_error() {
+    let tt = load("series");
+    let instance = Instance::subckt("dev_n_bad_pair");
+    let first = tt.resolve(&instance).unwrap();
+    assert_eq!(first.calls, ["xfirst"]);
+    let error = tt.resolve_each(&instance).unwrap_err();
+    assert!(error.message().contains("no bin"), "{error}");
+
+    let nested = Instance::subckt("dev_n_bad_nested_pair");
+    let first = tt.resolve(&nested).unwrap();
+    assert_eq!(first.calls, ["xpair"]);
+    assert_eq!(first.mos, "mfirst");
+    let error = tt.resolve_each(&nested).unwrap_err();
+    assert!(error.message().contains("no bin"), "{error}");
+}
+
+#[test]
+fn nested_pair_does_not_have_independent_shared_resistance() {
+    let tt = load("series");
+    let instance = Instance::subckt("dev_n_shared_drain");
+    let pair = tt.resolve_each(&instance).unwrap();
+    assert_eq!(pair.len(), 2);
+    for fet in &pair {
+        assert_eq!(port(&fet.series[0]), None, "the drain resistor is shared");
+        assert_eq!(port(&fet.series[1]), wired("g", "", 0.0));
+        assert_eq!(port(&fet.series[2]), wired("s", "", 0.0));
+        assert_eq!(port(&fet.series[3]), wired("b", "", 0.0));
+    }
+    assert_eq!(tt.resolve(&instance).unwrap(), pair[0]);
+}
+
+#[test]
+fn shared_external_ports_end_each_terminal_path() {
+    let tt = load("series");
+    let pair = tt
+        .resolve_each(&Instance::subckt("dev_n_leaf_pair"))
+        .unwrap();
+    assert_eq!(pair.len(), 2);
+    assert_eq!(port(&pair[0].series[0]), wired("s", "", 0.0));
+    assert_eq!(port(&pair[0].series[2]), wired("d", "", 0.0));
+    assert_eq!(port(&pair[1].series[0]), wired("d", "", 0.0));
+    assert_eq!(port(&pair[1].series[2]), wired("s", "", 0.0));
+    for fet in &pair {
+        assert_eq!(port(&fet.series[1]), wired("g", "", 0.0));
+        assert_eq!(port(&fet.series[3]), wired("b", "", 0.0));
+    }
+
+    let separate = tt
+        .resolve_each(&Instance::subckt("dev_n_separate_drains"))
+        .unwrap();
+    assert_eq!(separate.len(), 2);
+    assert_eq!(port(&separate[0].series[0]), wired("d", "rfirst", 100.0));
+    assert_eq!(port(&separate[1].series[0]), wired("d", "rsecond", 50.0));
+    for fet in &separate {
+        assert_eq!(port(&fet.series[1]), wired("g", "", 0.0));
+        assert_eq!(port(&fet.series[2]), wired("s", "", 0.0));
+        assert_eq!(port(&fet.series[3]), wired("b", "", 0.0));
+    }
+}
+
+#[test]
+fn wrapper_elements_are_local_to_each_branch() {
+    let tt = load("series");
+    let instance = Instance::subckt("dev_n_marked_pair");
+    let pair = tt.resolve_each(&instance).unwrap();
+    assert_eq!(pair.len(), 3);
+    assert_eq!(pair[0].wrapper, ["c:couter", "c:cmarker"]);
+    assert_eq!(pair[1].wrapper, ["c:couter"]);
+    assert_eq!(pair[2].wrapper, ["c:couter", "c:cmarker"]);
+    assert_eq!(tt.resolve(&instance).unwrap(), pair[0]);
+}
+
+#[test]
 fn mos_devices_lists_families_and_wrappers() {
     let tt = load("tt");
     let devices = tt.mos_devices();

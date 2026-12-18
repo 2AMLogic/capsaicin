@@ -77,22 +77,26 @@ instance, in the order `d`, `g`, `s`, `b` ([`SeriesResistance`]): the port
 it is wired to, the linear resistors on the way from the port and their
 sum, each evaluated where the resolver evaluates every expression, with
 `temper` at 27 °C. A terminal is `None` when the wrappers connect it
-otherwise: a node
-that two resistors meet at, a resistor with temperature coefficients, a
-multiplier or a model, or a subcircuit in place of the resistor, as
+otherwise: a shared series resistor, a branch at an internal node, a
+resistor with temperature coefficients, a multiplier or a model, or a
+subcircuit in place of the resistor, as
 gf180mcu's DSS devices have. An `M` line has no wrapper, and all four are
 `None`. sky130's fifteen `aF` RF cells put a gate, a drain and a source
 resistor around a standard wrapper;
 [`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)
 holds them to the oracle through this field.
 
-`resolve` returns the first MOSFET the subcircuits hold. A cell that puts
+`resolve` stops at the first MOSFET the subcircuits hold. A cell that puts
 wrappers back to back, as 57 per-cell files of the sky130 RF devices do,
 holds more than one: [`Library::resolve_each`] returns every MOSFET below
 the instance, in the order the subcircuits write them, each with its own
-`calls`, `ngspice_name` and `series`. A port of a nested call wired
-straight to a port of the instance is that port, whatever else meets it
-there, so that the other call of such a cell does not hide the wiring.
+`calls`, `ngspice_name` and `series`. Each valid terminal path ends at a
+port of the instance, which may be shared with other terminals or
+independent resistor paths. When an enclosing wrapper adds a resistor
+to a shared port, the path becomes `None` because the voltage drop
+depends on the combined current. Each MOSFET's `wrapper` records the
+elements encountered along its own branch. The BSIM4 comparison requires
+a path to a port for every terminal of a subcircuit MOSFET.
 [`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)
 holds those cells to the oracle through this method.
 
@@ -225,8 +229,11 @@ oracle built, these tests print why and pass.
   files, its first call written drain at the source port and its ports in
   another order than the MOSFET's terminals: one resolution per MOSFET, in
   order, each named by its own call and wired to its own ports, and
-  `resolve` the first of them. The 57 cells are held to the oracle end to
-  end by the BSIM4 comparison
+  `resolve` the first of them. Additional fixtures check that a later bin
+  error leaves the first lookup intact, a nested pair's shared resistor
+  gives `None`, literal MOSFETs and independent resistor paths reach
+  shared external ports, and sibling calls have separate wrapper lists.
+  The 57 cells are held to the oracle end to end by the BSIM4 comparison
   ([`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)).
 
 Three things `showmod` reports differently from the card, none a
@@ -296,8 +303,6 @@ a comparison.
   source and drain resistors and a nested resistor subcircuit; sky130's
   20 V devices add a drift resistor and diodes. The reader resolves the
   MOSFET and lists the rest in `wrapper`.
-- **One MOSFET per resolution.** A wrapper with several paths to a
-  MOSFET, as a parallel pair has, resolves the first.
 - **Fixed geometries.** The sky130 MOS capacitors and RF devices take no
   `l` or `w`: they resolve with their own defaults to one bin of their
   family, and `mos_devices` says so by giving a wrapper that declares
