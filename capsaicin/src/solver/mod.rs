@@ -379,14 +379,35 @@ impl Residual {
     /// right-hand side `rhs`.
     pub fn new(pattern: &Pattern, values: &[f64], x: &[f64], rhs: &[f64]) -> Self {
         let n = pattern.n;
-        let mut r = vec![0.0; n];
-        r.copy_from_slice(&rhs[..n]);
+        // The relative residual is unchanged when `A` and `b` are scaled by
+        // the same factor, so scale both down by a power of two (exact) until
+        // a row sum and the denominator `‖A‖‖x‖ + ‖b‖` cannot overflow for
+        // finite inputs. Without it, `s * [[1]]` with `s` near `f64::MAX`
+        // overflows the denominator and the quotient collapses to zero.
+        let amax = values.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()));
+        let bmax = rhs[..n].iter().fold(0.0f64, |m, v| f64::max(m, v.abs()));
+        let big = f64::max(amax, bmax);
+        let shift = if big.is_finite() && big > 0.0 {
+            // 2 * (n + 1) bounds a row sum plus the `‖b‖` term, in units of `big`.
+            let e = (big.log2() + ((n + 1) as f64).log2() + 1.0).ceil();
+            if e > 0.0 {
+                e as i32
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        // `2^k` can itself leave the `f64` range, so scale in two exact steps.
+        let scale_by = |v: f64, k: i32| v * 2.0f64.powi(k / 2) * 2.0f64.powi(k - k / 2);
+        let c = scale_by(1.0, -shift);
+        let mut r: Vec<f64> = rhs[..n].iter().map(|v| v * c).collect();
         let mut row_sum = vec![0.0; n];
-        for c in 0..n {
-            for t in pattern.col_ptr[c] as usize..pattern.col_ptr[c + 1] as usize {
-                let a = values[t];
+        for col in 0..n {
+            for t in pattern.col_ptr[col] as usize..pattern.col_ptr[col + 1] as usize {
+                let a = values[t] * c;
                 let row = pattern.row_idx[t] as usize;
-                r[row] -= a * x[c];
+                r[row] -= a * x[col];
                 row_sum[row] += a.abs();
             }
         }
@@ -394,15 +415,18 @@ impl Residual {
             return Self::NON_FINITE;
         }
         let a_inf = row_sum.iter().fold(0.0f64, |m, v| f64::max(m, *v));
-        let norm_inf = r.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()));
-        let scale = a_inf * x.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()))
-            + rhs.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()));
+        let scaled_norm = r.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()));
+        let scale = a_inf * x[..n].iter().fold(0.0f64, |m, v| f64::max(m, v.abs()))
+            + rhs[..n]
+                .iter()
+                .fold(0.0f64, |m, v| f64::max(m, (v * c).abs()));
         let relative = if scale > 0.0 {
-            norm_inf / scale
+            scaled_norm / scale
         } else {
-            norm_inf
+            scale_by(scaled_norm, shift)
         };
-        if !relative.is_finite() {
+        let norm_inf = scale_by(scaled_norm, shift);
+        if !relative.is_finite() || !norm_inf.is_finite() {
             return Self::NON_FINITE;
         }
         Self { norm_inf, relative }

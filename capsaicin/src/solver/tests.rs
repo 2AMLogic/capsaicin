@@ -562,6 +562,44 @@ fn non_finite_solution_fails_the_residual_check() {
     assert_eq!(Residual::worst_relative([good, nan, good]), f64::INFINITY);
 }
 
+/// The relative residual does not depend on the scale of `A` and `b`. At
+/// `s = 1e308` the denominator `15s/8` and a first row sum `s * (1 + 1)` are
+/// near or past `f64::MAX`; an unscaled evaluation turned a wrong solution
+/// into a relative residual of zero.
+#[test]
+fn relative_residual_is_scale_invariant_near_overflow() {
+    let expected = 1.0 / 15.0;
+    for s in [1.0, 1e150, 1e308] {
+        // `A = [s]`, `b = [7s/8]`, `x = [1]`: `(s/8) / (15s/8) = 1/15`.
+        let (pattern, values) = Pattern::from_triplets(1, &[(0, 0, s)]);
+        let residual = Residual::new(&pattern, &values, &[1.0], &[0.875 * s]);
+        assert!(
+            (residual.relative - expected).abs() < 1e-12,
+            "scalar s={s}: {residual:?}"
+        );
+        assert!(
+            (Residual::worst_relative([residual]) - expected).abs() < 1e-12,
+            "scalar batch s={s}"
+        );
+        assert!(
+            (residual.norm_inf / s - 0.125).abs() < 1e-12,
+            "scalar norm s={s}: {residual:?}"
+        );
+
+        // `A = s * [[1, 1], [0, 1/2]]`, `x = [1/4, 1/4]`, `b = s * [7/16, 1/8]`:
+        // the first row sum overflows at `s = 1e308`, the denominator does not.
+        let (pattern, values) = Pattern::from_triplets(2, &[(0, 0, s), (0, 1, s), (1, 1, 0.5 * s)]);
+        let rhs = [s * (7.0 / 16.0), s * 0.125];
+        let residual = Residual::new(&pattern, &values, &[0.25, 0.25], &rhs);
+        assert!(
+            (residual.relative - expected).abs() < 1e-12,
+            "2x2 s={s}: {residual:?}"
+        );
+        let worst = Residual::worst_relative([residual, residual]);
+        assert!((worst - expected).abs() < 1e-12, "2x2 batch s={s}: {worst}");
+    }
+}
+
 /// `[[1, 1e8], [0, 1]]` is reducible: two 1x1 blocks with `1e8` above them.
 /// With the identity ordering `U = A`, so the growth is 1 on both paths.
 #[test]
