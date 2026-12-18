@@ -9,7 +9,8 @@
 //! Each `.mtx` directly under `--dir` is one row of the table. The `.mtx`
 //! files under `--batch` must share one pattern: they are factored and solved
 //! as a batch as well. The matrices are not in the tree; `docs/solver.md`
-//! lists where each one comes from.
+//! lists where each one comes from. The reader accepts real coordinate
+//! matrices with general or symmetric storage.
 
 use capsaicin::solver::faer_lu::FaerLu;
 use capsaicin::solver::left_looking::LeftLooking;
@@ -49,11 +50,15 @@ fn read_mtx(path: &Path) -> Matrix {
     let text = std::fs::read_to_string(path).expect("read matrix");
     let mut lines = text.lines();
     let header = lines.next().unwrap_or("").to_ascii_lowercase();
-    let symmetric = header.contains("symmetric");
-    assert!(
-        header.contains("coordinate") && header.contains("real"),
-        "{header}"
-    );
+    let fields: Vec<_> = header.split_ascii_whitespace().collect();
+    let symmetric = match fields.as_slice() {
+        ["%%matrixmarket", "matrix", "coordinate", "real", "general"] => false,
+        ["%%matrixmarket", "matrix", "coordinate", "real", "symmetric"] => true,
+        _ => panic!(
+            "{}: unsupported Matrix Market header: {header}",
+            path.display()
+        ),
+    };
     let mut entries = Vec::new();
     let mut n = 0;
     let mut in_body = false;

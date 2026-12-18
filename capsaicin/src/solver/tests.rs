@@ -600,6 +600,41 @@ fn relative_residual_is_scale_invariant_near_overflow() {
     }
 }
 
+#[test]
+fn residual_keeps_small_contributions_at_extreme_scales() {
+    for large in [1.0, 1e308] {
+        let (pattern, values) = Pattern::from_triplets(2, &[(0, 0, large), (1, 1, 1.0)]);
+        let rhs = [0.0, 1e-20];
+        let exact = Residual::new(&pattern, &values, &rhs, &rhs);
+        let wrong = Residual::new(&pattern, &values, &[0.0, 0.0], &rhs);
+        assert_eq!(exact.relative, 0.0);
+        assert_eq!(wrong.norm_inf, 1e-20);
+        assert_eq!(wrong.relative, 1.0);
+        assert_eq!(Residual::worst_relative([exact, wrong]), 1.0);
+    }
+
+    let (pattern, values) = Pattern::from_triplets(1, &[(0, 0, 1e308)]);
+    let subnormal = f64::from_bits(1);
+    let exact = Residual::new(&pattern, &values, &[0.0], &[0.0]);
+    let wrong = Residual::new(&pattern, &values, &[subnormal], &[0.0]);
+    assert_eq!(wrong.norm_inf, 1e308 * subnormal);
+    assert_eq!(wrong.relative, 1.0);
+    assert_eq!(Residual::worst_relative([exact, wrong]), 1.0);
+}
+
+#[test]
+fn residual_retains_small_terms_through_large_product_cancellation() {
+    let (pattern, values) =
+        Pattern::from_triplets(3, &[(0, 0, f64::MAX), (0, 1, 1e-20), (0, 2, -f64::MAX)]);
+    let residual = Residual::new(&pattern, &values, &[2.0, 1.0, 2.0], &[0.0; 3]);
+    assert_eq!(residual.norm_inf, 1e-20);
+
+    let (pattern, values) = Pattern::from_triplets(1, &[(0, 0, f64::MIN_POSITIVE)]);
+    let residual = Residual::new(&pattern, &values, &[f64::MIN_POSITIVE], &[0.0]);
+    assert_eq!(residual.norm_inf, 0.0);
+    assert_eq!(residual.relative, 1.0);
+}
+
 /// `[[1, 1e8], [0, 1]]` is reducible: two 1x1 blocks with `1e8` above them.
 /// With the identity ordering `U = A`, so the growth is 1 on both paths.
 #[test]
