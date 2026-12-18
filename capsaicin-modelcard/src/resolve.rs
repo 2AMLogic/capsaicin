@@ -5,7 +5,10 @@
 //! subcircuit's defaults, follows nested subcircuit calls until it meets a
 //! MOSFET, scales the MOSFET's dimensions by the library's `.option scale`,
 //! picks the bin of the model family for its `l` and `w`, and evaluates the
-//! bin's card in the scope of the subcircuit the MOSFET sits in.
+//! bin's card in the scope of the subcircuit the MOSFET sits in. On the way
+//! out it follows each terminal of the MOSFET through the linear resistors
+//! of the wrappers to the port of the instance
+//! ([`ResolvedInstance::series`]).
 //!
 //! # Bin selection
 //!
@@ -35,7 +38,7 @@ use std::collections::BTreeMap;
 
 use crate::ast::{Element, Param, ParamValue};
 use crate::error::{Error, Location};
-use crate::expr::{Expr, Scope as ExprScope, Value};
+use crate::expr::{self, Expr, Scope as ExprScope, Value};
 use crate::library::{Family, Library, Resolved, ScopeId, SharedCard};
 
 /// How far outside its stated bounds a bin still matches in ngspice's
@@ -49,7 +52,7 @@ const LITERAL_EDGE_TOLERANCE: f64 = 1e-8;
 
 /// Which of ngspice's two ways of picking a bin to follow. The mode also
 /// decides how the multipliers of nested subcircuit calls meet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BinRule {
     /// ngspice's default parsing mode: the total width, the last matching
     /// card in definition order wins, bounds widened by
@@ -155,6 +158,19 @@ impl Instance {
     }
 }
 
+/// A MOSFET terminal reached from a port of the instance through linear
+/// resistors alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeriesResistance {
+    /// The port of the instance the terminal is wired to.
+    pub port: String,
+    /// The resistors on the way, from the port to the MOSFET, by element
+    /// name; empty when the port is wired to the terminal directly.
+    pub resistors: Vec<String>,
+    /// Their sum, in ohms.
+    pub ohms: f64,
+}
+
 /// An instance resolved to one model card and its parameters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedInstance {
@@ -191,6 +207,11 @@ pub struct ResolvedInstance {
     /// Elements met in the wrappers that are not the MOSFET, as
     /// `letter:name`, in the order met.
     pub wrapper: Vec<String>,
+    /// For each of the MOSFET's terminals, in the order `d`, `g`, `s`, `b`:
+    /// the port of the instance it is wired to through linear resistors
+    /// alone, with their sum. `None` when the wrappers connect the terminal
+    /// otherwise, and for an `M` line, which has no wrapper.
+    pub series: [Option<SeriesResistance>; 4],
     /// Where the MOSFET line was written, or the card for an `M` line.
     pub location: Location,
 }
@@ -312,7 +333,7 @@ struct Walk<'a> {
     multiplier: Option<Resolved>,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
     /// Resolves a subcircuit call with `passed` bound over its defaults.
     /// `None` when the subcircuit holds no MOSFET.
     fn subckt(
@@ -461,16 +482,114 @@ impl Walk<'_> {
         }
         self.calls.push(element.name.clone());
         let nested = self.subckt(callee, &passed)?;
-        if nested.is_none() {
-            self.calls.pop();
-        }
+        let nested = match nested {
+            Some(out) => self.through(id, callee, element, out, bindings)?,
+            None => {
+                self.calls.pop();
+                None
+            }
+        };
         Ok(nested)
     }
 
-    fn mosfet(
-        &self,
+    /// A resolution of `callee`, met through its call `element` in scope
+    /// `id`: each terminal's path to a port continues through the linear
+    /// resistors between the call's nodes and the ports of `id`.
+    fn through(
+        &'a self,
         id: ScopeId,
-        element: &Element,
+        callee: ScopeId,
+        element: &'a Element,
+        mut out: ResolvedInstance,
+        bindings: &Bindings<'_>,
+    ) -> Result<Option<ResolvedInstance>, Error> {
+        let ports = &self.lib.scope(callee).ports;
+        for terminal in &mut out.series {
+            let Some(resistors) = terminal else { continue };
+            let Some(position) = ports
+                .iter()
+                .position(|p| p.eq_ignore_ascii_case(&resistors.port))
+            else {
+                *terminal = None;
+                continue;
+            };
+            match self.to_port(id, &element.nodes[position], element, bindings)? {
+                Some((port, names, ohms)) => {
+                    resistors.port = port;
+                    resistors.resistors.splice(0..0, names);
+                    resistors.ohms += ohms;
+                }
+                None => *terminal = None,
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The port of scope `id` that `node`, a terminal of `start`, is wired
+    /// to through linear resistors alone: the port's name, the resistors
+    /// from the port to the node and their sum. `None` when the node is not
+    /// a port and anything but one plain resistor meets it, or when the
+    /// chain does not end at a port. A capacitor carries no direct current
+    /// and does not count.
+    fn to_port(
+        &'a self,
+        id: ScopeId,
+        node: &'a str,
+        start: &'a Element,
+        bindings: &Bindings<'_>,
+    ) -> Result<Option<(String, Vec<String>, f64)>, Error> {
+        let scope = self.lib.scope(id);
+        let mut names: Vec<&'a str> = Vec::new();
+        let mut ohms = 0.0;
+        let mut current = node;
+        let mut from: Option<&'a Element> = None;
+        loop {
+            let port = scope.ports.iter().any(|p| p.eq_ignore_ascii_case(current));
+            let mut next: Option<(&'a Element, usize)> = None;
+            for element in &scope.elements {
+                if std::ptr::eq(element, start) || element.kind() == 'c' {
+                    continue;
+                }
+                if from.is_some_and(|met| std::ptr::eq(met, element)) {
+                    continue;
+                }
+                let Some(side) = element
+                    .nodes
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(current))
+                else {
+                    continue;
+                };
+                if element.kind() != 'r' || element.nodes.len() != 2 || next.is_some() {
+                    return Ok(None);
+                }
+                next = Some((element, side));
+            }
+            if port {
+                names.reverse();
+                let names = names.into_iter().map(str::to_owned).collect();
+                return Ok(next.is_none().then(|| (current.to_owned(), names, ohms)));
+            }
+            let Some((resistor, side)) = next else {
+                return Ok(None);
+            };
+            let Some(value) = resistance(resistor, bindings)? else {
+                return Ok(None);
+            };
+            ohms += value;
+            names.push(&resistor.name);
+            if names.len() > scope.elements.len() {
+                return Ok(None);
+            }
+            current = &resistor.nodes[1 - side];
+            from = Some(resistor);
+        }
+    }
+
+    fn mosfet(
+        &'a self,
+        id: ScopeId,
+        element: &'a Element,
         passed: &[Passed],
         bindings: &Bindings<'_>,
     ) -> Result<ResolvedInstance, Error> {
@@ -501,8 +620,34 @@ impl Walk<'_> {
         out.calls = self.calls.iter().map(|s| s.to_string()).collect();
         out.mos = element.name.to_string();
         out.wrapper = self.wrapper.iter().map(|s| s.to_string()).collect();
+        out.series = [None, None, None, None];
+        if element.nodes.len() == out.series.len() {
+            for (terminal, node) in out.series.iter_mut().zip(&element.nodes) {
+                *terminal =
+                    self.to_port(id, node, element, bindings)?
+                        .map(|(port, resistors, ohms)| SeriesResistance {
+                            port,
+                            resistors,
+                            ohms,
+                        });
+            }
+        }
         Ok(out)
     }
+}
+
+/// The resistance of a plain resistor line: its `r` parameter, or the word
+/// after its two nodes. `None` for a line that carries anything else, such
+/// as temperature coefficients, a multiplier or a model.
+fn resistance(element: &Element, bindings: &Bindings<'_>) -> Result<Option<f64>, Error> {
+    let value = match (element.target.as_deref(), element.params.as_slice()) {
+        (Some(value), []) => expr::parse_number(value),
+        (None, [param]) if &*param.name == "r" => {
+            Some(bindings.eval(&param.value, &param.location)?.number)
+        }
+        _ => None,
+    };
+    Ok(value)
 }
 
 /// The parameters bound in the subcircuit a MOSFET sits in, over the
@@ -699,6 +844,7 @@ fn mos(
             .collect(),
         statistical,
         wrapper: Vec::new(),
+        series: [None, None, None, None],
         location: line_location,
     })
 }
