@@ -399,7 +399,7 @@ pub struct Assembly {
 }
 
 /// Which unknowns an element's stamp touches, resolved from its names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Geometry {
     Admittance {
         p: u32,
@@ -422,6 +422,7 @@ enum Geometry {
     Coupling {
         a: u32,
         b: u32,
+        mutual_henries: f64,
     },
     Vcvs {
         p: u32,
@@ -460,7 +461,7 @@ impl Geometry {
             Geometry::Current { .. } => Vec::new(),
             Geometry::Branch { p, m, b } => BranchSlots::entries(p, m, b).to_vec(),
             Geometry::Inductor { p, m, b } => InductorSlots::entries(p, m, b).to_vec(),
-            Geometry::Coupling { a, b } => CouplingSlots::entries(a, b).to_vec(),
+            Geometry::Coupling { a, b, .. } => CouplingSlots::entries(a, b).to_vec(),
             Geometry::Vcvs { p, m, cp, cm, b } => VcvsSlots::entries(p, m, cp, cm, b).to_vec(),
             Geometry::Vccs { p, m, cp, cm } => VccsSlots::entries(p, m, cp, cm).to_vec(),
             Geometry::Ccvs { p, m, s, b } => CcvsSlots::entries(p, m, s, b).to_vec(),
@@ -554,13 +555,14 @@ impl Assembly {
                         b: own_branch(element),
                     },
                     Element::Coupling {
+                        k,
                         inductor_a,
                         inductor_b,
                         ..
                     } => {
                         let inductor = |name: &str| match by_name.get(name) {
-                            Some(Element::Inductor { .. }) => {
-                                Ok(node_count as u32 + branch_index[name])
+                            Some(Element::Inductor { henries, .. }) => {
+                                Ok((node_count as u32 + branch_index[name], *henries))
                             }
                             Some(_) => Err(BuildError::NotAnInductor {
                                 element: element.name().to_owned(),
@@ -571,12 +573,16 @@ impl Assembly {
                                 inductor: name.to_owned(),
                             }),
                         };
-                        let a = inductor(inductor_a)?;
-                        let b = inductor(inductor_b)?;
+                        let (a, l1) = inductor(inductor_a)?;
+                        let (b, l2) = inductor(inductor_b)?;
                         if a == b {
                             return Err(BuildError::SelfCoupling(element.name().to_owned()));
                         }
-                        Geometry::Coupling { a, b }
+                        Geometry::Coupling {
+                            a,
+                            b,
+                            mutual_henries: k * (l1 * l2).sqrt(),
+                        }
                     }
                     Element::Vcvs {
                         a,
@@ -683,23 +689,18 @@ impl Assembly {
                     assembly.current_sources.ac.push(*ac);
                 }
                 (
-                    Element::Coupling {
-                        k,
-                        inductor_a,
-                        inductor_b,
-                        ..
+                    Element::Coupling { .. },
+                    Geometry::Coupling {
+                        a,
+                        b,
+                        mutual_henries,
                     },
-                    Geometry::Coupling { a, b },
                 ) => {
-                    let (l1, l2) = (
-                        henries(by_name[inductor_a.as_str()]),
-                        henries(by_name[inductor_b.as_str()]),
-                    );
                     assembly
                         .couplings
                         .slots
                         .push(CouplingSlots::new(&pattern, *a, *b));
-                    assembly.couplings.mutual_henries.push(k * (l1 * l2).sqrt());
+                    assembly.couplings.mutual_henries.push(*mutual_henries);
                 }
                 (Element::Vcvs { gain, .. }, Geometry::Vcvs { p, m, cp, cm, b }) => {
                     assembly
@@ -837,14 +838,6 @@ impl Assembly {
         self.vccss.stamp(m);
         self.ccvss.stamp(m);
         self.cccss.stamp(m);
-    }
-}
-
-/// The inductance of an element, which the caller has checked is an inductor.
-fn henries(element: &Element) -> f64 {
-    match element {
-        Element::Inductor { henries, .. } => *henries,
-        _ => unreachable!("the coupling's inductors were checked to be inductors"),
     }
 }
 
