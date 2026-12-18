@@ -151,9 +151,8 @@ const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
 /// coefficient `njs` or `njd` (`docs/bsim4.md`, the substrate-resistance
 /// network). The DC core does not model it.
 const ZERO_AREA_JUNCTION_CURRENT: f64 = 1.0e-14;
-/// The displacement of the intrinsic body, in volts, that the unmodelled
-/// current of the body junctions may leave across the substrate network:
-/// below the tolerance on a threshold of 0.1 V.
+/// Upper limit in volts for treating a body-junction drop as a small
+/// perturbation of the intrinsic body bias.
 const JUNCTION_DISPLACEMENT: f64 = 1.0e-4;
 
 /// The geometry the stress effect of one instance depends on, shared by
@@ -930,34 +929,72 @@ impl Dc {
         .sum()
     }
 
-    /// Whether a body junction would push a current the DC core does not
-    /// model through the substrate-resistance network, and with it move
-    /// the intrinsic body by more than [`JUNCTION_DISPLACEMENT`]: that of
-    /// the oracle's zero-area body diode on a card of the 4.5 line, at the
-    /// biases [`Dc::junction_displacement`] takes, amplified by the loop
-    /// gain `gain` of the body solve ([`Dc::body_loop_gain`]). At a gain of
-    /// 1 or beyond the body sits at a fold of the solve, where no estimate
-    /// of the displacement holds.
+    /// Refuse a forward diode whose estimated drop leaves the range of the
+    /// displacement estimate, or whose smaller drop appreciably changes a
+    /// reported observable. Compare in the operating-source frame so that
+    /// the small intrinsic gds is judged in reverse operation too.
     fn check_body_junctions(
         &self,
+        inst: &Instance,
         vds: f64,
+        vgs: f64,
         vbs: f64,
         vbulk: f64,
-        gain: f64,
     ) -> Result<(), Unsupported> {
         if !self.has_body_network() || self.params.release != Release::Bsim45 {
             return Ok(());
         }
-        let current = self.junction_displacement(vds, vbs, vbulk);
-        let displacement = match 1.0 - gain {
-            _ if current == 0.0 => 0.0,
-            denominator if denominator > 0.0 => current / denominator,
-            _ => f64::INFINITY,
+        let drop = self.junction_displacement(vds, vbs, vbulk);
+        if drop == 0.0 {
+            return Ok(());
+        }
+        let reason = Unsupported(
+            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+        );
+        let gain = self.body_loop_gain(inst, vds, vgs, vbs)?;
+        // The displacement estimate applies on the stable side of the fold.
+        if !gain.is_finite() || gain >= 1.0 {
+            return Err(reason);
+        }
+        let displacement = drop / (1.0 - gain);
+        if !(0.0..=JUNCTION_DISPLACEMENT).contains(&displacement) {
+            return Err(reason);
+        }
+
+        let (d, g, b) = forward_biases(vds, vgs, vbs);
+        if b - displacement == b {
+            return Ok(());
+        }
+        let nominal = self.biased(inst, d, g, b)?;
+        let lowered = self.biased(inst, d, g, b - displacement)?;
+        // Allow half the docs/models.md tolerance for this omitted current.
+        // Use the displaced point as the reference, with the oracle floors.
+        let close = |a: f64, b: f64, floor: f64| {
+            a.is_finite()
+                && b.is_finite()
+                && ((a.abs() <= floor && b.abs() <= floor)
+                    || (a - b).abs() <= 5e-4 * b.abs().max(floor))
         };
-        if displacement > JUNCTION_DISPLACEMENT {
-            return Err(Unsupported(
-                "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
-            ));
+        for (a, b, floor) in [
+            (nominal.vth, lowered.vth, 0.0),
+            (nominal.vgsteff, lowered.vgsteff, 0.0),
+            (nominal.vdsat, lowered.vdsat, 0.0),
+            (nominal.vdseff, lowered.vdseff, 0.0),
+            (nominal.id, lowered.id, 1e-12),
+            (nominal.isub, lowered.isub, 1e-12),
+            (nominal.gm, lowered.gm, 1e-14),
+            (nominal.gds, lowered.gds, 1e-14),
+            (nominal.gmb, lowered.gmb, 1e-14),
+        ] {
+            if !close(a, b, floor) {
+                return Err(reason);
+            }
+        }
+        // In reverse operation the applied-terminal drain conductance also
+        // includes the response to moving the operating source.
+        let reverse_gds = |op: &OperatingPoint| op.gds + op.gm + op.gmb;
+        if vds < 0.0 && !close(reverse_gds(&nominal), reverse_gds(&lowered), 1e-14) {
+            return Err(reason);
         }
         Ok(())
     }
@@ -986,8 +1023,7 @@ impl Dc {
             (0.0, d)
         };
         let body = dc.body_node(inst, drain - source, g - source, b - source)?;
-        let gain = dc.body_loop_gain(inst, drain - source, g - source, body)?;
-        dc.check_body_junctions(drain - source, body, b - source, gain)?;
+        dc.check_body_junctions(inst, drain - source, g - source, body, b - source)?;
         Ok((drain - source, g - source, body))
     }
 
@@ -1323,7 +1359,8 @@ impl Dc {
     /// The junction current of a forward-biased body junction crosses the
     /// network too and is not modelled: a junction whose current, as the
     /// oracle's zero-area diode forms it, would move the body by more than
-    /// `1e-4 V` is refused.
+    /// `1e-4 V` is refused. Smaller estimated drops are refused if they
+    /// change an oracle observable by more than half its relative tolerance.
     pub fn evaluate(
         &self,
         inst: &Instance,

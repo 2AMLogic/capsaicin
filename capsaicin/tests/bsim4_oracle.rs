@@ -839,6 +839,45 @@ fn operating_point_parameters_match_the_oracle() {
     }
 }
 
+/// Single-device ngspice-47 probes at these biases exceed the 1e-3
+/// tolerance even though the estimated body displacement is under 100 µV.
+/// The synthetic probe writes zero for both junction areas and perimeters,
+/// as the sky130 wrapper does.
+#[test]
+fn a_small_junction_drop_can_exceed_the_observable_tolerance() {
+    for deck in ["junction_gmbs.sp", "junction_id_cold.sp"] {
+        let circuit = parse(&decks_dir().join("refused").join(deck));
+        let library = load_library(&circuit, deck);
+        if circuit.library.is_some() && library.is_none() {
+            assert!(!require_pdk(), "{deck} requires its pinned PDK");
+            continue;
+        }
+        let [device] = circuit.devices.as_slice() else {
+            panic!("{deck}: expected a single-device probe");
+        };
+        let (params, polarity, inst, _) =
+            resolve(&circuit, library.as_ref().map(|(_, lib)| lib), deck, device);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        let dc = Dc::new(params, polarity, inst.temp);
+        let reason = Unsupported(
+            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+        );
+        assert_eq!(
+            dc.evaluate(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{deck}"
+        );
+        assert_eq!(
+            dc.drain_current(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{deck}"
+        );
+        assert_eq!(dc.vth(&inst, vds, vgs, vbs), Err(reason), "{deck}");
+    }
+}
+
 /// The decks of `bsim4_decks/aborted/`, sorted. Each has one device at one
 /// bias and one degenerate card or instance value.
 fn aborted_decks() -> Vec<PathBuf> {

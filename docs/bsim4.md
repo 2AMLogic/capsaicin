@@ -357,8 +357,9 @@ term of an external resistance sees the lifted node. The scalable network
 (`rbodymod = 2`), a negative or non-finite `gbmin` and a non-finite
 resistance are refused, and so is a body junction whose current, estimated
 as the oracle's zero-area diode forms it at the junction's own node of the
-network, would move the body by more than `1e-4 V` ("The
-substrate-resistance network" below).
+network, would move the body by more than `1e-4 V` or change an observable
+by more than half the `1e-3` tolerance ("The substrate-resistance network"
+below).
 The stress effect of chapter 13 is on when the instance gives `sa` and
 `sb` (and `sd` with several fingers); it moves `vth0` by (13.1.6) with the
 sign of the card's own `vth0` and scales the saturation velocity by
@@ -2180,6 +2181,28 @@ biased beyond the exponential's range, `1.03 V` at `njs = 1`, is not
 estimated: at the 1 mΩ floor the oracle's junction carries 2.9 A at 1.5 V
 and lowers its body by `7.2e-4 V`.
 
+**Sensitivity to a small junction drop.** For displacements up to 100 µV,
+the guard evaluates the intrinsic device at the solved body bias and at
+that bias minus the estimated displacement. It allows a relative change
+of `5e-4` in each of `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `isub`,
+`gm`, `gds` and `gmbs`, reserving half of the `1e-3` tolerance for other
+model and numerical errors. The comparison uses the current and conductance
+floors in [the oracle metric](models.md#the-metric-and-tolerances). In
+reverse operation it checks both the intrinsic drain conductance and the
+conductance referred to the applied drain terminal. The estimate covers
+displacement of the intrinsic body at fixed intrinsic source and drain
+voltages.
+
+The two [single-device probes](../capsaicin/tests/bsim4_decks/refused/)
+give the following ngspice-47 results with written zero junction geometry.
+All three DC entry points refuse both biases. Run either deck with
+`tools/oracle/ngspice -b <deck>` after exporting the corpus PDK paths.
+
+| Card and bias `(Vds, Vgs, Vbs)` in volts | Observable | Without junction current | ngspice-47 | Relative error |
+|---|---|---:|---:|---:|
+| `body_resistance.sp` model `net`, 27 °C, (3, 1.8, 0.525) | `gmbs` | −23.75224 µS | −23.45274 µS | 1.28% |
+| sky130 `pfet_01v8_hvt`, `tt`, −40 °C, (−0.9, −0.5, −0.514) | `id` (oracle convention) | 9.024745 nA | 9.014721 nA | 0.111% |
+
 **A forward body bias at −40 °C.** The largest error left on the sky130
 decks, `1.2e-4` on `gmbs` at a forward body bias of 0.5 V, is located, and
 it is not in the DC equations: it is the oracle's body junction. On the
@@ -2203,9 +2226,9 @@ and `#sbody` sit at 0.499918 V, 82 µV below the applied bias, and its body
 source carries 0.19 µA where `@m[isub]` is `1.6e-15 A`: a current of the
 junction alone, which the core does not model. With `dvth/dvbs` at −0.26
 there, the `2.3e-5 V` of `vth` are an intrinsic body bias `8.8e-5 V` above
-the oracle's. The guard passes the instance because its estimate stays
-below `1e-4 V`, and the deck holds it at `1e-3`. The same instance gives
-`gmbs` to `1.2e-4`.
+the oracle's. The estimated drop and the change in each observable pass
+the guard, and the deck holds the instance at `1e-3`. The same instance
+gives `gmbs` to `1.2e-4`.
 
 **A forward body bias of 1.25 V**, as the probe that opened this point
 applied to the p-channel 5 V device, is beyond that: the external body
