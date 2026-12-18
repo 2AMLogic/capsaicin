@@ -122,9 +122,6 @@ macro_rules! parameters {
             /// the default of the card's `mobmod`.
             pub uc_given: bool,
             pub uc1_given: bool,
-            /// Whether the card wrote `njd`: an omitted value takes the
-            /// emission coefficient of the source junction, `njs`.
-            pub njd_given: bool,
             /// The release the card declares with `version`.
             pub release: Release,
             /// The `l`, `w` and `p` terms of the geometry scaling.
@@ -133,7 +130,7 @@ macro_rules! parameters {
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, njd_given: false, release: Release::default(), geometry: Geometry::default() }
+                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, release: Release::default(), geometry: Geometry::default() }
             }
         }
 
@@ -222,7 +219,6 @@ macro_rules! parameters {
                     "wwlc" => self.wwlc_given = true,
                     "dwc" => self.dwc_given = true,
                     "dwj" => self.dwj_given = true,
-                    "njd" => self.njd_given = true,
                     _ => {}
                 }
                 let lower = name.to_ascii_lowercase();
@@ -691,10 +687,13 @@ parameters! {
     pub njsws: f64 = 1.0,
     /// `njswgs`: emission coefficient of the source junction gate-edge sidewall.
     pub njswgs: f64 = 1.0,
-    /// `njd`: emission coefficient of the drain junction area. A card that
-    /// omits it takes the coefficient of the source junction, `njs`
-    /// (`njd_given`).
-    pub njd: f64 = 1.0,
+    /// Drain junction emission coefficient override. Negative infinity means
+    /// omitted. [`Params::drain_emission_coefficient`] resolves it to `njs`.
+    pub njd: f64 = f64::NEG_INFINITY,
+    /// Source and drain exponents in the temperature scaling of junction
+    /// saturation current (BSIM4 manual, 12.7).
+    pub xtis: f64 = 3.0,
+    pub xtid: f64 = 3.0,
     /// `njswd`: emission coefficient of the drain junction sidewall.
     pub njswd: f64 = 1.0,
     /// `njswgd`: emission coefficient of the drain junction gate-edge sidewall.
@@ -836,6 +835,16 @@ parameters! {
 }
 
 impl Params {
+    /// The drain junction inherits the source coefficient only while no
+    /// override is present. Card input and public field writes share it.
+    pub fn drain_emission_coefficient(&self) -> f64 {
+        if self.njd == f64::NEG_INFINITY {
+            self.njs
+        } else {
+            self.njd
+        }
+    }
+
     fn set_polarity(&mut self, p: Polarity) {
         match p {
             Polarity::Nmos => {
@@ -956,6 +965,26 @@ mod tests {
         assert!(p.set("RSW", 150.0) && p.set("Rdw", 250.0));
         assert!(p.set("rswMIN", 5.0) && p.set("RdwMin", 7.5));
         assert_eq!((p.rsw, p.rdw, p.rswmin, p.rdwmin), (150.0, 250.0, 5.0, 7.5));
+    }
+
+    #[test]
+    fn the_drain_inherits_changes_to_the_source_until_overridden() {
+        let mut params = Params::default();
+        params.set("NJS", 1.1);
+        params.set("njs", 1.2);
+        assert_eq!(params.drain_emission_coefficient(), 1.2);
+
+        // A written drain coefficient wins even when it equals the default
+        // and comes before the source coefficient on the card.
+        let mut written = Params::default();
+        written.set("NJD", 1.0);
+        written.set("njs", 1.2);
+        assert_eq!(written.drain_emission_coefficient(), 1.0);
+
+        params.njd = 0.9;
+        params.set("njs", 0.9);
+        params.set("njs", 1.3);
+        assert_eq!(params.drain_emission_coefficient(), 0.9);
     }
 
     #[test]

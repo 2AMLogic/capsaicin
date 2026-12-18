@@ -855,7 +855,11 @@ fn behind(
         }
         panic!("the substrate current behind the resistors of the wrapper did not settle");
     };
-    let mut x = evaluate(0.0).id;
+    // At zero trial current the source resistor has no drop yet. Seed the
+    // current with neither body junction forward biased, since that port
+    // bias can be unsupported even when the loaded device is in range.
+    let seed_body = type_sign * (type_sign * vbs).min(0.0).min(type_sign * vds);
+    let mut x = dc.evaluate(inst, vds, vgs, seed_body).unwrap().id;
     let mut residual = f64::INFINITY;
     for _ in 0..100 {
         let point = evaluate(x);
@@ -1601,13 +1605,15 @@ fn operating_point_parameters_match_the_oracle() {
     }
 }
 
-/// Single-device ngspice-47 probes at these biases exceed the 1e-3
-/// tolerance even though the estimated body displacement is under 100 µV.
-/// The synthetic probe writes zero for both junction areas and perimeters,
-/// as the sky130 wrapper does.
+/// Omitting the body-junction current on these ngspice-47 probes moves a
+/// conductance or current outside the tolerance recorded in the deck.
 #[test]
-fn a_small_junction_drop_can_exceed_the_observable_tolerance() {
-    for deck in ["junction_gmbs.sp", "junction_id_cold.sp"] {
+fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
+    for deck in [
+        "junction_gmbs.sp",
+        "junction_id_cold.sp",
+        "junction_drain_area.sp",
+    ] {
         let circuit = parse(&decks_dir().join("refused").join(deck));
         let mut loaded = Libraries::new();
         let library = load_library(&circuit, deck, &mut loaded).map(|(_, library)| library);
