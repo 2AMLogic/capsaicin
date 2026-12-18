@@ -34,7 +34,7 @@ pub(crate) fn read_statements(path: &Arc<Path>) -> Result<Vec<Statement>, Error>
         }
         // Per physical line: a `;` comment ends one continuation line, and
         // the statement goes on with the next.
-        let trimmed = strip_inline_comment(trimmed).trim_ascii_end();
+        let trimmed = strip_inline_comment(trimmed);
         if trimmed.is_empty() {
             continue;
         }
@@ -76,7 +76,7 @@ fn strip_inline_comment(text: &str) -> &str {
             Some(_) => {}
             None => match c {
                 '"' | '\'' => quote = Some(c),
-                '$' | ';' => return &text[..index],
+                '$' | ';' => return text[..index].trim_ascii_end(),
                 _ => {}
             },
         }
