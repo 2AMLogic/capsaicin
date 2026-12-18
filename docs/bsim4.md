@@ -1693,7 +1693,12 @@ decks; in conductance it is `2e-9 S`.
 Without `CAPSAICIN_PDK_SKY130`, as in CI, the test skips the seven decks by
 name.
 
-Not held yet on this card: the bins the oracle refuses.
+The centre of every bin of the card is held, the 27 bins of the first bullet
+among them (`pinned_sky130_pfet_01v8_bins.sp` and its copies, "Every bin of
+the standard devices" below). Of those bins, what remains unheld are the
+sizes off their centres that the oracle refuses, such as the 1 µm × 0.15 µm
+device of bin `.80`: the oracle gives no value at a refused size, so there is
+nothing there to hold.
 
 The gf180mcu cards that remain for the next increments: `pfet_06v0`
 declares `version = 4.6`, which the oracle runs as 4.6.5; it is held at
