@@ -1,0 +1,26 @@
+# The psp103 oracle deck (tools/oracle/decks/psp103.sp.in) through the pinned
+# ngspice, with the PSP 103.8.2 model that tools/oracle/osdi compiled: what each
+# print gave, one line per sweep point: the vector, its index and the
+# current in amperes. The biases are the deck's.
+# Oracle: tools/oracle/ngspice, built from the pin tools/oracle/ngspice.lock
+# names. Compiler: openvaf-r v24.0.2mob
+# Recorded 2026-12-18 with: tools/oracle/test-osdi.sh --record
+# The next two lines are the relative tolerance the currents are checked
+# within, and the current in amperes below which both sides pass unchecked.
+reltol 1e-9
+floor 1e-12
+i(vda)	0	-4.93338447715330e-11
+i(vda)	1	-7.23316370718315e-07
+i(vda)	2	-6.50262898728230e-05
+i(vda)	3	-1.53792428418311e-04
+i(vda)	4	-2.18805433856530e-04
+i(vds)	0	-5.16439915427147e-11
+i(vds)	1	-7.42600924791808e-07
+i(vds)	2	-9.73037486743797e-05
+i(vds)	3	-4.29495422111804e-04
+i(vds)	4	-9.43065488040262e-04
+i(vdb)	0	-3.19383475189475e-12
+i(vdb)	1	-3.31040034708933e-08
+i(vdb)	2	-4.25715886459895e-05
+i(vdb)	3	-3.02266424489066e-04
+i(vdb)	4	-7.62060123737791e-04

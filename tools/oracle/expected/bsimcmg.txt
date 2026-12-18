@@ -1,0 +1,26 @@
+# The bsimcmg oracle deck (tools/oracle/decks/bsimcmg.sp.in) through the pinned
+# ngspice, with the BSIM-CMG 107.0.0 model that tools/oracle/osdi compiled: what each
+# print gave, one line per sweep point: the vector, its index and the
+# current in amperes. The biases are the deck's.
+# Oracle: tools/oracle/ngspice, built from the pin tools/oracle/ngspice.lock
+# names. Compiler: openvaf-r v24.0.2mob
+# Recorded 2026-12-18 with: tools/oracle/test-osdi.sh --record
+# The next two lines are the relative tolerance the currents are checked
+# within, and the current in amperes below which both sides pass unchecked.
+reltol 1e-9
+floor 1e-12
+i(vda)	0	-7.67386154620908e-13
+i(vda)	1	-2.38649988659745e-10
+i(vda)	2	-7.16410255563460e-08
+i(vda)	3	-3.74409068371051e-06
+i(vda)	4	-1.19786019254775e-05
+i(vds)	0	-4.24051904701628e-11
+i(vds)	1	-2.99121438729344e-09
+i(vds)	2	-5.16657451044011e-07
+i(vds)	3	-1.01961544487494e-05
+i(vds)	4	-3.00024420312184e-05
+i(vg)	0	6.883508973356148e-18
+i(vg)	1	-4.40469299943577e-15
+i(vg)	2	-1.98168170293934e-12
+i(vg)	3	-9.18882131817313e-11
+i(vg)	4	-4.80053887342718e-10
