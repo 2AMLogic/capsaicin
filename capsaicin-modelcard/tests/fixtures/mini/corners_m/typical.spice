@@ -1,0 +1,3 @@
+* Typical corner.
+.param vth_shift = 0
+.param vth_slope = 3.356e-3

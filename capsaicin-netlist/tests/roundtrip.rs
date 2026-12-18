@@ -1,0 +1,200 @@
+//! Every deck in `tests/decks` parses, expands and round-trips through the
+//! debug printer: printing the tree and parsing the print yields the same
+//! tree again, and the print is a fixed point.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use capsaicin_netlist::{expand, parse_str, Deck, FlatElement, Parser};
+
+fn decks_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/decks")
+}
+
+fn corpus() -> Vec<PathBuf> {
+    let mut decks: Vec<PathBuf> = fs::read_dir(decks_dir())
+        .expect("tests/decks exists")
+        .map(|e| e.expect("directory entry").path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sp"))
+        .collect();
+    decks.sort();
+    decks
+}
+
+#[test]
+fn the_corpus_is_not_empty() {
+    assert!(
+        corpus().len() >= 8,
+        "the test set should hold a representative set of linear decks"
+    );
+}
+
+#[test]
+fn every_deck_parses_expands_and_round_trips() {
+    for path in corpus() {
+        let deck = Parser::new()
+            .parse_file(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let flat = expand(&deck).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(
+            !flat.elements.is_empty(),
+            "{}: no elements after expansion",
+            path.display()
+        );
+        for element in &flat.elements {
+            assert!(
+                element.nodes().iter().all(|n| !n.is_empty()),
+                "{}: empty node name",
+                path.display()
+            );
+        }
+        let printed = deck.to_string();
+        let reparsed = parse_str(&printed).unwrap_or_else(|e| {
+            panic!(
+                "{}: printed deck does not parse: {e}\n{printed}",
+                path.display()
+            )
+        });
+        assert_eq!(
+            reparsed,
+            deck,
+            "{}: round trip changed the tree",
+            path.display()
+        );
+        assert_eq!(
+            reparsed.to_string(),
+            printed,
+            "{}: printer is not a fixed point",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn included_files_are_inlined_and_named_in_the_source_map() {
+    let deck = Parser::new()
+        .parse_file(decks_dir().join("include_lib.sp"))
+        .unwrap();
+    let paths: Vec<&str> = deck
+        .sources
+        .files()
+        .iter()
+        .map(|f| f.path.as_str())
+        .collect();
+    assert_eq!(paths.len(), 4, "{paths:?}");
+    assert!(paths[1].ends_with("lib/rc_section.sp"), "{paths:?}");
+    assert!(
+        paths[2].ends_with("lib/corners.sp") && paths[3].ends_with("lib/corners.sp"),
+        "{paths:?}"
+    );
+    let flat = expand(&deck).unwrap();
+    let names: Vec<&str> = flat.elements.iter().map(|e| e.name()).collect();
+    assert_eq!(
+        names,
+        ["v1", "x1.r1", "x1.c1", "x2.r1", "x2.c1", "rload", "rl2"]
+    );
+    let nodes = flat.node_names();
+    assert_eq!(
+        nodes,
+        ["0", "fast", "in", "slow"],
+        "ports map to the nodes the instance connects"
+    );
+    let x1c1 = flat.elements.iter().find(|e| e.name() == "x1.c1").unwrap();
+    assert_eq!(x1c1.nodes(), ["fast", "0"]);
+    let r = flat.elements.iter().find(|e| e.name() == "x1.r1").unwrap();
+    let capsaicin_netlist::FlatElement::Resistor { ohms, .. } = r else {
+        panic!()
+    };
+    assert_eq!(*ohms, 1000.0);
+}
+
+#[test]
+fn parse_str_and_parse_file_agree_on_the_same_text() {
+    for path in corpus() {
+        let text = fs::read_to_string(&path).unwrap();
+        if text
+            .lines()
+            .any(|l| l.trim_start().starts_with(".include") || l.trim_start().starts_with(".lib "))
+        {
+            continue;
+        }
+        let from_str = parse_str(&text).unwrap();
+        let from_file = Parser::new().parse_file(&path).unwrap();
+        assert_eq!(from_str.title, from_file.title);
+        assert_eq!(from_str.to_string(), from_file.to_string());
+    }
+}
+
+#[test]
+fn printed_decks_are_valid_decks() {
+    for path in corpus() {
+        let deck: Deck = Parser::new().parse_file(&path).unwrap();
+        let printed = deck.to_string();
+        assert!(
+            printed.ends_with(".end\n") || !text_has_end_card(&fs::read_to_string(&path).unwrap()),
+            "{path:?}"
+        );
+        for line in printed.lines().skip(1) {
+            assert!(
+                !line.starts_with('+'),
+                "continuation lines must be joined: {line:?}"
+            );
+            assert!(!line.contains(" .end "), "{line:?}");
+        }
+    }
+}
+
+fn text_has_end_card(text: &str) -> bool {
+    text.lines()
+        .any(|l| l.trim_start().eq_ignore_ascii_case(".end"))
+}
+
+/// The DC value of every voltage source after expansion.
+fn source_volts(deck: &Deck) -> Vec<f64> {
+    expand(deck)
+        .unwrap()
+        .elements
+        .iter()
+        .filter_map(|e| match e {
+            FlatElement::VoltageSource { dc, .. } => Some(*dc),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A negation after an operator negates the next number, so the printer
+/// must keep a bracketed negation together: printing, reparsing and
+/// expanding gives the same source voltage.
+#[test]
+fn printed_negations_keep_their_operands_in_operator_positions() {
+    for (text, volts) in [
+        ("2*(-(3+1))+1", -7.0),
+        ("1?(-abs(3)):4", -3.0),
+        ("0?4:(-abs(3))", -3.0),
+        ("1+2*(-(3+1))", -7.0),
+        ("2^(-(3))+1", 1.125),
+        ("max(-(3+1), -(2))", -2.0),
+        ("-(3+1)*2", -8.0),
+    ] {
+        let deck = parse_str(&format!("t\nV1 o 0 {{{text}}}\nR1 o 0 1\n.end\n")).unwrap();
+        assert_eq!(source_volts(&deck), [volts], "{text}");
+        let printed = deck.to_string();
+        let reparsed = parse_str(&printed)
+            .unwrap_or_else(|e| panic!("{text}: printed deck does not parse: {e}\n{printed}"));
+        assert_eq!(
+            source_volts(&reparsed),
+            [volts],
+            "{text} printed as\n{printed}"
+        );
+        assert_eq!(reparsed.to_string(), printed, "{text}");
+    }
+}
+
+#[test]
+fn a_signed_power_base_round_trips_at_the_depth_limit() {
+    let expr = "1+".repeat(251) + "2^-(3)+1^2";
+    let deck = parse_str(&format!("t\nV1 o 0 {{{expr}}}\n.end\n")).unwrap();
+    assert_eq!(source_volts(&deck), [260.0]);
+    let reparsed = parse_str(&deck.to_string()).unwrap();
+    assert_eq!(source_volts(&reparsed), [260.0]);
+}

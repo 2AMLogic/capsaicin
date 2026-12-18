@@ -49,5 +49,36 @@ fn main() {
                 }
             },
         },
+        Parsed::Corpus(options) => {
+            let argv: Vec<String> = std::env::args_os()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            match capsaicin_profile::corpus::run(&options, &argv) {
+                Ok(outcome) => {
+                    if outcome.failures == 0 {
+                        std::process::exit(0);
+                    } else {
+                        eprintln!(
+                            "capsaicin-profile: {} of {} runs failed",
+                            outcome.failures,
+                            outcome.decks * options.runs
+                        );
+                        std::process::exit(1);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("capsaicin-profile: {error}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        Parsed::Summarize(options) => {
+            if let Err(error) =
+                capsaicin_profile::corpus::summarize(&options.dir, options.output.as_deref())
+            {
+                eprintln!("capsaicin-profile: {error}");
+                std::process::exit(2);
+            }
+        }
     }
 }

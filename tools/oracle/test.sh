@@ -200,9 +200,14 @@ cp "$ORACLE_HOME/locks/pdks-$pin_ref.lock" "$WORK/foreign/locks/"
 fail 'an install directory not built by the script is refused' oracle "$WORK/foreign" --version
 has 'the refusal names the directory' "$WORK/foreign/ngspice-$ver"
 
-# The pin is written in exactly one file of the tree. Untracked files are
-# searched too, so this holds before a commit.
-files=$(git -C "$REPO" grep --untracked -l -F "$pin_ref" -- . || true)
+# The pin is written in exactly one config file. Untracked files are
+# searched too, so this holds before a commit. Like the version search below,
+# it covers the places a second config could live (tools/ and the workflows),
+# not docs/: a measured number names the oracle it was measured with, so the
+# committed profile (docs/profile.md and the reports under docs/profile/)
+# records the pin it ran under, as the repo's rule on performance claims
+# requires. A record of a measurement is not a second config.
+files=$(git -C "$REPO" grep --untracked -l -F "$pin_ref" -- tools .github/workflows || true)
 holds 'the pin is named in exactly one file' test "$files" = "tools/oracle/ngspice.lock"
 # The version number it resolves to is written in no config under tools/ or
 # the workflows: both read it from the pin. Docs are not searched: a measured

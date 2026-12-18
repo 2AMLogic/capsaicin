@@ -320,6 +320,52 @@ gain_sources!(
     cccs
 );
 
+/// Every nonlinear instance of the circuit, in circuit order: the
+/// unknown of each of its terminals and the slot of every pair of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NonlinearInstances {
+    /// The name of each instance.
+    pub names: Vec<String>,
+    /// The unknown of every terminal of every instance, in the order the
+    /// element names them: `terminals[instance][terminal]`, [`NO_SLOT`] for
+    /// the ground.
+    pub terminals: Vec<Vec<u32>>,
+    /// The slot of `A[t_i][t_j]` of every instance, row by row over its
+    /// terminals: `slots[instance][i * terminals + j]`, [`NO_SLOT`] where
+    /// either terminal is the ground.
+    pub slots: Vec<Vec<u32>>,
+}
+
+impl NonlinearInstances {
+    /// The number of instances.
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// `true` when the circuit has no nonlinear instance.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// The index of the instance called `name`.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|candidate| candidate == name)
+    }
+
+    /// The unknowns of `instance`'s terminals, in the order the element
+    /// names them.
+    pub fn terminals(&self, instance: usize) -> &[u32] {
+        &self.terminals[instance]
+    }
+
+    /// The slot of `A[t_i][t_j]` of `instance`, for terminals `row` and
+    /// `col`, or [`NO_SLOT`] where either is the ground.
+    pub fn slot(&self, instance: usize, row: usize, col: usize) -> u32 {
+        let terminals = self.terminals(instance).len();
+        self.slots[instance][row * terminals + col]
+    }
+}
+
 /// A circuit with its unknowns numbered, its matrix pattern and its slots.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Assembly {
@@ -348,10 +394,12 @@ pub struct Assembly {
     pub ccvss: Ccvss,
     /// The current-controlled current sources.
     pub cccss: Cccss,
+    /// The nonlinear instances.
+    pub nonlinear: NonlinearInstances,
 }
 
 /// Which unknowns an element's stamp touches, resolved from its names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Geometry {
     Admittance {
         p: u32,
@@ -374,6 +422,7 @@ enum Geometry {
     Coupling {
         a: u32,
         b: u32,
+        mutual_henries: f64,
     },
     Vcvs {
         p: u32,
@@ -399,6 +448,9 @@ enum Geometry {
         m: u32,
         s: u32,
     },
+    Nonlinear {
+        terminals: Vec<u32>,
+    },
 }
 
 impl Geometry {
@@ -409,13 +461,24 @@ impl Geometry {
             Geometry::Current { .. } => Vec::new(),
             Geometry::Branch { p, m, b } => BranchSlots::entries(p, m, b).to_vec(),
             Geometry::Inductor { p, m, b } => InductorSlots::entries(p, m, b).to_vec(),
-            Geometry::Coupling { a, b } => CouplingSlots::entries(a, b).to_vec(),
+            Geometry::Coupling { a, b, .. } => CouplingSlots::entries(a, b).to_vec(),
             Geometry::Vcvs { p, m, cp, cm, b } => VcvsSlots::entries(p, m, cp, cm, b).to_vec(),
             Geometry::Vccs { p, m, cp, cm } => VccsSlots::entries(p, m, cp, cm).to_vec(),
             Geometry::Ccvs { p, m, s, b } => CcvsSlots::entries(p, m, s, b).to_vec(),
             Geometry::Cccs { p, m, s } => CccsSlots::entries(p, m, s).to_vec(),
+            Geometry::Nonlinear { ref terminals } => terminal_pairs(terminals),
         }
     }
+}
+
+/// The `(row, col)` pair of every two terminals, the same terminal
+/// included: the entries a companion model `g_ij` writes between terminal
+/// `i` and terminal `j`.
+fn terminal_pairs(terminals: &[u32]) -> Vec<(u32, u32)> {
+    terminals
+        .iter()
+        .flat_map(|row| terminals.iter().map(move |col| (*row, *col)))
+        .collect()
 }
 
 impl Assembly {
@@ -424,7 +487,7 @@ impl Assembly {
         let mut by_name: HashMap<&str, &Element> = HashMap::new();
         let mut node_index: HashMap<String, u32> = HashMap::new();
         let mut node_names: Vec<String> = Vec::new();
-        let mut branch_index: HashMap<&str, u32> = HashMap::new();
+        let mut branch_index: HashMap<String, u32> = HashMap::new();
         let mut branches: Vec<Branch> = Vec::new();
 
         for (index, element) in elements.iter().enumerate() {
@@ -441,7 +504,7 @@ impl Assembly {
             });
             if element.has_branch() {
                 let k = branches.len() as u32;
-                branch_index.insert(element.name(), k);
+                branch_index.insert(element.name().to_owned(), k);
                 branches.push(Branch {
                     name: element.name().to_owned(),
                     element: index,
@@ -492,13 +555,14 @@ impl Assembly {
                         b: own_branch(element),
                     },
                     Element::Coupling {
+                        k,
                         inductor_a,
                         inductor_b,
                         ..
                     } => {
                         let inductor = |name: &str| match by_name.get(name) {
-                            Some(Element::Inductor { .. }) => {
-                                Ok(node_count as u32 + branch_index[name])
+                            Some(Element::Inductor { henries, .. }) => {
+                                Ok((node_count as u32 + branch_index[name], *henries))
                             }
                             Some(_) => Err(BuildError::NotAnInductor {
                                 element: element.name().to_owned(),
@@ -509,12 +573,16 @@ impl Assembly {
                                 inductor: name.to_owned(),
                             }),
                         };
-                        let a = inductor(inductor_a)?;
-                        let b = inductor(inductor_b)?;
+                        let (a, l1) = inductor(inductor_a)?;
+                        let (b, l2) = inductor(inductor_b)?;
                         if a == b {
                             return Err(BuildError::SelfCoupling(element.name().to_owned()));
                         }
-                        Geometry::Coupling { a, b }
+                        Geometry::Coupling {
+                            a,
+                            b,
+                            mutual_henries: k * (l1 * l2).sqrt(),
+                        }
                     }
                     Element::Vcvs {
                         a,
@@ -552,6 +620,9 @@ impl Assembly {
                         m: node(b),
                         s: sensed_branch(element, sensing)?,
                     },
+                    Element::Nonlinear { terminals, .. } => Geometry::Nonlinear {
+                        terminals: terminals.iter().map(|name| node(name)).collect(),
+                    },
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -561,9 +632,9 @@ impl Assembly {
 
         let mut assembly = Self {
             nodes: node_names,
-            node_index: HashMap::new(),
+            node_index,
             branches,
-            branch_index: HashMap::new(),
+            branch_index,
             pattern: Arc::clone(&pattern),
             resistors: Resistors::default(),
             capacitors: Capacitors::default(),
@@ -575,20 +646,8 @@ impl Assembly {
             vccss: Vccss::default(),
             ccvss: Ccvss::default(),
             cccss: Cccss::default(),
+            nonlinear: NonlinearInstances::default(),
         };
-        assembly.node_index = assembly
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(k, name)| (name.clone(), k as u32))
-            .collect();
-        assembly.branch_index = assembly
-            .branches
-            .iter()
-            .enumerate()
-            .map(|(k, branch)| (branch.name.clone(), k as u32))
-            .collect();
-
         for (element, geometry) in elements.iter().zip(&geometries) {
             match (element, geometry) {
                 (Element::Resistor { ohms, .. }, Geometry::Admittance { p, m }) => {
@@ -630,23 +689,18 @@ impl Assembly {
                     assembly.current_sources.ac.push(*ac);
                 }
                 (
-                    Element::Coupling {
-                        k,
-                        inductor_a,
-                        inductor_b,
-                        ..
+                    Element::Coupling { .. },
+                    Geometry::Coupling {
+                        a,
+                        b,
+                        mutual_henries,
                     },
-                    Geometry::Coupling { a, b },
                 ) => {
-                    let (l1, l2) = (
-                        henries(by_name[inductor_a.as_str()]),
-                        henries(by_name[inductor_b.as_str()]),
-                    );
                     assembly
                         .couplings
                         .slots
                         .push(CouplingSlots::new(&pattern, *a, *b));
-                    assembly.couplings.mutual_henries.push(k * (l1 * l2).sqrt());
+                    assembly.couplings.mutual_henries.push(*mutual_henries);
                 }
                 (Element::Vcvs { gain, .. }, Geometry::Vcvs { p, m, cp, cm, b }) => {
                     assembly
@@ -675,6 +729,16 @@ impl Assembly {
                         .slots
                         .push(CccsSlots::new(&pattern, *p, *m, *s));
                     assembly.cccss.gain.push(*gain);
+                }
+                (Element::Nonlinear { name, .. }, Geometry::Nonlinear { terminals }) => {
+                    assembly.nonlinear.names.push(name.clone());
+                    assembly.nonlinear.slots.push(
+                        terminal_pairs(terminals)
+                            .into_iter()
+                            .map(|(row, col)| pattern.slot_or_ground(row, col))
+                            .collect(),
+                    );
+                    assembly.nonlinear.terminals.push(terminals.clone());
                 }
                 // Each element kind pairs with one geometry, by construction above.
                 _ => unreachable!("an element and its geometry disagree"),
@@ -777,14 +841,6 @@ impl Assembly {
     }
 }
 
-/// The inductance of an element, which the caller has checked is an inductor.
-fn henries(element: &Element) -> f64 {
-    match element {
-        Element::Inductor { henries, .. } => *henries,
-        _ => unreachable!("the coupling's inductors were checked to be inductors"),
-    }
-}
-
 /// Checks an element's names and values before anything is numbered.
 fn check(element: &Element) -> Result<(), BuildError> {
     let name = element.name();
@@ -835,5 +891,11 @@ fn check(element: &Element) -> Result<(), BuildError> {
         | Element::Ccvs { gain, .. }
         | Element::Cccs { gain, .. } => finite(*gain, "gain"),
         Element::Coupling { k, .. } => finite(*k, "coupling coefficient"),
+        Element::Nonlinear { terminals, .. } => {
+            if terminals.len() < 2 {
+                return Err(BuildError::NonlinearTerminals(name.to_owned()));
+            }
+            Ok(())
+        }
     }
 }

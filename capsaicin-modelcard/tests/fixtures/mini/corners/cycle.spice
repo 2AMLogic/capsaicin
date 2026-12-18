@@ -1,0 +1,2 @@
+* Broken corner: includes itself.
+.include "cycle.spice"

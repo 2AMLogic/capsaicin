@@ -11,6 +11,7 @@ use capsaicin_corpus::{
     fetch::{self, Fetched},
     listing,
     manifest::{self, Deck, Manifest, Source},
+    paths,
     run::{self, Oracle, Report, Status},
 };
 
@@ -60,33 +61,6 @@ fn usage(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn find_manifest() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("CAPSAICIN_CORPUS_MANIFEST") {
-        return Some(PathBuf::from(p));
-    }
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        let candidate = dir.join("corpus/manifest.toml");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !dir.pop() {
-            return None;
-        }
-    }
-}
-
-fn default_home() -> PathBuf {
-    if let Some(p) = std::env::var_os("CAPSAICIN_CORPUS_HOME") {
-        return PathBuf::from(p);
-    }
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("capsaicin/corpus")
-}
-
 fn next_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<String, ExitCode> {
     match args.next() {
         Some(v) => Ok(v.to_string_lossy().into_owned()),
@@ -105,8 +79,10 @@ fn parse_args() -> Result<(String, Options), ExitCode> {
         return Err(ExitCode::SUCCESS);
     }
     let mut opts = Options {
-        manifest: find_manifest().unwrap_or_else(|| PathBuf::from("corpus/manifest.toml")),
-        home: default_home(),
+        manifest: paths::find_manifest(None)
+            .unwrap_or(None)
+            .unwrap_or_else(|| PathBuf::from("corpus/manifest.toml")),
+        home: paths::corpus_home(None),
         ngspice: None,
         only: Vec::new(),
         pdk: None,
@@ -397,17 +373,6 @@ fn run_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
     }
 }
 
-fn deck_file(m: &Manifest, d: &Deck, corpus: &Path, home: &Path) -> PathBuf {
-    if d.is_vendored() {
-        return corpus.join(&d.path);
-    }
-    let root = m.pdk(&d.pdk).map(|k| k.root.as_str()).unwrap_or("");
-    match d.source.as_ref().and_then(|s| m.source(s)) {
-        Some(s) => fetch::source_dir(home, s).join(root).join(&d.path),
-        None => corpus.join(&d.path),
-    }
-}
-
 fn size_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
     if let Err(code) = check_selectors(m, opts) {
         return code;
@@ -421,12 +386,10 @@ fn size_cmd(m: &Manifest, corpus: &Path, opts: &Options) -> ExitCode {
     let mut failed = false;
     let mut updates: BTreeMap<String, Vec<(&'static str, String)>> = BTreeMap::new();
     for d in selected(m, opts) {
-        let text = match run::prepare_run_dir(&opts.home, &d.id)
-            .map_err(|e| e.to_string())
-            .and_then(|dir| {
-                run::expanded_listing(&oracle, &deck_file(m, d, corpus, &opts.home), &dir, &env)
-                    .map_err(|e| e.to_string())
-            }) {
+        let text = match run::deck_file(m, d, corpus, &opts.home).and_then(|file| {
+            run::prepare_run_dir(&opts.home, &d.id)
+                .and_then(|dir| run::expanded_listing(&oracle, &file, &dir, &env))
+        }) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("capsaicin-corpus: {}: {e}", d.id);

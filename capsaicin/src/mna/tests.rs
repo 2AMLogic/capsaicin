@@ -227,3 +227,120 @@ fn values_are_kept_next_to_the_slots_per_kind() {
     assert_eq!(assembly.node_unknown("b"), Some(1));
     assert!(assembly.pattern().nonzeros() > 0);
 }
+
+#[test]
+fn a_coupling_may_name_inductors_declared_after_it() {
+    let mut circuit = Circuit::new();
+    circuit
+        .coupling("k1", "l2", "l1", 0.5)
+        .inductor("l1", "a", "0", 1e-3)
+        .inductor("l2", "b", "0", 4e-3);
+    let assembly = circuit.assemble().unwrap();
+
+    assert_eq!(assembly.branch_unknown("l1"), Some(2));
+    assert_eq!(assembly.branch_unknown("l2"), Some(3));
+    assert_eq!(
+        assembly.couplings.slots[0],
+        stamp::CouplingSlots {
+            ab: assembly.pattern().slot(3, 2).unwrap(),
+            ba: assembly.pattern().slot(2, 3).unwrap(),
+        }
+    );
+    assert!((assembly.couplings.mutual_henries[0] - 0.5 * (4e-3 * 1e-3f64).sqrt()).abs() < 1e-18);
+}
+
+#[test]
+fn nonlinear_instances_reserve_every_terminal_pair() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 1.0)
+        .resistor("r1", "in", "a", 1e3)
+        .nonlinear("d1", ["a", "0"])
+        .nonlinear("m1", ["a", "in", "0", "0"]);
+    let assembly = circuit.assemble().unwrap();
+
+    // Nodes: 0 v(in), 1 v(a). Branches: 2 i(v1). The nonlinear instances
+    // add no unknown. Their entries: d1, between a and the ground, only
+    // A[a][a]; m1, on a, in and the ground twice, A[a][a], A[a][in],
+    // A[in][a] and A[in][in]. With the linear elements that is six entries.
+    assert_eq!(assembly.node_count(), 2);
+    assert_eq!(assembly.branch_count(), 1);
+    assert_eq!(assembly.pattern().nonzeros(), 6);
+
+    let nonlinear = &assembly.nonlinear;
+    assert_eq!(nonlinear.len(), 2);
+    assert!(!nonlinear.is_empty());
+    assert_eq!(nonlinear.names, ["d1", "m1"]);
+    assert_eq!(nonlinear.find("m1"), Some(1));
+    assert_eq!(nonlinear.find("r1"), None);
+    assert_eq!(nonlinear.terminals(0), &[1, NO_SLOT]);
+    assert_eq!(nonlinear.terminals(1), &[1, 0, NO_SLOT, NO_SLOT]);
+    assert_eq!(
+        nonlinear.slot(0, 0, 0),
+        assembly.pattern().slot(1, 1).unwrap()
+    );
+    assert_eq!(
+        (
+            nonlinear.slot(0, 0, 1),
+            nonlinear.slot(0, 1, 0),
+            nonlinear.slot(0, 1, 1)
+        ),
+        (NO_SLOT, NO_SLOT, NO_SLOT)
+    );
+    assert_eq!(
+        nonlinear.slot(1, 0, 0),
+        assembly.pattern().slot(1, 1).unwrap()
+    );
+    assert_eq!(
+        nonlinear.slot(1, 0, 1),
+        assembly.pattern().slot(1, 0).unwrap()
+    );
+    assert_eq!(
+        nonlinear.slot(1, 1, 0),
+        assembly.pattern().slot(0, 1).unwrap()
+    );
+    assert_eq!(
+        nonlinear.slot(1, 1, 1),
+        assembly.pattern().slot(0, 0).unwrap()
+    );
+    assert_eq!(nonlinear.slot(1, 2, 3), NO_SLOT);
+
+    // A nonlinear instance writes no stamp of its own: after the DC stamps,
+    // A[a][a] holds the resistor's conductance alone.
+    let mut m = assembly.matrix::<f64>();
+    assembly.stamp_dc(&mut m);
+    assert_eq!(m.get(1, 1), 1e-3);
+    assert_eq!(m.get(1, 0), -1e-3);
+}
+
+#[test]
+fn a_faulty_nonlinear_instance_reports_why() {
+    let mut one_terminal = Circuit::new();
+    one_terminal.nonlinear("d1", ["a"]);
+    assert_eq!(
+        one_terminal.assemble(),
+        Err(BuildError::NonlinearTerminals("d1".to_owned()))
+    );
+
+    let mut unnamed = Circuit::new();
+    unnamed.nonlinear("", ["a", "0"]);
+    assert_eq!(unnamed.assemble(), Err(BuildError::EmptyName));
+
+    let mut empty_node = Circuit::new();
+    empty_node.nonlinear("d1", ["a", ""]);
+    assert_eq!(
+        empty_node.assemble(),
+        Err(BuildError::EmptyNodeName {
+            element: "d1".to_owned()
+        })
+    );
+
+    let mut duplicate = Circuit::new();
+    duplicate
+        .resistor("d1", "a", "0", 1.0)
+        .nonlinear("d1", ["a", "0"]);
+    assert_eq!(
+        duplicate.assemble(),
+        Err(BuildError::DuplicateName("d1".to_owned()))
+    );
+}

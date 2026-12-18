@@ -1,0 +1,4 @@
+* A section closed under another name: ngspice 47 reads it anyway.
+.lib a
+.param vth_shift = 0.11
+.endl b

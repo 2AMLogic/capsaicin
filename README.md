@@ -6,12 +6,19 @@ circuits on open PDKs. Built for the way simulation is run now: thousands
 of corner and Monte Carlo variants of one circuit, on wide-vector CPUs with
 many cores.
 
-**Status: nothing simulates yet.** This repository holds the plan and the
-rules, and the tools made so far, among them `capsaicin-diff`, the raw-file
-reader and waveform comparator the tests against ngspice are made with,
-`capsaicin-device-oracle`, which produces the reference tables a device
-model must meet, and `capsaicin-bench`, the reference side of the sweep
-benchmark, whose protocol
+**Status: no deck is simulated yet.** The `capsaicin` library assembles a
+circuit's system and finds the DC operating point of a circuit whose
+nonlinear devices are blocks, checked against ngspice; the first
+increments of the BSIM4 DC core (`capsaicin::bsim4`) hold its
+threshold voltage and the n-channel drain current and conductances to the
+oracle on the committed decks, and refuse what they do not hold, so
+nothing reads a deck end to end. This repository
+holds the plan and the rules, and the tools made so far, among them
+`capsaicin-diff`, the raw-file reader and waveform comparator the tests
+against ngspice are made with, `capsaicin-netlist`, the netlist parser for
+the linear subset, `capsaicin-device-oracle`, which produces the reference
+tables a device model must meet, and `capsaicin-bench`, the reference side
+of the sweep benchmark, whose protocol
 [`docs/benchmarks.md`](docs/benchmarks.md#the-sweep-benchmark) sets. Every
 crate has a row in the "What exists" table of
 [`docs/architecture.md`](docs/architecture.md). The first milestones are
@@ -63,6 +70,15 @@ measured.
 6. **GPU backend** for batched solves, if milestone 1 and 4 measurements
    justify it.
 
+**Reviewed against the measured profile (2026-12-16).** The profile moves
+none of these milestones: the review in
+[`docs/roadmap-review.md`](docs/roadmap-review.md) keeps this order and
+sets what each milestone is measured against. On the oracle a small PDK
+deck's run is its library, a transient-dominated run is device evaluation,
+and below a thousand equations the matrix is a small share of either. So
+the GPU backend's case rests on the sweep benchmark that milestone 4
+measures, and not on the profile's.
+
 ## Correctness
 
 Every analysis and every device model is differentially tested against
@@ -98,6 +114,12 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
   and the stamp table every element writes.
+- [`docs/newton.md`](docs/newton.md): the Newton iteration of the DC
+  operating point, its convergence criterion, device limiting, gmin
+  stepping and source stepping, and how it is held to the oracle.
+- [`docs/netlist-subset.md`](docs/netlist-subset.md): the SPICE subset the
+  netlist parser reads, what was measured against the oracle, and where it
+  differs.
 - [`docs/benchmarks.md`](docs/benchmarks.md): the rules every published
   performance number follows, the sweep benchmark's protocol, and the
   results tables.
@@ -122,11 +144,17 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/sweeps.md`](docs/sweeps.md): the sweep job model, and what the runs
   of one sweep share.
 - [`docs/profile.md`](docs/profile.md): how the phase-timing harness splits a
-  deck's wall time, how the split was checked, and where it stops being
-  reliable.
+  deck's wall time, how the split was checked, where it stops being reliable,
+  and the measured profile of ngspice over the deck corpus by size class.
+- [`docs/roadmap-review.md`](docs/roadmap-review.md): the milestones and
+  epics read against the measured profile: the order it keeps, the measured
+  target it sets each epic, and what the single-run target asks.
 - [`docs/pdk-models.md`](docs/pdk-models.md): the device classes the open
   PDKs need, the compact model behind each, and the form each PDK ships it
   in.
+- [`docs/modelcard.md`](docs/modelcard.md): how the PDK library reader
+  resolves an instance to its bin and parameter set, and how it was
+  checked against the oracle.
 - [`docs/specs/`](docs/specs/README.md): behavioural specifications written
   under the spec route.
 

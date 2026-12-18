@@ -144,6 +144,11 @@ in any source is touched.
 | `gf180mcu_fd_pr` | `fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr` | `b6866b82` | Apache-2.0 | four model files plus `LICENSE` and `AUTHORS`, each checked by SHA-256 |
 | `ihp_open_pdk` | `IHP-GmbH/IHP-Open-PDK` | `5cccb161` | Apache-2.0 | `LICENSE` and `ihp-sg13g2/libs.tech/ngspice/` (sparse git checkout) |
 
+The table restates the `[[source]]` entries of `manifest.toml`, which is
+the single source of the pin; [`docs/bsim4.md`](../docs/bsim4.md#where-the-model-cards-are-pinned)
+says which revision a page names when it reads a PDK install instead of
+the corpus.
+
 `fetch` materializes each source under `<home>/source/<id>`, then checks it
 two ways: a git source must sit at exactly `revision` (git verifies every
 object it fetched), and the digest of the materialized tree must equal
@@ -168,7 +173,7 @@ own run directory under `home/run/<id>`. `-n` skips every `.spiceinit`, so a
 result never depends on the directory or the machine. A deck passes when the
 oracle exits 0 within `timeout_s`; a hang is killed and reported as a
 timeout. `--json FILE` writes the report (deck, status, exit code, wall time,
-raw size, oracle) for the profile harness to build on.
+raw size, oracle).
 
 ## Adding a deck
 
@@ -198,7 +203,11 @@ materialized trees carry the upstream `LICENSE` files.
 
 ## Notes for the profile
 
-Three things seen while calibrating the corpus, left for the timing harness:
+The corpus-wide profile of the oracle is in
+[`docs/profile.md`](../docs/profile.md#the-corpus-profile), measured with
+`capsaicin-profile corpus` over these decks; its raw outputs are committed
+under `docs/profile/corpus/`. Three things seen while calibrating the
+corpus, before that profile existed:
 
 - On the 1001-stage ring the default SPARSE 1.3 solver needs about 127 ms per
   timepoint and KLU 1.2 ms (ngspice 47, one thread, an 8-vCPU x86-64 worker;
@@ -209,7 +218,8 @@ Three things seen while calibrating the corpus, left for the timing harness:
 - Every sky130 deck spends about 4.7 s before its first timepoint on that
   worker (ngspice 47, one thread): the `tt` library is parsed on each run,
   whatever the analysis. `capsaicin-corpus run --pdk sky130 --only
-  sky130-inverter-vtc-dc` shows it.
+  sky130-inverter-vtc-dc` shows it, and the profile puts it at 99% of every
+  sky130 deck without a long transient.
 - An ideal current source in the tail of a self-heating (`selft=1`) SG13G2
   HBT pair fails to find the operating point; a resistor tail does not. The
   deck uses the resistor.
