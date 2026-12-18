@@ -967,7 +967,17 @@ fn operating_point_parameters_match_the_oracle() {
             })
             .collect();
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+        // The observables of one instance, in the order of the expected file.
+        let mut rows: Vec<(String, Vec<(String, f64)>)> = Vec::new();
         for (instance, parameter, want) in expected(&expected_path) {
+            match rows.last_mut() {
+                Some((last, observables)) if last == &instance => {
+                    observables.push((parameter, want));
+                }
+                _ => rows.push((instance, vec![(parameter, want)])),
+            }
+        }
+        for (instance, observables) in rows {
             // ngspice prints element names in lower case; the RF cores
             // spell their MOSFET with upper-case letters.
             let found = devices
@@ -977,51 +987,57 @@ fn operating_point_parameters_match_the_oracle() {
             let (_, params, polarity, inst, [d, g, s, b]) = found;
             let dc = Dc::new(params.clone(), *polarity, inst.temp);
             let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
-            if parameter == "vth" {
-                let got = dc
-                    .vth(inst, vds, vgs, vbs)
-                    .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
-                check(&deck_name, &instance, &parameter, got, want, 0.0, rtol);
-                continue;
-            }
-            let point = dc
-                .evaluate(inst, vds, vgs, vbs)
-                .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
-            // The oracle reports the conductances of the equivalent n-channel
-            // device in voltages relative to the operating source, which is
-            // the external drain when the device conducts in reverse, and
-            // `id` as positive into that device's drain for either polarity
-            // of the card. Convert the applied-terminal values by the chain
-            // rule and the sign of the card.
             let type_sign = match polarity {
                 Polarity::Nmos => 1.0,
                 Polarity::Pmos => -1.0,
             };
-            let (id, gm, gds, gmb) = if type_sign * vds < 0.0 {
-                (
-                    -type_sign * point.id,
-                    -point.gm,
-                    point.gds + point.gm + point.gmb,
-                    -point.gmb,
-                )
-            } else {
-                (type_sign * point.id, point.gm, point.gds, point.gmb)
-            };
-            let (got, floor) = match parameter.as_str() {
-                "vgsteff" => (point.vgsteff, 0.0),
-                "vdsat" => (point.vdsat, 0.0),
-                "vdseff" => (point.vdseff, 0.0),
-                "id" => {
-                    assert_eq!(dc.drain_current(inst, vds, vgs, vbs).unwrap(), point.id);
-                    (id, 1e-12)
+            let mut evaluated = None;
+            for (parameter, want) in observables {
+                if parameter == "vth" {
+                    let got = dc
+                        .vth(inst, vds, vgs, vbs)
+                        .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
+                    check(&deck_name, &instance, &parameter, got, want, 0.0, rtol);
+                    continue;
                 }
-                "isub" => (point.isub, 1e-12),
-                "gm" => (gm, 1e-14),
-                "gds" => (gds, 1e-14),
-                "gmbs" => (gmb, 1e-14),
-                other => panic!("{deck_name}: {other} is not compared yet"),
-            };
-            check(&deck_name, &instance, &parameter, got, want, floor, rtol);
+                // One evaluation serves the observables of the instance
+                // other than the threshold.
+                let point = evaluated.get_or_insert_with(|| {
+                    dc.evaluate(inst, vds, vgs, vbs)
+                        .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"))
+                });
+                // The oracle reports the conductances of the equivalent n-channel
+                // device in voltages relative to the operating source, which is
+                // the external drain when the device conducts in reverse, and
+                // `id` as positive into that device's drain for either polarity
+                // of the card. Convert the applied-terminal values by the chain
+                // rule and the sign of the card.
+                let (id, gm, gds, gmb) = if type_sign * vds < 0.0 {
+                    (
+                        -type_sign * point.id,
+                        -point.gm,
+                        point.gds + point.gm + point.gmb,
+                        -point.gmb,
+                    )
+                } else {
+                    (type_sign * point.id, point.gm, point.gds, point.gmb)
+                };
+                let (got, floor) = match parameter.as_str() {
+                    "vgsteff" => (point.vgsteff, 0.0),
+                    "vdsat" => (point.vdsat, 0.0),
+                    "vdseff" => (point.vdseff, 0.0),
+                    "id" => {
+                        assert_eq!(dc.drain_current(inst, vds, vgs, vbs).unwrap(), point.id);
+                        (id, 1e-12)
+                    }
+                    "isub" => (point.isub, 1e-12),
+                    "gm" => (gm, 1e-14),
+                    "gds" => (gds, 1e-14),
+                    "gmbs" => (gmb, 1e-14),
+                    other => panic!("{deck_name}: {other} is not compared yet"),
+                };
+                check(&deck_name, &instance, &parameter, got, want, floor, rtol);
+            }
         }
     }
 }
