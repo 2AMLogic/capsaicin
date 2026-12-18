@@ -579,7 +579,9 @@ parameters! {
     pub rdw: f64 = 100.0,
     /// `rsw`: source resistance per unit width for `rdsmod` 1, in ohm·metres.
     pub rsw: f64 = 100.0,
-    /// `prt`: temperature coefficient of the resistance, in ohm/°C.
+    /// `prt`: temperature coefficient of the series resistances: each one
+    /// the card gives gains `prt (T/Tnom - 1)` in its own unit, so the
+    /// coefficient is in ohm·metres (12.4.1 to 12.4.6).
     pub prt: f64 = 0.0,
     /// `wr`: exponent of the width in the source/drain resistance (5.3.1).
     pub wr: f64 = 1.0,
