@@ -3,10 +3,11 @@
 * The model-card reader (`capsaicin-modelcard`) selects the corner section and the bin and
 * evaluates the bin's expressions and geometry terms. Channel current and conductances use
 * the docs/models.md tolerance and floors.
-* `x7` takes a forward body bias of 0.35 V and `x19` a reverse drain bias of -0.35 V,
-* where the other decks give them 0.5 V and -0.5 V: at -40 C the oracle's body junction,
-* which the DC core does not model, carries 184 uA at 0.5 V and 94 uA at -0.5 V on this
-* device, and 0.21 uA and 0.11 uA at 0.35 V; the core refuses the larger biases (docs/bsim4.md, the substrate-resistance network).
+* At x7 (Vds = 4 V, Vgs = 10 V), the magnitude of the current through vb7 falls
+* from 94.02 uA at Vbs = 0.5 V to 0.1053 uA at Vbs = 0.35 V. At x19 (Vgs = 10 V,
+* Vbs = 0), the magnitude through vb19 falls from 92.91 uA at Vds = -0.5 V to
+* 0.1043 uA at Vds = -0.35 V. The body-junction guard refuses the larger biases,
+* so the deck uses Vbs = 0.35 V at x7 and Vds = -0.35 V at x19.
 * The instances `x23`, `x24` and `x26`, at 14 V and 15 V, are left out: at -40 C the
 * substrate current lifts the intrinsic body to 0.45 V at 14 V and the core refuses them
 * for the same reason. `x22` and `x25` at 12 V stay, with a lift of 0.08 V.

@@ -3,9 +3,9 @@
 * The model-card reader (`capsaicin-modelcard`) selects the corner section and the bin and
 * evaluates the bin's expressions and geometry terms. Channel current and conductances use
 * the docs/models.md tolerance and floors.
-* `x19` takes a reverse drain bias of 0.35 V where the other decks give it 0.5 V: at -40 C
-* the oracle's body junction, which the DC core does not model, carries 91 uA at 0.5 V on
-* this device and 0.10 uA at 0.35 V, and the core refuses the larger bias (docs/bsim4.md, the substrate-resistance network).
+* At x19 (Vgs = -10 V, Vbs = 0), the magnitude of the current through vb19 falls
+* from 83.86 uA at Vds = 0.5 V to 0.09632 uA at Vds = 0.35 V. The core's
+* body-junction guard refuses 0.5 V, so this deck uses 0.35 V.
 .lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt
 .temp -40
 x22 d22 g22 0 b22 sky130_fd_pr__pfet_g5v0d16v0__base w=20 l=0.66

@@ -1176,7 +1176,7 @@ impact-ionisation current of `alpha0 = -1.88e-7`, `alpha1 = 19` forward
 biases the body by 0.65 V and `@m[vth]` falls from 0.70635 V to 0.32442 V
 at 6.6 V.
 
-Eight decks share 24 instances at 27 °C covering subthreshold,
+Ten decks share their first 24 instances at 27 °C, covering subthreshold,
 moderate inversion, linear and saturation bias, reverse body bias, both
 bins (0.65 µm against 0.7 µm and above), a 10 µm length, widths of 1 and
 100 µm, `nf` of 2 and 4, and `m = 3`. `pinned_gf180mcu_nfet_06v0.sp` and
@@ -1197,8 +1197,9 @@ eval "$(cargo run -q -p capsaicin-corpus -- env)"
 cargo test -p capsaicin --test bsim4_oracle
 ```
 
-Without `CAPSAICIN_PDK_GF180MCU` the test skips the six decks by name, and
-the synthetic geometry and source-velocity decks run in either environment.
+Without `CAPSAICIN_PDK_GF180MCU` the test skips all twelve `nfet_06v0`
+decks, including the hot and cold current decks. The synthetic geometry
+and source-velocity decks run in either environment.
 CI does not skip them: the Corpus workflow (`.github/workflows/corpus.yml`)
 materializes and verifies the gf180mcu source at the commit
 `corpus/manifest.toml` pins, resolves the variable to its `models/ngspice`
@@ -1224,10 +1225,11 @@ high and the linear current 17 % low.
 | 3.3 V | 3.3 V | 7.252157293e-01 | 2.557339047 | 1.283439245 | 1.277125823 | 1.778746124e-03 (`8.9e-7`) |
 | 6.6 V | 6.6 V | 7.252154844e-01 | 5.808672573 | 2.588309740 | 2.581884131 | 5.303225500e-03 (`8.4e-7`) |
 
-Across the 48 shared operating points, the largest relative errors above the
-comparison floors are `1.43e-5` for `id`, `1.25e-5` for `gm`, `1.35e-5`
-for `gds` and `1.30e-5` for `gmbs`. The companion decks agree within
-`2e-5` on `vth`, `vgsteff`, `vdsat`, `vdseff` and `isub`.
+Across the 120 shared operating points (24 instances at each of five
+corners, 27 °C), the largest relative errors above the comparison floors
+are `1.94e-7` for `id`, `2.91e-7` for `gm`, `2.61e-7` for `gds` and
+`8.88e-6` for `gmbs`. Of the five internal quantities, `isub` has the
+largest relative error at `6.39e-7`.
 
 Two further decks repeat the 25 instances of the typical current deck at
 other temperatures: `pinned_gf180mcu_nfet_06v0_current_cold.sp` at −40 °C
@@ -1800,10 +1802,12 @@ engine change. The 48 decks hold 10,233 observables at `1e-3`. Their largest
 errors are `6.0e-5` on `nfet_01v8_lvt`, `1.0e-4` on `nfet_g5v0d10v5`,
 `1.3e-5` on `nfet_g5v0d16v0`, `6.9e-7` on `pfet_01v8_hvt`, `1.2e-5` on
 `pfet_01v8_lvt`, `4.4e-5` on `pfet_g5v0d10v5`, `1.0e-5` on `pfet_g5v0d16v0`
-and `1.18e-4` on `rf_nfet_01v8`. Every observable above `1e-5` on them is a
-`vth`, a `gmbs` or a current of the instance at a forward body bias, and the
-oracle's body junction accounts for that class ("A forward body bias at
-−40 °C" below).
+and `1.18e-4` on `rf_nfet_01v8`. All 26 relative errors above `1e-5` occur
+at forward body bias. They comprise 16 `gmbs`, four `vth`, two `id`, two
+`vgsteff` and two `gds`. The `vgsteff` and `gds` errors occur at X12 and
+X23 in the cold `rf_nfet_01v8` deck. At X12 they are `3.202e-5` and
+`3.386e-5`, respectively. See “A forward body bias at −40 °C” below for
+the effect of the oracle's body junction.
 
 Three adaptations keep the unmodelled body junction from moving the
 intrinsic body by more than the guard's `1e-4 V`:
@@ -2010,10 +2014,9 @@ cards with the smaller `njs`. It lowers the intrinsic body: on
 `@m[vbs]` at 0.4999922 V, 12.5 Ω times the current, the figure the probe
 that opened this point measured at 8.95 mA. The core refuses a body
 junction whose estimated current, times the network's resistance, would
-move the body by more than `1e-4 V`: 0.5 V is held on every sky130 card at
-27 °C and on the 1.8 V cards at −40 °C, the largest error it leaves being
-`8.9e-5`, the `gmbs` of `nfet_g5v0d10v5` at 0.5 V
-(`pinned_sky130_nfet_g5v0d10v5.sp`). Beyond it, a comparison at a forward
+move the body by more than `1e-4 V`. At 27 °C the guard admits the 0.5 V
+forward body bias in `pinned_sky130_nfet_g5v0d10v5.sp`, where the relative
+error in `gmbs` is `8.9e-5`. Beyond it, a comparison at a forward
 body bias or a reverse drain bias of more than about 0.5 V is a known gap
 until the junction current is modelled. The estimate uses the bias of the
 intrinsic body against the intrinsic source and drain, so the 5 V RF
@@ -2022,9 +2025,16 @@ instances at +0.5 V, whose source resistance lifts the intrinsic source to
 diode, and the synthetic `body_resistance` decks keep their forward body
 bias at 0.35 V for the guard's sake.
 
-At −40 °C the junction conducts ten times more, and 0.5 V is refused on
-the cards with the smaller `njs`. With the channel off, the body source of
-one device carries, at −40 °C:
+On the 1 µm × 0.5 µm `nfet_g5v0d10v5` at `tt`, with `Vds = Vgs = 0`
+and `Vbs = +0.5 V`, the current magnitude through the external body voltage
+source rises from 1.2414 µA at 27 °C to 183.918 µA at −40 °C, a factor
+of 148.
+
+The table gives this current magnitude at `tt` and −40 °C. The
+forward-body probes set `Vds = Vgs = 0` and sweep `Vbs` (positive for
+n-channel, negative for p-channel). The reversed-drain probes set
+`Vbs = Vgs = 0` and sweep `Vds` (negative for n-channel, positive for
+p-channel). Column headings give the magnitude of the swept voltage.
 
 | Card and device | 0.35 V | 0.4 V | 0.5 V |
 |---|---|---|---|
@@ -2033,17 +2043,20 @@ one device carries, at −40 °C:
 | `nfet_g5v0d16v0`, 20 µm × 0.7 µm, drain reversed | 0.11 µA | 1.1 µA | 94 µA |
 | `pfet_g5v0d16v0`, 20 µm × 0.66 µm, drain reversed | 0.10 µA | 1.0 µA | 91 µA |
 | `pfet_01v8_hvt`, 10 µm × 0.15 µm | 0.021 µA | 0.15 µA | 8.1 µA |
-| `rf_nfet_01v8_bM02`, 1.65 µm × 0.15 µm, `m = 2` | 0.028 µA | 0.19 µA | 8.0 µA |
+| `rf_nfet_01v8_bM02`, 1.65 µm × 0.15 µm, `m = 2`, no diffusion squares | 0.028 µA | 0.19 µA | 8.0 µA |
 
-The cold decks of the pinned sky130 devices take 0.35 V for those instances
-("Other pinned sky130 devices" above).
+The cold decks reduce the affected forward-body or reversed-drain bias to
+0.35 V in magnitude. Their headers give the body supply currents at the
+deck operating points. For example, X7 of `nfet_g5v0d10v5` has
+`Vds = 2.25 V` and `Vgs = 4.5 V`. There the current magnitude falls from
+94.14 µA at `Vbs = 0.5 V` to 0.1054 µA at `Vbs = 0.35 V`.
 
 **The junction of a lifted body sits at the source-side node.** When the
-substrate current lifts the intrinsic body, the body-source junction does
-not see the lift: `rbsb` and `rbps` divide it in half, as `rbdb` and `rbpd`
-do on the drain side, while the junction carries nothing. On the 20 µm ×
-0.7 µm `nfet_g5v0d16v0` device at `Vgs = 10 V`, with the oracle's
-`#body`, `#sbody` and `#dbody` against the source:
+substrate current lifts the intrinsic body, `rbsb` and `rbps` divide
+the lift in half at the source-side junction while its current is small.
+On the drain side `rbdb` and `rbpd` form the corresponding divider. The
+table shows the node voltages relative to the source on the 20 µm × 0.7 µm
+`nfet_g5v0d16v0` device at `Vgs = 10 V` and `Vbs = 0`.
 
 | Corner, temperature | `Vds` | `#body` | `#sbody` | `@m[isub]` | body source |
 |---|---|---|---|---|---|
@@ -2056,14 +2069,15 @@ do on the drain side, while the junction carries nothing. On the 20 µm ×
 | `sf`, 27 °C | 15 V | 1.5356 V | 0.7224 V | 62.319 mA | 60.517 mA |
 | `tt`, −40 °C | 14 V | 0.4535 V | 0.2268 V | 18.141 mA | 18.141 mA |
 
-So at 14 V the oracle's body source carries `@m[isub]` alone at every
-corner and temperature measured, and the junction takes over at 15 V, where
-3.0 mA and 1.8 mA leave the body source at `ff` and `sf`. The core's
-estimate takes the lift itself as the junction's forward bias, which
-refuses 14 V at `ff` and `sf` and at −40 °C as well as 15 V; the pinned
-decks stop at 12 V there. An estimate at the source-side node, which would
-hold 14 V at those corners, is an open point: the junction current itself
-is not modelled.
+At 14 V the body supply current and `@m[isub]` agree to the displayed
+precision at each corner and temperature shown. At `ff` and 27 °C the
+difference grows from 0.171 µA at 14 V to 2.97 mA out of 66.365 mA at
+15 V as the junction conducts. At `sf` the difference reaches 1.80 mA at
+15 V. The core's estimate takes the lift itself as the junction's forward
+bias. The guard therefore refuses both 14 V and 15 V at `ff`, at `sf` and
+at −40 °C. Those decks stop at 12 V. Using the source-side node for the
+estimate would admit the 14 V instances. Modelling the junction current
+remains open.
 
 **A forward body bias at −40 °C.** The largest error left on the sky130
 decks, `1.2e-4` on `gmbs` at a forward body bias of 0.5 V, is located, and
