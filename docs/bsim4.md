@@ -36,17 +36,17 @@ ngspice's `COPYING`; the manuals' dates from their title pages.
 
 ## Where the model cards are pinned
 
+[`corpus/manifest.toml`](../corpus/manifest.toml) is the single source of
+the pin. The corpus materializes both libraries at the revisions it
+records, the committed oracle references are generated from and compared
+against those trees, and the tables and counts of this page are read from
+them. A page that reads a PDK install instead of the corpus names the
+revision of that install and says so.
+
 | PDK | Upstream | Commit | Directories read |
 |---|---|---|---|
-| sky130 | `github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_pr` (Apache-2.0) | `403964dc7f9cca5ec1a8cc7b4f2a6f532b781676`, 2026-01-12 | `models/` and `cells/`, without `cells/**/tests/` |
+| sky130 | `github.com/google/skywater-pdk-libs-sky130_fd_pr` (Apache-2.0), the manifest's `sky130_fd_pr` source | `f62031a1be9aefe902d6d54cddd6f59b57627436`, 2020-11-10 | `models/` and `cells/`, without `cells/**/tests/` |
 | gf180mcu | `github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr` (Apache-2.0) | `b6866b82e2bd560a29f3576c19106ff7b8b41b10`, 2026-07-02 | `models/ngspice/` |
-
-The `sky130A` build of open_pdks `f6eeac7` installs these files. Of the
-675 `.spice` files it places under `libs.ref/sky130_fd_pr/spice`, 658 are
-byte-identical to this commit and the other 17 differ only in rewritten
-`.include` paths. The unbinned alternative library, `combined_models/`,
-declares four of the five selector groups below (373 cards; `version` 4.5
-except one `pfet_20v0` card at 4.62; no RF group) and is not tabulated here.
 
 The gf180mcu commit is checked by the SHA-256 of its four files:
 `sm141064.spice` `f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24`,
@@ -56,14 +56,71 @@ and `design.spice` `7e222f050318388f37543a64fbd0be55cc15e4b93f57501a09f7c159c4c9
 The BSIM4 cards are in the first and third of these. The `gf180mcuC` build
 ships each file twice, as `.spice` and `.ngspice`, with identical content.
 
-Both pins were first taken from the public sibling `2AMLogic/pdks` and
-re-verified against upstream for this record.
+The gf180mcu pin was first taken from the public sibling `2AMLogic/pdks`
+and re-verified against upstream for this record.
+
+### The revision of the PDK install
+
+Not every number in these pages is taken on the corpus's tree. The
+`sky130A` build of open_pdks `f6eeac7`, which `2AMLogic/pdks` installs and
+the device-oracle job reads at the commit `tools/oracle/ngspice.lock`
+names, carries a later revision of the same library:
+`403964dc7f9cca5ec1a8cc7b4f2a6f532b781676` (2026-01-12) of
+`github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_pr`, 64 commits
+after the pin. It is the revision of the install, not a second pin:
+[`modelcard.md`](modelcard.md), [`models.md`](models.md) and
+[`monte-carlo.md`](monte-carlo.md) read the installed library, so they
+name that revision for that reason. Of the 675 `.spice` files the build
+places under `libs.ref/sky130_fd_pr/spice`, 658 are byte-identical to it
+and the other 17 differ only in rewritten `.include` paths. The unbinned
+alternative library, `combined_models/`, which the corpus does not fetch,
+declares four of the five selector groups below there (373 cards;
+`version` 4.5 except one `pfet_20v0` card at 4.62; no RF group) and is not
+tabulated here.
+
+### What the two revisions change (ngspice-47, 2026-12-18)
+
+Over `models/` and `cells/*/*.spice`, as the corpus materializes them, the
+install's revision differs from the pin in 216 of the 913 files both
+carry, lacks 5 that the pin has and adds 44 (a 45th added path, the
+`models/spinit` symlink, is not a file and is not counted). In the twelve
+devices the pinned decks hold, the difference is comments, the mismatch term of each
+card (`<parameter>_slope_spectre*(...)` becomes
+`MC_MM_SWITCH*AGAUSS(0,1.0,1)*(...)`) and the parameter lists of the
+wrappers; the cards are otherwise line for line the same. The pinned
+oracle prints the same values at both: `update_expected.sh` regenerates
+the 85 `pinned_sky130_*.expected` files byte for byte, 18,027 values,
+from either tree. The pin lacks `special_nfet_01v8` and
+`special_pfet_01v8_hvt`, which the install's revision adds, and two bins
+of `nfet_01v8` that come with them; no pinned instance falls in them, and
+the five selector groups are the same. The manifest's
+[one-line fixup](../corpus/README.md#the-sky130-fixup) has no target at
+the install's revision, where the line it corrects is gone, so that
+revision would not replace the pin without a change to the manifest. To
+compare the two:
+
+```sh
+git clone https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_pr
+# the install's revision against the pin
+git -C skywater-pdk-libs-sky130_fd_pr diff --stat \
+  f62031a1be9aefe902d6d54cddd6f59b57627436 403964dc7f9cca5ec1a8cc7b4f2a6f532b781676 -- models ':(glob)cells/*/*.spice'
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
+eval "$(cargo run -q -p capsaicin-corpus -- env)"
+(cd capsaicin/tests/bsim4_decks && ./update_expected.sh)
+git status --short capsaicin/tests/bsim4_decks
+```
+
+The last command lists no modified `pinned_sky130_*.expected` file: each
+reproduces from the manifest's tree. To do the same at the install's
+revision, check it out with the same two directories and set
+`CAPSAICIN_PDK_SKY130` to that checkout instead; the sky130 references
+reproduce there too.
 
 ## Which BSIM4 version each PDK declares
 
 | PDK | Model cards | `version` | Cards | Manual | What ngspice-47 runs |
 |---|---|---|---|---|---|
-| sky130 | every MOSFET card but one | 4.5 | 6108 | BSIM4.5.0 manual | the BSIM4.5.0 code |
+| sky130 | every MOSFET card but one | 4.5 | 6084 | BSIM4.5.0 manual | the BSIM4.5.0 code |
 | sky130 | `pfet_20v0`, one card in `sky130_fd_pr__pfet_20v0__subcircuit.pm3.spice` | 4.62 | 1 | BSIM4.6.2 manual | the BSIM4.6.5 code |
 | gf180mcu | `nfet_03v3`, `pfet_03v3`, `nfet_06v0` | 4.5 | 194 | BSIM4.5.0 manual | the BSIM4.5.0 code |
 | gf180mcu | `nfet_06v0_nvt`, `pfet_06v0`, `nfet_10v0_asym_core`, `pfet_10v0_asym_core` | 4.6 | 6 | BSIM4.6.0 manual, then the BSIM4.6.4 manual with the BSIM4.6.5 release note for what the oracle does | the BSIM4.6.5 code |
@@ -114,22 +171,21 @@ manual's default, which is what the oracle prints for an omitted selector
 `Files` counts the files a group appears in; a binned device writes one card
 per bin.
 
-To reproduce the tables:
+To reproduce the tables from the trees the manifest pins:
 
 ```sh
-git clone https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_pr
-git -C skywater-pdk-libs-sky130_fd_pr checkout 403964dc7f9cca5ec1a8cc7b4f2a6f532b781676
-git clone https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr
-git -C globalfoundries-pdk-libs-gf180mcu_fd_pr checkout b6866b82e2bd560a29f3576c19106ff7b8b41b10
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
+eval "$(cargo run -q -p capsaicin-corpus -- env)"
 python3 scripts/bsim4_selectors.py \
-  --pdk sky130=skywater-pdk-libs-sky130_fd_pr/models,skywater-pdk-libs-sky130_fd_pr/cells \
-  --pdk gf180mcu=globalfoundries-pdk-libs-gf180mcu_fd_pr/models/ngspice
+  --pdk "sky130=$CAPSAICIN_PDK_SKY130/models,$CAPSAICIN_PDK_SKY130/cells" \
+  --pdk "gf180mcu=$CAPSAICIN_PDK_GF180MCU"
 ```
 
 With `--check docs/bsim4.md` the script compares its output with the tables
 below instead of printing them. `cargo test` does the same when
-`CAPSAICIN_BSIM4_SKY130_ROOT` and `CAPSAICIN_BSIM4_GF180MCU_ROOT` point at
-those checkouts.
+`CAPSAICIN_BSIM4_SKY130_ROOT` and `CAPSAICIN_BSIM4_GF180MCU_ROOT` name
+the same directories, or, unset, when `CAPSAICIN_PDK_SKY130` and
+`CAPSAICIN_PDK_GF180MCU` are the exports above.
 
 <!-- bsim4-selectors:start -->
 ### Declared `version` values and selector values
@@ -138,12 +194,12 @@ those checkouts.
 
 | PDK | `version` | Cards | Devices |
 |---|---|---|---|
-| sky130 | 4.5 | 6108 | 31 |
+| sky130 | 4.5 | 6084 | 29 |
 | sky130 | 4.62 | 1 | 1 |
 
 | Id | PDK | `version` | `binunit` | `paramchk` | `mobmod` | `mtrlmod` | `rdsmod` | `igcmod` | `igbmod` | `cvchargemod` | `capmod` | `rgatemod` | `rbodymod` | `trnqsmod` | `acnqsmod` | `fnoimod` | `tnoimod` | `diomod` | `tempmod` | `permod` | `geomod` | `rgeomod` | `wpemod` | Cards | Devices | Files |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| sky130-1 | sky130 | 4.5 | 2 | – | 0 | – | 0 | 0 | 0 | – | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1 | 0 | – | – | 6039 | 20 | 87 |
+| sky130-1 | sky130 | 4.5 | 2 | – | 0 | – | 0 | 0 | 0 | – | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1 | 0 | – | – | 6015 | 18 | 71 |
 | sky130-2 | sky130 | 4.5 | 2 | – | 0 | – | 1 | 0 | 0 | – | 2 | 3 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1 | 0 | – | – | 62 | 9 | 4 |
 | sky130-3 | sky130 | 4.5 | 2 | – | 0 | – | 1 | 0 | 0 | – | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1 | 0 | – | – | 5 | 1 | 1 |
 | sky130-4 | sky130 | 4.5 | 2 | – | 0 | – | 1 | 0 | 0 | – | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 | – | 1 | 0 | – | – | 2 | 1 | 1 |
@@ -155,7 +211,7 @@ those checkouts.
 | sky130 | sky130_fd_pr__esd_nfet_01v8__model | nmos | sky130-1 | 3 | 1 |
 | sky130 | sky130_fd_pr__esd_nfet_05v0_nvt__model | nmos | sky130-1 | 3 | 1 |
 | sky130 | sky130_fd_pr__esd_nfet_g5v0d10v5__model | nmos | sky130-1 | 11 | 1 |
-| sky130 | sky130_fd_pr__nfet_01v8__model | nmos | sky130-1 | 1325 | 9 |
+| sky130 | sky130_fd_pr__nfet_01v8__model | nmos | sky130-1 | 1323 | 8 |
 | sky130 | sky130_fd_pr__nfet_01v8_lvt__model | nmos | sky130-1 | 655 | 8 |
 | sky130 | sky130_fd_pr__nfet_03v3_nvt__model | nmos | sky130-1 | 9 | 1 |
 | sky130 | sky130_fd_pr__nfet_05v0_nvt__model | nmos | sky130-1 | 11 | 1 |
@@ -170,7 +226,6 @@ those checkouts.
 | sky130 | sky130_fd_pr__rf_nfet_g5v0d10v5_bM02__model | nmos | sky130-2 | 2 | 1 |
 | sky130 | sky130_fd_pr__rf_nfet_g5v0d10v5_bM04__model | nmos | sky130-2 | 3 | 1 |
 | sky130 | sky130_fd_pr__rf_nfet_g5v0d10v5_bM10__model | nmos | sky130-2 | 3 | 1 |
-| sky130 | sky130_fd_pr__special_nfet_01v8__model | nmos | sky130-1 | 14 | 7 |
 | sky130 | sky130_fd_pr__special_nfet_pass_lvt__model | nmos | sky130-1 | 1 | 1 |
 | sky130 | sky130_fd_pr__esd_pfet_g5v0d10v5__model | pmos | sky130-1 | 8 | 1 |
 | sky130 | sky130_fd_pr__pfet_01v8__model | pmos | sky130-1 | 822 | 8 |
@@ -182,7 +237,6 @@ those checkouts.
 | sky130 | sky130_fd_pr__pfet_g5v0d16v0__model_base | pmos | sky130-4 | 2 | 1 |
 | sky130 | sky130_fd_pr__rf_pfet_01v8_bM02__model | pmos | sky130-2 | 9 | 1 |
 | sky130 | sky130_fd_pr__rf_pfet_01v8_bM04__model | pmos | sky130-2 | 9 | 1 |
-| sky130 | sky130_fd_pr__special_pfet_01v8_hvt__model | pmos | sky130-1 | 8 | 8 |
 
 Unlisted `*mod` parameters on these cards: none.
 
@@ -258,11 +312,16 @@ alone; the two probes are in the oracle notes.
 
 | Feature | Chapter | sky130 | gf180mcu |
 |---|---|---|---|
-| Stress effect from the shallow-trench isolation | 13 | On. `ku0`, `kvsat`, `kvth0`, `saref` and `sbref` are nonzero on 6025 of 6109 cards, and the instance distances `sa` and `sb` change the drain current (probe). | Off. `ku0`, `kvth0` and `kvsat` are written as 0 on the four devices that write them, and `sa` and `sb` leave the drain current unchanged (probe). |
+| Stress effect from the shallow-trench isolation | 13 | On. At least one of `ku0`, `kvsat`, `kvth0`, `saref` and `sbref` is nonzero on 6001 of 6085 cards, and the instance distances `sa` and `sb` change the drain current (probe). | Off. `ku0`, `kvth0` and `kvsat` are written as 0 on the four devices that write them, and `sa` and `sb` leave the drain current unchanged (probe). |
 | Well-proximity effect | 14 | Off. No card writes `wpemod` or any of `kvth0we`, `k2we`, `ku0we`, and the oracle applies the effect only at `wpemod = 1` (probe). | Off, the same. |
-| Gate-induced drain leakage | 6 | `agidl` is nonzero on 3680 cards (cards). | `agidl` is nonzero on 197 of 200 cards (cards). |
+| Gate-induced drain leakage | 6 | `agidl` is nonzero on 3674 cards (cards). | `agidl` is nonzero on 197 of 200 cards (cards). |
 | Trap-assisted tunnelling in the source and drain diodes | 10 | `jtssws` is nonzero on the 2 `pfet_g5v0d16v0` cards (cards). | `jtss` and `jtssws` are nonzero on the 96 `pfet_03v3` cards (cards). |
-| Pocket (halo) implant | 2 | `lpe0` or `lpeb` is nonzero on 2734 cards (cards). | `lpe0` is nonzero on all 200 cards (cards). |
+| Pocket (halo) implant | 2 | `lpe0` is nonzero on 2718 cards (cards). | `lpe0` is nonzero on all 200 cards (cards). |
+
+The three sky130 counts are over the 6085 cards the pin carries at `level`
+14 or 54: a card counts for the stress row when any of the five is a
+nonzero number, and for `agidl` and `lpe0` when its value is written as
+other than `0.0`, a corner expression included.
 
 Which instance parameters the two libraries' subcircuits pass through (`nf`,
 `ad`, `as`, `pd`, `ps`, `nrd`, `nrs`, `sa`, `sb`, `sd`, `delvto`, `dtemp`
@@ -1191,7 +1250,7 @@ uses the wrapper defaults (10 µm × 0.7 µm) and gives 13.3914 nA in ngspice
 at `Vds = 0.1 V`, `Vgs = 0.5 V` and `Vbs = 0`. To regenerate and compare:
 
 ```sh
-cargo run -q -p capsaicin-corpus -- fetch --source gf180mcu_fd_pr
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
 eval "$(cargo run -q -p capsaicin-corpus -- env)"
 (cd capsaicin/tests/bsim4_decks && ./update_expected.sh)
 cargo test -p capsaicin --test bsim4_oracle
@@ -1482,7 +1541,7 @@ tku0 = 0`, `wlodku0 = 1`, `stk2 = steta0 = 0`. The card also has a
 negative `dvt0w` (−3.58), which the deck holds. To regenerate and compare:
 
 ```sh
-cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
 eval "$(cargo run -q -p capsaicin-corpus -- env)"
 (cd capsaicin/tests/bsim4_decks && ./update_expected.sh)
 cargo test -p capsaicin --test bsim4_oracle
@@ -1591,7 +1650,7 @@ for `vdsat` and `3.3e-6` for `vth`, against the tolerance of `1e-3`. At
 To regenerate and compare:
 
 ```sh
-cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
 eval "$(cargo run -q -p capsaicin-corpus -- env)"
 (cd capsaicin/tests/bsim4_decks && ./update_expected.sh)
 cargo test -p capsaicin --test bsim4_oracle
@@ -2288,7 +2347,7 @@ quit
 
 The sky130 cards carry the stress coefficients of chapter 13 and their
 subcircuits pass `sa`, `sb` and `sd` to the device, defaulting them to 0.
-With the `sky130A` build of the pinned commit and a `.spiceinit` of
+With the `sky130A` build of the PDK install and a `.spiceinit` of
 `set ngbehavior=hsa` and `set ng_nomodcheck`:
 
 ```spice
