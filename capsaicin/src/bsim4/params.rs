@@ -212,14 +212,6 @@ macro_rules! parameters {
                 if name.eq_ignore_ascii_case("toxp") {
                     self.toxp_given = true;
                 }
-                // The external resistances of `rdsmod = 1` are plain fields.
-                match name.to_ascii_lowercase().as_str() {
-                    "rsw" => self.rsw = value,
-                    "rdw" => self.rdw = value,
-                    "rswmin" => self.rswmin = value,
-                    "rdwmin" => self.rdwmin = value,
-                    _ => {}
-                }
                 match name.to_ascii_lowercase().as_str() {
                     "vtl" => self.vtl_given = true,
                     "wlc" => self.wlc_given = true,
@@ -243,7 +235,6 @@ macro_rules! parameters {
                 }
                 let value = Self::at_card_boundary(&lower, value);
                 match lower.as_str() {
-                    "rsw" | "rdw" | "rswmin" | "rdwmin" => true,
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
                 }
@@ -955,6 +946,11 @@ mod tests {
         assert!(!p.set("at_", 1.0) && !p.set("lambda_", 1.0));
         assert_eq!((p.at_, p.lambda_, p.lint), (1.0, 2.0, 1e-8));
         assert_eq!((p.toxe, p.vth0), (4e-9, 0.3));
+        // The external resistances of `rdsmod = 1` are set like any other
+        // parameter, to the value the card gives.
+        assert!(p.set("RSW", 150.0) && p.set("Rdw", 250.0));
+        assert!(p.set("rswMIN", 5.0) && p.set("RdwMin", 7.5));
+        assert_eq!((p.rsw, p.rdw, p.rswmin, p.rdwmin), (150.0, 250.0, 5.0, 7.5));
     }
 
     #[test]
