@@ -213,9 +213,11 @@ fn a_gf180mcu_style_instance_resolves_through_its_wrapper() {
 
     // The DSS wrapper holds resistors and a nested subcircuit beside the
     // MOSFET; they are listed, not resolved.
-    let dss = resolve(&tt, &Instance::subckt("dev_p_dss").w(1e-6).l(5e-7));
+    let instance = Instance::subckt("dev_p_dss").w(1e-6).l(5e-7);
+    let dss = resolve(&tt, &instance);
     assert_eq!(dss.wrapper, ["x:xr1", "x:xr2"]);
     assert_eq!(dss.ngspice_name("x1"), "m.x1.m0");
+    assert_eq!(tt.resolve_each(&instance).unwrap(), [dss]);
 
     let ff = load_m("ff");
     let fet = resolve(&ff, &Instance::subckt("dev_p").w(1e-6).l(5e-7));
@@ -550,6 +552,35 @@ fn first_mosfet_lookup_stops_before_a_later_bin_error() {
     assert_eq!(first.mos, "mfirst");
     let error = tt.resolve_each(&nested).unwrap_err();
     assert!(error.message().contains("no bin"), "{error}");
+}
+
+fn check_nested_lookup_error(parent: &str, child: &str, expected: &str) {
+    let tt = load("series");
+    let instance = Instance::subckt(parent);
+    assert_eq!(tt.resolve(&instance).unwrap().mos, "mfirst");
+    let direct = tt.resolve_each(&Instance::subckt(child)).unwrap_err();
+    assert_eq!(direct.message(), expected);
+    let nested = tt.resolve_each(&instance).unwrap_err();
+    assert_eq!(nested.message(), expected);
+    assert_eq!(nested.location(), direct.location());
+}
+
+#[test]
+fn resolve_each_reports_a_nested_missing_model() {
+    check_nested_lookup_error(
+        "dev_n_missing_model_pair",
+        "missing_model_child",
+        "`absent` is not a model family in this library",
+    );
+}
+
+#[test]
+fn resolve_each_reports_a_nested_missing_subcircuit() {
+    check_nested_lookup_error(
+        "dev_n_missing_subckt_pair",
+        "missing_subckt_child",
+        "call `xinner` names subcircuit `absent_subckt`, which is not defined",
+    );
 }
 
 #[test]

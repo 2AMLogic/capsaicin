@@ -474,6 +474,25 @@ impl<'a> Walk<'a> {
         Ok(found)
     }
 
+    /// A passive branch needs no parameter evaluation. An M line or an
+    /// unknown call target needs the normal walk, which can report the
+    /// failing element at its source location.
+    fn is_mos_free(&self, id: ScopeId, depth: usize) -> bool {
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        let scope = self.lib.scope(id);
+        scope.elements.iter().all(|element| match element.kind() {
+            'm' => false,
+            'x' => element
+                .target
+                .as_deref()
+                .and_then(|target| self.lib.find_subckt(id, target))
+                .is_some_and(|child| self.is_mos_free(child, depth + 1)),
+            _ => true,
+        })
+    }
+
     /// Follows one subcircuit call: the MOSFETs the callee holds, each with
     /// its terminals followed on to the ports of this scope; empty when the
     /// callee holds none.
@@ -505,7 +524,12 @@ impl<'a> Walk<'a> {
             ))
             .at(element.location.clone()));
         }
-        if self.lib.mos_below(callee, &mut Vec::new()).is_none() {
+        let skip = if self.first_only {
+            self.lib.mos_below(callee, &mut Vec::new()).is_none()
+        } else {
+            self.is_mos_free(callee, self.path.len())
+        };
+        if skip {
             self.wrapper.push(format!("x:{}", element.name).into());
             return Ok(Vec::new());
         }

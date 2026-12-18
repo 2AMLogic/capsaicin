@@ -117,3 +117,24 @@ xfirst d g s b dev_n_marked
 xsecond d g s b dev_n l = 0.15
 xthird d g s b dev_n_marked
 .ends dev_n_marked_pair
+
+* A valid first MOSFET followed by a child with a broken reference.
+.subckt dev_n_missing_model_pair d g s b
+mfirst d g s b local l = 0.15 w = 1
+.model local nmos level = 54
+xsecond d g s b missing_model_child
+.ends dev_n_missing_model_pair
+
+.subckt missing_model_child d g s b
+mbad d g s b absent l = 0.15 w = 1
+.ends missing_model_child
+
+.subckt dev_n_missing_subckt_pair d g s b
+mfirst d g s b local l = 0.15 w = 1
+.model local nmos level = 54
+xsecond d g s b missing_subckt_child
+.ends dev_n_missing_subckt_pair
+
+.subckt missing_subckt_child d g s b
+xinner d g s b absent_subckt
+.ends missing_subckt_child

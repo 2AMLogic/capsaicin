@@ -421,6 +421,8 @@ impl Library {
     /// cell that puts two wrappers back to back gives two, each with its
     /// terminals followed to the cell's ports ([`ResolvedInstance::series`]).
     /// [`Library::resolve`](Self::resolve) returns the first of them.
+    /// An undefined MOSFET model family or subcircuit in any branch makes
+    /// `resolve_each` return an error at the offending element.
     pub fn resolve_each(&self, instance: &Instance) -> Result<Vec<ResolvedInstance>, Error> {
         resolve::resolve_each(self, instance)
     }
