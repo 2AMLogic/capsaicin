@@ -20,7 +20,7 @@
 //! Central differences handle ordinary slopes, and the chain rule resolves
 //! weak body slopes that would lose precision in the current subtraction.
 
-use super::params::{Instance, Params, Polarity, Release};
+use super::params::{given, Instance, Params, Polarity, Release};
 use super::tangent::Tangent;
 
 /// Elementary charge, in coulomb (SI 2019).
@@ -874,22 +874,24 @@ impl Dc {
         Ok(resistance * (current(b + step)? - current(b - step)?) / (2.0 * step))
     }
 
-    /// The displacement of the intrinsic body, in volts and before the
-    /// loop gain of [`Dc::body_loop_gain`] amplifies it, that the current
-    /// of the body junctions would leave across the substrate-resistance
-    /// network. The oracle puts each junction at a node of its own between
-    /// the external bulk node and the intrinsic body: `rbsb` and `rbps` on
-    /// the source side and `rbdb` and `rbpd` on the drain side, so a
+    /// The lower and upper bounds on the displacement of the intrinsic
+    /// body from the junction currents, in volts before amplification by
+    /// [`Dc::body_loop_gain`]. The oracle puts each junction at a node of
+    /// its own between the external bulk and intrinsic body: `rbsb` and
+    /// `rbps` on the source side and `rbdb` and `rbpd` on the drain side. A
     /// junction is forward-biased by its node against its intrinsic
     /// terminal, and not by the intrinsic body (`docs/bsim4.md`, the
     /// substrate-resistance network). `vds` is the intrinsic drain and
     /// `vbs` the intrinsic body, both against the intrinsic source;
-    /// `vbulk` is the external bulk node against it. The current is that of
-    /// the oracle's zero-area diode, at the bias the node takes before its
-    /// own current pulls it toward the terminal, and the network is taken
-    /// as linear in it. A bias beyond the exponential's range is not
-    /// estimated.
-    fn junction_displacement(&self, vds: f64, vbs: f64, vbulk: f64) -> f64 {
+    /// `vbulk` is the external bulk node against it. Estimate the current at
+    /// the bias before the junction pulls its node toward the terminal.
+    fn junction_displacement_bounds(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vbs: f64,
+        vbulk: f64,
+    ) -> [f64; 2] {
         let p = &self.params;
         let g = |r: f64| self.network_conductance(r);
         // To the external bulk node, and to the intrinsic body, on a side.
@@ -905,30 +907,124 @@ impl Dc {
             let parallel = other.0 * other.1 / total(other);
             side.1 / (total(side) * (direct + side.1 + parallel) - side.1 * side.1)
         };
-        let vt = self.vt();
+        let source_current = self.body_junction_current(
+            inst,
+            node(source),
+            [inst.as_, inst.ps],
+            [p.jss, p.jsws, p.jswgs],
+            p.njs,
+            p.xtis,
+        );
+        let drain_current = self.body_junction_current(
+            inst,
+            node(drain) - vds,
+            [inst.ad, inst.pd],
+            p.drain_current_densities(),
+            p.drain_emission_coefficient(),
+            p.drain_temperature_exponent(),
+        );
+        let source_drop = response(source, drain) * source_current;
+        let drain_drop = response(drain, source) * drain_current;
+        if !source_drop.is_finite() || !drain_drop.is_finite() {
+            return [f64::NEG_INFINITY, f64::INFINITY];
+        }
+        // Each junction can pull its node toward its terminal by a different
+        // amount. Opposing estimates at the unloaded nodes may not cancel
+        // once the junctions conduct, so bound the two directions separately.
         [
-            (node(source), 0.0, p.njs, response(source, drain)),
-            (node(drain), vds, p.njd, response(drain, source)),
+            source_drop.min(0.0) + drain_drop.min(0.0),
+            source_drop.max(0.0) + drain_drop.max(0.0),
         ]
-        .into_iter()
-        .map(|(side, terminal, emission, response)| {
-            let forward = side - terminal;
-            if forward <= 0.0 || emission <= 0.0 {
-                return 0.0;
-            }
-            let exponent = forward / (emission * vt);
-            // Beyond the range of the exponential the current is not
-            // estimated.
-            if exponent > 40.0 {
-                return f64::INFINITY;
-            }
-            response * ZERO_AREA_JUNCTION_CURRENT * exponent.exp()
-        })
-        .sum()
     }
 
-    /// Refuse a forward diode whose estimated drop leaves the range of the
-    /// displacement estimate, or whose smaller drop appreciably changes a
+    /// Bound the junction current omitted from the body-network solve,
+    /// signed positive for forward bias and negative for reverse leakage. The
+    /// bottom, isolation-sidewall and gate-sidewall saturation currents
+    /// share the junction emission coefficient (BSIM4.5 manual, chapters
+    /// 10–12). Zero effective area and perimeter can select the oracle's
+    /// fixed saturation current in the 4.5 path.
+    fn body_junction_current(
+        &self,
+        inst: &Instance,
+        forward: f64,
+        [area, perimeter]: [f64; 2],
+        [bottom, sidewall, gate_edge]: [f64; 3],
+        emission: f64,
+        xti: f64,
+    ) -> f64 {
+        let p = &self.params;
+        let perimeter = given(perimeter);
+        if area < 0.0 || perimeter.is_some_and(|length| length < 0.0) {
+            return f64::INFINITY;
+        }
+        if forward == 0.0 {
+            return 0.0;
+        }
+        if perimeter.is_none() && sidewall > 0.0 {
+            // The layout supplies the isolation perimeter. Without its length
+            // a nonzero sidewall density cannot bound the current.
+            return f64::INFINITY;
+        }
+        let fixed = match p.release {
+            Release::Bsim45 => ZERO_AREA_JUNCTION_CURRENT,
+            Release::Bsim46 => 0.0,
+        };
+        let vt = self.vt();
+        let Ok((_, _, width)) = self.dimensions(inst) else {
+            return f64::INFINITY;
+        };
+        let gate_width = width * inst.nf.max(1.0);
+        let isolation = perimeter.map(|length| {
+            if p.permod == 1 {
+                (length - gate_width).max(0.0)
+            } else {
+                length
+            }
+        });
+        let saturation = if area == 0.0 && isolation == Some(0.0) {
+            // Zero effective geometry selects the release-specific current,
+            // even when the model supplies a gate-edge density.
+            fixed
+        } else {
+            let nominal = area * bottom.max(0.0)
+                + isolation.unwrap_or(0.0) * sidewall.max(0.0)
+                + gate_width * gate_edge.max(0.0);
+            let tnom = p.tnom + KELVIN;
+            let vtnom = THERMAL_VOLTAGE_PER_KELVIN * tnom;
+            let log_scale = (silicon_bandgap(tnom) / vtnom - silicon_bandgap(self.temp_k) / vt
+                + xti * (self.temp_k / tnom).ln())
+                / emission;
+            let scaled = nominal * log_scale.exp();
+            if !scaled.is_finite() {
+                return f64::INFINITY;
+            }
+            if area == 0.0 && isolation.is_none() {
+                // The layout may select either the fixed or the gate-edge current.
+                fixed.max(scaled)
+            } else {
+                scaled
+            }
+        };
+        if saturation == 0.0 {
+            return 0.0;
+        }
+        if emission <= 0.0 {
+            return f64::INFINITY;
+        }
+        let exponent = forward / (emission * vt);
+        if exponent > 40.0 {
+            return f64::INFINITY;
+        }
+        if forward < 0.0 {
+            // A reverse-biased junction leaks up to its saturation current
+            // toward the terminal, which moves the node the other way.
+            return -saturation * (1.0 - exponent.exp());
+        }
+        saturation * exponent.exp()
+    }
+
+    /// Refuse junction currents whose bounded displacement leaves the range
+    /// of the estimate, or whose smaller displacement appreciably changes a
     /// reported observable. Compare in the operating-source frame so that
     /// the small intrinsic gds is judged in reverse operation too.
     fn check_body_junctions(
@@ -939,11 +1035,11 @@ impl Dc {
         vbs: f64,
         vbulk: f64,
     ) -> Result<(), Unsupported> {
-        if !self.has_body_network() || self.params.release != Release::Bsim45 {
+        if !self.has_body_network() {
             return Ok(());
         }
-        let drop = self.junction_displacement(vds, vbs, vbulk);
-        if drop == 0.0 {
+        let drops = self.junction_displacement_bounds(inst, vds, vbs, vbulk);
+        if drops == [0.0; 2] {
             return Ok(());
         }
         let reason = Unsupported(
@@ -954,17 +1050,18 @@ impl Dc {
         if !gain.is_finite() || gain >= 1.0 {
             return Err(reason);
         }
-        let displacement = drop / (1.0 - gain);
-        if !(0.0..=JUNCTION_DISPLACEMENT).contains(&displacement) {
+        let displacements = drops.map(|drop| drop / (1.0 - gain));
+        let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
+        if displacements.iter().any(|drop| !range.contains(drop)) {
             return Err(reason);
         }
 
         let (d, g, b) = forward_biases(vds, vgs, vbs);
-        if b - displacement == b {
+        let shifted = displacements.map(|drop| b - drop);
+        if shifted == [b; 2] {
             return Ok(());
         }
         let nominal = self.biased(inst, d, g, b)?;
-        let lowered = self.biased(inst, d, g, b - displacement)?;
         // Allow half the docs/models.md tolerance for this omitted current.
         // Use the displaced point as the reference, with the oracle floors.
         let close = |a: f64, b: f64, floor: f64| {
@@ -973,26 +1070,32 @@ impl Dc {
                 && ((a.abs() <= floor && b.abs() <= floor)
                     || (a - b).abs() <= 5e-4 * b.abs().max(floor))
         };
-        for (a, b, floor) in [
-            (nominal.vth, lowered.vth, 0.0),
-            (nominal.vgsteff, lowered.vgsteff, 0.0),
-            (nominal.vdsat, lowered.vdsat, 0.0),
-            (nominal.vdseff, lowered.vdseff, 0.0),
-            (nominal.id, lowered.id, 1e-12),
-            (nominal.isub, lowered.isub, 1e-12),
-            (nominal.gm, lowered.gm, 1e-14),
-            (nominal.gds, lowered.gds, 1e-14),
-            (nominal.gmb, lowered.gmb, 1e-14),
-        ] {
-            if !close(a, b, floor) {
-                return Err(reason);
-            }
-        }
         // In reverse operation the applied-terminal drain conductance also
         // includes the response to moving the operating source.
         let reverse_gds = |op: &OperatingPoint| op.gds + op.gm + op.gmb;
-        if vds < 0.0 && !close(reverse_gds(&nominal), reverse_gds(&lowered), 1e-14) {
-            return Err(reason);
+        for body in shifted {
+            if body == b {
+                continue;
+            }
+            let displaced = self.biased(inst, d, g, body)?;
+            for (a, b, floor) in [
+                (nominal.vth, displaced.vth, 0.0),
+                (nominal.vgsteff, displaced.vgsteff, 0.0),
+                (nominal.vdsat, displaced.vdsat, 0.0),
+                (nominal.vdseff, displaced.vdseff, 0.0),
+                (nominal.id, displaced.id, 1e-12),
+                (nominal.isub, displaced.isub, 1e-12),
+                (nominal.gm, displaced.gm, 1e-14),
+                (nominal.gds, displaced.gds, 1e-14),
+                (nominal.gmb, displaced.gmb, 1e-14),
+            ] {
+                if !close(a, b, floor) {
+                    return Err(reason);
+                }
+            }
+            if vds < 0.0 && !close(reverse_gds(&nominal), reverse_gds(&displaced), 1e-14) {
+                return Err(reason);
+            }
         }
         Ok(())
     }
@@ -1047,8 +1150,10 @@ impl Dc {
         let drain_diffusion = Self::diffusion_resistance(p.rsh, inst.nrd);
         // Junction current also crosses the resistor at its terminal. An
         // explicit area or perimeter can make that drop appreciable.
-        if ((external || source_diffusion > 0.0) && (inst.as_ != 0.0 || inst.ps != 0.0))
-            || ((external || drain_diffusion > 0.0) && (inst.ad != 0.0 || inst.pd != 0.0))
+        if ((external || source_diffusion > 0.0)
+            && (inst.as_ != 0.0 || given(inst.ps).unwrap_or(0.0) != 0.0))
+            || ((external || drain_diffusion > 0.0)
+                && (inst.ad != 0.0 || given(inst.pd).unwrap_or(0.0) != 0.0))
         {
             return Err(Unsupported(
                 "junction area or perimeter behind a terminal resistance",
@@ -1056,7 +1161,7 @@ impl Dc {
         }
         // The gate-edge sidewall current flows with no explicit geometry.
         if ((external || source_diffusion > 0.0) && p.jswgs != 0.0)
-            || ((external || drain_diffusion > 0.0) && p.jswgd != 0.0)
+            || ((external || drain_diffusion > 0.0) && p.drain_current_densities()[2] != 0.0)
         {
             return Err(Unsupported(
                 "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance",
@@ -2151,10 +2256,15 @@ fn cosh_bounded<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
     }
 }
 
+/// Silicon bandgap in eV at `t` kelvin (12.7.4).
+fn silicon_bandgap(t: f64) -> f64 {
+    1.16 - 7.02e-4 * t.powi(2) / (t + 1108.0)
+}
+
 /// The intrinsic carrier concentration of silicon at `t` kelvin, in m⁻³
 /// (12.7.3, 12.7.4).
 fn intrinsic(t: f64, vt: f64) -> f64 {
-    let eg = 1.16 - 7.02e-4 * t.powi(2) / (t + 1108.0);
+    let eg = silicon_bandgap(t);
     1.45e16 * (t / 300.15).powf(1.5) * (21.5565981 - eg / (2.0 * vt)).exp()
 }
 
@@ -4658,7 +4768,8 @@ mod tests {
             let dc = network(extra);
             let body = dc.body_node(&inst, 0.1, 0.0, 0.5).unwrap();
             let gain = dc.body_loop_gain(&inst, 0.1, 0.0, body).unwrap();
-            let estimated = dc.junction_displacement(0.1, body, 0.5) / (1.0 - gain);
+            let [_, drop] = dc.junction_displacement_bounds(&inst, 0.1, body, 0.5);
+            let estimated = drop / (1.0 - gain);
             let oracle = 0.5 - oracle_body;
             assert!(
                 (estimated / oracle - 1.0).abs() < 0.005 && estimated > oracle,
@@ -4676,7 +4787,7 @@ mod tests {
         ] {
             let body = dc.body_node(&inst, 10.0, 5.0, 0.0).unwrap();
             let gain = dc.body_loop_gain(&inst, 10.0, 5.0, body).unwrap();
-            let unamplified = dc.junction_displacement(10.0, body, 0.0);
+            let [_, unamplified] = dc.junction_displacement_bounds(&inst, 10.0, body, 0.0);
             let estimated = unamplified / (1.0 - gain);
             let oracle = without_junction - with_junction;
             assert!(
@@ -4688,12 +4799,123 @@ mod tests {
         // estimate is an eighth low.
         let body = forty.body_node(&inst, 10.0, 5.0, 0.0).unwrap();
         let gain = forty.body_loop_gain(&inst, 10.0, 5.0, body).unwrap();
-        let unamplified = forty.junction_displacement(10.0, body, 0.0);
+        let [_, unamplified] = forty.junction_displacement_bounds(&inst, 10.0, body, 0.0);
         let oracle = 8.179069745981972e-1 - 8.179061408240956e-1;
         assert!(
             (unamplified / oracle - 1.0).abs() > 0.1 && (0.1..0.15).contains(&gain),
             "gain {gain:e}: without it {unamplified:e}, the oracle's {oracle:e}"
         );
+    }
+
+    #[test]
+    fn the_body_current_estimate_uses_geometry_on_the_forward_terminal() {
+        let mut dc = network(&[("jss", 0.1), ("jsws", 1e-7), ("permod", 0.0)]);
+        for release in [Release::Bsim45, Release::Bsim46] {
+            dc.params.release = release;
+            let zero = Instance {
+                pd: 0.0,
+                ps: 0.0,
+                ..wide(1e-6)
+            };
+            let [_, baseline] = dc.junction_displacement_bounds(&zero, 0.5, 0.5, 0.5);
+            for (field, value, source_side) in [
+                ("as", 1e-11, true),
+                ("ps", 1e-5, true),
+                ("ad", 1e-11, false),
+                ("pd", 1e-5, false),
+            ] {
+                let mut inst = zero.clone();
+                assert!(inst.set(field, value));
+                let [_, source] = dc.junction_displacement_bounds(&inst, 0.5, 0.5, 0.5);
+                let [_, drain] = dc.junction_displacement_bounds(&inst, -0.5, 0.0, 0.0);
+                let (forward, other) = if source_side {
+                    (source, drain)
+                } else {
+                    (drain, source)
+                };
+                assert!(forward > 90.0 * baseline, "{release:?} {field}");
+                assert_eq!(other, baseline);
+            }
+        }
+    }
+
+    /// Set rbodymod=0 on the m3 probe in refused/junction_drain_area.sp
+    /// to measure @m3[ibd] at the applied 0.5 V junction bias.
+    #[test]
+    fn the_drain_area_current_tracks_the_oracle_over_temperature() {
+        let inst = wide(1e-6);
+        let mut dc = network(&[]);
+        for (temp, oracle) in [
+            (-40.0, 3.014594556285146e-9),
+            (27.0, 1.441442023804651e-6),
+            (125.0, 3.653583875850231e-4),
+        ] {
+            dc.temp_k = temp + KELVIN;
+            let current =
+                dc.body_junction_current(&inst, 0.5, [1e-11, 0.0], [0.1, 0.0, 0.0], 1.3632, 3.0);
+            // The oracle includes the -1 of the diode equation and gmin.
+            assert!(
+                (current / oracle - 1.0).abs() < 2e-4,
+                "{temp} °C: {current:e}"
+            );
+        }
+    }
+
+    /// A card that leaves `njd` unwritten gives its drain junction the
+    /// emission coefficient of its source junction: in the oracle's 4.5.0
+    /// path a zero-area junction carries `1e-14 · exp(V / (njs · Vt))` on
+    /// either terminal, and a written `njd` replaces it on the drain alone
+    /// (`docs/bsim4.md`, the substrate-resistance network). The guard took
+    /// the manual's default of 1 for an unwritten `njd`, and judged a
+    /// forward-biased drain junction on the sky130 cards too strong by
+    /// `exp(V (1 - 1/njs) / Vt)`: 4 times at `njs = 1.0773` and 172 times
+    /// at `njs = 1.3632`, at 0.5 V. It refused the reverse call of a pair
+    /// at a forward body bias that the forward call passes. The currents
+    /// are the oracle's `@m[ibd]` at 0.5 V and 27 °C.
+    #[test]
+    fn an_unwritten_njd_takes_the_emission_coefficient_of_the_source_junction() {
+        let inst = wide(1e-6);
+        let resistances = [
+            ("rbpb", 500.0),
+            ("rbps", 500.0),
+            ("rbpd", 500.0),
+            ("rbsb", 1.0e5),
+            ("rbdb", 1.0e5),
+        ];
+        let mut unwritten = network(&resistances);
+        unwritten.params.set("njs", 1.3632);
+        // The source junction forward by 0.5 V, then the drain junction:
+        // on equal resistances the two nodes respond alike.
+        let [_, source] = unwritten.junction_displacement_bounds(&inst, 0.5, 0.5, 0.5);
+        let [_, drain] = unwritten.junction_displacement_bounds(&inst, -0.5, 0.0, 0.0);
+        assert!(source > 0.0);
+        assert_eq!(drain, source, "the drain junction follows `njs`");
+        let mut written = network(&resistances);
+        written.params.set("njs", 1.3632);
+        written.params.set("njd", 1.0);
+        let [_, stronger] = written.junction_displacement_bounds(&inst, -0.5, 0.0, 0.0);
+        let oracle = 2.486981793e-06 / 1.441491524e-08;
+        assert!(
+            ((stronger / source) / oracle - 1.0).abs() < 1.0e-4,
+            "a written `njd`: {stronger:e} against {source:e}, the oracle's ratio {oracle}"
+        );
+        // The channel is off: the gate sits a volt below the drain terminal,
+        // which conducts in reverse and is the operating source.
+        assert!(unwritten.evaluate(&inst, -0.5, -1.5, 0.0).is_ok());
+        let reason = Unsupported(
+            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+        );
+        // At the m2 bias, ngspice-47 gives 0.2085355516 V with njd = 0.9.
+        // The zero-area estimate using njs would accept 0.2070636281 V.
+        for emission in [0.9, 1.0] {
+            let mut field = unwritten.clone();
+            field.params.njd = emission;
+            let mut card = unwritten.clone();
+            card.params.set("njd", emission);
+            for dc in [field, card] {
+                assert_eq!(dc.evaluate(&inst, -0.5, -1.5, 0.0), Err(reason.clone()));
+            }
+        }
     }
 
     /// The oracle's junction of a lifted body sits at the node between the

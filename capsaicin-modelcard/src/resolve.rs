@@ -35,15 +35,31 @@
 //!   all but exact; when either comes from an expression, the last card in
 //!   definition order wins, as in the default mode. A family defined at the
 //!   top level, as gf180mcu's are, always follows the default rule.
+//!
+//! # Multipliers of nested calls
+//!
+//! An `m` on a call whose subcircuit does not declare it is the call's
+//! multiplier. It is the `m` of each MOSFET written in that subcircuit,
+//! combined with the line's own by [`combine`]. A nested call carries it
+//! on only under one condition, measured on ngspice-47 in
+//! `tests/multiplier_oracle.rs`: the nested call's own line has an `m`,
+//! or some call below the instance gives its subcircuit a multiplier, an
+//! `m` of its own on a call to that subcircuit. Otherwise the nested call
+//! takes none of it. ngspice then passes the multiplier in as a parameter
+//! named `m`, which the subcircuit's expressions read and which goes no
+//! further, and a subcircuit that declares no parameter refuses it:
+//! `Mismatch: 0 formal but 1 actual params`. ngspice lets a call anywhere
+//! in the deck give a subcircuit a multiplier; the reader is given one
+//! instance, so it looks below that instance alone.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::ast::{Element, Param, ParamValue};
 use crate::error::{Error, Location};
 use crate::expr::{self, Expr, Scope as ExprScope, Value};
-use crate::library::{Family, Library, Resolved, ScopeId, SharedCard};
+use crate::library::{Family, Library, Resolved, ScopeData, ScopeId, SharedCard};
 
 /// How far outside its stated bounds a bin still matches in ngspice's
 /// default mode, in metres.
@@ -289,6 +305,7 @@ fn resolve_instances(
         .flatten();
     let mut found = match (subckt, family) {
         (Some(id), _) => {
+            let takers = multiplier_takers(lib, id);
             let mut walk = Walk {
                 lib,
                 first_only,
@@ -296,6 +313,8 @@ fn resolve_instances(
                 calls: Vec::new(),
                 wrapper: Vec::new(),
                 multiplier: None,
+                dropped: None,
+                takers: &takers,
             };
             let found = walk.subckt(id, &passed)?;
             if found.is_empty() {
@@ -376,10 +395,16 @@ struct Walk<'a> {
     path: Vec<Box<str>>,
     calls: Vec<Box<str>>,
     wrapper: Vec<Box<str>>,
-    /// The implicit multiplier inherited from enclosing calls, combined
-    /// according to [`combine`]. A subcircuit that declares `m` binds
-    /// this value as its parameter.
+    /// The multiplier the call into the current subcircuit carries, the
+    /// ones above it combined according to [`combine`]. A subcircuit
+    /// that declares `m` binds this value as its parameter.
     multiplier: Option<Resolved>,
+    /// The multiplier of the call above that the call into the current
+    /// subcircuit does not take. ngspice passes it in as a parameter `m`.
+    dropped: Option<Resolved>,
+    /// The subcircuits that a call below the instance gives a multiplier
+    /// ([`multiplier_takers`]).
+    takers: &'a HashSet<ScopeId>,
 }
 
 impl<'a> Walk<'a> {
@@ -395,7 +420,7 @@ impl<'a> Walk<'a> {
                 scope.name
             )));
         }
-        let declares_m = scope.params.iter().any(|p| &*p.name == "m");
+        let declares_m = declares(scope, "m");
         let (call_m, passed) = split_multiplier(passed, declares_m);
         let outer = self.multiplier;
         if let Some(m) = call_m {
@@ -403,11 +428,18 @@ impl<'a> Walk<'a> {
                 Some(outer) => combine(lib.bin_rule(), outer, m),
                 None => m,
             });
+        } else if let Some(m) = outer.filter(|_| !declares_m && !self.takers.contains(&id)) {
+            // A call without `m` takes the multiplier above it only into a
+            // subcircuit that some call gives a multiplier. Into any other,
+            // ngspice passes the multiplier in as a parameter `m`.
+            self.multiplier = None;
+            self.dropped = Some(m);
         }
         let wrapper_len = self.wrapper.len();
         let found = self.subckt_body(id, &passed);
         self.wrapper.truncate(wrapper_len);
         self.multiplier = outer;
+        self.dropped = None;
         found
     }
 
@@ -455,6 +487,37 @@ impl<'a> Walk<'a> {
                 .bound
                 .borrow_mut()
                 .insert(param.name.clone(), value);
+        }
+        // The multiplier a call without `m` does not take is a parameter
+        // `m` in the subcircuit it lands in.
+        if let Some(m) = self.dropped.take() {
+            bindings.bound.borrow_mut().insert("m".into(), m);
+        }
+        // A call without `m` cannot pass this subcircuit's multiplier on
+        // to one that declares no parameter: ngspice refuses the deck,
+        // wherever in the subcircuit the call is written.
+        if let Some((m, _)) = self.multiplier {
+            for element in scope
+                .elements
+                .iter()
+                .filter(|e| e.kind() == 'x' && !carries(e, "m"))
+            {
+                let Some(callee) = element
+                    .target
+                    .as_deref()
+                    .and_then(|target| lib.find_subckt(id, target))
+                else {
+                    continue;
+                };
+                let callee_scope = lib.scope(callee);
+                if !self.takers.contains(&callee) && callee_scope.params.is_empty() {
+                    return Err(Error::new(format!(
+                        "call `{}` would pass m = {m} into `{}` as a parameter, since no call gives `{}` a multiplier, but it declares none: Mismatch: 0 formal but 1 actual params",
+                        element.name, callee_scope.name, callee_scope.name
+                    ))
+                    .at(element.location.clone()));
+                }
+            }
         }
         self.path.push(scope.name.clone());
         let mut found = Vec::new();
@@ -917,8 +980,9 @@ fn mos(
 
 /// Takes `m` out of a call's parameters when the subcircuit does not
 /// declare it: ngspice reads it as the call's multiplier, not as a
-/// parameter, and applies it to every device inside. `None` when the call
-/// carries no such `m`, and then `passed` is borrowed as it is.
+/// parameter, and it reaches the MOSFETs written in the subcircuit and
+/// the nested calls that take one ([`Walk::subckt`]). `None` when the
+/// call carries no such `m`, and then `passed` is borrowed as it is.
 fn split_multiplier(passed: &[Passed], declares_m: bool) -> (Option<Resolved>, Cow<'_, [Passed]>) {
     let Some(index) = (!declares_m)
         .then(|| passed.iter().position(|p| &*p.name == "m"))
@@ -929,6 +993,52 @@ fn split_multiplier(passed: &[Passed], declares_m: bool) -> (Option<Resolved>, C
     let mut rest = passed.to_vec();
     let m = rest.remove(index).value;
     (Some(m), Cow::Owned(rest))
+}
+
+/// Whether a subcircuit declares a parameter of that name, on its
+/// `.subckt` line or in a `.param` of its body.
+fn declares(scope: &ScopeData, name: &str) -> bool {
+    scope.params.iter().any(|p| &*p.name == name)
+}
+
+/// Whether an element line carries a parameter of that name.
+fn carries(element: &Element, name: &str) -> bool {
+    element.params.iter().any(|p| &*p.name == name)
+}
+
+/// The subcircuits that a call below `top` gives a multiplier: a call
+/// carrying an `m` its subcircuit does not declare. ngspice-47 lets a
+/// call without an `m` take the multiplier of the call above it only
+/// into these (`tests/multiplier_oracle.rs`). A call anywhere in the
+/// deck gives one, whichever subcircuit it is written in and whatever
+/// instance expands it; the reader is given one instance, so it looks at
+/// the subcircuits below `top`, and a definition that nothing below
+/// `top` calls does not count.
+fn multiplier_takers(lib: &Library, top: ScopeId) -> HashSet<ScopeId> {
+    let mut takers = HashSet::new();
+    let mut seen = HashSet::from([top]);
+    let mut queue = vec![top];
+    while let Some(id) = queue.pop() {
+        for element in &lib.scope(id).elements {
+            if element.kind() != 'x' {
+                continue;
+            }
+            let Some(callee) = element
+                .target
+                .as_deref()
+                .and_then(|target| lib.find_subckt(id, target))
+            else {
+                continue;
+            };
+            if carries(element, "m") && !declares(lib.scope(callee), "m") {
+                takers.insert(callee);
+            }
+            if seen.insert(callee) {
+                queue.push(callee);
+            }
+        }
+    }
+    takers
 }
 
 fn first_card<'a>(lib: &'a Library, scope: ScopeId, family: &Family) -> &'a SharedCard {

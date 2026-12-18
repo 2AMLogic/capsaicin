@@ -211,12 +211,21 @@ oracle built, these tests print why and pass.
   Two sky130 RF wrappers (`rf_nfet_g5v0d10v5_bm02w5p00`, `..._bm04w5p00`)
   have a default size outside the one card in their scope, which ngspice
   refuses too, so they are probed at their bin's centre `l`.
-- **Nested multipliers** (`tests/multiplier_oracle.rs`): a deck with no
-  PDK in it, `tests/fixtures/stacked.sp`, run as committed under the
-  pinned oracle in the default mode and under `hsa`, and once more with
-  `m = 7` on its MOSFET line: the reader's `instance_params["m"]` against
-  the value `print` reports, at the same tolerance. It needs the oracle
-  and no PDK; without the oracle it prints why and passes.
+- **Nested multipliers** (`tests/multiplier_oracle.rs`): decks with no
+  PDK in them, under `tests/fixtures/`, run as committed under the
+  pinned oracle in the default mode and under `hsa`: the reader's
+  `instance_params["m"]` against the value `print` reports, at the same
+  tolerance, for every MOSFET below the instance. `stacked.sp` is the
+  deck of #147, where the nested call carries an `m`, run once more with
+  `m = 7` on its MOSFET line. The others are the shapes of a nested call
+  without an `m`, listed under *A nested call without `m`* in
+  [Notes for what comes next](#notes-for-what-comes-next):
+  `pair.sp`, `sibling.sp`, `deep.sp`, `taker.sp`, `uncalled.sp`,
+  `declared.sp`, `parameter.sp`, and `parameterless.sp`, which ngspice
+  refuses, with `given.sp` as the same shape that it takes.
+  `elsewhere.sp` records what the reader cannot see, a call
+  with `m` in another instance of the deck. They need the oracle and no
+  PDK; without the oracle they print why and pass.
 - **Expressions** (`tests/expr_probes.rs`, without the PDKs): the
   expression probe decks of `capsaicin-netlist`, each read as a library
   and every parameter compared with the value ngspice printed for the
@@ -306,9 +315,9 @@ a comparison.
   what the epic implements.
 - **`m` on a subcircuit call.** When the subcircuit declares `m`, it is
   a parameter and the wrapper passes it on. When it does not, as with
-  sky130's `nfet_01v8`, ngspice reads it as the call's multiplier and
-  passes it to the elements inside. How that multiplier combines with
-  a nested call's or MOSFET's own `m` depends on the mode
+  sky130's `nfet_01v8`, ngspice reads it as the call's multiplier: it is
+  the `m` of each MOSFET written in that subcircuit. How that multiplier
+  combines with a nested call's or MOSFET's own `m` depends on the mode
   (`tests/multiplier_oracle.rs`, ngspice-47). In the default mode the
   outermost explicit multiplier takes precedence, including `m=1`.
   Under `set ngbehavior=hsa` the factors multiply. For example,
@@ -318,6 +327,32 @@ a comparison.
   as `w='m*1u'` use that value. `instance_params["m"]` holds the final
   nominal MOSFET multiplier. A draw contributes to `statistical` when
   it changes a resolved value.
+- **A nested call without `m`** (#154). The outer call's `m` reaches a
+  nested MOSFET only when the nested call's own line carries an `m`, and
+  the result then also reaches its siblings, the other calls below the
+  instance that go to the same subcircuit: a call without `m` takes the
+  multiplier of the call above it when some call below the instance
+  gives its subcircuit a multiplier, an `m` of its own on a call to that
+  subcircuit, wherever below the instance that call is written. A
+  sibling that calls another subcircuit takes nothing. Measured on
+  ngspice-47 in both modes (`tests/multiplier_oracle.rs`):
+  `xtop ... pair m=4` over two calls to `dev_n` that carry no `m`
+  resolves both MOSFETs to 1; with `m=2` on one of the calls, to 4 and 4
+  in the default mode and to 8 and 4 under HSPICE compatibility. A
+  definition that no call below the instance reaches does not count. A
+  call that takes none of the multiplier lets nothing through below it
+  either: ngspice passes the multiplier in as a parameter `m`, which the
+  subcircuit's expressions read, and a subcircuit that declares no
+  parameter at all refuses it, `Mismatch: 0 formal but 1 actual params`,
+  wherever in the wrapper the call is written and whether or not that
+  subcircuit holds a MOSFET. The reader returns that error. The same
+  subcircuit takes the multiplier when another call gives it one
+  (`given.sp`: 3 and 3 in the default mode, 3 and 6 under HSPICE
+  compatibility). One thing is
+  beyond the reader, which is given a library and one instance: ngspice
+  lets a call with `m` anywhere in the deck count, including one in
+  another instance of the deck, so `elsewhere.sp` resolves to 4 under
+  ngspice and to 1 here.
 - **Wrappers with more than a MOSFET.** The gf180mcu DSS devices add
   source and drain resistors and a nested resistor subcircuit; sky130's
   20 V devices add a drift resistor and diodes. The reader resolves the

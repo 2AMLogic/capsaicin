@@ -361,18 +361,21 @@ fn wrappers_are_followed_and_reported() {
         "dev_n_wide declares m: it is its own parameter"
     );
 
-    // dev_n_pair declares no m: m on its line multiplies the devices inside.
+    // dev_n_pair declares no m: m on its line is a multiplier, but its
+    // calls carry no `m` and no call gives dev_n one, so none of it
+    // reaches the MOSFETs below. ngspice-47 reports 1 on this shape in
+    // both modes (`tests/multiplier_oracle.rs`, `tests/fixtures/pair.sp`).
     let pair = resolve(&tt, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
     assert_eq!(pair.calls, ["xa"], "the first MOSFET reached");
-    assert_eq!(pair.instance_param("m"), Some(4.0));
+    assert_eq!(pair.instance_param("m"), Some(1.0));
     assert_eq!(pair.ngspice_name("x1"), "m.x1.xa.mdev_n");
 
-    // Under HSPICE compatibility the same: one multiplier has nothing to meet.
+    // Under HSPICE compatibility the same: the call takes none of it.
     let hsa = tt.with_bin_rule(BinRule::Hspice);
     let fet = resolve(&hsa, &Instance::subckt("dev_n_wide").w(0.2).l(0.15).m(5.0));
     assert_eq!(fet.instance_param("m"), Some(1.0));
     let pair = resolve(&hsa, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
-    assert_eq!(pair.instance_param("m"), Some(4.0));
+    assert_eq!(pair.instance_param("m"), Some(1.0));
 }
 
 /// The port a terminal is wired to, the resistors on the way from it and
