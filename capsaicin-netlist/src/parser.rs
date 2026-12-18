@@ -588,10 +588,8 @@ impl Parser {
             ".param" => {
                 let mut assignments = Vec::new();
                 while !cur.at_end() {
-                    let pname = self.expect_word(cur, "a parameter name")?;
-                    self.expect(cur, &TokenKind::Equal, "'=' after the parameter name")?;
-                    let value = self.value(cur)?;
-                    assignments.push((pname.kind_word(), value));
+                    let (name, value, _) = self.key_value(cur)?;
+                    assignments.push((name, value));
                 }
                 if assignments.is_empty() {
                     return Err(self.err(
@@ -1215,7 +1213,9 @@ impl Parser {
         let key = self.expect_word(cur, "a 'name=value' parameter")?;
         self.expect(cur, &TokenKind::Equal, "'=' after the parameter name")?;
         let value = self.value(cur)?;
-        Ok((key.kind_word(), value, key.span))
+        let file = self.deck.sources.file(key.span.file);
+        // Parameter names follow the same ASCII case folding as references.
+        Ok((key.written_text(file).to_ascii_lowercase(), value, key.span))
     }
 
     fn expect(&mut self, cur: &mut Cursor, kind: &TokenKind, what: &str) -> Result<Token> {
@@ -1252,13 +1252,13 @@ impl Parser {
     fn value(&mut self, cur: &mut Cursor) -> Result<Expr> {
         let tok = cur.bump();
         let file = self.deck.sources.file(tok.span.file);
-        // Unicode lowercasing can turn unit text (K) into a scale
-        // factor (k). Give both scanners the original spelling.
+        // The original spelling distinguishes K and k in both numeric
+        // suffixes and parameter names.
         match &tok.kind {
             TokenKind::Expr(_) => {
                 expr::parse(tok.written_text(file), file, tok.span.start as usize + 1)
             }
-            TokenKind::Word(w) => {
+            TokenKind::Word(_) => {
                 let written = tok.written_text(file);
                 let (negate, body) = match written.as_bytes().first() {
                     Some(b'-') => (true, &written[1..]),
@@ -1297,8 +1297,8 @@ impl Parser {
                         tok.span,
                         format!("'{written}' looks like a number but is not a valid one"),
                     )),
-                    None if is_identifier(w) => Ok(Expr {
-                        kind: ExprKind::Ident(w.clone()),
+                    None if expr::is_identifier(written) => Ok(Expr {
+                        kind: ExprKind::Ident(written.to_ascii_lowercase()),
                         span: tok.span,
                     }),
                     None => Err(self.err(
@@ -1315,16 +1315,6 @@ impl Parser {
             )),
         }
     }
-}
-
-/// A parameter name: a letter or underscore, then letters, digits and
-/// underscores, as in the expression grammar.
-fn is_identifier(word: &str) -> bool {
-    let mut chars = word.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 struct Cursor {

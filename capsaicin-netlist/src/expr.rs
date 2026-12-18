@@ -510,8 +510,9 @@ const BUILTINS: &[Builtin] = &[
     // ngspice's `log` is the natural logarithm, as `ln`.
     Builtin("log", 1, Eval::Fixed(|x, _, _| x.ln())),
     Builtin("log10", 1, Eval::Fixed(|x, _, _| x.log10())),
-    Builtin("max", 2, Eval::Fixed(|x, y, _| x.max(y))),
-    Builtin("min", 2, Eval::Fixed(|x, y, _| x.min(y))),
+    // ngspice-47 keeps the first argument when either one is NaN.
+    Builtin("max", 2, Eval::Fixed(|x, y, _| if y > x { y } else { x })),
+    Builtin("min", 2, Eval::Fixed(|x, y, _| if y < x { y } else { x })),
     Builtin("pow", 2, Eval::Fixed(|x, y, _| x.powf(y))),
     // ngspice's `pwr` raises the magnitude: |x|^y.
     Builtin("pwr", 2, Eval::Fixed(|x, y, _| x.abs().powf(y))),
@@ -710,6 +711,19 @@ impl STok {
     }
 }
 
+fn is_ident_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_' || (!c.is_ascii() && !c.is_whitespace())
+}
+
+fn is_ident_continue(c: char) -> bool {
+    is_ident_start(c) || c.is_ascii_digit()
+}
+
+pub(crate) fn is_identifier(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(is_ident_start) && chars.all(is_ident_continue)
+}
+
 fn lex_expression(
     text: &str,
     file: FileId,
@@ -744,18 +758,9 @@ fn lex_expression(
                     });
                 }
             }
-        } else if c.is_ascii_alphabetic() || c == '_' {
-            let mut end = i + 1;
-            while end < n {
-                let ch = text[end..].chars().next().unwrap_or('\0');
-                if ch.is_ascii_alphanumeric() || ch == '_' {
-                    end += 1;
-                } else {
-                    break;
-                }
-            }
-            i = end;
-            ETok::Ident(text[start..end].to_ascii_lowercase())
+        } else if is_ident_start(c) {
+            i += rest.find(|ch| !is_ident_continue(ch)).unwrap_or(rest.len());
+            ETok::Ident(text[start..i].to_ascii_lowercase())
         } else {
             i += 1;
             let mut two = |op: BinaryOp| {
@@ -1310,8 +1315,6 @@ mod tests {
             assert_eq!(parse_number(bad), None, "{bad}");
             assert_eq!(parse_error(bad).kind, ErrorKind::TrailingTokens, "{bad}");
         }
-        // Alone, the micro sign is no identifier.
-        assert_eq!(parse_error("µ").kind, ErrorKind::UnexpectedChar);
     }
 
     #[test]

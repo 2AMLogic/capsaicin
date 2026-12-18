@@ -68,10 +68,12 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 * A line starting with `+` continues the previous statement. Blank lines
   and comment-only lines between a statement and its continuation are
   transparent.
-* Names are case-insensitive. The parser reads numbers, expressions and
+* ASCII letters in names are case-insensitive. In parameter declarations
+  and references, the readers preserve the spelling of characters outside
+  ASCII. For example, `K` and `k` name separate parameters in
+  `tests/probes/kelvin_sign.sp`. The parser reads numbers, expressions and
   file names in `.include`, `.inc` and `.lib file section` cards as
-  written. The expression parser lowercases identifiers. The title keeps
-  its case.
+  written. The title keeps its case.
 * Commas are whitespace. `{...}` is one token holding an expression;
   the braces may nest.
 * Numbers: `[digits][.digits][e[+-]digits][letters]`. The letters are a
@@ -139,8 +141,10 @@ answers it inconsistently.
 Functions ngspice defines: `abs acos acosh asin asinh atan atanh ceil cos
 cosh exp floor int ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan
 tanh ternary_fcn`. `log` is the natural logarithm, `int` truncates toward
-zero, `pwr(x, y)` is `|x|^y`, `max` and `min` take exactly two arguments,
-and `ternary_fcn(c, a, b)` is `a` when `c` is not zero and `b` otherwise.
+zero, `pwr(x, y)` is `|x|^y`, and `ternary_fcn(c, a, b)` is `a` when
+`c` is not zero and `b` otherwise. `max` and `min` take two arguments
+and keep the first when either is NaN, as measured on ngspice-47
+in `tests/probes/minmax_nan.sp`.
 Extensions, which ngspice's `.param` evaluator does not define (it answers
 `Undefined parameter`, measured in the default mode and under
 `ngbehavior=hsa`): `atan2(y, x)`, `hypot(x, y)`, `inv(x)`, `pwrs(x, y)`,
