@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-17T18:14:31Z (snapshot; compare against live labels)_
+_Generated: 2026-12-18T02:58:44Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -58,6 +58,7 @@ Issues currently being built (`loom:building`).
 - **#140**: The notice scan rejects the licence header that docs/specs/README.md requires, so no spec-route spec can merge
 - **#171**: capsaicin-modelcard resolves a relative library reference only against the carrying file
 - **#199**: Reuse the corpus SHA-256 file reader in the profiler and benchmark
+- **#220**: docs: reconcile the two recorded sky130 pins (docs/bsim4.md against corpus/manifest.toml)
 
 ## PRs Awaiting Review
 
@@ -87,12 +88,12 @@ Issues carrying `loom:curated`.
 - **#127**: Spec: Xyce DC operating-point continuation (gmin, source and pseudo-transient stepping, arc length) *(curated)* *(held)*
 - **#140**: The notice scan rejects the licence header that docs/specs/README.md requires, so no spec-route spec can merge *(curated)*
 - **#171**: capsaicin-modelcard resolves a relative library reference only against the carrying file *(curated)*
+- **#220**: docs: reconcile the two recorded sky130 pins (docs/bsim4.md against corpus/manifest.toml) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#207**: Reuse the netlist number parser in the BSIM4 oracle harness *(hermit)* *(held)*
 - **#208**: Replace BSIM4 deck name inventories with fixture pair checks *(hermit)* *(held)*
-- **#210**: Reuse the node and branch lookup maps built during MNA assembly *(hermit)*
 
 ## Epics
 
@@ -100,7 +101,7 @@ Issues carrying `loom:curated`.
 - **#12**: Epic: Linear core — parser, MNA, sparse LU with a batched interface, DC/AC/transient
 - **#16**: Epic: BSIM4, batched — sky130 and gf180mcu devices matching ngspice
 - **#20**: Epic: Sweep engine and batched solve — corners and Monte Carlo as one job
-- **#24**: Epic: Compiled Verilog-A models — SG13G2 and ASAP7 device support
+- **#24**: Epic: Compiled Verilog-A models — SG13G2 and ASAP7 device support *(held)*
 
 ## Backlog Balance
 
@@ -110,11 +111,11 @@ Issues carrying `loom:curated`.
 | Very important | 0 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 9 |
+| In Progress (`loom:building`) | 10 |
 | Held, no other bucket | 8 |
 | PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 6 |
-| Curated | 6 |
-| Architect / Hermit proposals | 3 |
+| Curated | 7 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->

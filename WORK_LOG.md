@@ -10,8 +10,18 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-18
+
+- **PR #219**: feat(bsim4): scale the series resistances by prt away from tnom
+- **PR #218**: test(bsim4): hold pinned devices at five corners, three temperatures
+
 ### 2026-12-17
 
+- **PR #217**: feat(bsim4): model the substrate-resistance network
+- **PR #216**: refactor(newton): group limiters alike in registration and iteration
+- **PR #215**: test(bsim4): hold the sky130 p-channel and 5 V RF FETs to the oracle
+- **PR #213**: refactor(mna): reuse the node and branch maps built during assembly
+- **PR #212**: test(bsim4): pin the lvt and hvt 1.8 V devices, the 16 V pair and the RF FETs
 - **PR #209**: feat(bsim4): model gate-dependent non-saturation
 - **PR #206**: feat(bsim4): hold the swing factor below 0.5 to the oracle
 - **PR #205**: feat(bsim4): hold the mobmod = 1 mobility to the oracle
@@ -24,6 +34,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 - **PR #189**: Bump Repo Skills 0.29.15 -> 0.29.20
 - **PR #194**: test(bsim4): hold the pinned gf180mcu 3.3 V cards at more corners and the pfet_g5v0d10v5 card
 - **PR #193**: feat(bsim4): hold fprout, tvoff and SCBE to the oracle, pin three cards
+- **Issue #214** (closed): Share Newton limiter grouping between registration and iteration
+- **Issue #210** (closed): Reuse the node and branch lookup maps built during MNA assembly
 - **Issue #202** (closed): Share the corpus manifest and home resolvers between capsaicin-corpus and capsaicin-profile
 - **Issue #195** (closed): Share host metadata readers between the sweep benchmark and corpus profiler
 
