@@ -1,4 +1,16 @@
-use std::io;
+//! The oracle: where a path or the environment names it, what the
+//! repository's wrapper tells about the binary it provides, and what the
+//! binary reports about itself.
+//!
+//! `capsaicin-bench` and `capsaicin-profile corpus` both identify the oracle
+//! here, with [`identify`], so that they report the same one (the single-deck
+//! form of `capsaicin-profile` calls [`probe`] on its path directly and does
+//! not check a wrapper's release): the oracle is found
+//! from `--ngspice`, else from the environment in the order of
+//! [`ORACLE_ENV`], else by each tool's own search.
+
+use std::fmt;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,20 +31,217 @@ impl Oracle {
     }
 }
 
-pub fn locate(name: Option<&str>) -> Option<PathBuf> {
-    let name = name.map_or_else(
-        || std::env::var("NGSPICE").unwrap_or_else(|_| "ngspice".to_owned()),
-        str::to_owned,
-    );
-    let path = Path::new(&name);
-    if path.components().count() > 1 {
-        return path.is_file().then(|| path.to_path_buf());
-    }
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|dir| dir.join(path))
-            .find(|candidate| candidate.is_file())
+/// Environment variables that name the oracle when no path is given, in the
+/// order they are read. One that is set to nothing names none, so that the
+/// next one is read.
+pub const ORACLE_ENV: [&str; 2] = ["CAPSAICIN_NGSPICE", "NGSPICE"];
+
+/// The oracle the environment names: the first of `ORACLE_ENV` that is set
+/// to something. A variable set to nothing names no oracle.
+pub fn from_env() -> Option<PathBuf> {
+    ORACLE_ENV.iter().find_map(|name| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
     })
+}
+
+/// `name` on `PATH`: the first directory of `PATH` that holds it as a file.
+pub fn on_path(name: impl AsRef<Path>) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name.as_ref()))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Find the oracle: `name`, else the one the environment names, else
+/// `ngspice`. A name with a directory in it must be a file; a bare name is
+/// looked up on `PATH`.
+pub fn locate(name: Option<&str>) -> Option<PathBuf> {
+    let path = name
+        .map(PathBuf::from)
+        .or_else(from_env)
+        .unwrap_or_else(|| PathBuf::from("ngspice"));
+    if path.components().count() > 1 {
+        return path.is_file().then_some(path);
+    }
+    on_path(&path)
+}
+
+/// The oracle at a path: the binary a run calls, and the wrapper that named
+/// the binary when one did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// The binary itself. A run calls it directly, so that no wrapper's
+    /// start-up is measured with the oracle.
+    pub oracle: Oracle,
+    /// The repository's wrapper, when the path was it.
+    pub wrapper: Option<Wrapper>,
+}
+
+/// The repository's wrapper `tools/oracle/ngspice`, as its `--version`
+/// describes itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrapper {
+    /// The script.
+    pub path: PathBuf,
+    /// The release it provides, as `47`.
+    pub version: String,
+    /// The configure options of the build, when it told them.
+    pub configure: Option<String>,
+    /// The pin the oracle was built from, when it told it.
+    pub pin: Option<String>,
+}
+
+/// What becomes of a script that is not the repository's wrapper, since its
+/// `--version` names no binary: a launcher that starts the oracle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launcher {
+    /// It is the oracle. A run measures the launcher together with the oracle
+    /// it starts.
+    AsOracle,
+    /// It is not the oracle. A run measures the oracle alone, so the path
+    /// must be the binary or the wrapper that provides it.
+    Refuse,
+}
+
+/// Why a path is not an oracle.
+#[derive(Debug)]
+pub enum IdentifyError {
+    /// The path is not a file.
+    NotAFile(PathBuf),
+    /// The path is a script whose `--version` names no binary: not the
+    /// repository's wrapper, and refused as the oracle.
+    NotWrapper(PathBuf),
+    /// The binary the wrapper named reports another release than the wrapper.
+    Release {
+        wrapper: PathBuf,
+        wrapper_version: String,
+        version: String,
+    },
+    /// The binary could not be asked for its banner.
+    Probe { path: PathBuf, error: io::Error },
+}
+
+impl fmt::Display for IdentifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IdentifyError::NotAFile(path) => write!(f, "{} is not a file", path.display()),
+            IdentifyError::NotWrapper(path) => write!(
+                f,
+                "{} is a script whose --version names no binary: not the oracle's wrapper; name its binary or tools/oracle/ngspice",
+                path.display()
+            ),
+            IdentifyError::Release {
+                wrapper,
+                wrapper_version,
+                version,
+            } => write!(
+                f,
+                "{} --version says ngspice {wrapper_version}, but its binary reports {version}",
+                wrapper.display()
+            ),
+            IdentifyError::Probe { path, error } => write!(f, "{}: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for IdentifyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            IdentifyError::Probe { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Identify the oracle at `path`. A file whose `--version` names a release
+/// and the binary providing it, as the repository's wrapper
+/// `tools/oracle/ngspice` does, is the wrapper: that binary is the oracle,
+/// and its banner must report the wrapper's release. Any other file is the
+/// oracle itself, a script among them as `launcher` says.
+pub fn identify(path: &Path, launcher: Launcher) -> Result<Identity, IdentifyError> {
+    if !path.is_file() {
+        return Err(IdentifyError::NotAFile(path.to_path_buf()));
+    }
+    let answer = Command::new(path).arg("--version").output();
+    let text = answer
+        .as_ref()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+    let Some((binary, wrapper)) = text.as_deref().and_then(|text| describe(path, text)) else {
+        if launcher == Launcher::Refuse && is_script(path) {
+            return Err(match answer {
+                Err(error) => IdentifyError::Probe {
+                    path: path.to_path_buf(),
+                    error,
+                },
+                Ok(_) => IdentifyError::NotWrapper(path.to_path_buf()),
+            });
+        }
+        let oracle = probe(path).map_err(|error| IdentifyError::Probe {
+            path: path.to_path_buf(),
+            error,
+        })?;
+        return Ok(Identity {
+            oracle,
+            wrapper: None,
+        });
+    };
+    let oracle = probe(&binary).map_err(|error| IdentifyError::Probe {
+        path: binary,
+        error,
+    })?;
+    // The banner names `ngspice-<release>`; the wrapper says `ngspice
+    // <release>`. The whole release must match: a suffix test would accept
+    // `7` for `ngspice-47`.
+    if oracle.version.strip_prefix("ngspice-") != Some(wrapper.version.as_str()) {
+        return Err(IdentifyError::Release {
+            wrapper: wrapper.path,
+            wrapper_version: wrapper.version,
+            version: oracle.version,
+        });
+    }
+    Ok(Identity {
+        oracle,
+        wrapper: Some(wrapper),
+    })
+}
+
+/// The wrapper a successful `--version` answer describes, with the binary it
+/// names: the first line is `ngspice <release>` and one line is
+/// `binary <path>`. Anything else is not the wrapper's.
+fn describe(path: &Path, text: &str) -> Option<(PathBuf, Wrapper)> {
+    let version = text.lines().next()?.strip_prefix("ngspice ")?.trim();
+    if version.is_empty() {
+        return None;
+    }
+    let field = |key: &str| {
+        text.lines().find_map(|line| {
+            line.strip_prefix(key)
+                .filter(|rest| rest.starts_with(' '))
+                .map(str::trim)
+        })
+    };
+    let binary = PathBuf::from(field("binary").filter(|value| !value.is_empty())?);
+    let wrapper = Wrapper {
+        path: path.to_path_buf(),
+        version: version.to_owned(),
+        configure: field("configure").map(str::to_owned),
+        pin: field("pin").map(str::to_owned),
+    };
+    Some((binary, wrapper))
+}
+
+/// Whether the file opens with a shebang, as a script does and a binary
+/// does not.
+fn is_script(path: &Path) -> bool {
+    let mut head = [0; 2];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut head))
+        .is_ok()
+        && head == *b"#!"
 }
 
 pub fn probe(path: &Path) -> io::Result<Oracle> {
@@ -68,4 +277,41 @@ pub fn sha256_file(path: impl AsRef<Path>) -> io::Result<String> {
     let bytes = std::fs::read(path)?;
     let digest = Sha256::digest(&bytes);
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WRAPPER_VERSION: &str = "ngspice 47\npin https://example.invalid/pin\nsource https://example.invalid/ngspice-47.tar.gz sha256=abc\nconfigure --enable-osdi --with-x=no\nbinary /home/me/.cache/capsaicin/oracle/ngspice-47/bin/ngspice\n";
+
+    #[test]
+    fn the_wrappers_answer_names_its_release_and_its_binary() {
+        let (binary, wrapper) = describe(Path::new("tools/oracle/ngspice"), WRAPPER_VERSION)
+            .expect("the wrapper's --version");
+        assert_eq!(
+            binary,
+            PathBuf::from("/home/me/.cache/capsaicin/oracle/ngspice-47/bin/ngspice")
+        );
+        assert_eq!(wrapper.path, Path::new("tools/oracle/ngspice"));
+        assert_eq!(wrapper.version, "47");
+        assert_eq!(
+            wrapper.configure.as_deref(),
+            Some("--enable-osdi --with-x=no")
+        );
+        assert_eq!(wrapper.pin.as_deref(), Some("https://example.invalid/pin"));
+    }
+
+    #[test]
+    fn any_other_answer_is_not_the_wrappers() {
+        for text in [
+            "** ngspice-47 : Circuit level simulation program\n",
+            "ngspice 47\npin https://example.invalid/pin\n",
+            "binary /bin/ngspice\n",
+            "ngspice\nbinary /bin/ngspice\n",
+            "ngspice 47\nbinary \n",
+        ] {
+            assert_eq!(describe(Path::new("w"), text), None, "{text:?}");
+        }
+    }
 }

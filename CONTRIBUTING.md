@@ -89,12 +89,16 @@ stable channel, with `rustfmt` and `clippy`. rustup installs it on the first
 another version, change that one file.
 
 Every workflow under `.github/workflows/` pins its runner image,
-`ubuntu-24.04` or `ubuntu-24.04-arm`, and checks out with `actions/checkout@v7`.
-A pinned image keeps a run reproducible: `ubuntu-latest` changes underneath a
-green workflow when GitHub moves the label, and an older checkout major goes
-stale the same way. Moving either is one deliberate change, made in every
-workflow at once; `capsaicin/tests/ci_workflow.rs` fails on a workflow that
-drifts from the two.
+`ubuntu-24.04` or `ubuntu-24.04-arm`, and checks out with `actions/checkout@v7`
+or with a full commit SHA followed by a `# v7` comment, which names the major
+the commit is at. A pinned image keeps a run reproducible: `ubuntu-latest`
+changes underneath a green workflow when GitHub moves the label, and an older
+checkout major goes stale the same way. A commit SHA is the stronger pin: a
+tag can be moved to new code by whoever controls the action's repository, and
+a SHA always names the one commit. Moving either is one deliberate change,
+made in every workflow at once; `capsaicin/tests/ci_workflow.rs` fails on a
+workflow that drifts from the two, and on a commit SHA whose comment names
+another major or is missing.
 
 The vendored trees (`.loom`, `.claude`, `.codex`, `.agents`) are excluded
 from all three commands: they are not workspace members, so cargo never reads
@@ -102,7 +106,11 @@ them. `capsaicin/tests/ci_workflow.rs` keeps that true. It fails when Rust
 source or a `Cargo.toml` is tracked under one of them: nothing would format,
 lint or test it. The same test pins the rest of the workflow's contract: the
 triggers, the two architectures, the cancelled runs and the toolchain
-install. Change the workflow and that test together.
+install. `.github/workflows/licence.yml` and `.github/workflows/oracle.yml`
+run on the same trigger, and the same trigger assertions hold them there; the
+oracle also never cancels a run on main, and the same cancellation assertion
+holds it there. Both are named in that test by hand, so a new workflow file is
+not covered until it is added there. Change a workflow and that test together.
 
 ## Everything else
 

@@ -1,0 +1,3 @@
+* two corners, three samples each
+.sweep lib=models.lib:tt,ss
+.sweep monte_carlo count=3 seed=1

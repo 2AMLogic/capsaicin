@@ -1,0 +1,31 @@
+* Hand-written nMOS wrapper in the sky130 shape: parameter defaults in the
+* body, the model family inside the wrapper, sizes in micrometres, and the
+* bins laid out widest first as sky130 lays them out.
+.subckt dev_n d g s b
+.param l = 1 w = 1 nf = 1.0 ad = 0 as = 0 sa = 0 sb = 0 sd = 0 mult = 1
+mdev_n d g s b dev_n__model l = {l} w = {w} nf = {nf} ad = {ad} as = {as} sa = {sa} sb = {sb} sd = {sd}
+.model dev_n__model.0 nmos lmin = 1e-7 lmax = 1e-6 wmin = 5e-7 wmax = 1e-5 level = 54
++ vth0 = {0.32 + vth_shift + mc_switch*agauss(0, 1.0, 1)*(vth_slope/sqrt(l*w*mult))}
++ toxe = 4.1e-9 lint = 1.2e-8 wint = 2.2e-8 tnom = 30
+.model dev_n__model.1 nmos lmin = 1e-7 lmax = 1e-6 wmin = 1e-7 wmax = 5e-7 level = 54
++ vth0 = {0.30 + vth_shift + mc_switch*agauss(0, 1.0, 1)*(vth_slope/sqrt(l*w*mult))}
++ toxe = 4.1e-9 lint = 1.2e-8 wint = 2.2e-8 tnom = 30
+.model dev_n__model.2 nmos lmin = 1e-6 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5 level = 54
++ vth0 = {0.34 + vth_shift + mc_switch*agauss(0, 1.0, 1)*(vth_slope/sqrt(l*w*mult))}
++ toxe = 4.1e-9 lint = 1.2e-8 wint = 2.2e-8 tnom = 30
+.ends dev_n
+
+* A wrapper around the wrapper: doubles the width, so the inner sizes are
+* parameter-valued, and declares `m` as a parameter of its own.
+.subckt dev_n_wide d g s b
+.param w = 1 l = 1 m = 1
+xinner d g s b dev_n l = {l} w = {2*w} nf = 1
+.ends dev_n_wide
+
+* A wrapper that declares no `m`: an `m` on its instance line is a
+* multiplier, as ngspice reads it.
+.subckt dev_n_pair d g s b
+.param l = 1 w = 1
+xa d g s b dev_n l = {l} w = {w}
+xb d g s b dev_n l = {l} w = {w}
+.ends dev_n_pair

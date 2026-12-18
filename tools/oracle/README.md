@@ -30,6 +30,13 @@ arguments already carry it, so no `.spiceinit` beside a deck or in a home
 directory changes a result; a deck that needs start-up settings carries them
 itself. `--path` gives tools that need the raw binary the verified one.
 
+`capsaicin-bench` and `capsaicin-profile corpus` take a script for this
+wrapper when its `--version` names a release and the binary providing it, and
+refuse it when that binary's banner reports another release. Both read the
+answer in one place, `capsaicin_profile::oracle::identify`. The single-deck
+form of `capsaicin-profile` probes the path it is given directly and does not
+check a wrapper's release.
+
 ## The pin
 
 [`ngspice.lock`](ngspice.lock) is the one file a change of ngspice touches.
@@ -41,10 +48,14 @@ lock, so capsaicin and pdks always share one oracle, and the release number,
 URL and checksum are written in one place for both. The configure options
 are in `ngspice.lock`: the ones pdks builds with.
 
+CI installs the PDK model files from that commit too (see [CI](#ci)), so the
+pin is also the one file a change of the PDKs touches.
+
 `PDKS_REF` must be a full commit SHA; the script refuses a branch or tag
 name, which would move. To move to another ngspice, point `PDKS_REF` at a
-pdks commit whose lock carries it. That commit exists once pdks has moved, so
-capsaicin follows pdks' release of ngspice.
+pdks commit whose lock carries it; to newer PDK model files, at the pdks
+commit that pins them. That commit exists once pdks has moved, so capsaicin
+follows pdks' release of ngspice.
 
 ## What the script enforces
 
@@ -86,6 +97,22 @@ pull requests and on `main`, on Linux x86-64 and arm64. It restores
 and the script, so a change to either builds once; then it runs
 `tools/oracle/ngspice --version` and the tests.
 
+[`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
+[`.github/workflows/corpus.yml`](../../.github/workflows/corpus.yml) restore
+that same cache and run their simulator through the wrapper, for the netlist
+probe values and the deck corpus. No workflow installs ngspice from a package
+or hands a job an ngspice that is not the wrapper;
+`capsaicin/tests/ci_workflow.rs` holds them to that.
+
+[`.github/workflows/device-oracle.yml`](../../.github/workflows/device-oracle.yml)
+installs the PDK model files with the pdks `bootstrap.sh` at the commit
+`ngspice.lock` names, read from the lock when the job runs, and runs the
+device-oracle harness against the oracle the wrapper provides. The workflow
+writes no pdks commit of its own, so a bump of the lock moves its simulator
+and its PDKs together. That install builds an ngspice of its own, from the
+same lock and with the same configure options; the job runs only the oracle
+the wrapper built.
+
 ## Tests
 
 ```sh
@@ -100,6 +127,9 @@ the pin is enforced (a binary reporting another version, a source with
 another checksum, a branch name as `PDKS_REF` and a foreign install
 directory are each refused); the oracle ignores `.spiceinit`; and the pin is
 named in exactly one file, with the version number in no doc or config.
+`capsaicin/tests/ci_workflow.rs` holds the device-oracle workflow to that
+pin: it writes no commit of its own and reads the pdks commit from
+`ngspice.lock`.
 
 The smoke deck, [`decks/rc-lowpass.sp`](decks/rc-lowpass.sp), is a 1 V step
 into an RC low-pass with R = 1 kΩ and C = 1 µF, so τ = 1 ms, plus a resistive

@@ -1,0 +1,346 @@
+# The netlist subset
+
+`capsaicin-netlist` reads the SPICE subset that the linear core needs,
+evaluates its parameters the way ngspice does, and refuses everything else
+with an error that names file, line and column. This page records what the
+subset contains and which behaviours were measured against ngspice-47 on
+2026-12-15 and 2026-12-16 (the oracle). Where this crate is deliberately
+different, the difference is listed under
+[Divergences](#divergences-from-ngspice).
+
+## Elements
+
+| Letter | Form | Notes |
+|---|---|---|
+| `R` | `Rname n+ n- value [k=v ...]` | parameters: `ac m temp dtemp tc tc1 tc2 l w noisy scale` |
+| `L` | `Lname n+ n- value [k=v ...]` | parameters: `ic m temp dtemp l w` |
+| `C` | `Cname n+ n- value [k=v ...]` | parameters: `ic m temp dtemp l w` |
+| `V` | `Vname n+ n- [dc V] [ac M [P]] [waveform]` | a bare value is the DC value |
+| `I` | same as `V` | |
+| `K` | `Kname L1 L2 k` | linear coupling between two inductors |
+| `E` | `Ename n+ n- nc+ nc- gain` | VCVS |
+| `G` | `Gname n+ n- nc+ nc- gain` | VCCS |
+| `F` | `Fname n+ n- Vname gain` | CCCS, controlled by the current through `Vname` |
+| `H` | `Hname n+ n- Vname gain` | CCVS |
+| `X` | `Xname n1 n2 ... subname [k=v ...]` | the last bare word is the subcircuit |
+
+Waveforms: `PULSE(v1 v2 [td [tr [tf [pw [per]]]]])`,
+`SIN(vo va [freq [td [theta [phase]]]])` (also `SINE`),
+`PWL(t1 v1 t2 v2 ...)` and `EXP(v1 v2 [td1 [tau1 [td2 [tau2]]]])`
+(also `EX`). Any other waveform is an error.
+
+Values are numbers with SPICE scale factors, parameter names, or
+`{...}` expressions. Resistor model references (`R1 1 2 rmod 1k`),
+`poly(...)` controlled sources and `AM`, `SFFM` or file-backed `PWL`
+sources are outside the subset and are reported as errors.
+
+## Cards
+
+| Card | Form |
+|---|---|
+| `.subckt` / `.ends` | `.subckt name n1 n2 ... [param[s]: p=v ...]` ... `.ends [name]` |
+| `.param` | `.param name=value ...`, top level and inside `.subckt` |
+| `.include` | `.include file`, or `.inc`; a relative path is looked up in the working directory, then beside the deck, then beside the including file |
+| `.lib` | `.lib file section`; inside a library, `.lib section` ... `.endl [section]` |
+| `.global` | `.global n1 n2 ...` |
+| `.ic`, `.nodeset` | `v(node)=value ...` |
+| `.temp` | `.temp value` |
+| `.option` | `.option a b=c ...`, also `.opt` |
+| `.op` | |
+| `.dc` | `.dc src start stop step [src2 start2 stop2 step2]` |
+| `.ac` | `.ac dec\|oct\|lin points fstart fstop` |
+| `.tran` | `.tran tstep tstop [tstart [tmax]] [uic]` |
+| `.end` | stops the deck |
+
+Every other card (`.model`, `.print`, `.save`, `.meas`, `.control`, ...)
+is `error[unsupported_card]`. Inside a `.subckt` body only elements,
+`.param`, `.include`, `.lib` and nested `.subckt` are allowed.
+
+## Lexical rules
+
+* The first line of the top-level file is the title and is never parsed.
+  Included files have no title line (measured: an element on the first
+  line of an included file is read).
+* A line whose first non-blank character is `*` is a comment. `$` and `;`
+  start a comment that runs to the end of the line.
+* A line starting with `+` continues the previous statement. Blank lines
+  and comment-only lines between a statement and its continuation are
+  transparent.
+* Names are case-insensitive: every word and every expression is
+  lowercased, except the file name of an `.include`, `.inc` or
+  `.lib file section` card, which keeps its case because a path is read
+  as it is spelled. The title keeps its case.
+* Commas are whitespace. `{...}` is one token holding an expression;
+  the braces may nest.
+* Numbers: `[digits][.digits][e[+-]digits][letters]`. The letters are a
+  scale factor decided by the first letter, and any further letters
+  (unit names such as `F` or `ohm`) are ignored:
+
+| Suffix | Factor | Suffix | Factor |
+|---|---|---|---|
+| `t` | 1e12 | `u` | 1e-6 |
+| `g` | 1e9 | `n` | 1e-9 |
+| `meg` | 1e6 | `p` | 1e-12 |
+| `k` | 1e3 | `f` | 1e-15 |
+| `mil`, `m` | 1e-3 | `a` | 1e-18 |
+
+The value is `mantissa * factor`, as in ngspice, so `5u` is the double
+below 5e-6 that `5.0 * 1e-6` yields. `1e3k` is 1e6: an exponent may be
+followed by a suffix.
+
+## Expressions
+
+The grammar inside `{...}` is C-like with these differences, each measured
+on ngspice-47:
+
+* `^` (also `**`) is left-associative and binds tighter than unary minus:
+  `2^3^2` is 64 and `-2^2` is -4. It raises the magnitude of its base, as
+  `pwr` does: `(-4)^0.5` is 2 and `(-4)^3` is 64. `pow` keeps the sign of
+  its base, so `pow(-4, 0.5)` is not a number.
+* A unary minus is allowed in the exponent, and after an operator `-`
+  negates a number, not the expression that follows it. Where a number
+  follows directly the two readings agree: `4^-2` is 0.0625 and
+  `2^-3+1` is 1.125. Otherwise the operand is taken unnegated and the
+  sign waits for the next number outside any bracket opened after it:
+  `2^-(3)+1` is 7 (`2^3 + (-1)`), `2^-(3)-1` is 9, `2^-(3)*2` is -16,
+  `2^-(3)^2` is 0.015625 and `0 ? 2^-(3) : 3` is -3. The rule holds
+  after every operator: `1+-(3)+1` is 3. When the expression, an
+  argument or a bracketed group ends while the sign still waits
+  (`2^-(3)`, `(2^-(3))`, `min(2^-(3), 1)`), ngspice stops with
+  `wrongly determined negation` and this parser reports
+  `error[unexpected_token]`. At the start of an expression, and after
+  `(`, `{` or `,`, `-` negates what follows it: `-(3)` is -3 and
+  `2^(-(3))+1` is 1.125.
+* `==` and `!=` bind at the level of `< <= > >=`, all left-associative:
+  `0 == 0 > 1` is 0.
+
+Precedence, loosest first: `?:`, `||`, `&&`, `== != < <= > >=`, `+ -`,
+`* / %`, unary `- + !`, `^`. The condition of `?:` is true for any
+non-zero value and only the taken branch is evaluated. Comparisons and
+boolean operators yield 1 or 0. Arithmetic follows IEEE 754 as ngspice
+does; a value that reaches an element as infinity or not-a-number is
+`error[non_finite_value]`, and a literal too large for a double
+(`1e400`) is `error[number_out_of_range]`.
+
+Functions: `abs acos acosh asin asinh atan atanh ceil cos cosh exp floor
+int limit ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan tanh`.
+`log` is the natural logarithm, `int` truncates toward zero, `pwr(x, y)`
+is `|x|^y`, `max` and `min` take exactly two arguments. `limit(x, lo,
+hi)` clamps.
+
+An expression may refer to parameters defined later: `.param` cards are
+evaluated in order and an assignment whose parameters are not yet known
+is retried until nothing left resolves (measured: `f1={f2+1}` before
+`.param f2=10` gives 11).
+
+## Subcircuits and parameters
+
+Expansion ([`expand`](../capsaicin-netlist/src/expand.rs)) turns a deck
+into a flat circuit:
+
+1. Top-level `.param` cards are evaluated (see above); the values are the
+   global parameters.
+2. Every top-level element is emitted with its values evaluated.
+3. An `X` instance evaluates its `name=value` arguments in the caller's
+   scope and binds them to the subcircuit's parameters. A name that is
+   not a parameter of the subcircuit is `error[unknown_parameter]`.
+4. Defaults that were not overridden are evaluated in the new scope, in
+   whatever order resolves; `.param` cards inside the body are then
+   evaluated in order in that scope.
+5. The instance's formal nodes map to the nodes it connects to. Node `0`
+   and `.global` nodes keep their names; every other node of the body is
+   prefixed with the instance path, as is every element name: `x1.r1`,
+   `x1.x2.n`.
+6. `F`/`H` find their sensing voltage source, and `K` its inductors, in
+   the instance's own scope first, then in each enclosing instance, then
+   at the top level.
+
+A subcircuit that instantiates itself is `error[recursive_subcircuit]`.
+Nesting is limited to 100 levels of instances and 100 levels of
+definitions.
+
+Parameters that affect a device but not its linear value (`m`, `temp`,
+`dtemp`, `tc`, `ac`, `noisy`, `l`, `w`) are parsed and kept in the tree
+but not applied by `expand`.
+
+## Includes and libraries
+
+`.include` and `.lib` are followed through a `FileResolver`; the default
+reads the file system and tests use an in-memory tree. A relative path is
+looked up in the working directory first and then in the directory of
+every file read so far, the deck's own first, in the order each was first
+read. The first candidate that exists is the one read: a candidate that
+is there but cannot be read is `error[io]` for that path and not a reason
+to read another copy, and when no candidate exists the error names the
+copy beside the file that carries the card. Measured on ngspice-47
+(2026-12-16) in its default mode, from a working directory holding no
+copy and with the deck given by an absolute path: the deck reads
+`lib/corners.sp` with `.lib lib/corners.sp slow` or `.include
+lib/corners.sp`, the nested card inside it names `more.sp`, the copy
+beside the deck sets `v=3`, the copy beside it in `lib/` sets `v=5`, and
+the observable is `v(o)` of `V1 o 0 {v}`.
+
+| Where `more.sp` is | Nested `.include` | Nested `.lib file section` |
+|---|---|---|
+| Beside the deck only | 3 V | 3 V |
+| Beside the including file only | 5 V | 5 V |
+| In both directories | 3 V | 3 V |
+
+The rest of the rule was measured the same way through `.include`: a copy
+in the working directory was read before any other three files deep, and
+a card written in the deck itself found its target there; with `lib/a.sp`
+and `lib/sub/b.sp` between the deck and the card, the copies beside the
+deck, beside `a.sp` and beside `b.sp` were read in that order; the
+directory of a file stayed in the search after that file had been read,
+and a directory kept the place of its first read; a copy beside the deck
+with mode 000 was an error although the copy in `lib/` was readable; and
+a deck-side candidate whose parent is a regular file, or that sits in a
+directory that cannot be searched, was passed over for the one in `lib/`.
+
+The file name on an `.include`, `.inc` or `.lib` card is read as it is
+spelled and keeps its case, as ngspice does on a case-sensitive file
+system: a path is not a name. The section name is a name and is matched
+without regard to case. Measured on ngspice-47 (2026-12-16) in its
+default mode, from a working directory holding no copy, with the deck
+given by an absolute path and `v(o)` of `V1 o 0 {v}` the observable: a
+deck in `Case/` read `Case/Lib/More.sp` with `.include Lib/More.sp`,
+with `.inc ./Lib/../Lib/More.sp` and with `.include` of the absolute
+path, and `.lib Lib/Corners.sp TT` read the section headed `.lib tt`,
+each for 3 V; the same card written `.include lib/more.sp` stopped with
+`Could not find include file lib/more.sp` and exited 1.
+
+`.lib file section` reads only the lines between `.lib section` and the
+next `.endl`; a missing section is `error[lib_section_not_found]`. A
+`.lib` that names a file but no section is `error[unexpected_token]` at
+that card and the file is not read; `.include` reads a whole file.
+Measured on ngspice-47 (2026-12-16): in
+its default mode the oracle stops on that card with `unimplemented dot
+command '.lib'` and exits 1, whether or not the file exists, and so does
+`set ngbehavior=hsa`, the mode sky130's `spinit` selects; only the `ps`
+and `lt` compatibility modes read the file as `.inc`. An include chain
+that revisits a file is `error[include_cycle]`; more than 50 nested
+includes, a file over 16 MiB or 64 MiB in total are errors, never a
+crash. Included files are inlined in the tree and keep their own name in
+error messages and in `Deck::sources`.
+
+Inside a library, a one-word `.lib name` is a section header only where
+no section is being read. While the requested section is open, the card
+is the same `error[unexpected_token]` as a sectionless `.lib` anywhere
+else, reported at its own line of the library file, and nothing after it
+is read: a `.lib devices.sp` written inside a section neither closes the
+section nor drops the lines that follow it. Measured on ngspice-47 on
+2026-12-16, in its default mode and in `set ngbehavior=hsa`: the oracle
+stops on that card with `unimplemented dot command '.lib'` and exits 1,
+whether or not a file of that name exists and whether or not the deck
+uses anything the section defines. The same card in a section that was
+not selected is passed over, and sections that follow one another still
+resolve each on its own.
+
+The name on the `.endl` is not held against the section. Measured on
+ngspice-47 on 2026-12-16: a section closed under another name, or by a
+bare `.endl`, loads and runs with neither an error nor a warning, and the
+section ends at that `.endl`, so what follows it in the library is not
+read. `tests/probes/endl_other_name.sp` holds the deck, and this parser
+matches the oracle and accepts the mismatch silently. An `.endl` where no
+section is being read is `error[misplaced_endl]`; for one at the top
+level or in a file reached by `.include`, ngspice stops with an error as
+well.
+
+## Errors
+
+Every error prints as `path:line:column: error[kind]: message` with a
+1-based line and a character count for the column:
+
+```
+deck.sp:12:5: error[unsupported_element]: unsupported element 'm1': element type 'm' is outside the linear subset (r l c v i k e f g h x)
+lib/corners.sp:3:1: error[misplaced_endl]: .endl outside a library section
+deck.sp:7:11: error[undefined_parameter]: undefined parameter 'r'
+```
+
+Nothing unsupported is skipped. The only text that is not parsed is what
+follows `.end`.
+
+## Divergences from ngspice
+
+Measured on ngspice-47. Each is either a check this parser adds or a case
+where the oracle is inconsistent.
+
+* Unparenthesized `?:` inside the taken branch: `1 ? 0 ? 1 : 2 : 3` is 1
+  in ngspice and 2 here (C semantics, the same value ngspice gives for
+  `1 ? (0 ? 1 : 2) : 3`).
+* `limit(5, 0, 3)` returned 2 in one ngspice run and 8 in another; here
+  it is 3. It is excluded from the probe decks.
+* `min` and `max` with three arguments give `min(3, -2, 1) = 1` in
+  ngspice; here they are an arity error.
+* A `;`-comment line between a statement and its `+` continuation ends
+  the statement in ngspice; here it is transparent, like a `$` line.
+* Nested braces `{2*{3+1}}` are a syntax error in ngspice and group here.
+* A `+` after an operator (`1++3`, `2^+3`) is accepted here; ngspice
+  rejects it with `Misplaced operator`.
+* `param:` (singular) is accepted beside `params:`.
+* `R1 1 2 1k 2k` is an error here; ngspice reads `1k` as a model name.
+* Unknown dot cards and `1e400` are errors here; ngspice warns on the
+  former and propagates infinity from the latter until an element fails.
+* Include cycles and deep nesting are errors here; ngspice would loop.
+* A `.lib file` with no section is an error here, as it is in ngspice's
+  default mode; that includes a one-word `.lib` inside the library
+  section being read, which does not open a section there. ngspice's `ps`
+  and `lt` compatibility modes (`set ngbehavior=ps`, `set
+  ngbehavior=lt`) read the file as `.inc`, and a library's `.lib file
+  section` the same way, so a library has no sections for them; this
+  parser has no compatibility modes.
+
+## The oracle
+
+The test set is `capsaicin-netlist/tests/decks` (round trip through the
+debug printer) and `capsaicin-netlist/tests/probes` (values). Every probe
+deck ends in `.op` and names its observable nodes in an `* observe:`
+comment. A probe may also take its parameters from a library under
+`tests/probes/lib`, named by a path relative to the deck, as
+`endl_other_name.sp` does. `tests/probes/update_expected.sh` runs the pinned
+oracle, [`tools/oracle/ngspice`](../tools/oracle/README.md), on each probe,
+prints the nodes with 15 digits and writes the result to `<deck>.expected`
+next to the deck, under a first line naming the ngspice version that printed
+them. `tests/probes.rs` compares the DC values this crate evaluates against
+those files at a relative tolerance of 1e-12.
+
+With `CAPSAICIN_NGSPICE` set, the same test re-derives the files from a
+live ngspice and holds them to the committed ones, version line included,
+so another ngspice version fails it. From the repository root:
+
+```sh
+CAPSAICIN_NGSPICE=tools/oracle/ngspice cargo test -p capsaicin-netlist --test probes -- --ignored
+```
+
+CI runs exactly that in `.github/workflows/netlist.yml`, against the
+pinned oracle from the cache the Oracle workflow fills.
+
+To re-record after a model change, or with a new ngspice once the pin has
+moved:
+
+```sh
+./capsaicin-netlist/tests/probes/update_expected.sh
+```
+
+`NGSPICE=/path/to/ngspice` names another binary for the generator.
+
+## Fuzzing
+
+`fuzz/fuzz_targets` holds three libFuzzer targets, `lexer`, `parser` and
+`expression`, which call the invariant checks in
+`capsaicin-netlist/src/fuzz_check.rs`. CI builds them and runs each for
+60 seconds on nightly. On stable, `tests/fuzz_smoke.rs` runs the same
+checks over mutated and vocabulary-generated decks with a fixed seed, and
+the deep-nesting inputs that would otherwise overflow the stack are
+asserted to be errors.
+
+The parser checks build their parsers with
+`fuzz_check::in_memory_parser()`, which resolves `.include` and `.lib`
+against a fixed in-memory tree and never the file system: a chain `a` →
+`b` → `c`, a library `lib.sp` whose `fast` section includes `a` and whose
+`slow` section stands alone, and `loop.sp`, which includes itself. A run
+therefore reads the same files on every machine, and a finding reproduces
+anywhere. The tree lets the checks reach a successful include, a sectioned
+library, the include-depth limit and an include cycle; the smoke test
+asserts each outcome on fixed decks, and that a file next to the tests is
+still a miss.

@@ -1,0 +1,42 @@
+* 11-stage CMOS ring oscillator start-up
+* SPDX-License-Identifier: MIT
+* 11 CMOS inverter stages (level-1 MOSFETs) with capacitive loads
+Vdd vdd 0 5
+Mp0 x0 x10 vdd vdd pmos w=4u l=1u
+Mn0 x0 x10 0 0 nmos w=2u l=1u
+C0 x0 0 50f
+Mp1 x1 x0 vdd vdd pmos w=4u l=1u
+Mn1 x1 x0 0 0 nmos w=2u l=1u
+C1 x1 0 50f
+Mp2 x2 x1 vdd vdd pmos w=4u l=1u
+Mn2 x2 x1 0 0 nmos w=2u l=1u
+C2 x2 0 50f
+Mp3 x3 x2 vdd vdd pmos w=4u l=1u
+Mn3 x3 x2 0 0 nmos w=2u l=1u
+C3 x3 0 50f
+Mp4 x4 x3 vdd vdd pmos w=4u l=1u
+Mn4 x4 x3 0 0 nmos w=2u l=1u
+C4 x4 0 50f
+Mp5 x5 x4 vdd vdd pmos w=4u l=1u
+Mn5 x5 x4 0 0 nmos w=2u l=1u
+C5 x5 0 50f
+Mp6 x6 x5 vdd vdd pmos w=4u l=1u
+Mn6 x6 x5 0 0 nmos w=2u l=1u
+C6 x6 0 50f
+Mp7 x7 x6 vdd vdd pmos w=4u l=1u
+Mn7 x7 x6 0 0 nmos w=2u l=1u
+C7 x7 0 50f
+Mp8 x8 x7 vdd vdd pmos w=4u l=1u
+Mn8 x8 x7 0 0 nmos w=2u l=1u
+C8 x8 0 50f
+Mp9 x9 x8 vdd vdd pmos w=4u l=1u
+Mn9 x9 x8 0 0 nmos w=2u l=1u
+C9 x9 0 50f
+Mp10 x10 x9 vdd vdd pmos w=4u l=1u
+Mn10 x10 x9 0 0 nmos w=2u l=1u
+C10 x10 0 50f
+.model nmos NMOS(level=1 vto=0.7 kp=120u lambda=0.02 gamma=0.4 phi=0.7 tox=20n)
+.model pmos PMOS(level=1 vto=-0.7 kp=40u lambda=0.03 gamma=0.5 phi=0.7 tox=20n)
+.ic v(x0)=0 v(x1)=5
+.tran 50p 300n
+.end

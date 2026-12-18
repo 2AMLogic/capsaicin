@@ -1,0 +1,11 @@
+* gf180mcu 3.3 V pFET: drain current against Vgs at Vsd = 3.3 V, minimum and long channel
+* SPDX-License-Identifier: MIT
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical
+Vg g 0 3.3
+Vd d 0 3.3
+Vs s 0 3.3
+M1 d g s s pfet_03v3 w=10u l=0.30u
+M2 d g s s pfet_03v3 w=10u l=5u
+.dc Vg 0 3.3 0.02
+.end

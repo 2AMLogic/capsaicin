@@ -1,0 +1,1316 @@
+//! Loading a SPICE library: `.include` and `.lib` expansion, subcircuit
+//! bodies, model cards and parameters, each in the scope it was written in.
+//!
+//! A library is loaded from one or more entry points. An entry point is
+//! either a whole file (`.include`) or one `.lib` section of a file. From
+//! there the loader follows `.include` and `.lib "file" section` references,
+//! relative to the file that carries them, and collects:
+//!
+//! - `.model` cards, grouped into families by the name before a trailing
+//!   `.N`, with each bin's `lmin`, `lmax`, `wmin` and `wmax`;
+//! - `.subckt` definitions, with the ports and default parameters on the
+//!   `.subckt` line and the `.param` statements in the body;
+//! - `.param` statements, in order, as the library's global parameters;
+//! - `.option scale`, which sets the unit of the sizes on device lines.
+//!
+//! Definitions inside a `.subckt` body belong to that subcircuit: every
+//! sky130 device carries its model family inside its wrapper, and three
+//! wrappers reuse the name `sky130_fd_pr__nfet_20v0__base.0` for different
+//! cards. A name is looked up in the subcircuit that uses it, then in the
+//! subcircuits it is written in, then in the library.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::ast::{self, Element, ModelCard, Param, ParamValue, Statement};
+use crate::error::{Error, Location};
+use crate::expr::{Expr, Scope as ExprScope, Value};
+use crate::resolve::{self, BinRule, Instance, ResolvedInstance};
+
+/// Identifies one scope in a loaded [`Library`]: the library itself, or a
+/// subcircuit definition in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ScopeId(usize);
+
+/// A `.model` card with the scope it was defined in.
+pub(crate) type SharedCard = Arc<ModelCard>;
+
+/// A family of model cards: one unbinned card, or the bins `base.0`,
+/// `base.1`, ... in the order they were defined.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Family {
+    pub name: Box<str>,
+    pub bins: Vec<Box<str>>,
+}
+
+/// One scope: the library root, or a subcircuit body.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ScopeData {
+    pub parent: Option<ScopeId>,
+    /// The subcircuit's name; empty for the root.
+    pub name: Box<str>,
+    pub ports: Vec<Box<str>>,
+    /// The `.subckt` line; [`Location::nowhere`] for the root.
+    pub location: Location,
+    /// `.param` statements in this scope; for a subcircuit these are its
+    /// formal parameters with defaults, after the `.subckt` line's own.
+    pub params: Vec<Param>,
+    pub subckts: BTreeMap<Box<str>, ScopeId>,
+    pub models: BTreeMap<Box<str>, SharedCard>,
+    pub families: BTreeMap<Box<str>, Family>,
+    pub elements: Vec<Element>,
+}
+
+/// A loaded library.
+#[derive(Debug)]
+pub struct Library {
+    scopes: Vec<ScopeData>,
+    globals: Globals,
+    scale: f64,
+    bin_rule: BinRule,
+    stats: LoadStats,
+    warnings: Vec<Warning>,
+}
+
+/// What the loader read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoadStats {
+    /// Distinct files parsed, following every `.include` and `.lib`.
+    pub files: usize,
+    /// Logical statements in those files, including the skipped ones.
+    pub statements: usize,
+    /// `.model` cards collected.
+    pub models: usize,
+    /// `.subckt` definitions collected, at every nesting depth.
+    pub subckts: usize,
+    /// Parameters from `.param` statements, global and inside subcircuits.
+    pub params: usize,
+}
+
+/// A definition the loader kept the first copy of, or a `.ends` or
+/// `.endl` whose name is not the one it closes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub message: String,
+    pub location: Location,
+}
+
+/// One model card of a family, with its bin bounds in metres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bin<'a> {
+    pub name: &'a str,
+    /// `nmos`, `pmos`, ...
+    pub kind: &'a str,
+    pub lmin: Option<f64>,
+    pub lmax: Option<f64>,
+    pub wmin: Option<f64>,
+    pub wmax: Option<f64>,
+    /// The card's `level`, when it states one.
+    pub level: Option<f64>,
+}
+
+impl Bin<'_> {
+    /// The centre of the bin, for a card that has both bounds on both
+    /// axes.
+    pub fn centre(&self) -> Option<(f64, f64)> {
+        Some((
+            0.5 * (self.lmin? + self.lmax?),
+            0.5 * (self.wmin? + self.wmax?),
+        ))
+    }
+
+    /// Whether `(l, w)` falls inside the bounds, inclusive.
+    pub fn contains(&self, l: f64, w: f64) -> bool {
+        low_is_met(l, self.lmin)
+            && low_is_met(w, self.wmin)
+            && high_is_met(l, self.lmax)
+            && high_is_met(w, self.wmax)
+    }
+}
+
+fn low_is_met(x: f64, low: Option<f64>) -> bool {
+    low.is_none_or(|lo| x >= lo)
+}
+
+fn high_is_met(x: f64, high: Option<f64>) -> bool {
+    high.is_none_or(|hi| x <= hi)
+}
+
+/// One MOSFET a library can resolve.
+#[derive(Clone, Debug)]
+pub struct MosDevice<'a> {
+    /// The subcircuit to instantiate, or `""` when a top-level `M` line
+    /// names [`family`](Self::family) directly.
+    pub subckt: &'a str,
+    /// The model family the MOSFET uses.
+    pub family: &'a str,
+    /// The subcircuits entered between `subckt` and the MOSFET, outermost
+    /// first; empty when the MOSFET sits in `subckt` itself.
+    pub wrappers: Vec<&'a str>,
+    /// The bins of the family with their bounds, in definition order.
+    pub bins: Vec<Bin<'a>>,
+}
+
+/// A read-only view of a `.subckt` definition.
+#[derive(Clone, Copy, Debug)]
+pub struct Subckt<'a> {
+    lib: &'a Library,
+    id: ScopeId,
+}
+
+impl<'a> Subckt<'a> {
+    pub fn name(&self) -> &'a str {
+        &self.lib.scopes[self.id.0].name
+    }
+
+    pub fn ports(&self) -> impl Iterator<Item = &'a str> + 'a {
+        self.lib.scopes[self.id.0].ports.iter().map(|p| &**p)
+    }
+
+    /// The formal parameters, in order: the `name = value` words of the
+    /// `.subckt` line, then the `.param` statements of the body. The value
+    /// is `Some` for a plain number and `None` for an expression.
+    pub fn params(&self) -> impl Iterator<Item = (&'a str, Option<f64>)> + 'a {
+        self.lib.scopes[self.id.0]
+            .params
+            .iter()
+            .map(|p| (&*p.name, plain_number(&p.value)))
+    }
+
+    pub fn param_names(&self) -> impl Iterator<Item = &'a str> + 'a {
+        self.lib.scopes[self.id.0].params.iter().map(|p| &*p.name)
+    }
+}
+
+/// Builds a library from entry points.
+#[derive(Clone, Debug, Default)]
+pub struct LibraryBuilder {
+    entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug)]
+enum Entry {
+    Include(PathBuf),
+    Section(PathBuf, String),
+}
+
+impl LibraryBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reads the whole file, as `.include` would.
+    pub fn include(mut self, path: impl Into<PathBuf>) -> Self {
+        self.entries.push(Entry::Include(path.into()));
+        self
+    }
+
+    /// Reads one `.lib` section of the file, as `.lib "file" section` would.
+    pub fn lib_section(mut self, path: impl Into<PathBuf>, section: impl Into<String>) -> Self {
+        self.entries
+            .push(Entry::Section(path.into(), section.into()));
+        self
+    }
+
+    /// Reads the entry points.
+    pub fn load(self) -> Result<Library, Error> {
+        let mut loader = Loader::new();
+        for entry in &self.entries {
+            let file = loader.locate(match entry {
+                Entry::Include(path) => path,
+                Entry::Section(path, _) => path,
+            })?;
+            match entry {
+                Entry::Include(_) => loader.read(&file, None)?,
+                Entry::Section(_, section) => {
+                    let section = section.to_ascii_lowercase();
+                    loader.read(&file, Some(&section))?
+                }
+            }
+        }
+        loader.finish()
+    }
+}
+
+impl Library {
+    /// Reads the whole file.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
+        LibraryBuilder::new().include(path.as_ref()).load()
+    }
+
+    /// Reads one `.lib` section of the file.
+    pub fn load_section(path: impl AsRef<Path>, section: &str) -> Result<Self, Error> {
+        LibraryBuilder::new()
+            .lib_section(path.as_ref(), section)
+            .load()
+    }
+
+    /// The `.lib` section names defined in `file`, in order of appearance.
+    pub fn section_names(path: impl AsRef<Path>) -> Result<Vec<String>, Error> {
+        let file: Arc<Path> = Arc::from(path.as_ref());
+        Ok(read_file(&file)?
+            .iter()
+            .filter_map(|s| match s {
+                Statement::LibStart(name, _) => Some(name.to_string()),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// The unit of sizes on device lines, from `.option scale`; 1.0 unless
+    /// the library sets it.
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// How [`resolve`](Self::resolve) picks a bin; [`BinRule::Ngspice`]
+    /// unless set otherwise.
+    pub fn bin_rule(&self) -> BinRule {
+        self.bin_rule
+    }
+
+    /// Sets how [`resolve`](Self::resolve) picks a bin.
+    pub fn with_bin_rule(mut self, rule: BinRule) -> Self {
+        self.bin_rule = rule;
+        self
+    }
+
+    pub fn stats(&self) -> &LoadStats {
+        &self.stats
+    }
+
+    pub fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
+
+    /// The value of a global `.param`, resolved.
+    pub fn global(&self, name: &str) -> Option<f64> {
+        self.globals.resolved(&name.to_ascii_lowercase())
+    }
+
+    /// The global `.param` names, lowercased and sorted.
+    pub fn global_names(&self) -> impl Iterator<Item = &str> {
+        self.globals.names()
+    }
+
+    /// The subcircuits defined at the top level of the library.
+    pub fn subckt_names(&self) -> impl Iterator<Item = &str> {
+        self.root().subckts.keys().map(|k| &**k)
+    }
+
+    /// A top-level subcircuit definition.
+    pub fn subckt(&self, name: &str) -> Option<Subckt<'_>> {
+        let lower = name.to_ascii_lowercase();
+        self.root()
+            .subckts
+            .get(lower.as_str())
+            .map(|&id| Subckt { lib: self, id })
+    }
+
+    /// Every MOSFET the library can resolve: each subcircuit whose body
+    /// holds a MOSFET, directly or through other subcircuits, and each
+    /// model family a top-level `M` line can name.
+    pub fn mos_devices(&self) -> Vec<MosDevice<'_>> {
+        let mut devices = Vec::new();
+        for family in self.root().families.values() {
+            if self.family_is_mos(ScopeId::ROOT, family) {
+                devices.push(MosDevice {
+                    subckt: "",
+                    family: &family.name,
+                    wrappers: Vec::new(),
+                    bins: self.bins(ScopeId::ROOT, family),
+                });
+            }
+        }
+        for (name, &id) in &self.root().subckts {
+            if let Some((family, owner, wrappers)) = self.mos_below(id, &mut Vec::new()) {
+                let bins = self.bins(owner, &self.scopes[owner.0].families[&family]);
+                devices.push(MosDevice {
+                    subckt: name,
+                    family: &self.scopes[owner.0].families[&family].name,
+                    wrappers,
+                    bins,
+                });
+            }
+        }
+        devices
+    }
+
+    /// The family of the first MOSFET reached from subcircuit `id`: its
+    /// name, the scope it is defined in, and the subcircuits entered on
+    /// the way.
+    pub(crate) fn mos_below(
+        &self,
+        id: ScopeId,
+        seen: &mut Vec<ScopeId>,
+    ) -> Option<(Box<str>, ScopeId, Vec<&str>)> {
+        if seen.contains(&id) {
+            return None;
+        }
+        seen.push(id);
+        let mut found = None;
+        for element in &self.scopes[id.0].elements {
+            match element.kind() {
+                'm' => {
+                    let Some(target) = element.target.as_deref() else {
+                        continue;
+                    };
+                    let Some((owner, family)) = self.find_family(id, target) else {
+                        continue;
+                    };
+                    found = Some((family.name.clone(), owner, Vec::new()));
+                    break;
+                }
+                'x' => {
+                    let Some(target) = element.target.as_deref() else {
+                        continue;
+                    };
+                    let Some(callee) = self.find_subckt(id, target) else {
+                        continue;
+                    };
+                    if let Some((family, owner, mut wrappers)) = self.mos_below(callee, seen) {
+                        wrappers.insert(0, &self.scopes[callee.0].name);
+                        found = Some((family, owner, wrappers));
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        seen.pop();
+        found
+    }
+
+    fn family_is_mos(&self, owner: ScopeId, family: &Family) -> bool {
+        family
+            .bins
+            .iter()
+            .any(|b| is_mos(&self.scopes[owner.0].models[b].kind))
+    }
+
+    fn bins<'a>(&'a self, owner: ScopeId, family: &'a Family) -> Vec<Bin<'a>> {
+        family
+            .bins
+            .iter()
+            .map(|name| {
+                let card = &self.scopes[owner.0].models[name];
+                let bound = |key: &str| self.card_number(card, key);
+                Bin {
+                    name,
+                    kind: &card.kind,
+                    lmin: bound("lmin"),
+                    lmax: bound("lmax"),
+                    wmin: bound("wmin"),
+                    wmax: bound("wmax"),
+                    level: bound("level"),
+                }
+            })
+            .collect()
+    }
+
+    /// Resolves an instance to the first MOSFET's model bin and parameter
+    /// set, stopping once that MOSFET is resolved.
+    pub fn resolve(&self, instance: &Instance) -> Result<ResolvedInstance, Error> {
+        resolve::resolve(self, instance)
+    }
+
+    /// Resolves an instance to every MOSFET below it, each to its model
+    /// bin and parameter set, in the order the subcircuits write them. A
+    /// cell that puts two wrappers back to back gives two, each with its
+    /// terminals followed to the cell's ports ([`ResolvedInstance::series`]).
+    /// [`Library::resolve`](Self::resolve) returns the first of them.
+    /// An undefined MOSFET model family or subcircuit in any branch makes
+    /// `resolve_each` return an error at the offending element.
+    pub fn resolve_each(&self, instance: &Instance) -> Result<Vec<ResolvedInstance>, Error> {
+        resolve::resolve_each(self, instance)
+    }
+
+    pub(crate) fn root(&self) -> &ScopeData {
+        &self.scopes[0]
+    }
+
+    pub(crate) fn scope(&self, id: ScopeId) -> &ScopeData {
+        &self.scopes[id.0]
+    }
+
+    /// The subcircuit `name` as seen from `from`: the nearest definition in
+    /// `from` or the scopes it is written in.
+    pub(crate) fn find_subckt(&self, from: ScopeId, name: &str) -> Option<ScopeId> {
+        let lower = name.to_ascii_lowercase();
+        self.chain(from)
+            .find_map(|id| self.scopes[id.0].subckts.get(lower.as_str()).copied())
+    }
+
+    /// The family `name` as seen from `from`, with the scope holding it.
+    pub(crate) fn find_family(&self, from: ScopeId, name: &str) -> Option<(ScopeId, &Family)> {
+        let lower = name.to_ascii_lowercase();
+        self.chain(from).find_map(|id| {
+            self.scopes[id.0]
+                .families
+                .get(lower.as_str())
+                .map(|f| (id, f))
+        })
+    }
+
+    /// `from`, then the scopes it is written in, ending at the root.
+    pub(crate) fn chain(&self, from: ScopeId) -> impl Iterator<Item = ScopeId> + '_ {
+        std::iter::successors(Some(from), |id| self.scopes[id.0].parent)
+    }
+
+    /// A card parameter that is a plain number, or an expression of global
+    /// parameters only.
+    pub(crate) fn card_number(&self, card: &ModelCard, key: &str) -> Option<f64> {
+        let value = card.param(key)?;
+        Some(match value {
+            ParamValue::Num(n) => *n,
+            ParamValue::Expr(text) => Expr::parse(text).ok()?.eval(&self.globals).ok()?.number,
+        })
+    }
+
+    pub(crate) fn globals(&self) -> &Globals {
+        &self.globals
+    }
+}
+
+impl ScopeId {
+    pub(crate) const ROOT: ScopeId = ScopeId(0);
+}
+
+/// A resolved parameter and, when it depends on a draw, its value with the draw shifted.
+pub(crate) type Resolved = (f64, Option<f64>);
+
+/// The global `.param` statements of a library, each resolved once on
+/// first use. A parameter may refer to another whatever order they were
+/// written in; a cycle is an error.
+#[derive(Debug)]
+pub(crate) struct Globals {
+    values: BTreeMap<Box<str>, (ParamValue, Location)>,
+    /// Each value, and the value with every draw shifted when it has one.
+    resolved: RefCell<BTreeMap<Box<str>, Resolved>>,
+    active: RefCell<Vec<Box<str>>>,
+    /// The first failure met while evaluating, kept because a lookup
+    /// can only answer `None`; the evaluation that caused it reports it.
+    failure: RefCell<Option<Error>>,
+}
+
+impl Globals {
+    fn new(pairs: &[Param]) -> Self {
+        Self {
+            values: pairs
+                .iter()
+                .map(|p| (p.name.clone(), (p.value.clone(), p.location.clone())))
+                .collect(),
+            resolved: RefCell::new(BTreeMap::new()),
+            active: RefCell::new(Vec::new()),
+            failure: RefCell::new(None),
+        }
+    }
+
+    /// Resolves every parameter, so that a bad one is reported at load.
+    fn resolve_all(&self) -> Result<(), Error> {
+        for name in self.values.keys() {
+            self.value(name)?;
+        }
+        Ok(())
+    }
+
+    fn fail(&self, error: Error) -> Error {
+        let mut failure = self.failure.borrow_mut();
+        if failure.is_none() {
+            *failure = Some(error.clone());
+        }
+        error
+    }
+
+    pub(crate) fn value(&self, name: &str) -> Result<f64, Error> {
+        if let Some((v, _)) = self.resolved.borrow().get(name) {
+            return Ok(*v);
+        }
+        if self.active.borrow().is_empty() {
+            *self.failure.borrow_mut() = None;
+        }
+        if self.active.borrow().iter().any(|n| &**n == name) {
+            let chain = self
+                .active
+                .borrow()
+                .iter()
+                .map(|n| n.to_string())
+                .chain([name.to_owned()])
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            let location = self.values.get(name).map(|(_, l)| l.clone());
+            return Err(self.fail(
+                Error::new(format!("parameters form a cycle: {chain}"))
+                    .with_fallback(location.unwrap_or_default()),
+            ));
+        }
+        let (value, location) = self
+            .values
+            .get(name)
+            .ok_or_else(|| self.fail(Error::new(format!("undefined parameter `{name}`"))))?;
+        self.active.borrow_mut().push(name.into());
+        let result = match value {
+            ParamValue::Num(n) => Ok((*n, None)),
+            ParamValue::Expr(text) => Expr::parse(text)
+                .and_then(|e| e.eval_pair(self, 27.0))
+                .map_err(|e| e.at(location.clone())),
+        };
+        self.active.borrow_mut().pop();
+        let number = result.map_err(|e| self.failure.borrow().clone().unwrap_or(e))?;
+        self.resolved.borrow_mut().insert(name.into(), number);
+        Ok(number.0)
+    }
+
+    /// The shifted value of a parameter that depends on a draw.
+    pub(crate) fn shifted(&self, name: &str) -> Option<f64> {
+        self.resolved.borrow().get(name).and_then(|(_, s)| *s)
+    }
+
+    /// The value of an already-resolved parameter.
+    pub(crate) fn resolved(&self, name: &str) -> Option<f64> {
+        self.resolved.borrow().get(name).map(|(v, _)| *v)
+    }
+
+    /// Evaluates `value` against the global parameters.
+    pub(crate) fn eval(&self, value: &ParamValue) -> Result<Value, Error> {
+        Ok(match value {
+            ParamValue::Num(n) => Value {
+                number: *n,
+                statistical: false,
+            },
+            ParamValue::Expr(text) => Expr::parse(text)?.eval(self)?,
+        })
+    }
+
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.values.keys().map(|k| &**k)
+    }
+}
+
+impl ExprScope for Globals {
+    fn lookup(&self, name: &str) -> Option<f64> {
+        let lower = name.to_ascii_lowercase();
+        self.value(&lower).ok()
+    }
+
+    fn lookup_shifted(&self, name: &str) -> Option<f64> {
+        self.shifted(&name.to_ascii_lowercase())
+    }
+}
+
+fn plain_number(value: &ParamValue) -> Option<f64> {
+    match value {
+        ParamValue::Num(n) => Some(*n),
+        ParamValue::Expr(_) => None,
+    }
+}
+
+fn is_mos(kind: &str) -> bool {
+    kind == "nmos" || kind == "pmos"
+}
+
+struct Loader {
+    cache: HashMap<Arc<Path>, Arc<Vec<Statement>>>,
+    /// The files being read, with the section asked of each.
+    stack: Vec<(Arc<Path>, Option<Box<str>>)>,
+    scopes: Vec<ScopeData>,
+    scope_stack: Vec<ScopeId>,
+    scale: Option<(ParamValue, Location)>,
+    stats: LoadStats,
+    warnings: Vec<Warning>,
+}
+
+impl Loader {
+    fn new() -> Self {
+        Self {
+            cache: HashMap::new(),
+            stack: Vec::new(),
+            scopes: vec![ScopeData::default()],
+            scope_stack: vec![ScopeId::ROOT],
+            scale: None,
+            stats: LoadStats::default(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn locate(&self, path: &Path) -> Result<Arc<Path>, Error> {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        Ok(Arc::from(canonical.as_path()))
+    }
+
+    fn statements(&mut self, file: &Arc<Path>) -> Result<Arc<Vec<Statement>>, Error> {
+        if let Some(cached) = self.cache.get(file) {
+            return Ok(Arc::clone(cached));
+        }
+        let statements = Arc::new(read_file(file)?);
+        self.stats.files += 1;
+        self.stats.statements += statements.len();
+        self.cache.insert(Arc::clone(file), Arc::clone(&statements));
+        Ok(statements)
+    }
+
+    fn read(&mut self, file: &Arc<Path>, section: Option<&str>) -> Result<(), Error> {
+        let statements = self.statements(file)?;
+        if self
+            .stack
+            .iter()
+            .any(|(f, s)| f == file && s.as_deref() == section)
+        {
+            let what = match section {
+                Some(s) => format!("section `{s}` of {}", file.display()),
+                None => file.display().to_string(),
+            };
+            return Err(Error::new(format!("{what} includes itself")));
+        }
+        self.stack.push((Arc::clone(file), section.map(Into::into)));
+        let outcome = self.read_statements(&statements, file, section);
+        self.stack.pop();
+        outcome
+    }
+
+    fn read_statements(
+        &mut self,
+        statements: &[Statement],
+        file: &Arc<Path>,
+        section: Option<&str>,
+    ) -> Result<(), Error> {
+        let mut open: Vec<Box<str>> = Vec::new();
+        let mut found = false;
+        for statement in statements {
+            match statement {
+                Statement::LibStart(name, _) => {
+                    let name = name.to_ascii_lowercase();
+                    found |= Some(&*name) == section;
+                    open.push(name.into_boxed_str());
+                }
+                Statement::EndLib(name, location) => {
+                    let is_read = in_section(&open, section);
+                    match open.pop() {
+                        Some(closed) => {
+                            if let Some(given) = name {
+                                if is_read && given.to_ascii_lowercase() != *closed {
+                                    self.warnings.push(Warning {
+                                        message: format!(
+                                            "`.endl {given}` closes section `{closed}`"
+                                        ),
+                                        location: location.clone(),
+                                    });
+                                }
+                            }
+                        }
+                        None => {
+                            return Err(Error::new("`.endl` without a `.lib`").at(location.clone()));
+                        }
+                    }
+                }
+                Statement::End(_) => break,
+                _ => {
+                    if !in_section(&open, section) {
+                        continue;
+                    }
+                    self.consume(statement, file)?;
+                }
+            }
+        }
+        if let Some(unclosed) = open.first() {
+            return Err(Error::new(format!(
+                "section `{unclosed}` of {} is not closed",
+                file.display()
+            )));
+        }
+        if section.is_some() && !found {
+            return Err(Error::new(format!(
+                "{} has no `.lib {}` section",
+                file.display(),
+                section.unwrap_or_default()
+            )));
+        }
+        Ok(())
+    }
+
+    fn consume(&mut self, statement: &Statement, file: &Arc<Path>) -> Result<(), Error> {
+        let location = statement.location().clone();
+        match statement {
+            Statement::Param(pairs, _) => {
+                let current = *self.scope_stack.last().unwrap();
+                self.scopes[current.0].params.extend(pairs.iter().cloned());
+            }
+            Statement::Model(card) => {
+                let current = *self.scope_stack.last().unwrap();
+                let scope = &mut self.scopes[current.0];
+                if scope.models.contains_key(&card.name) {
+                    self.warnings.push(Warning {
+                        message: format!("model `{}` defined twice; keeping the first", card.name),
+                        location,
+                    });
+                } else {
+                    insert_model(scope, Arc::clone(card));
+                }
+            }
+            Statement::SubcktStart {
+                name,
+                ports,
+                defaults,
+                location,
+            } => {
+                let parent = *self.scope_stack.last().unwrap();
+                let id = ScopeId(self.scopes.len());
+                self.scopes.push(ScopeData {
+                    parent: Some(parent),
+                    name: name.clone(),
+                    ports: ports.clone(),
+                    location: location.clone(),
+                    params: defaults.clone(),
+                    ..ScopeData::default()
+                });
+                self.scope_stack.push(id);
+            }
+            Statement::Ends(name, location) => {
+                if self.scope_stack.len() == 1 {
+                    return Err(Error::new("`.ends` without a `.subckt`").at(location.clone()));
+                }
+                let id = self.scope_stack.pop().unwrap();
+                let closed = self.scopes[id.0].name.clone();
+                if let Some(given) = name {
+                    if given.to_ascii_lowercase() != *closed {
+                        self.warnings.push(Warning {
+                            message: format!("`.ends {given}` closes subcircuit `{closed}`"),
+                            location: location.clone(),
+                        });
+                    }
+                }
+                let parent = self.scopes[id.0].parent.unwrap();
+                let defined = self.scopes[id.0].location.clone();
+                if self.scopes[parent.0].subckts.contains_key(&closed) {
+                    self.warnings.push(Warning {
+                        message: format!("subcircuit `{closed}` defined twice; keeping the first"),
+                        location: defined,
+                    });
+                    // Every scope created after this one is inside it.
+                    self.scopes.truncate(id.0);
+                } else {
+                    let _ = self.scopes[parent.0].subckts.entry(closed).or_insert(id);
+                }
+            }
+            Statement::Element(element) => {
+                if self.scope_stack.len() > 1 {
+                    let current = *self.scope_stack.last().unwrap();
+                    self.scopes[current.0].elements.push(element.clone());
+                }
+            }
+            Statement::Include(reference, location) => {
+                let target = self.resolve_reference(file, reference, location)?;
+                self.read(&target, None)
+                    .map_err(|e| e.with_fallback(location.clone()))?;
+            }
+            Statement::LibReference(reference, section, location) => {
+                let target = self.resolve_reference(file, reference, location)?;
+                let section = section.to_ascii_lowercase();
+                self.read(&target, Some(&section))
+                    .map_err(|e| e.with_fallback(location.clone()))?;
+            }
+            Statement::Option(options, _) => {
+                for (name, value) in options {
+                    if &**name == "scale" {
+                        if let Some(value) = value {
+                            self.scale = Some((value.clone(), location.clone()));
+                        }
+                    }
+                }
+            }
+            Statement::Other(..) | Statement::End(_) => {}
+            Statement::LibStart(..) | Statement::EndLib(..) => unreachable!("handled in read"),
+        }
+        Ok(())
+    }
+
+    fn resolve_reference(
+        &self,
+        file: &Arc<Path>,
+        reference: &str,
+        location: &Location,
+    ) -> Result<Arc<Path>, Error> {
+        let reference = Path::new(reference);
+        let joined = if reference.is_absolute() {
+            reference.to_path_buf()
+        } else {
+            file.parent().unwrap_or(Path::new(".")).join(reference)
+        };
+        let target = self.locate(&joined)?;
+        if !target.is_file() {
+            return Err(Error::new(format!(
+                "cannot find `{}` (looked at {})",
+                reference.display(),
+                target.display()
+            ))
+            .at(location.clone()));
+        }
+        Ok(target)
+    }
+
+    fn finish(mut self) -> Result<Library, Error> {
+        if let Some(&open) = self.scope_stack.last().filter(|id| **id != ScopeId::ROOT) {
+            let scope = &self.scopes[open.0];
+            return Err(
+                Error::new(format!("subcircuit `{}` is not closed", scope.name))
+                    .at(scope.location.clone()),
+            );
+        }
+        let globals = Globals::new(&self.scopes[0].params);
+        globals.resolve_all()?;
+        self.stats.models = self.scopes.iter().map(|s| s.models.len()).sum();
+        self.stats.subckts = self.scopes.len() - 1;
+        self.stats.params = self.scopes.iter().map(|s| s.params.len()).sum();
+        let scale = match &self.scale {
+            Some((value, location)) => {
+                let scale = globals
+                    .eval(value)
+                    .map_err(|e| e.at(location.clone()))?
+                    .number;
+                if !scale.is_finite() || scale <= 0.0 {
+                    return Err(Error::new("`.option scale` must be a positive number")
+                        .at(location.clone()));
+                }
+                scale
+            }
+            None => 1.0,
+        };
+        Ok(Library {
+            scopes: self.scopes,
+            globals,
+            scale,
+            bin_rule: BinRule::Ngspice,
+            stats: self.stats,
+            warnings: self.warnings,
+        })
+    }
+}
+
+fn in_section(open: &[Box<str>], wanted: Option<&str>) -> bool {
+    match wanted {
+        None => open.is_empty(),
+        Some(name) => open.first().is_some_and(|o| &**o == name),
+    }
+}
+
+fn insert_model(scope: &mut ScopeData, card: SharedCard) {
+    let name = card.name.clone();
+    scope.models.insert(name.clone(), card);
+    let family: Box<str> = match name.rsplit_once('.') {
+        Some((base, suffix))
+            if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            base.into()
+        }
+        _ => name.clone(),
+    };
+    let family = scope.families.entry(family.clone()).or_insert(Family {
+        name: family,
+        bins: Vec::new(),
+    });
+    family.bins.push(name);
+}
+
+fn read_file(file: &Arc<Path>) -> Result<Vec<Statement>, Error> {
+    crate::text::read_statements(file)?
+        .into_iter()
+        .map(|s| ast::parse_statement(&s.text, s.line, file))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "capsaicin-modelcard-lib-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn canonical(path: &Path) -> Arc<Path> {
+        Arc::from(std::fs::canonicalize(path).unwrap().as_path())
+    }
+
+    const ROOT: &str = "\
+* synthetic library
+.lib tt
+.param mc = 0
+.include \"devices/nmos.lib\"
+.endl tt
+.lib ff
+.param mc = 1
+.include \"devices/nmos.lib\"
+.include \"devices/pmos.lib\"
+.endl ff
+";
+
+    const NMOS: &str = "\
+.subckt dev_n d g s b
+.param l = 1 w = 1
+m1 d g s b dev_n__model l = {l} w = {w}
+.model dev_n__model.0 nmos lmin = 1e-7 lmax = 2e-7 wmin = 1e-7 wmax = 1e-5 level = 54 vth0 = {0.3 + mc}
+.model dev_n__model.1 nmos lmin = 2e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5 level = 54 vth0 = {0.4 + mc}
+.ends
+";
+
+    const PMOS: &str = "\
+.subckt dev_p d g s b
+.param l = 1 w = 1
+m1 d g s b dev_p__model l = {l} w = {w}
+.model dev_p__model pmos level = 54 vth0 = -0.4
+.ends
+";
+
+    #[test]
+    fn a_section_pulls_in_only_its_own_includes() {
+        let dir = scratch("sections");
+        let root = write(&dir, "root.spice", ROOT);
+        write(&dir, "devices/nmos.lib", NMOS);
+        write(&dir, "devices/pmos.lib", PMOS);
+        assert_eq!(Library::section_names(&root).unwrap(), ["tt", "ff"]);
+
+        let tt = Library::load_section(&root, "tt").unwrap();
+        assert_eq!(tt.global("mc"), Some(0.0));
+        assert_eq!(tt.subckt_names().collect::<Vec<_>>(), ["dev_n"]);
+        assert_eq!(tt.stats().files, 2);
+        assert_eq!(tt.stats().models, 2);
+        assert_eq!(tt.stats().subckts, 1);
+        assert!(tt.warnings().is_empty());
+
+        let ff = Library::load_section(&root, "ff").unwrap();
+        assert_eq!(ff.global("mc"), Some(1.0));
+        assert_eq!(ff.subckt_names().collect::<Vec<_>>(), ["dev_n", "dev_p"]);
+        assert_eq!(ff.stats().files, 3);
+        assert_eq!(ff.stats().models, 3);
+        assert_eq!(ff.stats().subckts, 2);
+
+        let err = Library::load_section(&root, "ss").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("{} has no `.lib ss` section", canonical(&root).display())
+        );
+    }
+
+    #[test]
+    fn whole_file_load_skips_sections() {
+        let dir = scratch("whole");
+        let root = write(&dir, "root.spice", ROOT);
+        write(&dir, "devices/nmos.lib", NMOS);
+        let lib = Library::load(&root).unwrap();
+        assert!(
+            lib.global("mc").is_none(),
+            "statements inside a `.lib` section are not read by `.include`"
+        );
+        assert_eq!(lib.subckt_names().count(), 0);
+    }
+
+    #[test]
+    fn an_endl_closes_the_section_whatever_its_name() {
+        let dir = scratch("endl");
+        let root = write(
+            &dir,
+            "sections.spice",
+            ".lib a\n.param vsupply = 1\n.endl b\n.lib c\n.param vsupply = 2\n.endl c\n",
+        );
+        let a = Library::load_section(&root, "a").unwrap();
+        assert_eq!(a.global("vsupply"), Some(1.0), "read as far as the `.endl`");
+        assert_eq!(a.global_names().collect::<Vec<_>>(), ["vsupply"]);
+        let messages: Vec<&str> = a.warnings().iter().map(|w| w.message.as_str()).collect();
+        assert_eq!(messages, ["`.endl b` closes section `a`"]);
+        assert_eq!(
+            a.warnings()[0].location.to_string(),
+            format!("{}:3:1", canonical(&root).display())
+        );
+
+        let c = Library::load_section(&root, "c").unwrap();
+        assert_eq!(c.global("vsupply"), Some(2.0));
+        assert!(
+            c.warnings().is_empty(),
+            "the other section's `.endl` is not read: {:?}",
+            c.warnings()
+        );
+
+        let whole = Library::load(&root).unwrap();
+        assert!(whole.global("vsupply").is_none());
+        assert!(whole.warnings().is_empty(), "{:?}", whole.warnings());
+    }
+
+    #[test]
+    fn scale_is_read_from_option() {
+        let dir = scratch("scale");
+        let root = write(
+            &dir,
+            "root.spice",
+            ".option scale=1.0u\n.include \"n.lib\"\n",
+        );
+        write(&dir, "n.lib", NMOS);
+        assert_eq!(Library::load(&root).unwrap().scale(), 1e-6);
+        let plain = write(&dir, "plain.spice", ".param a=1");
+        assert_eq!(Library::load(plain).unwrap().scale(), 1.0);
+        let unit = write(&dir, "unit.spice", ".param u = 1u\n.option scale = u");
+        assert_eq!(Library::load(unit).unwrap().scale(), 1e-6);
+        let bad = write(&dir, "bad.spice", ".option scale=0");
+        assert_eq!(
+            Library::load(bad).unwrap_err().message(),
+            "`.option scale` must be a positive number"
+        );
+    }
+
+    #[test]
+    fn a_missing_include_names_the_file_and_line() {
+        let dir = scratch("missing");
+        let root = write(&dir, "root.spice", "* title\n.include \"nowhere.spice\"\n");
+        let err = Library::load(&root).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{}:2:1: cannot find `nowhere.spice` (looked at {})",
+                canonical(&root).display(),
+                dir.join("nowhere.spice").display()
+            ),
+            "{err}"
+        );
+        let missing = write(&dir, "gone.spice", "");
+        std::fs::remove_file(&missing).unwrap();
+        assert!(Library::load(&missing)
+            .unwrap_err()
+            .to_string()
+            .starts_with("cannot read "));
+    }
+
+    #[test]
+    fn duplicate_models_and_subcircuits_keep_the_first() {
+        let dir = scratch("dupes");
+        let root = write(
+            &dir,
+            "root.spice",
+            ".include \"a.lib\"\n.include \"a.lib\"\n",
+        );
+        write(
+            &dir,
+            "a.lib",
+            ".model m.0 nmos level=54\n.subckt s a b\n.model m.0 nmos level=54\n.ends\n",
+        );
+        let lib = Library::load(&root).unwrap();
+        let messages: Vec<&str> = lib.warnings().iter().map(|w| w.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "model `m.0` defined twice; keeping the first",
+                "subcircuit `s` defined twice; keeping the first",
+            ]
+        );
+        assert_eq!(
+            lib.stats().models,
+            2,
+            "the discarded copy's card is not counted"
+        );
+        assert_eq!(lib.stats().subckts, 1);
+        assert_eq!(lib.subckt("S").unwrap().name(), "s");
+    }
+
+    #[test]
+    fn an_include_cycle_is_reported() {
+        let dir = scratch("cycle");
+        let root = write(&dir, "a.spice", ".include \"b.spice\"\n");
+        let back = write(&dir, "b.spice", ".include \"a.spice\"\n");
+        let err = Library::load(&root).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{}:1:1: {} includes itself",
+                canonical(&back).display(),
+                canonical(&root).display()
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_unclosed_subcircuit_is_reported() {
+        let dir = scratch("unclosed");
+        let root = write(&dir, "root.spice", ".subckt s a b\nr1 a b 1k\n");
+        let err = Library::load(&root).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{}:1:1: subcircuit `s` is not closed",
+                canonical(&root).display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_self_referencing_lib_file_is_read_per_section() {
+        let dir = scratch("selfref");
+        let root = write(
+            &dir,
+            "models.spice",
+            ".lib typical\n.lib 'models.spice' nmos_t\n.param mc = 0\n.endl typical\n.lib nmos_t\n.model m.0 nmos level=54 vth0 = {0.3 + mc}\n.endl nmos_t\n",
+        );
+        let lib = Library::load_section(&root, "typical").unwrap();
+        assert_eq!(lib.stats().models, 1);
+        assert_eq!(lib.global("mc"), Some(0.0));
+        assert_eq!(
+            lib.stats().files,
+            1,
+            "the file is parsed once and read twice"
+        );
+        assert_eq!(lib.stats().statements, 7);
+    }
+
+    #[test]
+    fn global_parameters_may_reference_each_other_in_any_order() {
+        let dir = scratch("globals");
+        let root = write(
+            &dir,
+            "root.spice",
+            ".param c = {b + 1}\n.param a = 2 b = {a * 3}\n.param d = 1u a = 5\n",
+        );
+        let lib = Library::load(&root).unwrap();
+        assert_eq!(lib.global("a"), Some(5.0), "a later definition wins");
+        assert_eq!(lib.global("b"), Some(15.0));
+        assert_eq!(lib.global("c"), Some(16.0));
+        assert_eq!(lib.global("d"), Some(1e-6));
+        assert_eq!(lib.global("A"), Some(5.0), "names are case-insensitive");
+        assert_eq!(lib.global("zz"), None);
+        assert_eq!(lib.global_names().collect::<Vec<_>>(), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn bad_globals_are_errors() {
+        let dir = scratch("badglobal");
+        let root = write(&dir, "root.spice", ".param a = {nope + 1}\n");
+        assert_eq!(
+            Library::load(&root).unwrap_err().message(),
+            "undefined parameter `nope`"
+        );
+        let cycle = write(&dir, "cycle.spice", ".param x = {y + 1} y = {x + 1}\n");
+        assert_eq!(
+            Library::load(cycle).unwrap_err().message(),
+            "parameters form a cycle: x -> y -> x"
+        );
+    }
+
+    #[test]
+    fn model_and_subckt_names_are_case_insensitive() {
+        let dir = scratch("case");
+        let root = write(
+            &dir,
+            "up.spice",
+            ".SUBCKT DEV_N d g s b\n.param l = 1 w = 1\nM1 d g s b DEV_N__MODEL l = {l} w = {w}\n.MODEL DEV_N__MODEL.0 nmos lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5 level = 54 vth0 = 0.3\n.ENDS\n",
+        );
+        let lib = Library::load(&root).unwrap();
+        assert!(lib.warnings().is_empty());
+        let devices = lib.mos_devices();
+        assert_eq!(devices.len(), 1, "the card is reachable from its MOSFET");
+        assert_eq!(devices[0].family, "dev_n__model");
+        assert_eq!(devices[0].bins[0].name, "dev_n__model.0");
+        let fet = lib
+            .resolve(&Instance::subckt("Dev_N").l(5e-7).w(5e-7))
+            .unwrap();
+        assert_eq!(fet.bin, "dev_n__model.0");
+    }
+
+    #[test]
+    fn a_draw_behind_a_global_param_is_reported_as_statistical() {
+        let dir = scratch("indirect_draw");
+        let lib_text = |shift: &str| {
+            format!(
+                ".lib tt\n.param vth_shift = {{{shift}}}\n.param mm = 1\n.option scale=1u\n.subckt dev_n d g s b\n.param l = 1 w = 1\nmdev_n d g s b dev_n__model l = {{l}} w = {{w}}\n.model dev_n__model.0 nmos lmin = 1e-7 lmax = 1e-6 wmin = 1e-7 wmax = 1e-5 level = 54\n+ vth0 = {{0.32 + vth_shift}}\n.ends dev_n\n.endl tt\n"
+            )
+        };
+        let instance = Instance::subckt("dev_n").w(1.0).l(0.15);
+        let draw = write(&dir, "draw.spice", &lib_text("agauss(0, 0.01, 1)"));
+        let fet = Library::load_section(&draw, "tt")
+            .unwrap()
+            .resolve(&instance)
+            .unwrap();
+        assert_eq!(
+            fet.param("vth0"),
+            Some(0.32),
+            "the nominal value is unchanged"
+        );
+        assert!(fet.statistical, "the draw is one `.param` away");
+        // A draw that a switch multiplies by zero does not move the value.
+        let masked = write(&dir, "masked.spice", &lib_text("agauss(0, 0.01, 1) * 0"));
+        let fet = Library::load_section(&masked, "tt")
+            .unwrap()
+            .resolve(&instance)
+            .unwrap();
+        assert!(!fet.statistical);
+        // A draw two parameters away is still seen.
+        let chained = write(
+            &dir,
+            "chained.spice",
+            &lib_text("mm * agauss(0, 0.01, 1)").replace(".param mm = 1", ".param mm = {1 + 0}"),
+        );
+        let fet = Library::load_section(&chained, "tt")
+            .unwrap()
+            .resolve(&instance)
+            .unwrap();
+        assert!(fet.statistical);
+    }
+
+    #[test]
+    fn mos_devices_covers_families_and_wrappers() {
+        let dir = scratch("devices");
+        write(&dir, "devices/nmos.lib", NMOS);
+        write(&dir, "devices/pmos.lib", PMOS);
+        let root = write(
+            &dir,
+            "root.spice",
+            ".include \"devices/nmos.lib\"\n.include \"devices/pmos.lib\"\n.model bare.0 nmos level = 54\n.model bare.1 nmos level = 54\n.model dio d\n.subckt wrap d g s b\nx1 d g s b dev_n l = {l} w = {w}\n.param l = 2 w = 3\n.ends\n.subckt passive a b\nr1 a b 1k\n.ends\n",
+        );
+        let lib = Library::load(&root).unwrap();
+        let devices = lib.mos_devices();
+        let summary: Vec<(&str, &str, Vec<&str>, usize)> = devices
+            .iter()
+            .map(|d| (d.subckt, d.family, d.wrappers.clone(), d.bins.len()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("", "bare", vec![], 2),
+                ("dev_n", "dev_n__model", vec![], 2),
+                ("dev_p", "dev_p__model", vec![], 1),
+                ("wrap", "dev_n__model", vec!["dev_n"], 2),
+            ]
+        );
+        let bins = &devices[1].bins;
+        assert_eq!(bins[0].name, "dev_n__model.0");
+        assert_eq!(bins[0].centre(), Some((1.5e-7, 0.5 * (1e-7 + 1e-5))));
+        assert_eq!(bins[0].level, Some(54.0));
+        assert!(bins[0].contains(2e-7, 1e-7));
+        assert!(!bins[1].contains(1e-7, 1e-7));
+        assert_eq!(
+            devices[2].bins[0].centre(),
+            None,
+            "an unbinned card has no centre"
+        );
+        assert_eq!(
+            lib.subckt("dev_n")
+                .unwrap()
+                .param_names()
+                .collect::<Vec<_>>(),
+            ["l", "w"]
+        );
+        assert_eq!(lib.subckt("dev_n").unwrap().ports().count(), 4);
+    }
+}

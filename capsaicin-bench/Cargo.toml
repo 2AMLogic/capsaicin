@@ -1,0 +1,18 @@
+[package]
+name = "capsaicin-bench"
+description = "Runs the sweep benchmark's reference side under the pinned ngspice oracle and reports the timings as JSON with their full conditions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["spice", "circuit", "simulation", "eda", "benchmarking"]
+categories = ["science", "simulation", "development-tools"]
+publish = false
+
+[dependencies]
+capsaicin-profile = { path = "../capsaicin-profile" }
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

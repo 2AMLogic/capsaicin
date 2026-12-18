@@ -1,0 +1,924 @@
+//! The reader on a small hand-written library, in the shape of the two
+//! PDKs: a sky130-style wrapper with its family inside and sizes in
+//! micrometres, and a gf180mcu-style wrapper over a top-level family with
+//! sizes in metres. Runs without the PDKs.
+
+use std::path::{Path, PathBuf};
+
+use capsaicin_modelcard::{
+    oracle, BinRule, Error, Instance, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
+    BIN_EDGE_TOLERANCE,
+};
+
+fn fixture(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mini")
+        .join(path)
+}
+
+/// The sky130-style root: one family inside its wrapper, sizes in µm.
+fn root() -> PathBuf {
+    fixture("root.spice")
+}
+
+/// The gf180mcu-style root: global switches, then a corner; sizes in m.
+fn root_m() -> PathBuf {
+    fixture("root_m.spice")
+}
+
+fn load(corner: &str) -> Library {
+    Library::load_section(root(), corner).unwrap_or_else(|e| panic!("loading {corner}: {e}"))
+}
+
+fn load_m(corner: &str) -> Library {
+    LibraryBuilder::new()
+        .include(fixture("design.spice"))
+        .lib_section(root_m(), corner)
+        .load()
+        .unwrap_or_else(|e| panic!("loading {corner}: {e}"))
+}
+
+/// The gf180mcu-style design with the mismatch switch on.
+fn load_mm(corner: &str) -> Library {
+    LibraryBuilder::new()
+        .include(fixture("design_mm.spice"))
+        .lib_section(root_m(), corner)
+        .load()
+        .unwrap_or_else(|e| panic!("loading {corner}: {e}"))
+}
+
+fn resolve(lib: &Library, instance: &Instance) -> ResolvedInstance {
+    lib.resolve(instance)
+        .unwrap_or_else(|e| panic!("resolving {}: {e}", instance.name))
+}
+
+#[test]
+fn section_names_come_in_order() {
+    let names = Library::section_names(root()).unwrap();
+    assert_eq!(
+        names,
+        [
+            "tt", "tt_mm", "ff", "broken", "missing", "cycle", "wrongend", "bare", "stray",
+            "series",
+        ]
+    );
+}
+
+#[test]
+fn a_corner_pulls_in_its_own_parameters() {
+    let tt = load("tt");
+    assert_eq!(tt.scale(), 1e-6, "sky130 sets .option scale in micrometres");
+    assert_eq!(tt.global("vth_shift"), Some(0.0));
+    assert_eq!(tt.global("vth_slope"), Some(3.356e-3));
+    assert_eq!(
+        tt.global("VTH_SLOPE"),
+        Some(3.356e-3),
+        "names are case-insensitive"
+    );
+    assert_eq!(tt.global("nope"), None);
+    let stats = tt.stats();
+    assert_eq!(stats.files, 3, "root, the corner and nmos.lib");
+    assert_eq!(stats.models, 3, "three nMOS bins");
+    assert_eq!(stats.subckts, 3);
+    assert!(tt.warnings().is_empty(), "{:?}", tt.warnings());
+
+    let ff = load("ff");
+    assert_eq!(ff.global("vth_shift"), Some(0.02), "20m is 20 milli");
+    assert_eq!(
+        ff.global("vth_slope"),
+        Some(2.0 * 1.678e-3),
+        "an expression of literals"
+    );
+}
+
+#[test]
+fn a_sky130_style_instance_resolves_to_its_bin_and_parameters() {
+    let tt = load("tt");
+    let fet = resolve(&tt, &Instance::subckt("dev_n").w(1.0).l(0.15));
+    assert_eq!(&*fet.device, "dev_n");
+    assert_eq!(&*fet.family, "dev_n__model");
+    assert_eq!(
+        &*fet.bin, "dev_n__model.0",
+        "w = 1 µm is above the 0.5 µm edge"
+    );
+    assert_eq!(&*fet.kind, "nmos");
+    assert_eq!(fet.level, Some(54.0));
+    assert_eq!(fet.l, 1.5e-7, "micrometres in, metres out");
+    assert_eq!(fet.w, 1e-6);
+    assert_eq!(
+        fet.param("vth0"),
+        Some(0.32),
+        "the corner's shift is 0 in tt"
+    );
+    assert_eq!(fet.param("toxe"), Some(4.1e-9));
+    assert_eq!(fet.param("tnom"), Some(30.0));
+    assert!(
+        !fet.statistical,
+        "mc_switch is 0, so the mismatch term is zero"
+    );
+    assert_eq!(fet.path, ["dev_n"]);
+    assert!(fet.calls.is_empty());
+    assert_eq!(&*fet.mos, "mdev_n");
+    assert_eq!(fet.ngspice_name("x1"), "m.x1.mdev_n");
+    assert_eq!(
+        fet.instance_param("nf"),
+        Some(1.0),
+        "the wrapper's default, as the line passes it"
+    );
+    assert_eq!(fet.instance_param("m"), Some(1.0), "m is always there");
+
+    let fet = resolve(&tt, &Instance::subckt("dev_n").w(0.42).l(0.15));
+    assert_eq!(&*fet.bin, "dev_n__model.1");
+    assert_eq!(fet.param("vth0"), Some(0.30));
+
+    let ff = load("ff");
+    let fet = resolve(&ff, &Instance::subckt("dev_n").w(1.0).l(0.15));
+    assert_eq!(fet.param("vth0"), Some(0.32 + 0.02));
+}
+
+#[test]
+fn sizes_are_scaled_like_ngspice_scales_them() {
+    let tt = load("tt");
+    let fet = resolve(
+        &tt,
+        &Instance::subckt("dev_n")
+            .w(2.0)
+            .l(0.15)
+            .with("ad", 0.1)
+            .with("sa", 0.3)
+            .with("nf", 4.0),
+    );
+    assert_eq!(fet.w, 2e-6);
+    assert_eq!(
+        fet.instance_param("ad"),
+        Some(0.1 * 1e-12),
+        "areas by the square"
+    );
+    assert_eq!(
+        fet.instance_param("sa"),
+        Some(0.3e-6),
+        "stress lengths like l and w"
+    );
+    assert_eq!(fet.instance_param("nf"), Some(4.0));
+}
+
+#[test]
+fn a_mismatch_corner_reports_nominal_values() {
+    let tt_mm = load("tt_mm");
+    let fet = resolve(&tt_mm, &Instance::subckt("dev_n").w(1.0).l(0.15));
+    assert!(
+        fet.statistical,
+        "mc_switch is 1, so the draw reaches the value"
+    );
+    assert_eq!(
+        fet.param("vth0"),
+        Some(0.32),
+        "and the value is the nominal one"
+    );
+    assert_eq!(fet.param("toxe"), Some(4.1e-9));
+}
+
+#[test]
+fn a_gf180mcu_style_instance_resolves_through_its_wrapper() {
+    let tt = load_m("typical");
+    assert_eq!(tt.scale(), 1.0, "gf180mcu sets no scale: sizes are metres");
+    let fet = resolve(&tt, &Instance::subckt("dev_p").w(1e-6).l(5e-7));
+    assert_eq!(&*fet.bin, "dev_p.0");
+    assert_eq!(&*fet.kind, "pmos");
+    assert_eq!(fet.param("vth0"), Some(-0.40));
+    assert_eq!(fet.instance_param("delvto"), Some(0.0));
+    assert_eq!(fet.instance_param("mulu0"), Some(1.0));
+    assert_eq!(fet.instance_param("m"), Some(1.0));
+    assert!(!fet.statistical);
+    assert_eq!(fet.ngspice_name("x1"), "m.x1.m0");
+
+    // The same family from an M line, which sets the parameters itself.
+    let direct = resolve(
+        &tt,
+        &Instance::mos("dev_p")
+            .w(1e-6)
+            .l(5e-7)
+            .m(3.0)
+            .with("delvto", 0.01),
+    );
+    assert_eq!(&*direct.bin, "dev_p.0");
+    assert!(direct.path.is_empty());
+    assert!(direct.calls.is_empty() && direct.mos.is_empty());
+    assert_eq!(direct.ngspice_name("m1"), "m1");
+    assert_eq!(direct.instance_param("m"), Some(3.0));
+    assert_eq!(direct.instance_param("delvto"), Some(0.01));
+    // Auto picks the subcircuit when there is one.
+    let auto = resolve(&tt, &Instance::new("dev_p").w(1e-6).l(5e-7));
+    assert_eq!(auto.path, ["dev_p"]);
+
+    // The DSS wrapper holds resistors and a nested subcircuit beside the
+    // MOSFET; they are listed, not resolved.
+    let instance = Instance::subckt("dev_p_dss").w(1e-6).l(5e-7);
+    let dss = resolve(&tt, &instance);
+    assert_eq!(dss.wrapper, ["x:xr1", "x:xr2"]);
+    assert_eq!(dss.ngspice_name("x1"), "m.x1.m0");
+    assert_eq!(tt.resolve_each(&instance).unwrap(), [dss]);
+
+    let ff = load_m("ff");
+    let fet = resolve(&ff, &Instance::subckt("dev_p").w(1e-6).l(5e-7));
+    assert_eq!(fet.param("vth0"), Some(-0.40 + 0.02));
+}
+
+#[test]
+fn a_draw_bound_as_a_subcircuit_parameter_is_reported_as_statistical() {
+    let mm = load_mm("typical");
+    // The shape of gf180mcu's `fets_mm`: `.param mis_vth='agauss(0,...)'`
+    // in the body, read on the MOSFET line.
+    let fet = resolve(&mm, &Instance::subckt("dev_p").w(1e-6).l(5e-7));
+    assert!(
+        fet.statistical,
+        "a draw in a body `.param` reaches the MOSFET line"
+    );
+    assert_eq!(
+        fet.instance_param("delvto"),
+        Some(0.0),
+        "and is taken at its nominal value"
+    );
+    assert_eq!(fet.instance_param("mulu0"), Some(1.0));
+
+    // The same draw as a default on the `.subckt` line.
+    let fet = resolve(&mm, &Instance::subckt("dev_p_mis").w(1e-6).l(5e-7));
+    assert!(
+        fet.statistical,
+        "a draw in a header default reaches the MOSFET line"
+    );
+
+    // Bound in an outer wrapper and passed in by the call.
+    let fet = resolve(&mm, &Instance::subckt("dev_p_call").w(1e-6).l(5e-7));
+    assert_eq!(fet.path, ["dev_p_call", "dev_p"]);
+    assert_eq!(fet.calls, ["x0"]);
+    assert!(
+        fet.statistical,
+        "a draw passed through a call reaches the MOSFET line"
+    );
+
+    // With the switch off, the same shapes stay deterministic.
+    let typical = load_m("typical");
+    for name in ["dev_p", "dev_p_mis", "dev_p_call"] {
+        let fet = resolve(&typical, &Instance::subckt(name).w(1e-6).l(5e-7));
+        assert!(!fet.statistical, "{name}: mc_switch is 0");
+    }
+}
+
+#[test]
+fn an_implicit_call_multiplier_reports_a_draw_in_the_final_mosfet_multiplier() {
+    let lib = Library::load(fixture("multiplier.lib")).unwrap();
+    let outer = Instance::subckt("outer");
+    let varying_leaf = Instance::subckt("leaf").with("vary", 1.0);
+    for (instance, nominal, statistical) in [
+        (outer.clone().with("enable", 0.0), 2.0, false),
+        (outer.clone(), 2.0, true),
+        (outer.m(0.0), 0.0, false),
+        (varying_leaf.clone(), 1.0, true),
+        (varying_leaf.clone().m(1.0), 1.0, false),
+        (varying_leaf.m(0.0), 0.0, false),
+    ] {
+        let fet = resolve(&lib, &instance);
+        assert_eq!(fet.instance_param("m"), Some(nominal), "{instance:?}");
+        assert_eq!(fet.statistical, statistical, "{instance:?}");
+    }
+}
+
+#[test]
+fn an_explicit_outer_multiplier_hides_a_nested_implicit_draw() {
+    // Same wrapper with a nominal gain of 1: ngspice-47 prints m=1 under
+    // an explicit outer `m=1`, and a drawn m without one.
+    let lib = Library::load(fixture("multiplier_unity.lib")).unwrap();
+    let outer = Instance::subckt("outer");
+    for (instance, statistical) in [(outer.clone(), true), (outer.m(1.0), false)] {
+        let fet = resolve(&lib, &instance);
+        assert_eq!(fet.instance_param("m"), Some(1.0), "{instance:?}");
+        assert_eq!(fet.statistical, statistical, "{instance:?}");
+    }
+}
+
+#[test]
+fn inherited_multiplier_binds_a_declared_m() {
+    let outer = Instance::subckt("outer_declared");
+    for rule in [BinRule::Ngspice, BinRule::Hspice] {
+        let lib = Library::load(fixture("multiplier_unity.lib"))
+            .unwrap()
+            .with_bin_rule(rule);
+        for (instance, nominal, statistical) in [
+            (outer.clone(), 1.0, true),
+            (outer.clone().m(1.0), 1.0, rule == BinRule::Hspice),
+            (outer.clone().m(3.0), 3.0, rule == BinRule::Hspice),
+        ] {
+            let fet = resolve(&lib, &instance);
+            assert_eq!(
+                fet.instance_param("m"),
+                Some(nominal),
+                "{rule:?} {instance:?}"
+            );
+            assert_eq!(fet.w, nominal * 1e-6, "{rule:?} {instance:?}");
+            assert_eq!(fet.statistical, statistical, "{rule:?} {instance:?}");
+        }
+    }
+}
+
+#[test]
+fn an_inner_zero_masks_an_outer_draw_only_in_hspice_mode() {
+    for rule in [BinRule::Ngspice, BinRule::Hspice] {
+        let lib = Library::load(fixture("multiplier_unity.lib"))
+            .unwrap()
+            .with_bin_rule(rule);
+        for enable in [0.0, 1.0] {
+            let fet = resolve(&lib, &Instance::subckt("outer_zero").with("enable", enable));
+            assert_eq!(
+                fet.instance_param("m"),
+                Some(0.0),
+                "{rule:?} enable={enable}"
+            );
+            assert_eq!(
+                fet.statistical,
+                enable == 1.0 && rule == BinRule::Ngspice,
+                "{rule:?} enable={enable}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wrappers_are_followed_and_reported() {
+    let tt = load("tt");
+    // dev_n_wide doubles the width through braces, so the inner sizes are
+    // parameter-valued.
+    let fet = resolve(&tt, &Instance::subckt("dev_n_wide").w(0.2).l(0.15).m(5.0));
+    assert_eq!(fet.path, ["dev_n_wide", "dev_n"]);
+    assert_eq!(fet.calls, ["xinner"]);
+    assert_eq!(&*fet.mos, "mdev_n");
+    assert_eq!(fet.ngspice_name("x1"), "m.x1.xinner.mdev_n");
+    assert_eq!(fet.w, 4e-7, "0.2 µm, doubled");
+    assert_eq!(&*fet.bin, "dev_n__model.1");
+    assert_eq!(
+        fet.instance_param("m"),
+        Some(1.0),
+        "dev_n_wide declares m: it is its own parameter"
+    );
+
+    // dev_n_pair declares no m: m on its line multiplies the devices inside.
+    let pair = resolve(&tt, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
+    assert_eq!(pair.calls, ["xa"], "the first MOSFET reached");
+    assert_eq!(pair.instance_param("m"), Some(4.0));
+    assert_eq!(pair.ngspice_name("x1"), "m.x1.xa.mdev_n");
+
+    // Under HSPICE compatibility the same: one multiplier has nothing to meet.
+    let hsa = tt.with_bin_rule(BinRule::Hspice);
+    let fet = resolve(&hsa, &Instance::subckt("dev_n_wide").w(0.2).l(0.15).m(5.0));
+    assert_eq!(fet.instance_param("m"), Some(1.0));
+    let pair = resolve(&hsa, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
+    assert_eq!(pair.instance_param("m"), Some(4.0));
+}
+
+/// The port a terminal is wired to, the resistors on the way from it and
+/// their sum.
+fn port(terminal: &Option<SeriesResistance>) -> Option<(String, String, f64)> {
+    terminal
+        .as_ref()
+        .map(|s| (s.port.clone(), s.resistors.join("+"), s.ohms))
+}
+
+fn wired(port: &str, resistors: &str, ohms: f64) -> Option<(String, String, f64)> {
+    Some((port.to_owned(), resistors.to_owned(), ohms))
+}
+
+#[test]
+fn series_resistances_of_the_wrappers_are_resolved() {
+    let tt = load("series");
+    // A plain wrapper wires each terminal to the port of the same name.
+    let plain = resolve(&tt, &Instance::subckt("dev_n").l(0.15));
+    assert_eq!(port(&plain.series[0]), wired("d", "", 0.0));
+    assert_eq!(port(&plain.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&plain.series[2]), wired("s", "", 0.0));
+    assert_eq!(port(&plain.series[3]), wired("b", "", 0.0));
+    // Two wrappers deep: still direct.
+    let wide = resolve(&tt, &Instance::subckt("dev_n_wide").l(0.15));
+    assert_eq!(port(&wide.series[2]), wired("s", "", 0.0));
+    assert_eq!(wide.path, ["dev_n_wide", "dev_n"]);
+
+    // The `aF` shape: the resistors are written after the call they wrap,
+    // with their value as an `r = {expression}` parameter, and capacitors
+    // hang from the nodes on the way.
+    let af = resolve(&tt, &Instance::subckt("dev_n_af"));
+    assert_eq!(af.path, ["dev_n_af", "dev_n"]);
+    assert_eq!(af.calls, ["xcore"]);
+    assert_eq!(af.ngspice_name("x1"), "m.x1.xcore.mdev_n");
+    assert_eq!(port(&af.series[0]), wired("d", "rd", 306.0));
+    assert_eq!(port(&af.series[1]), wired("g", "rg", 384.0));
+    assert_eq!(port(&af.series[2]), wired("s", "rs", 48.0));
+    assert_eq!(port(&af.series[3]), wired("b", "", 0.0));
+    let af = resolve(
+        &tt,
+        &Instance::subckt("dev_n_af")
+            .with("rd_mult", 0.5)
+            .with("rs_mult", 2.0),
+    );
+    assert_eq!(port(&af.series[0]), wired("d", "rd", 153.0));
+    assert_eq!(port(&af.series[2]), wired("s", "rs", 96.0));
+
+    // Two resistors in series on the drain of a nested wrapper, each a
+    // plain number after its nodes; the resistors are named from the port.
+    let af2 = resolve(&tt, &Instance::subckt("dev_n_af2"));
+    assert_eq!(af2.path, ["dev_n_af2", "dev_n_wide", "dev_n"]);
+    assert_eq!(af2.ngspice_name("x1"), "m.x1.xinner.xinner.mdev_n");
+    assert_eq!(port(&af2.series[0]), wired("d", "rd1+rd2", 300.0));
+    assert_eq!(port(&af2.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&af2.series[2]), wired("s", "rs1", 50.0));
+    assert_eq!(port(&af2.series[3]), wired("b", "", 0.0));
+
+    // The call's nodes in another order than the MOSFET's terminals: each
+    // terminal follows its own path to a port.
+    let swapped = resolve(&tt, &Instance::subckt("dev_n_af_swapped"));
+    assert_eq!(swapped.path, ["dev_n_af_swapped", "dev_n_swapped", "dev_n"]);
+    assert_eq!(port(&swapped.series[0]), wired("s", "rs", 48.0));
+    assert_eq!(port(&swapped.series[1]), wired("g", "rg", 384.0));
+    assert_eq!(port(&swapped.series[2]), wired("d", "rd", 306.0));
+    assert_eq!(port(&swapped.series[3]), wired("b", "", 0.0));
+
+    // Not one chain of plain resistors: the terminal is not reported.
+    let fork = resolve(&tt, &Instance::subckt("dev_n_fork"));
+    assert_eq!(
+        port(&fork.series[0]),
+        None,
+        "two resistors meet at the drain"
+    );
+    assert_eq!(port(&fork.series[2]), wired("s", "", 0.0));
+    let tc = resolve(&tt, &Instance::subckt("dev_n_tc"));
+    assert_eq!(port(&tc.series[0]), None, "a temperature coefficient");
+    assert_eq!(port(&tc.series[3]), wired("b", "", 0.0));
+
+    // An `M` line has no wrapper, and the gf180mcu DSS shape puts its
+    // resistors in a subcircuit of their own.
+    let tm = load_m("typical");
+    let line = resolve(&tm, &Instance::mos("dev_p").w(1e-6).l(5e-7));
+    assert_eq!(line.series, [None, None, None, None]);
+    let dss = resolve(&tm, &Instance::subckt("dev_p_dss").w(1e-6).l(5e-7));
+    assert_eq!(port(&dss.series[0]), None);
+    assert_eq!(port(&dss.series[1]), wired("g", "", 0.0));
+}
+
+#[test]
+fn every_mosfet_below_an_instance_is_resolved_in_order() {
+    let tt = load("series");
+    // A wrapper with one MOSFET gives the one resolution `resolve` returns.
+    let single = tt.resolve_each(&Instance::subckt("dev_n_af")).unwrap();
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0], resolve(&tt, &Instance::subckt("dev_n_af")));
+
+    // Two calls of the plain wrapper side by side: one resolution each,
+    // in the order they are written, each named by its own call.
+    let pair = tt
+        .resolve_each(&Instance::subckt("dev_n_pair").l(0.15))
+        .unwrap();
+    assert_eq!(pair.len(), 2);
+    assert_eq!(pair[0].calls, ["xa"]);
+    assert_eq!(pair[0].ngspice_name("x1"), "m.x1.xa.mdev_n");
+    assert_eq!(pair[1].calls, ["xb"]);
+    assert_eq!(pair[1].ngspice_name("x1"), "m.x1.xb.mdev_n");
+    let plain = resolve(&tt, &Instance::subckt("dev_n").l(0.15));
+    for fet in &pair {
+        assert_eq!(fet.path, ["dev_n_pair", "dev_n"]);
+        assert_eq!(fet.series, plain.series, "each terminal at its port");
+        assert!(
+            fet.wrapper.is_empty(),
+            "the other call is not a wrapper element"
+        );
+    }
+    assert_eq!(pair[0].params, pair[1].params);
+    assert_eq!(
+        resolve(&tt, &Instance::subckt("dev_n_pair").l(0.15)),
+        pair[0],
+        "`resolve` is the first MOSFET reached"
+    );
+
+    // Back to back, as the per-cell files have it: the first MOSFET is
+    // written drain at the source port, and the ports are bulk first, so
+    // each terminal follows its call to its own port.
+    let back = tt
+        .resolve_each(&Instance::subckt("dev_n_back_to_back"))
+        .unwrap();
+    assert_eq!(back.len(), 2);
+    assert_eq!(back[0].calls, ["x0"]);
+    assert_eq!(back[0].ngspice_name("x1"), "m.x1.x0.mdev_n");
+    assert_eq!(port(&back[0].series[0]), wired("source", "", 0.0));
+    assert_eq!(port(&back[0].series[1]), wired("gate", "", 0.0));
+    assert_eq!(port(&back[0].series[2]), wired("drain", "", 0.0));
+    assert_eq!(port(&back[0].series[3]), wired("bulk", "", 0.0));
+    assert_eq!(back[1].calls, ["x1"]);
+    assert_eq!(back[1].ngspice_name("x1"), "m.x1.x1.mdev_n");
+    assert_eq!(port(&back[1].series[0]), wired("drain", "", 0.0));
+    assert_eq!(port(&back[1].series[1]), wired("gate", "", 0.0));
+    assert_eq!(port(&back[1].series[2]), wired("source", "", 0.0));
+    assert_eq!(port(&back[1].series[3]), wired("bulk", "", 0.0));
+    assert_eq!(back[0].l, back[1].l);
+    assert_eq!(back[0].w, back[1].w);
+
+    // An `M` line is one MOSFET, and the errors are `resolve`'s.
+    let tm = load_m("typical");
+    assert_eq!(
+        tm.resolve_each(&Instance::mos("dev_p").w(1e-6).l(5e-7))
+            .unwrap()
+            .len(),
+        1
+    );
+    for error in [
+        tt.resolve_each(&Instance::subckt("nope")).unwrap_err(),
+        tt.resolve(&Instance::subckt("nope")).unwrap_err(),
+    ] {
+        assert_eq!(
+            error.message(),
+            "`nope` is neither a subcircuit nor a model family in this library"
+        );
+    }
+}
+
+#[test]
+fn first_mosfet_lookup_stops_before_a_later_bin_error() {
+    let tt = load("series");
+    let instance = Instance::subckt("dev_n_bad_pair");
+    let first = tt.resolve(&instance).unwrap();
+    assert_eq!(first.calls, ["xfirst"]);
+    let error = tt.resolve_each(&instance).unwrap_err();
+    assert!(error.message().contains("no bin"), "{error}");
+
+    let nested = Instance::subckt("dev_n_bad_nested_pair");
+    let first = tt.resolve(&nested).unwrap();
+    assert_eq!(first.calls, ["xpair"]);
+    assert_eq!(first.mos, "mfirst");
+    let error = tt.resolve_each(&nested).unwrap_err();
+    assert!(error.message().contains("no bin"), "{error}");
+}
+
+fn check_nested_lookup_error(parent: &str, child: &str, expected: &str) {
+    let tt = load("series");
+    let instance = Instance::subckt(parent);
+    assert_eq!(tt.resolve(&instance).unwrap().mos, "mfirst");
+    let direct = tt.resolve_each(&Instance::subckt(child)).unwrap_err();
+    assert_eq!(direct.message(), expected);
+    let nested = tt.resolve_each(&instance).unwrap_err();
+    assert_eq!(nested.message(), expected);
+    assert_eq!(nested.location(), direct.location());
+}
+
+#[test]
+fn resolve_each_reports_a_nested_missing_model() {
+    check_nested_lookup_error(
+        "dev_n_missing_model_pair",
+        "missing_model_child",
+        "`absent` is not a model family in this library",
+    );
+}
+
+#[test]
+fn resolve_each_reports_a_nested_missing_subcircuit() {
+    check_nested_lookup_error(
+        "dev_n_missing_subckt_pair",
+        "missing_subckt_child",
+        "call `xinner` names subcircuit `absent_subckt`, which is not defined",
+    );
+}
+
+#[test]
+fn nested_pair_does_not_have_independent_shared_resistance() {
+    let tt = load("series");
+    let instance = Instance::subckt("dev_n_shared_drain");
+    let pair = tt.resolve_each(&instance).unwrap();
+    assert_eq!(pair.len(), 2);
+    for fet in &pair {
+        assert_eq!(port(&fet.series[0]), None, "the drain resistor is shared");
+        assert_eq!(port(&fet.series[1]), wired("g", "", 0.0));
+        assert_eq!(port(&fet.series[2]), wired("s", "", 0.0));
+        assert_eq!(port(&fet.series[3]), wired("b", "", 0.0));
+    }
+    assert_eq!(tt.resolve(&instance).unwrap(), pair[0]);
+}
+
+#[test]
+fn shared_external_ports_end_each_terminal_path() {
+    let tt = load("series");
+    let pair = tt
+        .resolve_each(&Instance::subckt("dev_n_leaf_pair"))
+        .unwrap();
+    assert_eq!(pair.len(), 2);
+    assert_eq!(port(&pair[0].series[0]), wired("s", "", 0.0));
+    assert_eq!(port(&pair[0].series[2]), wired("d", "", 0.0));
+    assert_eq!(port(&pair[1].series[0]), wired("d", "", 0.0));
+    assert_eq!(port(&pair[1].series[2]), wired("s", "", 0.0));
+    for fet in &pair {
+        assert_eq!(port(&fet.series[1]), wired("g", "", 0.0));
+        assert_eq!(port(&fet.series[3]), wired("b", "", 0.0));
+    }
+
+    let separate = tt
+        .resolve_each(&Instance::subckt("dev_n_separate_drains"))
+        .unwrap();
+    assert_eq!(separate.len(), 2);
+    assert_eq!(port(&separate[0].series[0]), wired("d", "rfirst", 100.0));
+    assert_eq!(port(&separate[1].series[0]), wired("d", "rsecond", 50.0));
+    for fet in &separate {
+        assert_eq!(port(&fet.series[1]), wired("g", "", 0.0));
+        assert_eq!(port(&fet.series[2]), wired("s", "", 0.0));
+        assert_eq!(port(&fet.series[3]), wired("b", "", 0.0));
+    }
+}
+
+#[test]
+fn wrapper_elements_are_local_to_each_branch() {
+    let tt = load("series");
+    let instance = Instance::subckt("dev_n_marked_pair");
+    let pair = tt.resolve_each(&instance).unwrap();
+    assert_eq!(pair.len(), 3);
+    assert_eq!(pair[0].wrapper, ["c:couter", "c:cmarker"]);
+    assert_eq!(pair[1].wrapper, ["c:couter"]);
+    assert_eq!(pair[2].wrapper, ["c:couter", "c:cmarker"]);
+    assert_eq!(tt.resolve(&instance).unwrap(), pair[0]);
+}
+
+#[test]
+fn mos_devices_lists_families_and_wrappers() {
+    let tt = load("tt");
+    let devices = tt.mos_devices();
+    let summary: Vec<(&str, &str, Vec<&str>, usize)> = devices
+        .iter()
+        .map(|d| (d.subckt, d.family, d.wrappers.clone(), d.bins.len()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("dev_n", "dev_n__model", vec![], 3),
+            ("dev_n_pair", "dev_n__model", vec!["dev_n"], 3),
+            ("dev_n_wide", "dev_n__model", vec!["dev_n"], 3),
+        ]
+    );
+    let bins = &devices[0].bins;
+    assert_eq!(bins[0].lmin, Some(1e-7));
+    assert_eq!(bins[0].lmax, Some(1e-6));
+    assert_eq!(bins[0].wmin, Some(5e-7));
+    assert_eq!(bins[0].level, Some(54.0));
+    assert_eq!(bins[0].centre(), Some((5.5e-7, 0.5 * (5e-7 + 1e-5))));
+    assert!(bins[0].contains(5.5e-7, 6e-7));
+    assert!(!bins[0].contains(5.5e-7, 3e-7));
+
+    let tm = load_m("typical");
+    let devices = tm.mos_devices();
+    let summary: Vec<(&str, &str, Vec<&str>, usize)> = devices
+        .iter()
+        .map(|d| (d.subckt, d.family, d.wrappers.clone(), d.bins.len()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("", "dev_p", vec![], 2),
+            ("dev_p", "dev_p", vec![], 2),
+            ("dev_p_call", "dev_p", vec!["dev_p"], 2),
+            ("dev_p_dss", "dev_p", vec![], 2),
+            ("dev_p_mis", "dev_p", vec![], 2),
+        ]
+    );
+    let subckt = tm.subckt("dev_p").unwrap();
+    assert_eq!(subckt.name(), "dev_p");
+    assert_eq!(subckt.ports().collect::<Vec<_>>(), ["d", "g", "s", "b"]);
+    assert_eq!(
+        subckt.params().collect::<Vec<_>>(),
+        [
+            ("w", Some(1e-6)),
+            ("l", Some(5e-7)),
+            ("nf", Some(1.0)),
+            ("m", Some(1.0)),
+            ("as", Some(0.0)),
+            ("ad", Some(0.0)),
+            ("ps", Some(0.0)),
+            ("pd", Some(0.0)),
+            ("spread", None),
+            ("mis_vth", None),
+        ]
+    );
+    assert_eq!(subckt.param_names().collect::<Vec<_>>().len(), 10);
+    assert!(tm.subckt("nope").is_none());
+}
+
+#[test]
+fn bin_rules_follow_the_two_ngspice_modes() {
+    let tt = load("tt");
+    assert_eq!(tt.bin_rule(), BinRule::Ngspice);
+    // Two fingers of 1 µm: the total width in the default mode.
+    let plain = resolve(&tt, &Instance::subckt("dev_n").w(1.0).l(0.15).nf(2.0));
+    assert_eq!(&*plain.bin, "dev_n__model.0");
+
+    // Under hsa the same instance is binned on 0.5 µm, the edge. A literal
+    // size on the instance line of a subcircuit that holds its family
+    // takes the bin at or above.
+    let hsa = tt.with_bin_rule(BinRule::Hspice);
+    let literal = resolve(&hsa, &Instance::subckt("dev_n").w(1.0).l(0.15).nf(2.0));
+    assert_eq!(
+        &*literal.bin, "dev_n__model.0",
+        "binned on 0.5 µm, the bin at or above"
+    );
+
+    // Through a wrapper the size is parameter-valued: the last matching
+    // card wins, the bin below the edge.
+    let per_finger = resolve(&hsa, &Instance::subckt("dev_n_wide").w(0.25).l(0.15));
+    assert_eq!(per_finger.w, 5e-7);
+    assert_eq!(
+        &*per_finger.bin, "dev_n__model.1",
+        "binned on 0.5 µm, the last matching card"
+    );
+
+    // A family at the top level keeps the default rule under hsa: 1 µm is
+    // the edge between the two dev_p bins, and the last card wins.
+    let tm = load_m("typical").with_bin_rule(BinRule::Hspice);
+    let top = resolve(&tm, &Instance::mos("dev_p").w(1e-6).l(1e-6));
+    assert_eq!(&*top.bin, "dev_p.1");
+    let top = resolve(&tm, &Instance::subckt("dev_p").w(1e-6).l(1e-6).nf(2.0));
+    assert_eq!(
+        &*top.bin, "dev_p.1",
+        "per finger, 5e-7, inside dev_p.0: no edge"
+    );
+    let top = resolve(&tm, &Instance::subckt("dev_p").w(1e-6).l(1e-6).nf(1.0));
+    assert_eq!(&*top.bin, "dev_p.1");
+}
+
+#[test]
+fn edges_follow_the_default_rule() {
+    let tt = load("tt");
+    let bin = |l: f64, w: f64| -> String {
+        resolve(&tt, &Instance::subckt("dev_n").l(l).w(w))
+            .bin
+            .to_string()
+    };
+    // On an edge, and up to the 1 nm tolerance outside it, the last card
+    // in definition order wins.
+    assert_eq!(bin(0.15, 0.5), "dev_n__model.1");
+    assert_eq!(
+        bin(0.15, 0.5 - 0.5 * BIN_EDGE_TOLERANCE / 1e-6),
+        "dev_n__model.1"
+    );
+    assert_eq!(
+        bin(0.15, 0.5 - 2.0 * BIN_EDGE_TOLERANCE / 1e-6),
+        "dev_n__model.1"
+    );
+    assert_eq!(
+        bin(0.15, 0.5 + 0.5 * BIN_EDGE_TOLERANCE / 1e-6),
+        "dev_n__model.1"
+    );
+    assert_eq!(bin(1.0, 0.2), "dev_n__model.2");
+    assert_eq!(
+        bin(1.0 + 0.5 * BIN_EDGE_TOLERANCE / 1e-6, 0.2),
+        "dev_n__model.2"
+    );
+    assert_eq!(
+        bin(1.0 - 2.0 * BIN_EDGE_TOLERANCE / 1e-6, 0.2),
+        "dev_n__model.1"
+    );
+}
+
+#[test]
+fn resolve_errors_say_what_and_where() {
+    let tt = load("tt");
+    let err = tt.resolve(&Instance::subckt("nope")).unwrap_err();
+    assert_eq!(
+        err.message(),
+        "`nope` is neither a subcircuit nor a model family in this library"
+    );
+    assert!(err.location().is_none());
+
+    let err = tt
+        .resolve(&Instance::subckt("dev_n").l(0.15).w(1.0).with("bogus", 1.0))
+        .unwrap_err();
+    assert_eq!(
+        err.message(),
+        "`bogus` is not a parameter of subcircuit `dev_n`; it declares l, w, nf, ad, as, sa, sb, sd, mult"
+    );
+    assert_eq!(
+        err.location().unwrap().to_string(),
+        format!("{}:4:1", fixture("devices/nmos.lib").display())
+    );
+
+    let err = tt
+        .resolve(&Instance::subckt("dev_n").l(0.15).w(50.0))
+        .unwrap_err();
+    assert_eq!(
+        err.message(),
+        "no bin of model `dev_n__model` covers l = 1.5000e-7 m, w = 5.0000e-5 m"
+    );
+    assert_eq!(
+        err.location().unwrap().to_string(),
+        format!("{}:6:1", fixture("devices/nmos.lib").display()),
+        "the MOSFET line"
+    );
+
+    let tm = load_m("typical");
+    let err = tm.resolve(&Instance::mos("dev_p").w(1e-6)).unwrap_err();
+    assert_eq!(
+        err.message(),
+        "MOSFET `the MOSFET line` names no `l` or `w`"
+    );
+    let fet = tm
+        .resolve(&Instance::mos("dev_p").w(1e-6).l(5e-7).with("nf", 2.0))
+        .unwrap();
+    assert_eq!(fet.instance_param("nf"), Some(2.0));
+    let dss = tm
+        .resolve(
+            &Instance::subckt("dev_p_dss")
+                .w(1e-6)
+                .l(5e-7)
+                .with("d_sab", 0.0),
+        )
+        .unwrap();
+    assert_eq!(
+        dss.wrapper,
+        ["x:xr1", "x:xr2"],
+        "a zero SAB length still leaves the resistor in the wrapper"
+    );
+}
+
+#[test]
+fn a_mismatched_endl_closes_the_section() {
+    let lib = load("wrongend");
+    assert_eq!(
+        lib.global("vth_shift"),
+        Some(0.11),
+        "the parameter inside the section is read"
+    );
+    assert_eq!(lib.stats().files, 2, "root and the corner");
+    let warnings = lib.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].message, "`.endl b` closes section `a`");
+    assert_eq!(
+        warnings[0].location.to_string(),
+        format!("{}:4:1", fixture("corners/wrongend.spice").display()),
+        "the `.endl` itself"
+    );
+}
+
+#[test]
+fn load_errors_carry_file_line_and_column() {
+    let cases = [
+        ("missing", "cannot find `devices/missing.lib`"),
+        ("cycle", "includes itself"),
+        (
+            "bare",
+            "`.param` needs `name = value` pairs, found bare `l`",
+        ),
+        ("broken", "undefined parameter `nope`"),
+        ("stray", "`.endl` without a `.lib`"),
+    ];
+    for (corner, expected) in cases {
+        let err = Library::load_section(root(), corner).unwrap_err();
+        assert!(
+            err.message().contains(expected),
+            "{corner}: {} does not contain {expected:?}",
+            err.message()
+        );
+        if corner != "broken" {
+            let location = err
+                .location()
+                .unwrap_or_else(|| panic!("{corner}: no location"));
+            assert!(
+                location.line >= 1 && location.column >= 1,
+                "{corner}: {location}"
+            );
+            assert!(
+                location.file.ends_with(format!("corners/{corner}.spice")),
+                "{corner}: {}",
+                location.file.display()
+            );
+        }
+    }
+    let err = Library::load_section(root(), "stray").unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "{}:3:1: `.endl` without a `.lib`",
+            fixture("corners/stray.spice").display()
+        )
+    );
+    let err = Library::load_section(root(), "ss").unwrap_err();
+    assert_eq!(
+        err.message(),
+        format!("{} has no `.lib ss` section", root().display())
+    );
+}
+
+#[test]
+fn oracle_tables_parse() {
+    let shown = oracle::parse_showmod(
+        "      model           dev_n__model.1\n\n     capmod                     2\n",
+    );
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].label, "dev_n__model.1");
+    assert_eq!(shown[0].params["capmod"], 2.0);
+}
+
+#[test]
+fn error_is_a_std_error() {
+    let err: Error = Library::load_section(root(), "missing").unwrap_err();
+    let boxed: Box<dyn std::error::Error> = Box::new(err);
+    assert!(boxed.to_string().contains("missing.lib"), "{boxed}");
+    assert!(boxed.source().is_none());
+}

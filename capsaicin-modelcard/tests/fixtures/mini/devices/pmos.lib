@@ -1,0 +1,35 @@
+* Hand-written pMOS in the gf180mcu shape: parameter defaults on the
+* .subckt line, the model family at the top level and named by an M line
+* directly, sizes in metres, a mismatch term switched by a global.
+.model dev_p.0 pmos lmin=2e-7 lmax=1e-6 wmin=2e-7 wmax=1e-5 level=54 vth0 = {-0.40 + vth_shift}
+.model dev_p.1 pmos lmin=1e-6 lmax=1e-5 wmin=2e-7 wmax=1e-5 level=54 vth0 = {-0.42 + vth_shift}
+
+.subckt dev_p d g s b w=1e-6 l=5e-7 nf=1 m=1 as=0 ad=0 ps=0 pd=0
+.param spread='0.7071*vth_slope*1e-06/sqrt(l*w)'
+.param mis_vth='agauss(0,spread,1)'
+m0 d g s b dev_p ad=ad as=as delvto='mis_vth*mc_switch' l='l' m=m mulu0='1-mis_vth*mc_switch' nf=nf w='w'
+.ends dev_p
+
+* The same draw as a default on the header line, not in the body.
+.subckt dev_p_mis d g s b w=1e-6 l=5e-7 mis_vth='agauss(0,vth_slope,1)'
+m0 d g s b dev_p ad=0 as=0 delvto='mis_vth*mc_switch' l='l' w='w' m=1
+.ends dev_p_mis
+
+* The draw bound in an outer wrapper and passed to `dev_p` by its call.
+.subckt dev_p_call d g s b w=1e-6 l=5e-7
+.param mis_vth='agauss(0,vth_slope,1)'
+x0 d g s b dev_p w={w} l={l} mis_vth={mis_vth}
+.ends dev_p_call
+
+* The same MOSFET behind a source and drain resistor, as the gf180mcu
+* DSS devices are: the wrapper holds elements that are not the MOSFET.
+.subckt dev_p_dss d g s b w=1e-6 l=5e-7 s_sab=0.1e-6 d_sab=0.2e-6
+.param sab_l='(d_sab==0)?1e-15:d_sab'
+xr1 d d1 b dev_p_res r='sab_l*w'
+xr2 s s1 b dev_p_res r='s_sab*w'
+m0 d1 g s1 b dev_p l='l' w='w' m=1
+.subckt dev_p_res a b c r=1
+r1 a b 1k
+.model dev_p_res_junction d
+.ends dev_p_res
+.ends dev_p_dss
