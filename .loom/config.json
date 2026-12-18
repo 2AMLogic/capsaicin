@@ -9,7 +9,7 @@
   },
   "merge": {
     "treeChecks": [
-      "git init -q && git add -A -f && scripts/notice-scan.sh"
+      "git init -q && git add -A -f && bash scripts/notice-scan.sh"
     ]
   },
   "terminals": [

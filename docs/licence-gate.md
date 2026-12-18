@@ -36,7 +36,7 @@ Then, from the repository root:
 
 ```sh
 cargo deny check licenses sources
-scripts/notice-scan.sh
+bash scripts/notice-scan.sh
 scripts/third-party-licences.sh --check
 ```
 
