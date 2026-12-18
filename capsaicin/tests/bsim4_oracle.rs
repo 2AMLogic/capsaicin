@@ -41,7 +41,10 @@
 //! `body_resistance` decks the substrate-resistance network (8.3.2,
 //! `rbodymod = 1`): the substrate current lifts the intrinsic body across
 //! three parallel paths, and the body term of an external resistance sees
-//! the lifted node. Every sky130 card sets the network, so the pinned
+//! the lifted node, and the `resistance_prt` decks the temperature
+//! coefficient of the series resistance (`prt`, 12.4): each resistance the
+//! card gives gains `prt (T/Tnom - 1)`.
+//! Every sky130 card sets the network, so the pinned
 //! sky130 decks hold it too, at the drain biases where the substrate
 //! current is largest: 15 V on the 16 V n-channel device and 4.5 V on the
 //! 5 V RF FETs.
@@ -50,7 +53,8 @@
 //! hold the DC core to the pinned sky130 and gf180mcu cards, every held
 //! device at the five corners and at −40 °C, 27 °C and 125 °C: `nfet_01v8`
 //! and `pfet_01v8`, `nfet_06v0`, `nfet_03v3`, `pfet_03v3`, the 4.6 card
-//! `pfet_06v0` (at its `tnom` of 25 °C, for its `prt`), the 5 V pair
+//! `pfet_06v0` (at its `tnom` of 25 °C and at −40 °C and 125 °C, its
+//! `prt` held), the 5 V pair
 //! `nfet_g5v0d10v5` and `pfet_g5v0d10v5`, and `nfet_01v8_lvt`,
 //! `pfet_01v8_lvt` and `pfet_01v8_hvt`, which take the instances of the
 //! 1.8 V decks at geometries chosen bin by bin. The 16 V pair
@@ -583,6 +587,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_pfet_06v0_ff.sp",
         "pinned_gf180mcu_pfet_06v0_sf.sp",
         "pinned_gf180mcu_pfet_06v0_fs.sp",
+        "pinned_gf180mcu_pfet_06v0_cold.sp",
+        "pinned_gf180mcu_pfet_06v0_hot.sp",
         "version_defaults.sp",
         "stress_effect.sp",
         "stress_effect_temperature.sp",
@@ -678,6 +684,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "resistance_minimum.sp",
         "resistance_minimum_temperature.sp",
         "resistance_minimum_cold.sp",
+        "resistance_prt.sp",
+        "resistance_prt_temperature.sp",
+        "resistance_prt_cold.sp",
         "external_resistance.sp",
         "external_resistance_cold.sp",
         "external_resistance_limits.sp",
