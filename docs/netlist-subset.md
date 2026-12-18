@@ -68,10 +68,10 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 * A line starting with `+` continues the previous statement. Blank lines
   and comment-only lines between a statement and its continuation are
   transparent.
-* Names are case-insensitive: every word and every expression is
-  lowercased, except the file name of an `.include`, `.inc` or
-  `.lib file section` card, which keeps its case because a path is read
-  as it is spelled. The title keeps its case.
+* Names are case-insensitive. The parser reads numbers, expressions and
+  file names in `.include`, `.inc` and `.lib file section` cards as
+  written. The expression parser lowercases identifiers. The title keeps
+  its case.
 * Commas are whitespace. `{...}` is one token holding an expression;
   the braces may nest.
 * Numbers: `[digits][.digits][e[+-]digits][letters]`. The letters are a
@@ -90,9 +90,9 @@ The value is `mantissa * factor`, as in ngspice, so `5u` is the double
 below 5e-6 that `5.0 * 1e-6` yields. `1e3k` is 1e6: an exponent may be
 followed by a suffix. The micro sign `µ` (U+00B5) reads as `u`, as in
 ngspice; any other character outside ASCII after the digits is unit text,
-so `1kΩ` is 1e3 and `1μ`, the Greek mu, leaves 1. A digit after the
-letters ends the number: `1k3` is `1k` then `3`, and an error, as it is
-in ngspice.
+so `1kΩ` is 1e3 and both `1μ` (Greek mu) and `1K` (Kelvin sign) give 1.
+A digit after the letters ends the number: `1k3` is `1k` then `3`, and an
+error, as it is in ngspice.
 
 ## Expressions
 

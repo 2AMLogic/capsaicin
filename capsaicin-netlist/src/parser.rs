@@ -1167,7 +1167,8 @@ impl Parser {
         while let TokenKind::Word(w) | TokenKind::Str(w) = &cur.peek().kind {
             let tok = cur.peek().clone();
             let word = if words.is_empty() {
-                tok.written_word(&self.deck.sources)
+                let file = self.deck.sources.file(tok.span.file);
+                tok.written_text(file).to_owned()
             } else {
                 w.clone()
             };
@@ -1250,17 +1251,19 @@ impl Parser {
     /// sign and scale factor, or a parameter name.
     fn value(&mut self, cur: &mut Cursor) -> Result<Expr> {
         let tok = cur.bump();
+        let file = self.deck.sources.file(tok.span.file);
+        // Unicode lowercasing can turn unit text (K) into a scale
+        // factor (k). Give both scanners the original spelling.
         match &tok.kind {
-            TokenKind::Expr(text) => expr::parse(
-                text,
-                self.deck.sources.file(tok.span.file),
-                tok.span.start as usize + 1,
-            ),
+            TokenKind::Expr(_) => {
+                expr::parse(tok.written_text(file), file, tok.span.start as usize + 1)
+            }
             TokenKind::Word(w) => {
-                let (negate, body) = match w.as_bytes().first() {
-                    Some(b'-') => (true, &w[1..]),
-                    Some(b'+') => (false, &w[1..]),
-                    _ => (false, w.as_str()),
+                let written = tok.written_text(file);
+                let (negate, body) = match written.as_bytes().first() {
+                    Some(b'-') => (true, &written[1..]),
+                    Some(b'+') => (false, &written[1..]),
+                    _ => (false, written),
                 };
                 let numeric = body
                     .as_bytes()
@@ -1289,15 +1292,10 @@ impl Parser {
                             })
                         }
                     }
-                    None if numeric => Err(self.err(
+                    None if numeric || negate => Err(self.err(
                         ErrorKind::MalformedNumber,
                         tok.span,
-                        format!("'{w}' looks like a number but is not a valid one"),
-                    )),
-                    None if negate => Err(self.err(
-                        ErrorKind::MalformedNumber,
-                        tok.span,
-                        format!("'{w}' looks like a number but is not a valid one"),
+                        format!("'{written}' looks like a number but is not a valid one"),
                     )),
                     None if is_identifier(w) => Ok(Expr {
                         kind: ExprKind::Ident(w.clone()),
@@ -1394,15 +1392,15 @@ impl Token {
         }
     }
 
-    /// The word as it is written in its file, before the lexer lowercased
-    /// it. A quoted string keeps its case and is given as it is.
-    fn written_word(&self, sources: &SourceMap) -> String {
+    /// The text before case folding, excluding braces or quotes.
+    fn written_text<'a>(&'a self, file: &'a SourceFile) -> &'a str {
+        let start = self.span.start as usize;
+        let end = self.span.end as usize;
         match &self.kind {
-            TokenKind::Word(_) => {
-                let text = &sources.file(self.span.file).text;
-                text[self.span.start as usize..self.span.end as usize].to_string()
-            }
-            _ => self.kind_word(),
+            TokenKind::Word(_) => &file.text[start..end],
+            TokenKind::Expr(_) => &file.text[start + 1..end - 1],
+            TokenKind::Str(s) => s,
+            _ => "",
         }
     }
 }

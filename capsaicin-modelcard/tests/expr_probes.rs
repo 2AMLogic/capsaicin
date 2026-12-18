@@ -1,7 +1,7 @@
 //! The expression probes, read through this crate.
 //!
-//! Both crates evaluate expressions with `capsaicin_netlist::expr`, so a
-//! probe one crate holds to ngspice holds for both. The decks under
+//! Both crates evaluate expressions with `capsaicin_netlist::expr`. Each
+//! crate reads the probe decks through its own parser. The decks under
 //! `capsaicin-netlist/tests/probes` are that crate's: each holds `.param`
 //! cards, and its `.expected` file the values ngspice printed for the same
 //! deck. This crate reads every deck of the `v(o<id>)` convention as a
@@ -107,8 +107,8 @@ fn the_netlist_probe_decks_evaluate_to_the_oracle_values_through_this_crate() {
             compared += 1;
         }
     }
-    assert!(decks >= 4, "only {decks} expression probe decks");
-    assert!(compared >= 159, "only {compared} values compared");
+    assert!(decks >= 6, "only {decks} expression probe decks");
+    assert!(compared >= 164, "only {compared} values compared");
 }
 
 /// The extensions ngspice refuses: its refusal is on record, and both

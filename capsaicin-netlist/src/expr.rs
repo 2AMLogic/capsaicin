@@ -267,7 +267,7 @@ impl Expr {
             return None;
         };
         match operand.kind {
-            ExprKind::Num(v) if v.is_finite() && v.is_sign_positive() => Some(v),
+            ExprKind::Num(v) if v.is_sign_positive() && !v.is_nan() => Some(v),
             _ => None,
         }
     }
@@ -1135,6 +1135,19 @@ impl fmt::Display for Expr {
     }
 }
 
+fn write_number(f: &mut fmt::Formatter<'_>, value: f64) -> fmt::Result {
+    if value.is_nan() {
+        f.write_str("0/0")
+    } else if value.is_infinite() {
+        // A literal that overflows reads back as infinity.
+        f.write_str(if value < 0.0 { "-1e400" } else { "1e400" })
+    } else if value < 0.0 {
+        write!(f, "-{}", value.abs())
+    } else {
+        write!(f, "{value:?}")
+    }
+}
+
 /// Writes `expr`, parenthesizing it when its binding strength is below
 /// `min_prec`.
 ///
@@ -1146,7 +1159,8 @@ impl fmt::Display for Expr {
 fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8, leading: bool) -> fmt::Result {
     if !leading {
         if let Some(magnitude) = expr.negated_literal() {
-            return write!(f, "-{magnitude:?}");
+            f.write_str("-")?;
+            return write_number(f, magnitude);
         }
     }
     let negation = matches!(expr.kind, ExprKind::Unary(UnaryOp::Neg, _));
@@ -1156,19 +1170,7 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8, leading: bo
         f.write_str("(")?;
     }
     match &expr.kind {
-        ExprKind::Num(v) => {
-            if v.is_nan() {
-                f.write_str("0/0")?;
-            } else if v.is_infinite() {
-                // A literal that overflows reads back as infinity.
-                f.write_str(if *v < 0.0 { "-1e400" } else { "1e400" })?;
-            } else if *v < 0.0 {
-                f.write_str("-")?;
-                write!(f, "{}", v.abs())?;
-            } else {
-                write!(f, "{v:?}")?;
-            }
-        }
+        ExprKind::Num(v) => write_number(f, *v)?,
         ExprKind::Ident(name) => f.write_str(name)?,
         ExprKind::Unary(op, operand) => {
             f.write_str(op.symbol())?;
@@ -1181,7 +1183,8 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8, leading: bo
             // Use that spelling to avoid adding a group at the depth limit.
             if let (BinaryOp::Pow, ExprKind::Unary(UnaryOp::Not, operand)) = (op, &right.kind) {
                 if let Some(magnitude) = operand.negated_literal() {
-                    write!(f, "-!{magnitude:?}")?;
+                    f.write_str("-!")?;
+                    write_number(f, magnitude)?;
                 } else {
                     f.write_str("!")?;
                     write_expr(operand, f, 10, true)?;
@@ -1824,6 +1827,8 @@ mod tests {
         for (text, printed) in [
             ("4^-2", "4.0 ^ -2.0"),
             ("4**-2", "4.0 ^ -2.0"),
+            ("2^-1e400", "2.0 ^ -1e400"),
+            ("2^-!1e400", "2.0 ^ -!1e400"),
             ("a^!b", "a ^ !b"),
             ("a^-2^c", "a ^ -2.0 ^ c"),
             // A `-` before anything but a number waits for a later number
@@ -1851,7 +1856,7 @@ mod tests {
     #[test]
     fn nesting_at_the_depth_limit_round_trips_and_beyond_it_is_rejected() {
         let file = SourceFile::new(0, "e.sp", String::new());
-        let families: [(&str, Family); 13] = [
+        let families: [(&str, Family); 15] = [
             ("deferred minus on a power base", |n| {
                 format!("{}2^-(3)+1^2", "1+".repeat(n))
             }),
@@ -1860,6 +1865,12 @@ mod tests {
             }),
             ("logical not of a signed exponent", |n| {
                 format!("2{}", "^-!3".repeat(n))
+            }),
+            ("negative overflowing exponent", |n| {
+                format!("{}2^-1e400", "!".repeat(n))
+            }),
+            ("logical not of a negative overflowing exponent", |n| {
+                format!("{}2^-!1e400", "!".repeat(n))
             }),
             ("negated exponents", |n| format!("a{}", " ^-2".repeat(n))),
             ("negated negated exponents", |n| {
