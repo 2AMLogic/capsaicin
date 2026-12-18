@@ -23,7 +23,9 @@ xinner d g s b dev_n l = {l} w = {2*w} nf = 1
 .ends dev_n_wide
 
 * A wrapper that declares no `m`: an `m` on its instance line is a
-* multiplier, as ngspice reads it.
+* multiplier, as ngspice reads it. Its calls carry no `m` and nothing
+* gives `dev_n` one, so ngspice passes none of it to the MOSFETs below
+* (`tests/fixtures/pair.sp` is this shape under the oracle).
 .subckt dev_n_pair d g s b
 .param l = 1 w = 1
 xa d g s b dev_n l = {l} w = {w}
