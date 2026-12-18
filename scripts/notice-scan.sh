@@ -38,10 +38,6 @@ EXEMPT_FILES=(
     # The Verilog-A route study: a licence-exposure analysis that names the
     # versioned licence of the external compiler and interface repository.
     docs/verilog-a.md
-    # The Xyce nonlinear-solver spec: its header block records the licence of
-    # the source it was read from, as the spec route requires; the body is our
-    # own description of behaviour.
-    docs/specs/xyce-nonlinear.md
     # Holds the patterns this scan searches for.
     scripts/notice-scan.sh
     # Plants the notice texts it checks are caught.
