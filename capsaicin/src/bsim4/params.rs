@@ -122,6 +122,9 @@ macro_rules! parameters {
             /// the default of the card's `mobmod`.
             pub uc_given: bool,
             pub uc1_given: bool,
+            /// Whether the card wrote `njd`: an omitted value takes the
+            /// emission coefficient of the source junction, `njs`.
+            pub njd_given: bool,
             /// The release the card declares with `version`.
             pub release: Release,
             /// The `l`, `w` and `p` terms of the geometry scaling.
@@ -130,7 +133,7 @@ macro_rules! parameters {
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, release: Release::default(), geometry: Geometry::default() }
+                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, njd_given: false, release: Release::default(), geometry: Geometry::default() }
             }
         }
 
@@ -219,6 +222,7 @@ macro_rules! parameters {
                     "wwlc" => self.wwlc_given = true,
                     "dwc" => self.dwc_given = true,
                     "dwj" => self.dwj_given = true,
+                    "njd" => self.njd_given = true,
                     _ => {}
                 }
                 let lower = name.to_ascii_lowercase();
@@ -687,7 +691,9 @@ parameters! {
     pub njsws: f64 = 1.0,
     /// `njswgs`: emission coefficient of the source junction gate-edge sidewall.
     pub njswgs: f64 = 1.0,
-    /// `njd`: emission coefficient of the drain junction area.
+    /// `njd`: emission coefficient of the drain junction area. A card that
+    /// omits it takes the coefficient of the source junction, `njs`
+    /// (`njd_given`).
     pub njd: f64 = 1.0,
     /// `njswd`: emission coefficient of the drain junction sidewall.
     pub njswd: f64 = 1.0,

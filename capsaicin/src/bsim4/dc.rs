@@ -906,9 +906,12 @@ impl Dc {
             side.1 / (total(side) * (direct + side.1 + parallel) - side.1 * side.1)
         };
         let vt = self.vt();
+        // A card that omits `njd` gives its drain junction the emission
+        // coefficient of its source junction, as the oracle does.
+        let njd = if p.njd_given { p.njd } else { p.njs };
         [
             (node(source), 0.0, p.njs, response(source, drain)),
-            (node(drain), vds, p.njd, response(drain, source)),
+            (node(drain), vds, njd, response(drain, source)),
         ]
         .into_iter()
         .map(|(side, terminal, emission, response)| {
@@ -4693,6 +4696,59 @@ mod tests {
         assert!(
             (unamplified / oracle - 1.0).abs() > 0.1 && (0.1..0.15).contains(&gain),
             "gain {gain:e}: without it {unamplified:e}, the oracle's {oracle:e}"
+        );
+    }
+
+    /// A card that leaves `njd` unwritten gives its drain junction the
+    /// emission coefficient of its source junction: in the oracle's 4.5.0
+    /// path a zero-area junction carries `1e-14 · exp(V / (njs · Vt))` on
+    /// either terminal, and a written `njd` replaces it on the drain alone
+    /// (`docs/bsim4.md`, the substrate-resistance network). The guard took
+    /// the manual's default of 1 for an unwritten `njd`, and judged a
+    /// forward-biased drain junction on the sky130 cards too strong by
+    /// `exp(V (1 - 1/njs) / Vt)`: 4 times at `njs = 1.0773` and 172 times
+    /// at `njs = 1.3632`, at 0.5 V. It refused the reverse call of a pair
+    /// at a forward body bias that the forward call passes. The currents
+    /// are the oracle's `@m[ibd]` at 0.5 V and 27 °C.
+    #[test]
+    fn an_unwritten_njd_takes_the_emission_coefficient_of_the_source_junction() {
+        let inst = wide(1e-6);
+        let resistances = [
+            ("rbpb", 500.0),
+            ("rbps", 500.0),
+            ("rbpd", 500.0),
+            ("rbsb", 1.0e5),
+            ("rbdb", 1.0e5),
+        ];
+        let mut unwritten = network(&resistances);
+        unwritten.params.set("njs", 1.3632);
+        // The source junction forward by 0.5 V, then the drain junction:
+        // on equal resistances the two nodes respond alike.
+        let source = unwritten.junction_displacement(0.5, 0.5, 0.5);
+        let drain = unwritten.junction_displacement(-0.5, 0.0, 0.0);
+        assert!(source > 0.0);
+        assert_eq!(drain, source, "the drain junction follows `njs`");
+        let mut written = network(&resistances);
+        written.params.set("njs", 1.3632);
+        written.params.set("njd", 1.0);
+        let stronger = written.junction_displacement(-0.5, 0.0, 0.0);
+        let oracle = 2.486981793e-06 / 1.441491524e-08;
+        assert!(
+            ((stronger / source) / oracle - 1.0).abs() < 1.0e-4,
+            "a written `njd`: {stronger:e} against {source:e}, the oracle's ratio {oracle}"
+        );
+        // The channel is off: the gate sits a volt below the drain terminal,
+        // which conducts in reverse and is the operating source.
+        assert!(unwritten.evaluate(&inst, -0.5, -1.5, 0.0).is_ok());
+        let reason = Unsupported(
+            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+        );
+        assert_eq!(
+            written
+                .evaluate(&inst, -0.5, -1.5, 0.0)
+                .map(|_| ())
+                .unwrap_err(),
+            reason
         );
     }
 
