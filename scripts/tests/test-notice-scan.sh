@@ -140,6 +140,32 @@ Licence:   GPL-3.0
 ```'
 check "a Licence line in a block that follows prose is caught" "$caught" preamble "$spec:6"
 
+new_repo nested_headings
+track nested_headings "$spec" "## Solver
+### Strategy
+#### Selection
+##### Conditions
+###### Defaults
+
+$header"
+check "headings at levels one through six may precede the header" "$clean" nested_headings
+
+new_repo hash_prose
+track hash_prose "$spec" '#140 documents this example.
+
+```
+Licence:   GPL-3.0
+```'
+check "a Licence line in a block after hash-prefixed prose is caught" "$caught" hash_prose "$spec:4"
+
+new_repo too_many_hashes
+track too_many_hashes "$spec" '####### This is prose.
+
+```
+Licence:   GPL-3.0
+```'
+check "a line with seven hashes is not a heading" "$caught" too_many_hashes "$spec:4"
+
 new_repo outside
 track outside docs/linear-solver.md "$header"
 check "the same header outside docs/specs/ is caught" "$caught" outside "docs/linear-solver.md:6"

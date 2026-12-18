@@ -55,7 +55,7 @@ EXEMPT_FILES=(
 # precede. Prints nothing when the file has no such block.
 header_licence_lines() {
     awk '
-        state == 0 && (/^[[:space:]]*$/ || /^#/) { next }
+        state == 0 && (/^[[:space:]]*$/ || /^#{1,6} /) { next }
         state == 0 { if ($0 !~ /^```/) exit; state = 1; next }
         /^```/ { exit }
         /^Licence:/ { print FNR }
