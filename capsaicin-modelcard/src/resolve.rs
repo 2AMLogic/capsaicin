@@ -8,7 +8,11 @@
 //! bin's card in the scope of the subcircuit the MOSFET sits in. On the way
 //! out it follows each terminal of the MOSFET through the linear resistors
 //! of the wrappers to the port of the instance
-//! ([`ResolvedInstance::series`]).
+//! ([`ResolvedInstance::series`]). A subcircuit may hold more than one
+//! MOSFET, as a cell that puts two wrappers back to back does:
+//! [`Library::resolve_each`](crate::Library::resolve_each) returns them all,
+//! in the order they are written, and [`Library::resolve`](crate::Library::resolve)
+//! the first.
 //!
 //! # Bin selection
 //!
@@ -245,6 +249,16 @@ impl ResolvedInstance {
 }
 
 pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInstance, Error> {
+    resolve_each(lib, instance)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::new(format!("subcircuit `{}` holds no MOSFET", instance.name)))
+}
+
+pub(crate) fn resolve_each(
+    lib: &Library,
+    instance: &Instance,
+) -> Result<Vec<ResolvedInstance>, Error> {
     let name = instance.name.to_ascii_lowercase();
     let passed: Vec<Passed> = instance
         .params
@@ -264,7 +278,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
     let family = wants_mos
         .then(|| lib.find_family(ScopeId::ROOT, &name))
         .flatten();
-    let mut resolved = match (subckt, family) {
+    let mut found = match (subckt, family) {
         (Some(id), _) => {
             let mut walk = Walk {
                 lib,
@@ -273,8 +287,11 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                 wrapper: Vec::new(),
                 multiplier: None,
             };
-            walk.subckt(id, &passed)?
-                .ok_or_else(|| Error::new(format!("subcircuit `{name}` holds no MOSFET")))?
+            let found = walk.subckt(id, &passed)?;
+            if found.is_empty() {
+                return Err(Error::new(format!("subcircuit `{name}` holds no MOSFET")));
+            }
+            found
         }
         (None, Some((_, family))) => {
             let bindings = Bindings::new(lib);
@@ -286,7 +303,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                     location: nowhere.clone(),
                 })
                 .collect();
-            mos(
+            vec![mos(
                 lib,
                 ScopeId::ROOT,
                 family,
@@ -298,7 +315,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
                     sizes_literal: true,
                 },
                 &bindings,
-            )?
+            )?]
         }
         (None, None) => {
             return Err(Error::new(format!(
@@ -307,8 +324,10 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
             )))
         }
     };
-    resolved.device = name;
-    Ok(resolved)
+    for resolved in &mut found {
+        resolved.device = name.clone();
+    }
+    Ok(found)
 }
 
 /// A parameter bound for a subcircuit call: its value, and whether it was
@@ -321,7 +340,7 @@ struct Passed {
     literal: bool,
 }
 
-/// The subcircuits walked through to the MOSFET.
+/// The subcircuits walked through to the MOSFETs.
 struct Walk<'a> {
     lib: &'a Library,
     path: Vec<Box<str>>,
@@ -334,13 +353,9 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    /// Resolves a subcircuit call with `passed` bound over its defaults.
-    /// `None` when the subcircuit holds no MOSFET.
-    fn subckt(
-        &mut self,
-        id: ScopeId,
-        passed: &[Passed],
-    ) -> Result<Option<ResolvedInstance>, Error> {
+    /// Resolves a subcircuit call with `passed` bound over its defaults:
+    /// every MOSFET below it, in the order the subcircuits write them.
+    fn subckt(&mut self, id: ScopeId, passed: &[Passed]) -> Result<Vec<ResolvedInstance>, Error> {
         let lib = self.lib;
         let scope = lib.scope(id);
         if self.path.len() >= MAX_DEPTH {
@@ -367,7 +382,7 @@ impl<'a> Walk<'a> {
         &mut self,
         id: ScopeId,
         passed: &[Passed],
-    ) -> Result<Option<ResolvedInstance>, Error> {
+    ) -> Result<Vec<ResolvedInstance>, Error> {
         let lib = self.lib;
         let scope = lib.scope(id);
         let header = || scope.location.clone();
@@ -413,39 +428,29 @@ impl<'a> Walk<'a> {
                 .insert(param.name.clone(), value);
         }
         self.path.push(scope.name.clone());
-        let mut found = None;
+        let mut found = Vec::new();
         for element in &scope.elements {
             match element.kind() {
-                'm' => {
-                    found = Some(self.mosfet(id, element, passed, &bindings)?);
-                    break;
-                }
-                'x' => {
-                    let nested = self.call(id, element, &bindings)?;
-                    if let Some(out) = nested {
-                        found = Some(out);
-                        break;
-                    }
-                }
+                'm' => found.push(self.mosfet(id, element, passed, &bindings)?),
+                'x' => found.extend(self.call(id, element, &bindings)?),
                 _ => self
                     .wrapper
                     .push(format!("{}:{}", element.kind(), element.name).into()),
             }
         }
-        if found.is_none() {
-            self.path.pop();
-        }
+        self.path.pop();
         Ok(found)
     }
 
-    /// Follows one subcircuit call: `None` when the callee holds no
-    /// MOSFET, or holds one that this call does not reach.
+    /// Follows one subcircuit call: the MOSFETs the callee holds, each with
+    /// its terminals followed on to the ports of this scope; empty when the
+    /// callee holds none.
     fn call(
         &mut self,
         id: ScopeId,
         element: &Element,
         bindings: &Bindings<'_>,
-    ) -> Result<Option<ResolvedInstance>, Error> {
+    ) -> Result<Vec<ResolvedInstance>, Error> {
         let Some(target) = element.target.as_deref() else {
             return Err(
                 Error::new(format!("call `{}` names no subcircuit", element.name))
@@ -470,7 +475,7 @@ impl<'a> Walk<'a> {
         }
         if self.lib.mos_below(callee, &mut Vec::new()).is_none() {
             self.wrapper.push(format!("x:{}", element.name).into());
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let mut passed = Vec::with_capacity(element.params.len());
         for param in &element.params {
@@ -481,15 +486,14 @@ impl<'a> Walk<'a> {
             });
         }
         self.calls.push(element.name.clone());
-        let nested = self.subckt(callee, &passed)?;
-        let nested = match nested {
-            Some(out) => self.through(id, callee, element, out, bindings)?,
-            None => {
-                self.calls.pop();
-                None
-            }
-        };
-        Ok(nested)
+        let nested = self.subckt(callee, &passed).and_then(|nested| {
+            nested
+                .into_iter()
+                .map(|out| self.through(id, callee, element, out, bindings))
+                .collect()
+        });
+        self.calls.pop();
+        nested
     }
 
     /// A resolution of `callee`, met through its call `element` in scope
@@ -502,7 +506,7 @@ impl<'a> Walk<'a> {
         element: &'a Element,
         mut out: ResolvedInstance,
         bindings: &Bindings<'_>,
-    ) -> Result<Option<ResolvedInstance>, Error> {
+    ) -> Result<ResolvedInstance, Error> {
         let ports = &self.lib.scope(callee).ports;
         for terminal in &mut out.series {
             let Some(resistors) = terminal else { continue };
@@ -513,7 +517,22 @@ impl<'a> Walk<'a> {
                 *terminal = None;
                 continue;
             };
-            match self.to_port(id, &element.nodes[position], element, bindings)? {
+            let node = &element.nodes[position];
+            // A port of the callee wired straight to a port of `id` is that
+            // port, whatever else in `id` meets it there: the other call of
+            // a cell that puts two wrappers back to back.
+            let direct = self
+                .lib
+                .scope(id)
+                .ports
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(node));
+            let reached = if direct {
+                Some((node.to_string(), Vec::new(), 0.0))
+            } else {
+                self.to_port(id, node, element, bindings)?
+            };
+            match reached {
                 Some((port, names, ohms)) => {
                     resistors.port = port;
                     resistors.resistors.splice(0..0, names);
@@ -522,7 +541,7 @@ impl<'a> Walk<'a> {
                 None => *terminal = None,
             }
         }
-        Ok(Some(out))
+        Ok(out)
     }
 
     /// The port of scope `id` that `node`, a terminal of `start`, is wired

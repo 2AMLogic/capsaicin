@@ -461,6 +461,81 @@ fn series_resistances_of_the_wrappers_are_resolved() {
 }
 
 #[test]
+fn every_mosfet_below_an_instance_is_resolved_in_order() {
+    let tt = load("series");
+    // A wrapper with one MOSFET gives the one resolution `resolve` returns.
+    let single = tt.resolve_each(&Instance::subckt("dev_n_af")).unwrap();
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0], resolve(&tt, &Instance::subckt("dev_n_af")));
+
+    // Two calls of the plain wrapper side by side: one resolution each,
+    // in the order they are written, each named by its own call.
+    let pair = tt
+        .resolve_each(&Instance::subckt("dev_n_pair").l(0.15))
+        .unwrap();
+    assert_eq!(pair.len(), 2);
+    assert_eq!(pair[0].calls, ["xa"]);
+    assert_eq!(pair[0].ngspice_name("x1"), "m.x1.xa.mdev_n");
+    assert_eq!(pair[1].calls, ["xb"]);
+    assert_eq!(pair[1].ngspice_name("x1"), "m.x1.xb.mdev_n");
+    let plain = resolve(&tt, &Instance::subckt("dev_n").l(0.15));
+    for fet in &pair {
+        assert_eq!(fet.path, ["dev_n_pair", "dev_n"]);
+        assert_eq!(fet.series, plain.series, "each terminal at its port");
+        assert!(
+            fet.wrapper.is_empty(),
+            "the other call is not a wrapper element"
+        );
+    }
+    assert_eq!(pair[0].params, pair[1].params);
+    assert_eq!(
+        resolve(&tt, &Instance::subckt("dev_n_pair").l(0.15)),
+        pair[0],
+        "`resolve` is the first MOSFET reached"
+    );
+
+    // Back to back, as the per-cell files have it: the first MOSFET is
+    // written drain at the source port, and the ports are bulk first, so
+    // each terminal follows its call to its own port.
+    let back = tt
+        .resolve_each(&Instance::subckt("dev_n_back_to_back"))
+        .unwrap();
+    assert_eq!(back.len(), 2);
+    assert_eq!(back[0].calls, ["x0"]);
+    assert_eq!(back[0].ngspice_name("x1"), "m.x1.x0.mdev_n");
+    assert_eq!(port(&back[0].series[0]), wired("source", "", 0.0));
+    assert_eq!(port(&back[0].series[1]), wired("gate", "", 0.0));
+    assert_eq!(port(&back[0].series[2]), wired("drain", "", 0.0));
+    assert_eq!(port(&back[0].series[3]), wired("bulk", "", 0.0));
+    assert_eq!(back[1].calls, ["x1"]);
+    assert_eq!(back[1].ngspice_name("x1"), "m.x1.x1.mdev_n");
+    assert_eq!(port(&back[1].series[0]), wired("drain", "", 0.0));
+    assert_eq!(port(&back[1].series[1]), wired("gate", "", 0.0));
+    assert_eq!(port(&back[1].series[2]), wired("source", "", 0.0));
+    assert_eq!(port(&back[1].series[3]), wired("bulk", "", 0.0));
+    assert_eq!(back[0].l, back[1].l);
+    assert_eq!(back[0].w, back[1].w);
+
+    // An `M` line is one MOSFET, and the errors are `resolve`'s.
+    let tm = load_m("typical");
+    assert_eq!(
+        tm.resolve_each(&Instance::mos("dev_p").w(1e-6).l(5e-7))
+            .unwrap()
+            .len(),
+        1
+    );
+    for error in [
+        tt.resolve_each(&Instance::subckt("nope")).unwrap_err(),
+        tt.resolve(&Instance::subckt("nope")).unwrap_err(),
+    ] {
+        assert_eq!(
+            error.message(),
+            "`nope` is neither a subcircuit nor a model family in this library"
+        );
+    }
+}
+
+#[test]
 fn mos_devices_lists_families_and_wrappers() {
     let tt = load("tt");
     let devices = tt.mos_devices();

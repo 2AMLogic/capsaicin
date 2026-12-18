@@ -415,6 +415,15 @@ impl Library {
         resolve::resolve(self, instance)
     }
 
+    /// Resolves an instance to every MOSFET below it, each to its model
+    /// bin and parameter set, in the order the subcircuits write them. A
+    /// cell that puts two wrappers back to back gives two, each with its
+    /// terminals followed to the cell's ports ([`ResolvedInstance::series`]).
+    /// [`Library::resolve`](Self::resolve) returns the first of them.
+    pub fn resolve_each(&self, instance: &Instance) -> Result<Vec<ResolvedInstance>, Error> {
+        resolve::resolve_each(self, instance)
+    }
+
     pub(crate) fn root(&self) -> &ScopeData {
         &self.scopes[0]
     }

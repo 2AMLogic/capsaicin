@@ -86,6 +86,16 @@ resistor around a standard wrapper;
 [`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)
 holds them to the oracle through this field.
 
+`resolve` returns the first MOSFET the subcircuits hold. A cell that puts
+wrappers back to back, as 57 per-cell files of the sky130 RF devices do,
+holds more than one: [`Library::resolve_each`] returns every MOSFET below
+the instance, in the order the subcircuits write them, each with its own
+`calls`, `ngspice_name` and `series`. A port of a nested call wired
+straight to a port of the instance is that port, whatever else meets it
+there, so that the other call of such a cell does not hide the wiring.
+[`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)
+holds those cells to the oracle through this method.
+
 What the reader accepts is the subset the two PDKs use: `.model`
 cards with `name = value` pairs, `.subckt` definitions with defaults on
 the header line or in `.param` statements of the body, element lines
@@ -209,6 +219,15 @@ oracle built, these tests print why and pass.
   ([`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)):
   their intrinsic quantities agree within `1.5e-6` below 125 °C, which
   they do only on the resistances the oracle applies.
+- **Several MOSFETs below an instance** (`tests/mini_library.rs`,
+  `every_mosfet_below_an_instance_is_resolved_in_order`): two calls of a
+  wrapper side by side, and a cell in the shape of the sky130 per-cell
+  files, its first call written drain at the source port and its ports in
+  another order than the MOSFET's terminals: one resolution per MOSFET, in
+  order, each named by its own call and wired to its own ports, and
+  `resolve` the first of them. The 57 cells are held to the oracle end to
+  end by the BSIM4 comparison
+  ([`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)).
 
 Three things `showmod` reports differently from the card, none a
 disagreement: `tnom` is printed in Kelvin where the card has Celsius

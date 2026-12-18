@@ -52,3 +52,11 @@ rs 3 s r = {48*rs_mult}
 .param l = 1 w = 1
 xcore s g d b dev_n l = {l} w = {w}
 .ends dev_n_swapped
+
+* The shape of the per-cell files of the sky130 `aF` cells: two calls of a
+* wrapper back to back with no resistor, the first written drain at the
+* source port, and the ports in another order than the MOSFET's terminals.
+.subckt dev_n_back_to_back bulk drain gate source
+x0 source gate drain bulk dev_n l = 0.15 w = 0.42
+x1 drain gate source bulk dev_n l = 0.15 w = 0.42
+.ends dev_n_back_to_back
