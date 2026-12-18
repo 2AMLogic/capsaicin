@@ -46,7 +46,7 @@
 //! card gives gains `prt (T/Tnom - 1)`.
 //! Every sky130 card sets the network, so the pinned
 //! sky130 decks hold it too, at the drain biases where the substrate
-//! current is largest: 15 V on the 16 V n-channel device and 4.5 V on the
+//! current is largest: 16 V on the 16 V n-channel device and 4.5 V on the
 //! 5 V RF FETs.
 //! `nonsaturation_gate.sp` checks the gate-dependent saturation coefficient
 //! on both sides of its upper and lower knees. The `pinned_*` decks
@@ -62,8 +62,9 @@
 //! `rf_pfet_01v8` and `rf_nfet_g5v0d10v5` are the pinned `rdsmod = 1`
 //! cards, held the same way. At −40 °C a forward body bias of 0.5 V is
 //! refused on the cards whose body junction then conducts, and those decks
-//! take 0.35 V; the 16 V n-channel deck stops at 12 V where the corner or
-//! the temperature lifts the intrinsic body further (`docs/bsim4.md`). The two `*_squares`
+//! take 0.35 V; the 16 V n-channel deck stops at 14 V at the `ff` and `sf`
+//! corners and at −40 °C, where the corner or the temperature lifts the
+//! intrinsic body further, and takes 16 V elsewhere (`docs/bsim4.md`). The two `*_squares`
 //! decks repeat the `nfet_03v3` and
 //! `nfet_01v8` instances with diffusion squares on the wrapper.
 //!
