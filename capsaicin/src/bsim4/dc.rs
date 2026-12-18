@@ -409,13 +409,6 @@ impl Dc {
                 "a negative pocket-implant output-conductance coefficient (fprout)",
             ));
         }
-        if p.prt != 0.0 && self.temp_k != p.tnom + KELVIN {
-            // The coefficient is inert at the nominal temperature, where
-            // the pinned decks hold it; its temperature law is not held.
-            return Err(Unsupported(
-                "the temperature coefficient of the series resistance (prt) away from tnom",
-            ));
-        }
         if p.release == Release::Bsim46 {
             // The oracle's 4.6.5 code departs from its 4.5.0 code here
             // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
@@ -637,14 +630,48 @@ impl Dc {
     }
 
     fn for_current(&self, inst: &Instance) -> Result<Dc, Unsupported> {
-        let dc = self.for_instance(inst)?;
+        let mut dc = self.for_instance(inst)?;
         // The oracle's current limit is singular if geometry cancels an
         // explicitly enabled vtl. An omitted or nonpositive base disables it.
         if self.params.vtl_given && self.params.vtl > 0.0 && dc.params.vtl == 0.0 {
             return Err(Unsupported("source-end velocity vtl scaled to zero"));
         }
         dc.check_current(inst)?;
+        dc.temperature_scaled_resistances()?;
         Ok(dc)
+    }
+
+    /// (12.4.1) to (12.4.6) at `tempmod = 0`: each series resistance the
+    /// card gives, `rdsw` and `rdswmin` of an `rdsmod = 0` card and `rsw`,
+    /// `rdw`, `rswmin` and `rdwmin` of an `rdsmod = 1` card, gains `prt
+    /// (T/Tnom - 1)` in its own unit, the same at every width. The checks
+    /// of the card's own values run before this. The oracle sets an
+    /// external resistance the shift makes negative to zero. An internal
+    /// one it sets to zero at one geometry of the model only, the instance
+    /// it sets up first, and keeps at the others, so that card is refused
+    /// (`docs/bsim4.md`).
+    fn temperature_scaled_resistances(&mut self) -> Result<(), Unsupported> {
+        let p = &mut self.params;
+        if p.prt == 0.0 {
+            return Ok(());
+        }
+        let shift = p.prt * (self.temp_k / (p.tnom + KELVIN) - 1.0);
+        if p.rdsmod == 1 {
+            for value in [&mut p.rsw, &mut p.rdw, &mut p.rswmin, &mut p.rdwmin] {
+                *value = (*value + shift).max(0.0);
+            }
+            return Ok(());
+        }
+        let rdsw = p.rdsw + shift;
+        let rdswmin = p.rdswmin + shift;
+        if rdsw < 0.0 || rdswmin < 0.0 {
+            return Err(Unsupported(
+                "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
+            ));
+        }
+        p.rdsw = rdsw;
+        p.rdswmin = rdswmin;
+        Ok(())
     }
 
     /// The effective channel length and width (1.3.1 to 1.3.9) and the
@@ -1178,8 +1205,9 @@ impl Dc {
     ///
     /// The current model requires `mobmod` 0 or 1, `tempmod = 0`, `rdsmod`
     /// 0 or 1, finite `a1`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
-    /// positive `a2` and positive `pclm`. A nonzero `prt` is accepted only
-    /// at the nominal temperature, where it changes nothing. A card of the
+    /// positive `a2` and positive `pclm`. A nonzero `prt` adds `prt (T/Tnom -
+    /// 1)` to each series resistance the card gives; it changes nothing at
+    /// the nominal temperature. A card of the
     /// 4.6 line is held to the oracle's 4.6.5 code with `ud = 0`,
     /// `epsrox = 3.9` and the stress effect off.
     /// Effective channel dimensions, junction width and depth, oxide
@@ -3089,6 +3117,174 @@ mod tests {
         assert_eq!(alone.vgsteff, evaluate(0.0, 0.0, 0.0, 0.0).vgsteff);
     }
 
+    /// (12.4.1) to (12.4.6) at `tempmod = 0`: the oracle adds `prt
+    /// (T/Tnom - 1)` to `rdsw` and `rdswmin`, and to the external `rsw`,
+    /// `rdw`, `rswmin` and `rdwmin`, each in its own unit. The operating
+    /// point with `prt` is so the one of the card without it whose
+    /// resistances carry the shift. The oracle sets an external resistance
+    /// the shift makes negative to zero. An internal one it sets to zero at
+    /// one geometry of the model only, so such a card is refused. The
+    /// threshold does not move.
+    #[test]
+    fn the_series_resistance_gains_its_temperature_coefficient_as_the_oracle_does() {
+        let inst = wide(1e-6);
+        let close = |a: f64, b: f64| ((a - b) / b).abs() < 1e-12;
+        let internal =
+            |temp_c: f64, tnom: f64, paramchk: i32, prt: f64, rdsw: f64, rdswmin: f64| {
+                let mut c = intrinsic_card();
+                for (name, value) in [
+                    ("vsat", 8.0e4),
+                    ("tnom", tnom),
+                    ("prt", prt),
+                    ("rdsw", rdsw),
+                    ("rdswmin", rdswmin),
+                ] {
+                    assert!(c.params.set(name, value));
+                }
+                assert!(c.params.set("paramchk", f64::from(paramchk)));
+                Dc::new(c.params, Polarity::Nmos, temp_c)
+            };
+        let external = |temp_c: f64, tnom: f64, paramchk: i32, prt: f64, resistances: [f64; 4]| {
+            let mut c = intrinsic_card();
+            for (name, value) in [
+                ("rdsmod", 1.0),
+                ("prwg", 0.5),
+                ("prwb", 0.2),
+                ("tnom", tnom),
+                ("prt", prt),
+                ("rsw", resistances[0]),
+                ("rdw", resistances[1]),
+                ("rswmin", resistances[2]),
+                ("rdwmin", resistances[3]),
+            ] {
+                assert!(c.params.set(name, value));
+            }
+            assert!(c.params.set("paramchk", f64::from(paramchk)));
+            Dc::new(c.params, Polarity::Nmos, temp_c)
+        };
+        let shift = |temp_c: f64, tnom: f64| 454.0 * ((temp_c + KELVIN) / (tnom + KELVIN) - 1.0);
+        for paramchk in [0, 1] {
+            // (125 C, 25 C) raises the resistances, (0 C, -40 C) lowers
+            // them and stays positive, (25 C, 25 C) is the nominal
+            // temperature, where the coefficient is inert.
+            for (temp_c, tnom) in [(125.0, 25.0), (0.0, -40.0), (25.0, 25.0)] {
+                let delta = shift(temp_c, tnom);
+                for prwg in [0.0, 0.5] {
+                    let mut with = internal(temp_c, tnom, paramchk, 454.0, 200.0, 50.0);
+                    let mut without =
+                        internal(temp_c, tnom, paramchk, 0.0, 200.0 + delta, 50.0 + delta);
+                    for dc in [&mut with, &mut without] {
+                        assert!(dc.params.set("prwg", prwg));
+                    }
+                    for (vds, vgs, vbs) in [(3.0, 1.5, 0.0), (0.5, 1.5, -0.6)] {
+                        let got = with.evaluate(&inst, vds, vgs, vbs).unwrap();
+                        let want = without.evaluate(&inst, vds, vgs, vbs).unwrap();
+                        assert!(
+                            close(got.vdsat, want.vdsat) && close(got.id, want.id),
+                            "internal, paramchk = {paramchk}, prwg = {prwg}, T = {temp_c}, tnom = {tnom}: vdsat {} against {}, id {} against {}",
+                            got.vdsat,
+                            want.vdsat,
+                            got.id,
+                            want.id
+                        );
+                        assert!(
+                            close(got.gm, want.gm)
+                                && close(got.gds, want.gds)
+                                && close(got.gmb, want.gmb),
+                            "internal, paramchk = {paramchk}, T = {temp_c}: the conductances"
+                        );
+                        assert_eq!(got.vth, want.vth);
+                    }
+                }
+            }
+            // At -40 C the shift is -98.98 ohm m, and a minimum of 50 ohm m
+            // turns negative. The oracle sets it to zero at one geometry of
+            // the model only, the instance it sets up first, and keeps it at
+            // the others (ngspice-47 prints 2.310340775374993e-03 A, the
+            // current of the card without any resistance, for a card whose
+            // `rdsw` and `rdswmin` both turn negative, at that instance), so
+            // the card is refused, checked or not.
+            let cold = internal(-40.0, 25.0, paramchk, 454.0, 200.0, 50.0);
+            let reason = Unsupported(
+                "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
+            );
+            assert_eq!(
+                cold.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(reason.clone())
+            );
+            assert_eq!(cold.drain_current(&inst, 3.0, 1.5, 0.0), Err(reason));
+            assert!(cold.vth(&inst, 3.0, 1.5, 0.0).is_ok());
+            // A minimum of 100 ohm m stays positive and carries the shift.
+            let delta = shift(-40.0, 25.0);
+            let kept = internal(-40.0, 25.0, paramchk, 454.0, 200.0, 100.0);
+            let without = internal(-40.0, 25.0, paramchk, 0.0, 200.0 + delta, 100.0 + delta);
+            assert_eq!(
+                kept.evaluate(&inst, 3.0, 1.5, 0.0),
+                without.evaluate(&inst, 3.0, 1.5, 0.0)
+            );
+            // The card's own negative values are still refused before the shift.
+            let negative = internal(-40.0, 25.0, 1, 454.0, 200.0, -1.0);
+            assert_eq!(
+                negative.drain_current(&inst, 3.0, 1.5, 0.0),
+                Err(Unsupported(
+                    "a negative minimum source/drain resistance (rdswmin)"
+                ))
+            );
+
+            for (temp_c, tnom) in [(125.0, 25.0), (-40.0, 25.0)] {
+                let delta = shift(temp_c, tnom);
+                // The external resistances are set to zero when negative,
+                // whatever the card's parameter check.
+                let expected = [100.0, 300.0, 50.0, 150.0].map(|value| (value + delta).max(0.0));
+                for (vds, vgs, vbs) in [(3.0, 1.5, 0.0), (0.5, 1.5, -0.6)] {
+                    let with = external(temp_c, tnom, paramchk, 454.0, [100.0, 300.0, 50.0, 150.0])
+                        .evaluate(&inst, vds, vgs, vbs)
+                        .unwrap();
+                    let without = external(temp_c, tnom, paramchk, 0.0, expected)
+                        .evaluate(&inst, vds, vgs, vbs)
+                        .unwrap();
+                    assert!(
+                        close(with.vdsat, without.vdsat) && close(with.id, without.id),
+                        "external, paramchk = {paramchk}, T = {temp_c}: vdsat {} against {}, id {} against {}",
+                        with.vdsat,
+                        without.vdsat,
+                        with.id,
+                        without.id
+                    );
+                    assert!(close(with.gds, without.gds) && close(with.gmb, without.gmb));
+                }
+            }
+        }
+        // The shift is not a factor on the resistances.
+        let hot = internal(125.0, 25.0, 1, 454.0, 200.0, 50.0)
+            .evaluate(&inst, 3.0, 1.5, 0.0)
+            .unwrap();
+        let delta = shift(125.0, 25.0);
+        let scaled = internal(
+            125.0,
+            25.0,
+            1,
+            0.0,
+            200.0 * (1.0 + delta),
+            50.0 * (1.0 + delta),
+        )
+        .evaluate(&inst, 3.0, 1.5, 0.0)
+        .unwrap();
+        assert!(((hot.id - scaled.id) / scaled.id).abs() > 1e-3);
+        // The threshold of a card without terminal resistances does not move.
+        assert_eq!(
+            internal(-40.0, 25.0, 1, 454.0, 200.0, 50.0).vth(&inst, 3.0, 1.5, 0.0),
+            internal(-40.0, 25.0, 1, 0.0, 200.0, 50.0).vth(&inst, 3.0, 1.5, 0.0)
+        );
+        // The multiplicative law of `tempmod = 1` is not held.
+        let mut other = internal(125.0, 25.0, 1, 454.0, 200.0, 50.0);
+        assert!(other.params.set("tempmod", 1.0));
+        assert_eq!(
+            other.drain_current(&inst, 3.0, 1.5, 0.0),
+            Err(Unsupported("tempmod other than 0"))
+        );
+    }
+
     /// The oracle limits a swing factor below 0.5 with the function that
     /// limits the body factor of `lt`: it joins the identity with its slope
     /// at 0.5, approaches 3/8, and shows in the subthreshold swing.
@@ -3741,19 +3937,30 @@ mod tests {
             reference.vth(&inst, 0.1, 1.5, 0.0)
         );
 
-        // `prt` is inert at `tnom` and not held away from it.
+        // `prt` is inert at `tnom`, and follows (12.4.1) on the 4.6 line
+        // as on the 4.5 one.
         c.params.set("prt", 454.0);
+        c.params.set("tnom", 25.0);
         assert!(c.drain_current(&inst, 0.1, 1.5, 0.0).is_ok());
         let hot = Dc {
             temp_k: 125.0 + KELVIN,
             ..c.clone()
         };
-        let reason = Err(Unsupported(
-            "the temperature coefficient of the series resistance (prt) away from tnom",
-        ));
-        assert_eq!(hot.drain_current(&inst, 0.1, 1.5, 0.0).map(|_| ()), reason);
-        assert_eq!(hot.evaluate(&inst, 0.1, 1.5, 0.0).map(|_| ()), reason);
-        assert!(hot.vth(&inst, 0.1, 1.5, 0.0).is_ok());
+        let shift = 454.0 * (hot.temp_k / (25.0 + KELVIN) - 1.0);
+        let mut shifted = hot.clone();
+        assert!(shifted.params.set("prt", 0.0));
+        assert!(shifted.params.set("rdsw", shifted.params.rdsw + shift));
+        assert!(shifted
+            .params
+            .set("rdswmin", shifted.params.rdswmin + shift));
+        assert_eq!(
+            hot.evaluate(&inst, 0.1, 1.5, 0.0),
+            shifted.evaluate(&inst, 0.1, 1.5, 0.0)
+        );
+        assert_eq!(
+            hot.vth(&inst, 0.1, 1.5, 0.0),
+            shifted.vth(&inst, 0.1, 1.5, 0.0)
+        );
         c.params.set("prt", 0.0);
 
         // What the 4.6.5 code forms differently from the 4.5.0 code.
