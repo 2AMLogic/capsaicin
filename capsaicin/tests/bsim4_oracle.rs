@@ -47,17 +47,19 @@
 //! 5 V RF FETs.
 //! `nonsaturation_gate.sp` checks the gate-dependent saturation coefficient
 //! on both sides of its upper and lower knees. The `pinned_*` decks
-//! hold the DC core to the pinned sky130 and gf180mcu cards: `nfet_01v8`
-//! and `pfet_01v8` at five corners and three temperatures, `nfet_06v0`
-//! at two corners and three temperatures, `nfet_03v3`, `pfet_03v3` and
-//! the 4.6 card `pfet_06v0` at five corners (the first two also at three
-//! temperatures), and `nfet_g5v0d10v5` and `pfet_g5v0d10v5` at the `tt`
-//! corner. `nfet_01v8_lvt` and `pfet_01v8_hvt` take the instances of the
-//! 1.8 V decks at geometries chosen bin by bin, the 16 V pair
+//! hold the DC core to the pinned sky130 and gf180mcu cards, every held
+//! device at the five corners and at −40 °C, 27 °C and 125 °C: `nfet_01v8`
+//! and `pfet_01v8`, `nfet_06v0`, `nfet_03v3`, `pfet_03v3`, the 4.6 card
+//! `pfet_06v0` (at its `tnom` of 25 °C, for its `prt`), the 5 V pair
+//! `nfet_g5v0d10v5` and `pfet_g5v0d10v5`, and `nfet_01v8_lvt`,
+//! `pfet_01v8_lvt` and `pfet_01v8_hvt`, which take the instances of the
+//! 1.8 V decks at geometries chosen bin by bin. The 16 V pair
 //! `nfet_g5v0d16v0` and `pfet_g5v0d16v0` and the RF FETs `rf_nfet_01v8`,
 //! `rf_pfet_01v8` and `rf_nfet_g5v0d10v5` are the pinned `rdsmod = 1`
-//! cards. The p-channel and 5 V RF decks are repeated at the `ss`, `ff`,
-//! `sf` and `fs` corners and at −40 °C and 125 °C. The two `*_squares`
+//! cards, held the same way. At −40 °C a forward body bias of 0.5 V is
+//! refused on the cards whose body junction then conducts, and those decks
+//! take 0.35 V; the 16 V n-channel deck stops at 12 V where the corner or
+//! the temperature lifts the intrinsic body further (`docs/bsim4.md`). The two `*_squares`
 //! decks repeat the `nfet_03v3` and
 //! `nfet_01v8` instances with diffusion squares on the wrapper.
 //!
@@ -568,6 +570,12 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_nfet_06v0_current.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
         "pinned_gf180mcu_nfet_06v0_current_ss.sp",
+        "pinned_gf180mcu_nfet_06v0_current_ff.sp",
+        "pinned_gf180mcu_nfet_06v0_current_sf.sp",
+        "pinned_gf180mcu_nfet_06v0_current_fs.sp",
+        "pinned_gf180mcu_nfet_06v0_ff.sp",
+        "pinned_gf180mcu_nfet_06v0_sf.sp",
+        "pinned_gf180mcu_nfet_06v0_fs.sp",
         "pinned_gf180mcu_nfet_06v0_current_cold.sp",
         "pinned_gf180mcu_nfet_06v0_current_hot.sp",
         "pinned_gf180mcu_pfet_06v0.sp",
@@ -586,13 +594,61 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_01v8_tt_cold.sp",
         "pinned_sky130_nfet_01v8_tt_hot.sp",
         "pinned_sky130_nfet_g5v0d10v5.sp",
+        "pinned_sky130_nfet_g5v0d10v5_ss.sp",
+        "pinned_sky130_nfet_g5v0d10v5_ff.sp",
+        "pinned_sky130_nfet_g5v0d10v5_sf.sp",
+        "pinned_sky130_nfet_g5v0d10v5_fs.sp",
+        "pinned_sky130_nfet_g5v0d10v5_tt_cold.sp",
+        "pinned_sky130_nfet_g5v0d10v5_tt_hot.sp",
         "pinned_sky130_pfet_g5v0d10v5.sp",
+        "pinned_sky130_pfet_g5v0d10v5_ss.sp",
+        "pinned_sky130_pfet_g5v0d10v5_ff.sp",
+        "pinned_sky130_pfet_g5v0d10v5_sf.sp",
+        "pinned_sky130_pfet_g5v0d10v5_fs.sp",
+        "pinned_sky130_pfet_g5v0d10v5_tt_cold.sp",
+        "pinned_sky130_pfet_g5v0d10v5_tt_hot.sp",
         "pinned_sky130_pfet_01v8_lvt.sp",
+        "pinned_sky130_pfet_01v8_lvt_ss.sp",
+        "pinned_sky130_pfet_01v8_lvt_ff.sp",
+        "pinned_sky130_pfet_01v8_lvt_sf.sp",
+        "pinned_sky130_pfet_01v8_lvt_fs.sp",
+        "pinned_sky130_pfet_01v8_lvt_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_lvt_tt_hot.sp",
         "pinned_sky130_nfet_01v8_lvt.sp",
+        "pinned_sky130_nfet_01v8_lvt_ss.sp",
+        "pinned_sky130_nfet_01v8_lvt_ff.sp",
+        "pinned_sky130_nfet_01v8_lvt_sf.sp",
+        "pinned_sky130_nfet_01v8_lvt_fs.sp",
+        "pinned_sky130_nfet_01v8_lvt_tt_cold.sp",
+        "pinned_sky130_nfet_01v8_lvt_tt_hot.sp",
         "pinned_sky130_pfet_01v8_hvt.sp",
+        "pinned_sky130_pfet_01v8_hvt_ss.sp",
+        "pinned_sky130_pfet_01v8_hvt_ff.sp",
+        "pinned_sky130_pfet_01v8_hvt_sf.sp",
+        "pinned_sky130_pfet_01v8_hvt_fs.sp",
+        "pinned_sky130_pfet_01v8_hvt_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_hvt_tt_hot.sp",
         "pinned_sky130_nfet_g5v0d16v0.sp",
+        "pinned_sky130_nfet_g5v0d16v0_ss.sp",
+        "pinned_sky130_nfet_g5v0d16v0_ff.sp",
+        "pinned_sky130_nfet_g5v0d16v0_sf.sp",
+        "pinned_sky130_nfet_g5v0d16v0_fs.sp",
+        "pinned_sky130_nfet_g5v0d16v0_tt_cold.sp",
+        "pinned_sky130_nfet_g5v0d16v0_tt_hot.sp",
         "pinned_sky130_pfet_g5v0d16v0.sp",
+        "pinned_sky130_pfet_g5v0d16v0_ss.sp",
+        "pinned_sky130_pfet_g5v0d16v0_ff.sp",
+        "pinned_sky130_pfet_g5v0d16v0_sf.sp",
+        "pinned_sky130_pfet_g5v0d16v0_fs.sp",
+        "pinned_sky130_pfet_g5v0d16v0_tt_cold.sp",
+        "pinned_sky130_pfet_g5v0d16v0_tt_hot.sp",
         "pinned_sky130_rf_nfet_01v8.sp",
+        "pinned_sky130_rf_nfet_01v8_ss.sp",
+        "pinned_sky130_rf_nfet_01v8_ff.sp",
+        "pinned_sky130_rf_nfet_01v8_sf.sp",
+        "pinned_sky130_rf_nfet_01v8_fs.sp",
+        "pinned_sky130_rf_nfet_01v8_tt_cold.sp",
+        "pinned_sky130_rf_nfet_01v8_tt_hot.sp",
         "pinned_sky130_rf_pfet_01v8.sp",
         "pinned_sky130_rf_pfet_01v8_ss.sp",
         "pinned_sky130_rf_pfet_01v8_ff.sp",
