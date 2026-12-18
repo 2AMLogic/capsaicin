@@ -144,6 +144,11 @@ in any source is touched.
 | `gf180mcu_fd_pr` | `fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr` | `b6866b82` | Apache-2.0 | four model files plus `LICENSE` and `AUTHORS`, each checked by SHA-256 |
 | `ihp_open_pdk` | `IHP-GmbH/IHP-Open-PDK` | `5cccb161` | Apache-2.0 | `LICENSE` and `ihp-sg13g2/libs.tech/ngspice/` (sparse git checkout) |
 
+The table restates the `[[source]]` entries of `manifest.toml`, which is
+the single source of the pin; [`docs/bsim4.md`](../docs/bsim4.md#where-the-model-cards-are-pinned)
+says which revision a page names when it reads a PDK install instead of
+the corpus.
+
 `fetch` materializes each source under `<home>/source/<id>`, then checks it
 two ways: a git source must sit at exactly `revision` (git verifies every
 object it fetched), and the digest of the materialized tree must equal
