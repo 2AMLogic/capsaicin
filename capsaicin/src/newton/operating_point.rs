@@ -608,33 +608,19 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     /// Stamps the linear circuit and every block at the solution, and
     /// checks the previous tangent against actual device currents when the
     /// unknowns have settled. On a mismatch the matrix is ready for the next solve.
+    ///
+    /// The linear circuit is written passives, controlled sources,
+    /// independent sources, each source scaled by `source_scale` before it
+    /// is stamped. The order is kept as it is: in round-off it is visible
+    /// where two stamps share an entry, and it is not the order of
+    /// [`Assembly::stamp_dc`].
     fn load(&mut self, gmin: f64, source_scale: f64, check_currents: bool) -> Result<bool, Reason> {
         let assembly = self.assembly;
         let matrix = &mut self.matrix;
         matrix.clear();
-        assembly.resistors.stamp_dc(matrix);
-        assembly.capacitors.stamp_dc(matrix);
-        assembly.inductors.stamp_dc(matrix);
-        assembly.vcvss.stamp(matrix);
-        assembly.vccss.stamp(matrix);
-        assembly.ccvss.stamp(matrix);
-        assembly.cccss.stamp(matrix);
-        for (slots, dc) in assembly
-            .voltage_sources
-            .slots
-            .iter()
-            .zip(&assembly.voltage_sources.dc)
-        {
-            slots.stamp(source_scale * dc, matrix);
-        }
-        for (slots, dc) in assembly
-            .current_sources
-            .slots
-            .iter()
-            .zip(&assembly.current_sources.dc)
-        {
-            slots.stamp(source_scale * dc, matrix);
-        }
+        assembly.stamp_dc_passives(matrix);
+        assembly.stamp_controlled(matrix);
+        assembly.stamp_dc_independent_with(|dc| source_scale * dc, matrix);
 
         let mut converged = check_currents;
         for group in &mut self.groups {

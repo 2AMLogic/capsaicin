@@ -196,8 +196,14 @@ impl VoltageSources {
 
     /// Stamps every source with its DC value. Allocates nothing.
     pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
+        self.stamp_dc_with(|dc| dc, m);
+    }
+
+    /// Stamps every source with its DC value mapped by `value`. Allocates
+    /// nothing.
+    pub(crate) fn stamp_dc_with<T: Scalar>(&self, value: impl Fn(f64) -> f64, m: &mut Matrix<T>) {
         for (slots, &dc) in self.slots.iter().zip(&self.dc) {
-            stamp::voltage_sources(std::slice::from_ref(slots), &[T::from_f64(dc)], m);
+            stamp::voltage_sources(std::slice::from_ref(slots), &[T::from_f64(value(dc))], m);
         }
     }
 
@@ -241,8 +247,14 @@ impl CurrentSources {
 
     /// Stamps every source with its DC value. Allocates nothing.
     pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
+        self.stamp_dc_with(|dc| dc, m);
+    }
+
+    /// Stamps every source with its DC value mapped by `value`. Allocates
+    /// nothing.
+    pub(crate) fn stamp_dc_with<T: Scalar>(&self, value: impl Fn(f64) -> f64, m: &mut Matrix<T>) {
         for (slots, &dc) in self.slots.iter().zip(&self.dc) {
-            stamp::currents(std::slice::from_ref(slots), &[T::from_f64(dc)], m);
+            stamp::currents(std::slice::from_ref(slots), &[T::from_f64(value(dc))], m);
         }
     }
 
@@ -806,20 +818,49 @@ impl Assembly {
         Matrix::zeros(Arc::clone(&self.pattern))
     }
 
-    /// Writes every stamp of the linear circuit for a DC operating point:
-    /// resistors as conductances, capacitors as open circuits, inductors
-    /// and couplings as short circuits, sources at their DC values, and the
-    /// controlled sources at their gains. Allocates nothing.
-    pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
+    /// The passive elements at a DC operating point: resistors as
+    /// conductances, capacitors as open circuits and inductors as short
+    /// circuits. Allocates nothing.
+    pub(crate) fn stamp_dc_passives<T: Scalar>(&self, m: &mut Matrix<T>) {
         self.resistors.stamp_dc(m);
         self.capacitors.stamp_dc(m);
         self.inductors.stamp_dc(m);
-        self.voltage_sources.stamp_dc(m);
-        self.current_sources.stamp_dc(m);
+    }
+
+    /// The independent sources, each with its DC value mapped by `value`:
+    /// the circuit as it is takes the identity, source stepping a scale.
+    /// Allocates nothing.
+    pub(crate) fn stamp_dc_independent_with<T: Scalar>(
+        &self,
+        value: impl Fn(f64) -> f64,
+        m: &mut Matrix<T>,
+    ) {
+        self.voltage_sources.stamp_dc_with(&value, m);
+        self.current_sources.stamp_dc_with(&value, m);
+    }
+
+    /// The controlled sources at their gains. Allocates nothing.
+    pub(crate) fn stamp_controlled<T: Scalar>(&self, m: &mut Matrix<T>) {
         self.vcvss.stamp(m);
         self.vccss.stamp(m);
         self.ccvss.stamp(m);
         self.cccss.stamp(m);
+    }
+
+    /// Writes every stamp of the linear circuit for a DC operating point:
+    /// resistors as conductances, capacitors as open circuits, inductors
+    /// and couplings as short circuits, sources at their DC values, and the
+    /// controlled sources at their gains. Allocates nothing.
+    ///
+    /// Each stamp adds to what the matrix already holds. The three groups
+    /// are written in one fixed order, passives, independent sources,
+    /// controlled sources: in round-off the order is visible where two
+    /// stamps share an entry, and the Newton iteration ([`crate::newton`])
+    /// writes the same groups in its own order.
+    pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
+        self.stamp_dc_passives(m);
+        self.stamp_dc_independent_with(|dc| dc, m);
+        self.stamp_controlled(m);
     }
 
     /// Writes every stamp of the linear circuit for the small-signal
