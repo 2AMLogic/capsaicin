@@ -266,9 +266,8 @@ macro_rules! geometry_scaled {
         impl Geometry {
             /// The parameters whose scaling no committed deck holds yet
             /// (`docs/bsim4.md`); a nonzero term of theirs is refused.
-            pub const UNHELD: [&'static str; 10] = [
-                "dvt0w", "dvt1w", "dvt2w", "dvtp1", "vbm", "nsub", "xt", "ud", "ud1", "prt",
-            ];
+            pub const UNHELD: [&'static str; 9] =
+                ["dvt0w", "dvt1w", "dvt2w", "vbm", "nsub", "xt", "ud", "ud1", "prt"];
 
             /// The `[l, w, p]` terms of the parameter the card spells
             /// `name`.

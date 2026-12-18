@@ -273,7 +273,6 @@ impl Dc {
             "dvt0w" => Some("the geometry scaling of dvt0w"),
             "dvt1w" => Some("the geometry scaling of dvt1w"),
             "dvt2w" => Some("the geometry scaling of dvt2w"),
-            "dvtp1" => Some("the geometry scaling of dvtp1"),
             "vbm" => Some("the geometry scaling of vbm"),
             "nsub" => Some("the geometry scaling of nsub"),
             "xt" => Some("the geometry scaling of xt"),
@@ -289,9 +288,6 @@ impl Dc {
             return Err(Unsupported(
                 "a nonzero dvt0 or dvt0w with dvt1 or dvt1w at 0",
             ));
-        }
-        if p.dvtp0 != 0.0 {
-            return Err(Unsupported("the drain-induced threshold shift dvtp0"));
         }
         if inst.delvto != 0.0 {
             return Err(Unsupported("delvto"));
@@ -751,7 +747,9 @@ impl Dc {
         let (vds, _, vbs) = forward_biases(vds, vgs, vbs);
         let sized = dc.size(inst)?;
         let body = dc.body::<false>(&sized, vbs);
-        dc.vth_n(&sized, &body, vds).map(|(vth, _)| vth.value)
+        let swing = dc.swing_factor::<false>(&sized, &body, vds);
+        dc.vth_n(&sized, &body, vds, &swing)
+            .map(|threshold| threshold.vth.value)
     }
 
     /// The diffusion resistance of one terminal: `rsh` times its squares,
@@ -1212,14 +1210,42 @@ impl Dc {
         Body { vbs_eff, xdep, lt }
     }
 
-    /// The threshold voltage and its drain slope for the equivalent n-channel
-    /// device, (2.5.5) with the temperature term (12.1.1).
+    /// The subthreshold swing factor (3.2.3) and what else the threshold
+    /// and the gate overdrive need of it: the short-channel factor of the
+    /// `cdsc` term and the slope the limit below 0.5 gives the sum.
+    fn swing_factor<const TRACK: bool>(
+        &self,
+        s: &Sized,
+        b: &Body<TRACK>,
+        vds: f64,
+    ) -> Swing<TRACK> {
+        let p = &self.params;
+        let coxe = self.coxe();
+        let swing_length = b.lt * body_scale(p.dvt2 * b.vbs_eff);
+        let factor = short_channel_factor(p.dvt1 * s.leff / swing_length);
+        let cdsc = (p.cdsc + p.cdscd * vds + p.cdscb * b.vbs_eff) * factor;
+        let cdep = ORACLE_EPS_SI / b.xdep;
+        // Below 0.5 the oracle limits the swing factor with the function
+        // that limits the body factor of `lt` (`docs/bsim4.md`).
+        let raw_n = 1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe;
+        let (n, limited_slope) = limited_below_half(raw_n.value);
+        Swing {
+            n: raw_n.chain(n, || limited_slope),
+            factor,
+            limited_slope,
+        }
+    }
+
+    /// The threshold voltage of the equivalent n-channel device, (2.5.5)
+    /// with the pocket-implant DITS term (2.3.3) and the temperature term
+    /// (12.1.1).
     fn vth_n<const TRACK: bool>(
         &self,
         s: &Sized,
         b: &Body<TRACK>,
         vds: f64,
-    ) -> Result<(Tangent<TRACK>, f64), Unsupported> {
+        swing: &Swing<TRACK>,
+    ) -> Result<Threshold<TRACK>, Unsupported> {
         let p = &self.params;
         let k1ox = p.k1 * p.toxe / p.toxm();
         let k2ox = p.k2 * p.toxe / p.toxm();
@@ -1261,15 +1287,35 @@ impl Dc {
         };
         let theta_dibl =
             0.5 / (cosh_bounded(Tangent::<false>::from(p.dsub * s.leff / s.lt0)).value - 1.0);
-        let drain_slope = -eta * theta_dibl;
-        vth += drain_slope * vds;
+        let dibl_slope = -eta * theta_dibl;
+        vth += dibl_slope * vds;
+        // (2.3.3): the drain-induced threshold shift a pocket implant leaves
+        // in a long channel, as the oracle forms it: without the square root
+        // the page prints, so twice the shift printed there, and off at a
+        // binned `dvtp0` at or below zero. The swing factor is that of
+        // (3.2.3); its own drain dependence reaches the slope of the gate
+        // overdrive, which adds it (`docs/bsim4.md`).
+        let mut slope = dibl_slope.value;
+        let mut pocket_log = 0.0;
+        if p.dvtp0 > 0.0 {
+            let exponential = (-p.dvtp1 * vds).exp();
+            let pocket = p.dvtp0 * (1.0 + exponential) / s.leff;
+            pocket_log = pocket.ln_1p();
+            vth += swing.n * (self.vt() * pocket_log);
+            slope -= swing.n.value * self.vt() * (p.dvtp0 * p.dvtp1 * exponential / s.leff)
+                / (1.0 + pocket);
+        }
         // (12.1): the temperature dependence.
         vth +=
             (p.kt1 + p.kt1l / s.leff + p.kt2 * vbs_eff) * (self.temp_k / (p.tnom + KELVIN) - 1.0);
-        if !vth.value.is_finite() {
+        if !vth.value.is_finite() || !slope.is_finite() {
             return Err(Unsupported("a non-finite threshold voltage"));
         }
-        Ok((vth, drain_slope.value))
+        Ok(Threshold {
+            vth,
+            drain_slope: slope,
+            pocket_log,
+        })
     }
 
     /// The gate overdrive of (3.1.6a), `Vgs - Vth`, less the poly-gate
@@ -1517,19 +1563,11 @@ impl Dc {
         op: Option<&Core>,
     ) -> Result<GateOverdrive<TRACK>, Unsupported> {
         let p = &self.params;
-        let (vth, vth_drain_slope) = self.vth_n(s, b, vds)?;
         let coxe = self.coxe();
-
-        // (3.2.3): the subthreshold swing factor.
-        let swing_length = b.lt * body_scale(p.dvt2 * b.vbs_eff);
-        let swing_factor = short_channel_factor(p.dvt1 * s.leff / swing_length);
-        let cdsc = (p.cdsc + p.cdscd * vds + p.cdscb * b.vbs_eff) * swing_factor;
-        let cdep = ORACLE_EPS_SI / b.xdep;
-        // Below 0.5 the oracle limits the swing factor with the function
-        // that limits the body factor of `lt` (`docs/bsim4.md`).
-        let raw_n = 1.0 + p.nfactor * cdep / coxe + (cdsc + p.cit) / coxe;
-        let (n, n_limited_slope) = limited_below_half(raw_n.value);
-        let n = raw_n.chain(n, || n_limited_slope);
+        let swing = self.swing_factor(s, b, vds);
+        let threshold = self.vth_n(s, b, vds, &swing)?;
+        let vth = threshold.vth;
+        let n = swing.n;
         // The oracle scales the offset by `1 + tvoff (T - Tnom)`, the
         // temperature difference in kelvin, instead of adding the
         // coefficient (`docs/bsim4.md`).
@@ -1556,7 +1594,12 @@ impl Dc {
         if p.vtl != 0.0 && op.is_none() {
             // Differentiate at fixed gate and body bias. Poly depletion
             // then stays fixed, and Vds enters through Vth and the swing factor.
-            let n_drain_relative = p.cdscd * swing_factor.value / coxe * n_limited_slope / n.value;
+            let n_drain_relative =
+                p.cdscd * swing.factor.value / coxe * swing.limited_slope / n.value;
+            // The pocket shift follows the drain dependence of the swing
+            // factor too.
+            let vth_drain_slope =
+                threshold.drain_slope + nvt.value * n_drain_relative * threshold.pocket_log;
             let numerator_drain_slope = match numerator_arg.value {
                 x if x > 34.0 => -m_star * vth_drain_slope,
                 x if x < -34.0 => nvt.value * n_drain_relative * numerator.value,
@@ -2012,6 +2055,23 @@ struct GateOverdrive<const TRACK: bool> {
     numerator_roundoff: f64,
 }
 
+/// The subthreshold swing factor (3.2.3): its sum, the short-channel
+/// factor of its `cdsc` term and the slope of the limit below 0.5.
+struct Swing<const TRACK: bool> {
+    n: Tangent<TRACK>,
+    factor: Tangent<TRACK>,
+    limited_slope: f64,
+}
+
+/// The threshold of the equivalent n-channel device, its drain slope at
+/// the fixed swing factor, and the logarithm of the pocket-implant DITS
+/// term (2.3.3), zero when the term is off.
+struct Threshold<const TRACK: bool> {
+    vth: Tangent<TRACK>,
+    drain_slope: f64,
+    pocket_log: f64,
+}
+
 struct SourceLimit {
     current: f64,
     drain_slope: f64,
@@ -2131,7 +2191,6 @@ mod tests {
             ..Instance::default()
         };
         assert!(dc.vth(&shifted, 1.0, 1.0, 0.0).is_err());
-        assert!(card(&[("dvtp0", 1e-7)]).vth(&inst, 1.0, 1.0, 0.0).is_err());
         // dvt1 = dvt1w = 0 with dvt0 = dvt0w = 0 is a number, not a NaN.
         let z = card(&[("dvt0", 0.0), ("dvt1", 0.0), ("dvt0w", 0.0), ("dvt1w", 0.0)]);
         assert!(z.vth(&inst, 1.0, 1.0, 0.0).unwrap().is_finite());
@@ -2141,6 +2200,83 @@ mod tests {
         assert!(Dc::new(derived, Polarity::Nmos, 27.0)
             .vth(&inst, 1.0, 1.0, 0.0)
             .is_err());
+    }
+
+    /// The pocket-implant DITS shift (2.3.3) as the oracle forms it: the
+    /// swing factor times the thermal voltage times
+    /// `ln(1 + dvtp0 (1 + exp(-dvtp1 Vds)) / Leff)`, with no square root
+    /// and off at a binned `dvtp0` at or below zero. The shifts are the
+    /// oracle's, between the card with the term and the same card without
+    /// (`docs/bsim4.md`).
+    #[test]
+    fn the_pocket_dits_shift_is_the_oracle_s_logarithm() {
+        let inst = Instance::default();
+        let short = Instance {
+            l: 0.15e-6,
+            ..inst.clone()
+        };
+        let long = Instance {
+            l: 10e-6,
+            ..inst.clone()
+        };
+        let plain = card(&[]);
+        let (base, base_short, base_long) = (
+            plain.vth(&inst, 1.0, 1.0, 0.0).unwrap(),
+            plain.vth(&short, 1.0, 1.0, -1.0).unwrap(),
+            plain.vth(&long, 1.0, 1.0, -1.0).unwrap(),
+        );
+        let mut shifts = Vec::new();
+        for (terms, instance, vbs, reference, want) in [
+            (
+                &[("dvtp0", 1e-7)][..],
+                &inst,
+                0.0,
+                base,
+                5.431655233597399e-3,
+            ),
+            (
+                &[("dvtp0", 1e-7)][..],
+                &short,
+                -1.0,
+                base_short,
+                2.4252753385573478e-2,
+            ),
+            (
+                &[("dvtp0", 1e-7), ("dvtp1", 1.0)][..],
+                &inst,
+                0.0,
+                base,
+                3.819485557854607e-3,
+            ),
+            (
+                &[("dvtp0", 1e-7), ("dvtp1", 1.0)][..],
+                &long,
+                -1.0,
+                base_long,
+                3.8722663014312264e-4,
+            ),
+        ] {
+            let got = card(terms).vth(instance, 1.0, 1.0, vbs).unwrap() - reference;
+            assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
+            shifts.push(got);
+        }
+        // The length term scales `dvtp0` by the effective length in
+        // micrometres, `1e-7 + 2e-7 / 1` here, so the shift is the first
+        // one times the ratio of the two logarithms.
+        let scaled = card(&[("dvtp0", 1e-7), ("ldvtp0", 2e-7)])
+            .vth(&inst, 1.0, 1.0, 0.0)
+            .unwrap()
+            - base;
+        let want = shifts[0] * 1.6f64.ln() / 1.2f64.ln();
+        assert!((scaled - want).abs() <= 1e-9 * want, "{scaled} vs {want}");
+        // A binned `dvtp0` at or below zero leaves the term off.
+        for terms in [
+            (&[("dvtp0", -1e-7)][..]),
+            (&[("dvtp0", 1e-7), ("ldvtp0", -1e-7)][..]),
+            (&[("dvtp0", 1e-7), ("ldvtp0", -2e-7)][..]),
+        ] {
+            assert_eq!(card(terms).vth(&inst, 1.0, 1.0, 0.0).unwrap(), base);
+        }
     }
 
     /// Each row of the review of #144 where the oracle's threshold differs
@@ -2181,7 +2317,7 @@ mod tests {
     fn every_entry_point_checks_the_effective_threshold_parameters() {
         let inst = Instance::default();
         for (terms, parameter) in [
-            (&[("ldvtp0", 1e-6)][..], "dvtp0"),
+            (&[("dvt0w", 1.0), ("ldvt0w", -2.0)][..], "dvt0w"),
             (&[("dsub", 0.5), ("ldsub", -0.5)], "dsub"),
             (&[("dvt0", 0.0), ("ldvt0", 1.0), ("dvt1", 0.0)], "dvt1"),
             (&[("lk2", -0.1), ("vbm", -8.0)], "vbm"),

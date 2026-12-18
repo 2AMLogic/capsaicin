@@ -27,7 +27,9 @@
 //! `stress_effect_temperature.sp` hold the stress effect of chapter 13 to
 //! the oracle: the threshold shift and the saturation-velocity factor, with
 //! one and several fingers, on cards of either polarity and at two
-//! temperatures. `resistance_body.sp` and `resistance_body_temperature.sp`
+//! temperatures. The `threshold_pocket_dits` decks hold the drain-induced
+//! threshold shift a pocket implant leaves (2.3.3), `dvtp0` and `dvtp1`, as
+//! the oracle forms it. `resistance_body.sp` and `resistance_body_temperature.sp`
 //! hold the body dependence of the source/drain resistance (`prwb`), the
 //! `resistance_minimum` decks its minimum (`rdswmin`), the
 //! `dits_output_conductance` decks the DITS output conductance (5.7.15),
@@ -57,7 +59,10 @@
 //! `prt` held), the 5 V pair
 //! `nfet_g5v0d10v5` and `pfet_g5v0d10v5`, and `nfet_01v8_lvt`,
 //! `pfet_01v8_lvt` and `pfet_01v8_hvt`, which take the instances of the
-//! 1.8 V decks at geometries chosen bin by bin. The 16 V pair
+//! 1.8 V decks at geometries chosen bin by bin. The native gf180mcu
+//! `nfet_06v0_nvt`, which the library gives the `typical` section alone,
+//! is held at that corner, at its `tnom` of 25 °C and at −40 °C and 125 °C.
+//! The 16 V pair
 //! `nfet_g5v0d16v0` and `pfet_g5v0d16v0` and the RF FETs `rf_nfet_01v8`,
 //! `rf_pfet_01v8` and `rf_nfet_g5v0d10v5` are the pinned `rdsmod = 1`
 //! cards, held the same way. At −40 °C a forward body bias of 0.5 V is
@@ -534,6 +539,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "threshold_potentials.sp",
         "threshold_temperature.sp",
         "threshold_terms.sp",
+        "threshold_pocket_dits.sp",
+        "threshold_pocket_dits_temperature.sp",
+        "threshold_pocket_dits_cold.sp",
         "current_terms.sp",
         "dc_edge_cases.sp",
         "gate_overdrive.sp",
@@ -583,6 +591,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_nfet_06v0_fs.sp",
         "pinned_gf180mcu_nfet_06v0_current_cold.sp",
         "pinned_gf180mcu_nfet_06v0_current_hot.sp",
+        "pinned_gf180mcu_nfet_06v0_nvt.sp",
+        "pinned_gf180mcu_nfet_06v0_nvt_cold.sp",
+        "pinned_gf180mcu_nfet_06v0_nvt_hot.sp",
         "pinned_gf180mcu_pfet_06v0.sp",
         "pinned_gf180mcu_pfet_06v0_ss.sp",
         "pinned_gf180mcu_pfet_06v0_ff.sp",
