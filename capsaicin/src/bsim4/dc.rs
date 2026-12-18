@@ -20,7 +20,7 @@
 //! Central differences handle ordinary slopes, and the chain rule resolves
 //! weak body slopes that would lose precision in the current subtraction.
 
-use super::params::{Instance, Params, Polarity, Release};
+use super::params::{given, Instance, Params, Polarity, Release};
 use super::tangent::Tangent;
 
 /// Elementary charge, in coulomb (SI 2019).
@@ -902,13 +902,6 @@ impl Dc {
             let parallel = other.0 * other.1 / total(other);
             side.1 / (total(side) * (direct + side.1 + parallel) - side.1 * side.1)
         };
-        // An omitted drain current density or temperature exponent inherits
-        // its source counterpart. Bound both choices at this temperature.
-        let drain_xti = if self.temp_k >= p.tnom + KELVIN {
-            p.xtid.max(p.xtis)
-        } else {
-            p.xtid.min(p.xtis)
-        };
         let source_current = self.body_junction_current(
             inst,
             node(source),
@@ -921,9 +914,9 @@ impl Dc {
             inst,
             node(drain) - vds,
             [inst.ad, inst.pd],
-            [p.jsd.max(p.jss), p.jswd.max(p.jsws), p.jswgd.max(p.jswgs)],
+            p.drain_current_densities(),
             p.drain_emission_coefficient(),
-            drain_xti,
+            p.drain_temperature_exponent(),
         );
         response(source, drain) * source_current + response(drain, source) * drain_current
     }
@@ -946,24 +939,38 @@ impl Dc {
             return 0.0;
         }
         let p = &self.params;
-        let mut saturation = if p.release == Release::Bsim45 {
-            ZERO_AREA_JUNCTION_CURRENT
-        } else {
-            0.0
+        let perimeter = given(perimeter);
+        if area < 0.0 || perimeter.is_some_and(|length| length < 0.0) {
+            return f64::INFINITY;
+        }
+        if perimeter.is_none() && sidewall > 0.0 {
+            // The layout supplies the isolation perimeter. Without its length
+            // a nonzero sidewall density cannot bound the forward current.
+            return f64::INFINITY;
+        }
+        let fixed = match p.release {
+            Release::Bsim45 => ZERO_AREA_JUNCTION_CURRENT,
+            Release::Bsim46 => 0.0,
         };
         let vt = self.vt();
-        if area != 0.0 || perimeter != 0.0 || gate_edge != 0.0 {
-            let Ok((_, _, width)) = self.dimensions(inst) else {
-                return f64::INFINITY;
-            };
-            let gate_width = width * inst.nf.max(1.0);
-            let isolation = if p.permod == 1 {
-                (perimeter - gate_width).max(0.0)
+        let Ok((_, _, width)) = self.dimensions(inst) else {
+            return f64::INFINITY;
+        };
+        let gate_width = width * inst.nf.max(1.0);
+        let isolation = perimeter.map(|length| {
+            if p.permod == 1 {
+                (length - gate_width).max(0.0)
             } else {
-                perimeter
-            };
+                length
+            }
+        });
+        let saturation = if area == 0.0 && isolation == Some(0.0) {
+            // Zero effective geometry selects the release-specific current,
+            // even when the model supplies a gate-edge density.
+            fixed
+        } else {
             let nominal = area * bottom.max(0.0)
-                + isolation * sidewall.max(0.0)
+                + isolation.unwrap_or(0.0) * sidewall.max(0.0)
                 + gate_width * gate_edge.max(0.0);
             let tnom = p.tnom + KELVIN;
             let vtnom = THERMAL_VOLTAGE_PER_KELVIN * tnom;
@@ -971,15 +978,16 @@ impl Dc {
                 + xti * (self.temp_k / tnom).ln())
                 / emission;
             let scaled = nominal * log_scale.exp();
-            if !scaled.is_finite() || area < 0.0 || perimeter < 0.0 {
+            if !scaled.is_finite() {
                 return f64::INFINITY;
             }
-            saturation = if area == 0.0 && isolation == 0.0 {
-                saturation.max(scaled)
+            if area == 0.0 && isolation.is_none() {
+                // The layout may select either the fixed or the gate-edge current.
+                fixed.max(scaled)
             } else {
                 scaled
-            };
-        }
+            }
+        };
         if saturation == 0.0 {
             return 0.0;
         }
@@ -1110,8 +1118,10 @@ impl Dc {
         let drain_diffusion = Self::diffusion_resistance(p.rsh, inst.nrd);
         // Junction current also crosses the resistor at its terminal. An
         // explicit area or perimeter can make that drop appreciable.
-        if ((external || source_diffusion > 0.0) && (inst.as_ != 0.0 || inst.ps != 0.0))
-            || ((external || drain_diffusion > 0.0) && (inst.ad != 0.0 || inst.pd != 0.0))
+        if ((external || source_diffusion > 0.0)
+            && (inst.as_ != 0.0 || given(inst.ps).unwrap_or(0.0) != 0.0))
+            || ((external || drain_diffusion > 0.0)
+                && (inst.ad != 0.0 || given(inst.pd).unwrap_or(0.0) != 0.0))
         {
             return Err(Unsupported(
                 "junction area or perimeter behind a terminal resistance",
@@ -1119,7 +1129,7 @@ impl Dc {
         }
         // The gate-edge sidewall current flows with no explicit geometry.
         if ((external || source_diffusion > 0.0) && p.jswgs != 0.0)
-            || ((external || drain_diffusion > 0.0) && p.jswgd != 0.0)
+            || ((external || drain_diffusion > 0.0) && p.drain_current_densities()[2] != 0.0)
         {
             return Err(Unsupported(
                 "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance",
@@ -4769,7 +4779,11 @@ mod tests {
         let mut dc = network(&[("jss", 0.1), ("jsws", 1e-7), ("permod", 0.0)]);
         for release in [Release::Bsim45, Release::Bsim46] {
             dc.params.release = release;
-            let zero = wide(1e-6);
+            let zero = Instance {
+                pd: 0.0,
+                ps: 0.0,
+                ..wide(1e-6)
+            };
             let baseline = dc.junction_displacement(&zero, 0.5, 0.5, 0.5);
             for (field, value, source_side) in [
                 ("as", 1e-11, true),

@@ -19,6 +19,12 @@
 //! well-proximity and 4.6 models are not here: no card of either PDK
 //! reaches them from the DC core.
 
+/// A finite card or public-field override can be zero. Keep omission distinct
+/// until the source parameters and instance geometry are available.
+pub(super) fn given(value: f64) -> Option<f64> {
+    (value != f64::NEG_INFINITY).then_some(value)
+}
+
 /// How the source and drain resistances enter the drain-current equation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RdsMod {
@@ -676,11 +682,14 @@ parameters! {
     /// `jswgs`: source-side gate-edge sidewall saturation current per length, in A/m.
     pub jswgs: f64 = 0.0,
     /// `jsd`: drain-side junction saturation current per area, in A/m².
-    pub jsd: f64 = 1.0e-4,
+    /// Negative infinity inherits `jss`.
+    pub jsd: f64 = f64::NEG_INFINITY,
     /// `jswd`: drain-side sidewall saturation current per length, in A/m.
-    pub jswd: f64 = 0.0,
+    /// Negative infinity inherits `jsws`.
+    pub jswd: f64 = f64::NEG_INFINITY,
     /// `jswgd`: drain-side gate-edge sidewall saturation current per length, in A/m.
-    pub jswgd: f64 = 0.0,
+    /// Negative infinity inherits `jswgs`.
+    pub jswgd: f64 = f64::NEG_INFINITY,
     /// `njs`: emission coefficient of the source junction area.
     pub njs: f64 = 1.0,
     /// `njsws`: emission coefficient of the source junction sidewall.
@@ -693,7 +702,8 @@ parameters! {
     /// Source and drain exponents in the temperature scaling of junction
     /// saturation current (BSIM4 manual, 12.7).
     pub xtis: f64 = 3.0,
-    pub xtid: f64 = 3.0,
+    /// Negative infinity inherits `xtis`.
+    pub xtid: f64 = f64::NEG_INFINITY,
     /// `njswd`: emission coefficient of the drain junction sidewall.
     pub njswd: f64 = 1.0,
     /// `njswgd`: emission coefficient of the drain junction gate-edge sidewall.
@@ -838,11 +848,21 @@ impl Params {
     /// The drain junction inherits the source coefficient only while no
     /// override is present. Card input and public field writes share it.
     pub fn drain_emission_coefficient(&self) -> f64 {
-        if self.njd == f64::NEG_INFINITY {
-            self.njs
-        } else {
-            self.njd
-        }
+        given(self.njd).unwrap_or(self.njs)
+    }
+
+    /// Bottom, isolation-sidewall and gate-edge current densities of the drain.
+    pub fn drain_current_densities(&self) -> [f64; 3] {
+        [
+            given(self.jsd).unwrap_or(self.jss),
+            given(self.jswd).unwrap_or(self.jsws),
+            given(self.jswgd).unwrap_or(self.jswgs),
+        ]
+    }
+
+    /// The temperature exponent of the drain junction saturation current.
+    pub fn drain_temperature_exponent(&self) -> f64 {
+        given(self.xtid).unwrap_or(self.xtis)
     }
 
     fn set_polarity(&mut self, p: Polarity) {
@@ -884,7 +904,8 @@ pub struct Instance {
     /// `ad`, `as`: junction areas, in m².
     pub ad: f64,
     pub as_: f64,
-    /// `pd`, `ps`: junction perimeters, in metres.
+    /// Junction perimeters in metres. Negative infinity means the card
+    /// omitted the perimeter and the layout determines it.
     pub pd: f64,
     pub ps: f64,
     /// `delvto`: threshold voltage shift, in volts.
@@ -909,8 +930,8 @@ impl Default for Instance {
             nrs: 0.0,
             ad: 0.0,
             as_: 0.0,
-            pd: 0.0,
-            ps: 0.0,
+            pd: f64::NEG_INFINITY,
+            ps: f64::NEG_INFINITY,
             delvto: 0.0,
             dtemp: 0.0,
             temp: 27.0,
@@ -985,6 +1006,28 @@ mod tests {
         params.set("njs", 0.9);
         params.set("njs", 1.3);
         assert_eq!(params.drain_emission_coefficient(), 0.9);
+    }
+
+    #[test]
+    fn drain_densities_and_temperature_exponent_inherit_until_written() {
+        let mut params = Params::default();
+        params.set("jss", 0.1);
+        params.set("jsws", 1e-6);
+        params.set("jswgs", 2e-6);
+        params.set("xtis", 5.0);
+        assert_eq!(params.drain_current_densities(), [0.1, 1e-6, 2e-6]);
+        assert_eq!(params.drain_temperature_exponent(), 5.0);
+
+        params.set("JSD", 0.0);
+        params.jswd = 0.0;
+        params.set("JSWGD", 1e-8);
+        params.xtid = 3.0;
+        params.set("jss", 0.2);
+        params.set("jsws", 2e-6);
+        params.set("jswgs", 4e-6);
+        params.set("xtis", 6.0);
+        assert_eq!(params.drain_current_densities(), [0.0, 0.0, 1e-8]);
+        assert_eq!(params.drain_temperature_exponent(), 3.0);
     }
 
     #[test]

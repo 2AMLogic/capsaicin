@@ -2542,8 +2542,22 @@ deck and `body_resistance_junction.sp`:
   edge of each terminal, scaled to the operating temperature. With the
   body network disabled, the oracle measures the drain junction current
   at 0.5 V as 3.015 nA at −40 °C, 1.441 µA at 27 °C and 365.4 µA at
-  125 °C. The estimate uses the larger of the source and drain current
-  densities on the drain to cover inherited card defaults.
+  125 °C. Each omitted drain density (`jsd`, `jswd`, `jswgd`) and the
+  temperature exponent `xtid` inherit their source counterparts. A
+  written drain value wins, including zero.
+- **Omitted and written drain perimeters.** At the same bias, with
+  `ad = 0` and `jswd = 1e-6 A/m`, ngspice-47 gives
+  `gmbs = 2.665252960e-4 S` when the layout supplies the drain
+  perimeter. Ignoring that sidewall current misses by 1.96%. The guard
+  refuses a forward-biased junction with an omitted perimeter and a
+  positive isolation-sidewall density because it does not compute the
+  layout perimeter. Writing `pd = 0` gives `2.613203774e-4 S`.
+  In BSIM4.5, zero effective area and perimeter select the fixed
+  saturation current of `1e-14 A`, even with `jswgd = 1e-6 A/m`.
+  `refused/junction_drain_perimeter.sp` checks the refusal, and
+  `body_resistance_junction_geometry.sp` compares the nine operating-point
+  quantities for the written perimeter, the gate-edge density and a
+  written `jsd = 0` on a nonzero drain area at `2e-4` relative tolerance.
 
 `pinned_sky130_rf_pfet_01v8_lvt.sp` holds the eight cells at the seven
 biases and the first in reverse operation (57 instances, 170 MOSFETs),
