@@ -367,23 +367,46 @@ fn nodes(fields: &[&str]) -> [String; 4] {
     ]
 }
 
-/// A deck's PDK library, when its variable is set, with the variable's
-/// name; `None` when the deck reads none or the variable is not set, in
-/// which case the deck cannot be run.
-fn load_library(deck: &Deck, deck_name: &str) -> Option<(String, Library)> {
+/// The pinned libraries one comparison has loaded: a deck's variable, its
+/// root, its `.include` files and its `.lib` file and section, and the
+/// library they select. The pinned decks of a library share its few corner
+/// sections, and loading the sky130 entry point costs most of a second, so
+/// each section is parsed once and not once per deck.
+type Libraries = HashMap<(String, PathBuf, Vec<String>, (String, String)), Library>;
+
+/// A deck's PDK library, when its variable is set, from `loaded` or parsed
+/// into it, with the variable's name; `None` when the deck reads none or
+/// the variable is not set, in which case the deck cannot be run.
+fn load_library<'a>(
+    deck: &Deck,
+    deck_name: &str,
+    loaded: &'a mut Libraries,
+) -> Option<(String, &'a Library)> {
     let library = deck.library.as_ref()?;
     let variable = library.variable.clone();
     let root = PathBuf::from(std::env::var_os(&variable).filter(|value| !value.is_empty())?);
-    let mut builder = LibraryBuilder::new();
-    for file in &library.includes {
-        builder = builder.include(root.join(file));
-    }
-    let (file, section) = &library.lib;
-    let loaded = builder
-        .lib_section(root.join(file), section.clone())
-        .load()
-        .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", root.join(file).display()));
-    Some((variable, loaded))
+    let key = (
+        variable.clone(),
+        root.clone(),
+        library.includes.clone(),
+        library.lib.clone(),
+    );
+    let library = match loaded.entry(key) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            let mut builder = LibraryBuilder::new();
+            for file in &library.includes {
+                builder = builder.include(root.join(file));
+            }
+            let (file, section) = &library.lib;
+            let parsed = builder
+                .lib_section(root.join(file), section.clone())
+                .load()
+                .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", root.join(file).display()));
+            entry.insert(parsed)
+        }
+    };
+    Some((variable, library))
 }
 
 /// Whether a deck that reads a PDK library must be compared: set where the
@@ -915,12 +938,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
 
 #[test]
 fn operating_point_parameters_match_the_oracle() {
+    let mut loaded = Libraries::new();
     for deck in decks() {
         let expected_path = deck.with_extension("expected");
         let rtol = tolerance(&expected_path);
         let deck_name = deck.file_name().unwrap().to_string_lossy().to_string();
         let circuit = parse(&deck);
-        let library = match load_library(&circuit, &deck_name) {
+        let library = match load_library(&circuit, &deck_name, &mut loaded) {
             Some((_, library)) => Some(library),
             None if circuit.library.is_some() => {
                 let variable = &circuit.library.as_ref().unwrap().variable;
@@ -938,7 +962,7 @@ fn operating_point_parameters_match_the_oracle() {
             .iter()
             .map(|device| {
                 let (params, polarity, instance, oracle) =
-                    resolve(&circuit, library.as_ref(), &deck_name, device);
+                    resolve(&circuit, library, &deck_name, device);
                 (oracle, params, polarity, instance, &device.nodes)
             })
             .collect();
@@ -1010,7 +1034,8 @@ fn operating_point_parameters_match_the_oracle() {
 fn a_small_junction_drop_can_exceed_the_observable_tolerance() {
     for deck in ["junction_gmbs.sp", "junction_id_cold.sp"] {
         let circuit = parse(&decks_dir().join("refused").join(deck));
-        let library = load_library(&circuit, deck);
+        let mut loaded = Libraries::new();
+        let library = load_library(&circuit, deck, &mut loaded).map(|(_, library)| library);
         if circuit.library.is_some() && library.is_none() {
             assert!(!require_pdk(), "{deck} requires its pinned PDK");
             continue;
@@ -1018,8 +1043,7 @@ fn a_small_junction_drop_can_exceed_the_observable_tolerance() {
         let [device] = circuit.devices.as_slice() else {
             panic!("{deck}: expected a single-device probe");
         };
-        let (params, polarity, inst, _) =
-            resolve(&circuit, library.as_ref().map(|(_, lib)| lib), deck, device);
+        let (params, polarity, inst, _) = resolve(&circuit, library, deck, device);
         let [d, g, s, b] = &device.nodes;
         assert_eq!(s, "0");
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
