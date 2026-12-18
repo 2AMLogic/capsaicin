@@ -138,7 +138,8 @@
 //!
 //! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
 //! fragments, only the decks whose file name contains one of them are
-//! compared, so that one deck or one family can be compared on its own.
+//! compared, so that one deck or one family can be compared on its own. A
+//! fragment that matches no deck fails the comparison.
 //!
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
@@ -193,27 +194,85 @@ fn all_decks() -> Vec<PathBuf> {
 /// The decks to compare. With `CAPSAICIN_BSIM4_DECK` set to a comma-separated
 /// list of name fragments, only the decks whose file name contains one of
 /// them (either case), so that one deck or one family can be compared while
-/// the rest are left out; every deck otherwise.
+/// the rest are left out; every deck otherwise. A fragment that matches no
+/// deck fails the run, so that a typo cannot pass with fewer decks than asked.
 fn decks() -> Vec<PathBuf> {
-    let fragments: Vec<String> = std::env::var("CAPSAICIN_BSIM4_DECK")
-        .unwrap_or_default()
+    let requested = std::env::var("CAPSAICIN_BSIM4_DECK").unwrap_or_default();
+    select_decks(all_decks(), &requested).unwrap_or_else(|unmatched| {
+        panic!(
+            "CAPSAICIN_BSIM4_DECK fragments that match no deck: {}",
+            unmatched.join(", ")
+        )
+    })
+}
+
+/// The decks of `all` selected by the comma-separated name fragments in
+/// `requested`; all of them when no fragment is given. Each nonempty
+/// fragment that matches no deck is returned in `Err`.
+fn select_decks(all: Vec<PathBuf>, requested: &str) -> Result<Vec<PathBuf>, Vec<String>> {
+    let fragments: Vec<String> = requested
         .split(',')
         .map(|fragment| fragment.trim().to_ascii_lowercase())
         .filter(|fragment| !fragment.is_empty())
         .collect();
-    all_decks()
-        .into_iter()
-        .filter(|p| {
-            fragments.is_empty() || {
-                let name = p
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .to_ascii_lowercase();
-                fragments.iter().any(|fragment| name.contains(fragment))
-            }
+    if fragments.is_empty() {
+        return Ok(all);
+    }
+    let names: Vec<String> = all
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_lowercase()
         })
-        .collect()
+        .collect();
+    let unmatched: Vec<String> = fragments
+        .iter()
+        .filter(|fragment| !names.iter().any(|name| name.contains(fragment.as_str())))
+        .cloned()
+        .collect();
+    if !unmatched.is_empty() {
+        return Err(unmatched);
+    }
+    Ok(all
+        .into_iter()
+        .zip(names)
+        .filter(|(_, name)| {
+            fragments
+                .iter()
+                .any(|fragment| name.contains(fragment.as_str()))
+        })
+        .map(|(p, _)| p)
+        .collect())
+}
+
+#[test]
+fn the_deck_selector_fails_on_a_fragment_that_matches_nothing() {
+    let all: Vec<PathBuf> = ["a_one.sp", "a_two.sp", "b_one.sp"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    assert_eq!(select_decks(all.clone(), "").unwrap(), all);
+    assert_eq!(select_decks(all.clone(), " , ").unwrap(), all);
+    assert_eq!(
+        select_decks(all.clone(), "A_,b_one").unwrap(),
+        all,
+        "fragments match either case"
+    );
+    assert_eq!(
+        select_decks(all.clone(), "two").unwrap(),
+        vec![PathBuf::from("a_two.sp")]
+    );
+    assert_eq!(
+        select_decks(all.clone(), "missing").unwrap_err(),
+        ["missing"]
+    );
+    assert_eq!(
+        select_decks(all, "a_one.sp, Missing ,nope").unwrap_err(),
+        ["missing", "nope"],
+        "a typo in a mixed list is reported, not hidden"
+    );
 }
 
 /// A SPICE number with its scale suffix (`u`, `meg`, ...); trailing

@@ -2291,8 +2291,8 @@ The `_bias` decks, `pinned_sky130_rf_nfet_01v8_lvt_af_bias.sp`,
 `pinned_sky130_rf_pfet_01v8_af_bias.sp` and
 `pinned_sky130_rf_pfet_01v8_mvt_bias.sp`, take every cell at the seven
 biases and the first cell in reverse operation with its gate port at
-3.3 V, at the same corners and temperatures, with the forward body bias
-of 0.5 V kept at −40 °C: 50, 36 and 22 instances. Their 6,480 observables
++3.3 V for the n-channel cell and −3.3 V for the p-channel cells, at the
+same corners and temperatures, with the forward body bias of 0.5 V kept at −40 °C: 50, 36 and 22 instances. Their 6,480 observables
 above the floors pass within `4.0e-7`, `3.0e-7` and `1.5e-6` at the
 corners and within `1.7e-8`, `1.5e-8` and `9.7e-9` at −40 °C, and the
 reverse instances within `7.4e-9`, `4.2e-9` and `2.1e-8`. At 125 °C the

@@ -7,7 +7,7 @@
 * hsa`. Every cell is taken at the seven biases of the family, in the same order: linear and
 * saturation bias, mid overdrive, reverse and forward body bias, the off state and subthreshold; and
 * the first cell in reverse operation, its drain port at ground, its source port at the supply and its
-* gate port at 3.3 V. Channel current and conductances use the docs/models.md tolerance and floors.
+* gate port at -3.3 V. Channel current and conductances use the docs/models.md tolerance and floors.
 * This deck holds the cells at the `sf` corner and 27 C.
 * The deck needs `CAPSAICIN_PDK_SKY130` and is skipped without it.
 .lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" sf
