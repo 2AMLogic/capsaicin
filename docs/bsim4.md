@@ -2558,6 +2558,19 @@ deck and `body_resistance_junction.sp`:
   `body_resistance_junction_geometry.sp` compares the nine operating-point
   quantities for the written perimeter, the gate-edge density and a
   written `jsd = 0` on a nonzero drain area at `2e-4` relative tolerance.
+- **Reverse leakage at 125 °C.** A reverse-biased junction of nonzero
+  area leaks up to its saturation current toward the terminal and raises
+  the body. In `refused/junction_reverse_leakage.sp` (`njs = 1`,
+  `jss = 0.1`, `jsd = 0`, `as = 1e-11 m²`, body 0.3 V below the source,
+  125 °C) the oracle's source junction carries 220.53 nA and gives
+  `gmbs = 4.889321499e-5 S`; ignoring it gives `4.910746586e-5 S`, a
+  relative error of `4.4e-3`. The guard bounds the leakage by the
+  saturation current, signed against the forward current, and refuses
+  when the displacement leaves the estimate's range or moves an
+  observable. The zero-area control, `body_resistance_junction_reverse.sp`,
+  leaks 0.31 pA and compares at `2e-4`. A reverse-biased junction whose
+  geometry cannot be bounded (an omitted perimeter with a positive
+  isolation-sidewall density) is refused as a forward one is.
 
 `pinned_sky130_rf_pfet_01v8_lvt.sp` holds the eight cells at the seven
 biases and the first in reverse operation (57 instances, 170 MOSFETs),

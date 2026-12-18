@@ -921,7 +921,8 @@ impl Dc {
         response(source, drain) * source_current + response(drain, source) * drain_current
     }
 
-    /// Bound the forward current omitted from the body-network solve. The
+    /// Bound the junction current omitted from the body-network solve,
+    /// signed positive for forward bias and negative for reverse leakage. The
     /// bottom, isolation-sidewall and gate-sidewall saturation currents
     /// share the junction emission coefficient (BSIM4.5 manual, chapters
     /// 10–12). Zero effective area and perimeter can select the oracle's
@@ -935,9 +936,6 @@ impl Dc {
         emission: f64,
         xti: f64,
     ) -> f64 {
-        if forward <= 0.0 {
-            return 0.0;
-        }
         let p = &self.params;
         let perimeter = given(perimeter);
         if area < 0.0 || perimeter.is_some_and(|length| length < 0.0) {
@@ -991,9 +989,17 @@ impl Dc {
         if saturation == 0.0 {
             return 0.0;
         }
-        let exponent = forward / (emission * vt);
-        if emission <= 0.0 || exponent > 40.0 {
+        if emission <= 0.0 {
             return f64::INFINITY;
+        }
+        let exponent = forward / (emission * vt);
+        if exponent > 40.0 {
+            return f64::INFINITY;
+        }
+        if forward <= 0.0 {
+            // A reverse-biased junction leaks up to its saturation current
+            // toward the terminal, which moves the node the other way.
+            return -saturation * (1.0 - exponent.exp());
         }
         saturation * exponent.exp()
     }
@@ -1026,7 +1032,7 @@ impl Dc {
             return Err(reason);
         }
         let displacement = drop / (1.0 - gain);
-        if !(0.0..=JUNCTION_DISPLACEMENT).contains(&displacement) {
+        if !(-JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT).contains(&displacement) {
             return Err(reason);
         }
 
