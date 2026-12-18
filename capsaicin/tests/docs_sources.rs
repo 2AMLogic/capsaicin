@@ -5,8 +5,21 @@ use std::process::Command;
 
 const REGISTER: &str = "docs/sources.md";
 const PAGE: &str = "docs/bsim4.md";
+const CORPUS_README: &str = "corpus/README.md";
+const MANIFEST: &str = "corpus/manifest.toml";
 const SKY130_ROOT: &str = "CAPSAICIN_BSIM4_SKY130_ROOT";
 const GF180MCU_ROOT: &str = "CAPSAICIN_BSIM4_GF180MCU_ROOT";
+const PINNED_DOCS: [&str; 7] = [
+    PAGE,
+    "docs/modelcard.md",
+    "docs/models.md",
+    "docs/monte-carlo.md",
+    "docs/pdk-models.md",
+    REGISTER,
+    CORPUS_README,
+];
+const INSTALL_SKY130: &str = "403964dc7f9cca5ec1a8cc7b4f2a6f532b781676";
+const INSTALL_MARKERS: [&str; 4] = ["open_pdks", "sky130A", "pdks", "install"];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -254,11 +267,21 @@ fn selector_extractor_self_test() {
     );
 }
 
+fn selector_roots() -> Option<(String, String)> {
+    let set = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
+    let sky130 = set(SKY130_ROOT).or_else(|| {
+        set("CAPSAICIN_PDK_SKY130").map(|root| format!("{root}/models,{root}/cells"))
+    })?;
+    let gf180mcu = set(GF180MCU_ROOT).or_else(|| set("CAPSAICIN_PDK_GF180MCU"))?;
+    Some((sky130, gf180mcu))
+}
+
 #[test]
 fn selector_extractor_reproduces_the_committed_table() {
-    let (Ok(sky130_roots), Ok(gf180mcu_root)) = (env::var(SKY130_ROOT), env::var(GF180MCU_ROOT))
-    else {
-        eprintln!("skipping: {SKY130_ROOT} and {GF180MCU_ROOT} do not both name a pinned checkout");
+    let Some((sky130_roots, gf180mcu_root)) = selector_roots() else {
+        eprintln!(
+            "skipping: neither {SKY130_ROOT} and {GF180MCU_ROOT} nor CAPSAICIN_PDK_SKY130 and CAPSAICIN_PDK_GF180MCU are set"
+        );
         return;
     };
     let python = python3().expect("the PDK roots are set but python3 is missing");
@@ -277,5 +300,105 @@ fn selector_extractor_reproduces_the_committed_table() {
         "committed selector table differs from the pinned model cards:\n{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn sky130_pin(manifest: &str) -> Option<String> {
+    let mut in_source = false;
+    let mut id = String::new();
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_source = line == "[[source]]";
+            id.clear();
+        } else if in_source {
+            if let Some(value) = line.strip_prefix("id = ") {
+                id = value.trim_matches('"').to_string();
+            } else if id == "sky130_fd_pr" {
+                if let Some(value) = line.strip_prefix("revision = ") {
+                    return Some(value.trim_matches('"').to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn blocks(text: &str) -> impl Iterator<Item = &str> {
+    text.split("\n\n")
+        .map(str::trim)
+        .filter(|block| !block.is_empty())
+}
+
+fn names_revision(block: &str, revision: &str) -> bool {
+    let short = &revision[..8];
+    block.match_indices(short).any(|(at, _)| {
+        let joined = block[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_hexdigit());
+        let rest = &block[at + short.len()..];
+        let token_end = rest
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(rest.len());
+        !joined && revision.starts_with(&block[at..at + short.len() + token_end])
+    })
+}
+
+#[test]
+fn the_sky130_pin_the_docs_name_is_the_manifest_s() {
+    let (Some(manifest), Some(page), Some(readme)) =
+        (read_doc(MANIFEST), read_doc(PAGE), read_doc(CORPUS_README))
+    else {
+        return;
+    };
+    let pin = sky130_pin(&manifest).expect("{MANIFEST} records a sky130_fd_pr source");
+    let (header, rows) = first_table(&page, &["PDK", "Upstream", "Commit"]);
+    let commit = rows
+        .iter()
+        .find(|row| column(&header, row, "PDK") == "sky130")
+        .map(|row| column(&header, row, "Commit"))
+        .unwrap_or_else(|| panic!("no sky130 row in the pin table of {PAGE}"));
+    assert!(
+        commit.contains(&format!("`{pin}`")),
+        "{PAGE}: the pin table names {commit}; {MANIFEST} pins {pin}"
+    );
+    assert!(
+        blocks(&page).any(|block| {
+            block.contains("`corpus/manifest.toml`") && block.contains("single source of")
+        }),
+        "{PAGE} does not say that {MANIFEST} is the single source of the pin"
+    );
+    let (header, rows) = first_table(&readme, &["upstream", "revision"]);
+    let revision = rows
+        .iter()
+        .find(|row| column(&header, row, "`source`") == "`sky130_fd_pr`")
+        .map(|row| column(&header, row, "revision").trim_matches('`'))
+        .unwrap_or_else(|| panic!("no sky130_fd_pr row in the source table of {CORPUS_README}"));
+    assert!(
+        pin.starts_with(revision),
+        "{CORPUS_README}: the sky130_fd_pr source names {revision}; {MANIFEST} pins {pin}"
+    );
+}
+
+#[test]
+fn the_install_sky130_revision_is_only_named_as_the_install_s() {
+    let mut named = 0;
+    for doc in PINNED_DOCS {
+        let Some(text) = read_doc(doc) else {
+            continue;
+        };
+        for block in blocks(&text).filter(|block| names_revision(block, INSTALL_SKY130)) {
+            named += 1;
+            let says_whose = INSTALL_MARKERS.iter().any(|marker| block.contains(marker));
+            assert!(
+                says_whose,
+                "{doc} names the install's sky130 revision without saying it is the install's:\n{block}"
+            );
+        }
+    }
+    assert!(
+        named > 0,
+        "no doc names the install's sky130 revision; drop it from this test"
     );
 }

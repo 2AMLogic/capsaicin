@@ -26,7 +26,12 @@ the release the PDKs' own `versions.lock` names: ngspice 47 from
 --with-readline=no --disable-openmp --disable-debug`. The PDK pins of
 that same commit are open_pdks `f6eeac7` for sky130 (`sky130_fd_pr`
 `403964dc`) and `gf180mcu_fd_pr` `b6866b82` for gf180mcu; every number
-below was taken on them, on 2026-12-15.
+below was taken on them, on 2026-12-15. The install's `sky130_fd_pr`
+revision is not the corpus's pin (`f62031a1`, recorded in
+[`corpus/manifest.toml`](../corpus/manifest.toml), the single source of
+the pin): this crate reads the install, so it names the install's
+revision. The two print the same values on every pinned sky130 deck
+([`bsim4.md`](bsim4.md#what-the-two-revisions-change-ngspice-47-2026-12-18)).
 
 ## Load a corner and resolve an instance
 
