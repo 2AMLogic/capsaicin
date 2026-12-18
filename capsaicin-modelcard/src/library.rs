@@ -410,9 +410,21 @@ impl Library {
             .collect()
     }
 
-    /// Resolves an instance to its model bin and parameter set.
+    /// Resolves an instance to the first MOSFET's model bin and parameter
+    /// set, stopping once that MOSFET is resolved.
     pub fn resolve(&self, instance: &Instance) -> Result<ResolvedInstance, Error> {
         resolve::resolve(self, instance)
+    }
+
+    /// Resolves an instance to every MOSFET below it, each to its model
+    /// bin and parameter set, in the order the subcircuits write them. A
+    /// cell that puts two wrappers back to back gives two, each with its
+    /// terminals followed to the cell's ports ([`ResolvedInstance::series`]).
+    /// [`Library::resolve`](Self::resolve) returns the first of them.
+    /// An undefined MOSFET model family or subcircuit in any branch makes
+    /// `resolve_each` return an error at the offending element.
+    pub fn resolve_each(&self, instance: &Instance) -> Result<Vec<ResolvedInstance>, Error> {
+        resolve::resolve_each(self, instance)
     }
 
     pub(crate) fn root(&self) -> &ScopeData {
