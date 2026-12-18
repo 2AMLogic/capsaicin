@@ -46,7 +46,7 @@
 //! card gives gains `prt (T/Tnom - 1)`.
 //! Every sky130 card sets the network, so the pinned
 //! sky130 decks hold it too, at the drain biases where the substrate
-//! current is largest: 15 V on the 16 V n-channel device and 4.5 V on the
+//! current is largest: 16 V on the 16 V n-channel device and 4.5 V on the
 //! 5 V RF FETs.
 //! `nonsaturation_gate.sp` checks the gate-dependent saturation coefficient
 //! on both sides of its upper and lower knees. The `pinned_*` decks
@@ -62,8 +62,9 @@
 //! `rf_pfet_01v8` and `rf_nfet_g5v0d10v5` are the pinned `rdsmod = 1`
 //! cards, held the same way. At −40 °C a forward body bias of 0.5 V is
 //! refused on the cards whose body junction then conducts, and those decks
-//! take 0.35 V; the 16 V n-channel deck stops at 12 V where the corner or
-//! the temperature lifts the intrinsic body further (`docs/bsim4.md`). The two `*_squares`
+//! take 0.35 V; the 16 V n-channel deck stops at 14 V at the `ff` and `sf`
+//! corners and at −40 °C, where the corner or the temperature lifts the
+//! intrinsic body further, and takes 16 V elsewhere (`docs/bsim4.md`). The two `*_squares`
 //! decks repeat the `nfet_03v3` and
 //! `nfet_01v8` instances with diffusion squares on the wrapper.
 //!
@@ -835,6 +836,45 @@ fn operating_point_parameters_match_the_oracle() {
             };
             check(&deck_name, &instance, &parameter, got, want, floor, rtol);
         }
+    }
+}
+
+/// Single-device ngspice-47 probes at these biases exceed the 1e-3
+/// tolerance even though the estimated body displacement is under 100 µV.
+/// The synthetic probe writes zero for both junction areas and perimeters,
+/// as the sky130 wrapper does.
+#[test]
+fn a_small_junction_drop_can_exceed_the_observable_tolerance() {
+    for deck in ["junction_gmbs.sp", "junction_id_cold.sp"] {
+        let circuit = parse(&decks_dir().join("refused").join(deck));
+        let library = load_library(&circuit, deck);
+        if circuit.library.is_some() && library.is_none() {
+            assert!(!require_pdk(), "{deck} requires its pinned PDK");
+            continue;
+        }
+        let [device] = circuit.devices.as_slice() else {
+            panic!("{deck}: expected a single-device probe");
+        };
+        let (params, polarity, inst, _) =
+            resolve(&circuit, library.as_ref().map(|(_, lib)| lib), deck, device);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        let dc = Dc::new(params, polarity, inst.temp);
+        let reason = Unsupported(
+            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+        );
+        assert_eq!(
+            dc.evaluate(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{deck}"
+        );
+        assert_eq!(
+            dc.drain_current(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{deck}"
+        );
+        assert_eq!(dc.vth(&inst, vds, vgs, vbs), Err(reason), "{deck}");
     }
 }
 

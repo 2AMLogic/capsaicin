@@ -151,9 +151,8 @@ const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
 /// coefficient `njs` or `njd` (`docs/bsim4.md`, the substrate-resistance
 /// network). The DC core does not model it.
 const ZERO_AREA_JUNCTION_CURRENT: f64 = 1.0e-14;
-/// The displacement of the intrinsic body, in volts, that the unmodelled
-/// current of a forward-biased body junction may leave across the substrate
-/// network: below the tolerance on a threshold of 0.1 V.
+/// Upper limit in volts for treating a body-junction drop as a small
+/// perturbation of the intrinsic body bias.
 const JUNCTION_DISPLACEMENT: f64 = 1.0e-4;
 
 /// The geometry the stress effect of one instance depends on, shared by
@@ -782,6 +781,12 @@ impl Dc {
         self.params.rbodymod == 1
     }
 
+    /// The conductance of one resistance of the substrate network, in
+    /// siemens: the resistance floored at 1 mΩ, with `gbmin` in parallel.
+    fn network_conductance(&self, resistance: f64) -> f64 {
+        1.0 / resistance.max(MIN_SUBSTRATE_RESISTANCE) + self.params.gbmin
+    }
+
     /// The resistance the substrate current crosses between the intrinsic
     /// body and the external bulk node of one device, in ohms: three
     /// parallel paths, `rbpb`, `rbsb + rbps` and `rbdb + rbpd` (8.3.2), each
@@ -792,11 +797,9 @@ impl Dc {
             return None;
         }
         let p = &self.params;
-        let one = |r: f64| 1.0 / (1.0 / r.max(MIN_SUBSTRATE_RESISTANCE) + p.gbmin);
-        let [rbpb, rbps, rbpd, rbsb, rbdb] = [p.rbpb, p.rbps, p.rbpd, p.rbsb, p.rbdb];
-        Some(
-            1.0 / (1.0 / one(rbpb) + 1.0 / (one(rbsb) + one(rbps)) + 1.0 / (one(rbdb) + one(rbpd))),
-        )
+        let g = |r: f64| self.network_conductance(r);
+        let series = |a: f64, b: f64| a * b / (a + b);
+        Some(1.0 / (g(p.rbpb) + series(g(p.rbsb), g(p.rbps)) + series(g(p.rbdb), g(p.rbpd))))
     }
 
     /// The body bias the model sees, relative to the operating source, at
@@ -847,32 +850,151 @@ impl Dc {
         ))
     }
 
-    /// Whether a body junction, at the intrinsic body bias `vbs` against
-    /// the operating source and the drain bias `vds` (the frame of
-    /// [`forward_biases`]), would push a current the DC core does not model
-    /// through the substrate-resistance network: that of the oracle's
-    /// zero-area body diode on a card of the 4.5 line, which crosses the
-    /// network too and would move the body by more than
-    /// [`JUNCTION_DISPLACEMENT`].
-    fn check_body_junctions(&self, vds: f64, vbs: f64) -> Result<(), Unsupported> {
+    /// The loop gain of the solve of [`Dc::body_node`] at the intrinsic
+    /// body bias `vbs`: the resistance the substrate current crosses, times
+    /// the slope of that current in the body bias, at the biases `vds`,
+    /// `vgs`, `vbs` of the frame of [`forward_biases`]. A current that
+    /// enters the body node moves it by its drop across the network, times
+    /// `1 / (1 - gain)`: the displaced body moves the substrate current,
+    /// which the solve takes back across the network.
+    fn body_loop_gain(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<f64, Unsupported> {
         let Some(resistance) = self.body_resistance() else {
-            return Ok(());
+            return Ok(0.0);
         };
+        let (d, g, b) = forward_biases(vds, vgs, vbs);
+        let step = 1.0e-7 * (1.0 + b.abs());
+        let current = |body: f64| {
+            self.core_n::<false>(inst, d, g, body, None)
+                .map(|core| core.isub)
+        };
+        Ok(resistance * (current(b + step)? - current(b - step)?) / (2.0 * step))
+    }
+
+    /// The displacement of the intrinsic body, in volts and before the
+    /// loop gain of [`Dc::body_loop_gain`] amplifies it, that the current
+    /// of the body junctions would leave across the substrate-resistance
+    /// network. The oracle puts each junction at a node of its own between
+    /// the external bulk node and the intrinsic body: `rbsb` and `rbps` on
+    /// the source side and `rbdb` and `rbpd` on the drain side, so a
+    /// junction is forward-biased by its node against its intrinsic
+    /// terminal, and not by the intrinsic body (`docs/bsim4.md`, the
+    /// substrate-resistance network). `vds` is the intrinsic drain and
+    /// `vbs` the intrinsic body, both against the intrinsic source;
+    /// `vbulk` is the external bulk node against it. The current is that of
+    /// the oracle's zero-area diode, at the bias the node takes before its
+    /// own current pulls it toward the terminal, and the network is taken
+    /// as linear in it. A bias beyond the exponential's range is not
+    /// estimated.
+    fn junction_displacement(&self, vds: f64, vbs: f64, vbulk: f64) -> f64 {
         let p = &self.params;
-        if p.release != Release::Bsim45 {
+        let g = |r: f64| self.network_conductance(r);
+        // To the external bulk node, and to the intrinsic body, on a side.
+        let source = (g(p.rbsb), g(p.rbps));
+        let drain = (g(p.rbdb), g(p.rbpd));
+        let direct = g(p.rbpb);
+        let total = |side: (f64, f64)| side.0 + side.1;
+        // The node of a side divides the bulk and body potentials.
+        let node = |side: (f64, f64)| (side.0 * vbulk + side.1 * vbs) / total(side);
+        // The voltage a current injected at the node of a side leaves on
+        // the intrinsic body, per ampere.
+        let response = |side: (f64, f64), other: (f64, f64)| {
+            let parallel = other.0 * other.1 / total(other);
+            side.1 / (total(side) * (direct + side.1 + parallel) - side.1 * side.1)
+        };
+        let vt = self.vt();
+        [
+            (node(source), 0.0, p.njs, response(source, drain)),
+            (node(drain), vds, p.njd, response(drain, source)),
+        ]
+        .into_iter()
+        .map(|(side, terminal, emission, response)| {
+            let forward = side - terminal;
+            if forward <= 0.0 || emission <= 0.0 {
+                return 0.0;
+            }
+            let exponent = forward / (emission * vt);
+            // Beyond the range of the exponential the current is not
+            // estimated.
+            if exponent > 40.0 {
+                return f64::INFINITY;
+            }
+            response * ZERO_AREA_JUNCTION_CURRENT * exponent.exp()
+        })
+        .sum()
+    }
+
+    /// Refuse a forward diode whose estimated drop leaves the range of the
+    /// displacement estimate, or whose smaller drop appreciably changes a
+    /// reported observable. Compare in the operating-source frame so that
+    /// the small intrinsic gds is judged in reverse operation too.
+    fn check_body_junctions(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+        vbulk: f64,
+    ) -> Result<(), Unsupported> {
+        if !self.has_body_network() || self.params.release != Release::Bsim45 {
             return Ok(());
         }
-        let vt = self.vt();
-        for (forward, emission) in [(vbs, p.njs), (vbs - vds, p.njd)] {
-            if forward > 0.0 && emission > 0.0 {
-                let current =
-                    ZERO_AREA_JUNCTION_CURRENT * (forward / (emission * vt)).min(40.0).exp();
-                if resistance * current > JUNCTION_DISPLACEMENT {
-                    return Err(Unsupported(
-                        "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
-                    ));
-                }
+        let drop = self.junction_displacement(vds, vbs, vbulk);
+        if drop == 0.0 {
+            return Ok(());
+        }
+        let reason = Unsupported(
+            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+        );
+        let gain = self.body_loop_gain(inst, vds, vgs, vbs)?;
+        // The displacement estimate applies on the stable side of the fold.
+        if !gain.is_finite() || gain >= 1.0 {
+            return Err(reason);
+        }
+        let displacement = drop / (1.0 - gain);
+        if !(0.0..=JUNCTION_DISPLACEMENT).contains(&displacement) {
+            return Err(reason);
+        }
+
+        let (d, g, b) = forward_biases(vds, vgs, vbs);
+        if b - displacement == b {
+            return Ok(());
+        }
+        let nominal = self.biased(inst, d, g, b)?;
+        let lowered = self.biased(inst, d, g, b - displacement)?;
+        // Allow half the docs/models.md tolerance for this omitted current.
+        // Use the displaced point as the reference, with the oracle floors.
+        let close = |a: f64, b: f64, floor: f64| {
+            a.is_finite()
+                && b.is_finite()
+                && ((a.abs() <= floor && b.abs() <= floor)
+                    || (a - b).abs() <= 5e-4 * b.abs().max(floor))
+        };
+        for (a, b, floor) in [
+            (nominal.vth, lowered.vth, 0.0),
+            (nominal.vgsteff, lowered.vgsteff, 0.0),
+            (nominal.vdsat, lowered.vdsat, 0.0),
+            (nominal.vdseff, lowered.vdseff, 0.0),
+            (nominal.id, lowered.id, 1e-12),
+            (nominal.isub, lowered.isub, 1e-12),
+            (nominal.gm, lowered.gm, 1e-14),
+            (nominal.gds, lowered.gds, 1e-14),
+            (nominal.gmb, lowered.gmb, 1e-14),
+        ] {
+            if !close(a, b, floor) {
+                return Err(reason);
             }
+        }
+        // In reverse operation the applied-terminal drain conductance also
+        // includes the response to moving the operating source.
+        let reverse_gds = |op: &OperatingPoint| op.gds + op.gm + op.gmb;
+        if vds < 0.0 && !close(reverse_gds(&nominal), reverse_gds(&lowered), 1e-14) {
+            return Err(reason);
         }
         Ok(())
     }
@@ -901,7 +1023,7 @@ impl Dc {
             (0.0, d)
         };
         let body = dc.body_node(inst, drain - source, g - source, b - source)?;
-        dc.check_body_junctions(drain - source, body)?;
+        dc.check_body_junctions(inst, drain - source, g - source, body, b - source)?;
         Ok((drain - source, g - source, body))
     }
 
@@ -1237,7 +1359,8 @@ impl Dc {
     /// The junction current of a forward-biased body junction crosses the
     /// network too and is not modelled: a junction whose current, as the
     /// oracle's zero-area diode forms it, would move the body by more than
-    /// `1e-4 V` is refused.
+    /// `1e-4 V` is refused. Smaller estimated drops are refused if they
+    /// change an oracle observable by more than half its relative tolerance.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -4362,5 +4485,239 @@ mod tests {
         let mut later = network(&[]);
         later.params.set("version", 4.6);
         assert!(later.evaluate(&inst, 3.0, 1.5, 0.7).is_ok());
+    }
+    /// The network of five equal resistances at `value` ohms.
+    fn equal_network(value: f64) -> Dc {
+        network(&[
+            ("rbpb", value),
+            ("rbps", value),
+            ("rbpd", value),
+            ("rbsb", value),
+            ("rbdb", value),
+        ])
+    }
+
+    /// The estimate behind the guard is the oracle's own displacement of
+    /// the intrinsic body. At a forward body bias of 0.5 V each lowered
+    /// resistance moves the junction's node and the share of its current
+    /// that reaches the body, and the node's own current, which the
+    /// estimate leaves out, keeps the estimate above the oracle. Under
+    /// the lift of the substrate current the junction sits at half the
+    /// lift, and the loop gain of the body solve amplifies what it moves:
+    /// by an eighth on the 40 ohm network, where the gain is `0.12`. The
+    /// oracle's digits are `v(#body)` of probes with the junction areas
+    /// written, so that the zero-area diode conducts, and without them
+    /// (`docs/bsim4.md`, the substrate-resistance network).
+    #[test]
+    fn the_junction_estimate_is_the_oracle_s_body_displacement() {
+        let inst = wide(1e-6);
+        for (extra, oracle_body) in [
+            (&[][..], 4.99968355735207e-1),
+            (&[("rbsb", 10.0)][..], 4.99990567866156e-1),
+            (&[("rbps", 10.0)][..], 4.999551318843801e-1),
+            (&[("rbpb", 10.0)][..], 4.999894476200326e-1),
+            (&[("rbpd", 10.0)][..], 4.999725028004488e-1),
+            (&[("rbdb", 10.0)][..], 4.99973245394073e-1),
+        ] {
+            let dc = network(extra);
+            let body = dc.body_node(&inst, 0.1, 0.0, 0.5).unwrap();
+            let gain = dc.body_loop_gain(&inst, 0.1, 0.0, body).unwrap();
+            let estimated = dc.junction_displacement(0.1, body, 0.5) / (1.0 - gain);
+            let oracle = 0.5 - oracle_body;
+            assert!(
+                (estimated / oracle - 1.0).abs() < 0.005 && estimated > oracle,
+                "{extra:?}: estimated {estimated:e}, the oracle's {oracle:e}"
+            );
+        }
+        // Under the lift: `v(#body)` with the junction areas written and,
+        // on the 40 ohm network, without them, which is the body the core
+        // solves for.
+        let forty = equal_network(40.0);
+        let fifty = equal_network(50.0);
+        for (dc, without_junction, with_junction) in [
+            (&forty, 8.179069745981972e-1, 8.179061408240956e-1),
+            (&fifty, 1.029662134252012e+00, 1.029606902969045e+00),
+        ] {
+            let body = dc.body_node(&inst, 10.0, 5.0, 0.0).unwrap();
+            let gain = dc.body_loop_gain(&inst, 10.0, 5.0, body).unwrap();
+            let unamplified = dc.junction_displacement(10.0, body, 0.0);
+            let estimated = unamplified / (1.0 - gain);
+            let oracle = without_junction - with_junction;
+            assert!(
+                (estimated / oracle - 1.0).abs() < 0.01,
+                "lift {body:e}: estimated {estimated:e}, the oracle's {oracle:e}"
+            );
+        }
+        // On the 40 ohm network the gain is `0.12`: without it the
+        // estimate is an eighth low.
+        let body = forty.body_node(&inst, 10.0, 5.0, 0.0).unwrap();
+        let gain = forty.body_loop_gain(&inst, 10.0, 5.0, body).unwrap();
+        let unamplified = forty.junction_displacement(10.0, body, 0.0);
+        let oracle = 8.179069745981972e-1 - 8.179061408240956e-1;
+        assert!(
+            (unamplified / oracle - 1.0).abs() > 0.1 && (0.1..0.15).contains(&gain),
+            "gain {gain:e}: without it {unamplified:e}, the oracle's {oracle:e}"
+        );
+    }
+
+    /// The oracle's junction of a lifted body sits at the node between the
+    /// external bulk node and the intrinsic body, and carries the current
+    /// of the forward bias there, not of the lift. On equal resistances the
+    /// node is at half the lift: a lift of 0.75 V, three times what a
+    /// junction at the body itself could be held at, leaves the oracle's
+    /// body within a tenth of a microvolt. Where the node's resistance to
+    /// the bulk node is the smaller one, it stays at the bulk potential
+    /// whatever the lift. Both instances are returned at the oracle's
+    /// digits by every entry point, the second in reverse operation too,
+    /// and are those of the card without the network at the lifted body
+    /// bias. At 12 V on the 50 ohm network the node carries `6.8 mA` in the
+    /// oracle and its body sits `0.085 V` lower: refused.
+    #[test]
+    fn the_junction_of_a_lifted_body_is_judged_at_its_side_node() {
+        let inst = wide(1e-6);
+        let near = |what: &str, got: f64, oracle: f64, tolerance: f64| {
+            assert!(
+                (got - oracle).abs() / oracle.abs().max(1e-30) < tolerance,
+                "{what}: {got:e} against the oracle's {oracle:e}"
+            );
+        };
+        let mut bare = intrinsic_card();
+        bare.params.set("alpha0", 1.0e-6);
+        bare.params.set("beta0", 10.0);
+
+        // The node near the bulk node: `rbsb` and `rbdb` at 5 ohm. The
+        // oracle's junction carries `1e-13 A`, and a probe without the
+        // junction areas prints the same digits.
+        let asym = network(&[("rbsb", 5.0), ("rbdb", 5.0)]);
+        let op = asym.evaluate(&inst, 10.0, 5.0, 0.0).unwrap();
+        for (what, got, oracle) in [
+            ("vth", op.vth, 1.534060529910522e-1),
+            ("vgsteff", op.vgsteff, 4.846593947008799e+00),
+            ("vdsat", op.vdsat, 3.687593942059745e+00),
+            ("vdseff", op.vdseff, 3.681766732811345e+00),
+            ("isub", op.isub, 3.882472288757088e-02),
+            ("id", op.id, 2.991435703740746e-02),
+            ("gm", op.gm, 1.234442521846832e-02),
+            ("gmbs", op.gmb, -2.14847121895251e-2),
+        ] {
+            near(what, got, oracle, 1.0e-6);
+        }
+        // `gds` is a difference of currents on 30 mA.
+        near("gds", op.gds, 5.103353290907991e-08, 2.0e-5);
+        near(
+            "vth at the threshold entry point",
+            asym.vth(&inst, 10.0, 5.0, 0.0).unwrap(),
+            1.534060529910522e-1,
+            1.0e-5,
+        );
+        near(
+            "drain_current",
+            asym.drain_current(&inst, 10.0, 5.0, 0.0).unwrap(),
+            2.991435703740746e-02,
+            1.0e-5,
+        );
+        // The lift is 0.69 V, above the 0.51 V at which the junction would
+        // conduct if it sat at the body.
+        let lifted = bare
+            .evaluate(&inst, 10.0, 5.0, asym.body_resistance().unwrap() * op.isub)
+            .unwrap();
+        for (what, a, b, roundoff) in [
+            ("vth", op.vth, lifted.vth, 1.0e-11),
+            ("vgsteff", op.vgsteff, lifted.vgsteff, 1.0e-11),
+            ("vdsat", op.vdsat, lifted.vdsat, 1.0e-11),
+            ("vdseff", op.vdseff, lifted.vdseff, 1.0e-11),
+            ("id", op.id, lifted.id, 1.0e-11),
+            ("isub", op.isub, lifted.isub, 1.0e-11),
+            ("gm", op.gm, lifted.gm, 1.0e-5),
+            ("gds", op.gds, lifted.gds, 1.0e-5),
+            ("gmbs", op.gmb, lifted.gmb, 1.0e-5),
+        ] {
+            assert!(
+                (a - b).abs() <= roundoff * b.abs().max(1.0e-30),
+                "{what}: {a:e} against {b:e} without the network"
+            );
+        }
+
+        // The node at half the lift: 20 ohm resistances at 12 V. The
+        // oracle's junction carries `1.9e-8 A` and moves its body by
+        // `9e-8 V`, which `gds`, the most responsive of the nine, shows.
+        let twenty = equal_network(20.0);
+        let op = twenty.evaluate(&inst, 12.0, 5.0, 0.0).unwrap();
+        let oracle = [
+            1.327490062037182e-1,  // vth
+            4.867250993796121e+00, // vgsteff
+            3.475704040897919e+00, // vdsat
+            3.471633351287252e+00, // vdseff
+            7.476263353307312e-02, // isub
+            2.831743849198226e-02, // id
+            1.16372973492273e-02,  // gm
+            2.261880944792325e-08, // gds
+            -3.23573099038071e-02, // gmbs
+        ];
+        for (what, got, oracle) in [
+            ("vth", op.vth, oracle[0]),
+            ("vgsteff", op.vgsteff, oracle[1]),
+            ("vdsat", op.vdsat, oracle[2]),
+            ("vdseff", op.vdseff, oracle[3]),
+            ("isub", op.isub, oracle[4]),
+            ("id", op.id, oracle[5]),
+            ("gm", op.gm, oracle[6]),
+            ("gds", op.gds, oracle[7]),
+            ("gmbs", op.gmb, oracle[8]),
+        ] {
+            near(what, got, oracle, 5.0e-5);
+        }
+        // Reverse operation at the same operating point: the external
+        // drain is the operating source and the body follows it down. The
+        // oracle prints the digits of the forward device; the conductances
+        // are converted as the deck harness converts them, where `gds` is
+        // a difference of the gate and body conductances.
+        let reverse = twenty.evaluate(&inst, -12.0, -7.0, -12.0).unwrap();
+        for (what, got, oracle, tolerance) in [
+            ("vth", reverse.vth, oracle[0], 5.0e-5),
+            ("vgsteff", reverse.vgsteff, oracle[1], 5.0e-5),
+            ("vdsat", reverse.vdsat, oracle[2], 5.0e-5),
+            ("vdseff", reverse.vdseff, oracle[3], 5.0e-5),
+            ("isub", reverse.isub, oracle[4], 5.0e-5),
+            ("id", -reverse.id, oracle[5], 5.0e-5),
+            ("gm", -reverse.gm, oracle[6], 5.0e-5),
+            (
+                "gds",
+                reverse.gds + reverse.gm + reverse.gmb,
+                oracle[7],
+                2.0e-4,
+            ),
+            ("gmbs", -reverse.gmb, oracle[8], 5.0e-5),
+        ] {
+            near(&format!("reverse {what}"), got, oracle, tolerance);
+        }
+
+        let fifty = equal_network(50.0);
+        let reason = Unsupported(
+            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+        );
+        assert_eq!(fifty.vth(&inst, 12.0, 5.0, 0.0).unwrap_err(), reason);
+        assert_eq!(
+            fifty.drain_current(&inst, 12.0, 5.0, 0.0).unwrap_err(),
+            reason
+        );
+        assert_eq!(
+            fifty
+                .evaluate(&inst, 12.0, 5.0, 0.0)
+                .map(|_| ())
+                .unwrap_err(),
+            reason
+        );
+        // A bias beyond the exponential's range is not estimated, whatever
+        // the network: at the 1 mΩ floor the oracle's junction carries
+        // `2.9 A` at 1.5 V and lowers its body by `7e-4 V`.
+        let floored = equal_network(0.0);
+        assert_eq!(
+            floored
+                .evaluate(&inst, 3.0, 1.5, 1.5)
+                .map(|_| ())
+                .unwrap_err(),
+            reason
+        );
     }
 }
