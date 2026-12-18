@@ -343,7 +343,8 @@ the increment implements; each line is held to the oracle by
 | Geometry: `Leff`, `Weff'` with `lint`, `wint` and the `ll`, `lw`, `lwl`, `wl`, `ww`, `wwl` terms and their exponents `lln`, `lwn`, `wln`, `wwn` (1.3.5, 1.3.7) | 1.3 | yes (`dlc` and `dwc` belong to the charge model) | `lint` (`m15`); every length and width term, at default exponents (`m17`) and at non-default ones (`m18`), in `threshold_terms.sp`; `dlc` is checked to leave the threshold unchanged (`m14`) |
 | Surface potential and built-in voltage, both at `tnom` | 2.2.7, 2.4.2 | yes, `tempmod` 0 | `threshold_potentials.sp` isolates the surface potential at two nominal temperatures and checks the built-in voltage through the short-channel term |
 | Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | `2e-4` relative on the committed decks. `threshold_terms.sp` covers individual terms, `threshold_temperature.sp` covers operation at 127 °C, `threshold_limits.sp` covers omitted `dsub` and the lower body-bias limit, and `threshold_potentials.sp` covers oxide scaling, both body-bias limits, and DIBL with zero and negative effective coefficients. `pinned_sky130_nfet_01v8.sp` holds a negative `dvt0w`, which raises the threshold as (2.4.7) has it, at eighteen geometries. |
-| Threshold features not yet held to the oracle: `dvtp0`/`dvtp1`, the stress shifts of `k2` and `eta0` (`stk2`, `steta0`), the stress length and product references (`llod*`, and `wlod*` for the product term) away from 1 with a nonzero coefficient, `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
+| The drain-induced threshold shift of a pocket implant (2.3.3): `dvtp0` and `dvtp1`, with their geometry terms, as the oracle forms the term | 2.3 | yes, as the oracle forms it (below) | `2e-4` relative. `threshold_pocket_dits.sp` and its 125 °C and −40 °C copies hold 110 instances each, 861 observables above the floors each (largest error `7e-7`, a `gds`): the shift at five lengths and at three sizes of `dvtp0`; its drain dependence at three `dvtp1` and five drain biases from zero, at reverse and forward body bias and from off to strong inversion; the geometry terms of both coefficients at three sizes, at `binunit` 1 and 2 and with `lint`; a negative `dvtp0` and a binned `dvtp0` at or below zero, which leave the term off; the swing factor raised by `nfactor` and `cit`, its drain and body coupling and its limit below 0.5; and with DIBL, the pocket terms of (2.5.5), the short-channel effect, a checked card, the source-end velocity limit (which takes the drain slope of the shift), impact ionisation, the series resistance, the 4.6 line, fingers, `m = 3`, reverse operation and p-channel cards at mirrored biases |
+| Threshold features not yet held to the oracle: the stress shifts of `k2` and `eta0` (`stk2`, `steta0`), the stress length and product references (`llod*`, and `wlod*` for the product term) away from 1 with a nonzero coefficient, `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
 | Poly-gate depletion (1.2.4 to 1.2.6): `ngate` above `1e18 cm⁻³` | 1.2 | yes, with the measured 1.12 V bandgap limit (below) | `poly_gate_depletion.sp` checks drain conductance through saturation, gate bias up to 12 V at `ngate = 5e18`, the doping threshold and units, a separate physical oxide thickness, a given `vfb`, `k1 = 0.6` and mirrored p-channel biases |
 | Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl`, and the temperature coefficient of the offset `tvoff` as the oracle scales it (12.1.3); the swing factor below 0.5 as the oracle limits it | 3.1, 3.2, 12.1.3 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length). `offset_scaling.sp` holds `tvoff` at the nominal temperature, where it changes nothing, and `offset_scaling_temperature.sp` and `offset_scaling_cold.sp` hold it at 125 °C and −40 °C. `swing_factor_limit.sp` and its 125 °C and −40 °C copies hold the limit on 71, 35 and 35 instances (largest relative error below `1.5e-7`) |
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
@@ -370,6 +371,7 @@ the increment implements; each line is held to the oracle by
 | The pinned gf180mcu `nfet_06v0` card | — | yes: the five corners meet the current and conductance tolerances of `docs/models.md`, and the typical corner meets them at −40 °C and 125 °C | `pinned_gf180mcu_nfet_06v0.sp` and its `_ss`, `_ff`, `_sf` and `_fs` copies hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and its `_ss`, `_ff`, `_sf` and `_fs` copies hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner; `pinned_gf180mcu_nfet_06v0_current_cold.sp` and `pinned_gf180mcu_nfet_06v0_current_hot.sp` hold them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it; the Corpus workflow compares them in CI (below) |
 | The pinned gf180mcu `pfet_06v0` card | — | yes at the five corners and at −40, 25 and 125 °C, as a 4.6 card with the DITS output conductance and `prt` | `pinned_gf180mcu_pfet_06v0.sp` holds `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` of 25 instances at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_cold` and `_hot` copies at −40 °C and 125 °C (below). They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The pinned gf180mcu `nfet_03v3` and `pfet_03v3` cards | — | yes at the five corners and at −40, 27 and 125 °C, with `tvoff` and an active SCBE term | `pinned_gf180mcu_nfet_03v3.sp` and `pinned_gf180mcu_pfet_03v3.sp` hold `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs` of 29 instances in eight bins at `1e-3`, with the `docs/models.md` floors, at the `typical` corner and 27 °C; their `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and their `_cold` and `_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
+| The pinned gf180mcu `nfet_06v0_nvt` card | — | yes at its `tnom` of 25 °C and at −40 °C and 125 °C, at the `typical` corner the library gives it alone: a 4.6 card with the pocket-implant shift of the threshold | `pinned_gf180mcu_nfet_06v0_nvt.sp` holds the nine quantities of 25 instances at `1e-3`, with the `docs/models.md` floors (below); its `_cold` and `_hot` copies repeat them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The stress effect (chapter 13): the threshold shift (13.1.6) and the saturation-velocity factor (13.1.5), the finger average (13.1.8) and the stress factors (13.1.3, 13.1.5) with the width of one finger, on a card of either polarity; the oracle leaves the mobility (13.1.4) unchanged | 13 | yes, as the oracle applies it | `2e-4` relative. `stress_effect.sp`: distances from 0.5 µm to 10 µm about references of 3 µm and 1.04 µm, two and four fingers with and without `sd`, a 1 µm width, reverse body bias, reverse operation, a `pmos` card, near threshold, `kvsat` of 0, 0.2, 1 and 2 and the pair −2 and −1 that the lower limit makes equal, a width exponent of 0.5 at both 10 µm and 1 µm and an exponent of 1.1 at 10 µm, and the length, product and `u0` width terms of the stress factors. `stress_effect_temperature.sp` repeats selected biases at 127 °C with `at` of 0, `3.3e4` and `1e5` |
 | The pinned sky130 `nfet_01v8` card | — | yes at the five corners and at −40, 27 and 125 °C, stress effect included | `pinned_sky130_nfet_01v8.sp` holds `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` of 24 instances at the `tt` corner and 27 °C at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 `pfet_01v8` card | — | yes at the five corners and at −40, 27 and 125 °C, the body-dependent resistance included | `pinned_sky130_pfet_01v8.sp` holds the nine quantities of 23 instances at the `tt` corner and 27 °C at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
@@ -1692,8 +1694,10 @@ declares `version = 4.6`, which the oracle runs as 4.6.5; it is held at
 the five corners and at −40, 25 and 125 °C, with the DITS output
 conductance (`pdits = 0.01`) and `prt = 454` (the `pfet_06v0` section
 above);
-`nfet_06v0_nvt` and the two `10v0_asym_core` cards are 4.6 cards not
-compared yet; the 3.3 V cards
+`nfet_06v0_nvt` is held since the pocket-implant increment, at the
+`typical` section the library gives it alone (the `nfet_06v0_nvt` section
+below); the two `10v0_asym_core` cards are 4.6 cards not compared yet;
+the 3.3 V cards
 carry `tvoff`, held since the
 offset-scaling increment (`nfet_03v3` below); all three carry
 `rdswmin` (`100`, `50` and `20`), which the DC core holds since the
@@ -1746,6 +1750,36 @@ corners and temperatures every observable stays within `1.9e-5`, the `ss`
 and `fs` corners and −40 °C being the widest, and `vth` within `9.6e-7`.
 
 Not held yet on these cards: the eight bins neither deck reaches.
+
+### The pinned gf180mcu `nfet_06v0_nvt` card (ngspice-47, 2026-12-18)
+
+The native 6 V n-channel device is the card of either PDK that needs the
+pocket-implant shift of the threshold: it writes `dvtp0 = 1e-8` with
+`dvtp1 = 0`, so the shift is `n vt ln(1 + 2e-8 / Leff)` at every drain
+bias: `0.42 mV` at the shortest length and `0.06 mV` at `L = 10 µm` at
+25 °C, `0.33 mV` at −40 °C and `0.56 mV` at 125 °C on the shortest, where
+the threshold is `-89 mV`. The library gives the device one card and one
+section: `ff`, `ss`, `fs` and `sf` load `nfet_06v0_nvt_t` beside their own
+3.3 V cards, so `typical` is its only corner, and `nfet_06v0_nvt_stat`
+carries the mismatch wrappers, which the DC core does not read. The card
+is a `version = 4.6` card, which the oracle runs as 4.6.5, with
+`paramchk = 1`, `tnom = 25 °C`, `binunit = 1`, one bin from `L = 1.8 µm`
+to `50 µm` and `W = 0.8 µm` to `100 µm`, and `vth0 = -0.039`, `u0 = 0.0701`,
+`lint = 1e-7`, `a2 = 0.47`, `minv = -0.5`, `ngate = 1e20` and
+`toxp = 1.6e-8` above `toxm = 1.52e-8`.
+
+`pinned_gf180mcu_nfet_06v0_nvt.sp` holds the nine quantities of 25
+instances at the `typical` corner and 25 °C, the `tnom` of the card, at
+`1e-3`: twelve biases at `W = 10 µm` and `L = 1.8 µm`, the shortest
+length, in subthreshold, linear and saturation bias, with the drain to
+6.6 V and the body to −3.3 V; `L = 2 µm` and `10 µm`; `W = 1 µm`,
+`0.8 µm` and `100 µm`; four fingers, two fingers and `m = 3`; and the
+wrapper defaults. Of the 225 observables 213 are above the floors; the
+largest relative error is `3.2e-7`, a `gds`, and the threshold agrees to
+`2e-14`. The `_cold` and `_hot` copies repeat the instances at −40 °C and
+125 °C, 65 °C below and 100 °C above the `tnom`: the largest relative
+errors are `4.6e-7` and `4.9e-7`. They need `CAPSAICIN_PDK_GF180MCU` and
+are skipped without it.
 
 ### Other pinned sky130 devices (ngspice-47, 2026-12-17)
 
@@ -2391,6 +2425,59 @@ isolate individual terms of (2.5.5) at
   reproduces the measured surface potential to the precision shown here.
   With the short-channel term isolated at zero drain bias, varying
   `nsd` gives the same built-in voltage as (2.4.2).
+
+### The pocket-implant shift of the threshold (ngspice-47, 2026-12-18)
+
+Each statement comes from running the oracle on the `plain` card of
+`threshold_pocket_dits.sp` (`vth0 = 0.3`, `toxe = 4e-9`, `u0 = 0.04`,
+`k1 = 0.275`, `k2 = 0`, no other term of the current) with `dvtp0` added,
+against the same card without it; the deck re-checks each on the gate
+overdrive, the current, the conductances and the other terms of the
+threshold.
+
+- **The form.** The shift is
+  `n vt ln(1 + dvtp0 (1 + exp(-dvtp1 Vds)) / Leff)`, with `Leff` in
+  metres and the forward drain bias relative to the operating source.
+  The page prints the logarithm of the square root of the quotient, half
+  the oracle's shift. With `dvtp0 = 1e-7` and `dvtp1 = 0` at zero body
+  bias the oracle raises the threshold by `0.0252963 V` at `L = 0.15 µm`,
+  `0.0054317 V` at `1 µm` and `0.00058995 V` at `10 µm`, where the square
+  root gives `0.0126482 V`, `0.0027158 V` and `0.00029498 V`. With
+  `dvtp1 = 1` the shift at `L = 1 µm` falls from `0.0054317 V` at
+  `Vds = 0` to `0.0053103 V` at `0.05 V`, `0.0044384 V` at `0.5 V` and
+  `0.0034377 V` at `1.5 V`.
+- **The swing factor is that of (3.2.3).** `nfactor = 2` raises the shift
+  at `L = 0.15 µm` to `0.0286240 V`; `nfactor = -10`, below the limit,
+  gives `n = 0.3887` and `0.0085181 V`; an omitted `cdsc` is the manual's
+  default of `2.4e-4 F/m²`, as in the gate overdrive. The `cdsc` term
+  keeps its short-channel factor with the body factor of `lt`, and the
+  `cdscd` term makes the swing factor depend on the drain bias.
+- **The thermal voltage is that of the evaluation** at `tempmod = 0`:
+  the shift at `L = 10 µm` and zero body bias is `7.8257e-4 V` at 125 °C,
+  `5.8995e-4 V` at 27 °C and `4.5826e-4 V` at −40 °C.
+- **Off at or below zero.** A negative `dvtp0` leaves the threshold
+  unchanged to the last digit. The test is on the binned value: `dvtp0 = 0`
+  with `ldvtp0 = 2e-7` gives the shift of `2e-7` at `L = 1 µm`,
+  `0.0100241 V`, and `dvtp0 = 1e-7` with `ldvtp0 = -1e-7` gives none.
+- **The geometry terms of both coefficients scale them like every
+  parameter**: `ldvtp0`, `wdvtp0`, `pdvtp0`, `ldvtp1`, `wdvtp1` and
+  `pdvtp1` enter as `p + lp / Leff + wp / Weff' + pp / (Leff Weff')`, in
+  micrometres at `binunit = 1` and in metres at `binunit = 2`. With
+  `dvtp0 = 1e-7` and `ldvtp0 = 2e-7` at `L = 1 µm` the shift is that of
+  `3e-7`, `0.0140022 V`; with `ldvtp1 = 1` beside `dvtp1 = 0.5` the drain
+  dependence is that of `1.5 V⁻¹`.
+- **The same on both code paths and either polarity.** A `version = 4.6`
+  card takes the same shift to `2e-13`. A p-channel card prints the same
+  digits at mirrored biases, and a reversed drain takes the shift of
+  `|Vds|` with the swing factor at the body bias of the operating source.
+- **The drain slope under the source-end velocity limit.** The slope of
+  the shift in the drain, and the drain dependence the `cdscd` term gives
+  the swing factor, reach the drain slope of the gate overdrive: on the
+  `velocity` and `velocity_coupled` instances `gds` agrees to `1e-10`.
+
+`threshold_pocket_dits.sp` and its 125 °C and −40 °C copies hold 110
+instances each at `2e-4`: 861 observables above the floors at 27 °C and
+125 °C and 862 at −40 °C, the largest relative error `7e-7`, a `gds`.
 
 ## Oracle notes (ngspice-47, 2026-12-15)
 
