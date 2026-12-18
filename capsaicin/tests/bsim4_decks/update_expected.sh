@@ -16,6 +16,10 @@
 # variable, as the corpus's decks do; the script needs the variable set to the
 # library directory of the pinned commit and skips the deck otherwise.
 #
+# A deck with `* ngbehavior: hsa` is read under HSPICE compatibility, the
+# setting sky130's own `spinit` selects: ngspice takes it from a `.spiceinit`
+# written in a directory of the deck's own. Every other deck runs with -n.
+#
 # Usage: tests/bsim4_decks/update_expected.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -56,8 +60,14 @@ for deck in *.sp; do
     cat "$deck"
     printf '.control\nset numdgt=15\nop\n%bquit\n.endc\n.end\n' "$prints"
   } >"$TMP/$deck"
-  # -n: ignore any user or system .spiceinit (see aborted/update_abort.sh).
-  "$NGSPICE" -n -b -o "$TMP/$name.out" "$TMP/$deck" >/dev/null 2>&1 || true
+  if grep -q -E '^\* ngbehavior: hsa$' "$deck"; then
+    mkdir -p "$TMP/hsa"
+    printf 'set ngbehavior=hsa\n' >"$TMP/hsa/.spiceinit"
+    (cd "$TMP/hsa" && "$NGSPICE" -b -o "$TMP/$name.out" "$TMP/$deck") >/dev/null 2>&1 || true
+  else
+    # -n: ignore any user or system .spiceinit (see aborted/update_abort.sh).
+    "$NGSPICE" -n -b -o "$TMP/$name.out" "$TMP/$deck" >/dev/null 2>&1 || true
+  fi
   # Validate the printed count before the committed file is replaced.
   count="$(grep -c -E '^@' "$TMP/$name.out" || true)"
   if [ "$count" != "$want" ]; then
