@@ -19,7 +19,12 @@ yet. Section 5 lists what exists and what is left for later issues.
 Everything measured below was measured on the pinned upstream files that
 [`2AMLogic/pdks`](https://github.com/2AMLogic/pdks) records in its
 `upstream.lock` files, with the host's ngspice-47 (installed as
-`ngspice-47p1`, built 2026-11-13):
+`ngspice-47p1`, built 2026-11-13). The `sky130_fd_pr` revision below is
+that of the install, not the corpus's pin (`f62031a1` in
+[`corpus/manifest.toml`](../corpus/manifest.toml), the single source of
+the pin; see [`bsim4.md`](bsim4.md#the-revision-of-the-pdk-install)),
+because the cards were read from the install. The two print the same
+values on every pinned sky130 deck.
 
 | PDK | Upstream | Revision | Licence |
 |---|---|---|---|

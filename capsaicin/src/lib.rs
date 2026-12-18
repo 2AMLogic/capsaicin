@@ -7,8 +7,8 @@
 //! holds the Newton iteration that finds the DC
 //! operating point of a circuit whose nonlinear devices are blocks, with
 //! device limiting, gmin stepping and source stepping ([`newton`],
-//! `docs/newton.md`); and the first increment of the BSIM4 DC core,
-//! whose threshold-voltage model is held to the oracle ([`bsim4`],
+//! `docs/newton.md`); and the BSIM4 DC core, whose threshold, drain
+//! current and conductances are held to the oracle ([`bsim4`],
 //! `docs/bsim4.md`). No device model implements a block yet.
 //! It also holds the counter-based Monte Carlo sampling specified in
 //! `docs/monte-carlo.md` ([`monte_carlo`]) and the measurement harness

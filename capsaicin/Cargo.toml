@@ -21,3 +21,6 @@ harness = false
 [dependencies]
 faer = { package = "faier", version = "0.25", default-features = false, features = ["std", "sparse-linalg"] }
 dyn-stack = { version = "=0.13.2" }
+
+[dev-dependencies]
+capsaicin-modelcard = { path = "../capsaicin-modelcard" }

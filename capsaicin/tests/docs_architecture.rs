@@ -28,6 +28,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod docs_table;
+use docs_table::{column, tables_with_header};
+
 const ARCHITECTURE: &str = "docs/architecture.md";
 const README: &str = "README.md";
 const THIS_DOCUMENT: &str = "architecture.md";
@@ -62,63 +65,13 @@ fn repo_file(relative: &str) -> Option<String> {
     Some(contents)
 }
 
-fn cells(line: &str) -> Vec<String> {
-    line.trim()
-        .trim_start_matches('|')
-        .trim_end_matches('|')
-        .split('|')
-        .map(|cell| cell.trim().to_string())
-        .collect()
-}
-
-fn is_separator(line: &str) -> bool {
-    let row = cells(line);
-    !row.is_empty()
-        && row
-            .iter()
-            .all(|cell| cell.trim_start_matches(':').trim_end_matches(':') == "---")
-}
-
 /// The first table in `text` whose header carries every one of
 /// `header_parts`, as its header and its rows.
 fn table(text: &str, header_parts: &[&str]) -> (Vec<String>, Vec<Vec<String>>) {
-    let lines: Vec<&str> = text.lines().collect();
-    for (index, line) in lines.iter().enumerate() {
-        if !line.trim_start().starts_with('|') {
-            continue;
-        }
-        let header = cells(line);
-        let wanted = header_parts
-            .iter()
-            .all(|part| header.iter().any(|cell| cell == part));
-        if !wanted || !lines.get(index + 1).is_some_and(|next| is_separator(next)) {
-            continue;
-        }
-        let rows: Vec<Vec<String>> = lines[index + 2..]
-            .iter()
-            .take_while(|line| line.trim_start().starts_with('|'))
-            .map(|line| cells(line))
-            .collect();
-        assert!(
-            !rows.is_empty(),
-            "the table with header {header:?} has no rows"
-        );
-        return (header, rows);
-    }
-    panic!("no table with header parts {header_parts:?} in {ARCHITECTURE}")
-}
-
-fn column<'a>(header: &'a [String], row: &'a [String], name: &str) -> &'a str {
-    let index = header
-        .iter()
-        .position(|cell| cell == name)
-        .unwrap_or_else(|| panic!("no column {name:?} in {header:?}"));
-    assert_eq!(
-        row.len(),
-        header.len(),
-        "row {row:?} does not match header {header:?}"
-    );
-    row[index].as_str()
+    tables_with_header(text, header_parts)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no table with header parts {header_parts:?} in {ARCHITECTURE}"))
 }
 
 /// The text between the backticks of `text`, in order.

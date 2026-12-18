@@ -1,11 +1,22 @@
 //! BSIM4, written from the manuals.
 //!
-//! The DC core ([`dc`]) so far evaluates the threshold voltage of chapter 2
-//! with the temperature mapping of chapter 12 (`tempmod` 0), held to the
-//! oracle by `capsaicin/tests/bsim4_oracle.rs`; `docs/bsim4.md` records
-//! what is covered. Features that the oracle decks do not yet reach return
-//! [`Unsupported`]. The drain current and its conductances follow under
-//! #120.
+//! The DC core ([`dc`]) evaluates, on a card of either polarity, the
+//! threshold voltage of chapter 2, the gate overdrive and channel charge
+//! of chapter 3, the bulk charge factor, mobility, series resistance,
+//! `Vdsat`, `Vdseff` and drain current of chapter 5, the output
+//! conductance of 5.7, the substrate current of chapter 6, the
+//! temperature mapping of chapter 12 (`tempmod` 0), the stress effect
+//! of chapter 13 and the substrate-resistance network of 8.3.2
+//! (`rbodymod` 1), with `gm`, `gds` and `gmb` as differences of the
+//! current. `capsaicin/tests/
+//! bsim4_oracle.rs` holds each to the oracle on the decks of
+//! `capsaicin/tests/bsim4_decks/`; `docs/bsim4.md` records what is covered
+//! and where the oracle differs from the page. Features that the oracle
+//! decks do not yet reach return [`Unsupported`]. For each card in
+//! `bsim4_decks/aborted/`, both current entry points name the parameter
+//! that prevents evaluation.
+//! Charge and the remaining output-conductance terms follow under #120
+//! and #121.
 //!
 //! The reference is the BSIM4.5.0 manual (BSIM Group, UC Berkeley, 2005,
 //! `docs/sources.md`, row "BSIM4.5.0 manual"). The Berkeley reference code
@@ -14,6 +25,7 @@
 
 pub mod dc;
 pub mod params;
+mod tangent;
 
-pub use dc::{Dc, Unsupported};
-pub use params::{Instance, Params, Polarity};
+pub use dc::{Dc, OperatingPoint, Unsupported};
+pub use params::{Instance, Params, Polarity, Release};

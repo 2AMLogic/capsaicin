@@ -29,7 +29,7 @@ matter for a reproducible number are:
 
 | Option | Effect |
 |---|---|
-| `--ngspice PATH` | Oracle executable. Default: `$NGSPICE`, else `ngspice` on `PATH`. |
+| `--ngspice PATH` | Oracle executable. Default: `$CAPSAICIN_NGSPICE`, then `$NGSPICE`, else `ngspice` on `PATH`. |
 | `--cwd DIR` | Working directory for the run. Default: the deck's directory, so relative `.include` and `.lib` paths and deck-written files behave as they do for a user. |
 | `--no-spiceinit` | Passes `-n`: no `.spiceinit` is loaded. |
 | `--min-coverage F` | Exit 4 when the named phases cover less than `F` of the wall time. Default 0.95, which is the 5% criterion below; `0` turns it off. |
@@ -360,7 +360,20 @@ cargo run --release -p capsaicin-profile -- summarize docs/profile/corpus
 (`--manifest` overrides), resolves the oracle through the pinned wrapper
 `tools/oracle/ngspice`, and measures the binary the wrapper verified: no
 wrapper start-up or version check lands in a time. `--ngspice` names another
-oracle. Every verified deck runs `--runs` times (`--ci`, `--pdk` and `--only`
+oracle.
+
+The oracle is looked for in one order: `--ngspice`, then `$CAPSAICIN_NGSPICE`,
+then `$NGSPICE` (a variable set to nothing names none), then the wrapper
+(`capsaicin-bench` looks for it upwards from the working directory instead),
+then `ngspice` on `PATH`. A script is
+the wrapper when its `--version` names a release and the binary providing it,
+as `tools/oracle/ngspice --version` does; the binary's banner must report
+that release, and any other script is measured as the oracle it runs.
+`capsaicin-bench` tells a wrapper from other scripts through the same code,
+so the two report the same oracle for the same wrapper; it refuses the
+other scripts, which it would time with the oracle.
+
+Every verified deck runs `--runs` times (`--ci`, `--pdk` and `--only`
 narrow the selection; only the PDK libraries of the selected decks must be
 fetched), in manifest order, each repetition in a fresh directory under
 `<corpus home>/profile/<id>/` (removed afterwards, and apart from the

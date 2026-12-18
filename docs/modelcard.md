@@ -26,7 +26,12 @@ the release the PDKs' own `versions.lock` names: ngspice 47 from
 --with-readline=no --disable-openmp --disable-debug`. The PDK pins of
 that same commit are open_pdks `f6eeac7` for sky130 (`sky130_fd_pr`
 `403964dc`) and `gf180mcu_fd_pr` `b6866b82` for gf180mcu; every number
-below was taken on them, on 2026-12-15.
+below was taken on them, on 2026-12-15. The install's `sky130_fd_pr`
+revision is not the corpus's pin (`f62031a1`, recorded in
+[`corpus/manifest.toml`](../corpus/manifest.toml), the single source of
+the pin): this crate reads the install, so it names the install's
+revision. The two print the same values on every pinned sky130 deck
+([`bsim4.md`](bsim4.md#what-the-two-revisions-change-ngspice-47-2026-12-18)).
 
 ## Load a corner and resolve an instance
 
@@ -67,11 +72,41 @@ line's parameters evaluated and scaled, `bin` the card's name, `path`
 the subcircuits entered and `calls` their element names, so that
 `ngspice_name("x1")` is the device `showmod` reports on.
 
+`series` says how each of the MOSFET's four terminals reaches the
+instance, in the order `d`, `g`, `s`, `b` ([`SeriesResistance`]): the port
+it is wired to, the linear resistors on the way from the port and their
+sum, each evaluated where the resolver evaluates every expression, with
+`temper` at 27 °C. A terminal is `None` when the wrappers connect it
+otherwise: a shared series resistor, a branch at an internal node, a
+resistor with temperature coefficients, a multiplier or a model, or a
+subcircuit in place of the resistor, as
+gf180mcu's DSS devices have. An `M` line has no wrapper, and all four are
+`None`. sky130's fifteen `aF` RF cells put a gate, a drain and a source
+resistor around a standard wrapper;
+[`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)
+holds them to the oracle through this field.
+
+`resolve` stops at the first MOSFET the subcircuits hold. A cell that puts
+wrappers back to back, as 57 per-cell files of the sky130 RF devices do,
+holds more than one: [`Library::resolve_each`] returns every MOSFET below
+the instance, in the order the subcircuits write them, each with its own
+`calls`, `ngspice_name` and `series`. Each valid terminal path ends at a
+port of the instance, which may be shared with other terminals or
+independent resistor paths. When an enclosing wrapper adds a resistor
+to a shared port, the path becomes `None` because the voltage drop
+depends on the combined current. Each MOSFET's `wrapper` records the
+elements encountered along its own branch. The BSIM4 comparison requires
+a path to a port for every terminal of a subcircuit MOSFET.
+[`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)
+holds those cells to the oracle through this method.
+
 What the reader accepts is the subset the two PDKs use: `.model`
 cards with `name = value` pairs, `.subckt` definitions with defaults on
-the header line or in `.param` statements of the body, element lines,
-`.param`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`; other
-dot-statements are counted and skipped. Continuation lines, `*`
+the header line or in `.param` statements of the body, element lines
+(a resistor, a capacitor or an inductor may carry its value as its own
+letter's parameter, `rd 1 d r = {306*m}`, and then has two nodes and no
+model), `.param`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`;
+other dot-statements are counted and skipped. Continuation lines, `*`
 comments and per-line `$` and `;` comments are handled. Values are
 numbers with engineering suffixes or expressions in braces or quotes,
 with the arithmetic, relational and logical operators, `?:`, and the
@@ -139,6 +174,13 @@ for gf180mcu. Without the first, sky130's RF devices fall outside every
 card; without the second, ngspice stops on a parameter check in the
 sky130 library (`Pclm` is not positive in one `nfet_01v8` card).
 
+The BSIM4 comparison (`capsaicin/tests/bsim4_oracle.rs`) reads sky130 in
+the default mode, as `update_expected.sh` runs the oracle there, except
+for the decks that carry `* ngbehavior: hsa`: the sky130 cells binned on
+the width per finger, which it reads with [`BinRule::Hspice`] from a
+library of their own while the script runs their oracle from a
+`.spiceinit` that selects the mode.
+
 ## What is checked against ngspice
 
 `tests/pdk_oracle.rs` writes decks that load each PDK's library the way
@@ -170,6 +212,29 @@ oracle built, these tests print why and pass.
   `m = 7` on its MOSFET line: the reader's `instance_params["m"]` against
   the value `print` reports, at the same tolerance. It needs the oracle
   and no PDK; without the oracle it prints why and passes.
+- **Series resistances** (`tests/mini_library.rs`,
+  `series_resistances_of_the_wrappers_are_resolved`): the hand-written
+  library in the `aF` shape, without the PDKs: a resistor on each
+  terminal written after the call it wraps, two resistors in series
+  through a nested wrapper, a call whose nodes are not in the order of
+  the MOSFET's terminals, the paths that are not one chain of plain
+  resistors, and the DSS shape. The fifteen sky130 `aF` cells are held to
+  the oracle end to end by the BSIM4 comparison
+  ([`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)):
+  their intrinsic quantities agree within `1.5e-6` below 125 °C, which
+  they do only on the resistances the oracle applies.
+- **Several MOSFETs below an instance** (`tests/mini_library.rs`,
+  `every_mosfet_below_an_instance_is_resolved_in_order`): two calls of a
+  wrapper side by side, and a cell in the shape of the sky130 per-cell
+  files, its first call written drain at the source port and its ports in
+  another order than the MOSFET's terminals: one resolution per MOSFET, in
+  order, each named by its own call and wired to its own ports, and
+  `resolve` the first of them. Additional fixtures check that a later bin
+  error leaves the first lookup intact, a nested pair's shared resistor
+  gives `None`, literal MOSFETs and independent resistor paths reach
+  shared external ports, and sibling calls have separate wrapper lists.
+  The 57 cells are held to the oracle end to end by the BSIM4 comparison
+  ([`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)).
 
 Three things `showmod` reports differently from the card, none a
 disagreement: `tnom` is printed in Kelvin where the card has Celsius
@@ -238,8 +303,6 @@ a comparison.
   source and drain resistors and a nested resistor subcircuit; sky130's
   20 V devices add a drift resistor and diodes. The reader resolves the
   MOSFET and lists the rest in `wrapper`.
-- **One MOSFET per resolution.** A wrapper with several paths to a
-  MOSFET, as a parallel pair has, resolves the first.
 - **Fixed geometries.** The sky130 MOS capacitors and RF devices take no
   `l` or `w`: they resolve with their own defaults to one bin of their
   family, and `mos_devices` says so by giving a wrapper that declares
