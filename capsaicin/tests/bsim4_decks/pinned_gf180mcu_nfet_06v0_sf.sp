@@ -1,0 +1,111 @@
+* The pinned gf180mcu `nfet_06v0` card at the `sf` corner and 27 C: the DC core on a PDK
+* card (docs/bsim4.md, the pinned-card section). The model-card reader (`capsaicin-modelcard`)
+* reads the card: it selects the corner section and the bin and evaluates the corner parameters.
+* The MOSFET inside the wrapper is `m0`. Subthreshold, linear and saturation bias, reverse body
+* bias, both bins, long, narrow and wide geometries, `nf` and `m`. The bulk has its source even at
+* zero bias: floating, the impact-ionisation current of the card forward-biases the body.
+* The internal quantities: threshold, gate overdrive, saturation and effective drain voltage
+* and substrate current agree with the oracle to 2e-5 at every point.
+* observe: @m.x1.m0[vth] @m.x1.m0[vgsteff] @m.x1.m0[vdsat] @m.x1.m0[vdseff] @m.x1.m0[isub] @m.x2.m0[vth] @m.x2.m0[vgsteff] @m.x2.m0[vdsat] @m.x2.m0[vdseff] @m.x2.m0[isub] @m.x3.m0[vth] @m.x3.m0[vgsteff] @m.x3.m0[vdsat] @m.x3.m0[vdseff] @m.x3.m0[isub] @m.x4.m0[vth] @m.x4.m0[vgsteff] @m.x4.m0[vdsat] @m.x4.m0[vdseff] @m.x4.m0[isub] @m.x5.m0[vth] @m.x5.m0[vgsteff] @m.x5.m0[vdsat] @m.x5.m0[vdseff] @m.x5.m0[isub] @m.x6.m0[vth] @m.x6.m0[vgsteff] @m.x6.m0[vdsat] @m.x6.m0[vdseff] @m.x6.m0[isub] @m.x7.m0[vth] @m.x7.m0[vgsteff] @m.x7.m0[vdsat] @m.x7.m0[vdseff] @m.x7.m0[isub] @m.x8.m0[vth] @m.x8.m0[vgsteff] @m.x8.m0[vdsat] @m.x8.m0[vdseff] @m.x8.m0[isub] @m.x9.m0[vth] @m.x9.m0[vgsteff] @m.x9.m0[vdsat] @m.x9.m0[vdseff] @m.x9.m0[isub] @m.x10.m0[vth] @m.x10.m0[vgsteff] @m.x10.m0[vdsat] @m.x10.m0[vdseff] @m.x10.m0[isub] @m.x11.m0[vth] @m.x11.m0[vgsteff] @m.x11.m0[vdsat] @m.x11.m0[vdseff] @m.x11.m0[isub] @m.x12.m0[vth] @m.x12.m0[vgsteff] @m.x12.m0[vdsat] @m.x12.m0[vdseff] @m.x12.m0[isub] @m.x13.m0[vth] @m.x13.m0[vgsteff] @m.x13.m0[vdsat] @m.x13.m0[vdseff] @m.x13.m0[isub] @m.x14.m0[vth] @m.x14.m0[vgsteff] @m.x14.m0[vdsat] @m.x14.m0[vdseff] @m.x14.m0[isub] @m.x15.m0[vth] @m.x15.m0[vgsteff] @m.x15.m0[vdsat] @m.x15.m0[vdseff] @m.x15.m0[isub] @m.x16.m0[vth] @m.x16.m0[vgsteff] @m.x16.m0[vdsat] @m.x16.m0[vdseff] @m.x16.m0[isub] @m.x17.m0[vth] @m.x17.m0[vgsteff] @m.x17.m0[vdsat] @m.x17.m0[vdseff] @m.x17.m0[isub] @m.x18.m0[vth] @m.x18.m0[vgsteff] @m.x18.m0[vdsat] @m.x18.m0[vdseff] @m.x18.m0[isub] @m.x19.m0[vth] @m.x19.m0[vgsteff] @m.x19.m0[vdsat] @m.x19.m0[vdseff] @m.x19.m0[isub] @m.x20.m0[vth] @m.x20.m0[vgsteff] @m.x20.m0[vdsat] @m.x20.m0[vdseff] @m.x20.m0[isub] @m.x21.m0[vth] @m.x21.m0[vgsteff] @m.x21.m0[vdsat] @m.x21.m0[vdseff] @m.x21.m0[isub] @m.x22.m0[vth] @m.x22.m0[vgsteff] @m.x22.m0[vdsat] @m.x22.m0[vdseff] @m.x22.m0[isub] @m.x23.m0[vth] @m.x23.m0[vgsteff] @m.x23.m0[vdsat] @m.x23.m0[vdseff] @m.x23.m0[isub] @m.x24.m0[vth] @m.x24.m0[vgsteff] @m.x24.m0[vdsat] @m.x24.m0[vdseff] @m.x24.m0[isub]
+* reltol: 1e-4
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" sf
+.temp 27
+x1 d1 g1 0 b1 nfet_06v0 w=10u l=1u
+vd1 d1 0 0.1
+vg1 g1 0 0.5
+vb1 b1 0 0.0
+x2 d2 g2 0 b2 nfet_06v0 w=10u l=1u
+vd2 d2 0 3.3
+vg2 g2 0 0.5
+vb2 b2 0 0.0
+x3 d3 g3 0 b3 nfet_06v0 w=10u l=1u
+vd3 d3 0 0.1
+vg3 g3 0 0.9
+vb3 b3 0 0.0
+x4 d4 g4 0 b4 nfet_06v0 w=10u l=1u
+vd4 d4 0 0.1
+vg4 g4 0 3.3
+vb4 b4 0 0.0
+x5 d5 g5 0 b5 nfet_06v0 w=10u l=1u
+vd5 d5 0 0.1
+vg5 g5 0 3.3
+vb5 b5 0 -3.3
+x6 d6 g6 0 b6 nfet_06v0 w=10u l=1u
+vd6 d6 0 3.3
+vg6 g6 0 3.3
+vb6 b6 0 0.0
+x7 d7 g7 0 b7 nfet_06v0 w=10u l=1u
+vd7 d7 0 3.3
+vg7 g7 0 3.3
+vb7 b7 0 -3.3
+x8 d8 g8 0 b8 nfet_06v0 w=10u l=1u
+vd8 d8 0 6.6
+vg8 g8 0 6.6
+vb8 b8 0 0.0
+x9 d9 g9 0 b9 nfet_06v0 w=10u l=1u
+vd9 d9 0 6.6
+vg9 g9 0 3.3
+vb9 b9 0 0.0
+x10 d10 g10 0 b10 nfet_06v0 w=10u l=1u
+vd10 d10 0 6.6
+vg10 g10 0 1.0
+vb10 b10 0 0.0
+x11 d11 g11 0 b11 nfet_06v0 w=10u l=1u
+vd11 d11 0 0.1
+vg11 g11 0 6.6
+vb11 b11 0 0.0
+x12 d12 g12 0 b12 nfet_06v0 w=10u l=1u
+vd12 d12 0 0.1
+vg12 g12 0 6.6
+vb12 b12 0 -3.3
+x13 d13 g13 0 b13 nfet_06v0 w=10u l=0.7u
+vd13 d13 0 0.1
+vg13 g13 0 3.3
+vb13 b13 0 0.0
+x14 d14 g14 0 b14 nfet_06v0 w=10u l=0.7u
+vd14 d14 0 3.3
+vg14 g14 0 3.3
+vb14 b14 0 0.0
+x15 d15 g15 0 b15 nfet_06v0 w=10u l=10u
+vd15 d15 0 0.1
+vg15 g15 0 3.3
+vb15 b15 0 0.0
+x16 d16 g16 0 b16 nfet_06v0 w=10u l=10u
+vd16 d16 0 3.3
+vg16 g16 0 3.3
+vb16 b16 0 0.0
+x17 d17 g17 0 b17 nfet_06v0 w=1u l=1u
+vd17 d17 0 0.1
+vg17 g17 0 3.3
+vb17 b17 0 0.0
+x18 d18 g18 0 b18 nfet_06v0 w=1u l=1u
+vd18 d18 0 3.3
+vg18 g18 0 3.3
+vb18 b18 0 -3.3
+x19 d19 g19 0 b19 nfet_06v0 w=100u l=1u
+vd19 d19 0 3.3
+vg19 g19 0 3.3
+vb19 b19 0 0.0
+x20 d20 g20 0 b20 nfet_06v0 w=10u l=0.65u
+vd20 d20 0 3.3
+vg20 g20 0 3.3
+vb20 b20 0 0.0
+x21 d21 g21 0 b21 nfet_06v0 w=1u l=0.65u
+vd21 d21 0 0.1
+vg21 g21 0 3.3
+vb21 b21 0 0.0
+x22 d22 g22 0 b22 nfet_06v0 w=40u l=1u nf=4
+vd22 d22 0 3.3
+vg22 g22 0 3.3
+vb22 b22 0 0.0
+x23 d23 g23 0 b23 nfet_06v0 w=2u l=1u nf=2
+vd23 d23 0 0.1
+vg23 g23 0 3.3
+vb23 b23 0 -3.3
+x24 d24 g24 0 b24 nfet_06v0 w=10u l=1u m=3
+vd24 d24 0 3.3
+vg24 g24 0 3.3
+vb24 b24 0 0.0
+.op
+.end
