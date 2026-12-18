@@ -1,0 +1,140 @@
+* The MOSFET behind a gate, a drain and a source resistor and three
+* capacitors, in the shape of the sky130 `aF` cells: the resistors carry
+* their value as an `r = {expression}` parameter and are written after the
+* call they wrap.
+.subckt dev_n_af d g s b
+.param rd_mult = 1 rs_mult = 1
+xcore 1 2 3 b dev_n l = 0.15 w = 0.84 nf = 2
+cpar_ds 1 3 c = 0.17f
+cpar_gd 2 1 c = 0.3f
+cpar_gs 2 3 c = 0.1f
+rg 2 g r = {127 + 257}
+rd 1 d r = {306*rd_mult}
+rs 3 s r = {48*rs_mult}
+.ends dev_n_af
+
+* The same around a nested wrapper, with two resistors in series on the
+* drain, each written as a plain number after its nodes.
+.subckt dev_n_af2 d g s b
+xinner d1 g s1 b dev_n_wide w = 1
+rd1 d d2 100
+rd2 d2 d1 200
+rs1 s s1 50
+.ends dev_n_af2
+
+* A node that two resistors meet at: the path from the MOSFET's drain to a
+* port is not one chain.
+.subckt dev_n_fork d g s b
+xcore 1 g s b dev_n
+r1 1 d 10
+r2 1 d 20
+.ends dev_n_fork
+
+* A resistor with a temperature coefficient is not a plain series resistor.
+.subckt dev_n_tc d g s b
+xcore 1 g s b dev_n
+r1 1 d 10 tc1 = 0.001
+.ends dev_n_tc
+
+* The call's nodes in another order than the MOSFET's terminals: the first
+* MOSFET reached is the one written drain at the source port, as the
+* per-cell files of the sky130 `aF` cells have it.
+.subckt dev_n_af_swapped d g s b
+.param rd_mult = 1 rs_mult = 1
+xcore 1 2 3 b dev_n_swapped l = 0.15 w = 0.84
+rg 2 g r = {127 + 257}
+rd 1 d r = {306*rd_mult}
+rs 3 s r = {48*rs_mult}
+.ends dev_n_af_swapped
+
+* A wrapper that swaps the source and the drain of the wrapper it calls.
+.subckt dev_n_swapped d g s b
+.param l = 1 w = 1
+xcore s g d b dev_n l = {l} w = {w}
+.ends dev_n_swapped
+
+* The shape of the per-cell files of the sky130 `aF` cells: two calls of a
+* wrapper back to back with no resistor, the first written drain at the
+* source port, and the ports in another order than the MOSFET's terminals.
+.subckt dev_n_back_to_back bulk drain gate source
+x0 source gate drain bulk dev_n l = 0.15 w = 0.42
+x1 drain gate source bulk dev_n l = 0.15 w = 0.42
+.ends dev_n_back_to_back
+
+* A pair with a bin error in the second child.
+.subckt dev_n_bad_pair d g s b
+xfirst d g s b dev_n l = 0.15 w = 1
+xsecond d g s b dev_n l = 0.15 w = 20
+.ends dev_n_bad_pair
+
+* The bin error can also occur inside the first call itself.
+.subckt dev_n_bad_leaf_pair d g s b
+mfirst d g s b local l = 0.15 w = 1
+msecond d g s b local l = 0.15 w = 20
+.model local.0 nmos level = 54 lmin = 1e-7 lmax = 1e-6 wmin = 1e-7 wmax = 5e-6
+.ends dev_n_bad_leaf_pair
+
+.subckt dev_n_bad_nested_pair d g s b
+xpair d g s b dev_n_bad_leaf_pair
+.ends dev_n_bad_nested_pair
+
+* A supply resistor shared by every drain of a nested pair.
+.subckt dev_n_shared_drain d g s b
+rshared d internal 100
+xpair internal g s b dev_n_forwarded_pair
+.ends dev_n_shared_drain
+
+.subckt dev_n_forwarded_pair d g s b
+xpair d g s b dev_n_pair l = 0.15
+.ends dev_n_forwarded_pair
+
+* Two literal MOSFETs, with the ports out of terminal order.
+.subckt dev_n_leaf_pair b d g s
+mfirst s g d b local l = 0.15 w = 1
+msecond d g s b local l = 0.15 w = 1
+.model local nmos level = 54
+.ends dev_n_leaf_pair
+
+* Separate drain resistors ending at a common external port.
+.subckt dev_n_separate_drains d g s b
+rfirst d d1 100
+rsecond d d2 50
+mfirst d1 g s b local l = 0.15 w = 1
+msecond d2 g s b local l = 0.15 w = 1
+.model local nmos level = 54
+.ends dev_n_separate_drains
+
+* Wrapper elements are inherited from the enclosing scope, but each
+* child's elements belong only to its own branch.
+.subckt dev_n_marked d g s b
+cmarker d s 1f
+xcore d g s b dev_n l = 0.15
+.ends dev_n_marked
+
+.subckt dev_n_marked_pair d g s b
+couter d s 1f
+xfirst d g s b dev_n_marked
+xsecond d g s b dev_n l = 0.15
+xthird d g s b dev_n_marked
+.ends dev_n_marked_pair
+
+* A valid first MOSFET followed by a child with a broken reference.
+.subckt dev_n_missing_model_pair d g s b
+mfirst d g s b local l = 0.15 w = 1
+.model local nmos level = 54
+xsecond d g s b missing_model_child
+.ends dev_n_missing_model_pair
+
+.subckt missing_model_child d g s b
+mbad d g s b absent l = 0.15 w = 1
+.ends missing_model_child
+
+.subckt dev_n_missing_subckt_pair d g s b
+mfirst d g s b local l = 0.15 w = 1
+.model local nmos level = 54
+xsecond d g s b missing_subckt_child
+.ends dev_n_missing_subckt_pair
+
+.subckt missing_subckt_child d g s b
+xinner d g s b absent_subckt
+.ends missing_subckt_child

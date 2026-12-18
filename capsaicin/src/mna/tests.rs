@@ -229,6 +229,27 @@ fn values_are_kept_next_to_the_slots_per_kind() {
 }
 
 #[test]
+fn a_coupling_may_name_inductors_declared_after_it() {
+    let mut circuit = Circuit::new();
+    circuit
+        .coupling("k1", "l2", "l1", 0.5)
+        .inductor("l1", "a", "0", 1e-3)
+        .inductor("l2", "b", "0", 4e-3);
+    let assembly = circuit.assemble().unwrap();
+
+    assert_eq!(assembly.branch_unknown("l1"), Some(2));
+    assert_eq!(assembly.branch_unknown("l2"), Some(3));
+    assert_eq!(
+        assembly.couplings.slots[0],
+        stamp::CouplingSlots {
+            ab: assembly.pattern().slot(3, 2).unwrap(),
+            ba: assembly.pattern().slot(2, 3).unwrap(),
+        }
+    );
+    assert!((assembly.couplings.mutual_henries[0] - 0.5 * (4e-3 * 1e-3f64).sqrt()).abs() < 1e-18);
+}
+
+#[test]
 fn nonlinear_instances_reserve_every_terminal_pair() {
     let mut circuit = Circuit::new();
     circuit

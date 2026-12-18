@@ -30,6 +30,13 @@ arguments already carry it, so no `.spiceinit` beside a deck or in a home
 directory changes a result; a deck that needs start-up settings carries them
 itself. `--path` gives tools that need the raw binary the verified one.
 
+`capsaicin-bench` and `capsaicin-profile corpus` take a script for this
+wrapper when its `--version` names a release and the binary providing it, and
+refuse it when that binary's banner reports another release. Both read the
+answer in one place, `capsaicin_profile::oracle::identify`. The single-deck
+form of `capsaicin-profile` probes the path it is given directly and does not
+check a wrapper's release.
+
 ## The pin
 
 [`ngspice.lock`](ngspice.lock) is the one file a change of ngspice touches.
@@ -89,6 +96,13 @@ pull requests and on `main`, on Linux x86-64 and arm64. It restores
 `~/.cache/capsaicin/oracle` with `actions/cache`, keyed on `ngspice.lock`
 and the script, so a change to either builds once; then it runs
 `tools/oracle/ngspice --version` and the tests.
+
+[`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
+[`.github/workflows/corpus.yml`](../../.github/workflows/corpus.yml) restore
+that same cache and run their simulator through the wrapper, for the netlist
+probe values and the deck corpus. No workflow installs ngspice from a package
+or hands a job an ngspice that is not the wrapper;
+`capsaicin/tests/ci_workflow.rs` holds them to that.
 
 [`.github/workflows/device-oracle.yml`](../../.github/workflows/device-oracle.yml)
 installs the PDK model files with the pdks `bootstrap.sh` at the commit

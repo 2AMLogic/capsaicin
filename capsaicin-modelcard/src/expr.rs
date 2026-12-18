@@ -8,7 +8,10 @@
 //!
 //! Where ngspice's `.param` evaluator has the same function, this one
 //! follows it: `log` is the natural logarithm, `pwr` takes the magnitude
-//! of its base and `**` associates to the left. `atan2`, `hypot`, `inv`,
+//! of its base, as `^` and `**` do, `**` associates to the left, and a `-`
+//! after an operator negates the next number rather than the operand after
+//! it (`2^-(3)+1` is 7; `capsaicin-netlist/src/expr.rs` and
+//! `docs/netlist-subset.md` have the measured rule). `atan2`, `hypot`, `inv`,
 //! `stp`, `uramp`, `pwrs` and a three-argument `limit` are deliberate
 //! extensions: ngspice's `.param` evaluator does not define them (or, for
 //! `limit`, defines only the two-argument form), so there is no oracle value.
@@ -107,7 +110,11 @@ pub struct Expr {
 /// rule does not cover, is not a plain number.
 pub(crate) fn parse_number(text: &str) -> Option<f64> {
     let text = text.trim();
-    let mut parser = Parser { src: text, pos: 0 };
+    let mut parser = Parser {
+        src: text,
+        pos: 0,
+        negation: false,
+    };
     let negative = parser.eat("-");
     if !negative {
         parser.eat("+");
@@ -123,9 +130,13 @@ pub(crate) fn parse_number(text: &str) -> Option<f64> {
 impl Expr {
     /// Parses `text`, which may be wrapped in `{...}`.
     pub fn parse(text: &str) -> Result<Self, Error> {
-        let mut parser = Parser { src: text, pos: 0 };
+        let mut parser = Parser {
+            src: text,
+            pos: 0,
+            negation: false,
+        };
         parser.skip_ws();
-        let root = parser.ternary()?;
+        let root = parser.ternary(false)?;
         parser.skip_ws();
         if parser.pos != parser.src.len() {
             return Err(Error::new(format!(
@@ -133,6 +144,7 @@ impl Expr {
                 &parser.src[parser.pos..]
             )));
         }
+        parser.settle_negation()?;
         Ok(Self { root })
     }
 
@@ -235,7 +247,7 @@ impl Eval<'_> {
             BinOp::Mul => x * y,
             BinOp::Div => x / y,
             BinOp::Rem => x % y,
-            BinOp::Pow => x.powf(y),
+            BinOp::Pow => x.abs().powf(y),
             BinOp::Eq => bool(x == y),
             BinOp::Ne => bool(x != y),
             BinOp::Lt => bool(x < y),
@@ -412,6 +424,8 @@ const STATISTICAL: &[(&str, &[usize], Nominal)] = &[
 struct Parser<'a> {
     src: &'a str,
     pos: usize,
+    /// Whether a `-` after an operator has not yet met the number it negates.
+    negation: bool,
 }
 
 impl Parser<'_> {
@@ -462,14 +476,16 @@ impl Parser<'_> {
         }
     }
 
-    fn ternary(&mut self) -> Result<Node, Error> {
-        let cond = self.or()?;
+    /// Parses an expression, or the operand of an operator when
+    /// `restricted` (see `unary`).
+    fn ternary(&mut self, restricted: bool) -> Result<Node, Error> {
+        let cond = self.or(restricted)?;
         self.skip_ws();
         if self.eat("?") {
             self.skip_ws();
-            let then = self.ternary()?;
+            let then = self.ternary(true)?;
             self.expect(":")?;
-            let otherwise = self.ternary()?;
+            let otherwise = self.ternary(true)?;
             Ok(Node::Ternary(
                 Box::new(cond),
                 Box::new(then),
@@ -480,16 +496,16 @@ impl Parser<'_> {
         }
     }
 
-    fn or(&mut self) -> Result<Node, Error> {
-        self.binary_level(Self::and, "||", BinOp::Or)
+    fn or(&mut self, restricted: bool) -> Result<Node, Error> {
+        self.binary_level(Self::and, "||", BinOp::Or, restricted)
     }
 
-    fn and(&mut self) -> Result<Node, Error> {
-        self.binary_level(Self::comparison, "&&", BinOp::And)
+    fn and(&mut self, restricted: bool) -> Result<Node, Error> {
+        self.binary_level(Self::comparison, "&&", BinOp::And, restricted)
     }
 
-    fn comparison(&mut self) -> Result<Node, Error> {
-        let mut left = self.sum()?;
+    fn comparison(&mut self, restricted: bool) -> Result<Node, Error> {
+        let mut left = self.sum(restricted)?;
         loop {
             self.skip_ws();
             let op = if self.eat("==") {
@@ -508,13 +524,13 @@ impl Parser<'_> {
                 return Ok(left);
             };
             self.skip_ws();
-            let right = self.sum()?;
+            let right = self.sum(true)?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
     }
 
-    fn sum(&mut self) -> Result<Node, Error> {
-        let mut left = self.product()?;
+    fn sum(&mut self, restricted: bool) -> Result<Node, Error> {
+        let mut left = self.product(restricted)?;
         loop {
             self.skip_ws();
             let op = match self.peek() {
@@ -524,13 +540,13 @@ impl Parser<'_> {
             };
             self.pos += 1;
             self.skip_ws();
-            let right = self.product()?;
+            let right = self.product(true)?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
     }
 
-    fn product(&mut self) -> Result<Node, Error> {
-        let mut left = self.unary()?;
+    fn product(&mut self, restricted: bool) -> Result<Node, Error> {
+        let mut left = self.unary(restricted)?;
         loop {
             self.skip_ws();
             let op = if self.at("*") && !self.at("**") {
@@ -544,7 +560,7 @@ impl Parser<'_> {
             };
             self.pos += 1;
             self.skip_ws();
-            let right = self.unary()?;
+            let right = self.unary(true)?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
     }
@@ -552,16 +568,17 @@ impl Parser<'_> {
     /// Parses `operand { op operand }` for a left-associative operator.
     fn binary_level(
         &mut self,
-        operand: fn(&mut Self) -> Result<Node, Error>,
+        operand: fn(&mut Self, bool) -> Result<Node, Error>,
         op_text: &str,
         op: BinOp,
+        restricted: bool,
     ) -> Result<Node, Error> {
-        let mut left = operand(self)?;
+        let mut left = operand(self, restricted)?;
         loop {
             self.skip_ws();
             if self.eat(op_text) {
                 self.skip_ws();
-                let right = operand(self)?;
+                let right = operand(self, true)?;
                 left = Node::Binary(op, Box::new(left), Box::new(right));
             } else {
                 return Ok(left);
@@ -569,19 +586,27 @@ impl Parser<'_> {
         }
     }
 
-    fn unary(&mut self) -> Result<Node, Error> {
+    /// A unary operator or a power. At the start of an expression `-`
+    /// negates its operand; after an operator (`restricted`) it negates the
+    /// next number instead, which `primary` applies: ngspice-47 reads
+    /// `2^-(3)+1` as `2^3 + (-1)`.
+    fn unary(&mut self, restricted: bool) -> Result<Node, Error> {
         self.skip_ws();
         if self.eat("-") {
             self.skip_ws();
-            return Ok(Node::Neg(Box::new(self.unary()?)));
+            if restricted {
+                self.negation = true;
+                return self.unary(true);
+            }
+            return Ok(Node::Neg(Box::new(self.unary(true)?)));
         }
         if self.eat("+") {
             self.skip_ws();
-            return self.unary();
+            return self.unary(true);
         }
         if self.eat("!") {
             self.skip_ws();
-            return Ok(Node::Not(Box::new(self.unary()?)));
+            return Ok(Node::Not(Box::new(self.unary(true)?)));
         }
         self.power()
     }
@@ -600,16 +625,45 @@ impl Parser<'_> {
         }
     }
 
-    /// A primary with optional leading signs, the operand of `**`.
+    /// The operand of `**`: any number of signs, then a primary. A `-`
+    /// negates the next number, which `primary` applies: `2**-3` and
+    /// `2**--3` are both 0.125.
     fn signed_primary(&mut self) -> Result<Node, Error> {
-        self.skip_ws();
-        if self.eat("-") {
-            return Ok(Node::Neg(Box::new(self.signed_primary()?)));
-        }
-        if self.eat("+") {
-            return self.signed_primary();
+        loop {
+            self.skip_ws();
+            if self.eat("-") {
+                self.negation = true;
+            } else if !self.eat("+") {
+                break;
+            }
         }
         self.primary()
+    }
+
+    /// The expression in a bracketed group, after its opening bracket.
+    /// The group hides its contents from a waiting negation, which must
+    /// have found its number by the closing bracket.
+    fn bracketed(&mut self, close: &str) -> Result<Node, Error> {
+        let waiting = self.negation;
+        self.negation = false;
+        let inner = self.ternary(false)?;
+        self.expect(close)?;
+        self.settle_negation()?;
+        self.negation = waiting;
+        Ok(inner)
+    }
+
+    /// Fails when a `-` after an operator reaches the end of an
+    /// expression, an argument or a bracketed group without a number to
+    /// negate. ngspice stops on the same input.
+    fn settle_negation(&self) -> Result<(), Error> {
+        if self.negation {
+            return Err(Error::new(format!(
+                "expected a number for '-' to negate in expression `{}`",
+                self.src
+            )));
+        }
+        Ok(())
     }
 
     fn primary(&mut self) -> Result<Node, Error> {
@@ -618,20 +672,21 @@ impl Parser<'_> {
             return Err(Error::new(format!("expression `{}` ends early", self.src)));
         };
         if c.is_ascii_digit() || (c == '.' && self.digit_at(1)) {
-            return Ok(Node::Num(self.number()?));
+            let value = self.number()?;
+            return Ok(if std::mem::take(&mut self.negation) {
+                Node::Neg(Box::new(Node::Num(value)))
+            } else {
+                Node::Num(value)
+            });
         }
         if c.is_alphabetic() || c == '_' {
             return self.identifier();
         }
         if self.eat("(") {
-            let inner = self.ternary()?;
-            self.expect(")")?;
-            return Ok(inner);
+            return self.bracketed(")");
         }
         if self.eat("{") {
-            let inner = self.ternary()?;
-            self.expect("}")?;
-            return Ok(inner);
+            return self.bracketed("}");
         }
         Err(Error::new(format!(
             "unexpected `{c}` in expression `{}`",
@@ -708,19 +763,24 @@ impl Parser<'_> {
         let name = self.src[start..self.pos].to_ascii_lowercase();
         self.skip_ws();
         if self.eat("(") {
+            let waiting = self.negation;
+            self.negation = false;
             let mut args = Vec::new();
             self.skip_ws();
             if !self.at(")") {
                 loop {
-                    args.push(self.ternary()?);
+                    args.push(self.ternary(false)?);
                     self.skip_ws();
                     if self.eat(",") {
+                        self.settle_negation()?;
                         continue;
                     }
                     break;
                 }
             }
             self.expect(")")?;
+            self.settle_negation()?;
+            self.negation = waiting;
             return Ok(Node::Call(name.into(), args));
         }
         Ok(Node::Var(name.into()))
@@ -771,6 +831,90 @@ mod tests {
         assert_eq!(eval("1 - -2"), 3.0);
         assert_eq!(eval("--3"), 3.0);
         assert_eq!(eval("+4"), 4.0);
+    }
+
+    /// What ngspice-47 printed for the power probes of
+    /// `capsaicin-netlist/tests/probes/expressions.sp` (series `n` and
+    /// `m`), at that probe's tolerance. After an operator `-` negates the
+    /// next number, not the operand after it, and `^` raises the magnitude
+    /// of its base.
+    #[test]
+    fn power_expressions_match_ngspice() {
+        let close = |got: f64, expected: f64| {
+            (got - expected).abs() <= 1e-12 * got.abs().max(expected.abs()).max(1.0)
+        };
+        for (id, text, oracle) in [
+            ("n01", "2^-3+1", "1.125000000000000e+00"),
+            ("n02", "2^-(3)+1", "7.000000000000001e+00"),
+            ("n03", "2^(-(3))+1", "1.125000000000000e+00"),
+            ("n04", "2**-(3)+1", "7.000000000000001e+00"),
+            ("n05", "2^-(3)-1", "9.000000000000000e+00"),
+            ("n06", "2^-(3)*2", "-1.60000000000000e+01"),
+            ("n07", "2^-(3)^2", "1.562500000000000e-02"),
+            ("n08", "2^-3^2", "1.562500000000000e-02"),
+            ("n09", "1+-(3)+1", "3.000000000000000e+00"),
+            ("n10", "0 ? 2^-(3) : 3", "-3.00000000000000e+00"),
+            ("n11", "2^-abs(-3)+1", "7.000000000000001e+00"),
+            ("m01", "(-4)^0.5", "2.000000000000000e+00"),
+            ("m02", "(-4)**0.5", "2.000000000000000e+00"),
+            ("m03", "(-4)^3", "6.400000000000000e+01"),
+            ("m04", "(-4)^-1", "2.500000000000000e-01"),
+            ("m05", "-4^0.5", "-2.00000000000000e+00"),
+            ("m06", "(2-6)^0.5", "2.000000000000000e+00"),
+        ] {
+            let expected: f64 = oracle.parse().unwrap();
+            let got = eval(text);
+            assert!(
+                close(got, expected),
+                "{id}: {text} = {got:e} here, {expected:e} in ngspice"
+            );
+        }
+        for (text, value) in [
+            ("2^-(3)^2^-(1)+1", -0.984375),
+            ("2^--3", 0.125),
+            ("2^-(3)?1:2", -1.0),
+            ("2*-(3)+1", 5.0),
+            ("2^-(3)+1*2", 6.0),
+            ("min(2^-(3)+1, 5)", 5.0),
+            ("2^(-3)+1", 1.125),
+            ("-(3)+1", -2.0),
+            ("(-4)^1.5", 8.0),
+            ("(0-4)^3", 64.0),
+        ] {
+            assert_eq!(eval(text), value, "{text}");
+        }
+        let scope = BTreeMap::from([("a".to_owned(), 3.0), ("m".to_owned(), -4.0)]);
+        let value = Expr::parse("2^-a*2").unwrap().eval(&scope).unwrap();
+        assert_eq!(value.number, -16.0);
+        let value = Expr::parse("m^0.5").unwrap().eval(&scope).unwrap();
+        assert_eq!(value.number, 2.0);
+        assert_eq!(eval("(-3)^0.37"), eval("3^0.37"));
+        assert!(eval("pow(-4, 0.5)").is_nan());
+    }
+
+    /// No number left for a `-` that follows an operator: ngspice stops on
+    /// each of these with `wrongly determined negation`.
+    #[test]
+    fn a_minus_after_an_operator_needs_a_number_after_it() {
+        for text in [
+            "2^-(3)",
+            "1+2^-(3)",
+            "2^-(3+1)",
+            "1+-(3)",
+            "2*-a",
+            "2^-(3)+(1)",
+            "(2^-(3))",
+            "abs(2^-(3))",
+            "min(2^-(3), 1)",
+            "1 ? 2 : 2^-(3)",
+        ] {
+            let err = Expr::parse(text).unwrap_err();
+            assert_eq!(
+                err.message(),
+                format!("expected a number for '-' to negate in expression `{text}`"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

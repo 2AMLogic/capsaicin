@@ -65,15 +65,29 @@ fn read_trimmed(path: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+fn unix_seconds_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn format_utc_date(seconds: u64) -> String {
+    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Today's date in UTC, as `YYYY-MM-DD`.
+pub fn date_utc() -> String {
+    format_utc_date(unix_seconds_now())
+}
+
 /// Now, as `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn utc_now_iso8601() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let (date, time_of_day) = (seconds / 86_400, seconds % 86_400);
-    let (year, month, day) = civil_from_days(date as i64);
+    let seconds = unix_seconds_now();
+    let date = format_utc_date(seconds);
+    let time_of_day = seconds % 86_400;
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        "{date}T{:02}:{:02}:{:02}Z",
         time_of_day / 3600,
         (time_of_day % 3600) / 60,
         time_of_day % 60
@@ -123,6 +137,16 @@ mod tests {
     }
 
     #[test]
+    fn per_socket_numbered_core_ids_count_four_cores() {
+        let mut info = String::new();
+        for (cpu, (physical, core)) in [(0, (0, 0)), (1, (0, 1)), (2, (1, 0)), (3, (1, 1))] {
+            info +=
+                &format!("processor\t: {cpu}\nphysical id\t: {physical}\ncore id\t\t: {core}\n\n");
+        }
+        assert_eq!(count_physical_cores(&info), Some(4));
+    }
+
+    #[test]
     fn a_cpuinfo_without_core_ids_reports_nothing() {
         assert_eq!(
             count_physical_cores("processor\t: 0\nBogoMIPS\t: 50.00\n\n"),
@@ -133,7 +157,9 @@ mod tests {
     #[test]
     fn the_civil_date_matches_the_days_since_the_epoch() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(19_000), (2022, 1, 8));
         assert_eq!(civil_from_days(20_802), (2026, 12, 15));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
     }
 }

@@ -8,8 +8,11 @@ many cores.
 
 **Status: no deck is simulated yet.** The `capsaicin` library assembles a
 circuit's system and finds the DC operating point of a circuit whose
-nonlinear devices are blocks, checked against ngspice; no production
-device model exists, so nothing reads a deck end to end. This repository
+nonlinear devices are blocks, checked against ngspice; the first
+increments of the BSIM4 DC core (`capsaicin::bsim4`) hold its
+threshold voltage and the n-channel drain current and conductances to the
+oracle on the committed decks, and refuse what they do not hold, so
+nothing reads a deck end to end. This repository
 holds the plan and the rules, and the tools made so far, among them
 `capsaicin-diff`, the raw-file reader and waveform comparator the tests
 against ngspice are made with, `capsaicin-netlist`, the netlist parser for
@@ -66,6 +69,15 @@ measured.
    [`CONTRIBUTING.md`](CONTRIBUTING.md) is settled.
 6. **GPU backend** for batched solves, if milestone 1 and 4 measurements
    justify it.
+
+**Reviewed against the measured profile (2026-12-16).** The profile moves
+none of these milestones: the review in
+[`docs/roadmap-review.md`](docs/roadmap-review.md) keeps this order and
+sets what each milestone is measured against. On the oracle a small PDK
+deck's run is its library, a transient-dominated run is device evaluation,
+and below a thousand equations the matrix is a small share of either. So
+the GPU backend's case rests on the sweep benchmark that milestone 4
+measures, and not on the profile's.
 
 ## Correctness
 
@@ -133,6 +145,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/profile.md`](docs/profile.md): how the phase-timing harness splits a
   deck's wall time, how the split was checked, where it stops being reliable,
   and the measured profile of ngspice over the deck corpus by size class.
+- [`docs/roadmap-review.md`](docs/roadmap-review.md): the milestones and
+  epics read against the measured profile: the order it keeps, the measured
+  target it sets each epic, and what the single-run target asks.
 - [`docs/pdk-models.md`](docs/pdk-models.md): the device classes the open
   PDKs need, the compact model behind each, and the form each PDK ships it
   in.

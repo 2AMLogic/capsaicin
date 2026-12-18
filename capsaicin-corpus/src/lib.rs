@@ -3,6 +3,7 @@
 //! semantics; the modules hold the contracts:
 //!
 //! - [`manifest`]: data model, invariants and size classes.
+//! - [`paths`]: where the manifest and the corpus home are found.
 //! - [`digest`]: SHA-256 pins and the tree digest of a materialized source.
 //! - [`fetch`]: materializing a pinned source outside the tree, and checking
 //!   it again offline.
@@ -13,4 +14,5 @@ pub mod digest;
 pub mod fetch;
 pub mod listing;
 pub mod manifest;
+pub mod paths;
 pub mod run;

@@ -196,8 +196,14 @@ impl VoltageSources {
 
     /// Stamps every source with its DC value. Allocates nothing.
     pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
+        self.stamp_dc_with(|dc| dc, m);
+    }
+
+    /// Stamps every source with its DC value mapped by `value`. Allocates
+    /// nothing.
+    pub(crate) fn stamp_dc_with<T: Scalar>(&self, value: impl Fn(f64) -> f64, m: &mut Matrix<T>) {
         for (slots, &dc) in self.slots.iter().zip(&self.dc) {
-            stamp::voltage_sources(std::slice::from_ref(slots), &[T::from_f64(dc)], m);
+            stamp::voltage_sources(std::slice::from_ref(slots), &[T::from_f64(value(dc))], m);
         }
     }
 
@@ -241,8 +247,14 @@ impl CurrentSources {
 
     /// Stamps every source with its DC value. Allocates nothing.
     pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
+        self.stamp_dc_with(|dc| dc, m);
+    }
+
+    /// Stamps every source with its DC value mapped by `value`. Allocates
+    /// nothing.
+    pub(crate) fn stamp_dc_with<T: Scalar>(&self, value: impl Fn(f64) -> f64, m: &mut Matrix<T>) {
         for (slots, &dc) in self.slots.iter().zip(&self.dc) {
-            stamp::currents(std::slice::from_ref(slots), &[T::from_f64(dc)], m);
+            stamp::currents(std::slice::from_ref(slots), &[T::from_f64(value(dc))], m);
         }
     }
 
@@ -399,7 +411,7 @@ pub struct Assembly {
 }
 
 /// Which unknowns an element's stamp touches, resolved from its names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Geometry {
     Admittance {
         p: u32,
@@ -422,6 +434,7 @@ enum Geometry {
     Coupling {
         a: u32,
         b: u32,
+        mutual_henries: f64,
     },
     Vcvs {
         p: u32,
@@ -460,7 +473,7 @@ impl Geometry {
             Geometry::Current { .. } => Vec::new(),
             Geometry::Branch { p, m, b } => BranchSlots::entries(p, m, b).to_vec(),
             Geometry::Inductor { p, m, b } => InductorSlots::entries(p, m, b).to_vec(),
-            Geometry::Coupling { a, b } => CouplingSlots::entries(a, b).to_vec(),
+            Geometry::Coupling { a, b, .. } => CouplingSlots::entries(a, b).to_vec(),
             Geometry::Vcvs { p, m, cp, cm, b } => VcvsSlots::entries(p, m, cp, cm, b).to_vec(),
             Geometry::Vccs { p, m, cp, cm } => VccsSlots::entries(p, m, cp, cm).to_vec(),
             Geometry::Ccvs { p, m, s, b } => CcvsSlots::entries(p, m, s, b).to_vec(),
@@ -486,7 +499,7 @@ impl Assembly {
         let mut by_name: HashMap<&str, &Element> = HashMap::new();
         let mut node_index: HashMap<String, u32> = HashMap::new();
         let mut node_names: Vec<String> = Vec::new();
-        let mut branch_index: HashMap<&str, u32> = HashMap::new();
+        let mut branch_index: HashMap<String, u32> = HashMap::new();
         let mut branches: Vec<Branch> = Vec::new();
 
         for (index, element) in elements.iter().enumerate() {
@@ -503,7 +516,7 @@ impl Assembly {
             });
             if element.has_branch() {
                 let k = branches.len() as u32;
-                branch_index.insert(element.name(), k);
+                branch_index.insert(element.name().to_owned(), k);
                 branches.push(Branch {
                     name: element.name().to_owned(),
                     element: index,
@@ -554,13 +567,14 @@ impl Assembly {
                         b: own_branch(element),
                     },
                     Element::Coupling {
+                        k,
                         inductor_a,
                         inductor_b,
                         ..
                     } => {
                         let inductor = |name: &str| match by_name.get(name) {
-                            Some(Element::Inductor { .. }) => {
-                                Ok(node_count as u32 + branch_index[name])
+                            Some(Element::Inductor { henries, .. }) => {
+                                Ok((node_count as u32 + branch_index[name], *henries))
                             }
                             Some(_) => Err(BuildError::NotAnInductor {
                                 element: element.name().to_owned(),
@@ -571,12 +585,16 @@ impl Assembly {
                                 inductor: name.to_owned(),
                             }),
                         };
-                        let a = inductor(inductor_a)?;
-                        let b = inductor(inductor_b)?;
+                        let (a, l1) = inductor(inductor_a)?;
+                        let (b, l2) = inductor(inductor_b)?;
                         if a == b {
                             return Err(BuildError::SelfCoupling(element.name().to_owned()));
                         }
-                        Geometry::Coupling { a, b }
+                        Geometry::Coupling {
+                            a,
+                            b,
+                            mutual_henries: k * (l1 * l2).sqrt(),
+                        }
                     }
                     Element::Vcvs {
                         a,
@@ -626,9 +644,9 @@ impl Assembly {
 
         let mut assembly = Self {
             nodes: node_names,
-            node_index: HashMap::new(),
+            node_index,
             branches,
-            branch_index: HashMap::new(),
+            branch_index,
             pattern: Arc::clone(&pattern),
             resistors: Resistors::default(),
             capacitors: Capacitors::default(),
@@ -642,19 +660,6 @@ impl Assembly {
             cccss: Cccss::default(),
             nonlinear: NonlinearInstances::default(),
         };
-        assembly.node_index = assembly
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(k, name)| (name.clone(), k as u32))
-            .collect();
-        assembly.branch_index = assembly
-            .branches
-            .iter()
-            .enumerate()
-            .map(|(k, branch)| (branch.name.clone(), k as u32))
-            .collect();
-
         for (element, geometry) in elements.iter().zip(&geometries) {
             match (element, geometry) {
                 (Element::Resistor { ohms, .. }, Geometry::Admittance { p, m }) => {
@@ -696,23 +701,18 @@ impl Assembly {
                     assembly.current_sources.ac.push(*ac);
                 }
                 (
-                    Element::Coupling {
-                        k,
-                        inductor_a,
-                        inductor_b,
-                        ..
+                    Element::Coupling { .. },
+                    Geometry::Coupling {
+                        a,
+                        b,
+                        mutual_henries,
                     },
-                    Geometry::Coupling { a, b },
                 ) => {
-                    let (l1, l2) = (
-                        henries(by_name[inductor_a.as_str()]),
-                        henries(by_name[inductor_b.as_str()]),
-                    );
                     assembly
                         .couplings
                         .slots
                         .push(CouplingSlots::new(&pattern, *a, *b));
-                    assembly.couplings.mutual_henries.push(k * (l1 * l2).sqrt());
+                    assembly.couplings.mutual_henries.push(*mutual_henries);
                 }
                 (Element::Vcvs { gain, .. }, Geometry::Vcvs { p, m, cp, cm, b }) => {
                     assembly
@@ -818,20 +818,49 @@ impl Assembly {
         Matrix::zeros(Arc::clone(&self.pattern))
     }
 
-    /// Writes every stamp of the linear circuit for a DC operating point:
-    /// resistors as conductances, capacitors as open circuits, inductors
-    /// and couplings as short circuits, sources at their DC values, and the
-    /// controlled sources at their gains. Allocates nothing.
-    pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
+    /// The passive elements at a DC operating point: resistors as
+    /// conductances, capacitors as open circuits and inductors as short
+    /// circuits. Allocates nothing.
+    pub(crate) fn stamp_dc_passives<T: Scalar>(&self, m: &mut Matrix<T>) {
         self.resistors.stamp_dc(m);
         self.capacitors.stamp_dc(m);
         self.inductors.stamp_dc(m);
-        self.voltage_sources.stamp_dc(m);
-        self.current_sources.stamp_dc(m);
+    }
+
+    /// The independent sources, each with its DC value mapped by `value`:
+    /// the circuit as it is takes the identity, source stepping a scale.
+    /// Allocates nothing.
+    pub(crate) fn stamp_dc_independent_with<T: Scalar>(
+        &self,
+        value: impl Fn(f64) -> f64,
+        m: &mut Matrix<T>,
+    ) {
+        self.voltage_sources.stamp_dc_with(&value, m);
+        self.current_sources.stamp_dc_with(&value, m);
+    }
+
+    /// The controlled sources at their gains. Allocates nothing.
+    pub(crate) fn stamp_controlled<T: Scalar>(&self, m: &mut Matrix<T>) {
         self.vcvss.stamp(m);
         self.vccss.stamp(m);
         self.ccvss.stamp(m);
         self.cccss.stamp(m);
+    }
+
+    /// Writes every stamp of the linear circuit for a DC operating point:
+    /// resistors as conductances, capacitors as open circuits, inductors
+    /// and couplings as short circuits, sources at their DC values, and the
+    /// controlled sources at their gains. Allocates nothing.
+    ///
+    /// Each stamp adds to what the matrix already holds. The three groups
+    /// are written in one fixed order, passives, independent sources,
+    /// controlled sources: in round-off the order is visible where two
+    /// stamps share an entry, and the Newton iteration ([`crate::newton`])
+    /// writes the same groups in its own order.
+    pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
+        self.stamp_dc_passives(m);
+        self.stamp_dc_independent_with(|dc| dc, m);
+        self.stamp_controlled(m);
     }
 
     /// Writes every stamp of the linear circuit for the small-signal
@@ -850,14 +879,6 @@ impl Assembly {
         self.vccss.stamp(m);
         self.ccvss.stamp(m);
         self.cccss.stamp(m);
-    }
-}
-
-/// The inductance of an element, which the caller has checked is an inductor.
-fn henries(element: &Element) -> f64 {
-    match element {
-        Element::Inductor { henries, .. } => *henries,
-        _ => unreachable!("the coupling's inductors were checked to be inductors"),
     }
 }
 

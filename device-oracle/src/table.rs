@@ -8,6 +8,13 @@ use crate::request::TERMINALS;
 /// Bumped whenever the meaning of a column or of G and C changes.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// The opening of every table's first line; what follows is the schema.
+const SCHEMA_LINE_PREFIX: &str = "# capsaicin device oracle reference table (schema ";
+
+fn schema_line() -> String {
+    format!("{SCHEMA_LINE_PREFIX}{SCHEMA_VERSION})")
+}
+
 /// Terminal order of every row: drain, gate, source, bulk.
 pub const N: usize = 4;
 
@@ -64,7 +71,7 @@ impl ReferenceTable {
 
     pub fn to_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("# capsaicin device oracle reference table (schema 1)\n");
+        let _ = writeln!(out, "{}", schema_line());
         for (key, value) in &self.meta {
             let _ = writeln!(out, "# {key}: {value}");
         }
@@ -97,6 +104,15 @@ impl ReferenceTable {
         for (number, line) in text.lines().enumerate() {
             let line = line.trim_end_matches('\r');
             if line.is_empty() {
+                continue;
+            }
+            if line.starts_with(SCHEMA_LINE_PREFIX) {
+                if line != schema_line() {
+                    return Err(format!(
+                        "unexpected schema line {line:?}; this harness reads {:?}",
+                        schema_line()
+                    ));
+                }
                 continue;
             }
             if let Some(rest) = line.strip_prefix("# ") {
@@ -210,8 +226,27 @@ mod tests {
     fn round_trips_exactly() {
         let table = sample();
         let text = table.to_text();
-        assert!(text.starts_with("# capsaicin device oracle reference table (schema 1)\n# key: abc\n#v_gs,v_ds,v_bs,i_d,i_g,i_s,i_b,"));
+        assert!(text.starts_with(&format!(
+            "# capsaicin device oracle reference table (schema {SCHEMA_VERSION})\n# key: abc\n#v_gs,v_ds,v_bs,i_d,i_g,i_s,i_b,"
+        )));
         assert_eq!(ReferenceTable::parse(&text).unwrap(), table);
+    }
+
+    #[test]
+    fn rejects_a_table_from_another_schema() {
+        let text = sample().to_text();
+        let foreign = text.replacen(
+            &format!("(schema {SCHEMA_VERSION})"),
+            &format!("(schema {})", SCHEMA_VERSION + 1),
+            1,
+        );
+        let error = ReferenceTable::parse(&foreign).unwrap_err();
+        assert!(
+            error.contains(&format!("(schema {})", SCHEMA_VERSION + 1)),
+            "{error}"
+        );
+        let without_the_line = text.lines().skip(1).collect::<Vec<_>>().join("\n");
+        assert_eq!(ReferenceTable::parse(&without_the_line).unwrap(), sample());
     }
 
     #[test]

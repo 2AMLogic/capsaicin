@@ -123,3 +123,19 @@ fn a_solve_from_the_initial_guess_allocates_nothing() {
         "the diode was not limited"
     );
 }
+
+#[test]
+fn a_source_stepping_solve_allocates_nothing() {
+    let (assembly, diode, fet, diodes, fets) = circuit();
+    let mut op = OperatingPoint::new(&assembly, &Options::default());
+    op.block(&diode, &diodes).unwrap();
+    op.block(&fet, &fets).unwrap();
+    diode.evaluated.borrow_mut().reserve(65536);
+    fet.evaluated.borrow_mut().reserve(65536);
+
+    // Every step of the ramp scales the independent sources before it
+    // stamps them.
+    let (result, count) = counted(|| op.source_stepping());
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(count, 0, "the solve allocated {count} times");
+}
