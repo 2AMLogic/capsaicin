@@ -69,13 +69,19 @@
 //! `nfet_05v0_nvt` and the ESD FETs `esd_nfet_01v8`, `esd_nfet_05v0_nvt`,
 //! `esd_nfet_g5v0d10v5` and `esd_pfet_g5v0d10v5` are held the same way at
 //! the centre of every bin of the card; at −40 °C the ESD 5 V n-channel
-//! device takes its forward body bias at 0.35 V. At −40 °C a forward body
-//! bias of 0.5 V is refused on the cards whose body junction then conducts,
-//! and those decks take 0.35 V. The 16 V n-channel deck stops at 14 V at
-//! the `ff` and `sf` corners and at −40 °C, where the corner or the
-//! temperature lifts the intrinsic body further, and takes 16 V elsewhere
-//! (`docs/bsim4.md`). The two `*_squares` decks repeat the `nfet_03v3` and
-//! `nfet_01v8` instances with diffusion squares on the wrapper.
+//! device takes its forward body bias at 0.35 V. The standard wrappers
+//! `pfet_01v8_mvt`, the core of the `rf_pfet_01v8_mvt` cells, and
+//! `special_nfet_pass_lvt` are held the same way, at the centre of every
+//! bin of the card; at −40 °C the pass gate takes its forward body bias at
+//! 0.35 V. Their `_bias` decks repeat a grid of 40 biases on the first bin,
+//! between the linear and the saturated point, at the same seven corners
+//! and temperatures. At −40 °C a forward body bias of 0.5 V is refused on the
+//! cards whose body junction then conducts, and those decks take 0.35 V. The 16 V
+//! n-channel deck stops at 14 V at the `ff` and `sf` corners and at −40 °C,
+//! where the corner or the temperature lifts the intrinsic body further,
+//! and takes 16 V elsewhere (`docs/bsim4.md`). The two `*_squares` decks
+//! repeat the `nfet_03v3` and `nfet_01v8` instances with diffusion squares
+//! on the wrapper.
 //!
 //! A current or a conductance at or below the floor of its class in
 //! `docs/models.md` (`1e-12` A, `1e-14` S) is not judged: below it the
@@ -734,6 +740,34 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_pfet_01v8_fs.sp",
         "pinned_sky130_pfet_01v8_tt_cold.sp",
         "pinned_sky130_pfet_01v8_tt_hot.sp",
+        "pinned_sky130_pfet_01v8_mvt.sp",
+        "pinned_sky130_pfet_01v8_mvt_ss.sp",
+        "pinned_sky130_pfet_01v8_mvt_ff.sp",
+        "pinned_sky130_pfet_01v8_mvt_sf.sp",
+        "pinned_sky130_pfet_01v8_mvt_fs.sp",
+        "pinned_sky130_pfet_01v8_mvt_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_mvt_tt_hot.sp",
+        "pinned_sky130_special_nfet_pass_lvt.sp",
+        "pinned_sky130_special_nfet_pass_lvt_ss.sp",
+        "pinned_sky130_special_nfet_pass_lvt_ff.sp",
+        "pinned_sky130_special_nfet_pass_lvt_sf.sp",
+        "pinned_sky130_special_nfet_pass_lvt_fs.sp",
+        "pinned_sky130_special_nfet_pass_lvt_tt_cold.sp",
+        "pinned_sky130_special_nfet_pass_lvt_tt_hot.sp",
+        "pinned_sky130_pfet_01v8_mvt_bias.sp",
+        "pinned_sky130_pfet_01v8_mvt_bias_ss.sp",
+        "pinned_sky130_pfet_01v8_mvt_bias_ff.sp",
+        "pinned_sky130_pfet_01v8_mvt_bias_sf.sp",
+        "pinned_sky130_pfet_01v8_mvt_bias_fs.sp",
+        "pinned_sky130_pfet_01v8_mvt_bias_tt_cold.sp",
+        "pinned_sky130_pfet_01v8_mvt_bias_tt_hot.sp",
+        "pinned_sky130_special_nfet_pass_lvt_bias.sp",
+        "pinned_sky130_special_nfet_pass_lvt_bias_ss.sp",
+        "pinned_sky130_special_nfet_pass_lvt_bias_ff.sp",
+        "pinned_sky130_special_nfet_pass_lvt_bias_sf.sp",
+        "pinned_sky130_special_nfet_pass_lvt_bias_fs.sp",
+        "pinned_sky130_special_nfet_pass_lvt_bias_tt_cold.sp",
+        "pinned_sky130_special_nfet_pass_lvt_bias_tt_hot.sp",
         "dits_output_conductance.sp",
         "dits_output_conductance_temperature.sp",
         "dits_output_conductance_cold.sp",
