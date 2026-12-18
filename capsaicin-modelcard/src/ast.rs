@@ -216,7 +216,16 @@ fn element(
 ) -> Result<Statement, Error> {
     let name: Box<str> = first.text.to_ascii_lowercase().into();
     let mut positionals: Vec<Box<str>> = rest.positionals().map(Into::into).collect();
-    let target = if positionals.len() > 1 {
+    let params = rest.pairs(&at);
+    // A resistor, a capacitor or an inductor may carry its value as its own
+    // letter's parameter (`r = ...`); then no word after its two nodes is
+    // a value or a model.
+    let kind = name.chars().next().unwrap_or('?');
+    let value_parameter = matches!(kind, 'r' | 'c' | 'l')
+        && params.iter().any(|p| p.name.parse::<char>() == Ok(kind));
+    let target = if value_parameter {
+        None
+    } else if positionals.len() > 1 {
         positionals.pop()
     } else {
         None
@@ -232,7 +241,7 @@ fn element(
         name,
         nodes,
         target,
-        params: rest.pairs(&at),
+        params,
         location: at(first.column),
     }))
 }

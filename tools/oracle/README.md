@@ -30,6 +30,13 @@ arguments already carry it, so no `.spiceinit` beside a deck or in a home
 directory changes a result; a deck that needs start-up settings carries them
 itself. `--path` gives tools that need the raw binary the verified one.
 
+`capsaicin-bench` and `capsaicin-profile corpus` take a script for this
+wrapper when its `--version` names a release and the binary providing it, and
+refuse it when that binary's banner reports another release. Both read the
+answer in one place, `capsaicin_profile::oracle::identify`. The single-deck
+form of `capsaicin-profile` probes the path it is given directly and does not
+check a wrapper's release.
+
 ## The pin
 
 [`ngspice.lock`](ngspice.lock) is the one file a change of ngspice touches.

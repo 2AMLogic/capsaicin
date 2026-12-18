@@ -166,12 +166,99 @@ mod tests {
     /// extensions ngspice's `.param` does not define, and are the same
     /// functions in both crates.
     #[test]
-    fn overflow_is_infinity_and_repeated_minus_before_a_group_is_refused() {
+    fn overflow_is_infinity_and_repeated_minus_before_a_group_needs_a_number_after_it() {
         assert_eq!(eval("1/1e400"), 0.0);
         assert_eq!(parse_number("1e400"), Some(f64::INFINITY));
         assert_eq!(eval("2^--1"), 0.5);
         assert!(Expr::parse("2^--(2)").is_err());
-        assert!(Expr::parse("2^--(2)+1").is_err());
+        // A `-` after an operator negates the next number, here the `1`.
+        assert_eq!(eval("2^--(2)+1"), 3.0);
+    }
+
+    /// What ngspice-47 printed for the power probes of
+    /// `capsaicin-netlist/tests/probes/expressions.sp` (series `n` and
+    /// `m`), at that probe's tolerance. After an operator `-` negates the
+    /// next number, not the operand after it, and `^` raises the magnitude
+    /// of its base.
+    #[test]
+    fn power_expressions_match_ngspice() {
+        let close = |got: f64, expected: f64| {
+            (got - expected).abs() <= 1e-12 * got.abs().max(expected.abs()).max(1.0)
+        };
+        for (id, text, oracle) in [
+            ("n01", "2^-3+1", "1.125000000000000e+00"),
+            ("n02", "2^-(3)+1", "7.000000000000001e+00"),
+            ("n03", "2^(-(3))+1", "1.125000000000000e+00"),
+            ("n04", "2**-(3)+1", "7.000000000000001e+00"),
+            ("n05", "2^-(3)-1", "9.000000000000000e+00"),
+            ("n06", "2^-(3)*2", "-1.60000000000000e+01"),
+            ("n07", "2^-(3)^2", "1.562500000000000e-02"),
+            ("n08", "2^-3^2", "1.562500000000000e-02"),
+            ("n09", "1+-(3)+1", "3.000000000000000e+00"),
+            ("n10", "0 ? 2^-(3) : 3", "-3.00000000000000e+00"),
+            ("n11", "2^-abs(-3)+1", "7.000000000000001e+00"),
+            ("m01", "(-4)^0.5", "2.000000000000000e+00"),
+            ("m02", "(-4)**0.5", "2.000000000000000e+00"),
+            ("m03", "(-4)^3", "6.400000000000000e+01"),
+            ("m04", "(-4)^-1", "2.500000000000000e-01"),
+            ("m05", "-4^0.5", "-2.00000000000000e+00"),
+            ("m06", "(2-6)^0.5", "2.000000000000000e+00"),
+        ] {
+            let expected: f64 = oracle.parse().unwrap();
+            let got = eval(text);
+            assert!(
+                close(got, expected),
+                "{id}: {text} = {got:e} here, {expected:e} in ngspice"
+            );
+        }
+        for (text, value) in [
+            ("2^-(3)^2^-(1)+1", -0.984375),
+            ("2^--3", 0.125),
+            ("2^-(3)?1:2", -1.0),
+            ("2*-(3)+1", 5.0),
+            ("2^-(3)+1*2", 6.0),
+            ("min(2^-(3)+1, 5)", 5.0),
+            ("2^(-3)+1", 1.125),
+            ("-(3)+1", -2.0),
+            ("(-4)^1.5", 8.0),
+            ("(0-4)^3", 64.0),
+        ] {
+            assert_eq!(eval(text), value, "{text}");
+        }
+        let scope = BTreeMap::from([("a".to_owned(), 3.0), ("m".to_owned(), -4.0)]);
+        let value = Expr::parse("2^-a*2").unwrap().eval(&scope).unwrap();
+        assert_eq!(value.number, -16.0);
+        let value = Expr::parse("m^0.5").unwrap().eval(&scope).unwrap();
+        assert_eq!(value.number, 2.0);
+        assert_eq!(eval("(-3)^0.37"), eval("3^0.37"));
+        assert!(eval("pow(-4, 0.5)").is_nan());
+    }
+
+    /// No number left for a `-` that follows an operator: ngspice stops on
+    /// each of these with `wrongly determined negation`.
+    #[test]
+    fn a_minus_after_an_operator_needs_a_number_after_it() {
+        for text in [
+            "2^-(3)",
+            "1+2^-(3)",
+            "2^-(3+1)",
+            "1+-(3)",
+            "2*-a",
+            "2^-(3)+(1)",
+            "(2^-(3))",
+            "abs(2^-(3))",
+            "min(2^-(3), 1)",
+            "1 ? 2 : 2^-(3)",
+        ] {
+            let err = Expr::parse(text).unwrap_err();
+            assert!(
+                err.message().starts_with(&format!(
+                    "cannot parse `{text}`: expected a number for '-' to negate"
+                )),
+                "{text}: {}",
+                err.message()
+            );
+        }
     }
 
     #[test]

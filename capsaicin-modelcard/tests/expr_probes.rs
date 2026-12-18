@@ -108,7 +108,7 @@ fn the_netlist_probe_decks_evaluate_to_the_oracle_values_through_this_crate() {
         }
     }
     assert!(decks >= 4, "only {decks} expression probe decks");
-    assert!(compared >= 135, "only {compared} values compared");
+    assert!(compared >= 159, "only {compared} values compared");
 }
 
 /// The extensions ngspice refuses: its refusal is on record, and both

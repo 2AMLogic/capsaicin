@@ -14,6 +14,9 @@ dependencies = [
 [[package]]
 name = "capsaicin"
 version = "0.0.0"
+dependencies = [
+ "capsaicin-modelcard",
+]
 
 [[package]]
 name = "capsaicin-bench"

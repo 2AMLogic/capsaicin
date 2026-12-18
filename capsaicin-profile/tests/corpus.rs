@@ -386,6 +386,34 @@ fn a_launcher_script_is_measured_as_an_ordinary_oracle() {
 }
 
 #[test]
+fn a_wrapper_whose_binary_reports_another_release_is_refused() {
+    let corpus = fake_corpus("other-release", &[("alpha", "FAKE_PRINT")]);
+    // The fixture claims to provide fake-ngspice.sh as ngspice 46; the
+    // binary's banner says ngspice-47.
+    let output = corpus.root.join("out");
+    let run = Command::new(bin())
+        .args(["corpus", "--manifest"])
+        .arg(&corpus.manifest)
+        .arg("--home")
+        .arg(corpus.root.join("home"))
+        .arg("--ngspice")
+        .arg(fixture("other-release-wrapper.sh"))
+        .arg("--output")
+        .arg(&output)
+        .current_dir(&corpus.root)
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("says ngspice 46, but its binary reports ngspice-47"),
+        "{stderr}"
+    );
+    assert!(!output.exists());
+    let _ = fs::remove_dir_all(&corpus.root);
+}
+
+#[test]
 fn a_selector_that_names_nothing_is_a_usage_error() {
     let corpus = fake_corpus("selector", &[("alpha", "FAKE_PRINT")]);
     let output = corpus.root.join("out");

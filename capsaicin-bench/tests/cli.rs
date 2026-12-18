@@ -26,6 +26,7 @@ fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
     command
         .args(args)
         .env_remove("NGSPICE")
+        .env_remove("CAPSAICIN_NGSPICE")
         .env("CAPSAICIN_BENCH_TEST", "1");
     for (key, value) in env {
         command.env(key, value);
@@ -141,6 +142,39 @@ fn a_run_reports_both_arrangements_with_their_conditions() {
     assert_eq!(arrangements[1]["per_variant_s"], serde_json::Value::Null);
     assert_eq!(report["agreement"]["variants_compared"], 6);
     assert_eq!(report["agreement"]["agree"], true);
+}
+
+#[test]
+fn the_environment_names_the_oracle_by_capsaicin_ngspice_then_ngspice() {
+    let args = [
+        DECK,
+        &deck(),
+        JOB,
+        &job(),
+        "--arrangement",
+        "loop",
+        "--repeats",
+        "1",
+    ];
+    let fake = fake();
+    let scenarios: [(&str, Vec<(&str, &str)>); 3] = [
+        (
+            "first",
+            vec![
+                ("CAPSAICIN_NGSPICE", fake.as_str()),
+                ("NGSPICE", "/nonexistent/ngspice"),
+            ],
+        ),
+        ("second", vec![("NGSPICE", fake.as_str())]),
+        (
+            "set-to-nothing",
+            vec![("CAPSAICIN_NGSPICE", ""), ("NGSPICE", fake.as_str())],
+        ),
+    ];
+    for (tag, env) in scenarios {
+        let (_, report) = report(&args, &env, tag);
+        assert_eq!(report["versions"]["configure"], "--disable-openmp", "{tag}");
+    }
 }
 
 #[test]
