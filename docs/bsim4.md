@@ -391,9 +391,10 @@ the increment implements; each line is held to the oracle by
 | The pinned sky130 standard wrappers `pfet_01v8_mvt`, the core of the `rf_pfet_01v8_mvt` cells, and `special_nfet_pass_lvt` | — | yes at the five corners and at −40, 27 and 125 °C, at the centre of every bin of the card, with no engine change; the stress effect on `pfet_01v8_mvt`, and a pass-gate wrapper that keeps its stress distances from the MOSFET | `pinned_sky130_pfet_01v8_mvt.sp` holds the nine quantities of 16 instances at `1e-3` and `pinned_sky130_special_nfet_pass_lvt.sp` those of 12 instances, with the `docs/models.md` floors: nine biases on the first bin, every other bin in saturation, fingers, the stress distances and diffusion squares; their `_<corner>` copies and their `_tt_cold` and `_tt_hot` copies repeat them, the cold deck of the pass gate with `x7` at a forward body bias of 0.35 V, and their `_bias` decks repeat a grid of 40 biases on the first bin, between the linear and the saturated point, at the same corners and temperatures, within `1.0e-7` (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The centre of every bin of the seven binned standard sky130 devices, `nfet_01v8`, `pfet_01v8`, `nfet_01v8_lvt`, `pfet_01v8_lvt`, `pfet_01v8_hvt`, `nfet_g5v0d10v5` and `pfet_g5v0d10v5`, and of the two gf180mcu 3.3 V cards | — | yes at the five corners and at −40, 27 and 125 °C, one instance per bin at saturation bias, at a low drain bias and at a low gate bias, with no engine change | `pinned_sky130_<device>_bins.sp` holds the nine quantities of 48 to 198 instances at `1e-3`, with the `docs/models.md` floors, and its `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them; `pinned_gf180mcu_<device>_bins.sp` holds the sixteen bins of each 3.3 V card the same way, with its `_<corner>`, `_cold` and `_hot` copies (below). Their `_bins_low_drain` and `_bins_low_gate` decks repeat every instance at two other biases of the default grid of `docs/models.md`, each with a reverse body bias: 90,103 observables above the floors within `3.4e-6` (below). They need their PDK variable and are skipped without it |
 | The pinned sky130 RF n-channel FETs `rf_nfet_01v8_lvt`, their `b` cores | — | yes at the five corners and at −40, 27 and 125 °C: `rdsmod = 1` with `rsw = rdw`, `rgatemod = 3` and the cells' multipliers, at the fixed contacts, since the library writes no fixed-size cell of this device with diffusion squares; the cold deck takes its forward body bias at 0.35 V | `pinned_sky130_rf_nfet_01v8_lvt.sp` holds the nine quantities of 26 instances at `1e-3`, with the `docs/models.md` floors: the ten cores the entry point carries at their eighteen sizes with the biases cycling over them, then the first core at all seven biases and at `m = 1`. Its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
-| The resistors a wrapper puts in series with a MOSFET's terminals: the fifteen `aF` cells of `rf_nfet_01v8_lvt`, `rf_pfet_01v8` and `rf_pfet_01v8_mvt`, each a gate, a drain and a source resistor and three capacitors around a standard wrapper | — | yes, with no engine change: the model-card reader reports the resistors from each port of the cell to the MOSFET, and the comparison solves the MOSFET's biases behind them, in forward and in reverse operation | `pinned_sky130_rf_nfet_01v8_lvt_af.sp` (14 instances), `pinned_sky130_rf_pfet_01v8_af.sp` (12) and `pinned_sky130_rf_pfet_01v8_mvt.sp` (10) hold the nine quantities at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them: 2,161 observables above the floors within `3.2e-4`, none above `1.5e-6` below 125 °C (below). The cells bin on the width per finger, so the decks carry `* ngbehavior: hsa`. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
+| The resistors a wrapper puts in series with a MOSFET's terminals: the fifteen `aF` cells of `rf_nfet_01v8_lvt`, `rf_pfet_01v8` and `rf_pfet_01v8_mvt`, each a gate, a drain and a source resistor and three capacitors around a standard wrapper | — | yes, with no engine change: the model-card reader reports the resistors from each port of the cell to the MOSFET, and the comparison solves the MOSFET's biases behind them, in forward and in reverse operation | `pinned_sky130_rf_nfet_01v8_lvt_af.sp` (14 instances), `pinned_sky130_rf_pfet_01v8_af.sp` (12) and `pinned_sky130_rf_pfet_01v8_mvt.sp` (10) hold the nine quantities at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them: 2,161 observables above the floors within `3.2e-4`, none above `1.5e-6` below 125 °C (below). Their `_bias` decks, `pinned_sky130_rf_nfet_01v8_lvt_af_bias.sp`, `pinned_sky130_rf_pfet_01v8_af_bias.sp` and `pinned_sky130_rf_pfet_01v8_mvt_bias.sp`, take every cell at the seven biases and the first cell in reverse operation, at the same corners and temperatures: 6,480 observables above the floors, none above `1.5e-6` below 125 °C, and at 125 °C within `3.3e-4` at the forward body bias. The cells bin on the width per finger, so the decks carry `* ngbehavior: hsa`. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | A call that holds more than one MOSFET: the per-cell files of the `aF`, `aM` and `hcM04` cells of `rf_nfet_01v8_lvt` and `rf_pfet_01v8` that the entry point does not load, each two to eight calls of a standard wrapper back to back, one in each direction, with no resistor | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core: the model-card reader resolves every MOSFET of a call (`Library::resolve_each`) with each terminal followed to the port of the cell, and the comparison evaluates each at the biases of its own ports; the cold decks take their forward body bias at 0.35 V | `pinned_sky130_rf_nfet_01v8_lvt_back_to_back.sp` (26 cells, 118 MOSFETs) and `pinned_sky130_rf_pfet_01v8_back_to_back.sp` (31 cells, 136 MOSFETs) hold the nine quantities at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
-| The other pinned sky130 devices | — | not held: the `cM` cores and the `mcM04` cells of the two RF devices, whose dummies sit between substrate nodes or whose bulk is an internal node, the 20 V devices, whose wrappers put a behavioural drift resistor and parasitic diodes around the core, and one `aM` cell with no port but the gate. The four other special devices the entry point loads (`special_nfet_pass`, `special_nfet_latch`, `special_pfet_pass` and `special_nfet_pass_flash`) are BSIM3 cards, `level = 49` and `version = 3.2`, outside this model | — |
+| The `cM` cores of `rf_nfet_01v8_lvt`, the eighteen per-cell files of four or six calls of the standard wrapper, and the `mcM04W3p00L0p15` cell of `rf_pfet_01v8`: pairs back to back, with every terminal at a port, and, on the `cM` cores, two dummies with their gate at the substrate port, one from the source port to the substrate port and one the other way round | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core or the reader: a `cM02` cell is a pair and the two dummies, a `cM04` cell two pairs and the two dummies, and the `mcM04` cell two pairs; each dummy is the off state at the voltage between the source port and the substrate port, with a forward body bias where the substrate port is the higher; the cold decks take their forward body bias at 0.35 V | `pinned_sky130_rf_nfet_01v8_lvt_cm.sp` (18 cells and the first at all seven biases and in reverse operation: 26 instances, 122 MOSFETs) and `pinned_sky130_rf_pfet_01v8_mcm04.sp` (the cell at the seven biases and in reverse operation: 8 instances, 32 MOSFETs) hold the nine quantities at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
+| The other pinned sky130 devices | — | not held: `aM02W5p00L0p25` of `rf_nfet_01v8_lvt`, which declares no port but the gate and connects its pair between two internal nodes, and `mcM04W5p00L0p15` of `rf_pfet_01v8`, which connects the bulk of its wrappers to a node of its own; the 20 V devices, whose wrappers put a behavioural drift resistor and parasitic diodes around the core. The four other special devices the entry point loads (`special_nfet_pass`, `special_nfet_latch`, `special_pfet_pass` and `special_nfet_pass_flash`) are BSIM3 cards, `level = 49` and `version = 3.2`, outside this model | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card but the sky130 RF FETs (`rgatemod = 3`, no direct current: the intrinsic gate sits at the terminal); not needed | — |
@@ -2286,6 +2287,19 @@ and 0.54 µA (`rf_pfet_01v8`). At 27 °C the same instances carry 6.3 nA
 or less. The junction current also crosses the cell's resistors, which
 the comparison does not estimate.
 
+The `_bias` decks, `pinned_sky130_rf_nfet_01v8_lvt_af_bias.sp`,
+`pinned_sky130_rf_pfet_01v8_af_bias.sp` and
+`pinned_sky130_rf_pfet_01v8_mvt_bias.sp`, take every cell at the seven
+biases and the first cell in reverse operation with its gate port at
+3.3 V, at the same corners and temperatures, with the forward body bias
+of 0.5 V kept at −40 °C: 50, 36 and 22 instances. Their 6,480 observables
+above the floors pass within `4.0e-7`, `3.0e-7` and `1.5e-6` at the
+corners and within `1.7e-8`, `1.5e-8` and `9.7e-9` at −40 °C, and the
+reverse instances within `7.4e-9`, `4.2e-9` and `2.1e-8`. At 125 °C the
+forward body bias of 0.5 V leaves 40, 38 and 19 values above `1e-5`, each
+on one of the cells at that bias, within `1.4e-4`, `2.5e-4` and `3.2e-4`:
+the same junction current as above.
+
 The oracle stops on the narrow fingers above during its parameter check,
 after the geometry scaling, and the core refuses the same instances by the
 same parameter (`u0` at the temperature of evaluation, `pclm`), as
@@ -2340,9 +2354,10 @@ What the oracle settled, recorded here and held by the decks:
   `rf_pfet_01v8_mvt` are held by the decks above.
 - **What stays out.** `aM02W5p00L0p25` of `rf_nfet_01v8_lvt` declares
   `GATE` as its only port and connects its pair between two internal
-  nodes; the `mcM04` cells of `rf_pfet_01v8` tie the bulk to an internal
-  node; and the `cM` cores of `rf_nfet_01v8_lvt` put two dummies between
-  substrate nodes beside the pair.
+  nodes, and `mcM04W5p00L0p15` of `rf_pfet_01v8` connects the bulk of its
+  four wrappers to a node of its own, `w_n10_0#`, under a fourth port,
+  `Bulk`, that nothing meets. The `cM` cores and the other `mcM04` cell
+  are held below.
 
 The model-card reader gained `Library::resolve_each`, which returns every
 MOSFET below an instance in the order the subcircuits write them
@@ -2366,6 +2381,66 @@ and `6.5e-7` at 125 °C. At −40 °C the guard of the body junctions refuses
 the forward body bias of 0.5 V on the n-channel cells, so that cold deck
 takes 0.35 V, and the p-channel cold deck takes the same bias. The
 reverse instances agree within the same bounds.
+
+**The `cM` cores and the `mcM04` cell (ngspice-47, 2026-12-18).** Nineteen
+other per-cell files of the two RF devices put every terminal of every
+wrapper at a port. `rf_nfet_01v8_lvt` ships eighteen `cM` cores around
+`nfet_01v8_lvt`, `cM02` and `cM04` at `W1p65`, `W3p00` and `W5p00` and at
+`L0p15`, `L0p18` and `L0p25`: a `cM02` file holds four calls and a `cM04`
+file six, in an order that differs from file to file. Each is a pair back
+to back, one call written drain at the source port for the other at the
+drain port (two pairs in `cM04`), beside two dummies with their gate, and
+one more terminal, at the substrate port: `SOURCE SUBSTRATE SUBSTRATE
+SUBSTRATE` and `SUBSTRATE SUBSTRATE SOURCE SUBSTRATE`. The cores take the
+length of the cell and the dummies 0.15 µm, at the cell's width.
+`rf_pfet_01v8` ships the `mcM04W3p00L0p15` cell, four calls of `pfet_01v8`
+at 3.01 µm by 0.15 µm, two written drain at the drain port and two drain
+at the source port, with its ports written `DRAIN GATE SOURCE BULK`, in
+the order of a MOSFET's terminals where the device's other per-cell files
+write `BULK DRAIN GATE SOURCE`; its sister `mcM04W5p00L0p15` writes a
+fourth port `Bulk` that none of its calls meets.
+
+What the oracle settled, recorded here and held by the decks:
+
+- **The names and the values.** The MOSFETs are `m.x1.x0...` in the order
+  of the file. Two MOSFETs that share a role print the same nine
+  quantities: the two dummies of a core, whichever way round they are
+  written; the forward and the reverse call of a pair; and the two pairs
+  of a `cM04` core or of the `mcM04` cell. Of the 4,977 pairs of values of
+  the seven `cM` decks, 4,867 are equal to the last digit and the other
+  110 differ within `1.2e-14` relative, on the iteration of the body
+  network; of the 216 of the `mcM04` deck, 207 and 9, within `9.5e-15`.
+- **The dummies.** A dummy is the off state at the voltage between the
+  source port and the substrate port. Where the substrate port sits at
+  the source potential, the oracle prints `vdseff`, `isub`, `id`, `gm`
+  and `gmbs` as zero and `gds = 1.662575e-11 S` (the first core at `tt`
+  and 27 °C, `vth = 0.6116391 V`, `vgsteff = 8.50e-9 V`). At the reverse
+  body bias of −0.9 V it prints `vth = 0.5520334 V`, `vgsteff = 3.76e-8 V`,
+  `id = 3.01e-12 A`, `gm = 7.44e-11 S`, `gds = 5.51e-12 S` and `gmbs =
+  1.68e-11 S`. At the forward body bias of 0.5 V the terminal at the
+  source port is the operating source, 0.5 V below the gate and the
+  body: `vth = 0.4729042 V`, `vgsteff = 1.89e-2 V` and `id = 1.52e-6 A`,
+  the dummy in weak inversion. In the reverse operation of the cell, with
+  the source port at the supply and the substrate port at ground, the
+  dummy sits at 1.8 V and prints `vth = 0.4924276 V`, which the core of
+  the pair prints at the same drain bias within `1.2e-7`, `vgsteff =
+  1.66e-7 V` and `id = 1.51e-11 A`.
+
+`pinned_sky130_rf_nfet_01v8_lvt_cm.sp` holds the eighteen cores at the
+cycling biases and the first at all seven and in reverse operation (26
+instances, 122 MOSFETs), and `pinned_sky130_rf_pfet_01v8_mcm04.sp` the
+cell at the seven biases and in reverse operation (8 instances, 32
+MOSFETs), each with its `_<corner>` copies and its `_tt_cold` and `_tt_hot`
+copies; the reader and the comparison are those of the back-to-back cells
+and the DC core is unchanged. The nine quantities pass at `1e-3`, with
+the `docs/models.md` floors. On the `cM` decks, 6,102 observables above
+the floors, none above `7.9e-5` (at −40 °C), `7.1e-5` at `sf`, `6.7e-5` at
+`ff`, `6.1e-5` at `fs` and `6.0e-5` at `tt` and `ss`, and `4.3e-5` at
+125 °C; the 36 values above `1e-5` of each deck are all a `gds` of the
+off state, between `1e-14 S` and `1e-9 S`. On the `mcM04` decks, 1,920
+observables above the floors, none above `3.4e-7`. At −40 °C the `cM` deck
+takes its forward body bias at 0.35 V, as the back-to-back decks do, and
+the dummy there prints `vth = 0.6021473 V` and `id = 1.95e-9 A`.
 
 ### The external source/drain resistance (ngspice-47, 2026-12-17)
 
