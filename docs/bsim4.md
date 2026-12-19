@@ -2178,9 +2178,14 @@ What the oracle printed, recorded here and held by the decks:
   and temperature**, where the first-bin decks of the family take 0.5 V.
   At 0.5 V the guard of the body junctions refuses bins of the 0.8944 µm
   length of `nfet_g5v0d10v5` at `ff` and `sf` and a bin of `pfet_01v8_lvt`
-  at `ff`, on its bound: the oracle's own intrinsic body on the first of
-  them (0.5422 µm by 0.8944 µm, `ff`, 27 °C) sits 78 µV below the applied
-  0.5 V, 2 µV below 0.4 V and 0.4 µV below 0.35 V. The gf180mcu cards set
+  at `ff`. A single-device probe of the 0.5422 µm by 0.8944 µm
+  `nfet_g5v0d10v5` at `ff` uses a grounded source, `Vds = 2.25 V` and
+  `Vgs = 4.5 V`. In ngspice-47 its intrinsic body node is
+  `m.x23.msky130_fd_pr__nfet_g5v0d10v5#body`.
+  At 27 °C this node sits 7.76 µV, 0.215 µV and 0.036 µV below the applied
+  body biases of 0.5 V, 0.4 V and 0.35 V, respectively. At −40 °C the
+  corresponding drops are 1,176.7 µV, 13.258 µV and 1.318 µV. At 0.5 V
+  the cold drop exceeds the guard's 100 µV bound. The gf180mcu cards set
   `rbodymod = 0`, so their decks take 0.5 V at every temperature.
 
 **The stress effect of the two wrappers.** The `pfet_01v8_mvt` card carries
