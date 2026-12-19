@@ -27,7 +27,9 @@
 //! `stress_effect_temperature.sp` hold the stress effect of chapter 13 to
 //! the oracle: the threshold shift and the saturation-velocity factor, with
 //! one and several fingers, on cards of either polarity and at two
-//! temperatures. The `threshold_pocket_dits` decks hold the drain-induced
+//! temperatures; the `stress_effect_tku0` decks hold the temperature
+//! coefficient of the stress effect at three temperatures, each card next
+//! to the control the law predicts. The `threshold_pocket_dits` decks hold the drain-induced
 //! threshold shift a pocket implant leaves (2.3.3), `dvtp0` and `dvtp1`, as
 //! the oracle forms it. `resistance_body.sp` and `resistance_body_temperature.sp`
 //! hold the body dependence of the source/drain resistance (`prwb`), the
@@ -1363,6 +1365,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "version_defaults.sp",
         "stress_effect.sp",
         "stress_effect_temperature.sp",
+        "stress_effect_tku0.sp",
+        "stress_effect_tku0_temperature.sp",
+        "stress_effect_tku0_cold.sp",
         "pinned_sky130_nfet_01v8.sp",
         "pinned_sky130_nfet_01v8_ss.sp",
         "pinned_sky130_nfet_01v8_ff.sp",
