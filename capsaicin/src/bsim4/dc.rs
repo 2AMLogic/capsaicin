@@ -397,6 +397,15 @@ impl Dc {
                 "non-positive channel-length modulation coefficient (pclm)",
             ));
         }
+        if p.drout < 0.0 {
+            // The oracle's parameter check is fatal on a `drout` that is
+            // negative after the geometry scaling, on a checked and an
+            // unchecked card alike, whether or not the card gives `dsub`
+            // or `drout`. Zero passes it and takes the floor the core holds.
+            return Err(Unsupported(
+                "a negative DIBL output-conductance coefficient (drout)",
+            ));
+        }
         if p.fprout < 0.0 {
             // The oracle stops on a negative value on a checked and an
             // unchecked card alike.
@@ -2497,6 +2506,62 @@ mod tests {
         // Given, dsub wins over drout.
         let both = card(&[("eta0", 0.08), ("drout", 0.9), ("dsub", 0.25)]);
         assert_eq!(a, vth(&both, 0.15e-6, 1.5, 0.0).unwrap());
+    }
+
+    /// The oracle's parameter check is fatal on a `drout` that is negative
+    /// after the geometry scaling, with `dsub` given or omitted and on a
+    /// checked or an unchecked card alike (`aborted/drout_scaled.sp`); the
+    /// two current entry points refuse it and the threshold, which it does
+    /// not enter, stays available. Zero passes the check and takes the
+    /// floor of `threshold_limits.sp`.
+    #[test]
+    fn a_drout_that_is_negative_after_the_geometry_scaling_is_refused() {
+        let short = Instance {
+            l: 0.15e-6,
+            ..Instance::default()
+        };
+        let long = Instance {
+            l: 10e-6,
+            ..Instance::default()
+        };
+        let threshold = card(&[]).vth(&short, 1.0, 1.5, 0.0).unwrap();
+        for terms in [
+            (&[("drout", 0.56), ("ldrout", -0.1)][..]),
+            (&[("drout", 0.56), ("ldrout", -0.1), ("dsub", 0.56)][..]),
+            (&[("drout", 0.56), ("wdrout", -6.0), ("dsub", 0.56)][..]),
+            (&[("ldrout", -0.1)][..]),
+            (&[("drout", -0.5), ("dsub", 0.56)][..]),
+        ] {
+            let dc = card(terms);
+            let errors = [
+                dc.drain_current(&short, 1.0, 1.5, 0.0),
+                dc.evaluate(&short, 1.0, 1.5, 0.0).map(|op| op.id),
+            ];
+            for error in errors {
+                assert_eq!(
+                    error,
+                    Err(Unsupported(
+                        "a negative DIBL output-conductance coefficient (drout)"
+                    )),
+                    "{terms:?}"
+                );
+            }
+            assert_eq!(dc.vth(&short, 1.0, 1.5, 0.0), Ok(threshold), "{terms:?}");
+        }
+        // Where the scaling leaves it positive, the card is that of the
+        // scaled value written on it.
+        let scaled = card(&[("drout", 0.56), ("ldrout", -0.1)]);
+        let written = card(&[("drout", 0.55)]);
+        assert_eq!(
+            scaled.drain_current(&long, 2.0, 1.5, 0.0),
+            written.drain_current(&long, 2.0, 1.5, 0.0)
+        );
+        // Zero passes the oracle's check and takes the floor of the length
+        // factor, which `threshold_limits.sp` holds to it.
+        let zero = card(&[("drout", 0.0), ("dsub", 0.56)]);
+        let op = zero.evaluate(&short, 2.0, 1.5, 0.0).unwrap();
+        assert!(op.id.is_finite() && op.vth.is_finite(), "{op:?}");
+        assert_eq!(zero.drain_current(&short, 2.0, 1.5, 0.0), Ok(op.id));
     }
 
     /// The geometry coefficients of `ngate` convert from m⁻³ above `1e23`,
