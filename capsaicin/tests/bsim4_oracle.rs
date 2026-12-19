@@ -29,7 +29,10 @@
 //! one and several fingers, on cards of either polarity and at two
 //! temperatures; the `stress_effect_tku0` decks hold the temperature
 //! coefficient of the stress effect at three temperatures, each card next
-//! to the control the law predicts. The `threshold_pocket_dits` decks hold the drain-induced
+//! to the control the law predicts; the `stress_effect_k2_eta0` decks hold
+//! the stress shifts of `k2` and `eta0` at three temperatures, each card
+//! next to the control with its `vth0`, `k2` and `eta0` moved by the law,
+//! at stress factors from -1 to 10. The `threshold_pocket_dits` decks hold the drain-induced
 //! threshold shift a pocket implant leaves (2.3.3), `dvtp0` and `dvtp1`, as
 //! the oracle forms it. `resistance_body.sp` and `resistance_body_temperature.sp`
 //! hold the body dependence of the source/drain resistance (`prwb`), the
@@ -1778,6 +1781,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "stress_effect_tku0.sp",
         "stress_effect_tku0_temperature.sp",
         "stress_effect_tku0_cold.sp",
+        "stress_effect_k2_eta0.sp",
+        "stress_effect_k2_eta0_temperature.sp",
+        "stress_effect_k2_eta0_cold.sp",
         "pinned_sky130_nfet_01v8.sp",
         "pinned_sky130_nfet_01v8_ss.sp",
         "pinned_sky130_nfet_01v8_ff.sp",
@@ -2597,6 +2603,53 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
             "{deck}"
         );
         assert_eq!(dc.vth(&inst, vds, vgs, vbs), Err(reason), "{deck}");
+    }
+}
+
+/// A non-default vbm affects the oracle's body limit even when stress
+/// moves k2 from negative or zero to positive.
+#[test]
+fn stress_shifts_with_unheld_body_limit_are_refused() {
+    let deck = "stress_k2_vbm.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 6);
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        let dc = Dc::new(params, polarity, inst.temp);
+        let threshold = dc.vth(&inst, vds, vgs, vbs);
+        let op = dc.evaluate(&inst, vds, vgs, vbs);
+        let id = dc.drain_current(&inst, vds, vgs, vbs);
+        match device.name.as_str() {
+            "m1" | "m3" => {
+                let want = if device.name == "m1" {
+                    1.732826525040563
+                } else {
+                    2.032756862274354
+                };
+                check(
+                    deck,
+                    &device.name,
+                    "vth",
+                    threshold.unwrap(),
+                    want,
+                    0.0,
+                    2e-4,
+                );
+                let op = op.unwrap();
+                check(deck, &device.name, "vth", op.vth, want, 0.0, 2e-4);
+                assert_eq!(id, Ok(op.id));
+            }
+            "m2" | "m4" | "m5" | "m6" => {
+                let reason = Unsupported("active stk2 or steta0 with vbm other than -3");
+                assert_eq!(threshold, Err(reason.clone()), "{}", device.name);
+                assert_eq!(op, Err(reason.clone()), "{}", device.name);
+                assert_eq!(id, Err(reason), "{}", device.name);
+            }
+            other => panic!("{deck}: unexpected device {other}"),
+        }
     }
 }
 
