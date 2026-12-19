@@ -121,13 +121,15 @@
 //! supply and the gate at it. Their `_bins_fingers` decks repeat the
 //! instances at saturation bias on two fingers (`nf = 2`; the width is the
 //! total of the fingers), with the stress distances of the first-bin decks
-//! on the sky130 cards, on all nine binned devices. On two fingers the
-//! oracle's parameter check stops the operating point on the bins where a
-//! parameter it checks is not positive after the geometry scaling, a
-//! negative `drout` included, so those decks leave out, at every corner and
-//! temperature alike, the bins the core refuses by the same parameter at
-//! any of the seven; `fingers_decks_hold_every_bin_the_core_evaluates`
-//! holds the decks to that rule (`docs/bsim4.md`).
+//! on the sky130 cards, on all nine binned devices.
+//! `fingers_decks_hold_every_bin_the_core_evaluates` checks which bins
+//! solve across all seven conditions. For each omitted bin,
+//! `fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter`
+//! compares both Rust refusals to single-instance ngspice measurements at
+//! the same condition. Two sky130 HVT bins have a documented disagreement
+//! between the core's `a2` refusal and ngspice's fatal `u0` check.
+//! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
+//! device (`docs/bsim4.md`).
 //! At −40 °C a forward body bias of 0.5 V is refused on the
 //! cards whose body junction then conducts, and those decks take 0.35 V. The 16 V
 //! n-channel deck stops at 14 V at the `ff` and `sf` corners and at −40 °C,
@@ -1002,142 +1004,209 @@ fn a_starved_device_converges_behind_its_resistors() {
         );
     }
 }
+/// The nine binned devices that have `_bins_fingers` decks, each with the
+/// suffix of its cold and hot deck: the sky130 cards take theirs at `tt`.
+const FINGER_DEVICES: [(&str, &str, &str); 9] = [
+    ("sky130_nfet_01v8", "_tt_cold", "_tt_hot"),
+    ("sky130_nfet_01v8_lvt", "_tt_cold", "_tt_hot"),
+    ("sky130_nfet_g5v0d10v5", "_tt_cold", "_tt_hot"),
+    ("sky130_pfet_01v8", "_tt_cold", "_tt_hot"),
+    ("sky130_pfet_01v8_hvt", "_tt_cold", "_tt_hot"),
+    ("sky130_pfet_01v8_lvt", "_tt_cold", "_tt_hot"),
+    ("sky130_pfet_g5v0d10v5", "_tt_cold", "_tt_hot"),
+    ("gf180mcu_nfet_03v3", "_cold", "_hot"),
+    ("gf180mcu_pfet_03v3", "_cold", "_hot"),
+];
+
+/// The file name of the deck `pinned_<pdk>_<device>_<family><suffix>.sp`.
+fn pinned_deck(device: &str, family: &str, suffix: &str) -> String {
+    format!("pinned_{device}_{family}{suffix}.sp")
+}
+
 #[test]
 fn pinned_bins_cover_the_required_bias_and_finger_decks() {
     let dir = decks_dir();
-    for device in [
-        "sky130_nfet_01v8",
-        "sky130_nfet_01v8_lvt",
-        "sky130_nfet_g5v0d10v5",
-        "sky130_pfet_01v8",
-        "sky130_pfet_01v8_hvt",
-        "sky130_pfet_01v8_lvt",
-        "sky130_pfet_g5v0d10v5",
-        "gf180mcu_nfet_03v3",
-        "gf180mcu_pfet_03v3",
-    ] {
-        let (cold, hot) = if device.starts_with("sky130_") {
-            ("_tt_cold", "_tt_hot")
-        } else {
-            ("_cold", "_hot")
-        };
+    for (device, cold, hot) in FINGER_DEVICES {
         for family in ["off", "subthreshold", "linear", "fingers"] {
             for suffix in ["", "_ff", "_ss", "_fs", "_sf", cold, hot] {
-                let name = format!("pinned_{device}_bins_{family}{suffix}.sp");
+                let name = pinned_deck(device, &format!("bins_{family}"), suffix);
                 assert!(dir.join(&name).is_file(), "missing required deck {name}");
             }
         }
     }
 }
 
+/// The `_bins` deck of one binned device at one of its seven corners and
+/// temperatures, with every instance taken again on two fingers at the
+/// saturation bias of the `_bins_fingers` deck beside it.
+struct OnFingers {
+    /// The suffix the two deck names share: empty for the deck without a
+    /// corner suffix.
+    suffix: &'static str,
+    bins_name: String,
+    fingers_name: String,
+    /// The size, `(w, l)`, of every instance of the `_bins` deck as its
+    /// line writes it, in the order of the deck.
+    bins: Vec<(f64, f64)>,
+    /// The size of every instance of the `_bins_fingers` deck.
+    held: Vec<(f64, f64)>,
+    /// For each instance of `bins`, in its order, the message `Dc::vth`
+    /// and `Dc::evaluate` refuse it by on two fingers: `None` where the
+    /// entry point evaluates it.
+    refusals: Vec<[Option<&'static str>; 2]>,
+}
+
+impl OnFingers {
+    /// The sizes of the instances both entry points evaluate.
+    fn evaluated(&self) -> Vec<(f64, f64)> {
+        self.bins
+            .iter()
+            .zip(&self.refusals)
+            .filter(|(_, [vth, evaluate])| vth.is_none() && evaluate.is_none())
+            .map(|(size, _)| *size)
+            .collect()
+    }
+
+    /// What the two entry points do with the instance of size `size` at
+    /// this corner and temperature, or `None` when the deck does not hold
+    /// that size.
+    fn refusals_at(&self, size: &(f64, f64)) -> Option<[Option<&'static str>; 2]> {
+        self.bins
+            .iter()
+            .position(|bin| bin == size)
+            .map(|index| self.refusals[index])
+    }
+}
+
+/// The message a result of the DC core refuses by, or `None` where it
+/// evaluates.
+fn refusal<T>(result: Result<T, Unsupported>) -> Option<&'static str> {
+    result.err().map(|Unsupported(message)| message)
+}
+
+/// The seven `_bins` decks of `device` on two fingers, the deck without a
+/// corner suffix first, or `None` when the PDK variable of the device is
+/// not set, which fails the run under `CAPSAICIN_BSIM4_REQUIRE_PDK`: every
+/// `_bins` deck reads a library.
+fn on_two_fingers(
+    dir: &Path,
+    (device, cold, hot): (&'static str, &'static str, &'static str),
+    loaded: &mut Libraries,
+) -> Option<Vec<OnFingers>> {
+    let mut decks = Vec::new();
+    for suffix in ["", "_ff", "_ss", "_fs", "_sf", cold, hot] {
+        let bins_name = pinned_deck(device, "bins", suffix);
+        let fingers_name = pinned_deck(device, "bins_fingers", suffix);
+        let bins = parse(&dir.join(&bins_name));
+        let fingers = parse(&dir.join(&fingers_name));
+        let library = match load_library(&bins, &bins_name, loaded) {
+            Some((_, library)) => library,
+            None => {
+                assert!(!require_pdk(), "{bins_name} requires its pinned PDK");
+                return None;
+            }
+        };
+        // The size of an instance, as its line writes it.
+        let size = |call: &[(String, f64)]| {
+            let value = |name: &str| {
+                call.iter()
+                    .find(|(n, _)| n == name)
+                    .map_or(0.0, |(_, v)| *v)
+            };
+            (value("w"), value("l"))
+        };
+        let held = fingers
+            .devices
+            .iter()
+            .map(|device| size(&device.call))
+            .collect();
+        // Two fingers: what the fingers deck writes on an instance
+        // beside its size.
+        let on_fingers: Vec<(String, f64)> = fingers.devices[0]
+            .call
+            .iter()
+            .filter(|(name, _)| name != "w" && name != "l")
+            .cloned()
+            .collect();
+        let [d, g, _, b] = &fingers.devices[0].nodes;
+        let (vds, vgs, vbs) = (fingers.nodes[d], fingers.nodes[g], fingers.nodes[b]);
+        let mut deck = OnFingers {
+            suffix,
+            bins_name: bins_name.clone(),
+            fingers_name,
+            bins: Vec::new(),
+            held,
+            refusals: Vec::new(),
+        };
+        for instance in &bins.devices {
+            let mut call = instance.call.clone();
+            call.extend(on_fingers.iter().cloned());
+            let two = Device {
+                name: instance.name.clone(),
+                model: instance.model.clone(),
+                nodes: instance.nodes.clone(),
+                instance: instance.instance.clone(),
+                call,
+                is_call: true,
+            };
+            let (params, polarity, inst) = single(resolve(&bins, Some(library), &bins_name, &two));
+            let dc = Dc::new(params.clone(), polarity, inst.temp);
+            deck.bins.push(size(&instance.call));
+            deck.refusals.push([
+                refusal(dc.vth(&inst, vds, vgs, vbs)),
+                refusal(dc.evaluate(&inst, vds, vgs, vbs)),
+            ]);
+        }
+        decks.push(deck);
+    }
+    // Both coverage tests use the first parent's sizes as their candidates.
+    // Check that every other parent holds the same sizes, in any order.
+    let first = &decks[0];
+    for deck in &decks[1..] {
+        let missing = evaluated_difference(&first.bins, &deck.bins);
+        let extra = evaluated_difference(&deck.bins, &first.bins);
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "{} and {} differ in bin sizes (w, l): missing {missing:?}, extra {extra:?}",
+            first.bins_name,
+            deck.bins_name
+        );
+    }
+    Some(decks)
+}
+
 /// Every `_bins_fingers` deck holds exactly the instances of its `_bins` deck
 /// that the core evaluates on two fingers at all seven corners and
 /// temperatures, so it leaves the others out at every corner and
-/// temperature alike. On two fingers the oracle's parameter check stops the
-/// operating point of a deck at a bin where a parameter it checks is not
-/// positive after the geometry scaling, a negative `drout` included, and the
-/// core refuses the same bins by the same parameter, so a deck of the bins
-/// the core evaluates everywhere is one the oracle solves (`docs/bsim4.md`).
+/// temperature alike. The next test compares the reasons for omission.
 #[test]
 fn fingers_decks_hold_every_bin_the_core_evaluates() {
     let dir = decks_dir();
     let mut loaded = Libraries::new();
     let mut mismatched = Vec::new();
-    'devices: for device in [
-        "sky130_nfet_01v8",
-        "sky130_nfet_01v8_lvt",
-        "sky130_nfet_g5v0d10v5",
-        "sky130_pfet_01v8",
-        "sky130_pfet_01v8_hvt",
-        "sky130_pfet_01v8_lvt",
-        "sky130_pfet_g5v0d10v5",
-        "gf180mcu_nfet_03v3",
-        "gf180mcu_pfet_03v3",
-    ] {
-        let (cold, hot) = if device.starts_with("sky130_") {
-            ("_tt_cold", "_tt_hot")
-        } else {
-            ("_cold", "_hot")
+    for device in FINGER_DEVICES {
+        let Some(decks) = on_two_fingers(&dir, device, &mut loaded) else {
+            continue;
         };
         // The bins the core evaluates on two fingers at every corner and
-        // temperature so far.
-        let mut everywhere: Option<Vec<(f64, f64)>> = None;
-        let mut decks = Vec::new();
-        for suffix in ["", "_ff", "_ss", "_fs", "_sf", cold, hot] {
-            let bins_name = format!("pinned_{device}_bins{suffix}.sp");
-            let fingers_name = format!("pinned_{device}_bins_fingers{suffix}.sp");
-            let bins = parse(&dir.join(&bins_name));
-            let fingers = parse(&dir.join(&fingers_name));
-            let library = match load_library(&bins, &bins_name, &mut loaded) {
-                Some((_, library)) => Some(library),
-                None if bins.library.is_some() => {
-                    assert!(!require_pdk(), "{bins_name} requires its pinned PDK");
-                    continue 'devices;
-                }
-                None => None,
-            };
-            // The size of an instance, as its line writes it.
-            let size = |call: &[(String, f64)]| {
-                let value = |name: &str| {
-                    call.iter()
-                        .find(|(n, _)| n == name)
-                        .map_or(0.0, |(_, v)| *v)
-                };
-                (value("w"), value("l"))
-            };
-            let held: Vec<(f64, f64)> = fingers
-                .devices
-                .iter()
-                .map(|device| size(&device.call))
-                .collect();
-            // Two fingers: what the fingers deck writes on an instance
-            // beside its size.
-            let on_fingers: Vec<(String, f64)> = fingers.devices[0]
-                .call
-                .iter()
-                .filter(|(name, _)| name != "w" && name != "l")
-                .cloned()
-                .collect();
-            let [d, g, _, b] = &fingers.devices[0].nodes;
-            let (vds, vgs, vbs) = (fingers.nodes[d], fingers.nodes[g], fingers.nodes[b]);
-            let mut evaluated = Vec::new();
-            for instance in &bins.devices {
-                let mut call = instance.call.clone();
-                call.extend(on_fingers.iter().cloned());
-                let two = Device {
-                    name: instance.name.clone(),
-                    model: instance.model.clone(),
-                    nodes: instance.nodes.clone(),
-                    instance: instance.instance.clone(),
-                    call,
-                    is_call: true,
-                };
-                let (params, polarity, inst) = single(resolve(&bins, library, &bins_name, &two));
-                let dc = Dc::new(params.clone(), polarity, inst.temp);
-                if dc.vth(&inst, vds, vgs, vbs).is_ok() && dc.evaluate(&inst, vds, vgs, vbs).is_ok()
-                {
-                    evaluated.push(size(&instance.call));
-                }
-            }
-            everywhere = Some(match everywhere {
-                None => evaluated,
-                Some(so_far) => so_far
-                    .into_iter()
-                    .filter(|size| evaluated.contains(size))
-                    .collect(),
-            });
-            decks.push((fingers_name, held));
+        // temperature: those of the first deck that each of the others
+        // evaluates too.
+        let mut everywhere = decks[0].evaluated();
+        for deck in &decks[1..] {
+            let evaluated = deck.evaluated();
+            everywhere.retain(|size| evaluated.contains(size));
         }
-        let everywhere = everywhere.unwrap();
-        for (fingers_name, held) in decks {
-            for (w, l) in evaluated_difference(&everywhere, &held) {
+        for deck in &decks {
+            for (w, l) in evaluated_difference(&everywhere, &deck.held) {
                 mismatched.push(format!(
-                    "{fingers_name}: w = {w}, l = {l} is evaluated on two fingers and left out"
+                    "{}: w = {w}, l = {l} is evaluated on two fingers and left out",
+                    deck.fingers_name
                 ));
             }
-            for (w, l) in evaluated_difference(&held, &everywhere) {
+            for (w, l) in evaluated_difference(&deck.held, &everywhere) {
                 mismatched.push(format!(
-                    "{fingers_name}: w = {w}, l = {l} is refused at a corner or temperature"
+                    "{}: w = {w}, l = {l} is refused at a corner or temperature",
+                    deck.fingers_name
                 ));
             }
         }
@@ -1146,6 +1215,347 @@ fn fingers_decks_hold_every_bin_the_core_evaluates() {
         mismatched.is_empty(),
         "the two-finger decks do not hold the bins the core evaluates everywhere:\n{}",
         mismatched.join("\n")
+    );
+}
+
+/// Named core refusals in the per-device tally, in the order of the table
+/// in `docs/bsim4.md`. The oracle outcome is measured independently.
+const CORE_PARAMETERS: [&str; 7] = [
+    "pclm",
+    "dsub",
+    "drout",
+    "u0",
+    "vsat",
+    "a2",
+    "a stress factor",
+];
+
+/// Read the whole core message: the one on `dsub` also mentions `drout`.
+fn core_parameter(message: &str) -> Option<&'static str> {
+    match message {
+        "non-positive channel-length modulation coefficient (pclm)" => Some("pclm"),
+        "dsub (or drout, when dsub is omitted) at or below 0" => Some("dsub"),
+        "a negative DIBL output-conductance coefficient (drout)" => Some("drout"),
+        "low-field mobility u0 at the temperature of evaluation outside the positive finite range" => {
+            Some("u0")
+        }
+        "saturation velocity vsat at the temperature of evaluation outside the positive finite range" => {
+            Some("vsat")
+        }
+        "a non-positive non-saturation coefficient (a2)" => Some("a2"),
+        "a non-positive stress factor" | "a non-positive or non-finite stress factor" => {
+            Some("a stress factor")
+        }
+        // The ambiguous stress/velocity refusal and the near-zero accuracy
+        // guard can occur on instances that ngspice solves.
+        _ => None,
+    }
+}
+
+#[test]
+fn fingers_refusal_classifier_excludes_stress_accuracy_and_ambiguous_guards() {
+    for message in [
+        "a non-positive stress factor or saturation velocity",
+        "a stress factor too close to zero to hold to the oracle",
+    ] {
+        assert_eq!(core_parameter(message), None, "{message}");
+    }
+}
+
+/// The [`CORE_PARAMETERS`] parameter each of the two refusals names;
+/// `None` where the entry point evaluates the instance or refuses it for
+/// another reason.
+fn checked(refusals: [Option<&str>; 2]) -> [Option<&'static str>; 2] {
+    refusals.map(|refusal| refusal.and_then(core_parameter))
+}
+
+/// A shared reason needs both entry points and a fatal diagnostic from
+/// the single-instance probe at this geometry and condition.
+fn shared_fatal<'a>(core: [Option<&'a str>; 2], oracle: &str) -> Option<&'a str> {
+    let [Some(vth), Some(evaluate)] = core else {
+        return None;
+    };
+    (vth == evaluate && oracle.split(',').any(|fatal| fatal == vth)).then_some(vth)
+}
+
+#[test]
+fn fingers_core_guards_can_refuse_a_solved_oracle_probe() {
+    let name = "stress_effect.sp";
+    let circuit = parse(&decks_dir().join(name));
+    let device = circuit.devices.iter().find(|d| d.name == "m9").unwrap();
+    let (lod, polarity, instance) = single(resolve(&circuit, None, name, device));
+    // ngspice-47 solves m9 (two fingers at Vds=1 V, Vgs=1.5 V) with
+    // either change to its lod card, as measured in docs/bsim4.md.
+    for (name, value, reason) in [
+        ("dsub", 0.0, "dsub"),
+        ("wkvth0", -1.1e-5, "a stress factor"),
+    ] {
+        let mut card = lod.clone();
+        assert!(card.set(name, value));
+        let dc = Dc::new(card, polarity, instance.temp);
+        let core = checked([
+            refusal(dc.vth(&instance, 1.0, 1.5, 0.0)),
+            refusal(dc.evaluate(&instance, 1.0, 1.5, 0.0)),
+        ]);
+        assert_eq!(core, [Some(reason); 2], "{name}");
+        assert_eq!(shared_fatal(core, "ok"), None, "{name}");
+    }
+}
+
+/// What the two DC entry points do with one instance, for a message.
+fn describe(refusals: [Option<&str>; 2]) -> String {
+    let entry = |name: &str, refusal: Option<&str>| match refusal {
+        None => format!("`Dc::{name}` evaluates it"),
+        Some(message) => format!("`Dc::{name}` refuses it as \"{message}\""),
+    };
+    format!(
+        "{} and {}",
+        entry("vth", refusals[0]),
+        entry("evaluate", refusals[1])
+    )
+}
+
+/// The decks of a sky130 device by their suffix: `tt` at 27 °C, the other
+/// four corners at 27 °C, and `tt` at −40 °C and 125 °C.
+const SKY130_DECKS: [&str; 7] = ["", "_ff", "_ss", "_fs", "_sf", "_tt_cold", "_tt_hot"];
+
+/// A bin `docs/bsim4.md` ("Two fingers") names with the parameter the
+/// oracle stops on and the core refuses by: `w`, `l`, the parameter and
+/// the suffixes of the decks that refuse it.
+type CitedBin = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+/// The bins the documentation names, per device.
+const CITED: [(&str, &[CitedBin]); 3] = [
+    (
+        "sky130_nfet_01v8",
+        &[
+            ("1.4549", "0.2121", "drout", &SKY130_DECKS),
+            ("0.4673", "0.7071", "drout", &["_ss", "_fs"]),
+            ("0.4673", "1.4142", "drout", &["_ss", "_fs"]),
+            ("3.873", "0.7071", "dsub", &["_ss"]),
+            ("0.6248", "0.1643", "u0", &["_fs"]),
+        ],
+    ),
+    (
+        "sky130_nfet_01v8_lvt",
+        &[("0.7332", "0.1643", "drout", &SKY130_DECKS)],
+    ),
+    (
+        "sky130_pfet_g5v0d10v5",
+        &[
+            ("0.866", "0.5477", "vsat", &["_ss"]),
+            ("0.866", "0.8944", "drout", &SKY130_DECKS),
+            ("0.866", "1.4142", "pclm", &[""]),
+        ],
+    ),
+];
+
+/// Single-instance ngspice results in the same condition order as
+/// `on_two_fingers`. Each cell holds `ok` or the fatal parameter names.
+struct FingerProbe<'a> {
+    size: (f64, f64),
+    conditions: [&'a str; 7],
+}
+
+fn finger_probes<'a>(measurements: &'a str, device: &str) -> Vec<FingerProbe<'a>> {
+    measurements
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            if fields.next() != Some(device) {
+                return None;
+            }
+            let w = spice_number(fields.next().expect("probe width"));
+            let l = spice_number(fields.next().expect("probe length"));
+            let conditions = fields
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("seven probe conditions");
+            Some(FingerProbe {
+                size: (w, l),
+                conditions,
+            })
+        })
+        .collect()
+}
+
+/// Measured ngspice outcomes for the three high-Vt bins where the core
+/// encounters `a2` (tt, ff, ss, fs, sf, cold, hot). Both core entry
+/// points name `a2` except where they reach the shared `vsat` check.
+const HVT_A2_CASES: &[(f64, f64, [&str; 7])] = &[
+    (0.3888, 0.1643, ["ok", "ok", "ok", "u0", "ok", "ok", "ok"]),
+    (0.4762, 0.2121, ["u0", "ok", "u0", "ok", "u0", "u0", "u0"]),
+    (
+        0.4762,
+        0.1643,
+        ["ok", "ok", "u0,vsat", "ok", "u0,vsat", "ok", "ok"],
+    ),
+];
+
+/// Each omitted bin needs a condition where both Rust entry points name a
+/// parameter in the oracle's fatal diagnostics, or the exact measured
+/// `a2`/`u0` disagreement. Solved operating points never justify omission.
+#[test]
+fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
+    let dir = decks_dir();
+    let report = std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some();
+    let mut loaded = Libraries::new();
+    let mut mismatched = Vec::new();
+    let mut tally = Vec::new();
+    let measurements = fs::read_to_string(dir.join("finger_omissions.tsv"))
+        .expect("single-instance oracle measurements");
+    for device in FINGER_DEVICES {
+        let Some(decks) = on_two_fingers(&dir, device, &mut loaded) else {
+            continue;
+        };
+        // The bins at least one fingers deck leaves out, in the order of
+        // the first `_bins` deck.
+        let left_out: Vec<(f64, f64)> = decks[0]
+            .bins
+            .iter()
+            .copied()
+            .filter(|size| decks.iter().any(|deck| !deck.held.contains(size)))
+            .collect();
+        let probes = finger_probes(&measurements, device.0);
+        if probes.len() != left_out.len() {
+            mismatched.push(format!(
+                "{}: {} omitted sizes, {} oracle measurements",
+                device.0,
+                left_out.len(),
+                probes.len()
+            ));
+        }
+        let a2_cases = if device.0 == "sky130_pfet_01v8_hvt" {
+            HVT_A2_CASES
+        } else {
+            &[]
+        };
+        for &(w, l, _) in a2_cases {
+            if !left_out.contains(&(w, l)) {
+                mismatched.push(format!(
+                    "{}: missing documented a2 case at w={w} l={l}",
+                    device.0
+                ));
+            }
+        }
+        let mut counts = [0; CORE_PARAMETERS.len()];
+        let mut single_parameter = 0;
+        for size in &left_out {
+            let Some(probe) = probes.iter().find(|probe| probe.size == *size) else {
+                mismatched.push(format!(
+                    "{}: w={} l={} has no single-instance oracle measurement",
+                    device.0, size.0, size.1
+                ));
+                continue;
+            };
+            let a2_case = a2_cases.iter().find(|&&(w, l, _)| *size == (w, l));
+            let mut parameters = HashSet::new();
+            let mut diagnostics = Vec::new();
+            let mut qualified = false;
+            for (condition, (deck, oracle)) in decks.iter().zip(probe.conditions).enumerate() {
+                let refusals = deck
+                    .refusals_at(size)
+                    .expect("size present in every parent");
+                let core = checked(refusals);
+                let context = format!(
+                    "{}: w={} l={}: {}, ngspice: {oracle}",
+                    deck.fingers_name,
+                    size.0,
+                    size.1,
+                    describe(refusals)
+                );
+                if let [Some(vth), Some(evaluate)] = core {
+                    parameters.extend([vth, evaluate]);
+                }
+                let agrees = shared_fatal(core, oracle).is_some();
+                qualified |= agrees;
+                if let Some((_, _, expected)) = a2_case {
+                    let fatal = expected[condition];
+                    let parameter = if fatal == "u0,vsat" { "vsat" } else { "a2" };
+                    if core != [Some(parameter); 2] || oracle != fatal {
+                        mismatched.push(format!("{context}; expected both core refusals to name {parameter} and ngspice to report {fatal}"));
+                    } else if fatal == "u0" {
+                        qualified = true;
+                    }
+                }
+                if report && !agrees && refusals.iter().any(Option::is_some) {
+                    eprintln!("{context}");
+                }
+                diagnostics.push(context);
+            }
+            if !qualified {
+                mismatched.push(format!(
+                    "{}: w={} l={} has no qualifying refusal at a measured oracle abort:\n{}",
+                    device.0,
+                    size.0,
+                    size.1,
+                    diagnostics.join("\n")
+                ));
+            }
+            if parameters.len() == 1 {
+                single_parameter += 1;
+            }
+            for (parameter, count) in CORE_PARAMETERS.iter().zip(&mut counts) {
+                *count += parameters.contains(parameter) as usize;
+            }
+        }
+        let by_parameter = CORE_PARAMETERS
+            .iter()
+            .zip(counts)
+            .map(|(parameter, count)| format!("{parameter} {count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let line = format!(
+            "{}: {} left out; core refusals: {by_parameter}; {single_parameter} by one parameter alone",
+            device.0, left_out.len()
+        );
+        if report {
+            eprintln!("{line}");
+        }
+        tally.push(line);
+        for (cited, bins) in CITED {
+            if cited != device.0 {
+                continue;
+            }
+            for (w, l, parameter, suffixes) in bins {
+                let size = (spice_number(w), spice_number(l));
+                for suffix in *suffixes {
+                    let (condition, deck) = decks
+                        .iter()
+                        .enumerate()
+                        .find(|(_, deck)| deck.suffix == *suffix)
+                        .expect("a suffix of the seven decks");
+                    let refusals = deck.refusals_at(&size).unwrap_or_else(|| {
+                        panic!("{} does not hold w = {w}, l = {l}", deck.bins_name)
+                    });
+                    let oracle = probes
+                        .iter()
+                        .find(|probe| probe.size == size)
+                        .map(|probe| probe.conditions[condition]);
+                    if oracle.and_then(|cell| shared_fatal(checked(refusals), cell))
+                        != Some(*parameter)
+                    {
+                        mismatched.push(format!(
+                            "{}: w = {w}, l = {l} expects a shared `{parameter}` refusal, ngspice: {oracle:?}, here {}",
+                            deck.fingers_name,
+                            describe(refusals)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        mismatched.is_empty(),
+        "the two-finger decks leave out bins the core does not refuse by a checked parameter:\n{}\nleft-out bins per device, by the parameter the core names (a bin counts under each):\n{}",
+        mismatched.join("\n"),
+        tally.join("\n")
     );
 }
 
