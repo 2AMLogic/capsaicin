@@ -28,13 +28,13 @@ pub(crate) fn read_statements(path: &Arc<Path>) -> Result<Vec<Statement>, Error>
     let mut current: Option<Statement> = None;
     for (index, raw) in text.split('\n').enumerate() {
         let line = index + 1;
-        let trimmed = raw.trim_end_matches('\r').trim();
+        let trimmed = raw.trim_ascii();
         if trimmed.is_empty() || trimmed.starts_with('*') {
             continue;
         }
         // Per physical line: a `;` comment ends one continuation line, and
         // the statement goes on with the next.
-        let trimmed = strip_inline_comment(trimmed).trim_end();
+        let trimmed = strip_inline_comment(trimmed);
         if trimmed.is_empty() {
             continue;
         }
@@ -42,7 +42,7 @@ pub(crate) fn read_statements(path: &Arc<Path>) -> Result<Vec<Statement>, Error>
             match current.as_mut() {
                 Some(statement) => {
                     statement.text.push(' ');
-                    statement.text.push_str(rest.trim());
+                    statement.text.push_str(rest.trim_ascii());
                 }
                 None => {
                     return Err(Error::new("continuation line without a statement")
@@ -76,7 +76,7 @@ fn strip_inline_comment(text: &str) -> &str {
             Some(_) => {}
             None => match c {
                 '"' | '\'' => quote = Some(c),
-                '$' | ';' => return text[..index].trim_end(),
+                '$' | ';' => return text[..index].trim_ascii_end(),
                 _ => {}
             },
         }

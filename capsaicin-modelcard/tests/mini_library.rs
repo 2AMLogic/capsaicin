@@ -1094,3 +1094,16 @@ fn error_is_a_std_error() {
     assert!(boxed.to_string().contains("missing.lib"), "{boxed}");
     assert!(boxed.source().is_none());
 }
+
+/// ngspice-47 prints `@m.x1.m1[w] = 7.000000e-06` for this library under
+/// `X1 0 0 0 0 stage`: `gain_µ` and `gain_u` are one parameter, the later
+/// assignment of 7u is the one in effect, and `picked` reads it.
+#[test]
+fn a_subcircuit_reference_reads_the_last_local_assignment_of_an_aliased_name() {
+    let lib = LibraryBuilder::new()
+        .include(fixture("devices/alias.lib"))
+        .load()
+        .unwrap();
+    let fet = resolve(&lib, &Instance::subckt("stage"));
+    assert_eq!(fet.w, 7e-6);
+}

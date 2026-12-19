@@ -53,6 +53,9 @@ version = "0.0.0"
 [[package]]
 name = "capsaicin-modelcard"
 version = "0.0.0"
+dependencies = [
+ "capsaicin-netlist",
+]
 
 [[package]]
 name = "capsaicin-netlist"

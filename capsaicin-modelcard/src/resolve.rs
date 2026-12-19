@@ -55,7 +55,9 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use capsaicin_netlist::expr::normalize_param_name;
 
 use crate::ast::{Element, Param, ParamValue};
 use crate::error::{Error, Location};
@@ -153,8 +155,8 @@ impl Instance {
 
     /// Sets `name` to `value`, replacing an earlier setting.
     pub fn with(mut self, name: &str, value: f64) -> Self {
-        let name = name.to_ascii_lowercase();
-        self.params.retain(|(n, _)| *n != name);
+        let name = normalize_param_name(name);
+        self.params.retain(|(n, _)| normalize_param_name(n) != name);
         self.params.push((name, value));
         self
     }
@@ -176,10 +178,10 @@ impl Instance {
     }
 
     pub fn get(&self, name: &str) -> Option<f64> {
-        let lower = name.to_ascii_lowercase();
+        let name = normalize_param_name(name);
         self.params
             .iter()
-            .find(|(n, _)| **n == lower)
+            .find(|(n, _)| normalize_param_name(n) == name)
             .map(|(_, v)| *v)
     }
 }
@@ -408,7 +410,7 @@ fn resolve_instances(
         .params
         .iter()
         .map(|(n, v)| Passed {
-            name: n.to_ascii_lowercase().into_boxed_str(),
+            name: normalize_param_name(n).into_boxed_str(),
             value: (*v, None),
             literal: true,
         })
@@ -584,7 +586,18 @@ impl<'a> Walk<'a> {
             }
         }
         let bindings = Bindings::new(lib);
-        for param in &scope.params {
+        // The last declaration of each name takes effect, and a reference
+        // waits for it: `.param picked={gain}` above a later
+        // `.param gain=7` reads 7, as ngspice-47 does. Arguments bind first.
+        let mut last: Vec<&Param> = Vec::new();
+        for param in scope.params.iter().rev() {
+            if !last.iter().any(|p| p.name == param.name) {
+                last.push(param);
+            }
+        }
+        last.reverse();
+        let mut pending: Vec<&Param> = Vec::new();
+        for param in last {
             let argument = passed
                 .iter()
                 .find(|p| p.name == param.name)
@@ -599,15 +612,46 @@ impl<'a> Walk<'a> {
             } else {
                 argument
             };
-            let value = match argument {
-                Some(value) => value,
-                None => bindings.eval_pair(&param.value, &param.location)?,
-            };
-            bindings
-                .bound
-                .borrow_mut()
-                .insert(param.name.clone(), value);
+            match argument {
+                Some(value) => {
+                    bindings
+                        .bound
+                        .borrow_mut()
+                        .insert(param.name.clone(), value);
+                }
+                None => pending.push(param),
+            }
         }
+        // A pending declaration shadows any earlier binding of its name for
+        // the others; declarations that wait on one are retried until none
+        // resolves.
+        *bindings.pending.borrow_mut() = pending.iter().map(|p| p.name.clone()).collect();
+        while !pending.is_empty() {
+            let remaining = pending.len();
+            let mut first_error = None;
+            let mut waiting = Vec::new();
+            for param in pending {
+                *bindings.current.borrow_mut() = Some(param.name.clone());
+                match bindings.eval_pair(&param.value, &param.location) {
+                    Ok(value) => {
+                        bindings
+                            .bound
+                            .borrow_mut()
+                            .insert(param.name.clone(), value);
+                        bindings.pending.borrow_mut().remove(&param.name);
+                    }
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                        waiting.push(param);
+                    }
+                }
+            }
+            pending = waiting;
+            if pending.len() == remaining {
+                return Err(first_error.expect("each pending declaration failed"));
+            }
+        }
+        *bindings.current.borrow_mut() = None;
         // The multiplier a call without `m` does not take is a parameter
         // `m` in the subcircuit it lands in.
         if let Some(m) = self.dropped.take() {
@@ -1018,6 +1062,12 @@ fn resistance(
 struct Bindings<'a> {
     lib: &'a Library,
     bound: RefCell<BTreeMap<Box<str>, Resolved>>,
+    /// Declarations not yet evaluated: other declarations cannot read their
+    /// names until they are.
+    pending: RefCell<BTreeSet<Box<str>>>,
+    /// The declaration being evaluated, which may still read an outer
+    /// binding of its own name.
+    current: RefCell<Option<Box<str>>>,
 }
 
 impl<'a> Bindings<'a> {
@@ -1025,7 +1075,15 @@ impl<'a> Bindings<'a> {
         Self {
             lib,
             bound: RefCell::new(BTreeMap::new()),
+            pending: RefCell::new(BTreeSet::new()),
+            current: RefCell::new(None),
         }
+    }
+
+    /// Whether `name` is a declaration still waiting for its value, as seen
+    /// from the one being evaluated.
+    fn waits_on(&self, name: &str) -> bool {
+        self.pending.borrow().contains(name) && self.current.borrow().as_deref() != Some(name)
     }
 
     fn eval(&self, value: &ParamValue, at: &Location) -> Result<Value, Error> {
@@ -1041,7 +1099,7 @@ impl<'a> Bindings<'a> {
             ParamValue::Num(n) => (*n, None),
             ParamValue::Expr(text) => Expr::parse(text)
                 .and_then(|e| e.eval_pair(self, NOMINAL_TEMPERATURE))
-                .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
+                .map_err(|e| Error::new(format!("{} (`{text}`)", e.message())).at(at.clone()))?,
         };
         if !out.0.is_finite() {
             return Err(Error::new(format!(
@@ -1061,6 +1119,9 @@ impl<'a> Bindings<'a> {
 impl ExprScope for Bindings<'_> {
     fn lookup(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
+        if self.waits_on(&lower) {
+            return None;
+        }
         if let Some((v, _)) = self.bound.borrow().get(lower.as_str()) {
             return Some(*v);
         }
@@ -1069,6 +1130,9 @@ impl ExprScope for Bindings<'_> {
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
+        if self.waits_on(&lower) {
+            return None;
+        }
         match self.bound.borrow().get(lower.as_str()) {
             Some((_, shifted)) => *shifted,
             None => self.lib.globals().shifted(&lower),

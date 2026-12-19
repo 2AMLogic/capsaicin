@@ -121,16 +121,23 @@ letter's parameter, `rd 1 d r = {306*m}`, and then has two nodes and no
 model)`, `.param`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`;
 other dot-statements are counted and skipped. Continuation lines, `*`
 comments and per-line `$` and `;` comments are handled. Values are
-numbers with engineering suffixes or expressions in braces or quotes,
-with the arithmetic, relational and logical operators, `?:`, and the
-usual functions; the expression of a series resistor may also read
-`temper` and `v(a, b)`, the voltage between two ports of the instance
-(`series`, above). Statistical functions take their nominal value and
+numbers with engineering suffixes or expressions in braces or quotes.
+They are parsed and evaluated by the workspace's one expression
+evaluator, `capsaicin-netlist`'s, which this crate depends on for it;
+its grammar, number scanner and function table are measured against
+ngspice in [`netlist-subset.md`](netlist-subset.md). This crate adds the
+constants `pi`, `e`, `temper`, `time` and `hertz` (0 outside an
+analysis), which ngspice's `.param` does not define, and `v(a, b)`, the
+voltage between two ports of the instance that the expression of a
+series resistor may read (`series`, above). Statistical
+functions take their nominal value and
 `ResolvedInstance::statistical` says whether the value depended on the
 draw, written where it is evaluated or reached through a parameter of
 the subcircuit or of a call on the way: gf180mcu's `fets_mm` draws
 `mis_vth` in the body of its wrapper and reads it on the MOSFET line.
-Definitions inside a `.subckt` belong to it and are looked up
+Definitions inside a `.subckt` belong to it; the last assignment to
+a name is the one in effect, wherever a reference to it is written, as in
+ngspice-47 (`tests/fixtures/mini/devices/alias.lib`), and they are looked up
 there first, then in the subcircuits it is written in, then in the
 library. Every error names its file, line and column.
 
@@ -236,6 +243,14 @@ oracle built, these tests print why and pass.
   `elsewhere.sp` records what the reader cannot see, a call
   with `m` in another instance of the deck. They need the oracle and no
   PDK; without the oracle they print why and pass.
+- **Expressions** (`tests/expr_probes.rs`, without the PDKs): the
+  expression probe decks of `capsaicin-netlist`, each read as a library
+  and every parameter compared with the value ngspice printed for the
+  deck: 182 values from eight decks, among them the inputs the two
+  evaluators disagreed on before they became one (`1a`, `1mil`, `1µ`).
+  `atan2` and `hypot` are the other two: ngspice's `.param` has no value
+  for them, so both crates' values are held to the mathematical one and
+  the oracle's refusal is on record.
 - **Series resistances** (`tests/mini_library.rs`,
   `series_resistances_of_the_wrappers_are_resolved`): the hand-written
   library in the `aF` shape, without the PDKs: a resistor on each
@@ -268,7 +283,7 @@ library in both PDKs' shapes, and runs without the PDKs.
 
 ## Time to read a library
 
-Measured on 2026-12-15 with `tests/timing.rs`, by the rules in
+Measured on 2026-12-16 with `tests/timing.rs`, by the rules in
 [`docs/benchmarks.md`](benchmarks.md):
 
 - **What is read**: the `tt` section of sky130's `sky130.lib.spice`
@@ -276,9 +291,9 @@ Measured on 2026-12-15 with `tests/timing.rs`, by the rules in
   and the `typical` section of gf180mcu's `sm141064.spice` after
   `design.spice` (2 files, 1,795 statements, 40 cards, 15 subcircuits),
   at the pins above. A card carries 139 to 356 parameters.
-- **Hardware**: one core of an Intel Xeon Platinum 8488C (8 cores, 16
-  threads, 61 GB), shared with other work at a load average of 2.3;
-  clocks as the host sets them.
+- **Hardware**: one core of an Intel Xeon Platinum 8488C (16 threads,
+  61 GB), shared with other work at a load average of 5.2; clocks as the
+  host sets them.
 - **Threads**: 1. Nothing in the crate spawns work.
 - **Versions**: the pinned ngspice 47 above, which the reader is checked
   against; rustc 1.100.0; capsaicin 0.0.0 at the commit this document
@@ -297,8 +312,14 @@ Measured on 2026-12-15 with `tests/timing.rs`, by the rules in
 
 | PDK corner | files | statements | cards | load | resolve, one bin |
 |---|---|---|---|---|---|
-| sky130 tt | 170 | 3,511 | 1,019 | 147.3 ms (144.8 to 155.2) | 81 µs (81 to 82) |
-| gf180mcu typical | 2 | 1,795 | 40 | 16.5 ms (16.5 to 16.7) | 54 µs (54 to 55) |
+| sky130 tt | 170 | 3,511 | 1,019 | 151.0 ms (149.6 to 152.9) | 91 µs (88 to 92) |
+| gf180mcu typical | 2 | 1,795 | 40 | 16.3 ms (16.0 to 16.4) | 57 µs (56 to 57) |
+
+A resolution was 81 µs (sky130) and 54 µs (gf180mcu) in the measurement
+of 2026-12-15, before the library's expressions moved from this crate's
+own evaluator to the shared one. That evaluator holds every identifier of
+an expression to be defined, in the untaken branch of a `?:` too, as
+ngspice does, and looks each one up.
 
 There is no reference time beside them. ngspice does more than read a
 library when it loads one, and a time that covers different work is not

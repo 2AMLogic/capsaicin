@@ -4,13 +4,12 @@
 //! is a number and every subcircuit instance is replaced by its body, the
 //! way ngspice does it before assembly:
 //!
-//! * top-level `.param` cards are evaluated first, in order, and a
-//!   parameter may refer to one defined later on another card;
+//! * top-level `.param` cards are evaluated first, using the last
+//!   assignment to each name. A parameter may refer to one defined later;
 //! * an `X` instance's `name=value` arguments are evaluated in the caller's
 //!   scope and bound to the subcircuit's parameters; defaults not overridden
 //!   are evaluated in the new scope, in any order that works;
-//! * `.param` cards inside the body are then evaluated in that scope, in
-//!   order;
+//! * `.param` cards inside the body are then evaluated in that scope;
 //! * node `0` and the nodes of `.global` keep their names; every other node
 //!   of an instance is prefixed with the instance path, `x1.n`, `x1.x2.n`;
 //! * element names get the same prefix, so `x1.r1` is unique.
@@ -286,6 +285,23 @@ impl ParamScope for Scope<'_> {
     }
 }
 
+struct AssignmentScope<'a> {
+    scope: Scope<'a>,
+    unresolved: &'a HashSet<&'a str>,
+    current: &'a str,
+}
+
+impl ParamScope for AssignmentScope<'_> {
+    fn lookup(&self, name: &str) -> Option<f64> {
+        // Other assignments wait for this scope's value. A direct
+        // self-reference can still use a binding from outside this pass.
+        if name != self.current && self.unresolved.contains(name) {
+            return None;
+        }
+        self.scope.lookup(name)
+    }
+}
+
 struct Expander<'a> {
     deck: &'a Deck,
     /// Every subcircuit definition by qualified name: `s`, `s.inner`.
@@ -332,9 +348,10 @@ impl<'a> Expander<'a> {
             .transpose()
     }
 
-    /// Evaluates `assignments` in order on top of `base`. An assignment whose
-    /// parameters are not yet known is deferred and retried until no
-    /// assignment succeeds; what is left is reported as an error.
+    /// Evaluates the last assignment to each name, in order, on top of
+    /// `base`. A pending assignment shadows any earlier binding of its name
+    /// for other assignments in this pass. Assignments with unresolved
+    /// dependencies are retried until no assignment succeeds.
     fn resolve_assignments(
         &self,
         assignments: &[(String, Expr)],
@@ -342,53 +359,40 @@ impl<'a> Expander<'a> {
         globals: &HashMap<String, f64>,
     ) -> Result<HashMap<String, f64>> {
         let mut values = base.clone();
-        let mut pending: Vec<&(String, Expr)> = Vec::new();
-        for assignment in assignments {
-            let scope = Scope {
-                locals: &values,
-                globals,
-            };
-            match self.eval(&assignment.1, &scope) {
-                Ok(v) => {
-                    values.insert(assignment.0.clone(), v);
-                }
-                Err(_) => pending.push(assignment),
-            }
-        }
-        loop {
-            let mut still_pending = Vec::new();
-            let mut progress = false;
-            for assignment in pending {
-                let scope = Scope {
-                    locals: &values,
-                    globals,
+        let mut unresolved = HashSet::new();
+        let mut pending: Vec<_> = assignments
+            .iter()
+            .rev()
+            .filter(|(name, _)| unresolved.insert(name.as_str()))
+            .collect();
+        pending.reverse();
+        while !pending.is_empty() {
+            let remaining = pending.len();
+            let mut first_error = None;
+            pending.retain(|(name, expr)| {
+                let scope = AssignmentScope {
+                    scope: Scope {
+                        locals: &values,
+                        globals,
+                    },
+                    unresolved: &unresolved,
+                    current: name,
                 };
-                match self.eval(&assignment.1, &scope) {
-                    Ok(v) => {
-                        values.insert(assignment.0.clone(), v);
-                        progress = true;
+                match self.eval(expr, &scope) {
+                    Ok(value) => {
+                        values.insert(name.clone(), value);
+                        unresolved.remove(name.as_str());
+                        false
                     }
-                    Err(_) => still_pending.push(assignment),
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                        true
+                    }
                 }
+            });
+            if pending.len() == remaining {
+                return Err(first_error.expect("each pending assignment failed"));
             }
-            pending = still_pending;
-            if pending.is_empty() || !progress {
-                break;
-            }
-        }
-        if let Some(assignment) = pending.first() {
-            let scope = Scope {
-                locals: &values,
-                globals,
-            };
-            return match self.eval(&assignment.1, &scope) {
-                Err(e) => Err(e),
-                Ok(_) => Err(self.error(
-                    ErrorKind::UndefinedParameter,
-                    assignment.1.span,
-                    format!("parameter '{}' could not be evaluated", assignment.0),
-                )),
-            };
         }
         Ok(values)
     }

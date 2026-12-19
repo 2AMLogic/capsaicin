@@ -63,8 +63,8 @@ fn errors_report_file_line_and_column() {
             "<string>:2:9: error[unknown_function]: 'nosuch' is not a parameter and not a known function",
         ),
         (
-            "t\nR1 1 0 {1e400}\n",
-            "<string>:2:9: error[number_out_of_range]: number too large for a double",
+            "t\nR1 1 0 {2^--(2)}\n",
+            "<string>:2:16: error[unexpected_token]: expected a number for '-' to negate, found end of expression",
         ),
         (
             "t\nR1 1 0 {1\n",
@@ -691,7 +691,7 @@ fn nothing_is_skipped_silently() {
 }
 
 #[test]
-fn expansion_errors_name_the_offending_element() {
+fn expansion_errors_name_the_offending_statement() {
     let cases: &[(&str, &str)] = &[
         (
             "t\nX1 a b s\n",
@@ -706,8 +706,8 @@ fn expansion_errors_name_the_offending_element() {
             "<string>:2:9: error[undefined_parameter]: undefined parameter 'r'",
         ),
         (
-            "t\n.param r=1k\n.param r={r*2}\nR1 1 0 {nosuch}\n",
-            "<string>:4:9: error[undefined_parameter]: undefined parameter 'nosuch'",
+            "t\n.param r=1k\n.param r={r*2}\nR1 1 0 {r}\n",
+            "<string>:3:11: error[undefined_parameter]: undefined parameter 'r'",
         ),
         (
             "t\nR1 1 0 1k\nR1 2 0 1k\n",
