@@ -2160,8 +2160,9 @@ floors: of the 147,009 observables above the floors none is above
 `2.1e-5`. Per family, the 46,490 at the forward body bias are within
 `2.6e-6`, the 50,064 in reverse operation within `2.1e-5` and the 50,455
 at mid overdrive within `5.5e-7`; the fifteen above `1e-5` are all an
-`isub` of the gf180mcu `nfet_03v3` card in reverse operation, between
-`1e-12 A` and `6e-11 A`, at the floor. Per device, the largest errors are
+`isub` of the gf180mcu `nfet_03v3` card in reverse operation, with oracle
+values from `1.0215e-12 A` to `1.1497e-9 A` (the current floor is
+`1e-12 A`). Per device, the largest errors are
 `2.0e-5` on `nfet_03v3`, `5.8e-6` on `pfet_03v3`, `6.2e-7` on `nfet_01v8`,
 `3.1e-7` on `nfet_01v8_lvt`, `2.6e-6` on `nfet_g5v0d10v5`, `1.4e-7` on
 `pfet_01v8`, `2.3e-7` on `pfet_01v8_hvt`, `1.1e-7` on `pfet_01v8_lvt` and
