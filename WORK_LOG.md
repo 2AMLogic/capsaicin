@@ -12,6 +12,19 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-19
 
+- **PR #292**: chore: drop unused direct libc dependency from capsaicin-bench
+- **PR #174**: fix(modelcard): search for library references the way ngspice does
+- **PR #298**: test(bsim4): drop the dead near-zero stress-factor guard references
+- **PR #296**: test(bsim4): drop the stale wkvth0 refusal of a solved oracle probe
+- **PR #290**: feat(bsim4): hold the stress shifts of k2 and eta0 to the oracle
+- **PR #289**: test(bsim4): hold the parameter refusing each omitted two-finger bin
+- **PR #286**: fix(modelcard): answer a resistor's v(a, b) by position, not name
+- **Issue #176** (closed): IncludeSearch swallows a leading .. in the working-directory candidate; ngspice 47 looks in the parent
+- **Issue #291** (closed): Drop the unused direct libc dependency from capsaicin-bench
+- **Issue #171** (closed): capsaicin-modelcard resolves a relative library reference only against the carrying file
+- **Issue #297** (closed): test(bsim4): drop the dead near-zero stress-factor guard references left by #120
+- **Issue #293** (closed): main is red: fingers_core_guards_can_refuse_a_solved_oracle_probe asserts a wkvth0 guard #290 removed
+- **Issue #267** (closed): modelcard: a resistor's v(a, b) is matched by name, so a cell that swaps the wrapper's drain and source port names inverts it
 - **Issue #207** (closed): Reuse the netlist number parser in the BSIM4 oracle harness
 - **Issue #248** (closed): [Epic #24] Phase 2: Pin a PSP and BSIM-CMG capable ngspice oracle
 - **Issue #262** (closed): Make MNA slot assignment exhaustive over resolved elements
