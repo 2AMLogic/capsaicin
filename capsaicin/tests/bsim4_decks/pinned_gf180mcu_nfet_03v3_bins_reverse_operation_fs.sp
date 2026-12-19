@@ -1,8 +1,8 @@
 * The pinned gf180mcu `nfet_03v3` card at the `fs` corner and 27 C: the instances of
 * `pinned_gf180mcu_nfet_03v3_bins.sp`, one at the centre of every bin of the card, 16 bins,
 * in reverse operation: the drain at minus the supply of the saturation deck, the gate at
-* ground and the body at the drain (`Vds = 3.3 V`, `Vgs = 0 V`, `Vbs = 3.3 V`).
-* The external drain is the operating source, a supply above the external source, and the body
+* ground and the body at the drain (`Vds = -3.3 V`, `Vgs = 0 V`, `Vbs = -3.3 V`).
+* The external drain is the operating source, a supply below the external source, and the body
 * sits at the operating source: the saturation bias is met with the drain and the source exchanged.
 * The centre of a bin is the geometric mean of its edges, so that no instance sits on one.
 * The model-card reader (`capsaicin-modelcard`) selects the corner section and the bin and

@@ -1,7 +1,7 @@
 * The pinned gf180mcu `pfet_03v3` card at the `typical` corner and 125 C, 100 C above the `tnom` of 25 C of the card: the instances of
 * `pinned_gf180mcu_pfet_03v3_bins.sp`, one at the centre of every bin of the card, 16 bins,
 * in reverse operation: the drain at minus the supply of the saturation deck, the gate at
-* ground and the body at the drain (`Vds = -3.3 V`, `Vgs = 0 V`, `Vbs = -3.3 V`).
+* ground and the body at the drain (`Vds = 3.3 V`, `Vgs = 0 V`, `Vbs = 3.3 V`).
 * The external drain is the operating source, a supply above the external source, and the body
 * sits at the operating source: the saturation bias is met with the drain and the source exchanged.
 * The centre of a bin is the geometric mean of its edges, so that no instance sits on one.

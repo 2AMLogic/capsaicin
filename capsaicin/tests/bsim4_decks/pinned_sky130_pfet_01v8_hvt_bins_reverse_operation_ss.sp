@@ -1,7 +1,7 @@
 * The pinned sky130 `pfet_01v8_hvt` card at the `ss` corner and 27 C: the instances of
 * `pinned_sky130_pfet_01v8_hvt_bins.sp`, one at the centre of every bin of the card, 198 bins,
 * in reverse operation: the drain at minus the supply of the saturation deck, the gate at
-* ground and the body at the drain (`Vds = -1.8 V`, `Vgs = 0 V`, `Vbs = -1.8 V`).
+* ground and the body at the drain (`Vds = 1.8 V`, `Vgs = 0 V`, `Vbs = 1.8 V`).
 * The external drain is the operating source, a supply above the external source, and the body
 * sits at the operating source: the saturation bias is met with the drain and the source exchanged.
 * The MOSFET inside the wrapper is `msky130_fd_pr__pfet_01v8_hvt`.
