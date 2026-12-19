@@ -634,6 +634,120 @@ fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
     ));
 }
 
+/// The resistor next to the MOSFET may read the voltage at the MOSFET's
+/// terminal, as the drift resistor of sky130's 20 V devices does, and the
+/// parasitic diodes on the drain are no part of the path: the reader
+/// follows the resistor, names the node [`SeriesResistance::TERMINAL`] and
+/// leaves its potential to the caller, who is asked for it under that
+/// name.
+#[test]
+fn the_resistor_on_the_mosfet_may_read_its_terminal() {
+    let tt = load("series");
+    let close = |got: f64, expected: f64| {
+        let close = (got - expected).abs() <= 1e-12 * expected.abs();
+        assert!(close, "{got:e} here, {expected:e} expected");
+        close
+    };
+    // The potential of each port of the instance and of the MOSFET's drain.
+    let potentials = |drain: f64, gate: f64, terminal: f64| {
+        move |node: &str| match node {
+            "d" => drain,
+            "g" => gate,
+            "s" | "b" => 0.0,
+            SeriesResistance::TERMINAL => terminal,
+            other => panic!("the resistor reads no port {other}"),
+        }
+    };
+    let hv = resolve(&tt, &Instance::subckt("dev_n_hv"));
+    assert_eq!(hv.ngspice_name("x1"), "m.x1.m1");
+    for (index, name) in [(1, "g"), (2, "s"), (3, "b")] {
+        assert_eq!(port(&hv.series[index]), wired(name, "", 0.0));
+    }
+    let drain = hv.series[0].as_ref().unwrap();
+    assert_eq!(drain.port, "d");
+    assert_eq!(drain.names().collect::<Vec<_>>(), ["rldd"]);
+    assert!(drain.reads_terminal());
+    assert!(drain.reads_port_voltages());
+    let [SeriesResistor {
+        value: Resistance::Expression { nodes, .. },
+        ..
+    }] = drain.resistors.as_slice()
+    else {
+        panic!("`rldd` reads the ports and the MOSFET's drain");
+    };
+    assert_eq!(
+        nodes,
+        &[
+            ("g".to_owned(), "s".to_owned()),
+            ("d".to_owned(), "s".to_owned()),
+            (SeriesResistance::TERMINAL.to_owned(), "s".to_owned()),
+        ],
+        "the ports as the wrapper spells them, and the node next to the MOSFET"
+    );
+    assert!(close(
+        drain.ohms_at(27.0, &potentials(10.0, 5.0, 0.5)).unwrap(),
+        682.1206960907352
+    ));
+    // Near the drain port the saturation term falls away.
+    assert!(close(
+        drain.ohms_at(27.0, &potentials(10.0, 0.0, 9.9)).unwrap(),
+        19.14017320005007
+    ));
+    // The fingers divide the resistor, as they multiply the MOSFET.
+    let fingers = resolve(&tt, &Instance::subckt("dev_n_hv").m(3.0));
+    assert_eq!(fingers.instance_param("m"), Some(3.0));
+    assert!(close(
+        fingers.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &potentials(10.0, 5.0, 0.5))
+            .unwrap(),
+        227.37356536357842
+    ));
+    // Through a cell that swaps the drain and the source: the ports the
+    // expression reads are the cell's, the drain is at the port `s`, and
+    // the node next to the MOSFET stays. With the cell's `s` at the drain
+    // bias and its `d` at ground, the resistance is the wrapper's.
+    let cell = resolve(&tt, &Instance::subckt("dev_n_hv_cell"));
+    assert_eq!(cell.path, ["dev_n_hv_cell", "dev_n_hv"]);
+    assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.m1");
+    assert_eq!(port(&cell.series[2]), wired("d", "", 0.0));
+    let swapped = cell.series[0].as_ref().unwrap();
+    assert_eq!(swapped.port, "s");
+    assert!(swapped.reads_terminal());
+    let [SeriesResistor {
+        value: Resistance::Expression { nodes, .. },
+        ..
+    }] = swapped.resistors.as_slice()
+    else {
+        panic!("the cell keeps the resistor that reads the drain");
+    };
+    assert_eq!(
+        nodes,
+        &[
+            ("g".to_owned(), "d".to_owned()),
+            ("s".to_owned(), "d".to_owned()),
+            (SeriesResistance::TERMINAL.to_owned(), "d".to_owned()),
+        ]
+    );
+    let biased = |node: &str| match node {
+        "s" => 10.0,
+        "g" => 5.0,
+        "d" | "b" => 0.0,
+        SeriesResistance::TERMINAL => 0.5,
+        other => panic!("the resistor reads no port {other}"),
+    };
+    assert!(close(
+        swapped.ohms_at(27.0, &biased).unwrap(),
+        682.1206960907352
+    ));
+    // Another resistor between the one that reads the node and the MOSFET:
+    // the node is no terminal, and the drain has no path.
+    let twice = resolve(&tt, &Instance::subckt("dev_n_hv_twice"));
+    assert_eq!(port(&twice.series[0]), None);
+    assert_eq!(port(&twice.series[2]), wired("s", "", 0.0));
+}
+
 /// A cell that wires the drain of the wrapper it calls to its port `s` and
 /// its source to its port `d`: the resistor below still reads the wrapper's
 /// `v(d, s)`, from the pair of ports at its own position whatever their

@@ -9,7 +9,9 @@
 //! out it follows each terminal of the MOSFET through the resistors of
 //! the wrappers to the port of the instance ([`ResolvedInstance::series`]),
 //! a resistor that reads the temperature or the voltage between two ports
-//! of the instance included. A subcircuit may hold more than one MOSFET,
+//! of the instance included, and the one next to the MOSFET may read the
+//! voltage at the MOSFET's own terminal. A subcircuit may hold more than one
+//! MOSFET,
 //! as a cell that puts two wrappers back to back does:
 //! [`Library::resolve_each`](crate::Library::resolve_each) returns them all,
 //! in the order they are written, and [`Library::resolve`](crate::Library::resolve)
@@ -202,12 +204,14 @@ pub enum Resistance {
     /// from that temperature.
     Fixed { ohms: f64, tc1: f64, tc2: f64 },
     /// An expression with the circuit temperature or the voltage between
-    /// two ports of the instance in it. `parameters` holds what the
-    /// resolver bound for each parameter the expression reads, `nodes`
-    /// names, for each `v(a, b)` of the expression in order, the ports
-    /// that `a` and `b` are, as the subcircuit spells them: the `i`-th
-    /// pair answers the `i`-th `v(a, b)`, whichever names it was written
-    /// with. The line's multiplier `m` divides the value.
+    /// two nodes in it. `parameters` holds what the resolver bound for
+    /// each parameter the expression reads, `nodes` names, for each
+    /// `v(a, b)` of the expression in order, the nodes that `a` and `b`
+    /// are, as the subcircuit spells them: the `i`-th pair answers the
+    /// `i`-th `v(a, b)`, whichever names it was written with. A node is a
+    /// port of the instance, or [`SeriesResistance::TERMINAL`], the
+    /// MOSFET's terminal the resistor sits on. The line's multiplier `m`
+    /// divides the value.
     Expression {
         expression: Expr,
         parameters: BTreeMap<String, f64>,
@@ -280,6 +284,14 @@ pub struct SeriesResistance {
 }
 
 impl SeriesResistance {
+    /// The node a resistor next to the MOSFET reads the voltage at the
+    /// MOSFET's terminal by: the drift resistor of sky130's 20 V devices
+    /// reads the voltage between that node and a port. Its potential is
+    /// known once the MOSFET's biases are solved, so [`Self::ohms_at`]
+    /// asks `port` for it under this name, and a port cannot have the
+    /// name, as it holds a space.
+    pub const TERMINAL: &str = "mosfet terminal";
+
     /// The names of the resistors on the way, from the port to the MOSFET.
     pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
         self.resistors.iter().map(|resistor| &*resistor.name)
@@ -296,9 +308,25 @@ impl SeriesResistance {
         })
     }
 
+    /// Whether a resistor on the way reads the voltage at the MOSFET's
+    /// terminal the way ends at: the sum then depends on the biases the
+    /// MOSFET is solved at, and the caller iterates.
+    pub fn reads_terminal(&self) -> bool {
+        self.resistors.iter().any(|resistor| {
+            matches!(
+                &resistor.value,
+                Resistance::Expression { nodes, .. }
+                    if nodes
+                        .iter()
+                        .any(|(a, b)| a == Self::TERMINAL || b == Self::TERMINAL)
+            )
+        })
+    }
+
     /// The resistance on the way at `celsius`, in ohms. `port` gives the
-    /// potential of each port of the instance, which a resistor that reads
-    /// no port voltage never asks for.
+    /// potential of each port of the instance, and of the MOSFET's terminal
+    /// under [`Self::TERMINAL`], which a resistor that reads no node
+    /// never asks for.
     pub fn ohms_at(&self, celsius: f64, port: &dyn Fn(&str) -> f64) -> Result<f64, Error> {
         let mut sum = 0.0;
         for resistor in &self.resistors {
@@ -754,7 +782,7 @@ impl<'a> Walk<'a> {
                 *terminal = None;
                 continue;
             };
-            match self.to_port(id, &element.nodes[position], element, bindings)? {
+            match self.to_port(id, &element.nodes[position], element, bindings, false)? {
                 Some(outer) if !path.shared || outer.series.resistors.is_empty() => {
                     let met_here = outer.series.resistors.len();
                     path.series.port = outer.series.port;
@@ -793,7 +821,13 @@ impl<'a> Walk<'a> {
                 for name in [&mut node.0, &mut node.1] {
                     if let Some(position) = ports.iter().position(|p| p.eq_ignore_ascii_case(name))
                     {
-                        match self.to_port(id, &element.nodes[position], element, bindings)? {
+                        match self.to_port(
+                            id,
+                            &element.nodes[position],
+                            element,
+                            bindings,
+                            false,
+                        )? {
                             Some(outer) if outer.series.resistors.is_empty() => {
                                 *name = outer.series.port;
                             }
@@ -809,13 +843,18 @@ impl<'a> Walk<'a> {
     /// Follows a terminal of `start` to a port through resistors. All
     /// paths stop at a port, even if other branches share that port. At an
     /// internal node, exactly one resistor must continue the chain.
-    /// Capacitors carry no direct current and do not count.
+    /// Capacitors carry no direct current and do not count, nor do diodes,
+    /// which carry none while reverse biased, as the parasitic diodes on
+    /// the drain of sky130's 20 V devices are. With `at_terminal`, `start`
+    /// is the MOSFET and `node` one of its terminals: the resistor on that
+    /// terminal may read the voltage there ([`SeriesResistance::TERMINAL`]).
     fn to_port(
         &'a self,
         id: ScopeId,
         node: &'a str,
         start: &'a Element,
         bindings: &Bindings<'_>,
+        at_terminal: bool,
     ) -> Result<Option<PortPath>, Error> {
         let scope = self.lib.scope(id);
         let mut resistors: Vec<SeriesResistor> = Vec::new();
@@ -829,7 +868,7 @@ impl<'a> Walk<'a> {
                 .count()
                 > 1;
             let mut neighbors = scope.elements.iter().filter_map(|element| {
-                if std::ptr::eq(element, from) || element.kind() == 'c' {
+                if std::ptr::eq(element, from) || matches!(element.kind(), 'c' | 'd') {
                     return None;
                 }
                 let side = element
@@ -859,7 +898,8 @@ impl<'a> Walk<'a> {
             {
                 return Ok(None);
             }
-            let Some(value) = resistance(resistor, &scope.ports, bindings)? else {
+            let terminal = (at_terminal && resistors.is_empty()).then_some(current);
+            let Some(value) = resistance(resistor, &scope.ports, bindings, terminal)? else {
                 return Ok(None);
             };
             resistors.push(SeriesResistor {
@@ -911,7 +951,7 @@ impl<'a> Walk<'a> {
         let mut paths = [None, None, None, None];
         if element.nodes.len() == paths.len() {
             for (terminal, node) in paths.iter_mut().zip(&element.nodes) {
-                *terminal = self.to_port(id, node, element, bindings)?;
+                *terminal = self.to_port(id, node, element, bindings, true)?;
             }
         }
         Ok(WalkedMosfet {
@@ -925,13 +965,15 @@ impl<'a> Walk<'a> {
 /// word after its two nodes, or its `r` parameter, beside at most a
 /// multiplier `m` and temperature coefficients `tc1` and `tc2`. `None` for
 /// a line that carries anything else, such as a model, and for a resistor
-/// that reads a node which is no port of its subcircuit: the voltage there
-/// is not known from the instance's ports. The nodes a followed resistor
+/// that reads a node which is neither a port of its subcircuit nor, when
+/// it sits on the MOSFET, the terminal `terminal`: the voltage there is
+/// not known from the instance's ports. The nodes a followed resistor
 /// reads are given as the ports of the subcircuit.
 fn resistance(
     element: &Element,
     ports: &[Box<str>],
     bindings: &Bindings<'_>,
+    terminal: Option<&str>,
 ) -> Result<Option<Resistance>, Error> {
     // The word after the nodes has its quotes off already; braces or
     // parentheses around it are part of the expression.
@@ -984,6 +1026,9 @@ fn resistance(
         return Ok(None);
     }
     let port = |node: &str| {
+        if terminal.is_some_and(|terminal| terminal.eq_ignore_ascii_case(node)) {
+            return Some(SeriesResistance::TERMINAL.to_owned());
+        }
         ports
             .iter()
             .find(|p| p.eq_ignore_ascii_case(node))
