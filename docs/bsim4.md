@@ -348,7 +348,7 @@ the increment implements; each line is held to the oracle by
 | Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | `2e-4` relative on the committed decks. `threshold_terms.sp` covers individual terms, `threshold_temperature.sp` covers operation at 127 °C, `threshold_limits.sp` covers omitted `dsub` and the lower body-bias limit, and `threshold_potentials.sp` covers oxide scaling, both body-bias limits, and DIBL with zero and negative effective coefficients. `pinned_sky130_nfet_01v8.sp` holds a negative `dvt0w`, which raises the threshold as (2.4.7) has it, at eighteen geometries. |
 | The drain-induced threshold shift of a pocket implant (2.3.3): `dvtp0` and `dvtp1`, with their geometry terms, as the oracle forms the term | 2.3 | yes, as the oracle forms it (below) | `2e-4` relative. `threshold_pocket_dits.sp` and its 125 °C and −40 °C copies hold 110 instances each, 861 observables above the floors each (largest error `7e-7`, a `gds`): the shift at five lengths and at three sizes of `dvtp0`; its drain dependence at three `dvtp1` and five drain biases from zero, at reverse and forward body bias and from off to strong inversion; the geometry terms of both coefficients at three sizes, at `binunit` 1 and 2 and with `lint`; a negative `dvtp0` and a binned `dvtp0` at or below zero, which leave the term off; the swing factor raised by `nfactor` and `cit`, its drain and body coupling and its limit below 0.5; and with DIBL, the pocket terms of (2.5.5), the short-channel effect, a checked card, the source-end velocity limit (which takes the drain slope of the shift), impact ionisation, the series resistance, the 4.6 line, fingers, `m = 3`, reverse operation and p-channel cards at mirrored biases |
 | The instance parameters `delvto`, `mulu0` and `dtemp`, as the oracle applies them | 1.2, 2.5, 5.2 | yes. Add `delvto` to the signed `vth0` and to a given NMOS `vfb`. Subtract it from a given PMOS `vfb`. An omitted `vfb` follows from the shifted threshold before stress. Poly-gate depletion uses the shifted `vfb`, and the shifts cancel in the difference used by charge thickness. `mulu0` multiplies the card's `u0` after geometry scaling. The core refuses a multiplier that leaves the mobility at or below zero, which is fatal in the oracle. `dtemp` moves no operating-point quantity | `2e-4` relative. `instance_parameters.sp` and its 125 °C and −40 °C copies hold 60 instances each on 483 observables (largest error `2.5e-5`, a `gds` in subthreshold at a reverse body bias): `delvto` on the base card in the linear region, in saturation and in subthreshold, with `vfb` given and omitted, on a card with a thinner physical oxide, with the poly-gate depletion, with the stress effect on one and two fingers, on the 4.6 line, on p-channel cards, with the internal and the external resistances, in reverse operation, through the substrate-resistance network, with the pocket-implant shift, on a short channel, with two fingers and `m = 3` and on a checked card; `mulu0` in saturation, in the linear region and in subthreshold, after the geometry terms of `u0`, with the stress effect, at `mobmod = 1`, with the pocket-implant factor, with the internal and the external resistances, on the 4.6 line, on p-channel cards, on fingers, in reverse operation and through the substrate-resistance network; `dtemp` from −100 °C to 300 °C on cards of both lines and polarities. `aborted/mobility_multiplier_zero.sp` and `aborted/mobility_multiplier_negative.sp` record the oracle's fatal check |
-| Threshold features not yet held to the oracle: the stress shifts of `k2` and `eta0` (`stk2`, `steta0`), the stress length and product references (`llod*`, and `wlod*` for the product term) away from 1 with a nonzero coefficient, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
+| Threshold features not yet held to the oracle: the stress length and product references (`llod*`, and `wlod*` for the product term) away from 1 with a nonzero coefficient, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
 | Poly-gate depletion (1.2.4 to 1.2.6): `ngate` above `1e18 cm⁻³` | 1.2 | yes, with the measured 1.12 V bandgap limit (below) | `poly_gate_depletion.sp` checks drain conductance through saturation, gate bias up to 12 V at `ngate = 5e18`, the doping threshold and units, a separate physical oxide thickness, a given `vfb`, `k1 = 0.6` and mirrored p-channel biases |
 | Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl`, and the temperature coefficient of the offset `tvoff` as the oracle scales it (12.1.3); the swing factor below 0.5 as the oracle limits it | 3.1, 3.2, 12.1.3 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length). `offset_scaling.sp` holds `tvoff` at the nominal temperature, where it changes nothing, and `offset_scaling_temperature.sp` and `offset_scaling_cold.sp` hold it at 125 °C and −40 °C. `swing_factor_limit.sp` and its 125 °C and −40 °C copies hold the limit on 71, 35 and 35 instances (largest relative error below `1.5e-7`) |
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
@@ -377,7 +377,7 @@ the increment implements; each line is held to the oracle by
 | The pinned gf180mcu `nfet_03v3` and `pfet_03v3` cards | — | yes at the five corners and at −40, 27 and 125 °C, with `tvoff` and an active SCBE term | `pinned_gf180mcu_nfet_03v3.sp` and `pinned_gf180mcu_pfet_03v3.sp` hold `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs` of 29 instances in eight bins at `1e-3`, with the `docs/models.md` floors, at the `typical` corner and 27 °C; their `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and their `_cold` and `_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The pinned gf180mcu `nfet_06v0_nvt` card | — | yes at its `tnom` of 25 °C and at −40 °C and 125 °C, at the `typical` corner the library gives it alone: a 4.6 card with the pocket-implant shift of the threshold | `pinned_gf180mcu_nfet_06v0_nvt.sp` holds the nine quantities of 25 instances at `1e-3`, with the `docs/models.md` floors (below); its `_cold` and `_hot` copies repeat them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The pinned gf180mcu 10 V asymmetric pair, `nfet_10v0_asym` and `pfet_10v0_asym` | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core: each wrapper puts a drift resistor with temperature coefficients and the fingers as its multiplier, and a resistor that reads the voltage between the drain and the source port, `temper` and the instance's `dtemp`, on the drain of its core; the model-card reader follows both and the comparison solves the biases of the core behind them | `pinned_gf180mcu_nfet_10v0_asym.sp` and `pinned_gf180mcu_pfet_10v0_asym.sp` hold the nine quantities of 35 instances each at `1e-3`, with the `docs/models.md` floors: the drain to the 10 V of the device and the gate from off to 10 V, a reverse and a forward body bias, reverse operation at −0.1 V and −0.5 V, the extreme sizes, fingers and `m`. Their `_bias` decks hold a grid of 40 biases at the default size, and their `_<corner>`, `_cold` and `_hot` copies repeat both at the other corners and at −40 °C and 125 °C: 28 decks, 8,599 observables above the floors within `5.42e-5` (below). They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
-| The stress effect (chapter 13): the threshold shift (13.1.6) and the saturation-velocity factor (13.1.5), the finger average (13.1.8) and the stress factors (13.1.3, 13.1.5) with the width of one finger, on a card of either polarity; the oracle leaves the mobility (13.1.4) unchanged; the temperature coefficient `tku0` divides `ku0` by `1 + tku0 (T/Tnom − 1)`, temperatures in kelvin | 13 | yes, as the oracle applies it | `2e-4` relative. `stress_effect.sp`: distances from 0.5 µm to 10 µm about references of 3 µm and 1.04 µm, two and four fingers with and without `sd`, a 1 µm width, reverse body bias, reverse operation, a `pmos` card, near threshold, `kvsat` of 0, 0.2, 1 and 2 and the pair −2 and −1 that the lower limit makes equal, a width exponent of 0.5 at both 10 µm and 1 µm and an exponent of 1.1 at 10 µm, and the length, product and `u0` width terms of the stress factors. `stress_effect_temperature.sp` repeats selected biases at 127 °C with `at` of 0, `3.3e4` and `1e5`. `stress_effect_tku0.sp`, `stress_effect_tku0_temperature.sp` and `stress_effect_tku0_cold.sp` hold `tku0` at 27, 127 and −40 °C on 72, 82 and 72 instances (576, 656 and 576 observables, largest error `3.4e-8`): each card that writes `tku0` next to the control the law predicts, which the oracle prints alike to within `6e-12`, at saturation, in the linear region, at a reverse body bias, on two fingers, in reverse operation, with the effect off, with length and width terms in the stress factor of `ku0`, on a card whose `tnom` is 25 °C and on a p-channel card |
+| The stress effect (chapter 13): the threshold shift (13.1.6) and the saturation-velocity factor (13.1.5), the finger average (13.1.8) and the stress factors (13.1.3, 13.1.5) with the width of one finger, on a card of either polarity; the oracle leaves the mobility (13.1.4) unchanged; the temperature coefficient `tku0` divides `ku0` by `1 + tku0 (T/Tnom − 1)`, temperatures in kelvin; the shifts of `k2` (`stk2`) and `eta0` (`steta0`), over the root of `Kstress_vth0² + 1e-9` raised to `lodk2` and to `lodeta0`, a root every shift of the threshold divides by | 13 | yes, as the oracle applies it | `2e-4` relative. `stress_effect.sp`: distances from 0.5 µm to 10 µm about references of 3 µm and 1.04 µm, two and four fingers with and without `sd`, a 1 µm width, reverse body bias, reverse operation, a `pmos` card, near threshold, `kvsat` of 0, 0.2, 1 and 2 and the pair −2 and −1 that the lower limit makes equal, a width exponent of 0.5 at both 10 µm and 1 µm and an exponent of 1.1 at 10 µm, and the length, product and `u0` width terms of the stress factors. `stress_effect_temperature.sp` repeats selected biases at 127 °C with `at` of 0, `3.3e4` and `1e5`. `stress_effect_tku0.sp`, `stress_effect_tku0_temperature.sp` and `stress_effect_tku0_cold.sp` hold `tku0` at 27, 127 and −40 °C on 72, 82 and 72 instances (576, 656 and 576 observables, largest error `3.4e-8`): each card that writes `tku0` next to the control the law predicts, which the oracle prints alike to within `6e-12`, at saturation, in the linear region, at a reverse body bias, on two fingers, in reverse operation, with the effect off, with length and width terms in the stress factor of `ku0`, on a card whose `tnom` is 25 °C and on a p-channel card. `stress_effect_k2_eta0.sp`, `stress_effect_k2_eta0_temperature.sp` and `stress_effect_k2_eta0_cold.sp` hold the shifts of `k2` and `eta0` and that base at 27, 125 and −40 °C on 126 instances each (1008 observables each, largest error `1.7e-7`, a `gmbs` of −2.4 µS): each card next to the control with its `vth0`, `k2` and `eta0` moved by the law, which the oracle prints alike to within `3e-15`, with `lodk2` at −1, 0, 0.5, 2 and 10 and `lodeta0` at −2, 0 and 2, a negative coefficient, `etab`, the smooth floor of the DIBL coefficient, another `toxm`, a `k2` the shift makes negative at its body limit, the length and the product term of the stress factor, `xw`, `wlod` and `wlodvth = 0.5`, stress factors of 1e-4, 0, −1, 1 and −0.1, fingers, reverse operation, `delvto`, `m = 3`, a p-channel card and a card whose `tnom` is 25 °C |
 | The pinned sky130 `nfet_01v8` card | — | yes at the five corners and at −40, 27 and 125 °C, stress effect included | `pinned_sky130_nfet_01v8.sp` holds `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` of 24 instances at the `tt` corner and 27 °C at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 `pfet_01v8` card | — | yes at the five corners and at −40, 27 and 125 °C, the body-dependent resistance included | `pinned_sky130_pfet_01v8.sp` holds the nine quantities of 23 instances at the `tt` corner and 27 °C at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 `nfet_g5v0d10v5` card | — | yes at the five corners and at −40, 27 and 125 °C, the pocket-implant factor included | `pinned_sky130_nfet_g5v0d10v5.sp` holds the nine quantities of 22 instances at `1e-3`, with the lengths and biases scaled to the device (below); its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them, the cold deck with `x7` at a forward body bias of 0.35 V (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
@@ -1189,9 +1189,14 @@ with the stress coefficients of the pinned sky130 `nfet_01v8` card:
   alone, with `sb` alone, or with `nf = 2` and `sd = 0`, the operating
   point is that of the instance without stress, to the last digit, even at
   `sa = sb = 1 µm`.
-- **The threshold shift (13.1.6).** `ΔVth0 = Kvth0/Kstress_vth0 × (Inv −
-  Invref)` with `Inv = 1/(SA + L/2) + 1/(SB + L/2)` and `Invref` the same
-  at `SAref`, `SBref`, the drawn length `L` in metres. At `W = 10 µm`,
+- **The threshold shift (13.1.6).** `ΔVth0 = Kvth0 × (Inv − Invref) /
+  sqrt(Kstress_vth0² + 1e-9)` with `Inv = 1/(SA + L/2) + 1/(SB + L/2)` and
+  `Invref` the same at `SAref`, `SBref`, the drawn length `L` in metres. The
+  root is the base of every shift of the threshold (below): divided by it,
+  the shift is that of `Kvth0 (Inv − Invref) / Kstress_vth0` to
+  `5e-10 / Kstress_vth0²` (1.25e-6 at 0.02), and a card with its `vth0`
+  moved by it prints the oracle's operating point to `1e-12` from
+  `Kstress_vth0` of 10 down through 0 to −9. At `W = 10 µm`,
   `L = 1 µm`, where `Kstress_vth0 = 1.02`, the oracle prints `vth` of
   0.300000000 at `sa = sb = 3 µm` (the reference distances), 0.307320261
   at 1 µm, 0.313725490 at 0.5 µm, 0.315254011 at `sa = 0.3 µm`,
@@ -1209,9 +1214,12 @@ with the stress coefficients of the pinned sky130 `nfet_01v8` card:
   negative `wlod`). The threshold factor
   includes `wkvth0 / Wf^wlodvth` and the mobility factor includes
   `wku0 / Wf^wlodku0`. An omitted exponent defaults to zero, leaving the
-  coefficient undivided. A threshold factor below 0.01 (1e-4 differs from
-  the oracle by 0.95% in `vth`), a finger count below one or fractional,
-  and `saref` or `sbref` at or below zero return `Unsupported`. In `stress_effect.sp`, `m22` and `m30` have the
+  coefficient undivided. A threshold factor at zero or below it is held,
+  since the base of each shift is the root of its square and `1e-9`, even
+  in the factor (`stress_effect_k2_eta0.sp`: 1e-4, 0, −1, 1 and −0.1; the
+  0.95% seen at 1e-4 on 2026-12-16 came from dividing by the factor
+  itself). A finger count below one or fractional, and `saref` or `sbref`
+  at or below zero return `Unsupported`. In `stress_effect.sp`, `m22` and `m30` have the
   same card (`wlodvth = 0.5`, `wkvth0 = 2e-3`, `kvth0 = 9.8e-8`),
   length and bias. At 10 µm and 1 µm the width terms are 0.63246 and 2,
   and ngspice prints `vth` of 0.345738867 V and 0.324888889 V.
@@ -1238,18 +1246,54 @@ with the stress coefficients of the pinned sky130 `nfet_01v8` card:
   where the velocity factor then turns negative the oracle prints `nan`
   and the core refuses the card. A zero factor is refused. At `tnom`
   the coefficient is inert.
-- **The shift of `k2` (`stk2`), probed on 2026-12-19 and not
-  implemented.** With `lodk2` omitted, `stk2` moves `k2` by
-  `stk2 (Inv − Invref) / Kstress_vth0`: on the intrinsic card at
-  `W = 10 µm`, `L = 1 µm`, `sa = sb = 1 µm` and `Vbs = −1 V`, `stk2 = 1e-9`
-  raises `vth` by 7.465201e-4 V, twice that at `stk2 = 2e-9`, half of it
-  on two fingers with `sd = 1 µm`, and by `stk2 (Inv − Invref) / 1.12`
-  with `lkvth0 = 1e-7` on the card; nothing moves at `Vbs = 0 V`. With `lodk2` written on the card (0, 1e-9 to 1e-2 m) the
-  same instance moves by 7.614505e-4 V at every width: no division by the
-  stress factor, and a relative change of 2e-4 per 1e-2 m of `lodk2`. A
-  written `lodk2` at 0 draws `LODK2 = 0 is not positive` from the
-  parameter check and the operating point still solves. `steta0` was not
-  reached: the probe card's `dsub` gave it no DIBL to shift.
+- **The shifts of `k2` and `eta0` (`stk2`, `steta0`), held since the
+  `k2`/`eta0` increment of #120 (2026-12-19).** Each is its coefficient
+  times `Inv − Invref` over the base of the threshold shift raised to
+  `lodk2` and to `lodeta0`; an omitted exponent is 1, a written 0 leaves
+  the shift undivided and draws `LODK2 = 0 is not positive` from the
+  parameter check, and a negative exponent is carried (`lodk2 = -1` with
+  `lodeta0 = -2`). The
+  exponent is on the root: with `lkvth0 = 1e-7` on the card
+  (`Kstress_vth0 = 1.12`) the shift is the undivided one over `1.12` to
+  the exponent. The shifted `k2` is the card's `k2` everywhere: in the
+  threshold term, scaled by `toxe/toxm`, in the body-bias limit of a
+  negative `k2` and in the bulk charge factor (5.1.2). The shifted `eta0`
+  is the card's in the DIBL term (2.4.11): `etab` is not shifted, and the
+  smooth floor of the coefficient sees the shifted sum. Both are off
+  without `sa` and `sb`, and on fingers without `sd`. On the intrinsic
+  card at `W = 10 µm`, `L = 1 µm`, `sa = sb = 1 µm` and `Vbs = −1 V`,
+  `stk2 = 1e-9` raises `vth` by 7.465201493e-4 V, twice that at `stk2 = 2e-9`,
+  half of it on two fingers with `sd = 1 µm`, by 7.614505527e-4 V with
+  `lodk2 = 0`, 7.539483937e-4 V at 0.5, 7.318824990e-4 V at 2 and
+  6.246546633e-4 V at 10; nothing moves at `Vbs = 0 V`, to `2e-16 V` on
+  `stress_effect_k2_eta0.sp`, and `Vbs = +0.1 V` lowers `vth` by
+  7.458e-5 V. With `steta0 = 1e-9`, `eta0 = 0.08` and the default `dsub`,
+  the 0.15 µm device at `Vds = 1 V` loses 6.070182141e-3 V of threshold,
+  a twentieth of it at `Vds = 0.05 V`. A card that carries the shifts prints
+  the same operating point as the card without them and with `vth0`, `k2`
+  and `eta0` moved by the law, to `3e-15` or better on every observable
+  (`stress_effect_k2_eta0.sp`, `stress_effect_k2_eta0_temperature.sp` and
+  `stress_effect_k2_eta0_cold.sp`: 126 instances each at 27, 125 and
+  −40 °C, 1008 observables each, largest error of the core `1.7e-7`, a
+  `gmbs` of −2.4 µS where the body limit of a negative `k2` acts): with
+  `etab` given and inside the smooth floor of the DIBL coefficient, at
+  another `toxm`, on a `k2` the shift makes negative, at `Vbs = −5 V`,
+  with the length and the product term of the stress factor, with `xw`,
+  `wlod` and `wlodvth = 0.5`, at 0.15 µm and 10 µm, on two and four
+  fingers, in reverse operation, with `delvto`, with `m = 3`, on a
+  p-channel card at the mirrored biases and on a card whose `tnom` is
+  25 °C. Those decks write `vfb`: an omitted one follows the `vth0` of the
+  card before the stress shift, so a control with its `vth0` moved would
+  otherwise take another flat-band voltage, and its current would differ
+  by up to `1.6e-3`. A `k2` the stress makes negative is held at
+  `vbm = -3` and refused elsewhere, as the card's own negative `k2` is.
+  The saturation velocity keeps its own factor: `Kstress_u0` enters the
+  velocity factor as the factor itself, not through that root. It enters
+  it as `Kstress_u0 − 1e-9 (Kstress_u0 − 1)`: measured by bisecting the
+  `ku0` of a plain card until its `vdsat` is that of a card with a width
+  term, at `Kstress_u0` of 0.02, 0.2, 1.02, 1.2 and 3. The core uses the
+  factor as printed; the difference is below `1e-9` of the velocity factor
+  and is not followed.
 - **The mobility (13.1.4) is not applied.** The linear current at
   `Vds = 0.02 V` is the same to `1e-6` for `ku0` from `-2.7e-8` to `2e-7`,
   at every `sa`, `sb` and temperature probed. The current follows the

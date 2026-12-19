@@ -127,6 +127,10 @@ struct Sized {
     /// The flat-band voltage of the equivalent n-channel device: `vfb`
     /// when the card gives it, else from `vth0` (2.1.4).
     vfb: f64,
+    /// The card's `k2` and `eta0` with the shifts the stress effect gives
+    /// them for this instance.
+    k2: f64,
+    eta0: f64,
 }
 
 /// The quantities of the threshold model that the current needs too.
@@ -136,12 +140,14 @@ struct Body<const TRACK: bool> {
     lt: Tangent<TRACK>,
 }
 
-/// The smallest threshold stress factor `1 + wkvth0 / Wf^wlodvth` the
-/// shift is evaluated at; a smaller one is refused (13.1.6).
 /// The estimated gate-induced leakage current, in amperes, above which a
 /// terminal resistance is refused.
 const GIDL_REFUSAL_CURRENT: f64 = 1.0e-9;
-const MIN_STRESS_VTH_FACTOR: f64 = 0.01;
+/// What the oracle adds to the square of a threshold stress factor before
+/// it takes the root that every stress shift of the threshold divides by:
+/// the base is even in the factor and never below `sqrt(1e-9)`
+/// (`docs/bsim4.md`, the stress probes).
+const STRESS_BASE_FLOOR: f64 = 1.0e-9;
 /// The floor the oracle gives each resistance of the substrate network, in
 /// ohms; a zero or negative value takes it too.
 const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
@@ -156,7 +162,7 @@ const ZERO_AREA_JUNCTION_CURRENT: f64 = 1.0e-14;
 const JUNCTION_DISPLACEMENT: f64 = 1.0e-4;
 
 /// The geometry the stress effect of one instance depends on, shared by
-/// the threshold shift and the velocity factor: the distance sums of
+/// the threshold shifts and the velocity factor: the distance sums of
 /// (13.1.3) and (13.1.8) and the length and one-finger width of the stress
 /// factors.
 struct StressGeometry {
@@ -164,6 +170,24 @@ struct StressGeometry {
     inv_ref: f64,
     length: f64,
     width: f64,
+}
+
+/// The shifts the stress effect (chapter 13) gives the card's `vth0`, `k2`
+/// and `eta0` for one instance, each in the unit of its parameter and
+/// added to the card's value as the oracle adds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StressShifts {
+    vth0: f64,
+    k2: f64,
+    eta0: f64,
+}
+
+impl StressShifts {
+    const NONE: Self = Self {
+        vth0: 0.0,
+        k2: 0.0,
+        eta0: 0.0,
+    };
 }
 
 /// The conductances of the substrate-resistance network between the
@@ -313,22 +337,18 @@ impl Dc {
         }) {
             return Err(Unsupported(feature));
         }
-        if p.k2 < 0.0 && p.vbm != -3.0 {
-            return Err(Unsupported("a negative k2 with vbm other than -3"));
-        }
         if (p.dvt0 != 0.0 && p.dvt1 == 0.0) || (p.dvt0w != 0.0 && p.dvt1w == 0.0) {
             // The shift is infinite; the oracle's value there is not held.
             return Err(Unsupported(
                 "a nonzero dvt0 or dvt0w with dvt1 or dvt1w at 0",
             ));
         }
-        if self.stress_active(inst) {
-            if p.stk2 != 0.0 || p.steta0 != 0.0 {
-                return Err(Unsupported(
-                    "the stress shift of k2 and eta0 (stk2, steta0)",
-                ));
-            }
-            self.stress_vth0_shift(inst)?;
+        // The shifts are finite wherever they are held. A `k2` that the
+        // stress makes negative takes the body-bias limit the card's own
+        // negative `k2` takes.
+        let k2 = p.k2 + self.stress_shifts(inst)?.k2;
+        if k2 < 0.0 && p.vbm != -3.0 {
+            return Err(Unsupported("a negative k2 with vbm other than -3"));
         }
         Ok(())
     }
@@ -539,37 +559,39 @@ impl Dc {
         Ok(k)
     }
 
-    /// The stress shift (13.1.6) of the card's `vth0` for an instance the
-    /// stress effect applies to, in volts, taken with the sign of that
-    /// `vth0`: it raises the magnitude of an n-channel threshold and lowers
-    /// that of a p-channel one. Zero when the effect is off. Only what the
+    /// The shifts the stress effect gives the card's threshold parameters
+    /// for an instance it applies to ([`Dc::stress_active`]): of `vth0`
+    /// (13.1.6), which `size` takes with the sign of that `vth0`; of `k2`
+    /// (`stk2`); and of `eta0` (`steta0`). As the oracle forms them
+    /// (`docs/bsim4.md`, the stress probes), each is its coefficient times
+    /// `Inv − Invref` over the root of `Kstress_vth0² + 1e-9` (13.1.3)
+    /// raised to 1, to `lodk2` and to `lodeta0`; an omitted `lodk2` or
+    /// `lodeta0` is 1. All are zero when the effect is off. Only what the
     /// threshold needs is checked, so the velocity-only terms (`ku0`,
     /// `tku0`, `vsat`) do not reach the threshold entry points.
-    fn stress_vth0_shift(&self, inst: &Instance) -> Result<f64, Unsupported> {
+    fn stress_shifts(&self, inst: &Instance) -> Result<StressShifts, Unsupported> {
         if !self.stress_active(inst) {
-            return Ok(0.0);
+            return Ok(StressShifts::NONE);
         }
         let p = &self.params;
         let g = self.stress_geometry(inst)?;
         let kstress_vth0 =
             Self::stress_factor(&g, (p.lkvth0, p.llodvth), (p.wkvth0, p.wlodvth), p.pkvth0)?;
-        if kstress_vth0 <= 0.0 {
-            return Err(Unsupported("a non-positive stress factor"));
+        // The root keeps the base away from zero however small the stress
+        // factor, and makes it even in the factor: the oracle shifts by as
+        // much at a negative factor as at its opposite.
+        let root = (kstress_vth0 * kstress_vth0 + STRESS_BASE_FLOOR).sqrt();
+        let distance = g.inv - g.inv_ref;
+        let shifts = StressShifts {
+            vth0: p.kvth0 * distance / root,
+            k2: p.stk2 * distance / root.powf(p.lodk2),
+            eta0: p.steta0 * distance / root.powf(p.lodeta0),
+        };
+        if shifts.vth0.is_finite() && shifts.k2.is_finite() && shifts.eta0.is_finite() {
+            Ok(shifts)
+        } else {
+            Err(Unsupported("a non-finite stress shift"))
         }
-        // The shift divides by this factor, so a near-cancellation (`1 +
-        // wkvth0 / Wf^wlodvth` close to zero) magnifies a tiny difference
-        // in the width into the threshold. At 1e-4 the oracle differs by
-        // 0.95%; below this bound the quotient is not held to it.
-        if kstress_vth0 < MIN_STRESS_VTH_FACTOR {
-            return Err(Unsupported(
-                "a stress factor too close to zero to hold to the oracle",
-            ));
-        }
-        let shift = p.kvth0 / kstress_vth0 * (g.inv - g.inv_ref);
-        if !shift.is_finite() {
-            return Err(Unsupported("a non-positive or non-finite stress factor"));
-        }
-        Ok(shift)
     }
 
     /// The factor of (13.1.5) on the saturation velocity for an instance
@@ -754,14 +776,17 @@ impl Dc {
         let xdep0 = (2.0 * ORACLE_EPS_SI * phis / (ORACLE_CHARGE * ndep)).sqrt();
         let lt0 = (ORACLE_EPS_SI * xdep0 / self.coxe()).sqrt();
 
-        // The stress shift (13.1.6) moves the card's `vth0`, so it lowers
-        // the magnitude of a p-channel threshold. The instance's `delvto`
+        // The stress shifts (chapter 13) move the card's `vth0`, so they
+        // lower the magnitude of a p-channel threshold, and its `k2` and
+        // `eta0`, which the threshold and the bulk charge factor read from
+        // `Sized`. The instance's `delvto`
         // adds to the signed `vth0`. In the equivalent NMOS convention,
         // both effective voltages shift by the same amount: `+delvto` for
         // NMOS and `-delvto` for PMOS. The shifts cancel in the difference
         // used by charge thickness. Poly-gate depletion uses the shifted `vfb`.
+        let stress = self.stress_shifts(inst)?;
         let delvto = self.sign() * inst.delvto;
-        let vth0 = self.sign() * (p.vth0 + self.stress_vth0_shift(inst)?) + delvto;
+        let vth0 = self.sign() * (p.vth0 + stress.vth0) + delvto;
         // `vfb` on the card is a value of the equivalent n-channel device
         // for either polarity: the oracle prints the same digits for a
         // `pmos` card and an `nmos` one that give the same `vfb`. An omitted
@@ -783,6 +808,8 @@ impl Dc {
             vbi,
             vth0,
             vfb,
+            k2: p.k2 + stress.k2,
+            eta0: p.eta0 + stress.eta0,
         })
     }
 
@@ -1448,10 +1475,10 @@ impl Dc {
         let vbs = Tangent::new(vbs, 1.0);
         let p = &self.params;
         let delta1 = 0.001;
-        // `Vbc` is limited to -3..-30 V for a negative `k2`, and is -30 V
-        // for a non-negative one.
-        let vbc = if p.k2 < 0.0 {
-            let t = 0.5 * p.k1 / p.k2;
+        // `Vbc` is limited to -3..-30 V for a negative `k2`, the card's
+        // with its stress shift, and is -30 V for a non-negative one.
+        let vbc = if s.k2 < 0.0 {
+            let t = 0.5 * p.k1 / s.k2;
             (0.9 * (s.phis - t * t)).clamp(-30.0, -3.0)
         } else {
             -30.0
@@ -1518,7 +1545,7 @@ impl Dc {
     ) -> Result<Threshold<TRACK>, Unsupported> {
         let p = &self.params;
         let k1ox = p.k1 * p.toxe / p.toxm();
-        let k2ox = p.k2 * p.toxe / p.toxm();
+        let k2ox = s.k2 * p.toxe / p.toxm();
         let vbs_eff = b.vbs_eff;
         let phis_m_vbs = s.phis - vbs_eff;
         let lt = b.lt * body_scale(p.dvt2 * vbs_eff);
@@ -1546,8 +1573,8 @@ impl Dc {
             Tangent::from(0.0)
         };
         vth -= (theta_scw + theta_sce) * (s.vbi - s.phis);
-        // (2.4.10), (2.4.11): DIBL.
-        let eta = p.eta0 + p.etab * vbs_eff;
+        // (2.4.10), (2.4.11): DIBL, at the `eta0` the stress effect shifts.
+        let eta = s.eta0 + p.etab * vbs_eff;
         // The oracle smooths small coefficients toward a positive floor,
         // including at zero and for negative coefficients.
         let eta = if eta.value < 1.0e-4 {
@@ -1947,7 +1974,7 @@ impl Dc {
         // field of (3.1.5) in MV/cm; `docs/bsim4.md` records the probes.
         let toxm = p.toxm();
         let k1ox = p.k1 * p.toxe / toxm;
-        let k2ox = p.k2 * p.toxe / toxm;
+        let k2ox = s.k2 * p.toxe / toxm;
         let offset = 4.0 * (s.vth0 - s.vfb - s.phis).max(0.0);
         let toxp = p.toxp();
         let field = (vgsteff + offset) / (2.0 * toxp) * 1.0e-8;
@@ -4489,7 +4516,9 @@ mod tests {
         let vfb = 0.3 - phis - 0.275 * phis.sqrt();
         let dc = stress_card(Polarity::Nmos, &[("kvsat", 0.0), ("vfb", vfb)]);
         let mut moved = stress_card(Polarity::Nmos, &[("kvsat", 0.0), ("vfb", vfb)]);
-        let shift = 9.8e-9 / (1.0 + 2.0e-7 / 1.0e-5) * (2.0 / 1.5 - 2.0 / 3.5) * 1.0e6;
+        let factor = 1.0 + 2.0e-7 / 1.0e-5;
+        let shift =
+            9.8e-9 * (2.0 / 1.5 - 2.0 / 3.5) * 1.0e6 / (factor * factor + STRESS_BASE_FLOOR).sqrt();
         assert!(moved.params.set("vth0", 0.3 + shift));
         let a = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
         let b = moved
@@ -4606,17 +4635,175 @@ mod tests {
         );
     }
 
+    /// ngspice-47: `stk2` and `steta0` shift the card's `k2` and `eta0`, as
+    /// the oracle shifts them: by their value times `Inv − Invref` over the
+    /// base of the threshold shift raised to `lodk2` and to `lodeta0`. The
+    /// stressed card is the card with `k2` and `eta0` moved, at the body
+    /// limit and in the bulk charge factor included.
+    #[test]
+    fn the_stress_shifts_of_k2_and_eta0_match_the_oracle() {
+        let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
+        let (vds, vgs, vbs) = (1.0, 1.5, -1.0);
+        for (terms, expected) in [
+            (vec![("stk2", 1.0e-9)], 0.4299285589562384),
+            (vec![("stk2", 1.0e-9), ("lodk2", 0.0)], 0.429943489359591),
+            (vec![("stk2", 1.0e-9), ("lodk2", 10.0)], 0.4298066934702381),
+        ] {
+            let dc = stress_card(Polarity::Nmos, &terms);
+            let op = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            assert!((op.vth - expected).abs() < 1e-12, "{terms:?}: {}", op.vth);
+            let mut control = stress_card(Polarity::Nmos, &[]);
+            assert!(control
+                .params
+                .set("k2", dc.stress_shifts(&inst).unwrap().k2));
+            assert_eq!(control.evaluate(&inst, vds, vgs, vbs), Ok(op));
+            // Off the stress effect the card is its own control.
+            let bare = Instance {
+                w: 10e-6,
+                l: 1e-6,
+                ..Instance::default()
+            };
+            assert_eq!(
+                dc.evaluate(&bare, vds, vgs, vbs),
+                stress_card(Polarity::Nmos, &[]).evaluate(&bare, vds, vgs, vbs)
+            );
+        }
+        // `steta0` moves `eta0` alone: `etab` stays, and the smooth floor
+        // of the DIBL coefficient sees the shifted sum. A short channel
+        // gives the coefficient its DIBL.
+        let short = Instance {
+            w: 10e-6,
+            l: 0.15e-6,
+            sa: 1e-6,
+            sb: 1e-6,
+            ..Instance::default()
+        };
+        let (vds, vgs, vbs) = (0.05, 1.5, -1.0);
+        for (eta0, steta0, etab) in [
+            (0.08, 1.0e-9, 0.05),
+            (0.0, 1.0e-11, 0.0),
+            (0.0, -1.0e-9, 0.0),
+            (0.02, 1.0e-8, 0.0),
+        ] {
+            let dc = stress_card(
+                Polarity::Nmos,
+                &[
+                    ("dsub", 0.56),
+                    ("eta0", eta0),
+                    ("steta0", steta0),
+                    ("etab", etab),
+                ],
+            );
+            let mut control = stress_card(
+                Polarity::Nmos,
+                &[("dsub", 0.56), ("eta0", eta0), ("etab", etab)],
+            );
+            assert!(control
+                .params
+                .set("eta0", eta0 + dc.stress_shifts(&short).unwrap().eta0));
+            assert_eq!(
+                dc.evaluate(&short, vds, vgs, vbs),
+                control.evaluate(&short, vds, vgs, vbs),
+                "eta0 = {eta0}, steta0 = {steta0}, etab = {etab}"
+            );
+        }
+        // ngspice-47 at `Vds = 0.05 V`, `Vgs = 1.5 V`, `Vbs = 0 V`.
+        let dc = stress_card(
+            Polarity::Nmos,
+            &[
+                ("wkvth0", -1.1e-5),
+                ("stk2", 1.0e-9),
+                ("steta0", 1.0e-9),
+                ("eta0", 0.08),
+                ("dsub", 0.56),
+            ],
+        );
+        let op = dc.evaluate(&short, 0.05, 1.5, 0.0).unwrap();
+        assert!((op.vth - 0.4182411438639905).abs() < 1e-12, "{}", op.vth);
+        assert!(
+            (op.vdsat / 0.4379765720166234 - 1.0).abs() < 1e-10,
+            "{}",
+            op.vdsat
+        );
+        assert!(
+            (op.id / 1.06152995571451e-3 - 1.0).abs() < 1e-10,
+            "{}",
+            op.id
+        );
+        // A `k2` the stress makes negative is held at `vbm = -3`, with its
+        // body limit, and refused elsewhere as the card's own one is.
+        let far = stressed(10e-6, 1.0, 1e-5, 1e-5, 0.0);
+        assert!(stress_card(Polarity::Nmos, &[("stk2", 1.0e-6)])
+            .vth(&far, 1.0, 1.5, -5.0)
+            .is_ok());
+        let moved = stress_card(Polarity::Nmos, &[("stk2", 1.0e-6), ("vbm", -5.0)]);
+        for error in [
+            moved.vth(&far, 1.0, 1.5, -5.0).map(|_| ()),
+            moved.evaluate(&far, 1.0, 1.5, -5.0).map(|_| ()),
+        ] {
+            assert_eq!(
+                error,
+                Err(Unsupported("a negative k2 with vbm other than -3"))
+            );
+        }
+        // Without both distances, and on fingers without a gap, nothing
+        // shifts.
+        for bare in [
+            Instance {
+                w: 10e-6,
+                l: 1e-6,
+                ..Instance::default()
+            },
+            stressed(10e-6, 2.0, 1e-6, 1e-6, 0.0),
+        ] {
+            let dc = stress_card(Polarity::Nmos, &[("stk2", 1.0e-6), ("steta0", 1.0e-6)]);
+            assert_eq!(
+                dc.evaluate(&bare, vds, vgs, vbs),
+                stress_card(Polarity::Nmos, &[]).evaluate(&bare, vds, vgs, vbs)
+            );
+        }
+    }
+
+    /// ngspice-47: every shift of the threshold divides by the root of
+    /// `Kstress_vth0² + 1e-9`, so a stress factor at zero or below it is
+    /// held, and the base is even in the factor.
+    #[test]
+    fn a_stress_factor_at_zero_or_below_it_is_held() {
+        let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
+        for (wkvth0, kvth0, expected) in [
+            (-0.9999e-5, 1.0e-11, 0.3726447687036628),
+            (-1.0e-5, 1.0e-11, 0.5409354407738898),
+            (-1.1e-5, 9.8e-9, 0.3746666629324897),
+        ] {
+            let dc = stress_card(Polarity::Nmos, &[("wkvth0", wkvth0), ("kvth0", kvth0)]);
+            let vth = dc.vth(&inst, 1.0, 1.5, 0.0).unwrap();
+            assert!((vth - expected).abs() < 1e-12, "wkvth0 = {wkvth0}: {vth}");
+            assert!(dc.evaluate(&inst, 1.0, 1.5, 0.0).is_ok());
+        }
+        // A factor of -1 shifts as one of 1.
+        let negative = stress_card(Polarity::Nmos, &[("wkvth0", -2.0e-5), ("kvth0", 1.0e-11)]);
+        let positive = stress_card(Polarity::Nmos, &[("wkvth0", 0.0), ("kvth0", 1.0e-11)]);
+        assert_eq!(
+            negative.evaluate(&inst, 1.0, 1.5, 0.0),
+            positive.evaluate(&inst, 1.0, 1.5, 0.0)
+        );
+        let op = positive.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
+        assert!((op.vth - 0.3000076190467714).abs() < 1e-12, "{}", op.vth);
+        assert!(
+            (op.id / 1.76831699166041e-3 - 1.0).abs() < 1e-10,
+            "{}",
+            op.id
+        );
+    }
+
     #[test]
     fn stress_terms_not_held_to_the_oracle_are_refused() {
         let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
         // The last column marks a term of the threshold: the others reach
         // only the saturation velocity, so `Dc::vth` still returns.
         for (parameter, value, reason, in_threshold) in [
-            ("stk2", 1e-3, "stk2", true),
-            ("steta0", 1e-3, "steta0", true),
             ("lkvth0", 1e-7, "llod", true),
             ("pku0", 1e-13, "llod", false),
-            ("wkvth0", -1.1e-5, "non-positive stress factor", true),
             ("wku0", -1.1e-5, "non-positive stress factor", false),
         ] {
             let dc = stress_card(Polarity::Nmos, &[(parameter, value)]);
@@ -4662,9 +4849,7 @@ mod tests {
             assert!(bad.vth(&inst, 1.0, 1.5, 0.0).is_err(), "{parameter}");
             assert!(bad.evaluate(&inst, 1.0, 1.5, 0.0).is_err(), "{parameter}");
         }
-        // A threshold factor of 1e-4 is not held to the oracle.
-        let near = stress_card(Polarity::Nmos, &[("wkvth0", -0.9999e-5), ("kvth0", 1e-11)]);
-        assert!(near.vth(&inst, 1.0, 1.5, 0.0).is_err());
+        // A fractional finger count.
         let half = stressed(10e-6, 2.5, 1e-6, 1e-6, 1e-6);
         assert_eq!(
             dc.vth(&half, 1.0, 1.5, 0.0),
