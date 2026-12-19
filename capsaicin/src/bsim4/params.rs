@@ -908,10 +908,15 @@ pub struct Instance {
     /// omitted the perimeter and the layout determines it.
     pub pd: f64,
     pub ps: f64,
-    /// `delvto`: threshold voltage shift, in volts.
+    /// `delvto`: the shift the oracle adds to the card's `vth0` and `vfb`
+    /// together, in volts; an omitted `vfb` follows from the shifted `vth0`.
     pub delvto: f64,
-    /// `dtemp`: device temperature rise above the circuit, in °C.
+    /// `dtemp`, in °C: the oracle's BSIM4 reads it on an instance and it
+    /// moves no operating-point quantity.
     pub dtemp: f64,
+    /// `mulu0`: the multiplier of the mobility the oracle applies to the
+    /// `u0` of the card after its geometry scaling.
+    pub mulu0: f64,
     /// The circuit temperature, in °C.
     pub temp: f64,
 }
@@ -934,6 +939,7 @@ impl Default for Instance {
             ps: f64::NEG_INFINITY,
             delvto: 0.0,
             dtemp: 0.0,
+            mulu0: 1.0,
             temp: 27.0,
         }
     }
@@ -960,6 +966,7 @@ impl Instance {
             "ps" => self.ps = value,
             "delvto" => self.delvto = value,
             "dtemp" => self.dtemp = value,
+            "mulu0" => self.mulu0 = value,
             "temp" => self.temp = value,
             _ => return false,
         }

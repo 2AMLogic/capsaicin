@@ -45,7 +45,13 @@
 //! three parallel paths, and the body term of an external resistance sees
 //! the lifted node, and the `resistance_prt` decks the temperature
 //! coefficient of the series resistance (`prt`, 12.4): each resistance the
-//! card gives gains `prt (T/Tnom - 1)`.
+//! card gives gains `prt (T/Tnom - 1)`. The `instance_parameters` decks
+//! hold the instance parameters `delvto`, `mulu0` and `dtemp` as the
+//! oracle applies them: `delvto` moves the `vth0` and the `vfb` of the card
+//! together, `mulu0` multiplies the `u0` of the card after its geometry
+//! scaling, and `dtemp` moves nothing; `aborted/mobility_multiplier_*.sp`
+//! record the fatal check on a multiplier that leaves the mobility
+//! non-positive.
 //! Every sky130 card sets the network, so the pinned
 //! sky130 decks hold it too, at the drain biases where the substrate
 //! current is largest: 16 V on the 16 V n-channel device and 4.5 V on the
@@ -767,13 +773,10 @@ fn resolved(
         ..Instance::default()
     };
     for (name, value) in &fet.instance_params {
-        if !instance.set(name, *value) {
-            assert!(
-                (name == "mulu0" && *value == 1.0),
-                "{deck_name}: {} is outside the DC core",
-                name
-            );
-        }
+        assert!(
+            instance.set(name, *value),
+            "{deck_name}: {name} is outside the DC core"
+        );
     }
     instance.w = fet.w;
     instance.l = fet.l;
@@ -2233,6 +2236,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "u0_0.sp",
         "u0_scaled.sp",
         "u0_pocket.sp",
+        "mobility_multiplier_zero.sp",
+        "mobility_multiplier_negative.sp",
         "ndep_0.sp",
         "nsd_0.sp",
         "epsrox_0.sp",
