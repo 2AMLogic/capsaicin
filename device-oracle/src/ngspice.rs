@@ -4,10 +4,12 @@
 //! `capsaicin-bench` and `capsaicin-profile` recognize it: the repository's
 //! wrapper is asked for the binary it provides, and that binary is the oracle.
 
-use std::path::PathBuf;
-use std::process::Command;
+use std::ffi::OsString;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
-use crate::identify::{banner_version, on_path, recognize, Launcher, Recognized};
+use crate::identify::{banner_version, on_path, path_candidates, version_output, wrapper_version};
 
 use crate::deck::Deck;
 
@@ -51,7 +53,7 @@ impl Oracle {
                 on_path(path)
             };
             match resolved {
-                Some(path) => return Oracle::with_version(path),
+                Some(path) => return Oracle::with_version(absolute(path)?),
                 None => problems.push(candidate.display().to_string()),
             }
         }
@@ -62,37 +64,30 @@ impl Oracle {
     }
 
     /// The oracle at `path`, with the banner it prints for `--version`. A bare
-    /// name is looked up on `PATH`, as a shell would. The path is made
-    /// absolute, since a run calls the oracle from another directory. A path that is the repository's wrapper, as its `--version`
-    /// says, is not the oracle: the binary it names is, and its banner must
-    /// report the wrapper's release. The binary is what a run then calls,
-    /// because the wrapper would add `-n` and silence the `.spiceinit` a run
-    /// writes beside its deck. Any other script is the oracle it is.
+    /// name uses executable search. The selected path is made absolute for
+    /// runs from another directory. If the response describes the repository's
+    /// wrapper, run the binary it names and check its release. Calling the
+    /// binary directly lets ngspice read the deck's `.spiceinit`.
     pub fn with_version(path: PathBuf) -> Result<Self, String> {
-        let path = if path.components().count() == 1 {
-            // A name that misses on `PATH` is not a file under the working
-            // directory: it is not found, as running it would say.
-            on_path(&path).ok_or_else(|| {
-                format!(
-                    "cannot run {}: No such file or directory (os error 2)",
-                    path.display()
-                )
-            })?
+        let (path, output) = if is_bare_name(&path) {
+            version_on_path(&path).map_err(|error| cannot_run(&path, error))?
         } else {
-            path
+            let path = absolute(path)?;
+            if !path.is_file() {
+                return Err(format!("{} is not a file", path.display()));
+            }
+            let output = version_output(&path).map_err(|error| cannot_run(&path, error))?;
+            (path, output)
         };
-        let path = absolute(path)?;
-        let (path, wrapper) =
-            match recognize(&path, Launcher::AsOracle).map_err(|error| error.to_string())? {
-                Recognized::Oracle => (path, None),
-                Recognized::Wrapper { binary, wrapper } => (absolute(binary)?, Some(wrapper)),
-            };
-        let oracle = Oracle::at(path)?;
-        if let Some(wrapper) = &wrapper {
-            wrapper
-                .provides(oracle.release())
-                .map_err(|error| error.to_string())?;
-        }
+        let Some((binary, wrapper)) = wrapper_version(&path, &output) else {
+            return Self::from_banner(path, &output.stdout);
+        };
+        let binary = absolute(binary)?;
+        let output = version_output(&binary).map_err(|error| cannot_run(&binary, error))?;
+        let oracle = Self::from_banner(binary, &output.stdout)?;
+        wrapper
+            .provides(oracle.release())
+            .map_err(|error| error.to_string())?;
         Ok(oracle)
     }
 
@@ -138,12 +133,8 @@ impl Oracle {
 
     /// The oracle at `path`: the `** ...` lines of its `--version`, as it
     /// prints them.
-    fn at(path: PathBuf) -> Result<Self, String> {
-        let output = Command::new(&path)
-            .arg("--version")
-            .output()
-            .map_err(|e| format!("cannot run {}: {e}", path.display()))?;
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    fn from_banner(path: PathBuf, stdout: &[u8]) -> Result<Self, String> {
+        let text = String::from_utf8_lossy(stdout);
         let banner: Vec<String> = text
             .lines()
             .filter_map(|line| line.trim().strip_prefix("** ").map(str::to_string))
@@ -159,6 +150,90 @@ impl Oracle {
             banner: banner.join(" | "),
         })
     }
+}
+
+fn is_bare_name(path: &Path) -> bool {
+    path.file_name() == Some(path.as_os_str())
+}
+
+/// Look up the name by launching each candidate. The kernel checks the
+/// caller's execute permission and whether the interpreter can start. Keep
+/// the first launch's output so its path and banner come from the same run.
+fn version_on_path(name: &Path) -> io::Result<(PathBuf, Output)> {
+    let paths = std::env::var_os("PATH")
+        .or_else(default_search_path)
+        .ok_or(ErrorKind::NotFound)?;
+    let mut last_error = io::Error::from(ErrorKind::NotFound);
+    let mut permission_denied = None;
+    for candidate in path_candidates(name, &paths) {
+        let candidate = std::path::absolute(candidate)?;
+        match version_output(&candidate) {
+            Ok(output) => return Ok((candidate, output)),
+            Err(error) => match search_error_kind(&error) {
+                ErrorKind::PermissionDenied => permission_denied = Some(error),
+                ErrorKind::NotFound | ErrorKind::NotADirectory => last_error = error,
+                _ => return Err(error),
+            },
+        }
+    }
+    Err(permission_denied.unwrap_or(last_error))
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn search_error_kind(error: &io::Error) -> ErrorKind {
+    // glibc's PATH search remembers EACCES and continues after a miss.
+    // ErrorKind::PermissionDenied alone would also include EPERM.
+    match error.raw_os_error() {
+        Some(libc::EACCES) => ErrorKind::PermissionDenied,
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ESTALE | libc::ENODEV | libc::ETIMEDOUT) => {
+            ErrorKind::NotFound
+        }
+        _ => ErrorKind::Other,
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn search_error_kind(error: &io::Error) -> ErrorKind {
+    error.kind()
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn default_search_path() -> Option<OsString> {
+    use std::os::unix::ffi::OsStringExt;
+
+    // With PATH unset, glibc's execvp uses the system's default search path.
+    // SAFETY: A null buffer of length zero asks for the required size. The
+    // second call receives a writable buffer of exactly that size.
+    let size = unsafe { libc::confstr(libc::_CS_PATH, std::ptr::null_mut(), 0) };
+    let mut paths = vec![0; size];
+    let written = unsafe { libc::confstr(libc::_CS_PATH, paths.as_mut_ptr().cast(), paths.len()) };
+    if written == 0 || written > size {
+        return Some(OsString::from("/bin:/usr/bin"));
+    }
+    paths.truncate(written - 1);
+    Some(OsString::from_vec(paths))
+}
+
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+fn default_search_path() -> Option<OsString> {
+    Some(OsString::from("/usr/local/bin:/bin:/usr/bin"))
+}
+
+#[cfg(all(
+    unix,
+    not(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")))
+))]
+fn default_search_path() -> Option<OsString> {
+    Some(OsString::from("/usr/bin:/bin"))
+}
+
+#[cfg(not(unix))]
+fn default_search_path() -> Option<OsString> {
+    None
+}
+
+fn cannot_run(path: &Path, error: io::Error) -> String {
+    format!("cannot run {}: {error}", path.display())
 }
 
 /// Removes a scratch directory when dropped, unless the run it belonged to

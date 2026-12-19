@@ -8,9 +8,8 @@ name: device-oracle
 # the commit that same pin names. Nothing is vendored. No ngspice version and
 # no pdks commit are written here: both are read from the pin.
 #
-# The harness identifies the oracle where capsaicin-bench and capsaicin-profile
-# do, so a change to that identification runs this workflow too: it can move
-# the simulator the tables come from.
+# The device-oracle/** filter includes the identification code shared with
+# capsaicin-bench and capsaicin-profile.
 
 on:
   push:
@@ -18,7 +17,6 @@ on:
     paths:
       - device-oracle/**
       - docs/models.md
-      - capsaicin-profile/src/oracle.rs
       - Cargo.toml
       - Cargo.lock
       - tools/oracle/ngspice
@@ -28,7 +26,6 @@ on:
     paths:
       - device-oracle/**
       - docs/models.md
-      - capsaicin-profile/src/oracle.rs
       - Cargo.toml
       - Cargo.lock
       - tools/oracle/ngspice

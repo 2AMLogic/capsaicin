@@ -102,7 +102,7 @@ const CORPUS_BSIM4_PATHS: [&str; 4] = [
 /// `capsaicin-bench` and `capsaicin-profile`. The device-oracle workflow is
 /// filtered by paths, so each filter must name it: a change to it moves which
 /// simulator the reference tables come from.
-const DEVICE_ORACLE_IDENTIFICATION: [&str; 1] = ["capsaicin-profile/src/oracle.rs"];
+const DEVICE_ORACLE_IDENTIFICATION: [&str; 1] = ["device-oracle/**"];
 const TOOLCHAIN: &str = "rust-toolchain.toml";
 
 const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 3] =
@@ -1354,13 +1354,8 @@ fn a_paths_filter_that_omits_the_bsim4_sources_fails() {
 
 #[test]
 fn a_paths_filter_that_omits_the_shared_identification_fails() {
-    let mut complete = vec!["device-oracle/**", "tools/oracle/ngspice"];
-    complete.extend(DEVICE_ORACLE_IDENTIFICATION);
-    let lacking: Vec<&str> = complete
-        .iter()
-        .copied()
-        .filter(|path| !DEVICE_ORACLE_IDENTIFICATION.contains(path))
-        .collect();
+    let complete = ["device-oracle/**", "tools/oracle/ngspice"];
+    let lacking = ["tools/oracle/ngspice"];
     assert_eq!(
         check_device_oracle_paths(
             DEVICE_ORACLE_WORKFLOW,
@@ -1374,7 +1369,7 @@ fn a_paths_filter_that_omits_the_shared_identification_fails() {
             &workflow_filtered_by(&complete, Some(&lacking)),
         ),
         Err(format!(
-            "{DEVICE_ORACLE_WORKFLOW} filters push: without `capsaicin-profile/src/oracle.rs`: a change to it would not run the reference tables from the pinned ngspice"
+            "{DEVICE_ORACLE_WORKFLOW} filters push: without `device-oracle/**`: a change to it would not run the reference tables from the pinned ngspice"
         ))
     );
 }

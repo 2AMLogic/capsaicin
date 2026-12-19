@@ -8,19 +8,25 @@
 //! here, in a crate with no workspace dependency, so that this crate keeps its
 //! packaging.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
-/// `name` on `PATH`: the first directory of `PATH` that holds it as an
-/// executable file, as a shell searches. A file without the execute bit is
-/// passed over for a later entry that has it.
+/// The first regular file named `name` on `PATH` with an execute bit set
+/// on Unix.
 pub fn on_path(name: impl AsRef<Path>) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|dir| dir.join(name.as_ref()))
-        .find(|candidate| candidate.is_file() && is_executable(candidate))
+    let mut candidates = path_candidates(name.as_ref(), &paths);
+    candidates.find(|candidate| candidate.is_file() && is_executable(candidate))
+}
+
+pub(crate) fn path_candidates<'a>(
+    name: &'a Path,
+    paths: &'a OsStr,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    std::env::split_paths(paths).map(move |dir| dir.join(name))
 }
 
 #[cfg(unix)]
@@ -148,13 +154,12 @@ pub fn recognize(path: &Path, launcher: Launcher) -> Result<Recognized, Identify
     if !path.is_file() {
         return Err(IdentifyError::NotAFile(path.to_path_buf()));
     }
-    let answer = Command::new(path).arg("--version").output();
-    let text = answer
+    let answer = version_output(path);
+    let Some((binary, wrapper)) = answer
         .as_ref()
         .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
-    let Some((binary, wrapper)) = text.as_deref().and_then(|text| describe(path, text)) else {
+        .and_then(|output| wrapper_version(path, output))
+    else {
         if launcher == Launcher::Refuse && is_script(path) {
             return Err(match answer {
                 Err(error) => IdentifyError::Probe {
@@ -167,6 +172,17 @@ pub fn recognize(path: &Path, launcher: Launcher) -> Result<Recognized, Identify
         return Ok(Recognized::Oracle);
     };
     Ok(Recognized::Wrapper { binary, wrapper })
+}
+
+pub(crate) fn version_output(path: &Path) -> io::Result<Output> {
+    Command::new(path).arg("--version").output()
+}
+
+pub(crate) fn wrapper_version(path: &Path, output: &Output) -> Option<(PathBuf, Wrapper)> {
+    if !output.status.success() {
+        return None;
+    }
+    describe(path, &String::from_utf8_lossy(&output.stdout))
 }
 
 /// The wrapper a successful `--version` answer describes, with the binary it

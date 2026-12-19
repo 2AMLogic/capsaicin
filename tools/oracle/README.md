@@ -146,9 +146,8 @@ directory are each refused); the oracle ignores `.spiceinit`; and the pin is
 named in exactly one file, with the version number in no doc or config.
 `capsaicin/tests/ci_workflow.rs` holds the device-oracle workflow to that
 pin: it writes no commit of its own and reads the pdks commit from
-`ngspice.lock`. It also holds the workflow's path filter to
-`capsaicin-profile/src/oracle.rs`, so a change to the identification the
-harness shares runs it.
+`ngspice.lock`. It also checks that the workflow's `device-oracle/**` path
+filter covers the shared identification in `device-oracle/src/identify.rs`.
 
 The smoke deck, [`decks/rc-lowpass.sp`](decks/rc-lowpass.sp), is a 1 V step
 into an RC low-pass with R = 1 kΩ and C = 1 µF, so τ = 1 ms, plus a resistive
