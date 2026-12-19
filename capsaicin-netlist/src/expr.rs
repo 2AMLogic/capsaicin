@@ -272,6 +272,25 @@ impl Expr {
         }
     }
 
+    /// Calls `visit` on this node and each node under it, in source order.
+    pub fn walk<'a>(&'a self, visit: &mut dyn FnMut(&'a Expr)) {
+        visit(self);
+        match &self.kind {
+            ExprKind::Num(_) | ExprKind::Ident(_) => {}
+            ExprKind::Unary(_, operand) => operand.walk(visit),
+            ExprKind::Binary(_, a, b) => {
+                a.walk(visit);
+                b.walk(visit);
+            }
+            ExprKind::Ternary(c, t, f) => {
+                c.walk(visit);
+                t.walk(visit);
+                f.walk(visit);
+            }
+            ExprKind::Call(_, args) => args.iter().for_each(|arg| arg.walk(visit)),
+        }
+    }
+
     /// Binding strength of this node, used by the printer to decide where
     /// parentheses are needed.
     pub fn precedence(&self) -> u8 {
@@ -402,6 +421,7 @@ impl Evaluation<'_> {
                     f
                 }
             }
+            ExprKind::Call(name, args) if name == "v" => self.voltage(expr, args)?,
             ExprKind::Call(name, args) => {
                 let Some(builtin) = builtin(name, args.len()) else {
                     return Err(self.call_error(expr, name, args.len()));
@@ -424,6 +444,34 @@ impl Evaluation<'_> {
                     }
                 }
             }
+        })
+    }
+
+    /// `v(a, b)`: the voltage of node `a` relative to node `b`, or of node
+    /// `a` to ground for `v(a)`.
+    fn voltage(&self, expr: &Expr, args: &[Expr]) -> std::result::Result<f64, ExprError> {
+        let bad = |message: String| self.error(expr, ErrorKind::UnknownFunctionArity, message);
+        if args.is_empty() || args.len() > 2 {
+            return Err(bad(format!(
+                "`v` takes 1 or 2 argument(s), not {}",
+                args.len()
+            )));
+        }
+        let not_a_name = || bad("`v` takes node names, not expressions".to_owned());
+        let ExprKind::Ident(a) = &args[0].kind else {
+            return Err(not_a_name());
+        };
+        let b = match args.get(1).map(|arg| &arg.kind) {
+            Some(ExprKind::Ident(name)) => name.as_str(),
+            Some(_) => return Err(not_a_name()),
+            None => "0",
+        };
+        self.scope.voltage(a, b).ok_or_else(|| {
+            self.error(
+                expr,
+                ErrorKind::UnknownFunction,
+                format!("`v({a}, {b})` reads a node voltage, which is not known here"),
+            )
         })
     }
 
@@ -604,6 +652,12 @@ pub trait ParamScope {
     fn lookup_shifted(&self, _name: &str) -> Option<f64> {
         None
     }
+
+    /// The voltage of node `a` relative to node `b`, which a `v(a, b)` in
+    /// an expression reads; `None` where the caller knows no node voltages.
+    fn voltage(&self, _a: &str, _b: &str) -> Option<f64> {
+        None
+    }
 }
 
 impl ParamScope for std::collections::HashMap<String, f64> {
@@ -619,6 +673,10 @@ impl<T: ParamScope + ?Sized> ParamScope for &T {
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
         (**self).lookup_shifted(name)
+    }
+
+    fn voltage(&self, a: &str, b: &str) -> Option<f64> {
+        (**self).voltage(a, b)
     }
 }
 
@@ -1054,7 +1112,9 @@ impl ExprParser {
                         }
                     }
                     self.settle_negation(offset)?;
-                    if forms(&name).is_none() {
+                    // `v(a, b)` reads node voltages; its arguments are
+                    // checked when it evaluates.
+                    if name != "v" && forms(&name).is_none() {
                         return Err(self.error(
                             ErrorKind::UnknownFunction,
                             at,
@@ -1062,7 +1122,7 @@ impl ExprParser {
                             offset,
                         ));
                     }
-                    if builtin(&name, args.len()).is_none() {
+                    if name != "v" && builtin(&name, args.len()).is_none() {
                         let counts = function_arities(&name).expect("a builtin, checked above");
                         return Err(self.error(
                             ErrorKind::UnknownFunctionArity,

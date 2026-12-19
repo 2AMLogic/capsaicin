@@ -20,7 +20,10 @@
 # setting sky130's own `spinit` selects: ngspice takes it from a `.spiceinit`
 # written in a directory of the deck's own. Every other deck runs with -n.
 #
-# Usage: tests/bsim4_decks/update_expected.sh
+# Usage: tests/bsim4_decks/update_expected.sh [deck ...]
+#
+# Without arguments every deck is regenerated; named decks (with or without the `.sp`) alone otherwise,
+# so that an increment can regenerate the decks it adds without running the oracle on all the others.
 set -euo pipefail
 cd "$(dirname "$0")"
 NGSPICE="${NGSPICE:-$(../../../tools/oracle/ngspice --path)}"
@@ -28,7 +31,18 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 version="$("$NGSPICE" --version 2>&1 | grep -oE 'ngspice-[0-9]+' | head -1)"
 [ -n "$version" ] || { echo "ngspice --version printed no ngspice-NN banner" >&2; exit 1; }
-for deck in *.sp; do
+if [ "$#" -eq 0 ]; then
+  set -- *.sp
+else
+  decks=()
+  for argument in "$@"; do
+    deck="${argument%.sp}.sp"
+    [ -f "$deck" ] || { echo "update_expected.sh: no deck $deck" >&2; exit 1; }
+    decks+=("$deck")
+  done
+  set -- "${decks[@]}"
+fi
+for deck in "$@"; do
   name="${deck%.sp}"
   # A deck that reads a PDK library goes through a `$CAPSAICIN_PDK_*` variable,
   # the corpus's convention. Without the variable the oracle cannot open the

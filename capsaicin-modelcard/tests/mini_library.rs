@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use capsaicin_modelcard::{
-    oracle, BinRule, Error, Instance, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
-    BIN_EDGE_TOLERANCE,
+    oracle, BinRule, Error, Instance, Library, LibraryBuilder, Resistance, ResolvedInstance,
+    SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
 };
 
 fn fixture(path: &str) -> PathBuf {
@@ -379,11 +379,15 @@ fn wrappers_are_followed_and_reported() {
 }
 
 /// The port a terminal is wired to, the resistors on the way from it and
-/// their sum.
+/// their sum at 27 °C.
 fn port(terminal: &Option<SeriesResistance>) -> Option<(String, String, f64)> {
-    terminal
-        .as_ref()
-        .map(|s| (s.port.clone(), s.resistors.join("+"), s.ohms))
+    terminal.as_ref().map(|s| {
+        (
+            s.port.clone(),
+            s.names().collect::<Vec<_>>().join("+"),
+            s.ohms_at(27.0, &|_| 0.0).unwrap(),
+        )
+    })
 }
 
 fn wired(port: &str, resistors: &str, ohms: f64) -> Option<(String, String, f64)> {
@@ -451,9 +455,28 @@ fn series_resistances_of_the_wrappers_are_resolved() {
         "two resistors meet at the drain"
     );
     assert_eq!(port(&fork.series[2]), wired("s", "", 0.0));
+    // A temperature coefficient is kept and applied from 27 °C.
     let tc = resolve(&tt, &Instance::subckt("dev_n_tc"));
-    assert_eq!(port(&tc.series[0]), None, "a temperature coefficient");
-    assert_eq!(port(&tc.series[3]), wired("b", "", 0.0));
+    assert_eq!(port(&tc.series[0]), wired("d", "r1", 10.0));
+    let close = |got: f64, expected: f64| (got - expected).abs() <= 1e-12 * expected.abs();
+    assert!(close(
+        tc.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(127.0, &|_| 0.0)
+            .unwrap(),
+        11.0
+    ));
+    // A multiplier is divided out.
+    let m = resolve(&tt, &Instance::subckt("dev_n_m"));
+    assert_eq!(port(&m.series[0]), wired("d", "r1", 5.0));
+    for (terminal, expected) in [
+        (&m.series[1], "g"),
+        (&m.series[2], "s"),
+        (&m.series[3], "b"),
+    ] {
+        assert_eq!(port(terminal), wired(expected, "", 0.0));
+    }
 
     // An `M` line has no wrapper, and the gf180mcu DSS shape puts its
     // resistors in a subcircuit of their own.
@@ -463,6 +486,152 @@ fn series_resistances_of_the_wrappers_are_resolved() {
     let dss = resolve(&tm, &Instance::subckt("dev_p_dss").w(1e-6).l(5e-7));
     assert_eq!(port(&dss.series[0]), None);
     assert_eq!(port(&dss.series[1]), wired("g", "", 0.0));
+}
+
+/// The resistors of a wrapper that read the temperature and the voltage
+/// between two ports of the instance, as the gf180mcu 10 V asymmetric pair
+/// has them: the reader follows them, and their value is taken at the
+/// biases and the temperature the caller knows.
+#[test]
+fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
+    let tt = load("series");
+    let at = |drain: f64| {
+        move |port: &str| match port {
+            "d" => drain,
+            "s" => 0.0,
+            other => panic!("the resistors read no port {other}"),
+        }
+    };
+    let ohms = |wired: &Option<SeriesResistance>, celsius: f64, drain: f64| {
+        assert!(wired.as_ref().is_some_and(|s| s.reads_port_voltages()));
+        let ports = at(drain);
+        let got = wired.as_ref().unwrap().ohms_at(celsius, &ports).unwrap();
+        assert!(got.is_finite(), "{got}");
+        got
+    };
+    let close = |got: f64, expected: f64| {
+        let close = (got - expected).abs() <= 1e-12 * expected.abs();
+        assert!(close, "{got:e} here, {expected:e} expected");
+        close
+    };
+
+    // (drift resistor, gate resistor, source resistor) at the default size.
+    let drift = resolve(&tt, &Instance::subckt("dev_n_drift"));
+    assert_eq!(drift.ngspice_name("x1"), "m.x1.xcore.mdev_n");
+    let [fixed, _, _, _] = &drift.series;
+    let names: Vec<_> = fixed.as_ref().unwrap().names().collect();
+    assert_eq!(names, ["rdrift", "rd2"], "from the port to the MOSFET");
+    let [first, second] = fixed.as_ref().unwrap().resistors.as_slice() else {
+        panic!("two resistors");
+    };
+    assert_eq!(
+        first.value,
+        Resistance::Fixed {
+            ohms: 8.977556109725686,
+            tc1: 2.9e-3,
+            tc2: 1e-5,
+        }
+    );
+    let Resistance::Expression {
+        parameters,
+        nodes,
+        multiplier,
+        ..
+    } = &second.value
+    else {
+        panic!(
+            "`rd2` reads the temperature and a port voltage: {:?}",
+            second.value
+        );
+    };
+    assert_eq!(nodes, &[("d".to_owned(), "s".to_owned())]);
+    assert_eq!(*multiplier, 1.0);
+    let bound: Vec<(&str, f64)> = parameters
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            ("drift", 1.0),
+            ("dtemp", 0.0),
+            ("nf", 1.0),
+            ("ra", 0.05),
+            ("rb", 1.12),
+            ("rd", 7000.0),
+            ("tr1", 5.5e-4),
+            ("w", 8.0),
+            ("wa", -0.02),
+        ],
+        "the parameters the expression reads, as the resolver bound them; `temper` and the nodes are not among them"
+    );
+    // 72 / 8.02 ohms and 7000 * 1.0011 / 8.02 * tanh(0.05 * (10 - 1.12)).
+    assert!(close(
+        ohms(&drift.series[0], 27.0, 10.0),
+        373.30328375319726
+    ));
+    for (index, name) in [(1, "g"), (2, "s"), (3, "b")] {
+        assert_eq!(port(&drift.series[index]), wired(name, "", 0.0));
+        assert!(!drift.series[index].as_ref().unwrap().reads_port_voltages());
+    }
+    // The temperature coefficients count from 27 °C and `temper` is the
+    // circuit's: at 127 °C the first is 1.39 times and the second 1.0561 / 1.0011 times.
+    assert!(close(
+        ohms(&drift.series[0], 127.0, 10.0),
+        396.8204281690947
+    ));
+    assert!(close(
+        ohms(&drift.series[0], -40.0, 10.0),
+        358.55129574766306
+    ));
+    // Below the knee the second resistor sits at its floor.
+    assert!(close(ohms(&drift.series[0], 27.0, 0.5), 8.987556109725686));
+    // The fingers halve both, `dtemp` moves the second, and a parameter
+    // of the wrapper reaches both.
+    let nf = resolve(&tt, &Instance::subckt("dev_n_drift").nf(2.0));
+    assert!(close(ohms(&nf.series[0], 27.0, 10.0), 372.37466861948286));
+    let hot = resolve(&tt, &Instance::subckt("dev_n_drift").with("dtemp", 20.0));
+    assert!(close(ohms(&hot.series[0], 27.0, 10.0), 377.30646325981814));
+    let twice = resolve(&tt, &Instance::subckt("dev_n_drift").with("drift", 2.0));
+    assert!(close(ohms(&twice.series[0], 27.0, 10.0), 746.6065675063945));
+    // The ports the expression reads are those of the instance through a
+    // call that wires them straight through.
+    let cell = resolve(&tt, &Instance::subckt("dev_n_drift_cell"));
+    assert_eq!(cell.path, ["dev_n_drift_cell", "dev_n_drift", "dev_n"]);
+    assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.xcore.mdev_n");
+    let [_, SeriesResistor {
+        name: _,
+        value: Resistance::Expression { nodes, .. },
+    }] = &cell.series[0].as_ref().unwrap().resistors[..]
+    else {
+        panic!("the cell keeps the resistor that reads the ports");
+    };
+    assert_eq!(nodes, &[("d".to_owned(), "s".to_owned())]);
+    assert!(close(ohms(&cell.series[0], 125.0, 10.0), 396.3324892708017));
+    // Behind a source resistor the inner source port is no port of the
+    // instance: the drain has no path, and the source keeps its own.
+    let sourced = resolve(&tt, &Instance::subckt("dev_n_drift_source"));
+    assert_eq!(
+        port(&sourced.series[0]),
+        None,
+        "the resistor reads the voltage of a port behind a resistor"
+    );
+    assert_eq!(port(&sourced.series[2]), wired("s", "rs", 5.0));
+    // A resistor that reads an internal node is not followed either.
+    let internal = resolve(&tt, &Instance::subckt("dev_n_drift_internal"));
+    assert_eq!(port(&internal.series[0]), None);
+    // An expression that reads the temperature alone is followed the same way.
+    let temper = resolve(&tt, &Instance::subckt("dev_n_temper"));
+    assert_eq!(port(&temper.series[0]), wired("d", "r1", 10.0));
+    assert!(!temper.series[0].as_ref().unwrap().reads_port_voltages());
+    assert!(close(
+        temper.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(127.0, &|_| 0.0)
+            .unwrap(),
+        11.0
+    ));
 }
 
 #[test]
@@ -924,4 +1093,17 @@ fn error_is_a_std_error() {
     let boxed: Box<dyn std::error::Error> = Box::new(err);
     assert!(boxed.to_string().contains("missing.lib"), "{boxed}");
     assert!(boxed.source().is_none());
+}
+
+/// ngspice-47 prints `@m.x1.m1[w] = 7.000000e-06` for this library under
+/// `X1 0 0 0 0 stage`: `gain_µ` and `gain_u` are one parameter, the later
+/// assignment of 7u is the one in effect, and `picked` reads it.
+#[test]
+fn a_subcircuit_reference_reads_the_last_local_assignment_of_an_aliased_name() {
+    let lib = LibraryBuilder::new()
+        .include(fixture("devices/alias.lib"))
+        .load()
+        .unwrap();
+    let fet = resolve(&lib, &Instance::subckt("stage"));
+    assert_eq!(fet.w, 7e-6);
 }

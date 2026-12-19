@@ -16,3 +16,4 @@ harness = false
 
 [dev-dependencies]
 capsaicin-modelcard = { path = "../capsaicin-modelcard" }
+capsaicin-netlist = { path = "../capsaicin-netlist" }

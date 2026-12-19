@@ -20,10 +20,16 @@
 //!   shifted, and a value that did not move is deterministic. A mismatch
 //!   term that a switch multiplies by zero is the case sky130 has: with
 //!   `mc_mm_switch = 0` the value is the same for every draw.
+//! * `v(a, b)`, the voltage of node `a` relative to node `b`, and `v(a)`,
+//!   that of node `a` to ground: the expression of a behavioural resistor
+//!   reads them, as those of gf180mcu's 10 V devices do. A scope that knows
+//!   node voltages answers through [`Scope::voltage`]; for any other scope
+//!   the expression does not evaluate, and [`Expr::node_voltages`] lets a
+//!   caller tell beforehand which nodes it asks for.
 
 use std::collections::BTreeMap;
 
-use capsaicin_netlist::expr::{self as spice, ParamScope};
+use capsaicin_netlist::expr::{self as spice, ExprKind, ParamScope};
 
 use crate::error::Error;
 
@@ -32,6 +38,12 @@ use crate::error::Error;
 /// [`capsaicin_netlist::expr::normalize_param_name`].
 pub trait Scope {
     fn lookup(&self, name: &str) -> Option<f64>;
+
+    /// The voltage of node `a` relative to node `b`, which a `v(a, b)` in
+    /// an expression reads; `None` where the caller knows no node voltages.
+    fn voltage(&self, _a: &str, _b: &str) -> Option<f64> {
+        None
+    }
 
     /// The value `name` takes when every draw it depends on is shifted, or
     /// `None` when it does not depend on a draw. A parameter whose
@@ -57,8 +69,9 @@ pub struct Value {
     pub statistical: bool,
 }
 
-/// A parsed numeric expression.
-#[derive(Clone, Debug)]
+/// A parsed numeric expression. Two are equal when they were parsed from
+/// the same text (the spans are part of the comparison).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Expr(spice::Expr);
 
 /// Parses `text` as a plain number: an optional sign, digits, an optional
@@ -81,6 +94,57 @@ impl Expr {
         spice::parse_at(text, 0, 0)
             .map(Self)
             .map_err(|e| Error::new(format!("cannot parse `{text}`: {}", e.message)))
+    }
+
+    /// The parameters the expression reads: every name but the built-ins
+    /// `pi`, `e`, `temper`, `time` and `hertz`, and not the nodes a
+    /// `v(a, b)` names. Each once, in the order met.
+    pub fn parameters(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        // The arguments of `v` are nodes, not parameters.
+        let mut nodes: Vec<*const spice::Expr> = Vec::new();
+        self.0.walk(&mut |node| {
+            if let ExprKind::Call(name, args) = &node.kind {
+                if name == "v" {
+                    nodes.extend(args.iter().map(std::ptr::from_ref));
+                }
+            }
+            if let ExprKind::Ident(name) = &node.kind {
+                if !nodes.contains(&std::ptr::from_ref(node))
+                    && !matches!(name.as_str(), "pi" | "e" | "temper" | "time" | "hertz")
+                    && !names.contains(&name.as_str())
+                {
+                    names.push(name);
+                }
+            }
+        });
+        names
+    }
+
+    /// The nodes of every `v(a, b)` in the expression, in the order met:
+    /// `(a, b)`, and `(a, "0")` for `v(a)`. An argument that is no name is
+    /// no node.
+    pub fn node_voltages(&self) -> Vec<(&str, &str)> {
+        let mut nodes = Vec::new();
+        self.0.walk(&mut |node| {
+            if let ExprKind::Call(name, args) = &node.kind {
+                if name == "v" {
+                    if let Some(a) = args.first().and_then(node_name) {
+                        nodes.push((a, args.get(1).and_then(node_name).unwrap_or("0")));
+                    }
+                }
+            }
+        });
+        nodes
+    }
+
+    /// Whether the expression reads the circuit temperature, `temper`.
+    pub fn reads_temper(&self) -> bool {
+        let mut reads = false;
+        self.0.walk(&mut |node| {
+            reads |= matches!(&node.kind, ExprKind::Ident(name) if name == "temper");
+        });
+        reads
     }
 
     /// Evaluates the expression at 27 °C.
@@ -113,6 +177,15 @@ impl Expr {
     }
 }
 
+/// The node a bare name names, as an argument of `v`; `None` for any
+/// other argument.
+fn node_name(arg: &spice::Expr) -> Option<&str> {
+    match &arg.kind {
+        ExprKind::Ident(name) => Some(name),
+        _ => None,
+    }
+}
+
 /// A library's scope, with the constants a library may use beside it.
 struct Constants<'a> {
     scope: &'a dyn Scope,
@@ -128,6 +201,10 @@ impl ParamScope for Constants<'_> {
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
         self.scope.lookup_shifted(name)
+    }
+
+    fn voltage(&self, a: &str, b: &str) -> Option<f64> {
+        self.scope.voltage(a, b)
     }
 }
 
@@ -326,6 +403,122 @@ mod tests {
         assert_eq!(value.number, -40.0);
         let err = Expr::parse("nosuch").unwrap().eval(&empty).unwrap_err();
         assert_eq!(err.message(), "undefined parameter 'nosuch'");
+    }
+
+    /// A scope with the parameters of the drift resistor and the voltages
+    /// of two nodes, as a caller that knows the biases of an instance
+    /// supplies them: the drain at `d` volts, the source at ground and
+    /// the circuit at `celsius`.
+    struct Nodes {
+        parameters: BTreeMap<String, f64>,
+        d: f64,
+    }
+
+    impl Nodes {
+        fn new(d: f64, celsius: f64, dtemp: f64) -> Self {
+            Self {
+                parameters: BTreeMap::from([
+                    ("w".to_owned(), 25e-6),
+                    ("nf".to_owned(), 1.0),
+                    ("wb".to_owned(), -2.8512e-7),
+                    ("dtemp".to_owned(), dtemp),
+                    ("temper".to_owned(), celsius),
+                    ("l".to_owned(), 0.6e-6),
+                    ("lb".to_owned(), -1.0648e-6),
+                ]),
+                d,
+            }
+        }
+    }
+
+    impl Scope for Nodes {
+        fn lookup(&self, name: &str) -> Option<f64> {
+            self.parameters.get(name).copied()
+        }
+
+        fn voltage(&self, a: &str, b: &str) -> Option<f64> {
+            let node = |name: &str| match name {
+                "d" => Some(self.d),
+                "s" | "0" => Some(0.0),
+                _ => None,
+            };
+            Some(node(a)? - node(b)?)
+        }
+    }
+
+    /// The drift resistor of gf180mcu's `nfet_10v0_asym`, which reads the
+    /// voltage between two ports, the circuit temperature and parameters.
+    const DRIFT: &str = concat!(
+        "max(1e-2,(0.17322*1.2*(1+5.5e-4*(temper+dtemp-25)))/(w/nf-wb)",
+        "*tanh(4.631e-3*(v(d,s)-1.1181*(l-lb)/(0.6e-6-lb))))"
+    );
+
+    #[test]
+    fn a_scope_can_supply_node_voltages() {
+        // The drain at 10 V, the source at ground and the circuit at 125 °C.
+        let nodes = Nodes::new(10.0, 125.0, 0.0);
+        // 356.535318... ohms: what ngspice-47 gave the resistor at these
+        // biases, from the drop it left at the current it carried.
+        let value = Expr::parse(DRIFT).unwrap().eval(&nodes).unwrap();
+        let expected = 356.53531847505707;
+        assert!((value.number - expected).abs() < 1e-9, "{}", value.number);
+        // With `dtemp` 20: 360.252748... ohms, the same value times
+        // 1.066 / 1.055.
+        let nodes = Nodes::new(10.0, 125.0, 20.0);
+        let value = Expr::parse(DRIFT).unwrap().eval(&nodes).unwrap();
+        assert!(
+            (value.number - 360.2527483359345).abs() < 1e-9,
+            "{}",
+            value.number
+        );
+        // `v(a)` is node `a` to ground.
+        let value = Expr::parse("v(d)").unwrap().eval(&nodes).unwrap();
+        assert_eq!(value.number, 10.0);
+        let value = Expr::parse("v(s,d)").unwrap().eval(&nodes).unwrap();
+        assert_eq!(value.number, -10.0);
+    }
+
+    #[test]
+    fn without_node_voltages_an_expression_that_reads_them_does_not_evaluate() {
+        let scope = BTreeMap::<String, f64>::new();
+        let err = Expr::parse("1+v(d,s)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(
+            err.message(),
+            "`v(d, s)` reads a node voltage, which is not known here"
+        );
+        let err = Expr::parse("v(d,s,d)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`v` takes 1 or 2 argument(s), not 3");
+        let err = Expr::parse("v(d+1,s)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`v` takes node names, not expressions");
+        // A number is no node name either.
+        let err = Expr::parse("v(2)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`v` takes node names, not expressions");
+    }
+
+    #[test]
+    fn an_expression_names_its_parameters_nodes_and_temperature() {
+        let expression = Expr::parse(DRIFT).unwrap();
+        assert_eq!(
+            expression.parameters(),
+            ["dtemp", "w", "nf", "wb", "l", "lb"],
+            "`temper` is not a parameter, nor are the nodes of `v`"
+        );
+        assert_eq!(expression.node_voltages(), [("d", "s")]);
+        assert!(expression.reads_temper());
+        let expression = Expr::parse("a*(v(d)+v(s,d))+b*sqrt(pi)+tem").unwrap();
+        assert_eq!(expression.parameters(), ["a", "b", "tem"]);
+        assert_eq!(expression.node_voltages(), [("d", "0"), ("s", "d")]);
+        assert!(!expression.reads_temper());
+        let expression = Expr::parse("1 ? v(x,y) : v(1)").unwrap();
+        assert_eq!(
+            expression.node_voltages(),
+            [("x", "y")],
+            "an argument that is no name is no node"
+        );
+        assert_eq!(
+            Expr::parse("e+hertz+time+1").unwrap().parameters(),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]
