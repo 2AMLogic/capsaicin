@@ -1,0 +1,33 @@
+* BSIM-CMG oracle deck: two n-channel FinFETs on one model card. The card
+* sets only the selectors every ASAP7 card sets (docs/pdk-models.md,
+* section 2); every other model parameter is the model's own default. The
+* gate voltage is swept from 0 V to 0.7 V in five points:
+*   Nlin   vds = 0.05 V   linear region
+*   Nsat   vds = 0.7 V    saturation
+* Each drain is fed through its own source, so i(vd*) is minus the drain
+* current of that device. i(vg) is minus the gate current of both devices,
+* which is not zero with igcmod = 1.
+* The pinned ngspice has no BSIM-CMG of its own: pre_osdi loads the model
+* that tools/oracle/osdi compiles from the pinned source. A compiled model
+* is placed with the N element and named by its Verilog-A module; l and
+* nfin are instance parameters.
+* tools/oracle/test-osdi.sh fills @BSIMCMG_OSDI@ in, runs the deck through
+* the oracle and checks what it prints against expected/bsimcmg.txt: one
+* table per print, the sweep value and the current at every point.
+vg g 0 0
+vda da 0 0.05
+vds ds 0 0.7
+vb b 0 0
+Nlin da g 0 b nch l=20n nfin=1
+Nsat ds g 0 b nch l=20n nfin=1
+.model nch bsimcmg geomod=1 bulkmod=1 igcmod=1 igbmod=0 gidlmod=1 iimod=0 rdsmod=0 rgatemod=0 rgeomod=0 shmod=0 nqsmod=0 coremod=0 cgeomod=0 capmod=0 nseg=5
+.dc vg 0 0.7 0.175
+.control
+pre_osdi @BSIMCMG_OSDI@
+run
+set numdgt=15
+print i(vda)
+print i(vds)
+print i(vg)
+.endc
+.end

@@ -5,6 +5,10 @@ name: Oracle
 # pin and build options it reports, and a tiny RC deck whose results are
 # checked against the closed form. The build is cached per platform and keyed
 # on the pin file and the script, so a change to either builds once.
+# The models job then does the same for the PSP and BSIM-CMG models the
+# oracle has no built-in copy of (tools/oracle/osdi): it runs the two decks
+# and checks their currents against the committed expected files, on x86-64
+# only, the one Linux architecture the pinned model compiler publishes.
 # See tools/oracle/README.md.
 
 on:
@@ -40,7 +44,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Lint the oracle scripts
-        run: shellcheck tools/oracle/ngspice tools/oracle/test.sh
+        run: shellcheck tools/oracle/ngspice tools/oracle/osdi tools/oracle/test.sh tools/oracle/test-osdi.sh
 
       - name: Install build prerequisites the runner image lacks
         # The ubuntu-24.04 images ship bison and flex; this runs only if one
@@ -72,3 +76,39 @@ jobs:
         run: cargo test -j2 -p capsaicin-bench --test oracle
         env:
           CAPSAICIN_REQUIRE_ORACLE: "1"
+
+  models:
+    name: PSP and BSIM-CMG oracle decks (x86-64)
+    # Waits for the oracle job, whose x86-64 leg has saved the oracle's build
+    # to the cache this job restores: the models are not worth a second build.
+    # x86-64 only: the pinned model compiler publishes no Linux arm64 binary.
+    needs: oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the compiler's library if the runner image lacks it
+        # The model compiler the pin names loads LLVM 18 dynamically. A pin
+        # that names a compiler built against another LLVM moves this with it.
+        run: |
+          if ! ldconfig -p | grep -q 'libLLVM.so.18.1\|libLLVM-18.so'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libllvm18
+          fi
+
+      - name: Restore the cached oracle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/capsaicin/oracle
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}
+
+      - name: Provide the pinned oracle
+        run: tools/oracle/ngspice --version
+
+      - name: Provide the pinned PSP and BSIM-CMG models
+        # Fetches the pinned compiler and sources and compiles the models.
+        run: tools/oracle/osdi --version
+
+      - name: Run the PSP and BSIM-CMG decks against their expected files
+        run: tools/oracle/test-osdi.sh

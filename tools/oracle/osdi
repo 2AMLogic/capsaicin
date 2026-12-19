@@ -1,0 +1,357 @@
+#!/usr/bin/env bash
+# The oracle's Verilog-A models: PSP and BSIM-CMG, compiled to OSDI for the
+# pinned ngspice (tools/oracle/ngspice), which loads them through pre_osdi.
+#
+# usage: tools/oracle/osdi [--version | --path MODEL | --help]
+#
+#   --version       install the compiler and the models if needed, then print
+#                   the compiler, the pins, the model versions and the paths
+#   --path MODEL    print the path of the verified OSDI file of MODEL:
+#                   psp103 or bsimcmg
+#   --help          show this text
+#
+# What is pinned where. ngspice.lock beside this script names a commit of
+# the pdks repository. Its tools/versions.lock holds the model compiler's
+# release, URL and SHA-256, and the URL base of the BSIM-CMG source; two
+# more files of that commit, named in osdi.lock, hold the per-file digests
+# of that source and the script that prepares it for the compiler. osdi.lock
+# also names the revision of the PDK that vendors the PSP source. Every
+# source is fetched from its upstream at its revision, checked and compiled
+# here; nothing of it is committed.
+#
+# The compiler is copyleft and the models carry their authors' statements.
+# Both are used as external tools, for the oracle only: no build of capsaicin
+# links or loads anything this script installs. The licence boundary is
+# CONTRIBUTING.md; the sources and their licences are in docs/sources.md.
+#
+#   CAPSAICIN_ORACLE_HOME   where everything is installed (default ~/.cache/capsaicin/oracle)
+
+set -euo pipefail
+
+# Bumped whenever the build steps below change, so models made by an older
+# script are rebuilt.
+RECIPE=1
+
+SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+NGSPICE_PIN=$SELF_DIR/ngspice.lock
+PIN_FILE=$SELF_DIR/osdi.lock
+ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
+LOCK=$ORACLE_HOME/.osdi-lock
+LOCK_WAIT=1800
+# Seconds a lock directory may exist without a pid file before it is treated
+# as abandoned (the holder was killed between creating the directory and
+# writing its pid).
+LOCK_NOPID=3
+
+die() { printf 'osdi: %s\n' "$*" >&2; exit 1; }
+log() { printf 'osdi: %s\n' "$*" >&2; }
+usage() {
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
+}
+
+# lock_value FILE KEY: the value of the KEY= line.
+lock_value() {
+  local v
+  v=$(sed -n "s/^$2=//p" "$1") || die "cannot read $1"
+  v=${v%%$'\n'*}
+  [ -n "$v" ] || die "$1 has no $2= line"
+  printf '%s\n' "$v"
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+# github_file REPO COMMIT PATH DEST: one file of a GitHub repository at a
+# commit, cached at DEST. The commit fixes the content, so no digest is
+# checked; resolve_pin insists on a full commit SHA.
+github_file() {
+  local url
+  [ -s "$4" ] && return 0
+  mkdir -p "$(dirname "$4")"
+  url=https://raw.githubusercontent.com/$1/$2/$3
+  log "fetching $url"
+  curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$4.part.$$" "$url" \
+    || { rm -f "$4.part.$$"; die "cannot fetch $url"; }
+  mv -f "$4.part.$$" "$4"
+}
+
+# fetch_file URL SHA256 DEST: download URL to DEST unless the verified copy
+# is cached. A download whose digest differs from SHA256 is refused.
+fetch_file() {
+  local got
+  if [ -f "$3" ] && [ "$(sha256 "$3")" = "$2" ]; then return 0; fi
+  mkdir -p "$(dirname "$3")"
+  log "downloading $1"
+  curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$3.part" "$1" \
+    || { rm -f "$3.part"; die "cannot download $1"; }
+  got=$(sha256 "$3.part")
+  [ "$got" = "$2" ] || { rm -f "$3.part"; die "sha256 of $1 is $got, the pin is $2"; }
+  mv -f "$3.part" "$3"
+}
+
+# --- the pins and the compiler ---------------------------------------------------
+
+resolve_pin() {
+  PDKS_REPO=$(lock_value "$NGSPICE_PIN" PDKS_REPO)
+  PDKS_REF=$(lock_value "$NGSPICE_PIN" PDKS_REF)
+  PDKS_LOCK=$(lock_value "$NGSPICE_PIN" PDKS_LOCK)
+  PSP_REPO=$(lock_value "$PIN_FILE" PSP_REPO)
+  PSP_REF=$(lock_value "$PIN_FILE" PSP_REF)
+  PSP_DIR=$(lock_value "$PIN_FILE" PSP_DIR)
+  PSP_VERSION=$(lock_value "$PIN_FILE" PSP_VERSION)
+  SUMS_PATH=$(lock_value "$PIN_FILE" PDKS_BSIMCMG_SUMS)
+  PREPARE_PATH=$(lock_value "$PIN_FILE" PDKS_BSIMCMG_PREPARE)
+  [[ $PDKS_REF =~ ^[0-9a-f]{40}$ ]] \
+    || die "$NGSPICE_PIN: PDKS_REF must be a full commit SHA, not '$PDKS_REF': a branch or tag name would move"
+  [[ $PSP_REF =~ ^[0-9a-f]{40}$ ]] \
+    || die "$PIN_FILE: PSP_REF must be a full commit SHA, not '$PSP_REF': a branch or tag name would move"
+  [[ $PSP_VERSION =~ ^[0-9][0-9A-Za-z.]*$ ]] \
+    || die "$PIN_FILE: PSP_VERSION '$PSP_VERSION' is not a version number"
+
+  # The compiler publishes Linux x86-64 and macOS binaries, and nothing else.
+  case $(uname -s)/$(uname -m) in
+    Darwin/arm64) PLAT=macos_aarch64 ;;
+    Darwin/x86_64) PLAT=macos_x86_64 ;;
+    Linux/x86_64) PLAT=linux_x86_64 ;;
+    *) die "the compiler publishes no binary for $(uname -s)/$(uname -m): the models need Linux x86-64 or macOS" ;;
+  esac
+
+  PDKS_LOCK_FILE=$ORACLE_HOME/locks/pdks-$PDKS_REF.lock
+  SUMS_FILE=$ORACLE_HOME/locks/pdks-$PDKS_REF.$(basename "$SUMS_PATH")
+  PREPARE_FILE=$ORACLE_HOME/locks/pdks-$PDKS_REF.$(basename "$PREPARE_PATH")
+  github_file "$PDKS_REPO" "$PDKS_REF" "$PDKS_LOCK" "$PDKS_LOCK_FILE"
+  github_file "$PDKS_REPO" "$PDKS_REF" "$SUMS_PATH" "$SUMS_FILE"
+  github_file "$PDKS_REPO" "$PDKS_REF" "$PREPARE_PATH" "$PREPARE_FILE"
+
+  OPENVAF_VERSION=$(lock_value "$PDKS_LOCK_FILE" OPENVAF_VERSION)
+  OPENVAF_URL_BASE=$(lock_value "$PDKS_LOCK_FILE" OPENVAF_URL_BASE)
+  OPENVAF_SHA256=$(lock_value "$PDKS_LOCK_FILE" "OPENVAF_SHA256_$PLAT")
+  BSIMCMG_VERSION=$(lock_value "$PDKS_LOCK_FILE" BSIMCMG_VERSION)
+  BSIMCMG_URL_BASE=$(lock_value "$PDKS_LOCK_FILE" BSIMCMG_URL_BASE)
+  [[ $OPENVAF_SHA256 =~ ^[0-9a-f]{64}$ ]] \
+    || die "$PDKS_LOCK_FILE has no checksum of the compiler for $PLAT"
+
+  COMPILER_PREFIX=$ORACLE_HOME/openvaf-r-$OPENVAF_VERSION
+  OPENVAF=$COMPILER_PREFIX/bin/openvaf-r
+  COMPILER_STAMP=$COMPILER_PREFIX/.oracle-stamp
+  TARBALL_NAME=openvaf-r-$OPENVAF_VERSION-${PLAT/_/-}.tar.gz
+  DISTFILE=$ORACLE_HOME/distfiles/$TARBALL_NAME
+  PSP_SRC=$ORACLE_HOME/sources/$(basename "$PSP_REPO")-$PSP_REF
+  MODELS_DIR=$ORACLE_HOME/osdi
+  STAMP=$MODELS_DIR/.oracle-stamp
+  DIGESTS=$MODELS_DIR/.oracle-sha256
+  PSP_OSDI=$MODELS_DIR/psp103.osdi
+  BSIMCMG_OSDI=$MODELS_DIR/bsimcmg.osdi
+}
+
+# The inputs the models were built from. An install whose stamp differs from
+# it is rebuilt.
+stamp_content() {
+  printf 'compiler=%s %s\n' "$OPENVAF_VERSION" "$OPENVAF_SHA256"
+  printf 'psp=%s %s %s %s\n' "$PSP_REPO" "$PSP_REF" "$PSP_DIR" "$PSP_VERSION"
+  printf 'bsimcmg=%s %s %s %s\n' \
+    "$BSIMCMG_VERSION" "$BSIMCMG_URL_BASE" "$(sha256 "$SUMS_FILE")" "$(sha256 "$PREPARE_FILE")"
+  printf 'recipe=%s\n' "$RECIPE"
+}
+
+compiler_stamp() {
+  printf 'version=%s\nsha256=%s\nrecipe=%s\n' "$OPENVAF_VERSION" "$OPENVAF_SHA256" "$RECIPE"
+}
+
+compiler_installed() {
+  [ -f "$COMPILER_STAMP" ] && [ "$(cat "$COMPILER_STAMP")" = "$(compiler_stamp)" ] && [ -x "$OPENVAF" ]
+}
+
+installed() {
+  [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$(stamp_content)" ] && [ -s "$DIGESTS" ]
+}
+
+# digests_hold: every model file is the one this script built, by the
+# digests written after the build.
+digests_hold() {
+  local sum f
+  while read -r sum f; do
+    [ -n "$f" ] && [ -f "$MODELS_DIR/$f" ] && [ "$(sha256 "$MODELS_DIR/$f")" = "$sum" ] || return 1
+  done <"$DIGESTS"
+}
+
+# verified: installed from the pinned inputs, and the models are the files
+# that were built. Returns 1 when there is no install, so it is built; fails
+# when the install is current but a model file was changed after the build.
+verified() {
+  installed || return 1
+  digests_hold \
+    || die "a model in $MODELS_DIR is not the file this script built; remove the directory to rebuild it"
+}
+
+# --- the build -------------------------------------------------------------------
+
+# with_lock CMD...: run CMD holding the install lock, so concurrent callers
+# install once and wait rather than clobber the install.
+with_lock() {
+  local waited=0 nopid=0 owner
+  mkdir -p "$ORACLE_HOME"
+  until mkdir "$LOCK" 2>/dev/null; do
+    owner=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if [[ $owner =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
+      [ "$waited" -lt "$LOCK_WAIT" ] || die "pid $owner has held $LOCK for ${LOCK_WAIT}s"
+      sleep 2; waited=$((waited + 2))
+    elif [ -z "$owner" ] && [ "$nopid" -lt "$LOCK_NOPID" ]; then
+      sleep 1; nopid=$((nopid + 1))
+    else
+      log "removing the abandoned lock $LOCK (pid ${owner:-unknown})"
+      rm -rf "$LOCK"
+    fi
+  done
+  echo $$ >"$LOCK/pid"
+  trap 'rm -rf "$LOCK"' EXIT
+  "$@"
+  rm -rf "$LOCK"
+  trap - EXIT
+}
+
+check_prerequisites() {
+  local missing=() c
+  for c in curl git tar; do
+    command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+  done
+  command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || missing+=("sha256sum")
+  [ ${#missing[@]} -eq 0 ] \
+    || die "missing: ${missing[*]}. On Debian/Ubuntu: sudo apt-get install curl git; on macOS: xcode-select --install"
+}
+
+# install_compiler: the pinned compiler release, extracted into a directory
+# of its own.
+install_compiler() {
+  local missing_lib
+  if compiler_installed && "$OPENVAF" --version >/dev/null 2>&1; then return 0; fi
+  if [ -e "$COMPILER_PREFIX" ] && [ ! -f "$COMPILER_STAMP" ]; then
+    die "$COMPILER_PREFIX exists and was not built by this script; move it aside"
+  fi
+  fetch_file "$OPENVAF_URL_BASE/$TARBALL_NAME" "$OPENVAF_SHA256" "$DISTFILE"
+  rm -rf "$COMPILER_PREFIX"
+  mkdir -p "$COMPILER_PREFIX"
+  # Stamp first, so a run that fails below can be repeated.
+  printf 'incomplete\n' >"$COMPILER_STAMP"
+  tar -xzf "$DISTFILE" -C "$COMPILER_PREFIX" --strip-components 1
+  if [ "$(uname -s)" = Darwin ]; then
+    # The macOS release binary carries a signature the system rejects on
+    # launch; an ad-hoc signature changes no code.
+    codesign --force --sign - "$OPENVAF" >/dev/null 2>&1 || true
+  fi
+  if ! "$OPENVAF" --version >/dev/null 2>&1; then
+    missing_lib=$(ldd "$OPENVAF" 2>/dev/null | awk '/not found/ { print $1; exit }')
+    die "$OPENVAF does not run on this host${missing_lib:+, which lacks $missing_lib}. On Debian/Ubuntu: sudo apt-get install libllvm18"
+  fi
+  compiler_stamp >"$COMPILER_STAMP"
+}
+
+# compile VA OSDI [FLAG...]: one Verilog-A file to one OSDI file, for a
+# generic CPU, so that one build runs on every host of the architecture.
+compile() {
+  local va=$1 out=$2
+  shift 2
+  (cd "$(dirname "$va")" \
+    && "$OPENVAF" --target_cpu generic "$@" -o "$out" "$(basename "$va")" >"$out.log" 2>&1) \
+    || { tail -n 30 "$out.log" >&2; die "the compiler failed on $va"; }
+  rm -f "$out.log"
+}
+
+# fetch_psp: the PSP source at its pinned revision, a shallow sparse fetch of
+# its one directory, the version in its header checked against the pin.
+fetch_psp() {
+  local header
+  log "fetching $PSP_REPO at $PSP_REF ($PSP_DIR)"
+  rm -rf "$PSP_SRC"
+  mkdir -p "$PSP_SRC"
+  git init -q "$PSP_SRC"
+  git -C "$PSP_SRC" remote add origin "https://github.com/$PSP_REPO.git"
+  git -C "$PSP_SRC" sparse-checkout set --no-cone "/$PSP_DIR/"
+  git -C "$PSP_SRC" fetch -q --depth 1 --filter=blob:none origin "$PSP_REF" \
+    || die "cannot fetch $PSP_REF of $PSP_REPO"
+  git -C "$PSP_SRC" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  [ "$(git -C "$PSP_SRC" rev-parse HEAD)" = "$PSP_REF" ] || die "$PSP_SRC is not at $PSP_REF"
+  header=$(awk '$1 == "//" && $2 == "Version:" { print $3; exit }' "$PSP_SRC/$PSP_DIR/psp103.va")
+  [ "$header" = "$PSP_VERSION" ] \
+    || die "psp103.va at $PSP_REF is PSP ${header:-with no stated version}, but $PIN_FILE pins $PSP_VERSION"
+}
+
+# fetch_bsimcmg: the BSIM-CMG source, file by file, each checked against the
+# digest the pdks commit records; then the copy the pdks commit prepares for
+# the compiler.
+fetch_bsimcmg() {
+  local src=$MODELS_DIR/src sum f
+  mkdir -p "$src"
+  while read -r sum f; do
+    fetch_file "$BSIMCMG_URL_BASE/$f" "$sum" "$src/$f"
+  done <"$SUMS_FILE"
+  grep -q -- "BSIM-CMG $BSIMCMG_VERSION " "$src/bsimcmg.va" \
+    || die "bsimcmg.va from $BSIMCMG_URL_BASE does not say BSIM-CMG $BSIMCMG_VERSION"
+  rm -rf "$MODELS_DIR/prepared"
+  sh "$PREPARE_FILE" "$src" "$MODELS_DIR/prepared" \
+    || die "$(basename "$PREPARE_PATH") of the pdks commit failed on the BSIM-CMG source"
+}
+
+build() {
+  if verified; then return 0; fi
+  check_prerequisites
+  if [ -e "$MODELS_DIR" ] && [ ! -f "$STAMP" ]; then
+    die "$MODELS_DIR exists and was not built by this script; move it aside"
+  fi
+  rm -rf "$MODELS_DIR"
+  mkdir -p "$MODELS_DIR"
+  # Stamp first, so a run that fails below can be repeated.
+  printf 'incomplete\n' >"$STAMP"
+  # The sources and their checks come first: a pin that does not hold is
+  # refused before the compiler is downloaded.
+  fetch_psp
+  fetch_bsimcmg
+  install_compiler
+  # The flag the PDK's own compile script passes.
+  compile "$PSP_SRC/$PSP_DIR/psp103.va" "$PSP_OSDI" -D__NGSPICE__
+  compile "$MODELS_DIR/prepared/bsimcmg.va" "$BSIMCMG_OSDI"
+  (cd "$MODELS_DIR" && for f in psp103.osdi bsimcmg.osdi; do
+    printf '%s  %s\n' "$(sha256 "$f")" "$f"
+  done) >"$DIGESTS"
+  stamp_content >"$STAMP"
+  verified || die "the models were not installed"
+}
+
+# --- main ------------------------------------------------------------------------
+
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+esac
+
+resolve_pin
+if ! verified; then
+  with_lock build
+fi
+
+case ${1:-} in
+  --version)
+    printf 'openvaf-r %s\n' "$OPENVAF_VERSION"
+    printf 'pin https://github.com/%s/blob/%s/%s\n' "$PDKS_REPO" "$PDKS_REF" "$PDKS_LOCK"
+    printf 'compiler %s/%s sha256=%s\n' "$OPENVAF_URL_BASE" "$TARBALL_NAME" "$OPENVAF_SHA256"
+    printf 'psp %s\n' "$PSP_VERSION"
+    printf 'psp-source https://github.com/%s/blob/%s/%s/psp103.va\n' "$PSP_REPO" "$PSP_REF" "$PSP_DIR"
+    printf 'bsimcmg %s\n' "$BSIMCMG_VERSION"
+    printf 'bsimcmg-source %s\n' "$BSIMCMG_URL_BASE"
+    printf 'model psp103 %s\n' "$PSP_OSDI"
+    printf 'model bsimcmg %s\n' "$BSIMCMG_OSDI"
+    ;;
+  --path)
+    case ${2:-} in
+      psp103 | bsimcmg) ;;
+      *) die "unknown model '${2:-}': psp103 or bsimcmg" ;;
+    esac
+    [ -f "$MODELS_DIR/$2.osdi" ] || die "no $MODELS_DIR/$2.osdi"
+    printf '%s\n' "$MODELS_DIR/$2.osdi"
+    ;;
+  *)
+    usage >&2
+    die "unknown argument '${1:-}'"
+    ;;
+esac

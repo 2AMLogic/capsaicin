@@ -21,7 +21,7 @@ is the register and holds no rules.
 | GlobalFoundries gf180mcu primitives (`gf180mcu_fd_pr`) | The gf180mcu PDK's ngspice model files; the corpus's `gf180mcu` decks and the oracle harness ([`docs/models.md`](models.md)) run on them, and [`docs/monte-carlo.md`](monte-carlo.md) reads its `sm141064` models | Apache-2.0, by the repository and file headers | 2026-12-15 | Read; fetched by reference at a pinned commit and never copied into the repository | `b6866b82e2bd560a29f3576c19106ff7b8b41b10` | — |
 | IHP-Open-PDK (SG13G2) | The SG13G2 PDK's ngspice models; the corpus's `sg13g2` decks run on its HBT, diode and MIM models | Apache-2.0, by the repository's `LICENSE` | 2026-12-15 | Read; fetched by reference at a pinned commit and never copied into the repository | `5cccb161f7492697cfa52eb14dc03beb00bdca9e` | — |
 | open_pdks | Installer that builds the `sky130A` tree; read to see how it treats the primitive cells the corpus fetches upstream | Apache-2.0, by the repository | 2026-12-15 | Read; nothing copied | `master`, 2026-12-15; `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` for the `sky130A` tree the Monte Carlo cards were read from | — |
-| 2AMLogic/pdks | Sibling repository that pins ngspice and seven open PDKs; consulted for the upstream revisions and file digests it records, which the corpus re-derived independently | MIT | 2026-12-15 | Read; nothing copied | the commit [`tools/oracle/ngspice.lock`](../tools/oracle/ngspice.lock) names | — |
+| 2AMLogic/pdks | Sibling repository that pins ngspice and seven open PDKs; consulted for the upstream revisions and file digests it records, which the corpus re-derived independently. `tools/oracle/osdi` also reads the model compiler and BSIM-CMG pins from its lock at the pinned commit, and runs that commit's `ngspice/bsimcmg107/prepare.sh` on the BSIM-CMG source | MIT | 2026-12-18 | Read; nothing copied. The one script is run from the pinned commit, never brought into the repository | the commit [`tools/oracle/ngspice.lock`](../tools/oracle/ngspice.lock) names | — |
 | VACASK | Verilog-A simulator | AGPL-3.0 | 2026-12-14 | Papers, documentation and published benchmarks; source only through the spec route | — | — |
 | OpenVAF (pascalkuthe) | Verilog-A compiler | GPL-3.0-or-later, by the owner's statement of 2023-09-02 ([`docs/osdi.md`](osdi.md)) | 2026-12-15 | Papers, documentation and published benchmarks; source only through the spec route | — | — |
 | OpenVAF-Reloaded | Community fork of OpenVAF that maintains the OSDI 0.5 header; a separate rights holder for its additions ([`docs/osdi.md`](osdi.md)) | GPL-3.0, by its README | 2026-12-15 | Papers, documentation and published benchmarks; source only through the spec route | branch `mob`, tree `74ac5a66` | — |
@@ -66,6 +66,22 @@ is the register and holds no rules.
 - rgspice is a port of ngspice and declares BSD-3-Clause for its whole
   tree. Its directory layout shows no port of ngspice's LGPL, GPL or MPL
   paths, but its file contents were not audited for them.
+
+## The PSP and BSIM-CMG oracle
+
+What `tools/oracle/osdi` compiles the oracle's PSP and BSIM-CMG from, and
+the compiler it runs, read for #248 (2026-12-18). The simulator is the
+ngspice row above. The pins are `tools/oracle/osdi.lock` and the pdks
+commit `tools/oracle/ngspice.lock` names; the expected files under
+`tools/oracle/expected/` were taken on the versions of these rows. Rows use
+the columns above.
+
+| Source | What it is | Licence | Date read | Access | Revision read | Spec produced |
+|---|---|---|---|---|---|---|
+| OpenVAF-Reloaded binary release | The Verilog-A compiler `tools/oracle/osdi` runs to compile PSP and BSIM-CMG into OSDI libraries for the oracle | GPL-3.0, by its README | 2026-12-18 | Run as an external program only, which `CONTRIBUTING.md` allows; its source only through the spec route. Fetched at its release and never committed; no build here links it, and `capsaicin` loads no `.osdi` file | `v24.0.2mob`: `openvaf-r-v24.0.2mob-linux-x86_64.tar.gz`, SHA-256 `b12b7b1726d103e18c2588c3a1f91f8475cf03df8a3bde14d919797d221e3110`, as the pdks lock at the pinned commit records | — |
+| BSIM-CMG 107.0.0 Verilog-A, the copy in `CedarEDA/CMC.jl` at `cmc_models/bsimcmg107/` | The twelve files of the BSIM-CMG source the oracle compiles, each checked against the digest the pdks commit records | Every file carries the University of California CMC in-code statement, as the Berkeley package below. The repository offers such changes as it made in repackaging under the upstream terms or the MIT licence, at the user's option (`LICENSE`, `LICENSE.MIT`) | 2026-12-18 | Compiled by a tool for the oracle; not copied into the repository. The two edits before compiling are the pdks commit's own `prepare.sh`, run from that commit | `548cc7aec3fabcc6765b38eaa8ecef1b2630607a` | — |
+| PSP 103.8.2 and JUNCAP 200.6.2 Verilog-A, at `ihp-sg13g2/libs.tech/verilog-a/psp103/` of `IHP-GmbH/IHP-Open-PDK` | The PSP source the oracle compiles, at the revision `tools/oracle/osdi.lock` pins | The CMC in-code statement, which `releasenotesPSP103.8.2.txt` carries and which names CEA, NXP Semiconductors and TU Delft; the code files' headers state ownership and no licence | 2026-12-18 | Compiled by a tool for the oracle; not copied into the repository | `e73adb4045731ddec21634146d536380057f6a26`; header `103.8.2` (PSP) and `200.6.2` (JUNCAP), June 2022 | — |
+| PSP 103.6.0 Verilog-A, at the same path of the same repository | The revision the pdks commit names, read to see which PSP it vendors. The oracle does not compile it | ECL-2.0, by the header of each file of that revision | 2026-12-18 | Headers read only | `5cccb161f7492697cfa52eb14dc03beb00bdca9e`; header `103.6.0` (PSP) and `200.5.0` (JUNCAP), December 2017 | — |
 
 ## PDKs and compact models
 

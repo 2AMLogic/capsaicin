@@ -85,7 +85,9 @@ Every analysis and every device model is differentially tested against
 ngspice, with tolerances and decks committed. A result that disagrees with
 the reference is a bug here until shown otherwise. The reference is one
 pinned build, [`tools/oracle/`](tools/oracle/README.md), the same in CI and
-on every machine. The comparison is made by
+on every machine, and for PSP and BSIM-CMG, which ngspice has built no copy
+of, the two models the same tooling compiles from pinned sources. The
+comparison is made by
 [`capsaicin-diff`](capsaicin-diff/README.md), which reads ngspice's raw
 files and exits non-zero when a signal leaves its tolerance; it gates every
 analysis added from here on.
