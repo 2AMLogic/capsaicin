@@ -162,6 +162,28 @@ fn a_wrong_argument_count_is_diagnosed_at_the_invocation() {
 }
 
 #[test]
+fn mismatched_argument_delimiters_are_diagnosed_even_in_unused_arguments() {
+    for closer in ["]", "}"] {
+        assert_eq!(
+            one(&format!("`define ID(x) x\nparameter n = `ID(1{closer};\n")),
+            format!("<string>:2:20: error[mismatched_argument_delimiter]: macro `ID expected ')' in its argument list, found '{closer}'")
+        );
+    }
+    assert_eq!(
+        one("`define FIRST(a,b) a\n`FIRST(1, [2})\n"),
+        "<string>:2:13: error[mismatched_argument_delimiter]: macro `FIRST expected ']' in its argument list, found '}'"
+    );
+}
+
+#[test]
+fn an_incomplete_call_in_an_argument_cannot_consume_following_tokens() {
+    assert_eq!(
+        one("`define ID(x) x\n`define F(x) x\n`ID(`F) (1)\n"),
+        "<string>:3:5: error[wrong_argument_count]: macro `F takes 1 arguments, but no argument list follows it"
+    );
+}
+
+#[test]
 fn an_unsupported_directive_is_named() {
     assert_eq!(
         one("`line 8 \"buf.v\" 0\n"),

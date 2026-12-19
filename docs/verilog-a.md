@@ -337,9 +337,9 @@ stays in effect across files.
 
 | Directive | What the preprocessor does |
 |---|---|
-| `` `include "file" `` | Reads the file where the tokens of the directive are, then continues after the directive. A relative name is looked up in the directory of the file that names it, then in each configured include path, in order; the first that holds the file wins. No default extension is added (crate's rule) |
+| `` `include "file" `` | Reads the file where the tokens of the directive are, then continues after the directive. A relative name is looked up in the directory of the file where the `` `include `` token was written (the macro definition for an include in macro text), then in each configured include path, in order; the first that holds the file wins. No default extension is added (crate's rule) |
 | `` `define `` | Defines or redefines a macro. Its text runs to the end of the logical line; a backslash before a newline continues the line, and the text of each continued line keeps its own position. A parameter list must touch the name: after a space the macro is object-like and the parentheses are part of its text (crate's rule, the convention of Verilog tools) |
-| `` `undef `` | Forgets a macro. A predefined macro, the LRM's or the configuration's, is not forgotten (LRM clause 10.4) |
+| `` `undef `` | Forgets a macro. A predefined macro, the LRM's or the configuration's, is not forgotten (LRM clause 10.4), even after a source redefinition |
 | `` `ifdef ``, `` `ifndef `` | Opens a conditional on whether a macro is defined. The branches are read token by token, so a conditional may open and close on one line, and one opened in macro text is closed in the file (crate's rule) |
 | `` `elsif `` | The LRM lists it among the supported directives (clause 10.1), so it is implemented: it takes its branch when no earlier branch was taken and its macro is defined |
 | `` `else ``, `` `endif `` | Close a conditional. Each conditional must close in the file that opened it (crate's rule); the note of that diagnostic names the include that read the file |
@@ -379,10 +379,11 @@ macro usage. An ignored directive leaves no token: one that takes operands (`` `
 - An object-like macro expands to its text. A macro named in that text is
   expanded in turn, so one macro can stand for another, as far as the
   nesting limit.
-- A function-like macro must be called with an argument list. Its arguments
-  are read first, with the macros in them expanded, and are then substituted
-  for the parameters; a comma separates arguments only outside parentheses,
-  brackets and braces (crate's rule). An argument may be empty and may span
+- A function-like macro must be called with an argument list. Its actual
+  arguments are collected before expansion, then each is expanded and
+  substituted for its parameter. A comma separates arguments only outside
+  nested parentheses, brackets and braces (crate's rule). Each closing
+  delimiter must match its opener. An argument may be empty and may span
   lines. A count that differs from the definition is the
   `wrong_argument_count` diagnostic.
 - A formal argument is any word, a reserved word included: the LRM's grammar
@@ -440,9 +441,9 @@ after which it stops.
 
 Each diagnostic prints `file:line:column: error[kind]: message`, then one
 indented note per macro invocation that led to its position, innermost
-first, and a note naming the include for a file that was read through one.
-A run reports every diagnostic it can recover from, in the order it met
-them.
+first. An unterminated conditional in an included file also reports the
+include site. A run reports every diagnostic it can recover from, in the
+order it met them.
 
 | Kind | When | Message |
 |---|---|---|
@@ -454,6 +455,7 @@ them.
 | `stray_else`, `stray_elsif`, `stray_endif` | no conditional is open, a second `` `else ``, an `` `elsif `` after an `` `else `` | `` `else without a matching `ifdef or `ifndef `` |
 | `wrong_argument_count` | a function-like macro is called with another number of arguments, or with no list | `` macro `PAIR takes 2 arguments, 1 given `` |
 | `unclosed_argument_list` | an argument list never closes | `` macro `PAIR has no closing parenthesis for its argument list `` |
+| `mismatched_argument_delimiter` | a closing delimiter does not match its opener | `` macro `PAIR expected ')' in its argument list, found ']' `` |
 | `unsupported_directive` | a directive of the policy table that is rejected | `` `line is not supported: this preprocessor reports the physical file and line of every token `` |
 | `undefined_macro` | a macro is used that is not defined | `` macro `NOPE is not defined `` |
 | `malformed_directive` | a directive's operand is missing or of another kind | `` `ifdef needs a macro name, found ')' `` |

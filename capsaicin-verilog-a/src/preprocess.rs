@@ -10,10 +10,10 @@
 //! read at the bottom, and above it the text of every macro expansion that
 //! is still being read. A token the pump returns is final: its directives
 //! are processed and the macros in it are expanded. A function-like macro
-//! reads its arguments from the pump, so an argument is expanded before it
-//! is substituted, and the substituted text goes back on the stack, where
-//! the macros it names are expanded in turn. A macro that is named while
-//! its own text is being read is a recursion, and is diagnosed.
+//! collects its actual arguments before expanding each one independently.
+//! The substituted text goes back on the stack, where the macros it names
+//! are expanded in turn. A macro that is named while its own text is being
+//! read is a recursion, and is diagnosed.
 //!
 //! Every token keeps the [`Span`] of the text it was written at. A token
 //! read from macro text also carries the [`Invocation`] that put it there,
@@ -289,9 +289,20 @@ struct MacroLevel {
     pos: usize,
 }
 
+/// An input token with its original logical line boundary.
+struct InputToken {
+    token: Token,
+    starts_line: bool,
+}
+
 enum Level {
     File(FileLevel),
     Macro(MacroLevel),
+    /// One actual argument is a bounded input to the same token pump.
+    Argument {
+        tokens: Vec<InputToken>,
+        pos: usize,
+    },
 }
 
 /// Preprocesses Verilog-A source text.
@@ -357,7 +368,7 @@ impl Preprocessor {
     }
 
     /// Preprocesses `text` as a top-level file named `name`. A relative
-    /// include is looked up in `.`, then in the include paths.
+    /// include is looked up in the directory of `name`, then in the include paths.
     pub fn preprocess_str(&mut self, name: &str, text: &str) -> Result<TokenStream, Diagnostics> {
         self.start();
         if let Some(tokens) = self.load(Path::new(name), name, None, Some(text.to_string())) {
@@ -559,24 +570,10 @@ impl Preprocessor {
 
     /// The next token of the stream, after the directives in it are
     /// processed and the macros in it are expanded. `None` at the end of
-    /// the top-level file.
+    /// the top-level file or the actual argument being expanded.
     fn next_token(&mut self) -> Option<Token> {
         loop {
-            if self.diagnostics.len() >= MAX_DIAGNOSTICS {
-                self.stack.clear();
-                return None;
-            }
-            let Some(token) = self.peek() else {
-                match self.stack.last() {
-                    Some(Level::File(_)) => self.end_file(),
-                    Some(Level::Macro(_)) => {
-                        self.stack.pop();
-                    }
-                    None => return None,
-                }
-                continue;
-            };
-            self.advance();
+            let token = self.next_input()?.token;
             if self.skipping() {
                 self.skipped(token);
                 continue;
@@ -605,12 +602,36 @@ impl Preprocessor {
         }
     }
 
+    /// Reads unexpanded input across exhausted macro and file levels. An
+    /// argument is a separate input: reaching its end leaves the caller's
+    /// remaining tokens untouched.
+    fn next_input(&mut self) -> Option<InputToken> {
+        loop {
+            if self.diagnostics.len() >= MAX_DIAGNOSTICS {
+                return None;
+            }
+            if let Some(token) = self.peek() {
+                let starts_line = self.next_starts_line();
+                self.advance();
+                return Some(InputToken { token, starts_line });
+            }
+            match self.stack.last() {
+                Some(Level::File(_)) => self.end_file(),
+                Some(Level::Macro(_)) => {
+                    self.stack.pop();
+                }
+                Some(Level::Argument { .. }) | None => return None,
+            }
+        }
+    }
+
     /// The next token of the level on top of the stack, not consumed: as
     /// the lexer read it from a file, or as macro text substituted it.
     fn peek(&self) -> Option<Token> {
         match self.stack.last()? {
             Level::File(file) => file.tokens.get(file.pos).cloned().map(Token::from),
             Level::Macro(macro_level) => macro_level.tokens.get(macro_level.pos).cloned(),
+            Level::Argument { tokens, pos } => tokens.get(*pos).map(|raw| raw.token.clone()),
         }
     }
 
@@ -618,6 +639,7 @@ impl Preprocessor {
         match self.stack.last_mut() {
             Some(Level::File(file)) => file.pos += 1,
             Some(Level::Macro(macro_level)) => macro_level.pos += 1,
+            Some(Level::Argument { pos, .. }) => *pos += 1,
             None => {}
         }
     }
@@ -654,11 +676,14 @@ impl Preprocessor {
         }
     }
 
-    /// Whether the next token of the stack starts a line of the file being
-    /// read. The text of a macro never does.
+    /// Whether the next token of the stack starts a logical source line.
+    /// The text of a macro never does.
     fn next_starts_line(&self) -> bool {
         match self.stack.last() {
             Some(Level::File(file)) => file.tokens.get(file.pos).is_some_and(|raw| raw.starts_line),
+            Some(Level::Argument { tokens, pos }) => {
+                tokens.get(*pos).is_some_and(|raw| raw.starts_line)
+            }
             _ => false,
         }
     }
@@ -698,7 +723,7 @@ impl Preprocessor {
     fn file_level(&self) -> Option<&FileLevel> {
         self.stack.iter().rev().find_map(|level| match level {
             Level::File(file) => Some(file),
-            Level::Macro(_) => None,
+            Level::Macro(_) | Level::Argument { .. } => None,
         })
     }
 
@@ -706,7 +731,7 @@ impl Preprocessor {
     fn frames(&mut self) -> &mut Vec<Frame> {
         let found = self.stack.iter_mut().rev().find_map(|level| match level {
             Level::File(file) => Some(&mut file.frames),
-            Level::Macro(_) => None,
+            Level::Macro(_) | Level::Argument { .. } => None,
         });
         found.expect("the bottom of the stack is a file")
     }
@@ -971,13 +996,11 @@ impl Preprocessor {
             return;
         }
         // A parameter list follows the name with no space or comment between.
-        let adjacent_parenthesis = match self.stack.last() {
-            Some(Level::File(file)) => match file.tokens.get(file.pos) {
-                Some(raw) => raw.kind == TokenKind::Punct("(") && raw.span.start == name_span.end,
-                None => false,
-            },
-            _ => false,
-        };
+        let adjacent_parenthesis = self.peek().is_some_and(|token| {
+            token.is_punct("(")
+                && token.span.file == name_span.file
+                && token.span.start == name_span.end
+        });
         let params = if adjacent_parenthesis {
             match self.read_parameters(&name, name_span) {
                 Some(params) => Some(params),
@@ -990,12 +1013,13 @@ impl Preprocessor {
             None
         };
         let body = self.rest_of_line();
+        let protected = self.macros.get(&name).is_some_and(|def| def.protected);
         self.macros.insert(
             name,
             Rc::new(MacroDef {
                 params,
                 body,
-                protected: false,
+                protected,
             }),
         );
     }
@@ -1113,7 +1137,7 @@ impl Preprocessor {
                 .unwrap_or_default();
             (vec![path], vec![parent])
         } else {
-            let directory = self.current_directory();
+            let directory = self.include_directory(directive.span);
             let mut candidates = vec![normalize_path(&directory.join(target))];
             let mut searched = vec![directory.display().to_string()];
             for path in &self.config.include_paths {
@@ -1183,7 +1207,7 @@ impl Preprocessor {
             .iter()
             .filter_map(|level| match level {
                 Level::File(file) => Some(file.path.as_path()),
-                Level::Macro(_) => None,
+                Level::Macro(_) | Level::Argument { .. } => None,
             })
             .collect();
         let first = files.iter().position(|file| *file == path)?;
@@ -1196,11 +1220,11 @@ impl Preprocessor {
         )
     }
 
-    /// The directory a relative include is looked up in first: that of the
-    /// file being read.
-    fn current_directory(&self) -> PathBuf {
-        let path = self.file_level().map(|file| file.path.as_path());
-        path.and_then(Path::parent)
+    /// The directory of the file where the include directive was written,
+    /// which may be a macro definition in a file that has already closed.
+    fn include_directory(&self, directive: Span) -> PathBuf {
+        let path = Path::new(&self.sources.file(directive.file).path);
+        path.parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."))
@@ -1273,9 +1297,12 @@ impl Preprocessor {
         self.expanding += 1;
         let arguments = match &def.params {
             Some(params) => self.read_arguments(&call, &name, params.len()),
-            None => Vec::new(),
+            None => Some(Vec::new()),
         };
         self.expanding -= 1;
+        let Some(arguments) = arguments else {
+            return;
+        };
         let invocation = Arc::new(Invocation {
             name,
             site: call.span,
@@ -1311,10 +1338,10 @@ impl Preprocessor {
         self.stack
             .iter()
             .rev()
-            .take_while(|level| matches!(level, Level::Macro(_)))
+            .take_while(|level| !matches!(level, Level::File(_)))
             .filter_map(|level| match level {
                 Level::Macro(macro_level) => Some(macro_level),
-                Level::File(_) => None,
+                Level::File(_) | Level::Argument { .. } => None,
             })
     }
 
@@ -1329,55 +1356,60 @@ impl Preprocessor {
         self.macro_levels().count()
     }
 
-    /// The arguments of a function-like macro, read from the pump. A comma
-    /// separates arguments only outside parentheses, brackets and braces.
-    /// A count that differs from `count` is a diagnostic; the missing ones
-    /// are empty and the extra ones are dropped.
-    fn read_arguments(&mut self, call: &Token, name: &str, count: usize) -> Vec<Vec<Token>> {
-        let empty = vec![Vec::new(); count];
-        match self.next_token().as_ref().map(|token| &token.kind) {
-            Some(TokenKind::Punct("(")) => {}
-            _ => {
-                self.report_token(
-                    DiagnosticKind::WrongArgumentCount,
-                    call,
-                    format!(
-                        "macro `{name} takes {count} arguments, but no argument list follows it"
-                    ),
-                );
-                return empty;
-            }
+    /// Collects actual arguments before any expansion can change their
+    /// separators or delimiters. Each argument is then expanded on its own.
+    fn read_arguments(
+        &mut self,
+        call: &Token,
+        name: &str,
+        count: usize,
+    ) -> Option<Vec<Vec<Token>>> {
+        if !self.next_input().is_some_and(|raw| raw.token.is_punct("(")) {
+            self.report_token(
+                DiagnosticKind::WrongArgumentCount,
+                call,
+                format!("macro `{name} takes {count} arguments, but no argument list follows it"),
+            );
+            return None;
         }
-        let mut arguments: Vec<Vec<Token>> = Vec::new();
+        let mut arguments = Vec::new();
         let mut current = Vec::new();
-        let mut depth = 0usize;
+        let mut expected = vec![")"];
         loop {
-            let Some(token) = self.next_token() else {
+            let Some(raw) = self.next_input() else {
                 self.report_token(
                     DiagnosticKind::UnclosedArgumentList,
                     call,
                     format!("macro `{name} has no closing parenthesis for its argument list"),
                 );
-                return empty;
+                return None;
             };
-            match &token.kind {
-                TokenKind::Punct("(") | TokenKind::Punct("[") | TokenKind::Punct("{") => {
-                    depth += 1;
-                    current.push(token);
-                }
-                TokenKind::Punct(")") | TokenKind::Punct("]") | TokenKind::Punct("}") => {
-                    if depth == 0 {
-                        arguments.push(std::mem::take(&mut current));
+            match &raw.token.kind {
+                TokenKind::Punct("(") => expected.push(")"),
+                TokenKind::Punct("[") => expected.push("]"),
+                TokenKind::Punct("{") => expected.push("}"),
+                TokenKind::Punct(closer @ (")" | "]" | "}")) => {
+                    let next = expected.pop().expect("argument list is still open");
+                    if *closer != next {
+                        self.report_token(
+                            DiagnosticKind::MismatchedArgumentDelimiter,
+                            &raw.token,
+                            format!("macro `{name} expected '{next}' in its argument list, found '{closer}'"),
+                        );
+                        return None;
+                    }
+                    if expected.is_empty() {
+                        arguments.push(current);
                         break;
                     }
-                    depth -= 1;
-                    current.push(token);
                 }
-                TokenKind::Punct(",") if depth == 0 => {
+                TokenKind::Punct(",") if expected.len() == 1 => {
                     arguments.push(std::mem::take(&mut current));
+                    continue;
                 }
-                _ => current.push(token),
+                _ => {}
             }
+            current.push(raw);
         }
         if count == 0 && arguments.len() == 1 && arguments[0].is_empty() {
             arguments.clear();
@@ -1391,9 +1423,27 @@ impl Preprocessor {
                     arguments.len()
                 ),
             );
+            return None;
         }
-        arguments.resize(count, Vec::new());
-        arguments
+        Some(
+            arguments
+                .into_iter()
+                .map(|argument| self.expand_argument(argument))
+                .collect(),
+        )
+    }
+
+    /// Runs the normal expansion pump over one actual argument, without
+    /// reading any tokens that follow the argument in the enclosing input.
+    fn expand_argument(&mut self, tokens: Vec<InputToken>) -> Vec<Token> {
+        let depth = self.stack.len();
+        self.stack.push(Level::Argument { tokens, pos: 0 });
+        let mut expanded = Vec::new();
+        while let Some(token) = self.next_token() {
+            expanded.push(token);
+        }
+        self.stack.truncate(depth);
+        expanded
     }
 
     fn location(&self, span: Span) -> Location {

@@ -49,6 +49,8 @@ pub enum DiagnosticKind {
     WrongArgumentCount,
     /// A function-like macro invocation whose closing `)` never comes.
     UnclosedArgumentList,
+    /// A closing delimiter in a macro argument list does not match its opener.
+    MismatchedArgumentDelimiter,
     /// An `include whose file is in none of the searched directories.
     MissingInclude,
     /// An `include chain that returns to a file it is already reading.
@@ -91,6 +93,7 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::RecursiveMacro => "recursive_macro",
             DiagnosticKind::WrongArgumentCount => "wrong_argument_count",
             DiagnosticKind::UnclosedArgumentList => "unclosed_argument_list",
+            DiagnosticKind::MismatchedArgumentDelimiter => "mismatched_argument_delimiter",
             DiagnosticKind::MissingInclude => "missing_include",
             DiagnosticKind::IncludeCycle => "include_cycle",
             DiagnosticKind::IncludeTooDeep => "include_too_deep",
@@ -286,6 +289,7 @@ mod tests {
             DiagnosticKind::RecursiveMacro,
             DiagnosticKind::WrongArgumentCount,
             DiagnosticKind::UnclosedArgumentList,
+            DiagnosticKind::MismatchedArgumentDelimiter,
             DiagnosticKind::MissingInclude,
             DiagnosticKind::IncludeCycle,
             DiagnosticKind::IncludeTooDeep,

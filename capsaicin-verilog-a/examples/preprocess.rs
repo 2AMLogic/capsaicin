@@ -20,7 +20,15 @@ fn main() -> ExitCode {
     let usage = |option: &str| {
         eprintln!("unknown option {option}; expected -I DIR, -D NAME[=VALUE] or a file");
     };
-    for argument in std::env::args().skip(1) {
+    let mut arguments = std::env::args().skip(1);
+    while let Some(mut argument) = arguments.next() {
+        if argument == "-I" || argument == "-D" {
+            let Some(value) = arguments.next() else {
+                eprintln!("{argument} needs an operand");
+                return ExitCode::from(2);
+            };
+            argument.push_str(&value);
+        }
         if let Some(path) = argument.strip_prefix("-I") {
             config.include_paths.push(PathBuf::from(path));
         } else if let Some(define) = argument.strip_prefix("-D") {

@@ -63,6 +63,51 @@ fn a_call_in_an_argument_is_expanded_before_it_is_substituted() {
 }
 
 #[test]
+fn an_expanded_comma_does_not_split_an_argument() {
+    let text =
+        "`define PINS p,n\n`define SIGNALS `PINS\n`define VOLT(pins) V(pins)\n`VOLT(`SIGNALS)\n";
+    let stream = ok(&[], text);
+    assert_eq!(stream.spelling(), "V ( p , n )");
+    for (index, token) in stream.tokens()[2..5].iter().enumerate() {
+        assert_eq!(
+            stream.location(token).to_string(),
+            format!("<string>:1:{}", 14 + index)
+        );
+        let chain: Vec<_> = token
+            .invocation_chain()
+            .map(|invocation| {
+                (
+                    invocation.name.as_str(),
+                    stream.sources().location(invocation.site).to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            chain,
+            [
+                ("PINS", "<string>:2:17".to_string()),
+                ("SIGNALS", "<string>:4:7".to_string())
+            ]
+        );
+    }
+    assert_eq!(
+        spelling(&[], "`define PINS p,n\n`define VOLT(pins) V(pins)\n`define ALIAS `VOLT\n`ALIAS(`PINS) tail\n"),
+        "V ( p , n ) tail"
+    );
+    assert_eq!(
+        spelling(&[], "`define EMPTY\n`define ID(x) [x]\n`ID(`EMPTY) tail\n"),
+        "[ ] tail"
+    );
+    assert_eq!(
+        spelling(
+            &[],
+            "`define CLOSER ]\n`define ID(x) x\n`ID(`CLOSER) tail\n"
+        ),
+        "] tail"
+    );
+}
+
+#[test]
 fn arguments_may_be_empty_span_lines_and_nest_brackets() {
     assert_eq!(
         spelling(&[], "`define SECOND(a, b) b\n`SECOND(, 4.0)\n"),
@@ -119,6 +164,19 @@ fn predefined_macros_are_defined_and_survive_undef() {
             "`ifdef __VAMS_ENABLE__ a `endif `ifdef __CAPSAICIN__ b `endif\n`undef __CAPSAICIN__ `undef __VAMS_ENABLE__\n`ifdef __CAPSAICIN__ c `endif `ifdef __VAMS_ENABLE__ d `endif\n",
         ),
         "a b c d"
+    );
+}
+
+#[test]
+fn redefining_predefined_macros_preserves_their_protection() {
+    let config = Config::default().with_define(Define::with_value("SIM", "1"));
+    assert_eq!(
+        spelling_with(
+            config,
+            &[],
+            "`define SIM 2\n`undef SIM\n`ifdef SIM `SIM `else missing `endif\n`define __CAPSAICIN__(x) x\n`undef __CAPSAICIN__\n`ifdef __CAPSAICIN__ `__CAPSAICIN__(3) `else missing `endif\n",
+        ),
+        "2 3"
     );
 }
 
@@ -289,6 +347,31 @@ fn an_include_is_looked_up_in_its_file_s_directory_then_in_the_include_paths() {
             line: 1,
             column: 15,
         }
+    );
+}
+
+#[test]
+fn an_include_in_macro_text_uses_the_directory_of_its_definition() {
+    let files = [
+        ("lib/model.h", "`define LOAD `include \"devices.h\"\n"),
+        ("lib/devices.h", "local_device\n"),
+        ("devices.h", "top_device\n"),
+        ("fallback/devices.h", "fallback_device\n"),
+    ];
+    let config = Config::default().with_include_path("fallback");
+    let text = "`include \"lib/model.h\"\n`LOAD\n";
+    let stream = common::with_files(config.clone(), &files)
+        .preprocess_str("top.va", text)
+        .unwrap();
+    assert_eq!(stream.spelling(), "local_device");
+    assert_eq!(
+        stream.location(&stream.tokens()[0]).to_string(),
+        "lib/devices.h:1:1"
+    );
+    let without_local = [files[0], files[2], files[3]];
+    assert_eq!(
+        spelling_with(config, &without_local, text),
+        "fallback_device"
     );
 }
 
