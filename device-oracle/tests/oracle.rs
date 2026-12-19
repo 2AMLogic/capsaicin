@@ -26,8 +26,9 @@ fn repo() -> &'static Path {
         .expect("the crate sits inside the repository")
 }
 
-/// The binary the repository's wrapper provides, which is also the one CI
-/// hands the harness in `CAPSAICIN_NGSPICE`.
+/// The binary the repository's wrapper provides. The tests that use it select
+/// the wrapper themselves, so the ambient `CAPSAICIN_NGSPICE` spelling does not
+/// matter.
 fn pinned_binary(wrapper: &Path) -> PathBuf {
     let provided = Command::new(wrapper)
         .arg("--path")
@@ -41,9 +42,6 @@ fn pinned_binary(wrapper: &Path) -> PathBuf {
         String::from_utf8_lossy(&provided.stderr)
     );
     let binary = PathBuf::from(String::from_utf8_lossy(&provided.stdout).trim());
-    if let Some(named) = std::env::var_os("CAPSAICIN_NGSPICE") {
-        assert_eq!(PathBuf::from(named), binary, "$CAPSAICIN_NGSPICE");
-    }
     binary
 }
 

@@ -35,5 +35,46 @@ fn a_bare_name_is_found_on_the_path_and_not_in_the_working_directory() {
     let error = Oracle::with_version(PathBuf::from("./ngspice")).unwrap_err();
     assert!(error.ends_with("ngspice is not a file"), "{error}");
 
+    // A bare name that misses on `PATH` is not found, even where the working
+    // directory holds a file of that name.
+    std::fs::copy(
+        fixtures.join("launcher.sh"),
+        empty.join("local-launcher.sh"),
+    )
+    .unwrap();
+    let error = Oracle::with_version(PathBuf::from("local-launcher.sh")).unwrap_err();
+    assert!(error.contains("No such file or directory"), "{error}");
+    // The explicit path to it is relative to the working directory.
+    let local = Oracle::with_version(PathBuf::from("./local-launcher.sh")).unwrap();
+    assert_eq!(local.path, empty.join("local-launcher.sh"));
+
+    // A file on `PATH` without the execute bit does not hide the executable
+    // behind it.
+    let plain = empty.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::copy(fixtures.join("launcher.sh"), plain.join("launcher.sh")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            plain.join("launcher.sh"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+    }
+    let path = std::env::join_paths([
+        plain.as_path(),
+        fixtures.as_path(),
+        "/usr/bin".as_ref(),
+        "/bin".as_ref(),
+    ])
+    .unwrap();
+    std::env::set_var("PATH", path);
+    let oracle = Oracle::with_version(PathBuf::from("launcher.sh")).unwrap();
+    assert_eq!(oracle.path, fixtures.join("launcher.sh"));
+    assert_eq!(
+        oracle.version(),
+        "ngspice-47 : Circuit level simulation program"
+    );
+
     let _ = std::fs::remove_dir_all(&empty);
 }

@@ -70,7 +70,14 @@ impl Oracle {
     /// writes beside its deck. Any other script is the oracle it is.
     pub fn with_version(path: PathBuf) -> Result<Self, String> {
         let path = if path.components().count() == 1 {
-            on_path(&path).unwrap_or(path)
+            // A name that misses on `PATH` is not a file under the working
+            // directory: it is not found, as running it would say.
+            on_path(&path).ok_or_else(|| {
+                format!(
+                    "cannot run {}: No such file or directory (os error 2)",
+                    path.display()
+                )
+            })?
         } else {
             path
         };

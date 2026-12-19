@@ -13,12 +13,27 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `name` on `PATH`: the first directory of `PATH` that holds it as a file.
+/// `name` on `PATH`: the first directory of `PATH` that holds it as an
+/// executable file, as a shell searches. A file without the execute bit is
+/// passed over for a later entry that has it.
 pub fn on_path(name: impl AsRef<Path>) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
         .map(|dir| dir.join(name.as_ref()))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| candidate.is_file() && is_executable(candidate))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .map(|meta| meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Path) -> bool {
+    true
 }
 
 /// The repository's wrapper `tools/oracle/ngspice`, as its `--version`
