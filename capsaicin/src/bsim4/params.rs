@@ -128,6 +128,16 @@ macro_rules! parameters {
             /// the default of the card's `mobmod`.
             pub uc_given: bool,
             pub uc1_given: bool,
+            /// Whether the card wrote the prefactors `rbps0`, `rbpd0`,
+            /// `rbsbx0`, `rbsby0`, `rbdbx0` and `rbdby0`: the scalable
+            /// substrate network (`rbodymod = 2`) keeps the resistances whose
+            /// prefactor the card wrote (8.3.2).
+            pub rbps0_given: bool,
+            pub rbpd0_given: bool,
+            pub rbsbx0_given: bool,
+            pub rbsby0_given: bool,
+            pub rbdbx0_given: bool,
+            pub rbdby0_given: bool,
             /// The release the card declares with `version`.
             pub release: Release,
             /// The `l`, `w` and `p` terms of the geometry scaling.
@@ -136,7 +146,7 @@ macro_rules! parameters {
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, release: Release::default(), geometry: Geometry::default() }
+                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, rbps0_given: false, rbpd0_given: false, rbsbx0_given: false, rbsby0_given: false, rbdbx0_given: false, rbdby0_given: false, release: Release::default(), geometry: Geometry::default() }
             }
         }
 
@@ -225,6 +235,12 @@ macro_rules! parameters {
                     "wwlc" => self.wwlc_given = true,
                     "dwc" => self.dwc_given = true,
                     "dwj" => self.dwj_given = true,
+                    "rbps0" => self.rbps0_given = true,
+                    "rbpd0" => self.rbpd0_given = true,
+                    "rbsbx0" => self.rbsbx0_given = true,
+                    "rbsby0" => self.rbsby0_given = true,
+                    "rbdbx0" => self.rbdbx0_given = true,
+                    "rbdby0" => self.rbdby0_given = true,
                     _ => {}
                 }
                 let lower = name.to_ascii_lowercase();
@@ -426,7 +442,8 @@ parameters! {
     pub paramchk: i32 = 1,
     /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter.
     pub permod: i32 = 1,
-    /// `rbodymod`: the substrate-resistance network (8.3.2); 0 or 1.
+    /// `rbodymod`: the substrate-resistance network (8.3.2); 0, 1 (the
+    /// five resistances of the card) or 2 (the scalable network).
     pub rbodymod: i32 = 0,
 
     // Process parameters (Appendix A.3).
@@ -601,6 +618,56 @@ parameters! {
     /// `gbmin`: conductance in parallel with each of the five resistances,
     /// in siemens.
     pub gbmin: f64 = 1.0e-12,
+
+    // The scalable substrate-resistance network (`rbodymod = 2`, 8.3.2).
+    // Each resistance is its prefactor times `Leff`, the effective width of
+    // one finger and the number of fingers, each relative to 1 µm and to one
+    // finger, to its own exponent.
+    /// `rbps0`: prefactor of `rbps`, in ohms.
+    pub rbps0: f64 = 50.0,
+    /// `rbpsl`, `rbpsw`, `rbpsnf`: the exponents of `Leff`, of the width of
+    /// one finger and of the number of fingers in `rbps`.
+    pub rbpsl: f64 = 0.0,
+    pub rbpsw: f64 = 0.0,
+    pub rbpsnf: f64 = 0.0,
+    /// `rbpd0`: prefactor of `rbpd`, in ohms.
+    pub rbpd0: f64 = 50.0,
+    /// `rbpdl`, `rbpdw`, `rbpdnf`: the exponents of `Leff`, of the width of
+    /// one finger and of the number of fingers in `rbpd`.
+    pub rbpdl: f64 = 0.0,
+    pub rbpdw: f64 = 0.0,
+    pub rbpdnf: f64 = 0.0,
+    /// `rbpbx0`, `rbpby0`: the prefactors of the two paths of `rbpb` in
+    /// parallel, in ohms.
+    pub rbpbx0: f64 = 100.0,
+    pub rbpby0: f64 = 100.0,
+    /// `rbpbxl`, `rbpbxw`, `rbpbxnf`: the exponents of `Leff`, of the width
+    /// of one finger and of the number of fingers in the first path of `rbpb`.
+    pub rbpbxl: f64 = 0.0,
+    pub rbpbxw: f64 = 0.0,
+    pub rbpbxnf: f64 = 0.0,
+    /// `rbpbyl`, `rbpbyw`, `rbpbynf`: the same exponents in the second path
+    /// of `rbpb`.
+    pub rbpbyl: f64 = 0.0,
+    pub rbpbyw: f64 = 0.0,
+    pub rbpbynf: f64 = 0.0,
+    /// `rbsbx0`, `rbsby0`, `rbdbx0`, `rbdby0`: the prefactors of the two
+    /// paths in parallel of `rbsb` and of `rbdb`, in ohms.
+    pub rbsbx0: f64 = 100.0,
+    pub rbsby0: f64 = 100.0,
+    pub rbdbx0: f64 = 100.0,
+    pub rbdby0: f64 = 100.0,
+    /// `rbsdbxl`, `rbsdbxw`, `rbsdbxnf`: the exponents of `Leff`, of the
+    /// width of one finger and of the number of fingers in the first paths of
+    /// `rbsb` and `rbdb`.
+    pub rbsdbxl: f64 = 0.0,
+    pub rbsdbxw: f64 = 0.0,
+    pub rbsdbxnf: f64 = 0.0,
+    /// `rbsdbyl`, `rbsdbyw`, `rbsdbynf`: the same exponents in the second
+    /// paths of `rbsb` and `rbdb`.
+    pub rbsdbyl: f64 = 0.0,
+    pub rbsdbyw: f64 = 0.0,
+    pub rbsdbynf: f64 = 0.0,
 
     // Drain current and output conductance (Chapters 5.4 to 5.8).
     /// `a1`, `a2`: the non-saturation coefficients of λ (5.6.2e).

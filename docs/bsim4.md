@@ -402,6 +402,7 @@ the increment implements; each line is held to the oracle by
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card but the sky130 RF FETs (`rgatemod = 3`, no direct current: the intrinsic gate sits at the terminal); not needed | — |
 | The substrate-resistance network (8.3.2), `rbodymod = 1`: `rbpb`, `rbps`, `rbpd`, `rbsb`, `rbdb` and `gbmin`, on a card of either polarity, with and without terminal resistances | 8.3 | yes, as the oracle forms it (below): the substrate current of one device lifts the intrinsic body across three parallel paths, and every observable is that of the card without the network at the lifted body bias | `body_resistance.sp` and its 125 °C and −40 °C copies hold 46 instances each at `2e-4` (largest error `1.4e-5`, a `gds` of `1.5e-9 S`): one resistance lowered at a time, the floor at 1 mΩ with a zero and a negative value, the open side paths, `gbmin` shunting each resistance, a reverse and a forward body bias, a low drain bias, the gate off, a short and narrow device, fingers, `m = 3`, reverse operation, a stronger impact ionisation with a lift of 0.1 V, no impact ionisation, p-channel cards, the external, the diffusion and the internal resistances in series, a 4.6 card and the drain bias at 5 V. The guard of the body junctions estimates each junction at its node of the network, where the oracle puts it, with the emission coefficient the oracle gives it; unit tests in `dc.rs`, `body_resistance_junction.sp` and `refused/junction_drain_area.sp` check the estimate, the refusal and the default for an omitted `njd` against the oracle (below) |
+| The scalable substrate-resistance network (8.3.2), `rbodymod = 2`: the prefactors `rbps0`, `rbpd0`, `rbpbx0`, `rbpby0`, `rbsbx0`, `rbsby0`, `rbdbx0` and `rbdby0` with the exponents `l`, `w` and `nf` of `Leff`, of the width of one finger and of the number of fingers, on a card of either polarity | 8.3 | yes, as the oracle forms it (below): each resistance scales with the effective dimensions of the instance, `rbpb`, `rbsb` and `rbdb` as two paths in parallel, and the card keeps one, three or five resistances by the prefactors it writes (the five need one prefactor of each contact); the network is solved like the one of `rbodymod = 1` | `2e-4` relative. `body_resistance_scalable.sp` and its 125 °C and −40 °C copies hold 174 instances each (every observable within the `2e-4` they are held to): the one-, the three- and the five-resistance network, a contact written by one prefactor alone, by one of each pair and by the drain's alone, each resistance pair and each exponent moved at a time at a narrow, a long and a two-finger device, the effective dimensions with `lint`, `wint`, `xl` and `xw`, `gbmin` shunting and carrying a path, the classic resistances left out, a 4.6 card, a lift of a few hundredths of a volt with the external, the diffusion and the internal resistances in series, fingers, `m = 3`, reverse operation and p-channel cards. A negative prefactor and both paths of `rbpb` at zero leave the oracle without an operating point: `aborted/body_resistance_negative.sp` records it, and the core refuses the card (below) |
 | The substrate-resistance network on the pinned sky130 cards: every binned card sets `rbodymod = 1`, with 50 Ω resistances on the standard devices, 0.001 Ω to 1800 Ω on the 1.8 V RF FETs and `rbpb` of 140 Ω to 1000 Ω with 1e5 Ω contacts on the 5 V RF FETs | — | yes: the pinned decks take the substrate currents the network used to deny them | The pinned decks below, at drain biases to 16 V on the 16 V n-channel device and to 4.5 V where the 5 V RF card's substrate current peaks. A forward-biased body junction whose current, which is not modelled, would move the body is refused (below) |
 
 `Dc::evaluate` exposes the threshold, gate overdrive, `Vdsat`, `Vdseff`,
@@ -422,14 +423,16 @@ in `nonsaturation_gate.sp` check this case, including a body conductance
 of −7.679741863e-14 S on the `at_one` card.
 The core also refuses a negative
 `rdsw` and the degenerate card values measured below.
-With `rbodymod = 1` the three entry points solve the intrinsic body node:
-the substrate current of one device crosses the network, three parallel
-paths between the intrinsic body and the external bulk node, and the
-observables are those of the intrinsic device at the lifted body bias. The
-lift is solved for together with the terminal resistances, and the body
-term of an external resistance sees the lifted node. The scalable network
-(`rbodymod = 2`), a negative or non-finite `gbmin` and a non-finite
-resistance are refused, and so is a body junction whose current, estimated
+With `rbodymod = 1` or `2` the three entry points solve the intrinsic body
+node: the substrate current of one device crosses the network, three
+parallel paths between the intrinsic body and the external bulk node, and
+the observables are those of the intrinsic device at the lifted body bias.
+The lift is solved for together with the terminal resistances, and the body
+term of an external resistance sees the lifted node. On `rbodymod = 2` the
+five resistances come from the scalable network of the card and the
+effective dimensions of the instance (below). A negative or non-finite
+`gbmin`, a non-finite resistance and, on the scalable network, a negative
+or non-finite one are refused, and so is a body junction whose current, estimated
 at its own node using its junction geometry, would move the body by more
 than `1e-4 V` or change an observable by more than half the `1e-3` tolerance ("The substrate-resistance network"
 below). Each junction takes the emission coefficient the oracle gives it:
@@ -3038,8 +3041,9 @@ of four 8 µm fingers give the same 25.0000 Ω, and with `m = 3` the shift is
 `25 Ω / 3` of the printed `@m[isub]`, which sums the three devices. A
 reverse drain bias and a reverse body bias of −1 V change nothing (the lift
 at −1 V is 5.5136e-4 V). `rbodymod = 0` leaves the resistances inert, and
-`rbodymod = 2`, the scalable network the manual describes, gives 18.5185 Ω
-with its defaults; no pinned card selects it and the core refuses it. The
+`rbodymod = 2`, the scalable network the manual describes, gives 50.000007 Ω
+with its defaults (below; a probe of 2026-12-17 had recorded 18.5185 Ω,
+which the oracle does not give). No pinned card selects it. The
 oracle also takes the five resistances on an instance line; the core reads
 them from the card.
 
@@ -3049,6 +3053,93 @@ body bias, exactly: with `Vbs = 5.27991873e-4 V` on the plain card, `vth`,
 network card's values to the last digit, `gmbs` included. So the conductances
 are the intrinsic ones at the operating point, not derivatives in the
 external body voltage.
+
+**The scalable network (`rbodymod = 2`, ngspice-47, 2026-12-19).** Section
+8.3.2 of the manual scales the five resistances from the prefactors
+`rbps0`, `rbpd0`, `rbpbx0`, `rbpby0`, `rbsbx0`, `rbsby0`, `rbdbx0` and
+`rbdby0`, in ohms, each with exponents `l`, `w` and `nf` of the length, of
+the width and of the number of fingers (8.1.10 to 8.1.13). The manual
+prints `RBPBNF` for the finger exponent of the first path of `rbpb` and
+`RBSBX` twice in (8.1.13); Appendix A names the first `rbpbxnf`, and
+`rbsdbxl`, `rbsdbxw` and `rbsdbxnf` scale the first paths of both `rbsb`
+and `rbdb`, `rbsdbyl`, `rbsdbyw` and `rbsdbynf` the second paths. A card
+that writes `rbpbnf` gets `unrecognized parameter (rbpbnf) - ignored`. The
+oracle forms each resistance as its prefactor times
+`(Leff / 1 µm)^l (Weff' / 1 µm)^w NF^nf`, with `Leff` and the effective
+width of one finger of (1.3.5) and (1.3.6): `xl`, `xw`, `lint` and `wint`
+are in them and `dwc`, `dwg` and `dwb` are not. `rbpb`, `rbsb` and `rbdb`
+are the first and the second path in parallel, floored at 1 mΩ as one
+resistance with one `gbmin` across the pair. The classic `rbpb`, `rbps`,
+`rbpd`, `rbsb` and `rbdb` are inert, and the network holds the resistances
+whose prefactor the card writes:
+
+| The card writes | The network holds |
+|---|---|
+| neither `rbps0` and `rbpd0`, or one of the two | `rbpb` alone: `rbsb` and `rbdb` at `gbmin` and `rbps` and `rbpd` at the floor of 1 mΩ |
+| both, and neither prefactor of `rbsb` or neither of `rbdb` | `rbps`, `rbpd` and `rbpb`: `rbsb` and `rbdb` at `gbmin` |
+| both, and at least one prefactor of `rbsb` and at least one of `rbdb` (the other takes its default) | the five resistances |
+
+On the card of the table above (10 µm × 1 µm, `Vds = 3 V`, `Vgs = 1.5 V`,
+`Vbs = 0`), `@m[vbs]` over `@m[isub]` gives the resistance the substrate
+current crosses:
+
+| Card | Resistance | Formed as |
+|---|---|---|
+| nothing written | 50.000007 Ω | `rbpb = 100 ‖ 100`; the side paths carry `gbmin` alone |
+| nothing written, `gbmin = 1e-3` | 43.478271 Ω | `1 / (1/50 + 1e-3 + 2 · (1e3 ‖ 1e-3))` |
+| `rbpbx0 = 300`, and the same for `rbpby0` | 75.000011 Ω | `300 ‖ 100` |
+| `rbpbx0 = rbpby0 = 300` | 150.000021 Ω | `300 ‖ 300` |
+| `rbpbx0 = 300`, `rbpby0 = 1e6` | 299.910069 Ω | `300 ‖ 1e6` |
+| one of the two at 0 | 1.0000e-3 Ω | the floor, on the pair |
+| `rbps0 = rbpd0 = 50`, `rbps0 = 50` with `rbpd0 = 200`, or `rbps0` with `rbpbx0 = 300` | 50.000007 Ω and 75.000011 Ω | the contacts at `gbmin` carry nothing; one prefactor alone leaves one resistance |
+| `rbps0 = rbpd0 = 50`, `gbmin = 1e-3` | 43.650800 Ω | `1 / (1/50 + 1e-3 + 2 · ((1/50 + 1e-3) ‖ 1e-3))` |
+| the 26 parameters at their defaults | 25.000002 Ω | `50 ‖ 100 ‖ 100`, the network of five 50 Ω |
+| the same, `gbmin = 1e-3` | 23.809526 Ω | `1 / ((1/50 + 1e-3) + 2 · ((1/50 + 1e-3) ‖ (1/50 + 1e-3)))` |
+| `rbps0 = 0` | 20.000161 Ω | the floor on `rbps` |
+
+Each exponent moves its own resistance with the effective dimensions. On
+the five-resistance network at its defaults, with one parameter moved:
+
+| Parameter | 10 µm × 1 µm | 1 µm × 1 µm | 10 µm × 5 µm | 10 µm on two fingers |
+|---|---|---|---|---|
+| none | 25.000002 Ω | 25.000018 Ω | 25.000042 Ω | 25.000002 Ω |
+| `rbpsw = 1` | 31.428574 Ω | 25.000018 Ω | 31.428625 Ω | 30.000002 Ω |
+| `rbpsw = -1` | 20.754718 Ω | — | — | 21.428573 Ω |
+| `rbpsnf = 1`, `rbpbynf = 1` or `rbpbxnf = 1` | 25.000002 Ω | 25.000018 Ω | 25.000042 Ω | 27.272729 Ω, 28.571431 Ω and 28.571431 Ω |
+| `rbpdl = 1` | 25.000002 Ω | 25.000018 Ω | 30.000017 Ω | 25.000002 Ω |
+| `rbpbxl = 1` | 25.000002 Ω | 25.000018 Ω | 31.250053 Ω | 25.000002 Ω |
+| `rbsdbxnf = 1` or `rbsdbynf = 1` | 25.000002 Ω | 25.000018 Ω | 25.000042 Ω | 26.923079 Ω |
+| `rbsdbxl = 1` | 25.000002 Ω | 25.000018 Ω | 28.571489 Ω | 25.000002 Ω |
+| `rbsdbxw = 1` or `rbsdbyw = 1` | 29.245286 Ω | 25.000018 Ω | 29.245347 Ω | 28.571431 Ω |
+| `rbsbx0 = rbsby0 = 300` | 28.571431 Ω | 28.571449 Ω | 28.571477 Ω | 28.571431 Ω |
+| `rbdbx0 = rbdby0 = 300` | 28.571432 Ω | 28.571459 Ω | 28.571501 Ω | 28.571432 Ω |
+| `rbsbx0 = 300` alone | 26.315791 Ω | 26.315808 Ω | 26.315834 Ω | 26.315791 Ω |
+| `rbps0 = 300` | 30.434785 Ω | 30.434804 Ω | 30.434834 Ω | 30.434785 Ω |
+| `rbpd0 = 300` | 30.434783 Ω | 30.434789 Ω | 30.434797 Ω | 30.434783 Ω |
+
+The width is the one of a finger: at 10 µm on two fingers `rbpsw = 1`
+gives `250 + 50` on the source side. The dimensions are the effective
+ones: on the one-resistance network `rbpbxw = 1` gives `980 ‖ 100`,
+90.740754 Ω, with `wint = 0.1 µm` and `1010 ‖ 100`, 90.991004 Ω, with
+`xw = 0.1 µm`, and `rbpbyl = 1` gives `80 ‖ 100`, 44.444449 Ω, with
+`lint = 0.1 µm` and `110 ‖ 100`, 52.380961 Ω, with `xl = 0.1 µm`. With
+`m = 3` the resistance is a third, as on `rbodymod = 1`; a 4.6 card gives
+the same digits and a p-channel card 50.000034 Ω on the one-resistance
+network, and at −40 °C and 125 °C it is 50.000004 Ω and 50.000013 Ω: the
+resistance does not move with the temperature.
+
+A negative prefactor (`rbpby0 = -100`, `rbps0 = -50` or `rbsbx0 = -100`)
+and both paths of `rbpb` at zero leave the oracle without an operating
+point: its gmin and source stepping fail and it aborts
+(`aborted/body_resistance_negative.sp`). The core refuses such a card at
+the three entry points, and a `rbodymod` other than 0, 1 and 2, which the
+oracle sets to 0 with a warning. The guard of the body junctions takes
+the nodes of the scalable network as it takes those of the fixed one, with
+the contacts at `gbmin` next to the body on the one- and the
+three-resistance network. Two biases of the deck follow from it: the
+lifted card is not taken to two fingers, where the loop gain of the body
+solve reaches the fold, and its reverse operation stops at −0.1 V, where
+the junction leaves it alone at −40 °C.
 
 **The body term of an external resistance sees the intrinsic body.** With
 `rdsmod = 1` the factor of (5.3.1) that each external resistance takes is
