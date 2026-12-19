@@ -639,6 +639,17 @@ fn several_problems_are_reported_in_source_order() {
 }
 
 #[test]
+fn a_lexical_error_keeps_the_next_line_out_of_a_macro_definition() {
+    assert_eq!(
+        errors(&[], "`define A 1\n.5 `endif\n"),
+        vec![
+            "<string>:2:1: error[malformed_number]: a real number needs a digit on the left of the decimal point",
+            "<string>:2:4: error[stray_endif]: `endif without a matching `ifdef or `ifndef",
+        ]
+    );
+}
+
+#[test]
 fn a_lexical_error_names_its_file_line_and_column() {
     assert_eq!(
         errors(&[("s.va", "module \"open\n")], "`include \"s.va\"\n"),

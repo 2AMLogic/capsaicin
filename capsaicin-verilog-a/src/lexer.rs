@@ -433,8 +433,8 @@ pub fn lex(src: &SourceFile, diagnostics: &mut Diagnostics) -> Vec<RawToken> {
     let n = b.len();
     let mut tokens: Vec<RawToken> = Vec::new();
     let mut i = 0;
+    let mut starts_line = false;
     while i < n {
-        let mut starts_line = false;
         while i < n {
             match b[i] {
                 b' ' | b'\t' | 0x0b | 0x0c | b'\r' => i += 1,
@@ -569,7 +569,11 @@ pub fn lex(src: &SourceFile, diagnostics: &mut Diagnostics) -> Vec<RawToken> {
                 i = end;
                 match kind {
                     Some(kind) => kind,
-                    None => continue,
+                    None => {
+                        // A based constant can consume a newline before its digits.
+                        starts_line |= text[start..end].contains('\n');
+                        continue;
+                    }
                 }
             }
             _ => match punct(b, i) {
@@ -598,6 +602,7 @@ pub fn lex(src: &SourceFile, diagnostics: &mut Diagnostics) -> Vec<RawToken> {
             span: Span::new(src.id, start, i),
             starts_line,
         });
+        starts_line = false;
     }
     tokens
 }
@@ -940,6 +945,20 @@ mod tests {
                 .collect::<Vec<bool>>()
         );
         assert_eq!(tokens.last().unwrap().kind, id("foo"));
+    }
+
+    #[test]
+    fn only_emitting_a_token_consumes_a_pending_line_break() {
+        for (text, expected) in [
+            ("a\n$ \\ ` ' € b c", [false, true, false]),
+            ("a 'b\n102 b c", [false, true, false]),
+            ("a\\\n$ b c", [false, false, false]),
+        ] {
+            let (tokens, diagnostics) = lexed(text);
+            assert!(!diagnostics.is_empty());
+            let starts: Vec<_> = tokens.iter().map(|token| token.starts_line).collect();
+            assert_eq!(starts, expected, "{text:?}");
+        }
     }
 
     #[test]
