@@ -12,8 +12,9 @@
 # skips a deck whose `$CAPSAICIN_PDK_*` variable is unset, so the
 # `cargo test --workspace` of ci.yml passes without running them;
 # CAPSAICIN_BSIM4_REQUIRE_PDK makes the skip fail here. The paths filter
-# names the BSIM4 implementation, its decks and the model-card reader that
-# resolves the pinned card, so a change to any of them runs this comparison.
+# names the BSIM4 implementation, its decks, the model-card reader that
+# resolves the pinned card and the netlist crate whose number scanner reads
+# the decks, so a change to any of them runs this comparison.
 #
 # On a pull request and a push to main, the paths filter limits a run to a
 # change that can move a corpus result. The merge_group trigger carries no
@@ -38,6 +39,7 @@ on:
       - capsaicin/tests/bsim4_oracle.rs
       - capsaicin/tests/bsim4_decks/**
       - capsaicin-modelcard/**
+      - capsaicin-netlist/**
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/corpus.yml
@@ -53,6 +55,7 @@ on:
       - capsaicin/tests/bsim4_oracle.rs
       - capsaicin/tests/bsim4_decks/**
       - capsaicin-modelcard/**
+      - capsaicin-netlist/**
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/corpus.yml

@@ -1313,8 +1313,9 @@ directory with `capsaicin-corpus env`, and runs the harness with
 `CAPSAICIN_BSIM4_REQUIRE_PDK=1`, which fails the test on a deck that would
 skip: a wiring regression cannot pass on the decks that need no PDK.
 `capsaicin/tests/ci_workflow.rs` holds the workflow to that step and to the
-path filters that route a change to the BSIM4 implementation, the decks or
-the model-card reader to it. A local run can be held to the same:
+path filters that route a change to the BSIM4 implementation, the decks, the
+model-card reader or the netlist scanner that reads the decks' numbers to
+it. A local run can be held to the same:
 
 ```sh
 CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle
