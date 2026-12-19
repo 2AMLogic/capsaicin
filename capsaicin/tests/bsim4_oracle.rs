@@ -1164,6 +1164,19 @@ fn on_two_fingers(
         }
         decks.push(deck);
     }
+    // Both coverage tests use the first parent's sizes as their candidates.
+    // Check that every other parent holds the same sizes, in any order.
+    let first = &decks[0];
+    for deck in &decks[1..] {
+        let missing = evaluated_difference(&first.bins, &deck.bins);
+        let extra = evaluated_difference(&deck.bins, &first.bins);
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "{} and {} differ in bin sizes (w, l): missing {missing:?}, extra {extra:?}",
+            first.bins_name,
+            deck.bins_name
+        );
+    }
     Some(decks)
 }
 
@@ -1243,11 +1256,22 @@ fn checked_parameter(message: &str) -> Option<&'static str> {
             Some("vsat")
         }
         "a non-positive non-saturation coefficient (a2)" => Some("a2"),
-        "a non-positive stress factor"
-        | "a stress factor too close to zero to hold to the oracle"
-        | "a non-positive or non-finite stress factor"
-        | "a non-positive stress factor or saturation velocity" => Some("a stress factor"),
+        "a non-positive stress factor" | "a non-positive or non-finite stress factor" => {
+            Some("a stress factor")
+        }
+        // The ambiguous stress/velocity refusal and the near-zero accuracy
+        // guard can occur on instances that ngspice solves.
         _ => None,
+    }
+}
+
+#[test]
+fn fingers_refusal_classifier_excludes_stress_accuracy_and_ambiguous_guards() {
+    for message in [
+        "a non-positive stress factor or saturation velocity",
+        "a stress factor too close to zero to hold to the oracle",
+    ] {
+        assert_eq!(checked_parameter(message), None, "{message}");
     }
 }
 
@@ -1306,6 +1330,7 @@ const CITED: [(&str, &[CitedBin]); 3] = [
         &[
             ("0.866", "0.5477", "vsat", &["_ss"]),
             ("0.866", "0.8944", "drout", &SKY130_DECKS),
+            ("0.866", "1.4142", "pclm", &[""]),
         ],
     ),
 ];
@@ -1341,6 +1366,7 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
             .collect();
         let mut counts = [0; CHECKED_PARAMETERS.len()];
         let mut unnamed = 0;
+        let mut single_parameter = 0;
         for size in &left_out {
             // The parameters over the corners and temperatures where both
             // entry points refuse the bin by one, and what they do with it
@@ -1354,7 +1380,13 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 let [vth, evaluate] = checked(refusals);
                 match (vth, evaluate) {
                     (Some(vth), Some(evaluate)) => parameters.extend([vth, evaluate]),
-                    _ => elsewhere.push(format!("{}: {}", deck.fingers_name, describe(refusals))),
+                    _ => {
+                        let diagnostic = format!("{}: {}", deck.fingers_name, describe(refusals));
+                        if report && refusals.iter().any(Option::is_some) {
+                            eprintln!("w = {}, l = {}: {diagnostic}", size.0, size.1);
+                        }
+                        elsewhere.push(diagnostic);
+                    }
                 }
             }
             if parameters.is_empty() {
@@ -1368,6 +1400,12 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                     elsewhere.join("\n")
                 ));
             }
+            if parameters
+                .first()
+                .is_some_and(|first| parameters.iter().all(|parameter| parameter == first))
+            {
+                single_parameter += 1;
+            }
             for (parameter, count) in CHECKED_PARAMETERS.iter().zip(&mut counts) {
                 *count += parameters.contains(parameter) as usize;
             }
@@ -1379,7 +1417,7 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
             .collect::<Vec<_>>()
             .join(", ");
         let line = format!(
-            "{}: {} left out; {by_parameter}{}",
+            "{}: {} left out; {by_parameter}; {single_parameter} by one parameter alone{}",
             device.0,
             left_out.len(),
             if unnamed > 0 {
