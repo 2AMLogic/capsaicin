@@ -5,9 +5,13 @@
 //! `capsaicin-bench` and `capsaicin-profile corpus` both identify the oracle
 //! here, with [`identify`], so that they report the same one (the single-deck
 //! form of `capsaicin-profile` calls [`probe`] on its path directly and does
-//! not check a wrapper's release): the oracle is found
-//! from `--ngspice`, else from the environment in the order of
-//! [`ORACLE_ENV`], else by each tool's own search.
+//! not check a wrapper's release): the oracle is found from `--ngspice`, else
+//! from the environment in the order of [`ORACLE_ENV`], else by each tool's
+//! own search.
+//!
+//! `capsaicin-device-oracle` shares the recognition, [`recognize`], and the
+//! release check and reads its own banner, which its tables record: the one
+//! `--version` prints, where [`probe`] reads `--version-full`.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -91,6 +95,23 @@ pub struct Wrapper {
     pub pin: Option<String>,
 }
 
+impl Wrapper {
+    /// Whether an oracle's banner reports the release this wrapper
+    /// provides. The banner names `ngspice-<release>`; the wrapper says
+    /// `ngspice <release>`. The whole release must match: a suffix test would
+    /// accept `7` for `ngspice-47`.
+    pub fn provides(&self, version: &str) -> Result<(), IdentifyError> {
+        if version.strip_prefix("ngspice-") != Some(self.version.as_str()) {
+            return Err(IdentifyError::Release {
+                wrapper: self.path.clone(),
+                wrapper_version: self.version.clone(),
+                version: version.to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// What becomes of a script that is not the repository's wrapper, since its
 /// `--version` names no binary: a launcher that starts the oracle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,12 +174,22 @@ impl std::error::Error for IdentifyError {
     }
 }
 
-/// Identify the oracle at `path`. A file whose `--version` names a release
+/// What a file is, as its `--version` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recognized {
+    /// The oracle itself.
+    Oracle,
+    /// The repository's wrapper. `binary` is the oracle it provides, and
+    /// that oracle's banner must report the wrapper's release, as
+    /// [`Wrapper::provides`] checks.
+    Wrapper { binary: PathBuf, wrapper: Wrapper },
+}
+
+/// Say which of the two a file is. A file whose `--version` names a release
 /// and the binary providing it, as the repository's wrapper
-/// `tools/oracle/ngspice` does, is the wrapper: that binary is the oracle,
-/// and its banner must report the wrapper's release. Any other file is the
-/// oracle itself, a script among them as `launcher` says.
-pub fn identify(path: &Path, launcher: Launcher) -> Result<Identity, IdentifyError> {
+/// `tools/oracle/ngspice` does, is the wrapper; any other file is the oracle
+/// itself, a script among them as `launcher` says.
+pub fn recognize(path: &Path, launcher: Launcher) -> Result<Recognized, IdentifyError> {
     if !path.is_file() {
         return Err(IdentifyError::NotAFile(path.to_path_buf()));
     }
@@ -178,33 +209,27 @@ pub fn identify(path: &Path, launcher: Launcher) -> Result<Identity, IdentifyErr
                 Ok(_) => IdentifyError::NotWrapper(path.to_path_buf()),
             });
         }
-        let oracle = probe(path).map_err(|error| IdentifyError::Probe {
-            path: path.to_path_buf(),
-            error,
-        })?;
-        return Ok(Identity {
-            oracle,
-            wrapper: None,
-        });
+        return Ok(Recognized::Oracle);
     };
-    let oracle = probe(&binary).map_err(|error| IdentifyError::Probe {
-        path: binary,
+    Ok(Recognized::Wrapper { binary, wrapper })
+}
+
+/// Identify the oracle at `path`: which of the two the file is, as
+/// [`recognize`] says, and then the oracle it names, probed for its banner.
+/// A wrapper's binary must report the wrapper's release.
+pub fn identify(path: &Path, launcher: Launcher) -> Result<Identity, IdentifyError> {
+    let (path, wrapper) = match recognize(path, launcher)? {
+        Recognized::Oracle => (path.to_path_buf(), None),
+        Recognized::Wrapper { binary, wrapper } => (binary, Some(wrapper)),
+    };
+    let oracle = probe(&path).map_err(|error| IdentifyError::Probe {
+        path: path.clone(),
         error,
     })?;
-    // The banner names `ngspice-<release>`; the wrapper says `ngspice
-    // <release>`. The whole release must match: a suffix test would accept
-    // `7` for `ngspice-47`.
-    if oracle.version.strip_prefix("ngspice-") != Some(wrapper.version.as_str()) {
-        return Err(IdentifyError::Release {
-            wrapper: wrapper.path,
-            wrapper_version: wrapper.version,
-            version: oracle.version,
-        });
+    if let Some(wrapper) = &wrapper {
+        wrapper.provides(&oracle.version)?;
     }
-    Ok(Identity {
-        oracle,
-        wrapper: Some(wrapper),
-    })
+    Ok(Identity { oracle, wrapper })
 }
 
 /// The wrapper a successful `--version` answer describes, with the binary it
@@ -242,6 +267,15 @@ fn is_script(path: &Path) -> bool {
         && head == *b"#!"
 }
 
+/// The version a banner reports: the first word of its lines that opens with
+/// `ngspice`, as `ngspice-47`, or `unknown` when no line does.
+pub fn banner_version<'a>(lines: impl Iterator<Item = &'a str>) -> &'a str {
+    lines
+        .filter_map(|line| line.split_whitespace().next())
+        .find(|word| word.starts_with("ngspice"))
+        .unwrap_or("unknown")
+}
+
 pub fn probe(path: &Path) -> io::Result<Oracle> {
     let output = Command::new(path).arg("--version-full").output()?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -252,12 +286,7 @@ pub fn probe(path: &Path) -> io::Result<Oracle> {
         .map(str::trim_end)
         .map(str::to_owned)
         .collect();
-    let version = banner
-        .iter()
-        .find_map(|line| line.split_whitespace().next())
-        .filter(|token| token.starts_with("ngspice"))
-        .unwrap_or("unknown")
-        .to_owned();
+    let version = banner_version(banner.iter().map(String::as_str)).to_owned();
     let creation_date = banner
         .iter()
         .find_map(|line| line.strip_prefix("Creation Date:"))
@@ -308,6 +337,36 @@ mod tests {
             "ngspice 47\nbinary \n",
         ] {
             assert_eq!(describe(Path::new("w"), text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_version_of_a_banner_is_the_first_word_that_opens_with_ngspice() {
+        let banner = [
+            "ngspice-47 : Circuit level simulation program",
+            "Compiled with KLU Direct Linear Solver",
+            "Creation Date: Tue Dec 15 21:16:21 UTC 2026",
+        ];
+        assert_eq!(banner_version(banner.iter().copied()), "ngspice-47");
+        assert_eq!(banner_version(banner[1..].iter().copied()), "unknown");
+    }
+
+    #[test]
+    fn a_wrapper_provides_only_the_release_its_binary_reports() {
+        let wrapper = Wrapper {
+            path: PathBuf::from("tools/oracle/ngspice"),
+            version: "47".to_owned(),
+            configure: None,
+            pin: None,
+        };
+        assert!(wrapper.provides("ngspice-47").is_ok());
+        for version in ["ngspice-46", "ngspice-7", "ngspice-147", "unknown"] {
+            assert_eq!(
+                wrapper.provides(version).unwrap_err().to_string(),
+                format!(
+                    "tools/oracle/ngspice --version says ngspice 47, but its binary reports {version}"
+                )
+            );
         }
     }
 

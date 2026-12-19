@@ -16,9 +16,15 @@ cargo run -p capsaicin-device-oracle -- compare reference.csv candidate.csv
 ```
 
 ngspice is found through `--ngspice`, `CAPSAICIN_NGSPICE`, the repository's
-`tools/oracle/ngspice` or `PATH`; the PDKs must be installed by
-`2AMLogic/pdks` (`bootstrap.sh`), found through `--pdk-root`,
-`CAPSAICIN_PDK_ROOT`, `PDK_ROOT` or `~/pdks`. No PDK file is vendored.
+`tools/oracle/ngspice` or `PATH`, and identified where `capsaicin-bench` and
+`capsaicin-profile` identify it ([`tools/oracle/README.md`](../tools/oracle/README.md)):
+a path that is the repository's wrapper is asked for the binary it provides,
+and that binary is run, with a banner that must report the wrapper's release.
+The PDKs must be installed by `2AMLogic/pdks` (`bootstrap.sh`), found through
+`--pdk-root`, `CAPSAICIN_PDK_ROOT`, `PDK_ROOT` or `~/pdks`. No PDK file is
+vendored.
 
 The tests in `tests/oracle.rs` need both and run when
-`CAPSAICIN_ORACLE_IT=1`; otherwise they are skipped.
+`CAPSAICIN_ORACLE_IT=1`; otherwise they are skipped. `tests/ngspice.rs` runs
+the lookup and the identification on stand-ins for the binary and the
+wrapper, and needs neither.

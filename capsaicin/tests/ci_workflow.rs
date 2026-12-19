@@ -19,6 +19,11 @@
 //! contract is pinned here too: the workflow writes no commit of its own, and
 //! reads the pin after its checkout and before the PDK install is cached.
 //!
+//! The device-oracle harness identifies its oracle where `capsaicin-bench`
+//! and `capsaicin-profile` do. The workflow is filtered by paths, so the same
+//! check holds its filters to that file: a change to it would otherwise move
+//! the reference tables without a run.
+//!
 //! The simulator a workflow runs is the pinned oracle, `tools/oracle/ngspice`:
 //! no workflow installs an ngspice or hands a job one that is not that
 //! wrapper. The netlist workflow re-derives the committed probe values under
@@ -93,6 +98,11 @@ const CORPUS_BSIM4_PATHS: [&str; 4] = [
     "capsaicin/tests/bsim4_decks/**",
     "capsaicin-modelcard/**",
 ];
+/// The oracle identification the device-oracle harness shares with
+/// `capsaicin-bench` and `capsaicin-profile`. The device-oracle workflow is
+/// filtered by paths, so each filter must name it: a change to it moves which
+/// simulator the reference tables come from.
+const DEVICE_ORACLE_IDENTIFICATION: [&str; 1] = ["capsaicin-profile/src/oracle.rs"];
 const TOOLCHAIN: &str = "rust-toolchain.toml";
 
 const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 3] =
@@ -580,25 +590,47 @@ fn check_pinned_bsim4_job(name: &str, contents: &str) -> Result<(), String> {
 }
 
 /// Checks that every `paths:` filter of a pull request or of a push to main
-/// in the corpus workflow names each path that can move the pinned BSIM4
-/// comparison, or names the first path a filter lacks. An unfiltered trigger
-/// runs on every change, so it needs no entry.
-fn check_corpus_paths(name: &str, contents: &str) -> Result<(), String> {
+/// names each path in `required`, or names the first path a filter lacks: a
+/// change to it would not run `runs`. An unfiltered trigger runs on every
+/// change, so it needs no entry.
+fn check_paths(name: &str, contents: &str, required: &[&str], runs: &str) -> Result<(), String> {
     let lines: Vec<&str> = contents.lines().collect();
     let on = block(&lines, "on:");
     for trigger in ["pull_request:", "push:"] {
         let Some(paths) = maybe_block(&on, trigger).and_then(|t| maybe_block(&t, "paths:")) else {
             continue;
         };
-        for path in CORPUS_BSIM4_PATHS {
+        for path in required {
             if !has(&paths, &format!("- {path}")) {
                 return Err(format!(
-                    "{name} filters {trigger} without `{path}`: a change to it would not run the pinned BSIM4 comparison"
+                    "{name} filters {trigger} without `{path}`: a change to it would not run {runs}"
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// The corpus workflow, on every path that can move the pinned BSIM4
+/// comparison.
+fn check_corpus_paths(name: &str, contents: &str) -> Result<(), String> {
+    check_paths(
+        name,
+        contents,
+        &CORPUS_BSIM4_PATHS,
+        "the pinned BSIM4 comparison",
+    )
+}
+
+/// The device-oracle workflow, on the oracle identification the harness
+/// shares.
+fn check_device_oracle_paths(name: &str, contents: &str) -> Result<(), String> {
+    check_paths(
+        name,
+        contents,
+        &DEVICE_ORACLE_IDENTIFICATION,
+        "the reference tables from the pinned ngspice",
+    )
 }
 
 /// The same `matrix.os` over two images, as an inline list, a block sequence,
@@ -920,6 +952,16 @@ fn device_oracle_takes_its_pdks_commit_from_the_oracle_pin() {
         return;
     };
     if let Err(drift) = check_pdks_pin(DEVICE_ORACLE_WORKFLOW, &workflow) {
+        panic!("{drift}");
+    }
+}
+
+#[test]
+fn device_oracle_runs_on_a_change_to_the_oracle_identification_it_shares() {
+    let Some(workflow) = repo_file(DEVICE_ORACLE_WORKFLOW) else {
+        return;
+    };
+    if let Err(drift) = check_device_oracle_paths(DEVICE_ORACLE_WORKFLOW, &workflow) {
         panic!("{drift}");
     }
 }
@@ -1306,6 +1348,33 @@ fn a_paths_filter_that_omits_the_bsim4_sources_fails() {
         ),
         Err(format!(
             "{CORPUS_WORKFLOW} filters push: without `capsaicin/src/bsim4/**`: a change to it would not run the pinned BSIM4 comparison"
+        ))
+    );
+}
+
+#[test]
+fn a_paths_filter_that_omits_the_shared_identification_fails() {
+    let mut complete = vec!["device-oracle/**", "tools/oracle/ngspice"];
+    complete.extend(DEVICE_ORACLE_IDENTIFICATION);
+    let lacking: Vec<&str> = complete
+        .iter()
+        .copied()
+        .filter(|path| !DEVICE_ORACLE_IDENTIFICATION.contains(path))
+        .collect();
+    assert_eq!(
+        check_device_oracle_paths(
+            DEVICE_ORACLE_WORKFLOW,
+            &workflow_filtered_by(&complete, Some(&complete)),
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check_device_oracle_paths(
+            DEVICE_ORACLE_WORKFLOW,
+            &workflow_filtered_by(&complete, Some(&lacking)),
+        ),
+        Err(format!(
+            "{DEVICE_ORACLE_WORKFLOW} filters push: without `capsaicin-profile/src/oracle.rs`: a change to it would not run the reference tables from the pinned ngspice"
         ))
     );
 }

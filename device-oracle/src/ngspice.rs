@@ -1,17 +1,27 @@
-//! Running the oracle: locating ngspice, reading its version, running a deck
-//! in a scratch directory and reading back what it wrote.
+//! Running the oracle: locating ngspice, identifying it and reading its
+//! version, running a deck in a scratch directory and reading back what it
+//! wrote. The oracle is recognized by `capsaicin_profile::oracle`, as
+//! `capsaicin-bench` and `capsaicin-profile` recognize it: the repository's
+//! wrapper is asked for the binary it provides, and that binary is the oracle.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
+
+use capsaicin_profile::oracle::{banner_version, on_path, recognize, Launcher, Recognized};
 
 use crate::deck::Deck;
 
 /// Environment variable naming the ngspice binary.
 pub const NGSPICE_ENV: &str = "CAPSAICIN_NGSPICE";
 
+/// The repository's pinned oracle wrapper, relative to the working directory.
+const WRAPPER: &str = "tools/oracle/ngspice";
+
 /// The oracle binary and the banner it prints for `--version`.
 #[derive(Clone, Debug)]
 pub struct Oracle {
+    /// The binary, by an absolute path: a run calls it from a scratch
+    /// directory.
     pub path: PathBuf,
     /// The `** ...` lines of the version banner, joined with " | ".
     pub banner: String,
@@ -28,7 +38,7 @@ impl Oracle {
                 if let Some(from_env) = std::env::var_os(NGSPICE_ENV) {
                     list.push(PathBuf::from(from_env));
                 }
-                list.push(PathBuf::from("tools/oracle/ngspice"));
+                list.push(PathBuf::from(WRAPPER));
                 list.push(PathBuf::from("ngspice"));
                 list
             });
@@ -38,7 +48,7 @@ impl Oracle {
             let resolved = if path.components().count() > 1 {
                 path.exists().then(|| path.clone())
             } else {
-                find_on_path(path)
+                on_path(path)
             };
             match resolved {
                 Some(path) => return Oracle::with_version(path),
@@ -51,32 +61,37 @@ impl Oracle {
         ))
     }
 
-    /// Wrap a binary and read its version banner.
+    /// The oracle at `path`, with the banner it prints for `--version`. The
+    /// path is made absolute, since a run calls the oracle from another
+    /// directory. A path that is the repository's wrapper, as its `--version`
+    /// says, is not the oracle: the binary it names is, and its banner must
+    /// report the wrapper's release. The binary is what a run then calls,
+    /// because the wrapper would add `-n` and silence the `.spiceinit` a run
+    /// writes beside its deck. Any other script is the oracle it is.
     pub fn with_version(path: PathBuf) -> Result<Self, String> {
-        let output = Command::new(&path)
-            .arg("--version")
-            .output()
-            .map_err(|e| format!("cannot run {}: {e}", path.display()))?;
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        let banner: Vec<String> = text
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("** ").map(str::to_string))
-            .collect();
-        if banner.is_empty() {
-            return Err(format!(
-                "{} did not print an ngspice version banner (is it ngspice?)",
-                path.display()
-            ));
+        let path = absolute(path)?;
+        let (path, wrapper) =
+            match recognize(&path, Launcher::AsOracle).map_err(|error| error.to_string())? {
+                Recognized::Oracle => (path, None),
+                Recognized::Wrapper { binary, wrapper } => (absolute(binary)?, Some(wrapper)),
+            };
+        let oracle = Oracle::at(path)?;
+        if let Some(wrapper) = &wrapper {
+            wrapper
+                .provides(oracle.release())
+                .map_err(|error| error.to_string())?;
         }
-        Ok(Oracle {
-            path,
-            banner: banner.join(" | "),
-        })
+        Ok(oracle)
     }
 
     /// The first banner line, e.g. `ngspice-47 : Circuit level simulation program`.
     pub fn version(&self) -> &str {
         self.banner.split(" | ").next().unwrap_or(&self.banner)
+    }
+
+    /// The release the banner reports, as `ngspice-47`.
+    fn release(&self) -> &str {
+        banner_version(self.banner.split(" | "))
     }
 
     /// Run a deck in a fresh scratch directory and return the directory
@@ -107,6 +122,30 @@ impl Oracle {
         }
         guard.0 = None;
         Ok(RunDirectory { path, log })
+    }
+
+    /// The oracle at `path`: the `** ...` lines of its `--version`, as it
+    /// prints them.
+    fn at(path: PathBuf) -> Result<Self, String> {
+        let output = Command::new(&path)
+            .arg("--version")
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", path.display()))?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let banner: Vec<String> = text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("** ").map(str::to_string))
+            .collect();
+        if banner.is_empty() {
+            return Err(format!(
+                "{} did not print an ngspice version banner (is it ngspice?)",
+                path.display()
+            ));
+        }
+        Ok(Oracle {
+            path,
+            banner: banner.join(" | "),
+        })
     }
 }
 
@@ -191,12 +230,10 @@ pub fn error_lines(log: &str) -> String {
     }
 }
 
-fn find_on_path(name: &Path) -> Option<PathBuf> {
-    let name = name.file_name()?;
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
+/// `path` made absolute against the working directory, without reading the
+/// filesystem.
+fn absolute(path: PathBuf) -> Result<PathBuf, String> {
+    std::path::absolute(&path).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -226,7 +263,7 @@ mod tests {
 
     #[test]
     fn a_non_ngspice_binary_is_refused() {
-        let shell = find_on_path(Path::new("true")).unwrap();
+        let shell = on_path("true").unwrap();
         assert!(Oracle::with_version(shell).is_err());
     }
 }
