@@ -24,3 +24,4 @@ dyn-stack = { version = "=0.13.2" }
 
 [dev-dependencies]
 capsaicin-modelcard = { path = "../capsaicin-modelcard" }
+capsaicin-netlist = { path = "../capsaicin-netlist" }

@@ -30,11 +30,56 @@ r1 1 d 10
 r2 1 d 20
 .ends dev_n_fork
 
-* A resistor with a temperature coefficient is not a plain series resistor.
+* A resistor with a temperature coefficient, counted from 27 °C, and one
+* with a multiplier.
 .subckt dev_n_tc d g s b
 xcore 1 g s b dev_n
 r1 1 d 10 tc1 = 0.001
 .ends dev_n_tc
+
+.subckt dev_n_m d g s b
+xcore 1 g s b dev_n
+r1 1 d 10 m = 2
+.ends dev_n_m
+
+* The shape of the gf180mcu 10 V asymmetric pair: a drift resistor with the
+* fingers as its multiplier and temperature coefficients, then a resistor
+* whose expression reads the voltage between the drain and the source port,
+* the circuit temperature and the instance's `dtemp`. Sizes are in
+* micrometres.
+.subckt dev_n_drift d g s b
+.param l = 0.6 w = 8 nf = 1 dtemp = 0 drift = 1
+.param rd0 = 72 wa = -0.02 rd = 7000 ra = 0.05 rb = 1.12 tr1 = 5.5e-4
+xcore d1 g s b dev_n l = {l} w = {w} nf = {nf}
+rdrift d d2 '(rd0*drift/(w/nf-wa))' m = {nf} tc1 = 2.9e-3 tc2 = 1e-5
+rd2 d2 d1 'max(1e-2,(rd*drift*(1+tr1*(temper+dtemp-25)))/(w/nf-wa)*tanh(ra*(v(d,s)-rb)))' m = {nf}
+.ends dev_n_drift
+
+* The same behind a call: the ports the expression reads are the cell's.
+.subckt dev_n_drift_cell d g s b
+xcore d g s b dev_n_drift
+.ends dev_n_drift_cell
+
+* With a source resistor outside: the inner source port, whose voltage the
+* drain resistor reads, sits behind a resistor, so the drain has no path.
+.subckt dev_n_drift_source d g s b
+xcore d g si b dev_n_drift
+rs s si 5
+.ends dev_n_drift_source
+
+* A resistor that reads an internal node: its voltage is no port's.
+.subckt dev_n_drift_internal d g s b
+.param w = 8 nf = 1 wa = -0.02
+xcore d1 g s b dev_n l = 0.6 w = {w} nf = {nf}
+rdrift d d2 2 m = {nf}
+rd2 d2 d1 'max(1e-2, 100/(w/nf-wa)*tanh(0.05*(v(d2,s)-1)))' m = {nf}
+.ends dev_n_drift_internal
+
+* A resistor whose expression reads the temperature alone.
+.subckt dev_n_temper d g s b
+xcore 1 g s b dev_n
+r1 1 d '10*(1+0.001*(temper-27))'
+.ends dev_n_temper
 
 * The call's nodes in another order than the MOSFET's terminals: the first
 * MOSFET reached is the one written drain at the source port, as the

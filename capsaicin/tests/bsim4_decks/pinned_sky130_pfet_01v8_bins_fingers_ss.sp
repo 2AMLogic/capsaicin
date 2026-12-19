@@ -1,0 +1,341 @@
+* The pinned sky130 `pfet_01v8` card at the `ss` corner and 27 C: the instances of
+* `pinned_sky130_pfet_01v8_bins.sp`, at the centre of 79 of its 108 bins, at
+* saturation bias on two fingers (`Vds = -1.8 V`, `Vgs = -1.8 V`, `Vbs = 0 V`); `nf = 2`), with the stress
+* distances of the first-bin deck (`sa = 0.3`, `sb = 0.6`, `sd = 0.4`, in
+* micrometres). The width is the total of the fingers, as the saturation deck
+* gives it, so that each instance stays in the bin of that deck and each finger
+* is half as wide. The deck leaves out the other 29 bins: on
+* them a parameter the oracle checks after its geometry scaling (`pclm`, `dsub`,
+* `u0`, `vsat`, `a2` or a stress factor) is not positive on two fingers, the oracle
+* stops the operating point, and the core refuses the instance by the same
+* parameter.
+* The MOSFET inside the wrapper is `msky130_fd_pr__pfet_01v8`.
+* The centre of a bin is the geometric mean of its edges, so that no instance sits on one;
+* the sizes are in micrometres, as the library's `.option scale=1u` sets.
+* The model-card reader (`capsaicin-modelcard`) selects the corner section and the bin and
+* evaluates the bin's expressions and geometry terms.
+* The drain, gate and body sources are negated, as the main deck has them.
+* Channel current and conductances use the docs/models.md tolerance and floors; the deck needs
+* `CAPSAICIN_PDK_SKY130` and is skipped without it.
+* observe: @m.x1.msky130_fd_pr__pfet_01v8[vth] @m.x1.msky130_fd_pr__pfet_01v8[vgsteff] @m.x1.msky130_fd_pr__pfet_01v8[vdsat] @m.x1.msky130_fd_pr__pfet_01v8[vdseff] @m.x1.msky130_fd_pr__pfet_01v8[isub] @m.x1.msky130_fd_pr__pfet_01v8[id] @m.x1.msky130_fd_pr__pfet_01v8[gm] @m.x1.msky130_fd_pr__pfet_01v8[gds] @m.x1.msky130_fd_pr__pfet_01v8[gmbs] @m.x2.msky130_fd_pr__pfet_01v8[vth] @m.x2.msky130_fd_pr__pfet_01v8[vgsteff] @m.x2.msky130_fd_pr__pfet_01v8[vdsat] @m.x2.msky130_fd_pr__pfet_01v8[vdseff] @m.x2.msky130_fd_pr__pfet_01v8[isub] @m.x2.msky130_fd_pr__pfet_01v8[id] @m.x2.msky130_fd_pr__pfet_01v8[gm] @m.x2.msky130_fd_pr__pfet_01v8[gds] @m.x2.msky130_fd_pr__pfet_01v8[gmbs] @m.x3.msky130_fd_pr__pfet_01v8[vth] @m.x3.msky130_fd_pr__pfet_01v8[vgsteff] @m.x3.msky130_fd_pr__pfet_01v8[vdsat] @m.x3.msky130_fd_pr__pfet_01v8[vdseff] @m.x3.msky130_fd_pr__pfet_01v8[isub] @m.x3.msky130_fd_pr__pfet_01v8[id] @m.x3.msky130_fd_pr__pfet_01v8[gm] @m.x3.msky130_fd_pr__pfet_01v8[gds] @m.x3.msky130_fd_pr__pfet_01v8[gmbs] @m.x4.msky130_fd_pr__pfet_01v8[vth] @m.x4.msky130_fd_pr__pfet_01v8[vgsteff] @m.x4.msky130_fd_pr__pfet_01v8[vdsat] @m.x4.msky130_fd_pr__pfet_01v8[vdseff] @m.x4.msky130_fd_pr__pfet_01v8[isub] @m.x4.msky130_fd_pr__pfet_01v8[id] @m.x4.msky130_fd_pr__pfet_01v8[gm] @m.x4.msky130_fd_pr__pfet_01v8[gds] @m.x4.msky130_fd_pr__pfet_01v8[gmbs] @m.x5.msky130_fd_pr__pfet_01v8[vth] @m.x5.msky130_fd_pr__pfet_01v8[vgsteff] @m.x5.msky130_fd_pr__pfet_01v8[vdsat] @m.x5.msky130_fd_pr__pfet_01v8[vdseff] @m.x5.msky130_fd_pr__pfet_01v8[isub] @m.x5.msky130_fd_pr__pfet_01v8[id] @m.x5.msky130_fd_pr__pfet_01v8[gm] @m.x5.msky130_fd_pr__pfet_01v8[gds] @m.x5.msky130_fd_pr__pfet_01v8[gmbs] @m.x6.msky130_fd_pr__pfet_01v8[vth] @m.x6.msky130_fd_pr__pfet_01v8[vgsteff] @m.x6.msky130_fd_pr__pfet_01v8[vdsat] @m.x6.msky130_fd_pr__pfet_01v8[vdseff] @m.x6.msky130_fd_pr__pfet_01v8[isub] @m.x6.msky130_fd_pr__pfet_01v8[id] @m.x6.msky130_fd_pr__pfet_01v8[gm] @m.x6.msky130_fd_pr__pfet_01v8[gds] @m.x6.msky130_fd_pr__pfet_01v8[gmbs] @m.x7.msky130_fd_pr__pfet_01v8[vth] @m.x7.msky130_fd_pr__pfet_01v8[vgsteff] @m.x7.msky130_fd_pr__pfet_01v8[vdsat] @m.x7.msky130_fd_pr__pfet_01v8[vdseff] @m.x7.msky130_fd_pr__pfet_01v8[isub] @m.x7.msky130_fd_pr__pfet_01v8[id] @m.x7.msky130_fd_pr__pfet_01v8[gm] @m.x7.msky130_fd_pr__pfet_01v8[gds] @m.x7.msky130_fd_pr__pfet_01v8[gmbs] @m.x8.msky130_fd_pr__pfet_01v8[vth] @m.x8.msky130_fd_pr__pfet_01v8[vgsteff] @m.x8.msky130_fd_pr__pfet_01v8[vdsat] @m.x8.msky130_fd_pr__pfet_01v8[vdseff] @m.x8.msky130_fd_pr__pfet_01v8[isub] @m.x8.msky130_fd_pr__pfet_01v8[id] @m.x8.msky130_fd_pr__pfet_01v8[gm] @m.x8.msky130_fd_pr__pfet_01v8[gds] @m.x8.msky130_fd_pr__pfet_01v8[gmbs] @m.x9.msky130_fd_pr__pfet_01v8[vth] @m.x9.msky130_fd_pr__pfet_01v8[vgsteff] @m.x9.msky130_fd_pr__pfet_01v8[vdsat] @m.x9.msky130_fd_pr__pfet_01v8[vdseff] @m.x9.msky130_fd_pr__pfet_01v8[isub] @m.x9.msky130_fd_pr__pfet_01v8[id] @m.x9.msky130_fd_pr__pfet_01v8[gm] @m.x9.msky130_fd_pr__pfet_01v8[gds] @m.x9.msky130_fd_pr__pfet_01v8[gmbs] @m.x10.msky130_fd_pr__pfet_01v8[vth] @m.x10.msky130_fd_pr__pfet_01v8[vgsteff] @m.x10.msky130_fd_pr__pfet_01v8[vdsat] @m.x10.msky130_fd_pr__pfet_01v8[vdseff] @m.x10.msky130_fd_pr__pfet_01v8[isub] @m.x10.msky130_fd_pr__pfet_01v8[id] @m.x10.msky130_fd_pr__pfet_01v8[gm] @m.x10.msky130_fd_pr__pfet_01v8[gds] @m.x10.msky130_fd_pr__pfet_01v8[gmbs] @m.x11.msky130_fd_pr__pfet_01v8[vth] @m.x11.msky130_fd_pr__pfet_01v8[vgsteff] @m.x11.msky130_fd_pr__pfet_01v8[vdsat] @m.x11.msky130_fd_pr__pfet_01v8[vdseff] @m.x11.msky130_fd_pr__pfet_01v8[isub] @m.x11.msky130_fd_pr__pfet_01v8[id] @m.x11.msky130_fd_pr__pfet_01v8[gm] @m.x11.msky130_fd_pr__pfet_01v8[gds] @m.x11.msky130_fd_pr__pfet_01v8[gmbs] @m.x12.msky130_fd_pr__pfet_01v8[vth] @m.x12.msky130_fd_pr__pfet_01v8[vgsteff] @m.x12.msky130_fd_pr__pfet_01v8[vdsat] @m.x12.msky130_fd_pr__pfet_01v8[vdseff] @m.x12.msky130_fd_pr__pfet_01v8[isub] @m.x12.msky130_fd_pr__pfet_01v8[id] @m.x12.msky130_fd_pr__pfet_01v8[gm] @m.x12.msky130_fd_pr__pfet_01v8[gds] @m.x12.msky130_fd_pr__pfet_01v8[gmbs] @m.x13.msky130_fd_pr__pfet_01v8[vth] @m.x13.msky130_fd_pr__pfet_01v8[vgsteff] @m.x13.msky130_fd_pr__pfet_01v8[vdsat] @m.x13.msky130_fd_pr__pfet_01v8[vdseff] @m.x13.msky130_fd_pr__pfet_01v8[isub] @m.x13.msky130_fd_pr__pfet_01v8[id] @m.x13.msky130_fd_pr__pfet_01v8[gm] @m.x13.msky130_fd_pr__pfet_01v8[gds] @m.x13.msky130_fd_pr__pfet_01v8[gmbs] @m.x14.msky130_fd_pr__pfet_01v8[vth] @m.x14.msky130_fd_pr__pfet_01v8[vgsteff] @m.x14.msky130_fd_pr__pfet_01v8[vdsat] @m.x14.msky130_fd_pr__pfet_01v8[vdseff] @m.x14.msky130_fd_pr__pfet_01v8[isub] @m.x14.msky130_fd_pr__pfet_01v8[id] @m.x14.msky130_fd_pr__pfet_01v8[gm] @m.x14.msky130_fd_pr__pfet_01v8[gds] @m.x14.msky130_fd_pr__pfet_01v8[gmbs] @m.x15.msky130_fd_pr__pfet_01v8[vth] @m.x15.msky130_fd_pr__pfet_01v8[vgsteff] @m.x15.msky130_fd_pr__pfet_01v8[vdsat] @m.x15.msky130_fd_pr__pfet_01v8[vdseff] @m.x15.msky130_fd_pr__pfet_01v8[isub] @m.x15.msky130_fd_pr__pfet_01v8[id] @m.x15.msky130_fd_pr__pfet_01v8[gm] @m.x15.msky130_fd_pr__pfet_01v8[gds] @m.x15.msky130_fd_pr__pfet_01v8[gmbs] @m.x16.msky130_fd_pr__pfet_01v8[vth] @m.x16.msky130_fd_pr__pfet_01v8[vgsteff] @m.x16.msky130_fd_pr__pfet_01v8[vdsat] @m.x16.msky130_fd_pr__pfet_01v8[vdseff] @m.x16.msky130_fd_pr__pfet_01v8[isub] @m.x16.msky130_fd_pr__pfet_01v8[id] @m.x16.msky130_fd_pr__pfet_01v8[gm] @m.x16.msky130_fd_pr__pfet_01v8[gds] @m.x16.msky130_fd_pr__pfet_01v8[gmbs] @m.x17.msky130_fd_pr__pfet_01v8[vth] @m.x17.msky130_fd_pr__pfet_01v8[vgsteff] @m.x17.msky130_fd_pr__pfet_01v8[vdsat] @m.x17.msky130_fd_pr__pfet_01v8[vdseff] @m.x17.msky130_fd_pr__pfet_01v8[isub] @m.x17.msky130_fd_pr__pfet_01v8[id] @m.x17.msky130_fd_pr__pfet_01v8[gm] @m.x17.msky130_fd_pr__pfet_01v8[gds] @m.x17.msky130_fd_pr__pfet_01v8[gmbs] @m.x18.msky130_fd_pr__pfet_01v8[vth] @m.x18.msky130_fd_pr__pfet_01v8[vgsteff] @m.x18.msky130_fd_pr__pfet_01v8[vdsat] @m.x18.msky130_fd_pr__pfet_01v8[vdseff] @m.x18.msky130_fd_pr__pfet_01v8[isub] @m.x18.msky130_fd_pr__pfet_01v8[id] @m.x18.msky130_fd_pr__pfet_01v8[gm] @m.x18.msky130_fd_pr__pfet_01v8[gds] @m.x18.msky130_fd_pr__pfet_01v8[gmbs] @m.x19.msky130_fd_pr__pfet_01v8[vth] @m.x19.msky130_fd_pr__pfet_01v8[vgsteff] @m.x19.msky130_fd_pr__pfet_01v8[vdsat] @m.x19.msky130_fd_pr__pfet_01v8[vdseff] @m.x19.msky130_fd_pr__pfet_01v8[isub] @m.x19.msky130_fd_pr__pfet_01v8[id] @m.x19.msky130_fd_pr__pfet_01v8[gm] @m.x19.msky130_fd_pr__pfet_01v8[gds] @m.x19.msky130_fd_pr__pfet_01v8[gmbs] @m.x20.msky130_fd_pr__pfet_01v8[vth] @m.x20.msky130_fd_pr__pfet_01v8[vgsteff] @m.x20.msky130_fd_pr__pfet_01v8[vdsat] @m.x20.msky130_fd_pr__pfet_01v8[vdseff] @m.x20.msky130_fd_pr__pfet_01v8[isub] @m.x20.msky130_fd_pr__pfet_01v8[id] @m.x20.msky130_fd_pr__pfet_01v8[gm] @m.x20.msky130_fd_pr__pfet_01v8[gds] @m.x20.msky130_fd_pr__pfet_01v8[gmbs] @m.x21.msky130_fd_pr__pfet_01v8[vth] @m.x21.msky130_fd_pr__pfet_01v8[vgsteff] @m.x21.msky130_fd_pr__pfet_01v8[vdsat] @m.x21.msky130_fd_pr__pfet_01v8[vdseff] @m.x21.msky130_fd_pr__pfet_01v8[isub] @m.x21.msky130_fd_pr__pfet_01v8[id] @m.x21.msky130_fd_pr__pfet_01v8[gm] @m.x21.msky130_fd_pr__pfet_01v8[gds] @m.x21.msky130_fd_pr__pfet_01v8[gmbs] @m.x22.msky130_fd_pr__pfet_01v8[vth] @m.x22.msky130_fd_pr__pfet_01v8[vgsteff] @m.x22.msky130_fd_pr__pfet_01v8[vdsat] @m.x22.msky130_fd_pr__pfet_01v8[vdseff] @m.x22.msky130_fd_pr__pfet_01v8[isub] @m.x22.msky130_fd_pr__pfet_01v8[id] @m.x22.msky130_fd_pr__pfet_01v8[gm] @m.x22.msky130_fd_pr__pfet_01v8[gds] @m.x22.msky130_fd_pr__pfet_01v8[gmbs] @m.x23.msky130_fd_pr__pfet_01v8[vth] @m.x23.msky130_fd_pr__pfet_01v8[vgsteff] @m.x23.msky130_fd_pr__pfet_01v8[vdsat] @m.x23.msky130_fd_pr__pfet_01v8[vdseff] @m.x23.msky130_fd_pr__pfet_01v8[isub] @m.x23.msky130_fd_pr__pfet_01v8[id] @m.x23.msky130_fd_pr__pfet_01v8[gm] @m.x23.msky130_fd_pr__pfet_01v8[gds] @m.x23.msky130_fd_pr__pfet_01v8[gmbs] @m.x24.msky130_fd_pr__pfet_01v8[vth] @m.x24.msky130_fd_pr__pfet_01v8[vgsteff] @m.x24.msky130_fd_pr__pfet_01v8[vdsat] @m.x24.msky130_fd_pr__pfet_01v8[vdseff] @m.x24.msky130_fd_pr__pfet_01v8[isub] @m.x24.msky130_fd_pr__pfet_01v8[id] @m.x24.msky130_fd_pr__pfet_01v8[gm] @m.x24.msky130_fd_pr__pfet_01v8[gds] @m.x24.msky130_fd_pr__pfet_01v8[gmbs] @m.x25.msky130_fd_pr__pfet_01v8[vth] @m.x25.msky130_fd_pr__pfet_01v8[vgsteff] @m.x25.msky130_fd_pr__pfet_01v8[vdsat] @m.x25.msky130_fd_pr__pfet_01v8[vdseff] @m.x25.msky130_fd_pr__pfet_01v8[isub] @m.x25.msky130_fd_pr__pfet_01v8[id] @m.x25.msky130_fd_pr__pfet_01v8[gm] @m.x25.msky130_fd_pr__pfet_01v8[gds] @m.x25.msky130_fd_pr__pfet_01v8[gmbs] @m.x26.msky130_fd_pr__pfet_01v8[vth] @m.x26.msky130_fd_pr__pfet_01v8[vgsteff] @m.x26.msky130_fd_pr__pfet_01v8[vdsat] @m.x26.msky130_fd_pr__pfet_01v8[vdseff] @m.x26.msky130_fd_pr__pfet_01v8[isub] @m.x26.msky130_fd_pr__pfet_01v8[id] @m.x26.msky130_fd_pr__pfet_01v8[gm] @m.x26.msky130_fd_pr__pfet_01v8[gds] @m.x26.msky130_fd_pr__pfet_01v8[gmbs] @m.x27.msky130_fd_pr__pfet_01v8[vth] @m.x27.msky130_fd_pr__pfet_01v8[vgsteff] @m.x27.msky130_fd_pr__pfet_01v8[vdsat] @m.x27.msky130_fd_pr__pfet_01v8[vdseff] @m.x27.msky130_fd_pr__pfet_01v8[isub] @m.x27.msky130_fd_pr__pfet_01v8[id] @m.x27.msky130_fd_pr__pfet_01v8[gm] @m.x27.msky130_fd_pr__pfet_01v8[gds] @m.x27.msky130_fd_pr__pfet_01v8[gmbs] @m.x28.msky130_fd_pr__pfet_01v8[vth] @m.x28.msky130_fd_pr__pfet_01v8[vgsteff] @m.x28.msky130_fd_pr__pfet_01v8[vdsat] @m.x28.msky130_fd_pr__pfet_01v8[vdseff] @m.x28.msky130_fd_pr__pfet_01v8[isub] @m.x28.msky130_fd_pr__pfet_01v8[id] @m.x28.msky130_fd_pr__pfet_01v8[gm] @m.x28.msky130_fd_pr__pfet_01v8[gds] @m.x28.msky130_fd_pr__pfet_01v8[gmbs] @m.x29.msky130_fd_pr__pfet_01v8[vth] @m.x29.msky130_fd_pr__pfet_01v8[vgsteff] @m.x29.msky130_fd_pr__pfet_01v8[vdsat] @m.x29.msky130_fd_pr__pfet_01v8[vdseff] @m.x29.msky130_fd_pr__pfet_01v8[isub] @m.x29.msky130_fd_pr__pfet_01v8[id] @m.x29.msky130_fd_pr__pfet_01v8[gm] @m.x29.msky130_fd_pr__pfet_01v8[gds] @m.x29.msky130_fd_pr__pfet_01v8[gmbs] @m.x30.msky130_fd_pr__pfet_01v8[vth] @m.x30.msky130_fd_pr__pfet_01v8[vgsteff] @m.x30.msky130_fd_pr__pfet_01v8[vdsat] @m.x30.msky130_fd_pr__pfet_01v8[vdseff] @m.x30.msky130_fd_pr__pfet_01v8[isub] @m.x30.msky130_fd_pr__pfet_01v8[id] @m.x30.msky130_fd_pr__pfet_01v8[gm] @m.x30.msky130_fd_pr__pfet_01v8[gds] @m.x30.msky130_fd_pr__pfet_01v8[gmbs] @m.x31.msky130_fd_pr__pfet_01v8[vth] @m.x31.msky130_fd_pr__pfet_01v8[vgsteff] @m.x31.msky130_fd_pr__pfet_01v8[vdsat] @m.x31.msky130_fd_pr__pfet_01v8[vdseff] @m.x31.msky130_fd_pr__pfet_01v8[isub] @m.x31.msky130_fd_pr__pfet_01v8[id] @m.x31.msky130_fd_pr__pfet_01v8[gm] @m.x31.msky130_fd_pr__pfet_01v8[gds] @m.x31.msky130_fd_pr__pfet_01v8[gmbs] @m.x32.msky130_fd_pr__pfet_01v8[vth] @m.x32.msky130_fd_pr__pfet_01v8[vgsteff] @m.x32.msky130_fd_pr__pfet_01v8[vdsat] @m.x32.msky130_fd_pr__pfet_01v8[vdseff] @m.x32.msky130_fd_pr__pfet_01v8[isub] @m.x32.msky130_fd_pr__pfet_01v8[id] @m.x32.msky130_fd_pr__pfet_01v8[gm] @m.x32.msky130_fd_pr__pfet_01v8[gds] @m.x32.msky130_fd_pr__pfet_01v8[gmbs] @m.x33.msky130_fd_pr__pfet_01v8[vth] @m.x33.msky130_fd_pr__pfet_01v8[vgsteff] @m.x33.msky130_fd_pr__pfet_01v8[vdsat] @m.x33.msky130_fd_pr__pfet_01v8[vdseff] @m.x33.msky130_fd_pr__pfet_01v8[isub] @m.x33.msky130_fd_pr__pfet_01v8[id] @m.x33.msky130_fd_pr__pfet_01v8[gm] @m.x33.msky130_fd_pr__pfet_01v8[gds] @m.x33.msky130_fd_pr__pfet_01v8[gmbs] @m.x34.msky130_fd_pr__pfet_01v8[vth] @m.x34.msky130_fd_pr__pfet_01v8[vgsteff] @m.x34.msky130_fd_pr__pfet_01v8[vdsat] @m.x34.msky130_fd_pr__pfet_01v8[vdseff] @m.x34.msky130_fd_pr__pfet_01v8[isub] @m.x34.msky130_fd_pr__pfet_01v8[id] @m.x34.msky130_fd_pr__pfet_01v8[gm] @m.x34.msky130_fd_pr__pfet_01v8[gds] @m.x34.msky130_fd_pr__pfet_01v8[gmbs] @m.x35.msky130_fd_pr__pfet_01v8[vth] @m.x35.msky130_fd_pr__pfet_01v8[vgsteff] @m.x35.msky130_fd_pr__pfet_01v8[vdsat] @m.x35.msky130_fd_pr__pfet_01v8[vdseff] @m.x35.msky130_fd_pr__pfet_01v8[isub] @m.x35.msky130_fd_pr__pfet_01v8[id] @m.x35.msky130_fd_pr__pfet_01v8[gm] @m.x35.msky130_fd_pr__pfet_01v8[gds] @m.x35.msky130_fd_pr__pfet_01v8[gmbs] @m.x36.msky130_fd_pr__pfet_01v8[vth] @m.x36.msky130_fd_pr__pfet_01v8[vgsteff] @m.x36.msky130_fd_pr__pfet_01v8[vdsat] @m.x36.msky130_fd_pr__pfet_01v8[vdseff] @m.x36.msky130_fd_pr__pfet_01v8[isub] @m.x36.msky130_fd_pr__pfet_01v8[id] @m.x36.msky130_fd_pr__pfet_01v8[gm] @m.x36.msky130_fd_pr__pfet_01v8[gds] @m.x36.msky130_fd_pr__pfet_01v8[gmbs] @m.x37.msky130_fd_pr__pfet_01v8[vth] @m.x37.msky130_fd_pr__pfet_01v8[vgsteff] @m.x37.msky130_fd_pr__pfet_01v8[vdsat] @m.x37.msky130_fd_pr__pfet_01v8[vdseff] @m.x37.msky130_fd_pr__pfet_01v8[isub] @m.x37.msky130_fd_pr__pfet_01v8[id] @m.x37.msky130_fd_pr__pfet_01v8[gm] @m.x37.msky130_fd_pr__pfet_01v8[gds] @m.x37.msky130_fd_pr__pfet_01v8[gmbs] @m.x38.msky130_fd_pr__pfet_01v8[vth] @m.x38.msky130_fd_pr__pfet_01v8[vgsteff] @m.x38.msky130_fd_pr__pfet_01v8[vdsat] @m.x38.msky130_fd_pr__pfet_01v8[vdseff] @m.x38.msky130_fd_pr__pfet_01v8[isub] @m.x38.msky130_fd_pr__pfet_01v8[id] @m.x38.msky130_fd_pr__pfet_01v8[gm] @m.x38.msky130_fd_pr__pfet_01v8[gds] @m.x38.msky130_fd_pr__pfet_01v8[gmbs] @m.x39.msky130_fd_pr__pfet_01v8[vth] @m.x39.msky130_fd_pr__pfet_01v8[vgsteff] @m.x39.msky130_fd_pr__pfet_01v8[vdsat] @m.x39.msky130_fd_pr__pfet_01v8[vdseff] @m.x39.msky130_fd_pr__pfet_01v8[isub] @m.x39.msky130_fd_pr__pfet_01v8[id] @m.x39.msky130_fd_pr__pfet_01v8[gm] @m.x39.msky130_fd_pr__pfet_01v8[gds] @m.x39.msky130_fd_pr__pfet_01v8[gmbs] @m.x40.msky130_fd_pr__pfet_01v8[vth] @m.x40.msky130_fd_pr__pfet_01v8[vgsteff] @m.x40.msky130_fd_pr__pfet_01v8[vdsat] @m.x40.msky130_fd_pr__pfet_01v8[vdseff] @m.x40.msky130_fd_pr__pfet_01v8[isub] @m.x40.msky130_fd_pr__pfet_01v8[id] @m.x40.msky130_fd_pr__pfet_01v8[gm] @m.x40.msky130_fd_pr__pfet_01v8[gds] @m.x40.msky130_fd_pr__pfet_01v8[gmbs] @m.x41.msky130_fd_pr__pfet_01v8[vth] @m.x41.msky130_fd_pr__pfet_01v8[vgsteff] @m.x41.msky130_fd_pr__pfet_01v8[vdsat] @m.x41.msky130_fd_pr__pfet_01v8[vdseff] @m.x41.msky130_fd_pr__pfet_01v8[isub] @m.x41.msky130_fd_pr__pfet_01v8[id] @m.x41.msky130_fd_pr__pfet_01v8[gm] @m.x41.msky130_fd_pr__pfet_01v8[gds] @m.x41.msky130_fd_pr__pfet_01v8[gmbs] @m.x42.msky130_fd_pr__pfet_01v8[vth] @m.x42.msky130_fd_pr__pfet_01v8[vgsteff] @m.x42.msky130_fd_pr__pfet_01v8[vdsat] @m.x42.msky130_fd_pr__pfet_01v8[vdseff] @m.x42.msky130_fd_pr__pfet_01v8[isub] @m.x42.msky130_fd_pr__pfet_01v8[id] @m.x42.msky130_fd_pr__pfet_01v8[gm] @m.x42.msky130_fd_pr__pfet_01v8[gds] @m.x42.msky130_fd_pr__pfet_01v8[gmbs] @m.x43.msky130_fd_pr__pfet_01v8[vth] @m.x43.msky130_fd_pr__pfet_01v8[vgsteff] @m.x43.msky130_fd_pr__pfet_01v8[vdsat] @m.x43.msky130_fd_pr__pfet_01v8[vdseff] @m.x43.msky130_fd_pr__pfet_01v8[isub] @m.x43.msky130_fd_pr__pfet_01v8[id] @m.x43.msky130_fd_pr__pfet_01v8[gm] @m.x43.msky130_fd_pr__pfet_01v8[gds] @m.x43.msky130_fd_pr__pfet_01v8[gmbs] @m.x44.msky130_fd_pr__pfet_01v8[vth] @m.x44.msky130_fd_pr__pfet_01v8[vgsteff] @m.x44.msky130_fd_pr__pfet_01v8[vdsat] @m.x44.msky130_fd_pr__pfet_01v8[vdseff] @m.x44.msky130_fd_pr__pfet_01v8[isub] @m.x44.msky130_fd_pr__pfet_01v8[id] @m.x44.msky130_fd_pr__pfet_01v8[gm] @m.x44.msky130_fd_pr__pfet_01v8[gds] @m.x44.msky130_fd_pr__pfet_01v8[gmbs] @m.x45.msky130_fd_pr__pfet_01v8[vth] @m.x45.msky130_fd_pr__pfet_01v8[vgsteff] @m.x45.msky130_fd_pr__pfet_01v8[vdsat] @m.x45.msky130_fd_pr__pfet_01v8[vdseff] @m.x45.msky130_fd_pr__pfet_01v8[isub] @m.x45.msky130_fd_pr__pfet_01v8[id] @m.x45.msky130_fd_pr__pfet_01v8[gm] @m.x45.msky130_fd_pr__pfet_01v8[gds] @m.x45.msky130_fd_pr__pfet_01v8[gmbs] @m.x46.msky130_fd_pr__pfet_01v8[vth] @m.x46.msky130_fd_pr__pfet_01v8[vgsteff] @m.x46.msky130_fd_pr__pfet_01v8[vdsat] @m.x46.msky130_fd_pr__pfet_01v8[vdseff] @m.x46.msky130_fd_pr__pfet_01v8[isub] @m.x46.msky130_fd_pr__pfet_01v8[id] @m.x46.msky130_fd_pr__pfet_01v8[gm] @m.x46.msky130_fd_pr__pfet_01v8[gds] @m.x46.msky130_fd_pr__pfet_01v8[gmbs] @m.x47.msky130_fd_pr__pfet_01v8[vth] @m.x47.msky130_fd_pr__pfet_01v8[vgsteff] @m.x47.msky130_fd_pr__pfet_01v8[vdsat] @m.x47.msky130_fd_pr__pfet_01v8[vdseff] @m.x47.msky130_fd_pr__pfet_01v8[isub] @m.x47.msky130_fd_pr__pfet_01v8[id] @m.x47.msky130_fd_pr__pfet_01v8[gm] @m.x47.msky130_fd_pr__pfet_01v8[gds] @m.x47.msky130_fd_pr__pfet_01v8[gmbs] @m.x48.msky130_fd_pr__pfet_01v8[vth] @m.x48.msky130_fd_pr__pfet_01v8[vgsteff] @m.x48.msky130_fd_pr__pfet_01v8[vdsat] @m.x48.msky130_fd_pr__pfet_01v8[vdseff] @m.x48.msky130_fd_pr__pfet_01v8[isub] @m.x48.msky130_fd_pr__pfet_01v8[id] @m.x48.msky130_fd_pr__pfet_01v8[gm] @m.x48.msky130_fd_pr__pfet_01v8[gds] @m.x48.msky130_fd_pr__pfet_01v8[gmbs] @m.x49.msky130_fd_pr__pfet_01v8[vth] @m.x49.msky130_fd_pr__pfet_01v8[vgsteff] @m.x49.msky130_fd_pr__pfet_01v8[vdsat] @m.x49.msky130_fd_pr__pfet_01v8[vdseff] @m.x49.msky130_fd_pr__pfet_01v8[isub] @m.x49.msky130_fd_pr__pfet_01v8[id] @m.x49.msky130_fd_pr__pfet_01v8[gm] @m.x49.msky130_fd_pr__pfet_01v8[gds] @m.x49.msky130_fd_pr__pfet_01v8[gmbs] @m.x50.msky130_fd_pr__pfet_01v8[vth] @m.x50.msky130_fd_pr__pfet_01v8[vgsteff] @m.x50.msky130_fd_pr__pfet_01v8[vdsat] @m.x50.msky130_fd_pr__pfet_01v8[vdseff] @m.x50.msky130_fd_pr__pfet_01v8[isub] @m.x50.msky130_fd_pr__pfet_01v8[id] @m.x50.msky130_fd_pr__pfet_01v8[gm] @m.x50.msky130_fd_pr__pfet_01v8[gds] @m.x50.msky130_fd_pr__pfet_01v8[gmbs] @m.x51.msky130_fd_pr__pfet_01v8[vth] @m.x51.msky130_fd_pr__pfet_01v8[vgsteff] @m.x51.msky130_fd_pr__pfet_01v8[vdsat] @m.x51.msky130_fd_pr__pfet_01v8[vdseff] @m.x51.msky130_fd_pr__pfet_01v8[isub] @m.x51.msky130_fd_pr__pfet_01v8[id] @m.x51.msky130_fd_pr__pfet_01v8[gm] @m.x51.msky130_fd_pr__pfet_01v8[gds] @m.x51.msky130_fd_pr__pfet_01v8[gmbs] @m.x52.msky130_fd_pr__pfet_01v8[vth] @m.x52.msky130_fd_pr__pfet_01v8[vgsteff] @m.x52.msky130_fd_pr__pfet_01v8[vdsat] @m.x52.msky130_fd_pr__pfet_01v8[vdseff] @m.x52.msky130_fd_pr__pfet_01v8[isub] @m.x52.msky130_fd_pr__pfet_01v8[id] @m.x52.msky130_fd_pr__pfet_01v8[gm] @m.x52.msky130_fd_pr__pfet_01v8[gds] @m.x52.msky130_fd_pr__pfet_01v8[gmbs] @m.x53.msky130_fd_pr__pfet_01v8[vth] @m.x53.msky130_fd_pr__pfet_01v8[vgsteff] @m.x53.msky130_fd_pr__pfet_01v8[vdsat] @m.x53.msky130_fd_pr__pfet_01v8[vdseff] @m.x53.msky130_fd_pr__pfet_01v8[isub] @m.x53.msky130_fd_pr__pfet_01v8[id] @m.x53.msky130_fd_pr__pfet_01v8[gm] @m.x53.msky130_fd_pr__pfet_01v8[gds] @m.x53.msky130_fd_pr__pfet_01v8[gmbs] @m.x54.msky130_fd_pr__pfet_01v8[vth] @m.x54.msky130_fd_pr__pfet_01v8[vgsteff] @m.x54.msky130_fd_pr__pfet_01v8[vdsat] @m.x54.msky130_fd_pr__pfet_01v8[vdseff] @m.x54.msky130_fd_pr__pfet_01v8[isub] @m.x54.msky130_fd_pr__pfet_01v8[id] @m.x54.msky130_fd_pr__pfet_01v8[gm] @m.x54.msky130_fd_pr__pfet_01v8[gds] @m.x54.msky130_fd_pr__pfet_01v8[gmbs] @m.x55.msky130_fd_pr__pfet_01v8[vth] @m.x55.msky130_fd_pr__pfet_01v8[vgsteff] @m.x55.msky130_fd_pr__pfet_01v8[vdsat] @m.x55.msky130_fd_pr__pfet_01v8[vdseff] @m.x55.msky130_fd_pr__pfet_01v8[isub] @m.x55.msky130_fd_pr__pfet_01v8[id] @m.x55.msky130_fd_pr__pfet_01v8[gm] @m.x55.msky130_fd_pr__pfet_01v8[gds] @m.x55.msky130_fd_pr__pfet_01v8[gmbs] @m.x56.msky130_fd_pr__pfet_01v8[vth] @m.x56.msky130_fd_pr__pfet_01v8[vgsteff] @m.x56.msky130_fd_pr__pfet_01v8[vdsat] @m.x56.msky130_fd_pr__pfet_01v8[vdseff] @m.x56.msky130_fd_pr__pfet_01v8[isub] @m.x56.msky130_fd_pr__pfet_01v8[id] @m.x56.msky130_fd_pr__pfet_01v8[gm] @m.x56.msky130_fd_pr__pfet_01v8[gds] @m.x56.msky130_fd_pr__pfet_01v8[gmbs] @m.x57.msky130_fd_pr__pfet_01v8[vth] @m.x57.msky130_fd_pr__pfet_01v8[vgsteff] @m.x57.msky130_fd_pr__pfet_01v8[vdsat] @m.x57.msky130_fd_pr__pfet_01v8[vdseff] @m.x57.msky130_fd_pr__pfet_01v8[isub] @m.x57.msky130_fd_pr__pfet_01v8[id] @m.x57.msky130_fd_pr__pfet_01v8[gm] @m.x57.msky130_fd_pr__pfet_01v8[gds] @m.x57.msky130_fd_pr__pfet_01v8[gmbs] @m.x58.msky130_fd_pr__pfet_01v8[vth] @m.x58.msky130_fd_pr__pfet_01v8[vgsteff] @m.x58.msky130_fd_pr__pfet_01v8[vdsat] @m.x58.msky130_fd_pr__pfet_01v8[vdseff] @m.x58.msky130_fd_pr__pfet_01v8[isub] @m.x58.msky130_fd_pr__pfet_01v8[id] @m.x58.msky130_fd_pr__pfet_01v8[gm] @m.x58.msky130_fd_pr__pfet_01v8[gds] @m.x58.msky130_fd_pr__pfet_01v8[gmbs] @m.x59.msky130_fd_pr__pfet_01v8[vth] @m.x59.msky130_fd_pr__pfet_01v8[vgsteff] @m.x59.msky130_fd_pr__pfet_01v8[vdsat] @m.x59.msky130_fd_pr__pfet_01v8[vdseff] @m.x59.msky130_fd_pr__pfet_01v8[isub] @m.x59.msky130_fd_pr__pfet_01v8[id] @m.x59.msky130_fd_pr__pfet_01v8[gm] @m.x59.msky130_fd_pr__pfet_01v8[gds] @m.x59.msky130_fd_pr__pfet_01v8[gmbs] @m.x60.msky130_fd_pr__pfet_01v8[vth] @m.x60.msky130_fd_pr__pfet_01v8[vgsteff] @m.x60.msky130_fd_pr__pfet_01v8[vdsat] @m.x60.msky130_fd_pr__pfet_01v8[vdseff] @m.x60.msky130_fd_pr__pfet_01v8[isub] @m.x60.msky130_fd_pr__pfet_01v8[id] @m.x60.msky130_fd_pr__pfet_01v8[gm] @m.x60.msky130_fd_pr__pfet_01v8[gds] @m.x60.msky130_fd_pr__pfet_01v8[gmbs] @m.x61.msky130_fd_pr__pfet_01v8[vth] @m.x61.msky130_fd_pr__pfet_01v8[vgsteff] @m.x61.msky130_fd_pr__pfet_01v8[vdsat] @m.x61.msky130_fd_pr__pfet_01v8[vdseff] @m.x61.msky130_fd_pr__pfet_01v8[isub] @m.x61.msky130_fd_pr__pfet_01v8[id] @m.x61.msky130_fd_pr__pfet_01v8[gm] @m.x61.msky130_fd_pr__pfet_01v8[gds] @m.x61.msky130_fd_pr__pfet_01v8[gmbs] @m.x62.msky130_fd_pr__pfet_01v8[vth] @m.x62.msky130_fd_pr__pfet_01v8[vgsteff] @m.x62.msky130_fd_pr__pfet_01v8[vdsat] @m.x62.msky130_fd_pr__pfet_01v8[vdseff] @m.x62.msky130_fd_pr__pfet_01v8[isub] @m.x62.msky130_fd_pr__pfet_01v8[id] @m.x62.msky130_fd_pr__pfet_01v8[gm] @m.x62.msky130_fd_pr__pfet_01v8[gds] @m.x62.msky130_fd_pr__pfet_01v8[gmbs] @m.x63.msky130_fd_pr__pfet_01v8[vth] @m.x63.msky130_fd_pr__pfet_01v8[vgsteff] @m.x63.msky130_fd_pr__pfet_01v8[vdsat] @m.x63.msky130_fd_pr__pfet_01v8[vdseff] @m.x63.msky130_fd_pr__pfet_01v8[isub] @m.x63.msky130_fd_pr__pfet_01v8[id] @m.x63.msky130_fd_pr__pfet_01v8[gm] @m.x63.msky130_fd_pr__pfet_01v8[gds] @m.x63.msky130_fd_pr__pfet_01v8[gmbs] @m.x64.msky130_fd_pr__pfet_01v8[vth] @m.x64.msky130_fd_pr__pfet_01v8[vgsteff] @m.x64.msky130_fd_pr__pfet_01v8[vdsat] @m.x64.msky130_fd_pr__pfet_01v8[vdseff] @m.x64.msky130_fd_pr__pfet_01v8[isub] @m.x64.msky130_fd_pr__pfet_01v8[id] @m.x64.msky130_fd_pr__pfet_01v8[gm] @m.x64.msky130_fd_pr__pfet_01v8[gds] @m.x64.msky130_fd_pr__pfet_01v8[gmbs] @m.x65.msky130_fd_pr__pfet_01v8[vth] @m.x65.msky130_fd_pr__pfet_01v8[vgsteff] @m.x65.msky130_fd_pr__pfet_01v8[vdsat] @m.x65.msky130_fd_pr__pfet_01v8[vdseff] @m.x65.msky130_fd_pr__pfet_01v8[isub] @m.x65.msky130_fd_pr__pfet_01v8[id] @m.x65.msky130_fd_pr__pfet_01v8[gm] @m.x65.msky130_fd_pr__pfet_01v8[gds] @m.x65.msky130_fd_pr__pfet_01v8[gmbs] @m.x66.msky130_fd_pr__pfet_01v8[vth] @m.x66.msky130_fd_pr__pfet_01v8[vgsteff] @m.x66.msky130_fd_pr__pfet_01v8[vdsat] @m.x66.msky130_fd_pr__pfet_01v8[vdseff] @m.x66.msky130_fd_pr__pfet_01v8[isub] @m.x66.msky130_fd_pr__pfet_01v8[id] @m.x66.msky130_fd_pr__pfet_01v8[gm] @m.x66.msky130_fd_pr__pfet_01v8[gds] @m.x66.msky130_fd_pr__pfet_01v8[gmbs] @m.x67.msky130_fd_pr__pfet_01v8[vth] @m.x67.msky130_fd_pr__pfet_01v8[vgsteff] @m.x67.msky130_fd_pr__pfet_01v8[vdsat] @m.x67.msky130_fd_pr__pfet_01v8[vdseff] @m.x67.msky130_fd_pr__pfet_01v8[isub] @m.x67.msky130_fd_pr__pfet_01v8[id] @m.x67.msky130_fd_pr__pfet_01v8[gm] @m.x67.msky130_fd_pr__pfet_01v8[gds] @m.x67.msky130_fd_pr__pfet_01v8[gmbs] @m.x68.msky130_fd_pr__pfet_01v8[vth] @m.x68.msky130_fd_pr__pfet_01v8[vgsteff] @m.x68.msky130_fd_pr__pfet_01v8[vdsat] @m.x68.msky130_fd_pr__pfet_01v8[vdseff] @m.x68.msky130_fd_pr__pfet_01v8[isub] @m.x68.msky130_fd_pr__pfet_01v8[id] @m.x68.msky130_fd_pr__pfet_01v8[gm] @m.x68.msky130_fd_pr__pfet_01v8[gds] @m.x68.msky130_fd_pr__pfet_01v8[gmbs] @m.x69.msky130_fd_pr__pfet_01v8[vth] @m.x69.msky130_fd_pr__pfet_01v8[vgsteff] @m.x69.msky130_fd_pr__pfet_01v8[vdsat] @m.x69.msky130_fd_pr__pfet_01v8[vdseff] @m.x69.msky130_fd_pr__pfet_01v8[isub] @m.x69.msky130_fd_pr__pfet_01v8[id] @m.x69.msky130_fd_pr__pfet_01v8[gm] @m.x69.msky130_fd_pr__pfet_01v8[gds] @m.x69.msky130_fd_pr__pfet_01v8[gmbs] @m.x70.msky130_fd_pr__pfet_01v8[vth] @m.x70.msky130_fd_pr__pfet_01v8[vgsteff] @m.x70.msky130_fd_pr__pfet_01v8[vdsat] @m.x70.msky130_fd_pr__pfet_01v8[vdseff] @m.x70.msky130_fd_pr__pfet_01v8[isub] @m.x70.msky130_fd_pr__pfet_01v8[id] @m.x70.msky130_fd_pr__pfet_01v8[gm] @m.x70.msky130_fd_pr__pfet_01v8[gds] @m.x70.msky130_fd_pr__pfet_01v8[gmbs] @m.x71.msky130_fd_pr__pfet_01v8[vth] @m.x71.msky130_fd_pr__pfet_01v8[vgsteff] @m.x71.msky130_fd_pr__pfet_01v8[vdsat] @m.x71.msky130_fd_pr__pfet_01v8[vdseff] @m.x71.msky130_fd_pr__pfet_01v8[isub] @m.x71.msky130_fd_pr__pfet_01v8[id] @m.x71.msky130_fd_pr__pfet_01v8[gm] @m.x71.msky130_fd_pr__pfet_01v8[gds] @m.x71.msky130_fd_pr__pfet_01v8[gmbs] @m.x72.msky130_fd_pr__pfet_01v8[vth] @m.x72.msky130_fd_pr__pfet_01v8[vgsteff] @m.x72.msky130_fd_pr__pfet_01v8[vdsat] @m.x72.msky130_fd_pr__pfet_01v8[vdseff] @m.x72.msky130_fd_pr__pfet_01v8[isub] @m.x72.msky130_fd_pr__pfet_01v8[id] @m.x72.msky130_fd_pr__pfet_01v8[gm] @m.x72.msky130_fd_pr__pfet_01v8[gds] @m.x72.msky130_fd_pr__pfet_01v8[gmbs] @m.x73.msky130_fd_pr__pfet_01v8[vth] @m.x73.msky130_fd_pr__pfet_01v8[vgsteff] @m.x73.msky130_fd_pr__pfet_01v8[vdsat] @m.x73.msky130_fd_pr__pfet_01v8[vdseff] @m.x73.msky130_fd_pr__pfet_01v8[isub] @m.x73.msky130_fd_pr__pfet_01v8[id] @m.x73.msky130_fd_pr__pfet_01v8[gm] @m.x73.msky130_fd_pr__pfet_01v8[gds] @m.x73.msky130_fd_pr__pfet_01v8[gmbs] @m.x74.msky130_fd_pr__pfet_01v8[vth] @m.x74.msky130_fd_pr__pfet_01v8[vgsteff] @m.x74.msky130_fd_pr__pfet_01v8[vdsat] @m.x74.msky130_fd_pr__pfet_01v8[vdseff] @m.x74.msky130_fd_pr__pfet_01v8[isub] @m.x74.msky130_fd_pr__pfet_01v8[id] @m.x74.msky130_fd_pr__pfet_01v8[gm] @m.x74.msky130_fd_pr__pfet_01v8[gds] @m.x74.msky130_fd_pr__pfet_01v8[gmbs] @m.x75.msky130_fd_pr__pfet_01v8[vth] @m.x75.msky130_fd_pr__pfet_01v8[vgsteff] @m.x75.msky130_fd_pr__pfet_01v8[vdsat] @m.x75.msky130_fd_pr__pfet_01v8[vdseff] @m.x75.msky130_fd_pr__pfet_01v8[isub] @m.x75.msky130_fd_pr__pfet_01v8[id] @m.x75.msky130_fd_pr__pfet_01v8[gm] @m.x75.msky130_fd_pr__pfet_01v8[gds] @m.x75.msky130_fd_pr__pfet_01v8[gmbs] @m.x76.msky130_fd_pr__pfet_01v8[vth] @m.x76.msky130_fd_pr__pfet_01v8[vgsteff] @m.x76.msky130_fd_pr__pfet_01v8[vdsat] @m.x76.msky130_fd_pr__pfet_01v8[vdseff] @m.x76.msky130_fd_pr__pfet_01v8[isub] @m.x76.msky130_fd_pr__pfet_01v8[id] @m.x76.msky130_fd_pr__pfet_01v8[gm] @m.x76.msky130_fd_pr__pfet_01v8[gds] @m.x76.msky130_fd_pr__pfet_01v8[gmbs] @m.x77.msky130_fd_pr__pfet_01v8[vth] @m.x77.msky130_fd_pr__pfet_01v8[vgsteff] @m.x77.msky130_fd_pr__pfet_01v8[vdsat] @m.x77.msky130_fd_pr__pfet_01v8[vdseff] @m.x77.msky130_fd_pr__pfet_01v8[isub] @m.x77.msky130_fd_pr__pfet_01v8[id] @m.x77.msky130_fd_pr__pfet_01v8[gm] @m.x77.msky130_fd_pr__pfet_01v8[gds] @m.x77.msky130_fd_pr__pfet_01v8[gmbs] @m.x78.msky130_fd_pr__pfet_01v8[vth] @m.x78.msky130_fd_pr__pfet_01v8[vgsteff] @m.x78.msky130_fd_pr__pfet_01v8[vdsat] @m.x78.msky130_fd_pr__pfet_01v8[vdseff] @m.x78.msky130_fd_pr__pfet_01v8[isub] @m.x78.msky130_fd_pr__pfet_01v8[id] @m.x78.msky130_fd_pr__pfet_01v8[gm] @m.x78.msky130_fd_pr__pfet_01v8[gds] @m.x78.msky130_fd_pr__pfet_01v8[gmbs] @m.x79.msky130_fd_pr__pfet_01v8[vth] @m.x79.msky130_fd_pr__pfet_01v8[vgsteff] @m.x79.msky130_fd_pr__pfet_01v8[vdsat] @m.x79.msky130_fd_pr__pfet_01v8[vdseff] @m.x79.msky130_fd_pr__pfet_01v8[isub] @m.x79.msky130_fd_pr__pfet_01v8[id] @m.x79.msky130_fd_pr__pfet_01v8[gm] @m.x79.msky130_fd_pr__pfet_01v8[gds] @m.x79.msky130_fd_pr__pfet_01v8[gmbs]
+* reltol: 1e-3
+.lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" ss
+.temp 27
+x1 d1 g1 0 b1 sky130_fd_pr__pfet_01v8 w=0.4806 l=0.1643 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd1 d1 0 -1.8
+vg1 g1 0 -1.8
+vb1 b1 0 0
+x2 d2 g2 0 b2 sky130_fd_pr__pfet_01v8 w=1.6649 l=0.1643 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd2 d2 0 -1.8
+vg2 g2 0 -1.8
+vb2 b2 0 0
+x3 d3 g3 0 b3 sky130_fd_pr__pfet_01v8 w=2.4495 l=0.1643 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd3 d3 0 -1.8
+vg3 g3 0 -1.8
+vb3 b3 0 0
+x4 d4 g4 0 b4 sky130_fd_pr__pfet_01v8 w=3.873 l=0.1643 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd4 d4 0 -1.8
+vg4 g4 0 -1.8
+vb4 b4 0 0
+x5 d5 g5 0 b5 sky130_fd_pr__pfet_01v8 w=5.9161 l=0.1643 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd5 d5 0 -1.8
+vg5 g5 0 -1.8
+vb5 b5 0 0
+x6 d6 g6 0 b6 sky130_fd_pr__pfet_01v8 w=26.4575 l=0.1643 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd6 d6 0 -1.8
+vg6 g6 0 -1.8
+vb6 b6 0 0
+x7 d7 g7 0 b7 sky130_fd_pr__pfet_01v8 w=0.4806 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd7 d7 0 -1.8
+vg7 g7 0 -1.8
+vb7 b7 0 0
+x8 d8 g8 0 b8 sky130_fd_pr__pfet_01v8 w=0.5933 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd8 d8 0 -1.8
+vg8 g8 0 -1.8
+vb8 b8 0 0
+x9 d9 g9 0 b9 sky130_fd_pr__pfet_01v8 w=0.7332 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd9 d9 0 -1.8
+vg9 g9 0 -1.8
+vb9 b9 0 0
+x10 d10 g10 0 b10 sky130_fd_pr__pfet_01v8 w=0.9165 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd10 d10 0 -1.8
+vg10 g10 0 -1.8
+vb10 b10 0 0
+x11 d11 g11 0 b11 sky130_fd_pr__pfet_01v8 w=1.1225 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd11 d11 0 -1.8
+vg11 g11 0 -1.8
+vb11 b11 0 0
+x12 d12 g12 0 b12 sky130_fd_pr__pfet_01v8 w=1.4419 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd12 d12 0 -1.8
+vg12 g12 0 -1.8
+vb12 b12 0 0
+x13 d13 g13 0 b13 sky130_fd_pr__pfet_01v8 w=1.6649 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd13 d13 0 -1.8
+vg13 g13 0 -1.8
+vb13 b13 0 0
+x14 d14 g14 0 b14 sky130_fd_pr__pfet_01v8 w=1.833 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd14 d14 0 -1.8
+vg14 g14 0 -1.8
+vb14 b14 0 0
+x15 d15 g15 0 b15 sky130_fd_pr__pfet_01v8 w=2.4495 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd15 d15 0 -1.8
+vg15 g15 0 -1.8
+vb15 b15 0 0
+x16 d16 g16 0 b16 sky130_fd_pr__pfet_01v8 w=3.873 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd16 d16 0 -1.8
+vg16 g16 0 -1.8
+vb16 b16 0 0
+x17 d17 g17 0 b17 sky130_fd_pr__pfet_01v8 w=5.9161 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd17 d17 0 -1.8
+vg17 g17 0 -1.8
+vb17 b17 0 0
+x18 d18 g18 0 b18 sky130_fd_pr__pfet_01v8 w=26.4575 l=0.2121 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd18 d18 0 -1.8
+vg18 g18 0 -1.8
+vb18 b18 0 0
+x19 d19 g19 0 b19 sky130_fd_pr__pfet_01v8 w=0.4806 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd19 d19 0 -1.8
+vg19 g19 0 -1.8
+vb19 b19 0 0
+x20 d20 g20 0 b20 sky130_fd_pr__pfet_01v8 w=0.5933 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd20 d20 0 -1.8
+vg20 g20 0 -1.8
+vb20 b20 0 0
+x21 d21 g21 0 b21 sky130_fd_pr__pfet_01v8 w=0.9165 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd21 d21 0 -1.8
+vg21 g21 0 -1.8
+vb21 b21 0 0
+x22 d22 g22 0 b22 sky130_fd_pr__pfet_01v8 w=1.1225 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd22 d22 0 -1.8
+vg22 g22 0 -1.8
+vb22 b22 0 0
+x23 d23 g23 0 b23 sky130_fd_pr__pfet_01v8 w=1.4419 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd23 d23 0 -1.8
+vg23 g23 0 -1.8
+vb23 b23 0 0
+x24 d24 g24 0 b24 sky130_fd_pr__pfet_01v8 w=1.6649 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd24 d24 0 -1.8
+vg24 g24 0 -1.8
+vb24 b24 0 0
+x25 d25 g25 0 b25 sky130_fd_pr__pfet_01v8 w=1.833 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd25 d25 0 -1.8
+vg25 g25 0 -1.8
+vb25 b25 0 0
+x26 d26 g26 0 b26 sky130_fd_pr__pfet_01v8 w=2.4495 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd26 d26 0 -1.8
+vg26 g26 0 -1.8
+vb26 b26 0 0
+x27 d27 g27 0 b27 sky130_fd_pr__pfet_01v8 w=3.873 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd27 d27 0 -1.8
+vg27 g27 0 -1.8
+vb27 b27 0 0
+x28 d28 g28 0 b28 sky130_fd_pr__pfet_01v8 w=5.9161 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd28 d28 0 -1.8
+vg28 g28 0 -1.8
+vb28 b28 0 0
+x29 d29 g29 0 b29 sky130_fd_pr__pfet_01v8 w=26.4575 l=0.3536 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd29 d29 0 -1.8
+vg29 g29 0 -1.8
+vb29 b29 0 0
+x30 d30 g30 0 b30 sky130_fd_pr__pfet_01v8 w=0.5933 l=0.7071 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd30 d30 0 -1.8
+vg30 g30 0 -1.8
+vb30 b30 0 0
+x31 d31 g31 0 b31 sky130_fd_pr__pfet_01v8 w=0.9165 l=0.7071 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd31 d31 0 -1.8
+vg31 g31 0 -1.8
+vb31 b31 0 0
+x32 d32 g32 0 b32 sky130_fd_pr__pfet_01v8 w=1.1225 l=0.7071 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd32 d32 0 -1.8
+vg32 g32 0 -1.8
+vb32 b32 0 0
+x33 d33 g33 0 b33 sky130_fd_pr__pfet_01v8 w=1.6649 l=0.7071 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd33 d33 0 -1.8
+vg33 g33 0 -1.8
+vb33 b33 0 0
+x34 d34 g34 0 b34 sky130_fd_pr__pfet_01v8 w=1.833 l=0.7071 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd34 d34 0 -1.8
+vg34 g34 0 -1.8
+vb34 b34 0 0
+x35 d35 g35 0 b35 sky130_fd_pr__pfet_01v8 w=2.4495 l=0.7071 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd35 d35 0 -1.8
+vg35 g35 0 -1.8
+vb35 b35 0 0
+x36 d36 g36 0 b36 sky130_fd_pr__pfet_01v8 w=3.873 l=0.7071 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd36 d36 0 -1.8
+vg36 g36 0 -1.8
+vb36 b36 0 0
+x37 d37 g37 0 b37 sky130_fd_pr__pfet_01v8 w=26.4575 l=0.7071 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd37 d37 0 -1.8
+vg37 g37 0 -1.8
+vb37 b37 0 0
+x38 d38 g38 0 b38 sky130_fd_pr__pfet_01v8 w=0.5933 l=1.4142 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd38 d38 0 -1.8
+vg38 g38 0 -1.8
+vb38 b38 0 0
+x39 d39 g39 0 b39 sky130_fd_pr__pfet_01v8 w=0.9165 l=1.4142 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd39 d39 0 -1.8
+vg39 g39 0 -1.8
+vb39 b39 0 0
+x40 d40 g40 0 b40 sky130_fd_pr__pfet_01v8 w=1.1225 l=1.4142 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd40 d40 0 -1.8
+vg40 g40 0 -1.8
+vb40 b40 0 0
+x41 d41 g41 0 b41 sky130_fd_pr__pfet_01v8 w=1.6649 l=1.4142 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd41 d41 0 -1.8
+vg41 g41 0 -1.8
+vb41 b41 0 0
+x42 d42 g42 0 b42 sky130_fd_pr__pfet_01v8 w=1.833 l=1.4142 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd42 d42 0 -1.8
+vg42 g42 0 -1.8
+vb42 b42 0 0
+x43 d43 g43 0 b43 sky130_fd_pr__pfet_01v8 w=2.4495 l=1.4142 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd43 d43 0 -1.8
+vg43 g43 0 -1.8
+vb43 b43 0 0
+x44 d44 g44 0 b44 sky130_fd_pr__pfet_01v8 w=3.873 l=1.4142 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd44 d44 0 -1.8
+vg44 g44 0 -1.8
+vb44 b44 0 0
+x45 d45 g45 0 b45 sky130_fd_pr__pfet_01v8 w=26.4575 l=1.4142 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd45 d45 0 -1.8
+vg45 g45 0 -1.8
+vb45 b45 0 0
+x46 d46 g46 0 b46 sky130_fd_pr__pfet_01v8 w=0.4806 l=2.8284 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd46 d46 0 -1.8
+vg46 g46 0 -1.8
+vb46 b46 0 0
+x47 d47 g47 0 b47 sky130_fd_pr__pfet_01v8 w=0.5933 l=2.8284 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd47 d47 0 -1.8
+vg47 g47 0 -1.8
+vb47 b47 0 0
+x48 d48 g48 0 b48 sky130_fd_pr__pfet_01v8 w=0.9165 l=2.8284 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd48 d48 0 -1.8
+vg48 g48 0 -1.8
+vb48 b48 0 0
+x49 d49 g49 0 b49 sky130_fd_pr__pfet_01v8 w=1.1225 l=2.8284 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd49 d49 0 -1.8
+vg49 g49 0 -1.8
+vb49 b49 0 0
+x50 d50 g50 0 b50 sky130_fd_pr__pfet_01v8 w=1.6649 l=2.8284 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd50 d50 0 -1.8
+vg50 g50 0 -1.8
+vb50 b50 0 0
+x51 d51 g51 0 b51 sky130_fd_pr__pfet_01v8 w=1.833 l=2.8284 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd51 d51 0 -1.8
+vg51 g51 0 -1.8
+vb51 b51 0 0
+x52 d52 g52 0 b52 sky130_fd_pr__pfet_01v8 w=2.4495 l=2.8284 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd52 d52 0 -1.8
+vg52 g52 0 -1.8
+vb52 b52 0 0
+x53 d53 g53 0 b53 sky130_fd_pr__pfet_01v8 w=5.9161 l=2.8284 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd53 d53 0 -1.8
+vg53 g53 0 -1.8
+vb53 b53 0 0
+x54 d54 g54 0 b54 sky130_fd_pr__pfet_01v8 w=26.4575 l=2.8284 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd54 d54 0 -1.8
+vg54 g54 0 -1.8
+vb54 b54 0 0
+x55 d55 g55 0 b55 sky130_fd_pr__pfet_01v8 w=0.4806 l=5.6569 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd55 d55 0 -1.8
+vg55 g55 0 -1.8
+vb55 b55 0 0
+x56 d56 g56 0 b56 sky130_fd_pr__pfet_01v8 w=0.5933 l=5.6569 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd56 d56 0 -1.8
+vg56 g56 0 -1.8
+vb56 b56 0 0
+x57 d57 g57 0 b57 sky130_fd_pr__pfet_01v8 w=0.9165 l=5.6569 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd57 d57 0 -1.8
+vg57 g57 0 -1.8
+vb57 b57 0 0
+x58 d58 g58 0 b58 sky130_fd_pr__pfet_01v8 w=1.1225 l=5.6569 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd58 d58 0 -1.8
+vg58 g58 0 -1.8
+vb58 b58 0 0
+x59 d59 g59 0 b59 sky130_fd_pr__pfet_01v8 w=1.6649 l=5.6569 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd59 d59 0 -1.8
+vg59 g59 0 -1.8
+vb59 b59 0 0
+x60 d60 g60 0 b60 sky130_fd_pr__pfet_01v8 w=1.833 l=5.6569 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd60 d60 0 -1.8
+vg60 g60 0 -1.8
+vb60 b60 0 0
+x61 d61 g61 0 b61 sky130_fd_pr__pfet_01v8 w=2.4495 l=5.6569 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd61 d61 0 -1.8
+vg61 g61 0 -1.8
+vb61 b61 0 0
+x62 d62 g62 0 b62 sky130_fd_pr__pfet_01v8 w=5.9161 l=5.6569 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd62 d62 0 -1.8
+vg62 g62 0 -1.8
+vb62 b62 0 0
+x63 d63 g63 0 b63 sky130_fd_pr__pfet_01v8 w=26.4575 l=5.6569 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd63 d63 0 -1.8
+vg63 g63 0 -1.8
+vb63 b63 0 0
+x64 d64 g64 0 b64 sky130_fd_pr__pfet_01v8 w=0.5933 l=12.6491 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd64 d64 0 -1.8
+vg64 g64 0 -1.8
+vb64 b64 0 0
+x65 d65 g65 0 b65 sky130_fd_pr__pfet_01v8 w=0.9165 l=12.6491 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd65 d65 0 -1.8
+vg65 g65 0 -1.8
+vb65 b65 0 0
+x66 d66 g66 0 b66 sky130_fd_pr__pfet_01v8 w=1.1225 l=12.6491 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd66 d66 0 -1.8
+vg66 g66 0 -1.8
+vb66 b66 0 0
+x67 d67 g67 0 b67 sky130_fd_pr__pfet_01v8 w=1.6649 l=12.6491 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd67 d67 0 -1.8
+vg67 g67 0 -1.8
+vb67 b67 0 0
+x68 d68 g68 0 b68 sky130_fd_pr__pfet_01v8 w=1.833 l=12.6491 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd68 d68 0 -1.8
+vg68 g68 0 -1.8
+vb68 b68 0 0
+x69 d69 g69 0 b69 sky130_fd_pr__pfet_01v8 w=2.4495 l=12.6491 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd69 d69 0 -1.8
+vg69 g69 0 -1.8
+vb69 b69 0 0
+x70 d70 g70 0 b70 sky130_fd_pr__pfet_01v8 w=5.9161 l=12.6491 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd70 d70 0 -1.8
+vg70 g70 0 -1.8
+vb70 b70 0 0
+x71 d71 g71 0 b71 sky130_fd_pr__pfet_01v8 w=26.4575 l=12.6491 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd71 d71 0 -1.8
+vg71 g71 0 -1.8
+vb71 b71 0 0
+x72 d72 g72 0 b72 sky130_fd_pr__pfet_01v8 w=0.5933 l=44.7214 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd72 d72 0 -1.8
+vg72 g72 0 -1.8
+vb72 b72 0 0
+x73 d73 g73 0 b73 sky130_fd_pr__pfet_01v8 w=0.9165 l=44.7214 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd73 d73 0 -1.8
+vg73 g73 0 -1.8
+vb73 b73 0 0
+x74 d74 g74 0 b74 sky130_fd_pr__pfet_01v8 w=1.1225 l=44.7214 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd74 d74 0 -1.8
+vg74 g74 0 -1.8
+vb74 b74 0 0
+x75 d75 g75 0 b75 sky130_fd_pr__pfet_01v8 w=1.6649 l=44.7214 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd75 d75 0 -1.8
+vg75 g75 0 -1.8
+vb75 b75 0 0
+x76 d76 g76 0 b76 sky130_fd_pr__pfet_01v8 w=1.833 l=44.7214 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd76 d76 0 -1.8
+vg76 g76 0 -1.8
+vb76 b76 0 0
+x77 d77 g77 0 b77 sky130_fd_pr__pfet_01v8 w=2.4495 l=44.7214 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd77 d77 0 -1.8
+vg77 g77 0 -1.8
+vb77 b77 0 0
+x78 d78 g78 0 b78 sky130_fd_pr__pfet_01v8 w=5.9161 l=44.7214 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd78 d78 0 -1.8
+vg78 g78 0 -1.8
+vb78 b78 0 0
+x79 d79 g79 0 b79 sky130_fd_pr__pfet_01v8 w=26.4575 l=44.7214 nf=2 sa=0.3 sb=0.6 sd=0.4
+vd79 d79 0 -1.8
+vg79 g79 0 -1.8
+vb79 b79 0 0
+.op
+.end

@@ -1,0 +1,24 @@
+# The pins of the oracle's Verilog-A models: PSP and BSIM-CMG.
+#
+# The model compiler and the BSIM-CMG source are not written here. They are
+# read from the pdks lock at the commit tools/oracle/ngspice.lock names
+# (PDKS_REF), so the oracle compiles what the pdks bootstrap compiles: one
+# pin moves the simulator, the compiler and the BSIM-CMG source together.
+# PDKS_BSIMCMG_SUMS and PDKS_BSIMCMG_PREPARE name two files of that same
+# commit: the per-file SHA-256 of the BSIM-CMG source, and the script that
+# prepares that source for the compiler.
+#
+# The PSP source is pinned here, to its own revision. The pdks commit names
+# an older revision of the same PDK, which vendors an older PSP; the oracle
+# evaluates the revision docs/pdk-models.md records, and PSP_VERSION is what
+# the header of psp103.va must say.
+#
+# Read by tools/oracle/osdi. KEY=value, no quotes, no spaces around "=".
+
+PDKS_BSIMCMG_SUMS=tools/bsimcmg107.sha256
+PDKS_BSIMCMG_PREPARE=ngspice/bsimcmg107/prepare.sh
+
+PSP_REPO=IHP-GmbH/IHP-Open-PDK
+PSP_REF=e73adb4045731ddec21634146d536380057f6a26
+PSP_DIR=ihp-sg13g2/libs.tech/verilog-a/psp103
+PSP_VERSION=103.8.2

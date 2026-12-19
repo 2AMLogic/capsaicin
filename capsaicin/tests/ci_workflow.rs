@@ -26,6 +26,13 @@
 //! the build the pin names and the build is not paid again per pull request.
 //! That contract is pinned here too.
 //!
+//! The second job of `oracle.yml` runs the PSP and BSIM-CMG decks. The pinned
+//! ngspice has neither model built in: it evaluates them through the models
+//! `tools/oracle/osdi` compiles from pinned sources, on x86-64 alone, where
+//! the pinned model compiler publishes a Linux binary. That contract is
+//! pinned here too: the job waits for the oracle job and shares its cached
+//! build, and provides the oracle and then its models before the decks run.
+//!
 //! The corpus workflow compares the decks on the pinned gf180mcu card of
 //! `capsaicin/tests/bsim4_oracle.rs` against their committed oracle
 //! references. That harness skips a deck whose `$CAPSAICIN_PDK_*` variable is
@@ -78,13 +85,15 @@ const BSIM4_ORACLE_TEST: &str = "cargo test -p capsaicin --test bsim4_oracle";
 const CORPUS_ENV: &str = "capsaicin-corpus -- env";
 const REQUIRE_PDK: &str = "CAPSAICIN_BSIM4_REQUIRE_PDK";
 /// What a change to can move that comparison: the DC core, its decks and
-/// harness, and the model-card reader that resolves the pinned card. The
-/// corpus workflow is filtered by paths, so each filter must name them.
-const CORPUS_BSIM4_PATHS: [&str; 4] = [
+/// harness, the model-card reader that resolves the pinned card, and the
+/// netlist crate whose number scanner reads the decks. The corpus workflow
+/// is filtered by paths, so each filter must name them.
+const CORPUS_BSIM4_PATHS: [&str; 5] = [
     "capsaicin/src/bsim4/**",
     "capsaicin/tests/bsim4_oracle.rs",
     "capsaicin/tests/bsim4_decks/**",
     "capsaicin-modelcard/**",
+    "capsaicin-netlist/**",
 ];
 const TOOLCHAIN: &str = "rust-toolchain.toml";
 
@@ -1349,5 +1358,198 @@ fn vendored_trees_hold_no_rust() {
     assert!(
         rust.is_empty(),
         "nothing formats, lints or tests Rust under a vendored tree: {rust:?}"
+    );
+}
+
+const ORACLE_MODELS: &str = "tools/oracle/osdi";
+const ORACLE_MODELS_TEST: &str = "tools/oracle/test-osdi.sh";
+
+/// Checks that the job of `oracle.yml` that runs the PSP and BSIM-CMG decks
+/// waits for the oracle job and shares its cached build, provides the pinned
+/// oracle and then its models, and only then runs the deck tests, on the
+/// x86-64 image alone, or names the first line that drifts.
+fn check_models_job(name: &str, job: &str) -> Result<(), String> {
+    let lines: Vec<&str> = job.lines().collect();
+    let line = |texts: &[&str], drift: &str| {
+        first_line_with(&lines, texts).ok_or_else(|| format!("{name} {drift}"))
+    };
+    if !has(&lines, "needs: oracle") {
+        return Err(format!(
+            "{name} does not wait for the oracle job, so it shares none of its build"
+        ));
+    }
+    if !has(&lines, "runs-on: ubuntu-24.04") {
+        return Err(format!(
+            "{name} runs off the x86-64 image, and the model compiler publishes no Linux arm64 binary"
+        ));
+    }
+    let key = line(&["key: oracle-"], "keys no oracle cache")?;
+    if lines[key].trim() != ORACLE_CACHE_KEY {
+        return Err(format!(
+            "{name} keys the oracle cache `{}`, so it shares no build with the oracle job: `{ORACLE_CACHE_KEY}`",
+            lines[key].trim()
+        ));
+    }
+    let provide = line(&[ORACLE, "--version"], "does not provide the pinned oracle")?;
+    let models = line(
+        &[ORACLE_MODELS, "--version"],
+        "does not provide the pinned models",
+    )?;
+    let run = line(&[ORACLE_MODELS_TEST], "does not run the deck tests")?;
+    if key > provide {
+        return Err(format!(
+            "{name} restores the oracle cache on line {}, after the pinned oracle is provided on line {}",
+            key + 1,
+            provide + 1
+        ));
+    }
+    if provide > models {
+        return Err(format!(
+            "{name} provides the models on line {}, before the oracle is provided on line {}",
+            models + 1,
+            provide + 1
+        ));
+    }
+    if models > run {
+        return Err(format!(
+            "{name} runs the deck tests on line {}, before the models are provided on line {}",
+            run + 1,
+            models + 1
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn psp_and_bsimcmg_decks_run_under_the_pinned_oracle_and_its_models() {
+    let Some(workflow) = repo_file(ORACLE_WORKFLOW) else {
+        return;
+    };
+    let lines: Vec<&str> = workflow.lines().collect();
+    let jobs = block(&lines, "jobs:");
+    let models = block(&jobs, "models:");
+    assert!(!models.is_empty(), "{ORACLE_WORKFLOW} has no models job");
+    if let Err(drift) = check_models_job(ORACLE_WORKFLOW, &models.join("\n")) {
+        panic!("{drift}");
+    }
+}
+
+/// The models job of `oracle.yml` as it opens: waiting for the oracle job,
+/// on the x86-64 image.
+const MODELS_HEADER: &str = "    needs: oracle\n    runs-on: ubuntu-24.04\n";
+
+/// The pinned PSP and BSIM-CMG models, compiled and verified.
+const PROVIDE_MODELS: &str = concat!(
+    "      - name: Provide the pinned PSP and BSIM-CMG models\n",
+    "        run: tools/oracle/osdi --version\n",
+);
+
+/// The two decks run through the oracle against their expected files.
+const MODELS_DECKS: &str = concat!(
+    "      - name: Run the PSP and BSIM-CMG decks against their expected files\n",
+    "        run: tools/oracle/test-osdi.sh\n",
+);
+
+/// The models job of `oracle.yml`, with the given opening lines and `steps`,
+/// each step already indented for its `steps:` block.
+fn models_job(header: &str, steps: &[&str]) -> String {
+    let mut job = String::from(header);
+    job.push_str("    steps:\n");
+    job.push_str(&steps.join("\n"));
+    job.push('\n');
+    job
+}
+
+#[test]
+fn a_deck_job_on_the_pinned_oracle_and_its_models_passes() {
+    let job = models_job(
+        MODELS_HEADER,
+        &[
+            CHECKOUT,
+            CACHE_RESTORE,
+            PROVIDE_ORACLE,
+            PROVIDE_MODELS,
+            MODELS_DECKS,
+        ],
+    );
+    assert_eq!(check_models_job(ORACLE_WORKFLOW, &job), Ok(()));
+}
+
+#[test]
+fn a_deck_job_that_does_not_wait_for_the_oracle_fails() {
+    let job = models_job(
+        "    runs-on: ubuntu-24.04\n",
+        &[
+            CHECKOUT,
+            CACHE_RESTORE,
+            PROVIDE_ORACLE,
+            PROVIDE_MODELS,
+            MODELS_DECKS,
+        ],
+    );
+    assert_eq!(
+        check_models_job(ORACLE_WORKFLOW, &job),
+        Err(format!(
+            "{ORACLE_WORKFLOW} does not wait for the oracle job, so it shares none of its build"
+        ))
+    );
+}
+
+#[test]
+fn a_deck_job_on_an_arm64_runner_fails() {
+    let job = models_job(
+        "    needs: oracle\n    runs-on: ubuntu-24.04-arm\n",
+        &[
+            CHECKOUT,
+            CACHE_RESTORE,
+            PROVIDE_ORACLE,
+            PROVIDE_MODELS,
+            MODELS_DECKS,
+        ],
+    );
+    assert_eq!(
+        check_models_job(ORACLE_WORKFLOW, &job),
+        Err(format!(
+            "{ORACLE_WORKFLOW} runs off the x86-64 image, and the model compiler publishes no Linux arm64 binary"
+        ))
+    );
+}
+
+#[test]
+fn a_deck_job_with_an_oracle_cache_of_its_own_fails() {
+    const OWN_KEY: &str = "key: oracle-${{ runner.os }}-${{ runner.arch }}-models";
+    let own = CACHE_RESTORE.replace(
+        "key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}",
+        OWN_KEY,
+    );
+    let job = models_job(
+        MODELS_HEADER,
+        &[CHECKOUT, &own, PROVIDE_ORACLE, PROVIDE_MODELS, MODELS_DECKS],
+    );
+    assert_eq!(
+        check_models_job(ORACLE_WORKFLOW, &job),
+        Err(format!(
+            "{ORACLE_WORKFLOW} keys the oracle cache `{OWN_KEY}`, so it shares no build with the oracle job: `{ORACLE_CACHE_KEY}`"
+        ))
+    );
+}
+
+#[test]
+fn deck_tests_run_before_the_models_are_provided_fail() {
+    let job = models_job(
+        MODELS_HEADER,
+        &[
+            CHECKOUT,
+            CACHE_RESTORE,
+            PROVIDE_ORACLE,
+            MODELS_DECKS,
+            PROVIDE_MODELS,
+        ],
+    );
+    assert_eq!(
+        check_models_job(ORACLE_WORKFLOW, &job),
+        Err(format!(
+            "{ORACLE_WORKFLOW} runs the deck tests on line 13, before the models are provided on line 16"
+        ))
     );
 }

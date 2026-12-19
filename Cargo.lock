@@ -54,6 +54,7 @@ name = "capsaicin"
 version = "0.0.0"
 dependencies = [
  "capsaicin-modelcard",
+ "capsaicin-netlist",
  "dyn-stack",
  "faier",
 ]
