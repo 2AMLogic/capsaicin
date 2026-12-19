@@ -181,7 +181,11 @@ into a flat circuit:
    not a parameter of the subcircuit is `error[unknown_parameter]`.
 4. Defaults that were not overridden are evaluated in the new scope.
    The body then evaluates its `.param` cards in that scope, using the
-   last assignment from those cards for each name.
+   last assignment from those cards for each name. A reference from
+   another body assignment waits for that local value even when a
+   global parameter has the same name. The
+   `tests/probes/subckt_parameter_shadowing.sp` deck checks this against
+   ngspice.
 5. The instance's formal nodes map to the nodes it connects to. Node `0`
    and `.global` nodes keep their names; every other node of the body is
    prefixed with the instance path, as is every element name: `x1.r1`,

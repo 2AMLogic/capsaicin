@@ -285,6 +285,23 @@ impl ParamScope for Scope<'_> {
     }
 }
 
+struct AssignmentScope<'a> {
+    scope: Scope<'a>,
+    unresolved: &'a HashSet<&'a str>,
+    current: &'a str,
+}
+
+impl ParamScope for AssignmentScope<'_> {
+    fn lookup(&self, name: &str) -> Option<f64> {
+        // Other assignments wait for this scope's value. A direct
+        // self-reference can still use a binding from outside this pass.
+        if name != self.current && self.unresolved.contains(name) {
+            return None;
+        }
+        self.scope.lookup(name)
+    }
+}
+
 struct Expander<'a> {
     deck: &'a Deck,
     /// Every subcircuit definition by qualified name: `s`, `s.inner`.
@@ -332,8 +349,9 @@ impl<'a> Expander<'a> {
     }
 
     /// Evaluates the last assignment to each name, in order, on top of
-    /// `base`. An assignment whose parameters are not yet known is deferred
-    /// and retried until no assignment succeeds.
+    /// `base`. A pending assignment shadows any earlier binding of its name
+    /// for other assignments in this pass. Assignments with unresolved
+    /// dependencies are retried until no assignment succeeds.
     fn resolve_assignments(
         &self,
         assignments: &[(String, Expr)],
@@ -341,59 +359,40 @@ impl<'a> Expander<'a> {
         globals: &HashMap<String, f64>,
     ) -> Result<HashMap<String, f64>> {
         let mut values = base.clone();
-        let mut seen = HashSet::new();
-        let effective: Vec<_> = assignments
+        let mut unresolved = HashSet::new();
+        let mut pending: Vec<_> = assignments
             .iter()
             .rev()
-            .filter(|(name, _)| seen.insert(name.as_str()))
+            .filter(|(name, _)| unresolved.insert(name.as_str()))
             .collect();
-        let mut pending: Vec<&(String, Expr)> = Vec::new();
-        for assignment in effective.into_iter().rev() {
-            let scope = Scope {
-                locals: &values,
-                globals,
-            };
-            match self.eval(&assignment.1, &scope) {
-                Ok(v) => {
-                    values.insert(assignment.0.clone(), v);
-                }
-                Err(_) => pending.push(assignment),
-            }
-        }
-        loop {
-            let mut still_pending = Vec::new();
-            let mut progress = false;
-            for assignment in pending {
-                let scope = Scope {
-                    locals: &values,
-                    globals,
+        pending.reverse();
+        while !pending.is_empty() {
+            let remaining = pending.len();
+            let mut first_error = None;
+            pending.retain(|(name, expr)| {
+                let scope = AssignmentScope {
+                    scope: Scope {
+                        locals: &values,
+                        globals,
+                    },
+                    unresolved: &unresolved,
+                    current: name,
                 };
-                match self.eval(&assignment.1, &scope) {
-                    Ok(v) => {
-                        values.insert(assignment.0.clone(), v);
-                        progress = true;
+                match self.eval(expr, &scope) {
+                    Ok(value) => {
+                        values.insert(name.clone(), value);
+                        unresolved.remove(name.as_str());
+                        false
                     }
-                    Err(_) => still_pending.push(assignment),
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                        true
+                    }
                 }
+            });
+            if pending.len() == remaining {
+                return Err(first_error.expect("each pending assignment failed"));
             }
-            pending = still_pending;
-            if pending.is_empty() || !progress {
-                break;
-            }
-        }
-        if let Some(assignment) = pending.first() {
-            let scope = Scope {
-                locals: &values,
-                globals,
-            };
-            return match self.eval(&assignment.1, &scope) {
-                Err(e) => Err(e),
-                Ok(_) => Err(self.error(
-                    ErrorKind::UndefinedParameter,
-                    assignment.1.span,
-                    format!("parameter '{}' could not be evaluated", assignment.0),
-                )),
-            };
         }
         Ok(values)
     }
