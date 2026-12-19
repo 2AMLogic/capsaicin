@@ -6,10 +6,11 @@
 //! MOSFET, scales the MOSFET's dimensions by the library's `.option scale`,
 //! picks the bin of the model family for its `l` and `w`, and evaluates the
 //! bin's card in the scope of the subcircuit the MOSFET sits in. On the way
-//! out it follows each terminal of the MOSFET through the linear resistors
-//! of the wrappers to the port of the instance
-//! ([`ResolvedInstance::series`]). A subcircuit may hold more than one
-//! MOSFET, as a cell that puts two wrappers back to back does:
+//! out it follows each terminal of the MOSFET through the resistors of
+//! the wrappers to the port of the instance ([`ResolvedInstance::series`]),
+//! a resistor that reads the temperature or the voltage between two ports
+//! of the instance included. A subcircuit may hold more than one MOSFET,
+//! as a cell that puts two wrappers back to back does:
 //! [`Library::resolve_each`](crate::Library::resolve_each) returns them all,
 //! in the order they are written, and [`Library::resolve`](crate::Library::resolve)
 //! the first.
@@ -89,6 +90,11 @@ pub enum BinRule {
 
 /// The deepest nesting of subcircuit calls the resolver follows.
 const MAX_DEPTH: usize = 32;
+
+/// The temperature the resolver evaluates every expression at: the value
+/// `temper` takes there, and the one a resistor's temperature coefficients
+/// `tc1` and `tc2` count from. It is ngspice's default `tnom`.
+const NOMINAL_TEMPERATURE: f64 = 27.0;
 
 /// The MOSFET-line parameters that `.option scale` scales, by the power of
 /// the scale they carry. `sa`, `sb` and `sd` are the stress-proximity
@@ -178,17 +184,130 @@ impl Instance {
     }
 }
 
-/// A MOSFET terminal reached from a port of the instance through linear
-/// resistors alone.
+/// A resistor on the way from a port of the instance to a terminal of the
+/// MOSFET.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeriesResistor {
+    /// The resistor's element name in its subcircuit.
+    pub name: String,
+    /// Its value, and what that depends on.
+    pub value: Resistance,
+}
+
+/// The value of a series resistor, as ngspice reads its line.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Resistance {
+    /// A number of ohms at 27 °C, with the line's multiplier `m` divided
+    /// out. Its temperature coefficients `tc1` and `tc2` scale it away
+    /// from that temperature.
+    Fixed { ohms: f64, tc1: f64, tc2: f64 },
+    /// An expression with the circuit temperature or the voltage between
+    /// two ports of the instance in it. `parameters` holds what the
+    /// resolver bound for each parameter the expression reads, `nodes`
+    /// names, for each `v(a, b)` of the expression in order, the ports
+    /// that `a` and `b` are, as the subcircuit spells them, and the line's
+    /// multiplier `m` divides the value.
+    Expression {
+        expression: Expr,
+        parameters: BTreeMap<String, f64>,
+        nodes: Vec<(String, String)>,
+        multiplier: f64,
+    },
+}
+
+impl Resistance {
+    /// The resistance at `celsius`, in ohms; `port` gives the potential of
+    /// a port of the instance.
+    fn ohms_at(&self, celsius: f64, port: &dyn Fn(&str) -> f64) -> Result<f64, Error> {
+        match self {
+            Self::Fixed { ohms, tc1, tc2 } => {
+                let difference = celsius - NOMINAL_TEMPERATURE;
+                Ok(ohms * (1.0 + tc1 * difference + tc2 * difference * difference))
+            }
+            Self::Expression {
+                expression,
+                parameters,
+                nodes,
+                multiplier,
+            } => expression
+                .eval_at_temperature(
+                    &Ports {
+                        parameters,
+                        nodes,
+                        port,
+                    },
+                    celsius,
+                )
+                .map(|value| value.number / multiplier),
+        }
+    }
+}
+
+/// The scope the expression of a resistor is evaluated in at one
+/// temperature: the parameters the resolver bound, and the voltages
+/// between the ports its `v(a, b)` name.
+struct Ports<'a> {
+    parameters: &'a BTreeMap<String, f64>,
+    nodes: &'a [(String, String)],
+    port: &'a dyn Fn(&str) -> f64,
+}
+
+impl ExprScope for Ports<'_> {
+    fn lookup(&self, name: &str) -> Option<f64> {
+        self.parameters.get(name).copied()
+    }
+
+    fn voltage(&self, a: &str, b: &str) -> Option<f64> {
+        // The expression's names are in lower case; the ports keep the
+        // spelling of the subcircuit.
+        let port = |node: &str| {
+            self.nodes
+                .iter()
+                .flat_map(|(a, b)| [a, b])
+                .find_map(|name| name.eq_ignore_ascii_case(node).then(|| (self.port)(name)))
+        };
+        Some(port(a)? - port(b)?)
+    }
+}
+
+/// A MOSFET terminal reached from a port of the instance through resistors
+/// alone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeriesResistance {
     /// The port of the instance the terminal is wired to.
     pub port: String,
-    /// The resistors on the way, from the port to the MOSFET, by element
-    /// name; empty when the port is wired to the terminal directly.
-    pub resistors: Vec<String>,
-    /// Their sum, in ohms.
-    pub ohms: f64,
+    /// The resistors on the way, from the port to the MOSFET; empty when
+    /// the port is wired to the terminal directly.
+    pub resistors: Vec<SeriesResistor>,
+}
+
+impl SeriesResistance {
+    /// The names of the resistors on the way, from the port to the MOSFET.
+    pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.resistors.iter().map(|resistor| &*resistor.name)
+    }
+
+    /// Whether a resistor on the way reads the voltage between two ports of
+    /// the instance: the sum then depends on their biases.
+    pub fn reads_port_voltages(&self) -> bool {
+        self.resistors.iter().any(|resistor| {
+            matches!(
+                &resistor.value,
+                Resistance::Expression { nodes, .. } if !nodes.is_empty()
+            )
+        })
+    }
+
+    /// The resistance on the way at `celsius`, in ohms. `port` gives the
+    /// potential of each port of the instance, which a resistor that reads
+    /// no port voltage never asks for.
+    pub fn ohms_at(&self, celsius: f64, port: &dyn Fn(&str) -> f64) -> Result<f64, Error> {
+        let mut sum = 0.0;
+        for resistor in &self.resistors {
+            sum += resistor.value.ohms_at(celsius, port)?;
+        }
+        Ok(sum)
+    }
 }
 
 /// An instance resolved to one model card and its parameters.
@@ -228,10 +347,10 @@ pub struct ResolvedInstance {
     /// `letter:name`, in the order met.
     pub wrapper: Vec<String>,
     /// For each of the MOSFET's terminals, in the order `d`, `g`, `s`, `b`:
-    /// the port of the instance it is wired to through linear resistors
-    /// alone, with their sum. `None` for a shared series resistor, when
-    /// the wrappers connect the terminal otherwise, and for an `M` line,
-    /// which has no wrapper.
+    /// the port of the instance it is wired to through resistors alone,
+    /// and those resistors. `None` for a shared series resistor, when the
+    /// wrappers connect the terminal otherwise, and for an `M` line, which
+    /// has no wrapper.
     pub series: [Option<SeriesResistance>; 4],
     /// Where the MOSFET line was written, or the card for an `M` line.
     pub location: Location,
@@ -377,7 +496,8 @@ struct Passed {
 
 /// Wiring to the current scope's port. Sharing a port is harmless as long
 /// as its voltage is imposed. If an enclosing call feeds that port through
-/// a resistor, its drop also depends on the other connections at the port.
+/// a resistor, its drop also depends on the other connections at the port,
+/// and a resistor below that reads the port's voltage loses it.
 struct PortPath {
     series: SeriesResistance,
     shared: bool,
@@ -638,10 +758,14 @@ impl<'a> Walk<'a> {
             };
             match self.to_port(id, &element.nodes[position], element, bindings)? {
                 Some(outer) if !path.shared || outer.series.resistors.is_empty() => {
+                    let met_here = outer.series.resistors.len();
                     path.series.port = outer.series.port;
                     path.series.resistors.splice(0..0, outer.series.resistors);
-                    path.series.ohms += outer.series.ohms;
                     path.shared |= outer.shared;
+                    let below = &mut path.series.resistors[met_here..];
+                    if !self.carry_ports_up(id, callee, element, below, bindings)? {
+                        *terminal = None;
+                    }
                 }
                 _ => *terminal = None,
             }
@@ -649,10 +773,45 @@ impl<'a> Walk<'a> {
         Ok(out)
     }
 
-    /// Follows a terminal of `start` to a port through linear resistors.
-    /// All paths stop at a port, even if other branches share that port.
-    /// At an internal node, exactly one plain resistor must continue the
-    /// chain. Capacitors carry no direct current and do not count.
+    /// Carries the ports the resistors below a call read voltages between
+    /// on to scope `id`, the scope of the call `element` to `callee`: a
+    /// port of the callee wired straight to a port of `id` takes that
+    /// port's name. Behind a resistor, or at an internal node, its voltage
+    /// is not a port's, and the terminal has no path (false).
+    fn carry_ports_up(
+        &'a self,
+        id: ScopeId,
+        callee: ScopeId,
+        element: &'a Element,
+        resistors: &mut [SeriesResistor],
+        bindings: &Bindings<'_>,
+    ) -> Result<bool, Error> {
+        let ports = &self.lib.scope(callee).ports;
+        for resistor in resistors {
+            let Resistance::Expression { nodes, .. } = &mut resistor.value else {
+                continue;
+            };
+            for node in nodes {
+                for name in [&mut node.0, &mut node.1] {
+                    if let Some(position) = ports.iter().position(|p| p.eq_ignore_ascii_case(name))
+                    {
+                        match self.to_port(id, &element.nodes[position], element, bindings)? {
+                            Some(outer) if outer.series.resistors.is_empty() => {
+                                *name = outer.series.port;
+                            }
+                            _ => return Ok(false),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Follows a terminal of `start` to a port through resistors. All
+    /// paths stop at a port, even if other branches share that port. At an
+    /// internal node, exactly one resistor must continue the chain.
+    /// Capacitors carry no direct current and do not count.
     fn to_port(
         &'a self,
         id: ScopeId,
@@ -661,8 +820,7 @@ impl<'a> Walk<'a> {
         bindings: &Bindings<'_>,
     ) -> Result<Option<PortPath>, Error> {
         let scope = self.lib.scope(id);
-        let mut names: Vec<&'a str> = Vec::new();
-        let mut ohms = 0.0;
+        let mut resistors: Vec<SeriesResistor> = Vec::new();
         let mut current = node;
         let mut from = start;
         loop {
@@ -684,13 +842,11 @@ impl<'a> Walk<'a> {
             });
             let next = neighbors.next();
             if scope.ports.iter().any(|p| p.eq_ignore_ascii_case(current)) {
-                names.reverse();
-                let resistors = names.into_iter().map(str::to_owned).collect();
+                resistors.reverse();
                 return Ok(Some(PortPath {
                     series: SeriesResistance {
                         port: current.to_owned(),
                         resistors,
-                        ohms,
                     },
                     shared: multiple_terminals || next.is_some(),
                 }));
@@ -705,12 +861,14 @@ impl<'a> Walk<'a> {
             {
                 return Ok(None);
             }
-            let Some(value) = resistance(resistor, bindings)? else {
+            let Some(value) = resistance(resistor, &scope.ports, bindings)? else {
                 return Ok(None);
             };
-            ohms += value;
-            names.push(&resistor.name);
-            if names.len() > scope.elements.len() {
+            resistors.push(SeriesResistor {
+                name: resistor.name.to_string(),
+                value,
+            });
+            if resistors.len() > scope.elements.len() {
                 return Ok(None);
             }
             current = &resistor.nodes[1 - side];
@@ -765,18 +923,94 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The resistance of a plain resistor line: its `r` parameter, or the word
-/// after its two nodes. `None` for a line that carries anything else, such
-/// as temperature coefficients, a multiplier or a model.
-fn resistance(element: &Element, bindings: &Bindings<'_>) -> Result<Option<f64>, Error> {
-    let value = match (element.target.as_deref(), element.params.as_slice()) {
-        (Some(value), []) => expr::parse_number(value),
-        (None, [param]) if &*param.name == "r" => {
-            Some(bindings.eval(&param.value, &param.location)?.number)
-        }
-        _ => None,
+/// The value of a resistor line with its multiplier `m` divided out: the
+/// word after its two nodes, or its `r` parameter, beside at most a
+/// multiplier `m` and temperature coefficients `tc1` and `tc2`. `None` for
+/// a line that carries anything else, such as a model, and for a resistor
+/// that reads a node which is no port of its subcircuit: the voltage there
+/// is not known from the instance's ports. The nodes a followed resistor
+/// reads are given as the ports of the subcircuit.
+fn resistance(
+    element: &Element,
+    ports: &[Box<str>],
+    bindings: &Bindings<'_>,
+) -> Result<Option<Resistance>, Error> {
+    // The word after the nodes has its quotes off already; braces or
+    // parentheses around it are part of the expression.
+    let (value, rest) = match (element.target.as_deref(), element.params.as_slice()) {
+        (Some(value), rest) => (
+            match expr::parse_number(value) {
+                Some(number) => ParamValue::Num(number),
+                None => ParamValue::Expr(value.into()),
+            },
+            rest,
+        ),
+        (None, [param, rest @ ..]) if &*param.name == "r" => (param.value.clone(), rest),
+        _ => return Ok(None),
     };
-    Ok(value)
+    let mut coefficients = [0.0; 2];
+    let mut multiplier = 1.0;
+    for param in rest {
+        let Value { number, .. } = bindings.eval(&param.value, &param.location)?;
+        match &*param.name {
+            "tc1" => coefficients[0] = number,
+            "tc2" => coefficients[1] = number,
+            "m" => multiplier = number,
+            _ => return Ok(None),
+        }
+    }
+    if !(multiplier.is_finite() && multiplier > 0.0) {
+        return Ok(None);
+    }
+    let [tc1, tc2] = coefficients;
+    let fixed = |ohms| {
+        Some(Resistance::Fixed {
+            ohms: ohms / multiplier,
+            tc1,
+            tc2,
+        })
+    };
+    let expression = match &value {
+        ParamValue::Num(number) => return Ok(fixed(*number)),
+        ParamValue::Expr(text) => Expr::parse(text).map_err(|e| {
+            Error::new(format!("{}` `{text}`", e.message())).at(element.location.clone())
+        })?,
+    };
+    let nodes = expression.node_voltages();
+    if nodes.is_empty() && !expression.reads_temper() {
+        return Ok(fixed(bindings.eval(&value, &element.location)?.number));
+    }
+    // A resistor whose expression reads the temperature or the voltage
+    // between nodes: its value is taken once they are known.
+    if coefficients != [0.0; 2] {
+        return Ok(None);
+    }
+    let port = |node: &str| {
+        ports
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(node))
+            .map(|p| p.to_string())
+    };
+    let mut mapped = Vec::with_capacity(nodes.len());
+    for (a, b) in nodes {
+        let (Some(a), Some(b)) = (port(a), port(b)) else {
+            return Ok(None);
+        };
+        mapped.push((a, b));
+    }
+    let mut parameters = BTreeMap::new();
+    for name in expression.parameters() {
+        let number = bindings.lookup(name).ok_or_else(|| {
+            Error::new(format!("undefined parameter `{name}`")).at(element.location.clone())
+        })?;
+        parameters.insert(name.to_owned(), number);
+    }
+    Ok(Some(Resistance::Expression {
+        expression,
+        parameters,
+        nodes: mapped,
+        multiplier,
+    }))
 }
 
 /// The parameters bound in the subcircuit a MOSFET sits in, over the
@@ -806,7 +1040,7 @@ impl<'a> Bindings<'a> {
         let out = match value {
             ParamValue::Num(n) => (*n, None),
             ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval_pair(self, 27.0))
+                .and_then(|e| e.eval_pair(self, NOMINAL_TEMPERATURE))
                 .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
         };
         if !out.0.is_finite() {

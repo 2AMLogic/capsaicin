@@ -74,17 +74,30 @@ the subcircuits entered and `calls` their element names, so that
 
 `series` says how each of the MOSFET's four terminals reaches the
 instance, in the order `d`, `g`, `s`, `b` ([`SeriesResistance`]): the port
-it is wired to, the linear resistors on the way from the port and their
-sum, each evaluated where the resolver evaluates every expression, with
-`temper` at 27 °C. A terminal is `None` when the wrappers connect it
+it is wired to and the resistors on the way from the port
+([`SeriesResistor`]). A resistor is a number of ohms, scaled away from
+27 °C by its temperature coefficients `tc1` and `tc2` and with its
+multiplier `m` divided out ([`Resistance::Fixed`]); or an expression that
+reads the circuit temperature `temper` or the voltage `v(a, b)` between
+two ports of the instance ([`Resistance::Expression`]), which keeps the
+parameters the resolver bound for it and the ports it reads. Everything
+else is evaluated where the resolver evaluates every expression, with
+`temper` at 27 °C. [`SeriesResistance::ohms_at`] gives the sum at a
+temperature and at potentials given for the ports; a path that reads no
+port voltage never asks for them ([`SeriesResistance::reads_port_voltages`]
+says which do). A terminal is `None` when the wrappers connect it
 otherwise: a shared series resistor, a branch at an internal node, a
-resistor with temperature coefficients, a multiplier or a model, or a
-subcircuit in place of the resistor, as
-gf180mcu's DSS devices have. An `M` line has no wrapper, and all four are
-`None`. sky130's fifteen `aF` RF cells put a gate, a drain and a source
-resistor around a standard wrapper;
+resistor with a model or with an expression that reads a node which is no
+port of its subcircuit or sits behind a resistor, or a subcircuit in place
+of the resistor, as gf180mcu's DSS devices have. An `M` line has no
+wrapper, and all four are `None`. sky130's fifteen `aF` RF cells put a
+gate, a drain and a source resistor around a standard wrapper, and
+gf180mcu's 10 V asymmetric pair a drift resistor with temperature
+coefficients and a resistor that reads the drain-to-source voltage and
+`temper`;
 [`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)
-holds them to the oracle through this field.
+and [`bsim4.md`](bsim4.md#the-pinned-gf180mcu-10-v-asymmetric-pair-ngspice-47-2026-12-19)
+hold them to the oracle through this field.
 
 `resolve` stops at the first MOSFET the subcircuits hold. A cell that puts
 wrappers back to back, as 57 per-cell files of the sky130 RF devices do,
@@ -103,14 +116,16 @@ holds those cells to the oracle through this method.
 What the reader accepts is the subset the two PDKs use: `.model`
 cards with `name = value` pairs, `.subckt` definitions with defaults on
 the header line or in `.param` statements of the body, element lines
-(a resistor, a capacitor or an inductor may carry its value as its own
+`(a resistor, a capacitor or an inductor may carry its value as its own
 letter's parameter, `rd 1 d r = {306*m}`, and then has two nodes and no
-model), `.param`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`;
+model)`, `.param`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`;
 other dot-statements are counted and skipped. Continuation lines, `*`
 comments and per-line `$` and `;` comments are handled. Values are
 numbers with engineering suffixes or expressions in braces or quotes,
 with the arithmetic, relational and logical operators, `?:`, and the
-usual functions. Statistical functions take their nominal value and
+usual functions; the expression of a series resistor may also read
+`temper` and `v(a, b)`, the voltage between two ports of the instance
+(`series`, above). Statistical functions take their nominal value and
 `ResolvedInstance::statistical` says whether the value depended on the
 draw, written where it is evaluated or reached through a parameter of
 the subcircuit or of a call on the way: gf180mcu's `fets_mm` draws
