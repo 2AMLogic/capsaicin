@@ -2196,6 +2196,53 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
     }
 }
 
+/// A non-default vbm affects the oracle's body limit even when stress
+/// moves k2 from negative or zero to positive.
+#[test]
+fn stress_shifts_with_unheld_body_limit_are_refused() {
+    let deck = "stress_k2_vbm.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 6);
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        let dc = Dc::new(params, polarity, inst.temp);
+        let threshold = dc.vth(&inst, vds, vgs, vbs);
+        let op = dc.evaluate(&inst, vds, vgs, vbs);
+        let id = dc.drain_current(&inst, vds, vgs, vbs);
+        match device.name.as_str() {
+            "m1" | "m3" => {
+                let want = if device.name == "m1" {
+                    1.732826525040563
+                } else {
+                    2.032756862274354
+                };
+                check(
+                    deck,
+                    &device.name,
+                    "vth",
+                    threshold.unwrap(),
+                    want,
+                    0.0,
+                    2e-4,
+                );
+                let op = op.unwrap();
+                check(deck, &device.name, "vth", op.vth, want, 0.0, 2e-4);
+                assert_eq!(id, Ok(op.id));
+            }
+            "m2" | "m4" | "m5" | "m6" => {
+                let reason = Unsupported("active stk2 or steta0 with vbm other than -3");
+                assert_eq!(threshold, Err(reason.clone()), "{}", device.name);
+                assert_eq!(op, Err(reason.clone()), "{}", device.name);
+                assert_eq!(id, Err(reason), "{}", device.name);
+            }
+            other => panic!("{deck}: unexpected device {other}"),
+        }
+    }
+}
+
 /// The decks of `bsim4_decks/aborted/`, sorted. Each has one device at one
 /// bias and one degenerate card or instance value.
 fn aborted_decks() -> Vec<PathBuf> {

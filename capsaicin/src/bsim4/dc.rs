@@ -346,9 +346,16 @@ impl Dc {
         // The shifts are finite wherever they are held. A `k2` that the
         // stress makes negative takes the body-bias limit the card's own
         // negative `k2` takes.
-        let k2 = p.k2 + self.stress_shifts(inst)?.k2;
+        let stress = self.stress_shifts(inst)?;
+        let k2 = p.k2 + stress.k2;
         if k2 < 0.0 && p.vbm != -3.0 {
             return Err(Unsupported("a negative k2 with vbm other than -3"));
+        }
+        // The oracle's body limit depends on vbm even for non-negative
+        // k2 (refused/stress_k2_vbm.sp). Until that limit is held, keep
+        // both new stress coefficients within the tested vbm range.
+        if p.vbm != -3.0 && self.stress_active(inst) && (p.stk2 != 0.0 || p.steta0 != 0.0) {
+            return Err(Unsupported("active stk2 or steta0 with vbm other than -3"));
         }
         Ok(())
     }
