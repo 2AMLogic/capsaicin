@@ -870,7 +870,8 @@ parameters! {
     /// `llodvth`, `wlodvth`: the length and width parameters of `Kstress_vth0`.
     pub llodvth: f64 = 0.0,
     pub wlodvth: f64 = 0.0,
-    /// `lodk2`, `lodeta0`: the divisors of the `stk2` and `steta0` shifts (13.1.7), (13.1.8).
+    /// `lodk2`, `lodeta0`: the exponents the base of the threshold stress
+    /// shifts takes for the `stk2` and `steta0` shifts; 1 when omitted.
     pub lodk2: f64 = 1.0,
     pub lodeta0: f64 = 1.0,
 
