@@ -201,35 +201,39 @@ paths. The filesystem resolver traverses their components as written.
 [`capsaicin-modelcard`](modelcard.md) uses the same candidate order and
 describes when it adds directories while reading library sections.
 
-A candidate that is a directory is not read and does not give way to a
-later copy. An `.include` of it contributes no card, and its parent
-directory joins the search as the directory of a file read would; a
-`.lib file section` of it is `error[lib_section_not_found]` at the card
-and names the directory. Measured on ngspice-47 (2026-12-19) in its
-default mode, from a working directory holding no copy and with the deck
-given by an absolute path: the deck includes `lib/root.sp`, which sets
-`v=3`, includes `other/seed.sp`, which puts `lib/other/` into the search,
-and then reads `models`; `lib/other/models` is a regular file setting
-`v=5`, and the observable is `v(o)` of `V1 o 0 {v}`.
+The search stops at a directory candidate. Both card forms report
+`error[io]` at the card if the directory cannot be opened for reading.
+For a readable directory, `.include` contributes no cards and adds
+its parent to the search. A path ending in `/` or `/.` adds the named
+directory itself. A `.lib file section` reports
+`error[lib_section_not_found]` at the card and names the directory.
+The ngspice-47 measurements (2026-12-19) used default mode, a working
+directory holding no copy and an absolute path to the deck. The deck
+includes `lib/root.sp`, which sets `v=3`, reads `other/seed.sp` to add
+`lib/other/` to the search, then reads `models`. The regular file
+`lib/other/models` sets `v=5`. The observable is `v(o)` of `V1 o 0 {v}`.
 
 | Last card in `root.sp` | `lib/models/` | ngspice-47 |
 |---|---|---|
 | `.include models` | an empty directory | 3 V |
 | `.include models` | a directory holding a file that sets `v=1` | 3 V |
+| `.include models` | mode 000 | exit 1, could not open file |
 | `.include models` | absent | 5 V |
 | `.lib models tt` | an empty directory | exit 1 |
+| `.lib models tt` | mode 000 | exit 1, could not open library file |
 | `.lib models tt` | absent | 5 V |
 
-For the `.lib` rows `lib/other/models` held section `tt`, and with the
-directory present the oracle stopped with `ERROR, library file models,
-section definition tt not found`; this parser reports `library section
-'tt' not found` and the directory. With `.include sub/models` in place of
-the last card and `.include more.sp` after it, `lib/sub/models/` an empty
-directory and the only `more.sp` under `lib/sub/` setting `v=7`, the
-oracle gave 7 V: the parent of the directory had joined the search.
-Without the directory the first of the two cards stopped with `Could not
-find include file sub/models`. An in-memory tree holds files only, so
-`tests/errors.rs` pins these rows against the file system.
+The mode-000 rows ran as an unprivileged user with `lib/` searchable.
+For the `.lib` rows `lib/other/models` held section `tt`. With a readable
+directory the oracle reported that section `tt` was missing.
+
+With `.include sub/models` followed by `.include more.sp`, the oracle
+gave 7 V from `lib/sub/more.sp`. With a competing
+`lib/sub/models/more.sp` setting `v=9`, that spelling still gave 7 V.
+The spellings `sub/models/` and `sub/models/.` each gave 9 V. With
+`sub/models` absent, the first card stopped with `Could not find include
+file sub/models`. The tests in `capsaicin-netlist/tests/errors.rs` pin
+these results against the file system.
 
 The file name on an `.include`, `.inc` or `.lib` card is read as it is
 spelled and keeps its case, as ngspice does on a case-sensitive file

@@ -28,8 +28,8 @@ pub enum PathKind {
     Missing,
     /// A file.
     File,
-    /// A directory. It ends the search for a relative include and is
-    /// never read.
+    /// A directory. It ends the search for a relative include and
+    /// provides no cards.
     Directory,
 }
 
@@ -40,16 +40,21 @@ pub trait FileResolver {
 
     /// What is at `path`. It decides which directory a relative include is
     /// read from, before anything is read: the search stops at the first
-    /// candidate that is a file or a directory, and a failure to read the
-    /// file is then reported for that path. A resolver that can tell a
-    /// missing file from an unreadable one says so here; by default a file
-    /// is there when `read` succeeds, and there are no directories.
+    /// candidate that is a file or a directory. A resolver that can tell a
+    /// missing candidate from an unreadable one says so here. By default a
+    /// file is there when `read` succeeds, and there are no directories.
     fn kind(&self, path: &Path) -> PathKind {
         if self.read(path).is_ok() {
             PathKind::File
         } else {
             PathKind::Missing
         }
+    }
+
+    /// Checks that a candidate classified as a directory can be opened
+    /// for reading. The parser does not need its entries.
+    fn open_directory(&self, path: &Path) -> io::Result<()> {
+        self.read(path).map(drop)
     }
 
     /// Converts an include candidate to the path used by this resolver.
@@ -78,6 +83,10 @@ impl FileResolver for FsResolver {
             Ok(metadata) if metadata.is_file() => PathKind::File,
             _ => PathKind::Missing,
         }
+    }
+
+    fn open_directory(&self, path: &Path) -> io::Result<()> {
+        std::fs::read_dir(path).map(drop)
     }
 
     fn include_path(&self, path: PathBuf) -> PathBuf {
@@ -174,16 +183,15 @@ fn directory_of(file: &Path) -> &Path {
 /// The working directory is tried first and then the directories of the
 /// files the caller has entered, in the order they were entered. The
 /// search ends at the first candidate that is a file or a directory: the
-/// caller reads the file and reports any read error for that path, and a
-/// directory is not read. Where no candidate exists,
-/// [`beside`](Self::beside) names the copy to report.
+/// caller handles that candidate and reports any read error for its path.
+/// Where no candidate exists, [`beside`](Self::beside) names the copy to
+/// report.
 ///
 /// The deck parser enters its deck first. The modelcard loader enters
 /// its first library entry point first.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct IncludeSearch {
-    /// The directory of every file read so far, in the order each was
-    /// first read.
+    /// Directories in the order they joined the search.
     dirs: Vec<PathBuf>,
 }
 
@@ -195,7 +203,10 @@ impl IncludeSearch {
     /// Notes that `file` has been read. The first file read from a
     /// directory puts it there, and it stays for the rest of the deck.
     pub fn enter(&mut self, file: &Path) {
-        let dir = directory_of(file);
+        self.enter_directory(directory_of(file));
+    }
+
+    fn enter_directory(&mut self, dir: &Path) {
         if dir == Path::new("") || dir == Path::new(".") {
             return;
         }
@@ -531,7 +542,9 @@ impl Parser {
         }
         let path = match self.locate(target, span) {
             Located::File(path) => path,
-            Located::Directory(path) => return self.include_directory(path, section, span),
+            Located::Directory(path) => {
+                return self.include_directory(&path, target, section, span)
+            }
         };
         let bytes = self
             .resolver
@@ -568,19 +581,31 @@ impl Parser {
         result
     }
 
-    /// An include card that named the directory at `path`. As ngspice 47
-    /// was measured to do, an `.include` reads nothing from it and its
-    /// parent joins the search as the directory of a file read would, and
-    /// a `.lib file section` card reports the section as missing.
+    /// Checks the directory can be opened. As measured in ngspice 47, an
+    /// `.include` adds a search directory and a `.lib file section` card
+    /// reports the section as missing.
     fn include_directory(
         &mut self,
-        path: PathBuf,
+        path: &Path,
+        target: &str,
         section: Option<&str>,
         span: Span,
     ) -> Result<()> {
+        self.resolver.open_directory(path).map_err(|e| {
+            self.err(
+                ErrorKind::Io,
+                span,
+                format!("cannot open directory '{}': {e}", path.display()),
+            )
+        })?;
         match section {
             None => {
-                self.search.enter(&path);
+                // Path::parent ignores both a trailing separator and a final dot.
+                let dir = match target.rsplit(std::path::is_separator).next() {
+                    Some("" | ".") => path,
+                    _ => directory_of(path),
+                };
+                self.search.enter_directory(dir);
                 Ok(())
             }
             Some(section) => Err(self.err(

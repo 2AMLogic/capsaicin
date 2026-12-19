@@ -712,7 +712,7 @@ impl Drop for Scratch {
 fn v_of(scratch: &Scratch, root: &str) -> capsaicin_netlist::Result<f64> {
     scratch.write("lib/root.sp", root);
     let deck = format!(
-        "t\n.include {}\nV1 o 0 {{v}}\n",
+        "t\n.include \"{}\"\nV1 o 0 {{v}}\n",
         scratch.dir.join("lib/root.sp").display()
     );
     scratch.write("work/dx.sp", &deck);
@@ -777,19 +777,63 @@ fn a_reference_that_names_a_directory_ends_the_search() {
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn an_include_of_a_directory_adds_its_parent_to_the_search() {
-    let scratch = Scratch::new("directory-parent");
+fn an_unreadable_directory_is_an_io_error_for_both_cards() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    for (card, models) in [
+        (".include models", ".param v=5\n"),
+        (".lib models tt", ".lib tt\n.param v=5\n.endl\n"),
+    ] {
+        let (scratch, root) = measured(card, models);
+        scratch.mkdir("lib/models");
+        let path = scratch.dir.join("lib/models");
+        let permissions = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let open = fs::read_dir(&path);
+        let result = v_of(&scratch, &root);
+        fs::set_permissions(&path, permissions).unwrap();
+
+        let Err(error) = open else {
+            eprintln!("skipping mode-000 check: this process can open the directory");
+            return;
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            format!(
+                "{}:3:1: error[io]: cannot open directory '{}': {error}",
+                scratch.dir.join("lib/root.sp").display(),
+                path.display()
+            ),
+            "{card} must report the open failure at the card"
+        );
+    }
+}
+
+#[test]
+fn the_directory_include_spelling_selects_the_next_search_directory() {
+    let scratch = Scratch::new("directory spelling");
     scratch.write("lib/other/seed.sp", ".param w=2\n");
     scratch.write("lib/sub/more.sp", ".param v=7\n");
+    scratch.write("lib/sub/models/more.sp", ".param v=9\n");
+    for (target, expected) in [
+        ("sub/models", 7.0),
+        ("sub/models/", 9.0),
+        ("sub/models/.", 9.0),
+    ] {
+        let root =
+            format!(".param v=3\n.include other/seed.sp\n.include {target}\n.include more.sp\n");
+        assert_eq!(
+            v_of(&scratch, &root).unwrap(),
+            expected,
+            ".include {target}"
+        );
+    }
+
     let root = ".param v=3\n.include other/seed.sp\n.include sub/models\n.include more.sp\n";
-    scratch.mkdir("lib/sub/models");
-    assert_eq!(
-        v_of(&scratch, root).unwrap(),
-        7.0,
-        "after `.include sub/models` found the directory `lib/sub/models/`, \
-         the next card finds `more.sp` under `lib/sub/`, its parent"
-    );
     scratch.remove("lib/sub/models");
     let e = v_of(&scratch, root).unwrap_err();
     assert_eq!(e.kind, ErrorKind::Io);
