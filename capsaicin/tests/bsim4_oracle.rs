@@ -156,6 +156,21 @@
 //! behind the two resistors, carries a current the comparison does not
 //! model.
 //!
+//! The `pinned_sky130_nfet_20v0`, `pinned_sky130_nfet_20v0_nvt` and
+//! `pinned_sky130_nfet_20v0_zvt` decks hold the 20 V n-channel devices of
+//! sky130, each behind the drift resistor of its wrapper, whose
+//! expression reads the ports, the circuit temperature through its
+//! parameters and the voltage at its own node next to the MOSFET. The
+//! reader names that node `SeriesResistance::TERMINAL` and asks for its
+//! potential; the comparison solves the biases behind the resistor again
+//! for each drain it reads until the drain read is the drain solved
+//! (`behind_a_self_reading_resistor`). The devices come in discrete corner
+//! files, which the decks include beside the entry point, at the corners
+//! each device has; their `_tt_cold` and `_tt_hot` copies hold them at
+//! −40 °C and 125 °C. The parasitic diodes of the wrappers are left out,
+//! so the decks keep them reverse biased and stop reverse operation at
+//! −0.1 V.
+//!
 //! The `pinned_sky130_rf_nfet_01v8_lvt` decks hold the `b` cores of that
 //! device, which the entry point of the library carries, the counterpart
 //! of `pinned_sky130_rf_nfet_01v8.sp`. The `pinned_sky130_rf_nfet_01v8_lvt_af`,
@@ -2483,6 +2498,24 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "body_resistance_junction_geometry.sp",
         "body_resistance_junction_reverse.sp",
         "body_resistance_junction_zero_bias.sp",
+        "pinned_sky130_nfet_20v0.sp",
+        "pinned_sky130_nfet_20v0_fs.sp",
+        "pinned_sky130_nfet_20v0_sf.sp",
+        "pinned_sky130_nfet_20v0_leak.sp",
+        "pinned_sky130_nfet_20v0_wafer.sp",
+        "pinned_sky130_nfet_20v0_tt_cold.sp",
+        "pinned_sky130_nfet_20v0_tt_hot.sp",
+        "pinned_sky130_nfet_20v0_nvt.sp",
+        "pinned_sky130_nfet_20v0_nvt_fs.sp",
+        "pinned_sky130_nfet_20v0_nvt_sf.sp",
+        "pinned_sky130_nfet_20v0_nvt_tt_cold.sp",
+        "pinned_sky130_nfet_20v0_nvt_tt_hot.sp",
+        "pinned_sky130_nfet_20v0_zvt.sp",
+        "pinned_sky130_nfet_20v0_zvt_fs.sp",
+        "pinned_sky130_nfet_20v0_zvt_sf.sp",
+        "pinned_sky130_nfet_20v0_zvt_leak.sp",
+        "pinned_sky130_nfet_20v0_zvt_tt_cold.sp",
+        "pinned_sky130_nfet_20v0_zvt_tt_hot.sp",
     ] {
         assert!(decks
             .iter()

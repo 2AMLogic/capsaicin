@@ -79,24 +79,36 @@ it is wired to and the resistors on the way from the port
 27 °C by its temperature coefficients `tc1` and `tc2` and with its
 multiplier `m` divided out ([`Resistance::Fixed`]); or an expression that
 reads the circuit temperature `temper` or the voltage `v(a, b)` between
-two ports of the instance ([`Resistance::Expression`]), which keeps the
-parameters the resolver bound for it and the ports it reads. Everything
-else is evaluated where the resolver evaluates every expression, with
-`temper` at 27 °C. [`SeriesResistance::ohms_at`] gives the sum at a
-temperature and at potentials given for the ports; a path that reads no
-port voltage never asks for them ([`SeriesResistance::reads_port_voltages`]
-says which do). A terminal is `None` when the wrappers connect it
-otherwise: a shared series resistor, a branch at an internal node, a
-resistor with a model or with an expression that reads a node which is no
-port of its subcircuit or sits behind a resistor, or a subcircuit in place
-of the resistor, as gf180mcu's DSS devices have. An `M` line has no
+two nodes ([`Resistance::Expression`]), which keeps the parameters the
+resolver bound for it and the nodes it reads. A parameter is the number it
+was bound to, or, when the expression it is defined by follows `temper` in
+its own text or through a parameter it reads, that expression over its own
+parameters ([`Binding::Temperature`]), so that the caller evaluates it at
+the temperature it asks for. Everything else is evaluated where the
+resolver evaluates every expression, with `temper` at 27 °C.
+[`SeriesResistance::ohms_at`] gives the sum at a temperature and at
+potentials given for the ports; a path that reads no node never asks for
+them ([`SeriesResistance::reads_port_voltages`] says which do). The
+resistor next to the MOSFET may read the voltage at the MOSFET's terminal,
+which [`SeriesResistance::ohms_at`] asks `port` for under
+[`SeriesResistance::TERMINAL`] ([`SeriesResistance::reads_terminal`] says
+which do): its potential is known once the MOSFET's biases are solved, so
+the caller iterates. Capacitors and diodes on the way are not counted. A
+terminal is `None` when the wrappers connect it otherwise: a shared series
+resistor, a branch at an internal node, a resistor with a model or with an
+expression that reads a node which is neither a port of its subcircuit nor,
+for the resistor next to the MOSFET, its terminal, or a subcircuit in
+place of the resistor, as gf180mcu's DSS devices have. An `M` line has no
 wrapper, and all four are `None`. sky130's fifteen `aF` RF cells put a
-gate, a drain and a source resistor around a standard wrapper, and
-gf180mcu's 10 V asymmetric pair a drift resistor with temperature
+gate, a drain and a source resistor around a standard wrapper;
+gf180mcu's 10 V asymmetric pair has a drift resistor with temperature
 coefficients and a resistor that reads the drain-to-source voltage and
-`temper`;
-[`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)
-and [`bsim4.md`](bsim4.md#the-pinned-gf180mcu-10-v-asymmetric-pair-ngspice-47-2026-12-19)
+`temper`; and sky130's 20 V n-channel devices a drift resistor that reads
+the ports, the temperature through its parameters and the voltage at the
+MOSFET's drain;
+[`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17),
+[`bsim4.md`](bsim4.md#the-pinned-gf180mcu-10-v-asymmetric-pair-ngspice-47-2026-12-19)
+and [`bsim4.md`](bsim4.md#the-pinned-sky130-20-v-devices-ngspice-47-2026-12-19)
 hold them to the oracle through this field.
 
 `resolve` stops at the first MOSFET the subcircuits hold. A cell that puts
@@ -351,8 +363,9 @@ a comparison.
   ngspice and to 1 here.
 - **Wrappers with more than a MOSFET.** The gf180mcu DSS devices add
   source and drain resistors and a nested resistor subcircuit; sky130's
-  20 V devices add a drift resistor and diodes. The reader resolves the
-  MOSFET and lists the rest in `wrapper`.
+  20 V devices add a drift resistor, which the reader follows
+  (`series`, above), and diodes. The reader resolves the MOSFET and lists
+  the rest in `wrapper`.
 - **Fixed geometries.** The sky130 MOS capacitors and RF devices take no
   `l` or `w`: they resolve with their own defaults to one bin of their
   family, and `mos_devices` says so by giving a wrapper that declares
