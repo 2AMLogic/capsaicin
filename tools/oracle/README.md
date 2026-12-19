@@ -33,12 +33,14 @@ itself. `--path` gives tools that need the raw binary the verified one.
 `capsaicin-bench` and `capsaicin-profile corpus` take a script for this
 wrapper when its `--version` names a release and the binary providing it, and
 refuse it when that binary's banner reports another release. Both read the
-answer in one place, `capsaicin_profile::oracle::identify`. The single-deck
+answer in one place, `capsaicin_profile::oracle::identify`, which builds on
+`capsaicin_device_oracle::identify`. The single-deck
 form of `capsaicin-profile` probes the path it is given directly and does not
 check a wrapper's release.
 
 `capsaicin-device-oracle` recognizes the wrapper in the same place,
-`capsaicin_profile::oracle::recognize`, and runs the binary itself: the
+`capsaicin_device_oracle::identify::recognize` (the profiler re-exports it),
+and runs the binary itself: the
 wrapper's `-n` would silence the `.spiceinit` its sky130 runs write beside
 the deck. Its tables record the binary's `--version` banner, where the two
 tools above read `--version-full`.

@@ -42,7 +42,6 @@ dependencies = [
 name = "capsaicin-device-oracle"
 version = "0.0.0"
 dependencies = [
- "capsaicin-profile",
  "sha2",
 ]
 
@@ -63,6 +62,7 @@ name = "capsaicin-profile"
 version = "0.0.0"
 dependencies = [
  "capsaicin-corpus",
+ "capsaicin-device-oracle",
  "libc",
  "serde",
  "serde_json",

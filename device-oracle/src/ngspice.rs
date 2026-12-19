@@ -1,13 +1,13 @@
 //! Running the oracle: locating ngspice, identifying it and reading its
 //! version, running a deck in a scratch directory and reading back what it
-//! wrote. The oracle is recognized by `capsaicin_profile::oracle`, as
+//! wrote. The oracle is recognized by `crate::identify`, as
 //! `capsaicin-bench` and `capsaicin-profile` recognize it: the repository's
 //! wrapper is asked for the binary it provides, and that binary is the oracle.
 
 use std::path::PathBuf;
 use std::process::Command;
 
-use capsaicin_profile::oracle::{banner_version, on_path, recognize, Launcher, Recognized};
+use crate::identify::{banner_version, on_path, recognize, Launcher, Recognized};
 
 use crate::deck::Deck;
 
@@ -61,14 +61,19 @@ impl Oracle {
         ))
     }
 
-    /// The oracle at `path`, with the banner it prints for `--version`. The
-    /// path is made absolute, since a run calls the oracle from another
-    /// directory. A path that is the repository's wrapper, as its `--version`
+    /// The oracle at `path`, with the banner it prints for `--version`. A bare
+    /// name is looked up on `PATH`, as a shell would. The path is made
+    /// absolute, since a run calls the oracle from another directory. A path that is the repository's wrapper, as its `--version`
     /// says, is not the oracle: the binary it names is, and its banner must
     /// report the wrapper's release. The binary is what a run then calls,
     /// because the wrapper would add `-n` and silence the `.spiceinit` a run
     /// writes beside its deck. Any other script is the oracle it is.
     pub fn with_version(path: PathBuf) -> Result<Self, String> {
+        let path = if path.components().count() == 1 {
+            on_path(&path).unwrap_or(path)
+        } else {
+            path
+        };
         let path = absolute(path)?;
         let (path, wrapper) =
             match recognize(&path, Launcher::AsOracle).map_err(|error| error.to_string())? {

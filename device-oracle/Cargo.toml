@@ -11,5 +11,4 @@ keywords = ["spice", "circuit", "simulation", "eda", "analog"]
 categories = ["science", "simulation"]
 
 [dependencies]
-capsaicin-profile = { path = "../capsaicin-profile" }
 sha2 = "0.10"
