@@ -25,6 +25,7 @@ What exists:
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
 | `capsaicin-netlist/` | The netlist parser for the linear subset: lexer, parameter expressions and the parser, with errors that name file, line and column ([`netlist-subset.md`](netlist-subset.md)) |
+| `capsaicin-verilog-a/` | The first stage of the Verilog-A compiler: the source-aware lexer and the macro preprocessor, which turn Verilog-A text into tokens that keep their file, line and column through includes and expansions, with the configuration and the diagnostics ([`verilog-a.md`](verilog-a.md#the-token-stream)) |
 | `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went; `corpus` runs every deck of the manifest under the pinned oracle into `docs/profile/corpus/`, and `summarize` derives the tables of the profile from those files again ([`profile.md`](profile.md)) |
 | `capsaicin-modelcard/` | The PDK library reader (#18): `.model` cards and binned families, the `.lib` sections that hold a corner, and the wrappers around each device, resolved to one instance's bin and parameter set ([`modelcard.md`](modelcard.md)) |
 | `device-oracle/` | Single-device oracle harness: reference tables of currents, conductances and capacitances from the pinned ngspice, and the comparison metric a model must meet ([`models.md`](models.md)) |
@@ -38,7 +39,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 | Crate or directory | Holds | Issues |
 |---|---|---|
 | `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
-| undecided | Compiled Verilog-A models, by the route the study selects | #24, #27 |
+| `capsaicin-verilog-a/` | The rest of the Verilog-A compiler on the compact-model subset, from the token stream to batched Rust: the parser, name resolution, differentiation and code generation ([`verilog-a.md`](verilog-a.md)). The lexer and preprocessor have landed (#276) | #24, #27, #249, #277 |
 
 ## Data-flow: one run
 

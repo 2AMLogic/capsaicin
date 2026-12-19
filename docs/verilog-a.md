@@ -280,6 +280,211 @@ has no measured bound from another platform.
 4. The compiler on the smoke-test models, differential-tested against the
    built-in oracle, then PSP.
 
+## The token stream
+
+**Status, 2026-12-19 (#276): the first stage of the compiler exists, as the
+crate `capsaicin-verilog-a`.** It turns Verilog-A text into a stream of
+tokens and parses nothing: that is the next stage (#277). It is written from
+the Verilog-AMS language reference manual, version 2.4.0, the edition whose
+`disciplines.vams` the PDKs copy ([`sources.md`](sources.md)). The LRM
+refers the semantics of `` `define `` and `` `undef `` to IEEE Std 1364-2005,
+which was not opened, so every rule below that it does not state is this
+crate's own, and is marked as such.
+
+### Tokens
+
+Every token carries a span, a half-open byte range in one file, which
+resolves to a 1-based line and column. A token that macro expansion copies
+out of a definition keeps the span of the text it was written at, so it
+points into the definition, and also carries the chain of invocations that
+brought it to the stream: innermost first, each with the name of the macro
+and the span of the `` `name `` that called it. An argument's tokens are
+different: they are the caller's own text, so they keep the position they
+were called at and record no invocation.
+
+The token kinds, with the clause of the LRM each follows:
+
+| Kind | Holds | From |
+|---|---|---|
+| `Ident` | a simple identifier, case preserved | 2.8 |
+| `EscapedIdent` | an escaped identifier, without its backslash | 2.8.1 |
+| `SystemIdent` | a system task or function name, with its `$` | 2.8.3 |
+| `Keyword` | a reserved word of Annex B, 212 in this edition | 2.8.2, Annex B |
+| `Integer` | a decimal integer such as `659` or `27_195_000` | 2.6.1 |
+| `Real` | a real number such as `1.2`, `39e8`, `24.7K` or `1.3u` | 2.6.2 |
+| `Based` | the base and digits of a based constant such as `'h 837FF`; a size before it is its own `Integer` | 2.6.1 |
+| `String` | a string literal without its quotes, its escapes resolved | 2.7 |
+| `Punct` | an operator or a punctuation character, longest match first, including `(*` and `*)` | 2.9, 4.2, A.8.6 |
+| `Macro` | `` `name ``, before the preprocessor reads it | 2.8.4 |
+
+The rules a reader of models meets:
+
+- A real number takes a scale factor from Table 2-1 of the LRM, so `1n` is
+  one token, and it needs a digit on each side of its decimal point:
+  `.12` and `9.` are diagnostics, as the LRM makes them invalid.
+- White space before the value of a based constant is allowed (`'h 837FF`),
+  as clause 2.6.1 allows its parts to be separate tokens.
+- A comment does not nest; a string sits on one line; an escape sequence
+  the LRM does not list stands for the escaped character itself.
+- The contribution operator `<+` is one token, and `a*(b)` is a
+  multiplication: `(*` opens an attribute only when the two are adjacent.
+
+### Directives
+
+The compiler directives are those of clause 10.1 of the LRM, with one
+addition the models need. A directive takes effect where it is read and
+stays in effect across files.
+
+| Directive | What the preprocessor does |
+|---|---|
+| `` `include "file" `` | Reads the file where the tokens of the directive are, then continues after the directive. A relative name is looked up in the directory of the file that names it, then in each configured include path, in order; the first that holds the file wins. No default extension is added (crate's rule) |
+| `` `define `` | Defines or redefines a macro. Its text runs to the end of the logical line; a backslash before a newline continues the line, and the text of each continued line keeps its own position. A parameter list must touch the name: after a space the macro is object-like and the parentheses are part of its text (crate's rule, the convention of Verilog tools) |
+| `` `undef `` | Forgets a macro. A predefined macro, the LRM's or the configuration's, is not forgotten (LRM clause 10.4) |
+| `` `ifdef ``, `` `ifndef `` | Opens a conditional on whether a macro is defined. The branches are read token by token, so a conditional may open and close on one line, and one opened in macro text is closed in the file (crate's rule) |
+| `` `elsif `` | The LRM lists it among the supported directives (clause 10.1), so it is implemented: it takes its branch when no earlier branch was taken and its macro is defined |
+| `` `else ``, `` `endif `` | Close a conditional. Each conditional must close in the file that opened it (crate's rule); the note of that diagnostic names the include that read the file |
+
+Text that a conditional skips is not read: it may use undefined macros and
+name missing include files. A `` `define `` in skipped text is skipped whole,
+so an `` `endif `` written in its text does not close the branch. A macro may
+be defined in one file and used in any file read after it.
+
+The directives of the LRM that the preprocessor does not implement, and what
+it does with each:
+
+| Directive | Policy | Reason |
+|---|---|---|
+| `` `timescale `` | ignored | it scales digital delays, which Verilog-A has no part of |
+| `` `default_nettype ``, `` `celldefine ``, `` `endcelldefine ``, `` `unconnected_drive ``, `` `nounconnected_drive `` | ignored | they describe digital nets and library cells |
+| `` `default_discipline `` | ignored | it applies to discrete signals only (LRM clause 10.2) |
+| `` `resetall `` | ignored | every directive it would reset is itself ignored, and it does not forget macros |
+| `` `pragma `` | ignored | implementation-specific by definition |
+| `` `line `` | rejected | it would move the file and line a token reports; this preprocessor reports the physical position of every token |
+| `` `begin_keywords ``, `` `end_keywords `` | rejected | the reserved words are those of Annex B, and do not change |
+| `` `default_transition `` | rejected | it sets a default of the transition filter, which is outside the subset; a model that needs it says so here, rather than getting another default silently |
+
+Names other tools define as directives and clause 10.1 does not list
+(`` `undefineall ``, `` `__FILE__ ``, `` `__LINE__ ``, the `` `delay_mode_* ``
+family and the two `` `default_* `` delay directives) are rejected by name
+rather than read as the use of an undefined macro. Any other `` `name `` is a
+macro usage. An ignored directive leaves no token; a rejected one is the
+`unsupported_directive` diagnostic and the rest of its line is dropped.
+
+### Macros
+
+- An object-like macro expands to its text. A macro named in that text is
+  expanded in turn, so one macro can stand for another, as far as the
+  nesting limit.
+- A function-like macro must be called with an argument list. Its arguments
+  are read first, with the macros in them expanded, and are then substituted
+  for the parameters; a comma separates arguments only outside parentheses,
+  brackets and braces (crate's rule). An argument may be empty and may span
+  lines. A count that differs from the definition is the
+  `wrong_argument_count` diagnostic.
+- A macro used while its own text is being read, directly or through other
+  macros, is the `recursive_macro` diagnostic, at the recursive use, with a
+  note for each invocation on the way there.
+- `` `" `` (a string in macro text) and ``` `` ``` (token pasting) are
+  rejected: none of the seven models uses them.
+- A `` `define `` met in macro text is a diagnostic: a macro cannot be
+  expanded into a definition. `` `undef `` and `` `include `` may appear
+  there.
+- The LRM reserves macro names that begin with `__VAMS_` (clause 10.4): a
+  `` `define `` of one is a diagnostic.
+
+### Configuration
+
+`Config` is public and `Config::default()` sets no include path and two
+predefined macros:
+
+- `` `__VAMS_ENABLE__ ``, which clause 10.5 of the LRM asks every Verilog-AMS
+  implementation to define. It is always defined, whatever the
+  configuration says.
+- `` `__CAPSAICIN__ ``, this simulator's selector, the macro clause 10.5
+  asks each simulator to document. It is documented here: a model selects
+  text for capsaicin with `` `ifdef __CAPSAICIN__ ``.
+
+`` `__VAMS_COMPACT_MODELING__ ``, which clause 10.5 defines only when a
+simulator supports every compact-modelling extension, is not defined:
+capsaicin does not support them all.
+
+`include_paths` are searched after the directory of the including file.
+`defines` adds macros, as a `-D` option does, each with a name and a text
+that may be empty; every configured macro is predefined, so `` `undef ``
+has no effect on it. `limits` holds the sizes and depths a run may reach:
+
+| Limit | Default | Diagnostic when exceeded |
+|---|---|---|
+| `max_include_depth` | 64 | files on one `include chain, the top-level file not counted |
+| `max_file_bytes` | 16 MiB | bytes in one file |
+| `max_total_bytes` | 64 MiB | bytes in every file of one run |
+| `max_expansions` | 1,000,000 | macro expansions of one run |
+| `max_expansion_depth` | 200 | macro calls nested in one another's argument lists |
+| `max_expanded_tokens` | 4,000,000 | tokens that macro expansion puts into the stream |
+
+Files are read through the `FileProvider` trait. `FsProvider` reads the file
+system; `MemProvider` serves an in-memory tree, so a test needs no disk.
+A run returns the token stream, or every diagnostic it collected, up to 100,
+after which it stops.
+
+### Diagnostics
+
+Each diagnostic prints `file:line:column: error[kind]: message`, then one
+indented note per macro invocation that led to its position, innermost
+first, and a note naming the include for a file that was read through one.
+A run reports every diagnostic it can recover from, in the order it met
+them.
+
+| Kind | When | Message |
+|---|---|---|
+| `recursive_macro` | a macro is used while it is being expanded | `` recursive expansion of macro `LOOP: it is already being expanded `` |
+| `missing_include` | no searched directory holds the file | `cannot find include file "nowhere.h" (searched: ., b)` |
+| `include_cycle` | an include chain returns to a file it is reading | `` `include "a.va" is cyclic: a.va includes b.va includes a.va `` |
+| `include_too_deep`, `expansion_too_deep`, `expansion_too_large`, `file_too_large` | a limit of the table above | names the limit |
+| `unterminated_ifdef` | a file ends with a conditional open | `` `ifdef has no matching `endif before the end of the file `` |
+| `stray_else`, `stray_elsif`, `stray_endif` | no conditional is open, a second `` `else ``, an `` `elsif `` after an `` `else `` | `` `else without a matching `ifdef or `ifndef `` |
+| `wrong_argument_count` | a function-like macro is called with another number of arguments, or with no list | `` macro `PAIR takes 2 arguments, 1 given `` |
+| `unclosed_argument_list` | an argument list never closes | `` macro `PAIR has no closing parenthesis for its argument list `` |
+| `unsupported_directive` | a directive of the policy table that is rejected | `` `line is not supported: this preprocessor reports the physical file and line of every token `` |
+| `undefined_macro` | a macro is used that is not defined | `` macro `NOPE is not defined `` |
+| `malformed_directive` | a directive's operand is missing or of another kind | `` `ifdef needs a macro name, found ')' `` |
+| `malformed_macro_definition` | a parameter list is not well formed, or a configured macro has a name that is not an identifier | `` the parameters of macro `M must be separated by commas, found the identifier 'b' `` |
+| `directive_in_macro_text` | a `` `define `` in macro text | `` a `define cannot appear in macro text: expanded from `M` `` |
+| `reserved_macro_name` | a `` `define `` of a name beginning with `__VAMS_` | `macro names beginning with __VAMS_ are reserved by the LRM (clause 10.4)` |
+| `unsupported_macro_construct` | `` `" `` or ``` `` ``` in macro text | `` `" (a string in macro text) is not supported `` |
+| `unexpected_char`, `invalid_identifier`, `malformed_number`, `invalid_escape`, `unterminated_string`, `unterminated_comment` | a lexical error | says what was needed |
+| `io`, `invalid_utf8` | a file cannot be read, or is not UTF-8 | names the file and the error |
+
+### Tests
+
+`cargo test -p capsaicin-verilog-a` runs the unit tests of the lexer and
+three integration suites. No suite reads a file outside `tests/fixtures/`,
+and every file there was written for this repository: none is copied from a
+model or a PDK.
+
+- `tests/fixtures.rs` reads the fixtures on disk. `nested_macros.va` has an
+  object-like macro that expands to another macro; `function_macros.va` a
+  function-like macro with three arguments,
+  nested calls and an argument with commas inside parentheses;
+  `continuation.va` a definition continued over four lines;
+  `undef_redefine.va` an `` `undef `` followed by a redefinition;
+  `conditionals.va` nested `` `ifdef `` in taken and untaken branches, read
+  with three predefined selections. Each asserts the positions of the tokens
+  a fixture produces, against positions found in the fixture's own text.
+- `tests/fixtures/pdk/` is the smoke test of an include tree shaped like a
+  PDK model directory: a top model that includes a `discipline.h` guarded by
+  an `` `ifdef `` with its text in the `` `else `` branch, as the standard
+  definition file is; a `constants.vams`; a `macros/` directory with a
+  definition continued over lines, reached both through `..` from a sibling
+  and through the include path from a cousin; and `nested/level1.va` to
+  `level3.va`, three levels deep. The suite checks that the guard keeps the
+  three readings of `discipline.h` to one declaration, that a token of a
+  macro body points into that body under the right chain of invocations, and
+  that a predefined selector picks a branch.
+- `tests/preprocess.rs` and `tests/diagnostics.rs` use an in-memory tree:
+  the first what the preprocessor accepts, the second the text of every
+  diagnostic.
+
 ## What would change this
 
 - #25 finds that the models need language well beyond algebra and `ddt`
@@ -310,12 +515,13 @@ its own record.
 - ngspice-47.1 as installed on the worker, probed with the decks
   described above on 2026-12-15; run as a program only.
 - The Accellera Verilog-AMS language reference manual, for Route B's
-  front end. Not read for this study; it is the source of the subset once
-  phase 2 starts.
+  front end. Not read for this study. Read on 2026-12-19, in its version
+  2.4.0, for the token stream of #276 ("The token stream" above):
+  [`sources.md`](sources.md) has the row.
 - For the 2026-12-18 update: the OpenVAF-Reloaded binary release, run as a
   program; the PSP and BSIM-CMG Verilog-A at the revisions the oracle
   compiles, their headers read; and the pdks lock at the pinned commit. All
   registered in [`sources.md`](sources.md).
 
 No copyleft simulator or compiler source was opened for this study, nor
-for the update.
+for the update. Nor for the token stream.
