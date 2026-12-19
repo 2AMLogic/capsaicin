@@ -96,9 +96,10 @@ which do): its potential is known once the MOSFET's biases are solved, so
 the caller iterates. Capacitors carry no DC current. A diode at an internal
 node breaks the independent path. A caller that has measured negligible
 current through a particular diode can pass its defining subcircuit and
-element name to `Library::resolve_each_with_open_diodes`. A
-terminal is `None` when the wrappers connect it otherwise: a shared series
-resistor, a branch at an internal node, a resistor with a model or with an
+element name to `Library::resolve_each_with_open_diodes`. If different
+scopes define subcircuits with that name, the resolver returns an error
+before following any terminal path. A terminal is `None` when the wrappers
+connect it otherwise: a shared series resistor, a branch at an internal node, a resistor with a model or with an
 expression that reads a node which is neither a port of its subcircuit nor,
 for the resistor next to the MOSFET, its terminal, or a subcircuit in
 place of the resistor, as gf180mcu's DSS devices have. An `M` line has no

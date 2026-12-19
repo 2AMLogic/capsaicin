@@ -429,14 +429,35 @@ impl Library {
 
     /// Resolves every MOSFET treating the specified diodes as open circuits
     /// when following its terminal paths. Each pair names a defining
-    /// subcircuit and a diode element within it. Use this only when the
-    /// current in each named branch is negligible at the operating point.
+    /// subcircuit and a diode element within it. The subcircuit name must
+    /// be unambiguous across the loaded library. An unmatched name opens
+    /// no branch. Use this only when the current in each named branch is
+    /// negligible at the operating point.
     pub fn resolve_each_with_open_diodes(
         &self,
         instance: &Instance,
         open_diodes: &[(&str, &str)],
     ) -> Result<Vec<ResolvedInstance>, Error> {
-        resolve::resolve_each(self, instance, open_diodes)
+        let mut resolved = Vec::with_capacity(open_diodes.len());
+        for &(subckt, diode) in open_diodes {
+            let name = subckt.to_ascii_lowercase();
+            let mut definitions = self
+                .scopes
+                .iter()
+                .filter_map(|scope| scope.subckts.get(name.as_str()));
+            let Some(&id) = definitions.next() else {
+                continue;
+            };
+            if let Some(&other) = definitions.next() {
+                return Err(Error::new(format!(
+                    "ambiguous subcircuit `{subckt}` for open diode `{diode}` (also defined at {})",
+                    self.scope(id).location
+                ))
+                .at(self.scope(other).location.clone()));
+            }
+            resolved.push((id, diode));
+        }
+        resolve::resolve_each(self, instance, &resolved)
     }
 
     pub(crate) fn root(&self) -> &ScopeData {

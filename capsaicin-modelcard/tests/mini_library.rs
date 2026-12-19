@@ -664,6 +664,21 @@ fn a_diode_shunting_the_internal_drain_breaks_the_series_path() {
     }
 }
 
+#[test]
+fn open_diode_requires_an_unambiguous_subcircuit_definition() {
+    let lib = Library::load(fixture("devices/scoped_diodes.lib")).unwrap();
+    let pair = Instance::subckt("pair");
+    let fets = lib.resolve_each(&pair).unwrap();
+    assert_eq!(fets.len(), 2);
+    assert!(fets.iter().all(|fet| fet.series[0].is_none()));
+
+    let err = lib
+        .resolve_each_with_open_diodes(&pair, &[("Branch", "Dload")])
+        .expect_err("the two parents define different subcircuits named branch");
+    assert!(err.message().contains("ambiguous"), "{err}");
+    assert!(err.message().contains("Branch"), "{err}");
+}
+
 /// The resistor next to the MOSFET may read the voltage at the MOSFET's
 /// terminal, as the drift resistor of sky130's 20 V devices does, and the
 /// caller can declare the internal drain diode open. The reader

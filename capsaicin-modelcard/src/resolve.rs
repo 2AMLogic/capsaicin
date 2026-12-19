@@ -481,7 +481,7 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
 pub(crate) fn resolve_each(
     lib: &Library,
     instance: &Instance,
-    open_diodes: &[(&str, &str)],
+    open_diodes: &[(ScopeId, &str)],
 ) -> Result<Vec<ResolvedInstance>, Error> {
     resolve_instances(lib, instance, false, open_diodes)
 }
@@ -490,7 +490,7 @@ fn resolve_instances(
     lib: &Library,
     instance: &Instance,
     first_only: bool,
-    open_diodes: &[(&str, &str)],
+    open_diodes: &[(ScopeId, &str)],
 ) -> Result<Vec<ResolvedInstance>, Error> {
     let name = instance.name.to_ascii_lowercase();
     let passed: Vec<Passed> = instance
@@ -602,7 +602,7 @@ struct WalkedMosfet {
 struct Walk<'a> {
     lib: &'a Library,
     first_only: bool,
-    open_diodes: &'a [(&'a str, &'a str)],
+    open_diodes: &'a [(ScopeId, &'a str)],
     path: Vec<Box<str>>,
     calls: Vec<Box<str>>,
     wrapper: Vec<Box<str>>,
@@ -934,9 +934,8 @@ impl<'a> Walk<'a> {
                     return None;
                 }
                 if element.kind() == 'd'
-                    && self.open_diodes.iter().any(|(subckt, diode)| {
-                        scope.name.eq_ignore_ascii_case(subckt)
-                            && element.name.eq_ignore_ascii_case(diode)
+                    && self.open_diodes.iter().any(|&(owner, diode)| {
+                        owner == id && element.name.eq_ignore_ascii_case(diode)
                     })
                 {
                     return None;
