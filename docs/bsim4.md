@@ -2442,7 +2442,27 @@ the 108 of `pfet_01v8`, 70 of the 88 of `nfet_01v8_lvt`, the 48 of
 `nfet_g5v0d10v5`, 76 of the 88 of `pfet_g5v0d10v5` and the 16 of each
 gf180mcu card. The comparison holds the decks to that rule: a `_bins_fingers`
 deck holds exactly the bins the core evaluates on two fingers at all seven
-corners and temperatures. The decks of the six devices held before pass
+corners and temperatures, and every bin it leaves out is refused by
+`Dc::vth` and by `Dc::evaluate` alike, at one or more of the seven, by one
+of the parameters above (`fingers_decks_hold_every_bin_the_core_evaluates`
+and `fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter`
+in `capsaicin/tests/bsim4_oracle.rs`; the latter prints the table below
+with `CAPSAICIN_BSIM4_REPORT` set). The 140 bins the seven sky130 devices
+leave out are refused by `vsat` at 57, by `pclm` at 38, by `u0` at 25, by
+`dsub` at 23, by `drout` at 7, by a stress factor at 4 and by `a2` at 3; a
+bin counts under every parameter that refuses it at some corner or
+temperature, and 123 of them by one parameter alone:
+
+| Device | Left out | `pclm` | `dsub` | `drout` | `u0` | `vsat` | `a2` | A stress factor |
+|---|---|---|---|---|---|---|---|---|
+| `nfet_01v8` | 20 | 7 | 3 | 3 | 4 | 8 | 0 | 0 |
+| `nfet_01v8_lvt` | 18 | 5 | 6 | 1 | 3 | 3 | 0 | 0 |
+| `nfet_g5v0d10v5` | 11 | 10 | 0 | 0 | 0 | 1 | 0 | 0 |
+| `pfet_01v8` | 29 | 7 | 2 | 0 | 5 | 15 | 0 | 3 |
+| `pfet_01v8_hvt` | 50 | 8 | 10 | 2 | 13 | 22 | 3 | 1 |
+| `pfet_g5v0d10v5` | 12 | 1 | 2 | 1 | 0 | 8 | 0 | 0 |
+
+The decks of the six devices held before pass
 22,886 observables above the floors within `2.04e-5`, an `isub` of
 `nfet_03v3` at `ff` whose oracle value is `5.84e-12 A`, just above the
 floor, and the sky130 ones within `6.8e-8`; the 21 decks added with the
@@ -2462,19 +2482,26 @@ where the threshold crosses zero from +0.910325 V to −0.207498 V.
 The three decks added with the `drout` check waited on it. With the bins
 the core then refused left out, the oracle stopped their operating points
 on a parameter the core did not check where the card gives `dsub`: at
-`tt` and 27 °C, `Fatal: Drout = -0.32696 is negative.` on `nfet_01v8`,
-`-1.59147` on `nfet_01v8_lvt` and `-0.672343` on `pfet_g5v0d10v5`. Every
+`tt` and 27 °C, `Fatal: Drout = -0.32696 is negative.` on the
+`w = 1.4549 µm`, `l = 0.2121 µm` bin of `nfet_01v8`, `-1.59147` on the
+`w = 0.7332 µm`, `l = 0.1643 µm` bin of `nfet_01v8_lvt` and `-0.672343`
+on the `w = 0.866 µm`, `l = 0.8944 µm` bin of `pfet_g5v0d10v5`. Every
 sky130 card writes `dsub`, and the core checked `drout` only where the
 card omits it. With the check ("A negative `drout`", above) the core
-refuses the same bins: 3 of the 20 that `nfet_01v8` leaves out, one at
-every corner and temperature (`w = 1.4549 µm`, `l = 0.2121 µm`) and two
-more at `fs` alone (`w = 0.4673 µm` at `l = 0.7071 µm` and `1.4142 µm`,
-where the oracle prints `Drout = -0.148051` and `-0.0751536` and solves
-both at `tt`); 1 of the 18 of `nfet_01v8_lvt`; and 2 of the 12 of
-`pfet_g5v0d10v5`. The other left-out bins stop the oracle by the parameter
-the core names: at `ss`, `Fatal: Dsub = -0.025468 is negative.` on the
-`w = 3.873 µm`, `l = 0.7071 µm` bin of `nfet_01v8` and `Fatal: Vsat at
-current temperature = -20189.4 is not positive.` on the `w = 0.866 µm`,
+refuses those three bins by `drout` at every corner and temperature. Two
+more bins of `nfet_01v8`, `w = 0.4673 µm` at `l = 0.7071 µm` and at
+`1.4142 µm`, it refuses by `drout` at `ss` and `fs` alone, where the
+oracle prints `Drout = -0.064889` and `-0.0109598` at `ss` and
+`-0.148051` and `-0.0751536` at `fs`, and solves at `tt`. A second bin
+of `pfet_g5v0d10v5`, `w = 0.866 µm` at `l = 1.4142 µm`, has a negative
+`drout` as well: the oracle stops on it with `Fatal: Pclm = -0.273623 is
+not positive.` and `Fatal: Drout = -0.657807 is negative.`, and the core
+names `pclm`, the first of its checks to fail. The other left-out bins
+stop the oracle by the parameter the core names, and the core refuses
+each bin below by that parameter at that corner and temperature: at `ss`,
+`Fatal: Dsub = -0.025468 is negative.` on the `w = 3.873 µm`,
+`l = 0.7071 µm` bin of `nfet_01v8` and `Fatal: Vsat at current
+temperature = -20189.4 is not positive.` on the `w = 0.866 µm`,
 `l = 0.5477 µm` bin of `pfet_g5v0d10v5`; at `fs`, `Fatal: u0 at current
 temperature = -0.0248656 is not positive.` on the `w = 0.6248 µm`,
 `l = 0.1643 µm` bin of `nfet_01v8`.
