@@ -21,19 +21,40 @@ use crate::expr::{self, Expr, ExprKind};
 use crate::lexer::{self, Token, TokenKind};
 use crate::source::{FileId, SourceFile, SourceMap, Span};
 
+/// What a [`FileResolver`] finds at the path of an include candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// Nothing that can be read or entered.
+    Missing,
+    /// A file.
+    File,
+    /// A directory. It ends the search for a relative include and
+    /// provides no cards.
+    Directory,
+}
+
 /// Reads a file for the parser. [`FsResolver`] reads the real file system;
 /// [`MemResolver`] serves an in-memory tree for tests.
 pub trait FileResolver {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
 
-    /// Whether a file is there at `path`. It decides which directory a
-    /// relative include is read from, before anything is read: the first
-    /// directory where the file is there wins, and a failure to read it is
-    /// then reported for that path. A resolver that can tell a missing
-    /// file from an unreadable one says so here; by default a file is
-    /// there when `read` succeeds.
-    fn exists(&self, path: &Path) -> bool {
-        self.read(path).is_ok()
+    /// What is at `path`. It decides which directory a relative include is
+    /// read from, before anything is read: the search stops at the first
+    /// candidate that is a file or a directory. A resolver that can tell a
+    /// missing candidate from an unreadable one says so here. By default a
+    /// file is there when `read` succeeds, and there are no directories.
+    fn kind(&self, path: &Path) -> PathKind {
+        if self.read(path).is_ok() {
+            PathKind::File
+        } else {
+            PathKind::Missing
+        }
+    }
+
+    /// Checks that a candidate classified as a directory can be opened
+    /// for reading. The parser does not need its entries.
+    fn open_directory(&self, path: &Path) -> io::Result<()> {
+        self.read(path).map(drop)
     }
 
     /// Converts an include candidate to the path used by this resolver.
@@ -56,8 +77,16 @@ impl FileResolver for FsResolver {
         std::fs::read(path)
     }
 
-    fn exists(&self, path: &Path) -> bool {
-        path.is_file()
+    fn kind(&self, path: &Path) -> PathKind {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => PathKind::Directory,
+            Ok(metadata) if metadata.is_file() => PathKind::File,
+            _ => PathKind::Missing,
+        }
+    }
+
+    fn open_directory(&self, path: &Path) -> io::Result<()> {
+        std::fs::read_dir(path).map(drop)
     }
 
     fn include_path(&self, path: PathBuf) -> PathBuf {
@@ -153,16 +182,16 @@ fn directory_of(file: &Path) -> &Path {
 ///
 /// The working directory is tried first and then the directories of the
 /// files the caller has entered, in the order they were entered. The
-/// caller reads the first existing candidate and reports any read error
-/// for that path. Where no candidate exists, [`beside`](Self::beside)
-/// names the copy to report.
+/// search ends at the first candidate that is a file or a directory: the
+/// caller handles that candidate and reports any read error for its path.
+/// Where no candidate exists, [`beside`](Self::beside) names the copy to
+/// report.
 ///
 /// The deck parser enters its deck first. The modelcard loader enters
 /// its first library entry point first.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct IncludeSearch {
-    /// The directory of every file read so far, in the order each was
-    /// first read.
+    /// Directories in the order they joined the search.
     dirs: Vec<PathBuf>,
 }
 
@@ -174,7 +203,10 @@ impl IncludeSearch {
     /// Notes that `file` has been read. The first file read from a
     /// directory puts it there, and it stays for the rest of the deck.
     pub fn enter(&mut self, file: &Path) {
-        let dir = directory_of(file);
+        self.enter_directory(directory_of(file));
+    }
+
+    fn enter_directory(&mut self, dir: &Path) {
         if dir == Path::new("") || dir == Path::new(".") {
             return;
         }
@@ -208,6 +240,14 @@ const RESISTOR_PARAMS: &[&str] = &[
     "ac", "m", "temp", "dtemp", "tc", "tc1", "tc2", "l", "w", "noisy", "scale",
 ];
 const REACTIVE_PARAMS: &[&str] = &["ic", "m", "temp", "dtemp", "l", "w"];
+
+/// What the target of an include card resolved to.
+enum Located {
+    /// A file, read by the card.
+    File(PathBuf),
+    /// A directory that ended the search.
+    Directory(PathBuf),
+}
 
 /// Parses decks.
 pub struct Parser {
@@ -476,7 +516,8 @@ impl Parser {
     }
 
     /// Reads the file an `.include` card names, or the section of it a
-    /// `.lib file section` card names.
+    /// `.lib file section` card names. A card that names a directory
+    /// reads nothing from it ([`include_directory`](Self::include_directory)).
     fn include(&mut self, args: &[String], span: Span) -> Result<()> {
         let (target, section) = match args {
             [file] => (file, None),
@@ -499,7 +540,16 @@ impl Parser {
                 ),
             ));
         }
-        let (path, bytes) = self.locate(target, span)?;
+        let path = match self.locate(target, span) {
+            Located::File(path) => path,
+            Located::Directory(path) => {
+                return self.include_directory(&path, target, section, span)
+            }
+        };
+        let bytes = self
+            .resolver
+            .read(&path)
+            .map_err(|e| self.read_error(&path, &e, span))?;
         let identity = self.resolver.file_identity(&path);
         if self.include_stack.iter().any(|(_, id)| id == &identity) {
             let mut chain: Vec<String> = self
@@ -531,25 +581,64 @@ impl Parser {
         result
     }
 
-    /// Reads the file a relative include target names, wherever
-    /// [`IncludeSearch`] says to look.
-    fn locate(&self, target: &str, span: Span) -> Result<(PathBuf, Vec<u8>)> {
+    /// Checks the directory can be opened. As measured in ngspice 47, an
+    /// `.include` adds a search directory and a `.lib file section` card
+    /// reports the section as missing.
+    fn include_directory(
+        &mut self,
+        path: &Path,
+        target: &str,
+        section: Option<&str>,
+        span: Span,
+    ) -> Result<()> {
+        self.resolver.open_directory(path).map_err(|e| {
+            self.err(
+                ErrorKind::Io,
+                span,
+                format!("cannot open directory '{}': {e}", path.display()),
+            )
+        })?;
+        match section {
+            None => {
+                // Path::parent ignores both a trailing separator and a final dot.
+                let dir = match target.rsplit(std::path::is_separator).next() {
+                    Some("" | ".") => path,
+                    _ => directory_of(path),
+                };
+                self.search.enter_directory(dir);
+                Ok(())
+            }
+            Some(section) => Err(self.err(
+                ErrorKind::LibSectionNotFound,
+                span,
+                format!(
+                    "library section '{section}' not found: '{}' is a directory",
+                    path.display()
+                ),
+            )),
+        }
+    }
+
+    /// Where the target of an include card is: the first of the candidates
+    /// [`IncludeSearch`] names that is a file or a directory, or, where
+    /// none is, the copy beside the file that carries the card.
+    fn locate(&self, target: &str, span: Span) -> Located {
         let carrying = Path::new(&self.deck.sources.file(span.file).path);
-        let path = self
-            .search
+        self.search
             .candidates(target)
             .into_iter()
             .map(|candidate| self.resolver.include_path(candidate))
-            .find(|candidate| self.resolver.exists(candidate))
+            .find_map(|candidate| match self.resolver.kind(&candidate) {
+                PathKind::File => Some(Located::File(candidate)),
+                PathKind::Directory => Some(Located::Directory(candidate)),
+                PathKind::Missing => None,
+            })
             .unwrap_or_else(|| {
-                self.resolver
-                    .include_path(IncludeSearch::beside(carrying, target))
-            });
-        let bytes = self
-            .resolver
-            .read(&path)
-            .map_err(|e| self.read_error(&path, &e, span))?;
-        Ok((path, bytes))
+                Located::File(
+                    self.resolver
+                        .include_path(IncludeSearch::beside(carrying, target)),
+                )
+            })
     }
 
     fn parse_statement(&mut self, cur: &mut Cursor) -> Result<()> {
