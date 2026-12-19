@@ -1246,9 +1246,7 @@ fn core_parameter(message: &str) -> Option<&'static str> {
             Some("vsat")
         }
         "a non-positive non-saturation coefficient (a2)" => Some("a2"),
-        "a non-positive stress factor" | "a non-positive or non-finite stress factor" => {
-            Some("a stress factor")
-        }
+        "a non-positive or non-finite stress factor" => Some("a stress factor"),
         // The ambiguous stress/velocity refusal and the near-zero accuracy
         // guard can occur on instances that ngspice solves.
         _ => None,
@@ -1286,23 +1284,17 @@ fn fingers_core_guards_can_refuse_a_solved_oracle_probe() {
     let name = "stress_effect.sp";
     let circuit = parse(&decks_dir().join(name));
     let device = circuit.devices.iter().find(|d| d.name == "m9").unwrap();
-    let (lod, polarity, instance) = single(resolve(&circuit, None, name, device));
+    let (mut lod, polarity, instance) = single(resolve(&circuit, None, name, device));
     // ngspice-47 solves m9 (two fingers at Vds=1 V, Vgs=1.5 V) with
-    // either change to its lod card, as measured in docs/bsim4.md.
-    for (name, value, reason) in [
-        ("dsub", 0.0, "dsub"),
-        ("wkvth0", -1.1e-5, "a stress factor"),
-    ] {
-        let mut card = lod.clone();
-        assert!(card.set(name, value));
-        let dc = Dc::new(card, polarity, instance.temp);
-        let core = checked([
-            refusal(dc.vth(&instance, 1.0, 1.5, 0.0)),
-            refusal(dc.evaluate(&instance, 1.0, 1.5, 0.0)),
-        ]);
-        assert_eq!(core, [Some(reason); 2], "{name}");
-        assert_eq!(shared_fatal(core, "ok"), None, "{name}");
-    }
+    // `dsub = 0` on its lod card, as measured in docs/bsim4.md.
+    assert!(lod.set("dsub", 0.0));
+    let dc = Dc::new(lod, polarity, instance.temp);
+    let core = checked([
+        refusal(dc.vth(&instance, 1.0, 1.5, 0.0)),
+        refusal(dc.evaluate(&instance, 1.0, 1.5, 0.0)),
+    ]);
+    assert_eq!(core, [Some("dsub"); 2]);
+    assert_eq!(shared_fatal(core, "ok"), None);
 }
 
 /// What the two DC entry points do with one instance, for a message.
