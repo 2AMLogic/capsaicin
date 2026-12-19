@@ -20,7 +20,7 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the first increment of the BSIM4 DC core, held to the oracle on its threshold voltage (`src/bsim4/`, [`bsim4.md`](bsim4.md#the-dc-core-feature-set-and-status)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the sparse LU behind the solver trait (`src/solver/`, [`solver.md`](solver.md)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the first increment of the BSIM4 DC core, held to the oracle on its threshold voltage (`src/bsim4/`, [`bsim4.md`](bsim4.md#the-dc-core-feature-set-and-status)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md). |
 | `capsaicin-bench/` | The reference side of the sweep benchmark (`docs/benchmarks.md`): the job file, the derived decks, the two reference arrangements and the JSON report, with the benchmark decks under `benchmarks/`. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
@@ -58,10 +58,13 @@ how often a stage runs, which is what a sweep shares and what it repeats.
 Stage 3 is [`mna.md`](mna.md) (#14): node and branch numbering, the
 compressed sparse column pattern, and one slot per matrix entry that a
 stamp writes to. Stages 4 and 6 are the solver trait (#15): `analyze` runs
-once per pattern, `refactor` and `solve` run per iteration, and
-`refactor_batch` and `solve_batch` do the same for many matrices that share
-the pattern. Real values (DC, transient) and complex values (AC) share the
-pattern. The loop that runs stages 5 and 6 for the DC operating point is
+once per pattern, `factor` runs once per value set to choose the pivots,
+`refactor` and `solve` run per iteration without allocating, and
+`factor_batch`, `refactor_batch` and `solve_batch` do the same for many
+matrices that share the pattern ([`solver.md`](solver.md)). The pattern is
+shared by real values (DC, transient) and complex values (AC); the solver
+trait takes real values so far, and complex values are still to add.
+The loop that runs stages 5 and 6 for the DC operating point is
 [`newton.md`](newton.md): one `Block` call per model group per iteration,
 then the stamps, the solve and the convergence test, with gmin stepping and
 source stepping as the aids that find an operating point the direct
@@ -158,4 +161,5 @@ per signal against committed tolerances, and the deck comes from the corpus
   Verilog-A features it uses (#24).
 - [`licence-gate.md`](licence-gate.md): the CI checks behind the licence
   boundary, and how to add a dependency.
-- Planned: `solver.md` (#15).
+- [`solver.md`](solver.md): the sparse LU comparison and the solver trait
+  (#15).
