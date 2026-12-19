@@ -1,0 +1,5 @@
+`define WIDTH 4
+`define BUS `WIDTH
+module top;
+  parameter integer n = `BUS;
+endmodule

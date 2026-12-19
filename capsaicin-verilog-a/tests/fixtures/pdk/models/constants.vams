@@ -1,0 +1,8 @@
+`ifdef SMOKE_CONSTANTS
+`else
+`define SMOKE_CONSTANTS
+`define K_BOLTZMANN 1.380649e-23
+`define Q_ELEMENTARY 1.602176634e-19
+`define T_NOMINAL 300.15
+`define TWO_PI (2.0 * 3.141592653589793)
+`endif

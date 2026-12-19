@@ -1,0 +1,29 @@
+`ifdef OUTER
+  `ifdef INNER
+    parameter real both = 1.0;
+  `else
+    parameter real outer_only = 2.0;
+  `endif
+`else
+  `ifdef INNER
+    parameter real never = 3.0;
+  `endif
+`endif
+`ifndef MISSING
+  `ifdef MISSING
+    parameter real never = 4.0;
+  `else
+    parameter real fallback = 5.0;
+  `endif
+`endif
+`ifdef OUTER parameter real a = 6.0; `else parameter real b = 7.0; `endif
+`ifndef OTHER
+  parameter real d = 9.0;
+`elsif OUTER
+  parameter real e = 10.0;
+`endif
+`ifdef UNDEF1
+  parameter real f = 11.0;
+`elsif OUTER
+  parameter real g = 12.0;
+`endif

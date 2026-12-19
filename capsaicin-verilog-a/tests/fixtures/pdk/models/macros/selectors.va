@@ -1,0 +1,9 @@
+`ifdef __CAPSAICIN__
+`define SIM_NAME "capsaicin"
+`else
+`ifdef OTHER_SIMULATOR
+`define SIM_NAME "other"
+`else
+`define SIM_NAME "unknown"
+`endif
+`endif

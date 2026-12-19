@@ -1,0 +1,10 @@
+`include "../discipline.h"
+`ifndef SMOKE_LIMITS
+`define SMOKE_LIMITS
+`define SQUARED(x) ((x) * (x))
+`define SOFT_MIN(a, b) \
+  ((a) < (b) ? (a) : (b))
+`define R_MIN 1.0m
+`define CLAMP_LO(x, lo) \
+  `SOFT_MIN(lo, x)
+`endif

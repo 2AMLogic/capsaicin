@@ -1,0 +1,25 @@
+`include "discipline.h"
+`include "constants.vams"
+`include "macros/limits.va"
+`include "macros/selectors.va"
+`include "nested/level1.va"
+module smoke_model (a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r0 = 1.0k from (0.0:inf);
+  (* desc = "scale factor of the model", units = "none" *)
+  parameter real scale = 1.0;
+  parameter string simulator_name = `SIM_NAME;
+`ifdef SMOKE_NOISE
+  parameter real noisy = 1.0;
+`else
+  parameter real quiet = 1.0;
+`endif
+  analog begin
+    I(a, b) <+ V(a, b) / `CLAMP_LO(r0, `R_MIN);
+    I(a, b) <+ `SQUARED(scale) * `K_BOLTZMANN * $temperature / `Q_ELEMENTARY;
+`ifdef SMOKE_NOISE
+    I(a, b) <+ white_noise(4.0 * `K_BOLTZMANN * $temperature * r0, "thermal");
+`endif
+  end
+endmodule
