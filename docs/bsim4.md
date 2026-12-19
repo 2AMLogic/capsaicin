@@ -367,7 +367,7 @@ the increment implements; each line is held to the oracle by
 | The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes for a card with `ud = 0`, `epsrox = 3.9` and the stress effect off; a nonzero `ud`, another `epsrox` and the stress effect are refused, as the three differ between the oracle's two code paths (below) | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below) |
 | The temperature coefficient of the series resistance `prt` (12.4.1 to 12.4.6) at `tempmod` 0: `rdsw` and `rdswmin` of an `rdsmod = 0` card and `rsw`, `rdw`, `rswmin` and `rdwmin` of an `rdsmod = 1` card each gain `prt (T/Tnom - 1)` in its own unit; inert at `tnom` | 12.4 | yes, as the oracle applies it: an external resistance the shift makes negative is set to zero; an internal one is refused, as the oracle's clamp covers one geometry of the model only (below) | `resistance_prt.sp` and its `_temperature` and `_cold` copies hold 36 instances each at `2e-4` (largest error `1.5e-7`): the internal resistance at two drain biases, in moderate inversion, near threshold, at a reverse and a forward body bias, with the gate and the body dependence, with two width exponents, at three widths, on four fingers, with `m = 3`, at three lengths, in reverse operation, with a negative coefficient, on cards whose `tnom` is −40 °C and 125 °C, with a dominant minimum, on an unchecked card, on p-channel cards, with impact ionisation and on the 4.6 line; the external resistances by default, on a short and narrow device, gate and body dependent, in reverse, with `m = 3`, on a p-channel card, on fingers and at a low drain bias, and a card whose four resistances turn negative at −40 °C. `pinned_gf180mcu_pfet_06v0_cold.sp` and `pinned_gf180mcu_pfet_06v0_hot.sp` hold the pinned card, which writes `prt = 454`, at −40 °C and 125 °C (below) |
 | Deferred current features: non-positive `pclm`, negative `rdsw`, `rdswmin` or `fprout`, non-positive `a2`, velocity overshoot (`lambda`), the stress temperature coefficient `tku0` away from `tnom` (a velocity term: `Dc::vth` does not refuse it, and a unit test checks that it returns the threshold of the card without `tku0`), `mobmod` other than 0 or 1, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, a 4.6 release on an `rdsmod = 1` card, and the geometry terms of `ud`, `ud1` and `prt` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
-| Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep` and `nsd` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
+| Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `drout`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep` and `nsd` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
 | The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below) | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C |
@@ -1143,6 +1143,32 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `xj`, `vsat`, `u0`, `ndep` or `nsd`, geometry scaling returns
   `Unsupported("a geometry-scaled parameter outside the finite range")`
   before the parameter-specific checks.
+
+- **A negative `drout` (2026-12-19).** The oracle's parameter check is
+  fatal on a `drout` that is negative after the geometry scaling, on a
+  checked and an unchecked card alike, with `dsub` given or omitted, and
+  on a card that omits `drout`, whose default of `0.56` its terms scale.
+  With `drout = 0.56` and `ldrout = -0.1` on the `base` card at
+  `paramchk = 0`, a 10 µm × 0.15 µm device at (2, 1.5, 0) V prints
+  `Fatal: Drout = -0.106667 is negative.` and the operating point aborts,
+  with `dsub = 0.56` written and at `paramchk = 1` alike, where the oracle
+  also warns `Pscbe2 = 0 is not positive`; `drout = -0.5` prints
+  `Fatal: Drout = -0.5 is negative.` `aborted/drout_scaled.sp` records
+  the diagnostic. `Dc::evaluate` and `Dc::drain_current` refuse the card by
+  `drout`, which enters the DIBL output conductance (5.7.9) and not the
+  threshold, so `Dc::vth` returns the threshold there. The check is on the
+  sign alone: zero passes it. With `dsub = 0.56` fixed, `drout = 0`
+  reaches the exponential floor of the DIBL output-conductance length
+  factor (5.7.9). On the 1 µm × 0.15 µm device of `threshold_limits.sp`
+  at `Vds = Vgs = 1.5 V`, the oracle prints `gds = 8.2813712249e10 S`
+  for `drout = 0` and `8.2244441852e10 S` for `drout = 1e-9`.
+  The threshold stays at `0.291020403570 V` for both, as `dsub` is fixed.
+  The deck holds both observables to the oracle at `2e-4` relative
+  tolerance. With `dsub` omitted, `drout = 0`
+  is a `dsub` of zero too: the oracle accepts the card and prints a
+  threshold of `-4.67e13 V`, which the core refuses as a `dsub` at zero. On
+  the same scaled card a 10 µm × 10 µm device, where `drout` is `0.55`,
+  solves at `id = 3.5937772516e-4 A`.
 
 ### What the oracle settled for the stress effect (ngspice-47, 2026-12-16)
 
@@ -2253,15 +2279,21 @@ distances of the first-bin decks turn the stress effect on (`sa = 0.3 µm`,
 `sb = 0.6 µm`, `sd = 0.4 µm`). On two fingers the oracle's parameter check
 stops the operating point of a deck at every bin where a parameter it
 checks is not positive after the geometry scaling, and the core refuses
-those bins by the same parameter (`pclm`, `dsub`, `u0` at the temperature
-of evaluation, `vsat`, `a2` or a stress factor). The decks leave those
-bins out, at every corner and temperature alike, and the oracle then
-solves every deck: 77 of the 88 bins of `nfet_g5v0d10v5`, 79 of the 108 of
-`pfet_01v8`, the 48 of `pfet_01v8_lvt`, 148 of the 198 of `pfet_01v8_hvt`
-and the 16 of each gf180mcu card. Their 22,886 observables above the
-floors pass within `2.04e-5`, an `isub` of `nfet_03v3` at `ff` whose
-oracle value is `5.84e-12 A`, just above the floor; the sky130 decks are
-within `6.8e-8`. On the gf180mcu cards, where the stress effect is off,
+those bins by the same parameter (`pclm`, `dsub`, `drout` below zero, `u0`
+at the temperature of evaluation, `vsat`, `a2` or a stress factor). The
+decks leave those bins out, at every corner and temperature alike, and the
+oracle then solves every deck: 160 of the 180 bins of `nfet_01v8`, 79 of
+the 108 of `pfet_01v8`, 70 of the 88 of `nfet_01v8_lvt`, the 48 of
+`pfet_01v8_lvt`, 148 of the 198 of `pfet_01v8_hvt`, 77 of the 88 of
+`nfet_g5v0d10v5`, 76 of the 88 of `pfet_g5v0d10v5` and the 16 of each
+gf180mcu card. The comparison holds the decks to that rule: a `_bins_fingers`
+deck holds exactly the bins the core evaluates on two fingers at all seven
+corners and temperatures. The decks of the six devices held before pass
+22,886 observables above the floors within `2.04e-5`, an `isub` of
+`nfet_03v3` at `ff` whose oracle value is `5.84e-12 A`, just above the
+floor, and the sky130 ones within `6.8e-8`; the 21 decks added with the
+`drout` check pass 18,379 observables above the floors within `3.65e-7`.
+On the gf180mcu cards, where the stress effect is off,
 two fingers leave the threshold of the widest bin where it was and lower
 that of the narrowest by 47.7 mV on `nfet_03v3` and 25.9 mV on
 `pfet_03v3` at the `typical` corner and 27 °C, and the drain current, at
@@ -2273,15 +2305,25 @@ and from −1118 mV to +99 mV over the 148 bins of `pfet_01v8_hvt`. The
 largest drop is at a total width of 3.873 µm and a length of 0.1643 µm,
 where the threshold crosses zero from +0.910325 V to −0.207498 V.
 
-`nfet_01v8`, `nfet_01v8_lvt` and `pfet_g5v0d10v5` have no `_bins_fingers`
-deck. With the bins the core refuses left out, the oracle still stops
-their operating points, on a parameter the core does not check where the
-card gives `dsub`: at `tt` and 27 °C, `Fatal: Drout = -0.32696 is
-negative.` on `nfet_01v8`, `-1.59147` on `nfet_01v8_lvt` and `-0.672343`
-on `pfet_g5v0d10v5`. Every sky130 card writes `dsub`, and the core checks
-`drout` only where the card omits it ("Degenerate card values"), so on
-those bins it evaluates an instance the oracle refuses ("Open points",
-below).
+The three decks added with the `drout` check waited on it. With the bins
+the core then refused left out, the oracle stopped their operating points
+on a parameter the core did not check where the card gives `dsub`: at
+`tt` and 27 °C, `Fatal: Drout = -0.32696 is negative.` on `nfet_01v8`,
+`-1.59147` on `nfet_01v8_lvt` and `-0.672343` on `pfet_g5v0d10v5`. Every
+sky130 card writes `dsub`, and the core checked `drout` only where the
+card omits it. With the check ("A negative `drout`", above) the core
+refuses the same bins: 3 of the 20 that `nfet_01v8` leaves out, one at
+every corner and temperature (`w = 1.4549 µm`, `l = 0.2121 µm`) and two
+more at `fs` alone (`w = 0.4673 µm` at `l = 0.7071 µm` and `1.4142 µm`,
+where the oracle prints `Drout = -0.148051` and `-0.0751536` and solves
+both at `tt`); 1 of the 18 of `nfet_01v8_lvt`; and 2 of the 12 of
+`pfet_g5v0d10v5`. The other left-out bins stop the oracle by the parameter
+the core names: at `ss`, `Fatal: Dsub = -0.025468 is negative.` on the
+`w = 3.873 µm`, `l = 0.7071 µm` bin of `nfet_01v8` and `Fatal: Vsat at
+current temperature = -20189.4 is not positive.` on the `w = 0.866 µm`,
+`l = 0.5477 µm` bin of `pfet_g5v0d10v5`; at `fs`, `Fatal: u0 at current
+temperature = -0.0248656 is not positive.` on the `w = 0.6248 µm`,
+`l = 0.1643 µm` bin of `nfet_01v8`.
 
 **The stress effect of the two wrappers.** The `pfet_01v8_mvt` card carries
 the stress effect: `kvth0 = 3.29e-8`, `ku0 = 4.5e-8` and `kvsat = 0.5`, with
@@ -3522,15 +3564,14 @@ parameters the cards use can reach.
     `Vgs = 0.1 V` the denominator exponential saturates and both cards
     give `Vgsteff = 4.0701002e-20 V`. The cold deck compares both
     values at `2e-4`, along with a scaled offset just below saturation.
-9.  **The oracle checks `drout` where the card gives `dsub`.** Open
-    (2026-12-19). On two fingers of the pinned sky130 cards the oracle's
-    parameter check stops the operating point with `Fatal: Drout = … is
-    negative.`, although every sky130 card writes `dsub`, and the model
-    uses `drout` in place of `dsub` only where the card omits it. The core
-    checks `drout` only there, so it evaluates instances the oracle
-    refuses: the `_bins_fingers` decks of `nfet_01v8`, `nfet_01v8_lvt` and
-    `pfet_g5v0d10v5` wait on it ("Other pinned sky130 devices"). To
-    settle: whether the oracle makes the check on an unchecked card
-    (`paramchk = 0`) and on a card that omits `drout`, and then whether
-    the core refuses a `drout` that is not positive after the geometry
-    scaling wherever the card is checked.
+9.  **The oracle checks `drout` where the card gives `dsub`.** Resolved
+    by the two-finger increment of #120: the check is the oracle's own
+    parameter check and does not depend on `dsub`. It is fatal on a
+    `drout` that is negative after the geometry scaling on an unchecked
+    card (`paramchk = 0`) and on a card that omits `drout`, and zero
+    passes it; "A negative `drout`" under the drain current has the
+    probes and `aborted/drout_scaled.sp` the diagnostic. The core refuses
+    the card at both current entry points wherever the scaling makes
+    `drout` negative, and the `_bins_fingers` decks of `nfet_01v8`,
+    `nfet_01v8_lvt` and `pfet_g5v0d10v5` hold the bins left ("Other pinned
+    sky130 devices").
