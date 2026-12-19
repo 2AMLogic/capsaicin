@@ -166,6 +166,39 @@ struct StressGeometry {
     width: f64,
 }
 
+/// The conductances of the substrate-resistance network between the
+/// intrinsic body and the external bulk node (8.3.2), in siemens: the
+/// direct resistance `rbpb`, and on each side the resistance to the bulk
+/// node and the resistance to the intrinsic body, in series.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SubstrateNetwork {
+    direct: f64,
+    source: (f64, f64),
+    drain: (f64, f64),
+}
+
+impl SubstrateNetwork {
+    /// Two conductances in series.
+    fn series((to_bulk, to_body): (f64, f64)) -> f64 {
+        let total = to_bulk + to_body;
+        if total > 0.0 {
+            to_bulk * to_body / total
+        } else {
+            0.0
+        }
+    }
+
+    /// The conductance the substrate current of one device crosses.
+    fn conductance(&self) -> f64 {
+        self.direct + Self::series(self.source) + Self::series(self.drain)
+    }
+
+    /// The resistance the substrate current of one device crosses, in ohms.
+    fn resistance(self) -> f64 {
+        1.0 / self.conductance()
+    }
+}
+
 impl Params {
     /// `toxm`, the oxide thickness `k1` and `k2` were extracted at; a card
     /// that omits it uses `toxe`.
@@ -221,23 +254,23 @@ impl Dc {
         if p.tempmod != 0 {
             return Err(Unsupported("tempmod other than 0"));
         }
-        if p.rbodymod != 0 && p.rbodymod != 1 {
-            return Err(Unsupported("rbodymod other than 0 or 1"));
+        if p.rbodymod != 0 && p.rbodymod != 1 && p.rbodymod != 2 {
+            return Err(Unsupported("rbodymod other than 0, 1 or 2"));
         }
-        if p.rbodymod == 1 {
-            if !(p.gbmin >= 0.0 && p.gbmin.is_finite()) {
-                return Err(Unsupported(
-                    "a negative or non-finite body conductance (gbmin)",
-                ));
-            }
-            if [p.rbpb, p.rbps, p.rbpd, p.rbsb, p.rbdb]
+        if p.rbodymod != 0 && !(p.gbmin >= 0.0 && p.gbmin.is_finite()) {
+            return Err(Unsupported(
+                "a negative or non-finite body conductance (gbmin)",
+            ));
+        }
+        // The classic five are the resistances of `rbodymod = 1` alone.
+        if p.rbodymod == 1
+            && [p.rbpb, p.rbps, p.rbpd, p.rbsb, p.rbdb]
                 .iter()
                 .any(|r| !r.is_finite())
-            {
-                return Err(Unsupported(
-                    "a non-finite substrate resistance (rbpb, rbps, rbpd, rbsb, rbdb)",
-                ));
-            }
+        {
+            return Err(Unsupported(
+                "a non-finite substrate resistance (rbpb, rbps, rbpd, rbsb, rbdb)",
+            ));
         }
         if !p.k1_given || !p.k2_given {
             return Err(Unsupported("a card that omits k1 or k2"));
@@ -747,7 +780,7 @@ impl Dc {
     /// applied). The result is the magnitude, positive for either polarity,
     /// as the oracle's `@m[vth]` reports it. With external or diffusion
     /// source/drain resistances, or the substrate-resistance network of a
-    /// `rbodymod = 1` card, solving the internal biases also requires a
+    /// `rbodymod` 1 or 2 card, solving the internal biases also requires a
     /// supported current model.
     pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
         let dc = self.for_instance(inst)?;
@@ -782,9 +815,9 @@ impl Dc {
     }
 
     /// Whether the card puts the substrate-resistance network between the
-    /// external bulk node and the intrinsic body (8.3.2, `rbodymod = 1`).
+    /// external bulk node and the intrinsic body (8.3.2, `rbodymod` 1 or 2).
     fn has_body_network(&self) -> bool {
-        self.params.rbodymod == 1
+        self.params.rbodymod != 0
     }
 
     /// The conductance of one resistance of the substrate network, in
@@ -793,19 +826,130 @@ impl Dc {
         1.0 / resistance.max(MIN_SUBSTRATE_RESISTANCE) + self.params.gbmin
     }
 
+    /// The substrate network of a `rbodymod = 1` card: `rbpb` from the
+    /// intrinsic body to the bulk node, and on each side the resistance to
+    /// the bulk node in series with the resistance to the intrinsic body,
+    /// `rbsb` with `rbps` and `rbdb` with `rbpd` (8.3.2).
+    fn fixed_network(&self) -> SubstrateNetwork {
+        let p = &self.params;
+        SubstrateNetwork {
+            direct: self.network_conductance(p.rbpb),
+            source: (
+                self.network_conductance(p.rbsb),
+                self.network_conductance(p.rbps),
+            ),
+            drain: (
+                self.network_conductance(p.rbdb),
+                self.network_conductance(p.rbpd),
+            ),
+        }
+    }
+
+    /// The scalable substrate network of a `rbodymod = 2` card (8.3.2),
+    /// as the oracle forms it (`docs/bsim4.md`): each resistance is its
+    /// prefactor times `Leff`, the effective width of one finger and the
+    /// number of fingers, in micrometres and in fingers, to its own
+    /// exponent. `rbpb`, `rbsb` and `rbdb` are two such paths in parallel,
+    /// floored at 1 mΩ and with one `gbmin` across the pair. The network
+    /// holds the five resistances when the card writes both `rbps0` and
+    /// `rbpd0` and at least one prefactor of `rbsb` and at least one of `rbdb`
+    /// (the other takes its default); three, with the two contacts at
+    /// `gbmin`, when it writes the first two alone; and one,
+    /// with the two contacts at `gbmin` and `rbps` and `rbpd` at the floor,
+    /// otherwise. The classic five resistances are inert. A resistance that
+    /// is negative or not finite leaves the oracle without an operating
+    /// point, so it is refused.
+    fn scalable_network(&self, inst: &Instance) -> Result<SubstrateNetwork, Unsupported> {
+        let p = &self.params;
+        let (leff, weffp, _) = self.dimensions(inst)?;
+        let length = leff * 1.0e6;
+        let width = weffp * 1.0e6;
+        let fingers = inst.nf.max(1.0);
+        let refused = || {
+            Unsupported(
+                "a negative or non-finite resistance of the scalable substrate network (rbodymod = 2)",
+            )
+        };
+        let scaled = |prefactor: f64, [el, ew, en]: [f64; 3]| {
+            let r = prefactor * length.powf(el) * width.powf(ew) * fingers.powf(en);
+            if r.is_finite() && r >= 0.0 {
+                Ok(r)
+            } else {
+                Err(refused())
+            }
+        };
+        // Two paths in parallel, floored as one: at zero the oracle divides
+        // zero by zero and finds no operating point.
+        let pair = |first: f64, second: f64| {
+            let combined = first * second / (first + second);
+            if combined.is_finite() {
+                Ok(self.network_conductance(combined))
+            } else {
+                Err(refused())
+            }
+        };
+        let direct = pair(
+            scaled(p.rbpbx0, [p.rbpbxl, p.rbpbxw, p.rbpbxnf])?,
+            scaled(p.rbpby0, [p.rbpbyl, p.rbpbyw, p.rbpbynf])?,
+        )?;
+        if !(p.rbps0_given && p.rbpd0_given) {
+            let contact = self.network_conductance(0.0);
+            return Ok(SubstrateNetwork {
+                direct,
+                source: (p.gbmin, contact),
+                drain: (p.gbmin, contact),
+            });
+        }
+        let source = self.network_conductance(scaled(p.rbps0, [p.rbpsl, p.rbpsw, p.rbpsnf])?);
+        let drain = self.network_conductance(scaled(p.rbpd0, [p.rbpdl, p.rbpdw, p.rbpdnf])?);
+        if !((p.rbsbx0_given || p.rbsby0_given) && (p.rbdbx0_given || p.rbdby0_given)) {
+            return Ok(SubstrateNetwork {
+                direct,
+                source: (p.gbmin, source),
+                drain: (p.gbmin, drain),
+            });
+        }
+        let contacts = (
+            pair(
+                scaled(p.rbsbx0, [p.rbsdbxl, p.rbsdbxw, p.rbsdbxnf])?,
+                scaled(p.rbsby0, [p.rbsdbyl, p.rbsdbyw, p.rbsdbynf])?,
+            )?,
+            pair(
+                scaled(p.rbdbx0, [p.rbsdbxl, p.rbsdbxw, p.rbsdbxnf])?,
+                scaled(p.rbdby0, [p.rbsdbyl, p.rbsdbyw, p.rbsdbynf])?,
+            )?,
+        );
+        Ok(SubstrateNetwork {
+            direct,
+            source: (contacts.0, source),
+            drain: (contacts.1, drain),
+        })
+    }
+
+    /// The substrate-resistance network of the card at the instance, its
+    /// conductances in siemens; `None` without the network.
+    fn substrate_network(&self, inst: &Instance) -> Result<Option<SubstrateNetwork>, Unsupported> {
+        if !self.has_body_network() {
+            return Ok(None);
+        }
+        if self.params.rbodymod == 2 {
+            self.scalable_network(inst).map(Some)
+        } else {
+            Ok(Some(self.fixed_network()))
+        }
+    }
+
     /// The resistance the substrate current crosses between the intrinsic
     /// body and the external bulk node of one device, in ohms: three
     /// parallel paths, `rbpb`, `rbsb + rbps` and `rbdb + rbpd` (8.3.2), each
-    /// resistance with `gbmin` in parallel and floored at 1 mΩ. The fingers
-    /// and the width do not scale it. `None` without the network.
-    fn body_resistance(&self) -> Option<f64> {
-        if !self.has_body_network() {
-            return None;
-        }
-        let p = &self.params;
-        let g = |r: f64| self.network_conductance(r);
-        let series = |a: f64, b: f64| a * b / (a + b);
-        Some(1.0 / (g(p.rbpb) + series(g(p.rbsb), g(p.rbps)) + series(g(p.rbdb), g(p.rbpd))))
+    /// resistance with `gbmin` in parallel and floored at 1 mΩ. On a
+    /// `rbodymod = 1` card the fingers and the width do not scale it; on a
+    /// `rbodymod = 2` card [`Dc::scalable_network`] forms it from the
+    /// effective dimensions of the instance. `None` without the network.
+    fn body_resistance(&self, inst: &Instance) -> Result<Option<f64>, Unsupported> {
+        Ok(self
+            .substrate_network(inst)?
+            .map(SubstrateNetwork::resistance))
     }
 
     /// The body bias the model sees, relative to the operating source, at
@@ -816,7 +960,7 @@ impl Dc {
     /// depends on the bias it moves, so the drop is solved for; without the
     /// network the bias is `vbs` as given.
     fn body_node(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
-        let Some(resistance) = self.body_resistance() else {
+        let Some(resistance) = self.body_resistance(inst)? else {
             return Ok(vbs);
         };
         let (d, g, b) = forward_biases(vds, vgs, vbs);
@@ -870,7 +1014,7 @@ impl Dc {
         vgs: f64,
         vbs: f64,
     ) -> Result<f64, Unsupported> {
-        let Some(resistance) = self.body_resistance() else {
+        let Some(resistance) = self.body_resistance(inst)? else {
             return Ok(0.0);
         };
         let (d, g, b) = forward_biases(vds, vgs, vbs);
@@ -901,11 +1045,13 @@ impl Dc {
         vbulk: f64,
     ) -> [f64; 2] {
         let p = &self.params;
-        let g = |r: f64| self.network_conductance(r);
+        let Ok(Some(network)) = self.substrate_network(inst) else {
+            return [f64::NEG_INFINITY, f64::INFINITY];
+        };
         // To the external bulk node, and to the intrinsic body, on a side.
-        let source = (g(p.rbsb), g(p.rbps));
-        let drain = (g(p.rbdb), g(p.rbpd));
-        let direct = g(p.rbpb);
+        let source = network.source;
+        let drain = network.drain;
+        let direct = network.direct;
         let total = |side: (f64, f64)| side.0 + side.1;
         // The node of a side divides the bulk and body potentials.
         let node = |side: (f64, f64)| (side.0 * vbulk + side.1 * vbs) / total(side);
@@ -1508,13 +1654,15 @@ impl Dc {
     /// drain. A terminal with a resistance requires zero junction area and
     /// perimeter. The internal-node solve requires a positive finite `m`.
     ///
-    /// With the substrate-resistance network (`rbodymod = 1`, 8.3.2) the
-    /// substrate current of one device lifts the intrinsic body by its
+    /// With the substrate-resistance network (`rbodymod` 1 or 2, 8.3.2)
+    /// the substrate current of one device lifts the intrinsic body by its
     /// drop across the network, `rbpb`, `rbsb + rbps` and `rbdb + rbpd` in
     /// parallel with `gbmin` across each resistance, and every quantity is
     /// that of the intrinsic device at the lifted body bias; the lift is
-    /// solved for with the terminal resistances. The network needs
-    /// `rbodymod` 0 or 1, a finite resistance and a non-negative `gbmin`.
+    /// solved for with the terminal resistances. On `rbodymod = 2`
+    /// [`Dc::scalable_network`] forms the five resistances from the
+    /// effective dimensions of the instance. The network needs `rbodymod`
+    /// 0, 1 or 2, a finite resistance and a non-negative `gbmin`.
     /// The junction current of a forward-biased body junction crosses the
     /// network too and is not modelled: a junction whose current, as the
     /// oracle's zero-area diode forms it, would move the body by more than
@@ -4571,7 +4719,7 @@ mod tests {
             );
         };
         let net = network(&[]);
-        assert!((net.body_resistance().unwrap() - 25.0).abs() < 1.0e-8);
+        assert!((net.body_resistance(&inst).unwrap().unwrap() - 25.0).abs() < 1.0e-8);
         let mut bare = intrinsic_card();
         bare.params.set("alpha0", 1.0e-6);
         bare.params.set("beta0", 10.0);
@@ -4666,7 +4814,8 @@ mod tests {
                 "{what}: {got:e} against {want:e}"
             );
         };
-        let network_of = |extra: &[(&str, f64)]| network(extra).body_resistance();
+        let network_of =
+            |extra: &[(&str, f64)]| network(extra).body_resistance(&wide(1e-6)).unwrap();
         near("all 50 ohm", network_of(&[]).unwrap(), 25.0);
         near(
             "rbpb = 10",
@@ -4725,7 +4874,12 @@ mod tests {
             all(1.0e6, 1.0e-3).unwrap(),
             1.0 / (1.0 / shunted + 2.0 / (2.0 * shunted)),
         );
-        assert_eq!(network(&[("rbodymod", 0.0)]).body_resistance(), None);
+        assert_eq!(
+            network(&[("rbodymod", 0.0)])
+                .body_resistance(&wide(1e-6))
+                .unwrap(),
+            None
+        );
 
         // The multiplicity is m networks in parallel: the lift per device is
         // the same, so every observable but the currents and conductances
@@ -4841,7 +4995,192 @@ mod tests {
         }
     }
 
-    /// What is not held to the oracle is refused: the scalable network, and
+    /// The scalable network of `rbodymod = 2` (8.3.2) as the oracle forms
+    /// it: the resistance the substrate current crosses is `@m[vbs]` over
+    /// `@m[isub]` of ngspice-47 (`docs/bsim4.md`), at `Vds = 3 V`,
+    /// `Vgs = 1.5 V` and `Vbs = 0`.
+    #[test]
+    fn the_scalable_substrate_network_follows_the_oracle() {
+        #[derive(Clone, Copy)]
+        struct Geom(f64, f64, f64);
+        let (a, b, c, d) = (
+            Geom(10e-6, 1e-6, 1.0),
+            Geom(1e-6, 1e-6, 1.0),
+            Geom(10e-6, 5e-6, 1.0),
+            Geom(10e-6, 1e-6, 2.0),
+        );
+        let instance = |g: Geom, m: f64| Instance {
+            w: g.0,
+            l: g.1,
+            nf: g.2,
+            m,
+            ..Instance::default()
+        };
+        const FIVE: [(&str, f64); 26] = [
+            ("rbps0", 50.0),
+            ("rbpsl", 0.0),
+            ("rbpsw", 0.0),
+            ("rbpsnf", 0.0),
+            ("rbpd0", 50.0),
+            ("rbpdl", 0.0),
+            ("rbpdw", 0.0),
+            ("rbpdnf", 0.0),
+            ("rbpbx0", 100.0),
+            ("rbpbxl", 0.0),
+            ("rbpbxw", 0.0),
+            ("rbpbxnf", 0.0),
+            ("rbpby0", 100.0),
+            ("rbpbyl", 0.0),
+            ("rbpbyw", 0.0),
+            ("rbpbynf", 0.0),
+            ("rbsbx0", 100.0),
+            ("rbsby0", 100.0),
+            ("rbdbx0", 100.0),
+            ("rbdby0", 100.0),
+            ("rbsdbxl", 0.0),
+            ("rbsdbxw", 0.0),
+            ("rbsdbxnf", 0.0),
+            ("rbsdbyl", 0.0),
+            ("rbsdbyw", 0.0),
+            ("rbsdbynf", 0.0),
+        ];
+        let crossed = |extra: &[(&str, f64)], inst: &Instance| {
+            let mut dc = network(extra);
+            dc.params.set("rbodymod", 2.0);
+            let op = dc.evaluate(inst, 3.0, 1.5, 0.0).unwrap();
+            dc.body_node(inst, 3.0, 1.5, 0.0).unwrap() / op.isub
+        };
+        let check = |what: &str, extra: &[(&str, f64)], inst: Instance, oracle: f64| {
+            let got = crossed(extra, &inst);
+            assert!(
+                (got - oracle).abs() <= 1.0e-5 * oracle.abs(),
+                "{what}: {got:e} against the oracle's {oracle:e}"
+            );
+        };
+        // One resistance, the two paths of `rbpb` in parallel.
+        for (what, extra, oracle) in [
+            ("one resistance", vec![], 50.000007),
+            ("rbpbx0 = 300", vec![("rbpbx0", 300.0)], 75.000011),
+            ("rbpby0 = 300", vec![("rbpby0", 300.0)], 75.000011),
+            (
+                "both at 300",
+                vec![("rbpbx0", 300.0), ("rbpby0", 300.0)],
+                150.000021,
+            ),
+            (
+                "300 and 1e6",
+                vec![("rbpbx0", 300.0), ("rbpby0", 1.0e6)],
+                299.910069,
+            ),
+            ("one path at zero", vec![("rbpbx0", 0.0)], 0.001000),
+            (
+                "one resistance, gbmin = 1e-3",
+                vec![("gbmin", 1.0e-3)],
+                43.478271,
+            ),
+        ] {
+            check(what, &extra, instance(a, 1.0), oracle);
+        }
+        check("m = 3", &[], instance(a, 3.0), 50.0 / 3.0);
+        // Three resistances: the two contacts at `gbmin`.
+        for (what, extra, oracle) in [
+            ("three", vec![("rbps0", 50.0), ("rbpd0", 50.0)], 50.000007),
+            (
+                "three, rbpd0 = 200",
+                vec![("rbps0", 50.0), ("rbpd0", 200.0)],
+                50.000007,
+            ),
+            (
+                "one resistance on one of rbps0 and rbpd0 alone",
+                vec![("rbps0", 50.0), ("rbpbx0", 300.0)],
+                75.000011,
+            ),
+            (
+                "three, one contact pair",
+                vec![
+                    ("rbps0", 50.0),
+                    ("rbpd0", 50.0),
+                    ("rbsbx0", 100.0),
+                    ("rbsby0", 100.0),
+                ],
+                50.000007,
+            ),
+            (
+                "three, gbmin = 1e-3",
+                vec![("rbps0", 50.0), ("rbpd0", 50.0), ("gbmin", 1.0e-3)],
+                43.650800,
+            ),
+        ] {
+            check(what, &extra, instance(a, 1.0), oracle);
+        }
+        // Five resistances, and their scaling by `Leff`, by the width of one
+        // finger and by the number of fingers.
+        fn five(changes: &[(&'static str, f64)]) -> Vec<(&'static str, f64)> {
+            let mut extra: Vec<(&str, f64)> = FIVE.to_vec();
+            for (name, value) in changes {
+                match extra.iter_mut().find(|(n, _)| n == name) {
+                    Some(slot) => slot.1 = *value,
+                    None => extra.push((name, *value)),
+                }
+            }
+            extra
+        }
+        let label = |changes: &[(&str, f64)]| {
+            changes
+                .iter()
+                .map(|(name, value)| format!("{name} = {value}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        for (changes, geom, oracle) in [
+            (vec![], a, 25.000002),
+            (vec![], b, 25.000018),
+            (vec![("gbmin", 1.0e-3)], a, 23.809526),
+            (vec![("rbsbx0", 300.0), ("rbsby0", 300.0)], a, 28.571431),
+            (vec![("rbdbx0", 300.0), ("rbdby0", 300.0)], a, 28.571432),
+            (vec![("rbsbx0", 300.0)], a, 26.315791),
+            (vec![("rbps0", 300.0)], a, 30.434785),
+            (vec![("rbps0", 0.0)], a, 20.000161),
+            (vec![("rbpsw", 1.0)], a, 31.428574),
+            (vec![("rbpsw", 1.0)], b, 25.000018),
+            (vec![("rbpsw", 1.0)], d, 30.000002),
+            (vec![("rbpsnf", 1.0)], d, 27.272729),
+            (vec![("rbpdl", 1.0)], c, 30.000017),
+            (vec![("rbpbynf", 1.0)], d, 28.571431),
+            (vec![("rbpbxnf", 1.0)], d, 28.571431),
+            (vec![("rbpbxl", 1.0)], c, 31.250053),
+            (vec![("rbsdbxnf", 1.0)], d, 26.923079),
+            (vec![("rbsdbynf", 1.0)], d, 26.923079),
+            (vec![("rbsdbxl", 1.0)], c, 28.571489),
+            (vec![("rbsdbxw", 1.0)], a, 29.245286),
+            (vec![("rbsdbxw", 1.0)], d, 28.571431),
+            (vec![("rbsdbyw", 1.0)], a, 29.245286),
+            (vec![("rbpsw", -1.0)], a, 20.754718),
+            (vec![("rbpsw", -1.0)], d, 21.428573),
+        ] {
+            let what = if changes.is_empty() {
+                "five".to_string()
+            } else {
+                label(&changes)
+            };
+            check(&what, &five(&changes), instance(geom, 1.0), oracle);
+        }
+        // The geometry is `Leff` and the effective width of one finger, on the
+        // one-resistance network.
+        for (changes, geom, oracle) in [
+            (vec![("rbpbxw", 1.0), ("wint", 1.0e-7)], a, 90.740754),
+            (vec![("rbpbxw", 1.0), ("wint", 1.0e-7)], d, 82.758633),
+            (vec![("rbpbxw", 1.0), ("xw", 1.0e-7)], a, 90.991004),
+            (vec![("rbpbyl", 1.0), ("lint", 1.0e-7)], a, 44.444449),
+            (vec![("rbpbyl", 1.0), ("lint", 1.0e-7)], c, 82.758880),
+            (vec![("rbpbyl", 1.0), ("xl", 1.0e-7)], a, 52.380961),
+        ] {
+            check(&label(&changes), &changes, instance(geom, 1.0), oracle);
+        }
+    }
+
+    /// What is not held to the oracle is refused: a third value of
+    /// `rbodymod`, a negative resistance of the scalable network, and
     /// a forward-biased body junction whose current, which the DC core does
     /// not model, would move the intrinsic body through the network. That
     /// current is the oracle's zero-area diode, a decade per 60 mV and
@@ -4849,20 +5188,44 @@ mod tests {
     #[test]
     fn the_substrate_network_refuses_what_is_not_held_to_the_oracle() {
         let inst = wide(1e-6);
-        let scalable = network(&[("rbodymod", 2.0)]);
-        let reason = Unsupported("rbodymod other than 0 or 1");
-        assert_eq!(scalable.vth(&inst, 1.0, 1.5, 0.0).unwrap_err(), reason);
+        let outside = network(&[("rbodymod", 3.0)]);
+        let reason = Unsupported("rbodymod other than 0, 1 or 2");
+        assert_eq!(outside.vth(&inst, 1.0, 1.5, 0.0).unwrap_err(), reason);
         assert_eq!(
-            scalable.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
+            outside.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
             reason
         );
         assert_eq!(
-            scalable
+            outside
                 .evaluate(&inst, 1.0, 1.5, 0.0)
                 .map(|_| ())
                 .unwrap_err(),
             reason
         );
+        // The oracle finds no operating point for a negative one, or for
+        // both paths of `rbpb` at zero.
+        for extra in [
+            vec![("rbodymod", 2.0), ("rbpby0", -100.0)],
+            vec![("rbodymod", 2.0), ("rbpbx0", 0.0), ("rbpby0", 0.0)],
+            vec![("rbodymod", 2.0), ("rbps0", -50.0), ("rbpd0", 50.0)],
+        ] {
+            let scalable = network(&extra);
+            let reason = Unsupported(
+                "a negative or non-finite resistance of the scalable substrate network (rbodymod = 2)",
+            );
+            assert_eq!(scalable.vth(&inst, 1.0, 1.5, 0.0).unwrap_err(), reason);
+            assert_eq!(
+                scalable.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
+                reason
+            );
+            assert_eq!(
+                scalable
+                    .evaluate(&inst, 1.0, 1.5, 0.0)
+                    .map(|_| ())
+                    .unwrap_err(),
+                reason
+            );
+        }
 
         let net = network(&[]);
         let reason = Unsupported(
@@ -5158,7 +5521,12 @@ mod tests {
         // The lift is 0.69 V, above the 0.51 V at which the junction would
         // conduct if it sat at the body.
         let lifted = bare
-            .evaluate(&inst, 10.0, 5.0, asym.body_resistance().unwrap() * op.isub)
+            .evaluate(
+                &inst,
+                10.0,
+                5.0,
+                asym.body_resistance(&inst).unwrap().unwrap() * op.isub,
+            )
             .unwrap();
         for (what, a, b, roundoff) in [
             ("vth", op.vth, lifted.vth, 1.0e-11),
