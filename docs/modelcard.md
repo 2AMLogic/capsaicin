@@ -62,6 +62,84 @@ PDK's entry points: sky130 is one file with a section per corner;
 gf180mcu is the global switches of `design.spice` followed by a corner
 section. `Library::section_names` lists the sections a file defines.
 
+Where a relative reference inside the library is looked up was measured
+on ngspice 47 (2026-12-16). The loader uses the same candidate order as
+the [netlist parser](netlist-subset.md#includes-and-libraries). It starts
+with the working directory, then tries the directories in the order it
+first read them. The first regular file or directory ends the search.
+An unreadable file reports a read error. A directory acts as an empty
+`.include` and adds its parent to the search. A `.lib` reference to a
+directory reports the missing section and names the directory. If no
+candidate matches, the error names the path beside the file carrying the
+card. The loader starts from a library entry point. A deck run from
+outside its own directory gives the oracle an additional search
+directory between the working directory and the library entry point.
+
+For each entry point or referenced section, the loader resolves the
+active `.include` chain before opening its `.lib file section` references.
+Directories discovered through a section become available to later
+section references. Definitions are applied in card order.
+Filesystem lookup traverses each path as written, including parent
+components and symbolic links. When a whole-file `.include` opens a
+symbolic link, the link's directory joins the search. When a `.lib`
+card opens a section through the same link, the target's directory
+joins the search. Both forms use the resolved file path to cache parsed
+cards and detect recursive reads.
+
+The measurement, in the oracle's default mode, from a working directory
+holding no copy and with the deck given by an absolute path: the deck
+reads `root.spice` beside it, which reads `devices/nmos.lib`, whose card
+names `more.sp`; the copy beside the deck sets `v = 3` and the copy in
+`devices/` sets `v = 5`; the observables are `v(o)` of `V1 o 0 {v}` and
+the threshold of a `.model` card in the file, which agreed throughout.
+The entry card was `.lib root.spice tt` or `.include root.spice` and the
+nested card `.lib "more.sp" inner` or `.include "more.sp"`; all four
+pairs gave:
+
+| Where `more.sp` is | Oracle |
+|---|---|
+| Beside the deck and the entry file only | 3 V |
+| Beside `nmos.lib` only | 5 V |
+| In both | 3 V |
+
+A copy in the working directory (`v = 9`) was read before any other,
+alone or beside both. Two files below the entry, with the card in
+`devices/sub/b.spice` read through `nmos.lib`, the copies beside the
+entry file, beside `nmos.lib` and beside `b.spice` were read in that
+order; two entry points in two directories, as gf180mcu is loaded, read
+the copy beside the one read first; and a copy beside the entry file
+with mode 000 was an error although the one beside `nmos.lib` was
+readable. With the deck in a directory of its own, the oracle read a copy
+beside the deck before the one beside `nmos.lib`.
+
+With the deck in its own working directory, an absolute include of
+`lib/root.sp` set `v = 3`, included `other/seed.sp` to discover
+`lib/other/`, then read `models`. With an empty `lib/models/` directory
+and a regular `lib/other/models` setting `v = 5`, ngspice 47 gave 3 V for
+`.include models` and reported a missing section for `.lib models tt`.
+Without the directory both cards gave 5 V, with the parameter inside
+`tt` for the section case. A sibling reference after
+`.include sub/models` also found a file under `lib/sub/` when
+`lib/sub/models/` was a directory.
+
+In a second measurement, the deck sat in the working directory and read
+the entry file by absolute path. With `a/more.sp` setting `v = 3` and
+`b/more.sp` setting `v = 5`, a `.lib "a/first.lib" tt` followed by an
+`.include "b/second.lib"` that reads `more.sp` gave 5 V. Changing the
+first card to an `.include` of a whole file in `a/` gave 3 V. A section
+reference also found its target when the target sat only in a directory
+introduced by a later `.include`.
+The loader searches includes in the selected section. In a separate
+oracle case, an include in an inactive section also introduced a
+directory that a later section could search.
+
+With sibling `work/` and `lib/` directories, `../more.sp` read the
+parent's copy (7 V) even with `work/more.sp` present (9 V). With
+`lib/link` pointing into `actual/sub/`, `link/../more.sp` read
+`actual/more.sp` (7 V). A reference to `missing/../more.sp` failed
+when `missing/` was absent. The modelcard tests covering these lookups
+are in `src/library.rs` and `tests/include_search.rs`.
+
 An [`Instance`] goes in as a deck would write it. Parameters are given
 in the library's own unit, micrometres for sky130 and metres for
 gf180mcu; `scale()` says which. What comes out is in metres:
