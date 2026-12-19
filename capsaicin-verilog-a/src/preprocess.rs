@@ -48,13 +48,26 @@ const RESERVED_PREFIX: &str = "__VAMS_";
 /// implement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectivePolicy {
-    /// The directive is dropped with the rest of its line: nothing it
-    /// changes is part of Verilog-A.
+    /// The directive is dropped: nothing it changes is part of Verilog-A.
+    /// One that takes operands (`timescale`, `default_nettype`,
+    /// `default_discipline`, `unconnected_drive`, `pragma`) is dropped with
+    /// the rest of its line; one that takes none (`celldefine`,
+    /// `endcelldefine`, `resetall`, `nounconnected_drive`) removes only
+    /// itself, and the tokens after it stay.
     Ignored,
     /// The directive is a diagnostic that names it, and the rest of its
     /// line is dropped.
     Rejected,
 }
+
+/// The ignored directives that take no operands: dropping the rest of their
+/// line would drop ordinary source.
+const OPERANDLESS_DIRECTIVES: [&str; 4] = [
+    "celldefine",
+    "endcelldefine",
+    "nounconnected_drive",
+    "resetall",
+];
 
 /// Every compiler directive of the LRM (clause 10.1) that the preprocessor
 /// meets without implementing it, with its policy and the reason a rejection
@@ -1202,7 +1215,8 @@ impl Preprocessor {
     }
 
     /// A directive the preprocessor does not implement: dropped with the
-    /// rest of its line, with a diagnostic when the policy rejects it.
+    /// rest of its line, with a diagnostic when the policy rejects it. An
+    /// ignored directive that takes no operands removes only itself.
     fn foreign_directive(&mut self, name: &str, directive: Token, policy: DirectivePolicy) {
         if policy == DirectivePolicy::Rejected {
             self.report_token(
@@ -1210,6 +1224,9 @@ impl Preprocessor {
                 &directive,
                 rejection(name),
             );
+        }
+        if policy == DirectivePolicy::Ignored && OPERANDLESS_DIRECTIVES.contains(&name) {
+            return;
         }
         self.skip_rest_of_line();
     }

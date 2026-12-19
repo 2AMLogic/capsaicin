@@ -367,7 +367,11 @@ Names other tools define as directives and clause 10.1 does not list
 (`` `undefineall ``, `` `__FILE__ ``, `` `__LINE__ ``, the `` `delay_mode_* ``
 family and the two `` `default_* `` delay directives) are rejected by name
 rather than read as the use of an undefined macro. Any other `` `name `` is a
-macro usage. An ignored directive leaves no token; a rejected one is the
+macro usage. An ignored directive leaves no token: one that takes operands (`` `timescale ``,
+`` `default_nettype ``, `` `default_discipline ``, `` `unconnected_drive ``,
+`` `pragma ``) is dropped with the rest of its line, and one that takes none
+(`` `celldefine ``, `` `endcelldefine ``, `` `resetall ``,
+`` `nounconnected_drive ``) removes only itself. A rejected one is the
 `unsupported_directive` diagnostic and the rest of its line is dropped.
 
 ### Macros

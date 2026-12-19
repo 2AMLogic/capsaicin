@@ -355,6 +355,36 @@ fn ignored_directives_leave_no_token() {
 }
 
 #[test]
+fn an_ignored_directive_keeps_or_drops_the_rest_of_its_line_by_its_operands() {
+    // No operands: only the directive goes.
+    assert_eq!(
+        spelling(&[], "`celldefine module a; endmodule\n"),
+        "module a ; endmodule"
+    );
+    for name in ["endcelldefine", "resetall", "nounconnected_drive"] {
+        assert_eq!(
+            spelling(&[], &format!("`{name} keep_me\n")),
+            "keep_me",
+            "{name}"
+        );
+    }
+    // Operands: the rest of the line goes with it, the next line stays.
+    for name in [
+        "timescale",
+        "default_nettype",
+        "default_discipline",
+        "unconnected_drive",
+        "pragma",
+    ] {
+        assert_eq!(
+            spelling(&[], &format!("`{name} drop_me\nkeep_me\n")),
+            "keep_me",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn the_directive_policies_are_the_documented_ones() {
     let ignored = [
         "celldefine",
