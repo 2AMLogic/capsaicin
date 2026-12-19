@@ -2204,13 +2204,14 @@ devices:
 | `_bins_subthreshold` | `1.8 V`, `0.3 V`, `0 V` | `4.5 V`, `0.75 V`, `0 V` | `3.3 V`, `0.55 V`, `0 V` |
 | `_bins_linear` | `0.45 V`, `1.8 V`, `0 V` | `1.125 V`, `4.5 V`, `0 V` | `0.825 V`, `3.3 V`, `0 V` |
 
-The columns give `Vds`, `Vgs` and `Vbs`, negated on a p-channel card. The
-gate of the subthreshold decks is the second point of the gate axis of the
-default grid of [`models.md`](models.md), which has thirteen. The
-`_<corner>` copies and the cold and hot copies repeat them at the five
-corners and at −40 °C and 125 °C. No engine change was needed. The nine
-quantities pass at `1e-3`, with the floors of `docs/models.md`: of the
-123,408 observables above the floors none is above `1.2e-6`. Per family,
+The columns give `Vds`, `Vgs` and `Vbs`, negated on a p-channel card. In
+each subthreshold deck, the magnitude of `Vgs` is one sixth of the supply
+used in its saturation deck. For the 5 V pair, the 4.5 V supply gives
+`|Vgs| = 0.75 V`. The `_<corner>` copies and the cold and hot copies repeat
+these biases at the five corners and at −40 °C and 125 °C. No engine
+change was needed. The nine quantities pass at `1e-3` with the floors of
+[`docs/models.md`](models.md). Of the 123,408 observables above the floors
+none is above `1.2e-6` in relative error. Per family,
 the 33,078 of the off state are within `3.5e-7`, the 43,850 of
 subthreshold within `1.16e-6` (a `gm` of `nfet_03v3` at −40 °C) and the
 46,480 of the linear region within `4.2e-7` (a `vdsat` of `nfet_03v3` at
@@ -2265,10 +2266,12 @@ two fingers leave the threshold of the widest bin where it was and lower
 that of the narrowest by 47.7 mV on `nfet_03v3` and 25.9 mV on
 `pfet_03v3` at the `typical` corner and 27 °C, and the drain current, at
 the same total width, is between 0.96 and 1.22 and between 0.98 and 1.32
-of that of the saturation deck. On the sky130 cards the stress shift is in
-those numbers too: at `tt` and 27 °C the threshold moves by −68 mV to
-+19 mV over the 77 bins of `nfet_g5v0d10v5` and by −703 mV to +99 mV over
-the 148 of `pfet_01v8_hvt`.
+of that of the saturation deck. On the sky130 cards the shift includes
+stress. At `tt` and 27 °C the signed change in `@m[vth]` from one finger
+to two ranges from −68 mV to +19 mV over the 77 bins of `nfet_g5v0d10v5`
+and from −1118 mV to +99 mV over the 148 bins of `pfet_01v8_hvt`. The
+largest drop is at a total width of 3.873 µm and a length of 0.1643 µm,
+where the threshold crosses zero from +0.910325 V to −0.207498 V.
 
 `nfet_01v8`, `nfet_01v8_lvt` and `pfet_g5v0d10v5` have no `_bins_fingers`
 deck. With the bins the core refuses left out, the oracle still stops

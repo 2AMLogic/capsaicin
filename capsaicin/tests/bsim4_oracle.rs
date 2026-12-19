@@ -905,6 +905,37 @@ fn behind(
 }
 
 #[test]
+fn pinned_bins_cover_the_required_bias_and_finger_decks() {
+    let dir = decks_dir();
+    for (device, has_two_finger_decks) in [
+        ("sky130_nfet_01v8", false),
+        ("sky130_nfet_01v8_lvt", false),
+        ("sky130_nfet_g5v0d10v5", true),
+        ("sky130_pfet_01v8", true),
+        ("sky130_pfet_01v8_hvt", true),
+        ("sky130_pfet_01v8_lvt", true),
+        ("sky130_pfet_g5v0d10v5", false),
+        ("gf180mcu_nfet_03v3", true),
+        ("gf180mcu_pfet_03v3", true),
+    ] {
+        let (cold, hot) = if device.starts_with("sky130_") {
+            ("_tt_cold", "_tt_hot")
+        } else {
+            ("_cold", "_hot")
+        };
+        for family in ["off", "subthreshold", "linear", "fingers"] {
+            if family == "fingers" && !has_two_finger_decks {
+                continue;
+            }
+            for suffix in ["", "_ff", "_ss", "_fs", "_sf", cold, hot] {
+                let name = format!("pinned_{device}_bins_{family}{suffix}.sp");
+                assert!(dir.join(&name).is_file(), "missing required deck {name}");
+            }
+        }
+    }
+}
+
+#[test]
 fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     let decks = all_decks();
     for name in [
