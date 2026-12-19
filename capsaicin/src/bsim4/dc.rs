@@ -852,8 +852,9 @@ impl Dc {
     /// exponent. `rbpb`, `rbsb` and `rbdb` are two such paths in parallel,
     /// floored at 1 mΩ and with one `gbmin` across the pair. The network
     /// holds the five resistances when the card writes both `rbps0` and
-    /// `rbpd0` and both prefactors of `rbsb` and of `rbdb`; three, with the
-    /// two contacts at `gbmin`, when it writes the first two alone; and one,
+    /// `rbpd0` and at least one prefactor of `rbsb` and at least one of `rbdb`
+    /// (the other takes its default); three, with the two contacts at
+    /// `gbmin`, when it writes the first two alone; and one,
     /// with the two contacts at `gbmin` and `rbps` and `rbpd` at the floor,
     /// otherwise. The classic five resistances are inert. A resistance that
     /// is negative or not finite leaves the oracle without an operating
@@ -901,7 +902,7 @@ impl Dc {
         }
         let source = self.network_conductance(scaled(p.rbps0, [p.rbpsl, p.rbpsw, p.rbpsnf])?);
         let drain = self.network_conductance(scaled(p.rbpd0, [p.rbpdl, p.rbpdw, p.rbpdnf])?);
-        if !(p.rbsbx0_given && p.rbsby0_given && p.rbdbx0_given && p.rbdby0_given) {
+        if !((p.rbsbx0_given || p.rbsby0_given) && (p.rbdbx0_given || p.rbdby0_given)) {
             return Ok(SubstrateNetwork {
                 direct,
                 source: (p.gbmin, source),
