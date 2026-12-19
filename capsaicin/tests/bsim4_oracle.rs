@@ -121,6 +121,21 @@
 //! repeat the `nfet_03v3` and `nfet_01v8` instances with diffusion squares
 //! on the wrapper.
 //!
+//! The `pinned_gf180mcu_nfet_10v0_asym` and `pinned_gf180mcu_pfet_10v0_asym`
+//! decks hold the 10 V asymmetric pair of gf180mcu, which the library
+//! gives in `smbb000149.spice` alone: each wrapper puts a drift resistor
+//! with temperature coefficients and the fingers as its multiplier, and a
+//! resistor that reads the voltage between the drain and the source port,
+//! `temper` and the instance's `dtemp`, on the drain of its core. The
+//! reader follows both, and the comparison takes their sum at the
+//! temperature of the deck and at the potentials of the ports before it
+//! solves the biases behind them (`behind`). Their `_bias` decks hold a
+//! grid of 40 biases on the default size, at the same corners and
+//! temperatures. In reverse operation the decks stop at a drain bias of
+//! `-0.5 V`: beyond it the drain junction of the core, forward-biased
+//! behind the two resistors, carries a current the comparison does not
+//! model.
+//!
 //! The `pinned_sky130_rf_nfet_01v8_lvt` decks hold the `b` cores of that
 //! device, which the entry point of the library carries, the counterpart
 //! of `pinned_sky130_rf_nfet_01v8.sp`. The `pinned_sky130_rf_nfet_01v8_lvt_af`,
@@ -204,7 +219,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use capsaicin::bsim4::{Dc, Instance, Params, Polarity, Unsupported};
+use capsaicin::bsim4::{Dc, Instance, OperatingPoint, Params, Polarity, Unsupported};
 use capsaicin_modelcard::{
     BinRule, Instance as Call, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
 };
@@ -607,7 +622,7 @@ type Series = [Option<SeriesResistance>; 4];
 /// a wrapper. A line may hold more than one: a cell that puts two wrappers
 /// back to back gives two, each with the oracle's name of its MOSFET and,
 /// for each of its terminals, the port of the cell it is wired to through
-/// linear resistors.
+/// resistors.
 struct Resolved {
     params: Params,
     polarity: Polarity,
@@ -828,16 +843,20 @@ fn check(
     );
 }
 
-/// The biases of the MOSFET's terminals behind the linear resistors its
-/// wrapper puts between them and the cell's ports: `rd` and `rs` are the
-/// resistances on the drain and the source, and `ports` the port biases
-/// relative to the cell's source. The channel current crosses the
-/// resistor on the source and, with the substrate current, the one on the
-/// operating drain: the external drain in forward operation and the
-/// external source in reverse. The gate carries no direct current, so its
-/// resistor drops nothing. The channel current is the unknown: Newton's
-/// method starts from its value at the port biases and takes its slope
-/// from the conductances the core reports.
+/// The biases of the MOSFET's terminals behind the resistors its wrapper
+/// puts between them and the cell's ports: `rd` and `rs` are the
+/// resistances on the drain and the source at the port biases, and `ports`
+/// the port biases relative to the cell's source. The channel current
+/// crosses the resistor on the source and, with the substrate current, the
+/// one on the operating drain: the external drain in forward operation and
+/// the external source in reverse. The gate carries no direct current, so
+/// its resistor drops nothing. The channel current is the unknown, and it
+/// lies between zero, where the MOSFET sits at the port biases, and the
+/// current that leaves it no drain bias: Newton's method starts from its
+/// value at the port biases, takes its slope from the conductances the core
+/// reports and stays inside that bracket, bisecting it where a step would
+/// leave it. A wide device behind a drift resistor starves, and from the
+/// port biases alone a step would drop more than the whole drain bias.
 fn behind(
     dc: &Dc,
     inst: &Instance,
@@ -864,39 +883,83 @@ fn behind(
     // The operating point at `x`. The substrate current shifts the drain
     // bias through `rd`, so the evaluation is repeated with the current
     // the previous one gave until that shift stops moving.
-    let evaluate = |x: f64| {
+    let evaluate = |x: f64| -> Result<OperatingPoint, Unsupported> {
         let mut isub = 0.0;
         for _ in 0..50 {
             let (a, b, c) = biases(x, isub);
-            let point = dc
-                .evaluate(inst, a, b, c)
-                .unwrap_or_else(|e| panic!("behind the resistors of the wrapper: {e}"));
+            let point = dc.evaluate(inst, a, b, c)?;
             let settled = (point.isub - isub).abs() * rd <= 1e-15 * vds.abs().max(1e-3);
             isub = point.isub;
             if settled {
-                return point;
+                return Ok(point);
             }
         }
         panic!("the substrate current behind the resistors of the wrapper did not settle");
     };
-    // At zero trial current the source resistor has no drop yet. Seed the
-    // current with neither body junction forward biased, since that port
-    // bias can be unsupported even when the loaded device is in range.
+    let at =
+        |x: f64| evaluate(x).unwrap_or_else(|e| panic!("behind the resistors of the wrapper: {e}"));
+    // The channel current lies between zero and `limit`, the current that
+    // leaves the MOSFET no drain bias and that it does not conduct. The
+    // end is probed a hair short of `limit`, where the MOSFET has a drain
+    // bias left to take a difference at and conducts less than `limit`.
+    // The hair is a thousandth of the port bias, and a thousandth of that
+    // for as long as the MOSFET conducts more than `limit` there, since
+    // its conductance can be a thousand times that of the resistors. Where
+    // the core gives no operating point at the probe or less than 100 nV
+    // would be left, the steps are Newton's alone.
+    let limit = vds / (rd + rs);
+    let end = (1..6).find_map(|probe| {
+        let hair = 1e-3f64.powi(probe);
+        if hair * vds.abs() < 1e-7 {
+            return None;
+        }
+        let end = limit * (1.0 - hair);
+        let residual = evaluate(end).ok()?.id - end;
+        (residual * limit < 0.0).then_some(end)
+    });
+    let (mut low, mut high) = match end {
+        Some(end) if limit >= 0.0 => (0.0, end),
+        Some(end) => (end, 0.0),
+        None => (f64::NEG_INFINITY, f64::INFINITY),
+    };
+    // The seed is the current at the port biases, with neither body
+    // junction forward biased, since that port bias can be unsupported
+    // even when the loaded device is in range; outside the bracket it
+    // would drop more than the whole drain bias, so the middle starts.
     let seed_body = type_sign * (type_sign * vbs).min(0.0).min(type_sign * vds);
-    let mut x = dc.evaluate(inst, vds, vgs, seed_body).unwrap().id;
+    let seed = dc.evaluate(inst, vds, vgs, seed_body).unwrap().id;
+    let mut x = if low < seed && seed < high {
+        seed
+    } else {
+        0.5 * (low + high)
+    };
     let mut residual = f64::INFINITY;
-    for _ in 0..100 {
-        let point = evaluate(x);
+    for _ in 0..200 {
+        let point = at(x);
         residual = point.id - x;
+        // The residual falls as the current rises, whichever way the
+        // device conducts: it is positive where the MOSFET conducts more
+        // than the resistors carry, and the root is above `x`; negative
+        // where they carry more, and the root is below.
+        if residual > 0.0 {
+            low = x;
+        } else {
+            high = x;
+        }
         let slope = 1.0 + point.gds * (rd + rs) + (point.gm + point.gmb) * rs;
-        let next = x + residual / slope;
+        let step = x + residual / slope;
+        let next = if low < step && step < high {
+            step
+        } else {
+            0.5 * (low + high)
+        };
         let done = next == x || (next - x).abs() <= 1e-13 * x.abs().max(1e-12);
         x = next;
         if done {
             break;
         }
     }
-    let point = evaluate(x);
+    let point = at(x);
     assert!(
         (point.id - x).abs() <= 1e-9 * x.abs().max(1e-15),
         "the current behind the resistors of the wrapper did not converge: {residual:e}"
@@ -904,6 +967,56 @@ fn behind(
     biases(x, point.isub)
 }
 
+/// A device starved by its resistors: the channel current at the port
+/// biases would drop more than the whole drain bias, so it is no start for
+/// the solve, and a step taken from it reaches biases with no operating
+/// point. The biases `behind` returns carry the channel current through
+/// the resistors in either direction, with the resistance on the drain or
+/// on the source.
+#[test]
+fn a_starved_device_converges_behind_its_resistors() {
+    let circuit = parse(&decks_dir().join("impact_ionisation.sp"));
+    let device = &circuit.devices[4];
+    assert_eq!(device.model, "ii");
+    let (params, polarity, inst) = single(resolve(&circuit, None, "impact_ionisation.sp", device));
+    let dc = Dc::new(params, polarity, inst.temp);
+    for (ports, (rd, rs)) in [
+        ((5.0, 1.5, 0.0), (1e5, 0.0)),
+        ((5.0, 1.8, 0.0), (1e5, 0.0)),
+        ((5.0, 1.5, 0.0), (0.0, 1e5)),
+        ((-1.8, 1.5, -1.8), (1e5, 0.0)),
+        ((-1.8, 1.5, -1.8), (0.0, 1e5)),
+        ((-0.1, 1.8, 0.0), (1e5, 0.0)),
+    ] {
+        let at_ports = dc.evaluate(&inst, ports.0, ports.1, ports.2).unwrap();
+        assert!(
+            (at_ports.id * (rd + rs)).abs() > ports.0.abs(),
+            "{ports:?}: the current at the port biases drops more than the drain bias"
+        );
+        let (vds, vgs, vbs) = behind(&dc, &inst, 1.0, (rd, rs), ports);
+        let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+        assert!(
+            point.id.abs() < at_ports.id.abs() / 10.0,
+            "{ports:?}: the resistors starve the MOSFET"
+        );
+        let source = ports.1 - vgs;
+        assert!(
+            (ports.2 - vbs - source).abs() <= 1e-9,
+            "{ports:?}: the body follows the source"
+        );
+        let (into_drain, out_of_source) = if ports.0 >= 0.0 {
+            (point.id + point.isub, point.id)
+        } else {
+            (point.id, point.id - point.isub)
+        };
+        let drop = |voltage: f64, current: f64, ohms: f64| (voltage - current * ohms).abs();
+        assert!(
+            drop(source, out_of_source, rs) <= 1e-9
+                && drop(ports.0 - vds - source, into_drain, rd) <= 1e-9,
+            "{ports:?}: the drops are not the currents through the resistors"
+        );
+    }
+}
 #[test]
 fn pinned_bins_cover_the_required_bias_and_finger_decks() {
     let dir = decks_dir();
@@ -1236,6 +1349,34 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_pfet_06v0_fs.sp",
         "pinned_gf180mcu_pfet_06v0_cold.sp",
         "pinned_gf180mcu_pfet_06v0_hot.sp",
+        "pinned_gf180mcu_nfet_10v0_asym.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_ss.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_ff.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_sf.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_fs.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_cold.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_hot.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_bias.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_bias_ss.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_bias_ff.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_bias_sf.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_bias_fs.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_bias_cold.sp",
+        "pinned_gf180mcu_nfet_10v0_asym_bias_hot.sp",
+        "pinned_gf180mcu_pfet_10v0_asym.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_ss.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_ff.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_sf.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_fs.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_cold.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_hot.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_bias.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_bias_ss.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_bias_ff.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_bias_sf.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_bias_fs.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_bias_cold.sp",
+        "pinned_gf180mcu_pfet_10v0_asym_bias_hot.sp",
         "version_defaults.sp",
         "stress_effect.sp",
         "stress_effect_temperature.sp",
@@ -1929,8 +2070,17 @@ fn operating_point_parameters_match_the_oracle() {
             };
             assert!(
                 cell_ports.is_empty() || series.iter().all(Option::is_some),
-                "{deck_name}: @{instance}: the wrapper has a terminal without an independent path to a port through linear resistors"
+                "{deck_name}: @{instance}: the wrapper has a terminal without an independent path to a port through resistors"
             );
+            // The potential of a port of the wrapper: the deck's node it is
+            // wired to.
+            let at_port = |port: &str| {
+                let position = cell_ports
+                    .iter()
+                    .position(|p| p.eq_ignore_ascii_case(port))
+                    .unwrap_or_else(|| panic!("{deck_name}: @{instance}: no port {port}"));
+                node(&nodes[position])
+            };
             // The voltage of the MOSFET's terminal `terminal`: the deck's
             // node at the port it is wired to, or at its own position on
             // the line for a bare MOSFET.
@@ -1946,7 +2096,16 @@ fn operating_point_parameters_match_the_oracle() {
                 node(&nodes[position])
             };
             let ports = (at(0) - at(2), at(1) - at(2), at(3) - at(2));
-            let ohms = |terminal: usize| series[terminal].as_ref().map_or(0.0, |wired| wired.ohms);
+            // The resistance on a terminal's way, at the temperature of the
+            // deck and at the potentials of the ports: a resistor that
+            // reads the voltage between two ports takes it from them.
+            let ohms = |terminal: usize| {
+                series[terminal].as_ref().map_or(0.0, |wired| {
+                    wired
+                        .ohms_at(inst.temp, &at_port)
+                        .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"))
+                })
+            };
             let (vds, vgs, vbs) = behind(&dc, inst, type_sign, (ohms(0), ohms(2)), ports);
             let mut evaluated = None;
             for (parameter, want) in observables {
