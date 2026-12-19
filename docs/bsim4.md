@@ -2430,19 +2430,69 @@ at saturation bias, with `nf = 2`. The width is the total of the fingers,
 as the saturation deck gives it, so that each instance stays in the bin of
 that deck and each finger is half as wide; on the sky130 cards the stress
 distances of the first-bin decks turn the stress effect on (`sa = 0.3 µm`,
-`sb = 0.6 µm`, `sd = 0.4 µm`). On two fingers the oracle's parameter check
-stops the operating point of a deck at every bin where a parameter it
-checks is not positive after the geometry scaling, and the core refuses
-those bins by the same parameter (`pclm`, `dsub`, `drout` below zero, `u0`
-at the temperature of evaluation, `vsat`, `a2` or a stress factor). The
-decks leave those bins out, at every corner and temperature alike, and the
-oracle then solves every deck: 160 of the 180 bins of `nfet_01v8`, 79 of
+`sb = 0.6 µm`, `sd = 0.4 µm`). The decks omit a bin across all seven
+conditions if either DC entry point refuses it at any one of them. The
+oracle solves all 63 decks. They cover 160 of the 180 bins of `nfet_01v8`, 79 of
 the 108 of `pfet_01v8`, 70 of the 88 of `nfet_01v8_lvt`, the 48 of
 `pfet_01v8_lvt`, 148 of the 198 of `pfet_01v8_hvt`, 77 of the 88 of
 `nfet_g5v0d10v5`, 76 of the 88 of `pfet_g5v0d10v5` and the 16 of each
-gf180mcu card. The comparison holds the decks to that rule: a `_bins_fingers`
-deck holds exactly the bins the core evaluates on two fingers at all seven
-corners and temperatures. The decks of the six devices held before pass
+gf180mcu card. `fingers_decks_hold_every_bin_the_core_evaluates` checks
+which sizes the two-finger decks cover and verifies that the seven parent
+`_bins` decks hold the same sizes. For each omitted bin,
+`fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter`
+compares both entry points with ngspice on the same instance at the same
+corner and temperature. The reference records either a solved operating
+point or the fatal parameters from a single-instance probe. With the
+verified PDK variables set, regenerate it with
+`python3 capsaicin/tests/bsim4_decks/update_finger_omissions.py`.
+[Single-instance measurements](../capsaicin/tests/bsim4_decks/finger_omissions.tsv)
+
+The table counts **core refusals** over the 140 omitted bins. A bin counts
+once under each named parameter seen across the seven conditions. For
+127 bins the tally contains exactly one named parameter.
+Set `CAPSAICIN_BSIM4_REPORT=1` to print the tally and the raw diagnostic
+where the refusal does not match a measured fatal parameter.
+
+| Device | Left out | `pclm` | `dsub` | `drout` | `u0` | `vsat` | `a2` | A stress factor |
+|---|---|---|---|---|---|---|---|---|
+| `nfet_01v8` | 20 | 7 | 3 | 3 | 4 | 8 | 0 | 0 |
+| `nfet_01v8_lvt` | 18 | 5 | 6 | 1 | 3 | 3 | 0 | 0 |
+| `nfet_g5v0d10v5` | 11 | 10 | 0 | 0 | 0 | 1 | 0 | 0 |
+| `pfet_01v8` | 29 | 7 | 2 | 0 | 5 | 15 | 0 | 0 |
+| `pfet_01v8_hvt` | 50 | 8 | 10 | 2 | 13 | 22 | 3 | 0 |
+| `pfet_g5v0d10v5` | 12 | 1 | 2 | 1 | 0 | 8 | 0 | 0 |
+
+Of the 140 omissions, 138 have at least one condition where both core
+refusals name a fatal parameter measured by ngspice. The other two are
+`pfet_01v8_hvt` bins where both Rust entry points refuse `a2` at all
+seven conditions. On all three bins counted under `a2`, ngspice-47 warns
+and clamps `a2` to 0.01. The operating point solves in 13 of the 21
+probes. The eight aborts name `u0`, with `vsat` also fatal in two.
+
+| `pfet_01v8_hvt` total W × L (µm) | Core refusal | Measured oracle aborts (other conditions solve) |
+|---|---|---|
+| 0.3888 × 0.1643 | `a2` at all seven | `u0` at `fs` |
+| 0.4762 × 0.2121 | `a2` at all seven | `u0` at `tt` (27 °C, −40 °C and 125 °C), `ss` and `sf` |
+| 0.4762 × 0.1643 | `vsat` at `ss` and `sf`, otherwise `a2` | `u0` and `vsat` at `ss` and `sf` |
+
+The test checks the two `a2`/`u0` disagreements explicitly. The third
+bin qualifies by the shared `vsat` check. For `dsub` and the stress
+guards, too, a core message justifies omission only when the reference
+records the same fatal parameter at that size and condition. For example,
+ngspice solves `m9` of `stress_effect.sp` (two fingers on the `lod` card)
+with `dsub = 0`, and also solves it with its original `dsub` and
+`wkvth0 = −1.1e-5`. The core refuses the first by `dsub` and the second
+by a stress factor.
+
+The ambiguous refusal `a non-positive stress factor or saturation velocity`
+occurs on four omitted bins, at five bin/condition pairs. Single-instance
+probes with ngspice-47 solve at all five, including the
+`pfet_01v8` bin at `w = 5.9161 µm`, `l = 0.7071 µm` at `tt` and 125 °C
+(`vth = 0.8052497 V`). Each of the four bins has a shared `vsat` refusal at
+another condition. The comparison excludes the ambiguous refusal and the
+near-zero threshold stress factor accuracy guard from the named parameters.
+
+The decks of the six devices held before pass
 22,886 observables above the floors within `2.04e-5`, an `isub` of
 `nfet_03v3` at `ff` whose oracle value is `5.84e-12 A`, just above the
 floor, and the sky130 ones within `6.8e-8`; the 21 decks added with the
@@ -2462,21 +2512,29 @@ where the threshold crosses zero from +0.910325 V to −0.207498 V.
 The three decks added with the `drout` check waited on it. With the bins
 the core then refused left out, the oracle stopped their operating points
 on a parameter the core did not check where the card gives `dsub`: at
-`tt` and 27 °C, `Fatal: Drout = -0.32696 is negative.` on `nfet_01v8`,
-`-1.59147` on `nfet_01v8_lvt` and `-0.672343` on `pfet_g5v0d10v5`. Every
+`tt` and 27 °C, `Fatal: Drout = -0.32696 is negative.` on the
+`w = 1.4549 µm`, `l = 0.2121 µm` bin of `nfet_01v8`, `-1.59147` on the
+`w = 0.7332 µm`, `l = 0.1643 µm` bin of `nfet_01v8_lvt` and `-0.672343`
+on the `w = 0.866 µm`, `l = 0.8944 µm` bin of `pfet_g5v0d10v5`. Every
 sky130 card writes `dsub`, and the core checked `drout` only where the
 card omits it. With the check ("A negative `drout`", above) the core
-refuses the same bins: 3 of the 20 that `nfet_01v8` leaves out, one at
-every corner and temperature (`w = 1.4549 µm`, `l = 0.2121 µm`) and two
-more at `fs` alone (`w = 0.4673 µm` at `l = 0.7071 µm` and `1.4142 µm`,
-where the oracle prints `Drout = -0.148051` and `-0.0751536` and solves
-both at `tt`); 1 of the 18 of `nfet_01v8_lvt`; and 2 of the 12 of
-`pfet_g5v0d10v5`. The other left-out bins stop the oracle by the parameter
-the core names: at `ss`, `Fatal: Dsub = -0.025468 is negative.` on the
-`w = 3.873 µm`, `l = 0.7071 µm` bin of `nfet_01v8` and `Fatal: Vsat at
-current temperature = -20189.4 is not positive.` on the `w = 0.866 µm`,
-`l = 0.5477 µm` bin of `pfet_g5v0d10v5`; at `fs`, `Fatal: u0 at current
-temperature = -0.0248656 is not positive.` on the `w = 0.6248 µm`,
+refuses those three bins by `drout` at every corner and temperature. Two
+more bins of `nfet_01v8`, `w = 0.4673 µm` at `l = 0.7071 µm` and at
+`1.4142 µm`, it refuses by `drout` at `ss` and `fs` alone, where the
+oracle prints `Drout = -0.064889` and `-0.0109598` at `ss` and
+`-0.148051` and `-0.0751536` at `fs`, and solves at `tt`. A second bin
+of `pfet_g5v0d10v5`, `w = 0.866 µm` at `l = 1.4142 µm`, has a negative
+`drout` as well: at `tt` and 27 °C the oracle stops on it with
+`Fatal: Pclm = -0.273623 is not positive.` and
+`Fatal: Drout = -0.657807 is negative.`, and the core names `pclm`, the
+first of its checks to fail. The following bins also have matching
+diagnostics at the named condition. At `ss`, the oracle reports
+`Fatal: Dsub = -0.025468 is negative.` on the `w = 3.873 µm`,
+`l = 0.7071 µm` bin of `nfet_01v8` and `Fatal: Vsat at current
+temperature = -20189.4 is not positive.` on the `w = 0.866 µm`,
+`l = 0.5477 µm` bin of `pfet_g5v0d10v5`. At `fs` it reports
+`Fatal: u0 at current temperature = -0.0248656 is not positive.`
+on the `w = 0.6248 µm`,
 `l = 0.1643 µm` bin of `nfet_01v8`.
 
 **The stress effect of the two wrappers.** The `pfet_01v8_mvt` card carries
