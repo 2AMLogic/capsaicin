@@ -2534,16 +2534,19 @@ guards, too, a core message justifies omission only when the reference
 records the same fatal parameter at that size and condition. For example,
 ngspice solves `m9` of `stress_effect.sp` (two fingers on the `lod` card)
 with `dsub = 0`, and also solves it with its original `dsub` and
-`wkvth0 = −1.1e-5`. The core refuses the first by `dsub` and the second
-by a stress factor.
+`wkvth0 = −1.1e-5`. The core refuses the first by `dsub` and evaluates
+the second: since the `k2`/`eta0` increment of #120 (2026-12-19) every
+shift of the threshold divides by the root of `Kstress_vth0² + 1e-9`,
+even in the factor, and a threshold stress factor at zero or below is
+held, not refused (`stress_effect_k2_eta0.sp`: 0, −1 and −0.1).
 
 The ambiguous refusal `a non-positive stress factor or saturation velocity`
 occurs on four omitted bins, at five bin/condition pairs. Single-instance
 probes with ngspice-47 solve at all five, including the
 `pfet_01v8` bin at `w = 5.9161 µm`, `l = 0.7071 µm` at `tt` and 125 °C
 (`vth = 0.8052497 V`). Each of the four bins has a shared `vsat` refusal at
-another condition. The comparison excludes the ambiguous refusal and the
-near-zero threshold stress factor accuracy guard from the named parameters.
+another condition. The comparison excludes the ambiguous refusal from the
+named parameters.
 
 The decks of the six devices held before pass
 22,886 observables above the floors within `2.04e-5`, an `isub` of
