@@ -2,18 +2,28 @@
 //!
 //! The set is the one the two PDKs' cards can reach, as recorded in
 //! `docs/bsim4.md`: the process, threshold-voltage, channel-charge,
-//! bulk-charge, mobility (`mobmod` 0), source/drain resistance (`rdsmod` 0
+//! bulk-charge, mobility (`mobmod` 0 and 1), source/drain resistance (`rdsmod` 0
 //! and 1), drain-current, output-conductance, impact-ionisation, GIDL,
-//! junction-diode (`diomod` 0 to 2), layout and stress (chapter 13)
-//! parameters, with the temperature coefficients of `tempmod` 0. Every
+//! junction-diode (`diomod` 0 to 2), layout, stress (chapter 13) and
+//! substrate-resistance network (chapter 8.3) parameters, with the
+//! temperature coefficients of `tempmod` 0. Every
 //! default is the one Appendix A of the BSIM4.5.0 manual gives (BSIM Group,
 //! UC Berkeley, *BSIM4.5.0 MOSFET Model — User's Manual*, 2005; see row
 //! "BSIM4.5.0 manual" of `docs/sources.md`); a card that omits a parameter
-//! gets the default, as it does in the oracle.
+//! gets the default, as it does in the oracle. A card that declares the
+//! 4.6 line with `version` ([`Release`]) gets that line's default for `ud`
+//! and `vfb`, the two that differ, and a card that selects `mobmod = 1`
+//! gets that model's defaults for `uc` and `uc1`.
 //!
 //! Parameters of the capacitance, gate-tunnelling, non-quasi-static, noise,
 //! well-proximity and 4.6 models are not here: no card of either PDK
 //! reaches them from the DC core.
+
+/// A finite card or public-field override can be zero. Keep omission distinct
+/// until the source parameters and instance geometry are available.
+pub(super) fn given(value: f64) -> Option<f64> {
+    (value != f64::NEG_INFINITY).then_some(value)
+}
 
 /// How the source and drain resistances enter the drain-current equation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,8 +32,9 @@ pub enum RdsMod {
     /// `Ids` (the "internal" case of the manual, section 5.4.2).
     #[default]
     Internal,
-    /// `rdsmod = 1`: a constant external resistance and the bias-dependent
-    /// one in series.
+    /// `rdsmod = 1`: the oracle puts `rsw` and `rdw` outside the drain-current
+    /// equation and leaves `rdsw` out; each takes the gate and body voltages
+    /// relative to its own internal node.
     External,
 }
 
@@ -35,12 +46,56 @@ pub enum Polarity {
     Pmos,
 }
 
+/// The BSIM4 release a card declares with `version`. It selects the code
+/// the oracle runs and the defaults of the parameters the card omits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Release {
+    /// BSIM4.5.0, `version = 4.5`.
+    #[default]
+    Bsim45,
+    /// The 4.6 line, `version = 4.6` to `4.65`: the oracle runs its
+    /// BSIM4.6.5 code for every release of the line.
+    Bsim46,
+}
+
+impl Release {
+    /// The release a card's `version` selects; `None` for a value outside
+    /// the two lines (4.7, 4.8, or no `version` at all, which the oracle
+    /// runs as 4.8.3).
+    pub fn of(version: f64) -> Option<Self> {
+        match version {
+            4.5 => Some(Self::Bsim45),
+            v if (4.6..4.7).contains(&v) => Some(Self::Bsim46),
+            _ => None,
+        }
+    }
+
+    /// The default of an omitted `ud`: the manual's value differs between
+    /// the two lines (`docs/bsim4.md`, the 4.6 defaults).
+    pub fn ud(self) -> f64 {
+        match self {
+            Self::Bsim45 => 1.0e14,
+            Self::Bsim46 => 0.0,
+        }
+    }
+
+    /// The default of an omitted `vfb`.
+    pub fn vfb(self) -> f64 {
+        match self {
+            Self::Bsim45 => 0.0,
+            Self::Bsim46 => -1.0,
+        }
+    }
+}
+
 macro_rules! parameters {
     ($( $(#[$meta:meta])* pub $name:ident : $ty:ty = $default:expr , )*) => {
         /// The size-independent parameters of one model card.
         #[derive(Clone, Debug, PartialEq)]
         pub struct Params {
             $( $(#[$meta])* pub $name: $ty, )*
+            /// An explicit positive `vtl` enables the source-end velocity limit.
+            pub vtl_given: bool,
             /// Whether the card wrote `vfb`: without it the flat-band
             /// voltage follows from `vth0` (2.1.4).
             pub vfb_given: bool,
@@ -57,11 +112,41 @@ macro_rules! parameters {
             /// electrical thickness follows from it and `dtox`.
             pub toxe_given: bool,
             pub toxp_given: bool,
+            /// Whether the card wrote `wlc`, `wwc` or `wwlc`; each falls back
+            /// to its DC counterpart on its own.
+            pub wlc_given: bool,
+            pub wwc_given: bool,
+            pub wwlc_given: bool,
+            /// Whether the card wrote `dwc` or `dwj`: `dwc` defaults to
+            /// `wint` and `dwj` to the effective `dwc`.
+            pub dwc_given: bool,
+            pub dwj_given: bool,
+            /// Whether the card wrote `ud`: an omitted value takes the
+            /// default of its [`Release`].
+            pub ud_given: bool,
+            /// Whether the card wrote `uc` or `uc1`: an omitted value takes
+            /// the default of the card's `mobmod`.
+            pub uc_given: bool,
+            pub uc1_given: bool,
+            /// Whether the card wrote the prefactors `rbps0`, `rbpd0`,
+            /// `rbsbx0`, `rbsby0`, `rbdbx0` and `rbdby0`: the scalable
+            /// substrate network (`rbodymod = 2`) keeps the resistances whose
+            /// prefactor the card wrote (8.3.2).
+            pub rbps0_given: bool,
+            pub rbpd0_given: bool,
+            pub rbsbx0_given: bool,
+            pub rbsby0_given: bool,
+            pub rbdbx0_given: bool,
+            pub rbdby0_given: bool,
+            /// The release the card declares with `version`.
+            pub release: Release,
+            /// The `l`, `w` and `p` terms of the geometry scaling.
+            pub geometry: Geometry,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false }
+                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, rbps0_given: false, rbpd0_given: false, rbsbx0_given: false, rbsby0_given: false, rbdbx0_given: false, rbdby0_given: false, release: Release::default(), geometry: Geometry::default() }
             }
         }
 
@@ -86,8 +171,44 @@ macro_rules! parameters {
             /// manual, in any case. Returns `false` for a name outside the
             /// DC core; the caller reports it.
             pub fn set(&mut self, name: &str, value: f64) -> bool {
+                if name.eq_ignore_ascii_case("version") {
+                    let Some(release) = Release::of(value) else {
+                        return false;
+                    };
+                    self.release = release;
+                    // An omitted `ud` or `vfb` takes the default of the
+                    // release the card declares.
+                    if !self.ud_given {
+                        self.ud = release.ud();
+                    }
+                    if !self.vfb_given {
+                        self.vfb = release.vfb();
+                    }
+                    return true;
+                }
                 if name.eq_ignore_ascii_case("vfb") {
                     self.vfb_given = true;
+                }
+                if name.eq_ignore_ascii_case("ud") {
+                    self.ud_given = true;
+                }
+                if name.eq_ignore_ascii_case("uc") {
+                    self.uc_given = true;
+                }
+                if name.eq_ignore_ascii_case("uc1") {
+                    self.uc1_given = true;
+                }
+                if name.eq_ignore_ascii_case("mobmod") {
+                    // An omitted `uc` or `uc1` takes the default of the
+                    // mobility model the card selects.
+                    if let Some((uc, uc1)) = Self::uc_defaults(value as i32) {
+                        if !self.uc_given {
+                            self.uc = uc;
+                        }
+                        if !self.uc1_given {
+                            self.uc1 = uc1;
+                        }
+                    }
                 }
                 if name.eq_ignore_ascii_case("vth0") {
                     self.vth0_given = true;
@@ -107,6 +228,21 @@ macro_rules! parameters {
                 if name.eq_ignore_ascii_case("toxp") {
                     self.toxp_given = true;
                 }
+                match name.to_ascii_lowercase().as_str() {
+                    "vtl" => self.vtl_given = true,
+                    "wlc" => self.wlc_given = true,
+                    "wwc" => self.wwc_given = true,
+                    "wwlc" => self.wwlc_given = true,
+                    "dwc" => self.dwc_given = true,
+                    "dwj" => self.dwj_given = true,
+                    "rbps0" => self.rbps0_given = true,
+                    "rbpd0" => self.rbpd0_given = true,
+                    "rbsbx0" => self.rbsbx0_given = true,
+                    "rbsby0" => self.rbsby0_given = true,
+                    "rbdbx0" => self.rbdbx0_given = true,
+                    "rbdby0" => self.rbdby0_given = true,
+                    _ => {}
+                }
                 let lower = name.to_ascii_lowercase();
                 // `at` and `lambda` are fields spelled with a trailing
                 // underscore; a card spells them without it.
@@ -116,6 +252,10 @@ macro_rules! parameters {
                     "at_" | "lambda_" => return false,
                     _ => lower,
                 };
+                if self.set_geometry(&lower, value) {
+                    return true;
+                }
+                let value = Self::at_card_boundary(&lower, value);
                 match lower.as_str() {
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
@@ -125,31 +265,195 @@ macro_rules! parameters {
     };
 }
 
+/// The parameters the oracle scales by the effective geometry of one
+/// finger: a card's `l<p>`, `w<p>` and `p<p>` enter `Vth`, `Vgsteff`,
+/// `Vdsat` and the current through `p + lp/Leff + wp/Weff' + pp/(Leff
+/// Weff')`, with `Leff` and `Weff'` of (1.3.5) and (1.3.6) in
+/// micrometres for `binunit = 1` and metres otherwise. `docs/bsim4.md` records the
+/// probes that settled the form, the geometry and the set.
+macro_rules! geometry_scaled {
+    ($($(#[$meta:meta])* $name:ident),* $(,)?) => {
+        /// The length, width and product terms of the geometry scaling, as
+        /// `[l, w, p]`, in the unit of the parameter times the selected length unit to
+        /// the power of the term.
+        #[derive(Clone, Debug, Default, PartialEq)]
+        pub struct Geometry {
+            $(
+                $(#[$meta])*
+                #[doc = concat!("The `l", stringify!($name), "`, `w", stringify!($name), "` and `p", stringify!($name), "` terms.")]
+                pub $name: [f64; 3],
+            )*
+        }
+
+        impl Geometry {
+            /// The parameters whose scaling no committed deck holds yet
+            /// (`docs/bsim4.md`); a nonzero term of theirs is refused.
+            pub const UNHELD: [&'static str; 9] =
+                ["dvt0w", "dvt1w", "dvt2w", "vbm", "nsub", "xt", "ud", "ud1", "prt"];
+
+            /// The `[l, w, p]` terms of the parameter the card spells
+            /// `name`.
+            pub fn term(&self, name: &str) -> Option<[f64; 3]> {
+                $(
+                    if name.eq_ignore_ascii_case(stringify!($name).trim_end_matches('_')) {
+                        return Some(self.$name);
+                    }
+                )*
+                None
+            }
+
+            /// The first unheld parameter with a nonzero term, as the card
+            /// spells it.
+            pub fn unheld(&self) -> Option<&'static str> {
+                self.unheld_terms().next()
+            }
+
+            pub(super) fn unheld_terms(&self) -> impl Iterator<Item = &'static str> + '_ {
+                Self::UNHELD
+                    .iter()
+                    .copied()
+                    .filter(|name| self.term(name).is_some_and(|t| t != [0.0; 3]))
+            }
+        }
+
+        impl Params {
+            /// Sets a `l<p>`, `w<p>` or `p<p>` term of the geometry
+            /// scaling. Returns `false` for any other name.
+            fn set_geometry(&mut self, name: &str, value: f64) -> bool {
+                $(
+                    if name == concat!("l", stringify!($name)).trim_end_matches('_') {
+                        self.geometry.$name[0] = Self::at_geometry_boundary(stringify!($name).trim_end_matches('_'), value);
+                        return true;
+                    }
+                    if name == concat!("w", stringify!($name)).trim_end_matches('_') {
+                        self.geometry.$name[1] = Self::at_geometry_boundary(stringify!($name).trim_end_matches('_'), value);
+                        return true;
+                    }
+                    if name == concat!("p", stringify!($name)).trim_end_matches('_') {
+                        self.geometry.$name[2] = Self::at_geometry_boundary(stringify!($name).trim_end_matches('_'), value);
+                        return true;
+                    }
+                )*
+                false
+            }
+
+            /// Convert doping inputs from m⁻³ to cm⁻³ at the card boundary.
+            /// Mobility uses the units of the combined instance value.
+            fn at_card_boundary(name: &str, value: f64) -> f64 {
+                match name {
+                    "ndep" if value > 1.0e20 => value * 1.0e-6,
+                    "nsd" if value > 1.0e23 => value * 1.0e-6,
+                    "ngate" if value > 1.0e24 => value * 1.0e-6,
+                    _ => value,
+                }
+            }
+
+            /// The defaults of an omitted `uc` and `uc1` under the mobility
+            /// model `mobmod`: in m/V² at `mobmod` 0 and in 1/V at `mobmod` 1,
+            /// where they scale the vertical-field degradation
+            /// (`docs/bsim4.md`). `None` for any other selector.
+            fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
+                match mobmod {
+                    0 => Some((-4.65e-11, -5.6e-11)),
+                    1 => Some((-0.0465, -0.056)),
+                    _ => None,
+                }
+            }
+
+            /// The same conversion for an `l<p>`, `w<p>` or `p<p>` term.
+            /// The oracle's threshold for `ngate` is `1e23` there, against
+            /// `1e24` for the base parameter.
+            fn at_geometry_boundary(name: &str, value: f64) -> f64 {
+                match name {
+                    "ngate" if value > 1.0e23 => value * 1.0e-6,
+                    _ => Self::at_card_boundary(name, value),
+                }
+            }
+
+            /// The card as the oracle scales it for one finger of
+            /// effective length `leff` and width `weff`, in metres: every
+            /// parameter of [`Geometry`] becomes `p + lp/Leff + wp/Weff' +
+            /// pp/(Leff Weff')`. `None` when a scaled value leaves the
+            /// finite range.
+            pub fn scaled(&self, leff: f64, weff: f64) -> Option<Params> {
+                let mut p = self.clone();
+                if !p.dsub_given {
+                    p.dsub = p.drout;
+                }
+                let unit = if p.binunit == 1 { 1.0e6 } else { 1.0 };
+                let (l, w) = (leff * unit, weff * unit);
+                $(
+                    let [lt, wt, pt] = self.geometry.$name;
+                    p.$name = p.$name + lt / l + wt / w + pt / (l * w);
+                )*
+                $(
+                    if !p.$name.is_finite() {
+                        return None;
+                    }
+                )*
+                if p.u0 > 1.0 {
+                    p.u0 *= 1.0e-4;
+                }
+                if !self.vtl_given || self.vtl <= 0.0 {
+                    p.vtl = 0.0;
+                }
+                Some(p)
+            }
+        }
+    };
+}
+
+geometry_scaled! {
+    // Process parameters.
+    ndep, nsd, ngate, nsub, vbm, xt, xj,
+    // Threshold voltage (Chapter 2).
+    vth0, vfb, k1, k2, k3, k3b, w0, lpe0, lpeb,
+    dvt0, dvt1, dvt2, dvt0w, dvt1w, dvt2w, dvtp0, dvtp1,
+    eta0, etab, dsub, phin, kt1, kt1l, kt2,
+    // Channel charge and subthreshold swing (Chapter 3).
+    minv, voff, tvoff, nfactor, cdsc, cdscd, cdscb, cit,
+    // Bulk charge, mobility and source/drain resistance (Chapter 5).
+    a0, ags, b0, b1, keta,
+    u0, ua, ub, uc, ud, ud1, up, lp, ute, ua1, ub1, uc1,
+    prwg, prwb, rdsw, wr, prt,
+    // Saturation (5.6) and source-end velocity limit (5.9.2).
+    a1, a2, vsat, at_, delta, vtl, xn,
+    // Output conductance (5.7) and impact ionisation (6.1).
+    pclm, pdiblc1, pdiblc2, pdiblcb, drout, pvag, fprout, pdits, pditsd, pscbe1, pscbe2,
+    alpha0, alpha1, beta0,
+    // Width at bias (1.3.2a).
+    dwg, dwb,
+}
+
 parameters! {
     // Model selectors reached by the cards (Appendix A.1).
-    /// `mobmod`: mobility model; accepted; no consumer yet.
+    /// `mobmod`: mobility model selector; 0 or 1. At 1 the oracle scales the
+    /// vertical-field degradation by `1 + uc Vbseff` (`docs/bsim4.md`).
     pub mobmod: i32 = 0,
-    /// `rdsmod`: where the source/drain resistance lives; accepted, no consumer yet.
+    /// `rdsmod`: where the source/drain resistance lives; 0 or 1.
     pub rdsmod: i32 = 0,
     /// `tempmod`: temperature model; 0 only.
     pub tempmod: i32 = 0,
     /// `diomod`: junction diode model; 0, 1 and 2.
     pub diomod: i32 = 1,
-    /// `binunit`: recorded, without effect on the DC core.
+    /// `binunit`: geometry coefficients use micrometres at 1, metres otherwise.
     pub binunit: i32 = 1,
-    /// `paramchk`: recorded; the parameter check is not implemented.
+    /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1).
     pub paramchk: i32 = 1,
     /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter.
     pub permod: i32 = 1,
+    /// `rbodymod`: the substrate-resistance network (8.3.2); 0, 1 (the
+    /// five resistances of the card) or 2 (the scalable network).
+    pub rbodymod: i32 = 0,
 
     // Process parameters (Appendix A.3).
     /// `toxe`: electrical gate-oxide thickness, in metres.
     pub toxe: f64 = 3.0e-9,
-    /// `toxp`: physical gate-oxide thickness, in metres.
+    /// `toxp`: physical gate-oxide thickness, in metres. An omitted value uses `toxe - dtox`.
     pub toxp: f64 = 3.0e-9,
     /// `toxm`: the oxide thickness `k1` and `k2` were extracted at (2.5.6); zero means `toxe`.
     pub toxm: f64 = 0.0,
-    /// `dtox`: `toxe − toxp` when `toxe` is not given.
+    /// `dtox`: the difference between electrical and physical oxide thickness.
     pub dtox: f64 = 0.0,
     /// `epsrox`: the relative permittivity of the gate dielectric.
     pub epsrox: f64 = 3.9,
@@ -251,16 +555,20 @@ parameters! {
     pub keta: f64 = -0.047,
 
     // Mobility (Chapter 5.2).
-    /// `u0`: low-field mobility, in m²/(V·s).
+    /// `u0`: low-field mobility in card units, converted to m²/(V·s) by `scaled`.
     pub u0: f64 = 0.067,
     /// `ua`: first mobility degradation coefficient, in m/V for `mobmod` 0 and 1.
     pub ua: f64 = 1.0e-9,
     /// `ub`: second mobility degradation coefficient, in (m/V)² for `mobmod` 0 and 1.
     pub ub: f64 = 1.0e-19,
-    /// `uc`: body bias dependence of mobility degradation, in 1/V for `mobmod` 0.
+    /// `uc`: body bias dependence of the mobility degradation, in m/V² for
+    /// `mobmod` 0 and in 1/V for `mobmod` 1, where it scales the
+    /// vertical-field degradation; the default is `-0.0465` there.
     pub uc: f64 = -4.65e-11,
-    /// `ud`: mobility degradation due to vertical field, for `mobmod` 0.
+    /// `ud`: mobility degradation due to vertical field, for `mobmod` 0 and 1.
     pub ud: f64 = 1.0e14,
+    /// `ud1`: temperature coefficient of `ud` (12.2.5).
+    pub ud1: f64 = 0.0,
     /// `up`: pocket-implant mobility degradation coefficient.
     pub up: f64 = 0.0,
     /// `lp`: its channel-length reference, in metres.
@@ -269,7 +577,8 @@ parameters! {
     // Source/drain resistance (Chapter 5.3).
     /// `prwg`: gate bias dependence of the resistance, in 1/V.
     pub prwg: f64 = 1.0,
-    /// `prwb`: body bias dependence of the resistance, in 1/V.
+    /// `prwb`: body bias dependence of the resistance; it multiplies
+    /// `√(Φs − Vbseff) − √Φs`, in 1/√V.
     pub prwb: f64 = 0.0,
     /// `rdswmin`: minimum source/drain resistance, in ohms.
     pub rdswmin: f64 = 0.0,
@@ -283,8 +592,82 @@ parameters! {
     pub rdw: f64 = 100.0,
     /// `rsw`: source resistance per unit width for `rdsmod` 1, in ohm·metres.
     pub rsw: f64 = 100.0,
-    /// `prt`: temperature coefficient of the resistance, in ohm/°C.
+    /// `prt`: temperature coefficient of the series resistances: each one
+    /// the card gives gains `prt (T/Tnom - 1)` in its own unit, so the
+    /// coefficient is in ohm·metres (12.4.1 to 12.4.6).
     pub prt: f64 = 0.0,
+    /// `wr`: exponent of the width in the source/drain resistance (5.3.1).
+    pub wr: f64 = 1.0,
+
+    // Substrate resistance network (Chapter 8.3).
+    /// `rbpb`: resistance between the intrinsic body and the external bulk
+    /// node, in ohms per device.
+    pub rbpb: f64 = 50.0,
+    /// `rbps`: resistance between the intrinsic body and the source-side
+    /// body node, in ohms.
+    pub rbps: f64 = 50.0,
+    /// `rbpd`: resistance between the intrinsic body and the drain-side body
+    /// node, in ohms.
+    pub rbpd: f64 = 50.0,
+    /// `rbsb`: resistance between the source-side body node and the external
+    /// bulk node, in ohms.
+    pub rbsb: f64 = 50.0,
+    /// `rbdb`: resistance between the drain-side body node and the external
+    /// bulk node, in ohms.
+    pub rbdb: f64 = 50.0,
+    /// `gbmin`: conductance in parallel with each of the five resistances,
+    /// in siemens.
+    pub gbmin: f64 = 1.0e-12,
+
+    // The scalable substrate-resistance network (`rbodymod = 2`, 8.3.2).
+    // Each resistance is its prefactor times `Leff`, the effective width of
+    // one finger and the number of fingers, each relative to 1 µm and to one
+    // finger, to its own exponent.
+    /// `rbps0`: prefactor of `rbps`, in ohms.
+    pub rbps0: f64 = 50.0,
+    /// `rbpsl`, `rbpsw`, `rbpsnf`: the exponents of `Leff`, of the width of
+    /// one finger and of the number of fingers in `rbps`.
+    pub rbpsl: f64 = 0.0,
+    pub rbpsw: f64 = 0.0,
+    pub rbpsnf: f64 = 0.0,
+    /// `rbpd0`: prefactor of `rbpd`, in ohms.
+    pub rbpd0: f64 = 50.0,
+    /// `rbpdl`, `rbpdw`, `rbpdnf`: the exponents of `Leff`, of the width of
+    /// one finger and of the number of fingers in `rbpd`.
+    pub rbpdl: f64 = 0.0,
+    pub rbpdw: f64 = 0.0,
+    pub rbpdnf: f64 = 0.0,
+    /// `rbpbx0`, `rbpby0`: the prefactors of the two paths of `rbpb` in
+    /// parallel, in ohms.
+    pub rbpbx0: f64 = 100.0,
+    pub rbpby0: f64 = 100.0,
+    /// `rbpbxl`, `rbpbxw`, `rbpbxnf`: the exponents of `Leff`, of the width
+    /// of one finger and of the number of fingers in the first path of `rbpb`.
+    pub rbpbxl: f64 = 0.0,
+    pub rbpbxw: f64 = 0.0,
+    pub rbpbxnf: f64 = 0.0,
+    /// `rbpbyl`, `rbpbyw`, `rbpbynf`: the same exponents in the second path
+    /// of `rbpb`.
+    pub rbpbyl: f64 = 0.0,
+    pub rbpbyw: f64 = 0.0,
+    pub rbpbynf: f64 = 0.0,
+    /// `rbsbx0`, `rbsby0`, `rbdbx0`, `rbdby0`: the prefactors of the two
+    /// paths in parallel of `rbsb` and of `rbdb`, in ohms.
+    pub rbsbx0: f64 = 100.0,
+    pub rbsby0: f64 = 100.0,
+    pub rbdbx0: f64 = 100.0,
+    pub rbdby0: f64 = 100.0,
+    /// `rbsdbxl`, `rbsdbxw`, `rbsdbxnf`: the exponents of `Leff`, of the
+    /// width of one finger and of the number of fingers in the first paths of
+    /// `rbsb` and `rbdb`.
+    pub rbsdbxl: f64 = 0.0,
+    pub rbsdbxw: f64 = 0.0,
+    pub rbsdbxnf: f64 = 0.0,
+    /// `rbsdbyl`, `rbsdbyw`, `rbsdbynf`: the same exponents in the second
+    /// paths of `rbsb` and `rbdb`.
+    pub rbsdbyl: f64 = 0.0,
+    pub rbsdbyw: f64 = 0.0,
+    pub rbsdbynf: f64 = 0.0,
 
     // Drain current and output conductance (Chapters 5.4 to 5.8).
     /// `a1`, `a2`: the non-saturation coefficients of λ (5.6.2e).
@@ -298,6 +681,12 @@ parameters! {
     pub delta: f64 = 0.01,
     /// `lambda`: velocity overshoot coefficient.
     pub lambda_: f64 = 0.0,
+    /// `vtl`: source-end thermal velocity, in m/s (5.9.5).
+    pub vtl: f64 = 2.0e5,
+    /// `xn`: dimensionless backscattering coefficient (5.9.6).
+    pub xn: f64 = 3.0,
+    /// `lc`: backscattering length in metres (5.9.6).
+    pub lc: f64 = 5.0e-9,
     /// `pclm`: channel-length modulation coefficient.
     pub pclm: f64 = 1.3,
     /// `pdiblc1`: DIBL output-conductance coefficient, first.
@@ -310,7 +699,8 @@ parameters! {
     pub drout: f64 = 0.56,
     /// `pvag`: gate bias dependence of the output conductance, in 1/V.
     pub pvag: f64 = 0.0,
-    /// `fprout`: coefficient of the routing resistance in the output conductance.
+    /// `fprout`: the pocket-implant coefficient of the channel-length-modulation
+    /// output conductance (5.7.6).
     pub fprout: f64 = 0.0,
     /// `pdits`: DITS output-conductance coefficient.
     pub pdits: f64 = 0.0,
@@ -359,19 +749,28 @@ parameters! {
     /// `jswgs`: source-side gate-edge sidewall saturation current per length, in A/m.
     pub jswgs: f64 = 0.0,
     /// `jsd`: drain-side junction saturation current per area, in A/m².
-    pub jsd: f64 = 1.0e-4,
+    /// Negative infinity inherits `jss`.
+    pub jsd: f64 = f64::NEG_INFINITY,
     /// `jswd`: drain-side sidewall saturation current per length, in A/m.
-    pub jswd: f64 = 0.0,
+    /// Negative infinity inherits `jsws`.
+    pub jswd: f64 = f64::NEG_INFINITY,
     /// `jswgd`: drain-side gate-edge sidewall saturation current per length, in A/m.
-    pub jswgd: f64 = 0.0,
+    /// Negative infinity inherits `jswgs`.
+    pub jswgd: f64 = f64::NEG_INFINITY,
     /// `njs`: emission coefficient of the source junction area.
     pub njs: f64 = 1.0,
     /// `njsws`: emission coefficient of the source junction sidewall.
     pub njsws: f64 = 1.0,
     /// `njswgs`: emission coefficient of the source junction gate-edge sidewall.
     pub njswgs: f64 = 1.0,
-    /// `njd`: emission coefficient of the drain junction area.
-    pub njd: f64 = 1.0,
+    /// Drain junction emission coefficient override. Negative infinity means
+    /// omitted. [`Params::drain_emission_coefficient`] resolves it to `njs`.
+    pub njd: f64 = f64::NEG_INFINITY,
+    /// Source and drain exponents in the temperature scaling of junction
+    /// saturation current (BSIM4 manual, 12.7).
+    pub xtis: f64 = 3.0,
+    /// Negative infinity inherits `xtis`.
+    pub xtid: f64 = f64::NEG_INFINITY,
     /// `njswd`: emission coefficient of the drain junction sidewall.
     pub njswd: f64 = 1.0,
     /// `njswgd`: emission coefficient of the drain junction gate-edge sidewall.
@@ -404,6 +803,15 @@ parameters! {
     pub dlc: f64 = 0.0,
     /// `dwc`: channel width reduction, in metres.
     pub dwc: f64 = 0.0,
+    /// `dwg`, `dwb`: gate- and body-bias dependence of the width (1.3.4).
+    pub dwg: f64 = 0.0,
+    pub dwb: f64 = 0.0,
+    /// `wlc`, `wwc`, `wwlc`: width reductions with length and width of the
+    /// source/drain diffusion width (1.3.9); a card that omits them uses the
+    /// DC counterparts `wl`, `ww` and `wwl`.
+    pub wlc: f64 = 0.0,
+    pub wwc: f64 = 0.0,
+    pub wwlc: f64 = 0.0,
     /// `dwcj`: ... see `dwj`.
     pub dwj: f64 = 0.0,
     /// `dwpc`: channel width reduction for the charge model, in metres.
@@ -456,6 +864,15 @@ parameters! {
     pub sbref: f64 = 1.0e-6,
     /// `wlod`: width of the stress-free region, in metres.
     pub wlod: f64 = 0.0,
+    /// `llodku0`, `wlodku0`: the length and width parameters of `Kstress_u0` (13.1.3).
+    pub llodku0: f64 = 0.0,
+    pub wlodku0: f64 = 0.0,
+    /// `llodvth`, `wlodvth`: the length and width parameters of `Kstress_vth0`.
+    pub llodvth: f64 = 0.0,
+    pub wlodvth: f64 = 0.0,
+    /// `lodk2`, `lodeta0`: the divisors of the `stk2` and `steta0` shifts (13.1.7), (13.1.8).
+    pub lodk2: f64 = 1.0,
+    pub lodeta0: f64 = 1.0,
 
     // Temperature (Chapter 12, `tempmod` 0).
     /// `ute`: temperature exponent of mobility.
@@ -464,11 +881,13 @@ parameters! {
     pub ua1: f64 = 1.0e-9,
     /// `ub1`: temperature coefficient of `ub`, in (m/V)².
     pub ub1: f64 = -1.0e-18,
-    /// `uc1`: temperature coefficient of `uc`.
+    /// `uc1`: temperature coefficient of `uc`, in m/(V²·K) for `mobmod` 0 and
+    /// in 1/(V·K) for `mobmod` 1; the default is `-0.056` there.
     pub uc1: f64 = -5.6e-11,
     /// `at`: temperature coefficient of the saturation velocity, in m/s per kelvin.
     pub at_: f64 = 3.3e4,
-    /// `tvoff`: temperature coefficient of `voff`, in V.
+    /// `tvoff`: temperature coefficient of `voff` in inverse kelvin. The
+    /// oracle scales `voff` by `1 + tvoff (T - Tnom)` using temperatures in kelvin.
     pub tvoff: f64 = 0.0,
     /// `kt1`... above. `tnom` above.
     /// `tcj`, `tcjsw`, `tcjswg`: junction capacitance temperature coefficients; recorded.
@@ -493,6 +912,26 @@ parameters! {
 }
 
 impl Params {
+    /// The drain junction inherits the source coefficient only while no
+    /// override is present. Card input and public field writes share it.
+    pub fn drain_emission_coefficient(&self) -> f64 {
+        given(self.njd).unwrap_or(self.njs)
+    }
+
+    /// Bottom, isolation-sidewall and gate-edge current densities of the drain.
+    pub fn drain_current_densities(&self) -> [f64; 3] {
+        [
+            given(self.jsd).unwrap_or(self.jss),
+            given(self.jswd).unwrap_or(self.jsws),
+            given(self.jswgd).unwrap_or(self.jswgs),
+        ]
+    }
+
+    /// The temperature exponent of the drain junction saturation current.
+    pub fn drain_temperature_exponent(&self) -> f64 {
+        given(self.xtid).unwrap_or(self.xtis)
+    }
+
     fn set_polarity(&mut self, p: Polarity) {
         match p {
             Polarity::Nmos => {
@@ -504,8 +943,8 @@ impl Params {
             Polarity::Pmos => {
                 self.vth0 = -0.7;
                 self.u0 = 0.025;
-                self.vsat = 1.0e5;
-                self.uc = -5.6e-11;
+                self.vsat = 8.0e4;
+                self.uc = -4.65e-11;
             }
         }
     }
@@ -525,18 +964,28 @@ pub struct Instance {
     pub sb: f64,
     pub sd: f64,
     /// `nrd`, `nrs`: numbers of squares of the drain and source diffusions.
+    /// The oracle gives an unwritten value no diffusion resistance, so the
+    /// default is zero rather than the manual's one square.
     pub nrd: f64,
     pub nrs: f64,
     /// `ad`, `as`: junction areas, in m².
     pub ad: f64,
     pub as_: f64,
-    /// `pd`, `ps`: junction perimeters, in metres.
+    /// Junction perimeters in metres. Negative infinity means the card
+    /// omitted the perimeter and the layout determines it.
     pub pd: f64,
     pub ps: f64,
-    /// `delvto`: threshold voltage shift, in volts.
+    /// `delvto`, in volts, adds to the card's signed `vth0` for either
+    /// polarity. Add it to a given NMOS `vfb` and subtract it from a
+    /// given PMOS `vfb`. An omitted `vfb` follows from the shifted
+    /// `vth0` before the stress shift.
     pub delvto: f64,
-    /// `dtemp`: device temperature rise above the circuit, in °C.
+    /// `dtemp`, in °C: the oracle's BSIM4 reads it on an instance and it
+    /// moves no operating-point quantity.
     pub dtemp: f64,
+    /// `mulu0`: the multiplier of the mobility the oracle applies to the
+    /// `u0` of the card after its geometry scaling.
+    pub mulu0: f64,
     /// The circuit temperature, in °C.
     pub temp: f64,
 }
@@ -551,14 +1000,15 @@ impl Default for Instance {
             sa: 0.0,
             sb: 0.0,
             sd: 0.0,
-            nrd: 1.0,
-            nrs: 1.0,
+            nrd: 0.0,
+            nrs: 0.0,
             ad: 0.0,
             as_: 0.0,
-            pd: 0.0,
-            ps: 0.0,
+            pd: f64::NEG_INFINITY,
+            ps: f64::NEG_INFINITY,
             delvto: 0.0,
             dtemp: 0.0,
+            mulu0: 1.0,
             temp: 27.0,
         }
     }
@@ -585,6 +1035,7 @@ impl Instance {
             "ps" => self.ps = value,
             "delvto" => self.delvto = value,
             "dtemp" => self.dtemp = value,
+            "mulu0" => self.mulu0 = value,
             "temp" => self.temp = value,
             _ => return false,
         }
@@ -606,6 +1057,53 @@ mod tests {
         assert!(!p.set("at_", 1.0) && !p.set("lambda_", 1.0));
         assert_eq!((p.at_, p.lambda_, p.lint), (1.0, 2.0, 1e-8));
         assert_eq!((p.toxe, p.vth0), (4e-9, 0.3));
+        // The external resistances of `rdsmod = 1` are set like any other
+        // parameter, to the value the card gives.
+        assert!(p.set("RSW", 150.0) && p.set("Rdw", 250.0));
+        assert!(p.set("rswMIN", 5.0) && p.set("RdwMin", 7.5));
+        assert_eq!((p.rsw, p.rdw, p.rswmin, p.rdwmin), (150.0, 250.0, 5.0, 7.5));
+    }
+
+    #[test]
+    fn the_drain_inherits_changes_to_the_source_until_overridden() {
+        let mut params = Params::default();
+        params.set("NJS", 1.1);
+        params.set("njs", 1.2);
+        assert_eq!(params.drain_emission_coefficient(), 1.2);
+
+        // A written drain coefficient wins even when it equals the default
+        // and comes before the source coefficient on the card.
+        let mut written = Params::default();
+        written.set("NJD", 1.0);
+        written.set("njs", 1.2);
+        assert_eq!(written.drain_emission_coefficient(), 1.0);
+
+        params.njd = 0.9;
+        params.set("njs", 0.9);
+        params.set("njs", 1.3);
+        assert_eq!(params.drain_emission_coefficient(), 0.9);
+    }
+
+    #[test]
+    fn drain_densities_and_temperature_exponent_inherit_until_written() {
+        let mut params = Params::default();
+        params.set("jss", 0.1);
+        params.set("jsws", 1e-6);
+        params.set("jswgs", 2e-6);
+        params.set("xtis", 5.0);
+        assert_eq!(params.drain_current_densities(), [0.1, 1e-6, 2e-6]);
+        assert_eq!(params.drain_temperature_exponent(), 5.0);
+
+        params.set("JSD", 0.0);
+        params.jswd = 0.0;
+        params.set("JSWGD", 1e-8);
+        params.xtid = 3.0;
+        params.set("jss", 0.2);
+        params.set("jsws", 2e-6);
+        params.set("jswgs", 4e-6);
+        params.set("xtis", 6.0);
+        assert_eq!(params.drain_current_densities(), [0.0, 0.0, 1e-8]);
+        assert_eq!(params.drain_temperature_exponent(), 3.0);
     }
 
     #[test]
@@ -614,7 +1112,60 @@ mod tests {
         let p = Params::with_polarity(Polarity::Pmos);
         assert_eq!(n.vth0, 0.7);
         assert_eq!(p.vth0, -0.7);
-        assert_eq!(p.vsat, 1.0e5);
-        assert_eq!(n.vsat, 8.0e4);
+        assert_eq!(p.u0, 0.025);
+        // The oracle gives both polarities the same `vsat` and `uc` (#179 review).
+        assert_eq!((p.vsat, p.uc), (8.0e4, -4.65e-11));
+        assert_eq!((n.vsat, n.uc), (8.0e4, -4.65e-11));
+    }
+
+    #[test]
+    fn the_release_selects_the_defaults_of_an_omitted_parameter() {
+        assert_eq!(Release::of(4.5), Some(Release::Bsim45));
+        for version in [4.6, 4.62, 4.65] {
+            assert_eq!(Release::of(version), Some(Release::Bsim46));
+        }
+        for version in [4.55, 4.7, 4.8, 4.0] {
+            assert_eq!(Release::of(version), None);
+        }
+        let mut omitted = Params::with_polarity(Polarity::Nmos);
+        assert!(omitted.set("version", 4.62) && !omitted.set("version", 4.8));
+        assert_eq!(
+            (omitted.ud, omitted.vfb, omitted.release),
+            (0.0, -1.0, Release::Bsim46)
+        );
+        // A written value is kept, whichever of it and `version` the card
+        // writes first.
+        let mut version_first = Params::with_polarity(Polarity::Nmos);
+        assert!(version_first.set("version", 4.6));
+        assert!(version_first.set("ud", 1.0e14) && version_first.set("vfb", 0.5));
+        let mut value_first = Params::with_polarity(Polarity::Nmos);
+        assert!(value_first.set("ud", 1.0e14) && value_first.set("vfb", 0.5));
+        assert!(value_first.set("version", 4.6));
+        assert_eq!(value_first, version_first);
+        assert_eq!((value_first.ud, value_first.vfb), (1.0e14, 0.5));
+    }
+
+    #[test]
+    fn the_mobility_model_selects_the_defaults_of_an_omitted_uc() {
+        let mut omitted = Params::with_polarity(Polarity::Nmos);
+        assert_eq!((omitted.uc, omitted.uc1), (-4.65e-11, -5.6e-11));
+        assert!(omitted.set("mobmod", 1.0));
+        assert_eq!((omitted.uc, omitted.uc1), (-0.0465, -0.056));
+        // A written value is kept, whichever of it and `mobmod` the card
+        // writes first.
+        let mut selector_first = Params::with_polarity(Polarity::Nmos);
+        assert!(selector_first.set("mobmod", 1.0));
+        assert!(selector_first.set("uc", -0.05) && selector_first.set("uc1", 0.0));
+        let mut value_first = Params::with_polarity(Polarity::Nmos);
+        assert!(value_first.set("uc", -0.05) && value_first.set("uc1", 0.0));
+        assert!(value_first.set("mobmod", 1.0));
+        assert_eq!(value_first, selector_first);
+        // Selecting `mobmod` 0 again restores its defaults where nothing
+        // was written, and a selector the DC core refuses sets neither.
+        let mut again = Params::with_polarity(Polarity::Nmos);
+        assert!(again.set("mobmod", 1.0) && again.set("mobmod", 0.0));
+        assert_eq!((again.uc, again.uc1), (-4.65e-11, -5.6e-11));
+        assert!(again.set("mobmod", 2.0));
+        assert_eq!((again.uc, again.uc1), (-4.65e-11, -5.6e-11));
     }
 }

@@ -13,3 +13,7 @@ categories = ["science", "simulation"]
 [[bench]]
 name = "scalar_call"
 harness = false
+
+[dev-dependencies]
+capsaicin-modelcard = { path = "../capsaicin-modelcard" }
+capsaicin-netlist = { path = "../capsaicin-netlist" }

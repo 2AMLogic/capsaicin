@@ -30,6 +30,13 @@ arguments already carry it, so no `.spiceinit` beside a deck or in a home
 directory changes a result; a deck that needs start-up settings carries them
 itself. `--path` gives tools that need the raw binary the verified one.
 
+`capsaicin-bench` and `capsaicin-profile corpus` take a script for this
+wrapper when its `--version` names a release and the binary providing it, and
+refuse it when that binary's banner reports another release. Both read the
+answer in one place, `capsaicin_profile::oracle::identify`. The single-deck
+form of `capsaicin-profile` probes the path it is given directly and does not
+check a wrapper's release.
+
 ## The pin
 
 [`ngspice.lock`](ngspice.lock) is the one file a change of ngspice touches.
@@ -90,6 +97,15 @@ pull requests and on `main`, on Linux x86-64 and arm64. It restores
 and the script, so a change to either builds once; then it runs
 `tools/oracle/ngspice --version` and the tests.
 
+The workflow's second job runs the PSP and BSIM-CMG decks
+([below](#psp-and-bsim-cmg)). It waits for the first, restores the build the
+first has saved, provides the models with `tools/oracle/osdi --version` and
+runs `tools/oracle/test-osdi.sh`, on x86-64 only: the pinned model compiler
+publishes no Linux arm64 binary. The models are installed in that job on
+every run, not cached, since they take under a minute to compile.
+`capsaicin/tests/ci_workflow.rs` holds the job to the order of those steps
+and to the cache it shares.
+
 [`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
 [`.github/workflows/corpus.yml`](../../.github/workflows/corpus.yml) restore
 that same cache and run their simulator through the wrapper, for the netlist
@@ -133,9 +149,157 @@ divider's 0.75 V and −0.75 mA in the initial-transient solution. ngspice
 exits 0 when a `.meas` statement fails, so the test reads the values, not
 the exit status.
 
+## PSP and BSIM-CMG
+
+The pinned ngspice has neither PSP nor BSIM-CMG built in, and SG13G2 and
+ASAP7 need both. `tools/oracle/osdi` provides them to the oracle: it
+compiles the two Verilog-A models into OSDI libraries from sources pinned
+the way the simulator is, and a deck loads one by path with `pre_osdi`.
+
+```sh
+tools/oracle/osdi --version        # install if needed; report what was resolved
+tools/oracle/osdi --path psp103    # path of the verified PSP model
+tools/oracle/osdi --path bsimcmg   # path of the verified BSIM-CMG model
+```
+
+`--version` installs on first use (network, under a minute) and then
+prints:
+
+```
+openvaf-r <release>
+pin https://github.com/<pdks repository>/blob/<commit>/tools/versions.lock
+compiler <url> sha256=<checksum>
+psp <version>
+psp-source <url of psp103.va at its revision>
+bsimcmg <version>
+bsimcmg-source <url base>
+model psp103 <path>
+model bsimcmg <path>
+```
+
+No release or version is written under `tools/` but the PSP version, which
+is the header the source is checked against; the rest are read from the
+pins, as the simulator's are. [`docs/sources.md`](../../docs/sources.md)
+records the versions the expected files were taken on.
+
+### The pins of the models
+
+[`osdi.lock`](osdi.lock) and the pdks commit [`ngspice.lock`](ngspice.lock)
+names hold them, and nothing else does.
+
+- **The compiler and the BSIM-CMG source come from the pdks commit.** Its
+  `tools/versions.lock` holds the compiler's release, URL and per-platform
+  SHA-256, and the URL base of the BSIM-CMG source. `osdi.lock` names two
+  more files of that commit: the per-file SHA-256 of that source, and the
+  script that prepares it for the compiler. The oracle therefore compiles
+  what the pdks bootstrap compiles, and a bump of `PDKS_REF` moves the
+  simulator, the compiler and the BSIM-CMG source together.
+- **The PSP source is pinned in `osdi.lock`**, to the revision of
+  `IHP-GmbH/IHP-Open-PDK` that [`docs/pdk-models.md`](../../docs/pdk-models.md)
+  records. The pdks commit names an older revision of the same PDK, which
+  vendors an older PSP. `PSP_VERSION` is what the header of `psp103.va` at
+  `PSP_REF` must say.
+
+### What the script enforces
+
+- `PSP_REF` and `PDKS_REF` must be full commit SHAs.
+- The compiler tarball's SHA-256 must equal the pin's, and every BSIM-CMG
+  file must match the digest the pdks commit records.
+- The PSP source is a sparse fetch of exactly `PSP_REF`, its `HEAD` is
+  checked against it, and the header of `psp103.va` must state
+  `PSP_VERSION`; `bsimcmg.va` must state the BSIM-CMG release of the pdks
+  lock.
+- The install carries a stamp of every input: the compiler's release and
+  checksum, the PSP revision and version, the BSIM-CMG URL base and the
+  digests of the two pdks files. An install whose stamp differs is rebuilt.
+- On every invocation the digests of the two model files are checked
+  against the ones written after the build. A model file changed after the
+  build is refused, not handed out; remove `osdi/` to rebuild it.
+
+The sources and their checks come before the compiler is downloaded, so a
+pin that does not hold is refused first.
+
+### Where it builds
+
+Under the same `CAPSAICIN_ORACLE_HOME` as the simulator:
+
+| Path | Holds |
+|---|---|
+| `openvaf-r-<release>/` | the compiler, with its `.oracle-stamp` |
+| `sources/IHP-Open-PDK-<commit>/` | the PSP source at its revision |
+| `osdi/` | `psp103.osdi`, `bsimcmg.osdi`, the BSIM-CMG source and its prepared copy, with `.oracle-stamp` and `.oracle-sha256` |
+
+Building needs `curl`, `git`, `tar` and a SHA-256 tool, and on Linux the
+LLVM the compiler loads: the release the pin names needs
+`libLLVM.so.18.1` (`libllvm18` on Debian/Ubuntu). The compiler publishes
+Linux x86-64 and macOS binaries and nothing else, so on Linux arm64 the
+script refuses. On macOS it re-signs the release binary ad hoc before
+running it, as the pdks bootstrap does for these releases; no CI run of
+this repository exercises that path.
+
+### The decks
+
+[`decks/psp103.sp.in`](decks/psp103.sp.in) and
+[`decks/bsimcmg.sp.in`](decks/bsimcmg.sp.in) are the two oracle decks.
+Each is a template with one placeholder, `@PSP103_OSDI@` or
+`@BSIMCMG_OSDI@`, for the path `--path` prints: a deck loads a compiled
+model by path, and the wrapper's `-n` keeps every `.spiceinit` out of a
+run.
+
+Each deck puts two or three n-channel devices on one model card, sweeps
+the gate voltage in five points and prints each drain current, and for
+BSIM-CMG the gate current, with 15 significant digits. The PSP card sets
+no parameter; the BSIM-CMG card sets only the selectors every ASAP7 card
+sets ([`docs/pdk-models.md`](../../docs/pdk-models.md), section 2). The
+biases are in each deck's header. [`expected/`](expected/) holds what the
+oracle printed for each deck: one line per sweep point, the vector, its
+index and the current in amperes, with the tolerance and the floor they
+are checked within.
+
+```sh
+tools/oracle/test-osdi.sh            # both decks against their expected files
+tools/oracle/test-osdi.sh --record   # the expected files, rewritten from the oracle
+```
+
+**Tolerance and floor.** A current is checked within `reltol` of the
+expected one. A current below `floor` on both sides is not judged: the
+floor is the one [`docs/models.md`](../../docs/models.md) sets for terminal
+currents, and below it lies the roundoff of the model's own arithmetic,
+as the gate current of the FinFET at zero gate bias is.
+
+The tolerance is loose against what one build reproduces of itself and
+tight against a change of model or compiler. The models are compiled for a
+generic CPU, so every x86-64 host runs the same code; what may differ is
+the host's math library. [`docs/verilog-a.md`](../../docs/verilog-a.md)
+records what was measured.
+
+The suite checks the rest of the contract as `test.sh` does for the
+simulator. `--version` reports the compiler release and checksum written
+in the pdks lock at the pinned commit, read again by the test straight
+from upstream; the PSP version in the header of the source at `PSP_REF`,
+read the same way; and the BSIM-CMG release of the pdks lock. `--path`
+names the files `--version` did. The pins are enforced: a branch name as
+`PSP_REF`, a PSP source of another version, a compiler of another checksum
+and a models directory the script did not build are each refused. A deck
+without its `pre_osdi` line has no model and fails, so the models are what
+the expected files measure. A current off by ten tolerances fails the
+comparison, one off by half a tolerance passes, and no compiled model is
+tracked in the repository.
+
 ## Licence
 
 ngspice is fetched from its upstream release and built locally; nothing of
 it is committed or redistributed here, and its licence is recorded in the
 pdks repository. The deck and scripts in this directory are written in this
 repository ([`CONTRIBUTING.md`](../../CONTRIBUTING.md)).
+
+The compiler `tools/oracle/osdi` runs is copyleft, and
+[`CONTRIBUTING.md`](../../CONTRIBUTING.md) allows running such a program:
+"a model compiler is a tool, not a dependency". It is fetched at its pinned
+release, run to produce the two models on the host that runs the oracle,
+and never committed. No build of `capsaicin` links it or loads an `.osdi`
+file, and the simulator loads none at run time. The two models are compiled
+from their authors' sources, under the statements in their headers, and the
+compiled libraries are test-only tooling under the same statements. The
+sources, their licences and what may be opened of each are registered in
+[`docs/sources.md`](../../docs/sources.md).

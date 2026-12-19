@@ -16,6 +16,13 @@
 //! extensions: ngspice's `.param` evaluator does not define them (or, for
 //! `limit`, defines only the two-argument form), so there is no oracle value.
 //!
+//! `v(a, b)` is the voltage of node `a` relative to node `b`, and `v(a)`
+//! that of node `a` to ground: the expression of a behavioural resistor
+//! reads them, as those of gf180mcu's 10 V devices do. A scope that knows
+//! node voltages answers through [`Scope::voltage`]; for any other scope
+//! the expression does not evaluate, and [`Expr::node_voltages`] lets a
+//! caller tell beforehand which nodes it asks for.
+//!
 //! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`,
 //! `limit(nom, avar)`) evaluate to their nominal value: the mean of a
 //! Gaussian or the centre of a uniform distribution. `gauss` and `unif`
@@ -43,6 +50,12 @@ use crate::error::Error;
 /// A binding of parameter names to values for one evaluation.
 pub trait Scope {
     fn lookup(&self, name: &str) -> Option<f64>;
+
+    /// The voltage of node `a` relative to node `b`, which a `v(a, b)` in
+    /// an expression reads; `None` where the caller knows no node voltages.
+    fn voltage(&self, _a: &str, _b: &str) -> Option<f64> {
+        None
+    }
 
     /// The value `name` takes when every draw it depends on is shifted, or
     /// `None` when it does not depend on a draw. A parameter whose
@@ -88,7 +101,7 @@ enum BinOp {
     Or,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Node {
     Num(f64),
     Var(Box<str>),
@@ -100,7 +113,7 @@ enum Node {
 }
 
 /// A parsed numeric expression.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
     root: Node,
 }
@@ -146,6 +159,102 @@ impl Expr {
         }
         parser.settle_negation()?;
         Ok(Self { root })
+    }
+
+    /// The parameters the expression reads: every name but the built-ins
+    /// `pi`, `e`, `temper`, `time` and `hertz`, and not the nodes a
+    /// `v(a, b)` names. Each once, in the order met.
+    pub fn parameters(&self) -> Vec<&str> {
+        let mut names = Vec::new();
+        self.collect_parameters(&self.root, &mut names);
+        names
+    }
+
+    /// The nodes of every `v(a, b)` in the expression, in the order met:
+    /// `(a, b)`, and `(a, "0")` for `v(a)`.
+    pub fn node_voltages(&self) -> Vec<(&str, &str)> {
+        let mut nodes = Vec::new();
+        self.collect_node_voltages(&self.root, &mut nodes);
+        nodes
+    }
+
+    /// Whether the expression reads the circuit temperature, `temper`.
+    pub fn reads_temper(&self) -> bool {
+        let mut reads = false;
+        self.collect_temperature(&self.root, &mut reads);
+        reads
+    }
+
+    fn collect_parameters<'a>(&self, node: &'a Node, names: &mut Vec<&'a str>) {
+        match node {
+            Node::Num(_) => {}
+            Node::Var(name) => {
+                if !matches!(&**name, "pi" | "e" | "temper" | "time" | "hertz")
+                    && !names.contains(&&**name)
+                {
+                    names.push(name);
+                }
+            }
+            // The arguments of `v` are nodes, not parameters.
+            Node::Call(name, _) if &**name == "v" => {}
+            Node::Call(_, args) => args
+                .iter()
+                .for_each(|arg| self.collect_parameters(arg, names)),
+            Node::Neg(inner) | Node::Not(inner) => self.collect_parameters(inner, names),
+            Node::Binary(_, a, b) => {
+                self.collect_parameters(a, names);
+                self.collect_parameters(b, names);
+            }
+            Node::Ternary(c, t, f) => {
+                self.collect_parameters(c, names);
+                self.collect_parameters(t, names);
+                self.collect_parameters(f, names);
+            }
+        }
+    }
+
+    fn collect_node_voltages<'a>(&self, node: &'a Node, nodes: &mut Vec<(&'a str, &'a str)>) {
+        match node {
+            Node::Num(_) | Node::Var(_) => {}
+            Node::Call(name, args) if &**name == "v" => {
+                if let Some(a) = args.first().and_then(node_name) {
+                    nodes.push((a, args.get(1).and_then(node_name).unwrap_or("0")));
+                }
+            }
+            Node::Call(_, args) => args
+                .iter()
+                .for_each(|arg| self.collect_node_voltages(arg, nodes)),
+            Node::Neg(inner) | Node::Not(inner) => self.collect_node_voltages(inner, nodes),
+            Node::Binary(_, a, b) => {
+                self.collect_node_voltages(a, nodes);
+                self.collect_node_voltages(b, nodes);
+            }
+            Node::Ternary(c, t, f) => {
+                self.collect_node_voltages(c, nodes);
+                self.collect_node_voltages(t, nodes);
+                self.collect_node_voltages(f, nodes);
+            }
+        }
+    }
+
+    fn collect_temperature(&self, node: &Node, reads: &mut bool) {
+        match node {
+            Node::Num(_) => {}
+            Node::Var(name) => *reads |= &**name == "temper",
+            Node::Call(_, args) => args
+                .iter()
+                .for_each(|arg| self.collect_temperature(arg, reads)),
+            Node::Neg(inner) | Node::Not(inner) => self.collect_temperature(inner, reads),
+            Node::Binary(_, a, b) => {
+                self.collect_temperature(a, reads);
+                self.collect_temperature(b, reads);
+            }
+            Node::Ternary(c, t, f) => {
+                self.collect_temperature(c, reads);
+                self.collect_temperature(t, reads);
+                self.collect_temperature(f, reads);
+            }
+        }
     }
 
     /// Evaluates the expression at 27 °C.
@@ -230,8 +339,35 @@ impl Eval<'_> {
                     self.node(f)
                 }
             }
+            Node::Call(name, args) if &**name == "v" => self.voltage(args),
             Node::Call(name, args) => self.call(name, args),
         }
+    }
+
+    /// `v(a, b)`: the voltage of node `a` relative to node `b`, or of node
+    /// `a` to ground for `v(a)`.
+    fn voltage(&self, args: &[Node]) -> Result<f64, Error> {
+        if args.is_empty() || args.len() > 2 {
+            return Err(Error::new(format!(
+                "`v` takes 1 or 2 argument(s), not {}",
+                args.len()
+            )));
+        }
+        let not_a_name = || Error::new("`v` takes node names, not expressions");
+        let a = match &args[0] {
+            Node::Var(name) => &**name,
+            _ => return Err(not_a_name()),
+        };
+        let b = match args.get(1) {
+            Some(Node::Var(name)) => &**name,
+            Some(_) => return Err(not_a_name()),
+            None => "0",
+        };
+        self.scope.voltage(a, b).ok_or_else(|| {
+            Error::new(format!(
+                "`v({a}, {b})` reads a node voltage, which is not known here"
+            ))
+        })
     }
 
     fn binary(&mut self, op: BinOp, a: &Node, b: &Node) -> Result<f64, Error> {
@@ -420,6 +556,15 @@ const STATISTICAL: &[(&str, &[usize], Nominal)] = &[
     ("gauss", &[1, 3], |n, nom, _| if n == 1 { 1.0 } else { nom }),
     ("unif", &[1, 2], |n, nom, _| if n == 1 { 1.0 } else { nom }),
 ];
+
+/// The node a bare name names, as an argument of `v`; `None` for any
+/// other argument.
+fn node_name(arg: &Node) -> Option<&str> {
+    match arg {
+        Node::Var(name) => Some(name),
+        _ => None,
+    }
+}
 
 struct Parser<'a> {
     src: &'a str,
@@ -990,6 +1135,122 @@ mod tests {
             .eval_at_temperature(&BTreeMap::<String, f64>::new(), -40.0)
             .unwrap();
         assert_eq!(value.number, -40.0);
+    }
+
+    /// A scope with the parameters of the drift resistor and the voltages
+    /// of two nodes, as a caller that knows the biases of an instance
+    /// supplies them: the drain at `d` volts, the source at ground and
+    /// the circuit at `celsius`.
+    struct Nodes {
+        parameters: BTreeMap<String, f64>,
+        d: f64,
+    }
+
+    impl Nodes {
+        fn new(d: f64, celsius: f64, dtemp: f64) -> Self {
+            Self {
+                parameters: BTreeMap::from([
+                    ("w".to_owned(), 25e-6),
+                    ("nf".to_owned(), 1.0),
+                    ("wb".to_owned(), -2.8512e-7),
+                    ("dtemp".to_owned(), dtemp),
+                    ("temper".to_owned(), celsius),
+                    ("l".to_owned(), 0.6e-6),
+                    ("lb".to_owned(), -1.0648e-6),
+                ]),
+                d,
+            }
+        }
+    }
+
+    impl Scope for Nodes {
+        fn lookup(&self, name: &str) -> Option<f64> {
+            self.parameters.get(name).copied()
+        }
+
+        fn voltage(&self, a: &str, b: &str) -> Option<f64> {
+            let node = |name: &str| match name {
+                "d" => Some(self.d),
+                "s" | "0" => Some(0.0),
+                _ => None,
+            };
+            Some(node(a)? - node(b)?)
+        }
+    }
+
+    /// The drift resistor of gf180mcu's `nfet_10v0_asym`, which reads the
+    /// voltage between two ports, the circuit temperature and parameters.
+    const DRIFT: &str = concat!(
+        "max(1e-2,(0.17322*1.2*(1+5.5e-4*(temper+dtemp-25)))/(w/nf-wb)",
+        "*tanh(4.631e-3*(v(d,s)-1.1181*(l-lb)/(0.6e-6-lb))))"
+    );
+
+    #[test]
+    fn a_scope_can_supply_node_voltages() {
+        // The drain at 10 V, the source at ground and the circuit at 125 °C.
+        let nodes = Nodes::new(10.0, 125.0, 0.0);
+        // 356.535318... ohms: what ngspice-47 gave the resistor at these
+        // biases, from the drop it left at the current it carried.
+        let value = Expr::parse(DRIFT).unwrap().eval(&nodes).unwrap();
+        let expected = 356.53531847505707;
+        assert!((value.number - expected).abs() < 1e-9, "{}", value.number);
+        // With `dtemp` 20: 360.252748... ohms, the same value times
+        // 1.066 / 1.055.
+        let nodes = Nodes::new(10.0, 125.0, 20.0);
+        let value = Expr::parse(DRIFT).unwrap().eval(&nodes).unwrap();
+        assert!(
+            (value.number - 360.2527483359345).abs() < 1e-9,
+            "{}",
+            value.number
+        );
+        // `v(a)` is node `a` to ground.
+        let value = Expr::parse("v(d)").unwrap().eval(&nodes).unwrap();
+        assert_eq!(value.number, 10.0);
+        let value = Expr::parse("v(s,d)").unwrap().eval(&nodes).unwrap();
+        assert_eq!(value.number, -10.0);
+    }
+
+    #[test]
+    fn without_node_voltages_an_expression_that_reads_them_does_not_evaluate() {
+        let scope = BTreeMap::<String, f64>::new();
+        let err = Expr::parse("1+v(d,s)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(
+            err.message(),
+            "`v(d, s)` reads a node voltage, which is not known here"
+        );
+        let err = Expr::parse("v(d,s,d)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`v` takes 1 or 2 argument(s), not 3");
+        let err = Expr::parse("v(d+1,s)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`v` takes node names, not expressions");
+        // A number is no node name either.
+        let err = Expr::parse("v(2)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`v` takes node names, not expressions");
+    }
+
+    #[test]
+    fn an_expression_names_its_parameters_nodes_and_temperature() {
+        let expression = Expr::parse(DRIFT).unwrap();
+        assert_eq!(
+            expression.parameters(),
+            ["dtemp", "w", "nf", "wb", "l", "lb"],
+            "`temper` is not a parameter, nor are the nodes of `v`"
+        );
+        assert_eq!(expression.node_voltages(), [("d", "s")]);
+        assert!(expression.reads_temper());
+        let expression = Expr::parse("a*(v(d)+v(s,d))+b*sqrt(pi)+tem").unwrap();
+        assert_eq!(expression.parameters(), ["a", "b", "tem"]);
+        assert_eq!(expression.node_voltages(), [("d", "0"), ("s", "d")]);
+        assert!(!expression.reads_temper());
+        let expression = Expr::parse("1 ? v(x,y) : v(1)").unwrap();
+        assert_eq!(
+            expression.node_voltages(),
+            [("x", "y")],
+            "an argument that is no name is no node"
+        );
+        assert_eq!(
+            Expr::parse("e+hertz+time+1").unwrap().parameters(),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]

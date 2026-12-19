@@ -10,8 +10,80 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-18
+
+- **PR #238**: docs(bsim4): record that every bin of the pfet_01v8 card is held
+- **PR #236**: test(bsim4): hold each bin of the standard devices at two more biases
+- **PR #235**: test(bsim4): hold every bin of the standard devices to the oracle
+- **PR #234**: test(bsim4): hold the sky130 mvt and pass-gate wrappers to the oracle
+- **PR #233**: test(bsim4): hold the sky130 native and ESD FETs to the oracle
+- **PR #232**: refactor(bsim4): set the external resistances by the generated setter
+- **PR #231**: feat(bsim4): add the pocket-implant DITS shift and pin nfet_06v0_nvt
+- **PR #228**: refactor(mna): share the DC stamp groups between assembly and Newton
+- **PR #223**: feat(bsim4): judge the body junctions at their network nodes
+- **PR #225**: refactor(mna): carry the resolved mutual inductance through assembly
+- **Issue #237** (closed): docs(bsim4): the pfet_01v8_hvt section still says its bins are not held
+- **Issue #230** (closed): Use generated BSIM4 parameter setters for external resistances
+- **Issue #227** (closed): Share DC linear stamp groups between assembly and Newton
+- **Issue #229** (closed): Share the controlled-source stamp group with stamp_ac
+- **Issue #224** (closed): Carry the resolved mutual inductance through MNA assembly
+- **PR #222**: docs: pin the sky130 record to the corpus manifest revision
+- **PR #219**: feat(bsim4): scale the series resistances by prt away from tnom
+- **PR #218**: test(bsim4): hold pinned devices at five corners, three temperatures
+- **Issue #220** (closed): docs: reconcile the two recorded sky130 pins (docs/bsim4.md against corpus/manifest.toml)
+
+### 2026-12-17
+
+- **PR #217**: feat(bsim4): model the substrate-resistance network
+- **PR #216**: refactor(newton): group limiters alike in registration and iteration
+- **PR #215**: test(bsim4): hold the sky130 p-channel and 5 V RF FETs to the oracle
+- **PR #213**: refactor(mna): reuse the node and branch maps built during assembly
+- **PR #212**: test(bsim4): pin the lvt and hvt 1.8 V devices, the 16 V pair and the RF FETs
+- **PR #209**: feat(bsim4): model gate-dependent non-saturation
+- **PR #206**: feat(bsim4): hold the swing factor below 0.5 to the oracle
+- **PR #205**: feat(bsim4): hold the mobmod = 1 mobility to the oracle
+- **PR #204**: feat(bsim4): hold the diffusion source/drain resistance to the oracle
+- **PR #203**: refactor: share the corpus manifest and home resolvers
+- **PR #201**: feat(bsim4): hold the external source/drain resistance to the oracle
+- **PR #198**: feat(bsim4): hold the 4.6 cards to the oracle and the pinned gf180mcu pfet_06v0 card
+- **PR #197**: feat(bsim4): hold the DITS output conductance to the oracle
+- **PR #196**: refactor: share host metadata readers between benchmark and profiler
+- **PR #189**: Bump Repo Skills 0.29.15 -> 0.29.20
+- **PR #194**: test(bsim4): hold the pinned gf180mcu 3.3 V cards at more corners and the pfet_g5v0d10v5 card
+- **PR #193**: feat(bsim4): hold fprout, tvoff and SCBE to the oracle, pin three cards
+- **Issue #214** (closed): Share Newton limiter grouping between registration and iteration
+- **Issue #210** (closed): Reuse the node and branch lookup maps built during MNA assembly
+- **Issue #202** (closed): Share the corpus manifest and home resolvers between capsaicin-corpus and capsaicin-profile
+- **Issue #195** (closed): Share host metadata readers between the sweep benchmark and corpus profiler
+
 ### 2026-12-16
 
+- **PR #191**: feat(bsim4): add the rdswmin resistance term and more pinned decks
+- **PR #190**: refactor: one ngspice oracle identification for bench and profile
+- **PR #102**: fix: harden device-oracle axis limit, cache hit check and schema line
+- **PR #187**: fix(bsim4): refuse degenerate card values by name
+- **PR #188**: feat(bsim4): add the resistance body term and more pinned sky130 decks
+- **PR #186**: ci: compare the pinned gf180mcu decks under the verified source
+- **PR #185**: feat(bsim4): add the stress effect and hold the pinned sky130 nfet_01v8
+- **PR #183**: chore(loom): resync installed Loom to v0.20.144
+- **PR #181**: feat(bsim4): scale card parameters by the effective geometry and hold the pinned nfet_06v0
+- **PR #180**: feat(bsim4): evaluate poly-gate depletion and the a2 coefficient
+- **PR #179**: feat(bsim4): evaluate the p-channel drain current and conductances
+- **PR #177**: feat(bsim4): add the drain current and conductances held to the oracle
+- **PR #175**: fix(netlist): keep the case of a file name on .include and .lib cards
+- **PR #172**: fix: read signs after operators and negative power bases as ngspice
+- **PR #146**: test: resolve netlist fuzz includes against an in-memory tree
+- **PR #169**: fix(netlist): print a prefixed exponent as the parser reads it
+- **PR #168**: fix(netlist): search for include files the way ngspice does
+- **Issue #184** (closed): Share one ngspice oracle-identification path across capsaicin-bench and capsaicin-profile
+- **Issue #63** (closed): device-oracle: bound the bias-axis point count before allocating, and self-check a cache hit
+- **Issue #178** (closed): bsim4: the DC current returns Ok(NaN) for degenerate card values the oracle refuses
+- **Issue #182** (closed): CI never runs the committed pinned GF180MCU nfet_06v0 decks
+- **Issue #173** (closed): capsaicin-netlist lowercases the file name on .include and .lib cards; ngspice 47 reads a path with capitals
+- **Issue #166** (closed): Two power expressions disagree with ngspice-47 on operating-point voltage
+- **Issue #114** (closed): capsaicin-netlist fuzz targets are not hermetic: check_parser and check_includes read the real file system
+- **Issue #149** (closed): Netlist expression printer can exceed the parser nesting limit on round trip
+- **Issue #167** (closed): capsaicin-netlist: a nested relative include resolves only against the including file; ngspice 47 also finds it beside the deck
 - **PR #144**: feat: add the BSIM4 DC core, threshold voltage held to the oracle
 - **PR #165**: fix(netlist): refuse a one-word .lib inside the section being read
 - **Issue #163** (closed): capsaicin-netlist: a sectionless `.lib <file>` inside a library section silently closes the section; ngspice 47 refuses the card

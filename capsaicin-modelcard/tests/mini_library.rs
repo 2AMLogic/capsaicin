@@ -6,7 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use capsaicin_modelcard::{
-    oracle, BinRule, Error, Instance, Library, LibraryBuilder, ResolvedInstance, BIN_EDGE_TOLERANCE,
+    oracle, BinRule, Error, Instance, Library, LibraryBuilder, Resistance, ResolvedInstance,
+    SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
 };
 
 fn fixture(path: &str) -> PathBuf {
@@ -56,7 +57,10 @@ fn section_names_come_in_order() {
     let names = Library::section_names(root()).unwrap();
     assert_eq!(
         names,
-        ["tt", "tt_mm", "ff", "broken", "missing", "cycle", "wrongend", "bare", "stray"]
+        [
+            "tt", "tt_mm", "ff", "broken", "missing", "cycle", "wrongend", "bare", "stray",
+            "series",
+        ]
     );
 }
 
@@ -209,9 +213,11 @@ fn a_gf180mcu_style_instance_resolves_through_its_wrapper() {
 
     // The DSS wrapper holds resistors and a nested subcircuit beside the
     // MOSFET; they are listed, not resolved.
-    let dss = resolve(&tt, &Instance::subckt("dev_p_dss").w(1e-6).l(5e-7));
+    let instance = Instance::subckt("dev_p_dss").w(1e-6).l(5e-7);
+    let dss = resolve(&tt, &instance);
     assert_eq!(dss.wrapper, ["x:xr1", "x:xr2"]);
     assert_eq!(dss.ngspice_name("x1"), "m.x1.m0");
+    assert_eq!(tt.resolve_each(&instance).unwrap(), [dss]);
 
     let ff = load_m("ff");
     let fet = resolve(&ff, &Instance::subckt("dev_p").w(1e-6).l(5e-7));
@@ -355,18 +361,454 @@ fn wrappers_are_followed_and_reported() {
         "dev_n_wide declares m: it is its own parameter"
     );
 
-    // dev_n_pair declares no m: m on its line multiplies the devices inside.
+    // dev_n_pair declares no m: m on its line is a multiplier, but its
+    // calls carry no `m` and no call gives dev_n one, so none of it
+    // reaches the MOSFETs below. ngspice-47 reports 1 on this shape in
+    // both modes (`tests/multiplier_oracle.rs`, `tests/fixtures/pair.sp`).
     let pair = resolve(&tt, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
     assert_eq!(pair.calls, ["xa"], "the first MOSFET reached");
-    assert_eq!(pair.instance_param("m"), Some(4.0));
+    assert_eq!(pair.instance_param("m"), Some(1.0));
     assert_eq!(pair.ngspice_name("x1"), "m.x1.xa.mdev_n");
 
-    // Under HSPICE compatibility the same: one multiplier has nothing to meet.
+    // Under HSPICE compatibility the same: the call takes none of it.
     let hsa = tt.with_bin_rule(BinRule::Hspice);
     let fet = resolve(&hsa, &Instance::subckt("dev_n_wide").w(0.2).l(0.15).m(5.0));
     assert_eq!(fet.instance_param("m"), Some(1.0));
     let pair = resolve(&hsa, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
-    assert_eq!(pair.instance_param("m"), Some(4.0));
+    assert_eq!(pair.instance_param("m"), Some(1.0));
+}
+
+/// The port a terminal is wired to, the resistors on the way from it and
+/// their sum at 27 °C.
+fn port(terminal: &Option<SeriesResistance>) -> Option<(String, String, f64)> {
+    terminal.as_ref().map(|s| {
+        (
+            s.port.clone(),
+            s.names().collect::<Vec<_>>().join("+"),
+            s.ohms_at(27.0, &|_| 0.0).unwrap(),
+        )
+    })
+}
+
+fn wired(port: &str, resistors: &str, ohms: f64) -> Option<(String, String, f64)> {
+    Some((port.to_owned(), resistors.to_owned(), ohms))
+}
+
+#[test]
+fn series_resistances_of_the_wrappers_are_resolved() {
+    let tt = load("series");
+    // A plain wrapper wires each terminal to the port of the same name.
+    let plain = resolve(&tt, &Instance::subckt("dev_n").l(0.15));
+    assert_eq!(port(&plain.series[0]), wired("d", "", 0.0));
+    assert_eq!(port(&plain.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&plain.series[2]), wired("s", "", 0.0));
+    assert_eq!(port(&plain.series[3]), wired("b", "", 0.0));
+    // Two wrappers deep: still direct.
+    let wide = resolve(&tt, &Instance::subckt("dev_n_wide").l(0.15));
+    assert_eq!(port(&wide.series[2]), wired("s", "", 0.0));
+    assert_eq!(wide.path, ["dev_n_wide", "dev_n"]);
+
+    // The `aF` shape: the resistors are written after the call they wrap,
+    // with their value as an `r = {expression}` parameter, and capacitors
+    // hang from the nodes on the way.
+    let af = resolve(&tt, &Instance::subckt("dev_n_af"));
+    assert_eq!(af.path, ["dev_n_af", "dev_n"]);
+    assert_eq!(af.calls, ["xcore"]);
+    assert_eq!(af.ngspice_name("x1"), "m.x1.xcore.mdev_n");
+    assert_eq!(port(&af.series[0]), wired("d", "rd", 306.0));
+    assert_eq!(port(&af.series[1]), wired("g", "rg", 384.0));
+    assert_eq!(port(&af.series[2]), wired("s", "rs", 48.0));
+    assert_eq!(port(&af.series[3]), wired("b", "", 0.0));
+    let af = resolve(
+        &tt,
+        &Instance::subckt("dev_n_af")
+            .with("rd_mult", 0.5)
+            .with("rs_mult", 2.0),
+    );
+    assert_eq!(port(&af.series[0]), wired("d", "rd", 153.0));
+    assert_eq!(port(&af.series[2]), wired("s", "rs", 96.0));
+
+    // Two resistors in series on the drain of a nested wrapper, each a
+    // plain number after its nodes; the resistors are named from the port.
+    let af2 = resolve(&tt, &Instance::subckt("dev_n_af2"));
+    assert_eq!(af2.path, ["dev_n_af2", "dev_n_wide", "dev_n"]);
+    assert_eq!(af2.ngspice_name("x1"), "m.x1.xinner.xinner.mdev_n");
+    assert_eq!(port(&af2.series[0]), wired("d", "rd1+rd2", 300.0));
+    assert_eq!(port(&af2.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&af2.series[2]), wired("s", "rs1", 50.0));
+    assert_eq!(port(&af2.series[3]), wired("b", "", 0.0));
+
+    // The call's nodes in another order than the MOSFET's terminals: each
+    // terminal follows its own path to a port.
+    let swapped = resolve(&tt, &Instance::subckt("dev_n_af_swapped"));
+    assert_eq!(swapped.path, ["dev_n_af_swapped", "dev_n_swapped", "dev_n"]);
+    assert_eq!(port(&swapped.series[0]), wired("s", "rs", 48.0));
+    assert_eq!(port(&swapped.series[1]), wired("g", "rg", 384.0));
+    assert_eq!(port(&swapped.series[2]), wired("d", "rd", 306.0));
+    assert_eq!(port(&swapped.series[3]), wired("b", "", 0.0));
+
+    // Not one chain of plain resistors: the terminal is not reported.
+    let fork = resolve(&tt, &Instance::subckt("dev_n_fork"));
+    assert_eq!(
+        port(&fork.series[0]),
+        None,
+        "two resistors meet at the drain"
+    );
+    assert_eq!(port(&fork.series[2]), wired("s", "", 0.0));
+    // A temperature coefficient is kept and applied from 27 °C.
+    let tc = resolve(&tt, &Instance::subckt("dev_n_tc"));
+    assert_eq!(port(&tc.series[0]), wired("d", "r1", 10.0));
+    let close = |got: f64, expected: f64| (got - expected).abs() <= 1e-12 * expected.abs();
+    assert!(close(
+        tc.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(127.0, &|_| 0.0)
+            .unwrap(),
+        11.0
+    ));
+    // A multiplier is divided out.
+    let m = resolve(&tt, &Instance::subckt("dev_n_m"));
+    assert_eq!(port(&m.series[0]), wired("d", "r1", 5.0));
+    for (terminal, expected) in [
+        (&m.series[1], "g"),
+        (&m.series[2], "s"),
+        (&m.series[3], "b"),
+    ] {
+        assert_eq!(port(terminal), wired(expected, "", 0.0));
+    }
+
+    // An `M` line has no wrapper, and the gf180mcu DSS shape puts its
+    // resistors in a subcircuit of their own.
+    let tm = load_m("typical");
+    let line = resolve(&tm, &Instance::mos("dev_p").w(1e-6).l(5e-7));
+    assert_eq!(line.series, [None, None, None, None]);
+    let dss = resolve(&tm, &Instance::subckt("dev_p_dss").w(1e-6).l(5e-7));
+    assert_eq!(port(&dss.series[0]), None);
+    assert_eq!(port(&dss.series[1]), wired("g", "", 0.0));
+}
+
+/// The resistors of a wrapper that read the temperature and the voltage
+/// between two ports of the instance, as the gf180mcu 10 V asymmetric pair
+/// has them: the reader follows them, and their value is taken at the
+/// biases and the temperature the caller knows.
+#[test]
+fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
+    let tt = load("series");
+    let at = |drain: f64| {
+        move |port: &str| match port {
+            "d" => drain,
+            "s" => 0.0,
+            other => panic!("the resistors read no port {other}"),
+        }
+    };
+    let ohms = |wired: &Option<SeriesResistance>, celsius: f64, drain: f64| {
+        assert!(wired.as_ref().is_some_and(|s| s.reads_port_voltages()));
+        let ports = at(drain);
+        let got = wired.as_ref().unwrap().ohms_at(celsius, &ports).unwrap();
+        assert!(got.is_finite(), "{got}");
+        got
+    };
+    let close = |got: f64, expected: f64| {
+        let close = (got - expected).abs() <= 1e-12 * expected.abs();
+        assert!(close, "{got:e} here, {expected:e} expected");
+        close
+    };
+
+    // (drift resistor, gate resistor, source resistor) at the default size.
+    let drift = resolve(&tt, &Instance::subckt("dev_n_drift"));
+    assert_eq!(drift.ngspice_name("x1"), "m.x1.xcore.mdev_n");
+    let [fixed, _, _, _] = &drift.series;
+    let names: Vec<_> = fixed.as_ref().unwrap().names().collect();
+    assert_eq!(names, ["rdrift", "rd2"], "from the port to the MOSFET");
+    let [first, second] = fixed.as_ref().unwrap().resistors.as_slice() else {
+        panic!("two resistors");
+    };
+    assert_eq!(
+        first.value,
+        Resistance::Fixed {
+            ohms: 8.977556109725686,
+            tc1: 2.9e-3,
+            tc2: 1e-5,
+        }
+    );
+    let Resistance::Expression {
+        parameters,
+        nodes,
+        multiplier,
+        ..
+    } = &second.value
+    else {
+        panic!(
+            "`rd2` reads the temperature and a port voltage: {:?}",
+            second.value
+        );
+    };
+    assert_eq!(nodes, &[("d".to_owned(), "s".to_owned())]);
+    assert_eq!(*multiplier, 1.0);
+    let bound: Vec<(&str, f64)> = parameters
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            ("drift", 1.0),
+            ("dtemp", 0.0),
+            ("nf", 1.0),
+            ("ra", 0.05),
+            ("rb", 1.12),
+            ("rd", 7000.0),
+            ("tr1", 5.5e-4),
+            ("w", 8.0),
+            ("wa", -0.02),
+        ],
+        "the parameters the expression reads, as the resolver bound them; `temper` and the nodes are not among them"
+    );
+    // 72 / 8.02 ohms and 7000 * 1.0011 / 8.02 * tanh(0.05 * (10 - 1.12)).
+    assert!(close(
+        ohms(&drift.series[0], 27.0, 10.0),
+        373.30328375319726
+    ));
+    for (index, name) in [(1, "g"), (2, "s"), (3, "b")] {
+        assert_eq!(port(&drift.series[index]), wired(name, "", 0.0));
+        assert!(!drift.series[index].as_ref().unwrap().reads_port_voltages());
+    }
+    // The temperature coefficients count from 27 °C and `temper` is the
+    // circuit's: at 127 °C the first is 1.39 times and the second 1.0561 / 1.0011 times.
+    assert!(close(
+        ohms(&drift.series[0], 127.0, 10.0),
+        396.8204281690947
+    ));
+    assert!(close(
+        ohms(&drift.series[0], -40.0, 10.0),
+        358.55129574766306
+    ));
+    // Below the knee the second resistor sits at its floor.
+    assert!(close(ohms(&drift.series[0], 27.0, 0.5), 8.987556109725686));
+    // The fingers halve both, `dtemp` moves the second, and a parameter
+    // of the wrapper reaches both.
+    let nf = resolve(&tt, &Instance::subckt("dev_n_drift").nf(2.0));
+    assert!(close(ohms(&nf.series[0], 27.0, 10.0), 372.37466861948286));
+    let hot = resolve(&tt, &Instance::subckt("dev_n_drift").with("dtemp", 20.0));
+    assert!(close(ohms(&hot.series[0], 27.0, 10.0), 377.30646325981814));
+    let twice = resolve(&tt, &Instance::subckt("dev_n_drift").with("drift", 2.0));
+    assert!(close(ohms(&twice.series[0], 27.0, 10.0), 746.6065675063945));
+    // The ports the expression reads are those of the instance through a
+    // call that wires them straight through.
+    let cell = resolve(&tt, &Instance::subckt("dev_n_drift_cell"));
+    assert_eq!(cell.path, ["dev_n_drift_cell", "dev_n_drift", "dev_n"]);
+    assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.xcore.mdev_n");
+    let [_, SeriesResistor {
+        name: _,
+        value: Resistance::Expression { nodes, .. },
+    }] = &cell.series[0].as_ref().unwrap().resistors[..]
+    else {
+        panic!("the cell keeps the resistor that reads the ports");
+    };
+    assert_eq!(nodes, &[("d".to_owned(), "s".to_owned())]);
+    assert!(close(ohms(&cell.series[0], 125.0, 10.0), 396.3324892708017));
+    // Behind a source resistor the inner source port is no port of the
+    // instance: the drain has no path, and the source keeps its own.
+    let sourced = resolve(&tt, &Instance::subckt("dev_n_drift_source"));
+    assert_eq!(
+        port(&sourced.series[0]),
+        None,
+        "the resistor reads the voltage of a port behind a resistor"
+    );
+    assert_eq!(port(&sourced.series[2]), wired("s", "rs", 5.0));
+    // A resistor that reads an internal node is not followed either.
+    let internal = resolve(&tt, &Instance::subckt("dev_n_drift_internal"));
+    assert_eq!(port(&internal.series[0]), None);
+    // An expression that reads the temperature alone is followed the same way.
+    let temper = resolve(&tt, &Instance::subckt("dev_n_temper"));
+    assert_eq!(port(&temper.series[0]), wired("d", "r1", 10.0));
+    assert!(!temper.series[0].as_ref().unwrap().reads_port_voltages());
+    assert!(close(
+        temper.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(127.0, &|_| 0.0)
+            .unwrap(),
+        11.0
+    ));
+}
+
+#[test]
+fn every_mosfet_below_an_instance_is_resolved_in_order() {
+    let tt = load("series");
+    // A wrapper with one MOSFET gives the one resolution `resolve` returns.
+    let single = tt.resolve_each(&Instance::subckt("dev_n_af")).unwrap();
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0], resolve(&tt, &Instance::subckt("dev_n_af")));
+
+    // Two calls of the plain wrapper side by side: one resolution each,
+    // in the order they are written, each named by its own call.
+    let pair = tt
+        .resolve_each(&Instance::subckt("dev_n_pair").l(0.15))
+        .unwrap();
+    assert_eq!(pair.len(), 2);
+    assert_eq!(pair[0].calls, ["xa"]);
+    assert_eq!(pair[0].ngspice_name("x1"), "m.x1.xa.mdev_n");
+    assert_eq!(pair[1].calls, ["xb"]);
+    assert_eq!(pair[1].ngspice_name("x1"), "m.x1.xb.mdev_n");
+    let plain = resolve(&tt, &Instance::subckt("dev_n").l(0.15));
+    for fet in &pair {
+        assert_eq!(fet.path, ["dev_n_pair", "dev_n"]);
+        assert_eq!(fet.series, plain.series, "each terminal at its port");
+        assert!(
+            fet.wrapper.is_empty(),
+            "the other call is not a wrapper element"
+        );
+    }
+    assert_eq!(pair[0].params, pair[1].params);
+    assert_eq!(
+        resolve(&tt, &Instance::subckt("dev_n_pair").l(0.15)),
+        pair[0],
+        "`resolve` is the first MOSFET reached"
+    );
+
+    // Back to back, as the per-cell files have it: the first MOSFET is
+    // written drain at the source port, and the ports are bulk first, so
+    // each terminal follows its call to its own port.
+    let back = tt
+        .resolve_each(&Instance::subckt("dev_n_back_to_back"))
+        .unwrap();
+    assert_eq!(back.len(), 2);
+    assert_eq!(back[0].calls, ["x0"]);
+    assert_eq!(back[0].ngspice_name("x1"), "m.x1.x0.mdev_n");
+    assert_eq!(port(&back[0].series[0]), wired("source", "", 0.0));
+    assert_eq!(port(&back[0].series[1]), wired("gate", "", 0.0));
+    assert_eq!(port(&back[0].series[2]), wired("drain", "", 0.0));
+    assert_eq!(port(&back[0].series[3]), wired("bulk", "", 0.0));
+    assert_eq!(back[1].calls, ["x1"]);
+    assert_eq!(back[1].ngspice_name("x1"), "m.x1.x1.mdev_n");
+    assert_eq!(port(&back[1].series[0]), wired("drain", "", 0.0));
+    assert_eq!(port(&back[1].series[1]), wired("gate", "", 0.0));
+    assert_eq!(port(&back[1].series[2]), wired("source", "", 0.0));
+    assert_eq!(port(&back[1].series[3]), wired("bulk", "", 0.0));
+    assert_eq!(back[0].l, back[1].l);
+    assert_eq!(back[0].w, back[1].w);
+
+    // An `M` line is one MOSFET, and the errors are `resolve`'s.
+    let tm = load_m("typical");
+    assert_eq!(
+        tm.resolve_each(&Instance::mos("dev_p").w(1e-6).l(5e-7))
+            .unwrap()
+            .len(),
+        1
+    );
+    for error in [
+        tt.resolve_each(&Instance::subckt("nope")).unwrap_err(),
+        tt.resolve(&Instance::subckt("nope")).unwrap_err(),
+    ] {
+        assert_eq!(
+            error.message(),
+            "`nope` is neither a subcircuit nor a model family in this library"
+        );
+    }
+}
+
+#[test]
+fn first_mosfet_lookup_stops_before_a_later_bin_error() {
+    let tt = load("series");
+    let instance = Instance::subckt("dev_n_bad_pair");
+    let first = tt.resolve(&instance).unwrap();
+    assert_eq!(first.calls, ["xfirst"]);
+    let error = tt.resolve_each(&instance).unwrap_err();
+    assert!(error.message().contains("no bin"), "{error}");
+
+    let nested = Instance::subckt("dev_n_bad_nested_pair");
+    let first = tt.resolve(&nested).unwrap();
+    assert_eq!(first.calls, ["xpair"]);
+    assert_eq!(first.mos, "mfirst");
+    let error = tt.resolve_each(&nested).unwrap_err();
+    assert!(error.message().contains("no bin"), "{error}");
+}
+
+fn check_nested_lookup_error(parent: &str, child: &str, expected: &str) {
+    let tt = load("series");
+    let instance = Instance::subckt(parent);
+    assert_eq!(tt.resolve(&instance).unwrap().mos, "mfirst");
+    let direct = tt.resolve_each(&Instance::subckt(child)).unwrap_err();
+    assert_eq!(direct.message(), expected);
+    let nested = tt.resolve_each(&instance).unwrap_err();
+    assert_eq!(nested.message(), expected);
+    assert_eq!(nested.location(), direct.location());
+}
+
+#[test]
+fn resolve_each_reports_a_nested_missing_model() {
+    check_nested_lookup_error(
+        "dev_n_missing_model_pair",
+        "missing_model_child",
+        "`absent` is not a model family in this library",
+    );
+}
+
+#[test]
+fn resolve_each_reports_a_nested_missing_subcircuit() {
+    check_nested_lookup_error(
+        "dev_n_missing_subckt_pair",
+        "missing_subckt_child",
+        "call `xinner` names subcircuit `absent_subckt`, which is not defined",
+    );
+}
+
+#[test]
+fn nested_pair_does_not_have_independent_shared_resistance() {
+    let tt = load("series");
+    let instance = Instance::subckt("dev_n_shared_drain");
+    let pair = tt.resolve_each(&instance).unwrap();
+    assert_eq!(pair.len(), 2);
+    for fet in &pair {
+        assert_eq!(port(&fet.series[0]), None, "the drain resistor is shared");
+        assert_eq!(port(&fet.series[1]), wired("g", "", 0.0));
+        assert_eq!(port(&fet.series[2]), wired("s", "", 0.0));
+        assert_eq!(port(&fet.series[3]), wired("b", "", 0.0));
+    }
+    assert_eq!(tt.resolve(&instance).unwrap(), pair[0]);
+}
+
+#[test]
+fn shared_external_ports_end_each_terminal_path() {
+    let tt = load("series");
+    let pair = tt
+        .resolve_each(&Instance::subckt("dev_n_leaf_pair"))
+        .unwrap();
+    assert_eq!(pair.len(), 2);
+    assert_eq!(port(&pair[0].series[0]), wired("s", "", 0.0));
+    assert_eq!(port(&pair[0].series[2]), wired("d", "", 0.0));
+    assert_eq!(port(&pair[1].series[0]), wired("d", "", 0.0));
+    assert_eq!(port(&pair[1].series[2]), wired("s", "", 0.0));
+    for fet in &pair {
+        assert_eq!(port(&fet.series[1]), wired("g", "", 0.0));
+        assert_eq!(port(&fet.series[3]), wired("b", "", 0.0));
+    }
+
+    let separate = tt
+        .resolve_each(&Instance::subckt("dev_n_separate_drains"))
+        .unwrap();
+    assert_eq!(separate.len(), 2);
+    assert_eq!(port(&separate[0].series[0]), wired("d", "rfirst", 100.0));
+    assert_eq!(port(&separate[1].series[0]), wired("d", "rsecond", 50.0));
+    for fet in &separate {
+        assert_eq!(port(&fet.series[1]), wired("g", "", 0.0));
+        assert_eq!(port(&fet.series[2]), wired("s", "", 0.0));
+        assert_eq!(port(&fet.series[3]), wired("b", "", 0.0));
+    }
+}
+
+#[test]
+fn wrapper_elements_are_local_to_each_branch() {
+    let tt = load("series");
+    let instance = Instance::subckt("dev_n_marked_pair");
+    let pair = tt.resolve_each(&instance).unwrap();
+    assert_eq!(pair.len(), 3);
+    assert_eq!(pair[0].wrapper, ["c:couter", "c:cmarker"]);
+    assert_eq!(pair[1].wrapper, ["c:couter"]);
+    assert_eq!(pair[2].wrapper, ["c:couter", "c:cmarker"]);
+    assert_eq!(tt.resolve(&instance).unwrap(), pair[0]);
 }
 
 #[test]
