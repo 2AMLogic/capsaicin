@@ -1,7 +1,7 @@
 * The pinned gf180mcu `pfet_03v3` card at the `typical` corner and -40 C: the instances of
 * `pinned_gf180mcu_pfet_03v3_bins.sp`, one at the centre of every bin of the card, 16 bins,
 * at a forward body bias: the drain at half the supply of the saturation deck, the gate at
-* that supply and the body forward (`Vds = -1.65 V`, `Vgs = -3.3 V`, `Vbs = -0.35 V`).
+* that supply and the body forward (`Vds = -1.65 V`, `Vgs = -3.3 V`, `Vbs = -0.5 V`).
 * The centre of a bin is the geometric mean of its edges, so that no instance sits on one.
 * The model-card reader (`capsaicin-modelcard`) selects the corner section and the bin and
 * evaluates the bin's expressions and geometry terms. The MOSFET inside the wrapper is `m0`.
@@ -17,66 +17,66 @@
 x1 d1 g1 0 b1 pfet_03v3 w=0.3317u l=0.3742u
 vd1 d1 0 -1.65
 vg1 g1 0 -3.3
-vb1 b1 0 -0.35
+vb1 b1 0 -0.5
 x2 d2 g2 0 b2 pfet_03v3 w=0.7746u l=0.3742u
 vd2 d2 0 -1.65
 vg2 g2 0 -3.3
-vb2 b2 0 -0.35
+vb2 b2 0 -0.5
 x3 d3 g3 0 b3 pfet_03v3 w=3.4641u l=0.3742u
 vd3 d3 0 -1.65
 vg3 g3 0 -3.3
-vb3 b3 0 -0.35
+vb3 b3 0 -0.5
 x4 d4 g4 0 b4 pfet_03v3 w=31.6229u l=0.3742u
 vd4 d4 0 -1.65
 vg4 g4 0 -3.3
-vb4 b4 0 -0.35
+vb4 b4 0 -0.5
 x5 d5 g5 0 b5 pfet_03v3 w=0.3317u l=0.7746u
 vd5 d5 0 -1.65
 vg5 g5 0 -3.3
-vb5 b5 0 -0.35
+vb5 b5 0 -0.5
 x6 d6 g6 0 b6 pfet_03v3 w=0.7746u l=0.7746u
 vd6 d6 0 -1.65
 vg6 g6 0 -3.3
-vb6 b6 0 -0.35
+vb6 b6 0 -0.5
 x7 d7 g7 0 b7 pfet_03v3 w=3.4641u l=0.7746u
 vd7 d7 0 -1.65
 vg7 g7 0 -3.3
-vb7 b7 0 -0.35
+vb7 b7 0 -0.5
 x8 d8 g8 0 b8 pfet_03v3 w=31.6229u l=0.7746u
 vd8 d8 0 -1.65
 vg8 g8 0 -3.3
-vb8 b8 0 -0.35
+vb8 b8 0 -0.5
 x9 d9 g9 0 b9 pfet_03v3 w=0.3317u l=3.4641u
 vd9 d9 0 -1.65
 vg9 g9 0 -3.3
-vb9 b9 0 -0.35
+vb9 b9 0 -0.5
 x10 d10 g10 0 b10 pfet_03v3 w=0.7746u l=3.4641u
 vd10 d10 0 -1.65
 vg10 g10 0 -3.3
-vb10 b10 0 -0.35
+vb10 b10 0 -0.5
 x11 d11 g11 0 b11 pfet_03v3 w=3.4641u l=3.4641u
 vd11 d11 0 -1.65
 vg11 g11 0 -3.3
-vb11 b11 0 -0.35
+vb11 b11 0 -0.5
 x12 d12 g12 0 b12 pfet_03v3 w=31.6229u l=3.4641u
 vd12 d12 0 -1.65
 vg12 g12 0 -3.3
-vb12 b12 0 -0.35
+vb12 b12 0 -0.5
 x13 d13 g13 0 b13 pfet_03v3 w=0.3317u l=22.3609u
 vd13 d13 0 -1.65
 vg13 g13 0 -3.3
-vb13 b13 0 -0.35
+vb13 b13 0 -0.5
 x14 d14 g14 0 b14 pfet_03v3 w=0.7746u l=22.3609u
 vd14 d14 0 -1.65
 vg14 g14 0 -3.3
-vb14 b14 0 -0.35
+vb14 b14 0 -0.5
 x15 d15 g15 0 b15 pfet_03v3 w=3.4641u l=22.3609u
 vd15 d15 0 -1.65
 vg15 g15 0 -3.3
-vb15 b15 0 -0.35
+vb15 b15 0 -0.5
 x16 d16 g16 0 b16 pfet_03v3 w=31.6229u l=22.3609u
 vd16 d16 0 -1.65
 vg16 g16 0 -3.3
-vb16 b16 0 -0.35
+vb16 b16 0 -0.5
 .op
 .end

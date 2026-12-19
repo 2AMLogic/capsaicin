@@ -2148,9 +2148,11 @@ other biases of the family, on the same nine devices:
 | `_bins_moderate` | `1.8 V`, `0.9 V`, `0 V` | `4.5 V`, `2.25 V`, `0 V` | `3.3 V`, `1.65 V`, `0 V` |
 
 The columns give `Vds`, `Vgs` and `Vbs`, negated on a p-channel card. In
-reverse operation the external drain is the operating source, a supply
-above the external source, and the body sits at the operating source, so
-that the saturation bias is met with the drain and the source exchanged.
+reverse operation the external drain is the operating source, one supply
+magnitude below the grounded external source on an n-channel card and
+above it on a p-channel card (`vd1` is −3.3 V and +3.3 V on the gf180mcu
+decks), and the body sits at the operating source, so that the saturation
+bias is met with the drain and the source exchanged.
 The `_<corner>` copies and the cold and hot copies repeat them at the five
 corners and at −40 °C and 125 °C. No engine change was
 needed. The nine quantities pass at `1e-3`, with the `docs/models.md`
@@ -2170,8 +2172,8 @@ What the oracle printed, recorded here and held by the decks:
 - **Reverse operation is the forward operating point with the terminals
   exchanged.** At every bin, at the five corners and at −40 °C and
   125 °C, the nine quantities of the reverse-operation deck are those of
-  the saturation deck: the 1,882 observables of the gf180mcu cards to
-  every digit, and on the sky130 devices 45,115 of 46,182 to every digit
+  the saturation deck: the 1,882 above-floor observables of the gf180mcu cards to
+  every digit, and of the 48,182 above-floor observables of the sky130 devices 45,115 to every digit
   and the rest within `4.1e-13` (an `isub` of `nfet_g5v0d10v5`), the
   residual the back-to-back pairs of a `cM` core show above.
 - **The forward body bias of the sky130 decks is 0.35 V at every corner
