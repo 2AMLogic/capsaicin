@@ -43,7 +43,11 @@
 //! `body_resistance` decks the substrate-resistance network (8.3.2,
 //! `rbodymod = 1`): the substrate current lifts the intrinsic body across
 //! three parallel paths, and the body term of an external resistance sees
-//! the lifted node, and the `resistance_prt` decks the temperature
+//! the lifted node; the `body_resistance_scalable` decks the scalable
+//! network of `rbodymod = 2`: each resistance scales with `Leff`, the
+//! width of one finger and the number of fingers, and the card keeps one,
+//! three or five resistances by the prefactors it writes; and the
+//! `resistance_prt` decks the temperature
 //! coefficient of the series resistance (`prt`, 12.4): each resistance the
 //! card gives gains `prt (T/Tnom - 1)`. The `instance_parameters` decks
 //! hold the instance parameters `delvto`, `mulu0` and `dtemp` as the
@@ -52,7 +56,9 @@
 //! An omitted `vfb` follows from the shifted `vth0`. `mulu0` multiplies
 //! the card's `u0` after geometry scaling, and `dtemp` moves no
 //! operating-point quantity. `aborted/mobility_multiplier_*.sp` record
-//! the fatal check on a multiplier that leaves the mobility non-positive.
+//! the fatal check on a multiplier that leaves the mobility non-positive,
+//! and `aborted/body_resistance_negative.sp` the operating point the oracle
+//! cannot solve on a negative resistance of the scalable network.
 //! Every sky130 card sets the network, so the pinned
 //! sky130 decks hold it too, at the drain biases where the substrate
 //! current is largest: 16 V on the 16 V n-channel device and 4.5 V on the
@@ -2247,6 +2253,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "diffusion_multiplier_zero.sp",
         "diffusion_multiplier_negative.sp",
         "drout_scaled.sp",
+        "body_resistance_negative.sp",
     ] {
         assert!(
             decks
