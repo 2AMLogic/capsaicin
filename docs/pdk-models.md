@@ -433,7 +433,11 @@ These are the facts issue #27 starts from; none of them picks a route.
 
 - Whether current OpenVAF, or any other compiler, accepts each of the
   seven sources unmodified; only the IHP pins (OpenVAF 23.5.0, ngspice 43,
-  Xyce 7.8) are recorded, and nothing was compiled.
+  Xyce 7.8) are recorded, and nothing was compiled for the survey. Compiled
+  since, on 2026-12-18 (#248): PSP 103.8.2 and BSIM-CMG 107.0.0, by
+  OpenVAF-Reloaded `v24.0.2mob` for the oracle ([`tools/oracle/README.md`](../tools/oracle/README.md)),
+  the latter after the two edits the pdks bootstrap records; the other
+  five sources remain uncompiled here.
 - Whether the OSDI-compiled BSIM-CMG route shown in the ngspice example
   reproduces ASAP7's HSPICE results.
 - The contents of the Synopsys enablement repository the ASAP7 README
