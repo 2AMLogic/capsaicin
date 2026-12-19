@@ -581,11 +581,7 @@ impl Dc {
         }
         let p = &self.params;
         let g = self.stress_geometry(inst)?;
-        if p.tku0 != 0.0 && self.temp_k != p.tnom + KELVIN {
-            return Err(Unsupported(
-                "the temperature dependence of the stress effect (tku0)",
-            ));
-        }
+        let ku0 = self.stress_ku0()?;
         let kstress_u0 = Self::stress_factor(&g, (p.lku0, p.llodku0), (p.wku0, p.wlodku0), p.pku0)?;
         if kstress_u0 <= 0.0 || p.vsat <= 0.0 {
             return Err(Unsupported(
@@ -594,13 +590,28 @@ impl Dc {
         }
         // The oracle limits the velocity coefficient to [-1, 1].
         let kvsat = p.kvsat.clamp(-1.0, 1.0);
-        let rho = p.ku0 / kstress_u0 * g.inv;
-        let rho_ref = p.ku0 / kstress_u0 * g.inv_ref;
+        let rho = ku0 / kstress_u0 * g.inv;
+        let rho_ref = ku0 / kstress_u0 * g.inv_ref;
         let velocity = (1.0 + kvsat * rho) / (1.0 + kvsat * rho_ref);
         if !velocity.is_finite() || velocity <= 0.0 {
             return Err(Unsupported("a non-positive or non-finite stress factor"));
         }
         Ok(velocity)
+    }
+
+    /// The mobility stress coefficient `ku0` at the temperature of
+    /// evaluation: the oracle divides the card's value by
+    /// `1 + tku0 (T/Tnom - 1)`, temperatures in kelvin, and keeps the sign
+    /// of the quotient (`docs/bsim4.md`, the stress probes).
+    fn stress_ku0(&self) -> Result<f64, Unsupported> {
+        let p = &self.params;
+        let factor = 1.0 + p.tku0 * (self.temp_k / (p.tnom + KELVIN) - 1.0);
+        if !factor.is_finite() || factor == 0.0 {
+            return Err(Unsupported(
+                "a zero or non-finite temperature factor of the stress effect (tku0)",
+            ));
+        }
+        Ok(p.ku0 / factor)
     }
 
     /// The effective channel length, the effective width of one finger and
@@ -4537,6 +4548,64 @@ mod tests {
         assert!((a / c - 1.0).abs() > 1e-5);
     }
 
+    /// ngspice-47: `tku0` divides `ku0` by `1 + tku0 (T/Tnom - 1)` at the
+    /// temperature of evaluation, and moves nothing else.
+    #[test]
+    fn the_stress_temperature_coefficient_scales_ku0_as_the_oracle_does() {
+        let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
+        let (vds, vgs, vbs) = (1.0, 1.5, 0.0);
+        for (temp_c, tku0) in [(127.0, 0.01), (-40.0, 0.01), (60.0, -0.02)] {
+            let factor = 1.0 + tku0 * ((temp_c + KELVIN) / (27.0 + KELVIN) - 1.0);
+            let hot = Dc {
+                temp_k: temp_c + KELVIN,
+                ..stress_card(
+                    Polarity::Nmos,
+                    &[("ku0", 1.0e-7), ("kvsat", 1.0), ("tku0", tku0)],
+                )
+            };
+            let control = Dc {
+                temp_k: temp_c + KELVIN,
+                ..stress_card(
+                    Polarity::Nmos,
+                    &[("ku0", 1.0e-7 / factor), ("kvsat", 1.0), ("tku0", 0.0)],
+                )
+            };
+            assert_eq!(
+                hot.evaluate(&inst, vds, vgs, vbs),
+                control.evaluate(&inst, vds, vgs, vbs),
+                "T = {temp_c} C, tku0 = {tku0}"
+            );
+            assert_eq!(
+                hot.vth(&inst, vds, vgs, vbs),
+                Dc {
+                    temp_k: temp_c + KELVIN,
+                    ..stress_card(Polarity::Nmos, &[])
+                }
+                .vth(&inst, vds, vgs, vbs)
+            );
+        }
+        let hot = Dc {
+            temp_k: 127.0 + KELVIN,
+            ..stress_card(
+                Polarity::Nmos,
+                &[("ku0", 1.0e-7), ("kvsat", 1.0), ("tku0", 0.01)],
+            )
+        };
+        let point = hot.evaluate(&inst, vds, vgs, vbs).unwrap();
+        assert!((point.vdsat - 1.007990690926577).abs() < 1e-9);
+        assert!((point.id - 1.198195806280052e-3).abs() < 1e-12);
+        // At `tnom` the coefficient is inert.
+        let at_tnom = stress_card(
+            Polarity::Nmos,
+            &[("ku0", 1.0e-7), ("kvsat", 1.0), ("tku0", 0.3)],
+        );
+        let without = stress_card(Polarity::Nmos, &[("ku0", 1.0e-7), ("kvsat", 1.0)]);
+        assert_eq!(
+            at_tnom.evaluate(&inst, vds, vgs, vbs),
+            without.evaluate(&inst, vds, vgs, vbs)
+        );
+    }
+
     #[test]
     fn stress_terms_not_held_to_the_oracle_are_refused() {
         let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
@@ -4569,28 +4638,18 @@ mod tests {
                 .evaluate(&stressed(10e-6, 1.0, 0.0, 0.0, 0.0), 1.0, 1.5, 0.0)
                 .is_ok());
         }
-        // `tku0` away from `tnom`, and a fractional finger count.
-        let dc = stress_card(Polarity::Nmos, &[("tku0", 0.01)]);
+        // A `tku0` that zeroes the factor of the stress effect, and a
+        // fractional finger count.
+        let dc = stress_card(Polarity::Nmos, &[("tku0", -1.0 / (400.15 / 300.15 - 1.0))]);
         let hot = Dc {
             temp_k: 127.0 + KELVIN,
-            ..dc.clone()
+            ..dc
         };
-        assert!(dc.vth(&inst, 1.0, 1.5, 0.0).is_ok());
         assert_eq!(
             hot.evaluate(&inst, 1.0, 1.5, 0.0).map(|_| ()),
             Err(Unsupported(
-                "the temperature dependence of the stress effect (tku0)"
+                "a zero or non-finite temperature factor of the stress effect (tku0)"
             ))
-        );
-        // The threshold does not depend on `tku0`: `Dc::vth` checks only the
-        // threshold features and returns what the card without `tku0` gives.
-        let control = Dc {
-            temp_k: 127.0 + KELVIN,
-            ..stress_card(Polarity::Nmos, &[])
-        };
-        assert_eq!(
-            hot.vth(&inst, 1.0, 1.5, 0.0),
-            control.vth(&inst, 1.0, 1.5, 0.0)
         );
         assert!(hot.vth(&inst, 1.0, 1.5, 0.0).is_ok());
         let dc = stress_card(Polarity::Nmos, &[]);
