@@ -85,13 +85,15 @@ const BSIM4_ORACLE_TEST: &str = "cargo test -p capsaicin --test bsim4_oracle";
 const CORPUS_ENV: &str = "capsaicin-corpus -- env";
 const REQUIRE_PDK: &str = "CAPSAICIN_BSIM4_REQUIRE_PDK";
 /// What a change to can move that comparison: the DC core, its decks and
-/// harness, and the model-card reader that resolves the pinned card. The
-/// corpus workflow is filtered by paths, so each filter must name them.
-const CORPUS_BSIM4_PATHS: [&str; 4] = [
+/// harness, the model-card reader that resolves the pinned card, and the
+/// netlist crate whose number scanner reads the decks. The corpus workflow
+/// is filtered by paths, so each filter must name them.
+const CORPUS_BSIM4_PATHS: [&str; 5] = [
     "capsaicin/src/bsim4/**",
     "capsaicin/tests/bsim4_oracle.rs",
     "capsaicin/tests/bsim4_decks/**",
     "capsaicin-modelcard/**",
+    "capsaicin-netlist/**",
 ];
 const TOOLCHAIN: &str = "rust-toolchain.toml";
 

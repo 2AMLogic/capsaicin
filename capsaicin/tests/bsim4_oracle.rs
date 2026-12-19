@@ -236,6 +236,7 @@ use capsaicin::bsim4::{Dc, Instance, OperatingPoint, Params, Polarity, Unsupport
 use capsaicin_modelcard::{
     BinRule, Instance as Call, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
 };
+use capsaicin_netlist::parse_number;
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsim4_decks")
@@ -336,44 +337,16 @@ fn the_deck_selector_fails_on_a_fragment_that_matches_nothing() {
     );
 }
 
-/// A SPICE number with its scale suffix (`u`, `meg`, ...); trailing
-/// letters beyond the suffix are ignored.
+/// A SPICE number with its optional sign and its scale suffix (`u`,
+/// `meg`, ...), as the netlist parser reads it; trailing letters beyond
+/// the suffix are ignored.
 fn spice_number(text: &str) -> f64 {
-    let lower = text.to_ascii_lowercase();
-    let (mantissa, scale) = if let Some(rest) = lower.strip_prefix('-') {
-        let (m, s) = split_suffix(rest);
-        (format!("-{m}"), s)
-    } else {
-        split_suffix(&lower)
+    let (sign, unsigned) = match text.as_bytes().first() {
+        Some(b'-') => (-1.0, &text[1..]),
+        Some(b'+') => (1.0, &text[1..]),
+        _ => (1.0, text),
     };
-    let value: f64 = mantissa
-        .parse()
-        .unwrap_or_else(|_| panic!("a number: {text}"));
-    value * scale
-}
-
-fn split_suffix(text: &str) -> (String, f64) {
-    let end = text
-        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == 'e' || c == '+' || c == '-'))
-        .unwrap_or(text.len());
-    let (number, rest) = text.split_at(end);
-    let scale = match rest.chars().next() {
-        Some('t') => 1e12,
-        Some('g') => 1e9,
-        Some('k') => 1e3,
-        Some('m') if rest.starts_with("meg") => 1e6,
-        Some('m') => 1e-3,
-        Some('u') => 1e-6,
-        Some('n') => 1e-9,
-        Some('p') => 1e-12,
-        Some('f') => 1e-15,
-        Some('a') => 1e-18,
-        Some('c') if rest.starts_with("c") => 1e-2,
-        None => 1.0,
-        // Any other trailing letter is a unit (`v`, `a`, ...), not a scale.
-        Some(_) => 1.0,
-    };
-    (number.to_string(), scale)
+    sign * parse_number(unsigned).unwrap_or_else(|| panic!("a number: {text}"))
 }
 
 /// One MOSFET of a deck: the four nodes it is connected to, and either the
@@ -2459,6 +2432,12 @@ fn spice_numbers_carry_their_scale() {
     assert_eq!(spice_number("1meg"), 1e6);
     assert_eq!(spice_number("1m"), 1e-3);
     assert_eq!(spice_number("-1"), -1.0);
+    assert_eq!(spice_number("+1.5"), 1.5);
     assert_eq!(spice_number("1.5v"), 1.5);
     assert_eq!(spice_number("2.3e9"), 2.3e9);
+    assert_eq!(
+        spice_number("1c"),
+        1.0,
+        "`c` is no scale factor for the oracle (capsaicin-netlist/tests/probes/unscaled_c.sp)"
+    );
 }
