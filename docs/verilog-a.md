@@ -381,6 +381,11 @@ macro usage. An ignored directive leaves no token; a rejected one is the
   brackets and braces (crate's rule). An argument may be empty and may span
   lines. A count that differs from the definition is the
   `wrong_argument_count` diagnostic.
+- A formal argument is any word, a reserved word included: the LRM's grammar
+  asks for a simple identifier, but the PSP sources name theirs `min` and
+  `max`, which Annex B reserves, so the preprocessor substitutes a parameter
+  wherever its word stands in the macro text, whatever token the lexer made
+  of it (crate's rule).
 - A macro used while its own text is being read, directly or through other
   macros, is the `recursive_macro` diagnostic, at the recursive use, with a
   note for each invocation on the way there.
@@ -458,9 +463,11 @@ them.
 ### Tests
 
 `cargo test -p capsaicin-verilog-a` runs the unit tests of the lexer and
-three integration suites. No suite reads a file outside `tests/fixtures/`,
-and every file there was written for this repository: none is copied from a
-model or a PDK.
+three integration suites over this repository's own files. No suite reads a
+file outside `tests/fixtures/`, and every file there was written for this
+repository: none is copied from a model or a PDK. A fourth suite, ignored
+unless `CAPSAICIN_VA_ROOT` names a checkout, runs the preprocessor over a
+compact model the oracle compiles.
 
 - `tests/fixtures.rs` reads the fixtures on disk. `nested_macros.va` has an
   object-like macro that expands to another macro; `function_macros.va` a
@@ -484,6 +491,26 @@ model or a PDK.
 - `tests/preprocess.rs` and `tests/diagnostics.rs` use an in-memory tree:
   the first what the preprocessor accepts, the second the text of every
   diagnostic.
+- `tests/pinned_models.rs`, with `--ignored`, preprocesses the four top
+  files of PSP 103.8.2 and JUNCAP 200.6.2 from `CAPSAICIN_VA_ROOT`, the
+  `libs.tech/verilog-a` directory of `IHP-Open-PDK` at the revision
+  [`tools/oracle/osdi.lock`](../tools/oracle/osdi.lock) pins, and fails on
+  the first diagnostic. Nothing of the model is committed.
+- `examples/preprocess.rs` does the same from the command line for any
+  file: `cargo run -p capsaicin-verilog-a --example preprocess --
+  -I<dir> [-Dname[=value]] <file>...` prints every diagnostic, or how many
+  tokens and files a run produced.
+
+**One check on a real model, 2026-12-19.** The fourteen Verilog-A and
+`.include` files of `psp103/` at `e73adb4045731ddec21634146d536380057f6a26`,
+with the Accellera `disciplines.vams` of version 2.4.0 as the `discipline.h`
+they include, preprocess with no diagnostic: `psp103.va` gives 106,124
+tokens from 11 files, `psp103_nqs.va` 145,107 from 12, `psp103t.va` 106,737
+from 11 and `juncap200.va` 29,090 from 7, by the command above with
+`-I` naming that directory. The files were fetched for the check and are
+not in the repository. The run is what found the rule about reserved words
+as formal arguments; it says nothing about how any other tool reads those
+files, and no other model was run.
 
 ## What would change this
 

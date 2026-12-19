@@ -988,7 +988,8 @@ impl Preprocessor {
     }
 
     /// The formal arguments of a function-like macro, between the `(` the
-    /// name touches and its `)`.
+    /// name touches and its `)`. A formal argument is any word: the models
+    /// name them `min` and `max`, which are reserved words.
     fn read_parameters(&mut self, name: &str, name_span: Span) -> Option<Vec<String>> {
         self.advance();
         let mut params = Vec::new();
@@ -996,8 +997,12 @@ impl Preprocessor {
             let found = self.next_on_line();
             match found.as_ref().map(|token| &token.kind) {
                 Some(TokenKind::Punct(")")) => return Some(params),
-                Some(TokenKind::Ident(param)) => {
-                    let param = param.clone();
+                Some(kind @ (TokenKind::Ident(_) | TokenKind::Keyword(_))) => {
+                    let param = match kind {
+                        TokenKind::Ident(param) => param.clone(),
+                        TokenKind::Keyword(word) => word.to_string(),
+                        _ => unreachable!("matched above"),
+                    };
                     if params.contains(&param) {
                         self.report(
                             DiagnosticKind::MalformedMacroDefinition,
@@ -1100,7 +1105,7 @@ impl Preprocessor {
             let mut searched = vec![directory.display().to_string()];
             for path in &self.config.include_paths {
                 candidates.push(normalize_path(&path.join(target)));
-                searched.push(path.display().to_string());
+                searched.push(display_directory(path));
             }
             (candidates, searched)
         };
@@ -1412,6 +1417,15 @@ impl Preprocessor {
     }
 }
 
+/// How a searched directory is named in a diagnostic: an empty path is the
+/// working directory.
+fn display_directory(path: &Path) -> String {
+    match path.display().to_string() {
+        display if display.is_empty() => ".".to_string(),
+        display => display,
+    }
+}
+
 /// The text of a macro with its arguments substituted. A token of the macro
 /// text becomes a token of the invocation; an argument's tokens keep the
 /// position and the invocation they were read with.
@@ -1433,11 +1447,14 @@ fn substitute(
     };
     let mut out = Vec::with_capacity(def.body.len());
     for token in &def.body {
-        if let TokenKind::Ident(name) = &token.kind {
-            if let Some(index) = params.iter().position(|param| param == name) {
-                out.extend(arguments[index].iter().cloned());
-                continue;
-            }
+        let word = match &token.kind {
+            TokenKind::Ident(name) => Some(name.as_str()),
+            TokenKind::Keyword(word) => Some(*word),
+            _ => None,
+        };
+        if let Some(index) = word.and_then(|word| params.iter().position(|param| param == word)) {
+            out.extend(arguments[index].iter().cloned());
+            continue;
         }
         out.push(Token {
             kind: token.kind.clone(),

@@ -80,6 +80,22 @@ fn arguments_may_be_empty_span_lines_and_nest_brackets() {
 }
 
 #[test]
+fn a_formal_argument_may_be_a_reserved_word() {
+    assert_eq!(
+        spelling(
+            &[],
+            "`define CLIP(min, x) ((x) < (min) ? (min) : (x))\n`CLIP(1.0, v)\n",
+        ),
+        "( ( v ) < ( 1.0 ) ? ( 1.0 ) : ( v ) )",
+        "compact models name their formal arguments min and max"
+    );
+    assert_eq!(
+        spelling(&[], "`define M(max, a) max(a)\n`M($mfactor, 2.0)\n"),
+        "$mfactor ( 2.0 )"
+    );
+}
+
+#[test]
 fn a_zero_argument_macro_needs_its_parentheses() {
     assert_eq!(
         errors(&[], "`define Z() 7\n`Z\n"),

@@ -315,10 +315,6 @@ fn a_malformed_macro_definition_is_diagnosed_at_its_name() {
         one("`define M(a\n"),
         "<string>:1:9: error[malformed_macro_definition]: the parameter list of macro `M has no closing parenthesis"
     );
-    assert_eq!(
-        one("`define M(a, if) a\n"),
-        "<string>:1:9: error[malformed_macro_definition]: a parameter of macro `M must be an identifier, found the keyword 'if'"
-    );
 }
 
 #[test]
