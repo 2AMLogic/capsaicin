@@ -98,6 +98,21 @@
 //! with the drain at the supply and the gate at half of it. On the sky130
 //! cards the forward body bias is 0.35 V, at which the guard of the body
 //! junctions refuses no bin at any corner or temperature.
+//! Their `_bins_off`, `_bins_subthreshold` and `_bins_linear` decks repeat
+//! every instance at three more biases of the family, with the body at the
+//! source: in the off state, with the gate at ground and the drain at the
+//! supply; in subthreshold, with the gate at a sixth of the supply and the
+//! drain at it; and in the linear region, with the drain at a quarter of the
+//! supply and the gate at it. Their `_bins_fingers` decks repeat the
+//! instances at saturation bias on two fingers (`nf = 2`; the width is the
+//! total of the fingers), with the stress distances of the first-bin decks
+//! on the sky130 cards. On two fingers the oracle's parameter check stops
+//! the operating point on the bins where a parameter it checks is not
+//! positive after the geometry scaling, so those decks leave the bins out
+//! that the core refuses by the same parameter, and `nfet_01v8`,
+//! `nfet_01v8_lvt` and `pfet_g5v0d10v5` have no `_bins_fingers` deck: there
+//! the oracle also stops on a `drout` that is negative, which the core
+//! checks only where the card omits `dsub` (`docs/bsim4.md`).
 //! At −40 °C a forward body bias of 0.5 V is refused on the
 //! cards whose body junction then conducts, and those decks take 0.35 V. The 16 V
 //! n-channel deck stops at 14 V at the `ff` and `sf` corners and at −40 °C,
