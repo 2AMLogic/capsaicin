@@ -21,7 +21,13 @@
 //! reads them, as those of gf180mcu's 10 V devices do. A scope that knows
 //! node voltages answers through [`Scope::voltage`]; for any other scope
 //! the expression does not evaluate, and [`Expr::node_voltages`] lets a
-//! caller tell beforehand which nodes it asks for.
+//! caller tell beforehand which nodes it asks for. Each reference is
+//! answered from its position in that list, not by the names it was
+//! written with: a scope that carried the nodes on to other names, as the
+//! model-card reader does through a subcircuit call, may have swapped two
+//! of them. The position is fixed when the expression is parsed, since an
+//! evaluation skips the branch of a `?:` it does not take and the operand
+//! `&&` and `||` short-circuit past.
 //!
 //! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`,
 //! `limit(nom, avar)`) evaluate to their nominal value: the mean of a
@@ -51,9 +57,11 @@ use crate::error::Error;
 pub trait Scope {
     fn lookup(&self, name: &str) -> Option<f64>;
 
-    /// The voltage of node `a` relative to node `b`, which a `v(a, b)` in
-    /// an expression reads; `None` where the caller knows no node voltages.
-    fn voltage(&self, _a: &str, _b: &str) -> Option<f64> {
+    /// The voltage that the `v(a, b)` at `position` reads, where `position`
+    /// is its index in [`Expr::node_voltages`] and `a` and `b` are the
+    /// names it was written with; `None` where the caller knows no node
+    /// voltages.
+    fn voltage(&self, _position: usize, _a: &str, _b: &str) -> Option<f64> {
         None
     }
 
@@ -106,6 +114,15 @@ enum Node {
     Num(f64),
     Var(Box<str>),
     Call(Box<str>, Vec<Node>),
+    /// A `v(a)` or `v(a, b)` over node names: its position among the
+    /// voltage references of the expression, and the nodes, `b` ground for
+    /// `v(a)`. Any other `v(...)` stays a [`Node::Call`] and fails when it
+    /// is evaluated.
+    Voltage {
+        position: usize,
+        a: Box<str>,
+        b: Box<str>,
+    },
     Neg(Box<Node>),
     Not(Box<Node>),
     Binary(BinOp, Box<Node>, Box<Node>),
@@ -158,6 +175,8 @@ impl Expr {
             )));
         }
         parser.settle_negation()?;
+        let mut root = root;
+        number_voltages(&mut root, &mut 0);
         Ok(Self { root })
     }
 
@@ -171,7 +190,8 @@ impl Expr {
     }
 
     /// The nodes of every `v(a, b)` in the expression, in the order met:
-    /// `(a, b)`, and `(a, "0")` for `v(a)`.
+    /// `(a, b)`, and `(a, "0")` for `v(a)`. The `i`-th is what the `v` at
+    /// position `i` reads, whichever branch of the expression it is in.
     pub fn node_voltages(&self) -> Vec<(&str, &str)> {
         let mut nodes = Vec::new();
         self.collect_node_voltages(&self.root, &mut nodes);
@@ -187,7 +207,7 @@ impl Expr {
 
     fn collect_parameters<'a>(&self, node: &'a Node, names: &mut Vec<&'a str>) {
         match node {
-            Node::Num(_) => {}
+            Node::Num(_) | Node::Voltage { .. } => {}
             Node::Var(name) => {
                 if !matches!(&**name, "pi" | "e" | "temper" | "time" | "hertz")
                     && !names.contains(&&**name)
@@ -216,11 +236,7 @@ impl Expr {
     fn collect_node_voltages<'a>(&self, node: &'a Node, nodes: &mut Vec<(&'a str, &'a str)>) {
         match node {
             Node::Num(_) | Node::Var(_) => {}
-            Node::Call(name, args) if &**name == "v" => {
-                if let Some(a) = args.first().and_then(node_name) {
-                    nodes.push((a, args.get(1).and_then(node_name).unwrap_or("0")));
-                }
-            }
+            Node::Voltage { a, b, .. } => nodes.push((a, b)),
             Node::Call(_, args) => args
                 .iter()
                 .for_each(|arg| self.collect_node_voltages(arg, nodes)),
@@ -239,7 +255,7 @@ impl Expr {
 
     fn collect_temperature(&self, node: &Node, reads: &mut bool) {
         match node {
-            Node::Num(_) => {}
+            Node::Num(_) | Node::Voltage { .. } => {}
             Node::Var(name) => *reads |= &**name == "temper",
             Node::Call(_, args) => args
                 .iter()
@@ -339,31 +355,16 @@ impl Eval<'_> {
                     self.node(f)
                 }
             }
-            Node::Call(name, args) if &**name == "v" => self.voltage(args),
+            Node::Voltage { position, a, b } => self.voltage(*position, a, b),
+            Node::Call(name, args) if &**name == "v" => Err(not_a_voltage(args)),
             Node::Call(name, args) => self.call(name, args),
         }
     }
 
     /// `v(a, b)`: the voltage of node `a` relative to node `b`, or of node
     /// `a` to ground for `v(a)`.
-    fn voltage(&self, args: &[Node]) -> Result<f64, Error> {
-        if args.is_empty() || args.len() > 2 {
-            return Err(Error::new(format!(
-                "`v` takes 1 or 2 argument(s), not {}",
-                args.len()
-            )));
-        }
-        let not_a_name = || Error::new("`v` takes node names, not expressions");
-        let a = match &args[0] {
-            Node::Var(name) => &**name,
-            _ => return Err(not_a_name()),
-        };
-        let b = match args.get(1) {
-            Some(Node::Var(name)) => &**name,
-            Some(_) => return Err(not_a_name()),
-            None => "0",
-        };
-        self.scope.voltage(a, b).ok_or_else(|| {
+    fn voltage(&self, position: usize, a: &str, b: &str) -> Result<f64, Error> {
+        self.scope.voltage(position, a, b).ok_or_else(|| {
             Error::new(format!(
                 "`v({a}, {b})` reads a node voltage, which is not known here"
             ))
@@ -557,13 +558,49 @@ const STATISTICAL: &[(&str, &[usize], Nominal)] = &[
     ("unif", &[1, 2], |n, nom, _| if n == 1 { 1.0 } else { nom }),
 ];
 
-/// The node a bare name names, as an argument of `v`; `None` for any
-/// other argument.
-fn node_name(arg: &Node) -> Option<&str> {
-    match arg {
-        Node::Var(name) => Some(name),
-        _ => None,
+/// Numbers the voltage references of `node` from `next`, in the order
+/// met: the order of [`Expr::node_voltages`]. Each `v(a)` and `v(a, b)`
+/// over node names becomes a [`Node::Voltage`] at its position; the
+/// number is set here, where every branch is met, so that an evaluation
+/// which skips one still reads the right pair.
+fn number_voltages(node: &mut Node, next: &mut usize) {
+    match node {
+        Node::Num(_) | Node::Var(_) | Node::Voltage { .. } => {}
+        Node::Call(name, args) if &**name == "v" => {
+            let reference = match args.as_slice() {
+                [Node::Var(a)] => Some((a.clone(), Box::<str>::from("0"))),
+                [Node::Var(a), Node::Var(b)] => Some((a.clone(), b.clone())),
+                _ => None,
+            };
+            if let Some((a, b)) = reference {
+                *node = Node::Voltage {
+                    position: *next,
+                    a,
+                    b,
+                };
+                *next += 1;
+            }
+        }
+        Node::Call(_, args) => args.iter_mut().for_each(|arg| number_voltages(arg, next)),
+        Node::Neg(inner) | Node::Not(inner) => number_voltages(inner, next),
+        Node::Binary(_, a, b) => {
+            number_voltages(a, next);
+            number_voltages(b, next);
+        }
+        Node::Ternary(c, t, f) => {
+            number_voltages(c, next);
+            number_voltages(t, next);
+            number_voltages(f, next);
+        }
     }
+}
+
+/// Why a `v(...)` that is no voltage reference does not evaluate.
+fn not_a_voltage(args: &[Node]) -> Error {
+    if args.is_empty() || args.len() > 2 {
+        return Error::new(format!("`v` takes 1 or 2 argument(s), not {}", args.len()));
+    }
+    Error::new("`v` takes node names, not expressions")
 }
 
 struct Parser<'a> {
@@ -1168,13 +1205,32 @@ mod tests {
             self.parameters.get(name).copied()
         }
 
-        fn voltage(&self, a: &str, b: &str) -> Option<f64> {
+        fn voltage(&self, _: usize, a: &str, b: &str) -> Option<f64> {
             let node = |name: &str| match name {
                 "d" => Some(self.d),
                 "s" | "0" => Some(0.0),
                 _ => None,
             };
             Some(node(a)? - node(b)?)
+        }
+    }
+
+    /// A scope that answers each `v(a, b)` from the pair of ports at its
+    /// position, as the resolver does: `pairs` holds the ports each
+    /// reference reads, whatever names it was written with.
+    struct Positioned {
+        pairs: Vec<(&'static str, &'static str)>,
+        potential: fn(&str) -> Option<f64>,
+    }
+
+    impl Scope for Positioned {
+        fn lookup(&self, _name: &str) -> Option<f64> {
+            None
+        }
+
+        fn voltage(&self, position: usize, _a: &str, _b: &str) -> Option<f64> {
+            let (a, b) = self.pairs[position];
+            Some((self.potential)(a)? - (self.potential)(b)?)
         }
     }
 
@@ -1225,6 +1281,47 @@ mod tests {
         // A number is no node name either.
         let err = Expr::parse("v(2)").unwrap().eval(&scope).unwrap_err();
         assert_eq!(err.message(), "`v` takes node names, not expressions");
+    }
+
+    /// Three references written over four names, `a`, `b`, `x` and `y`,
+    /// answered from the ports `p` over `q`, `q` over `p` and `r` over
+    /// `q`, which stand at 3, 1 and 10 V: 2, -2 and 9 V. The second sits
+    /// where an evaluation may skip it, and the third keeps its own
+    /// position when it does.
+    #[test]
+    fn a_voltage_reference_keeps_its_position_past_one_an_evaluation_skips() {
+        let scope = Positioned {
+            pairs: vec![("p", "q"), ("q", "p"), ("r", "q")],
+            potential: |port| match port {
+                "p" => Some(3.0),
+                "q" => Some(1.0),
+                "r" => Some(10.0),
+                _ => None,
+            },
+        };
+        assert_eq!(
+            Expr::parse("v(a,b) + (c ? v(a,b) : v(x,y))")
+                .unwrap()
+                .node_voltages(),
+            [("a", "b"), ("a", "b"), ("x", "y")]
+        );
+        for (text, expected) in [
+            // The branch not taken leaves the reference after it at its
+            // position.
+            ("v(a,b) + (1 ? v(a,b) : v(x,y))", 0.0),
+            ("v(a,b) + (0 ? v(a,b) : v(x,y))", 11.0),
+            ("(v(b,a) ? v(x,y) : 0) + v(a,b)", 7.0),
+            ("(!v(b,a) ? v(x,y) : 0) + v(a,b)", 9.0),
+            ("max(v(a,b), 0 ? v(a,b) : v(x,y))", 9.0),
+            // The same past an operand that `&&` and `||` skip, and one
+            // they do not.
+            ("v(a,b) + (0 && v(a,b)) + v(x,y)", 11.0),
+            ("v(a,b) + (1 || v(a,b)) + v(x,y)", 12.0),
+            ("v(a,b) + (0 || v(a,b)) + v(x,y)", 12.0),
+        ] {
+            let value = Expr::parse(text).unwrap().eval(&scope).unwrap();
+            assert_eq!(value.number, expected, "{text}");
+        }
     }
 
     #[test]

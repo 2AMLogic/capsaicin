@@ -634,6 +634,74 @@ fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
     ));
 }
 
+/// A cell that wires the drain of the wrapper it calls to its port `s` and
+/// its source to its port `d`: the resistor below still reads the wrapper's
+/// `v(d, s)`, from the pair of ports at its own position whatever their
+/// names, and has the resistance it has in the unswapped cell at the same
+/// biases.
+#[test]
+fn a_resistor_keeps_its_ports_through_a_cell_that_swaps_them() {
+    let tt = load("series");
+    let swapped = resolve(&tt, &Instance::subckt("dev_n_drift_swapped"));
+    assert_eq!(
+        swapped.path,
+        ["dev_n_drift_swapped", "dev_n_drift", "dev_n"]
+    );
+    assert_eq!(
+        port(&swapped.series[0]),
+        wired("s", "rdrift+rd2", 8.987556109725686),
+        "the drain, at the port `s`"
+    );
+    assert_eq!(port(&swapped.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&swapped.series[2]), wired("d", "", 0.0));
+    assert_eq!(port(&swapped.series[3]), wired("b", "", 0.0));
+    let Some(SeriesResistor {
+        value: Resistance::Expression { nodes, .. },
+        ..
+    }) = swapped.series[0].as_ref().and_then(|s| s.resistors.last())
+    else {
+        panic!("the drain keeps the resistor that reads the ports");
+    };
+    assert_eq!(
+        nodes,
+        &[("s".to_owned(), "d".to_owned())],
+        "the wrapper's `d` is the cell's port `s`"
+    );
+    // The potentials of the cell's ports, with the inner drain at 10 V at
+    // the port `drain` and the inner source at ground.
+    let biased = |drain: &'static str| {
+        move |node: &str| match node {
+            "d" | "s" if node == drain => 10.0,
+            "d" | "s" => 0.0,
+            other => panic!("the resistors read no port {other}"),
+        }
+    };
+    let close = |got: f64, expected: f64| {
+        let close = (got - expected).abs() <= 1e-12 * expected.abs();
+        assert!(close, "{got:e} here, {expected:e} expected");
+        close
+    };
+    let plain = resolve(&tt, &Instance::subckt("dev_n_drift_cell"));
+    assert_eq!(plain.path, ["dev_n_drift_cell", "dev_n_drift", "dev_n"]);
+    for (celsius, expected) in [(27.0, 373.30328375319726), (125.0, 396.3324892708017)] {
+        let swapped_ohms = swapped.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(celsius, &biased("s"))
+            .unwrap();
+        let plain_ohms = plain.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(celsius, &biased("d"))
+            .unwrap();
+        assert!(
+            close(swapped_ohms, plain_ohms),
+            "the swapped cell at {celsius} °C: {swapped_ohms:e} here, {plain_ohms:e} in the unswapped cell"
+        );
+        assert!(close(plain_ohms, expected));
+    }
+}
+
 #[test]
 fn every_mosfet_below_an_instance_is_resolved_in_order() {
     let tt = load("series");

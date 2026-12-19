@@ -60,6 +60,13 @@ rd2 d2 d1 'max(1e-2,(rd*drift*(1+tr1*(temper+dtemp-25)))/(w/nf-wa)*tanh(ra*(v(d,
 xcore d g s b dev_n_drift
 .ends dev_n_drift_cell
 
+* Behind a call that swaps the drain and the source: the drain resistor
+* reads `v(d, s)` of the wrapper, the voltage of the cell's port `s` over
+* its port `d`.
+.subckt dev_n_drift_swapped d g s b
+xcore s g d b dev_n_drift
+.ends dev_n_drift_swapped
+
 * With a source resistor outside: the inner source port, whose voltage the
 * drain resistor reads, sits behind a resistor, so the drain has no path.
 .subckt dev_n_drift_source d g s b
