@@ -2512,8 +2512,8 @@ mod tests {
     /// after the geometry scaling, with `dsub` given or omitted and on a
     /// checked or an unchecked card alike (`aborted/drout_scaled.sp`); the
     /// two current entry points refuse it and the threshold, which it does
-    /// not enter, stays available. Zero passes the check and takes the
-    /// floor of `threshold_limits.sp`.
+    /// not enter, stays available. Zero passes the check. The `gds` of
+    /// `threshold_limits.sp` exercises the DIBL length factor at its floor.
     #[test]
     fn a_drout_that_is_negative_after_the_geometry_scaling_is_refused() {
         let short = Instance {
@@ -2556,8 +2556,8 @@ mod tests {
             scaled.drain_current(&long, 2.0, 1.5, 0.0),
             written.drain_current(&long, 2.0, 1.5, 0.0)
         );
-        // Zero passes the oracle's check and takes the floor of the length
-        // factor, which `threshold_limits.sp` holds to it.
+        // Zero passes the oracle's check. The `gds` of `threshold_limits.sp`
+        // holds the DIBL output-conductance length factor at its floor.
         let zero = card(&[("drout", 0.0), ("dsub", 0.56)]);
         let op = zero.evaluate(&short, 2.0, 1.5, 0.0).unwrap();
         assert!(op.id.is_finite() && op.vth.is_finite(), "{op:?}");

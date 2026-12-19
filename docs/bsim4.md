@@ -1157,11 +1157,14 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   the diagnostic. `Dc::evaluate` and `Dc::drain_current` refuse the card by
   `drout`, which enters the DIBL output conductance (5.7.9) and not the
   threshold, so `Dc::vth` returns the threshold there. The check is on the
-  sign alone: zero passes it. With `dsub` given, `drout = 0` prints the
-  threshold at the exponential floor of the length factor,
-  `0.291020403570 V` on the 1 µm × 0.15 µm device of
-  `threshold_limits.sp` at `Vds = Vgs = 1.5 V`, the value `drout = 1e-9`
-  prints; the core holds both to `2e-16`. With `dsub` omitted, `drout = 0`
+  sign alone: zero passes it. With `dsub = 0.56` fixed, `drout = 0`
+  reaches the exponential floor of the DIBL output-conductance length
+  factor (5.7.9). On the 1 µm × 0.15 µm device of `threshold_limits.sp`
+  at `Vds = Vgs = 1.5 V`, the oracle prints `gds = 8.2813712249e10 S`
+  for `drout = 0` and `8.2244441852e10 S` for `drout = 1e-9`.
+  The threshold stays at `0.291020403570 V` for both, as `dsub` is fixed.
+  The deck holds both observables to the oracle at `2e-4` relative
+  tolerance. With `dsub` omitted, `drout = 0`
   is a `dsub` of zero too: the oracle accepts the card and prints a
   threshold of `-4.67e13 V`, which the core refuses as a `dsub` at zero. On
   the same scaled card a 10 µm × 10 µm device, where `drout` is `0.55`,

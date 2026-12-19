@@ -945,7 +945,7 @@ fn fingers_decks_hold_every_bin_the_core_evaluates() {
     let dir = decks_dir();
     let mut loaded = Libraries::new();
     let mut mismatched = Vec::new();
-    for device in [
+    'devices: for device in [
         "sky130_nfet_01v8",
         "sky130_nfet_01v8_lvt",
         "sky130_nfet_g5v0d10v5",
@@ -974,7 +974,7 @@ fn fingers_decks_hold_every_bin_the_core_evaluates() {
                 Some((_, library)) => Some(library),
                 None if bins.library.is_some() => {
                     assert!(!require_pdk(), "{bins_name} requires its pinned PDK");
-                    return;
+                    continue 'devices;
                 }
                 None => None,
             };
@@ -1048,6 +1048,32 @@ fn fingers_decks_hold_every_bin_the_core_evaluates() {
         mismatched.is_empty(),
         "the two-finger decks do not hold the bins the core evaluates everywhere:\n{}",
         mismatched.join("\n")
+    );
+}
+
+/// With only gf180mcu configured, the coverage check must reach its decks
+/// even if sky130 is absent. A file in place of the gf180mcu library root
+/// makes attempting to load that library fail, independent of installed PDKs.
+#[test]
+fn fingers_decks_check_gf180mcu_when_sky130_is_unset() {
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", "fingers_decks_hold_every_bin_the_core_evaluates"])
+        .env_remove("CAPSAICIN_PDK_SKY130")
+        .env_remove("CAPSAICIN_BSIM4_REQUIRE_PDK")
+        .env(
+            "CAPSAICIN_PDK_GF180MCU",
+            decks_dir().join("threshold_limits.sp"),
+        )
+        .output()
+        .expect("the test binary runs");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success() && text.contains("pinned_gf180mcu_nfet_03v3_bins.sp"),
+        "the comparison did not fail on the configured gf180mcu library:\n{text}"
     );
 }
 
