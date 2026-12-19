@@ -213,6 +213,26 @@ new_repo linestart
 track linestart COPYING 'LGPL-2.1-or-later'
 check "an identifier at the start of a line is caught" "$caught" linestart "COPYING:1"
 
+# The merge gate runs the scan as `bash scripts/notice-scan.sh` in a checkout
+# whose files may not be executable (a temporary directory mounted noexec, or a
+# copy that lost its mode bits), so the scan must work without the execute bit.
+new_repo noexec
+mkdir -p "$work/noexec/scripts"
+cp "$scan" "$work/noexec/scripts/notice-scan.sh"
+chmod -x "$work/noexec/scripts/notice-scan.sh"
+git -C "$work/noexec" add -f -- scripts/notice-scan.sh
+track noexec src/lib.rs "/* $notice */"
+status=0
+out="$(cd "$work/noexec" && bash scripts/notice-scan.sh 2>&1)" || status=$?
+if [ "$status" -eq "$caught" ] && grep -qF -- "src/lib.rs:1" <<<"$out"; then
+    echo "ok   a checkout without the execute bit is scanned through bash"
+    passed=$((passed + 1))
+else
+    echo "FAIL a checkout without the execute bit is scanned through bash: exit $status"
+    printf '       %s\n' "$out"
+    failed=$((failed + 1))
+fi
+
 mkdir -p "$work/stale"
 git -C "$work/stale" -c init.defaultBranch=main init -q
 check "an exemption that is not a tracked file is an error" "$misuse" stale "is not tracked"
