@@ -347,7 +347,8 @@ the increment implements; each line is held to the oracle by
 | Surface potential and built-in voltage, both at `tnom` | 2.2.7, 2.4.2 | yes, `tempmod` 0 | `threshold_potentials.sp` isolates the surface potential at two nominal temperatures and checks the built-in voltage through the short-channel term |
 | Threshold voltage (2.5.5) for an n- or p-channel card with `k1` and `k2` given: body effect with `toxm` and the `Vbc` limiter, pocket (`lpe0`, `lpeb`), narrow width (`k3`, `k3b`, `w0`), short-channel effect (`dvt0`, `dvt1`, `dvt2`), narrow-width short channel (`dvt0w`, `dvt1w`, `dvt2w`), DIBL (`eta0`, `etab`, `dsub`), reverse `Vds`, temperature (`kt1`, `kt1l`, `kt2`) | 2.3 to 2.5, 12.1 | yes | `2e-4` relative on the committed decks. `threshold_terms.sp` covers individual terms, `threshold_temperature.sp` covers operation at 127 °C, `threshold_limits.sp` covers omitted `dsub` and the lower body-bias limit, and `threshold_potentials.sp` covers oxide scaling, both body-bias limits, and DIBL with zero and negative effective coefficients. `pinned_sky130_nfet_01v8.sp` holds a negative `dvt0w`, which raises the threshold as (2.4.7) has it, at eighteen geometries. |
 | The drain-induced threshold shift of a pocket implant (2.3.3): `dvtp0` and `dvtp1`, with their geometry terms, as the oracle forms the term | 2.3 | yes, as the oracle forms it (below) | `2e-4` relative. `threshold_pocket_dits.sp` and its 125 °C and −40 °C copies hold 110 instances each, 861 observables above the floors each (largest error `7e-7`, a `gds`): the shift at five lengths and at three sizes of `dvtp0`; its drain dependence at three `dvtp1` and five drain biases from zero, at reverse and forward body bias and from off to strong inversion; the geometry terms of both coefficients at three sizes, at `binunit` 1 and 2 and with `lint`; a negative `dvtp0` and a binned `dvtp0` at or below zero, which leave the term off; the swing factor raised by `nfactor` and `cit`, its drain and body coupling and its limit below 0.5; and with DIBL, the pocket terms of (2.5.5), the short-channel effect, a checked card, the source-end velocity limit (which takes the drain slope of the shift), impact ionisation, the series resistance, the 4.6 line, fingers, `m = 3`, reverse operation and p-channel cards at mirrored biases |
-| Threshold features not yet held to the oracle: the stress shifts of `k2` and `eta0` (`stk2`, `steta0`), the stress length and product references (`llod*`, and `wlod*` for the product term) away from 1 with a nonzero coefficient, `delvto`, `dtemp`, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
+| The instance parameters `delvto`, `mulu0` and `dtemp`, as the oracle applies them | 1.2, 2.5, 5.2 | yes. Add `delvto` to the signed `vth0` and to a given NMOS `vfb`. Subtract it from a given PMOS `vfb`. An omitted `vfb` follows from the shifted threshold before stress. Poly-gate depletion uses the shifted `vfb`, and the shifts cancel in the difference used by charge thickness. `mulu0` multiplies the card's `u0` after geometry scaling. The core refuses a multiplier that leaves the mobility at or below zero, which is fatal in the oracle. `dtemp` moves no operating-point quantity | `2e-4` relative. `instance_parameters.sp` and its 125 °C and −40 °C copies hold 60 instances each on 483 observables (largest error `2.5e-5`, a `gds` in subthreshold at a reverse body bias): `delvto` on the base card in the linear region, in saturation and in subthreshold, with `vfb` given and omitted, on a card with a thinner physical oxide, with the poly-gate depletion, with the stress effect on one and two fingers, on the 4.6 line, on p-channel cards, with the internal and the external resistances, in reverse operation, through the substrate-resistance network, with the pocket-implant shift, on a short channel, with two fingers and `m = 3` and on a checked card; `mulu0` in saturation, in the linear region and in subthreshold, after the geometry terms of `u0`, with the stress effect, at `mobmod = 1`, with the pocket-implant factor, with the internal and the external resistances, on the 4.6 line, on p-channel cards, on fingers, in reverse operation and through the substrate-resistance network; `dtemp` from −100 °C to 300 °C on cards of both lines and polarities. `aborted/mobility_multiplier_zero.sp` and `aborted/mobility_multiplier_negative.sp` record the oracle's fatal check |
+| Threshold features not yet held to the oracle: the stress shifts of `k2` and `eta0` (`stk2`, `steta0`), the stress length and product references (`llod*`, and `wlod*` for the product term) away from 1 with a nonzero coefficient, `tempmod` other than 0, a card that omits `k1`, `k2` or `vth0` (the flat-band voltage then sets it), a negative `dvt0`, `dvt0`/`dvt0w` above 0 with `dvt1`/`dvt1w` at 0, `dsub` (or `drout`, when `dsub` is omitted) at or below 0, a card that gives `toxp` or `dtox` without `toxe`, and a negative `k2` with `vbm` other than `-3` | 2.2.8 to 2.2.12, 2.3.3, 13, 12 | `Dc::vth` returns `Unsupported` | — |
 | Poly-gate depletion (1.2.4 to 1.2.6): `ngate` above `1e18 cm⁻³` | 1.2 | yes, with the measured 1.12 V bandgap limit (below) | `poly_gate_depletion.sp` checks drain conductance through saturation, gate bias up to 12 V at `ngate = 5e18`, the doping threshold and units, a separate physical oxide thickness, a given `vfb`, `k1 = 0.6` and mirrored p-channel biases |
 | Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl`, and the temperature coefficient of the offset `tvoff` as the oracle scales it (12.1.3); the swing factor below 0.5 as the oracle limits it | 3.1, 3.2, 12.1.3 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length). `offset_scaling.sp` holds `tvoff` at the nominal temperature, where it changes nothing, and `offset_scaling_temperature.sp` and `offset_scaling_cold.sp` hold it at 125 °C and −40 °C. `swing_factor_limit.sp` and its 125 °C and −40 °C copies hold the limit on 71, 35 and 35 instances (largest relative error below `1.5e-7`) |
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
@@ -1873,7 +1874,9 @@ m0 d1 g s b nfet_10v0_asym_core ad=ad as=as l=l m=m nf=nf nrd=nrd nrs=nrs pd=pd 
 The p-channel wrapper is the same with `rd1` for `rdrift`, `v(s, d)` for
 `v(d, s)`, the floor `0.1` for `1e-2` and one coefficient `trd1` in
 `rd2`. Four capacitors hang from the nodes. The instance passes `dtemp`
-to `rd2` and to nothing else.
+to `rd2` and to nothing else. A `dtemp` on a MOSFET line itself moves
+no operating-point quantity in the oracle, and the DC core takes it ("The
+instance parameters `delvto`, `mulu0` and `dtemp`").
 
 What the oracle settled, recorded here and held by the decks:
 
@@ -1967,8 +1970,6 @@ Not held:
   and `id` is `4.9e-3` apart. The decks stop at `-0.5 V` with the gate at
   10 V: there the channel current holds the core's drain within `0.3 V`
   of the port and the junction carries `30 nA` at 125 °C.
-- **`dtemp` on the instance.** `rd2` reads it and the reader carries it,
-  but the DC core refuses an instance that gives it.
 
 ### Other pinned sky130 devices (ngspice-47, 2026-12-17)
 
@@ -3295,6 +3296,54 @@ from `1.70e-4` to `7.3e-7` with the 3.5 µm device at −4.5 V, and
 of the `1e-4` class on the sky130 decks is not the network: the `gmbs` of
 `rf_pfet_01v8` at −40 °C and a forward body bias of 0.5 V (`1.2e-4`) and the
 `gmbs` of `nfet_g5v0d10v5` at 0.5 V.
+
+### The instance parameters `delvto`, `mulu0` and `dtemp` (ngspice-47, 2026-12-19)
+
+The oracle's BSIM4 instance carries `delvto` and `mulu0` and reads `dtemp`.
+The probes use the `base` card of `operating_temperature.sp` and the cards
+in the `instance_parameters` decks.
+
+- **`delvto` adds to the card's signed `vth0`.** Add it to a given NMOS
+  `vfb` and subtract it from a given PMOS `vfb`. The effective threshold
+  and flat-band voltage shift by the same amount in the equivalent NMOS
+  convention, preserving `Vth0 - Vfb - Φs` in the charge thickness
+  (3.1.3 to 3.1.5). Poly-gate depletion (1.2.4) uses the shifted `vfb`.
+  With `vfb` omitted, the base NMOS card at `delvto = 0.01 V` matches the
+  card with `vth0 = 0.31 V` to every printed digit. With `vfb = -0.9 V`
+  given, the equivalent card has `vth0 = 0.31 V` and `vfb = -0.89 V`,
+  also with `ngate = 5e18 cm⁻³`. Keeping `vfb = -0.9 V` in the equivalent
+  card changes `id` by `1.5e-3` relative at `Vds = Vgs = 3 V`.
+  On the 10 µm × 1 µm PMOS `pflat` card (`m21` in `instance_parameters.sp`)
+  at 27 °C and `Vds = Vgs = -3 V`, `delvto = 0.01 V` on
+  `vth0 = -0.30 V` and `vfb = -0.90 V` gives the same
+  `id = 0.0110427876545240 A` as the card with `vth0 = -0.29 V` and
+  `vfb = -0.91 V` at `delvto = 0`. Using `vfb = -0.89 V` on that card
+  changes `id` by `3.71e-4` relative.
+  An omitted `vfb` follows from the shifted `vth0` before the stress
+  shift. In the NMOS stress probe, the shifted instance matches to
+  `1e-5` in `id` a stress-free card with both `delvto` and the measured
+  stress shift added to `vth0` and with `delvto` added to the unshifted
+  derived `vfb`. Omitting `delvto` from either card value changes `id`
+  by `8e-5` to `3e-4`.
+- **`mulu0` multiplies the `u0` of the card after its geometry scaling.**
+  `mulu0 = 1.1` matches the card with `u0`, `lu0` and `wu0` each multiplied
+  by 1.1 to `1e-15` at 27, 125 and −40 °C. Multiplying `u0` alone changes
+  the current by `4.5e-9`. The identity holds with the stress effect on,
+  at `mobmod = 1` with `ud`, with `rdsw`, on the 4.6 line and with `up`,
+  `lp`, `ute` and `ua1`. The parameter check is fatal on a multiplier that
+  leaves the mobility at or below zero: `mulu0 = 0` and `mulu0 = -1` print
+  `Fatal: u0 at current temperature = 0 is not positive.` and
+  `= -0.04` (`aborted/mobility_multiplier_zero.sp` and
+  `aborted/mobility_multiplier_negative.sp`), and the core refuses them as it
+  refuses a non-positive `u0`.
+- **`dtemp` moves nothing.** `dtemp = 20`, `300` and `-40 °C` on a 4.5
+  card, `150 °C` on a 4.6 card and `-100 °C` on a p-channel card, at
+  `paramchk` 0 and 1, print the values of the instance without it: `vth`,
+  `vgsteff`, `Vdsat`, `Vdseff`, `id`, the three conductances, the junction
+  currents, `isub`, the GIDL current and the capacitances. The DC core no
+  longer refuses it. A wrapper that passes `dtemp` to the expression of a
+  resistor, as the gf180mcu 10 V pair does, is unaffected: its MOSFET line
+  does not carry it.
 
 ### What the oracle settled for the threshold voltage (ngspice-47, 2026-12-16)
 

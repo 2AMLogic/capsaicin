@@ -289,12 +289,6 @@ impl Dc {
                 "a nonzero dvt0 or dvt0w with dvt1 or dvt1w at 0",
             ));
         }
-        if inst.delvto != 0.0 {
-            return Err(Unsupported("delvto"));
-        }
-        if inst.dtemp != 0.0 {
-            return Err(Unsupported("dtemp"));
-        }
         if self.stress_active(inst) {
             if p.stk2 != 0.0 || p.steta0 != 0.0 {
                 return Err(Unsupported(
@@ -717,17 +711,22 @@ impl Dc {
         let lt0 = (ORACLE_EPS_SI * xdep0 / self.coxe()).sqrt();
 
         // The stress shift (13.1.6) moves the card's `vth0`, so it lowers
-        // the magnitude of a p-channel threshold.
-        let vth0 = self.sign() * (p.vth0 + self.stress_vth0_shift(inst)?);
+        // the magnitude of a p-channel threshold. The instance's `delvto`
+        // adds to the signed `vth0`. In the equivalent NMOS convention,
+        // both effective voltages shift by the same amount: `+delvto` for
+        // NMOS and `-delvto` for PMOS. The shifts cancel in the difference
+        // used by charge thickness. Poly-gate depletion uses the shifted `vfb`.
+        let delvto = self.sign() * inst.delvto;
+        let vth0 = self.sign() * (p.vth0 + self.stress_vth0_shift(inst)?) + delvto;
         // `vfb` on the card is a value of the equivalent n-channel device
         // for either polarity: the oracle prints the same digits for a
         // `pmos` card and an `nmos` one that give the same `vfb`. An omitted
         // `vfb` follows from the `vth0` of the card, before the stress shift
-        // (`docs/bsim4.md`, the stress probes).
+        // (`docs/bsim4.md`, the stress probes) and after `delvto`.
         let vfb = if p.vfb_given {
-            p.vfb
+            p.vfb + delvto
         } else {
-            self.sign() * p.vth0 - phis - p.k1 * phis.sqrt()
+            self.sign() * p.vth0 + delvto - phis - p.k1 * phis.sqrt()
         };
         Ok(Sized {
             leff,
@@ -1759,8 +1758,9 @@ impl Dc {
         let vt = self.vt();
         let ratio = self.temp_k / (p.tnom + KELVIN);
         // Low-field mobility including temperature (12.2.1) and the
-        // length-dependent pocket-implant factor (5.2.7).
-        let u0 = p.u0 * ratio.powf(p.ute) * (1.0 - p.up * (-s.leff / p.lp).exp());
+        // length-dependent pocket-implant factor (5.2.7). The instance's
+        // `mulu0` scales the `u0` of the card after its geometry scaling.
+        let u0 = p.u0 * inst.mulu0 * ratio.powf(p.ute) * (1.0 - p.up * (-s.leff / p.lp).exp());
         if !u0.is_finite() || u0 <= 0.0 {
             return Err(Unsupported(
                 "low-field mobility u0 at the temperature of evaluation outside the positive finite range",
@@ -2305,11 +2305,6 @@ mod tests {
         let inst = Instance::default();
         let dc = card(&[]);
         assert!(dc.vth(&inst, 1.0, 1.0, 0.0).is_ok());
-        let shifted = Instance {
-            delvto: 0.01,
-            ..Instance::default()
-        };
-        assert!(dc.vth(&shifted, 1.0, 1.0, 0.0).is_err());
         // dvt1 = dvt1w = 0 with dvt0 = dvt0w = 0 is a number, not a NaN.
         let z = card(&[("dvt0", 0.0), ("dvt1", 0.0), ("dvt0w", 0.0), ("dvt1w", 0.0)]);
         assert!(z.vth(&inst, 1.0, 1.0, 0.0).unwrap().is_finite());
@@ -2319,6 +2314,127 @@ mod tests {
         assert!(Dc::new(derived, Polarity::Nmos, 27.0)
             .vth(&inst, 1.0, 1.0, 0.0)
             .is_err());
+    }
+
+    /// `delvto` adds to the signed `vth0` (2.5.5). A given `vfb` shifts
+    /// by `+delvto` for NMOS and `-delvto` for PMOS. An omitted `vfb`
+    /// follows from the shifted `vth0`. Poly-gate depletion (1.2.4)
+    /// uses the shifted `vfb`. The shifts cancel in the difference used
+    /// by charge thickness (3.1.3 to 3.1.5). See the oracle probes in
+    /// `docs/bsim4.md`.
+    #[test]
+    fn delvto_shifts_the_threshold_and_the_flat_band_together() {
+        let inst = Instance::default();
+        let shifted = Instance {
+            delvto: 0.01,
+            ..inst.clone()
+        };
+        for (vds, vgs, vbs) in [(1.0, 1.5, 0.0), (0.05, 0.4, -1.5)] {
+            let moved = card(&[]).vth(&shifted, vds, vgs, vbs).unwrap();
+            let plain = card(&[]).vth(&inst, vds, vgs, vbs).unwrap();
+            assert!((moved - plain - 0.01).abs() < 1e-12);
+        }
+        // On a p-channel card the shift is added to its negative `vth0`,
+        // so the magnitude the oracle reports falls.
+        let pmos = |delvto: f64| {
+            let mut params = Params::with_polarity(Polarity::Pmos);
+            for (n, v) in [("vth0", -0.3), ("k1", 0.275), ("k2", 0.0), ("toxe", 4e-9)] {
+                params.set(n, v);
+            }
+            let instance = Instance {
+                delvto,
+                ..Instance::default()
+            };
+            Dc::new(params, Polarity::Pmos, 27.0)
+                .vth(&instance, -1.0, -1.5, 0.0)
+                .unwrap()
+        };
+        assert!((pmos(0.01) - (pmos(0.0) - 0.01)).abs() < 1e-12);
+        // For NMOS with `vfb` given, the equivalent card has
+        // `vth0 + delvto` and `vfb + delvto`, preserving their difference.
+        let at = |dc: &Dc, inst: &Instance| dc.evaluate(inst, 3.0, 3.0, 0.0).unwrap().id;
+        let moved = at(&card(&[("vfb", -0.9)]), &shifted);
+        let same = at(&card(&[("vth0", 0.31), ("vfb", -0.89)]), &inst);
+        let other = at(&card(&[("vth0", 0.31), ("vfb", -0.9)]), &inst);
+        assert!((moved - same).abs() < 1e-15);
+        assert!((moved - other).abs() > 1e-6 * moved.abs());
+        // The poly-gate depletion reads the moved `vfb`: the same identity
+        // holds with the gate doped, where `vfb` moves the current alone.
+        let doped = [("vfb", -0.9), ("ngate", 5.0e18)];
+        let moved = at(&card(&doped), &shifted);
+        let same = at(
+            &card(&[("vth0", 0.31), ("vfb", -0.89), ("ngate", 5.0e18)]),
+            &inst,
+        );
+        let other = at(&card(&[("vth0", 0.31), doped[0], doped[1]]), &inst);
+        assert!((moved - same).abs() < 1e-15);
+        assert!((moved - other).abs() > 1e-6 * moved.abs());
+        // An omitted `vfb` follows from the shifted `vth0` of the card, so
+        // there the shifted instance is the card with `vth0 + delvto`.
+        let moved = at(&card(&[]), &shifted);
+        let same = at(&card(&[("vth0", 0.31)]), &inst);
+        assert!((moved - same).abs() < 1e-15);
+    }
+
+    /// `mulu0` as the oracle applies it: a multiplier on the `u0` of the
+    /// card after its geometry scaling. A multiplier that leaves the
+    /// mobility non-positive is refused, as a non-positive `u0` on the card
+    /// is.
+    #[test]
+    fn mulu0_scales_the_mobility_of_the_card() {
+        let inst = Instance::default();
+        let scaled = Instance {
+            mulu0: 1.1,
+            ..inst.clone()
+        };
+        let u0 = card(&[]).params.u0;
+        let at = |dc: &Dc, inst: &Instance| dc.evaluate(inst, 1.0, 1.5, -1.0).unwrap().id;
+        let moved = at(&card(&[]), &scaled);
+        let same = at(&card(&[("u0", u0 * 1.1)]), &inst);
+        assert!((moved - same).abs() < 1e-14 * moved.abs());
+        // The scaling comes after the geometry terms of `u0`.
+        let geometry = [("lu0", 1.0e-9), ("wu0", 1.0e-8)];
+        let moved = at(&card(&geometry), &scaled);
+        let same = at(
+            &card(&[("u0", u0 * 1.1), ("lu0", 1.1e-9), ("wu0", 1.1e-8)]),
+            &inst,
+        );
+        let other = at(&card(&[("u0", u0 * 1.1), geometry[0], geometry[1]]), &inst);
+        assert!((moved - same).abs() < 1e-14 * moved.abs());
+        assert!((moved - other).abs() > 1e-9 * moved.abs());
+        for mulu0 in [0.0, -1.0] {
+            let zeroed = Instance {
+                mulu0,
+                ..inst.clone()
+            };
+            assert_eq!(
+                card(&[]).evaluate(&zeroed, 1.0, 1.5, 0.0),
+                Err(Unsupported(
+                    "low-field mobility u0 at the temperature of evaluation outside the positive finite range"
+                ))
+            );
+        }
+    }
+
+    /// The oracle's BSIM4 reads `dtemp` on an instance and it moves no
+    /// operating-point quantity (`docs/bsim4.md`).
+    #[test]
+    fn dtemp_moves_nothing() {
+        let inst = Instance::default();
+        let raised = Instance {
+            dtemp: 300.0,
+            ..inst.clone()
+        };
+        let dc = card(&[]);
+        assert_eq!(dc.vth(&raised, 1.0, 1.5, 0.0), dc.vth(&inst, 1.0, 1.5, 0.0));
+        assert_eq!(
+            dc.evaluate(&raised, 1.0, 1.5, 0.0),
+            dc.evaluate(&inst, 1.0, 1.5, 0.0)
+        );
+        assert_eq!(
+            dc.drain_current(&raised, 1.0, 1.5, 0.0),
+            dc.drain_current(&inst, 1.0, 1.5, 0.0)
+        );
     }
 
     /// The pocket-implant DITS shift (2.3.3) as the oracle forms it: the
