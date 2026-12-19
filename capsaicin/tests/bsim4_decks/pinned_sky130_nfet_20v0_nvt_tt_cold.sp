@@ -1,6 +1,6 @@
 * The pinned sky130 n-channel 20 V device `nfet_20v0_nvt` at the `tt` corner and -40 C: the MOSFET
-* of the card, 30 um by 1.5 um, behind the drift resistor of its wrapper, at biases that keep the
-* parasitic diodes of the wrapper reverse biased (docs/bsim4.md, the sky130 20 V devices).
+* of the card, 30 um by 1.5 um, behind the drift resistor of its wrapper, with the diode at its internal drain node
+* left out, the one diode the comparison neglects; others conduct at some biases (docs/bsim4.md, the sky130 20 V devices).
 * The library gives the device in discrete corner files, which the deck includes beside the entry
 * point: the `__<corner>_discrete.corner.spice` file sets the corner's parameters and includes
 * the wrapper.

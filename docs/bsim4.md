@@ -397,7 +397,7 @@ the increment implements; each line is held to the oracle by
 | A call that holds more than one MOSFET: the per-cell files of the `aF`, `aM` and `hcM04` cells of `rf_nfet_01v8_lvt` and `rf_pfet_01v8` that the entry point does not load, each two to eight calls of a standard wrapper back to back, one in each direction, with no resistor | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core: the model-card reader resolves every MOSFET of a call (`Library::resolve_each`) with each terminal followed to the port of the cell, and the comparison evaluates each at the biases of its own ports; the cold decks take their forward body bias at 0.35 V | `pinned_sky130_rf_nfet_01v8_lvt_back_to_back.sp` (26 cells, 118 MOSFETs) and `pinned_sky130_rf_pfet_01v8_back_to_back.sp` (31 cells, 136 MOSFETs) hold the nine quantities at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them (below). Their `_bias` decks, `pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias.sp` (the 26 cells at the seven biases and the first in reverse operation: 183 instances, 716 MOSFETs) and `pinned_sky130_rf_pfet_01v8_back_to_back_bias.sp` (31 cells, 218 instances, 842 MOSFETs), take every cell at every bias, at the same corners and temperatures: 92,260 observables above the floors within `2.6e-6` (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The `cM` cores of `rf_nfet_01v8_lvt`, the eighteen per-cell files of four or six calls of the standard wrapper, and the `mcM04W3p00L0p15` cell of `rf_pfet_01v8`: pairs back to back, with every terminal at a port, and, on the `cM` cores, two dummies with their gate at the substrate port, one from the source port to the substrate port and one the other way round | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core or the reader: a `cM02` cell is a pair and the two dummies, a `cM04` cell two pairs and the two dummies, and the `mcM04` cell two pairs; each dummy is the off state at the voltage between the source port and the substrate port, with a forward body bias where the substrate port is the higher; the cold decks take their forward body bias at 0.35 V | `pinned_sky130_rf_nfet_01v8_lvt_cm.sp` (18 cells and the first at all seven biases and in reverse operation: 26 instances, 122 MOSFETs) and `pinned_sky130_rf_pfet_01v8_mcm04.sp` (the cell at the seven biases and in reverse operation: 8 instances, 32 MOSFETs) hold the nine quantities at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them (below). `pinned_sky130_rf_nfet_01v8_lvt_cm_bias.sp` and its copies take every core at the seven biases and the first in reverse operation, at the same corners and temperatures: 31,824 observables above the floors within `7.9e-5`, none above `1e-5` but a `gds` of the off state (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 RF p-channel device `rf_pfet_01v8_lvt`, whose per-cell files the entry point of the library does not load: the eight `aM02` and `aM04` cells, each two or four calls of the standard wrapper `pfet_01v8_lvt` back to back, one in each direction, with every terminal at a port | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC equations; the guard of the body junctions had taken the manual's default of `njd` for the drain junction where the oracle takes the card's `njs`, and refused the reverse call of a pair at the forward body bias (below) | `pinned_sky130_rf_pfet_01v8_lvt.sp` holds the nine quantities of 57 instances, 170 MOSFETs, at `1e-3`, with the `docs/models.md` floors: every cell at the seven biases and the first in reverse operation; its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them, 9,772 observables above the floors with a maximum relative error of `1.415e-5` at `fs` (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
-| The pinned sky130 20 V n-channel devices `nfet_20v0`, `nfet_20v0_nvt` and `nfet_20v0_zvt` | — | yes at the corners each device has and at −40, 27 and 125 °C, with no change to the DC core: each wrapper puts a behavioural drift resistor on the drain of its MOSFET, whose expression reads the ports, the circuit temperature through its parameters and the voltage at its own node next to the MOSFET. The model-card reader follows it, keeps the temperature of its parameters and names the node `SeriesResistance::TERMINAL`; the comparison solves the biases behind it by the secant method on the drain it reads. The parasitic diodes of the wrapper are left out at the biases that keep them reverse biased | `pinned_sky130_nfet_20v0.sp`, `pinned_sky130_nfet_20v0_nvt.sp` and `pinned_sky130_nfet_20v0_zvt.sp` hold the nine quantities of 23 instances each at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them: 18 decks, 3,726 values, 3,352 above the floors within `2.2e-5`. They need `CAPSAICIN_PDK_SKY130` and are skipped without it (below) |
+| The pinned sky130 20 V n-channel devices `nfet_20v0`, `nfet_20v0_nvt` and `nfet_20v0_zvt` | — | yes at the corners each device has and at −40, 27 and 125 °C, with no change to the DC core: each wrapper puts a behavioural drift resistor on the drain of its MOSFET, whose expression reads the ports, the circuit temperature through its parameters and the voltage at its own node next to the MOSFET. The model-card reader follows it, keeps the temperature of its parameters and names the node `SeriesResistance::TERMINAL`; the comparison solves the biases behind it by the secant method on the drain it reads. Only the wrapper's internal drain diode is neglected (exempted by name in the decks); the other parasitic diodes are not exempted, and some are forward biased at committed biases, where the nine MOSFET observables still agree | `pinned_sky130_nfet_20v0.sp`, `pinned_sky130_nfet_20v0_nvt.sp` and `pinned_sky130_nfet_20v0_zvt.sp` hold the nine quantities of 23 instances each at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them: 18 decks, 3,726 values, 3,352 above the floors within `2.2e-5`. They need `CAPSAICIN_PDK_SKY130` and are skipped without it (below) |
 | The other pinned sky130 devices | — | not held: `aM02W5p00L0p25` of `rf_nfet_01v8_lvt`, which declares no port but the gate and connects its pair between two internal nodes, and `mcM04W5p00L0p15` of `rf_pfet_01v8`, which connects the bulk of its wrappers to a node of its own; the p-channel 20 V device `pfet_20v0` and the isolated 20 V devices ("The pinned sky130 20 V devices"). The four other special devices the entry point loads (`special_nfet_pass`, `special_nfet_latch`, `special_pfet_pass` and `special_nfet_pass_flash`) are BSIM3 cards, `level = 49` and `version = 3.2`, outside this model | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
@@ -2073,16 +2073,22 @@ zero-Vt one. The MOSFET has two squares of diffusion resistance on each of
 its source and its drain (`nrd = nrs = 2`, `rsh = 1 Ω`), no junction area
 or perimeter, `delvto = 0`, `rbodymod = 1` and `tempmod = 0`, and the
 stress effect on, the three wrappers declaring `sa = 0` and `sb = 0`. A
-behavioural resistor sits on the drain of the MOSFET, with three parasitic diodes from the bulk to the drain port and to
-the node next to the MOSFET. The base wrapper, without its parameters:
+behavioural resistor sits between the drain port `d` and the MOSFET's
+drain, the node `d1`, with three parasitic diodes from the bulk: one to the
+drain port, one to `d1` and one to the source. The resistor's law, in
+our notation for the base wrapper (the exact implementation is the
+[pinned wrapper](https://github.com/google/skywater-pdk-libs-sky130_fd_pr/blob/f62031a1be9aefe902d6d54cddd6f59b57627436/cells/nfet_20v0/sky130_fd_pr__nfet_20v0__subcircuit.pm3.spice),
+not reproduced here), with `W = w_n20vhv1`:
 
 ```
-m1 d1 g s b sky130_fd_pr__nfet_20v0__base w=w_n20vhv1 l=hvnel_n20vhv1 ad=0 as=0 pd=0 ps=0 nrd=nrd_n20vhv1 nrs=nrs_n20vhv1 delvto=delvto_n20vhv1 m=m
-rldd d d1 r='abs((1/w_n20vhv1)*(rdrift/(1+vgdep*(v(g,s)-vth-vbdep*v(b,s))))*(1+pwr((abs(v(d,s)+vth2-min(v(d1,s),60))/(hvvsat*(1+hvvbdep*v(b,s)))),avsat)))' tc1 = 0 tc2 = 0 m = {m}
-dNDrain1 b d sky130_fd_pr__model__parasitic__diode_ps2dn__extended_drain area='0.5*ad_n20vhv1' pj='0.5*pd_n20vhv1' m=m
-dNDrain2 b d1 sky130_fd_pr__model__parasitic__diode_ps2dn__extended_drain area='0.5*ad_n20vhv1' pj='0.5*pd_n20vhv1' m=m
-dNSrc b s sky130_fd_pr__diode_pw2nd_05v5 area=as_n20vhv1 pj='ps_n20vhv1-w_n20vhv1' m=m
+R = |  (1/W) · rdrift / (1 + vgdep·(Vgs − vth − vbdep·Vbs))
+      · (1 + (|Vds + vth2 − min(Vd1s, 60)| / (hvvsat·(1 + hvvbdep·Vbs)))^avsat)  |
 ```
+
+divided by the multiplier `m`, with no temperature coefficient of its own.
+`Vd1s` is the voltage at `d1`, the node next to the MOSFET. The two
+diodes on the drain side have half the drain area and perimeter each; the
+source diode has the source area and the perimeter less the width.
 
 `rdrift`, `vgdep`, `vth`, `vbdep`, `hvvsat` and `avsat` are parameters of
 the wrapper, each its nominal value times `1 + tc1 (temper − 30) + tc2
@@ -2116,13 +2122,19 @@ What the oracle settled, recorded here and held by the decks:
   ([`modelcard.md`](modelcard.md), `Binding::Temperature`), not by their
   values at 27 °C: with those the comparison was `2.3e-1` from the oracle
   on the cold deck.
-- **The diodes carry nothing at the biases of the decks.** At
-  `Vds = Vgs = 20 V` the reverse-biased diode at the MOSFET's drain node
-  carries `6.6e-13 A` and the GMIN of the MOSFET's own junctions
-  `6.4e-13 A`: together `1.1e-10` of the drain current. They are not
-  modelled, and the decks keep them reverse biased, with the bulk at the
-  source or below it, a forward body bias of 0.3 V and reverse operation
-  at −0.1 V alone. At `Vds = −0.5 V` the channel current lifts the node
+- **Only the internal drain diode is neglected; the others may conduct.**
+  The one diode the comparison leaves out is `dNDrain2`, at the node next
+  to the MOSFET, exempted by name in each deck's `* open diode:` line. At
+  `Vds = Vgs = 20 V` it is reverse biased and carries `6.6e-13 A`, and the
+  GMIN of the MOSFET's own junctions `6.4e-13 A`: together `1.1e-10` of the
+  drain current. The other two diodes are not exempted and some are
+  forward biased at committed biases: in the base deck instance `x5` has
+  its bulk 0.3 V above its source, which forward biases the bulk-to-source
+  diode, and `x17` has its bulk at 0 V with the drain port at −0.1 V, which
+  forward biases the bulk-to-drain-port diode. The decks establish
+  agreement of the nine MOSFET observables within the committed tolerance
+  at those points; they do not show that every diode is off. At
+  `Vds = −0.5 V` the channel current lifts the node
   next to the MOSFET by less than the port falls on the native and the
   zero-Vt devices, whose resistance is the smaller, and `dNDrain2` is
   forward biased: an observable is then `4.1e-4` from the oracle on the

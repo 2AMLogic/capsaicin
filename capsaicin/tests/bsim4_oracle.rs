@@ -167,9 +167,12 @@
 //! (`behind_a_self_reading_resistor`). The devices come in discrete corner
 //! files, which the decks include beside the entry point, at the corners
 //! each device has; their `_tt_cold` and `_tt_hot` copies hold them at
-//! −40 °C and 125 °C. The parasitic diodes of the wrappers are left out,
-//! so the decks keep them reverse biased and stop reverse operation at
-//! −0.1 V.
+//! −40 °C and 125 °C. Only the internal drain diode of each wrapper
+//! (`dNDrain2`) is neglected, exempted by name in a `* open diode:` line;
+//! the other parasitic diodes are not, and some are forward biased at
+//! committed biases (a forward body bias of 0.3 V, reverse operation at
+//! −0.1 V). The decks hold the nine MOSFET observables there; reverse
+//! operation stops at −0.1 V.
 //!
 //! The `pinned_sky130_rf_nfet_01v8_lvt` decks hold the `b` cores of that
 //! device, which the entry point of the library carries, the counterpart
