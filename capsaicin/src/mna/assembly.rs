@@ -410,31 +410,37 @@ pub struct Assembly {
     pub nonlinear: NonlinearInstances,
 }
 
-/// Which unknowns an element's stamp touches, resolved from its names.
-#[derive(Debug, Clone, PartialEq)]
-enum Geometry {
-    Admittance {
+/// An element with every name resolved to an unknown, carrying the values
+/// its stamp needs.
+enum Resolved<'a> {
+    Resistor {
         p: u32,
         m: u32,
+        ohms: f64,
     },
-    Current {
+    Capacitor {
         p: u32,
         m: u32,
-    },
-    Branch {
-        p: u32,
-        m: u32,
-        b: u32,
+        farads: f64,
     },
     Inductor {
         p: u32,
         m: u32,
         b: u32,
+        henries: f64,
     },
-    Coupling {
-        a: u32,
+    VoltageSource {
+        p: u32,
+        m: u32,
         b: u32,
-        mutual_henries: f64,
+        dc: f64,
+        ac: Option<Ac>,
+    },
+    CurrentSource {
+        p: u32,
+        m: u32,
+        dc: f64,
+        ac: Option<Ac>,
     },
     Vcvs {
         p: u32,
@@ -442,43 +448,57 @@ enum Geometry {
         cp: u32,
         cm: u32,
         b: u32,
+        gain: f64,
     },
     Vccs {
         p: u32,
         m: u32,
         cp: u32,
         cm: u32,
+        gain: f64,
     },
     Ccvs {
         p: u32,
         m: u32,
         s: u32,
         b: u32,
+        gain: f64,
     },
     Cccs {
         p: u32,
         m: u32,
         s: u32,
+        gain: f64,
+    },
+    Coupling {
+        a: u32,
+        b: u32,
+        mutual_henries: f64,
     },
     Nonlinear {
+        name: &'a str,
         terminals: Vec<u32>,
     },
 }
 
-impl Geometry {
+impl Resolved<'_> {
     /// Every `(row, col)` pair the element's stamp writes, ground included.
     fn entries(&self) -> Vec<(u32, u32)> {
         match *self {
-            Geometry::Admittance { p, m } => AdmittanceSlots::entries(p, m).to_vec(),
-            Geometry::Current { .. } => Vec::new(),
-            Geometry::Branch { p, m, b } => BranchSlots::entries(p, m, b).to_vec(),
-            Geometry::Inductor { p, m, b } => InductorSlots::entries(p, m, b).to_vec(),
-            Geometry::Coupling { a, b, .. } => CouplingSlots::entries(a, b).to_vec(),
-            Geometry::Vcvs { p, m, cp, cm, b } => VcvsSlots::entries(p, m, cp, cm, b).to_vec(),
-            Geometry::Vccs { p, m, cp, cm } => VccsSlots::entries(p, m, cp, cm).to_vec(),
-            Geometry::Ccvs { p, m, s, b } => CcvsSlots::entries(p, m, s, b).to_vec(),
-            Geometry::Cccs { p, m, s } => CccsSlots::entries(p, m, s).to_vec(),
-            Geometry::Nonlinear { ref terminals } => terminal_pairs(terminals),
+            Resolved::Resistor { p, m, .. } | Resolved::Capacitor { p, m, .. } => {
+                AdmittanceSlots::entries(p, m).to_vec()
+            }
+            Resolved::Inductor { p, m, b, .. } => InductorSlots::entries(p, m, b).to_vec(),
+            Resolved::VoltageSource { p, m, b, .. } => BranchSlots::entries(p, m, b).to_vec(),
+            Resolved::CurrentSource { .. } => Vec::new(),
+            Resolved::Vcvs {
+                p, m, cp, cm, b, ..
+            } => VcvsSlots::entries(p, m, cp, cm, b).to_vec(),
+            Resolved::Vccs { p, m, cp, cm, .. } => VccsSlots::entries(p, m, cp, cm).to_vec(),
+            Resolved::Ccvs { p, m, s, b, .. } => CcvsSlots::entries(p, m, s, b).to_vec(),
+            Resolved::Cccs { p, m, s, .. } => CccsSlots::entries(p, m, s).to_vec(),
+            Resolved::Coupling { a, b, .. } => CouplingSlots::entries(a, b).to_vec(),
+            Resolved::Nonlinear { ref terminals, .. } => terminal_pairs(terminals),
         }
     }
 }
@@ -542,29 +562,92 @@ impl Assembly {
             }
         };
 
-        let geometries: Vec<Geometry> = elements
+        let resolved: Vec<Resolved> = elements
             .iter()
             .map(|element| {
                 Ok(match element {
-                    Element::Resistor { a, b, .. } | Element::Capacitor { a, b, .. } => {
-                        Geometry::Admittance {
-                            p: node(a),
-                            m: node(b),
-                        }
-                    }
-                    Element::CurrentSource { a, b, .. } => Geometry::Current {
+                    Element::Resistor { a, b, ohms, .. } => Resolved::Resistor {
                         p: node(a),
                         m: node(b),
+                        ohms: *ohms,
                     },
-                    Element::VoltageSource { a, b, .. } => Geometry::Branch {
+                    Element::Capacitor { a, b, farads, .. } => Resolved::Capacitor {
+                        p: node(a),
+                        m: node(b),
+                        farads: *farads,
+                    },
+                    Element::Inductor { a, b, henries, .. } => Resolved::Inductor {
                         p: node(a),
                         m: node(b),
                         b: own_branch(element),
+                        henries: *henries,
                     },
-                    Element::Inductor { a, b, .. } => Geometry::Inductor {
+                    Element::VoltageSource { a, b, dc, ac, .. } => Resolved::VoltageSource {
                         p: node(a),
                         m: node(b),
                         b: own_branch(element),
+                        dc: *dc,
+                        ac: *ac,
+                    },
+                    Element::CurrentSource { a, b, dc, ac, .. } => Resolved::CurrentSource {
+                        p: node(a),
+                        m: node(b),
+                        dc: *dc,
+                        ac: *ac,
+                    },
+                    Element::Vcvs {
+                        a,
+                        b,
+                        control_a,
+                        control_b,
+                        gain,
+                        ..
+                    } => Resolved::Vcvs {
+                        p: node(a),
+                        m: node(b),
+                        cp: node(control_a),
+                        cm: node(control_b),
+                        b: own_branch(element),
+                        gain: *gain,
+                    },
+                    Element::Vccs {
+                        a,
+                        b,
+                        control_a,
+                        control_b,
+                        gain,
+                        ..
+                    } => Resolved::Vccs {
+                        p: node(a),
+                        m: node(b),
+                        cp: node(control_a),
+                        cm: node(control_b),
+                        gain: *gain,
+                    },
+                    Element::Ccvs {
+                        a,
+                        b,
+                        sensing,
+                        gain,
+                        ..
+                    } => Resolved::Ccvs {
+                        p: node(a),
+                        m: node(b),
+                        s: sensed_branch(element, sensing)?,
+                        b: own_branch(element),
+                        gain: *gain,
+                    },
+                    Element::Cccs {
+                        a,
+                        b,
+                        sensing,
+                        gain,
+                        ..
+                    } => Resolved::Cccs {
+                        p: node(a),
+                        m: node(b),
+                        s: sensed_branch(element, sensing)?,
+                        gain: *gain,
                     },
                     Element::Coupling {
                         k,
@@ -590,56 +673,21 @@ impl Assembly {
                         if a == b {
                             return Err(BuildError::SelfCoupling(element.name().to_owned()));
                         }
-                        Geometry::Coupling {
+                        Resolved::Coupling {
                             a,
                             b,
                             mutual_henries: k * (l1 * l2).sqrt(),
                         }
                     }
-                    Element::Vcvs {
-                        a,
-                        b,
-                        control_a,
-                        control_b,
-                        ..
-                    } => Geometry::Vcvs {
-                        p: node(a),
-                        m: node(b),
-                        cp: node(control_a),
-                        cm: node(control_b),
-                        b: own_branch(element),
-                    },
-                    Element::Vccs {
-                        a,
-                        b,
-                        control_a,
-                        control_b,
-                        ..
-                    } => Geometry::Vccs {
-                        p: node(a),
-                        m: node(b),
-                        cp: node(control_a),
-                        cm: node(control_b),
-                    },
-                    Element::Ccvs { a, b, sensing, .. } => Geometry::Ccvs {
-                        p: node(a),
-                        m: node(b),
-                        s: sensed_branch(element, sensing)?,
-                        b: own_branch(element),
-                    },
-                    Element::Cccs { a, b, sensing, .. } => Geometry::Cccs {
-                        p: node(a),
-                        m: node(b),
-                        s: sensed_branch(element, sensing)?,
-                    },
-                    Element::Nonlinear { terminals, .. } => Geometry::Nonlinear {
-                        terminals: terminals.iter().map(|name| node(name)).collect(),
+                    Element::Nonlinear { name, terminals } => Resolved::Nonlinear {
+                        name,
+                        terminals: terminals.iter().map(|terminal| node(terminal)).collect(),
                     },
                 })
             })
             .collect::<Result<_, _>>()?;
 
-        let entries = geometries.iter().flat_map(Geometry::entries);
+        let entries = resolved.iter().flat_map(Resolved::entries);
         let pattern = Arc::new(Pattern::from_entries(node_count + branches.len(), entries));
 
         let mut assembly = Self {
@@ -660,100 +708,96 @@ impl Assembly {
             cccss: Cccss::default(),
             nonlinear: NonlinearInstances::default(),
         };
-        for (element, geometry) in elements.iter().zip(&geometries) {
-            match (element, geometry) {
-                (Element::Resistor { ohms, .. }, Geometry::Admittance { p, m }) => {
+        for element in resolved {
+            match element {
+                Resolved::Resistor { p, m, ohms } => {
                     assembly
                         .resistors
                         .slots
-                        .push(AdmittanceSlots::new(&pattern, *p, *m));
-                    assembly.resistors.ohms.push(*ohms);
+                        .push(AdmittanceSlots::new(&pattern, p, m));
+                    assembly.resistors.ohms.push(ohms);
                 }
-                (Element::Capacitor { farads, .. }, Geometry::Admittance { p, m }) => {
+                Resolved::Capacitor { p, m, farads } => {
                     assembly
                         .capacitors
                         .slots
-                        .push(AdmittanceSlots::new(&pattern, *p, *m));
-                    assembly.capacitors.current.push(CurrentSlots::new(*p, *m));
-                    assembly.capacitors.farads.push(*farads);
+                        .push(AdmittanceSlots::new(&pattern, p, m));
+                    assembly.capacitors.current.push(CurrentSlots::new(p, m));
+                    assembly.capacitors.farads.push(farads);
                 }
-                (Element::Inductor { henries, .. }, Geometry::Inductor { p, m, b }) => {
+                Resolved::Inductor { p, m, b, henries } => {
                     assembly
                         .inductors
                         .slots
-                        .push(InductorSlots::new(&pattern, *p, *m, *b));
-                    assembly.inductors.henries.push(*henries);
+                        .push(InductorSlots::new(&pattern, p, m, b));
+                    assembly.inductors.henries.push(henries);
                 }
-                (Element::VoltageSource { dc, ac, .. }, Geometry::Branch { p, m, b }) => {
+                Resolved::VoltageSource { p, m, b, dc, ac } => {
                     assembly
                         .voltage_sources
                         .slots
-                        .push(BranchSlots::new(&pattern, *p, *m, *b));
-                    assembly.voltage_sources.dc.push(*dc);
-                    assembly.voltage_sources.ac.push(*ac);
+                        .push(BranchSlots::new(&pattern, p, m, b));
+                    assembly.voltage_sources.dc.push(dc);
+                    assembly.voltage_sources.ac.push(ac);
                 }
-                (Element::CurrentSource { dc, ac, .. }, Geometry::Current { p, m }) => {
-                    assembly
-                        .current_sources
-                        .slots
-                        .push(CurrentSlots::new(*p, *m));
-                    assembly.current_sources.dc.push(*dc);
-                    assembly.current_sources.ac.push(*ac);
+                Resolved::CurrentSource { p, m, dc, ac } => {
+                    assembly.current_sources.slots.push(CurrentSlots::new(p, m));
+                    assembly.current_sources.dc.push(dc);
+                    assembly.current_sources.ac.push(ac);
                 }
-                (
-                    Element::Coupling { .. },
-                    Geometry::Coupling {
-                        a,
-                        b,
-                        mutual_henries,
-                    },
-                ) => {
-                    assembly
-                        .couplings
-                        .slots
-                        .push(CouplingSlots::new(&pattern, *a, *b));
-                    assembly.couplings.mutual_henries.push(*mutual_henries);
-                }
-                (Element::Vcvs { gain, .. }, Geometry::Vcvs { p, m, cp, cm, b }) => {
+                Resolved::Vcvs {
+                    p,
+                    m,
+                    cp,
+                    cm,
+                    b,
+                    gain,
+                } => {
                     assembly
                         .vcvss
                         .slots
-                        .push(VcvsSlots::new(&pattern, *p, *m, *cp, *cm, *b));
-                    assembly.vcvss.gain.push(*gain);
+                        .push(VcvsSlots::new(&pattern, p, m, cp, cm, b));
+                    assembly.vcvss.gain.push(gain);
                 }
-                (Element::Vccs { gain, .. }, Geometry::Vccs { p, m, cp, cm }) => {
+                Resolved::Vccs { p, m, cp, cm, gain } => {
                     assembly
                         .vccss
                         .slots
-                        .push(VccsSlots::new(&pattern, *p, *m, *cp, *cm));
-                    assembly.vccss.gain.push(*gain);
+                        .push(VccsSlots::new(&pattern, p, m, cp, cm));
+                    assembly.vccss.gain.push(gain);
                 }
-                (Element::Ccvs { gain, .. }, Geometry::Ccvs { p, m, s, b }) => {
+                Resolved::Ccvs { p, m, s, b, gain } => {
                     assembly
                         .ccvss
                         .slots
-                        .push(CcvsSlots::new(&pattern, *p, *m, *s, *b));
-                    assembly.ccvss.gain.push(*gain);
+                        .push(CcvsSlots::new(&pattern, p, m, s, b));
+                    assembly.ccvss.gain.push(gain);
                 }
-                (Element::Cccs { gain, .. }, Geometry::Cccs { p, m, s }) => {
+                Resolved::Cccs { p, m, s, gain } => {
+                    assembly.cccss.slots.push(CccsSlots::new(&pattern, p, m, s));
+                    assembly.cccss.gain.push(gain);
+                }
+                Resolved::Coupling {
+                    a,
+                    b,
+                    mutual_henries,
+                } => {
                     assembly
-                        .cccss
+                        .couplings
                         .slots
-                        .push(CccsSlots::new(&pattern, *p, *m, *s));
-                    assembly.cccss.gain.push(*gain);
+                        .push(CouplingSlots::new(&pattern, a, b));
+                    assembly.couplings.mutual_henries.push(mutual_henries);
                 }
-                (Element::Nonlinear { name, .. }, Geometry::Nonlinear { terminals }) => {
-                    assembly.nonlinear.names.push(name.clone());
+                Resolved::Nonlinear { name, terminals } => {
+                    assembly.nonlinear.names.push(name.to_owned());
                     assembly.nonlinear.slots.push(
-                        terminal_pairs(terminals)
+                        terminal_pairs(&terminals)
                             .into_iter()
                             .map(|(row, col)| pattern.slot_or_ground(row, col))
                             .collect(),
                     );
-                    assembly.nonlinear.terminals.push(terminals.clone());
+                    assembly.nonlinear.terminals.push(terminals);
                 }
-                // Each element kind pairs with one geometry, by construction above.
-                _ => unreachable!("an element and its geometry disagree"),
             }
         }
         Ok(assembly)
