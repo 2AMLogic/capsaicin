@@ -223,9 +223,55 @@ the OSDI loader. So the PSP differential test needs an oracle build with
 PSP in it first. That is a prerequisite of epic #24's phase 2, and the
 same holds for BSIM-CMG on ASAP7.
 
+**Update, 2026-12-18 (#248).** The prerequisite is in place. The pinned
+oracle is ngspice 47 from the release tarball, built with OSDI on, as
+`tools/oracle/ngspice` provides it; it has neither model built in.
+`tools/oracle/osdi` adds them: it compiles PSP 103.8.2, from the
+`IHP-GmbH/IHP-Open-PDK` revision [`pdk-models.md`](pdk-models.md)
+records, and BSIM-CMG 107.0.0, from the source and with the preparation
+the pdks commit `tools/oracle/ngspice.lock` names, using OpenVAF-Reloaded
+`v24.0.2mob` at the checksum the same commit records. The oracle loads the
+two libraries with `pre_osdi`. The retrieval and build commands and the
+licence boundary are in [`tools/oracle/README.md`](../tools/oracle/README.md);
+the sources are registered in [`sources.md`](sources.md).
+
+Two minimal decks, `tools/oracle/decks/psp103.sp.in` and
+`tools/oracle/decks/bsimcmg.sp.in`, ride on it. Each puts two or three
+n-channel devices on a card that sets no model parameter beyond the
+selectors every ASAP7 card sets, sweeps the gate in five points and prints
+the drain currents, and for BSIM-CMG the gate current, with 15 significant
+digits. [`tools/oracle/expected/`](../tools/oracle/expected/) holds what
+the oracle printed for each, and the Oracle workflow checks both decks on
+every pull request, within 1e-9 relative, below a floor of 1e-12 A on
+either side. What they establish is that the pinned oracle evaluates both
+models and does it reproducibly; they make no claim about a PDK's cards,
+and the device-oracle tables for SG13G2 and ASAP7 are still to come.
+
+**One record on reproducibility.**
+
+| Item | Value |
+|---|---|
+| Circuit | the two decks above, unmodified |
+| Workload | 30 printed currents: three vectors of five sweep points per deck |
+| Hardware | Intel Xeon Platinum 8488C, 16 vCPUs (8 cores, 2 threads per core, 1 socket), a shared cloud host |
+| Threads | one: the oracle and the compiler run one process each, nothing is parallel |
+| Toolchain | OpenVAF-Reloaded `v24.0.2mob`, `libLLVM.so.18.1`, on Ubuntu 24.04 |
+| capsaicin commit | none of the engine: only the decks and `tools/oracle/`, which the command below runs |
+| Reference version | the ngspice of `tools/oracle/ngspice.lock` (ngspice 47), built by the wrapper |
+| Command | for each model, `tools/oracle/osdi`'s compile line once with `--target_cpu generic` and once with `--target_cpu native`; each deck run under `tools/oracle/ngspice -b` with each library; the printed tables compared |
+| Result | the two builds gave the same 30 currents to every printed digit, for both decks |
+| Date | 2026-12-18 |
+
+The models are compiled for a generic CPU, so every x86-64 host runs the
+same code. What the record does not cover is another math library, which
+was not available on the host: the 1e-9 tolerance of the expected files
+has no measured bound from another platform.
+
 ### Staging
 
-1. An oracle build with PSP and BSIM-CMG, pinned for CI (issue #6).
+1. An oracle build with PSP and BSIM-CMG, pinned for CI (issue #6). In
+   place since 2026-12-18 (#248): `tools/oracle/osdi` and the Oracle
+   workflow's second job, see "First model" above.
 2. #25's feature inventory, which fixes the subset and can reorder the
    model queue: PSP, then BSIM-CMG for ASAP7, then the SG13G2 HBT model,
    whose transit-time physics leans hardest on `ddt`.
@@ -266,5 +312,10 @@ its own record.
 - The Accellera Verilog-AMS language reference manual, for Route B's
   front end. Not read for this study; it is the source of the subset once
   phase 2 starts.
+- For the 2026-12-18 update: the OpenVAF-Reloaded binary release, run as a
+  program; the PSP and BSIM-CMG Verilog-A at the revisions the oracle
+  compiles, their headers read; and the pdks lock at the pinned commit. All
+  registered in [`sources.md`](sources.md).
 
-No copyleft simulator or compiler source was opened for this study.
+No copyleft simulator or compiler source was opened for this study, nor
+for the update.
