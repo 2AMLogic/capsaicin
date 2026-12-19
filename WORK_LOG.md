@@ -10,8 +10,48 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-19
+
+- **Issue #207** (closed): Reuse the netlist number parser in the BSIM4 oracle harness
+- **Issue #248** (closed): [Epic #24] Phase 2: Pin a PSP and BSIM-CMG capable ngspice oracle
+- **Issue #262** (closed): Make MNA slot assignment exhaustive over resolved elements
+- **Issue #271** (closed): Share the allocation counter for the MNA and Newton integration tests
+- **Issue #52** (closed): Two green pull requests can land a red main: the licence gate is not checked against the merge tree
+- **PR #254**: refactor(tests): reuse the netlist number parser in the BSIM4 harness
+- **PR #259**: feat: pin PSP and BSIM-CMG models for the ngspice oracle
+- **PR #260**: test(bsim4): hold every pinned bin at a forward body bias, in reverse operation and at mid overdrive
+- **PR #261**: test(bsim4): hold the pinned bins in three more regions and on fingers
+- **PR #264**: refactor(mna): exhaustively match resolved elements for slots
+- **PR #265**: fix(bsim4): refuse a negative drout and add the three fingers decks
+- **PR #266**: feat(bsim4): hold the gf180mcu 10 V pair behind its drift resistors
+- **PR #268**: feat(bsim4): hold the instance delvto, mulu0 and dtemp to the oracle
+- **PR #270**: feat(bsim4): hold the scalable substrate-resistance network to the oracle
+- **PR #274**: test: share one counting allocator between the no-allocation tests
+- **PR #275**: feat(bsim4): hold the stress temperature coefficient tku0 to the oracle
+- **PR #59**: chore: gate merges on the notice scan of the merge tree
+
 ### 2026-12-18
 
+- **Issue #128** (closed): Spec: Xyce nonlinear solver (damping, line search, convergence tests, device limiting)
+- **Issue #131** (closed): Spec: Xyce sweeps, sampling and sensitivities (.STEP, Monte Carlo, LHS, PCE, direct and adjoint)
+- **Issue #140** (closed): The notice scan rejects the licence header that docs/specs/README.md requires, so no spec-route spec can merge
+- **Issue #154** (closed): Reader forwards a call's m through a nested call where ngspice drops it
+- **Issue #199** (closed): Reuse the corpus SHA-256 file reader in the profiler and benchmark
+- **Issue #244** (closed): Share one markdown-table reader across the three docs tests
+- **Issue #246** (closed): test: pin the shared docs-table grammar with cases of its own
+- **Issue #256** (closed): ci flake: the "Install the PDKs" step fails on Reference tables from the pinned ngspice (retry-less pdks clone)
+- **PR #134**: docs(specs): Xyce nonlinear solver (spec route)
+- **PR #137**: docs(specs): Xyce sweeps, sampling and sensitivities (spec route)
+- **PR #145**: fix: let the notice scan pass a specification's header Licence line
+- **PR #200**: refactor: reuse the corpus SHA-256 file reader in the profiler
+- **PR #240**: test(bsim4): hold the sky130 aF cells and lvt RF cores to the oracle
+- **PR #241**: feat(modelcard): resolve every MOSFET of a call; hold back-to-back cells
+- **PR #242**: test(bsim4): hold the sky130 cM cores and mcM04 cell to the oracle
+- **PR #243**: fix(bsim4): judge a drain junction by njs and hold the lvt RF cells
+- **PR #245**: test: move the docs tests' markdown-table reader into one module
+- **PR #253**: test: hold the shared docs-table reader to its stated grammar
+- **PR #255**: fix(modelcard): drop a call's m at a nested call without one
+- **PR #258**: ci: retry the device-oracle pdks clone and checkout with backoff
 - **PR #238**: docs(bsim4): record that every bin of the pfet_01v8 card is held
 - **PR #236**: test(bsim4): hold each bin of the standard devices at two more biases
 - **PR #235**: test(bsim4): hold every bin of the standard devices to the oracle
