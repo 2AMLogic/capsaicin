@@ -205,8 +205,9 @@ pub enum Resistance {
     /// two ports of the instance in it. `parameters` holds what the
     /// resolver bound for each parameter the expression reads, `nodes`
     /// names, for each `v(a, b)` of the expression in order, the ports
-    /// that `a` and `b` are, as the subcircuit spells them, and the line's
-    /// multiplier `m` divides the value.
+    /// that `a` and `b` are, as the subcircuit spells them: the `i`-th
+    /// pair answers the `i`-th `v(a, b)`, whichever names it was written
+    /// with. The line's multiplier `m` divides the value.
     Expression {
         expression: Expr,
         parameters: BTreeMap<String, f64>,
@@ -245,7 +246,8 @@ impl Resistance {
 
 /// The scope the expression of a resistor is evaluated in at one
 /// temperature: the parameters the resolver bound, and the voltages
-/// between the ports its `v(a, b)` name.
+/// between the ports its `v(a, b)` read, each from the pair at its
+/// position.
 struct Ports<'a> {
     parameters: &'a BTreeMap<String, f64>,
     nodes: &'a [(String, String)],
@@ -257,16 +259,12 @@ impl ExprScope for Ports<'_> {
         self.parameters.get(name).copied()
     }
 
-    fn voltage(&self, a: &str, b: &str) -> Option<f64> {
-        // The expression's names are in lower case; the ports keep the
-        // spelling of the subcircuit.
-        let port = |node: &str| {
-            self.nodes
-                .iter()
-                .flat_map(|(a, b)| [a, b])
-                .find_map(|name| name.eq_ignore_ascii_case(node).then(|| (self.port)(name)))
-        };
-        Some(port(a)? - port(b)?)
+    fn voltage(&self, position: usize, _a: &str, _b: &str) -> Option<f64> {
+        // By position, not by the name the expression wrote: a cell may
+        // wire the wrapper's drain and source to ports of those names the
+        // other way round, and both names are then in the list.
+        let (a, b) = self.nodes.get(position)?;
+        Some((self.port)(a) - (self.port)(b))
     }
 }
 
