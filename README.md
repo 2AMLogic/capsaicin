@@ -111,6 +111,7 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): the licence boundary, the spec
   route, and the rules for dependencies, claims and tests.
+- [`CHANGELOG.md`](CHANGELOG.md): every change a release carries, by release.
 - [`docs/architecture.md`](docs/architecture.md): the crate layout and the
   data-flow from netlist to results.
 - [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
