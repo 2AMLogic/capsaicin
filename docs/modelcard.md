@@ -93,7 +93,10 @@ resistor next to the MOSFET may read the voltage at the MOSFET's terminal,
 which [`SeriesResistance::ohms_at`] asks `port` for under
 [`SeriesResistance::TERMINAL`] ([`SeriesResistance::reads_terminal`] says
 which do): its potential is known once the MOSFET's biases are solved, so
-the caller iterates. Capacitors and diodes on the way are not counted. A
+the caller iterates. Capacitors carry no DC current. A diode at an internal
+node breaks the independent path. A caller that has measured negligible
+current through a particular diode can pass its defining subcircuit and
+element name to `Library::resolve_each_with_open_diodes`. A
 terminal is `None` when the wrappers connect it otherwise: a shared series
 resistor, a branch at an internal node, a resistor with a model or with an
 expression that reads a node which is neither a port of its subcircuit nor,

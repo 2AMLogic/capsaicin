@@ -56,7 +56,6 @@
 //! instance, so it looks below that instance alone.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::ast::{Element, Param, ParamValue};
@@ -473,7 +472,7 @@ impl ResolvedInstance {
 }
 
 pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInstance, Error> {
-    resolve_instances(lib, instance, true)?
+    resolve_instances(lib, instance, true, &[])?
         .into_iter()
         .next()
         .ok_or_else(|| Error::new(format!("subcircuit `{}` holds no MOSFET", instance.name)))
@@ -482,14 +481,16 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
 pub(crate) fn resolve_each(
     lib: &Library,
     instance: &Instance,
+    open_diodes: &[(&str, &str)],
 ) -> Result<Vec<ResolvedInstance>, Error> {
-    resolve_instances(lib, instance, false)
+    resolve_instances(lib, instance, false, open_diodes)
 }
 
 fn resolve_instances(
     lib: &Library,
     instance: &Instance,
     first_only: bool,
+    open_diodes: &[(&str, &str)],
 ) -> Result<Vec<ResolvedInstance>, Error> {
     let name = instance.name.to_ascii_lowercase();
     let passed: Vec<Passed> = instance
@@ -516,6 +517,7 @@ fn resolve_instances(
             let mut walk = Walk {
                 lib,
                 first_only,
+                open_diodes,
                 path: Vec::new(),
                 calls: Vec::new(),
                 wrapper: Vec::new(),
@@ -536,7 +538,7 @@ fn resolve_instances(
                 .collect()
         }
         (None, Some((_, family))) => {
-            let bindings = Bindings::new(lib, ScopeId::ROOT);
+            let bindings = Bindings::new(lib);
             let line: Vec<Param> = passed
                 .iter()
                 .map(|p| Param {
@@ -600,6 +602,7 @@ struct WalkedMosfet {
 struct Walk<'a> {
     lib: &'a Library,
     first_only: bool,
+    open_diodes: &'a [(&'a str, &'a str)],
     path: Vec<Box<str>>,
     calls: Vec<Box<str>>,
     wrapper: Vec<Box<str>>,
@@ -671,13 +674,12 @@ impl<'a> Walk<'a> {
                 .at(header()));
             }
         }
-        let bindings = Bindings::new(lib, id);
+        let mut bindings = Bindings::new(lib);
         for param in &scope.params {
             let argument = passed
                 .iter()
                 .find(|p| p.name == param.name)
                 .map(|p| p.value);
-            let from_call = argument.is_some();
             // Bind the effective argument once. Any use of the declared
             // parameter below this point goes through the expression scope.
             let argument = if &*param.name == "m" {
@@ -692,18 +694,12 @@ impl<'a> Walk<'a> {
                 Some(value) => value,
                 None => bindings.eval_pair(&param.value, &param.location)?,
             };
-            bindings
-                .bound
-                .borrow_mut()
-                .insert(param.name.clone(), value);
-            if from_call {
-                bindings.arguments.borrow_mut().insert(param.name.clone());
-            }
+            bindings.bind(&param.name, value, argument.is_none().then_some(param));
         }
         // The multiplier a call without `m` does not take is a parameter
         // `m` in the subcircuit it lands in.
         if let Some(m) = self.dropped.take() {
-            bindings.bound.borrow_mut().insert("m".into(), m);
+            bindings.bind("m", m, None);
         }
         // A call without `m` cannot pass this subcircuit's multiplier on
         // to one that declares no parameter: ngspice refuses the deck,
@@ -909,9 +905,9 @@ impl<'a> Walk<'a> {
     /// Follows a terminal of `start` to a port through resistors. All
     /// paths stop at a port, even if other branches share that port. At an
     /// internal node, exactly one resistor must continue the chain.
-    /// Capacitors carry no direct current and do not count, nor do diodes,
-    /// which carry none while reverse biased, as the parasitic diodes on
-    /// the drain of sky130's 20 V devices are. With `at_terminal`, `start`
+    /// Capacitors carry no direct current. Diodes count as branches unless
+    /// the caller explicitly treats that particular diode as open.
+    /// With `at_terminal`, `start`
     /// is the MOSFET and `node` one of its terminals: the resistor on that
     /// terminal may read the voltage there ([`SeriesResistance::TERMINAL`]).
     fn to_port(
@@ -934,7 +930,15 @@ impl<'a> Walk<'a> {
                 .count()
                 > 1;
             let mut neighbors = scope.elements.iter().filter_map(|element| {
-                if std::ptr::eq(element, from) || matches!(element.kind(), 'c' | 'd') {
+                if std::ptr::eq(element, from) || element.kind() == 'c' {
+                    return None;
+                }
+                if element.kind() == 'd'
+                    && self.open_diodes.iter().any(|(subckt, diode)| {
+                        scope.name.eq_ignore_ascii_case(subckt)
+                            && element.name.eq_ignore_ascii_case(diode)
+                    })
+                {
                     return None;
                 }
                 let side = element
@@ -1083,7 +1087,8 @@ fn resistance(
         })?,
     };
     let nodes = expression.node_voltages();
-    if nodes.is_empty() && !expression.reads_temper() {
+    let parameters = bindings.parameters(&expression, &element.location, &bindings.locals)?;
+    if nodes.is_empty() && !follows_temperature(&expression, &parameters) {
         return Ok(fixed(bindings.eval(&value, &element.location)?.number));
     }
     // A resistor whose expression reads the temperature or the voltage
@@ -1107,11 +1112,6 @@ fn resistance(
         };
         mapped.push((a, b));
     }
-    let mut parameters = BTreeMap::new();
-    for name in expression.parameters() {
-        let binding = bindings.binding(name, &element.location, false)?;
-        parameters.insert(name.to_owned(), binding);
-    }
     Ok(Some(Resistance::Expression {
         expression,
         parameters,
@@ -1120,26 +1120,44 @@ fn resistance(
     }))
 }
 
-/// The parameters bound in the subcircuit a MOSFET sits in, over the
-/// library's global parameters.
+fn follows_temperature(expression: &Expr, parameters: &BTreeMap<String, Binding>) -> bool {
+    expression.reads_temper()
+        || parameters
+            .values()
+            .any(|binding| matches!(binding, Binding::Temperature { .. }))
+}
+
+/// Each default was evaluated before the next local parameter came into
+/// scope. Call arguments and inherited multipliers already have their value.
+struct LocalParameter<'a> {
+    name: &'a str,
+    value: Resolved,
+    definition: Option<&'a Param>,
+}
+
 struct Bindings<'a> {
     lib: &'a Library,
-    /// The scope whose parameters are bound.
-    id: ScopeId,
-    bound: RefCell<BTreeMap<Box<str>, Resolved>>,
-    /// The parameters bound from an argument of the call, whose
-    /// definition lies in the scope of the call.
-    arguments: RefCell<HashSet<Box<str>>>,
+    locals: Vec<LocalParameter<'a>>,
+    /// Index of the latest binding for ordinary numerical lookups.
+    by_name: BTreeMap<&'a str, usize>,
 }
 
 impl<'a> Bindings<'a> {
-    fn new(lib: &'a Library, id: ScopeId) -> Self {
+    fn new(lib: &'a Library) -> Self {
         Self {
             lib,
-            id,
-            bound: RefCell::new(BTreeMap::new()),
-            arguments: RefCell::new(HashSet::new()),
+            locals: Vec::new(),
+            by_name: BTreeMap::new(),
         }
+    }
+
+    fn bind(&mut self, name: &'a str, value: Resolved, definition: Option<&'a Param>) {
+        self.by_name.insert(name, self.locals.len());
+        self.locals.push(LocalParameter {
+            name,
+            value,
+            definition,
+        });
     }
 
     fn eval(&self, value: &ParamValue, at: &Location) -> Result<Value, Error> {
@@ -1171,84 +1189,75 @@ impl<'a> Bindings<'a> {
         Ok(out)
     }
 
-    /// What the parameter `name` is bound to for an expression of this
-    /// scope ([`Binding`]). A parameter bound from an argument of the
-    /// call is a number: its definition lies in the scope of the call.
-    /// Inside a global parameter, `global`, the parameters it reads are
-    /// global ones alone.
-    fn binding(&self, name: &str, at: &Location, global: bool) -> Result<Binding, Error> {
-        let lower = name.to_ascii_lowercase();
-        let bound = self.bound.borrow().get(lower.as_str()).copied();
-        if !global {
-            if let Some(value) = bound {
-                if self.arguments.borrow().contains(lower.as_str()) {
-                    return Ok(Binding::Number(value.0));
-                }
-                if let Some(param) = self
-                    .lib
-                    .scope(self.id)
-                    .params
-                    .iter()
-                    .find(|p| *p.name == lower)
-                {
-                    return self.defined(&param.value, &param.location, false);
-                }
-                return Ok(Binding::Number(value.0));
-            }
-        }
-        // A global parameter, defined at the root.
-        let undefined = || Error::new(format!("undefined parameter `{name}`")).at(at.clone());
-        let (value, location) = self
-            .lib
-            .globals()
-            .definition(lower.as_str())
-            .ok_or_else(undefined)?;
-        self.defined(value, location, true)
+    fn parameters(
+        &self,
+        expression: &Expr,
+        at: &Location,
+        locals: &[LocalParameter<'_>],
+    ) -> Result<BTreeMap<String, Binding>, Error> {
+        expression
+            .parameters()
+            .into_iter()
+            .map(|name| Ok((name.to_owned(), self.binding(name, at, locals)?)))
+            .collect()
     }
 
-    /// What a parameter defined by `value` is bound to: its number, unless
-    /// its expression follows the circuit temperature in its own text or
-    /// through a parameter it reads; then that expression, over those
-    /// parameters bound the same way, so that the caller evaluates it at
-    /// the temperature it asks for.
-    fn defined(&self, value: &ParamValue, at: &Location, global: bool) -> Result<Binding, Error> {
-        let expression = match value {
-            ParamValue::Num(number) => return Ok(Binding::Number(*number)),
-            ParamValue::Expr(text) => Expr::parse(text)
-                .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
+    /// Capture temperature-dependent expressions in their defining scope.
+    /// For constants, keep the value already computed there.
+    fn binding(
+        &self,
+        name: &str,
+        at: &Location,
+        locals: &[LocalParameter<'_>],
+    ) -> Result<Binding, Error> {
+        let (number, value, location, visible) = if let Some(index) = locals
+            .iter()
+            .rposition(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            let local = &locals[index];
+            let Some(param) = local.definition else {
+                return Ok(Binding::Number(local.value.0));
+            };
+            (
+                local.value.0,
+                &param.value,
+                &param.location,
+                &locals[..index],
+            )
+        } else {
+            let globals = self.lib.globals();
+            let (value, location) = globals.definition(name).ok_or_else(|| {
+                Error::new(format!("undefined parameter `{name}`")).at(at.clone())
+            })?;
+            (globals.value(name)?, value, location, &[][..])
         };
-        let mut parameters = BTreeMap::new();
-        for name in expression.parameters() {
-            let binding = self.binding(name, at, global)?;
-            parameters.insert(name.to_owned(), binding);
+        if let ParamValue::Expr(text) = value {
+            let expression = Expr::parse(text).map_err(|e| e.at(location.clone()))?;
+            let parameters = self.parameters(&expression, location, visible)?;
+            if follows_temperature(&expression, &parameters) {
+                return Ok(Binding::Temperature {
+                    expression,
+                    parameters,
+                });
+            }
         }
-        let temperature = expression.reads_temper()
-            || parameters
-                .values()
-                .any(|binding| matches!(binding, Binding::Temperature { .. }));
-        if temperature {
-            return Ok(Binding::Temperature {
-                expression,
-                parameters,
-            });
-        }
-        Ok(Binding::Number(self.eval(value, at)?.number))
+        Ok(Binding::Number(number))
     }
 }
 
 impl ExprScope for Bindings<'_> {
     fn lookup(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
-        if let Some((v, _)) = self.bound.borrow().get(lower.as_str()) {
-            return Some(*v);
+        if let Some(&index) = self.by_name.get(lower.as_str()) {
+            return Some(self.locals[index].value.0);
         }
         self.lib.globals().value(&lower).ok()
     }
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
-        match self.bound.borrow().get(lower.as_str()) {
-            Some((_, shifted)) => *shifted,
+        match self.by_name.get(lower.as_str()) {
+            Some(&index) => self.locals[index].value.1,
             None => self.lib.globals().shifted(&lower),
         }
     }

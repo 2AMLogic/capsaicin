@@ -107,6 +107,23 @@ dnd2 b d1 dev_n_hv__diode area = 1
 .ends dev_n_hv
 .model dev_n_hv__diode d
 
+* Resistor parameters bind in the scope where their expressions were defined.
+.param root_value = 10 global_alias = 'root_value+1'
+.subckt dev_n_laws d g s b
+.param root_value = 100 rlaw = '100+temper'
+xcore di g si b dev_n
+rd di d r = 'global_alias+v(g,s)'
+rs si s r = 'rlaw'
+.ends dev_n_laws
+
+* A conducting diode shunts the resistor at the MOSFET drain.
+.subckt dev_n_shunt d g s b
+xcore di g s b dev_n
+rd d di 1k
+dload di 0 shunt_model
+.ends dev_n_shunt
+.model shunt_model d is = 1e-14
+
 * The same behind a cell that swaps the drain and the source: the ports the
 * expression reads are the cell's, and the node next to the MOSFET stays.
 .subckt dev_n_hv_cell d g s b

@@ -638,9 +638,35 @@ fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
     ));
 }
 
+#[test]
+fn resistor_parameters_use_their_defining_scope_and_operating_temperature() {
+    let fet = resolve(&load("series"), &Instance::subckt("dev_n_laws"));
+    let drain = fet.series[0].as_ref().unwrap();
+    let source = fet.series[2].as_ref().unwrap();
+    assert_eq!(drain.ohms_at(27.0, &|_| 0.0).unwrap(), 11.0);
+    for (temperature, ohms) in [(27.0, 127.0), (125.0, 225.0)] {
+        assert_eq!(
+            source.ohms_at(temperature, &|_| unreachable!()).unwrap(),
+            ohms
+        );
+    }
+}
+
+#[test]
+fn a_diode_shunting_the_internal_drain_breaks_the_series_path() {
+    let tt = load("series");
+    let call = Instance::subckt("dev_n_shunt");
+    assert!(resolve(&tt, &call).series[0].is_none());
+    assert!(tt.resolve_each(&call).unwrap()[0].series[0].is_none());
+    for other in [("another_cell", "dload"), ("dev_n_shunt", "another_diode")] {
+        let fets = tt.resolve_each_with_open_diodes(&call, &[other]).unwrap();
+        assert!(fets[0].series[0].is_none());
+    }
+}
+
 /// The resistor next to the MOSFET may read the voltage at the MOSFET's
 /// terminal, as the drift resistor of sky130's 20 V devices does, and the
-/// parasitic diodes on the drain are no part of the path: the reader
+/// caller can declare the internal drain diode open. The reader
 /// follows the resistor, names the node [`SeriesResistance::TERMINAL`] and
 /// leaves its potential to the caller, who is asked for it under that
 /// name. A parameter of the resistor that follows the circuit temperature,
@@ -673,7 +699,14 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
             .map(|(name, binding)| ((*name).to_owned(), binding.clone()))
             .collect(),
     };
-    let hv = resolve(&tt, &Instance::subckt("dev_n_hv"));
+    let resolve_hv = |call: &Instance| {
+        tt.resolve_each_with_open_diodes(call, &[("dev_n_hv", "dnd2")])
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    assert!(resolve(&tt, &Instance::subckt("dev_n_hv")).series[0].is_none());
+    let hv = resolve_hv(&Instance::subckt("dev_n_hv"));
     assert_eq!(hv.ngspice_name("x1"), "m.x1.m1");
     for (index, name) in [(1, "g"), (2, "s"), (3, "b")] {
         assert_eq!(port(&hv.series[index]), wired(name, "", 0.0));
@@ -765,7 +798,7 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
         262.7804700213398
     ));
     // The fingers divide the resistor, as they multiply the MOSFET.
-    let fingers = resolve(&tt, &Instance::subckt("dev_n_hv").m(3.0));
+    let fingers = resolve_hv(&Instance::subckt("dev_n_hv").m(3.0));
     assert_eq!(fingers.instance_param("m"), Some(3.0));
     assert!(close(
         fingers.series[0]
@@ -776,7 +809,7 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
         222.31203383997357
     ));
     // A parameter passed on the instance is the number it was given.
-    let doubled = resolve(&tt, &Instance::subckt("dev_n_hv").with("r0", 200.0));
+    let doubled = resolve_hv(&Instance::subckt("dev_n_hv").with("r0", 200.0));
     let [SeriesResistor {
         value: Resistance::Expression { parameters, .. },
         ..
@@ -799,7 +832,7 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
             .unwrap(),
         1333.8722030398415
     ));
-    let flat = resolve(&tt, &Instance::subckt("dev_n_hv").with("tc1", 0.0));
+    let flat = resolve_hv(&Instance::subckt("dev_n_hv").with("tc1", 0.0));
     assert!(close(
         flat.series[0]
             .as_ref()
@@ -813,7 +846,7 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
     // the node next to the MOSFET stays. With the cell's `s` at the drain
     // bias and its `d` at ground, the resistance is the wrapper's, at
     // every temperature.
-    let cell = resolve(&tt, &Instance::subckt("dev_n_hv_cell"));
+    let cell = resolve_hv(&Instance::subckt("dev_n_hv_cell"));
     assert_eq!(cell.path, ["dev_n_hv_cell", "dev_n_hv"]);
     assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.m1");
     assert_eq!(port(&cell.series[2]), wired("d", "", 0.0));

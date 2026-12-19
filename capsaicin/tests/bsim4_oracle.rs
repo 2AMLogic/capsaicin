@@ -396,6 +396,8 @@ struct PdkLibrary {
 
 struct Deck {
     models: HashMap<String, (Params, Polarity)>,
+    /// Scoped diode branches the deck has validated as negligible.
+    open_diodes: Vec<(String, String)>,
     devices: Vec<Device>,
     /// node voltage of every voltage source whose negative node is ground
     nodes: HashMap<String, f64>,
@@ -422,6 +424,7 @@ fn parse(path: &Path) -> Deck {
     let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut deck = Deck {
         models: HashMap::new(),
+        open_diodes: Vec::new(),
         devices: Vec::new(),
         nodes: HashMap::new(),
         temp: 27.0,
@@ -429,6 +432,15 @@ fn parse(path: &Path) -> Deck {
         hsa: false,
     };
     for raw in text.lines() {
+        if let Some(branch) = raw.trim().strip_prefix("* open diode: ") {
+            let [subckt, diode] = branch.split_whitespace().collect::<Vec<_>>()[..] else {
+                panic!(
+                    "{}: expected a subcircuit and a diode element name",
+                    path.display()
+                );
+            };
+            deck.open_diodes.push((subckt.to_owned(), diode.to_owned()));
+        }
         if raw.trim() == "* ngbehavior: hsa" {
             deck.hsa = true;
         }
@@ -682,8 +694,13 @@ fn resolve(
     for (name, value) in &device.call {
         call = call.with(name, *value);
     }
+    let open_diodes: Vec<_> = deck
+        .open_diodes
+        .iter()
+        .map(|(subckt, diode)| (subckt.as_str(), diode.as_str()))
+        .collect();
     library
-        .resolve_each(&call)
+        .resolve_each_with_open_diodes(&call, &open_diodes)
         .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", device.name))
         .into_iter()
         .map(|fet| {
@@ -1002,7 +1019,11 @@ fn behind_a_self_reading_resistor(
         let guess = (read - (ports.1 - solved.1), solved.1, solved.2);
         let next = behind(dc, inst, type_sign, (ohms(guess, 0), ohms(guess, 2)), ports);
         let residual = drain(next) - read;
-        if residual.abs() <= 1e-13 * scale {
+        // The trial biases use the previous source potential. A directly
+        // wired drain can already have zero residual while the voltage
+        // across a self-reading source resistor is still changing.
+        let source_residual = solved.1 - next.1;
+        if residual.abs().max(source_residual.abs()) <= 1e-13 * scale {
             return next;
         }
         // The residual falls as the drain read rises, by less than it: its
@@ -1019,7 +1040,7 @@ fn behind_a_self_reading_resistor(
         solved = next;
         read = step.unwrap_or(drain(next));
     }
-    panic!("the drain the resistor reads did not settle behind the resistors of the wrapper");
+    panic!("the terminal voltages behind the self-reading resistor did not settle");
 }
 
 /// A device starved by its resistors: the channel current at the port
@@ -1072,6 +1093,25 @@ fn a_starved_device_converges_behind_its_resistors() {
         );
     }
 }
+#[test]
+fn a_resistor_that_reads_the_source_settles_at_its_own_current() {
+    let circuit = parse(&decks_dir().join("impact_ionisation.sp"));
+    let device = &circuit.devices[4];
+    let (params, polarity, inst) = single(resolve(&circuit, None, "impact_ionisation.sp", device));
+    let dc = Dc::new(params, polarity, inst.temp);
+    let ports = (5.0, 1.5, 0.0);
+    let rs = |source: f64| 300.0 * (1.0 + source);
+    let ohms = |biases: (f64, f64, f64), terminal| match terminal {
+        0 => 0.0,
+        2 => rs(ports.1 - biases.1),
+        _ => unreachable!(),
+    };
+    let (vds, vgs, vbs) = behind_a_self_reading_resistor(&dc, &inst, 1.0, &ohms, ports);
+    let source = ports.1 - vgs;
+    let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+    assert!((source - point.id * rs(source)).abs() < 1e-9);
+}
+
 /// A resistor on the drain that reads the voltage at the MOSFET's drain, as
 /// the drift resistor of sky130's 20 V devices does: its value depends on
 /// the drain the solve is to find. The biases behind it carry the current

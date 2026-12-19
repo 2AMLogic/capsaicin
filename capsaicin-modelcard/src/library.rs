@@ -424,7 +424,19 @@ impl Library {
     /// An undefined MOSFET model family or subcircuit in any branch makes
     /// `resolve_each` return an error at the offending element.
     pub fn resolve_each(&self, instance: &Instance) -> Result<Vec<ResolvedInstance>, Error> {
-        resolve::resolve_each(self, instance)
+        self.resolve_each_with_open_diodes(instance, &[])
+    }
+
+    /// Resolves every MOSFET treating the specified diodes as open circuits
+    /// when following its terminal paths. Each pair names a defining
+    /// subcircuit and a diode element within it. Use this only when the
+    /// current in each named branch is negligible at the operating point.
+    pub fn resolve_each_with_open_diodes(
+        &self,
+        instance: &Instance,
+        open_diodes: &[(&str, &str)],
+    ) -> Result<Vec<ResolvedInstance>, Error> {
+        resolve::resolve_each(self, instance, open_diodes)
     }
 
     pub(crate) fn root(&self) -> &ScopeData {

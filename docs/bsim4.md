@@ -2139,7 +2139,10 @@ The model-card reader follows the resistor
 node next to the MOSFET `SeriesResistance::TERMINAL` and asks the caller
 for its potential; only the resistor next to the MOSFET may read it, since
 beyond another resistor the node is neither a port nor the terminal. The
-diodes on the way are not counted, as the capacitors are not. The comparison takes the resistance at the biases
+comparison decks name the internal drain diode `dNDrain2` of their own
+wrapper in a `* open diode:` comment. This permits the comparison to
+neglect its current at the measured biases. The reader otherwise counts
+the diode as a branch. The comparison takes the resistance at the biases
 the previous solve left, solves the biases behind it again, and moves the
 drain the resistor reads to where it agrees with the drain solved, by the
 secant method on their difference. The map from the drain read to the drain
