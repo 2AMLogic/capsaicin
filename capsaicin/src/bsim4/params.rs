@@ -908,8 +908,10 @@ pub struct Instance {
     /// omitted the perimeter and the layout determines it.
     pub pd: f64,
     pub ps: f64,
-    /// `delvto`: the shift the oracle adds to the card's `vth0` and `vfb`
-    /// together, in volts; an omitted `vfb` follows from the shifted `vth0`.
+    /// `delvto`, in volts, adds to the card's signed `vth0` for either
+    /// polarity. Add it to a given NMOS `vfb` and subtract it from a
+    /// given PMOS `vfb`. An omitted `vfb` follows from the shifted
+    /// `vth0` before the stress shift.
     pub delvto: f64,
     /// `dtemp`, in °C: the oracle's BSIM4 reads it on an instance and it
     /// moves no operating-point quantity.

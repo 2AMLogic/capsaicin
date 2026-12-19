@@ -47,11 +47,12 @@
 //! coefficient of the series resistance (`prt`, 12.4): each resistance the
 //! card gives gains `prt (T/Tnom - 1)`. The `instance_parameters` decks
 //! hold the instance parameters `delvto`, `mulu0` and `dtemp` as the
-//! oracle applies them: `delvto` moves the `vth0` and the `vfb` of the card
-//! together, `mulu0` multiplies the `u0` of the card after its geometry
-//! scaling, and `dtemp` moves nothing; `aborted/mobility_multiplier_*.sp`
-//! record the fatal check on a multiplier that leaves the mobility
-//! non-positive.
+//! oracle applies them. Add `delvto` to the card's signed `vth0`, add it
+//! to a given NMOS `vfb`, and subtract it from a given PMOS `vfb`.
+//! An omitted `vfb` follows from the shifted `vth0`. `mulu0` multiplies
+//! the card's `u0` after geometry scaling, and `dtemp` moves no
+//! operating-point quantity. `aborted/mobility_multiplier_*.sp` record
+//! the fatal check on a multiplier that leaves the mobility non-positive.
 //! Every sky130 card sets the network, so the pinned
 //! sky130 decks hold it too, at the drain biases where the substrate
 //! current is largest: 16 V on the 16 V n-channel device and 4.5 V on the

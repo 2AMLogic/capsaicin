@@ -1,8 +1,9 @@
 * BSIM4 instance parameters as the oracle applies them: `delvto`, `mulu0` and `dtemp`.
-* `delvto` is added to the `vth0` of the card in the threshold alone (2.5.5): on a p-channel card
-* to its negative `vth0`, so the magnitude the oracle reports falls. It does not reach the charge
-* thickness (3.1.3 to 3.1.5), which keeps the `vth0` of the card, nor the flat-band voltage an
-* omitted `vfb` follows from. `mulu0` multiplies the `u0` of the card after its geometry scaling.
+* Add `delvto` to the card's signed `vth0`. Add it to a given NMOS `vfb` and subtract it from
+* a given PMOS `vfb`. An omitted `vfb` follows from the shifted threshold before stress.
+* Poly-gate depletion (1.2.4) uses the shifted `vfb`. The shifts cancel in the difference
+* used by the charge thickness (3.1.3 to 3.1.5).
+* `mulu0` multiplies the `u0` of the card after its geometry scaling.
 * `dtemp` is read on an instance and moves no operating-point quantity. The cards are at 125 C: `instance_parameters.sp` at 27 C.
 * m1 to m7 are `delvto` on the base card, whose `vfb` is omitted, in the linear region, in
 * saturation, in subthreshold, at a reverse body bias, with a negative shift, and without it. m8 to

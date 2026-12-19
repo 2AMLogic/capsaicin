@@ -712,9 +712,10 @@ impl Dc {
 
         // The stress shift (13.1.6) moves the card's `vth0`, so it lowers
         // the magnitude of a p-channel threshold. The instance's `delvto`
-        // moves the `vth0` and the `vfb` of the card together, so the
-        // charge thickness and the poly-gate depletion, which see their
-        // difference and the latter alone, move as the oracle moves them.
+        // adds to the signed `vth0`. In the equivalent NMOS convention,
+        // both effective voltages shift by the same amount: `+delvto` for
+        // NMOS and `-delvto` for PMOS. The shifts cancel in the difference
+        // used by charge thickness. Poly-gate depletion uses the shifted `vfb`.
         let delvto = self.sign() * inst.delvto;
         let vth0 = self.sign() * (p.vth0 + self.stress_vth0_shift(inst)?) + delvto;
         // `vfb` on the card is a value of the equivalent n-channel device
@@ -2315,13 +2316,12 @@ mod tests {
             .is_err());
     }
 
-    /// `delvto` as the oracle applies it: the `vth0` and the `vfb` of the
-    /// card move together by the shift, on a card of either polarity. So
-    /// it moves the threshold (2.5.5) and the poly-gate depletion (1.2.4),
-    /// which reads `vfb`, and leaves the charge thickness (3.1.3 to
-    /// 3.1.5), which reads their difference; an omitted `vfb` follows from
-    /// the shifted `vth0`. The identities are the oracle's
-    /// (`docs/bsim4.md`).
+    /// `delvto` adds to the signed `vth0` (2.5.5). A given `vfb` shifts
+    /// by `+delvto` for NMOS and `-delvto` for PMOS. An omitted `vfb`
+    /// follows from the shifted `vth0`. Poly-gate depletion (1.2.4)
+    /// uses the shifted `vfb`. The shifts cancel in the difference used
+    /// by charge thickness (3.1.3 to 3.1.5). See the oracle probes in
+    /// `docs/bsim4.md`.
     #[test]
     fn delvto_shifts_the_threshold_and_the_flat_band_together() {
         let inst = Instance::default();
@@ -2350,9 +2350,8 @@ mod tests {
                 .unwrap()
         };
         assert!((pmos(0.01) - (pmos(0.0) - 0.01)).abs() < 1e-12);
-        // With `vfb` given the shifted instance is the card with `vth0 +
-        // delvto` and `vfb + delvto`: the charge thickness keeps their
-        // difference. It is not the card with `vfb` unchanged.
+        // For NMOS with `vfb` given, the equivalent card has
+        // `vth0 + delvto` and `vfb + delvto`, preserving their difference.
         let at = |dc: &Dc, inst: &Instance| dc.evaluate(inst, 3.0, 3.0, 0.0).unwrap().id;
         let moved = at(&card(&[("vfb", -0.9)]), &shifted);
         let same = at(&card(&[("vth0", 0.31), ("vfb", -0.89)]), &inst);
