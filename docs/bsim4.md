@@ -2682,8 +2682,8 @@ occurs on four omitted bins, at five bin/condition pairs. Single-instance
 probes with ngspice-47 solve at all five, including the
 `pfet_01v8` bin at `w = 5.9161 µm`, `l = 0.7071 µm` at `tt` and 125 °C
 (`vth = 0.8052497 V`). Each of the four bins has a shared `vsat` refusal at
-another condition. The comparison excludes the ambiguous refusal and the
-near-zero threshold stress factor accuracy guard from the named parameters.
+another condition. The comparison excludes the ambiguous refusal from the
+named parameters.
 
 The decks of the six devices held before pass
 22,886 observables above the floors within `2.04e-5`, an `isub` of

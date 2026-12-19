@@ -1422,20 +1422,16 @@ fn core_parameter(message: &str) -> Option<&'static str> {
         }
         "a non-positive non-saturation coefficient (a2)" => Some("a2"),
         "a non-positive or non-finite stress factor" => Some("a stress factor"),
-        // The ambiguous stress/velocity refusal and the near-zero accuracy
-        // guard can occur on instances that ngspice solves.
+        // The ambiguous stress/velocity refusal can occur on instances that
+        // ngspice solves.
         _ => None,
     }
 }
 
 #[test]
-fn fingers_refusal_classifier_excludes_stress_accuracy_and_ambiguous_guards() {
-    for message in [
-        "a non-positive stress factor or saturation velocity",
-        "a stress factor too close to zero to hold to the oracle",
-    ] {
-        assert_eq!(core_parameter(message), None, "{message}");
-    }
+fn fingers_refusal_classifier_excludes_the_ambiguous_stress_guard() {
+    let message = "a non-positive stress factor or saturation velocity";
+    assert_eq!(core_parameter(message), None, "{message}");
 }
 
 /// The [`CORE_PARAMETERS`] parameter each of the two refusals names;
