@@ -35,6 +35,17 @@ pub trait FileResolver {
     fn exists(&self, path: &Path) -> bool {
         self.read(path).is_ok()
     }
+
+    /// Converts an include candidate to the path used by this resolver.
+    /// Virtual trees use lexical keys and filesystem lookups keep the components.
+    fn include_path(&self, path: PathBuf) -> PathBuf {
+        normalize_path(&path)
+    }
+
+    /// The identity of a file already read, for cycle detection.
+    fn file_identity(&self, path: &Path) -> PathBuf {
+        normalize_path(path)
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -47,6 +58,14 @@ impl FileResolver for FsResolver {
 
     fn exists(&self, path: &Path) -> bool {
         path.is_file()
+    }
+
+    fn include_path(&self, path: PathBuf) -> PathBuf {
+        path
+    }
+
+    fn file_identity(&self, path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
 }
 
@@ -61,9 +80,8 @@ impl MemResolver {
         Self::default()
     }
 
-    /// Adds (or replaces) a file. `path` is normalized the same way the
-    /// parser normalizes include targets, so `lib/x.sp` and `./lib/x.sp`
-    /// are the same key.
+    /// Adds (or replaces) a file under its normalized include path, so
+    /// `lib/x.sp` and `./lib/x.sp` are the same key.
     pub fn add(&mut self, path: impl AsRef<Path>, content: impl Into<Vec<u8>>) -> &mut Self {
         self.files
             .insert(normalize_path(path.as_ref()), content.into());
@@ -105,8 +123,7 @@ impl Default for ParseOptions {
     }
 }
 
-/// Lexically resolves `.` and `..` components without touching the file
-/// system, so the same rules apply to every [`FileResolver`].
+/// Lexically resolves `.` and `..` components for virtual paths.
 pub fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -124,12 +141,67 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
-/// The directory a file sits in: its parent, or the working directory for
-/// a bare file name.
+/// The file's parent path. An empty path joins targets relative to the
+/// working directory.
 fn directory_of(file: &Path) -> &Path {
-    file.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
+    file.parent().unwrap_or_else(|| Path::new(""))
+}
+
+/// Where a relative include target is looked up, as ngspice 47 was
+/// measured to look for it (`docs/netlist-subset.md`, "Includes and
+/// libraries").
+///
+/// The working directory is tried first and then the directories of the
+/// files the caller has entered, in the order they were entered. The
+/// caller reads the first existing candidate and reports any read error
+/// for that path. Where no candidate exists, [`beside`](Self::beside)
+/// names the copy to report.
+///
+/// The deck parser enters its deck first. The modelcard loader enters
+/// its first library entry point first.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct IncludeSearch {
+    /// The directory of every file read so far, in the order each was
+    /// first read.
+    dirs: Vec<PathBuf>,
+}
+
+impl IncludeSearch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Notes that `file` has been read. The first file read from a
+    /// directory puts it there, and it stays for the rest of the deck.
+    pub fn enter(&mut self, file: &Path) {
+        let dir = directory_of(file);
+        if dir == Path::new("") || dir == Path::new(".") {
+            return;
+        }
+        let dir = dir.to_path_buf();
+        if !self.dirs.contains(&dir) {
+            self.dirs.push(dir);
+        }
+    }
+
+    /// Where a relative `target` is looked up, in order: the working
+    /// directory, then each directory entered. The path keeps its
+    /// components for the resolver to traverse.
+    pub fn candidates(&self, target: &str) -> Vec<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for dir in std::iter::once(Path::new("")).chain(self.dirs.iter().map(PathBuf::as_path)) {
+            let candidate = dir.join(target);
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+        candidates
+    }
+
+    /// Where a relative `target` sits beside `file`.
+    pub fn beside(file: &Path, target: &str) -> PathBuf {
+        directory_of(file).join(target)
+    }
 }
 
 const RESISTOR_PARAMS: &[&str] = &[
@@ -143,10 +215,9 @@ pub struct Parser {
     options: ParseOptions,
     deck: Deck,
     frames: Vec<SubcktDef>,
-    include_stack: Vec<PathBuf>,
-    /// The directory of every file read so far, in the order each was
-    /// first read: where a relative include is looked up.
-    search_dirs: Vec<PathBuf>,
+    include_stack: Vec<(PathBuf, PathBuf)>,
+    /// Where a relative include is looked up.
+    search: IncludeSearch,
     total_bytes: usize,
     stopped: bool,
 }
@@ -174,7 +245,7 @@ impl Parser {
             },
             frames: Vec::new(),
             include_stack: Vec::new(),
-            search_dirs: Vec::new(),
+            search: IncludeSearch::new(),
             total_bytes: 0,
             stopped: false,
         }
@@ -189,7 +260,7 @@ impl Parser {
     /// directory, as it is for a deck file that sits in it.
     pub fn parse_str(&mut self, text: &str) -> Result<Deck> {
         self.reset();
-        self.enter_dir(Path::new("<string>"));
+        self.search.enter(Path::new("<string>"));
         let file = self.load_text("<string>", text.to_string(), Span::new(0, 0, 0))?;
         self.parse_top(file)
     }
@@ -198,7 +269,7 @@ impl Parser {
     pub fn parse_file(&mut self, path: impl AsRef<Path>) -> Result<Deck> {
         self.reset();
         let path = path.as_ref();
-        self.enter_dir(path);
+        self.search.enter(path);
         let display = path.display().to_string();
         let bytes = self.read(path, Span::new(0, 0, 0))?;
         let text = String::from_utf8(bytes).map_err(|_| {
@@ -210,7 +281,8 @@ impl Parser {
             )
         })?;
         let file = self.load_text(&display, text, Span::new(0, 0, 0))?;
-        self.include_stack.push(normalize_path(path));
+        self.include_stack
+            .push((path.to_path_buf(), self.resolver.file_identity(path)));
         self.parse_top(file)
     }
 
@@ -222,7 +294,7 @@ impl Parser {
         };
         self.frames.clear();
         self.include_stack.clear();
-        self.search_dirs.clear();
+        self.search = IncludeSearch::new();
         self.total_bytes = 0;
         self.stopped = false;
     }
@@ -428,11 +500,12 @@ impl Parser {
             ));
         }
         let (path, bytes) = self.locate(target, span)?;
-        if self.include_stack.contains(&path) {
+        let identity = self.resolver.file_identity(&path);
+        if self.include_stack.iter().any(|(_, id)| id == &identity) {
             let mut chain: Vec<String> = self
                 .include_stack
                 .iter()
-                .map(|p| p.display().to_string())
+                .map(|(p, _)| p.display().to_string())
                 .collect();
             chain.push(path.display().to_string());
             return Err(self.err(
@@ -451,47 +524,27 @@ impl Parser {
             )
         })?;
         let file = self.load_text(&display, text, span)?;
-        self.enter_dir(&path);
-        self.include_stack.push(path);
+        self.search.enter(&path);
+        self.include_stack.push((path, identity));
         let result = self.parse_source(file, false, section, span);
         self.include_stack.pop();
         result
     }
 
-    /// Adds the directory of `file` to those a relative include is looked
-    /// up in. The first file read from a directory puts it there, and it
-    /// stays for the rest of the deck.
-    fn enter_dir(&mut self, file: &Path) {
-        let dir = normalize_path(directory_of(file));
-        if !self.search_dirs.contains(&dir) {
-            self.search_dirs.push(dir);
-        }
-    }
-
-    /// Reads the file a relative include target names. The working
-    /// directory is tried first and then the directories of the files read
-    /// so far, the deck's own first, in the order each was first read; the
-    /// first of them where the file is there is the one read, and a file
-    /// that cannot be read is an error for that path, not a reason to read
-    /// another copy. Where no directory holds it, the error names the copy
-    /// beside the file that carries the card.
+    /// Reads the file a relative include target names, wherever
+    /// [`IncludeSearch`] says to look.
     fn locate(&self, target: &str, span: Span) -> Result<(PathBuf, Vec<u8>)> {
         let carrying = Path::new(&self.deck.sources.file(span.file).path);
-        let beside_carrying = normalize_path(&directory_of(carrying).join(target));
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        for dir in
-            std::iter::once(Path::new(".")).chain(self.search_dirs.iter().map(PathBuf::as_path))
-        {
-            let candidate = normalize_path(&dir.join(target));
-            if !candidates.contains(&candidate) {
-                candidates.push(candidate);
-            }
-        }
-        let path = candidates
-            .iter()
+        let path = self
+            .search
+            .candidates(target)
+            .into_iter()
+            .map(|candidate| self.resolver.include_path(candidate))
             .find(|candidate| self.resolver.exists(candidate))
-            .cloned()
-            .unwrap_or(beside_carrying);
+            .unwrap_or_else(|| {
+                self.resolver
+                    .include_path(IncludeSearch::beside(carrying, target))
+            });
         let bytes = self
             .resolver
             .read(&path)
@@ -1550,6 +1603,61 @@ mod tests {
         let mut parser = Parser::with_resolver(Box::new(resolver));
         let err = parser.parse_str("t\n.lib c.sp slow\n").unwrap_err();
         assert_eq!(err.kind, ErrorKind::LibSectionNotFound);
+    }
+
+    #[test]
+    fn an_include_search_lists_the_working_directory_then_where_files_were_read() {
+        let mut search = IncludeSearch::new();
+        assert_eq!(
+            search.candidates("more.sp"),
+            ["more.sp"].map(Path::new),
+            "the working directory alone before any file is read"
+        );
+        for file in [
+            "top/dx.sp",
+            "top/lib/a.sp",
+            "top/lib/sub/b.sp",
+            "top/lib/c.sp",
+            "top/dx.sp",
+        ] {
+            search.enter(Path::new(file));
+        }
+        assert_eq!(
+            search.candidates("more.sp"),
+            [
+                "more.sp",
+                "top/more.sp",
+                "top/lib/more.sp",
+                "top/lib/sub/more.sp",
+            ]
+            .map(Path::new),
+            "each directory once, in the order it was first read"
+        );
+        assert_eq!(
+            search.candidates("../more.sp"),
+            [
+                "../more.sp",
+                "top/../more.sp",
+                "top/lib/../more.sp",
+                "top/lib/sub/../more.sp",
+            ]
+            .map(Path::new),
+            "parent components are kept for filesystem lookup"
+        );
+        assert_eq!(
+            search.candidates("/abs/more.sp"),
+            ["/abs/more.sp"].map(Path::new),
+            "an absolute target is reached from every directory"
+        );
+        assert_eq!(
+            IncludeSearch::beside(Path::new("top/lib/sub/b.sp"), "more.sp"),
+            PathBuf::from("top/lib/sub/more.sp")
+        );
+        assert_eq!(
+            IncludeSearch::beside(Path::new("b.sp"), "more.sp"),
+            PathBuf::from("more.sp"),
+            "a bare file name sits in the working directory"
+        );
     }
 
     #[test]

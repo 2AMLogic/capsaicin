@@ -196,6 +196,10 @@ and a directory kept the place of its first read; a copy beside the deck
 with mode 000 was an error although the copy in `lib/` was readable; and
 a deck-side candidate whose parent is a regular file, or that sits in a
 directory that cannot be searched, was passed over for the one in `lib/`.
+[`IncludeSearch`](../capsaicin-netlist/src/parser.rs) forms the candidate
+paths. The filesystem resolver traverses their components as written.
+[`capsaicin-modelcard`](modelcard.md) uses the same candidate order and
+describes when it adds directories while reading library sections.
 
 The file name on an `.include`, `.inc` or `.lib` card is read as it is
 spelled and keeps its case, as ngspice does on a case-sensitive file
