@@ -214,9 +214,25 @@ pub enum Resistance {
     /// divides the value.
     Expression {
         expression: Expr,
-        parameters: BTreeMap<String, f64>,
+        parameters: BTreeMap<String, Binding>,
         nodes: Vec<(String, String)>,
         multiplier: f64,
+    },
+}
+
+/// What a parameter an expression reads is bound to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Binding {
+    /// A number.
+    Number(f64),
+    /// The expression the parameter is defined by, when it follows the
+    /// circuit temperature, in its own text or through a parameter it
+    /// reads, with those parameters bound the same way. The drift
+    /// resistor of sky130's 20 V devices reads `rdrift` and its
+    /// coefficients, each a function of `temper`.
+    Temperature {
+        expression: Expr,
+        parameters: BTreeMap<String, Binding>,
     },
 }
 
@@ -237,6 +253,7 @@ impl Resistance {
             } => expression
                 .eval_at_temperature(
                     &Ports {
+                        celsius,
                         parameters,
                         nodes,
                         port,
@@ -248,19 +265,64 @@ impl Resistance {
     }
 }
 
+/// The parameters an expression reads, at one temperature.
+struct Bound<'a> {
+    celsius: f64,
+    parameters: &'a BTreeMap<String, Binding>,
+}
+
+impl Bound<'_> {
+    /// The value of one of them at the temperature of the scope.
+    fn value(&self, binding: &Binding) -> Option<f64> {
+        match binding {
+            Binding::Number(number) => Some(*number),
+            Binding::Temperature {
+                expression,
+                parameters,
+            } => Some(
+                expression
+                    .eval_at_temperature(
+                        &Bound {
+                            celsius: self.celsius,
+                            parameters,
+                        },
+                        self.celsius,
+                    )
+                    .ok()?
+                    .number,
+            ),
+        }
+    }
+}
+
+impl ExprScope for Bound<'_> {
+    fn lookup(&self, name: &str) -> Option<f64> {
+        self.parameters
+            .get(name)
+            .and_then(|binding| self.value(binding))
+    }
+}
+
 /// The scope the expression of a resistor is evaluated in at one
 /// temperature: the parameters the resolver bound, and the voltages
-/// between the ports its `v(a, b)` read, each from the pair at its
+/// between the nodes its `v(a, b)` read, each from the pair at its
 /// position.
 struct Ports<'a> {
-    parameters: &'a BTreeMap<String, f64>,
+    celsius: f64,
+    parameters: &'a BTreeMap<String, Binding>,
     nodes: &'a [(String, String)],
     port: &'a dyn Fn(&str) -> f64,
 }
 
 impl ExprScope for Ports<'_> {
     fn lookup(&self, name: &str) -> Option<f64> {
-        self.parameters.get(name).copied()
+        let bound = Bound {
+            celsius: self.celsius,
+            parameters: self.parameters,
+        };
+        self.parameters
+            .get(name)
+            .and_then(|binding| bound.value(binding))
     }
 
     fn voltage(&self, position: usize, _a: &str, _b: &str) -> Option<f64> {
@@ -474,7 +536,7 @@ fn resolve_instances(
                 .collect()
         }
         (None, Some((_, family))) => {
-            let bindings = Bindings::new(lib);
+            let bindings = Bindings::new(lib, ScopeId::ROOT);
             let line: Vec<Param> = passed
                 .iter()
                 .map(|p| Param {
@@ -609,12 +671,13 @@ impl<'a> Walk<'a> {
                 .at(header()));
             }
         }
-        let bindings = Bindings::new(lib);
+        let bindings = Bindings::new(lib, id);
         for param in &scope.params {
             let argument = passed
                 .iter()
                 .find(|p| p.name == param.name)
                 .map(|p| p.value);
+            let from_call = argument.is_some();
             // Bind the effective argument once. Any use of the declared
             // parameter below this point goes through the expression scope.
             let argument = if &*param.name == "m" {
@@ -633,6 +696,9 @@ impl<'a> Walk<'a> {
                 .bound
                 .borrow_mut()
                 .insert(param.name.clone(), value);
+            if from_call {
+                bindings.arguments.borrow_mut().insert(param.name.clone());
+            }
         }
         // The multiplier a call without `m` does not take is a parameter
         // `m` in the subcircuit it lands in.
@@ -1043,10 +1109,8 @@ fn resistance(
     }
     let mut parameters = BTreeMap::new();
     for name in expression.parameters() {
-        let number = bindings.lookup(name).ok_or_else(|| {
-            Error::new(format!("undefined parameter `{name}`")).at(element.location.clone())
-        })?;
-        parameters.insert(name.to_owned(), number);
+        let binding = bindings.binding(name, &element.location, false)?;
+        parameters.insert(name.to_owned(), binding);
     }
     Ok(Some(Resistance::Expression {
         expression,
@@ -1060,14 +1124,21 @@ fn resistance(
 /// library's global parameters.
 struct Bindings<'a> {
     lib: &'a Library,
+    /// The scope whose parameters are bound.
+    id: ScopeId,
     bound: RefCell<BTreeMap<Box<str>, Resolved>>,
+    /// The parameters bound from an argument of the call, whose
+    /// definition lies in the scope of the call.
+    arguments: RefCell<HashSet<Box<str>>>,
 }
 
 impl<'a> Bindings<'a> {
-    fn new(lib: &'a Library) -> Self {
+    fn new(lib: &'a Library, id: ScopeId) -> Self {
         Self {
             lib,
+            id,
             bound: RefCell::new(BTreeMap::new()),
+            arguments: RefCell::new(HashSet::new()),
         }
     }
 
@@ -1098,6 +1169,70 @@ impl<'a> Bindings<'a> {
             .at(at.clone()));
         }
         Ok(out)
+    }
+
+    /// What the parameter `name` is bound to for an expression of this
+    /// scope ([`Binding`]). A parameter bound from an argument of the
+    /// call is a number: its definition lies in the scope of the call.
+    /// Inside a global parameter, `global`, the parameters it reads are
+    /// global ones alone.
+    fn binding(&self, name: &str, at: &Location, global: bool) -> Result<Binding, Error> {
+        let lower = name.to_ascii_lowercase();
+        let bound = self.bound.borrow().get(lower.as_str()).copied();
+        if !global {
+            if let Some(value) = bound {
+                if self.arguments.borrow().contains(lower.as_str()) {
+                    return Ok(Binding::Number(value.0));
+                }
+                if let Some(param) = self
+                    .lib
+                    .scope(self.id)
+                    .params
+                    .iter()
+                    .find(|p| *p.name == lower)
+                {
+                    return self.defined(&param.value, &param.location, false);
+                }
+                return Ok(Binding::Number(value.0));
+            }
+        }
+        // A global parameter, defined at the root.
+        let undefined = || Error::new(format!("undefined parameter `{name}`")).at(at.clone());
+        let (value, location) = self
+            .lib
+            .globals()
+            .definition(lower.as_str())
+            .ok_or_else(undefined)?;
+        self.defined(value, location, true)
+    }
+
+    /// What a parameter defined by `value` is bound to: its number, unless
+    /// its expression follows the circuit temperature in its own text or
+    /// through a parameter it reads; then that expression, over those
+    /// parameters bound the same way, so that the caller evaluates it at
+    /// the temperature it asks for.
+    fn defined(&self, value: &ParamValue, at: &Location, global: bool) -> Result<Binding, Error> {
+        let expression = match value {
+            ParamValue::Num(number) => return Ok(Binding::Number(*number)),
+            ParamValue::Expr(text) => Expr::parse(text)
+                .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
+        };
+        let mut parameters = BTreeMap::new();
+        for name in expression.parameters() {
+            let binding = self.binding(name, at, global)?;
+            parameters.insert(name.to_owned(), binding);
+        }
+        let temperature = expression.reads_temper()
+            || parameters
+                .values()
+                .any(|binding| matches!(binding, Binding::Temperature { .. }));
+        if temperature {
+            return Ok(Binding::Temperature {
+                expression,
+                parameters,
+            });
+        }
+        Ok(Binding::Number(self.eval(value, at)?.number))
     }
 }
 

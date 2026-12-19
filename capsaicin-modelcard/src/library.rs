@@ -573,6 +573,11 @@ impl Globals {
         self.resolved.borrow().get(name).map(|(v, _)| *v)
     }
 
+    /// How the parameter `name` is defined, and where.
+    pub(crate) fn definition(&self, name: &str) -> Option<&(ParamValue, Location)> {
+        self.values.get(name)
+    }
+
     /// Evaluates `value` against the global parameters.
     pub(crate) fn eval(&self, value: &ParamValue) -> Result<Value, Error> {
         Ok(match value {

@@ -5,9 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
+use capsaicin_modelcard::expr::Expr;
 use capsaicin_modelcard::{
-    oracle, BinRule, Error, Instance, Library, LibraryBuilder, Resistance, ResolvedInstance,
-    SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
+    oracle, BinRule, Binding, Error, Instance, Library, LibraryBuilder, Resistance,
+    ResolvedInstance, SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
 };
 
 fn fixture(path: &str) -> PathBuf {
@@ -548,7 +549,10 @@ fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
     assert_eq!(*multiplier, 1.0);
     let bound: Vec<(&str, f64)> = parameters
         .iter()
-        .map(|(name, value)| (name.as_str(), *value))
+        .map(|(name, binding)| match binding {
+            Binding::Number(value) => (name.as_str(), *value),
+            other => panic!("`{name}` follows the temperature: {other:?}"),
+        })
         .collect();
     assert_eq!(
         bound,
@@ -639,7 +643,10 @@ fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
 /// parasitic diodes on the drain are no part of the path: the reader
 /// follows the resistor, names the node [`SeriesResistance::TERMINAL`] and
 /// leaves its potential to the caller, who is asked for it under that
-/// name.
+/// name. A parameter of the resistor that follows the circuit temperature,
+/// in its own text or through a parameter it reads, is bound as the
+/// expression it is defined by and evaluated at the temperature the caller
+/// asks for; a parameter passed on the instance is the number it was given.
 #[test]
 fn the_resistor_on_the_mosfet_may_read_its_terminal() {
     let tt = load("series");
@@ -658,6 +665,14 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
             other => panic!("the resistor reads no port {other}"),
         }
     };
+    let number = |number: f64| Binding::Number(number);
+    let at_temperature = |text: &str, parameters: &[(&str, Binding)]| Binding::Temperature {
+        expression: Expr::parse(text).unwrap(),
+        parameters: parameters
+            .iter()
+            .map(|(name, binding)| ((*name).to_owned(), binding.clone()))
+            .collect(),
+    };
     let hv = resolve(&tt, &Instance::subckt("dev_n_hv"));
     assert_eq!(hv.ngspice_name("x1"), "m.x1.m1");
     for (index, name) in [(1, "g"), (2, "s"), (3, "b")] {
@@ -669,7 +684,9 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
     assert!(drain.reads_terminal());
     assert!(drain.reads_port_voltages());
     let [SeriesResistor {
-        value: Resistance::Expression { nodes, .. },
+        value: Resistance::Expression {
+            parameters, nodes, ..
+        },
         ..
     }] = drain.resistors.as_slice()
     else {
@@ -684,14 +701,68 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
         ],
         "the ports as the wrapper spells them, and the node next to the MOSFET"
     );
+    let bound: Vec<(&str, &Binding)> = parameters
+        .iter()
+        .map(|(name, binding)| (name.as_str(), binding))
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            ("avsat", &number(0.9)),
+            (
+                "hvvsat",
+                &at_temperature(
+                    "hs0*hscale",
+                    &[
+                        ("hs0", number(2.0)),
+                        (
+                            "hscale",
+                            at_temperature("1+ths*(temper-30)", &[("ths", number(0.005))]),
+                        ),
+                    ],
+                ),
+            ),
+            (
+                "rdrift",
+                &at_temperature(
+                    "r0*(1+tc1*(temper-30))*dev_n_hv_scale",
+                    &[
+                        (
+                            "dev_n_hv_scale",
+                            at_temperature(
+                                "1+0.001*(temper-30)*dev_n_hv_base/50",
+                                &[("dev_n_hv_base", number(50.0))],
+                            ),
+                        ),
+                        ("r0", number(100.0)),
+                        ("tc1", number(0.01)),
+                    ],
+                ),
+            ),
+            ("vg", &number(0.7)),
+            ("vth", &number(0.7)),
+            ("vth2", &number(0.1)),
+            ("w", &number(3.0)),
+        ],
+        "`rdrift` follows `temper` in its own text and over a global parameter, `hvvsat` through `hscale`; inside the global parameter, `dev_n_hv_base` is the global one and not the wrapper's"
+    );
     assert!(close(
         drain.ohms_at(27.0, &potentials(10.0, 5.0, 0.5)).unwrap(),
-        682.1206960907352
+        666.9361015199207
     ));
     // Near the drain port the saturation term falls away.
     assert!(close(
         drain.ohms_at(27.0, &potentials(10.0, 0.0, 9.9)).unwrap(),
-        19.14017320005007
+        18.538615616745243
+    ));
+    // The parameters follow the circuit temperature.
+    assert!(close(
+        drain.ohms_at(127.0, &potentials(10.0, 5.0, 0.5)).unwrap(),
+        1119.2120390842347
+    ));
+    assert!(close(
+        drain.ohms_at(-40.0, &potentials(10.0, 5.0, 0.5)).unwrap(),
+        262.7804700213398
     ));
     // The fingers divide the resistor, as they multiply the MOSFET.
     let fingers = resolve(&tt, &Instance::subckt("dev_n_hv").m(3.0));
@@ -702,12 +773,46 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
             .unwrap()
             .ohms_at(27.0, &potentials(10.0, 5.0, 0.5))
             .unwrap(),
-        227.37356536357842
+        222.31203383997357
+    ));
+    // A parameter passed on the instance is the number it was given.
+    let doubled = resolve(&tt, &Instance::subckt("dev_n_hv").with("r0", 200.0));
+    let [SeriesResistor {
+        value: Resistance::Expression { parameters, .. },
+        ..
+    }] = doubled.series[0].as_ref().unwrap().resistors.as_slice()
+    else {
+        panic!("the drain keeps its resistor");
+    };
+    let Binding::Temperature {
+        parameters: within, ..
+    } = &parameters["rdrift"]
+    else {
+        panic!("`rdrift` follows the temperature");
+    };
+    assert_eq!(within["r0"], number(200.0));
+    assert!(close(
+        doubled.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &potentials(10.0, 5.0, 0.5))
+            .unwrap(),
+        1333.8722030398415
+    ));
+    let flat = resolve(&tt, &Instance::subckt("dev_n_hv").with("tc1", 0.0));
+    assert!(close(
+        flat.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(127.0, &potentials(10.0, 5.0, 0.5))
+            .unwrap(),
+        568.127938621439
     ));
     // Through a cell that swaps the drain and the source: the ports the
     // expression reads are the cell's, the drain is at the port `s`, and
     // the node next to the MOSFET stays. With the cell's `s` at the drain
-    // bias and its `d` at ground, the resistance is the wrapper's.
+    // bias and its `d` at ground, the resistance is the wrapper's, at
+    // every temperature.
     let cell = resolve(&tt, &Instance::subckt("dev_n_hv_cell"));
     assert_eq!(cell.path, ["dev_n_hv_cell", "dev_n_hv"]);
     assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.m1");
@@ -739,7 +844,11 @@ fn the_resistor_on_the_mosfet_may_read_its_terminal() {
     };
     assert!(close(
         swapped.ohms_at(27.0, &biased).unwrap(),
-        682.1206960907352
+        666.9361015199207
+    ));
+    assert!(close(
+        swapped.ohms_at(127.0, &biased).unwrap(),
+        1119.2120390842347
     ));
     // Another resistor between the one that reads the node and the MOSFET:
     // the node is no terminal, and the drain has no path.
