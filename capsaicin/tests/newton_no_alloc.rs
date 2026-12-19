@@ -1,12 +1,10 @@
 //! An iteration of the Newton loop allocates nothing.
 //!
-//! The global allocator counts the allocations made on the test's own
-//! thread while counting is on. Every buffer the loop uses is sized when
-//! the blocks are placed, so a solve must run from the initial guess to
-//! convergence, limiters and dense solver included, without allocating.
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+//! The counting allocator in `tests/counting` counts the allocations made
+//! on the test's own thread while counting is on. Every buffer the loop
+//! uses is sized when the blocks are placed, so a solve must run from the
+//! initial guess to convergence, limiters and dense solver included,
+//! without allocating.
 
 use capsaicin::mna::Circuit;
 use capsaicin::newton::{OperatingPoint, Options};
@@ -14,58 +12,8 @@ use capsaicin::newton::{OperatingPoint, Options};
 mod common;
 use common::{Diode, SquareLawFet, KELVIN};
 
-struct Counting;
-
-thread_local! {
-    static STATE: Cell<(bool, usize)> = const { Cell::new((false, 0)) };
-}
-
-fn counted<T>(f: impl FnOnce() -> T) -> (T, usize) {
-    STATE.with(|s| s.set((true, 0)));
-    let value = f();
-    let count = STATE.with(|s| {
-        let count = s.get().1;
-        s.set((false, 0));
-        count
-    });
-    (value, count)
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = STATE.try_with(|s| {
-            if s.get().0 {
-                s.set((true, s.get().1 + 1));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = STATE.try_with(|s| {
-            if s.get().0 {
-                s.set((true, s.get().1 + 1));
-            }
-        });
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static GLOBAL: Counting = Counting;
-
-#[test]
-fn the_counter_sees_an_allocation() {
-    let (vector, count) = counted(|| vec![0u8; 1024]);
-    assert_eq!(vector.len(), 1024);
-    assert!(count >= 1, "the allocator hook counted nothing");
-    let (_, again) = counted(|| ());
-    assert_eq!(again, 0);
-}
+mod counting;
+use counting::counted;
 
 /// A junction-limited block, a FET-limited block with its source and gate
 /// limits, a diode on the ground, a FET gate on a voltage source, and a
