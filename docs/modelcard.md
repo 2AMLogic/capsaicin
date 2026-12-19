@@ -61,8 +61,11 @@ Where a relative reference inside the library is looked up was measured
 on ngspice 47 (2026-12-16). The loader uses the same candidate order as
 the [netlist parser](netlist-subset.md#includes-and-libraries). It starts
 with the working directory, then tries the directories in the order it
-first read them. An unreadable first match reports a read error. If no
-candidate exists, the error names the path beside the file carrying the
+first read them. The first regular file or directory ends the search.
+An unreadable file reports a read error. A directory acts as an empty
+`.include` and adds its parent to the search. A `.lib` reference to a
+directory reports the missing section and names the directory. If no
+candidate matches, the error names the path beside the file carrying the
 card. The loader starts from a library entry point. A deck run from
 outside its own directory gives the oracle an additional search
 directory between the working directory and the library entry point.
@@ -103,6 +106,16 @@ the copy beside the one read first; and a copy beside the entry file
 with mode 000 was an error although the one beside `nmos.lib` was
 readable. With the deck in a directory of its own, the oracle read a copy
 beside the deck before the one beside `nmos.lib`.
+
+With the deck in its own working directory, an absolute include of
+`lib/root.sp` set `v = 3`, included `other/seed.sp` to discover
+`lib/other/`, then read `models`. With an empty `lib/models/` directory
+and a regular `lib/other/models` setting `v = 5`, ngspice 47 gave 3 V for
+`.include models` and reported a missing section for `.lib models tt`.
+Without the directory both cards gave 5 V, with the parameter inside
+`tt` for the section case. A sibling reference after
+`.include sub/models` also found a file under `lib/sub/` when
+`lib/sub/models/` was a directory.
 
 In a second measurement, the deck sat in the working directory and read
 the entry file by absolute path. With `a/more.sp` setting `v = 3` and

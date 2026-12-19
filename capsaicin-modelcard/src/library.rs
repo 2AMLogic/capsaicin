@@ -631,6 +631,11 @@ enum PreparedCard {
     Warning(Warning),
 }
 
+enum ReferenceTarget {
+    File(PathBuf),
+    Directory(PathBuf),
+}
+
 struct Loader {
     cache: HashMap<Arc<Path>, Arc<Vec<Statement>>>,
     /// The files being read, with the section asked of each.
@@ -751,7 +756,15 @@ impl Loader {
                 }
                 Statement::End(_) => break,
                 Statement::Include(reference, location) if in_section(&open, section) => {
-                    let target = self.resolve_reference(file, reference, location)?;
+                    let target = match self.resolve_reference(file, reference, location)? {
+                        ReferenceTarget::File(path) => path,
+                        ReferenceTarget::Directory(path) => {
+                            // ngspice treats this as an empty include and
+                            // still records the directory it was opened from.
+                            self.search.enter(&path);
+                            continue;
+                        }
+                    };
                     let included = self
                         .prepare(&target, None)
                         .map_err(|e| e.with_fallback(location.clone()))?;
@@ -871,10 +884,19 @@ impl Loader {
                 }
             }
             Statement::LibReference(reference, section, location) => {
-                let target = self.resolve_reference(file, reference, location)?;
                 let section = section.to_ascii_lowercase();
-                self.read_section(&target, &section)
-                    .map_err(|e| e.with_fallback(location.clone()))?;
+                match self.resolve_reference(file, reference, location)? {
+                    ReferenceTarget::File(path) => self
+                        .read_section(&path, &section)
+                        .map_err(|e| e.with_fallback(location.clone()))?,
+                    ReferenceTarget::Directory(path) => {
+                        return Err(Error::new(format!(
+                            "{} is a directory with no `.lib {section}` section",
+                            path.display()
+                        ))
+                        .at(location.clone()));
+                    }
+                }
             }
             Statement::Option(options, _) => {
                 for (name, value) in options {
@@ -893,22 +915,29 @@ impl Loader {
         Ok(())
     }
 
-    /// The file a `.include` or `.lib "file" section` card in `file`
-    /// names. A relative reference is looked up by the search
-    /// [`IncludeSearch`] records: the first of its candidates that is
-    /// there is the one read, and one that is there but cannot be read is
-    /// an error for that path, not a reason to read another copy. Where
-    /// none is, the error names the copy beside `file`.
+    /// Resolves a `.include` or `.lib "file" section` card in `file`.
+    /// The first regular file or directory in the search recorded
+    /// by [`IncludeSearch`] wins. Where there is no match, the error names
+    /// the candidate beside `file`.
     fn resolve_reference(
         &self,
         file: &Path,
         reference: &str,
         location: &Location,
-    ) -> Result<PathBuf, Error> {
+    ) -> Result<ReferenceTarget, Error> {
         self.search
             .candidates(reference)
             .into_iter()
-            .find(|candidate| candidate.is_file())
+            .find_map(|path| {
+                let kind = path.metadata().ok()?.file_type();
+                if kind.is_file() {
+                    Some(ReferenceTarget::File(path))
+                } else if kind.is_dir() {
+                    Some(ReferenceTarget::Directory(path))
+                } else {
+                    None
+                }
+            })
             .ok_or_else(|| {
                 Error::new(format!(
                     "cannot find `{reference}` (looked at {})",
@@ -1768,6 +1797,66 @@ m1 d g s b dev_p__model l = {l} w = {w}
                 canonical(&dir).join("lib/missing/../more.sp").display()
             )
         );
+    }
+
+    #[test]
+    fn an_include_stops_at_a_directory_match() {
+        let dir = scratch("include-directory");
+        let name = format!("capsaicin-include-models-{}", std::process::id());
+        let root = write(
+            &dir,
+            "lib/root.spice",
+            &format!(".param v=3\n.include other/seed.sp\n.include {name}\n"),
+        );
+        write(&dir, "lib/other/seed.sp", ".param w=2\n");
+        write(&dir, &format!("lib/other/{name}"), ".param v=5\n");
+        assert_eq!(Library::load(&root).unwrap().global("v"), Some(5.0));
+
+        std::fs::create_dir(dir.join("lib").join(name)).unwrap();
+        assert_eq!(Library::load(&root).unwrap().global("v"), Some(3.0));
+    }
+
+    #[test]
+    fn a_lib_section_reports_the_directory_that_matched() {
+        let dir = scratch("lib-directory");
+        let name = format!("capsaicin-section-models-{}", std::process::id());
+        let root = write(
+            &dir,
+            "lib/root.spice",
+            &format!(".param v=3\n.include other/seed.sp\n.lib {name} tt\n"),
+        );
+        write(&dir, "lib/other/seed.sp", ".param w=2\n");
+        write(
+            &dir,
+            &format!("lib/other/{name}"),
+            ".lib tt\n.param v=5\n.endl tt\n",
+        );
+        assert_eq!(Library::load(&root).unwrap().global("v"), Some(5.0));
+
+        let directory = dir.join("lib").join(name);
+        std::fs::create_dir(&directory).unwrap();
+        let err = Library::load(&root).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{}:3:1: {} is a directory with no `.lib tt` section",
+                canonical(&root).display(),
+                directory.display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_directory_include_registers_its_parent() {
+        let dir = scratch("include-directory-parent");
+        let root = write(
+            &dir,
+            "lib/root.spice",
+            ".include sub/models\n.include capsaicin-after-directory.sp\n",
+        );
+        std::fs::create_dir_all(dir.join("lib/sub/models")).unwrap();
+        write(&dir, "lib/sub/capsaicin-after-directory.sp", ".param v=7\n");
+        assert_eq!(Library::load(&root).unwrap().global("v"), Some(7.0));
     }
 
     #[test]
