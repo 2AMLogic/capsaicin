@@ -1,10 +1,14 @@
 //! Every error names its file, line and column, and nothing unsupported
 //! is skipped silently.
 
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use capsaicin_netlist::{
-    expand, parse_str, ErrorKind, FileResolver, FlatElement, MemResolver, Parser,
+    expand, parse_str, ErrorKind, FileResolver, FlatElement, MemResolver, Parser, PathKind,
 };
 
 fn err(text: &str) -> capsaicin_netlist::Error {
@@ -620,11 +624,15 @@ impl FileResolver for Unreadable {
         self.tree.read(path)
     }
 
-    fn exists(&self, path: &Path) -> bool {
+    fn kind(&self, path: &Path) -> PathKind {
         if path == Path::new("top/more.sp") {
-            self.there
+            if self.there {
+                PathKind::File
+            } else {
+                PathKind::Missing
+            }
         } else {
-            self.tree.exists(path)
+            self.tree.kind(path)
         }
     }
 }
@@ -652,6 +660,147 @@ fn a_copy_that_is_there_but_unreadable_is_an_error_not_a_reason_to_read_another(
         dc_of(parser(false).parse_file("top/dx.sp").unwrap()),
         5.0,
         "a path where nothing can be found is passed over for the copy in lib/"
+    );
+}
+
+/// A tree on the real file system, in a directory of its own that goes
+/// away with it. `MemResolver` holds files only, so the rules about a
+/// reference that names a directory are pinned against the disk.
+struct Scratch {
+    dir: PathBuf,
+}
+
+/// Numbers the scratch directories, so trees that overlap do not share one.
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "capsaicin-netlist-{name}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self { dir }
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn mkdir(&self, name: &str) {
+        std::fs::create_dir_all(self.dir.join(name)).unwrap();
+    }
+
+    fn remove(&self, name: &str) {
+        let _ = std::fs::remove_dir_all(self.dir.join(name));
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Writes `lib/root.sp` and the deck `work/dx.sp` that reads it by
+/// absolute path, and returns `v(o)` of that deck: the deck and the
+/// observable of the oracle measurements in `docs/netlist-subset.md`.
+fn v_of(scratch: &Scratch, root: &str) -> capsaicin_netlist::Result<f64> {
+    scratch.write("lib/root.sp", root);
+    let deck = format!(
+        "t\n.include {}\nV1 o 0 {{v}}\n",
+        scratch.dir.join("lib/root.sp").display()
+    );
+    scratch.write("work/dx.sp", &deck);
+    Parser::new()
+        .parse_file(scratch.dir.join("work/dx.sp"))
+        .map(dc_of)
+}
+
+/// The oracle's layout for a card `last` that reads `models`, with
+/// `lib/other/models` holding `models`: `lib/root.sp` sets `v=3`, reads
+/// `other/seed.sp`, which puts `lib/other/` into the search, and ends with
+/// `last`. Returns the tree and the text of `lib/root.sp`.
+fn measured(last: &str, models: &str) -> (Scratch, String) {
+    let scratch = Scratch::new("directory");
+    scratch.write("lib/other/seed.sp", ".param w=2\n");
+    scratch.write("lib/other/models", models);
+    let root = format!(".param v=3\n.include other/seed.sp\n{last}\n");
+    (scratch, root)
+}
+
+#[test]
+fn a_reference_that_names_a_directory_ends_the_search() {
+    let (include, root) = measured(".include models", ".param v=5\n");
+    include.mkdir("lib/models");
+    assert_eq!(
+        v_of(&include, &root).unwrap(),
+        3.0,
+        "`.include models` with `lib/models/` a directory reads nothing from the card: \
+         the later file `lib/other/models` is not reached"
+    );
+    include.write("lib/models/inside.sp", ".param v=1\n");
+    assert_eq!(
+        v_of(&include, &root).unwrap(),
+        3.0,
+        "a directory with a file in it contributes as little as an empty one"
+    );
+    include.remove("lib/models");
+    assert_eq!(
+        v_of(&include, &root).unwrap(),
+        5.0,
+        "without the directory the same card reads `lib/other/models`"
+    );
+
+    let (lib, root) = measured(".lib models tt", ".lib tt\n.param v=5\n.endl\n");
+    lib.mkdir("lib/models");
+    let e = v_of(&lib, &root).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::LibSectionNotFound);
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "{}:3:1: error[lib_section_not_found]: library section 'tt' not found: '{}' is a directory",
+            lib.dir.join("lib/root.sp").display(),
+            lib.dir.join("lib/models").display()
+        ),
+        "`.lib models tt` with `lib/models/` a directory reports the missing section and names the directory"
+    );
+    lib.remove("lib/models");
+    assert_eq!(
+        v_of(&lib, &root).unwrap(),
+        5.0,
+        "without the directory the same card reads section tt of `lib/other/models`"
+    );
+}
+
+#[test]
+fn an_include_of_a_directory_adds_its_parent_to_the_search() {
+    let scratch = Scratch::new("directory-parent");
+    scratch.write("lib/other/seed.sp", ".param w=2\n");
+    scratch.write("lib/sub/more.sp", ".param v=7\n");
+    let root = ".param v=3\n.include other/seed.sp\n.include sub/models\n.include more.sp\n";
+    scratch.mkdir("lib/sub/models");
+    assert_eq!(
+        v_of(&scratch, root).unwrap(),
+        7.0,
+        "after `.include sub/models` found the directory `lib/sub/models/`, \
+         the next card finds `more.sp` under `lib/sub/`, its parent"
+    );
+    scratch.remove("lib/sub/models");
+    let e = v_of(&scratch, root).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Io);
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "{}:3:1: error[io]: cannot read '{}': No such file or directory (os error 2)",
+            scratch.dir.join("lib/root.sp").display(),
+            scratch.dir.join("lib/sub/models").display()
+        ),
+        "without the directory the card that named it is a missing file"
     );
 }
 

@@ -169,16 +169,16 @@ but not applied by `expand`.
 reads the file system and tests use an in-memory tree. A relative path is
 looked up in the working directory first and then in the directory of
 every file read so far, the deck's own first, in the order each was first
-read. The first candidate that exists is the one read: a candidate that
-is there but cannot be read is `error[io]` for that path and not a reason
-to read another copy, and when no candidate exists the error names the
-copy beside the file that carries the card. Measured on ngspice-47
-(2026-12-16) in its default mode, from a working directory holding no
-copy and with the deck given by an absolute path: the deck reads
-`lib/corners.sp` with `.lib lib/corners.sp slow` or `.include
-lib/corners.sp`, the nested card inside it names `more.sp`, the copy
-beside the deck sets `v=3`, the copy beside it in `lib/` sets `v=5`, and
-the observable is `v(o)` of `V1 o 0 {v}`.
+read. The first candidate that is a file or a directory ends the search.
+A file is the one read: a candidate that is there but cannot be read is
+`error[io]` for that path and not a reason to read another copy, and when
+no candidate exists the error names the copy beside the file that carries
+the card. Measured on ngspice-47 (2026-12-16) in its default mode, from a
+working directory holding no copy and with the deck given by an absolute
+path: the deck reads `lib/corners.sp` with `.lib lib/corners.sp slow` or
+`.include lib/corners.sp`, the nested card inside it names `more.sp`, the
+copy beside the deck sets `v=3`, the copy beside it in `lib/` sets `v=5`,
+and the observable is `v(o)` of `V1 o 0 {v}`.
 
 | Where `more.sp` is | Nested `.include` | Nested `.lib file section` |
 |---|---|---|
@@ -200,6 +200,36 @@ directory that cannot be searched, was passed over for the one in `lib/`.
 paths. The filesystem resolver traverses their components as written.
 [`capsaicin-modelcard`](modelcard.md) uses the same candidate order and
 describes when it adds directories while reading library sections.
+
+A candidate that is a directory is not read and does not give way to a
+later copy. An `.include` of it contributes no card, and its parent
+directory joins the search as the directory of a file read would; a
+`.lib file section` of it is `error[lib_section_not_found]` at the card
+and names the directory. Measured on ngspice-47 (2026-12-19) in its
+default mode, from a working directory holding no copy and with the deck
+given by an absolute path: the deck includes `lib/root.sp`, which sets
+`v=3`, includes `other/seed.sp`, which puts `lib/other/` into the search,
+and then reads `models`; `lib/other/models` is a regular file setting
+`v=5`, and the observable is `v(o)` of `V1 o 0 {v}`.
+
+| Last card in `root.sp` | `lib/models/` | ngspice-47 |
+|---|---|---|
+| `.include models` | an empty directory | 3 V |
+| `.include models` | a directory holding a file that sets `v=1` | 3 V |
+| `.include models` | absent | 5 V |
+| `.lib models tt` | an empty directory | exit 1 |
+| `.lib models tt` | absent | 5 V |
+
+For the `.lib` rows `lib/other/models` held section `tt`, and with the
+directory present the oracle stopped with `ERROR, library file models,
+section definition tt not found`; this parser reports `library section
+'tt' not found` and the directory. With `.include sub/models` in place of
+the last card and `.include more.sp` after it, `lib/sub/models/` an empty
+directory and the only `more.sp` under `lib/sub/` setting `v=7`, the
+oracle gave 7 V: the parent of the directory had joined the search.
+Without the directory the first of the two cards stopped with `Could not
+find include file sub/models`. An in-memory tree holds files only, so
+`tests/errors.rs` pins these rows against the file system.
 
 The file name on an `.include`, `.inc` or `.lib` card is read as it is
 spelled and keeps its case, as ngspice does on a case-sensitive file
