@@ -29,6 +29,7 @@ pub mod compare;
 pub mod deck;
 pub mod harness;
 pub mod hash;
+pub mod identify;
 pub mod ngspice;
 pub mod request;
 pub mod table;
