@@ -31,6 +31,9 @@
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
+use std::collections::VecDeque;
+use std::ops::Range;
+
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::keywords::keyword;
 use crate::source::{SourceFile, Span};
@@ -145,22 +148,6 @@ const PUNCT: &[&str] = &[
 /// The scale factors of a real number (LRM Table 2-1).
 const SCALE_FACTORS: &[u8] = b"TGMKkmunpfa";
 
-fn report(
-    diagnostics: &mut Diagnostics,
-    src: &SourceFile,
-    kind: DiagnosticKind,
-    start: usize,
-    end: usize,
-    message: impl Into<String>,
-) {
-    diagnostics.push(Diagnostic::new(
-        kind,
-        Span::new(src.id, start, end),
-        src.location(start),
-        message,
-    ));
-}
-
 fn scan_ident(b: &[u8], from: usize, n: usize) -> usize {
     let mut i = from;
     while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$') {
@@ -195,7 +182,7 @@ fn punct(b: &[u8], i: usize) -> Option<(&'static str, usize)> {
 
 /// Lexes the number that starts at the digit `start`, as an integer or a
 /// real (LRM clause 2.6).
-fn number(src: &SourceFile, start: usize, diagnostics: &mut Diagnostics) -> (TokenKind, usize) {
+fn number(src: &SourceFile, start: usize, lexer: &mut Lexer) -> (TokenKind, usize) {
     let b = src.text.as_bytes();
     let n = b.len();
     let mut i = scan_digits(b, start, n);
@@ -206,8 +193,7 @@ fn number(src: &SourceFile, start: usize, diagnostics: &mut Diagnostics) -> (Tok
             real = true;
             i = scan_digits(b, i + 1, n);
         } else {
-            report(
-                diagnostics,
+            lexer.report(
                 src,
                 DiagnosticKind::MalformedNumber,
                 i,
@@ -243,13 +229,12 @@ fn number(src: &SourceFile, start: usize, diagnostics: &mut Diagnostics) -> (Tok
 /// Lexes the string that starts at the quote `start` (LRM clause 2.7). A
 /// string sits on one line; the escapes of Table 2-2 are resolved and any
 /// other escaped character stands for itself.
-fn string(src: &SourceFile, start: usize, diagnostics: &mut Diagnostics) -> (TokenKind, usize) {
+fn string(src: &SourceFile, start: usize, lexer: &mut Lexer) -> (TokenKind, usize) {
     let text = &src.text;
     let mut chars = text[start + 1..].char_indices().peekable();
     let mut value = String::new();
-    let unterminated = |diagnostics: &mut Diagnostics, end: usize| {
-        report(
-            diagnostics,
+    let unterminated = |lexer: &mut Lexer, end: usize| {
+        lexer.report(
             src,
             DiagnosticKind::UnterminatedString,
             start,
@@ -262,16 +247,16 @@ fn string(src: &SourceFile, start: usize, diagnostics: &mut Diagnostics) -> (Tok
         match c {
             '"' => return (TokenKind::String(value), at + 1),
             '\n' => {
-                unterminated(diagnostics, at);
+                unterminated(lexer, at);
                 return (TokenKind::String(value), at);
             }
             '\\' => match chars.next() {
                 None => {
-                    unterminated(diagnostics, text.len());
+                    unterminated(lexer, text.len());
                     return (TokenKind::String(value), text.len());
                 }
                 Some((_, '\n')) => {
-                    unterminated(diagnostics, at + 1);
+                    unterminated(lexer, at + 1);
                     return (TokenKind::String(value), at + 1);
                 }
                 Some((_, 'n')) => value.push('\n'),
@@ -293,8 +278,7 @@ fn string(src: &SourceFile, start: usize, diagnostics: &mut Diagnostics) -> (Tok
                     }
                     match char::from_u32(digits).filter(|_| digits <= 0o377) {
                         Some(character) => value.push(character),
-                        None => report(
-                            diagnostics,
+                        None => lexer.report(
                             src,
                             DiagnosticKind::InvalidEscape,
                             start + 1 + escape,
@@ -308,18 +292,16 @@ fn string(src: &SourceFile, start: usize, diagnostics: &mut Diagnostics) -> (Tok
             other => value.push(other),
         }
     }
-    unterminated(diagnostics, text.len());
+    unterminated(lexer, text.len());
     (TokenKind::String(value), text.len())
 }
 
-/// Lexes the based constant that starts at the apostrophe `start` (LRM
-/// clause 2.6.1). Returns `None` as its token when a diagnostic was reported,
-/// with the offset where lexing resumes.
-fn based(
+/// The apostrophe, optional sign and base of a based constant (LRM 2.6.1).
+fn based_prefix(
     src: &SourceFile,
     start: usize,
-    diagnostics: &mut Diagnostics,
-) -> (Option<TokenKind>, usize) {
+    lexer: &mut Lexer,
+) -> (Option<(Base, bool)>, usize) {
     let b = src.text.as_bytes();
     let n = b.len();
     let mut i = start + 1;
@@ -334,8 +316,7 @@ fn based(
         Some(b'h') | Some(b'H') => Base::Hex,
         _ => {
             let end = i.min(n);
-            report(
-                diagnostics,
+            lexer.report(
                 src,
                 DiagnosticKind::MalformedNumber,
                 start,
@@ -345,101 +326,175 @@ fn based(
             return (None, end);
         }
     };
-    i += 1;
-    while matches!(
-        b.get(i),
-        Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(0x0c)
-    ) {
-        i += 1;
-    }
-    let value_start = i;
-    let digit = |c: u8| match base {
+    (Some((base, signed)), i + 1)
+}
+
+pub(crate) fn is_based_digit_text(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$' | b'?')
+}
+
+/// Validates one digit field, whether read directly or supplied by a macro.
+pub(crate) fn invalid_based_digits(base: Base, text: &str) -> Option<(Range<usize>, String)> {
+    let digit = |c| match base {
         Base::Binary => matches!(c, b'0' | b'1'),
         Base::Octal => (b'0'..=b'7').contains(&c),
-        Base::Decimal => c.is_ascii_digit(),
-        Base::Hex => c.is_ascii_hexdigit(),
+        Base::Decimal => u8::is_ascii_digit(&c),
+        Base::Hex => u8::is_ascii_hexdigit(&c),
     };
-    let unknown = |c: u8| matches!(c, b'x' | b'X' | b'z' | b'Z' | b'?');
-    let first = b.get(value_start).copied();
-    if !first.is_some_and(|c| digit(c) || unknown(c)) {
-        report(
-            diagnostics,
-            src,
-            DiagnosticKind::MalformedNumber,
-            start,
-            i,
-            "a based constant needs at least one digit after its base",
-        );
-        return (None, i);
+    let unknown = |c| matches!(c, b'x' | b'X' | b'z' | b'Z' | b'?');
+    if !text.bytes().next().is_some_and(|c| digit(c) || unknown(c)) {
+        return Some((
+            0..0,
+            "a based constant needs at least one digit after its base".into(),
+        ));
     }
-    let mut digits = 0;
-    let mut unknowns = 0;
+    let mut count = 0;
     let mut first_unknown = None;
-    while i < n {
-        let c = b[i];
-        if digit(c) {
-            digits += 1;
-        } else if unknown(c) {
-            unknowns += 1;
-            first_unknown.get_or_insert(i);
-        } else if c != b'_' {
-            break;
+    for (at, c) in text.bytes().enumerate() {
+        if unknown(c) {
+            first_unknown.get_or_insert(at);
+        } else if c == b'_' {
+            continue;
+        } else if !digit(c) {
+            return Some((
+                at..text.len(),
+                format!(
+                    "'{}' is not a legal digit in a {} constant",
+                    char::from(c),
+                    base.name()
+                ),
+            ));
         }
-        i += 1;
+        count += 1;
     }
-    if base == Base::Decimal && unknowns > 0 && digits + unknowns > 1 {
-        let at = first_unknown.unwrap_or(value_start);
-        report(
-            diagnostics,
-            src,
-            DiagnosticKind::MalformedNumber,
-            at,
-            at + 1,
-            "x, z and ? in a decimal constant must be its only digit",
-        );
-        return (None, i);
+    if base == Base::Decimal && count > 1 {
+        if let Some(at) = first_unknown {
+            return Some((
+                at..at + 1,
+                "x, z and ? in a decimal constant must be its only digit".into(),
+            ));
+        }
     }
-    if i < n && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b'$' | b'?')) {
-        let at = i;
-        i = scan_ident(b, i, n);
-        let character = char::from_u32(u32::from(b[at])).unwrap_or('?');
-        report(
-            diagnostics,
-            src,
-            DiagnosticKind::MalformedNumber,
-            at,
-            i,
-            format!(
-                "'{character}' is not a legal digit in a {} constant",
-                base.name()
-            ),
-        );
-        return (None, i);
-    }
-    (
-        Some(TokenKind::Based {
-            base,
-            signed,
-            digits: src.text[value_start..i].to_string(),
-        }),
-        i,
-    )
+    None
+}
+
+fn based_digits_end(bytes: &[u8], start: usize) -> usize {
+    start
+        + bytes[start..]
+            .iter()
+            .take_while(|&&c| is_based_digit_text(c))
+            .count()
 }
 
 /// Tokenizes `src`, reporting every lexical error to `diagnostics`.
 pub fn lex(src: &SourceFile, diagnostics: &mut Diagnostics) -> Vec<RawToken> {
-    let text = src.text.as_str();
-    let b = text.as_bytes();
-    let n = b.len();
-    let mut tokens: Vec<RawToken> = Vec::new();
-    let mut i = 0;
-    let mut starts_line = false;
-    while i < n {
+    let mut lexer = Lexer::default();
+    let mut tokens = Vec::new();
+    while let Some(item) = lexer.next(src, false) {
+        match item {
+            Lexeme::Token(token) => tokens.push(token),
+            Lexeme::Error { error, .. } => diagnostics.push(error.into_diagnostic(src)),
+        }
+    }
+    tokens
+}
+
+/// Input is delivered in source order so the preprocessor can decide whether
+/// a lexical error belongs to an active conditional branch.
+pub(crate) enum Lexeme {
+    Token(RawToken),
+    Error {
+        error: Box<LexError>,
+        starts_line: bool,
+    },
+}
+
+impl Lexeme {
+    pub(crate) fn starts_line(&self) -> bool {
+        match self {
+            Self::Token(token) => token.starts_line,
+            Self::Error { starts_line, .. } => *starts_line,
+        }
+    }
+}
+
+pub(crate) struct LexError {
+    pub(crate) kind: DiagnosticKind,
+    span: Span,
+    message: String,
+}
+
+impl LexError {
+    pub(crate) fn into_diagnostic(self, src: &SourceFile) -> Diagnostic {
+        Diagnostic::new(
+            self.kind,
+            self.span,
+            src.location(self.span.start as usize),
+            self.message,
+        )
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Lexer {
+    pos: usize,
+    starts_line: bool,
+    split_based: bool,
+    after_base: bool,
+    max_errors_per_token: Option<usize>,
+    pending: VecDeque<Lexeme>,
+}
+
+impl Lexer {
+    pub(crate) fn for_preprocessing(max_errors: usize) -> Self {
+        Self {
+            split_based: true,
+            max_errors_per_token: Some(max_errors),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn next(&mut self, src: &SourceFile, on_line: bool) -> Option<Lexeme> {
+        while self.pending.is_empty() && self.pos < src.text.len() {
+            self.pos = self.scan(src, on_line);
+        }
+        self.pending.pop_front()
+    }
+
+    fn report(
+        &mut self,
+        src: &SourceFile,
+        kind: DiagnosticKind,
+        start: usize,
+        end: usize,
+        message: impl Into<String>,
+    ) {
+        if self
+            .max_errors_per_token
+            .is_some_and(|max| self.pending.len() >= max)
+        {
+            return;
+        }
+        self.pending.push_back(Lexeme::Error {
+            error: Box::new(LexError {
+                kind,
+                span: Span::new(src.id, start, end),
+                message: message.into(),
+            }),
+            starts_line: self.starts_line,
+        });
+    }
+
+    fn scan(&mut self, src: &SourceFile, on_line: bool) -> usize {
+        let text = src.text.as_str();
+        let b = text.as_bytes();
+        let n = b.len();
+        let mut i = self.pos;
         while i < n {
             match b[i] {
                 b' ' | b'\t' | 0x0b | 0x0c | b'\r' => i += 1,
                 b'\n' => {
-                    starts_line = true;
+                    self.starts_line = true;
                     i += 1;
                 }
                 b'\\' if b.get(i + 1) == Some(&b'\n') => i += 2,
@@ -450,12 +505,11 @@ pub fn lex(src: &SourceFile, diagnostics: &mut Diagnostics) -> Vec<RawToken> {
                 b'/' if b.get(i + 1) == Some(&b'*') => match text[i + 2..].find("*/") {
                     Some(k) => {
                         let end = i + 2 + k + 2;
-                        starts_line |= text[i..end].contains('\n');
+                        self.starts_line |= text[i..end].contains('\n');
                         i = end;
                     }
                     None => {
-                        report(
-                            diagnostics,
+                        self.report(
                             src,
                             DiagnosticKind::UnterminatedComment,
                             i,
@@ -469,142 +523,174 @@ pub fn lex(src: &SourceFile, diagnostics: &mut Diagnostics) -> Vec<RawToken> {
             }
         }
         if i >= n {
-            break;
+            return i;
         }
         let start = i;
-        let kind = match b[i] {
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
-                i = scan_ident(b, i, n);
-                let word = &text[start..i];
-                match keyword(word) {
-                    Some(reserved) => TokenKind::Keyword(reserved),
-                    None => TokenKind::Ident(word.to_string()),
+        let digit_start = std::mem::take(&mut self.after_base)
+            && !(on_line && self.starts_line)
+            && is_based_digit_text(b[i]);
+        let kind = if digit_start {
+            i = based_digits_end(b, i);
+            // A formal in this position must remain a word for substitution.
+            TokenKind::Ident(text[start..i].to_string())
+        } else {
+            match b[i] {
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                    i = scan_ident(b, i, n);
+                    let word = &text[start..i];
+                    match keyword(word) {
+                        Some(reserved) => TokenKind::Keyword(reserved),
+                        None => TokenKind::Ident(word.to_string()),
+                    }
                 }
-            }
-            b'0'..=b'9' => {
-                let (kind, end) = number(src, start, diagnostics);
-                i = end;
-                kind
-            }
-            b'.' if b.get(i + 1).is_some_and(|c| c.is_ascii_digit()) => {
-                report(
-                    diagnostics,
-                    src,
-                    DiagnosticKind::MalformedNumber,
-                    start,
-                    start + 1,
-                    "a real number needs a digit on the left of the decimal point",
-                );
-                i += 1;
-                continue;
-            }
-            b'"' => {
-                let (kind, end) = string(src, start, diagnostics);
-                i = end;
-                kind
-            }
-            b'$' => {
-                let end = scan_ident(b, i + 1, n);
-                if end == start + 1 {
-                    report(
-                        diagnostics,
-                        src,
-                        DiagnosticKind::UnexpectedChar,
-                        start,
-                        end,
-                        "the $ character must start a system task or function name",
-                    );
+                b'0'..=b'9' => {
+                    let (kind, end) = number(src, start, self);
                     i = end;
-                    continue;
+                    kind
                 }
-                i = end;
-                TokenKind::SystemIdent(text[start..i].to_string())
-            }
-            b'\\' => {
-                let end = scan_escaped(b, i + 1, n);
-                if end == start + 1 {
-                    report(
-                        diagnostics,
+                b'.' if b.get(i + 1).is_some_and(|c| c.is_ascii_digit()) => {
+                    self.report(
                         src,
-                        DiagnosticKind::InvalidIdentifier,
+                        DiagnosticKind::MalformedNumber,
                         start,
-                        end,
-                        "an escaped identifier needs characters after its backslash",
+                        start + 1,
+                        "a real number needs a digit on the left of the decimal point",
                     );
+                    i += 1;
+                    return i;
+                }
+                b'"' => {
+                    let (kind, end) = string(src, start, self);
                     i = end;
-                    continue;
+                    kind
                 }
-                i = end;
-                TokenKind::EscapedIdent(text[start + 1..i].to_string())
-            }
-            b'`' => match b.get(i + 1) {
-                Some(b'"') => {
-                    i += 2;
-                    TokenKind::MacroQuote
+                b'$' => {
+                    let end = scan_ident(b, i + 1, n);
+                    if end == start + 1 {
+                        self.report(
+                            src,
+                            DiagnosticKind::UnexpectedChar,
+                            start,
+                            end,
+                            "the $ character must start a system task or function name",
+                        );
+                        i = end;
+                        return i;
+                    }
+                    i = end;
+                    TokenKind::SystemIdent(text[start..i].to_string())
                 }
-                Some(b'`') => {
-                    i += 2;
-                    TokenKind::MacroPaste
+                b'\\' => {
+                    let end = scan_escaped(b, i + 1, n);
+                    if end == start + 1 {
+                        self.report(
+                            src,
+                            DiagnosticKind::InvalidIdentifier,
+                            start,
+                            end,
+                            "an escaped identifier needs characters after its backslash",
+                        );
+                        i = end;
+                        return i;
+                    }
+                    i = end;
+                    TokenKind::EscapedIdent(text[start + 1..i].to_string())
                 }
-                Some(&c) if c.is_ascii_alphabetic() || c == b'_' => {
-                    i = scan_ident(b, i + 1, n);
-                    TokenKind::Macro(text[start + 1..i].to_string())
-                }
-                _ => {
-                    let end = (i + 1).min(n);
-                    report(
-                        diagnostics,
-                        src,
+                b'`' => match b.get(i + 1) {
+                    Some(b'"') => {
+                        i += 2;
+                        TokenKind::MacroQuote
+                    }
+                    Some(b'`') => {
+                        i += 2;
+                        TokenKind::MacroPaste
+                    }
+                    Some(&c) if c.is_ascii_alphabetic() || c == b'_' => {
+                        i = scan_ident(b, i + 1, n);
+                        TokenKind::Macro(text[start + 1..i].to_string())
+                    }
+                    _ => {
+                        let end = (i + 1).min(n);
+                        self.report(
+                            src,
                         DiagnosticKind::UnexpectedChar,
                         start,
                         end,
                         "the ` character must be followed by a compiler directive or a macro name",
                     );
+                        i = end;
+                        return i;
+                    }
+                },
+                b'\'' => {
+                    let (prefix, end) = based_prefix(src, start, self);
                     i = end;
-                    continue;
-                }
-            },
-            b'\'' => {
-                let (kind, end) = based(src, start, diagnostics);
-                i = end;
-                match kind {
-                    Some(kind) => kind,
-                    None => {
-                        // A based constant can consume a newline before its digits.
-                        starts_line |= text[start..end].contains('\n');
-                        continue;
+                    let Some((base, signed)) = prefix else {
+                        return i;
+                    };
+                    if self.split_based {
+                        self.after_base = true;
+                        TokenKind::Based {
+                            base,
+                            signed,
+                            digits: String::new(),
+                        }
+                    } else {
+                        while b
+                            .get(i)
+                            .is_some_and(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | 0x0c))
+                        {
+                            i += 1;
+                        }
+                        let value_start = i;
+                        i = based_digits_end(b, i);
+                        let digits = &text[value_start..i];
+                        if let Some((range, message)) = invalid_based_digits(base, digits) {
+                            let (from, to) = if range.is_empty() {
+                                (start, value_start)
+                            } else {
+                                (value_start + range.start, value_start + range.end)
+                            };
+                            self.report(src, DiagnosticKind::MalformedNumber, from, to, message);
+                            self.starts_line |= text[start..i].contains('\n');
+                            return i;
+                        }
+                        TokenKind::Based {
+                            base,
+                            signed,
+                            digits: digits.to_string(),
+                        }
                     }
                 }
+                _ => match punct(b, i) {
+                    Some((spelling, end)) => {
+                        i = end;
+                        TokenKind::Punct(spelling)
+                    }
+                    None => {
+                        let c = text[i..].chars().next().unwrap_or('\0');
+                        let end = i + c.len_utf8();
+                        self.report(
+                            src,
+                            DiagnosticKind::UnexpectedChar,
+                            start,
+                            end,
+                            format!("character {c:?} cannot start a token"),
+                        );
+                        i = end;
+                        return i;
+                    }
+                },
             }
-            _ => match punct(b, i) {
-                Some((spelling, end)) => {
-                    i = end;
-                    TokenKind::Punct(spelling)
-                }
-                None => {
-                    let c = text[i..].chars().next().unwrap_or('\0');
-                    let end = i + c.len_utf8();
-                    report(
-                        diagnostics,
-                        src,
-                        DiagnosticKind::UnexpectedChar,
-                        start,
-                        end,
-                        format!("character {c:?} cannot start a token"),
-                    );
-                    i = end;
-                    continue;
-                }
-            },
         };
-        tokens.push(RawToken {
+        self.pending.push_back(Lexeme::Token(RawToken {
             kind,
             span: Span::new(src.id, start, i),
-            starts_line,
-        });
-        starts_line = false;
+            starts_line: self.starts_line,
+        }));
+        self.starts_line = false;
+        i
     }
-    tokens
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 
 mod common;
 
-use capsaicin_verilog_a::Config;
+use capsaicin_verilog_a::{Config, Define, DiagnosticKind};
 use common::{errors, noted, run_with};
 
 fn one(text: &str) -> String {
@@ -158,6 +158,22 @@ fn a_wrong_argument_count_is_diagnosed_at_the_invocation() {
             "`include \"p.va\"\n`PAIR(1)\n",
         ),
         vec!["<string>:2:1: error[wrong_argument_count]: macro `PAIR takes 2 arguments, 1 given"],
+    );
+}
+
+#[test]
+fn a_call_without_parentheses_leaves_the_following_directive_available() {
+    let diagnostics =
+        common::run(&[], "`define F(x) x\n`F\n`include \"missing.va\"\n").unwrap_err();
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|error| error.kind)
+            .collect::<Vec<_>>(),
+        [
+            DiagnosticKind::WrongArgumentCount,
+            DiagnosticKind::MissingInclude
+        ],
     );
 }
 
@@ -334,6 +350,10 @@ fn a_malformed_macro_definition_is_diagnosed_at_its_name() {
         "<string>:1:9: error[malformed_macro_definition]: macro `M names the parameter 'a' twice"
     );
     assert_eq!(
+        one("`define M(a,) a\n"),
+        "<string>:1:9: error[malformed_macro_definition]: a parameter of macro `M must be an identifier, found ')'"
+    );
+    assert_eq!(
         one("`define M(a\n"),
         "<string>:1:9: error[malformed_macro_definition]: the parameter list of macro `M has no closing parenthesis"
     );
@@ -362,5 +382,46 @@ fn diagnostics_are_capped_so_a_run_ends() {
     assert_eq!(
         diagnostics.first().unwrap().to_string(),
         "<string>:1:1: error[undefined_macro]: macro `NOPE is not defined"
+    );
+}
+
+#[test]
+fn lexical_and_end_of_file_diagnostics_share_the_cap() {
+    for (text, kind) in [
+        ("$\n".repeat(102), DiagnosticKind::UnexpectedChar),
+        (
+            "`ifndef MISSING\n".repeat(102),
+            DiagnosticKind::UnterminatedIfdef,
+        ),
+    ] {
+        let diagnostics = common::run(&[], &text).unwrap_err();
+        assert_eq!(diagnostics.len(), 100);
+        assert!(diagnostics.iter().all(|error| error.kind == kind));
+        assert_eq!(diagnostics.iter().last().unwrap().line(), 100);
+    }
+}
+
+#[test]
+fn predefined_macro_diagnostics_share_the_cap() {
+    let mut config = Config::default();
+    for _ in 0..102 {
+        config = config.with_define(Define::flag("if"));
+    }
+    let diagnostics = run_with(config, &[], "").unwrap_err();
+    assert_eq!(diagnostics.len(), 100);
+}
+
+#[test]
+fn an_unclosed_comment_in_skipped_text_is_a_structural_error() {
+    let diagnostics = common::run(&[], "`ifdef OFF\n/*\n`endif\n").unwrap_err();
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|error| error.kind)
+            .collect::<Vec<_>>(),
+        [
+            DiagnosticKind::UnterminatedComment,
+            DiagnosticKind::UnterminatedIfdef
+        ],
     );
 }

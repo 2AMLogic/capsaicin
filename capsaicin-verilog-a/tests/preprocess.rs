@@ -7,8 +7,8 @@ use std::io;
 use std::path::Path;
 
 use capsaicin_verilog_a::{
-    directive_policy, Config, Define, Diagnostics, DirectivePolicy, FileProvider, FsProvider,
-    Limits, Location, Preprocessor, TokenKind,
+    directive_policy, Base, Config, Define, DiagnosticKind, Diagnostics, DirectivePolicy,
+    FileProvider, FsProvider, Limits, Location, Preprocessor, TokenKind,
 };
 use common::{errors, noted, ok, run_with, spelling};
 
@@ -60,6 +60,87 @@ fn a_call_in_an_argument_is_expanded_before_it_is_substituted() {
         ),
         "( ( 1.0 ) + ( 1.0 ) )"
     );
+}
+
+#[test]
+fn based_digits_are_resolved_after_macro_expansion() {
+    let stream = ok(
+        &[("bits.va", "`define BITS 837FF\n")],
+        "`include \"bits.va\"\n`define MASK(x) 4'b x\n`MASK(1010) 24'sh `BITS 4'b 1010\n",
+    );
+    let literals: Vec<_> = stream
+        .tokens()
+        .iter()
+        .filter(|token| matches!(token.kind, TokenKind::Based { .. }))
+        .collect();
+    assert_eq!(literals.len(), 3);
+    for (token, base, signed, digits, location, invocation) in [
+        (
+            literals[0],
+            Base::Binary,
+            false,
+            "1010",
+            "<string>:3:7",
+            Some("MASK"),
+        ),
+        (
+            literals[1],
+            Base::Hex,
+            true,
+            "837FF",
+            "bits.va:1:14",
+            Some("BITS"),
+        ),
+        (
+            literals[2],
+            Base::Binary,
+            false,
+            "1010",
+            "<string>:3:26",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            token.kind,
+            TokenKind::Based {
+                base,
+                signed,
+                digits: digits.into()
+            }
+        );
+        assert_eq!(stream.location(token).to_string(), location);
+        assert_eq!(
+            token
+                .invocation_chain()
+                .next()
+                .map(|call| call.name.as_str()),
+            invocation
+        );
+    }
+    assert_eq!(stream.text(literals[0]), "1010");
+    assert_eq!(stream.text(literals[1]), "837FF");
+    assert_eq!(stream.text(literals[2]), "'b 1010");
+}
+
+#[test]
+fn direct_based_digits_do_not_swallow_an_operator() {
+    for separator in ["", " ", "\n"] {
+        let stream = ok(&[], &format!("4'sh{separator}1e+3 4'b x 4'b01?"));
+        assert_eq!(
+            stream.spelling(),
+            format!("4 'sh{separator}1e + 3 4 'b x 4 'b01?")
+        );
+    }
+    assert_eq!(spelling(&[], "`define BASE 'h\n1.5 `BASE 3F\n"), "1.5 3F");
+}
+
+#[test]
+fn invalid_substituted_digits_are_diagnosed_at_the_argument() {
+    let diagnostics = common::run(&[], "`define MASK(d) 4'b d\n`MASK(1020)\n").unwrap_err();
+    assert_eq!(diagnostics.len(), 1);
+    let error = diagnostics.first().unwrap();
+    assert_eq!(error.kind, DiagnosticKind::MalformedNumber);
+    assert_eq!(error.location.to_string(), "<string>:2:9");
 }
 
 #[test]
@@ -245,6 +326,20 @@ fn conditional_compilation_reads_its_branches_token_by_token() {
         spelling_with(on.clone(), &[], "`ifndef MISSING a `else b `endif c"),
         "b c"
     );
+}
+
+#[test]
+fn lexical_errors_are_reported_only_in_the_selected_branch() {
+    let text =
+        "`ifdef ENABLE_VENDOR\nparameter real hidden = .5;\n`else\nmodule top; endmodule\n`endif\n";
+    assert_eq!(spelling(&[], text), "module top ; endmodule");
+
+    let config = Config::default().with_define(Define::flag("ENABLE_VENDOR"));
+    let diagnostics = run_with(config, &[], text).unwrap_err();
+    assert_eq!(diagnostics.len(), 1);
+    let error = diagnostics.first().unwrap();
+    assert_eq!(error.kind, DiagnosticKind::MalformedNumber);
+    assert_eq!(error.location.to_string(), "<string>:2:25");
 }
 
 #[test]

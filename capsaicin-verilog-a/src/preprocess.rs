@@ -30,8 +30,8 @@ use crate::config::{Config, Define};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::files::{normalize_path, FileProvider};
 use crate::keywords::keyword;
-use crate::lexer::{self, RawToken, TokenKind};
-use crate::source::{Location, SourceMap, Span};
+use crate::lexer::{self, Lexeme, Lexer, RawToken, TokenKind};
+use crate::source::{FileId, Location, SourceMap, Span};
 
 /// The most diagnostics one run collects before it stops.
 const MAX_DIAGNOSTICS: usize = 100;
@@ -272,8 +272,9 @@ struct Frame {
 struct FileLevel {
     /// The path the file was read from, normalized.
     path: PathBuf,
-    tokens: Vec<RawToken>,
-    pos: usize,
+    id: FileId,
+    lexer: Lexer,
+    next: Option<Lexeme>,
     frames: Vec<Frame>,
     /// The `ifdef or `ifndef met in skipped text and not yet closed: their
     /// `else, `elsif and `endif belong to them.
@@ -354,11 +355,12 @@ impl Preprocessor {
         self.start();
         let path = normalize_path(path.as_ref());
         let display = path.display().to_string();
-        if let Some(tokens) = self.load(&path, &display, None, None) {
+        if let Some(id) = self.load(&path, &display, None, None) {
             self.stack.push(Level::File(FileLevel {
                 path,
-                tokens,
-                pos: 0,
+                id,
+                lexer: Lexer::for_preprocessing(MAX_DIAGNOSTICS),
+                next: None,
                 frames: Vec::new(),
                 skip_depth: 0,
                 included_from: None,
@@ -371,11 +373,12 @@ impl Preprocessor {
     /// include is looked up in the directory of `name`, then in the include paths.
     pub fn preprocess_str(&mut self, name: &str, text: &str) -> Result<TokenStream, Diagnostics> {
         self.start();
-        if let Some(tokens) = self.load(Path::new(name), name, None, Some(text.to_string())) {
+        if let Some(id) = self.load(Path::new(name), name, None, Some(text.to_string())) {
             self.stack.push(Level::File(FileLevel {
                 path: PathBuf::from(name),
-                tokens,
-                pos: 0,
+                id,
+                lexer: Lexer::for_preprocessing(MAX_DIAGNOSTICS),
+                next: None,
                 frames: Vec::new(),
                 skip_depth: 0,
                 included_from: None,
@@ -400,6 +403,9 @@ impl Preprocessor {
             .chain(self.config.defines.iter().cloned())
             .collect();
         for define in defines {
+            if self.diagnostics_full() {
+                break;
+            }
             self.predefine(define);
         }
     }
@@ -445,10 +451,19 @@ impl Preprocessor {
         let body = if define.value.is_empty() {
             Vec::new()
         } else {
-            self.lex(format!("<define {name}>"), define.value)
-                .into_iter()
-                .map(Token::from)
-                .collect()
+            let id = self.sources.add(format!("<define {name}>"), define.value);
+            let mut lexer = Lexer::for_preprocessing(MAX_DIAGNOSTICS);
+            let mut tokens = Vec::new();
+            while !self.diagnostics_full() {
+                match lexer.next(self.sources.file(id), false) {
+                    Some(Lexeme::Token(raw)) => tokens.push(Token::from(raw)),
+                    Some(Lexeme::Error { error, .. }) => {
+                        self.record(error.into_diagnostic(self.sources.file(id)));
+                    }
+                    None => break,
+                }
+            }
+            tokens
         };
         self.macros.insert(
             define.name,
@@ -458,13 +473,6 @@ impl Preprocessor {
                 protected: true,
             }),
         );
-    }
-
-    /// Adds `text` to the sources as the file `display` and lexes it. A
-    /// lexical error is a diagnostic; lexing resumes after it.
-    fn lex(&mut self, display: String, text: String) -> Vec<RawToken> {
-        let id = self.sources.add(display, text);
-        lexer::lex(self.sources.file(id), &mut self.diagnostics)
     }
 
     /// Reads the file at `path` for the stack. `site` is where it was named:
@@ -478,7 +486,7 @@ impl Preprocessor {
         display: &str,
         site: Option<Span>,
         text: Option<String>,
-    ) -> Option<Vec<RawToken>> {
+    ) -> Option<FileId> {
         let limits = self.config.limits;
         let bytes = match text {
             Some(text) => text.into_bytes(),
@@ -533,7 +541,7 @@ impl Preprocessor {
                 return None;
             }
         };
-        Some(self.lex(display.to_string(), text))
+        Some(self.sources.add(display.to_string(), text))
     }
 
     /// Reports a diagnostic of a file that could not be read: at `site`, or
@@ -554,7 +562,14 @@ impl Preprocessor {
 
     /// Reads the stack to its end.
     fn run(&mut self) -> Result<TokenStream, Diagnostics> {
-        while let Some(token) = self.next_token() {
+        let mut next = self.next_token();
+        while let Some(mut token) = next {
+            next = self.next_token();
+            if matches!(&token.kind, TokenKind::Based { digits, .. } if digits.is_empty())
+                && !self.read_based_digits(&mut token, &mut next)
+            {
+                continue;
+            }
             self.tokens.push(token);
         }
         self.stack.clear();
@@ -566,6 +581,82 @@ impl Preprocessor {
         } else {
             Err(std::mem::take(&mut self.diagnostics))
         }
+    }
+
+    /// Resolves a based literal's digit field after macro substitution. A
+    /// number-like word such as 837FF can span several lexer tokens when it
+    /// comes from standalone macro text.
+    fn read_based_digits(&mut self, prefix: &mut Token, next: &mut Option<Token>) -> bool {
+        let TokenKind::Based { base, digits, .. } = &mut prefix.kind else {
+            unreachable!("only called on a based prefix");
+        };
+        let base = *base;
+        if !next
+            .as_ref()
+            .is_some_and(|token| self.is_digit_field(token))
+        {
+            self.report_token(
+                DiagnosticKind::MalformedNumber,
+                prefix,
+                "a based constant needs at least one digit after its base",
+            );
+            return false;
+        }
+        let first = next.take().expect("a digit token was found");
+        let mut value_span = first.span;
+        *next = self.next_token();
+        while next.as_ref().is_some_and(|token| {
+            token.span.file == value_span.file
+                && token.span.start == value_span.end
+                && token.invocation == first.invocation
+                && self.is_digit_field(token)
+        }) {
+            value_span.end = next
+                .take()
+                .expect("a contiguous digit token was found")
+                .span
+                .end;
+            *next = self.next_token();
+        }
+
+        let value = self.sources.text(value_span);
+        if let Some((range, message)) = lexer::invalid_based_digits(base, value) {
+            let at = value_span.start as usize;
+            self.report(
+                DiagnosticKind::MalformedNumber,
+                Span::new(value_span.file, at + range.start, at + range.end),
+                first.invocation.as_deref().or(prefix.invocation.as_deref()),
+                message,
+            );
+            return false;
+        }
+        *digits = value.to_owned();
+        // A source span can cover the whole literal only when the spelling
+        // is contiguous in the original text, apart from white space.
+        if prefix.span.file == value_span.file
+            && prefix.invocation == first.invocation
+            && prefix.span.end <= value_span.start
+            && self
+                .sources
+                .text(Span {
+                    file: value_span.file,
+                    start: prefix.span.end,
+                    end: value_span.start,
+                })
+                .chars()
+                .all(char::is_whitespace)
+        {
+            prefix.span.end = value_span.end;
+        } else {
+            prefix.span = value_span;
+            prefix.invocation = first.invocation.or(prefix.invocation.take());
+        }
+        true
+    }
+
+    fn is_digit_field(&self, token: &Token) -> bool {
+        let text = self.sources.text(token.span);
+        !text.is_empty() && text.bytes().all(lexer::is_based_digit_text)
     }
 
     /// The next token of the stream, after the directives in it are
@@ -606,30 +697,71 @@ impl Preprocessor {
     /// argument is a separate input: reaching its end leaves the caller's
     /// remaining tokens untouched.
     fn next_input(&mut self) -> Option<InputToken> {
+        if !self.prepare_input() {
+            return None;
+        }
+        let token = self.peek()?;
+        let starts_line = self.next_starts_line();
+        self.advance();
+        Some(InputToken { token, starts_line })
+    }
+
+    /// Finds the next input token without consuming it.
+    fn prepare_input(&mut self) -> bool {
         loop {
-            if self.diagnostics.len() >= MAX_DIAGNOSTICS {
-                return None;
+            if self.prepare_raw(false) {
+                return true;
             }
-            if let Some(token) = self.peek() {
-                let starts_line = self.next_starts_line();
-                self.advance();
-                return Some(InputToken { token, starts_line });
+            if self.diagnostics_full() {
+                return false;
             }
             match self.stack.last() {
                 Some(Level::File(_)) => self.end_file(),
                 Some(Level::Macro(_)) => {
                     self.stack.pop();
                 }
-                Some(Level::Argument { .. }) | None => return None,
+                Some(Level::Argument { .. }) | None => return false,
             }
         }
+    }
+
+    /// Prepares a token on the current level, reporting lexical errors in
+    /// active text. An unclosed comment is structural even in skipped text.
+    fn prepare_raw(&mut self, on_line: bool) -> bool {
+        while !self.diagnostics_full() {
+            let Some(Level::File(file)) = self.stack.last_mut() else {
+                return self.peek().is_some() && !(on_line && self.next_starts_line());
+            };
+            let id = file.id;
+            if file.next.is_none() {
+                file.next = file.lexer.next(self.sources.file(id), on_line);
+            }
+            let Some(next) = &file.next else {
+                return false;
+            };
+            match next {
+                _ if on_line && next.starts_line() => return false,
+                Lexeme::Token(_) => return true,
+                Lexeme::Error { .. } => {}
+            }
+            let Some(Lexeme::Error { error, .. }) = file.next.take() else {
+                unreachable!("the next lexeme is an error");
+            };
+            if !self.skipping() || error.kind == DiagnosticKind::UnterminatedComment {
+                self.record(error.into_diagnostic(self.sources.file(id)));
+            }
+        }
+        false
     }
 
     /// The next token of the level on top of the stack, not consumed: as
     /// the lexer read it from a file, or as macro text substituted it.
     fn peek(&self) -> Option<Token> {
         match self.stack.last()? {
-            Level::File(file) => file.tokens.get(file.pos).cloned().map(Token::from),
+            Level::File(file) => match &file.next {
+                Some(Lexeme::Token(raw)) => Some(Token::from(raw.clone())),
+                _ => None,
+            },
             Level::Macro(macro_level) => macro_level.tokens.get(macro_level.pos).cloned(),
             Level::Argument { tokens, pos } => tokens.get(*pos).map(|raw| raw.token.clone()),
         }
@@ -637,40 +769,33 @@ impl Preprocessor {
 
     fn advance(&mut self) {
         match self.stack.last_mut() {
-            Some(Level::File(file)) => file.pos += 1,
+            Some(Level::File(file)) => file.next = None,
             Some(Level::Macro(macro_level)) => macro_level.pos += 1,
             Some(Level::Argument { pos, .. }) => *pos += 1,
             None => {}
         }
     }
 
-    /// The next token of the level on top of the stack, as the lexer or the
-    /// macro text holds it: for the operands of a directive, which are never
-    /// expanded.
-    fn next_raw(&mut self) -> Option<Token> {
-        let next = self.peek();
-        if next.is_some() {
-            self.advance();
-        }
-        next
-    }
-
-    /// The next token of the logical line being read, or `None` once the
-    /// line is over: the operand of a directive cannot be on the next line.
+    /// The next token of the logical line being read, or `None` once
+    /// the line is over: the operand of a directive cannot be on the next line.
     fn next_on_line(&mut self) -> Option<Token> {
-        if self.next_starts_line() {
-            None
-        } else {
-            self.next_raw()
+        if !self.prepare_raw(true) {
+            return None;
         }
+        let next = self.peek();
+        self.advance();
+        next
     }
 
     /// Drops the rest of a `" string of macro text, up to its closing `"`,
     /// once the opening one is reported.
     fn skip_macro_string(&mut self) {
-        while let Some(next) = self.peek() {
+        while self.prepare_raw(false) {
+            let closing = self
+                .peek()
+                .is_some_and(|next| next.kind == TokenKind::MacroQuote);
             self.advance();
-            if next.kind == TokenKind::MacroQuote {
+            if closing {
                 break;
             }
         }
@@ -680,7 +805,7 @@ impl Preprocessor {
     /// The text of a macro never does.
     fn next_starts_line(&self) -> bool {
         match self.stack.last() {
-            Some(Level::File(file)) => file.tokens.get(file.pos).is_some_and(|raw| raw.starts_line),
+            Some(Level::File(file)) => file.next.as_ref().is_some_and(Lexeme::starts_line),
             Some(Level::Argument { tokens, pos }) => {
                 tokens.get(*pos).is_some_and(|raw| raw.starts_line)
             }
@@ -692,10 +817,7 @@ impl Preprocessor {
     /// reading: up to the first token of a line, or the end of macro text.
     fn rest_of_line(&mut self) -> Vec<Token> {
         let mut rest = Vec::new();
-        while !self.next_starts_line() {
-            let Some(token) = self.next_raw() else {
-                break;
-            };
+        while let Some(token) = self.next_on_line() {
             rest.push(token);
         }
         rest
@@ -758,11 +880,14 @@ impl Preprocessor {
             return;
         };
         for frame in file.frames {
+            if self.diagnostics_full() {
+                break;
+            }
             let mut notes = Vec::new();
             if let Some(included_from) = &file.included_from {
                 notes.push(format!("included from {included_from}"));
             }
-            self.diagnostics.push(
+            self.record(
                 Diagnostic::new(
                     DiagnosticKind::UnterminatedIfdef,
                     frame.directive,
@@ -996,11 +1121,12 @@ impl Preprocessor {
             return;
         }
         // A parameter list follows the name with no space or comment between.
-        let adjacent_parenthesis = self.peek().is_some_and(|token| {
-            token.is_punct("(")
-                && token.span.file == name_span.file
-                && token.span.start == name_span.end
-        });
+        let adjacent_parenthesis = self.prepare_raw(true)
+            && self.peek().is_some_and(|token| {
+                token.is_punct("(")
+                    && token.span.file == name_span.file
+                    && token.span.start == name_span.end
+            });
         let params = if adjacent_parenthesis {
             match self.read_parameters(&name, name_span) {
                 Some(params) => Some(params),
@@ -1033,7 +1159,7 @@ impl Preprocessor {
         loop {
             let found = self.next_on_line();
             match found.as_ref().map(|token| &token.kind) {
-                Some(TokenKind::Punct(")")) => return Some(params),
+                Some(TokenKind::Punct(")")) if params.is_empty() => return Some(params),
                 Some(kind @ (TokenKind::Ident(_) | TokenKind::Keyword(_))) => {
                     let param = match kind {
                         TokenKind::Ident(param) => param.clone(),
@@ -1188,11 +1314,12 @@ impl Preprocessor {
         }
         let display = found.display().to_string();
         let included_from = site.map(|span| self.location(span));
-        if let Some(tokens) = self.load(&found, &display, site, None) {
+        if let Some(id) = self.load(&found, &display, site, None) {
             self.stack.push(Level::File(FileLevel {
                 path: found,
-                tokens,
-                pos: 0,
+                id,
+                lexer: Lexer::for_preprocessing(MAX_DIAGNOSTICS),
+                next: None,
                 frames: Vec::new(),
                 skip_depth: 0,
                 included_from,
@@ -1364,7 +1491,7 @@ impl Preprocessor {
         name: &str,
         count: usize,
     ) -> Option<Vec<Vec<Token>>> {
-        if !self.next_input().is_some_and(|raw| raw.token.is_punct("(")) {
+        if !self.prepare_input() || !self.peek().is_some_and(|token| token.is_punct("(")) {
             self.report_token(
                 DiagnosticKind::WrongArgumentCount,
                 call,
@@ -1372,6 +1499,7 @@ impl Preprocessor {
             );
             return None;
         }
+        self.advance();
         let mut arguments = Vec::new();
         let mut current = Vec::new();
         let mut expected = vec![")"];
@@ -1456,6 +1584,16 @@ impl Preprocessor {
         self.report(kind, token.span, token.invocation.as_deref(), message);
     }
 
+    fn diagnostics_full(&self) -> bool {
+        self.diagnostics.len() >= MAX_DIAGNOSTICS
+    }
+
+    fn record(&mut self, diagnostic: Diagnostic) {
+        if !self.diagnostics_full() {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
     fn report(
         &mut self,
         kind: DiagnosticKind,
@@ -1463,6 +1601,9 @@ impl Preprocessor {
         invocation: Option<&Invocation>,
         message: impl Into<String>,
     ) {
+        if self.diagnostics_full() {
+            return;
+        }
         let mut notes = Vec::new();
         if let Some(invocation) = invocation {
             for (index, outer) in invocation.chain().enumerate() {
@@ -1478,7 +1619,7 @@ impl Preprocessor {
                 ));
             }
         }
-        self.diagnostics.push(
+        self.record(
             Diagnostic::new(kind, span, self.sources.location(span), message).with_notes(notes),
         );
     }

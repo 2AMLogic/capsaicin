@@ -323,7 +323,12 @@ The rules a reader of models meets:
   one token, and it needs a digit on each side of its decimal point:
   `.12` and `9.` are diagnostics, as the LRM makes them invalid.
 - White space before the value of a based constant is allowed (`'h 837FF`),
-  as clause 2.6.1 allows its parts to be separate tokens.
+  as clause 2.6.1 allows its parts to be separate tokens. The preprocessor
+  resolves the digits after macro expansion, so a formal parameter or a
+  macro invocation can supply them. When the base and digits come from
+  separate source text, the token points to the digits. It carries their
+  invocation chain if they came from a macro, or the base's invocation
+  chain if a macro supplies the base and the caller supplies the digits.
 - A comment does not nest; a string sits on one line; an escape sequence
   the LRM does not list stands for the escaped character itself.
 - The contribution operator `<+` is one token, and `a*(b)` is a
@@ -345,7 +350,9 @@ stays in effect across files.
 | `` `else ``, `` `endif `` | Close a conditional. Each conditional must close in the file that opened it (crate's rule); the note of that diagnostic names the include that read the file |
 
 Text that a conditional skips is not read: it may use undefined macros and
-name missing include files. A `` `define `` in skipped text is skipped whole,
+name missing include files. Lexical errors in skipped text are ignored. An
+unclosed block comment still reports an error because it can hide the
+closing directive. A `` `define `` in skipped text is skipped whole,
 so an `` `endif `` written in its text does not close the branch. A macro may
 be defined in one file and used in any file read after it.
 
