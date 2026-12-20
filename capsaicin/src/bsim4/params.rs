@@ -797,6 +797,14 @@ parameters! {
     pub njswd: f64 = 1.0,
     /// `njswgd`: emission coefficient of the drain junction gate-edge sidewall.
     pub njswgd: f64 = 1.0,
+    /// `bvs`: breakdown voltage of the source junction, in volts.
+    pub bvs: f64 = 10.0,
+    /// `bvd`: drain breakdown voltage; omission inherits `bvs`.
+    pub bvd: f64 = f64::NEG_INFINITY,
+    /// `xjbvs`: source junction breakdown fitting coefficient.
+    pub xjbvs: f64 = 1.0,
+    /// `xjbvd`: drain breakdown coefficient; omission inherits `xjbvs`.
+    pub xjbvd: f64 = f64::NEG_INFINITY,
     /// `ijthdfwd`: forward limiting current of the drain junction, in A.
     pub ijthdfwd: f64 = 0.1,
     /// `ijthsfwd`: forward limiting current of the source junction, in A.

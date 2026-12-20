@@ -2956,7 +2956,7 @@ fn gate_induced_leakage_outside_the_observable_tolerance_is_refused() {
     let reference = directory.join("gate_induced_leakage.expected");
     let rtol = tolerance(&reference);
     let rows = expected(&reference);
-    assert_eq!(circuit.devices.len(), 30);
+    assert_eq!(circuit.devices.len(), 38);
     assert_eq!(rows.len(), 3 * circuit.devices.len());
     for (pair, values) in circuit
         .devices
@@ -3000,6 +3000,66 @@ fn gate_induced_leakage_outside_the_observable_tolerance_is_refused() {
                     _ => unreachable!(),
                 };
                 check(deck, oracle, parameter, got, *control_want, floor, rtol);
+            }
+        }
+    }
+}
+
+/// A forward-biased junction can carry a breakdown-parameter contribution
+/// even at a small positive junction voltage. Check both physical terminals
+/// through resolved cards, with the lower breakdown-factor controls.
+#[test]
+fn forward_junction_breakdown_behind_terminal_resistance_is_guarded() {
+    let deck = "junction_forward_breakdown.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let library = Library::load(directory.join("junction_forward_breakdown.lib")).unwrap();
+    let reference = directory.join("junction_forward_breakdown.expected");
+    let rtol = tolerance(&reference);
+    let rows = expected(&reference);
+    assert_eq!(circuit.devices.len(), 8);
+    assert_eq!(rows.len(), 2 * circuit.devices.len());
+    for (pair, values) in circuit
+        .devices
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(rows.as_chunks::<4>().0)
+    {
+        let [(active, parameter, want), (_, junction_parameter, current), (control, _, control_want), (_, _, control_current)] =
+            values;
+        assert_eq!(parameter, "id");
+        assert!(matches!(junction_parameter.as_str(), "ibs" | "ibd"));
+        assert!(current > control_current);
+        assert!((want - control_want).abs() > rtol * want.abs());
+        for (device, oracle, refused) in [(&pair[0], active, true), (&pair[1], control, false)] {
+            let fets = resolve(&circuit, Some(&library), deck, device);
+            assert_eq!(&fets[0].oracle, oracle);
+            let (params, polarity, inst) = single(fets);
+            let [d, g, s, b] = &device.nodes;
+            assert_eq!(s, "0");
+            let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+            let dc = Dc::new(params, polarity, inst.temp);
+            let result = dc.evaluate(&inst, vds, vgs, vbs);
+            if refused {
+                for result in [
+                    result.map(|_| ()),
+                    dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+                    dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
+                ] {
+                    assert_eq!(result, Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")), "{oracle}");
+                }
+            } else {
+                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                check(
+                    deck,
+                    oracle,
+                    parameter,
+                    point.id.abs(),
+                    *control_want,
+                    1e-12,
+                    rtol,
+                );
             }
         }
     }

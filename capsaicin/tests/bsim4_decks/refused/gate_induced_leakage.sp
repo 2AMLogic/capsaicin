@@ -5,6 +5,7 @@
 * x11-x22: each drain geometry term, on both physical terminals (source inherits it).
 * x23/x25/x27: each explicitly supplied source geometry term.
 * m29/m30: a small drain leakage raises the intrinsic body through the substrate network.
+* m31-m38: poly-gate depletion enables leakage, with zero-prefactor and undoped-gate controls.
 * reltol: 1e-3
 .include "gate_induced_leakage.lib"
 .model c1 nmos version=4.5 rsh=1e7 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 agidl=1e-11 bgidl=1e6 cgidl=0.1 egidl=0
@@ -139,6 +140,46 @@ m30 d30 g30 0 b30 c30 w=10u l=1u nrd=1 nrs=0 as=10p ad=10p
 vd30 d30 0 0.1
 vg30 g30 0 0
 vb30 b30 0 -0.4
+.model c31 nmos version=4.62 rsh=1000 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 ngate=5e+18 vfb=-1.2 agidl=1e-7 bgidl=1e6 cgidl=0.1 egidl=0.1 agisl=0
+m31 d31 g31 0 b31 c31 w=10u l=1u nrd=1 nrs=0 as=10p ad=10p
+vd31 d31 0 0.1
+vg31 g31 0 0
+vb31 b31 0 -0.4
+.model c32 nmos version=4.62 rsh=1000 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 ngate=5e+18 vfb=-1.2 agidl=0 bgidl=1e6 cgidl=0.1 egidl=0.1 agisl=0
+m32 d32 g32 0 b32 c32 w=10u l=1u nrd=1 nrs=0 as=10p ad=10p
+vd32 d32 0 0.1
+vg32 g32 0 0
+vb32 b32 0 -0.4
+.model c33 nmos version=4.62 rsh=1000 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 ngate=5e+18 vfb=-1.2 agidl=0 agisl=1e-7 bgisl=1e6 cgisl=0.1 egisl=0.1
+m33 d33 g33 0 b33 c33 w=10u l=1u nrd=0 nrs=1 as=10p ad=10p
+vd33 d33 0 -0.1
+vg33 g33 0 -0.1
+vb33 b33 0 -0.5
+.model c34 nmos version=4.62 rsh=1000 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 ngate=5e+18 vfb=-1.2 agidl=0 agisl=0 bgisl=1e6 cgisl=0.1 egisl=0.1
+m34 d34 g34 0 b34 c34 w=10u l=1u nrd=0 nrs=1 as=10p ad=10p
+vd34 d34 0 -0.1
+vg34 g34 0 -0.1
+vb34 b34 0 -0.5
+.model c35 nmos version=4.62 rsh=1000 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 ngate=5e+18 vfb=-1.2 agidl=1e-7 bgidl=1e6 cgidl=0.1 egidl=0.1 agisl=0
+m35 d35 g35 0 b35 c35 w=10u l=1u nrd=1 nrs=0 as=10p ad=10p
+vd35 d35 0 0.1
+vg35 g35 0 0
+vb35 b35 0 -0.4
+.model c36 nmos version=4.62 rsh=1000 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 ngate=0 vfb=-1.2 agidl=1e-7 bgidl=1e6 cgidl=0.1 egidl=0.1 agisl=0
+m36 d36 g36 0 b36 c36 w=10u l=1u nrd=1 nrs=0 as=10p ad=10p
+vd36 d36 0 0.1
+vg36 g36 0 0
+vb36 b36 0 -0.4
+.model c37 nmos version=4.62 rsh=1000 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 ngate=5e+18 vfb=-1.2 agidl=0 agisl=1e-7 bgisl=1e6 cgisl=0.1 egisl=0.1
+m37 d37 g37 0 b37 c37 w=10u l=1u nrd=0 nrs=1 as=10p ad=10p
+vd37 d37 0 -0.1
+vg37 g37 0 -0.1
+vb37 b37 0 -0.5
+.model c38 nmos version=4.62 rsh=1000 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 ngate=0 vfb=-1.2 agidl=0 agisl=1e-7 bgisl=1e6 cgisl=0.1 egisl=0.1
+m38 d38 g38 0 b38 c38 w=10u l=1u nrd=0 nrs=1 as=10p ad=10p
+vd38 d38 0 -0.1
+vg38 g38 0 -0.1
+vb38 b38 0 -0.5
 .temp 27
 .control
 set numdgt=15
@@ -173,6 +214,14 @@ print @m.x27.m1[gds] @m.x27.m1[igidl] @m.x27.m1[igisl]
 print @m.x28.m1[gds] @m.x28.m1[igidl] @m.x28.m1[igisl]
 print @m29[gds] @m29[igidl] @m29[igisl]
 print @m30[gds] @m30[igidl] @m30[igisl]
+print @m31[gds] @m31[igidl] @m31[igisl]
+print @m32[gds] @m32[igidl] @m32[igisl]
+print @m33[gds] @m33[igidl] @m33[igisl]
+print @m34[gds] @m34[igidl] @m34[igisl]
+print @m35[gds] @m35[igidl] @m35[igisl]
+print @m36[gds] @m36[igidl] @m36[igisl]
+print @m37[gds] @m37[igidl] @m37[igisl]
+print @m38[gds] @m38[igidl] @m38[igisl]
 quit
 .endc
 .end

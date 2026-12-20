@@ -1290,7 +1290,33 @@ impl Dc {
         if forward < 0.0 {
             return saturation * exponent.exp_m1() + shunt;
         }
-        saturation * exponent.exp() + shunt
+        // The breakdown prefactor contributes at positive bias too on
+        // diomod 0 and 2 (manual, chapter 10.1). Bound it by its full
+        // magnitude, omitting the subtractive exponential. On diomod 0
+        // ngspice-47 floors exp(-BV/NVt) at exp(-34); a 1e15 fitting
+        // coefficient makes this visible even at BV = 10 V.
+        let breakdown = if p.diomod == 1 {
+            0.0
+        } else {
+            let (voltage, factor) = match side {
+                Junction::Source => (p.bvs, p.xjbvs),
+                Junction::Drain => (
+                    given(p.bvd).unwrap_or(p.bvs),
+                    given(p.xjbvd).unwrap_or(p.xjbvs),
+                ),
+            };
+            if !matches!(p.diomod, 0 | 2)
+                || !voltage.is_finite()
+                || voltage <= 0.0
+                || !factor.is_finite()
+                || factor < 0.0
+                || (p.diomod == 2 && factor == 0.0)
+            {
+                return f64::INFINITY;
+            }
+            factor * (-voltage / (emission * vt)).max(-34.0).exp()
+        };
+        saturation * (exponent.exp() + breakdown) + shunt
     }
 
     /// Refuse junction currents whose bounded displacement leaves the range
@@ -1462,9 +1488,14 @@ impl Dc {
         }
         let (_, _, body) = intrinsic(nodes.source, nodes.drain, 0.0)?;
         let bulk = vbulk.min(body + nodes.source);
-        let width = self.size(inst)?.weffcj * inst.nf.max(1.0);
-        let leak = |[a, b, c, e]: [f64; 4], node: f64| {
-            let field = (node - vgs - e) / (3.0 * p.toxe);
+        let sized = self.size(inst)?;
+        let width = sized.weffcj * inst.nf.max(1.0);
+        // The drain field uses Vgs after poly depletion, and the source
+        // field uses Vgd after depletion. Use the smaller of the applied
+        // and solved opposite-terminal potentials to bound each drop.
+        let leak = |[a, b, c, e]: [f64; 4], node: f64, opposite: f64| {
+            let depletion = self.poly_gate_drop(&sized, vgs - opposite);
+            let field = (node - vgs + depletion - e) / (3.0 * p.toxe);
             let reverse = node - bulk;
             if a <= 0.0 || b <= 0.0 || c < 0.0 || field <= 0.0 || reverse <= 0.0 {
                 return 0.0;
@@ -1474,8 +1505,16 @@ impl Dc {
             // probe gives the same nonzero leakage at 2.3e9 and 1e12).
             width * a * field * (-b / field).max(-100.0).exp() * cube / (c + cube)
         };
-        let source = leak([p.agisl, p.bgisl, p.cgisl, p.egisl], nodes.source.max(0.0));
-        let drain = leak([p.agidl, p.bgidl, p.cgidl, p.egidl], nodes.drain.max(vds));
+        let source = leak(
+            [p.agisl, p.bgisl, p.cgisl, p.egisl],
+            nodes.source.max(0.0),
+            nodes.drain.min(vds),
+        );
+        let drain = leak(
+            [p.agidl, p.bgidl, p.cgidl, p.egidl],
+            nodes.drain.max(vds),
+            nodes.source.min(0.0),
+        );
         let source_reason = if p.release == Release::Bsim45 {
             Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance")
         } else {
@@ -1924,22 +1963,17 @@ impl Dc {
         })
     }
 
-    /// The gate overdrive of (3.1.6a), `Vgs - Vth`, less the poly-gate
-    /// depletion of 1.2 when the card dopes the gate above `1e18 cm⁻³`.
+    /// The poly-gate depletion of 1.2 when the card dopes the gate above
+    /// `1e18 cm⁻³`, at the gate bias relative to one intrinsic terminal.
     ///
     /// (1.2.4) to (1.2.6) give `Vpoly = a (Vgvo - Vpoly)²` with `Vgvo =
     /// Vgs - Vfb - Φs` and `a = εox² / (2 q NGATE εsi Toxe²)`, for a
     /// positive `Vgvo`. The bandgap limit measured in `docs/bsim4.md`
     /// applies to this depletion before it is subtracted from the overdrive.
-    fn gate_overdrive<const TRACK: bool>(
-        &self,
-        s: &Sized,
-        vgs: f64,
-        vth: Tangent<TRACK>,
-    ) -> Tangent<TRACK> {
+    fn poly_gate_drop(&self, s: &Sized, vgs: f64) -> f64 {
         let vgvo = vgs - s.vfb - s.phis;
         if self.params.ngate <= 1.0e18 || vgvo <= 0.0 {
-            return vgs - vth;
+            return 0.0;
         }
 
         let ngate = self.params.ngate * 1.0e6;
@@ -1952,8 +1986,17 @@ impl Dc {
         let bandgap = 1.12;
         let width = 0.05;
         let root = ((depletion - bandgap + width).powi(2) + 4.0 * width * bandgap).sqrt();
-        let drop = 2.0 * bandgap * depletion / (depletion + bandgap + width + root);
-        vgs - vth - drop
+        2.0 * bandgap * depletion / (depletion + bandgap + width + root)
+    }
+
+    /// The gate overdrive of (3.1.6a), Vgs - Vth, less poly-gate depletion.
+    fn gate_overdrive<const TRACK: bool>(
+        &self,
+        s: &Sized,
+        vgs: f64,
+        vth: Tangent<TRACK>,
+    ) -> Tangent<TRACK> {
+        vgs - vth - self.poly_gate_drop(s, vgs)
     }
 
     /// The operating point at the applied terminal voltages `vds`, `vgs`

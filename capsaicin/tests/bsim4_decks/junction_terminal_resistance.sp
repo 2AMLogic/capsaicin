@@ -11,9 +11,9 @@
 * drain junction forward biased by its drain against a body 0.2 V above the source. m6 and m7 put the same geometry behind the external resistances of
 * an rdsmod = 1 card, and m8 behind the fixed contacts alone. m9 and m10 are the 4.6 card, where the
 * written zeros leave no diode. m11 and m12 are a p-channel card. m13 has four fingers and m14 m = 3.
-* m15 and m16 write the gate-induced source leakage the oracle does not read, forward and in reverse;
-* m17 and m18 the same on a 4.62 card beside its gate-induced drain leakage, the parameters of the
-* pinned pfet_20v0. m19 has the perimeters written beside the areas, m20 a low drain bias, m21 a
+* m15 and m16 write source leakage coefficients that 4.5 ignores, forward and in reverse;
+* m17 and m18 write the source and drain leakage coefficients of the 4.62 pinned pfet_20v0,
+* whose leakage is within the guard at those biases. m19 has the perimeters written beside the areas, m20 a low drain bias, m21 a
 * subthreshold gate, m22 impact ionisation at a reverse body bias, and m23 the substrate-resistance
 * network in series with the diffusion resistance. The deck is held at 27 C, and its _temperature and
 * _cold copies at 125 C and -40 C.
