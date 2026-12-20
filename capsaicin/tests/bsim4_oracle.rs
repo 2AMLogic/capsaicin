@@ -1792,6 +1792,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "geometry_scaling.sp",
         "geometry_scaling_temperature.sp",
         "geometry_units.sp",
+        "geometry_ud1_46.sp",
         "source_velocity.sp",
         "pinned_gf180mcu_nfet_03v3.sp",
         "pinned_gf180mcu_nfet_03v3_ss.sp",
@@ -2869,6 +2870,33 @@ fn stress_shifts_with_unheld_body_limit_are_refused() {
     }
 }
 
+/// At 125 °C the geometry terms on m1 of the 4.6 deck activate ud through
+/// ud1. The threshold still agrees with ngspice-47 at that temperature.
+#[test]
+fn a_4_6_geometry_scaled_ud1_limits_only_current_away_from_tnom() {
+    let name = "geometry_ud1_46.sp";
+    let circuit = parse(&decks_dir().join(name));
+    let device = circuit.devices.iter().find(|d| d.name == "m1").unwrap();
+    let (params, polarity, mut inst) = single(resolve(&circuit, None, name, device));
+    inst.temp = 125.0;
+    let dc = Dc::new(params, polarity, inst.temp);
+    let [d, g, s, b] = &device.nodes;
+    assert_eq!(s, "0");
+    let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+    check(
+        name,
+        "m1",
+        "vth",
+        dc.vth(&inst, vds, vgs, vbs).unwrap(),
+        0.3784309070490348,
+        0.0,
+        2e-4,
+    );
+    let reason = Unsupported("the ud mobility term on a 4.6 card");
+    assert_eq!(dc.evaluate(&inst, vds, vgs, vbs), Err(reason.clone()));
+    assert_eq!(dc.drain_current(&inst, vds, vgs, vbs), Err(reason));
+}
+
 /// The decks of `bsim4_decks/aborted/`, sorted. Each has one device at one
 /// bias and one degenerate card or instance value.
 fn aborted_decks() -> Vec<PathBuf> {
@@ -2910,6 +2938,9 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "diffusion_multiplier_zero.sp",
         "diffusion_multiplier_negative.sp",
         "drout_scaled.sp",
+        "dvt1w_scaled.sp",
+        "nsub_scaled.sp",
+        "nsub_scaled_zero.sp",
         "body_resistance_negative.sp",
     ] {
         assert!(

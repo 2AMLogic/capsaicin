@@ -365,7 +365,7 @@ the increment implements; each line is held to the oracle by
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
 | Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 only | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
-| The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes for a card with `ud = 0`, `epsrox = 3.9` and the stress effect off; a nonzero `ud`, another `epsrox` and the stress effect are refused, as the three differ between the oracle's two code paths (below) | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below) |
+| The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes when the temperature-adjusted `ud` is zero, `epsrox = 3.9` and the stress effect is off (below) | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below) |
 | The temperature coefficient of the series resistance `prt` (12.4.1 to 12.4.6) at `tempmod` 0: `rdsw` and `rdswmin` of an `rdsmod = 0` card and `rsw`, `rdw`, `rswmin` and `rdwmin` of an `rdsmod = 1` card each gain `prt (T/Tnom - 1)` in its own unit; inert at `tnom` | 12.4 | yes, as the oracle applies it: an external resistance the shift makes negative is set to zero; an internal one is refused, as the oracle's clamp covers one geometry of the model only (below) | `resistance_prt.sp` and its `_temperature` and `_cold` copies hold 36 instances each at `2e-4` (largest error `1.5e-7`): the internal resistance at two drain biases, in moderate inversion, near threshold, at a reverse and a forward body bias, with the gate and the body dependence, with two width exponents, at three widths, on four fingers, with `m = 3`, at three lengths, in reverse operation, with a negative coefficient, on cards whose `tnom` is −40 °C and 125 °C, with a dominant minimum, on an unchecked card, on p-channel cards, with impact ionisation and on the 4.6 line; the external resistances by default, on a short and narrow device, gate and body dependent, in reverse, with `m = 3`, on a p-channel card, on fingers and at a low drain bias, and a card whose four resistances turn negative at −40 °C. `pinned_gf180mcu_pfet_06v0_cold.sp` and `pinned_gf180mcu_pfet_06v0_hot.sp` hold the pinned card, which writes `prt = 454`, at −40 °C and 125 °C (below) |
 | Deferred current features: non-positive `pclm`, negative `rdsw`, `rdswmin` or `fprout`, non-positive `a2`, velocity overshoot (`lambda`), `mobmod` other than 0 or 1, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, and a 4.6 release on an `rdsmod = 1` card | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. |
 | Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `drout`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep` and `nsd` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
@@ -1082,10 +1082,13 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   from 0.01 to 0.88.
 - **The terms the core refused until 2026-12-20 (ngspice-47).** `ud`,
   `ud1` and `prt` in the current and `dvt0w`, `dvt1w` and `dvt2w` in the
-  threshold follow the same form, each next to a control card that writes
-  the sum, to all fifteen printed digits. From `ud = 3e15` on the `mob`
-  card of `source_velocity.sp`, `lud = 3e16` at `L = 1 µm`, `wud = 3e17`
-  at `W = 10 µm` and `pud = 3e17` at `10 µm × 1 µm` each reproduce
+  threshold follow the same form. Each agrees with its explicit control
+  within the deck's relative tolerance of `2e-4`. For example, rounding
+  `dvt0w` to `6.33333333333` on the control changes the 27 °C threshold
+  from `0.1334335863699027` to `0.1334335863700077 V` (m42 and m43).
+  From `ud = 3e15` on the `mob` card of `source_velocity.sp`, `lud = 3e16`
+  at `L = 1 µm`, `wud = 3e17` at `W = 10 µm` and `pud = 3e17` at
+  `10 µm × 1 µm` each reproduce
   `ud = 3.3e16` at 27, 125 and −40 °C, and `lud = 1e16`, `wud = 1e17` and
   `pud = 2e17` together `ud = 4.3e16` at `10 µm × 1 µm` and `1.23e17` at
   `5 µm × 0.5 µm`. From `ud = 3e16` and `ud1 = 1e15`, `lud1 = 1e16`,
@@ -1103,11 +1106,16 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   reproduces
   `dvt0w = 21`, `ldvt1w = 1e7` the `dvt1w = 1.053e8`, `ldvt2w = 0.05` the
   `dvt2w = 0.468`, `wdvt0w = 0.8` the `dvt0w = 6.3333` and `pdvt0w = 0.6`
-  the `dvt0w = 41`, at zero and at reverse body bias. A term of `nsub` or
-  of `xt` moves nothing on a card that gives `k1`, `k2` and `vth0`
-  (`3e-16` on the threshold and the current): the two enter only the `k1`
-  and `k2` the core refuses to derive. A term of `vbm` stays refused: it
-  moves the oracle's body limit, which the core does not hold
+  the `dvt0w = 41`, at zero and at reverse body bias. The oracle aborts
+  for negative effective `dvt1w` or nonpositive effective `nsub` at both
+  settings of `paramchk` (`aborted/dvt1w_scaled.sp`, `aborted/nsub_scaled.sp`
+  and `aborted/nsub_scaled_zero.sp`). The threshold and current entry
+  points apply these limits after geometry scaling. With positive effective
+  `nsub`, the `nsub` and `xt` probes agree with their controls within
+  `3e-16` on threshold and current. The cards give `k1`, `k2` and `vth0`
+  explicitly, so the oracle skips the derivation that uses `nsub` and `xt`.
+  A term of `vbm` stays refused because it moves the oracle's body
+  limit, which the core does not hold
   (`refused/stress_k2_vbm.sp`). No card of either PDK writes a nonzero
   term of the nine. `geometry_scaling_residual.sp` and its
   `_temperature` and `_cold` copies hold 63 instances each at 27, 125 and
@@ -1591,7 +1599,15 @@ tolerance, and by three features the core refuses on a 4.6 card:
   `source_velocity.sp` (`m8`, the `mob` card, `ud = 3e15` at
   `Vbs = -1 V`), with `id` equal to `6e-8`. The small-signal convention
   of the term was measured on 4.5.0 and does not carry to 4.6.5. No
-  pinned 4.6 card writes `ud`.
+  pinned 4.6 card writes `ud`. The guard uses the same temperature-adjusted
+  coefficient as the current, `ud + ud1 (T/Tnom − 1)`, with both coefficients
+  scaled for the device geometry. In `geometry_ud1_46.sp`, m1 has `ud = 0`
+  and effective `ud1 = 4e16`. At 27 °C all eight observables agree within
+  `2e-4`. At 125 °C the oracle gives `gmbs = 2.081959253e-5 S`, while the
+  4.5 calculation gives `2.001888612e-5 S` (3.85 % relative error).
+  The core refuses the current at 125 °C and still evaluates the threshold.
+  On m2 the temperature correction cancels the nominal `ud`, so the current
+  remains supported.
 - the stress effect: `gm`, `gds` and `gmbs` by `2.5e-4` to `5.0e-4` on
   `stress_effect.sp` and `stress_effect_temperature.sp`, on the `lod`
   card at and below threshold (`m17`, `m21`), with `vth`, `vgsteff`,

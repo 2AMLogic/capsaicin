@@ -224,6 +224,12 @@ impl SubstrateNetwork {
 }
 
 impl Params {
+    /// The mobility coefficient after geometry scaling and the temperature
+    /// adjustment of (12.2.5), at `tempmod = 0`.
+    fn ud_at_temperature(&self, temperature_ratio: f64) -> f64 {
+        self.ud + self.ud1 * (temperature_ratio - 1.0)
+    }
+
     /// `toxm`, the oxide thickness `k1` and `k2` were extracted at; a card
     /// that omits it uses `toxe`.
     pub fn toxm(&self) -> f64 {
@@ -305,6 +311,12 @@ impl Dc {
         }
         if p.dvt0 < 0.0 {
             return Err(Unsupported("a negative dvt0"));
+        }
+        if p.dvt1w < 0.0 {
+            return Err(Unsupported("a negative dvt1w"));
+        }
+        if p.nsub <= 0.0 {
+            return Err(Unsupported("non-positive substrate doping nsub"));
         }
         if !p.toxe_given && (p.toxp_given || p.dtox != 0.0) {
             return Err(Unsupported("a card that gives toxp or dtox but omits toxe"));
@@ -458,7 +470,7 @@ impl Dc {
             // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
             // with a `ud` term, the CLM and SCBE length away from
             // `epsrox = 3.9`, and the conductances under stress.
-            if p.ud != 0.0 {
+            if p.ud_at_temperature(ratio) != 0.0 {
                 return Err(Unsupported("the ud mobility term on a 4.6 card"));
             }
             if p.epsrox != 3.9 {
@@ -1666,7 +1678,7 @@ impl Dc {
     /// positive `a2` and positive `pclm`. A nonzero `prt` adds `prt (T/Tnom -
     /// 1)` to each series resistance the card gives; it changes nothing at
     /// the nominal temperature. A card of the
-    /// 4.6 line is held to the oracle's 4.6.5 code with `ud = 0`,
+    /// 4.6 line is held to the oracle's 4.6.5 code with zero temperature-adjusted `ud`,
     /// `epsrox = 3.9` and the stress effect off.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
@@ -1952,7 +1964,7 @@ impl Dc {
             p.ua + p.ua1 * (ratio - 1.0),
             p.ub + p.ub1 * (ratio - 1.0),
             p.uc + p.uc1 * (ratio - 1.0),
-            p.ud + p.ud1 * (ratio - 1.0),
+            p.ud_at_temperature(ratio),
         );
         let vsat = (p.vsat - p.at_ * (ratio - 1.0)) * self.stress_velocity(inst)?;
 
@@ -2734,6 +2746,9 @@ mod tests {
             (&[("lvbm", 1.0)][..], "vbm"),
             (&[("dsub", 0.5), ("ldsub", -0.5)], "dsub"),
             (&[("dvt0", 0.0), ("ldvt0", 1.0), ("dvt1", 0.0)], "dvt1"),
+            (&[("dvt1w", 5.3e6), ("ldvt1w", -6.0e6)], "dvt1w"),
+            (&[("nsub", 6.0e16), ("lnsub", -6.0e16)], "nsub"),
+            (&[("nsub", 6.0e16), ("lnsub", -1.0e17)], "nsub"),
             (&[("lk2", -0.1), ("vbm", -8.0)], "vbm"),
         ] {
             let dc = card(terms);
