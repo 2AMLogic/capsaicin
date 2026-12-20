@@ -172,7 +172,11 @@
 //! the other parasitic diodes are not, and some are forward biased at
 //! committed biases (a forward body bias of 0.3 V, reverse operation at
 //! −0.1 V). The decks hold the nine MOSFET observables there; reverse
-//! operation stops at −0.1 V.
+//! operation stops at −0.1 V. The `pinned_sky130_pfet_20v0` decks hold the
+//! p-channel 20 V device the same way, its diode `dnw2`; its MOSFET has
+//! the source area and perimeter of the card beside two squares of
+//! diffusion resistance, a junction current the core bounds but does not
+//! model (`junction_currents_that_move_a_terminal_are_refused`).
 //!
 //! The `pinned_sky130_rf_nfet_01v8_lvt` decks hold the `b` cores of that
 //! device, which the entry point of the library carries, the counterpart
@@ -780,11 +784,8 @@ fn resolved(
     for (name, value) in &fet.params {
         if !params.set(name, *value) && *value != 0.0 {
             if let Some(base) = name.strip_prefix(['l', 'w', 'p']) {
-                // The geometry terms of the gate-induced drain leakage
-                // (chapter 6) do not reach the channel current.
-                let leakage = ["agidl", "bgidl", "cgidl", "egidl"];
                 assert!(
-                    leakage.contains(&base) || !Params::names().any(|param| param == base),
+                    !Params::names().any(|param| param == base),
                     "{deck_name}: unhandled geometry coefficient {name}"
                 );
             }
@@ -877,9 +878,9 @@ fn check(
 /// the external source in reverse. The gate carries no direct current, so
 /// its resistor drops nothing. The channel current is the unknown, and it
 /// lies between zero, where the MOSFET sits at the port biases, and the
-/// current that leaves it no drain bias: Newton's method starts from its
-/// value at the port biases, takes its slope from the conductances the core
-/// reports and stays inside that bracket, bisecting it where a step would
+/// current that leaves it no drain bias. Newton's method uses the current
+/// at the port biases as a seed when available and the conductances the
+/// core reports for its slope. It bisects the bracket when a step would
 /// leave it. A wide device behind a drift resistor starves, and from the
 /// port biases alone a step would drop more than the whole drain bias.
 fn behind(
@@ -948,15 +949,15 @@ fn behind(
         None => (f64::NEG_INFINITY, f64::INFINITY),
     };
     // The seed is the current at the port biases, with neither body
-    // junction forward biased, since that port bias can be unsupported
-    // even when the loaded device is in range; outside the bracket it
-    // would drop more than the whole drain bias, so the middle starts.
+    // junction forward biased. A leakage guard can still refuse this
+    // trial even when the loaded device is in range. In that case start
+    // from the evaluated end of the bracket, or halfway to zero drain
+    // bias when there is no such endpoint.
     let seed_body = type_sign * (type_sign * vbs).min(0.0).min(type_sign * vds);
-    let seed = dc.evaluate(inst, vds, vgs, seed_body).unwrap().id;
-    let mut x = if low < seed && seed < high {
-        seed
-    } else {
-        0.5 * (low + high)
+    let mut x = match dc.evaluate(inst, vds, vgs, seed_body) {
+        Ok(point) if low < point.id && point.id < high => point.id,
+        Ok(_) => 0.5 * (low + high),
+        Err(_) => end.unwrap_or(0.5 * limit),
     };
     let mut residual = f64::INFINITY;
     for _ in 0..200 {
@@ -990,6 +991,36 @@ fn behind(
         "the current behind the resistors of the wrapper did not converge: {residual:e}"
     );
     biases(x, point.isub)
+}
+
+#[test]
+fn a_refused_port_seed_can_have_a_supported_loaded_point() {
+    let deck = "junction_terminal_resistance.sp";
+    let circuit = parse(&decks_dir().join(deck));
+    let (mut params, polarity, inst) = single(resolve(&circuit, None, deck, &circuit.devices[0]));
+    params.set("agidl", 1e-5);
+    params.set("bgidl", 1e8);
+    let dc = Dc::new(params, polarity, inst.temp);
+    let ports = (2.5, 1.5, 0.0);
+    assert_eq!(
+        dc.evaluate(&inst, ports.0, ports.1, ports.2),
+        Err(Unsupported(
+            "gate-induced drain leakage (agidl) behind a terminal resistance"
+        ))
+    );
+
+    let rd = 1e5;
+    let (d, g, b) = behind(&dc, &inst, 1.0, (rd, 0.0), ports);
+    let point = dc.evaluate(&inst, d, g, b).unwrap();
+    assert_eq!((g, b), (ports.1, ports.2));
+    assert!((ports.0 - d - rd * (point.id + point.isub)).abs() < 1e-9);
+    // With this 100 kohm resistor in series with m1's drain, ngspice-47
+    // gives the following drain voltage and zero GIDL at the loaded point.
+    let oracle_drain = 6.906880354774838e-3;
+    assert!(
+        (d - oracle_drain).abs() <= 2e-4 * oracle_drain,
+        "drain = {d}"
+    );
 }
 
 /// The biases behind the resistors of a wrapper when one of them reads the
@@ -2558,6 +2589,20 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_20v0_zvt_leak.sp",
         "pinned_sky130_nfet_20v0_zvt_tt_cold.sp",
         "pinned_sky130_nfet_20v0_zvt_tt_hot.sp",
+        "pinned_sky130_pfet_20v0.sp",
+        "pinned_sky130_pfet_20v0_fs.sp",
+        "pinned_sky130_pfet_20v0_sf.sp",
+        "pinned_sky130_pfet_20v0_leak.sp",
+        "pinned_sky130_pfet_20v0_tt_cold.sp",
+        "pinned_sky130_pfet_20v0_tt_hot.sp",
+        "junction_terminal_resistance.sp",
+        "junction_terminal_resistance_temperature.sp",
+        "junction_terminal_resistance_cold.sp",
+        "junction_terminal_resistance_guard_controls.sp",
+        "junction_coupled_terminals.sp",
+        "junction_independent_loads.sp",
+        "junction_symmetric_shunts.sp",
+        "junction_symmetric_networks.sp",
     ] {
         assert!(decks
             .iter()
@@ -2809,7 +2854,7 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
         let dc = Dc::new(params, polarity, inst.temp);
         let reason = Unsupported(
-            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+            "a body junction behind the substrate-resistance network, whose current is not modelled",
         );
         assert_eq!(
             dc.evaluate(&inst, vds, vgs, vbs),
@@ -2822,6 +2867,319 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
             "{deck}"
         );
         assert_eq!(dc.vth(&inst, vds, vgs, vbs), Err(reason), "{deck}");
+    }
+}
+
+/// A junction current whose drop across the resistance of its terminal
+/// moves an observable outside the tolerance is not modelled: on these
+/// ngspice-47 probes the core refuses the device at its three entry points.
+#[test]
+fn junction_currents_that_move_a_terminal_are_refused() {
+    for (deck, temperature, probes) in [
+        ("junction_terminal_resistance.sp", 125.0, 3),
+        ("junction_terminal_resistance_review.sp", 27.0, 12),
+        ("junction_coupled_terminals.sp", 27.0, 6),
+        ("junction_independent_loads.sp", 27.0, 4),
+    ] {
+        let circuit = parse(&decks_dir().join("refused").join(deck));
+        assert_eq!(circuit.devices.len(), probes, "{deck}");
+        for (index, device) in circuit.devices.iter().enumerate() {
+            assert_eq!(device.name, format!("m{}", index + 1), "{deck}");
+            let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+            assert_eq!(inst.temp, temperature);
+            let [d, g, s, b] = &device.nodes;
+            assert_eq!(s, "0");
+            let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+            let dc = Dc::new(params, polarity, inst.temp);
+            let reason = Unsupported(
+                "a body junction current across the resistance of its terminal, which is not modelled",
+            );
+            assert_eq!(
+                dc.evaluate(&inst, vds, vgs, vbs),
+                Err(reason.clone()),
+                "{deck}: {}",
+                device.name
+            );
+            assert_eq!(
+                dc.drain_current(&inst, vds, vgs, vbs),
+                Err(reason.clone()),
+                "{deck}: {}",
+                device.name
+            );
+            assert_eq!(
+                dc.vth(&inst, vds, vgs, vbs),
+                Err(reason),
+                "{deck}: {}",
+                device.name
+            );
+        }
+    }
+}
+
+/// Short written perimeters in BSIM4.5 can reduce the ordinary diode
+/// current enough to move the channel out of tolerance. Compare against
+/// matched-current controls with equal perimeters or the 4.62 release.
+#[test]
+fn unequal_sidewall_junction_currents_are_guarded() {
+    let deck = "junction_sidewall_matching.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let reference = directory.join("junction_sidewall_matching.expected");
+    let rtol = tolerance(&reference);
+    let rows = expected(&reference);
+    assert_eq!(circuit.devices.len(), 10);
+    assert_eq!(rows.len(), 3 * circuit.devices.len());
+    let reason = Unsupported(
+        "a body junction current across the resistance of its terminal, which is not modelled",
+    );
+    let observations = rows.as_chunks::<3>().0.as_chunks::<2>().0;
+    for (pair, [active, control]) in circuit.devices.as_chunks::<2>().0.iter().zip(observations) {
+        let [(.., active_id), (.., active_ibs), (.., active_ibd)] = active;
+        let [(.., control_id), (.., control_ibs), (.., control_ibd)] = control;
+        assert!((active_ibs - active_ibd).abs() > (control_ibs - control_ibd).abs());
+        assert!((active_id - control_id).abs() > rtol * active_id.abs().max(1e-12));
+
+        for (device, values, refused) in [(&pair[0], active, true), (&pair[1], control, false)] {
+            let [(oracle, parameter, want), (source, ibs, _), (drain, ibd, _)] = values;
+            assert_eq!(
+                (parameter.as_str(), ibs.as_str(), ibd.as_str()),
+                ("id", "ibs", "ibd")
+            );
+            assert_eq!((source, drain), (oracle, oracle));
+            let fets = resolve(&circuit, None, deck, device);
+            assert_eq!(&fets[0].oracle, oracle);
+            let (params, polarity, inst) = single(fets);
+            let [d, g, s, b] = &device.nodes;
+            assert_eq!(s, "0");
+            let vds = if d == "0" { 0.0 } else { circuit.nodes[d] };
+            let (vgs, vbs) = (circuit.nodes[g], circuit.nodes[b]);
+            let dc = Dc::new(params, polarity, inst.temp);
+            let result = dc.evaluate(&inst, vds, vgs, vbs);
+            if refused {
+                assert_eq!(result, Err(reason.clone()), "{oracle}");
+                assert_eq!(
+                    dc.drain_current(&inst, vds, vgs, vbs),
+                    Err(reason.clone()),
+                    "{oracle}"
+                );
+                assert_eq!(
+                    dc.vth(&inst, vds, vgs, vbs),
+                    Err(reason.clone()),
+                    "{oracle}"
+                );
+            } else {
+                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                check(deck, oracle, parameter, point.id.abs(), *want, 1e-12, rtol);
+            }
+        }
+    }
+}
+
+/// The pinned oracle probes exceed the deck's tolerance when the junction
+/// currents are left out. Each DC entry point must refuse them explicitly.
+#[test]
+fn junction_currents_through_terminal_and_body_paths_are_refused() {
+    let deck = "junction_resistance_paths.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let library = Library::load(directory.join("junction_omitted_area.lib")).unwrap();
+    assert_eq!(circuit.devices.len(), 8);
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, Some(&library), deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        let message = match device.name.as_str() {
+            "m3" | "m4" | "m5" | "m6" =>
+                "a body junction behind the substrate-resistance network, whose current is not modelled",
+            _ => "a body junction current across the resistance of its terminal, which is not modelled",
+        };
+        let dc = Dc::new(params, polarity, inst.temp);
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(Unsupported(message)), "{deck}: {}", device.name);
+        }
+    }
+}
+
+/// The pinned oracle's active leakage probes differ from their controls by
+/// more than the committed tolerance. Refuse each at all DC entry points,
+/// while holding its adjacent zero-leakage control to the reference.
+#[test]
+fn gate_induced_leakage_outside_the_observable_tolerance_is_refused() {
+    let deck = "gate_induced_leakage.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let library = Library::load(directory.join("gate_induced_leakage.lib")).unwrap();
+    let reference = directory.join("gate_induced_leakage.expected");
+    let rtol = tolerance(&reference);
+    let rows = expected(&reference);
+    assert_eq!(circuit.devices.len(), 40);
+    assert_eq!(rows.len(), 3 * circuit.devices.len());
+    for (pair, values) in circuit
+        .devices
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(rows.as_chunks::<6>().0)
+    {
+        let [(active, parameter, want), (_, _, gidl), (_, _, gisl), (control, control_parameter, control_want), (_, _, control_gidl), (_, _, control_gisl)] =
+            values;
+        assert_eq!(parameter, control_parameter);
+        assert!(gidl.abs() + gisl.abs() > 0.0);
+        assert_eq!((*control_gidl, *control_gisl), (0.0, 0.0));
+        assert!((want - control_want).abs() > rtol * want.abs());
+        for (device, oracle, refused) in [(&pair[0], active, true), (&pair[1], control, false)] {
+            let fets = resolve(&circuit, Some(&library), deck, device);
+            assert_eq!(&fets[0].oracle, oracle);
+            let (params, polarity, inst) = single(fets);
+            let [d, g, s, b] = &device.nodes;
+            assert_eq!(s, "0");
+            let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+            let dc = Dc::new(params, polarity, inst.temp);
+            let result = dc.evaluate(&inst, vds, vgs, vbs);
+            if refused {
+                for result in [
+                    result.map(|_| ()),
+                    dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+                    dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
+                ] {
+                    assert!(
+                        matches!(result, Err(Unsupported(reason)) if reason.starts_with("gate-induced")),
+                        "{oracle}: {result:?}"
+                    );
+                }
+            } else {
+                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                let (got, floor) = match parameter.as_str() {
+                    "id" => (point.id.abs(), 1e-12),
+                    "gds" if vds < 0.0 => (point.gds + point.gm + point.gmb, 1e-14),
+                    "gds" => (point.gds, 1e-14),
+                    _ => unreachable!(),
+                };
+                check(deck, oracle, parameter, got, *control_want, floor, rtol);
+            }
+        }
+    }
+}
+
+/// A forward-biased junction can carry a breakdown-parameter contribution
+/// even at a small positive junction voltage. Check both physical terminals
+/// through resolved cards, with the lower breakdown-factor controls.
+#[test]
+fn forward_junction_breakdown_behind_terminal_resistance_is_guarded() {
+    let deck = "junction_forward_breakdown.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let library = Library::load(directory.join("junction_forward_breakdown.lib")).unwrap();
+    let reference = directory.join("junction_forward_breakdown.expected");
+    let rtol = tolerance(&reference);
+    let rows = expected(&reference);
+    assert_eq!(circuit.devices.len(), 8);
+    assert_eq!(rows.len(), 2 * circuit.devices.len());
+    for (pair, values) in circuit
+        .devices
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(rows.as_chunks::<4>().0)
+    {
+        let [(active, parameter, want), (_, junction_parameter, current), (control, _, control_want), (_, _, control_current)] =
+            values;
+        assert_eq!(parameter, "id");
+        assert!(matches!(junction_parameter.as_str(), "ibs" | "ibd"));
+        assert!(current > control_current);
+        assert!((want - control_want).abs() > rtol * want.abs());
+        for (device, oracle, refused) in [(&pair[0], active, true), (&pair[1], control, false)] {
+            let fets = resolve(&circuit, Some(&library), deck, device);
+            assert_eq!(&fets[0].oracle, oracle);
+            let (params, polarity, inst) = single(fets);
+            let [d, g, s, b] = &device.nodes;
+            assert_eq!(s, "0");
+            let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+            let dc = Dc::new(params, polarity, inst.temp);
+            let result = dc.evaluate(&inst, vds, vgs, vbs);
+            if refused {
+                for result in [
+                    result.map(|_| ()),
+                    dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+                    dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
+                ] {
+                    assert_eq!(result, Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")), "{oracle}");
+                }
+            } else {
+                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                check(
+                    deck,
+                    oracle,
+                    parameter,
+                    point.id.abs(),
+                    *control_want,
+                    1e-12,
+                    rtol,
+                );
+            }
+        }
+    }
+}
+
+/// The clamped breakdown contribution does not vanish at zero junction
+/// bias. Check explicit and layout-derived area, and active tunnelling
+/// densities, on both physical terminals and releases. The no-breakdown
+/// and zero breakdown-factor controls remain within the current floor.
+#[test]
+fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
+    let deck = "junction_zero_bias_breakdown.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let library = Library::load(directory.join("junction_zero_bias_breakdown.lib")).unwrap();
+    let reference = directory.join("junction_zero_bias_breakdown.expected");
+    let rtol = tolerance(&reference);
+    let rows = expected(&reference);
+    assert_eq!(circuit.devices.len(), 24);
+    assert_eq!(rows.len(), 2 * circuit.devices.len());
+    for (index, (device, values)) in circuit
+        .devices
+        .iter()
+        .zip(rows.as_chunks::<2>().0)
+        .enumerate()
+    {
+        let [(oracle, parameter, want), (_, junction_parameter, current)] = values;
+        assert_eq!(parameter, "id");
+        assert!(matches!(junction_parameter.as_str(), "ibs" | "ibd"));
+        let fets = resolve(&circuit, Some(&library), deck, device);
+        assert_eq!(&fets[0].oracle, oracle);
+        let (params, polarity, inst) = single(fets);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        assert_eq!((vds, vbs), (0.0, 0.0));
+        let dc = Dc::new(params, polarity, inst.temp);
+        if index < 16 {
+            assert!(*want > 1e-12 && *current > 0.0, "{oracle}");
+            for result in [
+                dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+                dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+                dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
+            ] {
+                assert_eq!(
+                    result,
+                    Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")),
+                    "{oracle}"
+                );
+            }
+        } else {
+            assert!(want.abs() <= 1e-12 && current.abs() <= 1e-12, "{oracle}");
+            let point = dc
+                .evaluate(&inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{oracle}: {e}"));
+            check(deck, oracle, parameter, point.id.abs(), *want, 1e-12, rtol);
+            assert_eq!(dc.drain_current(&inst, vds, vgs, vbs), Ok(point.id));
+            assert_eq!(dc.vth(&inst, vds, vgs, vbs), Ok(point.vth));
+        }
     }
 }
 

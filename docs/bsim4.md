@@ -359,7 +359,7 @@ the increment implements; each line is held to the oracle by
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device, and `m8`, the control of the degenerate cards (below) with `xj = 1e-9` and `pclm = 0.5`; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.3.2, 5.4.5, 5.6.2): `rdsw`, `prwg`, `prwb`, `rdswmin`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below) | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s`; `resistance_body.sp` holds `prwb` at `2e-4` with and without `prwg`, at reverse and forward body bias, in the linear and the saturated region, with `wr`, on two fingers and on a `pmos` card, on `vdsat`, `id`, `gm`, `gds` and `gmbs`; `resistance_body_temperature.sp` repeats it at 125 °C; `resistance_minimum.sp` holds `rdswmin` at `2e-4` with and without `rdsw`, with `prwg`, with `prwb`, with `wr`, at three widths, on fingers, on a checked card and on `pmos` cards, on `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs`, and `resistance_minimum_temperature.sp` and `resistance_minimum_cold.sp` repeat it at 125 °C and −40 °C |
 | The external source/drain resistance, `rdsmod = 1`, with fixed contacts, `rsw`, `rdw`, `rswmin`, `rdwmin`, `prwg`, `prwb` and `wr` | 5.3 | yes, as the oracle forms it (below) | Three `external_resistance` decks hold 15 instances each at 27, 125 and −40 °C. They cover default, unequal and minimum resistances, two body biases, width scaling, negative `prwg`, low drain bias, four fingers, `m = 3` and both directions for both polarities. `external_resistance_limits.sp` covers the gate–drain smoothing at 3 and 3.5 V, the fixed contacts on a wide device and the gate flat-band offset. Each device has eight observables at `2e-4` relative. Impact ionisation on these cards is held by `m24` to `m30` of `diffusion_resistance.sp`, with the substrate current crossing the drain-side resistance. With the substrate-resistance network, the body term of each external resistance sees the intrinsic body node, lifted by the network; `m41` to `m43` of `body_resistance.sp` hold it. |
-| The diffusion source/drain resistance: `rsh` with the squares `nrs` and `nrd`, with `rdsmod` 0 or 1 | 5.3, 11 | yes, as the oracle forms it (below) | `diffusion_resistance.sp` and its 125 °C and −40 °C copies hold 30 instances each at `2e-4` (largest error `2.5e-6`): the source and the drain resistance alone and together, unequal and fractional squares, four fingers, `m = 3`, a short and narrow device, reverse operation, a body bias, a low drain bias, impact ionisation forward, in reverse, with the drain resistance alone and on a `pmos` card, the external resistances of `rdsmod = 1` in series, the internal `rdsw` resistance, a 4.6 card, a negative sheet resistance and unwritten squares. `m24` to `m30` hold impact ionisation on the `rdsmod = 1` cards: at the fixed contacts alone, at the default and at a gate- and body-dependent external resistance, with the diffusion resistances in series, in reverse and on the 10 µm by 1 µm device. Each device has eight observables, and `isub` where it is active. `pinned_gf180mcu_nfet_03v3_squares.sp` and `pinned_sky130_nfet_01v8_tt_squares.sp` repeat the instances of the `nfet_03v3` and `nfet_01v8` decks with squares on the wrapper at `1e-3`, with the `docs/models.md` floors: the resistances move `id` by up to 11.5 % and 3.2 %, and the eight and nine quantities agree within `7.7e-6` and `2.6e-5`, the errors of the decks without squares. They need `CAPSAICIN_PDK_GF180MCU` and `CAPSAICIN_PDK_SKY130` and are skipped without them |
+| The diffusion source/drain resistance: `rsh` with the squares `nrs` and `nrd`, with `rdsmod` 0 or 1 | 5.3, 11 | yes, as the oracle forms it (below) | `diffusion_resistance.sp` and its 125 °C and −40 °C copies hold 30 instances each at `2e-4` (largest error `2.5e-6`): the source and the drain resistance alone and together, unequal and fractional squares, four fingers, `m = 3`, a short and narrow device, reverse operation, a body bias, a low drain bias, impact ionisation forward, in reverse, with the drain resistance alone and on a `pmos` card, the external resistances of `rdsmod = 1` in series, the internal `rdsw` resistance, a 4.6 card, a negative sheet resistance and unwritten squares. `m24` to `m30` hold impact ionisation on the `rdsmod = 1` cards: at the fixed contacts alone, at the default and at a gate- and body-dependent external resistance, with the diffusion resistances in series, in reverse and on the 10 µm by 1 µm device. Each device has eight observables, and `isub` where it is active. `pinned_gf180mcu_nfet_03v3_squares.sp` and `pinned_sky130_nfet_01v8_tt_squares.sp` repeat the instances of the `nfet_03v3` and `nfet_01v8` decks with squares on the wrapper at `1e-3`, with the `docs/models.md` floors: the resistances move `id` by up to 11.5 % and 3.2 %, and the eight and nine quantities agree within `7.7e-6` and `2.6e-5`, the errors of the decks without squares. They need `CAPSAICIN_PDK_GF180MCU` and `CAPSAICIN_PDK_SKY130` and are skipped without them. The core bounds the junction current through each terminal resistance and checks the direct drops and the coupled movement of both terminals. It refuses an unbounded current, a move above `1e-4 V`, or a change in an observable above half the tolerance (below) |
 | Channel-length modulation (5.7.5) with the pocket-implant factor (5.7.6), the DIBL output conductance (5.7.9) and SCBE (5.7.7): `pclm`, `fprout`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag`, `pscbe1`, `pscbe2` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases. `pocket_output_resistance.sp` holds `fprout` on 16 instances at `2e-4` (below), and `pocket_output_resistance_temperature.sp` and `pocket_output_resistance_cold.sp` repeat them at 125 °C and −40 °C. `output_conductance_scbe.sp` holds an active SCBE term from `1e-5` to `1e-2` on 27 instances at `2e-4`, and `output_conductance_scbe_temperature.sp` repeats them at 125 °C |
 | Drain-induced threshold shift by pocket implant (5.7.4, 5.7.15): `pdits`, `pditsd`, `pditsl`, with the pocket factor of (5.7.6) | 5.7.4, 5.7.15, 5.8.1 | yes, as the oracle forms it (below) | `dits_output_conductance.sp` holds the term at `2e-4` on 39 instances: `pdits` alone (`Vadits = 2 V`), a positive, a negative and a fast `pditsd` (the output conductance turns negative), `pditsl` at three lengths, `fprout`, the gate-dependent series resistance, `pvag`, DIBL, impact ionisation, SCBE, the geometry terms of `pdits` and `pditsd`, a checked card, the source-end velocity limit, reverse body bias, reverse operation, four fingers, a narrow width, parallel multiplicity and p-channel cards at mirrored biases; `dits_output_conductance_temperature.sp` and `dits_output_conductance_cold.sp` repeat them at 125 °C and −40 °C. The two fatal negative values are `aborted/pdits_negative.sp` and `aborted/pditsl_negative.sp` |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
@@ -398,7 +398,8 @@ the increment implements; each line is held to the oracle by
 | The `cM` cores of `rf_nfet_01v8_lvt`, the eighteen per-cell files of four or six calls of the standard wrapper, and the `mcM04W3p00L0p15` cell of `rf_pfet_01v8`: pairs back to back, with every terminal at a port, and, on the `cM` cores, two dummies with their gate at the substrate port, one from the source port to the substrate port and one the other way round | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core or the reader: a `cM02` cell is a pair and the two dummies, a `cM04` cell two pairs and the two dummies, and the `mcM04` cell two pairs; each dummy is the off state at the voltage between the source port and the substrate port, with a forward body bias where the substrate port is the higher; the cold decks take their forward body bias at 0.35 V | `pinned_sky130_rf_nfet_01v8_lvt_cm.sp` (18 cells and the first at all seven biases and in reverse operation: 26 instances, 122 MOSFETs) and `pinned_sky130_rf_pfet_01v8_mcm04.sp` (the cell at the seven biases and in reverse operation: 8 instances, 32 MOSFETs) hold the nine quantities at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them (below). `pinned_sky130_rf_nfet_01v8_lvt_cm_bias.sp` and its copies take every core at the seven biases and the first in reverse operation, at the same corners and temperatures: 31,824 observables above the floors within `7.9e-5`, none above `1e-5` but a `gds` of the off state (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 RF p-channel device `rf_pfet_01v8_lvt`, whose per-cell files the entry point of the library does not load: the eight `aM02` and `aM04` cells, each two or four calls of the standard wrapper `pfet_01v8_lvt` back to back, one in each direction, with every terminal at a port | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC equations; the guard of the body junctions had taken the manual's default of `njd` for the drain junction where the oracle takes the card's `njs`, and refused the reverse call of a pair at the forward body bias (below) | `pinned_sky130_rf_pfet_01v8_lvt.sp` holds the nine quantities of 57 instances, 170 MOSFETs, at `1e-3`, with the `docs/models.md` floors: every cell at the seven biases and the first in reverse operation; its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them, 9,772 observables above the floors with a maximum relative error of `1.415e-5` at `fs` (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 20 V n-channel devices `nfet_20v0`, `nfet_20v0_nvt` and `nfet_20v0_zvt` | — | yes at the corners each device has and at −40, 27 and 125 °C, with no change to the DC core: each wrapper puts a behavioural drift resistor on the drain of its MOSFET, whose expression reads the ports, the circuit temperature through its parameters and the voltage at its own node next to the MOSFET. The model-card reader follows it, keeps the temperature of its parameters and names the node `SeriesResistance::TERMINAL`; the comparison solves the biases behind it by the secant method on the drain it reads. Only the wrapper's internal drain diode is neglected (exempted by name in the decks); the other parasitic diodes are not exempted, and some are forward biased at committed biases, where the nine MOSFET observables still agree | `pinned_sky130_nfet_20v0.sp`, `pinned_sky130_nfet_20v0_nvt.sp` and `pinned_sky130_nfet_20v0_zvt.sp` hold the nine quantities of 23 instances each at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them: 18 decks, 3,726 values, 3,352 above the floors within `2.2e-5`. They need `CAPSAICIN_PDK_SKY130` and are skipped without it (below) |
-| The other pinned sky130 devices | — | not held: `aM02W5p00L0p25` of `rf_nfet_01v8_lvt`, which declares no port but the gate and connects its pair between two internal nodes, and `mcM04W5p00L0p15` of `rf_pfet_01v8`, which connects the bulk of its wrappers to a node of its own; the p-channel 20 V device `pfet_20v0` and the isolated 20 V devices ("The pinned sky130 20 V devices"). The four other special devices the entry point loads (`special_nfet_pass`, `special_nfet_latch`, `special_pfet_pass` and `special_nfet_pass_flash`) are BSIM3 cards, `level = 49` and `version = 3.2`, outside this model | — |
+| The pinned sky130 20 V p-channel device `pfet_20v0` | — | yes at the `tt`, `fs`, `sf` and `leak` corners and at −40, 27 and 125 °C, with no change to the DC equations: the wrapper puts a plain drift resistor, a constant at a temperature, on the drain of its MOSFET, and the MOSFET has the source area and perimeter of the card beside two squares of diffusion resistance. That junction current crosses the source resistance; its estimated drop is below a nanovolt at every bias of the decks. The card is on the 4.62 line, where the oracle reads the source-leakage coefficients and inherits omitted ones from their drain counterparts; the estimated leakage is within the guard at the compared biases | `pinned_sky130_pfet_20v0.sp` holds the nine quantities of 23 instances at `1e-3`, with the `docs/models.md` floors, at the mirrored biases of the n-channel deck; its `_fs`, `_sf` and `_leak` copies hold them at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C: 1,242 values, 1,109 above the floors within `1.7e-6`. It needs `CAPSAICIN_PDK_SKY130` and is skipped without it (below) |
+| The other pinned sky130 devices | — | not held: `aM02W5p00L0p25` of `rf_nfet_01v8_lvt`, which declares no port but the gate and connects its pair between two internal nodes, and `mcM04W5p00L0p15` of `rf_pfet_01v8`, which connects the bulk of its wrappers to a node of its own; and the isolated 20 V devices ("The pinned sky130 20 V devices"). The four other special devices the entry point loads (`special_nfet_pass`, `special_nfet_latch`, `special_pfet_pass` and `special_nfet_pass_flash`) are BSIM3 cards, `level = 49` and `version = 3.2`, outside this model | — |
 | GIDL | 6 | no | — |
 | Source and drain junction currents | 10.1 | no | — |
 | Gate resistance, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card but the sky130 RF FETs (`rgatemod = 3`, no direct current: the intrinsic gate sits at the terminal); not needed | — |
@@ -908,31 +909,262 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `m = 0` and `m = -1`; a terminal-resistance solve requires finite positive
   `m`.
 - **Junction current through a terminal resistance (ngspice-47,
-  2026-12-17).** On `m10` from `diffusion_resistance_temperature.sp`,
-  set `vb b 0 0.5` and add `as=10p ad=10p`. The source junction carries
-  `322.196 µA` and `@m10[id]` is `978.067 µA`. Junction currents enter
-  the terminal voltage drops. The DC core returns `Unsupported` for a
-  nonzero junction area or perimeter on a terminal with diffusion or
-  external resistance. The junction model is tracked in #121. The
-  refusal stays at zero and reverse bias: the same geometry at `Vbs = 0`
-  leaves the current of the 10 µm by 1 µm device at `(0.5, 1.5, 0) V`
-  unchanged at 27 °C (`1.421649455e-3 A` against `1.421649460e-3 A`,
-  `3.5e-9`) and moves it by `2.0e-3` at 125 °C (`9.160724426e-4 A`
-  against `9.178707212e-4 A`; `vth` by `2.8e-4`, `gmbs` by `2.6e-3`).
-  On the first RF cell the areas and perimeters are smaller, 0.23 µm² and
-  0.46 µm² with 1.9 µm and 3.9 µm: they move no observable by more than
-  `2e-11` at `Vbs = 0` and `Vbs = -0.9 V` and by `2.9e-6` at
-  `Vbs = +0.5 V`, 27 °C (at `Vds = 1.8 V`, `Vgs = 1.8 V`; at
-  `(Vds, Vgs, Vbs) = (1.8, 0, 0) V` `vgsteff` moves by `6.0e-11`), so the pinned RF deck leaves them out (below).
+  2026-12-17; bounded 2026-12-20).** On `m10` from
+  `diffusion_resistance_temperature.sp`, set `vb b 0 0.5` and add
+  `as=10p ad=10p`. At 125 °C the source junction carries
+  `322.1959135420598 µA` and `@m10[id]` is `978.0667195038171 µA`
+  against `986.1282967370481 µA` without the areas; `vth` rises from
+  `1.770032708937488e-1 V` to `1.777214311659651e-1 V`. The junction
+  sits at the intrinsic terminal. Its current contributes `3.2 mV` to
+  the source resistance drop. Moving the source by that amount gives a
+  relative change of `8.5e-3` in `id` and a change of `7.3e-4 V` in
+  `vth`. The oracle gives `8.2e-3` and `7.18e-4 V`.
+  The DC core bounds the omitted current (#121) at each solved junction
+  bias. It checks asymmetric source and drain current bounds individually
+  and together, since the two currents can be below their bounds by
+  different amounts. With equal fixed terminal resistances, including the
+  contacts of an `rdsmod = 1` card, matched ordinary diodes carry equal
+  currents at zero drain bias when they share a bulk or see identical arms
+  of the substrate network. The comparison uses the saturation current at
+  the device temperature, the emission coefficient and the active limiting
+  and breakdown parameters. With `permod = 1` and nonzero junction
+  geometry, the 4.5 oracle lets a written perimeter shorter than the
+  effective gate-edge width reduce the ordinary diode's saturation
+  current. The 4.6 path floors the isolation perimeter at zero before
+  forming the sidewall contribution. The guard accounts for the
+  release-specific saturation current on each side.
+  `refused/junction_sidewall_matching.sp` checks both orientations at
+  zero and 100 µV drain bias against equal-perimeter and 4.62 controls at
+  `1e-3`. At zero drain bias the unequal 4.5 junctions carry 0.200 pA
+  and 22.808 nA, producing 374.620 pA of channel current behind two
+  10 Ω terminal resistances. Matched gate-induced leakage sees the same
+  intrinsic body at both terminals. Both checks include the common body
+  shift produced by the two currents. At finite drain bias the difference in
+  ordinary diode currents is bounded by the exponential increment over the
+  applied drain-to-source voltage at the most forward permitted junction
+  bias. The bound also includes the shunt conductance and, on the forward
+  branch of `diomod = 0` or `2`, the slope of the breakdown contribution.
+  For gate-induced leakage the bound uses the slopes of the field and
+  reverse-body-bias factors over the same voltage span. The guard tests
+  the common load and the extremes of the permitted current difference.
+  For each load it checks the direct drops across the
+  diffusion and external resistances, then solves the two terminal voltages
+  again with those currents injected, including their effect on the body
+  potential through the substrate network. A change in channel current
+  can move both terminals. The guard refuses the point if either terminal
+  moves by more than `1e-4 V` or an estimate changes an observable by more
+  than half the `1e-3` tolerance. The current bound includes the junction shunt at
+  the oracle's default `gmin = 1e-12 S`, even when the junction geometry
+  supplies no diode current. An omitted
+  area with a nonzero layout distance (`dmcg`, `dmci`, `dmdg`, or
+  `dmcgt`) can carry bottom-junction current. A written zero overrides the
+  layout area. The guard refuses unknown layout geometry where a diode or
+  tunnelling density can use it, including an omitted perimeter with a
+  positive isolation-sidewall density. The terminal and body-network
+  checks use the bias at each junction's own substrate node, at half the
+  lift of the body on the sky130 cards. A terminal without resistance
+  sits at its port voltage, and its junction can still move the body
+  through the substrate network.
+  - At 27 °C the same geometry moves little: at `(0.5, 1.5, 0.5) V` the
+    junction carries `137.7364305906282 nA`, `id` is
+    `1.528180695826215e-3 A` against `1.528186068141541e-3 A` (`3.5e-6`)
+    and `vth` `2.106861586782921e-1 V` against `2.106858483486918e-1 V`;
+    at `(0.5, 1.5, 0.3) V` with the perimeters written too,
+    `1.482928024176948e-3 A` against `1.482928026528539e-3 A`. At
+    `Vbs = 0` the junctions are at zero and reverse bias and the digits
+    are those of the card without the areas (`1.421649459962197e-3 A`
+    against `1.421649459962245e-3 A` with the zeros written). An earlier
+    measurement of a `2.0e-3` move at 125 °C and `Vbs = 0` came from
+    probes sharing one drain supply; with a supply per device the areas
+    leave `id` at `9.178707e-4 A` either way.
+  - `junction_terminal_resistance.sp` and its `_temperature` and `_cold`
+    copies hold 23 instances each at 27, 125 and −40 °C on eight
+    observables: 180 above the floors each within `7.8e-5`, `7.6e-5` and
+    `5.5e-6` at `2e-4`. They cover the areas behind the diffusion
+    resistance at a forward body bias, the written zeros, the source area
+    alone, the drain junction forward biased in reverse operation, the
+    geometry behind the external resistances of an `rdsmod = 1` card and
+    behind the fixed contacts alone, the 4.6 card, where the written zeros
+    leave no diode, a p-channel card, four fingers, `m = 3`, the
+    perimeters beside the areas, a low drain bias, a subthreshold gate,
+    impact ionisation and the substrate-resistance network in series.
+    `refused/junction_terminal_resistance.sp` records the 125 °C probes
+    the core refuses: the diffusion resistance, the gate near threshold,
+    where `id` falls by `3.1e-2`, and the external resistances, where the
+    junction carries `274.5918110297520 µA`.
+  - `refused/junction_terminal_resistance_review.sp` records the 27 °C
+    probes. With `as = 0`, omitted `ps` and `jsws = 1e-6 A/m`, the
+    oracle gives `ibs = 963.044 µA` and `id = 1.490758 mA`; omitting
+    it gives `1.528186 mA`. The drain-side mirror gives the same
+    current. At 11 V drain bias with `diomod = 0` or `2`, breakdown
+    carries `18.836 mA`; the ordinary saturation current misses the
+    move and the omitted current changes `gds` by 4.94%. A
+    reverse-biased conducting junction with either selector is refused.
+    Their forward characteristic also contains a breakdown contribution.
+    The guard adds the full breakdown prefactor to the ordinary forward
+    current as an upper bound, with `bvd` and `xjbvd` inheriting `bvs`
+    and `xjbvs` when omitted. The exponent is bounded below by −34,
+    measured on a `diomod = 0` card with `xjbvs = 1e15`. On the resolved
+    4.5 card in `refused/junction_forward_breakdown.sp`, a junction with
+    `bvs = 0.03 V`, `xjbvs = 100` and `jss = 1 A/m²` at
+    `(0.0001, 0.15, 0.02) V` carries 180.51 pA; the channel current
+    is 97.385 pA compared with 97.548 pA for `xjbvs = 1`. The guard
+    refuses the high-current probe and compares the control at `1e-3`.
+    The mirrored physical drain gives the same currents, including with
+    inherited breakdown parameters and `diomod = 2`.
+    At zero junction bias, the ordinary diode and gmin currents vanish,
+    but the clamped breakdown contribution on `diomod = 0` and `2`
+    still requires a bound. An unknown saturation current or a potentially
+    conducting tunnelling density leaves that bound unavailable, including at
+    zero bias. With `diomod = 1`, the junction current at zero bias is zero.
+    `refused/junction_zero_bias_breakdown.sp` checks both terminals on
+    4.5 and 4.62 at `(0, 0.8, 0) V` behind 1 kΩ. With `diomod = 0`,
+    `xjbv = 1e15` and explicit active area (10 µm²), the oracle's drain
+    current is 10.529 pA. With the active area omitted and `dmcg = 1 µm`
+    it is 21.058 pA, including when the active perimeter is written.
+    Keeping the area explicit and adding a tunnelling density of
+    `1e-10 A/m²` gives 10.529 pA. All these currents exceed the 1 pA
+    floor, and all three DC entry points refuse the probes. The
+    `diomod = 1` controls with layout-derived area and tunnelling density
+    and the explicit-area controls with `xjbv = 0` compare at `1e-3`.
+    Trap-assisted tunnelling has a separate bias dependence. The core
+    refuses a junction behind a terminal resistance when its bottom,
+    isolation-sidewall or gate-edge tunnelling density can contribute
+    current. With `jtss = 1e3 A/m²` and `Vbs = -8 V`, the oracle
+    gives `gds = 509.296 µS` against `507.105 µS` without tunnelling.
+    The deck also exercises explicit drain and sidewall densities.
+    In the 4.5 path with `permod = 1`, writing zero perimeters with
+    `jtssws = 1e-2 A/m` still gives `ibs = 542.372 µA` at
+    that bias. With `permod = 0` it gives just gmin and the fixed
+    diode's reverse saturation current.
+    The observable comparison includes every representable
+    terminal displacement. With `vth0 = 0.08176 V` and
+    `Vbs = 0.47 V`, the oracle's `38.367 nA` source junction
+    current moves the source by about `0.384 µV`. The threshold
+    changes from `23.793067 µV` to `23.875222 µV`, a 0.344% error.
+    The core refuses all these probes at its three DC entry points.
+    `junction_terminal_resistance_guard_controls.sp` compares three
+    allowed cases at `1e-3`: a written zero isolation perimeter with
+    positive ordinary sidewall density, zero geometry with tunnelling
+    and `permod = 0`, and source-only tunnelling on a source with no
+    terminal resistance and the drain density explicitly zero. Two more
+    controls write zero area with nonzero `dmcg`, one on each terminal.
+  - `refused/junction_coupled_terminals.sp` and its accepted controls in
+    `junction_coupled_terminals.sp` cover omitted perimeters and coupled
+    terminal voltages at 27 °C. With the default layout,
+    `as=10p ad=0`, omitted perimeters and biases `(−0.5, 1, 0.15) V`,
+    the two-finger drain selects the 4.5 fixed diode and carries
+    `388.583 µA`. With three fingers the drain has an outer diffusion
+    and carries `0.634 pA`. A two-finger source also has an outer
+    diffusion. A shared end selected by `geomod` can activate the fixed
+    diode on a single finger at either terminal.
+    With `as=ad=10p`, `jss=0.004`, `jsd=0` and biases `(3, 0.8, 0.5) V`,
+    the source injects `8.187 µA` behind `10 Ω`. Relative to the `jss=0`
+    control, the intrinsic source rises `80.95 µV` and the drain behind
+    `5 kΩ` rises `459.04 µV`. Omitting the current gives `gds=138.119 µS`
+    against the oracle's `137.265 µS`. Interchanging source and drain
+    produces the same change in the operating-drain conductance.
+    At `Vds=3.05 V`, `delta=0.001 V` and `jss=0.0005`, the source and
+    drain move only `10.07 µV` and `76.45 µV`. The oracle's `gds` still
+    changes from `53.545 µS` to `53.383 µS`, outside the tolerance.
+  - `junction_symmetric_shunts.sp` checks both terminals behind 10 Ω.
+    At zero drain bias the 4.5 fixed diodes with written zero geometry
+    preserve zero `id` and `vdseff`, as do equal gate-induced leakage
+    currents on 4.5 and 4.62. At `Vds = 100 µV` and `Vbs = 0.4 V`, the
+    two diode currents differ slightly and the oracle gives
+    `id = 175.798 nA`. The deck also covers the opposite drain polarity
+    and gate-induced leakage at `Vds = ±1 µV`, all at `1e-3`.
+    `junction_symmetric_networks.sp` repeats the comparison with fixed
+    external contacts and with 50 Ω substrate resistors. It also holds the
+    forward-biased 4.5 fixed diodes to the oracle with unequal inactive
+    bottom densities and with `diomod = 0` and `2`. Raising the substrate
+    resistors to 5 MΩ in `refused/gate_induced_leakage.sp` keeps the
+    channel current zero, but the two 408 pA leakage currents shift the
+    body enough to change `gds` from 16.477 pS to 16.635 pS. The core
+    refuses that point at all three DC entry points.
+  - `refused/junction_independent_loads.sp` and its
+    controls in `junction_independent_loads.sp` exercise the independent
+    junction loads and the body-induced terminal motion at 27 °C.
+    At `(Vds, Vgs, Vbs) = (0.0001, 0.15, 0.02) V`, with 10 kΩ
+    at each terminal, `jss = 10 A/m²`, `jsd = 15 A/m²`,
+    `njs = 1` and `njd = 2`, ngspice gives `ibs = 116.686 pA`
+    and `ibd = 70.397 pA`. The two upper-bound drops are nearly
+    equal, but the oracle's `id = 95.337827 pA` differs from the
+    zero-density control's `95.784673 pA` by 0.469%.
+    With `rbodymod = 1`, `delta = 0.001 V`, `jss = 0.003 A/m²`,
+    `jsd = 0`, zero source resistance and 5 kΩ at the drain, at
+    `(3.13, 0.8, 0.5) V` the source contributes `7.395 µA` to
+    the body network. The intrinsic drain moves from approximately
+    `0.554769874 V` to `0.554879640 V`, and `gds` falls from
+    `15.347697 µS` to `15.264441 µS`. The mirrored device gives
+    the same change in the operating-drain conductance. On the matched
+    10 Ω device at `Vds = 100 µV`, raising `Vbs` to `0.51 V` gives
+    source and drain diode currents of 3.655 µA and 3.642 µA. The
+    omitted-geometry control differs in `id` by 0.143%. All four probes
+    are refused at all DC entry points and the controls are compared at
+    `1e-3`.
+  - `refused/junction_resistance_paths.sp` covers the omitted-area,
+    body-network, and shunt-current cases. With `dmcg = 1 µm` and
+    `jss = 1 A/m²`, the oracle gives `ibs = 1.54908 mA` when `as` is
+    omitted and `0.485 pA` when `as = 0`. With the body network and
+    zero drain resistance, reverse breakdown changes `vth` from
+    `303.172 mV` to `288.850 mV`, and `jtsd = 2e4 A/m²` at
+    `Vbs = −8 V` changes `gds` from `489.318 µS` to `491.629 µS`.
+    The source-side mirrors give the same changes. On the `100 MΩ`
+    terminals at `(0.5, 0.05, −1) V`, the source shunt current alone
+    drops about `100 µV` and changes `id` by `0.374%`. The test
+    checks that all three DC entry points refuse these operating points.
+  - On the first RF cell the areas and perimeters are smaller, 0.23 µm² and
+    0.46 µm² with 1.9 µm and 3.9 µm: they move no observable by more than
+    `2e-11` at `Vbs = 0` and `Vbs = -0.9 V` and by `2.9e-6` at
+    `Vbs = +0.5 V`, 27 °C (at `Vds = 1.8 V`, `Vgs = 1.8 V`; at
+    `(Vds, Vgs, Vbs) = (1.8, 0, 0) V` `vgsteff` moves by `6.0e-11`), so
+    the pinned RF deck leaves them out (below).
 - **Gate-edge junction and gate-induced leakage through a terminal
-  resistance (ngspice-47, 2026-12-17).** With `jswgs = 1e-9` and zero
-  `as/ad/ps/pd`, `m10` at `Vbs = 0.5 V` carries `ibs = 1.999946 mA` and
-  `id = 936.402 µA`; with `agidl = 1e-5` and `bgidl = 1e8` at
-  `(2.5, 0.5, -0.5) V`, `igidl = 3.404309 mA` and `gds` moves by 4.26 %.
-  Neither current is in the DC core. It returns `Unsupported` for a nonzero
-  `jswgs` or `jswgd` on a terminal with a resistance, and for a terminal
-  resistance where the manual's GIDL/GISL expression estimates more than
-  1 nA; the pinned cards estimate under 1e-17 A at their biases.
+  resistance (ngspice-47, 2026-12-17; 2026-12-20).** With `jswgs = 1e-9`
+  and zero `as/ad/ps/pd`, `m10` at `Vbs = 0.5 V` carries
+  `ibs = 1.999946 mA` and `id = 936.402 µA`; with `agidl = 1e-5` and
+  `bgidl = 1e8` at `(2.5, 0.5, -0.5) V`, `igidl = 3.404309 mA` and `gds`
+  moves by 4.26 %. Neither current is in the DC core. It returns
+  `Unsupported` for a nonzero `jswgs` or `jswgd` on a terminal with a
+  resistance. The manual's GIDL expression is evaluated at both physical
+  terminals using their effective coefficients and the greater of the
+  applied and solved terminal potentials, with the lower of the bulk and
+  intrinsic body potentials. The drain field uses the poly-depleted
+  gate-to-source voltage and the source field the poly-depleted
+  gate-to-drain voltage. Each depletion drop is bounded using the
+  smaller of the opposite terminal's applied and solved potentials.
+  The core refuses an estimate above 1 nA or
+  a direct terminal drop above 1 µV. For smaller drops it checks the direct
+  and coupled displacements against `1e-4 V` and each displaced observable
+  against half its tolerance. With a substrate-resistance network, the
+  leakage reaches the intrinsic body (the full parallel body resistance).
+  In the deck's `m29` probe, the oracle gives a `0.409 nA` leakage and
+  `gds = 12.696 pS` compared with `12.617 pS` without it. In another
+  ngspice-47 probe, `rsh=1e7 agidl=1e-11 bgidl=1e6 cgidl=0.1 egidl=0`
+  with `nrd=1` at `(0.1, 0, -0.4) V` gives `igidl = 0.387 nA`, dropping
+  3.87 mV and moving `gds` by 13.6 % on 4.5 and 4.62 alike. The mirrored
+  physical-source probe gives the same leakage and conductance on both
+  releases. The 4.5 oracle ignores written `agisl`, `bgisl`, `cgisl`,
+  `egisl` and uses the drain coefficients for source leakage. The 4.6 line
+  reads the source coefficients, inheriting each omitted coefficient and
+  its omitted length, width and product terms from the drain counterpart.
+  An explicit zero overrides the corresponding default. On 4.62, at
+  `(0.0001, -0.3, -0.4) V` with `vth0=-0.7 rsh=1000 agidl=5e-12`,
+  the same `bgidl`, `cgidl` and `egidl`, `agisl=0` and `nrd=1`, the drain leakage of `0.469 nA` produces a sub-microvolt
+  drop but changes `id` by 0.47 %. The mirrored source case behaves
+  similarly. With `ngate = 5e18 cm⁻³`, `vfb = -1.2 V`, `rsh = 1000 Ω`,
+  `egidl = 0.1 V` and the above drain coefficients except `agidl = 1e-7`,
+  poly-gate depletion turns on 1.596 µA of drain leakage at
+  `(0.1, 0, -0.4) V` on 4.62, moving `gds` from 2.597 pS to 2.755 pS.
+  The mirrored source probe has the same leakage and conductance. Setting
+  the active prefactor or `ngate` to zero removes the leakage.
+  The deck `refused/gate_induced_leakage.sp` holds these refusals at every
+  DC entry point and compares the zero-leakage controls
+  to the oracle at `1e-3`, including both sides of the resolved geometry
+  terms.
+  `m15` to `m18` of `junction_terminal_resistance.sp` hold cards that
+  write them.
 - **The diffusion and the external resistances together (ngspice-47,
   2026-12-17).** With `rdsmod = 1` the diffusion resistance is in series
   with the external resistance of its terminal and takes the place of
@@ -1817,9 +2049,10 @@ Two properties of the card shape the deck:
   which agrees with the value as written.
 - **The card writes geometry terms for the gate-induced drain leakage**
   (`lagidl`, `wagidl`, `pagidl` and the terms of `bgidl`, `cgidl` and
-  `egidl`). GIDL is not in the DC core and its current does not enter the
-  oracle's `@m[id]`, so the oracle test accepts an unhandled geometry
-  coefficient of a GIDL parameter and refuses one of any other parameter.
+  `egidl`). These terms are scaled with the effective channel dimensions
+  before the leakage guard estimates the terminal loads. GIDL itself is
+  omitted from the DC solve, but the guard checks its effect through the
+  terminal resistances.
 
 Across the 207 observables the largest relative errors above the floors of
 `docs/models.md` are `2.9e-5` for `gds`, `2.6e-5` for `vgsteff` and `gm`
@@ -2244,14 +2477,41 @@ within `1.5e-5` and the six zero-Vt ones within `2.2e-5`, each family at
 its largest on a `gmbs` at 125 °C. They need
 `CAPSAICIN_PDK_SKY130` and are skipped without it.
 
+The p-channel device `pfet_20v0` has the shape too (2026-12-20). Its
+wrapper is a card of the 4.62 line, `30 µm` by `0.5 µm`, with `m1 d1 g s b`
+and `ad=0 as=8.7e-12 pd=0 ps=60.58e-6 nrd=2 nrs=2` on a `rsh` of `1 Ω`.
+The written zero drain area and perimeter would select the `1e-14 A`
+diode of the oracle's 4.5.0 path; the 4.6.x path, which runs this card,
+has none. The written source area and perimeter put a real junction at
+the intrinsic source, behind `2 Ω`. Its saturation current is `3.1e-16 A` and the
+forward body bias of the decks is `0.3 V`: the junction carries under
+`2e-12 A` and its drop is below a nanovolt, where the core's estimate
+holds it ("Junction current through a terminal resistance"). The card
+writes the gate-induced source leakage parameters `agisl`, `bgisl`,
+`cgisl` and `egisl`, whose estimate at the biases of the decks stays far
+below the refusal bounds ("Junction current through a terminal
+resistance"), and the stress
+parameters, which the wrapper does not switch on: it declares no `sa` and
+`sb`. The resistor's gate and saturation terms are multiplied by zero,
+so it is `(rdrift / 30 Ω µm) / m`, a constant at a temperature that reads
+the voltage at its own node next to the MOSFET: `463 Ω` at `tt` and 27 °C.
+The two n-well diodes `dnw1` and `dnw2` sit on the drain port and on the
+node next to the MOSFET; the decks leave `dnw2` out by name.
+
+`pinned_sky130_pfet_20v0.sp` holds the nine quantities of 23 instances at
+`tt` and 27 °C at `1e-3`, with the `docs/models.md` floors: the 23
+instances of the n-channel deck with its drain and gate sources negated,
+the drain from `−0.25 V` to `−20 V`, a reverse body bias of `10 V`, `5 V`
+and `2.5 V`, a forward body bias of `−0.3 V`, reverse operation at
+`0.1 V` and `m` of 2, 3 and 10. Its `_fs`, `_sf` and `_leak` copies hold
+them at the other corners of the device and its `_tt_cold` and `_tt_hot`
+copies at −40 °C and 125 °C: six decks, 1,242 values, 1,109 above the
+floors within `1.7e-6`, eight of them above `1e-6`, all at 125 °C. The
+device has no `wafer` corner. They need `CAPSAICIN_PDK_SKY130` and are
+skipped without it.
+
 Not held:
 
-- **`pfet_20v0`.** Its wrapper gives the MOSFET `as = 8.7 µm²` and
-  `ps = 30.58 µm` beside `nrs = 2` squares, which the DC core refuses
-  ("junction area or perimeter behind a terminal resistance"): the drop of
-  the junction's current on the diffusion resistance is not estimated. Its
-  card is of the 4.6 line and carries the stress parameters ("What
-  changed between the manuals").
 - **The isolated devices** `nfet_20v0_iso`, `nfet_20v0_nvt_iso` and
   `nfet_20v0_reverse_iso`, with a fifth port, `sub`, and a diode to it;
   **`rf_nfet_20v0_nvt_withptap`**, two calls of the native wrapper with
@@ -2343,9 +2603,10 @@ counterpart or at biases scaled to the device:
   seven, without squares and at `m = 1`. The oracle prints the MOSFETs'
   names in lower case (`msky130_fd_pr__rf_nfet_01v8_bm02`), so the harness
   finds an instance by a case-insensitive name. The cells' junction areas
-  and perimeters are left out, as the core refuses them behind a terminal
-  resistance; "Junction current through a terminal resistance" measures
-  what they move. The gate-resistance network carries no direct current.
+  and perimeters are left out, as the decks were committed before the core
+  bounded their current behind a terminal resistance; "Junction current
+  through a terminal resistance" measures what they move. The
+  gate-resistance network carries no direct current.
   The nine quantities pass at `1e-3`, within `6.9e-5` (`gmbs` of the
   first cell's core without squares, X27 and X28).
 
@@ -3165,7 +3426,7 @@ deck and `body_resistance_junction.sp`:
   | `njs = 2.0`, `njd = 0.5` | 1.581916583e-10 | 9.729894573e-01 |
   | `version = 4.6`, `njs = 1.3632` | 5.0e-13 | 5.0e-13 |
 
-  The last row is the `gbmin` conductance alone. In the row before it the
+  The last row is the junction shunt from `gmin` alone. In the row before it the
   exponential would give `619 A`; the oracle prints `0.97 A`. Of the 77
   BSIM4 card files of the pin, 77 write `njs`, 1.077 to 1.58, and one,
   `pfet_g5v0d16v0`, writes `njd` as well. On the 3.01 µm by 0.35 µm
@@ -3227,21 +3488,23 @@ deck and `body_resistance_junction.sp`:
   `body_resistance_junction_geometry.sp` compares the nine operating-point
   quantities for the written perimeter, the gate-edge density and a
   written `jsd = 0` on a nonzero drain area at `2e-4` relative tolerance.
-  With the drain and bulk both at 0 V, the junction current is zero
-  regardless of the perimeter. `body_resistance_junction_zero_bias.sp`
+  With `diomod = 1` and the drain and bulk both at 0 V, the junction
+  current is zero regardless of the perimeter. `body_resistance_junction_zero_bias.sp`
   compares all nine quantities at that bias with `pd` still omitted.
-- **Reverse leakage at 125 °C.** A reverse-biased junction of nonzero
-  area leaks up to its saturation current toward the terminal and raises
-  the body. In `refused/junction_reverse_leakage.sp` (`njs = 1`,
-  `jss = 0.1`, `jsd = 0`, `as = 1e-11 m²`, body 0.3 V below the source,
-  125 °C) the oracle's source junction carries 220.53 nA and gives
+- **Reverse leakage at 125 °C.** For `diomod = 1`, a reverse-biased
+  junction leaks toward the terminal and raises the body. The bound
+  includes the ordinary diode current and the `gmin` shunt. The guard
+  refuses where reverse breakdown or trap-assisted tunnelling can
+  contribute current to the body network. In
+  `refused/junction_reverse_leakage.sp` (`njs = 1`, `jss = 0.1`, `jsd = 0`,
+  `as = 1e-11 m²`, body 0.3 V below the source, 125 °C), the oracle's
+  source junction carries 220.53 nA and gives
   `gmbs = 4.889321499e-5 S`; ignoring it gives `4.910746586e-5 S`, a
   relative error of `4.4e-3`. The guard bounds the leakage by the
   saturation current and checks the displacement in each direction.
   The zero-area control, `body_resistance_junction_reverse.sp`,
   leaks 0.31 pA and compares at `2e-4`. A reverse-biased junction whose
-  geometry cannot be bounded (an omitted perimeter with a positive
-  isolation-sidewall density) is refused as a forward one is.
+  geometry cannot be bounded is refused at either bias polarity.
 - **Opposing junction currents.** In `refused/junction_opposing_currents.sp`,
   setting `jss = 5` and `jsd = 1.27e-7` on the 125 °C probe gives
   `gmbs = 4.786113692e-5 S` in ngspice-47. The estimate that omits the
@@ -3506,11 +3769,12 @@ takes its body term from the model's `Vbseff` and needs no rule of its own.
 **The junction current, which the core does not model.** The junction
 current of a forward-biased body junction crosses the network as well. The
 wrappers of both PDKs write `ad`, `as`, `pd` and `ps` on their MOSFET, and
-in the oracle's 4.5.0 path a junction with a written zero area conducts
-(`1e-14 A` of saturation current, "A junction with zero area conducts in the
-4.5.0 path and not in 4.6.x"); a deck that omits the areas gets no such
-diode. With the channel off (`Vds = 0.1 V`, `Vgs = 0`) the current into the
-external body is the same for a 3 µm × 0.5 µm device and a 20 µm × 0.7 µm
+in the oracle's 4.5.0 path zero effective area and perimeter select the
+diode with `1e-14 A` of saturation current ("A junction with zero area
+conducts in the 4.5.0 path and not in 4.6.x"). Omitted geometry can also
+select that diode when the layout gives both values as zero. With the
+channel off (`Vds = 0.1 V`, `Vgs = 0`) the current into the external body
+is the same for a 3 µm × 0.5 µm device and a 20 µm × 0.7 µm
 one, and follows `1e-14 · exp(V / (njs · Vt))` per device:
 
 | Card | `njs` | 0.4 V | 0.5 V | 0.6 V | 0.7 V | 0.5 V at −40 °C | 0.5 V at 125 °C |
@@ -3536,10 +3800,8 @@ reverse drain bias of more than about 0.5 V is a known gap until the
 junction current is modelled. The estimate takes the bias of the
 junction's node against the intrinsic source and drain, where the oracle
 puts the junction, so the 5 V RF instances at +0.5 V, whose source
-resistance lifts the intrinsic source to 0.22 V, pass it. With the areas
-omitted from the deck the oracle has no such diode, and the synthetic
-`body_resistance` decks keep their forward body bias at 0.35 V for the
-guard's sake.
+resistance lifts the intrinsic source to 0.22 V, pass it. The synthetic
+`body_resistance` decks keep their forward body bias at 0.35 V.
 
 On the 1 µm × 0.5 µm `nfet_g5v0d10v5` at `tt`, with `Vds = Vgs = 0`
 and `Vbs = +0.5 V`, the current magnitude through the external body voltage
@@ -4058,6 +4320,29 @@ and gf180mcu subcircuits default `ad`, `as`, `pd` and `ps` to 0, so every
 such FET has a conducting body diode in the oracle's 4.5.0 path whenever a
 junction is forward biased. A model that turns the diode off there will not
 match the oracle.
+
+The 4.5 fixed diode requires zero effective area and perimeter. The layout
+can supply zero perimeter for a shared diffusion when the instance omits
+it (the two-finger drain above). On the same single-finger card
+with the drain at −0.7 V and the channel off, `ad=0 as=0 pd=0 ps=0` gives
+`5.674681986661739e-3 A`, and adding `nrd=2` on a card with `rsh = 10 Ω` gives
+`1.620640510758532e-3 A` through the same diode behind `20 Ω`. With the area
+and perimeter omitted the drain carries `7.000000000000000e-13 A`.
+Writing `ad=0 as=0` and omitting the perimeters gives the same current
+through gmin alone on this card with zero sidewall and tunnelling densities. A
+nonzero sidewall density can give an omitted perimeter a substantial
+current, as the terminal-resistance review probes show. The written
+zeros select the fixed diode; the subcircuits write
+them on every MOSFET (`ad = {ad} as = {as} pd = {pd} ps = {ps}`), which is
+why their FETs conduct. With the channel on, a 10 µm by 1 µm device of
+the `dif` card at `(0.5, 1.5, 0.5) V` and `rsh = 10 Ω` carries
+`ibs = 1.880373660013268e-6 A` at 4.5 against `4.927868556054850e-13 A`
+at 4.6, and `vth` differs by `6.5e-6 V` between the two while the omitted
+zeros give the same digits at 4.5 and 4.6. In the cold the diode
+conducts more at the same bias, the thermal voltage being the smaller:
+`2.7e-4 A` at `0.485 V` and −40 °C. The core uses the same
+junction-current bound for the body network and terminal resistances. It
+includes the `gmin` shunt when the omission leaves no diode current.
 
 ### `binunit` did not change the bin selection
 
