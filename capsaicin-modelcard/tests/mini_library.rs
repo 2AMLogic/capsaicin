@@ -1434,13 +1434,28 @@ fn error_is_a_std_error() {
     assert!(boxed.source().is_none());
 }
 
-/// A MOSFET terminal wired to global ground is no internal node of a series
-/// path: a resistor from a port to ground that reads a voltage is a load, not
-/// the drain resistance, and the ground its `v(g)` implies is not the
-/// terminal either. The reader reports no path for it.
+/// A global node may have branches outside the subcircuit. A resistor from
+/// a port to such a node cannot be reduced to a MOSFET series resistance,
+/// even through a nested wrapper or an intermediate resistor.
 #[test]
 fn a_grounded_terminal_has_no_series_path() {
     let lib = Library::load(fixture("grounded_drain.lib")).unwrap();
-    let fet = resolve(&lib, &Instance::subckt("drive"));
-    assert!(fet.series[0].is_none(), "{:?}", fet.series[0]);
+    for name in [
+        "drive",
+        "drive_gnd",
+        "drive_rail",
+        "drive_nested",
+        "drive_through_rail",
+    ] {
+        let call = Instance::subckt(name);
+        let fet = resolve(&lib, &call);
+        assert!(fet.series[0].is_none(), "{name}: {:?}", fet.series[0]);
+        let fets = lib.resolve_each(&call).unwrap();
+        assert_eq!(fets.len(), 1, "{name}");
+        assert!(
+            fets[0].series[0].is_none(),
+            "{name}: {:?}",
+            fets[0].series[0]
+        );
+    }
 }

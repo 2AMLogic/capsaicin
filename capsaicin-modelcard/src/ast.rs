@@ -73,6 +73,7 @@ impl Element {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Statement {
     Param(Vec<Param>, Location),
+    Global(Vec<Box<str>>, Location),
     Model(Arc<ModelCard>),
     /// `.subckt name nodes... [defaults]`: the header, before its body.
     SubcktStart {
@@ -99,6 +100,7 @@ impl Statement {
     pub(crate) fn location(&self) -> &Location {
         match self {
             Statement::Param(_, l)
+            | Statement::Global(_, l)
             | Statement::Ends(_, l)
             | Statement::Include(_, l)
             | Statement::LibStart(_, l)
@@ -172,6 +174,10 @@ pub(crate) fn parse_statement(
             }
             Ok(Statement::Param(rest.pairs(&at), at(first.column)))
         }
+        ".global" => Ok(Statement::Global(
+            positionals.map(Into::into).collect(),
+            at(first.column),
+        )),
         ".include" => {
             let path = positionals
                 .next()

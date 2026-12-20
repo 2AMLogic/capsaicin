@@ -4,3 +4,34 @@ rload d 0 r='100+v(g)'
 m1 0 g s b chan l=1u w=10u
 .model chan nmos level=1 vto=0.5 kp=0.0002
 .ends drive
+
+.subckt drive_gnd d g s b
+rload d GND r='100+v(g,gnd)'
+m1 Gnd g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive_gnd
+
+.subckt drive_rail d g s b
+rload d rail r='100+v(g,rail)'
+m1 RAIL g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive_rail
+
+.subckt inner d g s b
+m1 d g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends inner
+
+.subckt drive_nested d g s b
+rload d rail 100
+x1 rail g s b inner
+.ends drive_nested
+
+.subckt drive_through_rail d g s b
+r1 internal rail 100
+r2 rail d 200
+m1 internal g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive_through_rail
+
+.GLOBAL spare RaIl

@@ -177,7 +177,9 @@ current through a particular diode can pass its defining subcircuit and
 element name to `Library::resolve_each_with_open_diodes`. If different
 scopes define subcircuits with that name, the resolver returns an error
 before following any terminal path. A terminal is `None` when the wrappers
-connect it otherwise: a shared series resistor, a branch at an internal node, a resistor with a model or with an
+connect it otherwise: a shared series resistor, a branch at an internal node,
+ground (`0` or ngspice's default alias `gnd`), a node declared with
+`.global` in the loaded library, a resistor with a model or with an
 expression that reads a node which is neither a port of its subcircuit nor,
 for the resistor next to the MOSFET, its terminal, or a subcircuit in
 place of the resistor, as gf180mcu's DSS devices have. An `M` line has no
@@ -212,7 +214,7 @@ cards with `name = value` pairs, `.subckt` definitions with defaults on
 the header line or in `.param` statements of the body, element lines
 `(a resistor, a capacitor or an inductor may carry its value as its own
 letter's parameter, `rd 1 d r = {306*m}`, and then has two nodes and no
-model)`, `.param`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`;
+model)`, `.param`, `.global`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`;
 other dot-statements are counted and skipped. Continuation lines, `*`
 comments and per-line `$` and `;` comments are handled. Values are
 numbers with engineering suffixes or expressions in braces or quotes,

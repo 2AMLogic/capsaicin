@@ -11,6 +11,7 @@
 //! - `.subckt` definitions, with the ports and default parameters on the
 //!   `.subckt` line and the `.param` statements in the body;
 //! - `.param` statements, in order, as the library's global parameters;
+//! - `.global` statements, whose nodes are shared across instances;
 //! - `.option scale`, which sets the unit of the sizes on device lines.
 //!
 //! A relative reference is looked up where ngspice looks for an include
@@ -78,6 +79,7 @@ pub(crate) struct ScopeData {
 pub struct Library {
     scopes: Vec<ScopeData>,
     globals: Globals,
+    global_nodes: Vec<Box<str>>,
     scale: f64,
     bin_rule: BinRule,
     stats: LoadStats,
@@ -523,6 +525,17 @@ impl Library {
     pub(crate) fn globals(&self) -> &Globals {
         &self.globals
     }
+
+    /// Ground (including ngspice's default alias) and nodes declared
+    /// global can have connections outside the current subcircuit.
+    pub(crate) fn is_global_node(&self, node: &str) -> bool {
+        node == "0"
+            || node.eq_ignore_ascii_case("gnd")
+            || self
+                .global_nodes
+                .iter()
+                .any(|global| global.eq_ignore_ascii_case(node))
+    }
 }
 
 impl ScopeId {
@@ -694,6 +707,7 @@ struct Loader {
     search: IncludeSearch,
     scopes: Vec<ScopeData>,
     scope_stack: Vec<ScopeId>,
+    global_nodes: Vec<Box<str>>,
     scale: Option<(ParamValue, Location)>,
     stats: LoadStats,
     warnings: Vec<Warning>,
@@ -707,6 +721,7 @@ impl Loader {
             search: IncludeSearch::new(),
             scopes: vec![ScopeData::default()],
             scope_stack: vec![ScopeId::ROOT],
+            global_nodes: Vec::new(),
             scale: None,
             stats: LoadStats::default(),
             warnings: Vec::new(),
@@ -870,6 +885,9 @@ impl Loader {
                 let current = *self.scope_stack.last().unwrap();
                 self.scopes[current.0].params.extend(pairs.iter().cloned());
             }
+            Statement::Global(nodes, _) => {
+                self.global_nodes.extend(nodes.iter().cloned());
+            }
             Statement::Model(card) => {
                 let current = *self.scope_stack.last().unwrap();
                 let scope = &mut self.scopes[current.0];
@@ -1027,6 +1045,7 @@ impl Loader {
         Ok(Library {
             scopes: self.scopes,
             globals,
+            global_nodes: self.global_nodes,
             scale,
             bin_rule: BinRule::Ngspice,
             stats: self.stats,
