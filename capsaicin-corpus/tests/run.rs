@@ -437,6 +437,46 @@ fn the_cli_reports_the_release_of_the_binary_a_wrapper_names() {
 }
 
 #[test]
+fn the_cli_reports_the_release_of_a_plain_launcher() {
+    let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
+    let (corpus, home) = corpus_on_disk();
+    let binary = fake_oracle("echo raw > \"$raw\"");
+    let launcher = temp_dir("launcher").join("ngspice");
+    {
+        let _writing = SCRIPT_WRITE.write().unwrap_or_else(PoisonError::into_inner);
+        fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'ngspice 47'; exit 0; fi\nexec \"{}\" \"$@\"\n",
+                binary.path.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let report = home.join("report.json");
+    let _spawning = spawning();
+    let out = std::process::Command::new(bin)
+        .args(["run", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .arg("--home")
+        .arg(&home)
+        .arg("--ngspice")
+        .arg(&launcher)
+        .arg("--json")
+        .arg(&report)
+        .output()
+        .expect("the binary runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(json["oracle"]["version"], "47");
+    assert_eq!(json["oracle"]["path"], launcher.display().to_string());
+    assert_eq!(json["decks"][0]["status"], "pass");
+}
+
+#[test]
 fn the_cli_refuses_a_wrapper_whose_binary_reports_another_release_before_any_deck_runs() {
     let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
     let (corpus, home) = corpus_on_disk();

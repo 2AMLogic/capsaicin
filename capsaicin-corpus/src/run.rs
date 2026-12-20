@@ -113,13 +113,17 @@ impl Oracle {
     /// them, and its own banner is read.
     pub fn identify(&mut self) -> Result<(), Error> {
         match recognize(&self.path, Launcher::AsOracle) {
-            Ok(Recognized::Oracle) => self.version = release(&banner(&self.path)?),
+            Ok(Recognized::Oracle) => self.version = oracle_release(&version_text(&self.path)?),
             Ok(Recognized::Wrapper { binary, wrapper }) => {
-                let reported = banner(&binary)?;
+                let text = version_text(&binary)?;
+                let reported = banner_version(
+                    text.lines()
+                        .filter_map(|line| line.trim().strip_prefix("** ")),
+                );
                 wrapper
-                    .provides(&reported)
+                    .provides(reported)
                     .map_err(|e| Error::Oracle(e.to_string()))?;
-                self.version = release(&reported);
+                self.version = release(reported);
             }
             Err(e) => return Err(Error::Oracle(e.to_string())),
         }
@@ -183,23 +187,29 @@ fn is_executable(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
-/// The release a file's `--version` banner reports, as `ngspice-47`, or
-/// `unknown` when no `** ` line names one.
-fn banner(path: &Path) -> Result<String, Error> {
+/// The text a file reports in response to `--version`.
+fn version_text(path: &Path) -> Result<String, Error> {
     let out = Command::new(path)
         .arg("--version")
         .output()
         .map_err(|e| Error::Oracle(format!("{}: {e}", path.display())))?;
-    let text = format!(
+    Ok(format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
-    );
-    Ok(banner_version(
-        text.lines()
-            .filter_map(|line| line.trim().strip_prefix("** ")),
-    )
-    .to_owned())
+    ))
+}
+
+/// The numeric release an ordinary oracle reports: `ngspice-47` in a
+/// binary's banner or `ngspice 47` in a launcher's response.
+fn oracle_release(text: &str) -> Option<String> {
+    let rest = text.split("ngspice").nth(1)?;
+    let digits: String = rest
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    (!digits.is_empty()).then_some(digits)
 }
 
 /// `47` for a banner's `ngspice-47`; `None` when it reports none.
