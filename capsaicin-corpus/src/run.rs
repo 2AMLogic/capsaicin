@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsaicin_device_oracle::identify::{banner_version, on_path, recognize, Launcher, Recognized};
 use serde::Serialize;
 
 use crate::{
@@ -41,6 +42,10 @@ pub enum Error {
         id: String,
         path: PathBuf,
     },
+    /// The oracle could not be identified: not a file, a binary that cannot
+    /// be asked for its banner, or a wrapper whose binary reports another
+    /// release than the wrapper declares.
+    Oracle(String),
     Io(String),
 }
 
@@ -58,6 +63,7 @@ impl fmt::Display for Error {
                     path.display()
                 )
             }
+            Error::Oracle(msg) => write!(f, "{msg}"),
             Error::Io(msg) => write!(f, "{msg}"),
         }
     }
@@ -70,7 +76,8 @@ pub struct Oracle {
     pub path: PathBuf,
     /// `flag`, `env`, `workspace` or `path`, by precedence.
     pub kind: String,
-    /// Release number parsed from `ngspice --version`, as `"47"`.
+    /// The release the oracle's banner reports, as `"47"`; `None` when it
+    /// reports none.
     pub version: Option<String>,
 }
 
@@ -97,6 +104,27 @@ impl Oracle {
     pub fn pinned_at(&self, workspace_root: &Path) -> bool {
         self.kind == "workspace" || same_file(&self.path, &workspace_root.join(WORKSPACE_ORACLE))
     }
+
+    /// Ask the oracle its release. A file whose `--version` names a release
+    /// and the binary providing it, as the repository's wrapper
+    /// `tools/oracle/ngspice` does, is the wrapper: the binary it names must
+    /// report the release the wrapper declares, and that is the release
+    /// recorded. Any other file is the oracle itself, a launcher script among
+    /// them, and its own banner is read.
+    pub fn identify(&mut self) -> Result<(), Error> {
+        match recognize(&self.path, Launcher::AsOracle) {
+            Ok(Recognized::Oracle) => self.version = release(&banner(&self.path)?),
+            Ok(Recognized::Wrapper { binary, wrapper }) => {
+                let reported = banner(&binary)?;
+                wrapper
+                    .provides(&reported)
+                    .map_err(|e| Error::Oracle(e.to_string()))?;
+                self.version = release(&reported);
+            }
+            Err(e) => return Err(Error::Oracle(e.to_string())),
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,33 +135,35 @@ pub struct OracleInfo {
     version: Option<String>,
 }
 
-/// Find the oracle: `--ngspice`, then `$CAPSAICIN_NGSPICE`, then the pinned
-/// script under the workspace root, then (if allowed) `ngspice` on `PATH`.
+/// Find the oracle and identify it: `--ngspice`, then `$CAPSAICIN_NGSPICE`,
+/// then the pinned script under the workspace root, then (if allowed)
+/// `ngspice` on `PATH`. [`Oracle::identify`] reads the release, so a wrapper
+/// is refused before any deck runs.
 pub fn resolve_oracle(
     flag: Option<&Path>,
     workspace_root: &Path,
     path_fallback: bool,
 ) -> Result<Oracle, Error> {
-    if let Some(path) = flag {
-        return Ok(Oracle::new(path, "flag"));
-    }
-    if let Some(path) = std::env::var_os(ORACLE_ENV) {
-        return Ok(Oracle::new(Path::new(&path), "env"));
-    }
     let pinned = workspace_root.join(WORKSPACE_ORACLE);
-    if is_executable(&pinned) {
-        return Ok(Oracle::new(&pinned, "workspace"));
-    }
-    let on_path = std::env::var_os("PATH").and_then(|p| find_on_path(&p));
-    if path_fallback {
-        if let Some(path) = on_path {
-            return Ok(Oracle::new(&path, "path"));
-        }
-    }
-    Err(Error::Io(format!(
-        "no oracle: pass --ngspice PATH, set ${ORACLE_ENV} or provide {}",
-        pinned.display()
-    )))
+    let found = flag
+        .map(|path| (path.to_path_buf(), "flag"))
+        .or_else(|| std::env::var_os(ORACLE_ENV).map(|path| (PathBuf::from(path), "env")))
+        .or_else(|| is_executable(&pinned).then(|| (pinned.clone(), "workspace")))
+        .or_else(|| {
+            path_fallback
+                .then(|| on_path("ngspice"))
+                .flatten()
+                .map(|path| (path, "path"))
+        });
+    let Some((path, kind)) = found else {
+        return Err(Error::Io(format!(
+            "no oracle: pass --ngspice PATH, set ${ORACLE_ENV} or provide {}",
+            pinned.display()
+        )));
+    };
+    let mut oracle = Oracle::new(&path, kind);
+    oracle.identify()?;
+    Ok(oracle)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -153,26 +183,31 @@ fn is_executable(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
-fn find_on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path).find(|dir| is_executable(&dir.join("ngspice")))
-}
-
-/// The release number in the oracle's `--version` output: `ngspice-47` in the
-/// binary's banner, `ngspice 47` on the pinned script's first line.
-pub fn oracle_version(path: &Path) -> Option<String> {
-    let out = Command::new(path).arg("--version").output().ok()?;
+/// The release a file's `--version` banner reports, as `ngspice-47`, or
+/// `unknown` when no `** ` line names one.
+fn banner(path: &Path) -> Result<String, Error> {
+    let out = Command::new(path)
+        .arg("--version")
+        .output()
+        .map_err(|e| Error::Oracle(format!("{}: {e}", path.display())))?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let rest = text.split("ngspice").nth(1)?;
-    let digits: String = rest
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit())
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    (!digits.is_empty()).then_some(digits)
+    Ok(banner_version(
+        text.lines()
+            .filter_map(|line| line.trim().strip_prefix("** ")),
+    )
+    .to_owned())
+}
+
+/// `47` for a banner's `ngspice-47`; `None` when it reports none.
+fn release(banner: &str) -> Option<String> {
+    banner
+        .strip_prefix("ngspice-")
+        .filter(|release| !release.is_empty())
+        .map(str::to_owned)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
