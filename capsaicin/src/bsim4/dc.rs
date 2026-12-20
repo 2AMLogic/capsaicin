@@ -158,8 +158,20 @@ const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
 /// network). The DC core does not model it.
 const ZERO_AREA_JUNCTION_CURRENT: f64 = 1.0e-14;
 /// Upper limit in volts for treating a body-junction drop as a small
-/// perturbation of the intrinsic body bias.
+/// perturbation of the intrinsic body bias, or of the intrinsic source or
+/// drain behind a terminal resistance.
 const JUNCTION_DISPLACEMENT: f64 = 1.0e-4;
+
+/// The voltages at the internal ends of the source and drain resistances,
+/// relative to the external source of the equivalent n-channel device, and
+/// those resistances there, in ohms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TerminalNodes {
+    source: f64,
+    drain: f64,
+    source_ohms: f64,
+    drain_ohms: f64,
+}
 
 /// The geometry the stress effect of one instance depends on, shared by
 /// the threshold shifts and the velocity factor: the distance sums of
@@ -1259,40 +1271,173 @@ impl Dc {
             return Ok(());
         }
         let nominal = self.biased(inst, d, g, b)?;
-        // Allow half the docs/models.md tolerance for this omitted current.
-        // Use the displaced point as the reference, with the oracle floors.
+        for body in shifted {
+            if body == b {
+                continue;
+            }
+            let displaced = self.biased(inst, d, g, body)?;
+            if Self::junction_moves_an_observable(vds, &nominal, &displaced) {
+                return Err(reason);
+            }
+        }
+        Ok(())
+    }
+
+    /// Allow half the docs/models.md tolerance for an omitted junction
+    /// current: whether the operating point at the displaced bias differs
+    /// from `nominal` in a reported observable, the displaced point as the
+    /// reference and with the oracle floors. `vds` is the drain bias of the
+    /// applied frame: in reverse operation the applied-terminal drain
+    /// conductance also includes the response to moving the operating
+    /// source, and the small intrinsic gds is judged there too.
+    fn junction_moves_an_observable(
+        vds: f64,
+        nominal: &OperatingPoint,
+        displaced: &OperatingPoint,
+    ) -> bool {
         let close = |a: f64, b: f64, floor: f64| {
             a.is_finite()
                 && b.is_finite()
                 && ((a.abs() <= floor && b.abs() <= floor)
                     || (a - b).abs() <= 5e-4 * b.abs().max(floor))
         };
-        // In reverse operation the applied-terminal drain conductance also
-        // includes the response to moving the operating source.
         let reverse_gds = |op: &OperatingPoint| op.gds + op.gm + op.gmb;
-        for body in shifted {
-            if body == b {
-                continue;
+        [
+            (nominal.vth, displaced.vth, 0.0),
+            (nominal.vgsteff, displaced.vgsteff, 0.0),
+            (nominal.vdsat, displaced.vdsat, 0.0),
+            (nominal.vdseff, displaced.vdseff, 0.0),
+            (nominal.id, displaced.id, 1e-12),
+            (nominal.isub, displaced.isub, 1e-12),
+            (nominal.gm, displaced.gm, 1e-14),
+            (nominal.gds, displaced.gds, 1e-14),
+            (nominal.gmb, displaced.gmb, 1e-14),
+        ]
+        .into_iter()
+        .any(|(a, b, floor)| !close(a, b, floor))
+            || (vds < 0.0 && !close(reverse_gds(nominal), reverse_gds(displaced), 1e-14))
+    }
+
+    /// The displacement of the intrinsic source and drain, in volts, by
+    /// the body-junction currents across the resistances of their
+    /// terminals (`nodes`, at the solved operating point): the current of
+    /// [`Dc::body_junction_current`] at the biases of the solved nodes,
+    /// before the junctions move them, times the resistance of the
+    /// terminal in ohms. Each junction is forward-biased by its own node
+    /// against its intrinsic terminal, and the oracle puts that node
+    /// between the bulk and the body of its side of the substrate network,
+    /// as [`Dc::junction_displacement_bounds`] has it. A forward-biased junction enters its
+    /// intrinsic terminal and raises it; the reverse leakage lowers it.
+    /// The raised terminal reduces the forward bias, so the drop is an
+    /// upper bound of the move. A terminal without a resistance is its
+    /// port and is not moved, whatever its junction conducts; a junction
+    /// whose area is zero and whose perimeter is omitted carries gmin
+    /// alone in the oracle, its `1e-14 A` diode needing the zeros written,
+    /// and moves nothing. `vgs` and `vbulk` are the external gate and bulk
+    /// against the external source.
+    fn terminal_junction_displacements(
+        &self,
+        inst: &Instance,
+        vgs: f64,
+        vbulk: f64,
+        nodes: &TerminalNodes,
+    ) -> Result<[f64; 2], Unsupported> {
+        let p = &self.params;
+        // Against the intrinsic source: the lifted body, the external bulk
+        // and the node of each junction.
+        let vbs = self.body_node(
+            inst,
+            nodes.drain - nodes.source,
+            vgs - nodes.source,
+            vbulk - nodes.source,
+        )?;
+        let vbulk = vbulk - nodes.source;
+        let (source_node, drain_node) = match self.substrate_network(inst)? {
+            None => (vbulk, vbulk),
+            Some(network) => {
+                let node = |side: (f64, f64)| (side.0 * vbulk + side.1 * vbs) / (side.0 + side.1);
+                (node(network.source), node(network.drain))
             }
-            let displaced = self.biased(inst, d, g, body)?;
-            for (a, b, floor) in [
-                (nominal.vth, displaced.vth, 0.0),
-                (nominal.vgsteff, displaced.vgsteff, 0.0),
-                (nominal.vdsat, displaced.vdsat, 0.0),
-                (nominal.vdseff, displaced.vdseff, 0.0),
-                (nominal.id, displaced.id, 1e-12),
-                (nominal.isub, displaced.isub, 1e-12),
-                (nominal.gm, displaced.gm, 1e-14),
-                (nominal.gds, displaced.gds, 1e-14),
-                (nominal.gmb, displaced.gmb, 1e-14),
-            ] {
-                if !close(a, b, floor) {
-                    return Err(reason);
-                }
+        };
+        let omitted = |area: f64, perimeter: f64| area == 0.0 && given(perimeter).is_none();
+        let source = if nodes.source_ohms == 0.0 || omitted(inst.as_, inst.ps) {
+            0.0
+        } else {
+            self.body_junction_current(
+                inst,
+                source_node,
+                [inst.as_, inst.ps],
+                [p.jss, p.jsws, p.jswgs],
+                p.njs,
+                p.xtis,
+            ) * nodes.source_ohms
+        };
+        let drain = if nodes.drain_ohms == 0.0 || omitted(inst.ad, inst.pd) {
+            0.0
+        } else {
+            self.body_junction_current(
+                inst,
+                drain_node - (nodes.drain - nodes.source),
+                [inst.ad, inst.pd],
+                p.drain_current_densities(),
+                p.drain_emission_coefficient(),
+                p.drain_temperature_exponent(),
+            ) * nodes.drain_ohms
+        };
+        Ok([source, drain])
+    }
+
+    /// Refuse a body junction whose current, crossing the resistance of
+    /// its terminal, would move the intrinsic source or drain by more than
+    /// [`JUNCTION_DISPLACEMENT`], a current the DC core does not model,
+    /// or whose smaller move appreciably changes a reported observable.
+    /// `intrinsic` gives the biases of the intrinsic device, relative to
+    /// its source, at internal ends of the resistances it takes.
+    fn check_terminal_junctions(
+        &self,
+        inst: &Instance,
+        vgs: f64,
+        vbulk: f64,
+        nodes: &TerminalNodes,
+        intrinsic: &impl Fn(f64, f64) -> Result<(f64, f64, f64), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let displacements = self.terminal_junction_displacements(inst, vgs, vbulk, nodes)?;
+        if displacements == [0.0; 2] {
+            return Ok(());
+        }
+        let reason = Unsupported(
+            "a body junction current across the resistance of its terminal, which is not modelled",
+        );
+        let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
+        if displacements.iter().any(|drop| !range.contains(drop)) {
+            return Err(reason);
+        }
+        // A move below the tolerance of the solve is not a move, and one too
+        // small to reach an observable is not compared: no intrinsic
+        // quantity of the model changes faster than the subthreshold
+        // exponential, two thermal volts per volt (`100 V⁻¹` at −40 °C),
+        // and the current in the linear region as the inverse of the
+        // intrinsic drain bias. Half of that allowance is the limit.
+        let scale = 1.0 + nodes.source.abs() + nodes.drain.abs();
+        let drain_bias = (nodes.drain - nodes.source).abs();
+        let beyond_reach = 1.0e-4 / (100.0 + 1.0 / drain_bias.max(1.0e-9));
+        let moved = displacements.map(|drop| {
+            if drop.abs() <= (1.0e-13 * scale).max(beyond_reach) {
+                0.0
+            } else {
+                drop
             }
-            if vds < 0.0 && !close(reverse_gds(&nominal), reverse_gds(&displaced), 1e-14) {
-                return Err(reason);
-            }
+        });
+        let (source, drain) = (nodes.source + moved[0], nodes.drain + moved[1]);
+        if moved == [0.0; 2] {
+            return Ok(());
+        }
+        let (d, g, b) = intrinsic(nodes.source, nodes.drain)?;
+        let nominal = self.biased(inst, d, g, b)?;
+        let (d, g, b) = intrinsic(source, drain)?;
+        let displaced = self.biased(inst, d, g, b)?;
+        if Self::junction_moves_an_observable(nodes.drain - nodes.source, &nominal, &displaced) {
+            return Err(reason);
         }
         Ok(())
     }
@@ -1315,47 +1460,50 @@ impl Dc {
             return Ok((d, g, b));
         }
         let dc = self.for_current(inst)?;
-        let (source, drain) = if self.has_terminal_resistance(inst) {
-            dc.external_nodes(inst, d, g, b)?
+        let nodes = if self.has_terminal_resistance(inst) {
+            Some(dc.external_nodes(inst, d, g, b)?)
         } else {
-            (0.0, d)
+            None
         };
-        let body = dc.body_node(inst, drain - source, g - source, b - source)?;
-        dc.check_body_junctions(inst, drain - source, g - source, body, b - source)?;
-        Ok((drain - source, g - source, body))
+        // The biases of the intrinsic device, relative to its source, at
+        // internal ends of the resistances `source` and `drain` give, both
+        // against the external source.
+        let intrinsic = |source: f64, drain: f64| -> Result<(f64, f64, f64), Unsupported> {
+            let body = dc.body_node(inst, drain - source, g - source, b - source)?;
+            Ok((drain - source, g - source, body))
+        };
+        let (source, drain) = nodes.map_or((0.0, d), |nodes| (nodes.source, nodes.drain));
+        let (vds, vgs, body) = intrinsic(source, drain)?;
+        dc.check_body_junctions(inst, vds, vgs, body, b - source)?;
+        if let Some(nodes) = nodes {
+            dc.check_terminal_junctions(inst, g, b, &nodes, &intrinsic)?;
+        }
+        Ok((vds, vgs, body))
     }
 
     /// The voltages at the internal ends of the source and drain
     /// resistances, relative to the external source, at the terminal
-    /// biases `vds`, `vgs`, `vbs` of the equivalent n-channel device: the
-    /// diffusion resistances, in series with the external resistances of a
-    /// `rdsmod = 1` card. The oracle forms each external resistance from
-    /// the gate and body voltages relative to its own internal node, and
-    /// adds a fixed contact resistance where there is no diffusion one
-    /// (`docs/bsim4.md`). The channel current crosses both resistances,
-    /// and the impact-ionisation current the one at the operating drain.
+    /// biases `vds`, `vgs`, `vbs` of the equivalent n-channel device, and
+    /// the resistances there: the diffusion resistances, in series with
+    /// the external resistances of a `rdsmod = 1` card. The oracle forms
+    /// each external resistance from the gate and body voltages relative
+    /// to its own internal node, and adds a fixed contact resistance where
+    /// there is no diffusion one (`docs/bsim4.md`). The channel current
+    /// crosses both resistances, and the impact-ionisation current the one
+    /// at the operating drain. The junction current of a terminal crosses
+    /// the resistance of that terminal too, moving its internal node by
+    /// its drop; [`Dc::check_terminal_junctions`] bounds that move.
     fn external_nodes(
         &self,
         inst: &Instance,
         vds: f64,
         vgs: f64,
         vbs: f64,
-    ) -> Result<(f64, f64), Unsupported> {
+    ) -> Result<TerminalNodes, Unsupported> {
         let p = &self.params;
         let external = p.rdsmod == 1;
         let source_diffusion = Self::diffusion_resistance(p.rsh, inst.nrs);
         let drain_diffusion = Self::diffusion_resistance(p.rsh, inst.nrd);
-        // Junction current also crosses the resistor at its terminal. An
-        // explicit area or perimeter can make that drop appreciable.
-        if ((external || source_diffusion > 0.0)
-            && (inst.as_ != 0.0 || given(inst.ps).unwrap_or(0.0) != 0.0))
-            || ((external || drain_diffusion > 0.0)
-                && (inst.ad != 0.0 || given(inst.pd).unwrap_or(0.0) != 0.0))
-        {
-            return Err(Unsupported(
-                "junction area or perimeter behind a terminal resistance",
-            ));
-        }
         // The gate-edge sidewall current flows with no explicit geometry.
         if ((external || source_diffusion > 0.0) && p.jswgs != 0.0)
             || ((external || drain_diffusion > 0.0) && p.drain_current_densities()[2] != 0.0)
@@ -1364,9 +1512,14 @@ impl Dc {
                 "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance",
             ));
         }
-        // Gate-induced drain/source leakage crosses the resistances, and the
-        // DC core does not model it. Refuse when its magnitude, estimated
-        // from the manual's expression, could move the terminal drops.
+        // Gate-induced drain leakage crosses the resistances, and the DC
+        // core does not model it. Refuse when its magnitude, estimated
+        // from the manual's expression, could move the terminal drops. The
+        // terminal at the higher potential is the one at risk, which the
+        // operating drain swaps with the source in reverse operation. The
+        // oracle has no gate-induced source leakage: it does not read
+        // `agisl`, `bgisl`, `cgisl` and `egisl` on either line, so they
+        // enter no estimate (`docs/bsim4.md`).
         let weff_nf = self.size(inst)?.weffcj * inst.nf.max(1.0);
         let leak = |a: f64, b: f64, c: f64, e: f64, vdg: f64, vdb: f64| {
             let t0 = (vdg - e) / (3.0 * p.toxe);
@@ -1376,16 +1529,11 @@ impl Dc {
             let t2 = vdb.powi(3) / (c + vdb.powi(3));
             weff_nf * a * t0 * (-b / t0).exp() * t2
         };
-        // Either parameter set may apply to the terminal at the higher
-        // potential, which the operating drain swaps with the source.
         let high = vds.max(0.0);
-        let (drain, source) = (
-            leak(p.agidl, p.bgidl, p.cgidl, p.egidl, high - vgs, high - vbs),
-            leak(p.agisl, p.bgisl, p.cgisl, p.egisl, high - vgs, high - vbs),
-        );
-        if drain.max(source) > GIDL_REFUSAL_CURRENT {
+        let drain = leak(p.agidl, p.bgidl, p.cgidl, p.egidl, high - vgs, high - vbs);
+        if drain > GIDL_REFUSAL_CURRENT {
             return Err(Unsupported(
-                "gate-induced drain or source leakage (agidl, agisl) behind a terminal resistance",
+                "gate-induced drain leakage (agidl) behind a terminal resistance",
             ));
         }
         let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
@@ -1438,7 +1586,13 @@ impl Dc {
         for _ in 0..50 {
             let r = residual(x)?;
             if norm(r) <= 1.0e-14 * scale {
-                return Ok((x[0], x[1]));
+                let body = x[0] + self.body_node(inst, x[1] - x[0], vgs - x[0], vbs - x[0])?;
+                return Ok(TerminalNodes {
+                    source: x[0],
+                    drain: x[1],
+                    source_ohms: resistance(x[0], body, p.rsw, p.rswmin, source_diffusion),
+                    drain_ohms: resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion),
+                });
             }
             let (r_source, r_drain) = (
                 residual([x[0] + step, x[1]])?,
@@ -1687,8 +1841,11 @@ impl Dc {
     /// `id` as the current through them; this evaluates that device at the
     /// voltages its resistances leave it. The channel current crosses both
     /// resistances and the substrate current the one at the operating
-    /// drain. A terminal with a resistance requires zero junction area and
-    /// perimeter. The internal-node solve requires a positive finite `m`.
+    /// drain. The junction current of a terminal crosses the resistance of
+    /// that terminal too; it is not modelled, and a current that would move
+    /// the intrinsic terminal appreciably is refused
+    /// ([`Dc::check_terminal_junctions`]). The internal-node solve requires
+    /// a positive finite `m`.
     ///
     /// With the substrate-resistance network (`rbodymod` 1 or 2, 8.3.2)
     /// the substrate current of one device lifts the intrinsic body by its
@@ -1704,6 +1861,9 @@ impl Dc {
     /// oracle's zero-area diode forms it, would move the body by more than
     /// `1e-4 V` is refused. Smaller estimated drops are refused if they
     /// change an oracle observable by more than half its relative tolerance.
+    /// Behind a terminal resistance the same current moves the intrinsic
+    /// source or drain by its drop across that resistance, and is refused
+    /// on the same terms.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -3733,11 +3893,16 @@ mod tests {
         );
     }
 
+    /// The m10 device of `diffusion_resistance_temperature.sp` at Vbs = 0.5 V
+    /// with as = ad = 10 um² on the intrinsic card with `rsh = 10`. In
+    /// ngspice-47 the source junction carries `3.221959135e-4 A` at 125 C,
+    /// and its drop across the 10 ohm of the source diffusion resistance
+    /// moves the intrinsic source: `id` falls from `9.861282967370481e-4 A`
+    /// to `9.780667195038171e-4 A` and `vth` rises from `1.770032708937488e-1 V`
+    /// to `1.777214311659651e-1 V`. A current the core does not model, at
+    /// that size, is refused at every entry point.
     #[test]
-    fn junction_geometry_behind_resistance_is_refused() {
-        // The m10 device of diffusion_resistance_temperature.sp at Vbs = 0.5 V
-        // with as = ad = 10 um². In ngspice-47 the source junction carries
-        // 322.196 uA, changing the voltage drop across the source resistance.
+    fn a_junction_current_that_moves_a_terminal_is_refused() {
         let inst = Instance {
             nrs: 1.0,
             nrd: 1.0,
@@ -3749,13 +3914,212 @@ mod tests {
         let mut dc = intrinsic_card();
         dc.params.set("rsh", 10.0);
         dc.temp_k = inst.temp + KELVIN;
-        let reason = Unsupported("junction area or perimeter behind a terminal resistance");
+        let reason = Unsupported(
+            "a body junction current across the resistance of its terminal, which is not modelled",
+        );
         for rdsmod in [0.0, 1.0] {
             dc.params.set("rdsmod", rdsmod);
             assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
             assert_eq!(dc.drain_current(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
             assert_eq!(dc.vth(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
         }
+        // In the cold the oracle's `1e-14 A` diode of the written zeros
+        // conducts more at the same forward bias, the thermal voltage being
+        // the smaller: 2.7e-4 A at 0.485 V at -40 C, a move of 2.7e-3 V.
+        let cold = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            ps: 0.0,
+            pd: 0.0,
+            temp: -40.0,
+            ..Instance::default()
+        };
+        dc.temp_k = cold.temp + KELVIN;
+        assert_eq!(dc.evaluate(&cold, 0.5, 1.5, 0.5), Err(reason));
+    }
+
+    /// The estimate behind the guard is the oracle's own move of the
+    /// intrinsic source: the junction current at the solved nodes times the
+    /// resistance of its terminal, with the observables taken at the moved
+    /// biases. The oracle's move is a little under the estimate, the raised
+    /// terminal reducing the forward bias. The probes are the intrinsic card
+    /// with `rsh = 10`, at 125 C with 10 um² on each junction and at 27 C
+    /// with the areas and perimeters written as zero, which select the
+    /// oracle's `1e-14 A` diode in its 4.5.0 path; without the geometry the
+    /// oracle prints the digits the core gives.
+    #[test]
+    fn the_terminal_junction_estimate_is_the_oracle_s_displacement() {
+        let geometry = [
+            (
+                125.0,
+                10.0e-12,
+                (0.5, 1.5, 0.5),
+                [
+                    9.78066719503817e-4,
+                    1.777214311659651e-1,
+                    1.309275307226978e+00,
+                ],
+            ),
+            (
+                125.0,
+                10.0e-12,
+                (0.5, 0.5, 0.5),
+                [
+                    9.491819261099134e-5,
+                    1.758889399845528e-1,
+                    3.03281325856024e-1,
+                ],
+            ),
+            (
+                27.0,
+                0.0,
+                (0.5, 1.5, 0.5),
+                [
+                    1.528132369961439e-3,
+                    2.106889501909887e-1,
+                    1.274015955175862e+00,
+                ],
+            ),
+        ];
+        for (temp, area, bias @ (vds, vgs, vbs), [oracle_id, oracle_vth, oracle_vgsteff]) in
+            geometry
+        {
+            let inst = Instance {
+                nrs: 1.0,
+                nrd: 1.0,
+                as_: area,
+                ad: area,
+                ps: 0.0,
+                pd: 0.0,
+                temp,
+                ..Instance::default()
+            };
+            let mut card = intrinsic_card();
+            card.params.set("rsh", 10.0);
+            card.temp_k = temp + KELVIN;
+            let dc = card.for_current(&inst).unwrap();
+            let nodes = dc.external_nodes(&inst, vds, vgs, vbs).unwrap();
+            let [source, drain] = dc
+                .terminal_junction_displacements(&inst, vgs, vbs, &nodes)
+                .unwrap();
+            assert!(
+                source > 0.0 && drain.abs() <= 1.0e-3 * source,
+                "the source moves by {source:e} V and the drain by {drain:e} V"
+            );
+            let intrinsic = |source: f64, drain: f64| -> Result<(f64, f64, f64), Unsupported> {
+                let body = dc.body_node(&inst, drain - source, vgs - source, vbs - source)?;
+                Ok((drain - source, vgs - source, body))
+            };
+            let (d, g, b) = intrinsic(nodes.source, nodes.drain).unwrap();
+            let nominal = dc.biased(&inst, d, g, b).unwrap();
+            let (d, g, b) = intrinsic(nodes.source + source, nodes.drain + drain).unwrap();
+            let moved = dc.biased(&inst, d, g, b).unwrap();
+            for (what, got, without, oracle) in [
+                ("id", moved.id, nominal.id, oracle_id),
+                ("vth", moved.vth, nominal.vth, oracle_vth),
+                ("vgsteff", moved.vgsteff, nominal.vgsteff, oracle_vgsteff),
+            ] {
+                let estimate = (got - without) / without;
+                let measured = (oracle - without) / without;
+                assert!(
+                    estimate * measured > 0.0
+                        && estimate.abs() >= 0.95 * measured.abs()
+                        && (estimate / measured - 1.0).abs() <= 0.25,
+                    "{what} at {temp} C, {bias:?}: the estimate moves it by {estimate:e}, the oracle by {measured:e}"
+                );
+            }
+        }
+    }
+
+    /// A junction current whose drop across the resistance of its terminal
+    /// moves no observable by more than half the tolerance leaves the card
+    /// evaluated. On the same card at 27 C, with 10 um² on each junction,
+    /// ngspice-47 prints `id = 1.528180695826215e-3 A` and
+    /// `vth = 2.106861586782921e-1 V` at (0.5, 1.5, 0.5) V against
+    /// `1.528186068141541e-3 A` and `2.106858483486918e-1 V` without the
+    /// areas, and at (0.5, 1.5, 0.3) V `1.482928024176948e-3 A` and
+    /// `vth = 2.522355963298407e-1 V` against `1.482928026528539e-3 A` and
+    /// `2.522355962192794e-1 V`: moves of `3.5e-6` and `1.6e-9`. The core,
+    /// which leaves the junction current out, is held to both within
+    /// `1e-5`; with the areas and perimeters written as zero at the first
+    /// bias, `id = 1.528132369961439e-3 A` and `vth = 2.106889501909887e-1 V`,
+    /// within `1e-4`; and at zero and reverse bias the written zeros leave
+    /// the digits where they were (`1.421649459962197e-3 A` against
+    /// `1.421649459962245e-3 A`).
+    #[test]
+    fn a_junction_current_that_barely_moves_a_terminal_is_held() {
+        let areas = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            as_: 10.0e-12,
+            ad: 10.0e-12,
+            ..Instance::default()
+        };
+        let written = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            ps: 0.0,
+            pd: 0.0,
+            ..Instance::default()
+        };
+        let omitted = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            ..Instance::default()
+        };
+        for rdsmod in [0.0, 1.0] {
+            let mut dc = intrinsic_card();
+            dc.params.set("rsh", 10.0);
+            dc.params.set("rdsmod", rdsmod);
+            for inst in [&areas, &written] {
+                for bias in [(0.5, 1.5, 0.0), (0.5, 1.5, 0.5), (0.5, 1.5, 0.3)] {
+                    assert_eq!(
+                        dc.evaluate(inst, bias.0, bias.1, bias.2),
+                        dc.evaluate(&omitted, bias.0, bias.1, bias.2),
+                        "rdsmod={rdsmod}, {bias:?}"
+                    );
+                    assert_eq!(
+                        dc.vth(inst, bias.0, bias.1, bias.2),
+                        dc.vth(&omitted, bias.0, bias.1, bias.2)
+                    );
+                }
+            }
+            if rdsmod == 0.0 {
+                let held = dc.evaluate(&areas, 0.5, 1.5, 0.5).unwrap();
+                assert!((held.id / 1.528180695826215e-3 - 1.0).abs() < 1e-5);
+                assert!((held.vth / 2.106861586782921e-1 - 1.0).abs() < 1e-5);
+                let held = dc.evaluate(&areas, 0.5, 1.5, 0.3).unwrap();
+                assert!((held.id / 1.482928024176948e-3 - 1.0).abs() < 1e-5);
+                assert!((held.vth / 2.522355963298407e-1 - 1.0).abs() < 1e-5);
+                // The written zeros select the oracle's `1e-14 A` diode in
+                // its 4.5.0 path: `ibs = 1.376726018799477e-6 A` there, a
+                // move of `3.5e-5`.
+                let held = dc.evaluate(&written, 0.5, 1.5, 0.5).unwrap();
+                assert!((held.id / 1.528132369961439e-3 - 1.0).abs() < 1e-4);
+                assert!((held.vth / 2.106889501909887e-1 - 1.0).abs() < 1e-4);
+            }
+        }
+        // A terminal without a resistance is not moved by its junction,
+        // however large its current; the same junction behind the 10 ohm of
+        // its diffusion resistance, at a forward body bias of 0.7 V, is.
+        let bare = intrinsic_card();
+        assert!(bare.evaluate(&areas, 0.5, 1.5, 0.7).is_ok());
+        let mut source_only = intrinsic_card();
+        source_only.params.set("rsh", 10.0);
+        let unmoved = Instance {
+            nrs: 0.0,
+            ad: 0.0,
+            ..areas.clone()
+        };
+        let moved = Instance {
+            ad: 0.0,
+            ..areas.clone()
+        };
+        assert!(source_only.evaluate(&unmoved, 0.5, 1.5, 0.7).is_ok());
+        let reason = Unsupported(
+            "a body junction current across the resistance of its terminal, which is not modelled",
+        );
+        assert_eq!(source_only.evaluate(&moved, 0.5, 1.5, 0.7), Err(reason));
     }
 
     #[test]
@@ -3770,9 +4134,8 @@ mod tests {
         };
         let junction =
             Unsupported("a gate-edge junction current (jswgs, jswgd) behind a terminal resistance");
-        let leakage = Unsupported(
-            "gate-induced drain or source leakage (agidl, agisl) behind a terminal resistance",
-        );
+        let leakage =
+            Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance");
         for rdsmod in [0.0, 1.0] {
             for name in ["jswgs", "jswgd"] {
                 let mut dc = intrinsic_card();
@@ -3781,22 +4144,39 @@ mod tests {
                 dc.params.set(name, 1.0e-9);
                 assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.5), Err(junction.clone()));
             }
-            // Drain side forward, and the mirrored source side in reverse.
-            for (name, bias) in [("agidl", (2.5, 0.5, -0.5)), ("agisl", (-2.5, -2.0, -0.5))] {
+            // Drain side forward, and the mirrored source side in reverse,
+            // where the external source is the operating drain.
+            for bias in [(2.5, 0.5, -0.5), (-2.5, -2.0, -0.5)] {
                 let mut dc = intrinsic_card();
                 dc.params.set("rsh", 10.0);
                 dc.params.set("rdsmod", rdsmod);
-                dc.params.set(name, 1.0e-5);
-                dc.params.set(&name.replace("agi", "bgi"), 1.0e8);
+                dc.params.set("agidl", 1.0e-5);
+                dc.params.set("bgidl", 1.0e8);
                 let got = dc.evaluate(&inst, bias.0, bias.1, bias.2);
-                assert_eq!(got, Err(leakage.clone()), "{name} rdsmod={rdsmod}");
+                assert_eq!(got, Err(leakage.clone()), "{bias:?} rdsmod={rdsmod}");
             }
+            // Negligible leakage at a bias below the band-bending threshold.
+            let mut dc = intrinsic_card();
+            dc.params.set("rsh", 10.0);
+            dc.params.set("rdsmod", rdsmod);
+            dc.params.set("agidl", 1.0e-5);
+            assert!(dc.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
+            // The oracle does not read the gate-induced source leakage
+            // parameters on either line: a card that writes them alone
+            // evaluates as the card without them.
+            let mut plain = intrinsic_card();
+            plain.params.set("rsh", 10.0);
+            plain.params.set("rdsmod", rdsmod);
+            let mut source = plain.clone();
+            for name in ["agisl", "bgisl", "cgisl", "egisl"] {
+                source.params.set(name, 1.0e-5);
+            }
+            assert_eq!(
+                source.evaluate(&inst, 2.5, 0.5, -0.5),
+                plain.evaluate(&inst, 2.5, 0.5, -0.5),
+                "rdsmod={rdsmod}"
+            );
         }
-        // Negligible leakage at a bias below the band-bending threshold.
-        let mut dc = intrinsic_card();
-        dc.params.set("rsh", 10.0);
-        dc.params.set("agidl", 1.0e-5);
-        assert!(dc.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
     }
 
     #[test]

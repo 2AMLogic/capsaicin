@@ -172,7 +172,11 @@
 //! the other parasitic diodes are not, and some are forward biased at
 //! committed biases (a forward body bias of 0.3 V, reverse operation at
 //! −0.1 V). The decks hold the nine MOSFET observables there; reverse
-//! operation stops at −0.1 V.
+//! operation stops at −0.1 V. The `pinned_sky130_pfet_20v0` decks hold the
+//! p-channel 20 V device the same way, its diode `dnw2`; its MOSFET has
+//! the source area and perimeter of the card beside two squares of
+//! diffusion resistance, a junction current the core bounds but does not
+//! model (`junction_currents_that_move_a_terminal_are_refused`).
 //!
 //! The `pinned_sky130_rf_nfet_01v8_lvt` decks hold the `b` cores of that
 //! device, which the entry point of the library carries, the counterpart
@@ -2558,6 +2562,15 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_20v0_zvt_leak.sp",
         "pinned_sky130_nfet_20v0_zvt_tt_cold.sp",
         "pinned_sky130_nfet_20v0_zvt_tt_hot.sp",
+        "pinned_sky130_pfet_20v0.sp",
+        "pinned_sky130_pfet_20v0_fs.sp",
+        "pinned_sky130_pfet_20v0_sf.sp",
+        "pinned_sky130_pfet_20v0_leak.sp",
+        "pinned_sky130_pfet_20v0_tt_cold.sp",
+        "pinned_sky130_pfet_20v0_tt_hot.sp",
+        "junction_terminal_resistance.sp",
+        "junction_terminal_resistance_temperature.sp",
+        "junction_terminal_resistance_cold.sp",
     ] {
         assert!(decks
             .iter()
@@ -2822,6 +2835,55 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
             "{deck}"
         );
         assert_eq!(dc.vth(&inst, vds, vgs, vbs), Err(reason), "{deck}");
+    }
+}
+
+/// A junction current whose drop across the resistance of its terminal
+/// moves an observable outside the tolerance is not modelled: on these
+/// ngspice-47 probes the core refuses the device at its three entry points.
+#[test]
+fn junction_currents_that_move_a_terminal_are_refused() {
+    let deck = "junction_terminal_resistance.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    let [device1, device2, device3] = circuit.devices.as_slice() else {
+        panic!("{deck}: expected three probes");
+    };
+    assert_eq!(
+        (
+            device1.name.as_str(),
+            device2.name.as_str(),
+            device3.name.as_str()
+        ),
+        ("m1", "m2", "m3")
+    );
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        assert_eq!(inst.temp, 125.0);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        let dc = Dc::new(params, polarity, inst.temp);
+        let reason = Unsupported(
+            "a body junction current across the resistance of its terminal, which is not modelled",
+        );
+        assert_eq!(
+            dc.evaluate(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{deck}: {}",
+            device.name
+        );
+        assert_eq!(
+            dc.drain_current(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{deck}: {}",
+            device.name
+        );
+        assert_eq!(
+            dc.vth(&inst, vds, vgs, vbs),
+            Err(reason),
+            "{deck}: {}",
+            device.name
+        );
     }
 }
 
