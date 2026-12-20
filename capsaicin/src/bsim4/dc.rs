@@ -1169,9 +1169,12 @@ impl Dc {
     /// gmin shunts the junction even when its diode is absent. An infinite
     /// estimate signals a current that the guard cannot bound.
     fn junction_current_bound(&self, inst: &Instance, forward: f64, side: Junction) -> f64 {
-        if forward == 0.0 {
-            return 0.0;
-        }
+        // At zero bias the diode and gmin currents vanish, but the clamped
+        // breakdown prefactor does not (diomod 0 and 2). Bound only that
+        // term there, and keep the earlier answer of zero where the
+        // saturation current itself cannot be bounded.
+        let zero = forward == 0.0;
+        let unbounded = if zero { 0.0 } else { f64::INFINITY };
         let p = &self.params;
         let (
             area,
@@ -1210,7 +1213,7 @@ impl Dc {
             || (unknown_area && (bottom > 0.0 || gate_edge > 0.0))
             || (perimeter.is_none() && sidewall > 0.0)
         {
-            return f64::INFINITY;
+            return unbounded;
         }
         let area = area.unwrap_or(0.0);
         // On the 4.5 path with permod = 1, the oracle subtracts the
@@ -1222,7 +1225,7 @@ impl Dc {
             || (sidewall_possible && jt_side != 0.0)
             || jt_gate != 0.0
         {
-            return f64::INFINITY;
+            return unbounded;
         }
         let shunt = JUNCTION_GMIN * forward;
         let fixed = match p.release {
@@ -1231,7 +1234,7 @@ impl Dc {
         };
         let vt = self.vt();
         let Ok((_, _, width)) = self.dimensions(inst) else {
-            return f64::INFINITY;
+            return unbounded;
         };
         let gate_width = width * inst.nf.max(1.0);
         let isolation = perimeter.map(|length| {
@@ -1256,7 +1259,7 @@ impl Dc {
                 / emission;
             let scaled = nominal * log_scale.exp();
             if !scaled.is_finite() {
-                return f64::INFINITY;
+                return unbounded;
             }
             // With the default layout an odd finger count leaves an outer
             // diffusion on each side. With even fingers both ends are source.
@@ -1281,7 +1284,7 @@ impl Dc {
         }
         // Ordinary saturation current cannot bound reverse breakdown.
         if emission <= 0.0 || (forward < 0.0 && p.diomod != 1) {
-            return f64::INFINITY;
+            return unbounded;
         }
         let exponent = forward / (emission * vt);
         if exponent > 40.0 {
@@ -1312,10 +1315,13 @@ impl Dc {
                 || factor < 0.0
                 || (p.diomod == 2 && factor == 0.0)
             {
-                return f64::INFINITY;
+                return unbounded;
             }
             factor * (-voltage / (emission * vt)).max(-34.0).exp()
         };
+        if zero {
+            return saturation * breakdown;
+        }
         saturation * (exponent.exp() + breakdown) + shunt
     }
 
@@ -1415,7 +1421,7 @@ impl Dc {
         vgs: f64,
         vbulk: f64,
         nodes: &TerminalNodes,
-    ) -> Result<[f64; 2], Unsupported> {
+    ) -> Result<([f64; 2], [bool; 2]), Unsupported> {
         // Against the intrinsic source: the lifted body, the external bulk
         // and the node of each junction.
         let vbs = self.body_node(
@@ -1439,13 +1445,17 @@ impl Dc {
             }
             self.junction_current_bound(inst, forward, side)
         };
-        let source = current(nodes.source_ohms, source_node, Junction::Source);
-        let drain = current(
-            nodes.drain_ohms,
-            drain_node - (nodes.drain - nodes.source),
-            Junction::Drain,
-        );
-        Ok([source, drain])
+        let source_forward = source_node;
+        let drain_forward = drain_node - (nodes.drain - nodes.source);
+        let source = current(nodes.source_ohms, source_forward, Junction::Source);
+        let drain = current(nodes.drain_ohms, drain_forward, Junction::Drain);
+        // A current that is only the gmin shunt is known exactly, unlike a
+        // diode bound. Its two sides must be applied together.
+        let exact = [
+            source == JUNCTION_GMIN * source_forward,
+            drain == JUNCTION_GMIN * drain_forward,
+        ];
+        Ok(([source, drain], exact))
     }
 
     /// Refuse a body junction whose current, crossing the resistance of
@@ -1461,13 +1471,13 @@ impl Dc {
         nodes: &TerminalNodes,
         intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
     ) -> Result<(), Unsupported> {
-        let currents = self.terminal_junction_currents(inst, vgs, vbulk, nodes)?;
+        let (currents, exact) = self.terminal_junction_currents(inst, vgs, vbulk, nodes)?;
         let response = self
             .substrate_network(inst)?
             .map_or([0.0; 2], SubstrateNetwork::junction_response);
         let loads = std::array::from_fn(|i| (currents[i], -response[i] * currents[i]));
         self.check_terminal_loads(
-            inst, ports, nodes, intrinsic, loads,
+            inst, ports, nodes, intrinsic, loads, exact,
             Unsupported("a body junction current across the resistance of its terminal, which is not modelled"),
         )
     }
@@ -1548,13 +1558,14 @@ impl Dc {
         // Its current therefore crosses the entire equivalent body resistance.
         let body_ohms = self.body_resistance(inst)?.unwrap_or(0.0);
         let loads = [source, drain].map(|current| (-current, body_ohms * current));
-        self.check_terminal_loads(inst, ports, nodes, intrinsic, loads, reason)
+        self.check_terminal_loads(inst, ports, nodes, intrinsic, loads, [false; 2], reason)
     }
 
     /// Check a bounded omitted load on each terminal alone and together,
     /// both at its direct voltage drop and after solving the coupled nodes.
     /// Each load gives current injected at the terminal and voltage added
     /// to the intrinsic body before substrate-current feedback.
+    #[allow(clippy::too_many_arguments)]
     fn check_terminal_loads(
         &self,
         inst: &Instance,
@@ -1562,6 +1573,7 @@ impl Dc {
         nodes: &TerminalNodes,
         intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
         [source_load, drain_load]: [(f64, f64); 2],
+        exact: [bool; 2],
         reason: Unsupported,
     ) -> Result<(), Unsupported> {
         let unloaded = (0.0, 0.0);
@@ -1590,11 +1602,23 @@ impl Dc {
         // The two omitted currents may be below their bounds by different
         // amounts. Checking only both bounds together can hide a change in
         // Vds. Include each current on its own as well as their combined load.
-        for loads in [
-            [source_load, unloaded],
-            [unloaded, drain_load],
-            [source_load, drain_load],
-        ] {
+        // A side whose current is known exactly (only the gmin shunt) is
+        // always applied; dropping it alone would invent a differential
+        // voltage between the terminals.
+        let base = [
+            if exact[0] { source_load } else { unloaded },
+            if exact[1] { drain_load } else { unloaded },
+        ];
+        let mut sets = vec![base];
+        for (i, load) in [source_load, drain_load].into_iter().enumerate() {
+            if !exact[i] {
+                let mut alone = base;
+                alone[i] = load;
+                sets.push(alone);
+            }
+        }
+        sets.push([source_load, drain_load]);
+        for loads in sets {
             if loads == [unloaded; 2] {
                 continue;
             }
@@ -4196,7 +4220,7 @@ mod tests {
             card.temp_k = temp + KELVIN;
             let dc = card.for_current(&inst).unwrap();
             let nodes = dc.external_nodes(&inst, [vds, vgs, vbs], None).unwrap();
-            let currents = dc
+            let (currents, _) = dc
                 .terminal_junction_currents(&inst, vgs, vbs, &nodes)
                 .unwrap();
             let [source, drain] = nodes.junction_drops(currents);

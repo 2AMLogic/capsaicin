@@ -3065,6 +3065,45 @@ fn forward_junction_breakdown_behind_terminal_resistance_is_guarded() {
     }
 }
 
+/// The clamped breakdown contribution does not vanish at zero junction
+/// bias: with a large fitting coefficient the oracle's current through a
+/// terminal resistance is above the floor with no applied bias. Check the
+/// source and drain mirrors on both releases.
+#[test]
+fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
+    let deck = "junction_zero_bias_breakdown.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let reference = directory.join("junction_zero_bias_breakdown.expected");
+    let rows = expected(&reference);
+    assert_eq!(circuit.devices.len(), 4);
+    assert_eq!(rows.len(), 2 * circuit.devices.len());
+    for (device, values) in circuit.devices.iter().zip(rows.as_chunks::<2>().0) {
+        let [(oracle, parameter, want), (_, junction_parameter, current)] = values;
+        assert_eq!(parameter, "id");
+        assert!(matches!(junction_parameter.as_str(), "ibs" | "ibd"));
+        assert!(*want > 1e-12 && *current > 0.0, "{oracle}");
+        let fets = resolve(&circuit, None, deck, device);
+        assert_eq!(&fets[0].oracle, oracle);
+        let (params, polarity, inst) = single(fets);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        assert_eq!((vds, vbs), (0.0, 0.0));
+        let dc = Dc::new(params, polarity, inst.temp);
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(
+                result,
+                Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")),
+                "{oracle}"
+            );
+        }
+    }
+}
+
 /// A non-default vbm affects the oracle's body limit even when stress
 /// moves k2 from negative or zero to positive.
 #[test]

@@ -89,55 +89,18 @@ impl Release {
 }
 
 macro_rules! parameters {
-    ($( $(#[$meta:meta])* pub $name:ident : $ty:ty = $default:expr , )*) => {
+    (
+        $( $(#[$meta:meta])* pub $name:ident : $ty:ty = $default:expr , )*
+
+        given {
+            $( $(#[$flag_meta:meta])* $card:literal => $flag:ident , )*
+        }
+    ) => {
         /// The size-independent parameters of one model card.
         #[derive(Clone, Debug, PartialEq)]
         pub struct Params {
             $( $(#[$meta])* pub $name: $ty, )*
-            /// An explicit positive `vtl` enables the source-end velocity limit.
-            pub vtl_given: bool,
-            /// Whether the card wrote `vfb`: without it the flat-band
-            /// voltage follows from `vth0` (2.1.4).
-            pub vfb_given: bool,
-            /// Whether the card wrote `vth0`; with both given `vth0` wins.
-            pub vth0_given: bool,
-            /// Whether the card wrote `k1` and `k2`: without them the two
-            /// follow from `ndep`, `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12).
-            pub k1_given: bool,
-            pub k2_given: bool,
-            /// Whether the card wrote `dsub`: without it `dsub` takes the
-            /// value of `drout`.
-            pub dsub_given: bool,
-            /// Whether the card wrote `toxe` or `toxp`: with only `toxp` the
-            /// electrical thickness follows from it and `dtox`.
-            pub toxe_given: bool,
-            pub toxp_given: bool,
-            /// Whether the card wrote `wlc`, `wwc` or `wwlc`; each falls back
-            /// to its DC counterpart on its own.
-            pub wlc_given: bool,
-            pub wwc_given: bool,
-            pub wwlc_given: bool,
-            /// Whether the card wrote `dwc` or `dwj`: `dwc` defaults to
-            /// `wint` and `dwj` to the effective `dwc`.
-            pub dwc_given: bool,
-            pub dwj_given: bool,
-            /// Whether the card wrote `ud`: an omitted value takes the
-            /// default of its [`Release`].
-            pub ud_given: bool,
-            /// Whether the card wrote `uc` or `uc1`: an omitted value takes
-            /// the default of the card's `mobmod`.
-            pub uc_given: bool,
-            pub uc1_given: bool,
-            /// Whether the card wrote the prefactors `rbps0`, `rbpd0`,
-            /// `rbsbx0`, `rbsby0`, `rbdbx0` and `rbdby0`: the scalable
-            /// substrate network (`rbodymod = 2`) keeps the resistances whose
-            /// prefactor the card wrote (8.3.2).
-            pub rbps0_given: bool,
-            pub rbpd0_given: bool,
-            pub rbsbx0_given: bool,
-            pub rbsby0_given: bool,
-            pub rbdbx0_given: bool,
-            pub rbdby0_given: bool,
+            $( $(#[$flag_meta])* pub $flag: bool, )*
             /// The release the card declares with `version`.
             pub release: Release,
             /// The `l`, `w` and `p` terms of the geometry scaling.
@@ -146,7 +109,12 @@ macro_rules! parameters {
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, rbps0_given: false, rbpd0_given: false, rbsbx0_given: false, rbsby0_given: false, rbdbx0_given: false, rbdby0_given: false, release: Release::default(), geometry: Geometry::default() }
+                Self {
+                    $( $name: $default, )*
+                    $( $flag: false, )*
+                    release: Release::default(),
+                    geometry: Geometry::default(),
+                }
             }
         }
 
@@ -186,18 +154,6 @@ macro_rules! parameters {
                     }
                     return true;
                 }
-                if name.eq_ignore_ascii_case("vfb") {
-                    self.vfb_given = true;
-                }
-                if name.eq_ignore_ascii_case("ud") {
-                    self.ud_given = true;
-                }
-                if name.eq_ignore_ascii_case("uc") {
-                    self.uc_given = true;
-                }
-                if name.eq_ignore_ascii_case("uc1") {
-                    self.uc1_given = true;
-                }
                 if name.eq_ignore_ascii_case("mobmod") {
                     // An omitted `uc` or `uc1` takes the default of the
                     // mobility model the card selects.
@@ -210,40 +166,11 @@ macro_rules! parameters {
                         }
                     }
                 }
-                if name.eq_ignore_ascii_case("vth0") {
-                    self.vth0_given = true;
-                }
-                if name.eq_ignore_ascii_case("k1") {
-                    self.k1_given = true;
-                }
-                if name.eq_ignore_ascii_case("k2") {
-                    self.k2_given = true;
-                }
-                if name.eq_ignore_ascii_case("dsub") {
-                    self.dsub_given = true;
-                }
-                if name.eq_ignore_ascii_case("toxe") {
-                    self.toxe_given = true;
-                }
-                if name.eq_ignore_ascii_case("toxp") {
-                    self.toxp_given = true;
-                }
-                match name.to_ascii_lowercase().as_str() {
-                    "vtl" => self.vtl_given = true,
-                    "wlc" => self.wlc_given = true,
-                    "wwc" => self.wwc_given = true,
-                    "wwlc" => self.wwlc_given = true,
-                    "dwc" => self.dwc_given = true,
-                    "dwj" => self.dwj_given = true,
-                    "rbps0" => self.rbps0_given = true,
-                    "rbpd0" => self.rbpd0_given = true,
-                    "rbsbx0" => self.rbsbx0_given = true,
-                    "rbsby0" => self.rbsby0_given = true,
-                    "rbdbx0" => self.rbdbx0_given = true,
-                    "rbdby0" => self.rbdby0_given = true,
+                let lower = name.to_ascii_lowercase();
+                match lower.as_str() {
+                    $( $card => self.$flag = true, )*
                     _ => {}
                 }
-                let lower = name.to_ascii_lowercase();
                 // `at` and `lambda` are fields spelled with a trailing
                 // underscore; a card spells them without it.
                 let lower = match lower.as_str() {
@@ -953,6 +880,54 @@ parameters! {
     pub tnj: f64 = 0.0,
     pub tnjsw: f64 = 0.0,
     pub tnjswg: f64 = 0.0,
+
+    // The flags of explicit presence: each card spelling and the flag it sets.
+    given {
+        /// An explicit positive `vtl` enables the source-end velocity limit.
+        "vtl" => vtl_given,
+        /// Whether the card wrote `vfb`: without it the flat-band
+        /// voltage follows from `vth0` (2.1.4).
+        "vfb" => vfb_given,
+        /// Whether the card wrote `vth0`; with both given `vth0` wins.
+        "vth0" => vth0_given,
+        /// Whether the card wrote `k1` and `k2`: without them the two
+        /// follow from `ndep`, `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12).
+        "k1" => k1_given,
+        "k2" => k2_given,
+        /// Whether the card wrote `dsub`: without it `dsub` takes the
+        /// value of `drout`.
+        "dsub" => dsub_given,
+        /// Whether the card wrote `toxe` or `toxp`: with only `toxp` the
+        /// electrical thickness follows from it and `dtox`.
+        "toxe" => toxe_given,
+        "toxp" => toxp_given,
+        /// Whether the card wrote `wlc`, `wwc` or `wwlc`; each falls back
+        /// to its DC counterpart on its own.
+        "wlc" => wlc_given,
+        "wwc" => wwc_given,
+        "wwlc" => wwlc_given,
+        /// Whether the card wrote `dwc` or `dwj`: `dwc` defaults to
+        /// `wint` and `dwj` to the effective `dwc`.
+        "dwc" => dwc_given,
+        "dwj" => dwj_given,
+        /// Whether the card wrote `ud`: an omitted value takes the
+        /// default of its [`Release`].
+        "ud" => ud_given,
+        /// Whether the card wrote `uc` or `uc1`: an omitted value takes
+        /// the default of the card's `mobmod`.
+        "uc" => uc_given,
+        "uc1" => uc1_given,
+        /// Whether the card wrote the prefactors `rbps0`, `rbpd0`,
+        /// `rbsbx0`, `rbsby0`, `rbdbx0` and `rbdby0`: the scalable
+        /// substrate network (`rbodymod = 2`) keeps the resistances whose
+        /// prefactor the card wrote (8.3.2).
+        "rbps0" => rbps0_given,
+        "rbpd0" => rbpd0_given,
+        "rbsbx0" => rbsbx0_given,
+        "rbsby0" => rbsby0_given,
+        "rbdbx0" => rbdbx0_given,
+        "rbdby0" => rbdby0_given,
+    }
 }
 
 impl Params {
@@ -1170,6 +1145,49 @@ mod tests {
         assert_eq!(params.scaled(1e-6, 10e-6).unwrap().agisl, 0.0);
         params.set("version", 4.5);
         assert_eq!(params.scaled(1e-6, 10e-6).unwrap().agisl, 1e-7);
+    }
+
+    #[test]
+    fn a_card_entry_sets_its_presence_flag_and_no_other_name_does() {
+        type Flag = fn(&Params) -> bool;
+        let flags: [(&str, Flag); 22] = [
+            ("vtl", |p| p.vtl_given),
+            ("vfb", |p| p.vfb_given),
+            ("vth0", |p| p.vth0_given),
+            ("k1", |p| p.k1_given),
+            ("k2", |p| p.k2_given),
+            ("dsub", |p| p.dsub_given),
+            ("toxe", |p| p.toxe_given),
+            ("toxp", |p| p.toxp_given),
+            ("wlc", |p| p.wlc_given),
+            ("wwc", |p| p.wwc_given),
+            ("wwlc", |p| p.wwlc_given),
+            ("dwc", |p| p.dwc_given),
+            ("dwj", |p| p.dwj_given),
+            ("ud", |p| p.ud_given),
+            ("uc", |p| p.uc_given),
+            ("uc1", |p| p.uc1_given),
+            ("rbps0", |p| p.rbps0_given),
+            ("rbpd0", |p| p.rbpd0_given),
+            ("rbsbx0", |p| p.rbsbx0_given),
+            ("rbsby0", |p| p.rbsby0_given),
+            ("rbdbx0", |p| p.rbdbx0_given),
+            ("rbdby0", |p| p.rbdby0_given),
+        ];
+        for name in Params::names() {
+            let mut p = Params::with_polarity(Polarity::Nmos);
+            assert!(p.set(&name.to_ascii_uppercase(), 1.0), "{name}");
+            let written: Vec<&str> = flags
+                .iter()
+                .filter(|(_, flag)| flag(&p))
+                .map(|(card, _)| *card)
+                .collect();
+            if flags.iter().any(|(card, _)| *card == name) {
+                assert_eq!(written, [name]);
+            } else {
+                assert!(written.is_empty(), "{name} sets {written:?}");
+            }
+        }
     }
 
     #[test]
