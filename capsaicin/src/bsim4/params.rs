@@ -803,6 +803,11 @@ parameters! {
     pub njts: f64 = 20.0,
 
     // Layout (Chapter 11 and Appendix A.11, A.14).
+    /// Diffusion distances used when the layout supplies an area or perimeter.
+    pub dmcg: f64 = 0.0,
+    pub dmci: f64 = 0.0,
+    pub dmdg: f64 = 0.0,
+    pub dmcgt: f64 = 0.0,
     /// `xl`: channel length offset, in metres.
     pub xl: f64 = 0.0,
     /// `xw`: channel width offset, in metres.
@@ -981,7 +986,8 @@ pub struct Instance {
     /// default is zero rather than the manual's one square.
     pub nrd: f64,
     pub nrs: f64,
-    /// `ad`, `as`: junction areas, in m².
+    /// `ad`, `as`: junction areas in m². Negative infinity means the
+    /// instance omits the area and the layout determines it.
     pub ad: f64,
     pub as_: f64,
     /// Junction perimeters in metres. Negative infinity means the card
@@ -1015,8 +1021,8 @@ impl Default for Instance {
             sd: 0.0,
             nrd: 0.0,
             nrs: 0.0,
-            ad: 0.0,
-            as_: 0.0,
+            ad: f64::NEG_INFINITY,
+            as_: f64::NEG_INFINITY,
             pd: f64::NEG_INFINITY,
             ps: f64::NEG_INFINITY,
             delvto: 0.0,

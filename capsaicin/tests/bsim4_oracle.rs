@@ -2823,7 +2823,7 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
         let dc = Dc::new(params, polarity, inst.temp);
         let reason = Unsupported(
-            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+            "a body junction behind the substrate-resistance network, whose current is not modelled",
         );
         assert_eq!(
             dc.evaluate(&inst, vds, vgs, vbs),
@@ -2879,6 +2879,36 @@ fn junction_currents_that_move_a_terminal_are_refused() {
                 "{deck}: {}",
                 device.name
             );
+        }
+    }
+}
+
+/// The pinned oracle probes exceed the deck's tolerance when the junction
+/// currents are left out. Each DC entry point must refuse them explicitly.
+#[test]
+fn junction_currents_through_terminal_and_body_paths_are_refused() {
+    let deck = "junction_resistance_paths.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let library = Library::load(directory.join("junction_omitted_area.lib")).unwrap();
+    assert_eq!(circuit.devices.len(), 8);
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, Some(&library), deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        let message = match device.name.as_str() {
+            "m3" | "m4" | "m5" | "m6" =>
+                "a body junction behind the substrate-resistance network, whose current is not modelled",
+            _ => "a body junction current across the resistance of its terminal, which is not modelled",
+        };
+        let dc = Dc::new(params, polarity, inst.temp);
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(Unsupported(message)), "{deck}: {}", device.name);
         }
     }
 }

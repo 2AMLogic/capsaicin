@@ -923,18 +923,21 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   a little less, the raised terminal reducing the forward bias). The DC
   core does not model the current (#121). It estimates the move at the
   solved nodes, the current of the oracle's diode
-  (`Dc::body_junction_current`) times the resistance of the terminal, the
+  (`Dc::junction_current_bound`) times the resistance of the terminal, the
   diffusion one and, on an `rdsmod = 1` card, the external one in series,
   and refuses the device where the move exceeds `1e-4 V` or changes an
-  observable by more than half the `1e-3` tolerance. A terminal without a
-  resistance is its port and is not moved. With zero area, omitted
-  perimeter and no sidewall or tunnelling current, the oracle gives the
-  junction gmin alone. An omitted perimeter with a positive isolation
-  sidewall density has unknown layout-dependent current and is refused
-  at nonzero junction bias. Each junction is biased by the node the
-  oracle gives it in the substrate network, at half the lift of the body on the sky130 cards, not
-  by the lifted body. The earlier blanket refusal of a nonzero area or
-  perimeter on a terminal with a resistance is gone.
+  observable by more than half the `1e-3` tolerance. The current bound
+  includes the junction shunt at the oracle's default `gmin = 1e-12 S`,
+  even when the junction geometry supplies no diode current. An omitted
+  area with a nonzero layout distance (`dmcg`, `dmci`, `dmdg`, or
+  `dmcgt`) can carry bottom-junction current. A written zero overrides the
+  layout area. The guard refuses unknown layout geometry where a diode or
+  tunnelling density can use it, including an omitted perimeter with a
+  positive isolation-sidewall density. The terminal and body-network
+  checks use the bias at each junction's own substrate node, at half the
+  lift of the body on the sky130 cards. A terminal without resistance
+  sits at its port voltage, and its junction can still move the body
+  through the substrate network.
   - At 27 °C the same geometry moves little: at `(0.5, 1.5, 0.5) V` the
     junction carries `137.7364305906282 nA`, `id` is
     `1.528180695826215e-3 A` against `1.528186068141541e-3 A` (`3.5e-6`)
@@ -990,7 +993,19 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
     allowed cases at `1e-3`: a written zero isolation perimeter with
     positive ordinary sidewall density, zero geometry with tunnelling
     and `permod = 0`, and source-only tunnelling on a source with no
-    terminal resistance and the drain density explicitly zero.
+    terminal resistance and the drain density explicitly zero. Two more
+    controls write zero area with nonzero `dmcg`, one on each terminal.
+  - `refused/junction_resistance_paths.sp` covers the omitted-area,
+    body-network, and shunt-current cases. With `dmcg = 1 µm` and
+    `jss = 1 A/m²`, the oracle gives `ibs = 1.54908 mA` when `as` is
+    omitted and `0.485 pA` when `as = 0`. With the body network and
+    zero drain resistance, reverse breakdown changes `vth` from
+    `303.172 mV` to `288.850 mV`, and `jtsd = 2e4 A/m²` at
+    `Vbs = −8 V` changes `gds` from `489.318 µS` to `491.629 µS`.
+    The source-side mirrors give the same changes. On the `100 MΩ`
+    terminals at `(0.5, 0.05, −1) V`, the source shunt current alone
+    drops about `100 µV` and changes `id` by `0.374%`. The test
+    checks that all three DC entry points refuse these operating points.
   - On the first RF cell the areas and perimeters are smaller, 0.23 µm² and
     0.46 µm² with 1.9 µm and 3.9 µm: they move no observable by more than
     `2e-11` at `Vbs = 0` and `Vbs = -0.9 V` and by `2.9e-6` at
@@ -3274,7 +3289,7 @@ deck and `body_resistance_junction.sp`:
   | `njs = 2.0`, `njd = 0.5` | 1.581916583e-10 | 9.729894573e-01 |
   | `version = 4.6`, `njs = 1.3632` | 5.0e-13 | 5.0e-13 |
 
-  The last row is the `gbmin` conductance alone. In the row before it the
+  The last row is the junction shunt from `gmin` alone. In the row before it the
   exponential would give `619 A`; the oracle prints `0.97 A`. Of the 77
   BSIM4 card files of the pin, 77 write `njs`, 1.077 to 1.58, and one,
   `pfet_g5v0d16v0`, writes `njd` as well. On the 3.01 µm by 0.35 µm
@@ -3339,18 +3354,20 @@ deck and `body_resistance_junction.sp`:
   With the drain and bulk both at 0 V, the junction current is zero
   regardless of the perimeter. `body_resistance_junction_zero_bias.sp`
   compares all nine quantities at that bias with `pd` still omitted.
-- **Reverse leakage at 125 °C.** A reverse-biased junction of nonzero
-  area leaks up to its saturation current toward the terminal and raises
-  the body. In `refused/junction_reverse_leakage.sp` (`njs = 1`,
-  `jss = 0.1`, `jsd = 0`, `as = 1e-11 m²`, body 0.3 V below the source,
-  125 °C) the oracle's source junction carries 220.53 nA and gives
+- **Reverse leakage at 125 °C.** For `diomod = 1`, a reverse-biased
+  junction leaks toward the terminal and raises the body. The bound
+  includes the ordinary diode current and the `gmin` shunt. The guard
+  refuses where reverse breakdown or trap-assisted tunnelling can
+  contribute current to the body network. In
+  `refused/junction_reverse_leakage.sp` (`njs = 1`, `jss = 0.1`, `jsd = 0`,
+  `as = 1e-11 m²`, body 0.3 V below the source, 125 °C), the oracle's
+  source junction carries 220.53 nA and gives
   `gmbs = 4.889321499e-5 S`; ignoring it gives `4.910746586e-5 S`, a
   relative error of `4.4e-3`. The guard bounds the leakage by the
   saturation current and checks the displacement in each direction.
   The zero-area control, `body_resistance_junction_reverse.sp`,
   leaks 0.31 pA and compares at `2e-4`. A reverse-biased junction whose
-  geometry cannot be bounded (an omitted perimeter with a positive
-  isolation-sidewall density) is refused as a forward one is.
+  geometry cannot be bounded is refused at either bias polarity.
 - **Opposing junction currents.** In `refused/junction_opposing_currents.sp`,
   setting `jss = 5` and `jsd = 1.27e-7` on the 125 °C probe gives
   `gmbs = 4.786113692e-5 S` in ngspice-47. The estimate that omits the
@@ -4187,14 +4204,9 @@ the `dif` card at `(0.5, 1.5, 0.5) V` and `rsh = 10 Ω` carries
 at 4.6, and `vth` differs by `6.5e-6 V` between the two while the omitted
 zeros give the same digits at 4.5 and 4.6. In the cold the diode
 conducts more at the same bias, the thermal voltage being the smaller:
-`2.7e-4 A` at `0.485 V` and −40 °C. The core's estimate for the body
-network treats an omitted perimeter with a zero area as the written zero,
-which overestimates that junction and refuses nothing the oracle solves;
-behind a terminal resistance, where that would refuse the reverse
-operation of a card the oracle solves (`m25` of `instance_parameters_cold.sp`,
-its drain junction forward biased by `0.46 V`), the estimate skips
-zero-area junctions with omitted perimeter when the sidewall and
-tunnelling currents are absent.
+`2.7e-4 A` at `0.485 V` and −40 °C. The core uses the same
+junction-current bound for the body network and terminal resistances. It
+includes the `gmin` shunt when the omission leaves no diode current.
 
 ### `binunit` did not change the bin selection
 
