@@ -3066,24 +3066,30 @@ fn forward_junction_breakdown_behind_terminal_resistance_is_guarded() {
 }
 
 /// The clamped breakdown contribution does not vanish at zero junction
-/// bias: with a large fitting coefficient the oracle's current through a
-/// terminal resistance is above the floor with no applied bias. Check the
-/// source and drain mirrors on both releases.
+/// bias. Check explicit and layout-derived area, and active tunnelling
+/// densities, on both physical terminals and releases. The no-breakdown
+/// and zero breakdown-factor controls remain within the current floor.
 #[test]
 fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
     let deck = "junction_zero_bias_breakdown.sp";
     let directory = decks_dir().join("refused");
     let circuit = parse(&directory.join(deck));
+    let library = Library::load(directory.join("junction_zero_bias_breakdown.lib")).unwrap();
     let reference = directory.join("junction_zero_bias_breakdown.expected");
+    let rtol = tolerance(&reference);
     let rows = expected(&reference);
-    assert_eq!(circuit.devices.len(), 4);
+    assert_eq!(circuit.devices.len(), 24);
     assert_eq!(rows.len(), 2 * circuit.devices.len());
-    for (device, values) in circuit.devices.iter().zip(rows.as_chunks::<2>().0) {
+    for (index, (device, values)) in circuit
+        .devices
+        .iter()
+        .zip(rows.as_chunks::<2>().0)
+        .enumerate()
+    {
         let [(oracle, parameter, want), (_, junction_parameter, current)] = values;
         assert_eq!(parameter, "id");
         assert!(matches!(junction_parameter.as_str(), "ibs" | "ibd"));
-        assert!(*want > 1e-12 && *current > 0.0, "{oracle}");
-        let fets = resolve(&circuit, None, deck, device);
+        let fets = resolve(&circuit, Some(&library), deck, device);
         assert_eq!(&fets[0].oracle, oracle);
         let (params, polarity, inst) = single(fets);
         let [d, g, s, b] = &device.nodes;
@@ -3091,15 +3097,27 @@ fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
         assert_eq!((vds, vbs), (0.0, 0.0));
         let dc = Dc::new(params, polarity, inst.temp);
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-        ] {
-            assert_eq!(
-                result,
-                Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")),
-                "{oracle}"
-            );
+        if index < 16 {
+            assert!(*want > 1e-12 && *current > 0.0, "{oracle}");
+            for result in [
+                dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+                dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+                dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
+            ] {
+                assert_eq!(
+                    result,
+                    Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")),
+                    "{oracle}"
+                );
+            }
+        } else {
+            assert!(want.abs() <= 1e-12 && current.abs() <= 1e-12, "{oracle}");
+            let point = dc
+                .evaluate(&inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{oracle}: {e}"));
+            check(deck, oracle, parameter, point.id.abs(), *want, 1e-12, rtol);
+            assert_eq!(dc.drain_current(&inst, vds, vgs, vbs), Ok(point.id));
+            assert_eq!(dc.vth(&inst, vds, vgs, vbs), Ok(point.vth));
         }
     }
 }

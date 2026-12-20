@@ -1169,13 +1169,14 @@ impl Dc {
     /// gmin shunts the junction even when its diode is absent. An infinite
     /// estimate signals a current that the guard cannot bound.
     fn junction_current_bound(&self, inst: &Instance, forward: f64, side: Junction) -> f64 {
-        // At zero bias the diode and gmin currents vanish, but the clamped
-        // breakdown prefactor does not (diomod 0 and 2). Bound only that
-        // term there, and keep the earlier answer of zero where the
-        // saturation current itself cannot be bounded.
+        // At zero bias the ordinary diode, tunnelling and gmin currents
+        // vanish on diomod 1. On diomod 0 and 2 the clamped breakdown
+        // contribution still needs a bound, even at zero bias.
         let zero = forward == 0.0;
-        let unbounded = if zero { 0.0 } else { f64::INFINITY };
         let p = &self.params;
+        if zero && p.diomod == 1 {
+            return 0.0;
+        }
         let (
             area,
             perimeter,
@@ -1213,7 +1214,7 @@ impl Dc {
             || (unknown_area && (bottom > 0.0 || gate_edge > 0.0))
             || (perimeter.is_none() && sidewall > 0.0)
         {
-            return unbounded;
+            return f64::INFINITY;
         }
         let area = area.unwrap_or(0.0);
         // On the 4.5 path with permod = 1, the oracle subtracts the
@@ -1225,7 +1226,7 @@ impl Dc {
             || (sidewall_possible && jt_side != 0.0)
             || jt_gate != 0.0
         {
-            return unbounded;
+            return f64::INFINITY;
         }
         let shunt = JUNCTION_GMIN * forward;
         let fixed = match p.release {
@@ -1234,7 +1235,7 @@ impl Dc {
         };
         let vt = self.vt();
         let Ok((_, _, width)) = self.dimensions(inst) else {
-            return unbounded;
+            return f64::INFINITY;
         };
         let gate_width = width * inst.nf.max(1.0);
         let isolation = perimeter.map(|length| {
@@ -1259,7 +1260,7 @@ impl Dc {
                 / emission;
             let scaled = nominal * log_scale.exp();
             if !scaled.is_finite() {
-                return unbounded;
+                return f64::INFINITY;
             }
             // With the default layout an odd finger count leaves an outer
             // diffusion on each side. With even fingers both ends are source.
@@ -1284,7 +1285,7 @@ impl Dc {
         }
         // Ordinary saturation current cannot bound reverse breakdown.
         if emission <= 0.0 || (forward < 0.0 && p.diomod != 1) {
-            return unbounded;
+            return f64::INFINITY;
         }
         let exponent = forward / (emission * vt);
         if exponent > 40.0 {
@@ -1315,7 +1316,7 @@ impl Dc {
                 || factor < 0.0
                 || (p.diomod == 2 && factor == 0.0)
             {
-                return unbounded;
+                return f64::INFINITY;
             }
             factor * (-voltage / (emission * vt)).max(-34.0).exp()
         };

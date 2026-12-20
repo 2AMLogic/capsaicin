@@ -987,6 +987,21 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
     refuses the high-current probe and compares the control at `1e-3`.
     The mirrored physical drain gives the same currents, including with
     inherited breakdown parameters and `diomod = 2`.
+    At zero junction bias, the ordinary diode and gmin currents vanish,
+    but the clamped breakdown contribution on `diomod = 0` and `2`
+    still requires a bound. An unknown saturation current or a potentially
+    conducting tunnelling density leaves that bound unavailable, including at
+    zero bias. With `diomod = 1`, the junction current at zero bias is zero.
+    `refused/junction_zero_bias_breakdown.sp` checks both terminals on
+    4.5 and 4.62 at `(0, 0.8, 0) V` behind 1 kΩ. With `diomod = 0`,
+    `xjbv = 1e15` and explicit active area (10 µm²), the oracle's drain
+    current is 10.529 pA. With the active area omitted and `dmcg = 1 µm`
+    it is 21.058 pA, including when the active perimeter is written.
+    Keeping the area explicit and adding a tunnelling density of
+    `1e-10 A/m²` gives 10.529 pA. All these currents exceed the 1 pA
+    floor, and all three DC entry points refuse the probes. The
+    `diomod = 1` controls with layout-derived area and tunnelling density
+    and the explicit-area controls with `xjbv = 0` compare at `1e-3`.
     Trap-assisted tunnelling has a separate bias dependence. The core
     refuses a junction behind a terminal resistance when its bottom,
     isolation-sidewall or gate-edge tunnelling density can contribute
@@ -3430,8 +3445,8 @@ deck and `body_resistance_junction.sp`:
   `body_resistance_junction_geometry.sp` compares the nine operating-point
   quantities for the written perimeter, the gate-edge density and a
   written `jsd = 0` on a nonzero drain area at `2e-4` relative tolerance.
-  With the drain and bulk both at 0 V, the junction current is zero
-  regardless of the perimeter. `body_resistance_junction_zero_bias.sp`
+  With `diomod = 1` and the drain and bulk both at 0 V, the junction
+  current is zero regardless of the perimeter. `body_resistance_junction_zero_bias.sp`
   compares all nine quantities at that bias with `pd` still omitted.
 - **Reverse leakage at 125 °C.** For `diomod = 1`, a reverse-biased
   junction leaks toward the terminal and raises the body. The bound
