@@ -367,11 +367,11 @@ the increment implements; each line is held to the oracle by
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
 | The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes for a card with `ud = 0`, `epsrox = 3.9` and the stress effect off; a nonzero `ud`, another `epsrox` and the stress effect are refused, as the three differ between the oracle's two code paths (below) | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below) |
 | The temperature coefficient of the series resistance `prt` (12.4.1 to 12.4.6) at `tempmod` 0: `rdsw` and `rdswmin` of an `rdsmod = 0` card and `rsw`, `rdw`, `rswmin` and `rdwmin` of an `rdsmod = 1` card each gain `prt (T/Tnom - 1)` in its own unit; inert at `tnom` | 12.4 | yes, as the oracle applies it: an external resistance the shift makes negative is set to zero; an internal one is refused, as the oracle's clamp covers one geometry of the model only (below) | `resistance_prt.sp` and its `_temperature` and `_cold` copies hold 36 instances each at `2e-4` (largest error `1.5e-7`): the internal resistance at two drain biases, in moderate inversion, near threshold, at a reverse and a forward body bias, with the gate and the body dependence, with two width exponents, at three widths, on four fingers, with `m = 3`, at three lengths, in reverse operation, with a negative coefficient, on cards whose `tnom` is −40 °C and 125 °C, with a dominant minimum, on an unchecked card, on p-channel cards, with impact ionisation and on the 4.6 line; the external resistances by default, on a short and narrow device, gate and body dependent, in reverse, with `m = 3`, on a p-channel card, on fingers and at a low drain bias, and a card whose four resistances turn negative at −40 °C. `pinned_gf180mcu_pfet_06v0_cold.sp` and `pinned_gf180mcu_pfet_06v0_hot.sp` hold the pinned card, which writes `prt = 454`, at −40 °C and 125 °C (below) |
-| Deferred current features: non-positive `pclm`, negative `rdsw`, `rdswmin` or `fprout`, non-positive `a2`, velocity overshoot (`lambda`), `mobmod` other than 0 or 1, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, a 4.6 release on an `rdsmod = 1` card, and the geometry terms of `ud`, `ud1` and `prt` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. `source_velocity.sp` checks threshold with geometry terms for `ud`, `ud1`, `prt` and `tvoff`. |
+| Deferred current features: non-positive `pclm`, negative `rdsw`, `rdswmin` or `fprout`, non-positive `a2`, velocity overshoot (`lambda`), `mobmod` other than 0 or 1, `rdsmod` other than 0 or 1, a negative `rsw`, `rdw`, `rswmin` or `rdwmin`, and a 4.6 release on an `rdsmod = 1` card | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. |
 | Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `drout`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep` and `nsd` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Remaining comparison gap in the supported equations: high-precision `Vdsat` with non-default `wr` | 5.6 | Outside the committed bias and geometry cases | — |
-| The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below) | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C |
+| The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below), `ud`, `ud1`, `prt`, `dvt0w`, `dvt1w`, `dvt2w`, `nsub` and `xt` included; a geometry term of `vbm` is refused, as it moves the oracle's body limit | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C; `geometry_scaling_residual.sp` and its `_temperature` and `_cold` copies: 63 instances each at 27, 125 and −40 °C, 504 observables each within `5.1e-7`, every card with a term next to the control that writes the sum |
 | The pinned gf180mcu `nfet_06v0` card | — | yes: the five corners meet the current and conductance tolerances of `docs/models.md`, and the typical corner meets them at −40 °C and 125 °C | `pinned_gf180mcu_nfet_06v0.sp` and its `_ss`, `_ff`, `_sf` and `_fs` copies hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and its `_ss`, `_ff`, `_sf` and `_fs` copies hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner; `pinned_gf180mcu_nfet_06v0_current_cold.sp` and `pinned_gf180mcu_nfet_06v0_current_hot.sp` hold them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it; the Corpus workflow compares them in CI (below) |
 | The pinned gf180mcu `pfet_06v0` card | — | yes at the five corners and at −40, 25 and 125 °C, as a 4.6 card with the DITS output conductance and `prt` | `pinned_gf180mcu_pfet_06v0.sp` holds `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` of 25 instances at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_cold` and `_hot` copies at −40 °C and 125 °C (below). They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The pinned gf180mcu `nfet_03v3` and `pfet_03v3` cards | — | yes at the five corners and at −40, 27 and 125 °C, with `tvoff` and an active SCBE term | `pinned_gf180mcu_nfet_03v3.sp` and `pinned_gf180mcu_pfet_03v3.sp` hold `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs` of 29 instances in eight bins at `1e-3`, with the `docs/models.md` floors, at the `typical` corner and 27 °C; their `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and their `_cold` and `_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
@@ -1080,6 +1080,40 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `nfet_06v0` card disagreed: its `lu0 = 0.02` raises `u0` from 0.0525 to
   0.0713 m²/(V s) at `L = 1 µm`, and its `lpclm = 0.89` raises `pclm`
   from 0.01 to 0.88.
+- **The terms the core refused until 2026-12-20 (ngspice-47).** `ud`,
+  `ud1` and `prt` in the current and `dvt0w`, `dvt1w` and `dvt2w` in the
+  threshold follow the same form, each next to a control card that writes
+  the sum, to all fifteen printed digits. From `ud = 3e15` on the `mob`
+  card of `source_velocity.sp`, `lud = 3e16` at `L = 1 µm`, `wud = 3e17`
+  at `W = 10 µm` and `pud = 3e17` at `10 µm × 1 µm` each reproduce
+  `ud = 3.3e16` at 27, 125 and −40 °C, and `lud = 1e16`, `wud = 1e17` and
+  `pud = 2e17` together `ud = 4.3e16` at `10 µm × 1 µm` and `1.23e17` at
+  `5 µm × 0.5 µm`. From `ud = 3e16` and `ud1 = 1e15`, `lud1 = 1e16`,
+  `wud1 = 1e17` and `pud1 = 2e17` reproduce `ud1 = 4.1e16` at `10 µm ×
+  1 µm` and `1.21e17` at `5 µm × 0.5 µm` at 125 and −40 °C; the sum is
+  taken before the temperature mapping, so a term of `ud1` is inert at
+  `tnom`. From `prt = 0` on the `resistance_prt` card, `lprt = 20`,
+  `wprt = 200` and `pprt = 400` reproduce `prt = 80` at `10 µm × 1 µm`
+  and `prt = 350` at `4 µm × 0.4 µm` on the internal resistance, and
+  `lprt = 10`, `wprt = 100` and `pprt = 200` the `prt = 40` on the
+  external resistances. The narrow-width short-channel terms act only on
+  a short and narrow device: at `0.15 µm × 0.1 µm` and `Vbs = -1 V`,
+  `dvt0w = 1` against `0` moves the threshold by 3.15e-2 V, where the
+  same step at `5 µm × 0.15 µm` moves it by 6.6e-6 V. There `ldvt0w = 2`
+  reproduces
+  `dvt0w = 21`, `ldvt1w = 1e7` the `dvt1w = 1.053e8`, `ldvt2w = 0.05` the
+  `dvt2w = 0.468`, `wdvt0w = 0.8` the `dvt0w = 6.3333` and `pdvt0w = 0.6`
+  the `dvt0w = 41`, at zero and at reverse body bias. A term of `nsub` or
+  of `xt` moves nothing on a card that gives `k1`, `k2` and `vth0`
+  (`3e-16` on the threshold and the current): the two enter only the `k1`
+  and `k2` the core refuses to derive. A term of `vbm` stays refused: it
+  moves the oracle's body limit, which the core does not hold
+  (`refused/stress_k2_vbm.sp`). No card of either PDK writes a nonzero
+  term of the nine. `geometry_scaling_residual.sp` and its
+  `_temperature` and `_cold` copies hold 63 instances each at 27, 125 and
+  −40 °C on `vth`, `Vgsteff`, `Vdsat`, `Vdseff`, `id`, `gm`, `gds` and
+  `gmbs`: 504 observables each, within `7.6e-8`, `1.3e-7` and `5.1e-7`
+  at `2e-4`, the last a `gds` of the external resistances.
 - **`vfb` given with `vth0`.** The card's `vfb` enters the charge
   thickness (3.1.3 to 3.1.5) as given, for either polarity: a `pmos`
   card with `vfb = -0.9` prints `id = 1.515902e-3 A`, the same as the

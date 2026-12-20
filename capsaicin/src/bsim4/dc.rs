@@ -326,16 +326,10 @@ impl Dc {
                 "dsub (or drout, when dsub is omitted) at or below 0",
             ));
         }
-        if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
-            "dvt0w" => Some("the geometry scaling of dvt0w"),
-            "dvt1w" => Some("the geometry scaling of dvt1w"),
-            "dvt2w" => Some("the geometry scaling of dvt2w"),
-            "vbm" => Some("the geometry scaling of vbm"),
-            "nsub" => Some("the geometry scaling of nsub"),
-            "xt" => Some("the geometry scaling of xt"),
-            _ => None,
-        }) {
-            return Err(Unsupported(feature));
+        // A `vbm` with a geometry term moves the oracle's body limit, which
+        // is not held (`refused/stress_k2_vbm.sp`).
+        if p.geometry.unheld().is_some() {
+            return Err(Unsupported("the geometry scaling of vbm"));
         }
         if (p.dvt0 != 0.0 && p.dvt1 == 0.0) || (p.dvt0w != 0.0 && p.dvt1w == 0.0) {
             // The shift is infinite; the oracle's value there is not held.
@@ -382,14 +376,6 @@ impl Dc {
             return Err(Unsupported(
                 "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
             ));
-        }
-        if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
-            "ud" => Some("the geometry scaling of ud"),
-            "ud1" => Some("the geometry scaling of ud1"),
-            "prt" => Some("the geometry scaling of prt"),
-            _ => None,
-        }) {
-            return Err(Unsupported(feature));
         }
         if p.mobmod != 0 && p.mobmod != 1 {
             return Err(Unsupported("mobmod other than 0 or 1"));
@@ -2745,7 +2731,7 @@ mod tests {
     fn every_entry_point_checks_the_effective_threshold_parameters() {
         let inst = Instance::default();
         for (terms, parameter) in [
-            (&[("dvt0w", 1.0), ("ldvt0w", -2.0)][..], "dvt0w"),
+            (&[("lvbm", 1.0)][..], "vbm"),
             (&[("dsub", 0.5), ("ldsub", -0.5)], "dsub"),
             (&[("dvt0", 0.0), ("ldvt0", 1.0), ("dvt1", 0.0)], "dvt1"),
             (&[("lk2", -0.1), ("vbm", -8.0)], "vbm"),
@@ -2788,20 +2774,116 @@ mod tests {
         assert!(dc.vth(&long, 0.1, 1.5, 0.0).unwrap().is_finite());
     }
 
+    /// The geometry terms of `ud`, `ud1` and `prt` reach the current and
+    /// those of `dvt0w`, `dvt1w` and `dvt2w` the threshold as for every
+    /// other parameter: the card with the term is the card that writes the
+    /// sum (`geometry_scaling_residual.sp`). `nsub` and `xt` move nothing on
+    /// a card that gives `k1`, `k2` and `vth0`.
     #[test]
-    fn current_only_geometry_terms_leave_threshold_available() {
+    fn residual_geometry_terms_scale_like_every_other_parameter() {
         let inst = Instance::default();
-        let want = card(&[]).vth(&inst, 0.1, 1.5, 0.0).unwrap();
-        for (name, value) in [("ud", 1.0e15), ("ud1", 1.0e15), ("prt", 1.0)] {
-            for prefix in ['l', 'w', 'p'] {
-                let dc = card(&[(&format!("{prefix}{name}"), value)]);
-                assert_eq!(dc.vth(&inst, 0.1, 1.5, 0.0).unwrap(), want);
-                let errors = [
-                    dc.drain_current(&inst, 0.1, 1.5, 0.0).unwrap_err(),
-                    dc.evaluate(&inst, 0.1, 1.5, 0.0).unwrap_err(),
-                ];
-                assert!(errors.iter().all(|e| e.0.contains(name)), "{errors:?}");
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-300);
+        let at = |temp: f64, terms: &[(&str, f64)]| {
+            let mut p = Params::with_polarity(Polarity::Nmos);
+            for (n, v) in [("vth0", 0.3), ("k1", 0.275), ("k2", 0.0), ("toxe", 4e-9)] {
+                p.set(n, v);
             }
+            for (n, v) in terms {
+                assert!(p.set(n, *v), "{n}");
+            }
+            Dc::new(p, Polarity::Nmos, temp)
+        };
+        let dibl = [("eta0", 0.08), ("dsub", 0.1)];
+        let bias = (0.1, 1.5, -1.0);
+        let plain = at(27.0, &dibl).vth(&inst, 0.1, 1.5, 0.0).unwrap();
+        for (term, value) in [("lud", 3.0e16), ("wud", 3.0e17), ("pud", 3.0e17)] {
+            let mut terms = dibl.to_vec();
+            terms.extend([("ud", 3.0e15), (term, value)]);
+            let with = at(27.0, &terms);
+            let mut sum = dibl.to_vec();
+            sum.extend([("ud", 3.3e16)]);
+            let written = at(27.0, &sum);
+            let a = with.evaluate(&inst, bias.0, bias.1, bias.2).unwrap();
+            let b = written.evaluate(&inst, bias.0, bias.1, bias.2).unwrap();
+            assert!(near(a.id, b.id) && near(a.gmb, b.gmb), "{term}");
+            assert_eq!(with.vth(&inst, 0.1, 1.5, 0.0).unwrap(), plain);
+        }
+        let resistance = [
+            ("eta0", 0.08),
+            ("dsub", 0.1),
+            ("rdsw", 200.0),
+            ("rdswmin", 100.0),
+            ("vsat", 8.0e4),
+            ("tnom", 25.0),
+        ];
+        for temp in [125.0, -40.0] {
+            let mut terms = dibl.to_vec();
+            terms.extend([("ud", 3.0e16), ("ud1", 1.0e15), ("lud1", 1.0e16)]);
+            let mut sum = dibl.to_vec();
+            sum.extend([("ud", 3.0e16), ("ud1", 1.1e16)]);
+            let a = at(temp, &terms).evaluate(&inst, 0.1, 1.5, -1.0).unwrap();
+            let b = at(temp, &sum).evaluate(&inst, 0.1, 1.5, -1.0).unwrap();
+            assert!(near(a.id, b.id), "ud1 at {temp}");
+
+            let mut terms = resistance.to_vec();
+            terms.extend([
+                ("prt", 0.0),
+                ("lprt", 20.0),
+                ("wprt", 200.0),
+                ("pprt", 400.0),
+            ]);
+            let mut sum = resistance.to_vec();
+            sum.extend([("prt", 80.0)]);
+            let a = at(temp, &terms).evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+            let b = at(temp, &sum).evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+            assert!(near(a.id, b.id) && near(a.vdsat, b.vdsat), "prt at {temp}");
+        }
+        let narrow = Instance {
+            w: 0.15e-6,
+            l: 0.1e-6,
+            ..Instance::default()
+        };
+        let short_narrow = [
+            ("k3", 80.0),
+            ("dvt0", 2.2),
+            ("dvt0w", 1.0),
+            ("dvt1w", 5.3e6),
+            ("dvt2w", -0.032),
+        ];
+        let base = at(27.0, &short_narrow)
+            .vth(&narrow, 0.05, 1.5, -1.0)
+            .unwrap();
+        for (term, value, parameter, sum) in [
+            ("ldvt0w", 2.0, "dvt0w", 21.0),
+            ("ldvt1w", 1.0e7, "dvt1w", 1.053e8),
+            ("ldvt2w", 0.05, "dvt2w", 0.468),
+            ("wdvt0w", 0.8, "dvt0w", 6.33333333333),
+            ("pdvt0w", 0.6, "dvt0w", 41.0),
+        ] {
+            let mut terms = short_narrow.to_vec();
+            terms.extend([(term, value)]);
+            let mut sum_terms = short_narrow.to_vec();
+            sum_terms.extend([(parameter, sum)]);
+            let a = at(27.0, &terms).vth(&narrow, 0.05, 1.5, -1.0).unwrap();
+            let b = at(27.0, &sum_terms).vth(&narrow, 0.05, 1.5, -1.0).unwrap();
+            assert!(near(a, b), "{term}: {a} {b}");
+            assert!((a - base).abs() > 1e-3 * base.abs(), "{term} is inert");
+        }
+        for (term, value) in [
+            ("lnsub", 1.0e17),
+            ("wnsub", 1.0e18),
+            ("pnsub", 1.0e18),
+            ("lxt", 1.0e-7),
+            ("wxt", 1.0e-7),
+            ("pxt", 1.0e-7),
+        ] {
+            let mut terms = short_narrow.to_vec();
+            terms.extend([(term, value)]);
+            assert_eq!(
+                at(27.0, &terms).vth(&narrow, 0.05, 1.5, -1.0).unwrap(),
+                base,
+                "{term}"
+            );
         }
     }
 
