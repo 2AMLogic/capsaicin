@@ -162,7 +162,9 @@ resolver bound for it and the nodes it reads. Both forms divide the
 resistance by the effective element multiplier. A call's implicit `m`
 applies to resistors in its subcircuit. If a resistor also has an explicit
 `m`, ngspice's default mode uses the call's value for a fixed resistor
-and the line's value for a behavioural resistor. In HSPICE compatibility
+and the line's value for a behavioural resistor. A resistance expression
+that reads `time` or `hertz` uses the behavioural multiplier even at the
+DC operating point, where both variables are zero. In HSPICE compatibility
 mode the factors multiply. A subcircuit that declares `m` binds it as an
 ordinary parameter (`tests/multiplier_oracle.rs`).
 

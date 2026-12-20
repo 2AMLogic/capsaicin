@@ -692,7 +692,7 @@ impl<'a> Walk<'a> {
             };
             let value = match argument {
                 Some(value) => value,
-                None => bindings.eval_pair(&param.value, &param.location)?,
+                None => param.value.eval_pair(&bindings, &param.location)?,
             };
             bindings.bind(&param.name, value, argument.is_none().then_some(param));
         }
@@ -808,7 +808,7 @@ impl<'a> Walk<'a> {
         for param in &element.params {
             passed.push(Passed {
                 name: param.name.clone(),
-                value: bindings.eval_pair(&param.value, &param.location)?,
+                value: param.value.eval_pair(bindings, &param.location)?,
                 literal: matches!(param.value, ParamValue::Num(_)),
             });
         }
@@ -1087,15 +1087,15 @@ fn resistance(
         (m.is_finite() && m > 0.0).then_some(m)
     };
     let [tc1, tc2] = coefficients;
-    let fixed = |ohms| {
+    let fixed = |ohms, behavioural| {
         Some(Resistance::Fixed {
-            ohms: ohms / multiplier(false)?,
+            ohms: ohms / multiplier(behavioural)?,
             tc1,
             tc2,
         })
     };
     let expression = match &value {
-        ParamValue::Num(number) => return Ok(fixed(*number)),
+        ParamValue::Num(number) => return Ok(fixed(*number, false)),
         ParamValue::Expr(text) => Expr::parse(text).map_err(|e| {
             Error::new(format!("{}` `{text}`", e.message())).at(element.location.clone())
         })?,
@@ -1103,7 +1103,17 @@ fn resistance(
     let nodes = expression.node_voltages();
     let parameters = bindings.parameters(&expression, &element.location, &bindings.locals)?;
     if nodes.is_empty() && !follows_temperature(&expression, &parameters) {
-        return Ok(fixed(bindings.eval(&value, &element.location)?.number));
+        // Time and frequency are zero at DC, but ngspice still applies the
+        // behavioural multiplier. Evaluate those built-ins in the resistor's
+        // scope even if a wrapper declares a parameter with the same name.
+        let behavioural = expression.reads_time_or_hertz();
+        let bound = Bound {
+            celsius: NOMINAL_TEMPERATURE,
+            parameters: &parameters,
+        };
+        let scope: &dyn ExprScope = if behavioural { &bound } else { bindings };
+        let (ohms, _) = value.eval_pair(scope, &element.location)?;
+        return Ok(fixed(ohms, behavioural));
     }
     // A resistor whose expression reads the temperature or the voltage
     // between nodes: its value is taken once they are known.
@@ -1181,32 +1191,11 @@ impl<'a> Bindings<'a> {
     }
 
     fn eval(&self, value: &ParamValue, at: &Location) -> Result<Value, Error> {
-        let (number, shifted) = self.eval_pair(value, at)?;
+        let (number, shifted) = value.eval_pair(self, at)?;
         Ok(Value {
             number,
             statistical: shifted.is_some_and(|s| s != number),
         })
-    }
-
-    fn eval_pair(&self, value: &ParamValue, at: &Location) -> Result<Resolved, Error> {
-        let out = match value {
-            ParamValue::Num(n) => (*n, None),
-            ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval_pair(self, NOMINAL_TEMPERATURE))
-                .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
-        };
-        if !out.0.is_finite() {
-            return Err(Error::new(format!(
-                "`{}` does not evaluate to a finite number, but to {}",
-                match value {
-                    ParamValue::Num(_) => "the value",
-                    ParamValue::Expr(text) => text,
-                },
-                out.0
-            ))
-            .at(at.clone()));
-        }
-        Ok(out)
     }
 
     fn parameters(
@@ -1262,6 +1251,29 @@ impl<'a> Bindings<'a> {
             }
         }
         Ok(Binding::Number(number))
+    }
+}
+
+impl ParamValue {
+    fn eval_pair(&self, scope: &dyn ExprScope, at: &Location) -> Result<Resolved, Error> {
+        let out = match self {
+            ParamValue::Num(n) => (*n, None),
+            ParamValue::Expr(text) => Expr::parse(text)
+                .and_then(|e| e.eval_pair(scope, NOMINAL_TEMPERATURE))
+                .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
+        };
+        if !out.0.is_finite() {
+            return Err(Error::new(format!(
+                "`{}` does not evaluate to a finite number, but to {}",
+                match self {
+                    ParamValue::Num(_) => "the value",
+                    ParamValue::Expr(text) => text,
+                },
+                out.0
+            ))
+            .at(at.clone()));
+        }
+        Ok(out)
     }
 }
 
@@ -1337,7 +1349,7 @@ fn mos(
     let mut own_m = (1.0, None);
     for param in params {
         if &*param.name == "m" {
-            own_m = bindings.eval_pair(&param.value, &param.location)?;
+            own_m = param.value.eval_pair(bindings, &param.location)?;
             continue;
         }
         let Value {

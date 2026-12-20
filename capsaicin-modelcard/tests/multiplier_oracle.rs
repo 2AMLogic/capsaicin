@@ -383,6 +383,52 @@ fn a_call_multiplier_scales_each_series_resistor_in_its_scope() {
 }
 
 #[test]
+fn dc_resistor_expressions_keep_their_multiplier_precedence() {
+    let deck = include_str!("fixtures/series_multiplier.sp");
+    // The resistor reads the built-ins even when local parameters share their names.
+    let deck = changed(deck, "rlead d tap 20", ".param time=11 hertz=13");
+    let oracle = oracle();
+    for (rule, settings) in SETTINGS {
+        for (expr, default_ohms, hspice_ohms) in [
+            ("100+time", 100.0 / 7.0, 100.0 / 14.0),
+            ("100+hertz", 100.0 / 7.0, 100.0 / 14.0),
+            ("100+1", 101.0 / 2.0, 101.0 / 14.0),
+        ] {
+            let deck = changed(
+                &deck,
+                "rfeed tap di r='100+v(di,s)'",
+                &format!("rfeed d di r='{expr}' m=7"),
+            );
+            let expected = match rule {
+                BinRule::Ngspice => default_ohms,
+                BinRule::Hspice => hspice_ohms,
+            };
+            if let Some(oracle) = &oracle {
+                let out = run_deck("series-dc", &deck, settings, oracle).expect("ngspice run");
+                let measured = scalar(&out, "ohms").expect("drain drop divided by current");
+                assert!(close(measured, expected), "{expr}, {rule:?}: {out}");
+            }
+            let lib = reader(&deck, rule);
+            let call = top_call(&deck);
+            for fet in [
+                lib.resolve(&call).unwrap(),
+                lib.resolve_each(&call).unwrap().remove(0),
+            ] {
+                let ohms = fet.series[0]
+                    .as_ref()
+                    .unwrap()
+                    .ohms_at(27.0, &|node| panic!("unexpected voltage read at {node}"))
+                    .unwrap();
+                assert!(
+                    close(ohms, expected),
+                    "{expr}, {rule:?}: {ohms} Ω, expected {expected} Ω"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_declared_multiplier_sets_width_and_is_consumed_once() {
     let Some(oracle) = oracle() else {
         return;
