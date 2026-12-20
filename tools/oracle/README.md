@@ -33,9 +33,17 @@ itself. `--path` gives tools that need the raw binary the verified one.
 `capsaicin-bench` and `capsaicin-profile corpus` take a script for this
 wrapper when its `--version` names a release and the binary providing it, and
 refuse it when that binary's banner reports another release. Both read the
-answer in one place, `capsaicin_profile::oracle::identify`. The single-deck
+answer in one place, `capsaicin_profile::oracle::identify`, which builds on
+`capsaicin_device_oracle::identify`. The single-deck
 form of `capsaicin-profile` probes the path it is given directly and does not
 check a wrapper's release.
+
+`capsaicin-device-oracle` recognizes the wrapper in the same place,
+`capsaicin_device_oracle::identify::recognize` (the profiler re-exports it),
+and runs the binary itself: the
+wrapper's `-n` would silence the `.spiceinit` its sky130 runs write beside
+the deck. Its tables record the binary's `--version` banner, where the two
+tools above read `--version-full`.
 
 ## The pin
 
@@ -138,7 +146,8 @@ directory are each refused); the oracle ignores `.spiceinit`; and the pin is
 named in exactly one file, with the version number in no doc or config.
 `capsaicin/tests/ci_workflow.rs` holds the device-oracle workflow to that
 pin: it writes no commit of its own and reads the pdks commit from
-`ngspice.lock`.
+`ngspice.lock`. It also checks that the workflow's `device-oracle/**` path
+filter covers the shared identification in `device-oracle/src/identify.rs`.
 
 The smoke deck, [`decks/rc-lowpass.sp`](decks/rc-lowpass.sp), is a 1 V step
 into an RC low-pass with R = 1 kΩ and C = 1 µF, so τ = 1 ms, plus a resistive
