@@ -224,6 +224,12 @@ impl SubstrateNetwork {
 }
 
 impl Params {
+    /// The mobility coefficient after geometry scaling and the temperature
+    /// adjustment of (12.2.5), at `tempmod = 0`.
+    fn ud_at_temperature(&self, temperature_ratio: f64) -> f64 {
+        self.ud + self.ud1 * (temperature_ratio - 1.0)
+    }
+
     /// `toxm`, the oxide thickness `k1` and `k2` were extracted at; a card
     /// that omits it uses `toxe`.
     pub fn toxm(&self) -> f64 {
@@ -306,6 +312,12 @@ impl Dc {
         if p.dvt0 < 0.0 {
             return Err(Unsupported("a negative dvt0"));
         }
+        if p.dvt1w < 0.0 {
+            return Err(Unsupported("a negative dvt1w"));
+        }
+        if p.nsub <= 0.0 {
+            return Err(Unsupported("non-positive substrate doping nsub"));
+        }
         if !p.toxe_given && (p.toxp_given || p.dtox != 0.0) {
             return Err(Unsupported("a card that gives toxp or dtox but omits toxe"));
         }
@@ -326,19 +338,13 @@ impl Dc {
                 "dsub (or drout, when dsub is omitted) at or below 0",
             ));
         }
-        if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
-            "dvt0w" => Some("the geometry scaling of dvt0w"),
-            "dvt1w" => Some("the geometry scaling of dvt1w"),
-            "dvt2w" => Some("the geometry scaling of dvt2w"),
-            "vbm" => Some("the geometry scaling of vbm"),
-            "nsub" => Some("the geometry scaling of nsub"),
-            "xt" => Some("the geometry scaling of xt"),
-            _ => None,
-        }) {
-            return Err(Unsupported(feature));
+        // A `vbm` with a geometry term moves the oracle's body limit, which
+        // is not held (`refused/stress_k2_vbm.sp`).
+        if p.geometry.unheld().is_some() {
+            return Err(Unsupported("the geometry scaling of vbm"));
         }
         if (p.dvt0 != 0.0 && p.dvt1 == 0.0) || (p.dvt0w != 0.0 && p.dvt1w == 0.0) {
-            // The shift is infinite; the oracle's value there is not held.
+            // The active shift at exactly zero is outside the verified range.
             return Err(Unsupported(
                 "a nonzero dvt0 or dvt0w with dvt1 or dvt1w at 0",
             ));
@@ -382,14 +388,6 @@ impl Dc {
             return Err(Unsupported(
                 "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
             ));
-        }
-        if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
-            "ud" => Some("the geometry scaling of ud"),
-            "ud1" => Some("the geometry scaling of ud1"),
-            "prt" => Some("the geometry scaling of prt"),
-            _ => None,
-        }) {
-            return Err(Unsupported(feature));
         }
         if p.mobmod != 0 && p.mobmod != 1 {
             return Err(Unsupported("mobmod other than 0 or 1"));
@@ -472,7 +470,7 @@ impl Dc {
             // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
             // with a `ud` term, the CLM and SCBE length away from
             // `epsrox = 3.9`, and the conductances under stress.
-            if p.ud != 0.0 {
+            if p.ud_at_temperature(ratio) != 0.0 {
                 return Err(Unsupported("the ud mobility term on a 4.6 card"));
             }
             if p.epsrox != 3.9 {
@@ -1555,8 +1553,6 @@ impl Dc {
         let k2ox = s.k2 * p.toxe / p.toxm();
         let vbs_eff = b.vbs_eff;
         let phis_m_vbs = s.phis - vbs_eff;
-        let lt = b.lt * body_scale(p.dvt2 * vbs_eff);
-        let ltw = b.lt * body_scale(p.dvt2w * vbs_eff);
 
         let lpeb = (1.0 + p.lpeb / s.leff).sqrt();
         let lpe0 = (1.0 + p.lpe0 / s.leff).sqrt();
@@ -1565,20 +1561,15 @@ impl Dc {
             + k1ox * (lpe0 - 1.0) * s.sqrt_phis
             + (p.k3 + p.k3b * vbs_eff) * (p.toxe / (s.weffp + p.w0)) * s.phis;
         // (2.4.7), (2.4.8), (2.5.3): short-channel and narrow-width effects.
-        // The narrow-width term is skipped only at a zero coefficient, as
-        // the oracle does: a card with `dvt0w = 0` and `dvt1w = 0` (most of
-        // gf180mcu's `nfet_03v3` bins) would otherwise divide 0 by 0. A
-        // negative coefficient, as on every sky130 card, raises the threshold.
+        // Geometry scaling can leave a tiny positive length argument. Both
+        // shifts use the finite length factor measured in threshold_length_limits.sp.
         let theta_scw = if p.dvt0w != 0.0 {
-            0.5 * p.dvt0w / (cosh_bounded(p.dvt1w * s.weffp * s.leff / ltw) - 1.0)
+            let ltw = b.lt * body_scale(p.dvt2w * vbs_eff);
+            p.dvt0w * short_channel_factor(p.dvt1w * s.weffp * s.leff / ltw)
         } else {
             Tangent::from(0.0)
         };
-        let theta_sce = if p.dvt0 > 0.0 {
-            0.5 * p.dvt0 / (cosh_bounded(p.dvt1 * s.leff / lt) - 1.0)
-        } else {
-            Tangent::from(0.0)
-        };
+        let theta_sce = p.dvt0 * swing.factor;
         vth -= (theta_scw + theta_sce) * (s.vbi - s.phis);
         // (2.4.10), (2.4.11): DIBL, at the `eta0` the stress effect shifts.
         let eta = s.eta0 + p.etab * vbs_eff;
@@ -1590,7 +1581,7 @@ impl Dc {
             eta
         };
         let theta_dibl =
-            0.5 / (cosh_bounded(Tangent::<false>::from(p.dsub * s.leff / s.lt0)).value - 1.0);
+            short_channel_factor(Tangent::<false>::from(p.dsub * s.leff / s.lt0)).value;
         let dibl_slope = -eta * theta_dibl;
         vth += dibl_slope * vds;
         // (2.3.3): the drain-induced threshold shift a pocket implant leaves
@@ -1680,7 +1671,7 @@ impl Dc {
     /// positive `a2` and positive `pclm`. A nonzero `prt` adds `prt (T/Tnom -
     /// 1)` to each series resistance the card gives; it changes nothing at
     /// the nominal temperature. A card of the
-    /// 4.6 line is held to the oracle's 4.6.5 code with `ud = 0`,
+    /// 4.6 line is held to the oracle's 4.6.5 code with zero temperature-adjusted `ud`,
     /// `epsrox = 3.9` and the stress effect off.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
@@ -1966,7 +1957,7 @@ impl Dc {
             p.ua + p.ua1 * (ratio - 1.0),
             p.ub + p.ub1 * (ratio - 1.0),
             p.uc + p.uc1 * (ratio - 1.0),
-            p.ud + p.ud1 * (ratio - 1.0),
+            p.ud_at_temperature(ratio),
         );
         let vsat = (p.vsat - p.at_ * (ratio - 1.0)) * self.stress_velocity(inst)?;
 
@@ -2449,15 +2440,6 @@ fn dibl_body_scale<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
     }
 }
 
-/// `cosh(x)` that stays finite for the large arguments a long device gives.
-fn cosh_bounded<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
-    if x.value > 300.0 {
-        Tangent::from(1.0e300)
-    } else {
-        x.cosh()
-    }
-}
-
 /// Silicon bandgap in eV at `t` kelvin (12.7.4).
 fn silicon_bandgap(t: f64) -> f64 {
     1.16 - 7.02e-4 * t.powi(2) / (t + 1108.0)
@@ -2745,9 +2727,12 @@ mod tests {
     fn every_entry_point_checks_the_effective_threshold_parameters() {
         let inst = Instance::default();
         for (terms, parameter) in [
-            (&[("dvt0w", 1.0), ("ldvt0w", -2.0)][..], "dvt0w"),
+            (&[("lvbm", 1.0)][..], "vbm"),
             (&[("dsub", 0.5), ("ldsub", -0.5)], "dsub"),
             (&[("dvt0", 0.0), ("ldvt0", 1.0), ("dvt1", 0.0)], "dvt1"),
+            (&[("dvt1w", 5.3e6), ("ldvt1w", -6.0e6)], "dvt1w"),
+            (&[("nsub", 6.0e16), ("lnsub", -6.0e16)], "nsub"),
+            (&[("nsub", 6.0e16), ("lnsub", -1.0e17)], "nsub"),
             (&[("lk2", -0.1), ("vbm", -8.0)], "vbm"),
         ] {
             let dc = card(terms);
@@ -2788,20 +2773,116 @@ mod tests {
         assert!(dc.vth(&long, 0.1, 1.5, 0.0).unwrap().is_finite());
     }
 
+    /// The geometry terms of `ud`, `ud1` and `prt` reach the current and
+    /// those of `dvt0w`, `dvt1w` and `dvt2w` the threshold as for every
+    /// other parameter: the card with the term is the card that writes the
+    /// sum (`geometry_scaling_residual.sp`). `nsub` and `xt` move nothing on
+    /// a card that gives `k1`, `k2` and `vth0`.
     #[test]
-    fn current_only_geometry_terms_leave_threshold_available() {
+    fn residual_geometry_terms_scale_like_every_other_parameter() {
         let inst = Instance::default();
-        let want = card(&[]).vth(&inst, 0.1, 1.5, 0.0).unwrap();
-        for (name, value) in [("ud", 1.0e15), ("ud1", 1.0e15), ("prt", 1.0)] {
-            for prefix in ['l', 'w', 'p'] {
-                let dc = card(&[(&format!("{prefix}{name}"), value)]);
-                assert_eq!(dc.vth(&inst, 0.1, 1.5, 0.0).unwrap(), want);
-                let errors = [
-                    dc.drain_current(&inst, 0.1, 1.5, 0.0).unwrap_err(),
-                    dc.evaluate(&inst, 0.1, 1.5, 0.0).unwrap_err(),
-                ];
-                assert!(errors.iter().all(|e| e.0.contains(name)), "{errors:?}");
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-300);
+        let at = |temp: f64, terms: &[(&str, f64)]| {
+            let mut p = Params::with_polarity(Polarity::Nmos);
+            for (n, v) in [("vth0", 0.3), ("k1", 0.275), ("k2", 0.0), ("toxe", 4e-9)] {
+                p.set(n, v);
             }
+            for (n, v) in terms {
+                assert!(p.set(n, *v), "{n}");
+            }
+            Dc::new(p, Polarity::Nmos, temp)
+        };
+        let dibl = [("eta0", 0.08), ("dsub", 0.1)];
+        let bias = (0.1, 1.5, -1.0);
+        let plain = at(27.0, &dibl).vth(&inst, 0.1, 1.5, 0.0).unwrap();
+        for (term, value) in [("lud", 3.0e16), ("wud", 3.0e17), ("pud", 3.0e17)] {
+            let mut terms = dibl.to_vec();
+            terms.extend([("ud", 3.0e15), (term, value)]);
+            let with = at(27.0, &terms);
+            let mut sum = dibl.to_vec();
+            sum.extend([("ud", 3.3e16)]);
+            let written = at(27.0, &sum);
+            let a = with.evaluate(&inst, bias.0, bias.1, bias.2).unwrap();
+            let b = written.evaluate(&inst, bias.0, bias.1, bias.2).unwrap();
+            assert!(near(a.id, b.id) && near(a.gmb, b.gmb), "{term}");
+            assert_eq!(with.vth(&inst, 0.1, 1.5, 0.0).unwrap(), plain);
+        }
+        let resistance = [
+            ("eta0", 0.08),
+            ("dsub", 0.1),
+            ("rdsw", 200.0),
+            ("rdswmin", 100.0),
+            ("vsat", 8.0e4),
+            ("tnom", 25.0),
+        ];
+        for temp in [125.0, -40.0] {
+            let mut terms = dibl.to_vec();
+            terms.extend([("ud", 3.0e16), ("ud1", 1.0e15), ("lud1", 1.0e16)]);
+            let mut sum = dibl.to_vec();
+            sum.extend([("ud", 3.0e16), ("ud1", 1.1e16)]);
+            let a = at(temp, &terms).evaluate(&inst, 0.1, 1.5, -1.0).unwrap();
+            let b = at(temp, &sum).evaluate(&inst, 0.1, 1.5, -1.0).unwrap();
+            assert!(near(a.id, b.id), "ud1 at {temp}");
+
+            let mut terms = resistance.to_vec();
+            terms.extend([
+                ("prt", 0.0),
+                ("lprt", 20.0),
+                ("wprt", 200.0),
+                ("pprt", 400.0),
+            ]);
+            let mut sum = resistance.to_vec();
+            sum.extend([("prt", 80.0)]);
+            let a = at(temp, &terms).evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+            let b = at(temp, &sum).evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+            assert!(near(a.id, b.id) && near(a.vdsat, b.vdsat), "prt at {temp}");
+        }
+        let narrow = Instance {
+            w: 0.15e-6,
+            l: 0.1e-6,
+            ..Instance::default()
+        };
+        let short_narrow = [
+            ("k3", 80.0),
+            ("dvt0", 2.2),
+            ("dvt0w", 1.0),
+            ("dvt1w", 5.3e6),
+            ("dvt2w", -0.032),
+        ];
+        let base = at(27.0, &short_narrow)
+            .vth(&narrow, 0.05, 1.5, -1.0)
+            .unwrap();
+        for (term, value, parameter, sum) in [
+            ("ldvt0w", 2.0, "dvt0w", 21.0),
+            ("ldvt1w", 1.0e7, "dvt1w", 1.053e8),
+            ("ldvt2w", 0.05, "dvt2w", 0.468),
+            ("wdvt0w", 0.8, "dvt0w", 6.33333333333),
+            ("pdvt0w", 0.6, "dvt0w", 41.0),
+        ] {
+            let mut terms = short_narrow.to_vec();
+            terms.extend([(term, value)]);
+            let mut sum_terms = short_narrow.to_vec();
+            sum_terms.extend([(parameter, sum)]);
+            let a = at(27.0, &terms).vth(&narrow, 0.05, 1.5, -1.0).unwrap();
+            let b = at(27.0, &sum_terms).vth(&narrow, 0.05, 1.5, -1.0).unwrap();
+            assert!(near(a, b), "{term}: {a} {b}");
+            assert!((a - base).abs() > 1e-3 * base.abs(), "{term} is inert");
+        }
+        for (term, value) in [
+            ("lnsub", 1.0e17),
+            ("wnsub", 1.0e18),
+            ("pnsub", 1.0e18),
+            ("lxt", 1.0e-7),
+            ("wxt", 1.0e-7),
+            ("pxt", 1.0e-7),
+        ] {
+            let mut terms = short_narrow.to_vec();
+            terms.extend([(term, value)]);
+            assert_eq!(
+                at(27.0, &terms).vth(&narrow, 0.05, 1.5, -1.0).unwrap(),
+                base,
+                "{term}"
+            );
         }
     }
 
@@ -2913,6 +2994,30 @@ mod tests {
                 errors.iter().all(|e| e.0.contains("source-end velocity")),
                 "{errors:?}"
             );
+        }
+    }
+
+    #[test]
+    fn substrate_doping_at_geometry_cancellation_matches_the_oracle() {
+        // Values printed by ngspice-47 for the length, width and product
+        // terms separately. The product probe keeps the other side at 1 µm.
+        for (binunit, size, side_term, area_term, expected) in [
+            (1, 1.37e-6, -8.22e16, -8.22e16, [0.0, 0.0, 0.0]),
+            (1, 0.13e-6, -7.8e15, -7.8e15, [8.0, 8.0, 0.0]),
+            (2, 1.37e-6, -8.22e10, -8.22e4, [8.0, 8.0, 8.0]),
+            (2, 0.13e-6, -7.8e9, -7.8e3, [0.0, 0.0, 0.0]),
+        ] {
+            let mut p = Params::with_polarity(Polarity::Nmos);
+            p.binunit = binunit;
+            p.nsub = 6e16;
+            for (terms, l, w, want) in [
+                ([side_term, 0.0, 0.0], size, 1e-6, expected[0]),
+                ([0.0, side_term, 0.0], 1e-6, size, expected[1]),
+                ([0.0, 0.0, area_term], size, 1e-6, expected[2]),
+            ] {
+                p.geometry.nsub = terms;
+                assert_eq!(p.scaled(l, w).unwrap().nsub, want, "{binunit} {terms:?}");
+            }
         }
     }
 

@@ -288,8 +288,8 @@ macro_rules! geometry_scaled {
         impl Geometry {
             /// The parameters whose scaling no committed deck holds yet
             /// (`docs/bsim4.md`); a nonzero term of theirs is refused.
-            pub const UNHELD: [&'static str; 9] =
-                ["dvt0w", "dvt1w", "dvt2w", "vbm", "nsub", "xt", "ud", "ud1", "prt"];
+            /// `vbm` moves the oracle's body limit, which is not held.
+            pub const UNHELD: [&'static str; 1] = ["vbm"];
 
             /// The `[l, w, p]` terms of the parameter the card spells
             /// `name`.
@@ -380,11 +380,15 @@ macro_rules! geometry_scaled {
                 if !p.dsub_given {
                     p.dsub = p.drout;
                 }
-                let unit = if p.binunit == 1 { 1.0e6 } else { 1.0 };
-                let (l, w) = (leff * unit, weff * unit);
+                // Round each inverse geometry factor before multiplying the card
+                // term. At cancellation this decides whether nsub is positive.
+                let unit = if p.binunit == 1 { 1.0e-6 } else { 1.0 };
+                let inv_l = unit / leff;
+                let inv_w = unit / weff;
+                let inv_area = (unit * unit) / (leff * weff);
                 $(
                     let [lt, wt, pt] = self.geometry.$name;
-                    p.$name = p.$name + lt / l + wt / w + pt / (l * w);
+                    p.$name = p.$name + lt * inv_l + wt * inv_w + pt * inv_area;
                 )*
                 $(
                     if !p.$name.is_finite() {
