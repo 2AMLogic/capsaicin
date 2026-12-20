@@ -10,8 +10,17 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-20
+
+- **PR #273**: fix(device-oracle): resolve the pinned wrapper to its binary
+- **PR #303**: feat(bsim4): hold eight refused geometry terms to the oracle
+- **PR #299**: feat(bsim4): hold the sky130 20 V n-channel devices to the oracle
+- **Issue #269** (closed): Share the wrapper-aware oracle resolver with the device harness
+
 ### 2026-12-19
 
+- **PR #302**: fix(netlist): stop at an include candidate that is a directory
+- **Issue #288** (closed): capsaicin-netlist passes over an include candidate that is a directory; ngspice 47 stops at it
 - **PR #292**: chore: drop unused direct libc dependency from capsaicin-bench
 - **PR #174**: fix(modelcard): search for library references the way ngspice does
 - **PR #298**: test(bsim4): drop the dead near-zero stress-factor guard references
