@@ -1497,9 +1497,11 @@ impl Dc {
             let depletion = self.poly_gate_drop(&sized, vgs - opposite);
             let field = (node - vgs + depletion - e) / (3.0 * p.toxe);
             let reverse = node - bulk;
-            if a <= 0.0 || b <= 0.0 || c < 0.0 || field <= 0.0 || reverse <= 0.0 {
+            if a <= 0.0 || b <= 0.0 || c <= 0.0 || field <= 0.0 || reverse <= 0.0 {
                 return 0.0;
             }
+            // A zero body-bias coefficient disables the leakage in both
+            // releases (ngspice-47 reports exactly zero), not a unit factor.
             let cube = reverse.powi(3);
             // ngspice-47 clamps the exponent at -100 (a large-BGIDL
             // probe gives the same nonzero leakage at 2.3e9 and 1e12).
@@ -4449,6 +4451,46 @@ mod tests {
                 "gate-induced drain leakage (agidl) behind a terminal resistance"
             ))
         );
+    }
+
+    #[test]
+    fn a_zero_body_bias_coefficient_switches_terminal_leakage_off() {
+        // ngspice-47, `rsh=1e7`, `w=10u l=1u`, no junction geometry: with
+        // `cgidl = 0` (4.5, drain, `nrd=1 nrs=0`, `(0.1, 0, -0.4) V`) and
+        // `cgisl = 0` (4.62, source, `nrd=0 nrs=1`, `(-0.1, -0.1, -0.5) V`)
+        // the leakage is exactly zero and `gds = 12.726583 pS`, as with the
+        // prefactor at zero. Only a nonzero C turns on 0.387409 nA.
+        let probes = [
+            (Release::Bsim45, "gidl", (1.0, 0.0), (0.1, 0.0, -0.4)),
+            (Release::Bsim46, "gisl", (0.0, 1.0), (-0.1, -0.1, -0.5)),
+        ];
+        for (release, kind, (nrd, nrs), (vds, vgs, vbs)) in probes {
+            let inst = Instance {
+                nrd,
+                nrs,
+                ..Instance::default()
+            };
+            let name = |prefix: &str| format!("{prefix}{kind}");
+            let mut dc = intrinsic_card();
+            dc.params.release = release;
+            dc.params.set("rsh", 1.0e7);
+            if kind == "gisl" {
+                dc.params.set("agidl", 0.0);
+            }
+            for (prefix, value) in [("a", 1.0e-11), ("b", 1.0e6), ("c", 0.0), ("e", 0.0)] {
+                dc.params.set(&name(prefix), value);
+            }
+            assert!(dc.evaluate(&inst, vds, vgs, vbs).is_ok(), "{kind} c=0");
+            let mut off = dc.clone();
+            off.params.set(&name("a"), 0.0);
+            assert_eq!(
+                dc.evaluate(&inst, vds, vgs, vbs),
+                off.evaluate(&inst, vds, vgs, vbs),
+                "{kind}"
+            );
+            dc.params.set(&name("c"), 0.1);
+            assert!(dc.evaluate(&inst, vds, vgs, vbs).is_err(), "{kind} c=0.1");
+        }
     }
 
     #[test]
