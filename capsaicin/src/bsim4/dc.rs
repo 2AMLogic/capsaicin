@@ -344,7 +344,7 @@ impl Dc {
             return Err(Unsupported("the geometry scaling of vbm"));
         }
         if (p.dvt0 != 0.0 && p.dvt1 == 0.0) || (p.dvt0w != 0.0 && p.dvt1w == 0.0) {
-            // The shift is infinite; the oracle's value there is not held.
+            // The active shift at exactly zero is outside the verified range.
             return Err(Unsupported(
                 "a nonzero dvt0 or dvt0w with dvt1 or dvt1w at 0",
             ));
@@ -1553,8 +1553,6 @@ impl Dc {
         let k2ox = s.k2 * p.toxe / p.toxm();
         let vbs_eff = b.vbs_eff;
         let phis_m_vbs = s.phis - vbs_eff;
-        let lt = b.lt * body_scale(p.dvt2 * vbs_eff);
-        let ltw = b.lt * body_scale(p.dvt2w * vbs_eff);
 
         let lpeb = (1.0 + p.lpeb / s.leff).sqrt();
         let lpe0 = (1.0 + p.lpe0 / s.leff).sqrt();
@@ -1563,20 +1561,15 @@ impl Dc {
             + k1ox * (lpe0 - 1.0) * s.sqrt_phis
             + (p.k3 + p.k3b * vbs_eff) * (p.toxe / (s.weffp + p.w0)) * s.phis;
         // (2.4.7), (2.4.8), (2.5.3): short-channel and narrow-width effects.
-        // The narrow-width term is skipped only at a zero coefficient, as
-        // the oracle does: a card with `dvt0w = 0` and `dvt1w = 0` (most of
-        // gf180mcu's `nfet_03v3` bins) would otherwise divide 0 by 0. A
-        // negative coefficient, as on every sky130 card, raises the threshold.
+        // Geometry scaling can leave a tiny positive length argument. Both
+        // shifts use the finite length factor measured in threshold_length_limits.sp.
         let theta_scw = if p.dvt0w != 0.0 {
-            0.5 * p.dvt0w / (cosh_bounded(p.dvt1w * s.weffp * s.leff / ltw) - 1.0)
+            let ltw = b.lt * body_scale(p.dvt2w * vbs_eff);
+            p.dvt0w * short_channel_factor(p.dvt1w * s.weffp * s.leff / ltw)
         } else {
             Tangent::from(0.0)
         };
-        let theta_sce = if p.dvt0 > 0.0 {
-            0.5 * p.dvt0 / (cosh_bounded(p.dvt1 * s.leff / lt) - 1.0)
-        } else {
-            Tangent::from(0.0)
-        };
+        let theta_sce = p.dvt0 * swing.factor;
         vth -= (theta_scw + theta_sce) * (s.vbi - s.phis);
         // (2.4.10), (2.4.11): DIBL, at the `eta0` the stress effect shifts.
         let eta = s.eta0 + p.etab * vbs_eff;
@@ -1588,7 +1581,7 @@ impl Dc {
             eta
         };
         let theta_dibl =
-            0.5 / (cosh_bounded(Tangent::<false>::from(p.dsub * s.leff / s.lt0)).value - 1.0);
+            short_channel_factor(Tangent::<false>::from(p.dsub * s.leff / s.lt0)).value;
         let dibl_slope = -eta * theta_dibl;
         vth += dibl_slope * vds;
         // (2.3.3): the drain-induced threshold shift a pocket implant leaves
@@ -2444,15 +2437,6 @@ fn dibl_body_scale<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
         x
     } else {
         (0.2 - x) / (3.0 - 20.0 * x)
-    }
-}
-
-/// `cosh(x)` that stays finite for the large arguments a long device gives.
-fn cosh_bounded<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
-    if x.value > 300.0 {
-        Tangent::from(1.0e300)
-    } else {
-        x.cosh()
     }
 }
 

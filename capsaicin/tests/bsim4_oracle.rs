@@ -1763,6 +1763,7 @@ fn evaluated_difference(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
 fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     let decks = all_decks();
     for name in [
+        "threshold_length_limits.sp",
         "threshold_limits.sp",
         "threshold_potentials.sp",
         "threshold_temperature.sp",

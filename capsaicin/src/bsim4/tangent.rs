@@ -43,10 +43,6 @@ impl<const TRACK: bool> Tangent<TRACK> {
         self.chain(self.value.exp_m1(), || self.value.exp())
     }
 
-    pub(super) fn cosh(self) -> Self {
-        self.chain(self.value.cosh(), || self.value.sinh())
-    }
-
     pub(super) fn ln_1p(self) -> Self {
         self.chain(self.value.ln_1p(), || 1.0 / (1.0 + self.value))
     }

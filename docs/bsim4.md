@@ -1106,9 +1106,15 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   reproduces
   `dvt0w = 21`, `ldvt1w = 1e7` the `dvt1w = 1.053e8`, `ldvt2w = 0.05` the
   `dvt2w = 0.468`, `wdvt0w = 0.8` the `dvt0w = 6.3333` and `pdvt0w = 0.6`
-  the `dvt0w = 41`, at zero and at reverse body bias. The oracle aborts
-  for negative effective `dvt1w` or nonpositive effective `nsub` at both
-  settings of `paramchk` (`aborted/dvt1w_scaled.sp`, `aborted/nsub_scaled.sp`
+  the `dvt0w = 41`, at zero and at reverse body bias.
+  In `threshold_length_limits.sp`, the length term reduces `dvt1w` from
+  `5.3e6` to 1. At `Vbs = −1 V` the oracle gives `Vth = 0.211635328 V`
+  and `Id = 30.8691135 µA`. The narrow-width shift uses the swing factor's
+  exponential floor as its argument approaches zero. The deck also probes
+  effective `dvt1w = 0.01` and isolates the same floor in the longitudinal
+  short-channel shift (`dvt1 = 1e-8`) and in DIBL (`dsub = 1e-8`).
+  The oracle aborts for negative effective `dvt1w` or nonpositive effective
+  `nsub` at both settings of `paramchk` (`aborted/dvt1w_scaled.sp`, `aborted/nsub_scaled.sp`
   and `aborted/nsub_scaled_zero.sp`). The threshold and current entry
   points apply these limits after geometry scaling. With positive effective
   `nsub`, the `nsub` and `xt` probes agree with their controls within
