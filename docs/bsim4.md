@@ -1070,9 +1070,15 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   the 4.6 line does (`version=4.62 rsh=1000 agidl=0 agisl=1e-7
   bgisl=1e6 cgisl=0.1 egisl=0`, `nrs=1`, `(-0.1, -0.1, -0.5) V`: `igisl =
   3.88651 µA`, `gds` 13.6 % under the card without `agisl`). On a 4.6 card
-  the same estimate is made at the source, at both orientations, and
-  refused on the same two bounds. The pinned `pfet_20v0` card writes the
-  parameters, and its estimates stay far below both bounds.
+  the source leakage depends on the physical source-to-gate and
+  source-to-body voltages in either direction of channel current. Changing
+  just `Vds` from −0.1 to +0.1 V in that probe gives `igisl = 3.88651 µA`
+  again. The core uses the solved source voltage and bounds the reverse
+  body bias using the lower of the bulk and intrinsic body potentials.
+  The same current and voltage-drop limits apply. On the pinned
+  `pfet_20v0` deck at `tt`, for example, the oracle gives zero `igisl`
+  on `x3` with its drain at −12.4684 V behind the wrapper resistor and
+  its gate at −10 V.
   `m15` to `m18` of `junction_terminal_resistance.sp` hold cards that
   write them.
 - **The diffusion and the external resistances together (ngspice-47,

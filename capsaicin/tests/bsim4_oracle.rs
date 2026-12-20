@@ -881,9 +881,9 @@ fn check(
 /// the external source in reverse. The gate carries no direct current, so
 /// its resistor drops nothing. The channel current is the unknown, and it
 /// lies between zero, where the MOSFET sits at the port biases, and the
-/// current that leaves it no drain bias: Newton's method starts from its
-/// value at the port biases, takes its slope from the conductances the core
-/// reports and stays inside that bracket, bisecting it where a step would
+/// current that leaves it no drain bias. Newton's method uses the current
+/// at the port biases as a seed when available and the conductances the
+/// core reports for its slope. It bisects the bracket when a step would
 /// leave it. A wide device behind a drift resistor starves, and from the
 /// port biases alone a step would drop more than the whole drain bias.
 fn behind(
@@ -952,15 +952,15 @@ fn behind(
         None => (f64::NEG_INFINITY, f64::INFINITY),
     };
     // The seed is the current at the port biases, with neither body
-    // junction forward biased, since that port bias can be unsupported
-    // even when the loaded device is in range; outside the bracket it
-    // would drop more than the whole drain bias, so the middle starts.
+    // junction forward biased. A leakage guard can still refuse this
+    // trial even when the loaded device is in range. In that case start
+    // from the evaluated end of the bracket, or halfway to zero drain
+    // bias when there is no such endpoint.
     let seed_body = type_sign * (type_sign * vbs).min(0.0).min(type_sign * vds);
-    let seed = dc.evaluate(inst, vds, vgs, seed_body).unwrap().id;
-    let mut x = if low < seed && seed < high {
-        seed
-    } else {
-        0.5 * (low + high)
+    let mut x = match dc.evaluate(inst, vds, vgs, seed_body) {
+        Ok(point) if low < point.id && point.id < high => point.id,
+        Ok(_) => 0.5 * (low + high),
+        Err(_) => end.unwrap_or(0.5 * limit),
     };
     let mut residual = f64::INFINITY;
     for _ in 0..200 {
@@ -994,6 +994,36 @@ fn behind(
         "the current behind the resistors of the wrapper did not converge: {residual:e}"
     );
     biases(x, point.isub)
+}
+
+#[test]
+fn a_refused_port_seed_can_have_a_supported_loaded_point() {
+    let deck = "junction_terminal_resistance.sp";
+    let circuit = parse(&decks_dir().join(deck));
+    let (mut params, polarity, inst) = single(resolve(&circuit, None, deck, &circuit.devices[0]));
+    params.set("agidl", 1e-5);
+    params.set("bgidl", 1e8);
+    let dc = Dc::new(params, polarity, inst.temp);
+    let ports = (2.5, 1.5, 0.0);
+    assert_eq!(
+        dc.evaluate(&inst, ports.0, ports.1, ports.2),
+        Err(Unsupported(
+            "gate-induced drain leakage (agidl) behind a terminal resistance"
+        ))
+    );
+
+    let rd = 1e5;
+    let (d, g, b) = behind(&dc, &inst, 1.0, (rd, 0.0), ports);
+    let point = dc.evaluate(&inst, d, g, b).unwrap();
+    assert_eq!((g, b), (ports.1, ports.2));
+    assert!((ports.0 - d - rd * (point.id + point.isub)).abs() < 1e-9);
+    // With this 100 kohm resistor in series with m1's drain, ngspice-47
+    // gives the following drain voltage and zero GIDL at the loaded point.
+    let oracle_drain = 6.906880354774838e-3;
+    assert!(
+        (d - oracle_drain).abs() <= 2e-4 * oracle_drain,
+        "drain = {d}"
+    );
 }
 
 /// The biases behind the resistors of a wrapper when one of them reads the

@@ -1583,8 +1583,8 @@ impl Dc {
         // potential is the one at risk for the drain leakage, which the
         // operating drain swaps with the source in reverse operation. The
         // 4.5 oracle does not read `agisl`, `bgisl`, `cgisl` and `egisl`;
-        // the 4.6 line does, at the physical source, so for it the source
-        // leakage is estimated at both orientations (`docs/bsim4.md`).
+        // the 4.6 line does, at the physical source in either direction
+        // of channel current (checked at the solved source below).
         let weff_nf = self.size(inst)?.weffcj * inst.nf.max(1.0);
         let leak = |a: f64, b: f64, c: f64, e: f64, vdg: f64, vdb: f64| {
             let t0 = (vdg - e) / (3.0 * p.toxe);
@@ -1596,22 +1596,9 @@ impl Dc {
         };
         let high = vds.max(0.0);
         let drain_leak = leak(p.agidl, p.bgidl, p.cgidl, p.egidl, high - vgs, high - vbs);
-        let source_leak = if p.release == Release::Bsim46 {
-            let at = |vds: f64, vgs: f64, vbs: f64| {
-                leak(p.agisl, p.bgisl, p.cgisl, p.egisl, -vds - vgs, -vbs)
-            };
-            at(vds, vgs, vbs).max(at(-vds, vgs - vds, vbs - vds))
-        } else {
-            0.0
-        };
         if drain_leak > GIDL_REFUSAL_CURRENT {
             return Err(Unsupported(
                 "gate-induced drain leakage (agidl) behind a terminal resistance",
-            ));
-        }
-        if source_leak > GIDL_REFUSAL_CURRENT {
-            return Err(Unsupported(
-                "gate-induced source leakage (agisl) behind a terminal resistance",
             ));
         }
         let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
@@ -1692,29 +1679,46 @@ impl Dc {
         for _ in 0..50 {
             let r = residual(x)?;
             if added_residual.is_none() && norm(r) <= tolerance {
-                let body = x[0]
+                let [source, drain] = x;
+                let body = source
                     + self.loaded_body_node(
                         inst,
-                        x[1] - x[0],
-                        vgs - x[0],
-                        vbs - x[0],
+                        drain - source,
+                        vgs - source,
+                        vbs - source,
                         body_shift,
                     )?;
-                let source_ohms = resistance(x[0], body, p.rsw, p.rswmin, source_diffusion);
-                let drain_ohms = resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion);
+                let source_ohms = resistance(source, body, p.rsw, p.rswmin, source_diffusion);
+                let drain_ohms = resistance(drain, body, p.rdw, p.rdwmin, drain_diffusion);
                 if drain_leak * drain_ohms > GIDL_REFUSAL_DROP {
                     return Err(Unsupported(
                         "gate-induced drain leakage (agidl) behind a terminal resistance",
                     ));
                 }
-                if source_leak * source_ohms > GIDL_REFUSAL_DROP {
+                // The source-side body node lies between bulk and intrinsic
+                // body. Use the larger reverse bias to bound the leakage.
+                let source_leak = if p.release == Release::Bsim46 {
+                    leak(
+                        p.agisl,
+                        p.bgisl,
+                        p.cgisl,
+                        p.egisl,
+                        source - vgs,
+                        source - body.min(vbs),
+                    )
+                } else {
+                    0.0
+                };
+                if source_leak > GIDL_REFUSAL_CURRENT
+                    || source_leak * source_ohms > GIDL_REFUSAL_DROP
+                {
                     return Err(Unsupported(
                         "gate-induced source leakage (agisl) behind a terminal resistance",
                     ));
                 }
                 return Ok(TerminalNodes {
-                    source: x[0],
-                    drain: x[1],
+                    source,
+                    drain,
                     source_ohms,
                     drain_ohms,
                 });
@@ -4319,15 +4323,33 @@ mod tests {
                 }
                 let source_leakage =
                     Unsupported("gate-induced source leakage (agisl) behind a terminal resistance");
-                assert_eq!(
-                    active.evaluate(&inst, -0.1, -0.1, -0.5),
-                    Err(source_leakage),
-                    "rdsmod={rdsmod}"
-                );
+                for vds in [-0.1, 0.1] {
+                    assert_eq!(
+                        active.evaluate(&inst, vds, -0.1, -0.5),
+                        Err(source_leakage.clone()),
+                        "vds={vds}"
+                    );
+                }
+                // A gate above the physical source switches GISL off in
+                // either direction, even with a reverse-biased body.
+                assert!(active.evaluate(&inst, 0.5, 0.3, -0.5).is_ok());
+                assert!(active.evaluate(&inst, -0.3, 0.1, -0.5).is_ok());
                 active.params.set("agisl", 0.0);
                 assert!(
                     active.evaluate(&inst, -0.1, -0.1, -0.5).is_ok(),
                     "rdsmod={rdsmod}"
+                );
+                // At 10 megohms the source drop matters even below 1 nA:
+                // ngspice-47 gives 0.3874 nA for the reverse probe.
+                active.params.set("rsh", 1e7);
+                let source_resistance = Instance { nrd: 0.0, ..inst };
+                assert!(active
+                    .evaluate(&source_resistance, -0.1, -0.1, -0.5)
+                    .is_ok());
+                active.params.set("agisl", 1e-11);
+                assert_eq!(
+                    active.evaluate(&source_resistance, -0.1, -0.1, -0.5),
+                    Err(source_leakage)
                 );
             }
         }
