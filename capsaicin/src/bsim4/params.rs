@@ -444,6 +444,8 @@ parameters! {
     pub binunit: i32 = 1,
     /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1).
     pub paramchk: i32 = 1,
+    /// `geomod`: geometry of the end diffusions (Chapter 11).
+    pub geomod: i32 = 0,
     /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter.
     pub permod: i32 = 1,
     /// `rbodymod`: the substrate-resistance network (8.3.2); 0, 1 (the
