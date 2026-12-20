@@ -1331,10 +1331,11 @@ impl Dc {
     /// The raised terminal reduces the forward bias, so the drop is an
     /// upper bound of the move. A terminal without a resistance is its
     /// port and is not moved, whatever its junction conducts; a junction
-    /// whose area is zero and whose perimeter is omitted carries gmin
-    /// alone in the oracle, its `1e-14 A` diode needing the zeros written,
-    /// and moves nothing. `vgs` and `vbulk` are the external gate and bulk
-    /// against the external source.
+    /// whose area is zero and whose perimeter is omitted can carry
+    /// layout-dependent sidewall current. With zero sidewall density and
+    /// no tunnelling current, the oracle has gmin alone: its `1e-14 A`
+    /// diode needs the zeros written. `vgs` and `vbulk` are the external
+    /// gate and bulk against the external source.
     fn terminal_junction_displacements(
         &self,
         inst: &Instance,
@@ -1359,31 +1360,67 @@ impl Dc {
                 (node(network.source), node(network.drain))
             }
         };
-        let omitted = |area: f64, perimeter: f64| area == 0.0 && given(perimeter).is_none();
-        let source = if nodes.source_ohms == 0.0 || omitted(inst.as_, inst.ps) {
-            0.0
-        } else {
-            self.body_junction_current(
-                inst,
-                source_node,
-                [inst.as_, inst.ps],
-                [p.jss, p.jsws, p.jswgs],
-                p.njs,
-                p.xtis,
-            ) * nodes.source_ohms
+        let drop = |ohms: f64,
+                    forward: f64,
+                    geometry: [f64; 2],
+                    densities: [f64; 3],
+                    tunnelling: [f64; 3],
+                    emission,
+                    xti| {
+            if ohms == 0.0 || forward == 0.0 {
+                return 0.0;
+            }
+            let [area, perimeter] = geometry;
+            let perimeter = given(perimeter);
+            // Tunnelling has its own densities and bias dependence. If
+            // it can flow through this terminal, the diode bound is unsafe.
+            // On the 4.5 path with permod = 1, even a written zero
+            // perimeter can carry sidewall tunnelling (the gate width is
+            // subtracted from it in the oracle's tunnelling current).
+            let sidewall_possible =
+                perimeter != Some(0.0) || (p.release == Release::Bsim45 && p.permod == 1);
+            if (area != 0.0 && tunnelling[0] != 0.0)
+                || (sidewall_possible && tunnelling[1] != 0.0)
+                || tunnelling[2] != 0.0
+            {
+                return f64::INFINITY;
+            }
+            // An omitted perimeter with a nonzero sidewall density must
+            // reach body_junction_current's unknown-geometry guard.
+            if area == 0.0 && perimeter.is_none() && densities[1] == 0.0 {
+                return 0.0;
+            }
+            let current =
+                self.body_junction_current(inst, forward, geometry, densities, emission, xti);
+            // The ordinary reverse saturation current does not bound a
+            // junction with breakdown enabled (diomod 0 or 2).
+            if forward < 0.0 && p.diomod != 1 && current != 0.0 {
+                return f64::INFINITY;
+            }
+            current * ohms
         };
-        let drain = if nodes.drain_ohms == 0.0 || omitted(inst.ad, inst.pd) {
-            0.0
-        } else {
-            self.body_junction_current(
-                inst,
-                drain_node - (nodes.drain - nodes.source),
-                [inst.ad, inst.pd],
-                p.drain_current_densities(),
-                p.drain_emission_coefficient(),
-                p.drain_temperature_exponent(),
-            ) * nodes.drain_ohms
-        };
+        let source = drop(
+            nodes.source_ohms,
+            source_node,
+            [inst.as_, inst.ps],
+            [p.jss, p.jsws, p.jswgs],
+            [p.jtss, p.jtssws, p.jtsswgs],
+            p.njs,
+            p.xtis,
+        );
+        let drain = drop(
+            nodes.drain_ohms,
+            drain_node - (nodes.drain - nodes.source),
+            [inst.ad, inst.pd],
+            p.drain_current_densities(),
+            [
+                given(p.jtsd).unwrap_or(p.jtss),
+                given(p.jtsswd).unwrap_or(p.jtssws),
+                given(p.jtsswgd).unwrap_or(p.jtsswgs),
+            ],
+            p.drain_emission_coefficient(),
+            p.drain_temperature_exponent(),
+        );
         Ok([source, drain])
     }
 
@@ -1412,24 +1449,11 @@ impl Dc {
         if displacements.iter().any(|drop| !range.contains(drop)) {
             return Err(reason);
         }
-        // A move below the tolerance of the solve is not a move, and one too
-        // small to reach an observable is not compared: no intrinsic
-        // quantity of the model changes faster than the subthreshold
-        // exponential, two thermal volts per volt (`100 V⁻¹` at −40 °C),
-        // and the current in the linear region as the inverse of the
-        // intrinsic drain bias. Half of that allowance is the limit.
-        let scale = 1.0 + nodes.source.abs() + nodes.drain.abs();
-        let drain_bias = (nodes.drain - nodes.source).abs();
-        let beyond_reach = 1.0e-4 / (100.0 + 1.0 / drain_bias.max(1.0e-9));
-        let moved = displacements.map(|drop| {
-            if drop.abs() <= (1.0e-13 * scale).max(beyond_reach) {
-                0.0
-            } else {
-                drop
-            }
-        });
-        let (source, drain) = (nodes.source + moved[0], nodes.drain + moved[1]);
-        if moved == [0.0; 2] {
+        // A small absolute displacement can still change a threshold
+        // near zero by more than its relative tolerance.
+        let source = nodes.source + displacements[0];
+        let drain = nodes.drain + displacements[1];
+        if source == nodes.source && drain == nodes.drain {
             return Ok(());
         }
         let (d, g, b) = intrinsic(nodes.source, nodes.drain)?;

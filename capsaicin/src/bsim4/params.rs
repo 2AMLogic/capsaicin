@@ -789,6 +789,14 @@ parameters! {
     pub ijthsrev: f64 = 0.1,
     /// `jtss`: trap-assisted tunnelling current of the source junction, in A/m².
     pub jtss: f64 = 0.0,
+    /// Drain junction tunnelling density; omission inherits `jtss`.
+    pub jtsd: f64 = f64::NEG_INFINITY,
+    /// Source and drain isolation-sidewall tunnelling densities, in A/m.
+    pub jtssws: f64 = 0.0,
+    pub jtsswd: f64 = f64::NEG_INFINITY,
+    /// Source and drain gate-edge tunnelling densities, in A/m.
+    pub jtsswgs: f64 = 0.0,
+    pub jtsswgd: f64 = f64::NEG_INFINITY,
     /// `jtsw`: ... its sidewall counterpart, in A/m.
     pub jtsw: f64 = 0.0,
     /// `njts`: its emission coefficient.
