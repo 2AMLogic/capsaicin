@@ -11,6 +11,7 @@
 //! - `.subckt` definitions, with the ports and default parameters on the
 //!   `.subckt` line and the `.param` statements in the body;
 //! - `.param` statements, in order, as the library's global parameters;
+//! - `.global` statements, whose nodes are shared across instances;
 //! - `.option scale`, which sets the unit of the sizes on device lines.
 //!
 //! A relative reference is looked up where ngspice looks for an include
@@ -78,6 +79,7 @@ pub(crate) struct ScopeData {
 pub struct Library {
     scopes: Vec<ScopeData>,
     globals: Globals,
+    global_nodes: Vec<Box<str>>,
     scale: f64,
     bin_rule: BinRule,
     stats: LoadStats,
@@ -442,7 +444,40 @@ impl Library {
     /// An undefined MOSFET model family or subcircuit in any branch makes
     /// `resolve_each` return an error at the offending element.
     pub fn resolve_each(&self, instance: &Instance) -> Result<Vec<ResolvedInstance>, Error> {
-        resolve::resolve_each(self, instance)
+        self.resolve_each_with_open_diodes(instance, &[])
+    }
+
+    /// Resolves every MOSFET treating the specified diodes as open circuits
+    /// when following its terminal paths. Each pair names a defining
+    /// subcircuit and a diode element within it. The subcircuit name must
+    /// be unambiguous across the loaded library. An unmatched name opens
+    /// no branch. Use this only when the current in each named branch is
+    /// negligible at the operating point.
+    pub fn resolve_each_with_open_diodes(
+        &self,
+        instance: &Instance,
+        open_diodes: &[(&str, &str)],
+    ) -> Result<Vec<ResolvedInstance>, Error> {
+        let mut resolved = Vec::with_capacity(open_diodes.len());
+        for &(subckt, diode) in open_diodes {
+            let name = subckt.to_ascii_lowercase();
+            let mut definitions = self
+                .scopes
+                .iter()
+                .filter_map(|scope| scope.subckts.get(name.as_str()));
+            let Some(&id) = definitions.next() else {
+                continue;
+            };
+            if let Some(&other) = definitions.next() {
+                return Err(Error::new(format!(
+                    "ambiguous subcircuit `{subckt}` for open diode `{diode}` (also defined at {})",
+                    self.scope(id).location
+                ))
+                .at(self.scope(other).location.clone()));
+            }
+            resolved.push((id, diode));
+        }
+        resolve::resolve_each(self, instance, &resolved)
     }
 
     pub(crate) fn root(&self) -> &ScopeData {
@@ -489,6 +524,17 @@ impl Library {
 
     pub(crate) fn globals(&self) -> &Globals {
         &self.globals
+    }
+
+    /// Ground (including ngspice's default alias) and nodes declared
+    /// global can have connections outside the current subcircuit.
+    pub(crate) fn is_global_node(&self, node: &str) -> bool {
+        node == "0"
+            || node.eq_ignore_ascii_case("gnd")
+            || self
+                .global_nodes
+                .iter()
+                .any(|global| global.eq_ignore_ascii_case(node))
     }
 }
 
@@ -591,6 +637,11 @@ impl Globals {
         self.resolved.borrow().get(name).map(|(v, _)| *v)
     }
 
+    /// How the parameter `name` is defined, and where.
+    pub(crate) fn definition(&self, name: &str) -> Option<&(ParamValue, Location)> {
+        self.values.get(name)
+    }
+
     /// Evaluates `value` against the global parameters.
     pub(crate) fn eval(&self, value: &ParamValue) -> Result<Value, Error> {
         Ok(match value {
@@ -656,6 +707,7 @@ struct Loader {
     search: IncludeSearch,
     scopes: Vec<ScopeData>,
     scope_stack: Vec<ScopeId>,
+    global_nodes: Vec<Box<str>>,
     scale: Option<(ParamValue, Location)>,
     stats: LoadStats,
     warnings: Vec<Warning>,
@@ -669,6 +721,7 @@ impl Loader {
             search: IncludeSearch::new(),
             scopes: vec![ScopeData::default()],
             scope_stack: vec![ScopeId::ROOT],
+            global_nodes: Vec::new(),
             scale: None,
             stats: LoadStats::default(),
             warnings: Vec::new(),
@@ -832,6 +885,9 @@ impl Loader {
                 let current = *self.scope_stack.last().unwrap();
                 self.scopes[current.0].params.extend(pairs.iter().cloned());
             }
+            Statement::Global(nodes, _) => {
+                self.global_nodes.extend(nodes.iter().cloned());
+            }
             Statement::Model(card) => {
                 let current = *self.scope_stack.last().unwrap();
                 let scope = &mut self.scopes[current.0];
@@ -989,6 +1045,7 @@ impl Loader {
         Ok(Library {
             scopes: self.scopes,
             globals,
+            global_nodes: self.global_nodes,
             scale,
             bin_rule: BinRule::Ngspice,
             stats: self.stats,

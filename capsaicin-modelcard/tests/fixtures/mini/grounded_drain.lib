@@ -1,0 +1,49 @@
+A MOSFET drain wired to ground beside a resistor that reads a gate voltage
+.subckt drive d g s b
+rload d 0 r='100+v(g)'
+m1 0 g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive
+
+.subckt drive_gnd d g s b
+rload d GND r='100+v(g,gnd)'
+m1 Gnd g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive_gnd
+
+.subckt drive_rail d g s b
+rload d rail r='100+v(g,rail)'
+m1 RAIL g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive_rail
+
+.subckt inner d g s b
+m1 d g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends inner
+
+.subckt drive_nested d g s b
+rload d rail 100
+x1 rail g s b inner
+.ends drive_nested
+
+.subckt drive_through_rail d g s b
+r1 internal rail 100
+r2 rail d 200
+m1 internal g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive_through_rail
+
+.GLOBAL spare RaIl
+
+* VDD is a global voltage even when the call supplies a different fifth node.
+.GLOBAL VDD
+.subckt drive_reads_global d g s b vdd
+rfeed d di r='100+20*v(vdd,di)'
+m1 di g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive_reads_global
+
+.subckt wrapped_reads_global d g s b
+xcore d g s b g drive_reads_global
+.ends wrapped_reads_global
