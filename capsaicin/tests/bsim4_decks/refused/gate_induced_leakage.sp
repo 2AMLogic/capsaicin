@@ -6,6 +6,7 @@
 * x23/x25/x27: each explicitly supplied source geometry term.
 * m29/m30: a small drain leakage raises the intrinsic body through the substrate network.
 * m31-m38: poly-gate depletion enables leakage, with zero-prefactor and undoped-gate controls.
+* m39/m40: equal leakage currents shift the common body at zero drain voltage.
 * reltol: 1e-3
 .include "gate_induced_leakage.lib"
 .model c1 nmos version=4.5 rsh=1e7 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 agidl=1e-11 bgidl=1e6 cgidl=0.1 egidl=0
@@ -180,6 +181,16 @@ m38 d38 g38 0 b38 c38 w=10u l=1u nrd=0 nrs=1 as=10p ad=10p
 vd38 d38 0 -0.1
 vg38 g38 0 -0.1
 vb38 b38 0 -0.5
+.model c39 nmos level=54 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=10 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 version=4.5 jss=0 jsd=0 agidl=1e-11 bgidl=1e6 cgidl=0.1 egidl=0 rbodymod=1 rbpb=5meg rbdb=5meg rbpd=5meg rbsb=5meg rbps=5meg
+m39 d39 g39 0 b39 c39 w=10u l=1u nrs=1 nrd=1
+vd39 d39 0 0
+vg39 g39 0 -0.1
+vb39 b39 0 -0.5
+.model c40 nmos level=54 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=10 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 version=4.5 jss=0 jsd=0 agidl=0 bgidl=1e6 cgidl=0.1 egidl=0 rbodymod=1 rbpb=5meg rbdb=5meg rbpd=5meg rbsb=5meg rbps=5meg
+m40 d40 g40 0 b40 c40 w=10u l=1u nrs=1 nrd=1
+vd40 d40 0 0
+vg40 g40 0 -0.1
+vb40 b40 0 -0.5
 .temp 27
 .control
 set numdgt=15
@@ -222,6 +233,8 @@ print @m35[gds] @m35[igidl] @m35[igisl]
 print @m36[gds] @m36[igidl] @m36[igisl]
 print @m37[gds] @m37[igidl] @m37[igisl]
 print @m38[gds] @m38[igidl] @m38[igisl]
+print @m39[gds] @m39[igidl] @m39[igisl]
+print @m40[gds] @m40[igidl] @m40[igisl]
 quit
 .endc
 .end

@@ -2602,6 +2602,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "junction_coupled_terminals.sp",
         "junction_independent_loads.sp",
         "junction_symmetric_shunts.sp",
+        "junction_symmetric_networks.sp",
     ] {
         assert!(decks
             .iter()
@@ -2957,7 +2958,7 @@ fn gate_induced_leakage_outside_the_observable_tolerance_is_refused() {
     let reference = directory.join("gate_induced_leakage.expected");
     let rtol = tolerance(&reference);
     let rows = expected(&reference);
-    assert_eq!(circuit.devices.len(), 38);
+    assert_eq!(circuit.devices.len(), 40);
     assert_eq!(rows.len(), 3 * circuit.devices.len());
     for (pair, values) in circuit
         .devices

@@ -922,11 +922,18 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   The DC core bounds the omitted current (#121) at each solved junction
   bias. It checks asymmetric source and drain current bounds individually
   and together, since the two currents can be below their bounds by
-  different amounts. With equal diffusion resistances and a common bulk,
-  matched ordinary diodes or matched gate-induced leakage carry equal
-  currents at zero drain bias. At finite drain bias the difference in
-  diode currents is bounded by the exponential increment over the applied
-  drain-to-source voltage at the most forward permitted junction bias.
+  different amounts. With equal fixed terminal resistances, including the
+  contacts of an `rdsmod = 1` card, matched ordinary diodes carry equal
+  currents at zero drain bias when they share a bulk or see identical arms
+  of the substrate network. The comparison uses the saturation current at
+  the device temperature, the emission coefficient and the active limiting
+  and breakdown parameters. Matched gate-induced leakage sees the same
+  intrinsic body at both terminals. Both checks include the common body
+  shift produced by the two currents. At finite drain bias the difference in
+  ordinary diode currents is bounded by the exponential increment over the
+  applied drain-to-source voltage at the most forward permitted junction
+  bias. The bound also includes the shunt conductance and, on the forward
+  branch of `diomod = 0` or `2`, the slope of the breakdown contribution.
   For gate-induced leakage the bound uses the slopes of the field and
   reverse-body-bias factors over the same voltage span. The guard tests
   the common load and the extremes of the permitted current difference.
@@ -1057,6 +1064,14 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
     two diode currents differ slightly and the oracle gives
     `id = 175.798 nA`. The deck also covers the opposite drain polarity
     and gate-induced leakage at `Vds = ±1 µV`, all at `1e-3`.
+    `junction_symmetric_networks.sp` repeats the comparison with fixed
+    external contacts and with 50 Ω substrate resistors. It also holds the
+    forward-biased 4.5 fixed diodes to the oracle with unequal inactive
+    bottom densities and with `diomod = 0` and `2`. Raising the substrate
+    resistors to 5 MΩ in `refused/gate_induced_leakage.sp` keeps the
+    channel current zero, but the two 408 pA leakage currents shift the
+    body enough to change `gds` from 16.477 pS to 16.635 pS. The core
+    refuses that point at all three DC entry points.
   - `refused/junction_independent_loads.sp` and its
     controls in `junction_independent_loads.sp` exercise the independent
     junction loads and the body-induced terminal motion at 27 °C.
