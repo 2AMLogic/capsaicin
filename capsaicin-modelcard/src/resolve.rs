@@ -923,6 +923,11 @@ impl<'a> Walk<'a> {
         let mut current = node;
         let mut from = start;
         loop {
+            // Global ground is shared by every element that touches it, not
+            // an internal node of this chain, and is no port: no path.
+            if current == "0" {
+                return Ok(None);
+            }
             let multiple_terminals = from
                 .nodes
                 .iter()

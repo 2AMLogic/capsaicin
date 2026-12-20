@@ -1433,3 +1433,14 @@ fn error_is_a_std_error() {
     assert!(boxed.to_string().contains("missing.lib"), "{boxed}");
     assert!(boxed.source().is_none());
 }
+
+/// A MOSFET terminal wired to global ground is no internal node of a series
+/// path: a resistor from a port to ground that reads a voltage is a load, not
+/// the drain resistance, and the ground its `v(g)` implies is not the
+/// terminal either. The reader reports no path for it.
+#[test]
+fn a_grounded_terminal_has_no_series_path() {
+    let lib = Library::load(fixture("grounded_drain.lib")).unwrap();
+    let fet = resolve(&lib, &Instance::subckt("drive"));
+    assert!(fet.series[0].is_none(), "{:?}", fet.series[0]);
+}

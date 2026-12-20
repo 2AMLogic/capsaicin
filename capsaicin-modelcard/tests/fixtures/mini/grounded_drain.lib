@@ -1,0 +1,6 @@
+A MOSFET drain wired to ground beside a resistor that reads a gate voltage
+.subckt drive d g s b
+rload d 0 r='100+v(g)'
+m1 0 g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive
