@@ -184,6 +184,40 @@ impl TerminalNodes {
     }
 }
 
+/// Trial currents for the direct drops and the coupled solve. Independent
+/// bounds span a rectangle. For matched shunts of the same sign, a bound
+/// on |Is - Id| cuts off its single-terminal corners. Test the endpoints
+/// of each remaining edge, retaining the common load even at zero Vds.
+fn terminal_current_trials(bounds: [f64; 2], exact: [bool; 2], difference: f64) -> Vec<[f64; 2]> {
+    let mut trials = Vec::new();
+    let mut add = |pair: [f64; 2]| {
+        if pair != [0.0; 2] && !trials.contains(&pair) {
+            trials.push(pair);
+        }
+    };
+    let [source, drain] = bounds;
+    add(bounds);
+    if difference.is_finite()
+        && (source - drain).abs() <= difference
+        && source.signum() == drain.signum()
+        && exact == [false; 2]
+    {
+        // Clip each single-terminal corner to the two edges that meet it.
+        let residual = |current: f64| difference.min(current.abs()).copysign(current);
+        add([residual(source), 0.0]);
+        add([source, source - residual(source)]);
+        add([0.0, residual(drain)]);
+        add([drain - residual(drain), drain]);
+    } else {
+        // Known shunts stay applied even when the opposite bound is zeroed.
+        let base = std::array::from_fn(|i| if exact[i] { bounds[i] } else { 0.0 });
+        add(base);
+        add([source, base[1]]);
+        add([base[0], drain]);
+    }
+    trials
+}
+
 #[derive(Clone, Copy)]
 enum Junction {
     Source,
@@ -1459,6 +1493,41 @@ impl Dc {
         Ok(([source, drain], exact))
     }
 
+    /// With equal fixed resistances and a common bulk, identical monotone
+    /// terminal shunts cannot make the intrinsic |Vds| exceed the applied
+    /// |Vds|. The channel and the shunts both oppose that difference.
+    fn matched_terminal_resistances(&self, nodes: &TerminalNodes) -> bool {
+        self.params.rdsmod == 0 && !self.has_body_network() && nodes.source_ohms == nodes.drain_ohms
+    }
+
+    /// Maximum difference between the currents of two identical ordinary
+    /// junctions. An exponential's largest increment over a given voltage
+    /// span is at the most forward bias. Forward current limiting only
+    /// reduces the slope. The bound includes the permitted terminal motion.
+    fn junction_current_difference(&self, inst: &Instance, vds: f64, vbulk: f64) -> f64 {
+        let p = &self.params;
+        let explicit_geometry = given(inst.as_).is_some() && given(inst.ps).is_some();
+        let symmetric_layout = p.geomod == 0 && inst.nf % 2.0 == 1.0;
+        if p.diomod != 1
+            || inst.as_ != inst.ad
+            || inst.ps != inst.pd
+            || !(symmetric_layout || explicit_geometry)
+            || p.drain_current_densities() != [p.jss, p.jsws, p.jswgs]
+            || p.drain_temperature_exponent() != p.xtis
+            || p.drain_emission_coefficient() != p.njs
+            || p.ijthdfwd != p.ijthsfwd
+        {
+            return f64::INFINITY;
+        }
+        if vds == 0.0 {
+            return 0.0;
+        }
+        let high = (vbulk - vds.min(0.0) + JUNCTION_DISPLACEMENT).next_up();
+        let low = (high - vds.abs()).next_down();
+        let current = |bias| self.junction_current_bound(inst, bias, Junction::Source);
+        current(high).next_up() - current(low).next_down()
+    }
+
     /// Refuse a body junction whose current, crossing the resistance of
     /// its terminal, would move the intrinsic source or drain by more than
     /// [`JUNCTION_DISPLACEMENT`], a current the DC core does not model,
@@ -1476,9 +1545,14 @@ impl Dc {
         let response = self
             .substrate_network(inst)?
             .map_or([0.0; 2], SubstrateNetwork::junction_response);
-        let loads = std::array::from_fn(|i| (currents[i], -response[i] * currents[i]));
+        let difference = if self.matched_terminal_resistances(nodes) && exact == [false; 2] {
+            self.junction_current_difference(inst, ports[0], vbulk)
+        } else {
+            f64::INFINITY
+        };
+        let trials = terminal_current_trials(currents, exact, difference);
         self.check_terminal_loads(
-            inst, ports, nodes, intrinsic, loads, exact,
+            inst, ports, nodes, intrinsic, trials, response.map(|ohms| -ohms),
             Unsupported("a body junction current across the resistance of its terminal, which is not modelled"),
         )
     }
@@ -1518,16 +1592,10 @@ impl Dc {
             // probe gives the same nonzero leakage at 2.3e9 and 1e12).
             width * a * field * (-b / field).max(-100.0).exp() * cube / (c + cube)
         };
-        let source = leak(
-            [p.agisl, p.bgisl, p.cgisl, p.egisl],
-            nodes.source.max(0.0),
-            nodes.drain.min(vds),
-        );
-        let drain = leak(
-            [p.agidl, p.bgidl, p.cgidl, p.egidl],
-            nodes.drain.max(vds),
-            nodes.source.min(0.0),
-        );
+        let source_coeffs = [p.agisl, p.bgisl, p.cgisl, p.egisl];
+        let drain_coeffs = [p.agidl, p.bgidl, p.cgidl, p.egidl];
+        let source = leak(source_coeffs, nodes.source.max(0.0), nodes.drain.min(vds));
+        let drain = leak(drain_coeffs, nodes.drain.max(vds), nodes.source.min(0.0));
         let source_reason = if p.release == Release::Bsim45 {
             Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance")
         } else {
@@ -1558,14 +1626,38 @@ impl Dc {
         // Leakage flows into the intrinsic body, unlike the side junctions.
         // Its current therefore crosses the entire equivalent body resistance.
         let body_ohms = self.body_resistance(inst)?.unwrap_or(0.0);
-        let loads = [source, drain].map(|current| (-current, body_ohms * current));
-        self.check_terminal_loads(inst, ports, nodes, intrinsic, loads, [false; 2], reason)
+        let difference = if self.matched_terminal_resistances(nodes)
+            && source_coeffs == drain_coeffs
+            && source > 0.0
+            && drain > 0.0
+        {
+            // Across the two fields, the terminal potential and poly drop
+            // each change by at most |Vds|. The slope of F exp(-B/F) is at
+            // most one, and that of r³/(C+r³) is at most 1/cbrt(C).
+            let low = nodes.source.min(nodes.drain) - JUNCTION_DISPLACEMENT;
+            let high = nodes.source.max(nodes.drain) + JUNCTION_DISPLACEMENT;
+            let oxide = 3.0 * p.toxe;
+            let field = (high - vgs + self.poly_gate_drop(&sized, vgs - low) - p.egidl) / oxide;
+            width * p.agidl * (2.0 / oxide + field.max(0.0) / p.cgidl.cbrt()) * vds.abs()
+        } else {
+            f64::INFINITY
+        };
+        let trials = terminal_current_trials([-source, -drain], [false; 2], difference);
+        self.check_terminal_loads(
+            inst,
+            ports,
+            nodes,
+            intrinsic,
+            trials,
+            [-body_ohms; 2],
+            reason,
+        )
     }
 
-    /// Check a bounded omitted load on each terminal alone and together,
-    /// both at its direct voltage drop and after solving the coupled nodes.
-    /// Each load gives current injected at the terminal and voltage added
-    /// to the intrinsic body before substrate-current feedback.
+    /// Check the trial currents at the physical source and drain,
+    /// both at their direct voltage drops and after solving the coupled nodes.
+    /// The body response converts each injected current to the intrinsic
+    /// body shift before substrate-current feedback.
     #[allow(clippy::too_many_arguments)]
     fn check_terminal_loads(
         &self,
@@ -1573,12 +1665,11 @@ impl Dc {
         ports: [f64; 3],
         nodes: &TerminalNodes,
         intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
-        [source_load, drain_load]: [(f64, f64); 2],
-        exact: [bool; 2],
+        trials: Vec<[f64; 2]>,
+        body_response: [f64; 2],
         reason: Unsupported,
     ) -> Result<(), Unsupported> {
-        let unloaded = (0.0, 0.0);
-        if [source_load, drain_load] == [unloaded; 2] {
+        if trials.is_empty() {
             return Ok(());
         }
         let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
@@ -1600,39 +1691,24 @@ impl Dc {
             }
             Ok(())
         };
-        // The two omitted currents may be below their bounds by different
-        // amounts. Checking only both bounds together can hide a change in
-        // Vds. Include each current on its own as well as their combined load.
-        // A side whose current is known exactly (only the gmin shunt) is
-        // always applied; dropping it alone would invent a differential
-        // voltage between the terminals.
-        let base = [
-            if exact[0] { source_load } else { unloaded },
-            if exact[1] { drain_load } else { unloaded },
-        ];
-        let mut sets = vec![base];
-        for (i, load) in [source_load, drain_load].into_iter().enumerate() {
-            if !exact[i] {
-                let mut alone = base;
-                alone[i] = load;
-                sets.push(alone);
-            }
-        }
-        sets.push([source_load, drain_load]);
-        for loads in sets {
-            if loads == [unloaded; 2] {
-                continue;
-            }
-            let currents = loads.map(|(current, _)| current);
+        for currents in trials {
             let drops = nodes.junction_drops(currents);
             if drops.iter().any(|drop| !range.contains(drop)) {
                 return Err(reason);
             }
-            let body_shift = loads[0].1 + loads[1].1;
+            let body_shift = body_response[0] * currents[0] + body_response[1] * currents[1];
             if !range.contains(&body_shift) {
                 return Err(reason);
             }
             check(nodes.source + drops[0], nodes.drain + drops[1], body_shift)?;
+            if ports[0] == 0.0
+                && currents[0] == currents[1]
+                && self.matched_terminal_resistances(nodes)
+            {
+                // The direct common shift is the coupled solution: Vds
+                // stays zero, so neither channel nor substrate current flows.
+                continue;
+            }
             let loaded = self.external_nodes(inst, ports, Some((nodes, currents, body_shift)))?;
             if !range.contains(&(loaded.source - nodes.source))
                 || !range.contains(&(loaded.drain - nodes.drain))

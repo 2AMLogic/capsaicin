@@ -1,9 +1,10 @@
 * Independent junction loads and body-induced terminal shifts at 27 C.
 * m1: unequal forward junction bounds can hide a change in intrinsic Vds.
 * m2/m3: a fixed terminal junction moves the opposite terminal through the body network.
-* Zero-density controls for refused/junction_independent_loads.sp.
+* Zero-density and omitted-geometry controls for refused/junction_independent_loads.sp.
+* m4: matched junctions at +100 uV drain bias and +0.51 V body bias.
 * reltol: 1e-3
-* observe: @m1[vth] @m1[vgsteff] @m1[vdsat] @m1[vdseff] @m1[id] @m1[gm] @m1[gds] @m1[gmbs] @m2[vth] @m2[vgsteff] @m2[vdsat] @m2[vdseff] @m2[id] @m2[gm] @m2[gds] @m2[gmbs] @m3[vth] @m3[vgsteff] @m3[vdsat] @m3[vdseff] @m3[id] @m3[gm] @m3[gds] @m3[gmbs]
+* observe: @m1[vth] @m1[vgsteff] @m1[vdsat] @m1[vdseff] @m1[id] @m1[gm] @m1[gds] @m1[gmbs] @m2[vth] @m2[vgsteff] @m2[vdsat] @m2[vdseff] @m2[id] @m2[gm] @m2[gds] @m2[gmbs] @m3[vth] @m3[vgsteff] @m3[vdsat] @m3[vdseff] @m3[id] @m3[gm] @m3[gds] @m3[gmbs] @m4[vth] @m4[vgsteff] @m4[vdsat] @m4[vdseff] @m4[id] @m4[gm] @m4[gds] @m4[gmbs]
 .model opposing_off nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=10000 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 njs=1 njd=2
 m1 d1 g1 0 b1 opposing_off w=10u l=1u nrs=1 nrd=1 as=10p ad=10p
 vd1 d1 0 0.0001
@@ -19,5 +20,10 @@ m3 d3 g3 0 b3 body_mirror_off w=10u l=1u nrs=500 nrd=0 as=10p ad=10p
 vd3 d3 0 -3.13
 vg3 g3 0 -2.33
 vb3 b3 0 -2.63
+.model matched nmos level=54 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=10 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 version=4.5 jss=0 jsd=0
+m4 d4 g4 0 b4 matched w=10u l=1u nrs=1 nrd=1
+vd4 d4 0 100u
+vg4 g4 0 0.8
+vb4 b4 0 0.51
 .temp 27
 .op

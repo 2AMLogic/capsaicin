@@ -920,9 +920,17 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   relative change of `8.5e-3` in `id` and a change of `7.3e-4 V` in
   `vth`. The oracle gives `8.2e-3` and `7.18e-4 V`.
   The DC core bounds the omitted current (#121) at each solved junction
-  bias. It checks the source and drain current bounds individually and
-  together, since the two forward currents can be below their bounds by
-  different amounts. For each load it checks the direct drops across the
+  bias. It checks asymmetric source and drain current bounds individually
+  and together, since the two currents can be below their bounds by
+  different amounts. With equal diffusion resistances and a common bulk,
+  matched ordinary diodes or matched gate-induced leakage carry equal
+  currents at zero drain bias. At finite drain bias the difference in
+  diode currents is bounded by the exponential increment over the applied
+  drain-to-source voltage at the most forward permitted junction bias.
+  For gate-induced leakage the bound uses the slopes of the field and
+  reverse-body-bias factors over the same voltage span. The guard tests
+  the common load and the extremes of the permitted current difference.
+  For each load it checks the direct drops across the
   diffusion and external resistances, then solves the two terminal voltages
   again with those currents injected, including their effect on the body
   potential through the substrate network. A change in channel current
@@ -1042,7 +1050,14 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
     At `Vds=3.05 V`, `delta=0.001 V` and `jss=0.0005`, the source and
     drain move only `10.07 µV` and `76.45 µV`. The oracle's `gds` still
     changes from `53.545 µS` to `53.383 µS`, outside the tolerance.
-  - `refused/junction_independent_loads.sp` and its zero-density
+  - `junction_symmetric_shunts.sp` checks both terminals behind 10 Ω.
+    At zero drain bias the 4.5 fixed diodes with written zero geometry
+    preserve zero `id` and `vdseff`, as do equal gate-induced leakage
+    currents on 4.5 and 4.62. At `Vds = 100 µV` and `Vbs = 0.4 V`, the
+    two diode currents differ slightly and the oracle gives
+    `id = 175.798 nA`. The deck also covers the opposite drain polarity
+    and gate-induced leakage at `Vds = ±1 µV`, all at `1e-3`.
+  - `refused/junction_independent_loads.sp` and its
     controls in `junction_independent_loads.sp` exercise the independent
     junction loads and the body-induced terminal motion at 27 °C.
     At `(Vds, Vgs, Vbs) = (0.0001, 0.15, 0.02) V`, with 10 kΩ
@@ -1057,7 +1072,10 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
     the body network. The intrinsic drain moves from approximately
     `0.554769874 V` to `0.554879640 V`, and `gds` falls from
     `15.347697 µS` to `15.264441 µS`. The mirrored device gives
-    the same change in the operating-drain conductance. The three probes
+    the same change in the operating-drain conductance. On the matched
+    10 Ω device at `Vds = 100 µV`, raising `Vbs` to `0.51 V` gives
+    source and drain diode currents of 3.655 µA and 3.642 µA. The
+    omitted-geometry control differs in `id` by 0.143%. All four probes
     are refused at all DC entry points and the controls are compared at
     `1e-3`.
   - `refused/junction_resistance_paths.sp` covers the omitted-area,

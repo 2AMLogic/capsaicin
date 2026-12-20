@@ -2601,6 +2601,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "junction_terminal_resistance_guard_controls.sp",
         "junction_coupled_terminals.sp",
         "junction_independent_loads.sp",
+        "junction_symmetric_shunts.sp",
     ] {
         assert!(decks
             .iter()
@@ -2877,7 +2878,7 @@ fn junction_currents_that_move_a_terminal_are_refused() {
         ("junction_terminal_resistance.sp", 125.0, 3),
         ("junction_terminal_resistance_review.sp", 27.0, 12),
         ("junction_coupled_terminals.sp", 27.0, 6),
-        ("junction_independent_loads.sp", 27.0, 3),
+        ("junction_independent_loads.sp", 27.0, 4),
     ] {
         let circuit = parse(&decks_dir().join("refused").join(deck));
         assert_eq!(circuit.devices.len(), probes, "{deck}");
