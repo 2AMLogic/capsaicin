@@ -151,6 +151,32 @@ pub enum Recognized {
 /// `tools/oracle/ngspice` does, is the wrapper; any other file is the oracle
 /// itself, a script among them as `launcher` says.
 pub fn recognize(path: &Path, launcher: Launcher) -> Result<Recognized, IdentifyError> {
+    answered(path, launcher).map(|(what, _)| what)
+}
+
+/// Say which of the two a file is, as [`recognize`] does, and with it the
+/// `--version` response the answer was read from, so that a caller that
+/// reads the oracle's own release asks once. A file that could not be asked
+/// is an error here, where [`recognize`] calls it the oracle itself and
+/// leaves the failure to the caller's next probe.
+pub fn recognize_with_response(
+    path: &Path,
+    launcher: Launcher,
+) -> Result<(Recognized, Output), IdentifyError> {
+    let (what, response) = answered(path, launcher)?;
+    let response = response.map_err(|error| IdentifyError::Probe {
+        path: path.to_path_buf(),
+        error,
+    })?;
+    Ok((what, response))
+}
+
+/// What a file is and the `--version` answer that said so, as it was read:
+/// the error, when the file could not be asked.
+fn answered(
+    path: &Path,
+    launcher: Launcher,
+) -> Result<(Recognized, io::Result<Output>), IdentifyError> {
     if !path.is_file() {
         return Err(IdentifyError::NotAFile(path.to_path_buf()));
     }
@@ -169,12 +195,14 @@ pub fn recognize(path: &Path, launcher: Launcher) -> Result<Recognized, Identify
                 Ok(_) => IdentifyError::NotWrapper(path.to_path_buf()),
             });
         }
-        return Ok(Recognized::Oracle);
+        return Ok((Recognized::Oracle, answer));
     };
-    Ok(Recognized::Wrapper { binary, wrapper })
+    Ok((Recognized::Wrapper { binary, wrapper }, answer))
 }
 
-pub(crate) fn version_output(path: &Path) -> io::Result<Output> {
+/// Ask a file its version: the short `--version` command that recognition
+/// and the harness both read.
+pub fn version_output(path: &Path) -> io::Result<Output> {
     Command::new(path).arg("--version").output()
 }
 

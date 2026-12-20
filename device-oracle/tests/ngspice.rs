@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use capsaicin_device_oracle::deck::Deck;
 use capsaicin_device_oracle::harness::cache_key;
 use capsaicin_device_oracle::hash;
+use capsaicin_device_oracle::identify::{
+    recognize, recognize_with_response, IdentifyError, Launcher, Recognized,
+};
 use capsaicin_device_oracle::ngspice::Oracle;
 use capsaicin_device_oracle::request::{PdkId, RequestSpec};
 use capsaicin_device_oracle::SCHEMA_VERSION;
@@ -188,6 +191,47 @@ fn a_launcher_that_is_not_the_wrapper_remains_the_oracle() {
     let oracle = Oracle::with_version(launcher.clone()).unwrap();
     assert_eq!(oracle.path, launcher);
     assert_eq!(oracle.banner, banner_of(&launcher));
+}
+
+#[test]
+fn recognition_hands_back_the_answer_it_read() {
+    let (what, response) =
+        recognize_with_response(&fixture("launcher.sh"), Launcher::AsOracle).unwrap();
+    assert_eq!(what, Recognized::Oracle);
+    assert_eq!(
+        String::from_utf8_lossy(&response.stdout).lines().next(),
+        Some("** ngspice-47 : Circuit level simulation program")
+    );
+
+    let (what, response) =
+        recognize_with_response(&fixture("wrapper/ngspice"), Launcher::Refuse).unwrap();
+    let Recognized::Wrapper {
+        binary: provided,
+        wrapper,
+    } = what
+    else {
+        panic!("the wrapper is recognized");
+    };
+    assert_eq!(real(&provided), real(&binary()));
+    assert_eq!(wrapper.version, "47");
+    assert_eq!(
+        String::from_utf8_lossy(&response.stdout).lines().next(),
+        Some("ngspice 47")
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_asked_is_an_error_only_to_a_caller_reading_its_answer() {
+    let launcher = fixture("missing-interpreter/launcher.sh");
+    assert_eq!(
+        recognize(&launcher, Launcher::AsOracle).unwrap(),
+        Recognized::Oracle
+    );
+    let error = recognize_with_response(&launcher, Launcher::AsOracle).unwrap_err();
+    assert!(
+        matches!(error, IdentifyError::Probe { ref path, .. } if path == &launcher),
+        "{error}"
+    );
 }
 
 #[test]

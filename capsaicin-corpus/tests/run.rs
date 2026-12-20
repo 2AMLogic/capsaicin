@@ -100,6 +100,40 @@ fn fake_wrapper(binary: &Path, release: &str) -> PathBuf {
     path
 }
 
+/// A stand-in launcher that notes each `--version` call in `asked`, answering
+/// the first with `** ngspice-47 : fixture` and the rest with
+/// `** ngspice-48 : fixture`: a report shows which answer was read, and the
+/// note how many times the launcher was asked. A deck's arguments go to
+/// `binary`.
+fn counting_launcher(binary: &Path, asked: &Path) -> PathBuf {
+    let path = temp_dir("launcher").join("ngspice");
+    let script = format!(
+        "#!/bin/sh\n\
+     if [ \"$1\" = --version ]; then\n\
+     if [ -f \"{}\" ]; then echo '** ngspice-48 : fixture'; else echo '** ngspice-47 : fixture'; fi\n\
+     echo call >> \"{}\"\n\
+     exit 0\n\
+     fi\n\
+     exec \"{}\" \"$@\"\n",
+        asked.display(),
+        asked.display(),
+        binary.display()
+    );
+    {
+        let _writing = SCRIPT_WRITE.write().unwrap_or_else(PoisonError::into_inner);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+/// How many times a [`counting_launcher`] was asked for its version.
+fn version_calls(asked: &Path) -> usize {
+    fs::read_to_string(asked)
+        .map(|notes| notes.lines().count())
+        .unwrap_or(0)
+}
+
 /// A corpus on disk for the CLI: a manifest with one verified deck.
 fn corpus_on_disk() -> (PathBuf, PathBuf) {
     let corpus = temp_dir("corpus-cli");
@@ -354,11 +388,14 @@ fn an_unknown_deck_in_the_selection_is_an_error() {
 
 #[test]
 fn a_launcher_reports_the_release_of_its_banner() {
-    let oracle = fake_oracle("");
+    let binary = fake_oracle("");
+    let asked = temp_dir("asked").join("calls");
+    let launcher = counting_launcher(&binary.path, &asked);
     let _spawning = spawning();
-    let mut oracle = oracle;
+    let mut oracle = Oracle::new(&launcher, "flag");
     oracle.identify().unwrap();
     assert_eq!(oracle.version.as_deref(), Some("47"));
+    assert_eq!(version_calls(&asked), 1, "the launcher's --version calls");
 }
 
 #[test]
@@ -471,6 +508,36 @@ fn the_cli_reports_the_release_of_a_plain_launcher() {
     assert_eq!(out.status.code(), Some(0), "{err}");
     let json: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(json["oracle"]["version"], "47");
+    assert_eq!(json["oracle"]["path"], launcher.display().to_string());
+    assert_eq!(json["decks"][0]["status"], "pass");
+}
+
+#[test]
+fn the_cli_asks_a_launcher_for_its_version_once_and_records_that_answer() {
+    let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
+    let (corpus, home) = corpus_on_disk();
+    let binary = fake_oracle("echo raw > \"$raw\"");
+    let asked = temp_dir("asked").join("calls");
+    let launcher = counting_launcher(&binary.path, &asked);
+    let report = home.join("report.json");
+    let _spawning = spawning();
+    let out = std::process::Command::new(bin)
+        .args(["run", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .arg("--home")
+        .arg(&home)
+        .arg("--ngspice")
+        .arg(&launcher)
+        .arg("--json")
+        .arg(&report)
+        .output()
+        .expect("the binary runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(version_calls(&asked), 1, "the launcher's --version calls");
     assert_eq!(json["oracle"]["version"], "47");
     assert_eq!(json["oracle"]["path"], launcher.display().to_string());
     assert_eq!(json["decks"][0]["status"], "pass");
