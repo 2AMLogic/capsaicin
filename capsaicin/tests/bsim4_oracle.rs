@@ -784,11 +784,8 @@ fn resolved(
     for (name, value) in &fet.params {
         if !params.set(name, *value) && *value != 0.0 {
             if let Some(base) = name.strip_prefix(['l', 'w', 'p']) {
-                // The geometry terms of the gate-induced drain leakage
-                // (chapter 6) do not reach the channel current.
-                let leakage = ["agidl", "bgidl", "cgidl", "egidl"];
                 assert!(
-                    leakage.contains(&base) || !Params::names().any(|param| param == base),
+                    !Params::names().any(|param| param == base),
                     "{deck_name}: unhandled geometry coefficient {name}"
                 );
             }
@@ -2943,6 +2940,67 @@ fn junction_currents_through_terminal_and_body_paths_are_refused() {
             dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
         ] {
             assert_eq!(result, Err(Unsupported(message)), "{deck}: {}", device.name);
+        }
+    }
+}
+
+/// The pinned oracle's active leakage probes differ from their controls by
+/// more than the committed tolerance. Refuse each at all DC entry points,
+/// while holding its adjacent zero-leakage control to the reference.
+#[test]
+fn gate_induced_leakage_outside_the_observable_tolerance_is_refused() {
+    let deck = "gate_induced_leakage.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let library = Library::load(directory.join("gate_induced_leakage.lib")).unwrap();
+    let reference = directory.join("gate_induced_leakage.expected");
+    let rtol = tolerance(&reference);
+    let rows = expected(&reference);
+    assert_eq!(circuit.devices.len(), 30);
+    assert_eq!(rows.len(), 3 * circuit.devices.len());
+    for (pair, values) in circuit
+        .devices
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(rows.as_chunks::<6>().0)
+    {
+        let [(active, parameter, want), (_, _, gidl), (_, _, gisl), (control, control_parameter, control_want), (_, _, control_gidl), (_, _, control_gisl)] =
+            values;
+        assert_eq!(parameter, control_parameter);
+        assert!(gidl.abs() + gisl.abs() > 0.0);
+        assert_eq!((*control_gidl, *control_gisl), (0.0, 0.0));
+        assert!((want - control_want).abs() > rtol * want.abs());
+        for (device, oracle, refused) in [(&pair[0], active, true), (&pair[1], control, false)] {
+            let fets = resolve(&circuit, Some(&library), deck, device);
+            assert_eq!(&fets[0].oracle, oracle);
+            let (params, polarity, inst) = single(fets);
+            let [d, g, s, b] = &device.nodes;
+            assert_eq!(s, "0");
+            let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+            let dc = Dc::new(params, polarity, inst.temp);
+            let result = dc.evaluate(&inst, vds, vgs, vbs);
+            if refused {
+                for result in [
+                    result.map(|_| ()),
+                    dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+                    dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
+                ] {
+                    assert!(
+                        matches!(result, Err(Unsupported(reason)) if reason.starts_with("gate-induced")),
+                        "{oracle}: {result:?}"
+                    );
+                }
+            } else {
+                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                let (got, floor) = match parameter.as_str() {
+                    "id" => (point.id.abs(), 1e-12),
+                    "gds" if vds < 0.0 => (point.gds + point.gm + point.gmb, 1e-14),
+                    "gds" => (point.gds, 1e-14),
+                    _ => unreachable!(),
+                };
+                check(deck, oracle, parameter, got, *control_want, floor, rtol);
+            }
         }
     }
 }

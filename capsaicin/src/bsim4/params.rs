@@ -275,14 +275,26 @@ macro_rules! geometry_scaled {
     ($($(#[$meta:meta])* $name:ident),* $(,)?) => {
         /// The length, width and product terms of the geometry scaling, as
         /// `[l, w, p]`, in the unit of the parameter times the selected length unit to
-        /// the power of the term.
-        #[derive(Clone, Debug, Default, PartialEq)]
+        /// the power of the term. An omitted source-leakage geometry term
+        /// is negative infinity until it inherits its drain counterpart.
+        #[derive(Clone, Debug, PartialEq)]
         pub struct Geometry {
             $(
                 $(#[$meta])*
                 #[doc = concat!("The `l", stringify!($name), "`, `w", stringify!($name), "` and `p", stringify!($name), "` terms.")]
                 pub $name: [f64; 3],
             )*
+        }
+
+        impl Default for Geometry {
+            fn default() -> Self {
+                Self {
+                    $($name: match stringify!($name) {
+                        "agisl" | "bgisl" | "cgisl" | "egisl" => [f64::NEG_INFINITY; 3],
+                        _ => [0.0; 3],
+                    },)*
+                }
+            }
         }
 
         impl Geometry {
@@ -380,6 +392,7 @@ macro_rules! geometry_scaled {
                 if !p.dsub_given {
                     p.dsub = p.drout;
                 }
+                p.inherit_source_leakage();
                 // Round each inverse geometry factor before multiplying the card
                 // term. At cancellation this decides whether nsub is positive.
                 let unit = if p.binunit == 1 { 1.0e-6 } else { 1.0 };
@@ -387,7 +400,7 @@ macro_rules! geometry_scaled {
                 let inv_w = unit / weff;
                 let inv_area = (unit * unit) / (leff * weff);
                 $(
-                    let [lt, wt, pt] = self.geometry.$name;
+                    let [lt, wt, pt] = p.geometry.$name;
                     p.$name = p.$name + lt * inv_l + wt * inv_w + pt * inv_area;
                 )*
                 $(
@@ -425,6 +438,8 @@ geometry_scaled! {
     // Output conductance (5.7) and impact ionisation (6.1).
     pclm, pdiblc1, pdiblc2, pdiblcb, drout, pvag, fprout, pdits, pditsd, pscbe1, pscbe2,
     alpha0, alpha1, beta0,
+    // Gate-induced drain and source leakage (Chapter 6).
+    agidl, bgidl, cgidl, egidl, agisl, bgisl, cgisl, egisl,
     // Width at bias (1.3.2a).
     dwg, dwb,
 }
@@ -738,14 +753,15 @@ parameters! {
     pub cgidl: f64 = 0.5,
     /// `egidl`: GIDL band-bending parameter, in volts.
     pub egidl: f64 = 0.8,
-    /// `agisl`: the source-side counterpart of `agidl`.
-    pub agisl: f64 = 0.0,
+    /// `agisl`: the source-side counterpart of `agidl`. Negative infinity
+    /// denotes omission here and for the other three source coefficients.
+    pub agisl: f64 = f64::NEG_INFINITY,
     /// `bgisl`: the source-side counterpart of `bgidl`.
-    pub bgisl: f64 = 2.3e9,
+    pub bgisl: f64 = f64::NEG_INFINITY,
     /// `cgisl`: the source-side counterpart of `cgidl`.
-    pub cgisl: f64 = 0.5,
+    pub cgisl: f64 = f64::NEG_INFINITY,
     /// `egisl`: the source-side counterpart of `egidl`.
-    pub egisl: f64 = 0.8,
+    pub egisl: f64 = f64::NEG_INFINITY,
 
     // Junction diode (Chapter 10.1).
     /// `jss`: source-side junction saturation current per area, in A/m².
@@ -932,6 +948,50 @@ parameters! {
 }
 
 impl Params {
+    /// The 4.5 oracle uses the drain coefficients for source leakage and
+    /// ignores the source parameters. On 4.6 each omitted coefficient,
+    /// including each geometry term, inherits its drain counterpart.
+    fn inherit_source_leakage(&mut self) {
+        let inherit = |source, drain| {
+            if self.release == Release::Bsim45 {
+                drain
+            } else {
+                given(source).unwrap_or(drain)
+            }
+        };
+        for (source, drain, source_terms, drain_terms) in [
+            (
+                &mut self.agisl,
+                self.agidl,
+                &mut self.geometry.agisl,
+                self.geometry.agidl,
+            ),
+            (
+                &mut self.bgisl,
+                self.bgidl,
+                &mut self.geometry.bgisl,
+                self.geometry.bgidl,
+            ),
+            (
+                &mut self.cgisl,
+                self.cgidl,
+                &mut self.geometry.cgisl,
+                self.geometry.cgidl,
+            ),
+            (
+                &mut self.egisl,
+                self.egidl,
+                &mut self.geometry.egisl,
+                self.geometry.egidl,
+            ),
+        ] {
+            *source = inherit(*source, drain);
+            for (source_term, drain_term) in source_terms.iter_mut().zip(drain_terms) {
+                *source_term = inherit(*source_term, drain_term);
+            }
+        }
+    }
+
     /// The drain junction inherits the source coefficient only while no
     /// override is present. Card input and public field writes share it.
     pub fn drain_emission_coefficient(&self) -> f64 {
@@ -1083,6 +1143,25 @@ mod tests {
         assert!(p.set("RSW", 150.0) && p.set("Rdw", 250.0));
         assert!(p.set("rswMIN", 5.0) && p.set("RdwMin", 7.5));
         assert_eq!((p.rsw, p.rdw, p.rswmin, p.rdwmin), (150.0, 250.0, 5.0, 7.5));
+    }
+
+    #[test]
+    fn source_leakage_terms_inherit_individually_until_overridden() {
+        let mut params = Params::default();
+        // At 1 um by 10 um the 4.62 oracle inherits the drain length
+        // term even with a written zero agisl; only a written lagisl=0
+        // switches the geometry-induced source leakage off.
+        params.set("version", 4.62);
+        params.set("agidl", 0.0);
+        params.set("lagidl", 1e-7);
+        params.set("agisl", 0.0);
+        let scaled = params.scaled(1e-6, 10e-6).unwrap();
+        assert_eq!(scaled.agisl, scaled.agidl);
+        assert_eq!(scaled.agisl, 1e-7);
+        params.set("lagisl", 0.0);
+        assert_eq!(params.scaled(1e-6, 10e-6).unwrap().agisl, 0.0);
+        params.set("version", 4.5);
+        assert_eq!(params.scaled(1e-6, 10e-6).unwrap().agisl, 1e-7);
     }
 
     #[test]

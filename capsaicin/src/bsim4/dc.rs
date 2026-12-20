@@ -143,11 +143,8 @@ struct Body<const TRACK: bool> {
 /// The estimated gate-induced leakage current, in amperes, above which a
 /// terminal resistance is refused.
 const GIDL_REFUSAL_CURRENT: f64 = 1.0e-9;
-/// The voltage, in volts, that an estimated gate-induced leakage current
-/// may drop across its terminal resistance before the point is refused.
-/// A 3.87 mV drop moved `gds` by 13.6 % against the oracle, about 3.5 % a
-/// millivolt, so 1 uV keeps the error three orders under the 0.1 %
-/// tolerance.
+/// The largest direct leakage drop allowed by the terminal guard. Smaller
+/// drops still require the displaced-observable comparison.
 const GIDL_REFUSAL_DROP: f64 = 1.0e-6;
 /// What the oracle adds to the square of a threshold stress factor before
 /// it takes the root that every stress shift of the threshold divides by:
@@ -1438,18 +1435,99 @@ impl Dc {
         nodes: &TerminalNodes,
         intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
     ) -> Result<(), Unsupported> {
-        let [source_current, drain_current] =
-            self.terminal_junction_currents(inst, vgs, vbulk, nodes)?;
-        if [source_current, drain_current] == [0.0; 2] {
-            return Ok(());
-        }
-        let reason = Unsupported(
-            "a body junction current across the resistance of its terminal, which is not modelled",
-        );
-        let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
-        let body_response = self
+        let currents = self.terminal_junction_currents(inst, vgs, vbulk, nodes)?;
+        let response = self
             .substrate_network(inst)?
             .map_or([0.0; 2], SubstrateNetwork::junction_response);
+        let loads = std::array::from_fn(|i| (currents[i], -response[i] * currents[i]));
+        self.check_terminal_loads(
+            inst, ports, nodes, intrinsic, loads,
+            Unsupported("a body junction current across the resistance of its terminal, which is not modelled"),
+        )
+    }
+
+    /// Bound the omitted gate-induced leakage at each physical terminal.
+    /// Use both the applied and solved node biases, since the resistance
+    /// can move either node, and the greater reverse body bias.
+    fn check_terminal_leakage(
+        &self,
+        inst: &Instance,
+        ports @ [vds, vgs, vbulk]: [f64; 3],
+        nodes: &TerminalNodes,
+        intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let p = &self.params;
+        if p.agidl == 0.0 && p.agisl == 0.0 {
+            return Ok(());
+        }
+        let (_, _, body) = intrinsic(nodes.source, nodes.drain, 0.0)?;
+        let bulk = vbulk.min(body + nodes.source);
+        let width = self.size(inst)?.weffcj * inst.nf.max(1.0);
+        let leak = |[a, b, c, e]: [f64; 4], node: f64| {
+            let field = (node - vgs - e) / (3.0 * p.toxe);
+            let reverse = node - bulk;
+            if a <= 0.0 || b <= 0.0 || c < 0.0 || field <= 0.0 || reverse <= 0.0 {
+                return 0.0;
+            }
+            let cube = reverse.powi(3);
+            // ngspice-47 clamps the exponent at -100 (a large-BGIDL
+            // probe gives the same nonzero leakage at 2.3e9 and 1e12).
+            width * a * field * (-b / field).max(-100.0).exp() * cube / (c + cube)
+        };
+        let source = leak([p.agisl, p.bgisl, p.cgisl, p.egisl], nodes.source.max(0.0));
+        let drain = leak([p.agidl, p.bgidl, p.cgidl, p.egidl], nodes.drain.max(vds));
+        let source_reason = if p.release == Release::Bsim45 {
+            Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance")
+        } else {
+            Unsupported("gate-induced source leakage (agisl) behind a terminal resistance")
+        };
+        let drain_reason =
+            Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance");
+        if !drain.is_finite()
+            || drain > GIDL_REFUSAL_CURRENT
+            || drain * nodes.drain_ohms > GIDL_REFUSAL_DROP
+        {
+            return Err(drain_reason);
+        }
+        if !source.is_finite()
+            || source > GIDL_REFUSAL_CURRENT
+            || source * nodes.source_ohms > GIDL_REFUSAL_DROP
+        {
+            return Err(source_reason);
+        }
+        // Reverse leakage extracts current from the terminal, just as a
+        // reverse-biased junction does. The observable comparison checks
+        // even sub-microvolt drops and the coupled response of both nodes.
+        let reason = if drain * nodes.drain_ohms > source * nodes.source_ohms {
+            drain_reason
+        } else {
+            source_reason
+        };
+        // Leakage flows into the intrinsic body, unlike the side junctions.
+        // Its current therefore crosses the entire equivalent body resistance.
+        let body_ohms = self.body_resistance(inst)?.unwrap_or(0.0);
+        let loads = [source, drain].map(|current| (-current, body_ohms * current));
+        self.check_terminal_loads(inst, ports, nodes, intrinsic, loads, reason)
+    }
+
+    /// Check a bounded omitted load on each terminal alone and together,
+    /// both at its direct voltage drop and after solving the coupled nodes.
+    /// Each load gives current injected at the terminal and voltage added
+    /// to the intrinsic body before substrate-current feedback.
+    fn check_terminal_loads(
+        &self,
+        inst: &Instance,
+        ports: [f64; 3],
+        nodes: &TerminalNodes,
+        intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
+        [source_load, drain_load]: [(f64, f64); 2],
+        reason: Unsupported,
+    ) -> Result<(), Unsupported> {
+        let unloaded = (0.0, 0.0);
+        if [source_load, drain_load] == [unloaded; 2] {
+            return Ok(());
+        }
+        let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
         let (d, g, b) = intrinsic(nodes.source, nodes.drain, 0.0)?;
         let nominal = self.biased(inst, d, g, b)?;
         let nominal_body = b + nodes.source;
@@ -1468,25 +1546,23 @@ impl Dc {
             }
             Ok(())
         };
-        // The two diode currents may be below their bounds by different
+        // The two omitted currents may be below their bounds by different
         // amounts. Checking only both bounds together can hide a change in
         // Vds. Include each current on its own as well as their combined load.
-        for currents in [
-            [source_current, 0.0],
-            [0.0, drain_current],
-            [source_current, drain_current],
+        for loads in [
+            [source_load, unloaded],
+            [unloaded, drain_load],
+            [source_load, drain_load],
         ] {
-            if currents == [0.0; 2] {
+            if loads == [unloaded; 2] {
                 continue;
             }
+            let currents = loads.map(|(current, _)| current);
             let drops = nodes.junction_drops(currents);
             if drops.iter().any(|drop| !range.contains(drop)) {
                 return Err(reason);
             }
-            // Junction currents leave the substrate nodes while entering
-            // the terminals. Their body-voltage contribution thus has
-            // the opposite sign to their terminal drops.
-            let body_shift = -(body_response[0] * currents[0] + body_response[1] * currents[1]);
+            let body_shift = loads[0].1 + loads[1].1;
             if !range.contains(&body_shift) {
                 return Err(reason);
             }
@@ -1538,6 +1614,7 @@ impl Dc {
         let (vds, vgs, body) = intrinsic(source, drain, 0.0)?;
         dc.check_body_junctions(inst, vds, vgs, body, b - source)?;
         if let Some(nodes) = nodes {
+            dc.check_terminal_leakage(inst, [d, g, b], &nodes, &intrinsic)?;
             dc.check_terminal_junctions(inst, [d, g, b], &nodes, &intrinsic)?;
         }
         Ok((vds, vgs, body))
@@ -1573,32 +1650,6 @@ impl Dc {
         {
             return Err(Unsupported(
                 "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance",
-            ));
-        }
-        // Gate-induced leakage crosses the resistances, and the DC core
-        // does not model it. Estimate its magnitude from the manual's
-        // expression at each terminal and refuse when it could move a
-        // terminal drop (checked against the solved resistances below) or
-        // exceeds `GIDL_REFUSAL_CURRENT`. The terminal at the higher
-        // potential is the one at risk for the drain leakage, which the
-        // operating drain swaps with the source in reverse operation. The
-        // 4.5 oracle does not read `agisl`, `bgisl`, `cgisl` and `egisl`;
-        // the 4.6 line does, at the physical source in either direction
-        // of channel current (checked at the solved source below).
-        let weff_nf = self.size(inst)?.weffcj * inst.nf.max(1.0);
-        let leak = |a: f64, b: f64, c: f64, e: f64, vdg: f64, vdb: f64| {
-            let t0 = (vdg - e) / (3.0 * p.toxe);
-            if a == 0.0 || t0 <= 0.0 || vdb <= 0.0 {
-                return 0.0;
-            }
-            let t2 = vdb.powi(3) / (c + vdb.powi(3));
-            weff_nf * a * t0 * (-b / t0).exp() * t2
-        };
-        let high = vds.max(0.0);
-        let drain_leak = leak(p.agidl, p.bgidl, p.cgidl, p.egidl, high - vgs, high - vbs);
-        if drain_leak > GIDL_REFUSAL_CURRENT {
-            return Err(Unsupported(
-                "gate-induced drain leakage (agidl) behind a terminal resistance",
             ));
         }
         let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
@@ -1690,32 +1741,6 @@ impl Dc {
                     )?;
                 let source_ohms = resistance(source, body, p.rsw, p.rswmin, source_diffusion);
                 let drain_ohms = resistance(drain, body, p.rdw, p.rdwmin, drain_diffusion);
-                if drain_leak * drain_ohms > GIDL_REFUSAL_DROP {
-                    return Err(Unsupported(
-                        "gate-induced drain leakage (agidl) behind a terminal resistance",
-                    ));
-                }
-                // The source-side body node lies between bulk and intrinsic
-                // body. Use the larger reverse bias to bound the leakage.
-                let source_leak = if p.release == Release::Bsim46 {
-                    leak(
-                        p.agisl,
-                        p.bgisl,
-                        p.cgisl,
-                        p.egisl,
-                        source - vgs,
-                        source - body.min(vbs),
-                    )
-                } else {
-                    0.0
-                };
-                if source_leak > GIDL_REFUSAL_CURRENT
-                    || source_leak * source_ohms > GIDL_REFUSAL_DROP
-                {
-                    return Err(Unsupported(
-                        "gate-induced source leakage (agisl) behind a terminal resistance",
-                    ));
-                }
                 return Ok(TerminalNodes {
                     source,
                     drain,

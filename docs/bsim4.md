@@ -1057,28 +1057,32 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `bgidl = 1e8` at `(2.5, 0.5, -0.5) V`, `igidl = 3.404309 mA` and `gds`
   moves by 4.26 %. Neither current is in the DC core. It returns
   `Unsupported` for a nonzero `jswgs` or `jswgd` on a terminal with a
-  resistance, and for a terminal resistance where the manual's GIDL
-  expression estimates more than 1 nA at the terminal at the higher
-  potential, the operating drain, or where the estimate times the solved
-  terminal resistance exceeds 1 µV (ngspice-47, `rsh=1e7 agidl=1e-11
-  bgidl=1e6 cgidl=0.1 egidl=0`, `nrd=1`, `(0.1, 0, -0.4) V`: `igidl =
-  0.387 nA` drops 3.87 mV across the 10 MΩ and moves `gds` by 13.6 %, on
-  4.5 and 4.62 alike). The pinned cards estimate under 1e-17 A at their
-  biases. The gate-induced *source* leakage parameters `agisl`, `bgisl`,
-  `cgisl` and `egisl` are release-specific: the 4.5 oracle does not read
-  them ("unrecognized parameter - ignored", `igisl` stays at zero), but
-  the 4.6 line does (`version=4.62 rsh=1000 agidl=0 agisl=1e-7
-  bgisl=1e6 cgisl=0.1 egisl=0`, `nrs=1`, `(-0.1, -0.1, -0.5) V`: `igisl =
-  3.88651 µA`, `gds` 13.6 % under the card without `agisl`). On a 4.6 card
-  the source leakage depends on the physical source-to-gate and
-  source-to-body voltages in either direction of channel current. Changing
-  just `Vds` from −0.1 to +0.1 V in that probe gives `igisl = 3.88651 µA`
-  again. The core uses the solved source voltage and bounds the reverse
-  body bias using the lower of the bulk and intrinsic body potentials.
-  The same current and voltage-drop limits apply. On the pinned
-  `pfet_20v0` deck at `tt`, for example, the oracle gives zero `igisl`
-  on `x3` with its drain at −12.4684 V behind the wrapper resistor and
-  its gate at −10 V.
+  resistance. The manual's GIDL expression is evaluated at both physical
+  terminals using their effective coefficients and the greater of the
+  applied and solved terminal potentials, with the lower of the bulk and
+  intrinsic body potentials. The core refuses an estimate above 1 nA or
+  a direct terminal drop above 1 µV. For smaller drops it checks the direct
+  and coupled displacements against `1e-4 V` and each displaced observable
+  against half its tolerance. With a substrate-resistance network, the
+  leakage reaches the intrinsic body (the full parallel body resistance).
+  In the deck's `m29` probe, the oracle gives a `0.409 nA` leakage and
+  `gds = 12.696 pS` compared with `12.617 pS` without it. In another
+  ngspice-47 probe, `rsh=1e7 agidl=1e-11 bgidl=1e6 cgidl=0.1 egidl=0`
+  with `nrd=1` at `(0.1, 0, -0.4) V` gives `igidl = 0.387 nA`, dropping
+  3.87 mV and moving `gds` by 13.6 % on 4.5 and 4.62 alike. The mirrored
+  physical-source probe gives the same leakage and conductance on both
+  releases. The 4.5 oracle ignores written `agisl`, `bgisl`, `cgisl`,
+  `egisl` and uses the drain coefficients for source leakage. The 4.6 line
+  reads the source coefficients, inheriting each omitted coefficient and
+  its omitted length, width and product terms from the drain counterpart.
+  An explicit zero overrides the corresponding default. On 4.62, at
+  `(0.0001, -0.3, -0.4) V` with `vth0=-0.7 rsh=1000 agidl=5e-12`,
+  the same `bgidl`, `cgidl` and `egidl`, `agisl=0` and `nrd=1`, the drain leakage of `0.469 nA` produces a sub-microvolt
+  drop but changes `id` by 0.47 %. The mirrored source case behaves
+  similarly. The deck `refused/gate_induced_leakage.sp` holds these
+  refusals at every DC entry point and compares the zero-leakage controls
+  to the oracle at `1e-3`, including both sides of the resolved geometry
+  terms.
   `m15` to `m18` of `junction_terminal_resistance.sp` hold cards that
   write them.
 - **The diffusion and the external resistances together (ngspice-47,
@@ -1965,9 +1969,10 @@ Two properties of the card shape the deck:
   which agrees with the value as written.
 - **The card writes geometry terms for the gate-induced drain leakage**
   (`lagidl`, `wagidl`, `pagidl` and the terms of `bgidl`, `cgidl` and
-  `egidl`). GIDL is not in the DC core and its current does not enter the
-  oracle's `@m[id]`, so the oracle test accepts an unhandled geometry
-  coefficient of a GIDL parameter and refuses one of any other parameter.
+  `egidl`). These terms are scaled with the effective channel dimensions
+  before the leakage guard estimates the terminal loads. GIDL itself is
+  omitted from the DC solve, but the guard checks its effect through the
+  terminal resistances.
 
 Across the 207 observables the largest relative errors above the floors of
 `docs/models.md` are `2.9e-5` for `gds`, `2.6e-5` for `vgsteff` and `gm`
