@@ -179,12 +179,13 @@ scopes define subcircuits with that name, the resolver returns an error
 before following any terminal path. A terminal is `None` when the wrappers
 connect it otherwise: a shared series resistor, a branch at an internal node,
 ground (`0` or ngspice's default alias `gnd`), a node declared with
-`.global` in the loaded library, a resistor with a model or with an
-expression that reads a node which is neither a port of its subcircuit nor,
-for the resistor next to the MOSFET, its terminal, or a subcircuit in
-place of the resistor, as gf180mcu's DSS devices have. An `M` line has no
-wrapper, and all four are `None`. sky130's fifteen `aF` RF cells put a
-gate, a drain and a source resistor around a standard wrapper;
+`.global` in the loaded library, a resistor with a model, or a subcircuit
+in place of the resistor, as gf180mcu's DSS devices have. A resistor
+expression can read a local port or, for the resistor next to the MOSFET,
+its terminal. Reading ground or a global node leaves the path `None`,
+even if the node name also appears in the subcircuit's port list. An `M`
+line has no wrapper, and all four are `None`. sky130's fifteen `aF` RF cells
+put a gate, a drain and a source resistor around a standard wrapper;
 gf180mcu's 10 V asymmetric pair has a drift resistor with temperature
 coefficients and a resistor that reads the drain-to-source voltage and
 `temper`; and sky130's 20 V n-channel devices a drift resistor that reads

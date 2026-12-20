@@ -1038,11 +1038,10 @@ impl<'a> Walk<'a> {
 /// The value of a resistor line with its multiplier `m` divided out: the
 /// word after its two nodes, or its `r` parameter, beside at most a
 /// multiplier `m` and temperature coefficients `tc1` and `tc2`. `None` for
-/// a line that carries anything else, such as a model, and for a resistor
-/// that reads a node which is neither a port of its subcircuit nor, when
-/// it sits on the MOSFET, the terminal `terminal`: the voltage there is
-/// not known from the instance's ports. The nodes a followed resistor
-/// reads are given as the ports of the subcircuit.
+/// a line that carries anything else, such as a model. A resistor can
+/// read local ports and, when it sits on the MOSFET, the terminal
+/// `terminal`. Global voltages come from the circuit even when a
+/// formal port has the same name.
 fn resistance(
     element: &Element,
     ports: &[Box<str>],
@@ -1101,6 +1100,9 @@ fn resistance(
         return Ok(None);
     }
     let port = |node: &str| {
+        if bindings.lib.is_global_node(node) {
+            return None;
+        }
         if terminal.is_some_and(|terminal| terminal.eq_ignore_ascii_case(node)) {
             return Some(SeriesResistance::TERMINAL.to_owned());
         }

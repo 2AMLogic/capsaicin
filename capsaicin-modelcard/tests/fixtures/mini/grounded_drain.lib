@@ -35,3 +35,15 @@ m1 internal g s b chan l=1u w=10u
 .ends drive_through_rail
 
 .GLOBAL spare RaIl
+
+* VDD is a global voltage even when the call supplies a different fifth node.
+.GLOBAL VDD
+.subckt drive_reads_global d g s b vdd
+rfeed d di r='100+20*v(vdd,di)'
+m1 di g s b chan l=1u w=10u
+.model chan nmos level=1 vto=0.5 kp=0.0002
+.ends drive_reads_global
+
+.subckt wrapped_reads_global d g s b
+xcore d g s b g drive_reads_global
+.ends wrapped_reads_global

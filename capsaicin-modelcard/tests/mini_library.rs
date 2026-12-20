@@ -1459,3 +1459,20 @@ fn a_grounded_terminal_has_no_series_path() {
         );
     }
 }
+
+#[test]
+fn a_resistor_cannot_read_a_global_as_a_port() {
+    let lib = Library::load(fixture("grounded_drain.lib")).unwrap();
+    for name in ["drive_reads_global", "wrapped_reads_global"] {
+        let call = Instance::subckt(name);
+        let fet = resolve(&lib, &call);
+        let fets = lib.resolve_each(&call).unwrap();
+        assert_eq!(fets.len(), 1, "{name}");
+        for fet in [&fet, &fets[0]] {
+            assert_eq!(fet.series[0], None, "{name}: drain reads global VDD");
+            for (path, name) in fet.series[1..].iter().zip(["g", "s", "b"]) {
+                assert_eq!(port(path), wired(name, "", 0.0));
+            }
+        }
+    }
+}
