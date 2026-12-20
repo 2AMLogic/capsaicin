@@ -1283,12 +1283,12 @@ impl Dc {
         let gate_width = width * inst.nf.max(1.0);
         let isolation = perimeter.map(|length| {
             if p.permod == 1 {
-                (length - gate_width).max(0.0)
+                length - gate_width
             } else {
                 length
             }
         });
-        if area == 0.0 && isolation == Some(0.0) {
+        if area == 0.0 && isolation.is_some_and(|length| length <= 0.0) {
             // Zero effective geometry selects the release-specific current,
             // even when the model supplies a gate-edge density.
             if unknown_area && fixed != 0.0 {
@@ -1302,8 +1302,17 @@ impl Dc {
                 JunctionSaturation::Known(fixed)
             }
         } else {
+            // With nonzero geometry the 4.5 oracle uses the signed
+            // perimeter after subtracting the gate width. The sidewall
+            // term can offset the bottom current. The 4.6 path clips
+            // the perimeter before forming the sum.
+            let isolation_length = isolation.unwrap_or(0.0);
+            let isolation_length = match p.release {
+                Release::Bsim45 => isolation_length,
+                Release::Bsim46 => isolation_length.max(0.0),
+            };
             let nominal = area * bottom.max(0.0)
-                + isolation.unwrap_or(0.0) * sidewall.max(0.0)
+                + isolation_length * sidewall.max(0.0)
                 + gate_width * gate_edge.max(0.0);
             let tnom = p.tnom + KELVIN;
             let vtnom = THERMAL_VOLTAGE_PER_KELVIN * tnom;
@@ -1314,6 +1323,7 @@ impl Dc {
             if !scaled.is_finite() {
                 return JunctionSaturation::Unbounded;
             }
+            let scaled = scaled.max(0.0);
             // With the default layout an odd finger count leaves an outer
             // diffusion on each side. With even fingers both ends are source.
             // An outer diffusion contributes at least one junction width to

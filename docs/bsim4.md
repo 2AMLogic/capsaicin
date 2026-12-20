@@ -927,7 +927,17 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   currents at zero drain bias when they share a bulk or see identical arms
   of the substrate network. The comparison uses the saturation current at
   the device temperature, the emission coefficient and the active limiting
-  and breakdown parameters. Matched gate-induced leakage sees the same
+  and breakdown parameters. With `permod = 1` and nonzero junction
+  geometry, the 4.5 oracle lets a written perimeter shorter than the
+  effective gate-edge width reduce the ordinary diode's saturation
+  current. The 4.6 path floors the isolation perimeter at zero before
+  forming the sidewall contribution. The guard accounts for the
+  release-specific saturation current on each side.
+  `refused/junction_sidewall_matching.sp` checks both orientations at
+  zero and 100 µV drain bias against equal-perimeter and 4.62 controls at
+  `1e-3`. At zero drain bias the unequal 4.5 junctions carry 0.200 pA
+  and 22.808 nA, producing 374.620 pA of channel current behind two
+  10 Ω terminal resistances. Matched gate-induced leakage sees the same
   intrinsic body at both terminals. Both checks include the common body
   shift produced by the two currents. At finite drain bias the difference in
   ordinary diode currents is bounded by the exponential increment over the

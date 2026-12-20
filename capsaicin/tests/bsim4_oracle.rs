@@ -2916,6 +2916,65 @@ fn junction_currents_that_move_a_terminal_are_refused() {
     }
 }
 
+/// Short written perimeters in BSIM4.5 can reduce the ordinary diode
+/// current enough to move the channel out of tolerance. Compare against
+/// matched-current controls with equal perimeters or the 4.62 release.
+#[test]
+fn unequal_sidewall_junction_currents_are_guarded() {
+    let deck = "junction_sidewall_matching.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let reference = directory.join("junction_sidewall_matching.expected");
+    let rtol = tolerance(&reference);
+    let rows = expected(&reference);
+    assert_eq!(circuit.devices.len(), 10);
+    assert_eq!(rows.len(), 3 * circuit.devices.len());
+    let reason = Unsupported(
+        "a body junction current across the resistance of its terminal, which is not modelled",
+    );
+    let observations = rows.as_chunks::<3>().0.as_chunks::<2>().0;
+    for (pair, [active, control]) in circuit.devices.as_chunks::<2>().0.iter().zip(observations) {
+        let [(.., active_id), (.., active_ibs), (.., active_ibd)] = active;
+        let [(.., control_id), (.., control_ibs), (.., control_ibd)] = control;
+        assert!((active_ibs - active_ibd).abs() > (control_ibs - control_ibd).abs());
+        assert!((active_id - control_id).abs() > rtol * active_id.abs().max(1e-12));
+
+        for (device, values, refused) in [(&pair[0], active, true), (&pair[1], control, false)] {
+            let [(oracle, parameter, want), (source, ibs, _), (drain, ibd, _)] = values;
+            assert_eq!(
+                (parameter.as_str(), ibs.as_str(), ibd.as_str()),
+                ("id", "ibs", "ibd")
+            );
+            assert_eq!((source, drain), (oracle, oracle));
+            let fets = resolve(&circuit, None, deck, device);
+            assert_eq!(&fets[0].oracle, oracle);
+            let (params, polarity, inst) = single(fets);
+            let [d, g, s, b] = &device.nodes;
+            assert_eq!(s, "0");
+            let vds = if d == "0" { 0.0 } else { circuit.nodes[d] };
+            let (vgs, vbs) = (circuit.nodes[g], circuit.nodes[b]);
+            let dc = Dc::new(params, polarity, inst.temp);
+            let result = dc.evaluate(&inst, vds, vgs, vbs);
+            if refused {
+                assert_eq!(result, Err(reason.clone()), "{oracle}");
+                assert_eq!(
+                    dc.drain_current(&inst, vds, vgs, vbs),
+                    Err(reason.clone()),
+                    "{oracle}"
+                );
+                assert_eq!(
+                    dc.vth(&inst, vds, vgs, vbs),
+                    Err(reason.clone()),
+                    "{oracle}"
+                );
+            } else {
+                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                check(deck, oracle, parameter, point.id.abs(), *want, 1e-12, rtol);
+            }
+        }
+    }
+}
+
 /// The pinned oracle probes exceed the deck's tolerance when the junction
 /// currents are left out. Each DC entry point must refuse them explicitly.
 #[test]
