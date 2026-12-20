@@ -21,10 +21,52 @@ use crate::expr::{self, Expr, ExprKind};
 use crate::lexer::{self, Token, TokenKind};
 use crate::source::{FileId, SourceFile, SourceMap, Span};
 
+/// What a [`FileResolver`] finds at the path of an include candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// Nothing that can be read or entered.
+    Missing,
+    /// A file.
+    File,
+    /// A directory. It ends the search for a relative include and
+    /// provides no cards.
+    Directory,
+}
+
 /// Reads a file for the parser. [`FsResolver`] reads the real file system;
 /// [`MemResolver`] serves an in-memory tree for tests.
 pub trait FileResolver {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+
+    /// What is at `path`. It decides which directory a relative include is
+    /// read from, before anything is read: the search stops at the first
+    /// candidate that is a file or a directory. A resolver that can tell a
+    /// missing candidate from an unreadable one says so here. By default a
+    /// file is there when `read` succeeds, and there are no directories.
+    fn kind(&self, path: &Path) -> PathKind {
+        if self.read(path).is_ok() {
+            PathKind::File
+        } else {
+            PathKind::Missing
+        }
+    }
+
+    /// Checks that a candidate classified as a directory can be opened
+    /// for reading. The parser does not need its entries.
+    fn open_directory(&self, path: &Path) -> io::Result<()> {
+        self.read(path).map(drop)
+    }
+
+    /// Converts an include candidate to the path used by this resolver.
+    /// Virtual trees use lexical keys and filesystem lookups keep the components.
+    fn include_path(&self, path: PathBuf) -> PathBuf {
+        normalize_path(&path)
+    }
+
+    /// The identity of a file already read, for cycle detection.
+    fn file_identity(&self, path: &Path) -> PathBuf {
+        normalize_path(path)
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -33,6 +75,26 @@ pub struct FsResolver;
 impl FileResolver for FsResolver {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         std::fs::read(path)
+    }
+
+    fn kind(&self, path: &Path) -> PathKind {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => PathKind::Directory,
+            Ok(metadata) if metadata.is_file() => PathKind::File,
+            _ => PathKind::Missing,
+        }
+    }
+
+    fn open_directory(&self, path: &Path) -> io::Result<()> {
+        std::fs::read_dir(path).map(drop)
+    }
+
+    fn include_path(&self, path: PathBuf) -> PathBuf {
+        path
+    }
+
+    fn file_identity(&self, path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
 }
 
@@ -47,9 +109,8 @@ impl MemResolver {
         Self::default()
     }
 
-    /// Adds (or replaces) a file. `path` is normalized the same way the
-    /// parser normalizes include targets, so `lib/x.sp` and `./lib/x.sp`
-    /// are the same key.
+    /// Adds (or replaces) a file under its normalized include path, so
+    /// `lib/x.sp` and `./lib/x.sp` are the same key.
     pub fn add(&mut self, path: impl AsRef<Path>, content: impl Into<Vec<u8>>) -> &mut Self {
         self.files
             .insert(normalize_path(path.as_ref()), content.into());
@@ -91,8 +152,7 @@ impl Default for ParseOptions {
     }
 }
 
-/// Lexically resolves `.` and `..` components without touching the file
-/// system, so the same rules apply to every [`FileResolver`].
+/// Lexically resolves `.` and `..` components for virtual paths.
 pub fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -110,10 +170,84 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
+/// The file's parent path. An empty path joins targets relative to the
+/// working directory.
+fn directory_of(file: &Path) -> &Path {
+    file.parent().unwrap_or_else(|| Path::new(""))
+}
+
+/// Where a relative include target is looked up, as ngspice 47 was
+/// measured to look for it (`docs/netlist-subset.md`, "Includes and
+/// libraries").
+///
+/// The working directory is tried first and then the directories of the
+/// files the caller has entered, in the order they were entered. The
+/// search ends at the first candidate that is a file or a directory: the
+/// caller handles that candidate and reports any read error for its path.
+/// Where no candidate exists, [`beside`](Self::beside) names the copy to
+/// report.
+///
+/// The deck parser enters its deck first. The modelcard loader enters
+/// its first library entry point first.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct IncludeSearch {
+    /// Directories in the order they joined the search.
+    dirs: Vec<PathBuf>,
+}
+
+impl IncludeSearch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Notes that `file` has been read. The first file read from a
+    /// directory puts it there, and it stays for the rest of the deck.
+    pub fn enter(&mut self, file: &Path) {
+        self.enter_directory(directory_of(file));
+    }
+
+    fn enter_directory(&mut self, dir: &Path) {
+        if dir == Path::new("") || dir == Path::new(".") {
+            return;
+        }
+        let dir = dir.to_path_buf();
+        if !self.dirs.contains(&dir) {
+            self.dirs.push(dir);
+        }
+    }
+
+    /// Where a relative `target` is looked up, in order: the working
+    /// directory, then each directory entered. The path keeps its
+    /// components for the resolver to traverse.
+    pub fn candidates(&self, target: &str) -> Vec<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for dir in std::iter::once(Path::new("")).chain(self.dirs.iter().map(PathBuf::as_path)) {
+            let candidate = dir.join(target);
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+        candidates
+    }
+
+    /// Where a relative `target` sits beside `file`.
+    pub fn beside(file: &Path, target: &str) -> PathBuf {
+        directory_of(file).join(target)
+    }
+}
+
 const RESISTOR_PARAMS: &[&str] = &[
     "ac", "m", "temp", "dtemp", "tc", "tc1", "tc2", "l", "w", "noisy", "scale",
 ];
 const REACTIVE_PARAMS: &[&str] = &["ic", "m", "temp", "dtemp", "l", "w"];
+
+/// What the target of an include card resolved to.
+enum Located {
+    /// A file, read by the card.
+    File(PathBuf),
+    /// A directory that ended the search.
+    Directory(PathBuf),
+}
 
 /// Parses decks.
 pub struct Parser {
@@ -121,7 +255,9 @@ pub struct Parser {
     options: ParseOptions,
     deck: Deck,
     frames: Vec<SubcktDef>,
-    include_stack: Vec<PathBuf>,
+    include_stack: Vec<(PathBuf, PathBuf)>,
+    /// Where a relative include is looked up.
+    search: IncludeSearch,
     total_bytes: usize,
     stopped: bool,
 }
@@ -149,6 +285,7 @@ impl Parser {
             },
             frames: Vec::new(),
             include_stack: Vec::new(),
+            search: IncludeSearch::new(),
             total_bytes: 0,
             stopped: false,
         }
@@ -159,10 +296,11 @@ impl Parser {
     }
 
     /// Parses `text` as a top-level deck. The path in errors is
-    /// `<string>`, and relative includes resolve against the working
-    /// directory.
+    /// `<string>`, and a relative include is looked up from the working
+    /// directory, as it is for a deck file that sits in it.
     pub fn parse_str(&mut self, text: &str) -> Result<Deck> {
         self.reset();
+        self.search.enter(Path::new("<string>"));
         let file = self.load_text("<string>", text.to_string(), Span::new(0, 0, 0))?;
         self.parse_top(file)
     }
@@ -171,6 +309,7 @@ impl Parser {
     pub fn parse_file(&mut self, path: impl AsRef<Path>) -> Result<Deck> {
         self.reset();
         let path = path.as_ref();
+        self.search.enter(path);
         let display = path.display().to_string();
         let bytes = self.read(path, Span::new(0, 0, 0))?;
         let text = String::from_utf8(bytes).map_err(|_| {
@@ -182,7 +321,8 @@ impl Parser {
             )
         })?;
         let file = self.load_text(&display, text, Span::new(0, 0, 0))?;
-        self.include_stack.push(normalize_path(path));
+        self.include_stack
+            .push((path.to_path_buf(), self.resolver.file_identity(path)));
         self.parse_top(file)
     }
 
@@ -194,20 +334,26 @@ impl Parser {
         };
         self.frames.clear();
         self.include_stack.clear();
+        self.search = IncludeSearch::new();
         self.total_bytes = 0;
         self.stopped = false;
     }
 
     fn read(&mut self, path: &Path, span: Span) -> Result<Vec<u8>> {
-        let bytes = self.resolver.read(path).map_err(|e| {
-            self.err(
-                ErrorKind::Io,
-                span,
-                format!("cannot read '{}': {e}", path.display()),
-            )
-        })?;
+        let bytes = self
+            .resolver
+            .read(path)
+            .map_err(|e| self.read_error(path, &e, span))?;
         self.account_bytes(bytes.len(), span)?;
         Ok(bytes)
+    }
+
+    fn read_error(&self, path: &Path, e: &io::Error, span: Span) -> Error {
+        self.err(
+            ErrorKind::Io,
+            span,
+            format!("cannot read '{}': {e}", path.display()),
+        )
     }
 
     fn account_bytes(&mut self, len: usize, span: Span) -> Result<()> {
@@ -290,7 +436,11 @@ impl Parser {
     /// With `section`, only the lines between `.lib section` and `.endl`
     /// are parsed; everything else in the file is skipped. `request` is the
     /// span of the `.lib` card that asked for the section, where a missing
-    /// section is reported.
+    /// section is reported. A `.lib` card that names a file but no section
+    /// is an error at that card: nothing is read from the file. Inside a
+    /// library, a one-word `.lib name` is a section header only where no
+    /// section is open; inside the section it is that error. The name of
+    /// the header is matched without regard to case.
     fn parse_source(
         &mut self,
         file: FileId,
@@ -300,6 +450,7 @@ impl Parser {
     ) -> Result<()> {
         let tokens = lexer::lex(self.deck.sources.file(file), skip_title)?;
         let mut cur = Cursor { tokens, pos: 0 };
+        let section_key = section.map(str::to_lowercase);
         let mut including = section.is_none();
         let mut found_section = false;
         loop {
@@ -315,21 +466,9 @@ impl Parser {
             match card.as_deref() {
                 Some(".endl") => {
                     cur.bump();
-                    let names = self.card_words(&mut cur)?;
+                    self.card_words(&mut cur)?;
                     match section {
-                        Some(open) if including => {
-                            if let Some(given) = names.first() {
-                                if given != open {
-                                    return Err(self.err(
-                                        ErrorKind::MisplacedEndl,
-                                        head.span,
-                                        format!(".endl {given} closes a section that is not open"),
-                                    ));
-                                }
-                            }
-                            including = false;
-                        }
-                        Some(_) => {}
+                        Some(_) => including = false,
                         None => {
                             return Err(self.err(
                                 ErrorKind::MisplacedEndl,
@@ -341,11 +480,20 @@ impl Parser {
                 }
                 Some(".lib") => {
                     cur.bump();
-                    let args = self.card_words(&mut cur)?;
+                    let args = self.include_words(&mut cur)?;
                     match args.as_slice() {
-                        [one] if section.is_some() => {
-                            including = one == section.unwrap();
+                        [header] if section_key.is_some() && !including => {
+                            including = Some(header.to_lowercase()) == section_key;
                             found_section |= including;
+                        }
+                        [file] => {
+                            return Err(self.err(
+                                ErrorKind::UnexpectedToken,
+                                head.span,
+                                format!(
+                                    ".lib {file} names no section: use .lib file section, or .include file to read a whole file"
+                                ),
+                            ))
                         }
                         _ if including => self.include(&args, head.span)?,
                         _ => {}
@@ -367,6 +515,9 @@ impl Parser {
         Ok(())
     }
 
+    /// Reads the file an `.include` card names, or the section of it a
+    /// `.lib file section` card names. A card that names a directory
+    /// reads nothing from it ([`include_directory`](Self::include_directory)).
     fn include(&mut self, args: &[String], span: Span) -> Result<()> {
         let (target, section) = match args {
             [file] => (file, None),
@@ -375,7 +526,7 @@ impl Parser {
                 return Err(self.err(
                     ErrorKind::UnexpectedToken,
                     span,
-                    ".lib and .include need a file name and an optional section",
+                    ".include needs a file name; .lib needs a file name and a section name",
                 ))
             }
         };
@@ -389,17 +540,22 @@ impl Parser {
                 ),
             ));
         }
-        let includer = Path::new(&self.deck.sources.file(span.file).path);
-        let base = includer
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let path = normalize_path(&base.join(target));
-        if self.include_stack.contains(&path) {
+        let path = match self.locate(target, span) {
+            Located::File(path) => path,
+            Located::Directory(path) => {
+                return self.include_directory(&path, target, section, span)
+            }
+        };
+        let bytes = self
+            .resolver
+            .read(&path)
+            .map_err(|e| self.read_error(&path, &e, span))?;
+        let identity = self.resolver.file_identity(&path);
+        if self.include_stack.iter().any(|(_, id)| id == &identity) {
             let mut chain: Vec<String> = self
                 .include_stack
                 .iter()
-                .map(|p| p.display().to_string())
+                .map(|(p, _)| p.display().to_string())
                 .collect();
             chain.push(path.display().to_string());
             return Err(self.err(
@@ -408,7 +564,7 @@ impl Parser {
                 format!("include cycle: {}", chain.join(" -> ")),
             ));
         }
-        let bytes = self.read(&path, span)?;
+        self.account_bytes(bytes.len(), span)?;
         let display = path.display().to_string();
         let text = String::from_utf8(bytes).map_err(|_| {
             self.err(
@@ -418,10 +574,71 @@ impl Parser {
             )
         })?;
         let file = self.load_text(&display, text, span)?;
-        self.include_stack.push(path);
+        self.search.enter(&path);
+        self.include_stack.push((path, identity));
         let result = self.parse_source(file, false, section, span);
         self.include_stack.pop();
         result
+    }
+
+    /// Checks the directory can be opened. As measured in ngspice 47, an
+    /// `.include` adds a search directory and a `.lib file section` card
+    /// reports the section as missing.
+    fn include_directory(
+        &mut self,
+        path: &Path,
+        target: &str,
+        section: Option<&str>,
+        span: Span,
+    ) -> Result<()> {
+        self.resolver.open_directory(path).map_err(|e| {
+            self.err(
+                ErrorKind::Io,
+                span,
+                format!("cannot open directory '{}': {e}", path.display()),
+            )
+        })?;
+        match section {
+            None => {
+                // Path::parent ignores both a trailing separator and a final dot.
+                let dir = match target.rsplit(std::path::is_separator).next() {
+                    Some("" | ".") => path,
+                    _ => directory_of(path),
+                };
+                self.search.enter_directory(dir);
+                Ok(())
+            }
+            Some(section) => Err(self.err(
+                ErrorKind::LibSectionNotFound,
+                span,
+                format!(
+                    "library section '{section}' not found: '{}' is a directory",
+                    path.display()
+                ),
+            )),
+        }
+    }
+
+    /// Where the target of an include card is: the first of the candidates
+    /// [`IncludeSearch`] names that is a file or a directory, or, where
+    /// none is, the copy beside the file that carries the card.
+    fn locate(&self, target: &str, span: Span) -> Located {
+        let carrying = Path::new(&self.deck.sources.file(span.file).path);
+        self.search
+            .candidates(target)
+            .into_iter()
+            .map(|candidate| self.resolver.include_path(candidate))
+            .find_map(|candidate| match self.resolver.kind(&candidate) {
+                PathKind::File => Some(Located::File(candidate)),
+                PathKind::Directory => Some(Located::Directory(candidate)),
+                PathKind::Missing => None,
+            })
+            .unwrap_or_else(|| {
+                Located::File(
+                    self.resolver
+                        .include_path(IncludeSearch::beside(carrying, target)),
+                )
+            })
     }
 
     fn parse_statement(&mut self, cur: &mut Cursor) -> Result<()> {
@@ -496,7 +713,7 @@ impl Parser {
                 return Ok(());
             }
             ".include" | ".inc" => {
-                let args = self.card_words(cur)?;
+                let args = self.include_words(cur)?;
                 return self.include(&args, span);
             }
             ".lib" | ".endl" => {
@@ -1082,6 +1299,27 @@ impl Parser {
         Ok(words)
     }
 
+    /// Reads the words of an `.include`, `.inc` or `.lib` card up to the
+    /// end of its line. The first word is a file name and keeps the case
+    /// it is written with: names are case-insensitive and a path is not,
+    /// and ngspice reads it as spelled. The section selector keeps the
+    /// lexer's spelling for diagnostics and is lowercased when matched.
+    fn include_words(&mut self, cur: &mut Cursor) -> Result<Vec<String>> {
+        let mut words = Vec::new();
+        while let TokenKind::Word(w) | TokenKind::Str(w) = &cur.peek().kind {
+            let tok = cur.peek().clone();
+            let word = if words.is_empty() {
+                tok.written_word(&self.deck.sources)
+            } else {
+                w.clone()
+            };
+            words.push(word);
+            cur.bump();
+        }
+        self.end_of_statement(cur)?;
+        Ok(words)
+    }
+
     /// Reads `key=value` pairs until the end of the line. With `allowed`,
     /// every key must be in that list.
     fn key_values(
@@ -1300,6 +1538,18 @@ impl Token {
             _ => String::new(),
         }
     }
+
+    /// The word as it is written in its file, before the lexer lowercased
+    /// it. A quoted string keeps its case and is given as it is.
+    fn written_word(&self, sources: &SourceMap) -> String {
+        match &self.kind {
+            TokenKind::Word(_) => {
+                let text = &sources.file(self.span.file).text;
+                text[self.span.start as usize..self.span.end as usize].to_string()
+            }
+            _ => self.kind_word(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1442,6 +1692,61 @@ mod tests {
         let mut parser = Parser::with_resolver(Box::new(resolver));
         let err = parser.parse_str("t\n.lib c.sp slow\n").unwrap_err();
         assert_eq!(err.kind, ErrorKind::LibSectionNotFound);
+    }
+
+    #[test]
+    fn an_include_search_lists_the_working_directory_then_where_files_were_read() {
+        let mut search = IncludeSearch::new();
+        assert_eq!(
+            search.candidates("more.sp"),
+            ["more.sp"].map(Path::new),
+            "the working directory alone before any file is read"
+        );
+        for file in [
+            "top/dx.sp",
+            "top/lib/a.sp",
+            "top/lib/sub/b.sp",
+            "top/lib/c.sp",
+            "top/dx.sp",
+        ] {
+            search.enter(Path::new(file));
+        }
+        assert_eq!(
+            search.candidates("more.sp"),
+            [
+                "more.sp",
+                "top/more.sp",
+                "top/lib/more.sp",
+                "top/lib/sub/more.sp",
+            ]
+            .map(Path::new),
+            "each directory once, in the order it was first read"
+        );
+        assert_eq!(
+            search.candidates("../more.sp"),
+            [
+                "../more.sp",
+                "top/../more.sp",
+                "top/lib/../more.sp",
+                "top/lib/sub/../more.sp",
+            ]
+            .map(Path::new),
+            "parent components are kept for filesystem lookup"
+        );
+        assert_eq!(
+            search.candidates("/abs/more.sp"),
+            ["/abs/more.sp"].map(Path::new),
+            "an absolute target is reached from every directory"
+        );
+        assert_eq!(
+            IncludeSearch::beside(Path::new("top/lib/sub/b.sp"), "more.sp"),
+            PathBuf::from("top/lib/sub/more.sp")
+        );
+        assert_eq!(
+            IncludeSearch::beside(Path::new("b.sp"), "more.sp"),
+            PathBuf::from("more.sp"),
+            "a bare file name sits in the working directory"
+        );
     }
 
     #[test]

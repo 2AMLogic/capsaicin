@@ -14,13 +14,16 @@ dependencies = [
 [[package]]
 name = "capsaicin"
 version = "0.0.0"
+dependencies = [
+ "capsaicin-modelcard",
+ "capsaicin-netlist",
+]
 
 [[package]]
 name = "capsaicin-bench"
 version = "0.0.0"
 dependencies = [
  "capsaicin-profile",
- "libc",
  "serde",
  "serde_json",
 ]
@@ -39,6 +42,7 @@ dependencies = [
 name = "capsaicin-device-oracle"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "sha2",
 ]
 
@@ -49,6 +53,9 @@ version = "0.0.0"
 [[package]]
 name = "capsaicin-modelcard"
 version = "0.0.0"
+dependencies = [
+ "capsaicin-netlist",
+]
 
 [[package]]
 name = "capsaicin-netlist"
@@ -59,10 +66,10 @@ name = "capsaicin-profile"
 version = "0.0.0"
 dependencies = [
  "capsaicin-corpus",
+ "capsaicin-device-oracle",
  "libc",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]

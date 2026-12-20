@@ -47,7 +47,7 @@ sources are registered in [`sources.md`](sources.md).
 | [S2] | `The-OpenROAD-Project/asap7`, branch `main` (ASAP7 PDK and cell-library superproject, version 1.7) | `d24f8b857ff74cf5b21ab18a7e1b11a3954c449b` (2025-03-12) | BSD-3-Clause | 2026-12-15 |
 | [S3] | `The-OpenROAD-Project/asap7_pdk_r1p7` (the `asap7_pdk_r1p7` submodule of [S2]) | `58d72c9d291e186a77468586ab0c43d8a21eda6a` (2024-07-18) | BSD-3-Clause | 2026-12-15 |
 | [S4] | `google/skywater-pdk`, branch `main` (sky130 superproject) | `7198cf647113f56041e02abf3eb623692820c5e1` (2023-05-29) | Apache-2.0 | 2026-12-15 |
-| [S5] | `google/skywater-pdk-libs-sky130_fd_pr` (the `libraries/sky130_fd_pr/latest` submodule of [S4], also tagged `v0.20.1` there) | `f62031a1be9aefe902d6d54cddd6f59b57627436` (2020-11-10) | Apache-2.0 | 2026-12-15 |
+| [S5] | `google/skywater-pdk-libs-sky130_fd_pr` (the `libraries/sky130_fd_pr/latest` submodule of [S4], on `branch-0.20.1`, 44 commits after the `v0.20.1` tag; the commit `corpus/manifest.toml` pins) | `f62031a1be9aefe902d6d54cddd6f59b57627436` (2020-11-10) | Apache-2.0 | 2026-12-15 |
 | [S6] | `google/gf180mcu-pdk`, branch `main` (GF180MCU superproject) | `de3240d7529a6970437ac3344820aaae7839f215` (2023-05-31) | Apache-2.0 | 2026-12-15 |
 | [S7] | `google/globalfoundries-pdk-libs-gf180mcu_fd_pr` (the `libraries/gf180mcu_fd_pr/latest` submodule of [S6]) | `9f992d5a9186d1f7820c58f039c484ad35b2edea` (2023-05-31) | Apache-2.0 | 2026-12-15 |
 | [S8] | BSIM-CMG 107.0.0 source package, BSIM Group, UC Berkeley, file `BSIMCMG107.0.0_20130712.tar.gz` (code, technical manual, benchmark decks) | `sha256:315fa1cf6d52648b95acfdb0d9127605c51c46ebb72e073f470d2164deb7759d` (2013-07-12) | CMC in-code statement (University of California) in every code file, and the CMC standard statement as a separate PDF; manual copyright 2013 The Regents of the University of California | 2026-12-15 |
@@ -433,7 +433,11 @@ These are the facts issue #27 starts from; none of them picks a route.
 
 - Whether current OpenVAF, or any other compiler, accepts each of the
   seven sources unmodified; only the IHP pins (OpenVAF 23.5.0, ngspice 43,
-  Xyce 7.8) are recorded, and nothing was compiled.
+  Xyce 7.8) are recorded, and nothing was compiled for the survey. Compiled
+  since, on 2026-12-18 (#248): PSP 103.8.2 and BSIM-CMG 107.0.0, by
+  OpenVAF-Reloaded `v24.0.2mob` for the oracle ([`tools/oracle/README.md`](../tools/oracle/README.md)),
+  the latter after the two edits the pdks bootstrap records; the other
+  five sources remain uncompiled here.
 - Whether the OSDI-compiled BSIM-CMG route shown in the ngspice example
   reproduces ASAP7's HSPICE results.
 - The contents of the Synopsys enablement repository the ASAP7 README

@@ -1,0 +1,250 @@
+* The MOSFET behind a gate, a drain and a source resistor and three
+* capacitors, in the shape of the sky130 `aF` cells: the resistors carry
+* their value as an `r = {expression}` parameter and are written after the
+* call they wrap.
+.subckt dev_n_af d g s b
+.param rd_mult = 1 rs_mult = 1
+xcore 1 2 3 b dev_n l = 0.15 w = 0.84 nf = 2
+cpar_ds 1 3 c = 0.17f
+cpar_gd 2 1 c = 0.3f
+cpar_gs 2 3 c = 0.1f
+rg 2 g r = {127 + 257}
+rd 1 d r = {306*rd_mult}
+rs 3 s r = {48*rs_mult}
+.ends dev_n_af
+
+* The same around a nested wrapper, with two resistors in series on the
+* drain, each written as a plain number after its nodes.
+.subckt dev_n_af2 d g s b
+xinner d1 g s1 b dev_n_wide w = 1
+rd1 d d2 100
+rd2 d2 d1 200
+rs1 s s1 50
+.ends dev_n_af2
+
+* A node that two resistors meet at: the path from the MOSFET's drain to a
+* port is not one chain.
+.subckt dev_n_fork d g s b
+xcore 1 g s b dev_n
+r1 1 d 10
+r2 1 d 20
+.ends dev_n_fork
+
+* A resistor with a temperature coefficient, counted from 27 °C, and one
+* with a multiplier.
+.subckt dev_n_tc d g s b
+xcore 1 g s b dev_n
+r1 1 d 10 tc1 = 0.001
+.ends dev_n_tc
+
+.subckt dev_n_m d g s b
+xcore 1 g s b dev_n
+r1 1 d 10 m = 2
+.ends dev_n_m
+
+* The shape of the gf180mcu 10 V asymmetric pair: a drift resistor with the
+* fingers as its multiplier and temperature coefficients, then a resistor
+* whose expression reads the voltage between the drain and the source port,
+* the circuit temperature and the instance's `dtemp`. Sizes are in
+* micrometres.
+.subckt dev_n_drift d g s b
+.param l = 0.6 w = 8 nf = 1 dtemp = 0 drift = 1
+.param rd0 = 72 wa = -0.02 rd = 7000 ra = 0.05 rb = 1.12 tr1 = 5.5e-4
+xcore d1 g s b dev_n l = {l} w = {w} nf = {nf}
+rdrift d d2 '(rd0*drift/(w/nf-wa))' m = {nf} tc1 = 2.9e-3 tc2 = 1e-5
+rd2 d2 d1 'max(1e-2,(rd*drift*(1+tr1*(temper+dtemp-25)))/(w/nf-wa)*tanh(ra*(v(d,s)-rb)))' m = {nf}
+.ends dev_n_drift
+
+* The same behind a call: the ports the expression reads are the cell's.
+.subckt dev_n_drift_cell d g s b
+xcore d g s b dev_n_drift
+.ends dev_n_drift_cell
+
+* Behind a call that swaps the drain and the source: the drain resistor
+* reads `v(d, s)` of the wrapper, the voltage of the cell's port `s` over
+* its port `d`.
+.subckt dev_n_drift_swapped d g s b
+xcore s g d b dev_n_drift
+.ends dev_n_drift_swapped
+
+* With a source resistor outside: the inner source port, whose voltage the
+* drain resistor reads, sits behind a resistor, so the drain has no path.
+.subckt dev_n_drift_source d g s b
+xcore d g si b dev_n_drift
+rs s si 5
+.ends dev_n_drift_source
+
+* A resistor that reads an internal node: its voltage is no port's.
+.subckt dev_n_drift_internal d g s b
+.param w = 8 nf = 1 wa = -0.02
+xcore d1 g s b dev_n l = 0.6 w = {w} nf = {nf}
+rdrift d d2 2 m = {nf}
+rd2 d2 d1 'max(1e-2, 100/(w/nf-wa)*tanh(0.05*(v(d2,s)-1)))' m = {nf}
+.ends dev_n_drift_internal
+
+* The shape of the sky130 20 V devices: the MOSFET with its family in the
+* wrapper, a drift resistor on its drain whose expression reads the
+* voltage at the ports and at the drain node next to the MOSFET, with the
+* fingers as its multiplier, and parasitic diodes from the bulk to the
+* drain and to that node. Its `rdrift` and `hvvsat` follow the circuit
+* temperature, the first in its own text and over a global parameter, the
+* second through a parameter it reads. The wrapper's parameter
+* `dev_n_hv_base` shadows the global one and does not reach into the
+* global parameter that reads it. Sizes are in micrometres.
+.param dev_n_hv_base = 50
+.param dev_n_hv_scale = '1+0.001*(temper-30)*dev_n_hv_base/50'
+.subckt dev_n_hv d g s b
+.param m = 1 w = 3 r0 = 100 dev_n_hv_base = 200 tc1 = 0.01 vg = 0.7 vth = 0.7 vth2 = 0.1 hs0 = 2 ths = 0.005
++ avsat = 0.9
+.param rdrift = 'r0*(1+tc1*(temper-30))*dev_n_hv_scale'
+.param hscale = '1+ths*(temper-30)'
+.param hvvsat = 'hs0*hscale'
+m1 d1 g s b dev_n_hv__base w = {w} l = 0.6 m = {m}
+rldd d d1 'abs((1/w)*rdrift*(1+vg*(v(g,s)-vth))*(1+pwr((v(d,s)+vth2-min(v(d1,s),60))/hvvsat,avsat)))' tc1 = 0 tc2 = 0 m = {m}
+dnd1 b d dev_n_hv__diode area = 1
+dnd2 b d1 dev_n_hv__diode area = 1
+.model dev_n_hv__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_hv
+.model dev_n_hv__diode d
+
+* Resistor parameters bind in the scope where their expressions were defined.
+.param root_value = 10 global_alias = 'root_value+1'
+.subckt dev_n_laws d g s b
+.param root_value = 100 rlaw = '100+temper'
+xcore di g si b dev_n
+rd di d r = 'global_alias+v(g,s)'
+rs si s r = 'rlaw'
+.ends dev_n_laws
+
+* A conducting diode shunts the resistor at the MOSFET drain.
+.subckt dev_n_shunt d g s b
+xcore di g s b dev_n
+rd d di 1k
+dload di 0 shunt_model
+.ends dev_n_shunt
+.model shunt_model d is = 1e-14
+
+* The same behind a cell that swaps the drain and the source: the ports the
+* expression reads are the cell's, and the node next to the MOSFET stays.
+.subckt dev_n_hv_cell d g s b
+xcore s g d b dev_n_hv
+.ends dev_n_hv_cell
+
+* Another resistor between the one that reads the node and the MOSFET:
+* the node it reads is no terminal, and the drain has no path.
+.subckt dev_n_hv_twice d g s b
+.param m = 1
+m1 d2 g s b dev_n_hv_twice__base w = 3 l = 0.6 m = {m}
+rfirst d2 d1 5 m = {m}
+rldd d d1 'abs((1/3)*100*(1+0.7*(v(g,s)-0.7))*(1+pwr((v(d,s)+0.1-min(v(d1,s),60))/2,0.9)))' tc1 = 0 tc2 = 0 m = {m}
+.model dev_n_hv_twice__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_hv_twice
+
+* A resistor whose expression reads the temperature alone.
+.subckt dev_n_temper d g s b
+xcore 1 g s b dev_n
+r1 1 d '10*(1+0.001*(temper-27))'
+.ends dev_n_temper
+
+* The call's nodes in another order than the MOSFET's terminals: the first
+* MOSFET reached is the one written drain at the source port, as the
+* per-cell files of the sky130 `aF` cells have it.
+.subckt dev_n_af_swapped d g s b
+.param rd_mult = 1 rs_mult = 1
+xcore 1 2 3 b dev_n_swapped l = 0.15 w = 0.84
+rg 2 g r = {127 + 257}
+rd 1 d r = {306*rd_mult}
+rs 3 s r = {48*rs_mult}
+.ends dev_n_af_swapped
+
+* A wrapper that swaps the source and the drain of the wrapper it calls.
+.subckt dev_n_swapped d g s b
+.param l = 1 w = 1
+xcore s g d b dev_n l = {l} w = {w}
+.ends dev_n_swapped
+
+* The shape of the per-cell files of the sky130 `aF` cells: two calls of a
+* wrapper back to back with no resistor, the first written drain at the
+* source port, and the ports in another order than the MOSFET's terminals.
+.subckt dev_n_back_to_back bulk drain gate source
+x0 source gate drain bulk dev_n l = 0.15 w = 0.42
+x1 drain gate source bulk dev_n l = 0.15 w = 0.42
+.ends dev_n_back_to_back
+
+* A pair with a bin error in the second child.
+.subckt dev_n_bad_pair d g s b
+xfirst d g s b dev_n l = 0.15 w = 1
+xsecond d g s b dev_n l = 0.15 w = 20
+.ends dev_n_bad_pair
+
+* The bin error can also occur inside the first call itself.
+.subckt dev_n_bad_leaf_pair d g s b
+mfirst d g s b local l = 0.15 w = 1
+msecond d g s b local l = 0.15 w = 20
+.model local.0 nmos level = 54 lmin = 1e-7 lmax = 1e-6 wmin = 1e-7 wmax = 5e-6
+.ends dev_n_bad_leaf_pair
+
+.subckt dev_n_bad_nested_pair d g s b
+xpair d g s b dev_n_bad_leaf_pair
+.ends dev_n_bad_nested_pair
+
+* A supply resistor shared by every drain of a nested pair.
+.subckt dev_n_shared_drain d g s b
+rshared d internal 100
+xpair internal g s b dev_n_forwarded_pair
+.ends dev_n_shared_drain
+
+.subckt dev_n_forwarded_pair d g s b
+xpair d g s b dev_n_pair l = 0.15
+.ends dev_n_forwarded_pair
+
+* Two literal MOSFETs, with the ports out of terminal order.
+.subckt dev_n_leaf_pair b d g s
+mfirst s g d b local l = 0.15 w = 1
+msecond d g s b local l = 0.15 w = 1
+.model local nmos level = 54
+.ends dev_n_leaf_pair
+
+* Separate drain resistors ending at a common external port.
+.subckt dev_n_separate_drains d g s b
+rfirst d d1 100
+rsecond d d2 50
+mfirst d1 g s b local l = 0.15 w = 1
+msecond d2 g s b local l = 0.15 w = 1
+.model local nmos level = 54
+.ends dev_n_separate_drains
+
+* Wrapper elements are inherited from the enclosing scope, but each
+* child's elements belong only to its own branch.
+.subckt dev_n_marked d g s b
+cmarker d s 1f
+xcore d g s b dev_n l = 0.15
+.ends dev_n_marked
+
+.subckt dev_n_marked_pair d g s b
+couter d s 1f
+xfirst d g s b dev_n_marked
+xsecond d g s b dev_n l = 0.15
+xthird d g s b dev_n_marked
+.ends dev_n_marked_pair
+
+* A valid first MOSFET followed by a child with a broken reference.
+.subckt dev_n_missing_model_pair d g s b
+mfirst d g s b local l = 0.15 w = 1
+.model local nmos level = 54
+xsecond d g s b missing_model_child
+.ends dev_n_missing_model_pair
+
+.subckt missing_model_child d g s b
+mbad d g s b absent l = 0.15 w = 1
+.ends missing_model_child
+
+.subckt dev_n_missing_subckt_pair d g s b
+mfirst d g s b local l = 0.15 w = 1
+.model local nmos level = 54
+xsecond d g s b missing_subckt_child
+.ends dev_n_missing_subckt_pair
+
+.subckt missing_subckt_child d g s b
+xinner d g s b absent_subckt
+.ends missing_subckt_child

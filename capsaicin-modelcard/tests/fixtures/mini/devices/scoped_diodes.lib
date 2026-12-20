@@ -1,0 +1,26 @@
+* The two local definitions of branch have opposite diode polarities.
+.subckt pair d g s b
+xa d g s b parent_a
+xb d g s b parent_b
+.ends pair
+
+.subckt parent_a d g s b
+.subckt branch d g s b
+rd d di 1k
+dload 0 di shunt
+m1 di g s b probe w=1u l=1u
+.ends branch
+xbranch d g s b branch
+.ends parent_a
+
+.subckt parent_b d g s b
+.subckt branch d g s b
+rd d di 1k
+dload di 0 shunt
+m1 di g s b probe w=1u l=1u
+.ends branch
+xbranch d g s b branch
+.ends parent_b
+
+.model shunt d is=1e-14
+.model probe nmos level=1 vto=1

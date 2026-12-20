@@ -73,6 +73,7 @@ impl Element {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Statement {
     Param(Vec<Param>, Location),
+    Global(Vec<Box<str>>, Location),
     Model(Arc<ModelCard>),
     /// `.subckt name nodes... [defaults]`: the header, before its body.
     SubcktStart {
@@ -99,6 +100,7 @@ impl Statement {
     pub(crate) fn location(&self) -> &Location {
         match self {
             Statement::Param(_, l)
+            | Statement::Global(_, l)
             | Statement::Ends(_, l)
             | Statement::Include(_, l)
             | Statement::LibStart(_, l)
@@ -172,6 +174,10 @@ pub(crate) fn parse_statement(
             }
             Ok(Statement::Param(rest.pairs(&at), at(first.column)))
         }
+        ".global" => Ok(Statement::Global(
+            positionals.map(Into::into).collect(),
+            at(first.column),
+        )),
         ".include" => {
             let path = positionals
                 .next()
@@ -216,7 +222,16 @@ fn element(
 ) -> Result<Statement, Error> {
     let name: Box<str> = first.text.to_ascii_lowercase().into();
     let mut positionals: Vec<Box<str>> = rest.positionals().map(Into::into).collect();
-    let target = if positionals.len() > 1 {
+    let params = rest.pairs(&at);
+    // A resistor, a capacitor or an inductor may carry its value as its own
+    // letter's parameter (`r = ...`); then no word after its two nodes is
+    // a value or a model.
+    let kind = name.chars().next().unwrap_or('?');
+    let value_parameter = matches!(kind, 'r' | 'c' | 'l')
+        && params.iter().any(|p| p.name.parse::<char>() == Ok(kind));
+    let target = if value_parameter {
+        None
+    } else if positionals.len() > 1 {
         positionals.pop()
     } else {
         None
@@ -232,7 +247,7 @@ fn element(
         name,
         nodes,
         target,
-        params: rest.pairs(&at),
+        params,
         location: at(first.column),
     }))
 }

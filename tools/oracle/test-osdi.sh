@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+# Tests for the oracle's Verilog-A models, tools/oracle/osdi, and for the
+# PSP and BSIM-CMG decks run through the pinned ngspice with them loaded.
+#
+#   tools/oracle/test-osdi.sh [--record]
+#
+# Without an argument every check runs, and the exit status is non-zero when
+# one fails. The first run installs the compiler and the models (network,
+# under a minute); later runs use the local install.
+#
+#   --record   rewrite the two expected files under expected/ from what the
+#              oracle prints for the decks, then run the checks as usual
+#
+# CI runs this in .github/workflows/oracle.yml, on x86-64 only: the compiler
+# publishes no Linux arm64 binary. The expected files name no ngspice
+# release: under tools/ that number lives in the pin alone.
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+ORACLE=$HERE/ngspice
+OSDI=$HERE/osdi
+PIN=$HERE/osdi.lock
+DECKS=$HERE/decks
+EXPECTED=$HERE/expected
+ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+case ${1:-} in
+  --record) RECORD=1 ;;
+  "") RECORD=0 ;;
+  *) echo "usage: tools/oracle/test-osdi.sh [--record]" >&2; exit 2 ;;
+esac
+
+# How the oracle must meet the expected files: a current is checked within
+# RELTOL of the expected one, unless both are below FLOOR. The models are
+# compiled for a generic CPU, so every x86-64 host runs the same code, and
+# the tolerance leaves room for a host's math library and for nothing
+# larger. The floor is the one docs/models.md sets for terminal currents:
+# below it a current is the roundoff of the model's own arithmetic, as the
+# gate current of the FinFET at zero gate bias is.
+RELTOL=1e-9
+FLOOR=1e-12
+
+[ -x "$OSDI" ] || { echo "tools/oracle/osdi is missing or not executable" >&2; exit 1; }
+[ -x "$ORACLE" ] || { echo "tools/oracle/ngspice is missing or not executable" >&2; exit 1; }
+
+passed=0
+failed=0
+out=''
+err=''
+
+ok() { passed=$((passed + 1)); printf 'ok      %s\n' "$1"; }
+bad() {
+  failed=$((failed + 1)); printf 'FAILED  %s\n' "$1"
+  [ -z "${2:-}" ] || printf '%s\n' "$2" | sed 's/^/        /'
+}
+
+# pass NAME CMD... / fail NAME CMD...: pass when CMD exits 0 / non-zero. The
+# command's stdout and stderr are kept in $out and $err for the assertions
+# that follow.
+pass() {
+  local name=$1; shift
+  if out=$("$@" 2>"$WORK/stderr"); then ok "$name"; else bad "$name" "$out
+$(cat "$WORK/stderr")"; fi
+  err=$(cat "$WORK/stderr")
+}
+
+fail() {
+  local name=$1; shift
+  if out=$("$@" 2>"$WORK/stderr"); then bad "$name (it succeeded)" "$out
+$(cat "$WORK/stderr")"; else ok "$name"; fi
+  err=$(cat "$WORK/stderr")
+}
+
+# holds NAME CMD...: pass when CMD exits 0; a failure shows the last oracle output.
+holds() {
+  local name=$1; shift
+  if "$@"; then ok "$name"; else bad "$name" "$out
+$err"; fi
+}
+
+# has NAME TEXT: pass when the last oracle output (stdout or stderr) contains TEXT.
+has() {
+  case $out$err in
+    *"$2"*) ok "$1" ;;
+    *) bad "$1: '$2' not found" "$out
+$err" ;;
+  esac
+}
+
+# field KEY: the value of "KEY value" on the last captured output.
+field() { printf '%s\n' "$out" | awk -v k="$1" '$1 == k { $1 = ""; sub(/^ +/, ""); print; exit }'; }
+
+# run_deck DIR DECK-NAME: run a deck through the oracle from DIR.
+run_deck() { (cd "$1" && "$ORACLE" -b "$2"); }
+
+# --- --version: the compiler, the pins and the model versions ----------------------
+
+pass 'osdi --version exits 0' "$OSDI" --version
+version_out=$out
+compiler_line=$(printf '%s\n' "$version_out" | sed -n '1p')
+compiler_version=$(printf '%s\n' "$compiler_line" | awk '{print $2}')
+holds "the first line is 'openvaf-r <release>' ($compiler_line)" \
+  test "$(printf '%s\n' "$compiler_line" | awk '{print $1}')" = openvaf-r
+
+# Independently of the script: the pdks lock at the pinned commit, the same
+# read tools/oracle/test.sh makes, and the PSP source at its pinned revision.
+pin_repo=$(sed -n 's/^PDKS_REPO=//p' "$HERE/ngspice.lock")
+pin_ref=$(sed -n 's/^PDKS_REF=//p' "$HERE/ngspice.lock")
+pin_lock=$(sed -n 's/^PDKS_LOCK=//p' "$HERE/ngspice.lock")
+psp_repo=$(sed -n 's/^PSP_REPO=//p' "$PIN")
+psp_ref=$(sed -n 's/^PSP_REF=//p' "$PIN")
+psp_dir=$(sed -n 's/^PSP_DIR=//p' "$PIN")
+psp_pin=$(sed -n 's/^PSP_VERSION=//p' "$PIN")
+case $(uname -s)/$(uname -m) in
+  Darwin/arm64) plat=macos_aarch64 ;;
+  Darwin/x86_64) plat=macos_x86_64 ;;
+  *) plat=linux_x86_64 ;;
+esac
+curl -fsSL --retry 3 -o "$WORK/upstream.lock" \
+  "https://raw.githubusercontent.com/$pin_repo/$pin_ref/$pin_lock"
+curl -fsSL --retry 3 -o "$WORK/psp103.va" \
+  "https://raw.githubusercontent.com/$psp_repo/$psp_ref/$psp_dir/psp103.va"
+upstream_compiler=$(sed -n 's/^OPENVAF_VERSION=//p' "$WORK/upstream.lock")
+upstream_sha=$(sed -n "s/^OPENVAF_SHA256_$plat=//p" "$WORK/upstream.lock")
+upstream_bsimcmg=$(sed -n 's/^BSIMCMG_VERSION=//p' "$WORK/upstream.lock")
+upstream_psp=$(awk '$1 == "//" && $2 == "Version:" { print $3; exit }' "$WORK/psp103.va")
+
+pass 'ngspice --version exits 0' "$ORACLE" --version
+oracle_pin_line=$(printf '%s\n' "$out" | sed -n 's/^pin //p')
+
+out=$version_out
+holds "--version reports the compiler release of the pdks pin ($upstream_compiler)" \
+  test "$compiler_version" = "$upstream_compiler"
+holds '--version reports the compiler checksum of the pdks pin' \
+  test "$(field compiler | awk '{print $2}')" = "sha256=$upstream_sha"
+holds '--version names the pin the ngspice oracle was built from' \
+  test "$(field pin)" = "$oracle_pin_line"
+holds "--version reports PSP as the header of its source states it ($upstream_psp)" \
+  test "$(field psp)" = "$upstream_psp"
+holds 'osdi.lock pins that PSP' test "$psp_pin" = "$upstream_psp"
+holds "--version reports the BSIM-CMG release of the pdks pin ($upstream_bsimcmg)" \
+  test "$(field bsimcmg)" = "$upstream_bsimcmg"
+
+pass 'a second --version exits 0' "$OSDI" --version
+holds '--version is stable across runs' test "$out" = "$version_out"
+
+# --- --path: the verified model files ----------------------------------------------
+
+# model_path NAME: the file --version named for the model.
+model_path() { printf '%s\n' "$version_out" | awk -v m="$1" '$1 == "model" && $2 == m { print $3; exit }'; }
+
+pass 'osdi --path psp103 exits 0' "$OSDI" --path psp103
+psp_osdi=$out
+holds '--path psp103 is the file --version named' test "$psp_osdi" = "$(model_path psp103)"
+holds '--path psp103 names a file' test -s "$psp_osdi"
+pass 'osdi --path bsimcmg exits 0' "$OSDI" --path bsimcmg
+bsimcmg_osdi=$out
+holds '--path bsimcmg is the file --version named' test "$bsimcmg_osdi" = "$(model_path bsimcmg)"
+holds '--path bsimcmg names a file' test -s "$bsimcmg_osdi"
+fail 'osdi --path with an unknown model is refused' "$OSDI" --path hicum
+has 'the refusal names the model' "unknown model 'hicum'"
+
+# --- the decks: what the oracle prints, against the expected files -----------------
+
+# results NAME PLACEHOLDER OSDI OUT-DIR: render the deck NAME into OUT-DIR
+# with the OSDI path in place of @PLACEHOLDER@, and run it there through the
+# oracle.
+results() {
+  sed "s|@$2@|$3|" "$DECKS/$1.sp.in" >"$4/$1.sp"
+  (cd "$4" && "$ORACLE" -b "$1.sp")
+}
+
+# printed: the tables of a deck's output (on stdin), one "vector index value"
+# line per sweep point. A table opens with the header "Index v-sweep
+# <vector>"; each of its rows holds the index, the sweep value and the vector.
+printed() {
+  awk '
+    function flush() { if (name != "") for (k = 0; k < n; k++) printf "%s\t%d\t%s\n", name, k, val[k]; name = ""; n = 0 }
+    /^Index[ \t]+v-sweep[ \t]+/ {
+      flush()
+      line = $0
+      sub(/^Index[ \t]+v-sweep[ \t]+/, "", line)
+      gsub(/[ \t]+$/, "", line)
+      name = line
+      next
+    }
+    /^[0-9]+\t/ { if (name != "") { split($0, f, "\t"); val[n++] = f[3] }; next }
+    END { flush() }
+  '
+}
+
+# compare EXPECTED GOT: non-zero when a current differs from the expected
+# file beyond its tolerance, or when the two do not hold the same vectors and
+# points. A current passes when it is within the file's relative tolerance
+# of the expected one, or when both are below the file's floor. It prints
+# how many currents were checked and how many were below the floor, and
+# names what differs on stderr.
+compare() {
+  awk '
+    FNR == 1 { file++ }
+    file == 1 {
+      if ($1 == "reltol") { reltol = $2; next }
+      if ($1 == "floor") { floor = $2; next }
+      if ($0 ~ /^#/ || NF == 0) next
+      if (($1 SUBSEP $2) in want) { printf "%s[%s] is expected twice\n", $1, $2 > "/dev/stderr"; status = 1 }
+      want[$1 SUBSEP $2] = $3
+      order[++points] = $1 SUBSEP $2
+      next
+    }
+    $0 ~ /^#/ { next }
+    {
+      key = $1 SUBSEP $2
+      if (!(key in want)) { printf "the oracle printed %s[%s], which is not expected\n", $1, $2 > "/dev/stderr"; status = 1; next }
+      seen[key]++
+      got[key] = $3
+    }
+    END {
+      for (i = 1; i <= points; i++) {
+        key = order[i]
+        split(key, part, SUBSEP)
+        if (!seen[key]) { printf "the oracle printed nothing for %s[%s]\n", part[1], part[2] > "/dev/stderr"; status = 1; continue }
+        w = want[key]
+        g = got[key]
+        wm = (w < 0 ? -w : w)
+        gm = (g < 0 ? -g : g)
+        checked++
+        if (wm < floor && gm < floor) { below++; continue }
+        d = g - w
+        if (d < 0) d = -d
+        if (w == 0) {
+          if (g != 0) { printf "%s[%s]: got %s, want 0\n", part[1], part[2], g > "/dev/stderr"; status = 1 }
+        } else if (d > reltol * wm) {
+          printf "%s[%s]: got %s, want %s: error %.3g, tolerance %g\n", part[1], part[2], g, w, d / wm, reltol > "/dev/stderr"
+          status = 1
+        }
+      }
+      printf "%d currents checked, %d below the floor\n", checked, below
+      exit status
+    }
+  ' "$1" "$2"
+}
+
+# meets NAME EXPECTED GOT: the oracle's currents meet the expected file.
+meets() {
+  local name=$1
+  if out=$(compare "$2" "$3" 2>&1); then ok "$name ($out)"; else bad "$name" "$out"; fi
+}
+
+mkdir -p "$WORK/run"
+pass 'the PSP deck runs through the oracle' results psp103 PSP103_OSDI "$psp_osdi" "$WORK/run"
+printf '%s\n' "$out" | printed >"$WORK/psp103.got"
+holds 'the PSP deck printed three vectors of five points' test "$(wc -l <"$WORK/psp103.got" | tr -d '[:space:]')" = 15
+pass 'the BSIM-CMG deck runs through the oracle' results bsimcmg BSIMCMG_OSDI "$bsimcmg_osdi" "$WORK/run"
+printf '%s\n' "$out" | printed >"$WORK/bsimcmg.got"
+holds 'the BSIM-CMG deck printed three vectors of five points' test "$(wc -l <"$WORK/bsimcmg.got" | tr -d '[:space:]')" = 15
+
+# record NAME MODEL: the expected file of the deck NAME, from what the oracle
+# just printed into the work directory.
+record() {
+  {
+    echo "# The $1 oracle deck (tools/oracle/decks/$1.sp.in) through the pinned"
+    echo "# ngspice, with the $2 model that tools/oracle/osdi compiled: what each"
+    echo "# print gave, one line per sweep point: the vector, its index and the"
+    echo "# current in amperes. The biases are the deck's."
+    echo "# Oracle: tools/oracle/ngspice, built from the pin tools/oracle/ngspice.lock"
+    echo "# names. Compiler: $compiler_line"
+    echo "# Recorded $(date -u +%F) with: tools/oracle/test-osdi.sh --record"
+    echo "# The next two lines are the relative tolerance the currents are checked"
+    echo "# within, and the current in amperes below which both sides pass unchecked."
+    echo "reltol $RELTOL"
+    echo "floor $FLOOR"
+    cat "$WORK/$1.got"
+  } >"$EXPECTED/$1.txt"
+}
+
+if [ "$RECORD" = 1 ]; then
+  record psp103 "PSP $upstream_psp"
+  record bsimcmg "BSIM-CMG $upstream_bsimcmg"
+fi
+
+meets 'the PSP deck meets its expected file' "$EXPECTED/psp103.txt" "$WORK/psp103.got"
+meets 'the BSIM-CMG deck meets its expected file' "$EXPECTED/bsimcmg.txt" "$WORK/bsimcmg.got"
+
+# Without its pre_osdi line a deck has no model: the pinned ngspice alone
+# evaluates neither PSP nor BSIM-CMG, so the models are what was measured.
+sed '/^pre_osdi /d' "$WORK/run/psp103.sp" >"$WORK/run/nopre-psp103.sp"
+fail 'the PSP deck without its pre_osdi line is refused' run_deck "$WORK/run" nopre-psp103.sp
+has 'the refusal names the missing model' 'Unable to find definition of model'
+sed '/^pre_osdi /d' "$WORK/run/bsimcmg.sp" >"$WORK/run/nopre-bsimcmg.sp"
+fail 'the BSIM-CMG deck without its pre_osdi line is refused' run_deck "$WORK/run" nopre-bsimcmg.sp
+has 'the refusal names the missing model' 'Unable to find definition of model'
+
+# --- the tolerance is enforced ------------------------------------------------------
+
+# perturb SRC DST FACTOR: the expected file SRC with its first current above
+# the floor multiplied by FACTOR.
+perturb() {
+  awk -v k="$3" -v floor="$FLOOR" '
+    !done && $0 !~ /^#/ && $1 !~ /^(reltol|floor)$/ && ($3 >= floor || -$3 >= floor) {
+      printf "%s\t%s\t%.15e\n", $1, $2, $3 * k; done = 1; next
+    }
+    { print }
+  ' "$1" >"$2"
+}
+
+within=$(awk -v r="$RELTOL" 'BEGIN { printf "%.15g", 1 + r / 2 }')
+beyond=$(awk -v r="$RELTOL" 'BEGIN { printf "%.15g", 1 + 10 * r }')
+for deck in psp103 bsimcmg; do
+  perturb "$EXPECTED/$deck.txt" "$WORK/$deck-within.txt" "$within"
+  pass "a current of the $deck deck off by half a tolerance still meets the file" \
+    compare "$WORK/$deck-within.txt" "$WORK/$deck.got"
+  perturb "$EXPECTED/$deck.txt" "$WORK/$deck-beyond.txt" "$beyond"
+  fail "a current of the $deck deck off by ten tolerances fails the comparison" \
+    compare "$WORK/$deck-beyond.txt" "$WORK/$deck.got"
+  has 'the failure names the error and the tolerance' 'tolerance'
+done
+
+# A current below the floor is not judged: one expected where the oracle
+# printed another, both below it, meets the file.
+awk -v floor="$FLOOR" 'BEGIN { printf "i(vg)\t0\t%.15e\n", floor / 2 }' >"$WORK/below.got"
+{
+  echo "reltol $RELTOL"
+  echo "floor $FLOOR"
+  printf 'i(vg)\t0\t0\n'
+} >"$WORK/below-expected.txt"
+pass 'a current below the floor on both sides meets the file' compare "$WORK/below-expected.txt" "$WORK/below.got"
+has 'the report counts the current as below the floor' '1 below the floor'
+
+# --- the pins are enforced ----------------------------------------------------------
+
+# The script with locks of its own beside it, so that a pin can be changed.
+mkdir -p "$WORK/script"
+cp "$OSDI" "$HERE/ngspice.lock" "$PIN" "$WORK/script/"
+
+# osdi HOME CMD...: the models script with a chosen home.
+osdi() { CAPSAICIN_ORACLE_HOME="$1" "$WORK/script/osdi" "${@:2}"; }
+
+# A branch name is not a pin: it would move. It is refused before anything
+# is installed.
+sed 's/^PSP_REF=.*/PSP_REF=main/' "$PIN" >"$WORK/script/osdi.lock"
+fail 'a branch name as PSP_REF is refused' osdi "$WORK/mutable-home" --version
+has 'the refusal names PSP_REF' 'PSP_REF'
+holds 'the refused pin installed nothing' test ! -e "$WORK/mutable-home"
+
+# A PSP source of another version than the pin is refused, once the source
+# is fetched and before the compiler is installed.
+sed 's/^PSP_VERSION=.*/PSP_VERSION=0.0.1/' "$PIN" >"$WORK/script/osdi.lock"
+mkdir -p "$WORK/other-version"
+cp -R "$ORACLE_HOME/locks" "$WORK/other-version/"
+fail 'a PSP source of another version than the pin is refused' osdi "$WORK/other-version" --version
+has 'the refusal names both versions' "is PSP $upstream_psp"
+has 'the refusal names the pin' 'pins 0.0.1'
+holds 'no model was built from the refused source' test ! -e "$WORK/other-version/osdi/psp103.osdi"
+holds 'the compiler was not installed for the refused source' test ! -e "$WORK/other-version/openvaf-r-$upstream_compiler"
+
+# A compiler whose checksum differs from the pin is refused, and nothing of
+# it is installed.
+cp "$PIN" "$WORK/script/osdi.lock"
+mkdir -p "$WORK/badsum/locks" "$WORK/badsum-src"
+cp "$ORACLE_HOME/locks/pdks-$pin_ref."* "$WORK/badsum/locks/"
+printf 'this is not a compiler\n' >"$WORK/badsum-src/openvaf-r-$upstream_compiler-${plat/_/-}.tar.gz"
+sed -e "s|^OPENVAF_URL_BASE=.*|OPENVAF_URL_BASE=file://$WORK/badsum-src|" \
+  -e "s/^OPENVAF_SHA256_$plat=.*/OPENVAF_SHA256_$plat=0000000000000000000000000000000000000000000000000000000000000000/" \
+  "$ORACLE_HOME/locks/pdks-$pin_ref.lock" >"$WORK/badsum/locks/pdks-$pin_ref.lock"
+fail 'a compiler whose checksum differs from the pin is refused' osdi "$WORK/badsum" --version
+has 'the refusal names the checksum' 'the pin is 0000'
+holds 'no compiler was installed for the refused checksum' test ! -e "$WORK/badsum/openvaf-r-$upstream_compiler"
+
+# A model file changed after the build is refused, not handed out.
+mkdir -p "$WORK/tampered"
+cp -R "$ORACLE_HOME/locks" "$ORACLE_HOME/osdi" "$WORK/tampered/"
+printf 'x' >>"$WORK/tampered/osdi/psp103.osdi"
+fail 'a model file changed after the build is refused' osdi "$WORK/tampered" --version
+has 'the refusal names the models directory' "$WORK/tampered/osdi"
+
+# A models directory the script did not build is refused, not replaced.
+mkdir -p "$WORK/foreign/locks" "$WORK/foreign/osdi"
+cp -R "$ORACLE_HOME/locks/." "$WORK/foreign/locks/"
+fail 'a models directory not built by the script is refused' osdi "$WORK/foreign" --version
+has 'the refusal names the directory' "$WORK/foreign/osdi"
+
+# --- no compiled model is committed ---------------------------------------------------
+
+holds 'no compiled model is tracked in the repository' test -z "$(git -C "$HERE" ls-files -- '*.osdi')"
+
+# --- summary --------------------------------------------------------------------------
+
+printf '%d passed, %d failed\n' "$passed" "$failed"
+[ "$failed" -eq 0 ]

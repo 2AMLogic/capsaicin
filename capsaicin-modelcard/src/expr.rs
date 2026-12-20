@@ -8,10 +8,26 @@
 //!
 //! Where ngspice's `.param` evaluator has the same function, this one
 //! follows it: `log` is the natural logarithm, `pwr` takes the magnitude
-//! of its base and `**` associates to the left. `atan2`, `hypot`, `inv`,
+//! of its base, as `^` and `**` do, `**` associates to the left, and a `-`
+//! after an operator negates the next number rather than the operand after
+//! it (`2^-(3)+1` is 7; `capsaicin-netlist/src/expr.rs` and
+//! `docs/netlist-subset.md` have the measured rule). `atan2`, `hypot`, `inv`,
 //! `stp`, `uramp`, `pwrs` and a three-argument `limit` are deliberate
 //! extensions: ngspice's `.param` evaluator does not define them (or, for
 //! `limit`, defines only the two-argument form), so there is no oracle value.
+//!
+//! `v(a, b)` is the voltage of node `a` relative to node `b`, and `v(a)`
+//! that of node `a` to ground: the expression of a behavioural resistor
+//! reads them, as those of gf180mcu's 10 V devices do. A scope that knows
+//! node voltages answers through [`Scope::voltage`]; for any other scope
+//! the expression does not evaluate, and [`Expr::node_voltages`] lets a
+//! caller tell beforehand which nodes it asks for. Each reference is
+//! answered from its position in that list, not by the names it was
+//! written with: a scope that carried the nodes on to other names, as the
+//! model-card reader does through a subcircuit call, may have swapped two
+//! of them. The position is fixed when the expression is parsed, since an
+//! evaluation skips the branch of a `?:` it does not take and the operand
+//! `&&` and `||` short-circuit past.
 //!
 //! Statistical functions (`agauss`, `aunif`, `gauss`, `unif`,
 //! `limit(nom, avar)`) evaluate to their nominal value: the mean of a
@@ -40,6 +56,14 @@ use crate::error::Error;
 /// A binding of parameter names to values for one evaluation.
 pub trait Scope {
     fn lookup(&self, name: &str) -> Option<f64>;
+
+    /// The voltage that the `v(a, b)` at `position` reads, where `position`
+    /// is its index in [`Expr::node_voltages`] and `a` and `b` are the
+    /// names it was written with; `None` where the caller knows no node
+    /// voltages.
+    fn voltage(&self, _position: usize, _a: &str, _b: &str) -> Option<f64> {
+        None
+    }
 
     /// The value `name` takes when every draw it depends on is shifted, or
     /// `None` when it does not depend on a draw. A parameter whose
@@ -85,19 +109,43 @@ enum BinOp {
     Or,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Node {
     Num(f64),
     Var(Box<str>),
     Call(Box<str>, Vec<Node>),
+    /// A `v(a)` or `v(a, b)` over node names: its position among the
+    /// voltage references of the expression, and the nodes, `b` ground for
+    /// `v(a)`. Any other `v(...)` stays a [`Node::Call`] and fails when it
+    /// is evaluated.
+    Voltage {
+        position: usize,
+        a: Box<str>,
+        b: Box<str>,
+    },
     Neg(Box<Node>),
     Not(Box<Node>),
     Binary(BinOp, Box<Node>, Box<Node>),
     Ternary(Box<Node>, Box<Node>, Box<Node>),
 }
 
+impl Node {
+    fn reads_variable(&self, matches: fn(&str) -> bool) -> bool {
+        match self {
+            Self::Num(_) | Self::Voltage { .. } => false,
+            Self::Var(name) => matches(name),
+            Self::Call(_, args) => args.iter().any(|arg| arg.reads_variable(matches)),
+            Self::Neg(inner) | Self::Not(inner) => inner.reads_variable(matches),
+            Self::Binary(_, a, b) => a.reads_variable(matches) || b.reads_variable(matches),
+            Self::Ternary(c, t, f) => {
+                c.reads_variable(matches) || t.reads_variable(matches) || f.reads_variable(matches)
+            }
+        }
+    }
+}
+
 /// A parsed numeric expression.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
     root: Node,
 }
@@ -107,7 +155,11 @@ pub struct Expr {
 /// rule does not cover, is not a plain number.
 pub(crate) fn parse_number(text: &str) -> Option<f64> {
     let text = text.trim();
-    let mut parser = Parser { src: text, pos: 0 };
+    let mut parser = Parser {
+        src: text,
+        pos: 0,
+        negation: false,
+    };
     let negative = parser.eat("-");
     if !negative {
         parser.eat("+");
@@ -123,9 +175,13 @@ pub(crate) fn parse_number(text: &str) -> Option<f64> {
 impl Expr {
     /// Parses `text`, which may be wrapped in `{...}`.
     pub fn parse(text: &str) -> Result<Self, Error> {
-        let mut parser = Parser { src: text, pos: 0 };
+        let mut parser = Parser {
+            src: text,
+            pos: 0,
+            negation: false,
+        };
         parser.skip_ws();
-        let root = parser.ternary()?;
+        let root = parser.ternary(false)?;
         parser.skip_ws();
         if parser.pos != parser.src.len() {
             return Err(Error::new(format!(
@@ -133,7 +189,86 @@ impl Expr {
                 &parser.src[parser.pos..]
             )));
         }
+        parser.settle_negation()?;
+        let mut root = root;
+        number_voltages(&mut root, &mut 0);
         Ok(Self { root })
+    }
+
+    /// The parameters the expression reads: every name but the built-ins
+    /// `pi`, `e`, `temper`, `time` and `hertz`, and not the nodes a
+    /// `v(a, b)` names. Each once, in the order met.
+    pub fn parameters(&self) -> Vec<&str> {
+        let mut names = Vec::new();
+        self.collect_parameters(&self.root, &mut names);
+        names
+    }
+
+    /// The nodes of every `v(a, b)` in the expression, in the order met:
+    /// `(a, b)`, and `(a, "0")` for `v(a)`. The `i`-th is what the `v` at
+    /// position `i` reads, whichever branch of the expression it is in.
+    pub fn node_voltages(&self) -> Vec<(&str, &str)> {
+        let mut nodes = Vec::new();
+        self.collect_node_voltages(&self.root, &mut nodes);
+        nodes
+    }
+
+    /// Whether the expression reads the circuit temperature, `temper`.
+    pub fn reads_temper(&self) -> bool {
+        self.root.reads_variable(|name| name == "temper")
+    }
+
+    pub(crate) fn reads_time_or_hertz(&self) -> bool {
+        self.root
+            .reads_variable(|name| matches!(name, "time" | "hertz"))
+    }
+
+    fn collect_parameters<'a>(&self, node: &'a Node, names: &mut Vec<&'a str>) {
+        match node {
+            Node::Num(_) | Node::Voltage { .. } => {}
+            Node::Var(name) => {
+                if !matches!(&**name, "pi" | "e" | "temper" | "time" | "hertz")
+                    && !names.contains(&&**name)
+                {
+                    names.push(name);
+                }
+            }
+            // The arguments of `v` are nodes, not parameters.
+            Node::Call(name, _) if &**name == "v" => {}
+            Node::Call(_, args) => args
+                .iter()
+                .for_each(|arg| self.collect_parameters(arg, names)),
+            Node::Neg(inner) | Node::Not(inner) => self.collect_parameters(inner, names),
+            Node::Binary(_, a, b) => {
+                self.collect_parameters(a, names);
+                self.collect_parameters(b, names);
+            }
+            Node::Ternary(c, t, f) => {
+                self.collect_parameters(c, names);
+                self.collect_parameters(t, names);
+                self.collect_parameters(f, names);
+            }
+        }
+    }
+
+    fn collect_node_voltages<'a>(&self, node: &'a Node, nodes: &mut Vec<(&'a str, &'a str)>) {
+        match node {
+            Node::Num(_) | Node::Var(_) => {}
+            Node::Voltage { a, b, .. } => nodes.push((a, b)),
+            Node::Call(_, args) => args
+                .iter()
+                .for_each(|arg| self.collect_node_voltages(arg, nodes)),
+            Node::Neg(inner) | Node::Not(inner) => self.collect_node_voltages(inner, nodes),
+            Node::Binary(_, a, b) => {
+                self.collect_node_voltages(a, nodes);
+                self.collect_node_voltages(b, nodes);
+            }
+            Node::Ternary(c, t, f) => {
+                self.collect_node_voltages(c, nodes);
+                self.collect_node_voltages(t, nodes);
+                self.collect_node_voltages(f, nodes);
+            }
+        }
     }
 
     /// Evaluates the expression at 27 °C.
@@ -218,8 +353,20 @@ impl Eval<'_> {
                     self.node(f)
                 }
             }
+            Node::Voltage { position, a, b } => self.voltage(*position, a, b),
+            Node::Call(name, args) if &**name == "v" => Err(not_a_voltage(args)),
             Node::Call(name, args) => self.call(name, args),
         }
+    }
+
+    /// `v(a, b)`: the voltage of node `a` relative to node `b`, or of node
+    /// `a` to ground for `v(a)`.
+    fn voltage(&self, position: usize, a: &str, b: &str) -> Result<f64, Error> {
+        self.scope.voltage(position, a, b).ok_or_else(|| {
+            Error::new(format!(
+                "`v({a}, {b})` reads a node voltage, which is not known here"
+            ))
+        })
     }
 
     fn binary(&mut self, op: BinOp, a: &Node, b: &Node) -> Result<f64, Error> {
@@ -235,7 +382,7 @@ impl Eval<'_> {
             BinOp::Mul => x * y,
             BinOp::Div => x / y,
             BinOp::Rem => x % y,
-            BinOp::Pow => x.powf(y),
+            BinOp::Pow => x.abs().powf(y),
             BinOp::Eq => bool(x == y),
             BinOp::Ne => bool(x != y),
             BinOp::Lt => bool(x < y),
@@ -409,9 +556,56 @@ const STATISTICAL: &[(&str, &[usize], Nominal)] = &[
     ("unif", &[1, 2], |n, nom, _| if n == 1 { 1.0 } else { nom }),
 ];
 
+/// Numbers the voltage references of `node` from `next`, in the order
+/// met: the order of [`Expr::node_voltages`]. Each `v(a)` and `v(a, b)`
+/// over node names becomes a [`Node::Voltage`] at its position; the
+/// number is set here, where every branch is met, so that an evaluation
+/// which skips one still reads the right pair.
+fn number_voltages(node: &mut Node, next: &mut usize) {
+    match node {
+        Node::Num(_) | Node::Var(_) | Node::Voltage { .. } => {}
+        Node::Call(name, args) if &**name == "v" => {
+            let reference = match args.as_slice() {
+                [Node::Var(a)] => Some((a.clone(), Box::<str>::from("0"))),
+                [Node::Var(a), Node::Var(b)] => Some((a.clone(), b.clone())),
+                _ => None,
+            };
+            if let Some((a, b)) = reference {
+                *node = Node::Voltage {
+                    position: *next,
+                    a,
+                    b,
+                };
+                *next += 1;
+            }
+        }
+        Node::Call(_, args) => args.iter_mut().for_each(|arg| number_voltages(arg, next)),
+        Node::Neg(inner) | Node::Not(inner) => number_voltages(inner, next),
+        Node::Binary(_, a, b) => {
+            number_voltages(a, next);
+            number_voltages(b, next);
+        }
+        Node::Ternary(c, t, f) => {
+            number_voltages(c, next);
+            number_voltages(t, next);
+            number_voltages(f, next);
+        }
+    }
+}
+
+/// Why a `v(...)` that is no voltage reference does not evaluate.
+fn not_a_voltage(args: &[Node]) -> Error {
+    if args.is_empty() || args.len() > 2 {
+        return Error::new(format!("`v` takes 1 or 2 argument(s), not {}", args.len()));
+    }
+    Error::new("`v` takes node names, not expressions")
+}
+
 struct Parser<'a> {
     src: &'a str,
     pos: usize,
+    /// Whether a `-` after an operator has not yet met the number it negates.
+    negation: bool,
 }
 
 impl Parser<'_> {
@@ -462,14 +656,16 @@ impl Parser<'_> {
         }
     }
 
-    fn ternary(&mut self) -> Result<Node, Error> {
-        let cond = self.or()?;
+    /// Parses an expression, or the operand of an operator when
+    /// `restricted` (see `unary`).
+    fn ternary(&mut self, restricted: bool) -> Result<Node, Error> {
+        let cond = self.or(restricted)?;
         self.skip_ws();
         if self.eat("?") {
             self.skip_ws();
-            let then = self.ternary()?;
+            let then = self.ternary(true)?;
             self.expect(":")?;
-            let otherwise = self.ternary()?;
+            let otherwise = self.ternary(true)?;
             Ok(Node::Ternary(
                 Box::new(cond),
                 Box::new(then),
@@ -480,16 +676,16 @@ impl Parser<'_> {
         }
     }
 
-    fn or(&mut self) -> Result<Node, Error> {
-        self.binary_level(Self::and, "||", BinOp::Or)
+    fn or(&mut self, restricted: bool) -> Result<Node, Error> {
+        self.binary_level(Self::and, "||", BinOp::Or, restricted)
     }
 
-    fn and(&mut self) -> Result<Node, Error> {
-        self.binary_level(Self::comparison, "&&", BinOp::And)
+    fn and(&mut self, restricted: bool) -> Result<Node, Error> {
+        self.binary_level(Self::comparison, "&&", BinOp::And, restricted)
     }
 
-    fn comparison(&mut self) -> Result<Node, Error> {
-        let mut left = self.sum()?;
+    fn comparison(&mut self, restricted: bool) -> Result<Node, Error> {
+        let mut left = self.sum(restricted)?;
         loop {
             self.skip_ws();
             let op = if self.eat("==") {
@@ -508,13 +704,13 @@ impl Parser<'_> {
                 return Ok(left);
             };
             self.skip_ws();
-            let right = self.sum()?;
+            let right = self.sum(true)?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
     }
 
-    fn sum(&mut self) -> Result<Node, Error> {
-        let mut left = self.product()?;
+    fn sum(&mut self, restricted: bool) -> Result<Node, Error> {
+        let mut left = self.product(restricted)?;
         loop {
             self.skip_ws();
             let op = match self.peek() {
@@ -524,13 +720,13 @@ impl Parser<'_> {
             };
             self.pos += 1;
             self.skip_ws();
-            let right = self.product()?;
+            let right = self.product(true)?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
     }
 
-    fn product(&mut self) -> Result<Node, Error> {
-        let mut left = self.unary()?;
+    fn product(&mut self, restricted: bool) -> Result<Node, Error> {
+        let mut left = self.unary(restricted)?;
         loop {
             self.skip_ws();
             let op = if self.at("*") && !self.at("**") {
@@ -544,7 +740,7 @@ impl Parser<'_> {
             };
             self.pos += 1;
             self.skip_ws();
-            let right = self.unary()?;
+            let right = self.unary(true)?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
     }
@@ -552,16 +748,17 @@ impl Parser<'_> {
     /// Parses `operand { op operand }` for a left-associative operator.
     fn binary_level(
         &mut self,
-        operand: fn(&mut Self) -> Result<Node, Error>,
+        operand: fn(&mut Self, bool) -> Result<Node, Error>,
         op_text: &str,
         op: BinOp,
+        restricted: bool,
     ) -> Result<Node, Error> {
-        let mut left = operand(self)?;
+        let mut left = operand(self, restricted)?;
         loop {
             self.skip_ws();
             if self.eat(op_text) {
                 self.skip_ws();
-                let right = operand(self)?;
+                let right = operand(self, true)?;
                 left = Node::Binary(op, Box::new(left), Box::new(right));
             } else {
                 return Ok(left);
@@ -569,19 +766,27 @@ impl Parser<'_> {
         }
     }
 
-    fn unary(&mut self) -> Result<Node, Error> {
+    /// A unary operator or a power. At the start of an expression `-`
+    /// negates its operand; after an operator (`restricted`) it negates the
+    /// next number instead, which `primary` applies: ngspice-47 reads
+    /// `2^-(3)+1` as `2^3 + (-1)`.
+    fn unary(&mut self, restricted: bool) -> Result<Node, Error> {
         self.skip_ws();
         if self.eat("-") {
             self.skip_ws();
-            return Ok(Node::Neg(Box::new(self.unary()?)));
+            if restricted {
+                self.negation = true;
+                return self.unary(true);
+            }
+            return Ok(Node::Neg(Box::new(self.unary(true)?)));
         }
         if self.eat("+") {
             self.skip_ws();
-            return self.unary();
+            return self.unary(true);
         }
         if self.eat("!") {
             self.skip_ws();
-            return Ok(Node::Not(Box::new(self.unary()?)));
+            return Ok(Node::Not(Box::new(self.unary(true)?)));
         }
         self.power()
     }
@@ -600,16 +805,45 @@ impl Parser<'_> {
         }
     }
 
-    /// A primary with optional leading signs, the operand of `**`.
+    /// The operand of `**`: any number of signs, then a primary. A `-`
+    /// negates the next number, which `primary` applies: `2**-3` and
+    /// `2**--3` are both 0.125.
     fn signed_primary(&mut self) -> Result<Node, Error> {
-        self.skip_ws();
-        if self.eat("-") {
-            return Ok(Node::Neg(Box::new(self.signed_primary()?)));
-        }
-        if self.eat("+") {
-            return self.signed_primary();
+        loop {
+            self.skip_ws();
+            if self.eat("-") {
+                self.negation = true;
+            } else if !self.eat("+") {
+                break;
+            }
         }
         self.primary()
+    }
+
+    /// The expression in a bracketed group, after its opening bracket.
+    /// The group hides its contents from a waiting negation, which must
+    /// have found its number by the closing bracket.
+    fn bracketed(&mut self, close: &str) -> Result<Node, Error> {
+        let waiting = self.negation;
+        self.negation = false;
+        let inner = self.ternary(false)?;
+        self.expect(close)?;
+        self.settle_negation()?;
+        self.negation = waiting;
+        Ok(inner)
+    }
+
+    /// Fails when a `-` after an operator reaches the end of an
+    /// expression, an argument or a bracketed group without a number to
+    /// negate. ngspice stops on the same input.
+    fn settle_negation(&self) -> Result<(), Error> {
+        if self.negation {
+            return Err(Error::new(format!(
+                "expected a number for '-' to negate in expression `{}`",
+                self.src
+            )));
+        }
+        Ok(())
     }
 
     fn primary(&mut self) -> Result<Node, Error> {
@@ -618,20 +852,21 @@ impl Parser<'_> {
             return Err(Error::new(format!("expression `{}` ends early", self.src)));
         };
         if c.is_ascii_digit() || (c == '.' && self.digit_at(1)) {
-            return Ok(Node::Num(self.number()?));
+            let value = self.number()?;
+            return Ok(if std::mem::take(&mut self.negation) {
+                Node::Neg(Box::new(Node::Num(value)))
+            } else {
+                Node::Num(value)
+            });
         }
         if c.is_alphabetic() || c == '_' {
             return self.identifier();
         }
         if self.eat("(") {
-            let inner = self.ternary()?;
-            self.expect(")")?;
-            return Ok(inner);
+            return self.bracketed(")");
         }
         if self.eat("{") {
-            let inner = self.ternary()?;
-            self.expect("}")?;
-            return Ok(inner);
+            return self.bracketed("}");
         }
         Err(Error::new(format!(
             "unexpected `{c}` in expression `{}`",
@@ -708,19 +943,24 @@ impl Parser<'_> {
         let name = self.src[start..self.pos].to_ascii_lowercase();
         self.skip_ws();
         if self.eat("(") {
+            let waiting = self.negation;
+            self.negation = false;
             let mut args = Vec::new();
             self.skip_ws();
             if !self.at(")") {
                 loop {
-                    args.push(self.ternary()?);
+                    args.push(self.ternary(false)?);
                     self.skip_ws();
                     if self.eat(",") {
+                        self.settle_negation()?;
                         continue;
                     }
                     break;
                 }
             }
             self.expect(")")?;
+            self.settle_negation()?;
+            self.negation = waiting;
             return Ok(Node::Call(name.into(), args));
         }
         Ok(Node::Var(name.into()))
@@ -771,6 +1011,90 @@ mod tests {
         assert_eq!(eval("1 - -2"), 3.0);
         assert_eq!(eval("--3"), 3.0);
         assert_eq!(eval("+4"), 4.0);
+    }
+
+    /// What ngspice-47 printed for the power probes of
+    /// `capsaicin-netlist/tests/probes/expressions.sp` (series `n` and
+    /// `m`), at that probe's tolerance. After an operator `-` negates the
+    /// next number, not the operand after it, and `^` raises the magnitude
+    /// of its base.
+    #[test]
+    fn power_expressions_match_ngspice() {
+        let close = |got: f64, expected: f64| {
+            (got - expected).abs() <= 1e-12 * got.abs().max(expected.abs()).max(1.0)
+        };
+        for (id, text, oracle) in [
+            ("n01", "2^-3+1", "1.125000000000000e+00"),
+            ("n02", "2^-(3)+1", "7.000000000000001e+00"),
+            ("n03", "2^(-(3))+1", "1.125000000000000e+00"),
+            ("n04", "2**-(3)+1", "7.000000000000001e+00"),
+            ("n05", "2^-(3)-1", "9.000000000000000e+00"),
+            ("n06", "2^-(3)*2", "-1.60000000000000e+01"),
+            ("n07", "2^-(3)^2", "1.562500000000000e-02"),
+            ("n08", "2^-3^2", "1.562500000000000e-02"),
+            ("n09", "1+-(3)+1", "3.000000000000000e+00"),
+            ("n10", "0 ? 2^-(3) : 3", "-3.00000000000000e+00"),
+            ("n11", "2^-abs(-3)+1", "7.000000000000001e+00"),
+            ("m01", "(-4)^0.5", "2.000000000000000e+00"),
+            ("m02", "(-4)**0.5", "2.000000000000000e+00"),
+            ("m03", "(-4)^3", "6.400000000000000e+01"),
+            ("m04", "(-4)^-1", "2.500000000000000e-01"),
+            ("m05", "-4^0.5", "-2.00000000000000e+00"),
+            ("m06", "(2-6)^0.5", "2.000000000000000e+00"),
+        ] {
+            let expected: f64 = oracle.parse().unwrap();
+            let got = eval(text);
+            assert!(
+                close(got, expected),
+                "{id}: {text} = {got:e} here, {expected:e} in ngspice"
+            );
+        }
+        for (text, value) in [
+            ("2^-(3)^2^-(1)+1", -0.984375),
+            ("2^--3", 0.125),
+            ("2^-(3)?1:2", -1.0),
+            ("2*-(3)+1", 5.0),
+            ("2^-(3)+1*2", 6.0),
+            ("min(2^-(3)+1, 5)", 5.0),
+            ("2^(-3)+1", 1.125),
+            ("-(3)+1", -2.0),
+            ("(-4)^1.5", 8.0),
+            ("(0-4)^3", 64.0),
+        ] {
+            assert_eq!(eval(text), value, "{text}");
+        }
+        let scope = BTreeMap::from([("a".to_owned(), 3.0), ("m".to_owned(), -4.0)]);
+        let value = Expr::parse("2^-a*2").unwrap().eval(&scope).unwrap();
+        assert_eq!(value.number, -16.0);
+        let value = Expr::parse("m^0.5").unwrap().eval(&scope).unwrap();
+        assert_eq!(value.number, 2.0);
+        assert_eq!(eval("(-3)^0.37"), eval("3^0.37"));
+        assert!(eval("pow(-4, 0.5)").is_nan());
+    }
+
+    /// No number left for a `-` that follows an operator: ngspice stops on
+    /// each of these with `wrongly determined negation`.
+    #[test]
+    fn a_minus_after_an_operator_needs_a_number_after_it() {
+        for text in [
+            "2^-(3)",
+            "1+2^-(3)",
+            "2^-(3+1)",
+            "1+-(3)",
+            "2*-a",
+            "2^-(3)+(1)",
+            "(2^-(3))",
+            "abs(2^-(3))",
+            "min(2^-(3), 1)",
+            "1 ? 2 : 2^-(3)",
+        ] {
+            let err = Expr::parse(text).unwrap_err();
+            assert_eq!(
+                err.message(),
+                format!("expected a number for '-' to negate in expression `{text}`"),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -846,6 +1170,182 @@ mod tests {
             .eval_at_temperature(&BTreeMap::<String, f64>::new(), -40.0)
             .unwrap();
         assert_eq!(value.number, -40.0);
+    }
+
+    /// A scope with the parameters of the drift resistor and the voltages
+    /// of two nodes, as a caller that knows the biases of an instance
+    /// supplies them: the drain at `d` volts, the source at ground and
+    /// the circuit at `celsius`.
+    struct Nodes {
+        parameters: BTreeMap<String, f64>,
+        d: f64,
+    }
+
+    impl Nodes {
+        fn new(d: f64, celsius: f64, dtemp: f64) -> Self {
+            Self {
+                parameters: BTreeMap::from([
+                    ("w".to_owned(), 25e-6),
+                    ("nf".to_owned(), 1.0),
+                    ("wb".to_owned(), -2.8512e-7),
+                    ("dtemp".to_owned(), dtemp),
+                    ("temper".to_owned(), celsius),
+                    ("l".to_owned(), 0.6e-6),
+                    ("lb".to_owned(), -1.0648e-6),
+                ]),
+                d,
+            }
+        }
+    }
+
+    impl Scope for Nodes {
+        fn lookup(&self, name: &str) -> Option<f64> {
+            self.parameters.get(name).copied()
+        }
+
+        fn voltage(&self, _: usize, a: &str, b: &str) -> Option<f64> {
+            let node = |name: &str| match name {
+                "d" => Some(self.d),
+                "s" | "0" => Some(0.0),
+                _ => None,
+            };
+            Some(node(a)? - node(b)?)
+        }
+    }
+
+    /// A scope that answers each `v(a, b)` from the pair of ports at its
+    /// position, as the resolver does: `pairs` holds the ports each
+    /// reference reads, whatever names it was written with.
+    struct Positioned {
+        pairs: Vec<(&'static str, &'static str)>,
+        potential: fn(&str) -> Option<f64>,
+    }
+
+    impl Scope for Positioned {
+        fn lookup(&self, _name: &str) -> Option<f64> {
+            None
+        }
+
+        fn voltage(&self, position: usize, _a: &str, _b: &str) -> Option<f64> {
+            let (a, b) = self.pairs[position];
+            Some((self.potential)(a)? - (self.potential)(b)?)
+        }
+    }
+
+    /// The drift resistor of gf180mcu's `nfet_10v0_asym`, which reads the
+    /// voltage between two ports, the circuit temperature and parameters.
+    const DRIFT: &str = concat!(
+        "max(1e-2,(0.17322*1.2*(1+5.5e-4*(temper+dtemp-25)))/(w/nf-wb)",
+        "*tanh(4.631e-3*(v(d,s)-1.1181*(l-lb)/(0.6e-6-lb))))"
+    );
+
+    #[test]
+    fn a_scope_can_supply_node_voltages() {
+        // The drain at 10 V, the source at ground and the circuit at 125 °C.
+        let nodes = Nodes::new(10.0, 125.0, 0.0);
+        // 356.535318... ohms: what ngspice-47 gave the resistor at these
+        // biases, from the drop it left at the current it carried.
+        let value = Expr::parse(DRIFT).unwrap().eval(&nodes).unwrap();
+        let expected = 356.53531847505707;
+        assert!((value.number - expected).abs() < 1e-9, "{}", value.number);
+        // With `dtemp` 20: 360.252748... ohms, the same value times
+        // 1.066 / 1.055.
+        let nodes = Nodes::new(10.0, 125.0, 20.0);
+        let value = Expr::parse(DRIFT).unwrap().eval(&nodes).unwrap();
+        assert!(
+            (value.number - 360.2527483359345).abs() < 1e-9,
+            "{}",
+            value.number
+        );
+        // `v(a)` is node `a` to ground.
+        let value = Expr::parse("v(d)").unwrap().eval(&nodes).unwrap();
+        assert_eq!(value.number, 10.0);
+        let value = Expr::parse("v(s,d)").unwrap().eval(&nodes).unwrap();
+        assert_eq!(value.number, -10.0);
+    }
+
+    #[test]
+    fn without_node_voltages_an_expression_that_reads_them_does_not_evaluate() {
+        let scope = BTreeMap::<String, f64>::new();
+        let err = Expr::parse("1+v(d,s)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(
+            err.message(),
+            "`v(d, s)` reads a node voltage, which is not known here"
+        );
+        let err = Expr::parse("v(d,s,d)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`v` takes 1 or 2 argument(s), not 3");
+        let err = Expr::parse("v(d+1,s)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`v` takes node names, not expressions");
+        // A number is no node name either.
+        let err = Expr::parse("v(2)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(err.message(), "`v` takes node names, not expressions");
+    }
+
+    /// Three references written over four names, `a`, `b`, `x` and `y`,
+    /// answered from the ports `p` over `q`, `q` over `p` and `r` over
+    /// `q`, which stand at 3, 1 and 10 V: 2, -2 and 9 V. The second sits
+    /// where an evaluation may skip it, and the third keeps its own
+    /// position when it does.
+    #[test]
+    fn a_voltage_reference_keeps_its_position_past_one_an_evaluation_skips() {
+        let scope = Positioned {
+            pairs: vec![("p", "q"), ("q", "p"), ("r", "q")],
+            potential: |port| match port {
+                "p" => Some(3.0),
+                "q" => Some(1.0),
+                "r" => Some(10.0),
+                _ => None,
+            },
+        };
+        assert_eq!(
+            Expr::parse("v(a,b) + (c ? v(a,b) : v(x,y))")
+                .unwrap()
+                .node_voltages(),
+            [("a", "b"), ("a", "b"), ("x", "y")]
+        );
+        for (text, expected) in [
+            // The branch not taken leaves the reference after it at its
+            // position.
+            ("v(a,b) + (1 ? v(a,b) : v(x,y))", 0.0),
+            ("v(a,b) + (0 ? v(a,b) : v(x,y))", 11.0),
+            ("(v(b,a) ? v(x,y) : 0) + v(a,b)", 7.0),
+            ("(!v(b,a) ? v(x,y) : 0) + v(a,b)", 9.0),
+            ("max(v(a,b), 0 ? v(a,b) : v(x,y))", 9.0),
+            // The same past an operand that `&&` and `||` skip, and one
+            // they do not.
+            ("v(a,b) + (0 && v(a,b)) + v(x,y)", 11.0),
+            ("v(a,b) + (1 || v(a,b)) + v(x,y)", 12.0),
+            ("v(a,b) + (0 || v(a,b)) + v(x,y)", 12.0),
+        ] {
+            let value = Expr::parse(text).unwrap().eval(&scope).unwrap();
+            assert_eq!(value.number, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_expression_names_its_parameters_nodes_and_temperature() {
+        let expression = Expr::parse(DRIFT).unwrap();
+        assert_eq!(
+            expression.parameters(),
+            ["dtemp", "w", "nf", "wb", "l", "lb"],
+            "`temper` is not a parameter, nor are the nodes of `v`"
+        );
+        assert_eq!(expression.node_voltages(), [("d", "s")]);
+        assert!(expression.reads_temper());
+        let expression = Expr::parse("a*(v(d)+v(s,d))+b*sqrt(pi)+tem").unwrap();
+        assert_eq!(expression.parameters(), ["a", "b", "tem"]);
+        assert_eq!(expression.node_voltages(), [("d", "0"), ("s", "d")]);
+        assert!(!expression.reads_temper());
+        let expression = Expr::parse("1 ? v(x,y) : v(1)").unwrap();
+        assert_eq!(
+            expression.node_voltages(),
+            [("x", "y")],
+            "an argument that is no name is no node"
+        );
+        assert_eq!(
+            Expr::parse("e+hertz+time+1").unwrap().parameters(),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]

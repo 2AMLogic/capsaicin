@@ -1,0 +1,34 @@
+* PSP oracle deck: three n-channel devices on one model card that sets no
+* parameter, so every model parameter is the model's own default. The gate
+* voltage common to the three is swept from 0 V to 1.2 V in five points:
+*   Nlin   vds = 0.1 V,    vbs = 0 V     linear region
+*   Nsat   vds = 1.2 V,    vbs = 0 V     saturation
+*   Nbody  vds = 1.2 V,    vbs = -0.6 V  saturation under a reverse body bias
+* Each drain is fed through its own source, so i(vd*) is minus the drain
+* current of that device.
+* The pinned ngspice has no PSP of its own: pre_osdi loads the model that
+* tools/oracle/osdi compiles from the pinned source. A compiled model is
+* placed with the N element and named by its Verilog-A module.
+* tools/oracle/test-osdi.sh fills @PSP103_OSDI@ in, runs the deck through
+* the oracle and checks what it prints against expected/psp103.txt: one
+* table per print, the sweep value and the current at every point.
+vga ga 0 0
+vda da 0 0.1
+vds ds 0 1.2
+vdb db 0 1.2
+vb1 b1 0 0
+vb2 b2 0 -0.6
+Nlin da ga 0 b1 nch w=1u l=0.13u
+Nsat ds ga 0 b1 nch w=1u l=0.13u
+Nbody db ga 0 b2 nch w=1u l=0.13u
+.model nch psp103va
+.dc vga 0 1.2 0.3
+.control
+pre_osdi @PSP103_OSDI@
+run
+set numdgt=15
+print i(vda)
+print i(vds)
+print i(vdb)
+.endc
+.end

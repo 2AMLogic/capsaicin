@@ -5,7 +5,7 @@
 //! nonzeros and, where the circuit is solved, the solution. Nothing in this
 //! file is derived from the implementation.
 
-use capsaicin::mna::{stamp, Ac, Circuit, Complex, Matrix, Scalar};
+use capsaicin::mna::{stamp, Ac, Assembly, Circuit, Complex, Matrix, Scalar};
 
 /// A complex number from its parts, for the expected-entry tables.
 fn c(re: f64, im: f64) -> Complex {
@@ -553,5 +553,202 @@ fn clear_then_restamp_reproduces_the_system() {
             (2, 0, 1.0),
         ],
         &[(2, 1.0)],
+    );
+}
+
+/// A 3 V source from `x` to the ground, and two current-controlled
+/// sources from `x` to the ground sensing its current, of gains `1e16`
+/// and `-1e16`: all three write the entry `A[x][i(v)]`.
+fn overlapping_incidence() -> Circuit {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v", "x", "0", 3.0)
+        .cccs("f2", "x", "0", "v", 1e16)
+        .cccs("f3", "x", "0", "v", -1e16);
+    circuit
+}
+
+/// The linear stamps written kind by kind in the order `stamp_dc` writes
+/// them: the passives, the independent sources, then the controlled
+/// sources.
+fn stamped_in_the_dc_order<T: Scalar>(assembly: &Assembly, m: &mut Matrix<T>) {
+    assembly.resistors.stamp_dc(m);
+    assembly.capacitors.stamp_dc(m);
+    assembly.inductors.stamp_dc(m);
+    assembly.voltage_sources.stamp_dc(m);
+    assembly.current_sources.stamp_dc(m);
+    assembly.vcvss.stamp(m);
+    assembly.vccss.stamp(m);
+    assembly.ccvss.stamp(m);
+    assembly.cccss.stamp(m);
+}
+
+/// The same stamps in the other order: the controlled sources before the
+/// independent sources, each scaled.
+fn stamped_controlled_first(assembly: &Assembly, source_scale: f64, m: &mut Matrix<f64>) {
+    assembly.resistors.stamp_dc(m);
+    assembly.capacitors.stamp_dc(m);
+    assembly.inductors.stamp_dc(m);
+    assembly.vcvss.stamp(m);
+    assembly.vccss.stamp(m);
+    assembly.ccvss.stamp(m);
+    assembly.cccss.stamp(m);
+    for (slots, &dc) in assembly
+        .voltage_sources
+        .slots
+        .iter()
+        .zip(&assembly.voltage_sources.dc)
+    {
+        slots.stamp(source_scale * dc, m);
+    }
+    for (slots, &dc) in assembly
+        .current_sources
+        .slots
+        .iter()
+        .zip(&assembly.current_sources.dc)
+    {
+        slots.stamp(source_scale * dc, m);
+    }
+}
+
+/// Every linear element kind, with at least one instance on the ground
+/// node. `v`, `f2` and `f3` are [`overlapping_incidence`], loaded by `rx`.
+fn every_linear_kind() -> Circuit {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 5.0)
+        .resistor("r1", "in", "a", 1e3)
+        .resistor("r2", "a", "0", 2e3)
+        .capacitor("c1", "a", "0", 1e-6)
+        .inductor("l1", "a", "b", 1e-3)
+        .resistor("r3", "b", "0", 4e3)
+        .inductor("l2", "0", "c", 2e-3)
+        .coupling("k1", "l1", "l2", 0.5)
+        .current_source("i1", "0", "c", 1e-3)
+        .vcvs("e1", "e", "0", "a", "0", 3.0)
+        .resistor("re", "e", "0", 1.0)
+        .vccs("g1", "g", "0", "a", "0", 2e-3)
+        .resistor("rg", "g", "0", 10.0)
+        .ccvs("h1", "h", "0", "v1", 10.0)
+        .resistor("rh", "h", "0", 5.0)
+        .cccs("f1", "f", "0", "v1", 5.0)
+        .resistor("rf", "f", "0", 2.0)
+        .voltage_source("v", "x", "0", 3.0)
+        .cccs("f2", "x", "0", "v", 1e16)
+        .cccs("f3", "x", "0", "v", -1e16)
+        .resistor("rx", "x", "0", 1e3);
+    circuit
+}
+
+/// Holds a distinct nonzero value in every entry and every right-hand-side
+/// unknown of `m`: `initial` of the slot, and of `1_000 +` the unknown.
+fn occupy<T: Scalar>(assembly: &Assembly, m: &mut Matrix<T>, initial: impl Fn(usize) -> T) {
+    for (_, _, slot) in assembly.pattern().entries() {
+        m.add(slot, initial(slot as usize));
+    }
+    for unknown in 0..m.dimension() {
+        m.add_rhs(unknown as u32, initial(1_000 + unknown));
+    }
+}
+
+#[test]
+fn an_incidence_written_before_opposite_gains_is_absorbed() {
+    let assembly = overlapping_incidence().assemble().unwrap();
+
+    // Unknowns: 0 v(x), 1 i(v); the two entries, in slot order, are
+    // A[1][0] and A[0][1]. By the stamp table v writes A[0][1] += 1,
+    // A[1][0] += 1 and b[1] += 3, f2 writes A[0][1] += 1e16 and f3
+    // A[0][1] -= 1e16. stamp_dc writes the source first. An ulp at 1e16
+    // is 2, so 1 + 1e16 rounds to 1e16, and the gains then leave zero.
+    let mut m = assembly.matrix::<f64>();
+    assembly.stamp_dc(&mut m);
+    assert_system(&m, 2, &[(0, 1, 0.0), (1, 0, 1.0)], &[(1, 3.0)]);
+    assert_eq!(m.get(0, 1), 0.0);
+
+    // The gains first cancel to zero, and the incidence written after
+    // them stays: the same three stamps in the other order.
+    let mut other = assembly.matrix::<f64>();
+    stamped_controlled_first(&assembly, 1.0, &mut other);
+    assert_eq!(other.get(0, 1), 1.0);
+    assert_eq!(other.get(1, 0), 1.0);
+    assert_eq!(other.rhs(1), 3.0);
+
+    // Over an occupied matrix the value the entry held comes back, but the
+    // incidence written before the gains is absorbed with it: 4 + 1 + 1e16
+    // falls halfway between its representable neighbours 1e16 + 4 and
+    // 1e16 + 6 and rounds to the one with the even significand, and the
+    // gains then leave 4 where 5 was meant.
+    let mut m = assembly.matrix::<f64>();
+    m.values_mut().copy_from_slice(&[-8.0, 4.0]);
+    m.rhs_values_mut().copy_from_slice(&[0.25, 0.5]);
+    assembly.stamp_dc(&mut m);
+    assert_system(&m, 2, &[(0, 1, 4.0), (1, 0, -7.0)], &[(0, 0.25), (1, 3.5)]);
+    let mut other = assembly.matrix::<f64>();
+    other.values_mut().copy_from_slice(&[-8.0, 4.0]);
+    stamped_controlled_first(&assembly, 1.0, &mut other);
+    assert_eq!(other.get(0, 1), 5.0);
+
+    // Only the real part takes the gains: (4 + j1) + 1 + 1e16 - 1e16 is
+    // 4 + j1.
+    let mut m = assembly.matrix::<Complex>();
+    m.values_mut().copy_from_slice(&[c(-8.0, 2.0), c(4.0, 1.0)]);
+    m.rhs_values_mut()
+        .copy_from_slice(&[c(0.25, -0.5), c(0.5, -0.25)]);
+    assembly.stamp_dc(&mut m);
+    assert_system(
+        &m,
+        2,
+        &[(0, 1, c(4.0, 1.0)), (1, 0, c(-7.0, 2.0))],
+        &[(0, c(0.25, -0.5)), (1, c(3.5, -0.25))],
+    );
+}
+
+#[test]
+fn stamp_dc_adds_every_kind_to_an_occupied_matrix_in_a_fixed_order() {
+    let assembly = every_linear_kind().assemble().unwrap();
+    let x = assembly.node_unknown("x").unwrap() as usize;
+    let i_v = assembly.branch_unknown("v").unwrap() as usize;
+    let supply = assembly.node_unknown("in").unwrap() as usize;
+    let slot =
+        |row: usize, col: usize| assembly.pattern().slot(row as u32, col as u32).unwrap() as usize;
+    // A coupling writes nothing at DC, so its entries keep what they hold.
+    let coupling = assembly.couplings.slots[0];
+
+    let real = |k: usize| 1.0 + 0.0625 * k as f64;
+    let mut m = assembly.matrix::<f64>();
+    let mut expected = assembly.matrix::<f64>();
+    occupy(&assembly, &mut m, real);
+    occupy(&assembly, &mut expected, real);
+    assembly.stamp_dc(&mut m);
+    stamped_in_the_dc_order(&assembly, &mut expected);
+    assert_eq!(m.values(), expected.values());
+    assert_eq!(m.rhs_values(), expected.rhs_values());
+    assert_eq!(m.values()[coupling.ab as usize], real(coupling.ab as usize));
+    close(
+        m.get(supply, supply),
+        real(slot(supply, supply)) + 1e-3,
+        "A[in][in]",
+    );
+    close(m.rhs(i_v), real(1_000 + i_v) + 3.0, "b[i(v)]");
+    // The other order keeps the incidence in the overlapping entry, so the
+    // comparison tells the two orders apart.
+    let mut other = assembly.matrix::<f64>();
+    occupy(&assembly, &mut other, real);
+    stamped_controlled_first(&assembly, 1.0, &mut other);
+    assert_ne!(other.get(x, i_v), m.get(x, i_v));
+
+    let imaginary = |k: usize| -0.5 - 0.03125 * k as f64;
+    let initial = |k: usize| c(real(k), imaginary(k));
+    let mut m = assembly.matrix::<Complex>();
+    let mut expected = assembly.matrix::<Complex>();
+    occupy(&assembly, &mut m, initial);
+    occupy(&assembly, &mut expected, initial);
+    assembly.stamp_dc(&mut m);
+    stamped_in_the_dc_order(&assembly, &mut expected);
+    assert_eq!(m.values(), expected.values());
+    assert_eq!(m.rhs_values(), expected.rhs_values());
+    assert_eq!(
+        m.rhs(i_v),
+        c(real(1_000 + i_v) + 3.0, imaginary(1_000 + i_v))
     );
 }

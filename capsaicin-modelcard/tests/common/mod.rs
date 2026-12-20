@@ -194,39 +194,49 @@ impl Deck {
 
     /// Runs the deck through ngspice and returns what it wrote.
     pub fn run(&self, oracle: &Oracle) -> Result<String, String> {
-        // One directory per deck: the tests run in parallel and each
-        // brings its own `.spiceinit`.
-        let stem = self.name.replace(['/', ' '], "_");
-        let dir = std::env::temp_dir()
-            .join(format!("capsaicin-modelcard-oracle-{}", std::process::id()))
-            .join(&stem);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let deck = dir.join("deck.spice");
-        let output = dir.join("deck.out");
-        std::fs::write(&deck, self.text()).map_err(|e| e.to_string())?;
-        if !self.spiceinit.is_empty() {
-            std::fs::write(dir.join(".spiceinit"), self.spiceinit).map_err(|e| e.to_string())?;
-        }
-        // The pinned binary, run the way the PDK's own decks are run: in
-        // a directory that holds the PDK's settings, without `-n`. The
-        // oracle script itself adds `-n`; `--path` gives its binary so
-        // that sky130's settings can apply.
-        let status = Command::new(&oracle.binary)
-            .arg("-b")
-            .arg("-o")
-            .arg(&output)
-            .arg(&deck)
-            .current_dir(&dir)
-            .status()
-            .map_err(|e| format!("cannot run {}: {e}", oracle.binary.display()))?;
-        let text = std::fs::read_to_string(&output).unwrap_or_default();
-        let _ = std::fs::remove_dir_all(&dir);
-        if !status.success() || text.contains("Simulation interrupted") || text.contains("aborted")
-        {
-            return Err(format!("ngspice failed on {}:\n{text}", deck.display()));
-        }
-        Ok(text)
+        run_deck(&self.name, &self.text(), self.spiceinit, oracle)
     }
+}
+
+/// Runs the deck `text` through ngspice and returns what it wrote. The
+/// deck goes into a directory of its own, so the tests that run in
+/// parallel do not share a `.spiceinit`: `spiceinit` is written beside it
+/// unless it is empty.
+pub fn run_deck(
+    name: &str,
+    text: &str,
+    spiceinit: &str,
+    oracle: &Oracle,
+) -> Result<String, String> {
+    let stem = name.replace(['/', ' '], "_");
+    let dir = std::env::temp_dir()
+        .join(format!("capsaicin-modelcard-oracle-{}", std::process::id()))
+        .join(&stem);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let deck = dir.join("deck.spice");
+    let output = dir.join("deck.out");
+    std::fs::write(&deck, text).map_err(|e| e.to_string())?;
+    if !spiceinit.is_empty() {
+        std::fs::write(dir.join(".spiceinit"), spiceinit).map_err(|e| e.to_string())?;
+    }
+    // The pinned binary, run the way the PDK's own decks are run: in a
+    // directory that holds the PDK's settings, without `-n`. The oracle
+    // script itself adds `-n`; `--path` gives its binary so that sky130's
+    // settings can apply.
+    let status = Command::new(&oracle.binary)
+        .arg("-b")
+        .arg("-o")
+        .arg(&output)
+        .arg(&deck)
+        .current_dir(&dir)
+        .status()
+        .map_err(|e| format!("cannot run {}: {e}", oracle.binary.display()))?;
+    let text = std::fs::read_to_string(&output).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    if !status.success() || text.contains("Simulation interrupted") || text.contains("aborted") {
+        return Err(format!("ngspice failed on {}:\n{text}", deck.display()));
+    }
+    Ok(text)
 }
 
 /// Loads a corner, or `None` with the error printed.

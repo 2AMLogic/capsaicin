@@ -206,16 +206,26 @@ impl Axis {
         }
     }
 
-    /// The axis values, rounded to nanovolts so that `0:1.8:0.15` ends at
-    /// exactly 1.8 rather than at 1.7999999999999998.
-    pub fn values(&self) -> Vec<f64> {
+    /// The number of points on the axis, counted without building them:
+    /// `None` when the count is not finite or does not fit a `usize`.
+    pub fn point_count(&self) -> Option<usize> {
         if self.start == self.stop {
-            return vec![round_nano(self.start)];
+            return Some(1);
         }
         let count = ((self.stop - self.start) / self.step + 1e-9).floor();
-        (0..=count as usize)
-            .map(|i| round_nano(self.start + i as f64 * self.step))
-            .collect()
+        (count.is_finite() && count < usize::MAX as f64).then(|| count as usize + 1)
+    }
+
+    /// The axis values, rounded to nanovolts so that `0:1.8:0.15` ends at
+    /// exactly 1.8 rather than at 1.7999999999999998. An axis whose count
+    /// is not finite has no values.
+    pub fn values(&self) -> Vec<f64> {
+        match self.point_count() {
+            Some(len) => (0..len)
+                .map(|i| round_nano(self.start + i as f64 * self.step))
+                .collect(),
+            None => Vec::new(),
+        }
     }
 
     /// A uniform axis of `points` values from `start` to `stop` inclusive.
@@ -369,7 +379,7 @@ impl Request {
             }
         };
         for (name, axis) in [("vgs", &grid.vgs), ("vds", &grid.vds), ("vbs", &grid.vbs)] {
-            if axis.values().len() > 512 {
+            if axis.point_count().is_none_or(|len| len > 512) {
                 return Err(format!("--{name} has more than 512 points"));
             }
         }
@@ -818,11 +828,31 @@ mod tests {
     }
 
     #[test]
+    fn axis_point_count_counts_without_building() {
+        let axis = Axis::parse("0:1.8:0.15").unwrap();
+        assert_eq!(axis.point_count(), Some(13));
+        assert_eq!(axis.point_count(), Some(axis.values().len()));
+        assert_eq!(Axis::parse("0").unwrap().point_count(), Some(1));
+    }
+
+    #[test]
     fn axis_rejects_bad_input() {
         assert!(Axis::parse("0:1:0").is_err());
         assert!(Axis::parse("0:1:-0.1").is_err());
         assert!(Axis::parse("0:1").is_err());
         assert!(Axis::parse("a:b:c").is_err());
+    }
+
+    #[test]
+    fn resolve_rejects_an_axis_with_too_many_points_before_building_it() {
+        for text in ["0:1:0.001", "0:1:1e-12", "0:1e300:1e-300"] {
+            let mut spec = RequestSpec::new(PdkId::Gf180mcu, "nfet_03v3");
+            spec.vgs = Some(Axis::parse(text).unwrap());
+            spec.vds = Some(Axis::parse("0").unwrap());
+            spec.vbs = Some(Axis::parse("0").unwrap());
+            let error = Request::resolve(&spec).unwrap_err();
+            assert_eq!(error, "--vgs has more than 512 points", "{text}");
+        }
     }
 
     #[test]
