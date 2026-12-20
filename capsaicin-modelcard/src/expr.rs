@@ -129,6 +129,21 @@ enum Node {
     Ternary(Box<Node>, Box<Node>, Box<Node>),
 }
 
+impl Node {
+    fn reads_variable(&self, matches: fn(&str) -> bool) -> bool {
+        match self {
+            Self::Num(_) | Self::Voltage { .. } => false,
+            Self::Var(name) => matches(name),
+            Self::Call(_, args) => args.iter().any(|arg| arg.reads_variable(matches)),
+            Self::Neg(inner) | Self::Not(inner) => inner.reads_variable(matches),
+            Self::Binary(_, a, b) => a.reads_variable(matches) || b.reads_variable(matches),
+            Self::Ternary(c, t, f) => {
+                c.reads_variable(matches) || t.reads_variable(matches) || f.reads_variable(matches)
+            }
+        }
+    }
+}
+
 /// A parsed numeric expression.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
@@ -200,9 +215,12 @@ impl Expr {
 
     /// Whether the expression reads the circuit temperature, `temper`.
     pub fn reads_temper(&self) -> bool {
-        let mut reads = false;
-        self.collect_temperature(&self.root, &mut reads);
-        reads
+        self.root.reads_variable(|name| name == "temper")
+    }
+
+    pub(crate) fn reads_time_or_hertz(&self) -> bool {
+        self.root
+            .reads_variable(|name| matches!(name, "time" | "hertz"))
     }
 
     fn collect_parameters<'a>(&self, node: &'a Node, names: &mut Vec<&'a str>) {
@@ -249,26 +267,6 @@ impl Expr {
                 self.collect_node_voltages(c, nodes);
                 self.collect_node_voltages(t, nodes);
                 self.collect_node_voltages(f, nodes);
-            }
-        }
-    }
-
-    fn collect_temperature(&self, node: &Node, reads: &mut bool) {
-        match node {
-            Node::Num(_) | Node::Voltage { .. } => {}
-            Node::Var(name) => *reads |= &**name == "temper",
-            Node::Call(_, args) => args
-                .iter()
-                .for_each(|arg| self.collect_temperature(arg, reads)),
-            Node::Neg(inner) | Node::Not(inner) => self.collect_temperature(inner, reads),
-            Node::Binary(_, a, b) => {
-                self.collect_temperature(a, reads);
-                self.collect_temperature(b, reads);
-            }
-            Node::Ternary(c, t, f) => {
-                self.collect_temperature(c, reads);
-                self.collect_temperature(t, reads);
-                self.collect_temperature(f, reads);
             }
         }
     }

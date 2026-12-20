@@ -9,7 +9,9 @@
 //! out it follows each terminal of the MOSFET through the resistors of
 //! the wrappers to the port of the instance ([`ResolvedInstance::series`]),
 //! a resistor that reads the temperature or the voltage between two ports
-//! of the instance included. A subcircuit may hold more than one MOSFET,
+//! of the instance included, and the one next to the MOSFET may read the
+//! voltage at the MOSFET's own terminal. A subcircuit may hold more than one
+//! MOSFET,
 //! as a cell that puts two wrappers back to back does:
 //! [`Library::resolve_each`](crate::Library::resolve_each) returns them all,
 //! in the order they are written, and [`Library::resolve`](crate::Library::resolve)
@@ -54,7 +56,6 @@
 //! instance, so it looks below that instance alone.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::ast::{Element, Param, ParamValue};
@@ -197,22 +198,40 @@ pub struct SeriesResistor {
 /// The value of a series resistor, as ngspice reads its line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Resistance {
-    /// A number of ohms at 27 °C, with the line's multiplier `m` divided
+    /// A number of ohms at 27 °C, with the effective multiplier `m` divided
     /// out. Its temperature coefficients `tc1` and `tc2` scale it away
     /// from that temperature.
     Fixed { ohms: f64, tc1: f64, tc2: f64 },
     /// An expression with the circuit temperature or the voltage between
-    /// two ports of the instance in it. `parameters` holds what the
-    /// resolver bound for each parameter the expression reads, `nodes`
-    /// names, for each `v(a, b)` of the expression in order, the ports
-    /// that `a` and `b` are, as the subcircuit spells them: the `i`-th
-    /// pair answers the `i`-th `v(a, b)`, whichever names it was written
-    /// with. The line's multiplier `m` divides the value.
+    /// two nodes in it. `parameters` holds what the resolver bound for
+    /// each parameter the expression reads, `nodes` names, for each
+    /// `v(a, b)` of the expression in order, the nodes that `a` and `b`
+    /// are, as the subcircuit spells them: the `i`-th pair answers the
+    /// `i`-th `v(a, b)`, whichever names it was written with. A node is a
+    /// port of the instance, or [`SeriesResistance::TERMINAL`], the
+    /// MOSFET's terminal the resistor sits on. The effective multiplier `m`
+    /// divides the value.
     Expression {
         expression: Expr,
-        parameters: BTreeMap<String, f64>,
+        parameters: BTreeMap<String, Binding>,
         nodes: Vec<(String, String)>,
         multiplier: f64,
+    },
+}
+
+/// What a parameter an expression reads is bound to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Binding {
+    /// A number.
+    Number(f64),
+    /// The expression the parameter is defined by, when it follows the
+    /// circuit temperature, in its own text or through a parameter it
+    /// reads, with those parameters bound the same way. The drift
+    /// resistor of sky130's 20 V devices reads `rdrift` and its
+    /// coefficients, each a function of `temper`.
+    Temperature {
+        expression: Expr,
+        parameters: BTreeMap<String, Binding>,
     },
 }
 
@@ -233,6 +252,7 @@ impl Resistance {
             } => expression
                 .eval_at_temperature(
                     &Ports {
+                        celsius,
                         parameters,
                         nodes,
                         port,
@@ -244,19 +264,64 @@ impl Resistance {
     }
 }
 
+/// The parameters an expression reads, at one temperature.
+struct Bound<'a> {
+    celsius: f64,
+    parameters: &'a BTreeMap<String, Binding>,
+}
+
+impl Bound<'_> {
+    /// The value of one of them at the temperature of the scope.
+    fn value(&self, binding: &Binding) -> Option<f64> {
+        match binding {
+            Binding::Number(number) => Some(*number),
+            Binding::Temperature {
+                expression,
+                parameters,
+            } => Some(
+                expression
+                    .eval_at_temperature(
+                        &Bound {
+                            celsius: self.celsius,
+                            parameters,
+                        },
+                        self.celsius,
+                    )
+                    .ok()?
+                    .number,
+            ),
+        }
+    }
+}
+
+impl ExprScope for Bound<'_> {
+    fn lookup(&self, name: &str) -> Option<f64> {
+        self.parameters
+            .get(name)
+            .and_then(|binding| self.value(binding))
+    }
+}
+
 /// The scope the expression of a resistor is evaluated in at one
 /// temperature: the parameters the resolver bound, and the voltages
-/// between the ports its `v(a, b)` read, each from the pair at its
+/// between the nodes its `v(a, b)` read, each from the pair at its
 /// position.
 struct Ports<'a> {
-    parameters: &'a BTreeMap<String, f64>,
+    celsius: f64,
+    parameters: &'a BTreeMap<String, Binding>,
     nodes: &'a [(String, String)],
     port: &'a dyn Fn(&str) -> f64,
 }
 
 impl ExprScope for Ports<'_> {
     fn lookup(&self, name: &str) -> Option<f64> {
-        self.parameters.get(name).copied()
+        let bound = Bound {
+            celsius: self.celsius,
+            parameters: self.parameters,
+        };
+        self.parameters
+            .get(name)
+            .and_then(|binding| bound.value(binding))
     }
 
     fn voltage(&self, position: usize, _a: &str, _b: &str) -> Option<f64> {
@@ -280,6 +345,14 @@ pub struct SeriesResistance {
 }
 
 impl SeriesResistance {
+    /// The node a resistor next to the MOSFET reads the voltage at the
+    /// MOSFET's terminal by: the drift resistor of sky130's 20 V devices
+    /// reads the voltage between that node and a port. Its potential is
+    /// known once the MOSFET's biases are solved, so [`Self::ohms_at`]
+    /// asks `port` for it under this name, and a port cannot have the
+    /// name, as it holds a space.
+    pub const TERMINAL: &str = "mosfet terminal";
+
     /// The names of the resistors on the way, from the port to the MOSFET.
     pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
         self.resistors.iter().map(|resistor| &*resistor.name)
@@ -296,9 +369,25 @@ impl SeriesResistance {
         })
     }
 
+    /// Whether a resistor on the way reads the voltage at the MOSFET's
+    /// terminal the way ends at: the sum then depends on the biases the
+    /// MOSFET is solved at, and the caller iterates.
+    pub fn reads_terminal(&self) -> bool {
+        self.resistors.iter().any(|resistor| {
+            matches!(
+                &resistor.value,
+                Resistance::Expression { nodes, .. }
+                    if nodes
+                        .iter()
+                        .any(|(a, b)| a == Self::TERMINAL || b == Self::TERMINAL)
+            )
+        })
+    }
+
     /// The resistance on the way at `celsius`, in ohms. `port` gives the
-    /// potential of each port of the instance, which a resistor that reads
-    /// no port voltage never asks for.
+    /// potential of each port of the instance, and of the MOSFET's terminal
+    /// under [`Self::TERMINAL`], which a resistor that reads no node
+    /// never asks for.
     pub fn ohms_at(&self, celsius: f64, port: &dyn Fn(&str) -> f64) -> Result<f64, Error> {
         let mut sum = 0.0;
         for resistor in &self.resistors {
@@ -383,7 +472,7 @@ impl ResolvedInstance {
 }
 
 pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInstance, Error> {
-    resolve_instances(lib, instance, true)?
+    resolve_instances(lib, instance, true, &[])?
         .into_iter()
         .next()
         .ok_or_else(|| Error::new(format!("subcircuit `{}` holds no MOSFET", instance.name)))
@@ -392,14 +481,16 @@ pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInst
 pub(crate) fn resolve_each(
     lib: &Library,
     instance: &Instance,
+    open_diodes: &[(ScopeId, &str)],
 ) -> Result<Vec<ResolvedInstance>, Error> {
-    resolve_instances(lib, instance, false)
+    resolve_instances(lib, instance, false, open_diodes)
 }
 
 fn resolve_instances(
     lib: &Library,
     instance: &Instance,
     first_only: bool,
+    open_diodes: &[(ScopeId, &str)],
 ) -> Result<Vec<ResolvedInstance>, Error> {
     let name = instance.name.to_ascii_lowercase();
     let passed: Vec<Passed> = instance
@@ -426,6 +517,7 @@ fn resolve_instances(
             let mut walk = Walk {
                 lib,
                 first_only,
+                open_diodes,
                 path: Vec::new(),
                 calls: Vec::new(),
                 wrapper: Vec::new(),
@@ -510,6 +602,7 @@ struct WalkedMosfet {
 struct Walk<'a> {
     lib: &'a Library,
     first_only: bool,
+    open_diodes: &'a [(ScopeId, &'a str)],
     path: Vec<Box<str>>,
     calls: Vec<Box<str>>,
     wrapper: Vec<Box<str>>,
@@ -581,7 +674,7 @@ impl<'a> Walk<'a> {
                 .at(header()));
             }
         }
-        let bindings = Bindings::new(lib);
+        let mut bindings = Bindings::new(lib);
         for param in &scope.params {
             let argument = passed
                 .iter()
@@ -599,17 +692,14 @@ impl<'a> Walk<'a> {
             };
             let value = match argument {
                 Some(value) => value,
-                None => bindings.eval_pair(&param.value, &param.location)?,
+                None => param.value.eval_pair(&bindings, &param.location)?,
             };
-            bindings
-                .bound
-                .borrow_mut()
-                .insert(param.name.clone(), value);
+            bindings.bind(&param.name, value, argument.is_none().then_some(param));
         }
         // The multiplier a call without `m` does not take is a parameter
         // `m` in the subcircuit it lands in.
         if let Some(m) = self.dropped.take() {
-            bindings.bound.borrow_mut().insert("m".into(), m);
+            bindings.bind("m", m, None);
         }
         // A call without `m` cannot pass this subcircuit's multiplier on
         // to one that declares no parameter: ngspice refuses the deck,
@@ -718,7 +808,7 @@ impl<'a> Walk<'a> {
         for param in &element.params {
             passed.push(Passed {
                 name: param.name.clone(),
-                value: bindings.eval_pair(&param.value, &param.location)?,
+                value: param.value.eval_pair(bindings, &param.location)?,
                 literal: matches!(param.value, ParamValue::Num(_)),
             });
         }
@@ -754,7 +844,7 @@ impl<'a> Walk<'a> {
                 *terminal = None;
                 continue;
             };
-            match self.to_port(id, &element.nodes[position], element, bindings)? {
+            match self.to_port(id, &element.nodes[position], element, bindings, false)? {
                 Some(outer) if !path.shared || outer.series.resistors.is_empty() => {
                     let met_here = outer.series.resistors.len();
                     path.series.port = outer.series.port;
@@ -793,7 +883,13 @@ impl<'a> Walk<'a> {
                 for name in [&mut node.0, &mut node.1] {
                     if let Some(position) = ports.iter().position(|p| p.eq_ignore_ascii_case(name))
                     {
-                        match self.to_port(id, &element.nodes[position], element, bindings)? {
+                        match self.to_port(
+                            id,
+                            &element.nodes[position],
+                            element,
+                            bindings,
+                            false,
+                        )? {
                             Some(outer) if outer.series.resistors.is_empty() => {
                                 *name = outer.series.port;
                             }
@@ -809,19 +905,29 @@ impl<'a> Walk<'a> {
     /// Follows a terminal of `start` to a port through resistors. All
     /// paths stop at a port, even if other branches share that port. At an
     /// internal node, exactly one resistor must continue the chain.
-    /// Capacitors carry no direct current and do not count.
+    /// Capacitors carry no direct current. Diodes count as branches unless
+    /// the caller explicitly treats that particular diode as open.
+    /// With `at_terminal`, `start`
+    /// is the MOSFET and `node` one of its terminals: the resistor on that
+    /// terminal may read the voltage there ([`SeriesResistance::TERMINAL`]).
     fn to_port(
         &'a self,
         id: ScopeId,
         node: &'a str,
         start: &'a Element,
         bindings: &Bindings<'_>,
+        at_terminal: bool,
     ) -> Result<Option<PortPath>, Error> {
         let scope = self.lib.scope(id);
         let mut resistors: Vec<SeriesResistor> = Vec::new();
         let mut current = node;
         let mut from = start;
         loop {
+            // Global nodes may have connections outside this scope, so
+            // their resistors cannot be attributed to this MOSFET alone.
+            if self.lib.is_global_node(current) {
+                return Ok(None);
+            }
             let multiple_terminals = from
                 .nodes
                 .iter()
@@ -830,6 +936,13 @@ impl<'a> Walk<'a> {
                 > 1;
             let mut neighbors = scope.elements.iter().filter_map(|element| {
                 if std::ptr::eq(element, from) || element.kind() == 'c' {
+                    return None;
+                }
+                if element.kind() == 'd'
+                    && self.open_diodes.iter().any(|&(owner, diode)| {
+                        owner == id && element.name.eq_ignore_ascii_case(diode)
+                    })
+                {
                     return None;
                 }
                 let side = element
@@ -859,7 +972,10 @@ impl<'a> Walk<'a> {
             {
                 return Ok(None);
             }
-            let Some(value) = resistance(resistor, &scope.ports, bindings)? else {
+            let terminal = (at_terminal && resistors.is_empty()).then_some(current);
+            let call_m = self.multiplier.map(|(nominal, _)| nominal);
+            let Some(value) = resistance(resistor, &scope.ports, bindings, terminal, call_m)?
+            else {
                 return Ok(None);
             };
             resistors.push(SeriesResistor {
@@ -911,7 +1027,7 @@ impl<'a> Walk<'a> {
         let mut paths = [None, None, None, None];
         if element.nodes.len() == paths.len() {
             for (terminal, node) in paths.iter_mut().zip(&element.nodes) {
-                *terminal = self.to_port(id, node, element, bindings)?;
+                *terminal = self.to_port(id, node, element, bindings, true)?;
             }
         }
         Ok(WalkedMosfet {
@@ -921,17 +1037,19 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The value of a resistor line with its multiplier `m` divided out: the
+/// The value of a resistor line with its effective multiplier divided out: the
 /// word after its two nodes, or its `r` parameter, beside at most a
 /// multiplier `m` and temperature coefficients `tc1` and `tc2`. `None` for
-/// a line that carries anything else, such as a model, and for a resistor
-/// that reads a node which is no port of its subcircuit: the voltage there
-/// is not known from the instance's ports. The nodes a followed resistor
-/// reads are given as the ports of the subcircuit.
+/// a line that carries anything else, such as a model. A resistor can
+/// read local ports and, when it sits on the MOSFET, the terminal
+/// `terminal`. Global voltages come from the circuit even when a
+/// formal port has the same name.
 fn resistance(
     element: &Element,
     ports: &[Box<str>],
     bindings: &Bindings<'_>,
+    terminal: Option<&str>,
+    call_m: Option<f64>,
 ) -> Result<Option<Resistance>, Error> {
     // The word after the nodes has its quotes off already; braces or
     // parentheses around it are part of the expression.
@@ -947,43 +1065,71 @@ fn resistance(
         _ => return Ok(None),
     };
     let mut coefficients = [0.0; 2];
-    let mut multiplier = 1.0;
+    let mut line_m = None;
     for param in rest {
         let Value { number, .. } = bindings.eval(&param.value, &param.location)?;
         match &*param.name {
             "tc1" => coefficients[0] = number,
             "tc2" => coefficients[1] = number,
-            "m" => multiplier = number,
+            "m" => line_m = Some(number),
             _ => return Ok(None),
         }
     }
-    if !(multiplier.is_finite() && multiplier > 0.0) {
-        return Ok(None);
-    }
+    // Measured in tests/multiplier_oracle.rs: default-mode ngspice gives
+    // a behavioural resistor's explicit m precedence over the call's m.
+    // On a fixed resistor the call wins. HSPICE mode multiplies both.
+    let multiplier = |behavioural: bool| {
+        let m = match bindings.lib.bin_rule() {
+            BinRule::Ngspice if behavioural => line_m.or(call_m).unwrap_or(1.0),
+            BinRule::Ngspice => call_m.or(line_m).unwrap_or(1.0),
+            BinRule::Hspice => call_m.unwrap_or(1.0) * line_m.unwrap_or(1.0),
+        };
+        (m.is_finite() && m > 0.0).then_some(m)
+    };
     let [tc1, tc2] = coefficients;
-    let fixed = |ohms| {
+    let fixed = |ohms, behavioural| {
         Some(Resistance::Fixed {
-            ohms: ohms / multiplier,
+            ohms: ohms / multiplier(behavioural)?,
             tc1,
             tc2,
         })
     };
     let expression = match &value {
-        ParamValue::Num(number) => return Ok(fixed(*number)),
+        ParamValue::Num(number) => return Ok(fixed(*number, false)),
         ParamValue::Expr(text) => Expr::parse(text).map_err(|e| {
             Error::new(format!("{}` `{text}`", e.message())).at(element.location.clone())
         })?,
     };
     let nodes = expression.node_voltages();
-    if nodes.is_empty() && !expression.reads_temper() {
-        return Ok(fixed(bindings.eval(&value, &element.location)?.number));
+    let parameters = bindings.parameters(&expression, &element.location, &bindings.locals)?;
+    if nodes.is_empty() && !follows_temperature(&expression, &parameters) {
+        // Time and frequency are zero at DC, but ngspice still applies the
+        // behavioural multiplier. Evaluate those built-ins in the resistor's
+        // scope even if a wrapper declares a parameter with the same name.
+        let behavioural = expression.reads_time_or_hertz();
+        let bound = Bound {
+            celsius: NOMINAL_TEMPERATURE,
+            parameters: &parameters,
+        };
+        let scope: &dyn ExprScope = if behavioural { &bound } else { bindings };
+        let (ohms, _) = value.eval_pair(scope, &element.location)?;
+        return Ok(fixed(ohms, behavioural));
     }
     // A resistor whose expression reads the temperature or the voltage
     // between nodes: its value is taken once they are known.
+    let Some(multiplier) = multiplier(true) else {
+        return Ok(None);
+    };
     if coefficients != [0.0; 2] {
         return Ok(None);
     }
     let port = |node: &str| {
+        if bindings.lib.is_global_node(node) {
+            return None;
+        }
+        if terminal.is_some_and(|terminal| terminal.eq_ignore_ascii_case(node)) {
+            return Some(SeriesResistance::TERMINAL.to_owned());
+        }
         ports
             .iter()
             .find(|p| p.eq_ignore_ascii_case(node))
@@ -996,13 +1142,6 @@ fn resistance(
         };
         mapped.push((a, b));
     }
-    let mut parameters = BTreeMap::new();
-    for name in expression.parameters() {
-        let number = bindings.lookup(name).ok_or_else(|| {
-            Error::new(format!("undefined parameter `{name}`")).at(element.location.clone())
-        })?;
-        parameters.insert(name.to_owned(), number);
-    }
     Ok(Some(Resistance::Expression {
         expression,
         parameters,
@@ -1011,40 +1150,122 @@ fn resistance(
     }))
 }
 
-/// The parameters bound in the subcircuit a MOSFET sits in, over the
-/// library's global parameters.
+fn follows_temperature(expression: &Expr, parameters: &BTreeMap<String, Binding>) -> bool {
+    expression.reads_temper()
+        || parameters
+            .values()
+            .any(|binding| matches!(binding, Binding::Temperature { .. }))
+}
+
+/// Each default was evaluated before the next local parameter came into
+/// scope. Call arguments and inherited multipliers already have their value.
+struct LocalParameter<'a> {
+    name: &'a str,
+    value: Resolved,
+    definition: Option<&'a Param>,
+}
+
 struct Bindings<'a> {
     lib: &'a Library,
-    bound: RefCell<BTreeMap<Box<str>, Resolved>>,
+    locals: Vec<LocalParameter<'a>>,
+    /// Index of the latest binding for ordinary numerical lookups.
+    by_name: BTreeMap<&'a str, usize>,
 }
 
 impl<'a> Bindings<'a> {
     fn new(lib: &'a Library) -> Self {
         Self {
             lib,
-            bound: RefCell::new(BTreeMap::new()),
+            locals: Vec::new(),
+            by_name: BTreeMap::new(),
         }
     }
 
+    fn bind(&mut self, name: &'a str, value: Resolved, definition: Option<&'a Param>) {
+        self.by_name.insert(name, self.locals.len());
+        self.locals.push(LocalParameter {
+            name,
+            value,
+            definition,
+        });
+    }
+
     fn eval(&self, value: &ParamValue, at: &Location) -> Result<Value, Error> {
-        let (number, shifted) = self.eval_pair(value, at)?;
+        let (number, shifted) = value.eval_pair(self, at)?;
         Ok(Value {
             number,
             statistical: shifted.is_some_and(|s| s != number),
         })
     }
 
-    fn eval_pair(&self, value: &ParamValue, at: &Location) -> Result<Resolved, Error> {
-        let out = match value {
+    fn parameters(
+        &self,
+        expression: &Expr,
+        at: &Location,
+        locals: &[LocalParameter<'_>],
+    ) -> Result<BTreeMap<String, Binding>, Error> {
+        expression
+            .parameters()
+            .into_iter()
+            .map(|name| Ok((name.to_owned(), self.binding(name, at, locals)?)))
+            .collect()
+    }
+
+    /// Capture temperature-dependent expressions in their defining scope.
+    /// For constants, keep the value already computed there.
+    fn binding(
+        &self,
+        name: &str,
+        at: &Location,
+        locals: &[LocalParameter<'_>],
+    ) -> Result<Binding, Error> {
+        let (number, value, location, visible) = if let Some(index) = locals
+            .iter()
+            .rposition(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            let local = &locals[index];
+            let Some(param) = local.definition else {
+                return Ok(Binding::Number(local.value.0));
+            };
+            (
+                local.value.0,
+                &param.value,
+                &param.location,
+                &locals[..index],
+            )
+        } else {
+            let globals = self.lib.globals();
+            let (value, location) = globals.definition(name).ok_or_else(|| {
+                Error::new(format!("undefined parameter `{name}`")).at(at.clone())
+            })?;
+            (globals.value(name)?, value, location, &[][..])
+        };
+        if let ParamValue::Expr(text) = value {
+            let expression = Expr::parse(text).map_err(|e| e.at(location.clone()))?;
+            let parameters = self.parameters(&expression, location, visible)?;
+            if follows_temperature(&expression, &parameters) {
+                return Ok(Binding::Temperature {
+                    expression,
+                    parameters,
+                });
+            }
+        }
+        Ok(Binding::Number(number))
+    }
+}
+
+impl ParamValue {
+    fn eval_pair(&self, scope: &dyn ExprScope, at: &Location) -> Result<Resolved, Error> {
+        let out = match self {
             ParamValue::Num(n) => (*n, None),
             ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval_pair(self, NOMINAL_TEMPERATURE))
+                .and_then(|e| e.eval_pair(scope, NOMINAL_TEMPERATURE))
                 .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
         };
         if !out.0.is_finite() {
             return Err(Error::new(format!(
                 "`{}` does not evaluate to a finite number, but to {}",
-                match value {
+                match self {
                     ParamValue::Num(_) => "the value",
                     ParamValue::Expr(text) => text,
                 },
@@ -1059,16 +1280,16 @@ impl<'a> Bindings<'a> {
 impl ExprScope for Bindings<'_> {
     fn lookup(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
-        if let Some((v, _)) = self.bound.borrow().get(lower.as_str()) {
-            return Some(*v);
+        if let Some(&index) = self.by_name.get(lower.as_str()) {
+            return Some(self.locals[index].value.0);
         }
         self.lib.globals().value(&lower).ok()
     }
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
-        match self.bound.borrow().get(lower.as_str()) {
-            Some((_, shifted)) => *shifted,
+        match self.by_name.get(lower.as_str()) {
+            Some(&index) => self.locals[index].value.1,
             None => self.lib.globals().shifted(&lower),
         }
     }
@@ -1128,7 +1349,7 @@ fn mos(
     let mut own_m = (1.0, None);
     for param in params {
         if &*param.name == "m" {
-            own_m = bindings.eval_pair(&param.value, &param.location)?;
+            own_m = param.value.eval_pair(bindings, &param.location)?;
             continue;
         }
         let Value {

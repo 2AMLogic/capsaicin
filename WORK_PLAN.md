@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-19T19:15:31Z (snapshot; compare against live labels)_
+_Generated: 2026-12-19T21:28:35Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -16,12 +16,13 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#139**: docs(sources): Xyce provenance for the six spec-route specs *(held: champion merge-risk hold: merge after spec PR)*
 - **#174**: fix(modelcard): search for library references the way ngspice does *(held: champion critical-file hold)*
 - **#273**: fix(device-oracle): resolve the pinned wrapper to its binary *(held: champion critical-file hold)*
+- **#295**: feat(verilog-a): add source-aware lexer and macro preprocessor *(held: champion critical-file hold)*
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#293**: main is red: fingers_core_guards_can_refuse_a_solved_oracle_probe asserts a wkvth0 guard #290 removed
+_None._
 
 ## Important
 
@@ -61,6 +62,8 @@ Issues currently being built (`loom:building`).
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#133**: docs(specs): Xyce DC operating-point continuation (spec route)
+- **#292**: chore: drop unused direct libc dependency from capsaicin-bench
+- **#299**: feat(bsim4): hold the sky130 20 V n-channel devices to the oracle
 
 ## Approved (Awaiting Merge)
 
@@ -71,6 +74,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#139**: docs(sources): Xyce provenance for the six spec-route specs *(held: champion merge-risk hold: merge after spec PR)*
 - **#174**: fix(modelcard): search for library references the way ngspice does — closes #171 *(held: champion critical-file hold)*
 - **#273**: fix(device-oracle): resolve the pinned wrapper to its binary — closes #269 *(held: champion critical-file hold)*
+- **#295**: feat(verilog-a): add source-aware lexer and macro preprocessor — closes #276 *(held: champion critical-file hold)*
 
 ## Proposed
 
@@ -83,7 +87,6 @@ Issues carrying `loom:curated`.
 - **#263**: bsim4: hold that the core refuses the bins the _bins_fingers decks leave out *(curated)* *(held)*
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
-- **#293**: main is red: fingers_core_guards_can_refuse_a_solved_oracle_probe asserts a wkvth0 guard #290 removed *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -105,15 +108,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 4 |
-| Very important | 1 |
+| Operator merge-risk holds | 5 |
+| Very important | 0 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 9 |
 | Held, no other bucket | 19 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 5 |
-| Curated | 8 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 6 |
+| Curated | 7 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->

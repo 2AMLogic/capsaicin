@@ -59,7 +59,7 @@ pub use ast::{
 pub use error::{Error, ErrorKind, Result};
 pub use expand::{expand, FlatCircuit, FlatElement, FlatWaveform};
 pub use expr::{parse_number, scale_factor, Expr, ExprKind};
-pub use parser::{FileResolver, FsResolver, MemResolver, ParseOptions, Parser};
+pub use parser::{FileResolver, FsResolver, MemResolver, ParseOptions, Parser, PathKind};
 pub use printer::{write_deck, write_element, write_statement};
 pub use source::{FileId, Location, SourceMap, Span};
 

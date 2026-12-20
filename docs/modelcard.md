@@ -62,6 +62,84 @@ PDK's entry points: sky130 is one file with a section per corner;
 gf180mcu is the global switches of `design.spice` followed by a corner
 section. `Library::section_names` lists the sections a file defines.
 
+Where a relative reference inside the library is looked up was measured
+on ngspice 47 (2026-12-16). The loader uses the same candidate order as
+the [netlist parser](netlist-subset.md#includes-and-libraries). It starts
+with the working directory, then tries the directories in the order it
+first read them. The first regular file or directory ends the search.
+An unreadable file reports a read error. A directory acts as an empty
+`.include` and adds its parent to the search. A `.lib` reference to a
+directory reports the missing section and names the directory. If no
+candidate matches, the error names the path beside the file carrying the
+card. The loader starts from a library entry point. A deck run from
+outside its own directory gives the oracle an additional search
+directory between the working directory and the library entry point.
+
+For each entry point or referenced section, the loader resolves the
+active `.include` chain before opening its `.lib file section` references.
+Directories discovered through a section become available to later
+section references. Definitions are applied in card order.
+Filesystem lookup traverses each path as written, including parent
+components and symbolic links. When a whole-file `.include` opens a
+symbolic link, the link's directory joins the search. When a `.lib`
+card opens a section through the same link, the target's directory
+joins the search. Both forms use the resolved file path to cache parsed
+cards and detect recursive reads.
+
+The measurement, in the oracle's default mode, from a working directory
+holding no copy and with the deck given by an absolute path: the deck
+reads `root.spice` beside it, which reads `devices/nmos.lib`, whose card
+names `more.sp`; the copy beside the deck sets `v = 3` and the copy in
+`devices/` sets `v = 5`; the observables are `v(o)` of `V1 o 0 {v}` and
+the threshold of a `.model` card in the file, which agreed throughout.
+The entry card was `.lib root.spice tt` or `.include root.spice` and the
+nested card `.lib "more.sp" inner` or `.include "more.sp"`; all four
+pairs gave:
+
+| Where `more.sp` is | Oracle |
+|---|---|
+| Beside the deck and the entry file only | 3 V |
+| Beside `nmos.lib` only | 5 V |
+| In both | 3 V |
+
+A copy in the working directory (`v = 9`) was read before any other,
+alone or beside both. Two files below the entry, with the card in
+`devices/sub/b.spice` read through `nmos.lib`, the copies beside the
+entry file, beside `nmos.lib` and beside `b.spice` were read in that
+order; two entry points in two directories, as gf180mcu is loaded, read
+the copy beside the one read first; and a copy beside the entry file
+with mode 000 was an error although the one beside `nmos.lib` was
+readable. With the deck in a directory of its own, the oracle read a copy
+beside the deck before the one beside `nmos.lib`.
+
+With the deck in its own working directory, an absolute include of
+`lib/root.sp` set `v = 3`, included `other/seed.sp` to discover
+`lib/other/`, then read `models`. With an empty `lib/models/` directory
+and a regular `lib/other/models` setting `v = 5`, ngspice 47 gave 3 V for
+`.include models` and reported a missing section for `.lib models tt`.
+Without the directory both cards gave 5 V, with the parameter inside
+`tt` for the section case. A sibling reference after
+`.include sub/models` also found a file under `lib/sub/` when
+`lib/sub/models/` was a directory.
+
+In a second measurement, the deck sat in the working directory and read
+the entry file by absolute path. With `a/more.sp` setting `v = 3` and
+`b/more.sp` setting `v = 5`, a `.lib "a/first.lib" tt` followed by an
+`.include "b/second.lib"` that reads `more.sp` gave 5 V. Changing the
+first card to an `.include` of a whole file in `a/` gave 3 V. A section
+reference also found its target when the target sat only in a directory
+introduced by a later `.include`.
+The loader searches includes in the selected section. In a separate
+oracle case, an include in an inactive section also introduced a
+directory that a later section could search.
+
+With sibling `work/` and `lib/` directories, `../more.sp` read the
+parent's copy (7 V) even with `work/more.sp` present (9 V). With
+`lib/link` pointing into `actual/sub/`, `link/../more.sp` read
+`actual/more.sp` (7 V). A reference to `missing/../more.sp` failed
+when `missing/` was absent. The modelcard tests covering these lookups
+are in `src/library.rs` and `tests/include_search.rs`.
+
 An [`Instance`] goes in as a deck would write it. Parameters are given
 in the library's own unit, micrometres for sky130 and metres for
 gf180mcu; `scale()` says which. What comes out is in metres:
@@ -76,27 +154,56 @@ the subcircuits entered and `calls` their element names, so that
 instance, in the order `d`, `g`, `s`, `b` ([`SeriesResistance`]): the port
 it is wired to and the resistors on the way from the port
 ([`SeriesResistor`]). A resistor is a number of ohms, scaled away from
-27 °C by its temperature coefficients `tc1` and `tc2` and with its
-multiplier `m` divided out ([`Resistance::Fixed`]); or an expression that
+27 °C by its temperature coefficients `tc1` and `tc2` ([`Resistance::Fixed`]);
+or an expression that
 reads the circuit temperature `temper` or the voltage `v(a, b)` between
-two ports of the instance ([`Resistance::Expression`]), which keeps the
-parameters the resolver bound for it and the ports it reads. Everything
-else is evaluated where the resolver evaluates every expression, with
-`temper` at 27 °C. [`SeriesResistance::ohms_at`] gives the sum at a
-temperature and at potentials given for the ports; a path that reads no
-port voltage never asks for them ([`SeriesResistance::reads_port_voltages`]
-says which do). A terminal is `None` when the wrappers connect it
-otherwise: a shared series resistor, a branch at an internal node, a
-resistor with a model or with an expression that reads a node which is no
-port of its subcircuit or sits behind a resistor, or a subcircuit in place
-of the resistor, as gf180mcu's DSS devices have. An `M` line has no
-wrapper, and all four are `None`. sky130's fifteen `aF` RF cells put a
-gate, a drain and a source resistor around a standard wrapper, and
-gf180mcu's 10 V asymmetric pair a drift resistor with temperature
+two nodes ([`Resistance::Expression`]), which keeps the parameters the
+resolver bound for it and the nodes it reads. Both forms divide the
+resistance by the effective element multiplier. A call's implicit `m`
+applies to resistors in its subcircuit. If a resistor also has an explicit
+`m`, ngspice's default mode uses the call's value for a fixed resistor
+and the line's value for a behavioural resistor. A resistance expression
+that reads `time` or `hertz` uses the behavioural multiplier even at the
+DC operating point, where both variables are zero. In HSPICE compatibility
+mode the factors multiply. A subcircuit that declares `m` binds it as an
+ordinary parameter (`tests/multiplier_oracle.rs`).
+
+A parameter in the resistance expression is the number it
+was bound to, or, when the expression it is defined by follows `temper` in
+its own text or through a parameter it reads, that expression over its own
+parameters ([`Binding::Temperature`]), so that the caller evaluates it at
+the temperature it asks for. Everything else is evaluated where the
+resolver evaluates every expression, with `temper` at 27 °C.
+[`SeriesResistance::ohms_at`] gives the sum at a temperature and at
+potentials given for the ports; a path that reads no node never asks for
+them ([`SeriesResistance::reads_port_voltages`] says which do). The
+resistor next to the MOSFET may read the voltage at the MOSFET's terminal,
+which [`SeriesResistance::ohms_at`] asks `port` for under
+[`SeriesResistance::TERMINAL`] ([`SeriesResistance::reads_terminal`] says
+which do): its potential is known once the MOSFET's biases are solved, so
+the caller iterates. Capacitors carry no DC current. A diode at an internal
+node breaks the independent path. A caller that has measured negligible
+current through a particular diode can pass its defining subcircuit and
+element name to `Library::resolve_each_with_open_diodes`. If different
+scopes define subcircuits with that name, the resolver returns an error
+before following any terminal path. A terminal is `None` when the wrappers
+connect it otherwise: a shared series resistor, a branch at an internal node,
+ground (`0` or ngspice's default alias `gnd`), a node declared with
+`.global` in the loaded library, a resistor with a model, or a subcircuit
+in place of the resistor, as gf180mcu's DSS devices have. A resistor
+expression can read a local port or, for the resistor next to the MOSFET,
+its terminal. Reading ground or a global node leaves the path `None`,
+even if the node name also appears in the subcircuit's port list. An `M`
+line has no wrapper, and all four are `None`. sky130's fifteen `aF` RF cells
+put a gate, a drain and a source resistor around a standard wrapper;
+gf180mcu's 10 V asymmetric pair has a drift resistor with temperature
 coefficients and a resistor that reads the drain-to-source voltage and
-`temper`;
-[`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)
-and [`bsim4.md`](bsim4.md#the-pinned-gf180mcu-10-v-asymmetric-pair-ngspice-47-2026-12-19)
+`temper`; and sky130's 20 V n-channel devices a drift resistor that reads
+the ports, the temperature through its parameters and the voltage at the
+MOSFET's drain;
+[`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17),
+[`bsim4.md`](bsim4.md#the-pinned-gf180mcu-10-v-asymmetric-pair-ngspice-47-2026-12-19)
+and [`bsim4.md`](bsim4.md#the-pinned-sky130-20-v-devices-ngspice-47-2026-12-19)
 hold them to the oracle through this field.
 
 `resolve` stops at the first MOSFET the subcircuits hold. A cell that puts
@@ -118,7 +225,7 @@ cards with `name = value` pairs, `.subckt` definitions with defaults on
 the header line or in `.param` statements of the body, element lines
 `(a resistor, a capacitor or an inductor may carry its value as its own
 letter's parameter, `rd 1 d r = {306*m}`, and then has two nodes and no
-model)`, `.param`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`;
+model)`, `.param`, `.global`, `.include`, `.lib`/`.endl`, `.option scale`, `.endl`;
 other dot-statements are counted and skipped. Continuation lines, `*`
 comments and per-line `$` and `;` comments are handled. Values are
 numbers with engineering suffixes or expressions in braces or quotes,
@@ -351,8 +458,9 @@ a comparison.
   ngspice and to 1 here.
 - **Wrappers with more than a MOSFET.** The gf180mcu DSS devices add
   source and drain resistors and a nested resistor subcircuit; sky130's
-  20 V devices add a drift resistor and diodes. The reader resolves the
-  MOSFET and lists the rest in `wrapper`.
+  20 V devices add a drift resistor, which the reader follows
+  (`series`, above), and diodes. The reader resolves the MOSFET and lists
+  the rest in `wrapper`.
 - **Fixed geometries.** The sky130 MOS capacitors and RF devices take no
   `l` or `w`: they resolve with their own defaults to one bin of their
   family, and `mos_devices` says so by giving a wrapper that declares

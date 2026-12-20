@@ -82,6 +82,64 @@ rdrift d d2 2 m = {nf}
 rd2 d2 d1 'max(1e-2, 100/(w/nf-wa)*tanh(0.05*(v(d2,s)-1)))' m = {nf}
 .ends dev_n_drift_internal
 
+* The shape of the sky130 20 V devices: the MOSFET with its family in the
+* wrapper, a drift resistor on its drain whose expression reads the
+* voltage at the ports and at the drain node next to the MOSFET, with the
+* fingers as its multiplier, and parasitic diodes from the bulk to the
+* drain and to that node. Its `rdrift` and `hvvsat` follow the circuit
+* temperature, the first in its own text and over a global parameter, the
+* second through a parameter it reads. The wrapper's parameter
+* `dev_n_hv_base` shadows the global one and does not reach into the
+* global parameter that reads it. Sizes are in micrometres.
+.param dev_n_hv_base = 50
+.param dev_n_hv_scale = '1+0.001*(temper-30)*dev_n_hv_base/50'
+.subckt dev_n_hv d g s b
+.param m = 1 w = 3 r0 = 100 dev_n_hv_base = 200 tc1 = 0.01 vg = 0.7 vth = 0.7 vth2 = 0.1 hs0 = 2 ths = 0.005
++ avsat = 0.9
+.param rdrift = 'r0*(1+tc1*(temper-30))*dev_n_hv_scale'
+.param hscale = '1+ths*(temper-30)'
+.param hvvsat = 'hs0*hscale'
+m1 d1 g s b dev_n_hv__base w = {w} l = 0.6 m = {m}
+rldd d d1 'abs((1/w)*rdrift*(1+vg*(v(g,s)-vth))*(1+pwr((v(d,s)+vth2-min(v(d1,s),60))/hvvsat,avsat)))' tc1 = 0 tc2 = 0 m = {m}
+dnd1 b d dev_n_hv__diode area = 1
+dnd2 b d1 dev_n_hv__diode area = 1
+.model dev_n_hv__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_hv
+.model dev_n_hv__diode d
+
+* Resistor parameters bind in the scope where their expressions were defined.
+.param root_value = 10 global_alias = 'root_value+1'
+.subckt dev_n_laws d g s b
+.param root_value = 100 rlaw = '100+temper'
+xcore di g si b dev_n
+rd di d r = 'global_alias+v(g,s)'
+rs si s r = 'rlaw'
+.ends dev_n_laws
+
+* A conducting diode shunts the resistor at the MOSFET drain.
+.subckt dev_n_shunt d g s b
+xcore di g s b dev_n
+rd d di 1k
+dload di 0 shunt_model
+.ends dev_n_shunt
+.model shunt_model d is = 1e-14
+
+* The same behind a cell that swaps the drain and the source: the ports the
+* expression reads are the cell's, and the node next to the MOSFET stays.
+.subckt dev_n_hv_cell d g s b
+xcore s g d b dev_n_hv
+.ends dev_n_hv_cell
+
+* Another resistor between the one that reads the node and the MOSFET:
+* the node it reads is no terminal, and the drain has no path.
+.subckt dev_n_hv_twice d g s b
+.param m = 1
+m1 d2 g s b dev_n_hv_twice__base w = 3 l = 0.6 m = {m}
+rfirst d2 d1 5 m = {m}
+rldd d d1 'abs((1/3)*100*(1+0.7*(v(g,s)-0.7))*(1+pwr((v(d,s)+0.1-min(v(d1,s),60))/2,0.9)))' tc1 = 0 tc2 = 0 m = {m}
+.model dev_n_hv_twice__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_hv_twice
+
 * A resistor whose expression reads the temperature alone.
 .subckt dev_n_temper d g s b
 xcore 1 g s b dev_n

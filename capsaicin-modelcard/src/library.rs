@@ -3,15 +3,24 @@
 //!
 //! A library is loaded from one or more entry points. An entry point is
 //! either a whole file (`.include`) or one `.lib` section of a file. From
-//! there the loader follows `.include` and `.lib "file" section` references,
-//! relative to the file that carries them, and collects:
+//! there the loader follows `.include` and `.lib "file" section` references
+//! and collects:
 //!
 //! - `.model` cards, grouped into families by the name before a trailing
 //!   `.N`, with each bin's `lmin`, `lmax`, `wmin` and `wmax`;
 //! - `.subckt` definitions, with the ports and default parameters on the
 //!   `.subckt` line and the `.param` statements in the body;
 //! - `.param` statements, in order, as the library's global parameters;
+//! - `.global` statements, whose nodes are shared across instances;
 //! - `.option scale`, which sets the unit of the sizes on device lines.
+//!
+//! A relative reference is looked up where ngspice looks for an include
+//! ([`IncludeSearch`]): in the working directory first and then in the
+//! directory of every file read so far, in the order each was first read.
+//! The loader looks up a file's `.include` chain before opening its
+//! `.lib` references, then applies the definitions in card order.
+//! The loader reads no deck, so the entry point takes its place and its
+//! directory is the first of the files'.
 //!
 //! Definitions inside a `.subckt` body belong to that subcircuit: every
 //! sky130 device carries its model family inside its wrapper, and three
@@ -23,6 +32,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use capsaicin_netlist::parser::IncludeSearch;
 
 use crate::ast::{self, Element, ModelCard, Param, ParamValue, Statement};
 use crate::error::{Error, Location};
@@ -68,6 +79,7 @@ pub(crate) struct ScopeData {
 pub struct Library {
     scopes: Vec<ScopeData>,
     globals: Globals,
+    global_nodes: Vec<Box<str>>,
     scale: f64,
     bin_rule: BinRule,
     stats: LoadStats,
@@ -217,17 +229,25 @@ impl LibraryBuilder {
     /// Reads the entry points.
     pub fn load(self) -> Result<Library, Error> {
         let mut loader = Loader::new();
+        // Discover the directories of every whole-file entry's `.include`
+        // chain first, as a deck does before it reads any `.lib` card.
+        // Section entries are read afterwards, in entry order, so the
+        // directory of one never shadows a later include entry's.
+        let mut prepared = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
-            let file = loader.locate(match entry {
-                Entry::Include(path) => path,
-                Entry::Section(path, _) => path,
-            })?;
-            match entry {
-                Entry::Include(_) => loader.read(&file, None)?,
-                Entry::Section(_, section) => {
+            prepared.push(match entry {
+                Entry::Include(path) => Some(loader.prepare(path, None)?),
+                Entry::Section(..) => None,
+            });
+        }
+        for (entry, prepared) in self.entries.iter().zip(prepared) {
+            match (entry, prepared) {
+                (_, Some(prepared)) => loader.apply(prepared)?,
+                (Entry::Section(path, section), None) => {
                     let section = section.to_ascii_lowercase();
-                    loader.read(&file, Some(&section))?
+                    loader.read_section(path, &section)?
                 }
+                (Entry::Include(_), None) => unreachable!("an include entry is prepared"),
             }
         }
         loader.finish()
@@ -424,7 +444,40 @@ impl Library {
     /// An undefined MOSFET model family or subcircuit in any branch makes
     /// `resolve_each` return an error at the offending element.
     pub fn resolve_each(&self, instance: &Instance) -> Result<Vec<ResolvedInstance>, Error> {
-        resolve::resolve_each(self, instance)
+        self.resolve_each_with_open_diodes(instance, &[])
+    }
+
+    /// Resolves every MOSFET treating the specified diodes as open circuits
+    /// when following its terminal paths. Each pair names a defining
+    /// subcircuit and a diode element within it. The subcircuit name must
+    /// be unambiguous across the loaded library. An unmatched name opens
+    /// no branch. Use this only when the current in each named branch is
+    /// negligible at the operating point.
+    pub fn resolve_each_with_open_diodes(
+        &self,
+        instance: &Instance,
+        open_diodes: &[(&str, &str)],
+    ) -> Result<Vec<ResolvedInstance>, Error> {
+        let mut resolved = Vec::with_capacity(open_diodes.len());
+        for &(subckt, diode) in open_diodes {
+            let name = subckt.to_ascii_lowercase();
+            let mut definitions = self
+                .scopes
+                .iter()
+                .filter_map(|scope| scope.subckts.get(name.as_str()));
+            let Some(&id) = definitions.next() else {
+                continue;
+            };
+            if let Some(&other) = definitions.next() {
+                return Err(Error::new(format!(
+                    "ambiguous subcircuit `{subckt}` for open diode `{diode}` (also defined at {})",
+                    self.scope(id).location
+                ))
+                .at(self.scope(other).location.clone()));
+            }
+            resolved.push((id, diode));
+        }
+        resolve::resolve_each(self, instance, &resolved)
     }
 
     pub(crate) fn root(&self) -> &ScopeData {
@@ -471,6 +524,17 @@ impl Library {
 
     pub(crate) fn globals(&self) -> &Globals {
         &self.globals
+    }
+
+    /// Ground (including ngspice's default alias) and nodes declared
+    /// global can have connections outside the current subcircuit.
+    pub(crate) fn is_global_node(&self, node: &str) -> bool {
+        node == "0"
+            || node.eq_ignore_ascii_case("gnd")
+            || self
+                .global_nodes
+                .iter()
+                .any(|global| global.eq_ignore_ascii_case(node))
     }
 }
 
@@ -573,6 +637,11 @@ impl Globals {
         self.resolved.borrow().get(name).map(|(v, _)| *v)
     }
 
+    /// How the parameter `name` is defined, and where.
+    pub(crate) fn definition(&self, name: &str) -> Option<&(ParamValue, Location)> {
+        self.values.get(name)
+    }
+
     /// Evaluates `value` against the global parameters.
     pub(crate) fn eval(&self, value: &ParamValue) -> Result<Value, Error> {
         Ok(match value {
@@ -611,12 +680,34 @@ fn is_mos(kind: &str) -> bool {
     kind == "nmos" || kind == "pmos"
 }
 
+struct PreparedFile {
+    canonical_path: Arc<Path>,
+    search_path: PathBuf,
+    section: Option<Box<str>>,
+    statements: Arc<Vec<Statement>>,
+    cards: Vec<PreparedCard>,
+}
+
+enum PreparedCard {
+    Statement(usize),
+    Include(PreparedFile, Location),
+    Warning(Warning),
+}
+
+enum ReferenceTarget {
+    File(PathBuf),
+    Directory(PathBuf),
+}
+
 struct Loader {
     cache: HashMap<Arc<Path>, Arc<Vec<Statement>>>,
     /// The files being read, with the section asked of each.
     stack: Vec<(Arc<Path>, Option<Box<str>>)>,
+    /// Where a relative reference is looked up.
+    search: IncludeSearch,
     scopes: Vec<ScopeData>,
     scope_stack: Vec<ScopeId>,
+    global_nodes: Vec<Box<str>>,
     scale: Option<(ParamValue, Location)>,
     stats: LoadStats,
     warnings: Vec<Warning>,
@@ -627,17 +718,14 @@ impl Loader {
         Self {
             cache: HashMap::new(),
             stack: Vec::new(),
+            search: IncludeSearch::new(),
             scopes: vec![ScopeData::default()],
             scope_stack: vec![ScopeId::ROOT],
+            global_nodes: Vec::new(),
             scale: None,
             stats: LoadStats::default(),
             warnings: Vec::new(),
         }
-    }
-
-    fn locate(&self, path: &Path) -> Result<Arc<Path>, Error> {
-        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        Ok(Arc::from(canonical.as_path()))
     }
 
     fn statements(&mut self, file: &Arc<Path>) -> Result<Arc<Vec<Statement>>, Error> {
@@ -651,34 +739,60 @@ impl Loader {
         Ok(statements)
     }
 
-    fn read(&mut self, file: &Arc<Path>, section: Option<&str>) -> Result<(), Error> {
-        let statements = self.statements(file)?;
+    fn read_section(&mut self, path: &Path, section: &str) -> Result<(), Error> {
+        let prepared = self.prepare(path, Some(section))?;
+        self.apply(prepared)
+    }
+
+    // Resolve the active .include chain first. Directories discovered
+    // through .lib cards only become visible when those cards are applied.
+    fn prepare(&mut self, opened_as: &Path, section: Option<&str>) -> Result<PreparedFile, Error> {
+        let canonical_path: Arc<Path> = std::fs::canonicalize(opened_as)
+            .unwrap_or_else(|_| opened_as.to_owned())
+            .into();
         if self
             .stack
             .iter()
-            .any(|(f, s)| f == file && s.as_deref() == section)
+            .any(|(f, s)| *f == canonical_path && s.as_deref() == section)
         {
             let what = match section {
-                Some(s) => format!("section `{s}` of {}", file.display()),
-                None => file.display().to_string(),
+                Some(s) => format!("section `{s}` of {}", canonical_path.display()),
+                None => canonical_path.display().to_string(),
             };
             return Err(Error::new(format!("{what} includes itself")));
         }
-        self.stack.push((Arc::clone(file), section.map(Into::into)));
-        let outcome = self.read_statements(&statements, file, section);
+        let statements = self.statements(&canonical_path)?;
+        // ngspice registers a whole-file include by the path it opened.
+        // A .lib section registers the directory of the resolved file.
+        let search_path = if section.is_some() {
+            canonical_path.as_ref()
+        } else {
+            opened_as
+        };
+        self.search.enter(search_path);
+        self.stack
+            .push((Arc::clone(&canonical_path), section.map(Into::into)));
+        let cards = self.prepare_cards(&statements, search_path, section);
         self.stack.pop();
-        outcome
+        Ok(PreparedFile {
+            search_path: search_path.to_owned(),
+            canonical_path,
+            section: section.map(Into::into),
+            statements,
+            cards: cards?,
+        })
     }
 
-    fn read_statements(
+    fn prepare_cards(
         &mut self,
         statements: &[Statement],
-        file: &Arc<Path>,
+        file: &Path,
         section: Option<&str>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<PreparedCard>, Error> {
         let mut open: Vec<Box<str>> = Vec::new();
         let mut found = false;
-        for statement in statements {
+        let mut cards = Vec::new();
+        for (index, statement) in statements.iter().enumerate() {
             match statement {
                 Statement::LibStart(name, _) => {
                     let name = name.to_ascii_lowercase();
@@ -691,12 +805,12 @@ impl Loader {
                         Some(closed) => {
                             if let Some(given) = name {
                                 if is_read && given.to_ascii_lowercase() != *closed {
-                                    self.warnings.push(Warning {
+                                    cards.push(PreparedCard::Warning(Warning {
                                         message: format!(
                                             "`.endl {given}` closes section `{closed}`"
                                         ),
                                         location: location.clone(),
-                                    });
+                                    }));
                                 }
                             }
                         }
@@ -706,12 +820,23 @@ impl Loader {
                     }
                 }
                 Statement::End(_) => break,
-                _ => {
-                    if !in_section(&open, section) {
-                        continue;
-                    }
-                    self.consume(statement, file)?;
+                Statement::Include(reference, location) if in_section(&open, section) => {
+                    let target = match self.resolve_reference(file, reference, location)? {
+                        ReferenceTarget::File(path) => path,
+                        ReferenceTarget::Directory(path) => {
+                            // ngspice treats this as an empty include and
+                            // still records the directory it was opened from.
+                            self.search.enter(&path);
+                            continue;
+                        }
+                    };
+                    let included = self
+                        .prepare(&target, None)
+                        .map_err(|e| e.with_fallback(location.clone()))?;
+                    cards.push(PreparedCard::Include(included, location.clone()));
                 }
+                _ if in_section(&open, section) => cards.push(PreparedCard::Statement(index)),
+                _ => {}
             }
         }
         if let Some(unclosed) = open.first() {
@@ -727,15 +852,41 @@ impl Loader {
                 section.unwrap_or_default()
             )));
         }
-        Ok(())
+        Ok(cards)
     }
 
-    fn consume(&mut self, statement: &Statement, file: &Arc<Path>) -> Result<(), Error> {
+    fn apply(&mut self, prepared: PreparedFile) -> Result<(), Error> {
+        let PreparedFile {
+            canonical_path,
+            search_path,
+            section,
+            statements,
+            cards,
+        } = prepared;
+        self.stack.push((canonical_path, section));
+        let outcome = cards.into_iter().try_for_each(|card| match card {
+            PreparedCard::Statement(index) => self.consume(&statements[index], &search_path),
+            PreparedCard::Include(file, location) => {
+                self.apply(file).map_err(|e| e.with_fallback(location))
+            }
+            PreparedCard::Warning(warning) => {
+                self.warnings.push(warning);
+                Ok(())
+            }
+        });
+        self.stack.pop();
+        outcome
+    }
+
+    fn consume(&mut self, statement: &Statement, file: &Path) -> Result<(), Error> {
         let location = statement.location().clone();
         match statement {
             Statement::Param(pairs, _) => {
                 let current = *self.scope_stack.last().unwrap();
                 self.scopes[current.0].params.extend(pairs.iter().cloned());
+            }
+            Statement::Global(nodes, _) => {
+                self.global_nodes.extend(nodes.iter().cloned());
             }
             Statement::Model(card) => {
                 let current = *self.scope_stack.last().unwrap();
@@ -800,16 +951,20 @@ impl Loader {
                     self.scopes[current.0].elements.push(element.clone());
                 }
             }
-            Statement::Include(reference, location) => {
-                let target = self.resolve_reference(file, reference, location)?;
-                self.read(&target, None)
-                    .map_err(|e| e.with_fallback(location.clone()))?;
-            }
             Statement::LibReference(reference, section, location) => {
-                let target = self.resolve_reference(file, reference, location)?;
                 let section = section.to_ascii_lowercase();
-                self.read(&target, Some(&section))
-                    .map_err(|e| e.with_fallback(location.clone()))?;
+                match self.resolve_reference(file, reference, location)? {
+                    ReferenceTarget::File(path) => self
+                        .read_section(&path, &section)
+                        .map_err(|e| e.with_fallback(location.clone()))?,
+                    ReferenceTarget::Directory(path) => {
+                        return Err(Error::new(format!(
+                            "{} is a directory with no `.lib {section}` section",
+                            path.display()
+                        ))
+                        .at(location.clone()));
+                    }
+                }
             }
             Statement::Option(options, _) => {
                 for (name, value) in options {
@@ -821,33 +976,43 @@ impl Loader {
                 }
             }
             Statement::Other(..) | Statement::End(_) => {}
-            Statement::LibStart(..) | Statement::EndLib(..) => unreachable!("handled in read"),
+            Statement::Include(..) | Statement::LibStart(..) | Statement::EndLib(..) => {
+                unreachable!("handled when preparing the file")
+            }
         }
         Ok(())
     }
 
+    /// Resolves a `.include` or `.lib "file" section` card in `file`.
+    /// The first regular file or directory in the search recorded
+    /// by [`IncludeSearch`] wins. Where there is no match, the error names
+    /// the candidate beside `file`.
     fn resolve_reference(
         &self,
-        file: &Arc<Path>,
+        file: &Path,
         reference: &str,
         location: &Location,
-    ) -> Result<Arc<Path>, Error> {
-        let reference = Path::new(reference);
-        let joined = if reference.is_absolute() {
-            reference.to_path_buf()
-        } else {
-            file.parent().unwrap_or(Path::new(".")).join(reference)
-        };
-        let target = self.locate(&joined)?;
-        if !target.is_file() {
-            return Err(Error::new(format!(
-                "cannot find `{}` (looked at {})",
-                reference.display(),
-                target.display()
-            ))
-            .at(location.clone()));
-        }
-        Ok(target)
+    ) -> Result<ReferenceTarget, Error> {
+        self.search
+            .candidates(reference)
+            .into_iter()
+            .find_map(|path| {
+                let kind = path.metadata().ok()?.file_type();
+                if kind.is_file() {
+                    Some(ReferenceTarget::File(path))
+                } else if kind.is_dir() {
+                    Some(ReferenceTarget::Directory(path))
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "cannot find `{reference}` (looked at {})",
+                    IncludeSearch::beside(file, reference).display()
+                ))
+                .at(location.clone())
+            })
     }
 
     fn finish(mut self) -> Result<Library, Error> {
@@ -880,6 +1045,7 @@ impl Loader {
         Ok(Library {
             scopes: self.scopes,
             globals,
+            global_nodes: self.global_nodes,
             scale,
             bin_rule: BinRule::Ngspice,
             stats: self.stats,
@@ -1312,5 +1478,480 @@ m1 d g s b dev_p__model l = {l} w = {w}
             ["l", "w"]
         );
         assert_eq!(lib.subckt("dev_n").unwrap().ports().count(), 4);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Entry {
+        Lib,
+        Include,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Card {
+        Lib,
+        Include,
+    }
+
+    fn load_entry(dir: &Path, entry: Entry) -> Result<Library, Error> {
+        let root = dir.join("root.spice");
+        match entry {
+            Entry::Lib => Library::load_section(root, "tt"),
+            Entry::Include => Library::load(root),
+        }
+    }
+
+    /// The tree of the oracle measurement (`docs/modelcard.md`): the entry
+    /// file reads `devices/nmos.lib`, whose card names `more.sp`.
+    fn search_tree(dir: &Path, entry: Entry, card: Card) {
+        write(
+            dir,
+            "root.spice",
+            match entry {
+                Entry::Lib => ".lib tt\n.include \"devices/nmos.lib\"\n.endl tt\n",
+                Entry::Include => ".include \"devices/nmos.lib\"\n",
+            },
+        );
+        write(
+            dir,
+            "devices/nmos.lib",
+            match card {
+                Card::Lib => ".lib \"more.sp\" inner\n",
+                Card::Include => ".include \"more.sp\"\n",
+            },
+        );
+    }
+
+    /// `more.sp` with `v` and the threshold of its model card set from
+    /// `value`.
+    fn more(value: u32, card: Card) -> String {
+        let body = format!(
+            ".subckt dev d g s b\n.param l = 1 w = 1\nm1 d g s b moremod l = {{l}} w = {{w}}\n.model moremod nmos level = 1 vt0 = 0.{value}\n.ends dev\n.param v = {value}\n"
+        );
+        match card {
+            Card::Lib => format!(".lib inner\n{body}.endl inner\n"),
+            Card::Include => body,
+        }
+    }
+
+    fn forget(dir: &Path, paths: &[&str]) {
+        for at in paths {
+            let _ = std::fs::remove_file(dir.join(at));
+        }
+    }
+
+    /// `v` and the model card's `vt0` the library reads from `more.sp`,
+    /// with `copies` of it written first.
+    fn read_more(dir: &Path, entry: Entry, card: Card, copies: &[(&str, u32)]) -> (f64, f64) {
+        for (at, value) in copies {
+            write(dir, at, &more(*value, card));
+        }
+        let lib = load_entry(dir, entry).unwrap();
+        let fet = lib
+            .resolve(&Instance::subckt("dev").l(1e-6).w(1e-6))
+            .unwrap();
+        (lib.global("v").unwrap(), fet.param("vt0").unwrap())
+    }
+
+    #[test]
+    fn a_relative_reference_is_looked_up_as_ngspice_looks_it_up() {
+        for entry in [Entry::Lib, Entry::Include] {
+            for card in [Card::Lib, Card::Include] {
+                let what = format!("{entry:?} entry, {card:?} card");
+                let dir = scratch(&format!("search-{entry:?}-{card:?}"));
+                search_tree(&dir, entry, card);
+                let all = ["more.sp", "devices/more.sp"];
+                for (copies, expected, placed) in [
+                    (
+                        vec![("more.sp", 3)],
+                        (3.0, 0.3),
+                        "a copy beside the entry file only is read",
+                    ),
+                    (
+                        vec![("devices/more.sp", 5)],
+                        (5.0, 0.5),
+                        "a copy beside the carrying file only is read",
+                    ),
+                    (
+                        vec![("more.sp", 3), ("devices/more.sp", 5)],
+                        (3.0, 0.3),
+                        "with one beside each, the one beside the entry file is read",
+                    ),
+                ] {
+                    forget(&dir, &all);
+                    assert_eq!(
+                        read_more(&dir, entry, card, &copies),
+                        expected,
+                        "{what}: {placed}"
+                    );
+                }
+                forget(&dir, &all);
+                let err = load_entry(&dir, entry).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!(
+                        "{}:1:1: cannot find `more.sp` (looked at {})",
+                        canonical(&dir.join("devices/nmos.lib")).display(),
+                        canonical(&dir).join("devices/more.sp").display()
+                    ),
+                    "{what}: a target that is nowhere names the carrying file's copy"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_directories_of_the_files_read_so_far_stay_in_the_search() {
+        let dir = scratch("search-chain");
+        write(
+            &dir,
+            "root.spice",
+            ".lib tt\n.include \"devices/nmos.lib\"\n.endl tt\n",
+        );
+        write(&dir, "devices/nmos.lib", ".include \"sub/b.spice\"\n");
+        write(&dir, "devices/sub/b.spice", ".include \"more.sp\"\n");
+        let all = ["more.sp", "devices/more.sp", "devices/sub/more.sp"];
+        let value = |copies: &[(&str, &str)]| {
+            forget(&dir, &all);
+            for (at, text) in copies {
+                write(&dir, at, text);
+            }
+            Library::load_section(dir.join("root.spice"), "tt")
+                .unwrap()
+                .global("v")
+        };
+        assert_eq!(
+            value(&[
+                ("more.sp", ".param v=3\n"),
+                ("devices/more.sp", ".param v=7\n"),
+                ("devices/sub/more.sp", ".param v=5\n"),
+            ]),
+            Some(3.0),
+            "two files below the entry, a copy beside the entry still comes first"
+        );
+        assert_eq!(
+            value(&[
+                ("devices/more.sp", ".param v=7\n"),
+                ("devices/sub/more.sp", ".param v=5\n"),
+            ]),
+            Some(7.0),
+            "the directory of a file between the entry and the carrying file is searched first"
+        );
+        assert_eq!(
+            value(&[("devices/sub/more.sp", ".param v=5\n")]),
+            Some(5.0),
+            "the carrying file's own directory is still searched"
+        );
+
+        // Two entry points in two directories, as gf180mcu is loaded: the
+        // directory of the entry read first is searched first.
+        let dir = scratch("search-entries");
+        write(&dir, "a/design.spice", ".param mc_switch = 0\n");
+        write(
+            &dir,
+            "b/models.spice",
+            ".lib typical\n.include \"more.sp\"\n.endl typical\n",
+        );
+        let value = |copies: &[(&str, &str)]| {
+            forget(&dir, &["a/more.sp", "b/more.sp"]);
+            for (at, text) in copies {
+                write(&dir, at, text);
+            }
+            LibraryBuilder::new()
+                .include(dir.join("a/design.spice"))
+                .lib_section(dir.join("b/models.spice"), "typical")
+                .load()
+                .unwrap()
+                .global("v")
+        };
+        assert_eq!(
+            value(&[("a/more.sp", ".param v=3\n"), ("b/more.sp", ".param v=5\n"),]),
+            Some(3.0),
+            "the directory of the entry read first wins"
+        );
+        assert_eq!(value(&[("b/more.sp", ".param v=5\n")]), Some(5.0));
+    }
+
+    #[test]
+    fn a_lib_section_does_not_shadow_a_sibling_include() {
+        let dir = scratch("search-lib-sibling");
+        write(&dir, "a/first.lib", ".lib tt\n.param a=1\n.endl tt\n");
+        write(&dir, "a/first.sp", ".param a=1\n");
+        write(&dir, "a/more.sp", ".param v=3\n");
+        write(&dir, "b/second.lib", ".include \"more.sp\"\n");
+        write(&dir, "b/more.sp", ".param v=5\n");
+
+        for (first, expected) in [
+            (".lib \"a/first.lib\" tt", 5.0),
+            (".include \"a/first.sp\"", 3.0),
+        ] {
+            let root = write(
+                &dir,
+                "root.spice",
+                &format!("{first}\n.include \"b/second.lib\"\n"),
+            );
+            let library = Library::load(root).unwrap();
+            assert_eq!(library.global("v"), Some(expected), "{first}");
+            assert_eq!(library.global("a"), Some(1.0), "{first}");
+        }
+    }
+
+    #[test]
+    fn entry_points_share_one_include_discovery_pass() {
+        let dir = scratch("search-entries-lib-then-include");
+        write(&dir, "a/first.lib", ".lib tt\n.param a=1\n.endl tt\n");
+        write(&dir, "a/first.sp", ".param a=1\n");
+        write(&dir, "a/more.sp", ".param v=3\n");
+        write(&dir, "b/second.sp", ".include \"more.sp\"\n");
+        write(&dir, "b/more.sp", ".param v=5\n");
+        let first = dir.join("a/first.lib");
+        let whole = dir.join("a/first.sp");
+        let second = dir.join("b/second.sp");
+        let library = LibraryBuilder::new()
+            .lib_section(&first, "tt")
+            .include(&second)
+            .load()
+            .unwrap();
+        assert_eq!(library.global("v"), Some(5.0), "section entry then include");
+        assert_eq!(library.global("a"), Some(1.0));
+        let library = LibraryBuilder::new()
+            .include(&whole)
+            .include(&second)
+            .load()
+            .unwrap();
+        assert_eq!(library.global("v"), Some(3.0), "include entry then include");
+
+        // A section entry may name a file found only beside a later include.
+        let dir = scratch("search-entries-lib-later-dir");
+        write(
+            &dir,
+            "a/root.lib",
+            ".lib tt\n.lib \"first.lib\" tt\n.endl tt\n",
+        );
+        write(&dir, "b/first.lib", ".lib tt\n.param v=3\n.endl tt\n");
+        write(&dir, "b/second.sp", ".param w=5\n");
+        let library = LibraryBuilder::new()
+            .lib_section(dir.join("a/root.lib"), "tt")
+            .include(dir.join("b/second.sp"))
+            .load()
+            .unwrap();
+        assert_eq!(library.global("v"), Some(3.0));
+        assert_eq!(library.global("w"), Some(5.0));
+    }
+
+    #[test]
+    fn a_lib_reference_can_use_a_later_include_directory() {
+        let dir = scratch("search-lib-after-include");
+        let root = write(
+            &dir,
+            "root.spice",
+            ".lib \"first.lib\" tt\n.include \"b/second.sp\"\n",
+        );
+        write(&dir, "b/first.lib", ".lib tt\n.param v=3\n.endl tt\n");
+        write(&dir, "b/second.sp", ".param v=5\n");
+        let library = Library::load(root).unwrap();
+        assert_eq!(
+            library.global("v"),
+            Some(5.0),
+            "definition order is preserved"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlinked_include_registers_the_directory_it_was_opened_from() {
+        let dir = scratch("search-include-link");
+        write(&dir, "real/first.sp", ".param a=1\n");
+        std::fs::create_dir(dir.join("alias")).unwrap();
+        let first = dir.join("alias/first.sp");
+        std::os::unix::fs::symlink("../real/first.sp", &first).unwrap();
+        let root = write(
+            &dir,
+            "root.sp",
+            ".include \"alias/first.sp\"\n.include \"b/second.sp\"\n",
+        );
+
+        for (card, reference) in [
+            (Card::Include, ".include \"more.sp\"\n"),
+            (Card::Lib, ".lib \"more.sp\" inner\n"),
+        ] {
+            let second = write(&dir, "b/second.sp", reference);
+            write(&dir, "b/more.sp", &more(5, card));
+            write(&dir, "real/more.sp", &more(7, card));
+            forget(&dir, &["alias/more.sp"]);
+            let check = |expected| {
+                let entries = LibraryBuilder::new().include(&first).include(&second);
+                for library in [Library::load(&root), entries.load()] {
+                    assert_eq!(library.unwrap().global("v"), Some(expected), "{card:?}");
+                }
+            };
+            check(5.0);
+            write(&dir, "alias/more.sp", &more(3, card));
+            check(3.0);
+        }
+
+        write(&dir, "real/first.sp", ".lib tt\n.param a=1\n.endl tt\n");
+        write(
+            &dir,
+            "b/second.sp",
+            ".lib tt\n.include \"more.sp\"\n.endl tt\n",
+        );
+        for (path, value) in [("alias/more.sp", 3), ("b/more.sp", 5), ("real/more.sp", 7)] {
+            write(&dir, path, &format!(".param v={value}\n"));
+        }
+        let root = write(
+            &dir,
+            "root.sp",
+            ".lib \"alias/first.sp\" tt\n.lib \"b/second.sp\" tt\n",
+        );
+        assert_eq!(Library::load(root).unwrap().global("v"), Some(7.0));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlinked_include_uses_canonical_identity_only_for_the_file() {
+        let dir = scratch("search-include-link-identity");
+        let file = write(&dir, "real/first.sp", ".param a=1\n");
+        std::fs::create_dir(dir.join("alias")).unwrap();
+        let link = dir.join("alias/first.sp");
+        std::os::unix::fs::symlink("../real/first.sp", &link).unwrap();
+        let library = LibraryBuilder::new()
+            .include(&file)
+            .include(&link)
+            .load()
+            .unwrap();
+        assert_eq!(library.stats().files, 1);
+
+        write(&dir, "real/first.sp", ".include \"../real/first.sp\"\n");
+        let err = Library::load(&link).unwrap_err();
+        assert_eq!(
+            err.message(),
+            format!("{} includes itself", canonical(&file).display())
+        );
+
+        write(&dir, "real/first.sp", ".include \"more.sp\"\n");
+        write(&dir, "real/more.sp", ".param v=7\n");
+        let err = Library::load(&link).unwrap_err();
+        assert_eq!(
+            err.message(),
+            format!(
+                "cannot find `more.sp` (looked at {})",
+                dir.join("alias/more.sp").display()
+            )
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_relative_reference_traverses_a_symlink_before_its_parent_component() {
+        let dir = scratch("search-symlink-parent");
+        let root = write(&dir, "lib/root.spice", ".include \"link/../more.sp\"\n");
+        write(&dir, "lib/more.sp", ".param v=3\n");
+        write(&dir, "actual/more.sp", ".param v=7\n");
+        std::fs::create_dir(dir.join("actual/sub")).unwrap();
+        std::os::unix::fs::symlink(dir.join("actual/sub"), dir.join("lib/link")).unwrap();
+        assert_eq!(Library::load(root).unwrap().global("v"), Some(7.0));
+    }
+
+    #[test]
+    fn a_relative_reference_requires_every_directory_component() {
+        let dir = scratch("search-missing-component");
+        let root = write(&dir, "lib/root.spice", ".include \"missing/../more.sp\"\n");
+        write(&dir, "lib/more.sp", ".param v=3\n");
+        let err = Library::load(&root).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{}:1:1: cannot find `missing/../more.sp` (looked at {})",
+                canonical(&root).display(),
+                canonical(&dir).join("lib/missing/../more.sp").display()
+            )
+        );
+    }
+
+    #[test]
+    fn an_include_stops_at_a_directory_match() {
+        let dir = scratch("include-directory");
+        let name = format!("capsaicin-include-models-{}", std::process::id());
+        let root = write(
+            &dir,
+            "lib/root.spice",
+            &format!(".param v=3\n.include other/seed.sp\n.include {name}\n"),
+        );
+        write(&dir, "lib/other/seed.sp", ".param w=2\n");
+        write(&dir, &format!("lib/other/{name}"), ".param v=5\n");
+        assert_eq!(Library::load(&root).unwrap().global("v"), Some(5.0));
+
+        std::fs::create_dir(dir.join("lib").join(name)).unwrap();
+        assert_eq!(Library::load(&root).unwrap().global("v"), Some(3.0));
+    }
+
+    #[test]
+    fn a_lib_section_reports_the_directory_that_matched() {
+        let dir = scratch("lib-directory");
+        let name = format!("capsaicin-section-models-{}", std::process::id());
+        let root = write(
+            &dir,
+            "lib/root.spice",
+            &format!(".param v=3\n.include other/seed.sp\n.lib {name} tt\n"),
+        );
+        write(&dir, "lib/other/seed.sp", ".param w=2\n");
+        write(
+            &dir,
+            &format!("lib/other/{name}"),
+            ".lib tt\n.param v=5\n.endl tt\n",
+        );
+        assert_eq!(Library::load(&root).unwrap().global("v"), Some(5.0));
+
+        let directory = dir.join("lib").join(name);
+        std::fs::create_dir(&directory).unwrap();
+        let err = Library::load(&root).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{}:3:1: {} is a directory with no `.lib tt` section",
+                canonical(&root).display(),
+                directory.display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_directory_include_registers_its_parent() {
+        let dir = scratch("include-directory-parent");
+        let root = write(
+            &dir,
+            "lib/root.spice",
+            ".include sub/models\n.include capsaicin-after-directory.sp\n",
+        );
+        std::fs::create_dir_all(dir.join("lib/sub/models")).unwrap();
+        write(&dir, "lib/sub/capsaicin-after-directory.sp", ".param v=7\n");
+        assert_eq!(Library::load(&root).unwrap().global("v"), Some(7.0));
+    }
+
+    #[test]
+    fn a_copy_that_is_there_but_unreadable_is_an_error_not_a_reason_to_read_another() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("search-unreadable");
+        search_tree(&dir, Entry::Lib, Card::Include);
+        let first = write(&dir, "more.sp", &more(3, Card::Include));
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o000)).unwrap();
+        write(&dir, "devices/more.sp", &more(5, Card::Include));
+        if std::fs::read(&first).is_ok() {
+            eprintln!(
+                "skipping: mode 000 does not make `{}` unreadable",
+                first.display()
+            );
+            return;
+        }
+        let err = load_entry(&dir, Entry::Lib).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{}:1:1: cannot read {}",
+                canonical(&dir.join("devices/nmos.lib")).display(),
+                canonical(&dir).join("more.sp").display()
+            ),
+            "the copy beside the entry file is the one read, and it fails"
+        );
     }
 }

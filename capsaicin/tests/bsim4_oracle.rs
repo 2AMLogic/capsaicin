@@ -156,6 +156,24 @@
 //! behind the two resistors, carries a current the comparison does not
 //! model.
 //!
+//! The `pinned_sky130_nfet_20v0`, `pinned_sky130_nfet_20v0_nvt` and
+//! `pinned_sky130_nfet_20v0_zvt` decks hold the 20 V n-channel devices of
+//! sky130, each behind the drift resistor of its wrapper, whose
+//! expression reads the ports, the circuit temperature through its
+//! parameters and the voltage at its own node next to the MOSFET. The
+//! reader names that node `SeriesResistance::TERMINAL` and asks for its
+//! potential; the comparison solves the biases behind the resistor again
+//! for each drain it reads until the drain read is the drain solved
+//! (`behind_a_self_reading_resistor`). The devices come in discrete corner
+//! files, which the decks include beside the entry point, at the corners
+//! each device has; their `_tt_cold` and `_tt_hot` copies hold them at
+//! −40 °C and 125 °C. Only the internal drain diode of each wrapper
+//! (`dNDrain2`) is neglected, exempted by name in a `* open diode:` line;
+//! the other parasitic diodes are not, and some are forward biased at
+//! committed biases (a forward body bias of 0.3 V, reverse operation at
+//! −0.1 V). The decks hold the nine MOSFET observables there; reverse
+//! operation stops at −0.1 V.
+//!
 //! The `pinned_sky130_rf_nfet_01v8_lvt` decks hold the `b` cores of that
 //! device, which the entry point of the library carries, the counterpart
 //! of `pinned_sky130_rf_nfet_01v8.sp`. The `pinned_sky130_rf_nfet_01v8_lvt_af`,
@@ -381,6 +399,8 @@ struct PdkLibrary {
 
 struct Deck {
     models: HashMap<String, (Params, Polarity)>,
+    /// Scoped diode branches the deck has validated as negligible.
+    open_diodes: Vec<(String, String)>,
     devices: Vec<Device>,
     /// node voltage of every voltage source whose negative node is ground
     nodes: HashMap<String, f64>,
@@ -407,6 +427,7 @@ fn parse(path: &Path) -> Deck {
     let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut deck = Deck {
         models: HashMap::new(),
+        open_diodes: Vec::new(),
         devices: Vec::new(),
         nodes: HashMap::new(),
         temp: 27.0,
@@ -414,6 +435,15 @@ fn parse(path: &Path) -> Deck {
         hsa: false,
     };
     for raw in text.lines() {
+        if let Some(branch) = raw.trim().strip_prefix("* open diode: ") {
+            let [subckt, diode] = branch.split_whitespace().collect::<Vec<_>>()[..] else {
+                panic!(
+                    "{}: expected a subcircuit and a diode element name",
+                    path.display()
+                );
+            };
+            deck.open_diodes.push((subckt.to_owned(), diode.to_owned()));
+        }
         if raw.trim() == "* ngbehavior: hsa" {
             deck.hsa = true;
         }
@@ -667,8 +697,13 @@ fn resolve(
     for (name, value) in &device.call {
         call = call.with(name, *value);
     }
+    let open_diodes: Vec<_> = deck
+        .open_diodes
+        .iter()
+        .map(|(subckt, diode)| (subckt.as_str(), diode.as_str()))
+        .collect();
     library
-        .resolve_each(&call)
+        .resolve_each_with_open_diodes(&call, &open_diodes)
         .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", device.name))
         .into_iter()
         .map(|fet| {
@@ -957,6 +992,60 @@ fn behind(
     biases(x, point.isub)
 }
 
+/// The biases behind the resistors of a wrapper when one of them reads the
+/// voltage at the MOSFET's own terminal, as the drift resistor of sky130's
+/// 20 V devices reads the voltage between the MOSFET's drain and the source
+/// port. `ohms` gives the resistance on a terminal's way at the biases a
+/// solve left the MOSFET at. The resistance is taken there, the biases are
+/// solved behind it, and the drain the resistor reads is taken from what
+/// that solve leaves. The map from the drain read to the drain solved is a
+/// contraction: the resistance falls as the drain rises, and the solved
+/// drain falls as the resistance rises, by less than the drain moved. So
+/// the drain read moves on to the drain solved, and the secant method on
+/// their difference takes a few solves where the plain step would take
+/// hundreds.
+fn behind_a_self_reading_resistor(
+    dc: &Dc,
+    inst: &Instance,
+    type_sign: f64,
+    ohms: &dyn Fn((f64, f64, f64), usize) -> f64,
+    ports: (f64, f64, f64),
+) -> (f64, f64, f64) {
+    // The drain of the MOSFET above the cell's source port, as a solve
+    // left it.
+    let drain = |solved: (f64, f64, f64)| ports.1 - solved.1 + solved.0;
+    let scale = ports.0.abs().max(1e-3);
+    let mut solved = ports;
+    let mut read = ports.0;
+    let mut last: Option<(f64, f64)> = None;
+    for _ in 0..200 {
+        let guess = (read - (ports.1 - solved.1), solved.1, solved.2);
+        let next = behind(dc, inst, type_sign, (ohms(guess, 0), ohms(guess, 2)), ports);
+        let residual = drain(next) - read;
+        // The trial biases use the previous source potential. A directly
+        // wired drain can already have zero residual while the voltage
+        // across a self-reading source resistor is still changing.
+        let source_residual = solved.1 - next.1;
+        if residual.abs().max(source_residual.abs()) <= 1e-13 * scale {
+            return next;
+        }
+        // The residual falls as the drain read rises, by less than it: its
+        // slope lies between -1 and 0. Where the last point gives such a
+        // slope, the step goes to where the residual vanishes; anywhere
+        // else the drain read moves on to the drain solved, which is
+        // towards the root.
+        let step = last.and_then(|(read_before, residual_before)| {
+            let slope = (residual - residual_before) / (read - read_before);
+            (slope.is_finite() && slope < 0.0 && (residual / slope).abs() <= 20.0 * residual.abs())
+                .then_some(read - residual / slope)
+        });
+        last = Some((read, residual));
+        solved = next;
+        read = step.unwrap_or(drain(next));
+    }
+    panic!("the terminal voltages behind the self-reading resistor did not settle");
+}
+
 /// A device starved by its resistors: the channel current at the port
 /// biases would drop more than the whole drain bias, so it is no start for
 /// the solve, and a step taken from it reaches biases with no operating
@@ -1007,6 +1096,95 @@ fn a_starved_device_converges_behind_its_resistors() {
         );
     }
 }
+#[test]
+fn a_resistor_that_reads_the_source_settles_at_its_own_current() {
+    let circuit = parse(&decks_dir().join("impact_ionisation.sp"));
+    let device = &circuit.devices[4];
+    let (params, polarity, inst) = single(resolve(&circuit, None, "impact_ionisation.sp", device));
+    let dc = Dc::new(params, polarity, inst.temp);
+    let ports = (5.0, 1.5, 0.0);
+    let rs = |source: f64| 300.0 * (1.0 + source);
+    let ohms = |biases: (f64, f64, f64), terminal| match terminal {
+        0 => 0.0,
+        2 => rs(ports.1 - biases.1),
+        _ => unreachable!(),
+    };
+    let (vds, vgs, vbs) = behind_a_self_reading_resistor(&dc, &inst, 1.0, &ohms, ports);
+    let source = ports.1 - vgs;
+    let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+    assert!((source - point.id * rs(source)).abs() < 1e-9);
+}
+
+/// A resistor on the drain that reads the voltage at the MOSFET's drain, as
+/// the drift resistor of sky130's 20 V devices does: its value depends on
+/// the drain the solve is to find. The biases behind it carry the current
+/// through the resistor at its value at that drain, and a bisection on the
+/// drain bias, which knows nothing of the iteration, finds the same point:
+/// at a bias that starves the device and at one that does not, in the
+/// linear region, in saturation and in subthreshold.
+#[test]
+fn a_resistor_that_reads_the_drain_settles_at_its_own_current() {
+    let circuit = parse(&decks_dir().join("impact_ionisation.sp"));
+    let device = &circuit.devices[4];
+    assert_eq!(device.model, "ii");
+    let (params, polarity, inst) = single(resolve(&circuit, None, "impact_ionisation.sp", device));
+    let dc = Dc::new(params, polarity, inst.temp);
+    // The drop over the resistor and a tenth of a volt, to the power 0.9,
+    // raise 300 ohms: the value of a drift resistor at the drain it reads.
+    let resistance = |drain_port: f64, drain: f64| {
+        300.0 * (1.0 + ((drain_port - drain + 0.1).abs() / 2.0).powf(0.9))
+    };
+    for ports in [
+        (5.0, 1.5, 0.0),
+        (5.0, 0.7, 0.0),
+        (0.5, 1.8, 0.0),
+        (20.0, 20.0, 0.0),
+        (0.05, 2.5, -1.0),
+    ] {
+        let ohms = |solved: (f64, f64, f64), terminal: usize| {
+            if terminal == 2 {
+                return 0.0;
+            }
+            assert_eq!(terminal, 0, "a resistor on the drain alone");
+            resistance(ports.0, solved.0)
+        };
+        let (vds, vgs, vbs) = behind_a_self_reading_resistor(&dc, &inst, 1.0, &ohms, ports);
+        assert_eq!((vgs, vbs), (ports.1, ports.2), "the source has no resistor");
+        let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+        // The current through the resistor at the drain it reads leaves
+        // that drain.
+        let carried = (point.id + point.isub) * resistance(ports.0, vds);
+        assert!(
+            (ports.0 - vds - carried).abs() <= 1e-9 * ports.0.abs(),
+            "{ports:?}: the drop is not the current through the resistor at the drain it reads"
+        );
+        // The MOSFET conducts more than the resistor carries above the
+        // root and less below it.
+        let current = |drain: f64| {
+            let at = dc.evaluate(&inst, drain, ports.1, ports.2).unwrap();
+            at.id + at.isub - (ports.0 - drain) / resistance(ports.0, drain)
+        };
+        let (mut low, mut high) = (0.0, ports.0);
+        assert!(
+            current(low) < 0.0 && current(high) > 0.0,
+            "{ports:?}: the current crosses zero between the drains"
+        );
+        while high - low > 1e-13 * ports.0 {
+            let middle = 0.5 * (low + high);
+            if current(middle) > 0.0 {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        let bisected = 0.5 * (low + high);
+        assert!(
+            (vds - bisected).abs() <= 1e-11 * ports.0,
+            "{ports:?}: the drain is {vds:e} here and {bisected:e} by bisection"
+        );
+    }
+}
+
 /// The nine binned devices that have `_bins_fingers` decks, each with the
 /// suffix of its cold and hot deck: the sky130 cards take theirs at `tt`.
 const FINGER_DEVICES: [(&str, &str, &str); 9] = [
@@ -2359,6 +2537,24 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "body_resistance_junction_geometry.sp",
         "body_resistance_junction_reverse.sp",
         "body_resistance_junction_zero_bias.sp",
+        "pinned_sky130_nfet_20v0.sp",
+        "pinned_sky130_nfet_20v0_fs.sp",
+        "pinned_sky130_nfet_20v0_sf.sp",
+        "pinned_sky130_nfet_20v0_leak.sp",
+        "pinned_sky130_nfet_20v0_wafer.sp",
+        "pinned_sky130_nfet_20v0_tt_cold.sp",
+        "pinned_sky130_nfet_20v0_tt_hot.sp",
+        "pinned_sky130_nfet_20v0_nvt.sp",
+        "pinned_sky130_nfet_20v0_nvt_fs.sp",
+        "pinned_sky130_nfet_20v0_nvt_sf.sp",
+        "pinned_sky130_nfet_20v0_nvt_tt_cold.sp",
+        "pinned_sky130_nfet_20v0_nvt_tt_hot.sp",
+        "pinned_sky130_nfet_20v0_zvt.sp",
+        "pinned_sky130_nfet_20v0_zvt_fs.sp",
+        "pinned_sky130_nfet_20v0_zvt_sf.sp",
+        "pinned_sky130_nfet_20v0_zvt_leak.sp",
+        "pinned_sky130_nfet_20v0_zvt_tt_cold.sp",
+        "pinned_sky130_nfet_20v0_zvt_tt_hot.sp",
     ] {
         assert!(decks
             .iter()
@@ -2489,16 +2685,48 @@ fn operating_point_parameters_match_the_oracle() {
             };
             let ports = (at(0) - at(2), at(1) - at(2), at(3) - at(2));
             // The resistance on a terminal's way, at the temperature of the
-            // deck and at the potentials of the ports: a resistor that
-            // reads the voltage between two ports takes it from them.
-            let ohms = |terminal: usize| {
+            // deck, at the potentials of the ports and at those of the
+            // MOSFET's terminals as a solve left them (`solved`, with its
+            // source above the cell's source port): a resistor that reads
+            // the voltage between two ports, or at the MOSFET's own
+            // terminal, takes it from them.
+            let ohms = |solved: (f64, f64, f64), terminal: usize| {
+                let source = at(2) + ports.1 - solved.1;
+                let potential = |node: &str| {
+                    if node == SeriesResistance::TERMINAL {
+                        source
+                            + match terminal {
+                                0 => solved.0,
+                                1 => solved.1,
+                                2 => 0.0,
+                                _ => solved.2,
+                            }
+                    } else {
+                        at_port(node)
+                    }
+                };
                 series[terminal].as_ref().map_or(0.0, |wired| {
                     wired
-                        .ohms_at(inst.temp, &at_port)
+                        .ohms_at(inst.temp, &potential)
                         .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"))
                 })
             };
-            let (vds, vgs, vbs) = behind(&dc, inst, type_sign, (ohms(0), ohms(2)), ports);
+            let reads = [0, 2].map(|terminal| {
+                series[terminal]
+                    .as_ref()
+                    .is_some_and(|wired| wired.reads_terminal())
+            });
+            let (vds, vgs, vbs) = if reads == [false, false] {
+                behind(
+                    &dc,
+                    inst,
+                    type_sign,
+                    (ohms(ports, 0), ohms(ports, 2)),
+                    ports,
+                )
+            } else {
+                behind_a_self_reading_resistor(&dc, inst, type_sign, &ohms, ports)
+            };
             let mut evaluated = None;
             for (parameter, want) in observables {
                 if parameter == "vth" {
