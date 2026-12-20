@@ -2997,6 +2997,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn substrate_doping_at_geometry_cancellation_matches_the_oracle() {
+        // Values printed by ngspice-47 for the length, width and product
+        // terms separately. The product probe keeps the other side at 1 µm.
+        for (binunit, size, side_term, area_term, expected) in [
+            (1, 1.37e-6, -8.22e16, -8.22e16, [0.0, 0.0, 0.0]),
+            (1, 0.13e-6, -7.8e15, -7.8e15, [8.0, 8.0, 0.0]),
+            (2, 1.37e-6, -8.22e10, -8.22e4, [8.0, 8.0, 8.0]),
+            (2, 0.13e-6, -7.8e9, -7.8e3, [0.0, 0.0, 0.0]),
+        ] {
+            let mut p = Params::with_polarity(Polarity::Nmos);
+            p.binunit = binunit;
+            p.nsub = 6e16;
+            for (terms, l, w, want) in [
+                ([side_term, 0.0, 0.0], size, 1e-6, expected[0]),
+                ([0.0, side_term, 0.0], 1e-6, size, expected[1]),
+                ([0.0, 0.0, area_term], size, 1e-6, expected[2]),
+            ] {
+                p.geometry.nsub = terms;
+                assert_eq!(p.scaled(l, w).unwrap().nsub, want, "{binunit} {terms:?}");
+            }
+        }
+    }
+
     /// The scaling the oracle applies to a card (the geometry probe in
     /// `docs/bsim4.md`): `p + lp/Leff + wp/Weff' + pp/(Leff Weff')`, with
     /// the effective length and the width of one finger in micrometres.

@@ -380,11 +380,15 @@ macro_rules! geometry_scaled {
                 if !p.dsub_given {
                     p.dsub = p.drout;
                 }
-                let unit = if p.binunit == 1 { 1.0e6 } else { 1.0 };
-                let (l, w) = (leff * unit, weff * unit);
+                // Round each inverse geometry factor before multiplying the card
+                // term. At cancellation this decides whether nsub is positive.
+                let unit = if p.binunit == 1 { 1.0e-6 } else { 1.0 };
+                let inv_l = unit / leff;
+                let inv_w = unit / weff;
+                let inv_area = (unit * unit) / (leff * weff);
                 $(
                     let [lt, wt, pt] = self.geometry.$name;
-                    p.$name = p.$name + lt / l + wt / w + pt / (l * w);
+                    p.$name = p.$name + lt * inv_l + wt * inv_w + pt * inv_area;
                 )*
                 $(
                     if !p.$name.is_finite() {

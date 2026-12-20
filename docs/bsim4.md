@@ -1116,7 +1116,13 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   The oracle aborts for negative effective `dvt1w` or nonpositive effective
   `nsub` at both settings of `paramchk` (`aborted/dvt1w_scaled.sp`, `aborted/nsub_scaled.sp`
   and `aborted/nsub_scaled_zero.sp`). The threshold and current entry
-  points apply these limits after geometry scaling. With positive effective
+  points apply these limits after geometry scaling. Each coefficient
+  multiplies a rounded inverse length, width or area. At `binunit = 1`
+  these factors are `1e-6/Leff`, `1e-6/Weff′` and `1e-12/(Leff Weff′)`
+  with dimensions in metres. For `nsub = 6e16`, the oracle reports zero
+  with `lnsub = -8.22e16` at `L = 1.37 µm` and aborts. With
+  `lnsub = -7.8e15` at `L = 0.13 µm` it reports 8 and solves
+  (`nsub_scaled_positive.sp`). With positive effective
   `nsub`, the `nsub` and `xt` probes agree with their controls within
   `3e-16` on threshold and current. The cards give `k1`, `k2` and `vth0`
   explicitly, so the oracle skips the derivation that uses `nsub` and `xt`.
