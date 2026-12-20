@@ -95,9 +95,11 @@ started and then succeeded or failed (a failure reports the smallest
 conductance reached, as $10^{p}$ for the continuation parameter $p$ of section
 4 at the point of failure, *without* the end-offset subtraction), and source
 stepping started, succeeded or failed (a failure reports the source scale
-reached). With any continuation method active, `.PRINT HOMOTOPY` writes one
-row per accepted continuation step (file `<circuit>.HOMOTOPY.prn` by default),
-the continuation parameter value in place of time.
+reached). For a parameter sweep such as `GMIN` or `NATURAL`, `.PRINT HOMOTOPY`
+writes the continuation parameter values and requested signals at accepted
+steps (default file `<circuit>.HOMOTOPY.prn`). In Xyce 7.10.0, a one-point
+`.DC` run on a 1 V source and two equal resistors gave 0.5 V at the midpoint
+with both `GMIN` and `PSEUDO`. Only `GMIN` produced the requested homotopy file.
 
 ## 4. Gmin stepping (node-to-ground conductance homotopy)
 
@@ -128,13 +130,13 @@ $$g(p) = 10^{p} - 10^{p_{\min}} + g_{\text{res}},$$
 
 with $p$ walked downward from $p_0 = 4$ to $p_{\min} = -4$ and $g_{\text{res}}$
 the residual conductance (default 0; section 4.4). So the first problem carries
-$g \approx 10^4$ S on every node (the circuit is effectively a set of nodes
-tied hard to ground, whose solution is near zero), and at the final value
-$p = p_{\min}$ the offset cancels exactly: $g = g_{\text{res}} = 0$. **The last
-continuation step therefore solves the original circuit itself**; there is no
-separate clean-up solve after the homotopy. The exponential mapping makes equal
-steps in $p$ equal ratios in $g$ for most of the walk, with the subtraction
-taking the conductance smoothly to zero over the last decade or so (at
+$g \approx 10^4$ S on every selected node, giving even a floating node a
+DC path to ground. Ideal voltage sources still impose their voltages. At
+$p = p_{\min}$ the two powers of ten cancel, leaving $g = g_{\text{res}}$.
+**With the default of zero, the last step solves the original circuit.**
+There is no separate clean-up solve after the homotopy. Over most of the
+walk, equal steps in $p$ change $g$ by roughly the same factor. The offset
+brings the conductance smoothly to zero over the last decade or so (at
 $p = -3$, $g = 9\times10^{-4}$ S; at $p = -3.9$, $g \approx 2.6\times10^{-5}$ S).
 
 Fixed settings for the automatic and the explicit (`CONTINUATION=GMIN` or `3`)
@@ -261,11 +263,15 @@ address it, or a reserved artificial parameter such as `VSRCSCALE`,
 comma-separated vectors and `INITIALVALUE`, `MINVALUE`, `MAXVALUE`,
 `INITIALSTEPSIZE`, `MINSTEPSIZE`, `MAXSTEPSIZE`, `AGGRESSIVENESS` must all have
 exactly one entry per parameter, else the run stops with an error; with no
-`CONPARAM` at all it also stops. Parameters are swept **in sequence**: during
-the sweep of parameter $k$, parameters $1..k-1$ sit at their `MAXVALUE` and
-parameters $k+1..$ at their `INITIALVALUE`; each sweep runs from its
-`INITIALVALUE` to its `MAXVALUE` and starts from the previous sweep's final
-solution. One of the reserved parameter names selects the node-conductance
+`CONPARAM` at all it also stops. Parameters are swept **in sequence**. Each
+active parameter starts at its `INITIALVALUE`. Its endpoint is `MAXVALUE` for
+a positive `INITIALSTEPSIZE` and `MINVALUE` for a negative one. Each subsequent
+sweep uses the previous solution as its initial guess, with all earlier
+parameters set to their `MAXVALUE` and all later ones at their `INITIALVALUE`.
+For example, in Xyce 7.10.0 a descending `V1` sweep from 0 with bounds −1 and
++1 ended at −1. When the `V2` sweep began, `V1` was set to +1.
+
+One of the reserved parameter names selects the node-conductance
 embedding of section 4 so that a user can run gmin stepping with their own
 range and step settings; in that case $p_{\min}$ in the conductance formula is
 the user's `MINVALUE`.
@@ -417,8 +423,9 @@ natural continuation over `MOSFET:GAINSCALE,MOSFET:NLTERMSCALE`.
   accepted).
 - Each fallback restarts from the *same* saved initial vector; nothing learned
   by a failed method is reused by the next.
-- Gmin stepping ends at exactly zero added conductance; it cannot rescue a
-  circuit that is singular without it unless `RESIDUALCONDUCTANCE` is set.
+- By default the final gmin step removes the shunts. A floating node then
+  loses its DC path again. A positive `RESIDUALCONDUCTANCE` keeps that path
+  in the final circuit.
 - Source stepping with no non-zero source: the simultaneous method walks a
   parameter that changes nothing (every step is the same problem); the
   sequential method fails immediately.
@@ -455,12 +462,14 @@ plain, gmin, source, each from the initial guess. Ranked by expected benefit:
 1. **A node-to-ground conductance homotopy that ends at exactly zero.**
    capsaicin varies only the gmin the device blocks carry, and says itself that
    a node no device conducts at (a gate) gets nothing from it. Xyce's
-   conductance from every node to ground, starting near 1e4 S, makes the first
-   problem trivially well posed for *any* topology, including nodes that see
-   only gates or capacitors, and the offset mapping $10^p - 10^{p_{\min}}$
-   brings it to exactly zero on the last step, so the final step *is* the
-   original circuit and no separate clean-up solve (which can itself fail) is
-   needed. It composes with device gmin rather than replacing it.
+   shunt to ground, initially near 1e4 S per selected node, can fix an
+   undetermined node voltage, for example on a node connected only to
+   capacitors. Two equal ideal voltage sources in parallel still have an
+   undetermined branch-current split at any shunt value. On a divider fed by
+   two such 1 V sources, Xyce 7.10.0 reported a singular matrix on the first
+   `GMIN` solve. With the default residual conductance, the offset
+   $10^p - 10^{p_{\min}}$ removes the shunts at the final step, which solves
+   the original circuit directly. Node shunts can be used alongside device gmin.
    *Differential test:* run Xyce with `.OPTIONS NONLIN CONTINUATION=GMIN` and
    `.PRINT HOMOTOPY` on capsaicin's latch and diode decks and on an inverter
    chain whose internal nodes connect only to MOSFET gates and drains; compare
