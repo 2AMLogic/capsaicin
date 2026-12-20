@@ -920,12 +920,15 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   relative change of `8.5e-3` in `id` and a change of `7.3e-4 V` in
   `vth`. The oracle gives `8.2e-3` and `7.18e-4 V`.
   The DC core bounds the omitted current (#121) at each solved junction
-  bias. It checks the direct drops across the diffusion and external
-  resistances, then solves the two terminal voltages again with those
-  currents injected. A change in channel current can move both terminals.
-  The guard refuses the point if either terminal moves by more than
-  `1e-4 V` or either estimate changes an observable by more than half
-  the `1e-3` tolerance. The current bound includes the junction shunt at
+  bias. It checks the source and drain current bounds individually and
+  together, since the two forward currents can be below their bounds by
+  different amounts. For each load it checks the direct drops across the
+  diffusion and external resistances, then solves the two terminal voltages
+  again with those currents injected, including their effect on the body
+  potential through the substrate network. A change in channel current
+  can move both terminals. The guard refuses the point if either terminal
+  moves by more than `1e-4 V` or an estimate changes an observable by more
+  than half the `1e-3` tolerance. The current bound includes the junction shunt at
   the oracle's default `gmin = 1e-12 S`, even when the junction geometry
   supplies no diode current. An omitted
   area with a nonzero layout distance (`dmcg`, `dmci`, `dmdg`, or
@@ -1012,6 +1015,24 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
     At `Vds=3.05 V`, `delta=0.001 V` and `jss=0.0005`, the source and
     drain move only `10.07 µV` and `76.45 µV`. The oracle's `gds` still
     changes from `53.545 µS` to `53.383 µS`, outside the tolerance.
+  - `refused/junction_independent_loads.sp` and its zero-density
+    controls in `junction_independent_loads.sp` exercise the independent
+    junction loads and the body-induced terminal motion at 27 °C.
+    At `(Vds, Vgs, Vbs) = (0.0001, 0.15, 0.02) V`, with 10 kΩ
+    at each terminal, `jss = 10 A/m²`, `jsd = 15 A/m²`,
+    `njs = 1` and `njd = 2`, ngspice gives `ibs = 116.686 pA`
+    and `ibd = 70.397 pA`. The two upper-bound drops are nearly
+    equal, but the oracle's `id = 95.337827 pA` differs from the
+    zero-density control's `95.784673 pA` by 0.469%.
+    With `rbodymod = 1`, `delta = 0.001 V`, `jss = 0.003 A/m²`,
+    `jsd = 0`, zero source resistance and 5 kΩ at the drain, at
+    `(3.13, 0.8, 0.5) V` the source contributes `7.395 µA` to
+    the body network. The intrinsic drain moves from approximately
+    `0.554769874 V` to `0.554879640 V`, and `gds` falls from
+    `15.347697 µS` to `15.264441 µS`. The mirrored device gives
+    the same change in the operating-drain conductance. The three probes
+    are refused at all DC entry points and the controls are compared at
+    `1e-3`.
   - `refused/junction_resistance_paths.sp` covers the omitted-area,
     body-network, and shunt-current cases. With `dmcg = 1 µm` and
     `jss = 1 A/m²`, the oracle gives `ibs = 1.54908 mA` when `as` is

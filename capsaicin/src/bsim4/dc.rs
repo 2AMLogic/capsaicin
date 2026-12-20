@@ -247,6 +247,13 @@ impl SubstrateNetwork {
     fn resistance(self) -> f64 {
         1.0 / self.conductance()
     }
+
+    /// The drop of the intrinsic body per ampere leaving a junction node.
+    fn junction_response(self) -> [f64; 2] {
+        let resistance = self.resistance();
+        [self.source, self.drain]
+            .map(|(to_bulk, to_body)| resistance * to_body / (to_bulk + to_body))
+    }
 }
 
 impl Params {
@@ -1029,15 +1036,29 @@ impl Dc {
     /// depends on the bias it moves, so the drop is solved for; without the
     /// network the bias is `vbs` as given.
     fn body_node(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
+        self.loaded_body_node(inst, vds, vgs, vbs, 0.0)
+    }
+
+    /// As in `body_node`, with the voltage contributed by the junction
+    /// currents to the intrinsic body before substrate-current feedback.
+    fn loaded_body_node(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+        junction_shift: f64,
+    ) -> Result<f64, Unsupported> {
         let Some(resistance) = self.body_resistance(inst)? else {
             return Ok(vbs);
         };
         let (d, g, b) = forward_biases(vds, vgs, vbs);
+        let shifted = b + junction_shift;
         let residual = |body: f64| -> Result<f64, Unsupported> {
             let core = self.core_n::<false>(inst, d, g, body, None)?;
-            Ok(body - b - resistance * core.isub)
+            Ok(body - shifted - resistance * core.isub)
         };
-        let mut body = b;
+        let mut body = shifted;
         for _ in 0..50 {
             let r = residual(body)?;
             if r.abs() <= 1.0e-13 * (1.0 + body.abs()) {
@@ -1119,20 +1140,14 @@ impl Dc {
         // To the external bulk node, and to the intrinsic body, on a side.
         let source = network.source;
         let drain = network.drain;
-        let direct = network.direct;
         let total = |side: (f64, f64)| side.0 + side.1;
         // The node of a side divides the bulk and body potentials.
         let node = |side: (f64, f64)| (side.0 * vbulk + side.1 * vbs) / total(side);
-        // The voltage a current injected at the node of a side leaves on
-        // the intrinsic body, per ampere.
-        let response = |side: (f64, f64), other: (f64, f64)| {
-            let parallel = other.0 * other.1 / total(other);
-            side.1 / (total(side) * (direct + side.1 + parallel) - side.1 * side.1)
-        };
         let source_current = self.junction_current_bound(inst, node(source), Junction::Source);
         let drain_current = self.junction_current_bound(inst, node(drain) - vds, Junction::Drain);
-        let source_drop = response(source, drain) * source_current;
-        let drain_drop = response(drain, source) * drain_current;
+        let [source_response, drain_response] = network.junction_response();
+        let source_drop = source_response * source_current;
+        let drain_drop = drain_response * drain_current;
         if !source_drop.is_finite() || !drain_drop.is_finite() {
             return [f64::NEG_INFINITY, f64::INFINITY];
         }
@@ -1363,8 +1378,8 @@ impl Dc {
 
     /// Junction currents injected at the resistive terminals, estimated at
     /// their unloaded biases. Each junction sees its own side of the body
-    /// network. A port without a resistance needs no injection in the
-    /// terminal solve. The body-network check still includes its current.
+    /// network. A junction on a fixed terminal still supplies a current to
+    /// that network, which can change the opposite terminal through the channel.
     fn terminal_junction_currents(
         &self,
         inst: &Instance,
@@ -1381,7 +1396,8 @@ impl Dc {
             vbulk - nodes.source,
         )?;
         let vbulk = vbulk - nodes.source;
-        let (source_node, drain_node) = match self.substrate_network(inst)? {
+        let network = self.substrate_network(inst)?;
+        let (source_node, drain_node) = match network {
             None => (vbulk, vbulk),
             Some(network) => {
                 let node = |side: (f64, f64)| (side.0 * vbulk + side.1 * vbs) / (side.0 + side.1);
@@ -1389,7 +1405,7 @@ impl Dc {
             }
         };
         let current = |ohms: f64, forward, side| {
-            if ohms == 0.0 {
+            if ohms == 0.0 && network.is_none() {
                 return 0.0;
             }
             self.junction_current_bound(inst, forward, side)
@@ -1414,27 +1430,31 @@ impl Dc {
         inst: &Instance,
         ports @ [_, vgs, vbulk]: [f64; 3],
         nodes: &TerminalNodes,
-        intrinsic: &impl Fn(f64, f64) -> Result<(f64, f64, f64), Unsupported>,
+        intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
     ) -> Result<(), Unsupported> {
-        let currents = self.terminal_junction_currents(inst, vgs, vbulk, nodes)?;
-        let drops = nodes.junction_drops(currents);
-        if drops == [0.0; 2] {
+        let [source_current, drain_current] =
+            self.terminal_junction_currents(inst, vgs, vbulk, nodes)?;
+        if [source_current, drain_current] == [0.0; 2] {
             return Ok(());
         }
         let reason = Unsupported(
             "a body junction current across the resistance of its terminal, which is not modelled",
         );
         let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
-        if drops.iter().any(|drop| !range.contains(drop)) {
-            return Err(reason);
-        }
-        let (d, g, b) = intrinsic(nodes.source, nodes.drain)?;
+        let body_response = self
+            .substrate_network(inst)?
+            .map_or([0.0; 2], SubstrateNetwork::junction_response);
+        let (d, g, b) = intrinsic(nodes.source, nodes.drain, 0.0)?;
         let nominal = self.biased(inst, d, g, b)?;
-        let check = |source, drain| {
-            if source == nodes.source && drain == nodes.drain {
+        let nominal_body = b + nodes.source;
+        let check = |source, drain, body_shift| {
+            if source == nodes.source && drain == nodes.drain && body_shift == 0.0 {
                 return Ok(());
             }
-            let (d, g, b) = intrinsic(source, drain)?;
+            let (d, g, b) = intrinsic(source, drain, body_shift)?;
+            if self.has_body_network() && !range.contains(&(b + source - nominal_body)) {
+                return Err(reason.clone());
+            }
             let displaced = self.biased(inst, d, g, b)?;
             if Self::junction_moves_an_observable(nodes.drain - nodes.source, &nominal, &displaced)
             {
@@ -1442,16 +1462,38 @@ impl Dc {
             }
             Ok(())
         };
-        // Check both the direct drops and the response after the channel
-        // current and the bias-dependent resistances have readjusted.
-        check(nodes.source + drops[0], nodes.drain + drops[1])?;
-        let loaded = self.external_nodes(inst, ports, Some((nodes, currents)))?;
-        if !range.contains(&(loaded.source - nodes.source))
-            || !range.contains(&(loaded.drain - nodes.drain))
-        {
-            return Err(reason);
+        // The two diode currents may be below their bounds by different
+        // amounts. Checking only both bounds together can hide a change in
+        // Vds. Include each current on its own as well as their combined load.
+        for currents in [
+            [source_current, 0.0],
+            [0.0, drain_current],
+            [source_current, drain_current],
+        ] {
+            if currents == [0.0; 2] {
+                continue;
+            }
+            let drops = nodes.junction_drops(currents);
+            if drops.iter().any(|drop| !range.contains(drop)) {
+                return Err(reason);
+            }
+            // Junction currents leave the substrate nodes while entering
+            // the terminals. Their body-voltage contribution thus has
+            // the opposite sign to their terminal drops.
+            let body_shift = -(body_response[0] * currents[0] + body_response[1] * currents[1]);
+            if !range.contains(&body_shift) {
+                return Err(reason);
+            }
+            check(nodes.source + drops[0], nodes.drain + drops[1], body_shift)?;
+            let loaded = self.external_nodes(inst, ports, Some((nodes, currents, body_shift)))?;
+            if !range.contains(&(loaded.source - nodes.source))
+                || !range.contains(&(loaded.drain - nodes.drain))
+            {
+                return Err(reason);
+            }
+            check(loaded.source, loaded.drain, body_shift)?;
         }
-        check(loaded.source, loaded.drain)
+        Ok(())
     }
 
     /// The biases of the intrinsic device: the terminal voltages of the
@@ -1480,12 +1522,14 @@ impl Dc {
         // The biases of the intrinsic device, relative to its source, at
         // internal ends of the resistances `source` and `drain` give, both
         // against the external source.
-        let intrinsic = |source: f64, drain: f64| -> Result<(f64, f64, f64), Unsupported> {
-            let body = dc.body_node(inst, drain - source, g - source, b - source)?;
-            Ok((drain - source, g - source, body))
-        };
+        let intrinsic =
+            |source: f64, drain: f64, body_shift: f64| -> Result<(f64, f64, f64), Unsupported> {
+                let body =
+                    dc.loaded_body_node(inst, drain - source, g - source, b - source, body_shift)?;
+                Ok((drain - source, g - source, body))
+            };
         let (source, drain) = nodes.map_or((0.0, d), |nodes| (nodes.source, nodes.drain));
-        let (vds, vgs, body) = intrinsic(source, drain)?;
+        let (vds, vgs, body) = intrinsic(source, drain, 0.0)?;
         dc.check_body_junctions(inst, vds, vgs, body, b - source)?;
         if let Some(nodes) = nodes {
             dc.check_terminal_junctions(inst, [d, g, b], &nodes, &intrinsic)?;
@@ -1509,9 +1553,10 @@ impl Dc {
         &self,
         inst: &Instance,
         [vds, vgs, vbs]: [f64; 3],
-        load: Option<(&TerminalNodes, [f64; 2])>,
+        load: Option<(&TerminalNodes, [f64; 2], f64)>,
     ) -> Result<TerminalNodes, Unsupported> {
-        let [source_junction, drain_junction] = load.map_or([0.0; 2], |(_, currents)| currents);
+        let (currents, body_shift) =
+            load.map_or(([0.0; 2], 0.0), |(_, currents, shift)| (currents, shift));
         let p = &self.params;
         let external = p.rdsmod == 1;
         let source_diffusion = Self::diffusion_resistance(p.rsh, inst.nrs);
@@ -1574,10 +1619,14 @@ impl Dc {
             let contact = if diffusion > 0.0 { 0.0 } else { 1.0e-3 };
             contact + (variable + minimum) / width + diffusion
         };
-        let residual = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
+        let terminal_drops = |x: [f64; 2],
+                              shift: f64,
+                              [source_junction, drain_junction]: [f64; 2]|
+         -> Result<[f64; 2], Unsupported> {
             let (intrinsic_vds, intrinsic_vgs, external_vbs) =
                 (x[1] - x[0], vgs - x[0], vbs - x[0]);
-            let intrinsic_vbs = self.body_node(inst, intrinsic_vds, intrinsic_vgs, external_vbs)?;
+            let intrinsic_vbs =
+                self.loaded_body_node(inst, intrinsic_vds, intrinsic_vgs, external_vbs, shift)?;
             let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
             let core = self.core_n::<false>(inst, d, g, b, None)?;
             let (at_source, at_drain) = if intrinsic_vds < 0.0 {
@@ -1587,27 +1636,49 @@ impl Dc {
             };
             let body = x[0] + intrinsic_vbs;
             Ok([
-                x[0] - resistance(x[0], body, p.rsw, p.rswmin, source_diffusion)
+                resistance(x[0], body, p.rsw, p.rswmin, source_diffusion)
                     * (at_source + source_junction),
-                x[1] - vds
-                    + resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion)
-                        * (at_drain - drain_junction),
+                -resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion)
+                    * (at_drain - drain_junction),
             ])
+        };
+        let residual = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
+            let [source, drain] = terminal_drops(x, body_shift, currents)?;
+            Ok([x[0] - source, x[1] - vds - drain])
         };
         let norm = |r: [f64; 2]| r[0].abs() + r[1].abs();
         let scale = 1.0 + vds.abs() + vgs.abs() + vbs.abs();
         let step = 1.0e-7 * scale;
         let tolerance = 1.0e-14 * scale;
-        let mut x = load.map_or([0.0, vds], |(nodes, _)| [nodes.source, nodes.drain]);
-        // At the unloaded solution the added residual is exactly -R * I.
-        // Take its Newton step even below the stopping tolerance: coupling
-        // to a much larger resistance can amplify a tiny local drop.
-        let mut added_residual =
-            load.map(|(nodes, currents)| nodes.junction_drops(currents).map(|drop| -drop));
+        let mut x = load.map_or([0.0, vds], |(nodes, _, _)| [nodes.source, nodes.drain]);
+        // Take the first loaded Newton step even below the stopping
+        // tolerance: coupling to a much larger resistance can amplify a
+        // tiny local drop. With a body shift the channel and external
+        // resistances contribute to that first residual too.
+        let mut added_residual = if let Some((nodes, currents, shift)) = load {
+            let mut change = nodes.junction_drops(currents).map(|drop| -drop);
+            if shift != 0.0 {
+                let unloaded = terminal_drops(x, 0.0, [0.0; 2])?;
+                let shifted = terminal_drops(x, shift, [0.0; 2])?;
+                for i in 0..2 {
+                    change[i] += unloaded[i] - shifted[i];
+                }
+            }
+            Some(change)
+        } else {
+            None
+        };
         for _ in 0..50 {
             let r = residual(x)?;
             if added_residual.is_none() && norm(r) <= tolerance {
-                let body = x[0] + self.body_node(inst, x[1] - x[0], vgs - x[0], vbs - x[0])?;
+                let body = x[0]
+                    + self.loaded_body_node(
+                        inst,
+                        x[1] - x[0],
+                        vgs - x[0],
+                        vbs - x[0],
+                        body_shift,
+                    )?;
                 return Ok(TerminalNodes {
                     source: x[0],
                     drain: x[1],
