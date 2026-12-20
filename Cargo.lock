@@ -32,6 +32,7 @@ dependencies = [
 name = "capsaicin-corpus"
 version = "0.0.0"
 dependencies = [
+ "capsaicin-device-oracle",
  "serde",
  "serde_json",
  "sha2",
