@@ -143,6 +143,12 @@ struct Body<const TRACK: bool> {
 /// The estimated gate-induced leakage current, in amperes, above which a
 /// terminal resistance is refused.
 const GIDL_REFUSAL_CURRENT: f64 = 1.0e-9;
+/// The voltage, in volts, that an estimated gate-induced leakage current
+/// may drop across its terminal resistance before the point is refused.
+/// A 3.87 mV drop moved `gds` by 13.6 % against the oracle, about 3.5 % a
+/// millivolt, so 1 uV keeps the error three orders under the 0.1 %
+/// tolerance.
+const GIDL_REFUSAL_DROP: f64 = 1.0e-6;
 /// What the oracle adds to the square of a threshold stress factor before
 /// it takes the root that every stress shift of the threshold divides by:
 /// the base is even in the factor and never below `sqrt(1e-9)`
@@ -1569,14 +1575,16 @@ impl Dc {
                 "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance",
             ));
         }
-        // Gate-induced drain leakage crosses the resistances, and the DC
-        // core does not model it. Refuse when its magnitude, estimated
-        // from the manual's expression, could move the terminal drops. The
-        // terminal at the higher potential is the one at risk, which the
+        // Gate-induced leakage crosses the resistances, and the DC core
+        // does not model it. Estimate its magnitude from the manual's
+        // expression at each terminal and refuse when it could move a
+        // terminal drop (checked against the solved resistances below) or
+        // exceeds `GIDL_REFUSAL_CURRENT`. The terminal at the higher
+        // potential is the one at risk for the drain leakage, which the
         // operating drain swaps with the source in reverse operation. The
-        // oracle has no gate-induced source leakage: it does not read
-        // `agisl`, `bgisl`, `cgisl` and `egisl` on either line, so they
-        // enter no estimate (`docs/bsim4.md`).
+        // 4.5 oracle does not read `agisl`, `bgisl`, `cgisl` and `egisl`;
+        // the 4.6 line does, at the physical source, so for it the source
+        // leakage is estimated at both orientations (`docs/bsim4.md`).
         let weff_nf = self.size(inst)?.weffcj * inst.nf.max(1.0);
         let leak = |a: f64, b: f64, c: f64, e: f64, vdg: f64, vdb: f64| {
             let t0 = (vdg - e) / (3.0 * p.toxe);
@@ -1587,10 +1595,23 @@ impl Dc {
             weff_nf * a * t0 * (-b / t0).exp() * t2
         };
         let high = vds.max(0.0);
-        let drain = leak(p.agidl, p.bgidl, p.cgidl, p.egidl, high - vgs, high - vbs);
-        if drain > GIDL_REFUSAL_CURRENT {
+        let drain_leak = leak(p.agidl, p.bgidl, p.cgidl, p.egidl, high - vgs, high - vbs);
+        let source_leak = if p.release == Release::Bsim46 {
+            let at = |vds: f64, vgs: f64, vbs: f64| {
+                leak(p.agisl, p.bgisl, p.cgisl, p.egisl, -vds - vgs, -vbs)
+            };
+            at(vds, vgs, vbs).max(at(-vds, vgs - vds, vbs - vds))
+        } else {
+            0.0
+        };
+        if drain_leak > GIDL_REFUSAL_CURRENT {
             return Err(Unsupported(
                 "gate-induced drain leakage (agidl) behind a terminal resistance",
+            ));
+        }
+        if source_leak > GIDL_REFUSAL_CURRENT {
+            return Err(Unsupported(
+                "gate-induced source leakage (agisl) behind a terminal resistance",
             ));
         }
         let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
@@ -1679,11 +1700,23 @@ impl Dc {
                         vbs - x[0],
                         body_shift,
                     )?;
+                let source_ohms = resistance(x[0], body, p.rsw, p.rswmin, source_diffusion);
+                let drain_ohms = resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion);
+                if drain_leak * drain_ohms > GIDL_REFUSAL_DROP {
+                    return Err(Unsupported(
+                        "gate-induced drain leakage (agidl) behind a terminal resistance",
+                    ));
+                }
+                if source_leak * source_ohms > GIDL_REFUSAL_DROP {
+                    return Err(Unsupported(
+                        "gate-induced source leakage (agisl) behind a terminal resistance",
+                    ));
+                }
                 return Ok(TerminalNodes {
                     source: x[0],
                     drain: x[1],
-                    source_ohms: resistance(x[0], body, p.rsw, p.rswmin, source_diffusion),
-                    drain_ohms: resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion),
+                    source_ohms,
+                    drain_ohms,
                 });
             }
             let (r_source, r_drain) = (
@@ -4252,9 +4285,12 @@ mod tests {
             dc.params.set("rdsmod", rdsmod);
             dc.params.set("agidl", 1.0e-5);
             assert!(dc.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
-            // The oracle does not read the gate-induced source leakage
-            // parameters on either line: a card that writes them alone
-            // evaluates as the card without them.
+            // The 4.5 oracle does not read the gate-induced source leakage
+            // parameters: a 4.5 card that writes them alone evaluates as the
+            // card without them. The 4.6 line reads them (ngspice-47,
+            // `version=4.62`, `agisl=1e-7 bgisl=1e6 cgisl=0.1 egisl=0`,
+            // `(-0.1, -0.1, -0.5) V`: `igisl = 3.88651 uA`), so the same
+            // card there is refused, and its control without `agisl` is not.
             let mut plain = intrinsic_card();
             plain.params.set("rsh", 10.0);
             plain.params.set("rdsmod", rdsmod);
@@ -4262,12 +4298,67 @@ mod tests {
             for name in ["agisl", "bgisl", "cgisl", "egisl"] {
                 source.params.set(name, 1.0e-5);
             }
+            source.params.release = Release::Bsim45;
+            plain.params.release = Release::Bsim45;
             assert_eq!(
                 source.evaluate(&inst, 2.5, 0.5, -0.5),
                 plain.evaluate(&inst, 2.5, 0.5, -0.5),
                 "rdsmod={rdsmod}"
             );
+            // `rdsmod = 1` is refused on a 4.6 card before the leakage.
+            if rdsmod == 0.0 {
+                let mut active = plain.clone();
+                active.params.release = Release::Bsim46;
+                for (name, value) in [
+                    ("agisl", 1.0e-7),
+                    ("bgisl", 1.0e6),
+                    ("cgisl", 0.1),
+                    ("egisl", 0.0),
+                ] {
+                    active.params.set(name, value);
+                }
+                let source_leakage =
+                    Unsupported("gate-induced source leakage (agisl) behind a terminal resistance");
+                assert_eq!(
+                    active.evaluate(&inst, -0.1, -0.1, -0.5),
+                    Err(source_leakage),
+                    "rdsmod={rdsmod}"
+                );
+                active.params.set("agisl", 0.0);
+                assert!(
+                    active.evaluate(&inst, -0.1, -0.1, -0.5).is_ok(),
+                    "rdsmod={rdsmod}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn sub_nanoamp_gidl_across_a_large_resistance_is_refused() {
+        // ngspice-47, `rsh=1e7 agidl=1e-11 bgidl=1e6 cgidl=0.1 egidl=0`,
+        // `nrd=1`, `(0.1, 0, -0.4) V`: `igidl = 0.387 nA` shifts the intrinsic
+        // drain by 3.87 mV and `gds` by 13.6 %.
+        let inst = Instance {
+            nrd: 1.0,
+            ..Instance::default()
+        };
+        let mut dc = intrinsic_card();
+        dc.params.set("rsh", 1.0e7);
+        assert!(dc.evaluate(&inst, 0.1, 0.0, -0.4).is_ok());
+        for (name, value) in [
+            ("agidl", 1.0e-11),
+            ("bgidl", 1.0e6),
+            ("cgidl", 0.1),
+            ("egidl", 0.0),
+        ] {
+            dc.params.set(name, value);
+        }
+        assert_eq!(
+            dc.evaluate(&inst, 0.1, 0.0, -0.4),
+            Err(Unsupported(
+                "gate-induced drain leakage (agidl) behind a terminal resistance"
+            ))
+        );
     }
 
     #[test]

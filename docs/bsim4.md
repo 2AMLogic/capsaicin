@@ -1059,14 +1059,20 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `Unsupported` for a nonzero `jswgs` or `jswgd` on a terminal with a
   resistance, and for a terminal resistance where the manual's GIDL
   expression estimates more than 1 nA at the terminal at the higher
-  potential, the operating drain; the pinned cards estimate under 1e-17 A
-  at their biases. The estimate no longer includes the gate-induced
-  *source* leakage parameters: the oracle does not read `agisl`, `bgisl`,
-  `cgisl` and `egisl` on either line ("unrecognized parameter - ignored"
-  on a 4.5 and on a 4.62 card alike) and `igisl` stays at zero at the
-  biases that would favour it, a gate turned on by 20 V over a source
-  junction reverse biased by 20 V. The pinned `pfet_20v0` card writes
-  them, and their estimate at the drain, `1.1e-5 A`, refused the card.
+  potential, the operating drain, or where the estimate times the solved
+  terminal resistance exceeds 1 µV (ngspice-47, `rsh=1e7 agidl=1e-11
+  bgidl=1e6 cgidl=0.1 egidl=0`, `nrd=1`, `(0.1, 0, -0.4) V`: `igidl =
+  0.387 nA` drops 3.87 mV across the 10 MΩ and moves `gds` by 13.6 %, on
+  4.5 and 4.62 alike). The pinned cards estimate under 1e-17 A at their
+  biases. The gate-induced *source* leakage parameters `agisl`, `bgisl`,
+  `cgisl` and `egisl` are release-specific: the 4.5 oracle does not read
+  them ("unrecognized parameter - ignored", `igisl` stays at zero), but
+  the 4.6 line does (`version=4.62 rsh=1000 agidl=0 agisl=1e-7
+  bgisl=1e6 cgisl=0.1 egisl=0`, `nrs=1`, `(-0.1, -0.1, -0.5) V`: `igisl =
+  3.88651 µA`, `gds` 13.6 % under the card without `agisl`). On a 4.6 card
+  the same estimate is made at the source, at both orientations, and
+  refused on the same two bounds. The pinned `pfet_20v0` card writes the
+  parameters, and its estimates stay far below both bounds.
   `m15` to `m18` of `junction_terminal_resistance.sp` hold cards that
   write them.
 - **The diffusion and the external resistances together (ngspice-47,
@@ -2391,7 +2397,9 @@ forward body bias of the decks is `0.3 V`: the junction carries under
 `2e-12 A` and its drop is below a nanovolt, where the core's estimate
 holds it ("Junction current through a terminal resistance"). The card
 writes the gate-induced source leakage parameters `agisl`, `bgisl`,
-`cgisl` and `egisl`, which the oracle does not read, and the stress
+`cgisl` and `egisl`, whose estimate at the biases of the decks stays far
+below the refusal bounds ("Junction current through a terminal
+resistance"), and the stress
 parameters, which the wrapper does not switch on: it declares no `sa` and
 `sb`. The resistor's gate and saturation terms are multiplied by zero,
 so it is `(rdrift / 30 Ω µm) / m`, a constant at a temperature that reads
