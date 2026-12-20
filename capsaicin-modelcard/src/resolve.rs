@@ -198,7 +198,7 @@ pub struct SeriesResistor {
 /// The value of a series resistor, as ngspice reads its line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Resistance {
-    /// A number of ohms at 27 °C, with the line's multiplier `m` divided
+    /// A number of ohms at 27 °C, with the effective multiplier `m` divided
     /// out. Its temperature coefficients `tc1` and `tc2` scale it away
     /// from that temperature.
     Fixed { ohms: f64, tc1: f64, tc2: f64 },
@@ -209,7 +209,7 @@ pub enum Resistance {
     /// are, as the subcircuit spells them: the `i`-th pair answers the
     /// `i`-th `v(a, b)`, whichever names it was written with. A node is a
     /// port of the instance, or [`SeriesResistance::TERMINAL`], the
-    /// MOSFET's terminal the resistor sits on. The line's multiplier `m`
+    /// MOSFET's terminal the resistor sits on. The effective multiplier `m`
     /// divides the value.
     Expression {
         expression: Expr,
@@ -973,7 +973,9 @@ impl<'a> Walk<'a> {
                 return Ok(None);
             }
             let terminal = (at_terminal && resistors.is_empty()).then_some(current);
-            let Some(value) = resistance(resistor, &scope.ports, bindings, terminal)? else {
+            let call_m = self.multiplier.map(|(nominal, _)| nominal);
+            let Some(value) = resistance(resistor, &scope.ports, bindings, terminal, call_m)?
+            else {
                 return Ok(None);
             };
             resistors.push(SeriesResistor {
@@ -1035,7 +1037,7 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The value of a resistor line with its multiplier `m` divided out: the
+/// The value of a resistor line with its effective multiplier divided out: the
 /// word after its two nodes, or its `r` parameter, beside at most a
 /// multiplier `m` and temperature coefficients `tc1` and `tc2`. `None` for
 /// a line that carries anything else, such as a model. A resistor can
@@ -1047,6 +1049,7 @@ fn resistance(
     ports: &[Box<str>],
     bindings: &Bindings<'_>,
     terminal: Option<&str>,
+    call_m: Option<f64>,
 ) -> Result<Option<Resistance>, Error> {
     // The word after the nodes has its quotes off already; braces or
     // parentheses around it are part of the expression.
@@ -1062,23 +1065,31 @@ fn resistance(
         _ => return Ok(None),
     };
     let mut coefficients = [0.0; 2];
-    let mut multiplier = 1.0;
+    let mut line_m = None;
     for param in rest {
         let Value { number, .. } = bindings.eval(&param.value, &param.location)?;
         match &*param.name {
             "tc1" => coefficients[0] = number,
             "tc2" => coefficients[1] = number,
-            "m" => multiplier = number,
+            "m" => line_m = Some(number),
             _ => return Ok(None),
         }
     }
-    if !(multiplier.is_finite() && multiplier > 0.0) {
-        return Ok(None);
-    }
+    // Measured in tests/multiplier_oracle.rs: default-mode ngspice gives
+    // a behavioural resistor's explicit m precedence over the call's m.
+    // On a fixed resistor the call wins. HSPICE mode multiplies both.
+    let multiplier = |behavioural: bool| {
+        let m = match bindings.lib.bin_rule() {
+            BinRule::Ngspice if behavioural => line_m.or(call_m).unwrap_or(1.0),
+            BinRule::Ngspice => call_m.or(line_m).unwrap_or(1.0),
+            BinRule::Hspice => call_m.unwrap_or(1.0) * line_m.unwrap_or(1.0),
+        };
+        (m.is_finite() && m > 0.0).then_some(m)
+    };
     let [tc1, tc2] = coefficients;
     let fixed = |ohms| {
         Some(Resistance::Fixed {
-            ohms: ohms / multiplier,
+            ohms: ohms / multiplier(false)?,
             tc1,
             tc2,
         })
@@ -1096,6 +1107,9 @@ fn resistance(
     }
     // A resistor whose expression reads the temperature or the voltage
     // between nodes: its value is taken once they are known.
+    let Some(multiplier) = multiplier(true) else {
+        return Ok(None);
+    };
     if coefficients != [0.0; 2] {
         return Ok(None);
     }

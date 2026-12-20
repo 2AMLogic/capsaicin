@@ -154,11 +154,19 @@ the subcircuits entered and `calls` their element names, so that
 instance, in the order `d`, `g`, `s`, `b` ([`SeriesResistance`]): the port
 it is wired to and the resistors on the way from the port
 ([`SeriesResistor`]). A resistor is a number of ohms, scaled away from
-27 °C by its temperature coefficients `tc1` and `tc2` and with its
-multiplier `m` divided out ([`Resistance::Fixed`]); or an expression that
+27 °C by its temperature coefficients `tc1` and `tc2` ([`Resistance::Fixed`]);
+or an expression that
 reads the circuit temperature `temper` or the voltage `v(a, b)` between
 two nodes ([`Resistance::Expression`]), which keeps the parameters the
-resolver bound for it and the nodes it reads. A parameter is the number it
+resolver bound for it and the nodes it reads. Both forms divide the
+resistance by the effective element multiplier. A call's implicit `m`
+applies to resistors in its subcircuit. If a resistor also has an explicit
+`m`, ngspice's default mode uses the call's value for a fixed resistor
+and the line's value for a behavioural resistor. In HSPICE compatibility
+mode the factors multiply. A subcircuit that declares `m` binds it as an
+ordinary parameter (`tests/multiplier_oracle.rs`).
+
+A parameter in the resistance expression is the number it
 was bound to, or, when the expression it is defined by follows `temper` in
 its own text or through a parameter it reads, that expression over its own
 parameters ([`Binding::Temperature`]), so that the caller evaluates it at

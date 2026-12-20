@@ -45,7 +45,7 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use capsaicin_modelcard::{BinRule, Instance, Library, ResolvedInstance};
+use capsaicin_modelcard::{BinRule, Instance, Library, ResolvedInstance, SeriesResistance};
 use common::{close, ngspice, run_deck, Oracle};
 
 /// A deck as committed. Its title is its first line, so nothing is
@@ -167,7 +167,12 @@ fn every_m(lib: &Library, instance: &Instance) -> Vec<f64> {
 
 /// The value ngspice printed for a MOSFET parameter.
 fn printed(out: &str, mos: &str, param: &str) -> Option<f64> {
-    let prefix = format!("@{mos}[{param}] =");
+    scalar(out, &format!("@{mos}[{param}]"))
+}
+
+/// A scalar from a control-block print command.
+fn scalar(out: &str, name: &str) -> Option<f64> {
+    let prefix = format!("{name} =");
     out.lines()
         .find_map(|line| line.strip_prefix(&prefix))?
         .trim()
@@ -318,6 +323,63 @@ fn a_call_multiplier_meets_the_mosfet_line_like_a_nested_call() {
     let own = changed(&own, "outer m=3", "outer");
     let mine = check(&oracle, "stacked-own", &own, BinRule::Ngspice, None);
     assert_eq!(mine, 7.0);
+}
+
+#[test]
+fn a_call_multiplier_scales_each_series_resistor_in_its_scope() {
+    let deck = include_str!("fixtures/series_multiplier.sp");
+    let declared = changed(deck, ".subckt drive d g s b", ".subckt drive d g s b m=1");
+    let own = changed(deck, "d tap 20", "d tap 20 m=7");
+    let own = changed(&own, "r='100+v(di,s)'", "r='100+v(di,s)' m=7");
+    let oracle = oracle();
+
+    for (rule, settings) in SETTINGS {
+        // In default mode the call wins on the fixed resistor and the
+        // explicit line multiplier wins on the behavioural resistor.
+        let own_factors = match rule {
+            BinRule::Ngspice => (2.0, 7.0),
+            BinRule::Hspice => (14.0, 14.0),
+        };
+        for (name, deck, (lead, feed)) in [
+            ("implicit", deck, (2.0, 2.0)),
+            ("declared", declared.as_str(), (1.0, 1.0)),
+            ("own", own.as_str(), own_factors),
+        ] {
+            let lib = reader(deck, rule);
+            let resistance = |terminal| 20.0 / lead + (100.0 + terminal) / feed;
+            let mut terminal = 0.8;
+            if let Some(oracle) = &oracle {
+                let out = run_deck(&format!("series-{name}-{rule:?}"), deck, settings, oracle)
+                    .expect("ngspice run");
+                terminal = scalar(&out, "terminal").expect("internal drain voltage");
+                let measured = scalar(&out, "ohms").expect("drain drop divided by current");
+                assert!(
+                    close(resistance(terminal), measured),
+                    "{name}, {rule:?}: {out}"
+                );
+            }
+            let volts = |node: &str| match node {
+                SeriesResistance::TERMINAL => terminal,
+                "s" => 0.0,
+                other => panic!("unexpected voltage read at {other}"),
+            };
+            for call in [top_call(deck), Instance::subckt("drive").m(2.0)] {
+                for fet in [
+                    lib.resolve(&call).unwrap(),
+                    lib.resolve_each(&call).unwrap().remove(0),
+                ] {
+                    let drain = fet.series[0].as_ref().unwrap();
+                    let ohms = drain.ohms_at(27.0, &volts).unwrap();
+                    let expected = resistance(terminal);
+                    assert!(
+                        close(ohms, expected),
+                        "{name}, {rule:?}, {}: {ohms} Ω, expected {expected} Ω",
+                        call.name
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
