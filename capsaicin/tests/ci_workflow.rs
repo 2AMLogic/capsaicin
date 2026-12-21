@@ -1271,7 +1271,7 @@ fn a_comparison_before_the_sources_are_verified_fails() {
             &workflow_with_steps(&[CHECKOUT, CORPUS_COMPARE, CORPUS_SOURCES]),
         ),
         Err(format!(
-            "{CORPUS_WORKFLOW} compares the pinned BSIM4 decks on line 9, before the sources are verified on line 14"
+            "{CORPUS_WORKFLOW} compares the pinned BSIM4 decks on line 11, before the sources are verified on line 16"
         ))
     );
 }
