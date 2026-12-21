@@ -151,8 +151,13 @@ the subcircuits entered and `calls` their element names, so that
 `ngspice_name("x1")` is the device `showmod` reports on. `model_scope`
 records the depth of the call declaring the selected card, or zero for a
 library-global card. `ngspice_model_name("x1")` gives its expanded model
-name (for example `x1:card.8` for a local bin), when the defining scope
-is established from the resolved path.
+name: the instance path of the call whose subcircuit declares the card, a
+colon and the bin, as ngspice names it; the card's name alone for a
+library-global card, whether reached through a wrapper or named by an `M`
+line. A card declared in the wrapper `x1` calls is `x1:card.8`, one
+declared in a wrapper that one calls is `x1.xinner:card.8`, and the calls
+below the declaring one stay out. The spelling is held to the oracle
+under *What is checked against ngspice*.
 
 `series` says how each of the MOSFET's four terminals reaches the
 instance, in the order `d`, `g`, `s`, `b` ([`SeriesResistance`]): the port
@@ -360,6 +365,26 @@ oracle built, these tests print why and pass.
   `elsewhere.sp` records what the reader cannot see, a call
   with `m` in another instance of the deck. They need the oracle and no
   PDK; without the oracle they print why and pass.
+- **Expanded model names** (`tests/mini_library.rs`,
+  `expanded_model_names_are_what_ngspice_resolves`): the spelling
+  `ngspice_model_name` gives, not only that two devices differ. ngspice-47
+  resolves `@<model>[vth0]` only through the expanded name of a MOSFET's
+  selected bin, its sibling bin included in the refusal, so on decks of
+  the mini fixtures every name the reader gives must resolve to its
+  card's `vth0` and every misspelling must be refused. Measured on
+  2026-12-21 with `ngspice -b -o deck.out deck.spice`: a card declared in
+  the wrapper called, `@x1:dev_n__model.0[vth0] = 3.200000e-01`; one
+  declared a call further in, `@x3.xinner:dev_n__model.1[vth0] =
+  3.000000e-01`; two calls further in, `@x4.xcore.xcore:dev_n__model.0`;
+  a library-global card through a wrapper and on an `M` line,
+  `@dev_p.0[vth0] = -4.00000e-01`. Refused as `no such device or model
+  name`: a dot for the colon (`x3.xinner.dev_n__model.1`), a call name
+  short (`x3:dev_n__model.1`), no bin suffix (`x3.xinner:dev_n__model`),
+  an instance path on a global card (`x1:dev_p.0`), and the call below a
+  card's declaring scope (`x5.xcore:dev_n_scoped__model.0`, where
+  `x5:dev_n_scoped__model.0` resolves). `showmod` cannot stand in for
+  the probe: it cuts a long name to `x3.xinner:dev_n__mode`, and `listing
+  e` prints each card's scope without the bin a MOSFET took.
 - **Series resistances** (`tests/mini_library.rs`,
   `series_resistances_of_the_wrappers_are_resolved`): the hand-written
   library in the `aF` shape, without the PDKs: a resistor on each

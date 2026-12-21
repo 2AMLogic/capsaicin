@@ -297,3 +297,17 @@ d1 bulk p_out sab_junction area='wr*lr'
 xr1 d d1 b dev_n_sab_res wr='w' lr='2' m=2
 xcore d1 g s b dev_n l = 1 w = {w}
 .ends dev_n_sab_m
+
+* The cards in the outer wrapper, the MOSFET in a subcircuit defined
+* inside it: the scope declaring the card is the outer call, so the call
+* below it stays out of the card's expanded name.
+.subckt dev_n_scoped d g s b
+.param w = 1
+.subckt leaf d g s b
+.param l = 1 w = 1
+m0 d g s b dev_n_scoped__model l = {l} w = {w}
+.ends leaf
+.model dev_n_scoped__model.0 nmos level = 54 lmin = 1e-7 lmax = 1e-6 wmin = 1e-7 wmax = 1e-5
++ vth0 = 0.33
+xcore d g s b leaf l = 0.15 w = {w}
+.ends dev_n_scoped

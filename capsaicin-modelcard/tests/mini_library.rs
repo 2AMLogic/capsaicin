@@ -1,7 +1,10 @@
 //! The reader on a small hand-written library, in the shape of the two
 //! PDKs: a sky130-style wrapper with its family inside and sizes in
 //! micrometres, and a gf180mcu-style wrapper over a top-level family with
-//! sizes in metres. Runs without the PDKs.
+//! sizes in metres. Runs without the PDKs; the expanded model names are
+//! held to ngspice as well when it is installed.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 
@@ -121,6 +124,12 @@ fn a_sky130_style_instance_resolves_to_its_bin_and_parameters() {
     assert!(fet.calls.is_empty());
     assert_eq!(&*fet.mos, "mdev_n");
     assert_eq!(fet.ngspice_name("x1"), "m.x1.mdev_n");
+    assert_eq!(fet.model_scope, Some(1), "the wrapper declares the cards");
+    assert_eq!(
+        fet.ngspice_model_name("x1").as_deref(),
+        Some("x1:dev_n__model.0"),
+        "the instance, a colon, the bin"
+    );
     assert_eq!(
         fet.instance_param("nf"),
         Some(1.0),
@@ -131,6 +140,11 @@ fn a_sky130_style_instance_resolves_to_its_bin_and_parameters() {
     let fet = resolve(&tt, &Instance::subckt("dev_n").w(0.42).l(0.15));
     assert_eq!(&*fet.bin, "dev_n__model.1");
     assert_eq!(fet.param("vth0"), Some(0.30));
+    assert_eq!(
+        fet.ngspice_model_name("x1").as_deref(),
+        Some("x1:dev_n__model.1"),
+        "the bin selected, with its suffix"
+    );
 
     let ff = load("ff");
     let fet = resolve(&ff, &Instance::subckt("dev_n").w(1.0).l(0.15));
@@ -192,6 +206,12 @@ fn a_gf180mcu_style_instance_resolves_through_its_wrapper() {
     assert_eq!(fet.instance_param("m"), Some(1.0));
     assert!(!fet.statistical);
     assert_eq!(fet.ngspice_name("x1"), "m.x1.m0");
+    assert_eq!(fet.model_scope, Some(0), "the cards are at the top level");
+    assert_eq!(
+        fet.ngspice_model_name("x1").as_deref(),
+        Some("dev_p.0"),
+        "a global card takes no instance path"
+    );
 
     // The same family from an M line, which sets the parameters itself.
     let direct = resolve(
@@ -206,6 +226,11 @@ fn a_gf180mcu_style_instance_resolves_through_its_wrapper() {
     assert!(direct.path.is_empty());
     assert!(direct.calls.is_empty() && direct.mos.is_empty());
     assert_eq!(direct.ngspice_name("m1"), "m1");
+    assert_eq!(
+        direct.ngspice_model_name("m1").as_deref(),
+        Some("dev_p.0"),
+        "an M line names a global card"
+    );
     assert_eq!(direct.instance_param("m"), Some(3.0));
     assert_eq!(direct.instance_param("delvto"), Some(0.01));
     // Auto picks the subcircuit when there is one.
@@ -354,6 +379,12 @@ fn wrappers_are_followed_and_reported() {
     assert_eq!(fet.calls, ["xinner"]);
     assert_eq!(&*fet.mos, "mdev_n");
     assert_eq!(fet.ngspice_name("x1"), "m.x1.xinner.mdev_n");
+    assert_eq!(fet.model_scope, Some(2), "dev_n declares the cards");
+    assert_eq!(
+        fet.ngspice_model_name("x1").as_deref(),
+        Some("x1.xinner:dev_n__model.1"),
+        "the calls into the scope declaring the card: xinner, not the top"
+    );
     assert_eq!(fet.w, 4e-7, "0.2 µm, doubled");
     assert_eq!(&*fet.bin, "dev_n__model.1");
     assert_eq!(
@@ -377,6 +408,239 @@ fn wrappers_are_followed_and_reported() {
     assert_eq!(fet.instance_param("m"), Some(1.0));
     let pair = resolve(&hsa, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
     assert_eq!(pair.instance_param("m"), Some(1.0));
+}
+
+#[test]
+fn the_model_name_stops_at_the_scope_that_declares_the_card() {
+    let series = load("series");
+    // dev_n_scoped declares its card around a call into a subcircuit
+    // defined inside it: the call below the declaring scope stays out.
+    let scoped = resolve(&series, &Instance::subckt("dev_n_scoped"));
+    assert_eq!(scoped.path, ["dev_n_scoped", "leaf"]);
+    assert_eq!(scoped.calls, ["xcore"]);
+    assert_eq!(scoped.model_scope, Some(1));
+    assert_eq!(&*scoped.bin, "dev_n_scoped__model.0");
+    assert_eq!(
+        scoped.ngspice_model_name("x1").as_deref(),
+        Some("x1:dev_n_scoped__model.0"),
+        "xcore is below the scope that declares the card"
+    );
+
+    // No name without the declaring scope on the path. The walk enters
+    // each scope through one on the path, so no library resolves to
+    // this; the state is set by hand.
+    let mut fet = resolve(&series, &Instance::subckt("dev_n"));
+    assert_eq!(fet.model_scope, Some(1));
+    fet.model_scope = None;
+    assert_eq!(fet.ngspice_model_name("x1"), None);
+}
+
+/// One MOSFET of a measurement deck: the line ngspice is given for the
+/// top-level instance `top`, and the reader's instance for it.
+struct Probe {
+    top: &'static str,
+    line: &'static str,
+    instance: Instance,
+}
+
+fn probe(top: &'static str, line: &'static str, instance: Instance) -> Probe {
+    assert!(line.starts_with(top), "{line} is not the line of {top}");
+    Probe {
+        top,
+        line,
+        instance,
+    }
+}
+
+/// A deck of the mini fixtures for the pinned oracle: the lines that load
+/// the library, the MOSFETs in it, and the expanded model names besides
+/// the reader's that ngspice must refuse.
+struct Measurement {
+    name: &'static str,
+    setup: Vec<String>,
+    probes: Vec<Probe>,
+    refused: &'static [&'static str],
+}
+
+/// An `.include` of a mini fixture, as a deck writes it.
+fn include(path: &str) -> String {
+    format!(".include \"{}\"\n", fixture(path).display())
+}
+
+/// What ngspice printed for `@name[vth0]`.
+fn printed_vth0(out: &str, name: &str) -> Option<f64> {
+    let prefix = format!("@{name}[vth0] =");
+    out.lines()
+        .find_map(|line| line.strip_prefix(&prefix))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Whether ngspice refused `name` as a model.
+fn refused(out: &str, name: &str) -> bool {
+    out.lines()
+        .any(|line| line == format!("Error: no such device or model name {name}"))
+}
+
+impl Measurement {
+    /// The deck: the setup, the sources, the MOSFETs, then a control
+    /// block that asks for the `vth0` of every expanded name, the
+    /// reader's and the misspelled ones alike.
+    fn text(&self, names: &[String]) -> String {
+        let mut text = String::from("* capsaicin-modelcard oracle deck: expanded model names\n");
+        for line in &self.setup {
+            text.push_str(line);
+        }
+        text.push_str("vd d 0 1.2\nvg g 0 1.2\n");
+        for probe in &self.probes {
+            text.push_str(probe.line);
+            text.push('\n');
+        }
+        text.push_str(".op\n.control\nrun\n");
+        for name in names
+            .iter()
+            .map(String::as_str)
+            .chain(self.refused.iter().copied())
+        {
+            text.push_str(&format!("print @{name}[vth0]\n"));
+        }
+        text.push_str("quit\n.endc\n.end\n");
+        text
+    }
+
+    /// Runs the deck and checks that ngspice resolves `vth0` through each
+    /// expanded name the reader gives, and refuses every name in
+    /// `refused`.
+    fn check(&self, lib: &Library, oracle: &common::Oracle) {
+        let fets: Vec<ResolvedInstance> = self
+            .probes
+            .iter()
+            .map(|probe| resolve(lib, &probe.instance))
+            .collect();
+        let names: Vec<String> = fets
+            .iter()
+            .zip(&self.probes)
+            .map(|(fet, probe)| {
+                fet.ngspice_model_name(probe.top)
+                    .unwrap_or_else(|| panic!("{}: no model name", probe.top))
+            })
+            .collect();
+        let out = common::run_deck(self.name, &self.text(&names), "", oracle).expect("ngspice run");
+        for ((fet, probe), name) in fets.iter().zip(&self.probes).zip(&names) {
+            let top = probe.top;
+            let mine = fet.param("vth0").expect("the card has a vth0");
+            let reference = printed_vth0(&out, name)
+                .unwrap_or_else(|| panic!("ngspice does not resolve `{name}`:\n{out}"));
+            assert!(
+                common::close(mine, reference),
+                "{}, {name}: mine {mine}, ngspice {reference}",
+                self.name
+            );
+            assert!(
+                !refused(&out, name),
+                "{name} is a model: it is {top}'s card"
+            );
+        }
+        for name in self.refused {
+            assert!(
+                refused(&out, name),
+                "`{name}` is not a model; it should be refused:\n{out}"
+            );
+            assert_eq!(printed_vth0(&out, name), None, "`{name}` printed a value");
+        }
+    }
+}
+
+/// The expanded model names against the pinned oracle (#331): the
+/// spelling itself, not only that two devices differ. ngspice resolves
+/// `@<model>[vth0]` only through the expanded name of a MOSFET's selected
+/// bin: the sibling bin is refused too. So every name the reader gives
+/// must resolve to the card's `vth0`, and each misspelling must be
+/// refused with `no such device or model name`.
+///
+/// Measured on ngspice-47 on 2026-12-21, `ngspice -b -o deck.out
+/// deck.spice` on these decks: `@x1:dev_n__model.0[vth0] =
+/// 3.200000e-01`, `@x3.xinner:dev_n__model.1[vth0] = 3.000000e-01` and
+/// `@dev_p.0[vth0] = -4.00000e-01` resolve; `x3.xinner.dev_n__model.1`,
+/// `x3:dev_n__model.1`, `x3.xinner:dev_n__model`, `x1:dev_p.0` and
+/// `x5.xcore:dev_n_scoped__model.0` are refused. `showmod` cannot stand
+/// in for it: it cuts a long name to `x3.xinner:dev_n__mode`, and
+/// `listing e` prints each card's scope and family but not the bin a
+/// MOSFET took.
+///
+/// Without the oracle this test prints why and passes.
+#[test]
+fn expanded_model_names_are_what_ngspice_resolves() {
+    let Some(oracle) = common::ngspice() else {
+        eprintln!("skipping: no ngspice oracle; see CAPSAICIN_NGSPICE");
+        return;
+    };
+    // The `series` section: the corner's scale, the nMOS wrappers and
+    // the cards inside them, at depths one to three.
+    let local = Measurement {
+        name: "model-names-local",
+        setup: vec![
+            ".param mc_switch = 0\n".to_owned(),
+            include("corners/tt.spice"),
+            include("devices/nmos.lib"),
+            include("devices/series.lib"),
+        ],
+        probes: vec![
+            probe(
+                "x1",
+                "x1 d g 0 0 dev_n w = 1 l = 0.15",
+                Instance::subckt("dev_n").w(1.0).l(0.15),
+            ),
+            probe(
+                "x2",
+                "x2 d g 0 0 dev_n w = 0.42 l = 0.15",
+                Instance::subckt("dev_n").w(0.42).l(0.15),
+            ),
+            probe(
+                "x3",
+                "x3 d g 0 0 dev_n_wide w = 0.2 l = 0.15",
+                Instance::subckt("dev_n_wide").w(0.2).l(0.15),
+            ),
+            probe(
+                "x4",
+                "x4 d g 0 0 dev_n_drift_cell",
+                Instance::subckt("dev_n_drift_cell"),
+            ),
+            probe(
+                "x5",
+                "x5 d g 0 0 dev_n_scoped",
+                Instance::subckt("dev_n_scoped"),
+            ),
+        ],
+        refused: &[
+            "x3.xinner.dev_n__model.1",
+            "x3:dev_n__model.1",
+            "x3.xinner:dev_n__model",
+            "x5.xcore:dev_n_scoped__model.0",
+        ],
+    };
+    local.check(&load("series"), &oracle);
+    // The gf180mcu shape: the cards at the top level, through a wrapper
+    // and on an `M` line.
+    let global = Measurement {
+        name: "model-names-global",
+        setup: vec![
+            include("design.spice"),
+            include("corners_m/typical.spice"),
+            include("devices/pmos.lib"),
+        ],
+        probes: vec![
+            probe("x1", "x1 d g 0 0 dev_p", Instance::subckt("dev_p")),
+            probe(
+                "m2",
+                "m2 d g 0 0 dev_p l=5e-7 w=1e-6",
+                Instance::mos("dev_p").w(1e-6).l(5e-7),
+            ),
+        ],
+        refused: &["x1:dev_p.0"],
+    };
+    global.check(&load_m("typical"), &oracle);
 }
 
 /// The port a terminal is wired to, the resistors on the way from it and
@@ -700,6 +964,11 @@ fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
     let cell = resolve(&tt, &Instance::subckt("dev_n_drift_cell"));
     assert_eq!(cell.path, ["dev_n_drift_cell", "dev_n_drift", "dev_n"]);
     assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.xcore.mdev_n");
+    assert_eq!(cell.model_scope, Some(3));
+    assert_eq!(
+        cell.ngspice_model_name("x1").as_deref(),
+        Some("x1.xcore.xcore:dev_n__model.0")
+    );
     let [_, SeriesResistor {
         name: _,
         value: Resistance::Expression { nodes, .. },
