@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T09:59:22Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T12:29:16Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -49,13 +49,13 @@ Issues currently being built (`loom:building`).
 - **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
-- **#330**: Share per-variant control commands between the sweep benchmark runners
+- **#336**: Resolve the ngspice MOSFET instance name inside a locally defined subcircuit
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#333**: refactor: share the per-variant commands of the sweep benchmark decks
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -73,6 +73,7 @@ Issues carrying `loom:curated`.
 - **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
+- **#336**: Resolve the ngspice MOSFET instance name inside a locally defined subcircuit *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -100,9 +101,9 @@ Issues carrying `loom:curated`.
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 6 |
 | Held, no other bucket | 17 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 3 |
-| Curated | 4 |
+| Curated | 5 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
