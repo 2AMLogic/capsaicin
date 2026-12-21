@@ -373,9 +373,9 @@ impl Dc {
     }
 
     /// Record the geometry that model setup established receives the parameter
-    /// check. This permits the negative `prwg` clamp only at that size. With
-    /// no setup information, a current calculation on such a card returns
-    /// [`Unsupported`].
+    /// check. This permits the negative `prwg` clamp and the `a2` limits only
+    /// at that size. With no setup information, a current calculation on such
+    /// a card returns [`Unsupported`].
     pub fn with_checked_geometry(mut self, inst: &Instance) -> Self {
         self.checked_geometry = Some([inst.w, inst.l, inst.nf]);
         self
@@ -831,6 +831,18 @@ impl Dc {
                 ));
             }
             dc.params.prwg = 0.0;
+        }
+        // The same check limits a positive scaled a2 to 0.01 through 1 at
+        // that size alone, and only `nonsaturation_coefficient` clamps it.
+        // A non-positive a2 is refused by name below, checked or not.
+        let a2_out_of_range = dc.params.a2 > 0.0 && !(0.01..=1.0).contains(&dc.params.a2);
+        if dc.params.paramchk == 1
+            && a2_out_of_range
+            && self.checked_geometry != Some([inst.w, inst.l, inst.nf])
+        {
+            return Err(Unsupported(
+                "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+            ));
         }
         // The oracle's current limit is singular if geometry cancels an
         // explicitly enabled vtl. An omitted or nonpositive base disables it.
@@ -2807,6 +2819,9 @@ impl Dc {
 
 /// Gate-dependent λ in (5.6.2) and (5.8.4). The two quadratics and their
 /// smoothing constant are measured on `nonsaturation_gate.sp` (docs/bsim4.md).
+/// The `a2` limits of a checked card apply where `Dc::for_current` has
+/// confirmed the parameter check at the evaluated geometry; elsewhere the
+/// out-of-range value is refused before the current is formed.
 fn nonsaturation_coefficient<const TRACK: bool>(
     p: &Params,
     vgsteff: Tangent<TRACK>,
@@ -5487,8 +5502,8 @@ mod tests {
     }
 
     /// ngspice-47: a checked card (`paramchk = 1`) holds `a2` to 0.01
-    /// through 1; the unchecked card keeps the value as written
-    /// (`a2_clm_limits.sp`).
+    /// through 1 at its checked geometry; the unchecked card keeps the value
+    /// as written (`a2_clm_limits.sp`).
     #[test]
     fn a_checked_card_limits_a2_and_an_unchecked_card_does_not() {
         let short = Instance {
@@ -5503,7 +5518,10 @@ mod tests {
             dc.params.set("prwg", 0.0);
             dc.params.set("paramchk", paramchk);
             dc.params.set("a2", a2);
-            dc.evaluate(&short, 3.0, 1.5, 0.0).unwrap().vdsat
+            dc.with_checked_geometry(&short)
+                .evaluate(&short, 3.0, 1.5, 0.0)
+                .unwrap()
+                .vdsat
         };
         assert!((vdsat(1.0, 1.0) - 0.501523540).abs() < 2e-6);
         assert_eq!(vdsat(1.0, 1.1), vdsat(1.0, 1.0));
@@ -5511,6 +5529,88 @@ mod tests {
         assert!((vdsat(0.0, 1.1) - 0.543296075).abs() < 2e-6);
         assert!((vdsat(0.0, 0.005) - 0.002369310).abs() < 2e-6);
     }
+
+    /// The oracle's parameter check reaches one geometry of a model, the one
+    /// set up last, and can skip a model altogether. A geometry-scaled `a2`
+    /// outside 0.01 through 1 on a checked card is refused without the
+    /// confirmation of that geometry, from both current entry points, while
+    /// an in-range value and the other selectors need none
+    /// (`refused/a2_gate_setup.sp`, `refused/a2_gate_prefix.sp`).
+    #[test]
+    fn out_of_range_scaled_a2_requires_the_checked_geometry_for_current() {
+        let checked = wide(0.15e-6);
+        let mut card = intrinsic_card();
+        for (name, value) in [
+            ("rdsw", 200.0),
+            ("vsat", 8e4),
+            ("prwg", 0.0),
+            ("a2", 0.9),
+            ("la2", 0.06),
+        ] {
+            assert!(card.params.set(name, value));
+        }
+        // 0.9 + 0.06 / 0.15 = 1.3 and 0.9 + 0.06 / 0.2 = 1.2 leave the range;
+        // 0.9 + 0.06 / 1 = 0.96 stays in it.
+        let reason = Unsupported(
+            "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+        );
+        assert_eq!(card.evaluate(&checked, 3.0, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(
+            card.drain_current(&checked, 3.0, 1.5, 0.0),
+            Err(reason.clone())
+        );
+        // At intrinsic terminal biases the threshold does not use a2.
+        assert!(card.vth(&checked, 3.0, 1.5, 0.0).is_ok());
+        let mut external = card.clone();
+        external.params.set("rdsmod", 1.0);
+        assert_eq!(external.vth(&checked, 3.0, 1.5, 0.0), Err(reason.clone()));
+        assert!(card.evaluate(&wide(1e-6), 3.0, 1.5, 0.0).is_ok());
+        for paramchk in [0.0, 2.0] {
+            let mut other_selector = card.clone();
+            other_selector.params.set("paramchk", paramchk);
+            assert!(other_selector.evaluate(&checked, 3.0, 1.5, 0.0).is_ok());
+        }
+
+        // The confirmed geometry takes the clamp to 1; another size of the
+        // same card, and another width or finger count, is still refused.
+        let confirmed = card.with_checked_geometry(&checked);
+        let point = confirmed.evaluate(&checked, 3.0, 1.5, 0.0).unwrap();
+        assert!((point.vdsat - 0.501523540).abs() < 2e-6);
+        for (dimension, value) in [("w", 1e-6), ("l", 0.2e-6), ("nf", 2.0)] {
+            let mut other = checked.clone();
+            assert!(other.set(dimension, value));
+            assert_eq!(
+                confirmed.evaluate(&other, 3.0, 1.5, 0.0),
+                Err(reason.clone()),
+                "{dimension}"
+            );
+        }
+    }
+
+    /// On the confirmed geometry the oracle's check clamps a positive `a2`
+    /// to 0.01 through 1: from above it also clears `a1`, from below it
+    /// keeps `a1` (`nonsaturation_gate.sp`, `a2_clm_limits.sp`).
+    #[test]
+    fn a_confirmed_parameter_check_clamps_a2_and_clears_a1_from_above_only() {
+        let inst = wide(0.15e-6);
+        let vdsat = |a1: f64, a2: f64| {
+            let mut dc = intrinsic_card();
+            assert!(dc.params.set("a1", a1));
+            assert!(dc.params.set("a2", a2));
+            dc.with_checked_geometry(&inst)
+                .evaluate(&inst, 3.0, 1.5, 0.0)
+                .unwrap()
+                .vdsat
+        };
+        // A negative `a1` still moves the coefficient at `a2` of exactly 1,
+        // so the cleared `a1` is seen.
+        assert_eq!(vdsat(-0.5, 1.1), vdsat(0.0, 1.0));
+        assert!((vdsat(-0.5, 1.0) - vdsat(0.0, 1.0)).abs() > 1e-3);
+        // A retained `a1` moves the coefficient from the lower limit.
+        assert_eq!(vdsat(0.5, 0.005), vdsat(0.5, 0.01));
+        assert!((vdsat(0.5, 0.01) - vdsat(0.0, 0.01)).abs() > 1e-3);
+    }
+
     /// The `lod` card of `stress_effect.sp`: the intrinsic card with the
     /// stress coefficients of the pinned sky130 `nfet_01v8` card.
     fn stress_card(polarity: Polarity, extra: &[(&str, f64)]) -> Dc {
