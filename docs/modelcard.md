@@ -153,12 +153,12 @@ the subcircuits entered and `calls` their element names, so that
 inside the one it is written in is written `m.<call>`, as ngspice names
 it: `dev_n_scoped` of the mini fixtures defines `leaf` and calls it as
 `xcore`, and its MOSFET is `m.x1.m.xcore.m0`. `local_calls` says which
-calls take that letter: below the last call into a top-level subcircuit,
-the first, and a later one that enters a subcircuit defined directly
-inside the one it is written in and the calls below it stay in that
-nesting, each entering a subcircuit defined directly inside the one it is
-written in or a sibling of it, no two of them siblings in a row. A call
-into a top-level subcircuit takes the letter off every call above it.
+calls take that letter: one that enters a subcircuit defined directly
+inside the one it is written in, unless a later call enters a subcircuit
+defined in a scope that holds the first one's subcircuit two or more
+levels down. A call into a subcircuit defined further out takes the
+letter off the calls nested inside that scope, and a call into a
+top-level subcircuit takes it off every call above it.
 `model_scope`
 records the depth of the call declaring the selected card, or zero for a
 library-global card. The resolver evaluates bin bounds and model parameters
@@ -424,10 +424,12 @@ oracle built, these tests print why and pass.
   first call alone; a global subcircuit below a local one
   `m.x1.xb.xg.m0`, no letter anywhere; a local subcircuit of a global
   one `m.x1.xg.m.xb.m0`; a call two levels out `m.x1.m.xm.xc.xb.m0`.
-  The deeper nestings with sibling calls are checked on the reader
-  alone, since there ngspice-47's listing changes from one run of a deck
-  to the next. They need the oracle and no PDK; without the oracle they
-  print why and pass.
+  `wrapped_names_resolve_in_ngspice` wraps the last two nestings in a
+  subcircuit of their own, `m.x1.m.xa.m.xm.xc.xb.m0` and
+  `m.x1.m.xa.m.xb.xc.xd.m0`, and asks ngspice for the width by those
+  names. The rule was fitted on 1,977 decks of up to seven calls, each
+  run twice, which gave the same names both times. They need the oracle
+  and no PDK; without the oracle they print why and pass.
 - **Series resistances** (`tests/mini_library.rs`,
   `series_resistances_of_the_wrappers_are_resolved`): the hand-written
   library in the `aF` shape, without the PDKs: a resistor on each

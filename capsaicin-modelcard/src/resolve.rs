@@ -410,15 +410,16 @@ pub struct ResolvedInstance {
     /// The subcircuit calls on the way, outermost first, by element name.
     pub calls: Vec<String>,
     /// For each call on `calls`, whether ngspice writes the MOSFET's
-    /// type letter before the call's name. Below the last call into a
-    /// subcircuit defined at the top level, the first call takes it; a
-    /// later one does when it enters a subcircuit defined directly
-    /// inside the one it is written in, and the calls below it stay in
-    /// that nesting, each entering a subcircuit defined directly inside
-    /// the one it is written in or a sibling of it, never two siblings
-    /// in a row. `dev_n_scoped` of the mini fixtures defines `leaf` and
-    /// calls it as `xcore`, and its MOSFET is `m.x1.m.xcore.m0`; through
-    /// a wrapper over `dev_n` it is `m.x1.xcore.mdev_n`, and through a
+    /// type letter before the call's name. A call takes it when it enters
+    /// a subcircuit defined directly inside the one it is written in,
+    /// unless a later call enters a subcircuit defined in a scope that
+    /// holds the first one's subcircuit two or more levels down: a call
+    /// into a subcircuit defined further out takes the letter off the
+    /// calls nested inside that scope, and a top-level subcircuit is
+    /// defined in the library root, so it takes it off every call above
+    /// it. `dev_n_scoped` of the mini fixtures defines `leaf` and calls
+    /// it as `xcore`, and its MOSFET is `m.x1.m.xcore.m0`; through a
+    /// wrapper over `dev_n` it is `m.x1.xcore.mdev_n`, and through a
     /// local subcircuit that calls a global one, `m.x1.xb.xg.m0`.
     /// Measured on ngspice-47 in `tests/instance_name_oracle.rs`.
     pub local_calls: Vec<bool>,
@@ -1715,42 +1716,33 @@ fn mos(
 /// letter before the call's name
 /// ([`ResolvedInstance::local_calls`]). `scopes` is the walk's: the
 /// library root, then the subcircuit the instance enters and the one
-/// each call enters, in order. Below the last call into a subcircuit
-/// defined at the top level, the first call takes the letter. A later
-/// one does when it enters a subcircuit defined directly inside the one
-/// it is written in, and every call below it enters one defined directly
-/// inside the one it is written in or a sibling of it, no two of them
-/// siblings in a row.
+/// each call enters, in order. A call takes the letter when it enters a
+/// subcircuit defined directly inside the one it is written in, unless a
+/// later call enters a subcircuit defined in a scope that holds the
+/// first one's subcircuit two or more levels down: the call below it is
+/// into a subcircuit defined further out, and a top-level one is
+/// defined in the library root.
 fn local_calls(lib: &Library, scopes: &[(ScopeId, Bindings<'_>)]) -> Vec<bool> {
     let parent = |id: ScopeId| lib.scope(id).parent;
     let entered: Vec<ScopeId> = scopes[1..].iter().map(|(id, _)| *id).collect();
     let calls = entered.len().saturating_sub(1);
-    let own: Vec<bool> = (0..calls)
-        .map(|call| parent(entered[call + 1]) == Some(entered[call]))
-        .collect();
-    let sibling: Vec<bool> = (0..calls)
-        .map(|call| {
-            let into = parent(entered[call + 1]);
-            into != Some(ScopeId::ROOT) && into == parent(entered[call])
-        })
-        .collect();
-    let last_global = entered
-        .iter()
-        .rposition(|id| parent(*id) == Some(ScopeId::ROOT));
-    let first = last_global.unwrap_or(0);
+    // Whether `scope` lies inside `outer` at least two levels down.
+    let two_down = |scope: ScopeId, outer: Option<ScopeId>| {
+        let mut up = parent(scope).and_then(parent);
+        // `up` is the scope two levels out; walk on to the root.
+        while let Some(id) = up {
+            if Some(id) == outer {
+                return true;
+            }
+            up = parent(id);
+        }
+        false
+    };
     (0..calls)
         .map(|call| {
-            call >= first
-                && own[call]
-                && (call == first || {
-                    let own_below = &own[call + 1..];
-                    let sibling_below = &sibling[call + 1..];
-                    own_below
-                        .iter()
-                        .zip(sibling_below)
-                        .all(|(own, sibling)| *own || *sibling)
-                        && sibling_below.windows(2).all(|pair| !(pair[0] && pair[1]))
-                })
+            let here = entered[call + 1];
+            parent(here) == Some(entered[call])
+                && !(call + 1..calls).any(|later| two_down(here, parent(entered[later + 1])))
         })
         .collect()
 }

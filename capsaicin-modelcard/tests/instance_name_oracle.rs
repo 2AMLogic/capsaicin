@@ -7,37 +7,40 @@
 //! written `m.<call>`: `dev_n_scoped` of the mini fixtures defines `leaf`
 //! and calls it as `xcore`, and its MOSFET is `m.x1.m.xcore.m0`, not
 //! `m.x1.xcore.m0`. Measured on ngspice-47 on 2026-12-21 with
-//! `listing expand`, for the calls below the last one into a subcircuit
-//! defined at the top level:
+//! `listing expand`, on every nesting of up to seven calls into
+//! subcircuits defined at the top level, inside the caller, beside it,
+//! one level further out and two (1,977 decks, each run twice with the
+//! same names):
 //!
-//! - The first takes the letter, and a later one does when it enters a
-//!   subcircuit defined directly inside the one it is written in and the
-//!   calls below it stay in that nesting, each entering a subcircuit
-//!   defined directly inside the one it is written in or a sibling of
-//!   it, never two siblings in a row: all the way down a chain of them,
-//!   `m.x1.m.xb.m.xc.m.xd.m0`; after one sibling, `m.x1.m.xm.m.xc.xb.m0`;
-//!   after two siblings in a row, the first alone, `m.x1.m.xb.xc.xd.xe.m0`;
-//!   after a call two levels out, the first alone too,
-//!   `m.x1.m.xm.xc.xb.m0`.
-//! - A call into a subcircuit defined at the top level takes the letter
-//!   off every call above it: through a local subcircuit whose body calls
-//!   a global one, the MOSFET is `m.x1.xb.xg.m0`. A subcircuit defined
-//!   inside a top-level one is local all the same: `xg` into the global
-//!   `gg`, `xb` into `gg`'s own `lb`, is `m.x1.xg.m.xb.m0`.
+//! - A call takes the letter when it enters a subcircuit defined
+//!   directly inside the one it is written in, unless a later call
+//!   enters a subcircuit defined in a scope that holds the first one's
+//!   subcircuit two or more levels down. All the way down a chain of
+//!   them, `m.x1.m.xb.m.xc.m.xd.m0`; after a sibling call,
+//!   `m.x1.m.xb.xc.m0`; a call into a subcircuit defined one level
+//!   further out takes the letter off the call above it,
+//!   `m.x1.m.xm.xc.xb.m0`, and one defined two levels out off the two
+//!   above it. Wrapping a nesting in a subcircuit of its own adds a
+//!   prefixed call and leaves the rest as it was:
+//!   `m.x1.m.xa.m.xm.xc.xb.m0`.
+//! - A top-level subcircuit is defined in the library root, which holds
+//!   every other one two or more levels down: a call into one takes the
+//!   letter off every call above it. Through a local subcircuit whose
+//!   body calls a global one, the MOSFET is `m.x1.xb.xg.m0`. A subcircuit
+//!   defined inside a top-level one is local all the same: `xg` into the
+//!   global `gg`, `xb` into `gg`'s own `lb`, is `m.x1.xg.m.xb.m0`.
 //! - The letter is the element's own: a resistor beside the MOSFET is
 //!   `r.x1.r.xcore.r1`, a capacitor `c.x1.c.xcore.c1`.
 //!
-//! The steady shapes are probed through `listing expand`, which prints
-//! the expanded MOSFET line under its name. The others are checked on the
-//! reader alone: on them ngspice-47's listing changes from one run of a
-//! deck to the next, and the names here are the ones it gives in most
-//! runs. In some it also prefixes the second of two sibling calls in a
-//! row below two local ones, `m.x1.m.xm.xc.xb.m.xf.m.xg.m0` where the
-//! reader gives `m.x1.m.xm.xc.xb.m.xf.m.xg.m0`, which the reader does
-//! not follow. The shape with the call two levels out cannot be probed
-//! by name either: `show all` lists its MOSFET as `m.x1.m.xm.xc.xb.m0`,
+//! The shapes in `STEADY` are probed through `listing expand`, which
+//! prints the expanded MOSFET line under its name, and the wrapped ones
+//! also by `print @<name>[w]`. The shapes in `UNSTEADY` are checked on
+//! the reader alone: they are layouts from an earlier reading of the
+//! rule, where ngspice-47's listing was seen to change from one run of a
+//! deck to the next. The shape with the call two levels out cannot be
+//! probed by name: `show all` lists its MOSFET as `m.x1.m.xm.xc.xb.m0`,
 //! but a lookup by that name, `print @...[w]` or `show`, fails in most
-//! decks.
+//! decks; its wrapped form resolves.
 //!
 //! Without the oracle these tests print why and pass; the reader's names
 //! are checked on the same decks without it.
@@ -172,8 +175,46 @@ xm d g s b lc
 .ends ga
 ";
 
+/// `TWO_LEVELS_OUT` inside a subcircuit of its own, called by the one the
+/// deck instantiates: the call into the wrapper takes the letter, and so
+/// does the one below it.
+const WRAPPED_TWO_LEVELS_OUT: &str = ".subckt ga d g s b
+.subckt gi d g s b
+.subckt lb d g s b
+m0 d g s b n w=1u l=1u
+.ends lb
+.subckt lc d g s b
+.subckt ld d g s b
+xb d g s b lb
+.ends ld
+xc d g s b ld
+.ends lc
+xm d g s b lc
+.ends gi
+xa d g s b gi
+.ends ga
+";
+
+/// `SIBLINGS_CHAIN` inside a subcircuit of its own.
+const WRAPPED_SIBLINGS_CHAIN: &str = ".subckt ga d g s b
+.subckt gi d g s b
+.subckt ld d g s b
+m0 d g s b n w=1u l=1u
+.ends ld
+.subckt lc d g s b
+xd d g s b ld
+.ends lc
+.subckt lb d g s b
+xc d g s b lc
+.ends lb
+xb d g s b lb
+.ends gi
+xa d g s b gi
+.ends ga
+";
+
 /// The shapes ngspice names the same in every deck.
-const STEADY: [Shape; 8] = [
+const STEADY: [Shape; 10] = [
     Shape {
         name: "own",
         definitions: OWN,
@@ -229,6 +270,20 @@ const STEADY: [Shape; 8] = [
         calls: &["xm", "xc", "xb"],
         local: &[true, false, false],
         printed: "m.x1.m.xm.xc.xb.m0",
+    },
+    Shape {
+        name: "wrapped-two-levels-out",
+        definitions: WRAPPED_TWO_LEVELS_OUT,
+        calls: &["xa", "xm", "xc", "xb"],
+        local: &[true, true, false, false],
+        printed: "m.x1.m.xa.m.xm.xc.xb.m0",
+    },
+    Shape {
+        name: "wrapped-siblings-chain",
+        definitions: WRAPPED_SIBLINGS_CHAIN,
+        calls: &["xa", "xb", "xc", "xd"],
+        local: &[true, true, false, false],
+        printed: "m.x1.m.xa.m.xb.xc.xd.m0",
     },
 ];
 
@@ -678,5 +733,34 @@ fn nested_calls_are_named_as_ngspice_names_them() {
             shape.name,
             shape.line()
         );
+    }
+}
+
+/// A deck that prints the MOSFET's width under the reader's name.
+fn probe_deck(shape: &Shape, name: &str) -> String {
+    shape
+        .deck()
+        .replace("listing expand", &format!("print @{name}[w]"))
+}
+
+/// The names the reader gives below a local wrapper resolve in ngspice to
+/// the MOSFET, by width, not only in `listing expand`.
+#[test]
+fn wrapped_names_resolve_in_ngspice() {
+    let Some(oracle) = oracle() else {
+        return;
+    };
+    eprintln!("oracle: {} ({})", common::version(&oracle), oracle.source);
+    for shape in STEADY.iter().filter(|s| s.name.starts_with("wrapped-")) {
+        let fet = resolve(
+            &reader(&definitions(&shape.deck())),
+            &Instance::subckt("ga"),
+        );
+        let name = fet.ngspice_name("x1");
+        let out =
+            run_deck(shape.name, &probe_deck(shape, &name), "", &oracle).expect("ngspice run");
+        let reference = printed(&out, &name, "w")
+            .unwrap_or_else(|| panic!("{}: ngspice does not resolve `{name}`:\n{out}", shape.name));
+        assert!(close(1e-6, reference), "{name}: ngspice {reference}");
     }
 }
