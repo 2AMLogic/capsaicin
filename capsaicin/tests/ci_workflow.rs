@@ -203,7 +203,9 @@ fn string_list(value: Option<&Yaml>) -> Option<Vec<&str>> {
 
 /// The lines of a named value, each with its name in front, `NAME=line`, and
 /// bare. A value with no line is its name alone, so an empty one still shows.
-fn named_lines(name: &str, value: &str) -> Vec<(String, String)> {
+fn named_lines((name, value): (&Yaml, &Yaml)) -> Vec<(String, String)> {
+    let name = name.data.as_str().unwrap_or_default();
+    let value = value.data.as_str().unwrap_or_default();
     let named = |line: &str| (format!("{name}={line}"), line.to_string());
     match value.lines().map(str::trim).collect::<Vec<_>>().as_slice() {
         [] => vec![named("")],
@@ -214,16 +216,12 @@ fn named_lines(name: &str, value: &str) -> Vec<(String, String)> {
 /// Every line of every variable every `env:` block sets, as `NAME=line`, in
 /// document order.
 fn assignments(yaml: &Yaml) -> Vec<(String, String)> {
-    let blocks = entries(yaml)
+    entries(yaml)
         .into_iter()
         .filter(|(key, _)| key.data.as_str() == Some("env"))
-        .filter_map(|(_, env)| env.data.as_mapping());
-    blocks
-        .flat_map(|env| env.iter())
-        .flat_map(|(name, value)| {
-            let value = value.data.as_str().unwrap_or_default();
-            named_lines(name.data.as_str().unwrap_or_default(), value)
-        })
+        .filter_map(|(_, env)| env.data.as_mapping())
+        .flatten()
+        .flat_map(named_lines)
         .collect()
 }
 
@@ -472,25 +470,22 @@ fn runs_apt(line: &str) -> bool {
 /// variable that is not the pinned wrapper, or names the first line that
 /// drifts.
 fn check_no_system_ngspice(name: &str, workflow: &Yaml) -> Result<(), String> {
-    let run = run_lines(&steps(workflow));
-    let run = run
-        .iter()
+    let run = run_lines(&steps(workflow))
+        .into_iter()
         .map(|line| (line.text.to_string(), line.text.to_string()));
     // An input can be a script its action runs, in a language no key names:
     // every line counts, under the name of the input that holds it.
     let nodes = jobs(workflow).flat_map(|job| once(job).chain(job_steps(job)));
-    let inputs = nodes.filter_map(|node| node.get("with")?.data.as_mapping());
-    let inputs = inputs
-        .flat_map(|inputs| inputs.iter())
-        .flat_map(|(input, value)| {
-            let value = text(Some(value)).unwrap_or_default();
-            named_lines(input.data.as_str().unwrap_or_default(), value)
-        });
+    let inputs = nodes
+        .filter_map(|node| node.get("with")?.data.as_mapping())
+        .flatten()
+        .flat_map(named_lines);
     // Each line stands alone: text on one line neither triggers nor excuses a
     // match on another.
     for (named, line) in run.chain(inputs).chain(assignments(workflow)) {
         let installs = runs_apt(&line) && line.contains("ngspice");
-        let names_another = named.contains("NGSPICE=") && !named.contains(ORACLE);
+        let names_another =
+            (named.contains("NGSPICE=") || line.contains("NGSPICE:")) && !named.contains(ORACLE);
         if installs || names_another {
             let (source, text) = if installs {
                 (format!("apt, not {ORACLE}"), line)
@@ -1101,14 +1096,24 @@ fn an_ngspice_installed_with_apt_fails() {
 }
 
 #[test]
+fn script_environment_objects_must_name_the_pinned_oracle() {
+    for (path, allowed) in [("/usr/bin/ngspice", false), (ORACLE, true)] {
+        let env = format!("const env = {{ ...process.env, CAPSAICIN_NGSPICE: '{path}' }};");
+        let run = format!("      - run: |\n          node -e \"{env}\"");
+        let action = format!(
+            "      - uses: actions/github-script@v8\n        with:\n          script: |\n            {env}"
+        );
+        for step in [run, action] {
+            let result = check_no_system_ngspice(NETLIST_WORKFLOW, &workflow_from(&[&step]));
+            assert_eq!(result.is_ok(), allowed, "{step}: {result:?}");
+        }
+    }
+}
+
+#[test]
 fn an_ngspice_handed_over_by_name_fails() {
-    let bare = concat!(
-        "      - name: Re-derive the expected values and compare\n",
-        "        run: cargo test -p capsaicin-netlist --test probes -- --ignored\n",
-        "        env:\n",
-        "          CAPSAICIN_NGSPICE: ngspice",
-    );
-    let workflow = workflow_from(&[CHECKOUT, CACHE_RESTORE, PROVIDE_ORACLE, bare]);
+    let bare = PROBE_VALUES.replace("${{ github.workspace }}/tools/oracle/ngspice", "ngspice");
+    let workflow = workflow_from(&[CHECKOUT, CACHE_RESTORE, PROVIDE_ORACLE, &bare]);
     assert_eq!(
         check_no_system_ngspice(NETLIST_WORKFLOW, &workflow),
         Err(format!(
