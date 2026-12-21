@@ -192,6 +192,17 @@
 //! pair is held through its wrapper, behind the drift resistor of the
 //! wrapper, for the first time. `docs/bsim4.md` has the measurements.
 //!
+//! `pinned_sky130_pfet_20v0_grid_body.sp` holds the third step of the body
+//! of the p-channel 20 V device, which the grid deck leaves out. A
+//! `* drain node:` comment names a MOSFET and the drain voltage the
+//! oracle solved for it, above its source port; at such an instance the
+//! comparison evaluates the MOSFET at that drain, with the drop of the
+//! channel current across the resistor on its source, instead of solving
+//! the biases behind the resistors. The deck names the eighteen instances
+//! at which the wrapper's internal drain diode conducts past its
+//! breakdown; at the other 34 the biases are solved behind the drift
+//! resistor as on the grid deck.
+//!
 //! The `pinned_sky130_nfet_20v0`, `pinned_sky130_nfet_20v0_nvt` and
 //! `pinned_sky130_nfet_20v0_zvt` decks hold the 20 V n-channel devices of
 //! sky130, each behind the drift resistor of its wrapper, whose
@@ -469,6 +480,11 @@ struct Deck {
     /// HSPICE compatibility, sky130's own setting, which bins a MOSFET on
     /// its width per finger.
     hsa: bool,
+    /// The drain voltage of a MOSFET above its source port as the oracle
+    /// solved it, by the oracle's name of the MOSFET, from a
+    /// `* drain node:` comment: a branch of the wrapper the comparison
+    /// leaves out conducts there, and the biases are the oracle's own.
+    drain_nodes: HashMap<String, f64>,
 }
 
 /// `"$CAPSAICIN_PDK_<ID>/rest"`: the variable and the path under it.
@@ -491,6 +507,7 @@ fn parse(path: &Path) -> Deck {
         temp: 27.0,
         library: None,
         hsa: false,
+        drain_nodes: HashMap::new(),
     };
     for raw in text.lines() {
         if let Some(branch) = raw.trim().strip_prefix("* open diode: ") {
@@ -501,6 +518,16 @@ fn parse(path: &Path) -> Deck {
                 );
             };
             deck.open_diodes.push((subckt.to_owned(), diode.to_owned()));
+        }
+        if let Some(node) = raw.trim().strip_prefix("* drain node: ") {
+            let [instance, volts] = node.split_whitespace().collect::<Vec<_>>()[..] else {
+                panic!(
+                    "{}: expected a MOSFET and its drain voltage",
+                    path.display()
+                );
+            };
+            deck.drain_nodes
+                .insert(instance.to_ascii_lowercase(), spice_number(volts));
         }
         if raw.trim() == "* ngbehavior: hsa" {
             deck.hsa = true;
@@ -3313,17 +3340,42 @@ fn operating_point_parameters_match_the_oracle() {
                     .as_ref()
                     .is_some_and(|wired| wired.reads_terminal())
             });
-            let (vds, vgs, vbs) = if reads == [false, false] {
-                behind(
-                    &dc,
-                    inst,
-                    type_sign,
-                    (ohms(ports, 0), ohms(ports, 2)),
-                    ports,
-                )
-            } else {
-                behind_a_self_reading_resistor(&dc, inst, type_sign, &ohms, ports)
-            };
+            let (vds, vgs, vbs) =
+                if let Some(drain) = circuit.drain_nodes.get(&instance.to_ascii_lowercase()) {
+                    // The oracle's own drain node, above the cell's source
+                    // port, for a wrapper whose branch the comparison leaves
+                    // out conducts at this instance. The gate has no resistor
+                    // on its way. The source keeps the drop of the channel
+                    // current across its resistor, as in `behind`.
+                    let rg = ohms((*drain, ports.1, ports.2), 1);
+                    assert!(
+                        rg == 0.0,
+                        "{deck_name}: @{instance}: a drain node is given behind a gate resistor"
+                    );
+                    let rs = ohms((*drain, ports.1, ports.2), 2);
+                    let mut source = 0.0;
+                    loop {
+                        let point = dc
+                            .evaluate(inst, drain - source, ports.1 - source, ports.2 - source)
+                            .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
+                        let next = point.id * rs;
+                        let settled = (next - source).abs() <= 1e-13 * ports.0.abs().max(1e-3);
+                        source = next;
+                        if settled {
+                            break (drain - source, ports.1 - source, ports.2 - source);
+                        }
+                    }
+                } else if reads == [false, false] {
+                    behind(
+                        &dc,
+                        inst,
+                        type_sign,
+                        (ohms(ports, 0), ohms(ports, 2)),
+                        ports,
+                    )
+                } else {
+                    behind_a_self_reading_resistor(&dc, inst, type_sign, &ohms, ports)
+                };
             let mut evaluated = None;
             for (parameter, want) in observables {
                 if parameter == "vth" {
@@ -3506,6 +3558,7 @@ fn a_library_deck_confirms_the_check_at_the_one_geometry_of_its_model() {
             lib: ("library.lib".to_string(), "tt".to_string()),
         }),
         hsa: false,
+        drain_nodes: HashMap::new(),
     };
     let resolved = |model: &str, w: f64| Resolved {
         params: Params::with_polarity(Polarity::Nmos),
