@@ -12,6 +12,17 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-21
 
+- **PR #356**: feat(bsim4): hold the tempmod = 1 temperature model to the oracle
+- **PR #352**: test(bsim4): hold the default grid at every corner and temperature
+- **PR #355**: test(corpus): guard curl and shell spawns during fixture writes
+- **PR #351**: test(bsim4): build the five bias-family deck names by the naming rule
+- **PR #347**: docs: write the roadmap
+- **PR #346**: test(bsim4): hold the width exponent wr of the source/drain resistance to the oracle
+- **PR #345**: test: give each run_deck call a scratch directory of its own
+- **Issue #353** (closed): test flake: capsaicin-corpus a_launcher_reports_the_release_of_its_banner fails on cargo test (ubuntu-24.04) with ETXTBSY
+- **Issue #350** (closed): Express five required BSIM4 bias families with the existing deck naming rule
+- **Issue #208** (closed): Replace BSIM4 deck name inventories with fixture pair checks
+- **Issue #344** (closed): Parallel instance-name oracle probes can delete each other’s deck files
 - **PR #343**: test(modelcard): hold every instance-name nesting to the oracle
 - **PR #342**: fix(bsim4): take the 20 V devices to the full body bias
 - **Issue #340** (closed): Re-measure the UNSTEADY instance-name shapes and reconcile the repeatability wording
