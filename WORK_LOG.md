@@ -12,6 +12,13 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-21
 
+- **Issue #350** (closed): Express five required BSIM4 bias families with the existing deck naming rule
+- **PR #351**: test(bsim4): build the five bias-family deck names by the naming rule
+- **PR #347**: docs: write the roadmap
+- **PR #346**: test(bsim4): hold the width exponent wr of the source/drain resistance to the oracle
+- **Issue #208** (closed): Replace BSIM4 deck name inventories with fixture pair checks
+- **Issue #344** (closed): Parallel instance-name oracle probes can delete each other’s deck files
+- **PR #345**: test: give each run_deck call a scratch directory of its own
 - **PR #343**: test(modelcard): hold every instance-name nesting to the oracle
 - **PR #342**: fix(bsim4): take the 20 V devices to the full body bias
 - **Issue #340** (closed): Re-measure the UNSTEADY instance-name shapes and reconcile the repeatability wording

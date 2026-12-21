@@ -1,13 +1,14 @@
 # Work Plan
 
 Backlog snapshot from current GitHub label state, maintained by the Guide role.
+The [roadmap](ROADMAP.md) sets the milestone order.
 
 The body below is a snapshot of GitHub label state as of the last merged docs-maintenance PR — it may lag live labels until the next one merges. The `_Generated:` stamp at the top of the generated region dates the snapshot; `git log -1 -- WORK_PLAN.md` finds the merge that wrote it.
 
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T15:00:47Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T17:29:16Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -39,6 +40,7 @@ Human-approved issues (`loom:issue`) ready for implementation — excluding held
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
 - **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface — open PR #82 (approved)
+- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle — open PR #352 (in review)
 
 ## In Progress
 
@@ -46,16 +48,17 @@ Issues currently being built (`loom:building`).
 
 - **#80**: [Epic #3] Benchmark harness (criterion) wired to docs/benchmarks.md
 - **#81**: [Epic #3] Release workflow and changelog for the first functional crate version
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
-- **#340**: Re-measure the UNSTEADY instance-name shapes and reconcile the repeatability wording
+- **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser
+- **#353**: test flake: capsaicin-corpus a_launcher_reports_the_release_of_its_banner fails on cargo test (ubuntu-24.04) with ETXTBSY
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#349**: test: read the workflow contract through a YAML parser
+- **#352**: test(bsim4): hold the default grid at every corner and temperature
 
 ## Approved (Awaiting Merge)
 
@@ -64,6 +67,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#82**: feat: add the solver trait with in-house and faer sparse LU
 - **#85**: feat: add the tag-triggered release workflow and the changelog — closes #81
 - **#325**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
+- **#355**: test(corpus): guard curl and shell spawns during fixture writes — closes #353
 
 ## Proposed
 
@@ -73,15 +77,15 @@ Issues carrying `loom:curated`.
 - **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
-- **#340**: Re-measure the UNSTEADY instance-name shapes and reconcile the repeatability wording *(curated)*
+- **#353**: test flake: capsaicin-corpus a_launcher_reports_the_release_of_its_banner fails on cargo test (ubuntu-24.04) with ETXTBSY *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#249**: [Epic #24] Phase 2: Compile compact-model Verilog-A into batched Rust, starting with PSP *(architect)* *(held)*
 - **#250**: [Epic #24] Phase 2: SG13G2 compiled device coverage *(architect)* *(held)*
 - **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)* *(held)*
-- **#208**: Replace BSIM4 deck name inventories with fixture pair checks *(hermit)* *(held)*
-- **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser *(hermit)* *(held)*
+- **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser *(hermit)*
+- **#354**: Initialize BSIM4 polarity from the shared parameter defaults *(hermit)*
 
 ## Epics
 
@@ -101,8 +105,8 @@ Issues carrying `loom:curated`.
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 6 |
 | Held, no other bucket | 17 |
-| PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 3 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 4 |
 | Curated | 5 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 5 |
