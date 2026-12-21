@@ -39,4 +39,4 @@ vdp dp 0 -1.5
 vgp gp 0 -1.5
 vbp2 bp2 0 0.5
 .op
-* observe: @m1[vth] @m1[id] @m1[vdsat] @m1[gm] @m1[gds] @m1[gmbs] @m2[vth] @m3[vth] @m4[vth] @m5[vth] @m6[vth] @m7[vth] @m8[vth] @m9[vth] @m10[vth] @m10[id] @m10[gm] @m11[vth] @m12[vth] @m13[vth] @m14[vth] @m15[vth]
+* observe: @m1[vth] @m1[id] @m1[vdsat] @m1[gm] @m1[gds] @m1[gmbs] @m2[vth] @m3[vth] @m4[vth] @m4[id] @m4[vdsat] @m4[gm] @m4[gds] @m4[gmbs] @m5[vth] @m6[vth] @m7[vth] @m8[vth] @m8[id] @m8[vdsat] @m9[vth] @m10[vth] @m10[id] @m10[vdsat] @m10[gm] @m10[gds] @m10[gmbs] @m11[vth] @m11[id] @m12[vth] @m12[id] @m13[vth] @m13[id] @m14[vth] @m15[vth] @m15[id]
