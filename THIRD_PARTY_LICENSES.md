@@ -11,6 +11,7 @@ than edit it.
 | Crate | Version | Licence | Repository |
 | --- | --- | --- | --- |
 | `arraydeque` | 0.5.1 | MIT | https://github.com/andylokandy/arraydeque |
+| `autocfg` | 1.5.2 | MIT | https://github.com/cuviper/autocfg |
 | `block-buffer` | 0.10.4 | MIT | https://github.com/RustCrypto/utils |
 | `cfg-if` | 1.0.5 | MIT | https://github.com/rust-lang/cfg-if |
 | `cpufeatures` | 0.2.17 | MIT | https://github.com/RustCrypto/utils |
@@ -23,8 +24,12 @@ than edit it.
 | `itoa` | 1.0.19 | MIT | https://github.com/dtolnay/itoa |
 | `libc` | 0.2.191 | MIT | https://github.com/rust-lang/libc |
 | `memchr` | 2.8.4 | MIT | https://github.com/BurntSushi/memchr |
+| `num-traits` | 0.2.19 | MIT | https://github.com/rust-num/num-traits |
+| `ordered-float` | 5.5.1 | MIT | https://github.com/reem/rust-ordered-float |
 | `proc-macro2` | 1.0.107 | MIT | https://github.com/dtolnay/proc-macro2 |
 | `quote` | 1.0.47 | MIT | https://github.com/dtolnay/quote |
+| `saphyr` | 0.4.1 | MIT | https://github.com/saphyr-rs/saphyr |
+| `saphyr-parser` | 0.4.1 | MIT | https://github.com/saphyr-rs/saphyr |
 | `serde` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
 | `serde_core` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
 | `serde_derive` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
@@ -32,6 +37,8 @@ than edit it.
 | `serde_spanned` | 1.1.3 | MIT | https://github.com/toml-rs/toml |
 | `sha2` | 0.10.9 | MIT | https://github.com/RustCrypto/hashes |
 | `syn` | 3.0.10 | MIT | https://github.com/dtolnay/syn |
+| `thiserror` | 2.0.21 | MIT | https://github.com/dtolnay/thiserror |
+| `thiserror-impl` | 2.0.21 | MIT | https://github.com/dtolnay/thiserror |
 | `toml` | 1.2.3+spec-1.1.0 | MIT | https://github.com/toml-rs/toml |
 | `toml_datetime` | 1.1.3+spec-1.1.0 | MIT | https://github.com/toml-rs/toml |
 | `toml_parser` | 1.1.7+spec-1.1.0 | MIT | https://github.com/toml-rs/toml |
@@ -40,7 +47,6 @@ than edit it.
 | `unicode-ident` | 1.0.27 | MIT AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
 | `version_check` | 0.9.5 | MIT | https://github.com/SergioBenitez/version_check |
 | `winnow` | 1.0.5 | MIT | https://github.com/winnow-rs/winnow |
-| `yaml-rust2` | 0.13.2 | MIT | https://github.com/Ethiraric/yaml-rust2 |
 | `zmij` | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 
 ## Licence texts
@@ -109,6 +115,66 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
+Used by `num-traits` 0.2.19.
+
+Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
+Used by `ordered-float` 5.5.1.
+
+Copyright (c) 2015 Jonathan Reem
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
 Used by `hashbrown` 0.17.2.
 
 Copyright (c) 2016 Amanieu d'Antras
@@ -142,6 +208,36 @@ DEALINGS IN THE SOFTWARE.
 Used by `digest` 0.10.7.
 
 Copyright (c) 2017 Artyom Pavlov
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
+Used by `autocfg` 1.5.2.
+
+Copyright (c) 2018 Josh Stone
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -313,7 +409,30 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Used by `itoa` 1.0.19, `proc-macro2` 1.0.107, `quote` 1.0.47, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `syn` 3.0.10, `unicode-ident` 1.0.27, `zmij` 1.0.23.
+Used by `saphyr` 0.4.1, `saphyr-parser` 0.4.1.
+
+MIT License
+
+Copyright (c) <year> <copyright holders>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
+Used by `itoa` 1.0.19, `proc-macro2` 1.0.107, `quote` 1.0.47, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `syn` 3.0.10, `thiserror` 2.0.21, `thiserror-impl` 2.0.21, `unicode-ident` 1.0.27, `zmij` 1.0.23.
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -413,33 +532,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-
-### MIT License
-
-Used by `yaml-rust2` 0.13.2.
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Chen Yuheng
-Copyright (c) 2023 Ethiraric
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ### MIT License
 
