@@ -3015,6 +3015,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "resistance_minimum.sp",
         "resistance_minimum_temperature.sp",
         "resistance_minimum_cold.sp",
+        "width_exponent.sp",
         "resistance_gate_check.sp",
         "resistance_prt.sp",
         "resistance_prt_temperature.sp",
