@@ -2404,7 +2404,9 @@ impl Dc {
         const NARROW_STEP: f64 = 1.0e-8;
         let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
         let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
-            let wide = (f(WIDE_STEP)? - f(-WIDE_STEP)?) / (2.0 * WIDE_STEP);
+            let up = f(WIDE_STEP)?;
+            let down = f(-WIDE_STEP)?;
+            let wide = (up - down) / (2.0 * WIDE_STEP);
             let i_plus = f(NARROW_STEP)?;
             let i_minus = f(-NARROW_STEP)?;
             let narrow = (i_plus - i_minus) / (2.0 * NARROW_STEP);
@@ -2417,6 +2419,17 @@ impl Dc {
             let fwd = (i_plus - i0) / NARROW_STEP;
             let bwd = (i0 - i_minus) / NARROW_STEP;
             if (fwd - bwd).abs() > 1.0e-3 * narrow.abs() + 4.0 * noise {
+                // Where they do not, the response of the current may be a
+                // part in 1e12 of it, as the body response of a device off
+                // by the body effect, which the narrow stencil cannot
+                // resolve. The wide stencil stands when it is uniform across
+                // its own step: a branch inside it would leave its one-sided
+                // slopes apart by the jump in the conductance.
+                let wide_noise = current_roundoff(i0) / WIDE_STEP;
+                let jump = ((up - i0) - (i0 - down)) / WIDE_STEP;
+                if jump.abs() <= 1.0e-3 * wide.abs() + wide_noise {
+                    return Ok(wide);
+                }
                 return Err(Unsupported(
                     "a conductance across a discontinuity of the current",
                 ));

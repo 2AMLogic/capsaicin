@@ -183,8 +183,12 @@
 //! resistance of the wrapper, the 20 V and the 16 V devices and the
 //! `_dss` FETs, leave out the drain's step of 0 V, where the oracle's
 //! drain is a node its own solve converges and what it prints there is
-//! that solve's residual; the native and the p-channel 20 V devices stop
-//! the body at half the supply, where two points are not held. The 16 V
+//! that solve's residual; the p-channel 20 V device stops the body at
+//! half the supply, since beyond it the internal drain diode of its wrapper
+//! conducts past its breakdown and lowers the drain of the MOSFET, and the
+//! native 20 V device takes the full body bias without its instance at the
+//! drain and body biases of the supply with the gate at ground, where the
+//! diode of its wrapper does the same. The 16 V
 //! pair is held through its wrapper, behind the drift resistor of the
 //! wrapper, for the first time. `docs/bsim4.md` has the measurements.
 //!
@@ -3367,6 +3371,61 @@ fn operating_point_parameters_match_the_oracle() {
                 };
                 check(&deck_name, &instance, &parameter, got, want, floor, rtol);
             }
+        }
+    }
+}
+
+/// A device off by the body effect answers the body bias by a part in
+/// 1e12 of its current: on `nfet_20v0_nvt` at `(5, 0, -20) V`, ngspice-47
+/// prints `id = 4.85e-14 A`, `gm = 1.220313785600231e-12 S` and
+/// `gmbs = -4.0e-19 S`. The narrow stencil of the conductances cannot resolve
+/// that response beyond its roundoff, and the wide one agrees with the
+/// oracle. The point is evaluated and the conductances are the wide
+/// stencil's, where the detector of a discontinuity refused the point.
+#[test]
+fn a_body_response_at_the_roundoff_of_the_narrow_stencil_is_evaluated() {
+    let deck = "pinned_sky130_nfet_20v0_nvt_grid.sp";
+    let circuit = parse(&decks_dir().join(deck));
+    let mut loaded = Libraries::new();
+    let library = match load_library(&circuit, deck, &mut loaded) {
+        Some((_, library)) => Some(library),
+        None => {
+            assert!(!require_pdk(), "{deck} requires its pinned PDK");
+            return;
+        }
+    };
+    let devices = resolve_deck(&circuit, library, deck);
+    let checked = checked_geometries(&circuit, &devices);
+    let found = &devices[0];
+    let inst = &found.instance;
+    let dc = dc_for_device(found, &checked);
+    for (vbs, oracle) in [
+        (
+            -12.0,
+            [
+                7.898433805829892e-01,
+                1.029549779716342e-10,
+                1.220113432731546e-12,
+            ],
+        ),
+        (
+            -20.0,
+            [
+                7.898378884482697e-01,
+                1.029637698280885e-10,
+                1.220313785600231e-12,
+            ],
+        ),
+    ] {
+        let point = dc
+            .evaluate(inst, 5.0, 0.0, vbs)
+            .unwrap_or_else(|e| panic!("(5, 0, {vbs}) V: {e}"));
+        let [vth, vgsteff, gm] = oracle;
+        for (got, want) in [(point.vth, vth), (point.vgsteff, vgsteff), (point.gm, gm)] {
+            assert!(
+                ((got - want) / want).abs() <= 1e-6,
+                "(5, 0, {vbs}) V: {got:.12e}, oracle {want:.12e}"
+            );
         }
     }
 }
