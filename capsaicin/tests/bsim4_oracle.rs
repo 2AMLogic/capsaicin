@@ -54,7 +54,15 @@
 //! three or five resistances by the prefactors it writes; and the
 //! `resistance_prt` decks the temperature
 //! coefficient of the series resistance (`prt`, 12.4): each resistance the
-//! card gives gains `prt (T/Tnom - 1)`. The `instance_parameters` decks
+//! card gives gains `prt (T/Tnom - 1)`. The `temperature_model` decks
+//! hold the second temperature model, `tempmod = 1` (12.2.6 to 12.2.10,
+//! 12.3.2, 12.4.7 to 12.4.12), at 27, 125 and -40 C: each law is a factor
+//! on the card's value with the difference from `tnom` in kelvin, and
+//! every card at `tempmod = 1` is held beside the `tempmod = 0` card
+//! whose values carry the factor, which the oracle prints alike to the
+//! last digit; with every coefficient at zero the selector moves
+//! nothing, and `aborted/vsat_at_tempmod.sp` records the fatal check on
+//! the default `at` under the factor. The `instance_parameters` decks
 //! hold the instance parameters `delvto`, `mulu0` and `dtemp` as the
 //! oracle applies them. Add `delvto` to the card's signed `vth0`, add it
 //! to a given NMOS `vfb`, and subtract it from a given PMOS `vfb`.
@@ -2660,6 +2668,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "impact_ionisation.sp",
         "operating_temperature.sp",
         "operating_temperature_high.sp",
+        "temperature_model.sp",
+        "temperature_model_temperature.sp",
+        "temperature_model_cold.sp",
         "synthetic_cards.sp",
         "p_channel_terms.sp",
         "p_channel_temperature.sp",
@@ -4364,6 +4375,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "toxe_0.sp",
         "vsat_0.sp",
         "vsat_at.sp",
+        "vsat_at_tempmod.sp",
         "u0_0.sp",
         "u0_scaled.sp",
         "u0_pocket.sp",
