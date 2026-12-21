@@ -702,11 +702,13 @@ struct Resolved {
 
 /// A flat deck establishes the checked geometry if this model has a single
 /// size and its name cannot be skipped as the prefix of another model name.
-/// Library calls need the expanded model setup to establish the same fact.
+/// In the expanded netlist of a library deck every call has a model of its
+/// own, so the oracle checks each of its MOSFETs at its own size, whatever
+/// the order of the calls and of their names (docs/bsim4.md).
 fn dc_for_device(deck: &Deck, device: &Device, fet: &Resolved) -> Dc {
     let dc = Dc::new(fet.params.clone(), fet.polarity, fet.instance.temp);
     if deck.library.is_some() || device.is_call {
-        return dc;
+        return dc.with_checked_geometry(&fet.instance);
     }
     let name = device.model.to_ascii_lowercase();
     let has_extension = deck
@@ -1430,8 +1432,14 @@ fn on_two_fingers(
                 call,
                 is_call: true,
             };
-            let (params, polarity, inst) = single(resolve(&bins, Some(library), &bins_name, &two));
-            let dc = Dc::new(params.clone(), polarity, inst.temp);
+            // The instance on two fingers is a library call as in the deck:
+            // the oracle checks it at its own size.
+            let fets = resolve(&bins, Some(library), &bins_name, &two);
+            let [fet] = fets.as_slice() else {
+                panic!("{bins_name}: {}: expected one MOSFET", two.name)
+            };
+            let inst = fet.instance.clone();
+            let dc = dc_for_device(&bins, &two, fet);
             deck.bins.push(size(&instance.call));
             deck.refusals.push([
                 refusal(dc.vth(&inst, vds, vgs, vbs)),
@@ -3023,6 +3031,146 @@ fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
         check(deck, name, id, point.id, *want_id, 1e-12, rtol);
         check(deck, name, vdsat, point.vdsat, *want_vdsat, 0.0, rtol);
     }
+}
+
+/// ngspice's parameter check clamps the `a2` of a checked card at the
+/// geometry it sets up last for the model, and skips a model named before a
+/// longer name that extends it. In `refused/a2_gate_setup.sp` m1 shares its
+/// card with m2, the size set up last, and keeps its scaled `a2` of 1.3 as
+/// the unchecked m3 does; m2 takes the clamp, which the unchecked m4 at its
+/// size does not; m5 and m6 repeat both sizes of the shared card in the
+/// reverse order. In `refused/a2_gate_prefix.sp` m1 is on the skipped name
+/// and m2 on the extension, which takes the clamp. Both current entry points
+/// refuse every unconfirmed device; a confirmed size, the extension and the
+/// unchecked control match the oracle.
+#[test]
+fn out_of_range_a2_requires_model_setup_at_the_evaluated_size() {
+    /// One device of a deck, with the biases of its sources and the oracle's
+    /// `id` and `vdsat`.
+    struct Observed {
+        name: String,
+        dc: Dc,
+        inst: Instance,
+        vd: f64,
+        vg: f64,
+        oracle: (f64, f64),
+    }
+    let reason = Unsupported(
+        "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+    );
+    let load = |deck: &str| {
+        let path = decks_dir().join("refused").join(deck);
+        let circuit = parse(&path);
+        let reference = path.with_extension("expected");
+        let rtol = tolerance(&reference);
+        let rows = expected(&reference);
+        let (observations, remainder) = rows.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        assert_eq!(circuit.devices.len(), observations.len());
+        let devices = circuit
+            .devices
+            .iter()
+            .zip(observations)
+            .map(
+                |(device, [(name, id, want_id), (owner, vdsat, want_vdsat)])| {
+                    assert_eq!(
+                        (name.as_str(), owner.as_str()),
+                        (device.name.as_str(), device.name.as_str())
+                    );
+                    assert_eq!((id.as_str(), vdsat.as_str()), ("id", "vdsat"));
+                    let fets = resolve(&circuit, None, deck, device);
+                    let [fet] = fets.as_slice() else {
+                        panic!("{deck}: {}: expected one MOSFET", device.name)
+                    };
+                    let [d, g, s, b] = &device.nodes;
+                    assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+                    Observed {
+                        name: device.name.clone(),
+                        dc: dc_for_device(&circuit, device, fet),
+                        inst: fet.instance.clone(),
+                        vd: circuit.nodes[d],
+                        vg: circuit.nodes[g],
+                        oracle: (*want_id, *want_vdsat),
+                    }
+                },
+            )
+            .collect::<Vec<_>>();
+        (rtol, devices)
+    };
+    let compare = |deck: &str, rtol: f64, device: &Observed| {
+        let point = device
+            .dc
+            .evaluate(&device.inst, device.vd, device.vg, 0.0)
+            .unwrap();
+        check(
+            deck,
+            &device.name,
+            "id",
+            point.id,
+            device.oracle.0,
+            1e-12,
+            rtol,
+        );
+        check(
+            deck,
+            &device.name,
+            "vdsat",
+            point.vdsat,
+            device.oracle.1,
+            0.0,
+            rtol,
+        );
+    };
+    // Both current entry points refuse the device.
+    let refuses = |deck: &str, device: &Observed| {
+        for current in [
+            device
+                .dc
+                .evaluate(&device.inst, device.vd, device.vg, 0.0)
+                .map(|_| ()),
+            device
+                .dc
+                .drain_current(&device.inst, device.vd, device.vg, 0.0)
+                .map(|_| ()),
+        ] {
+            assert_eq!(current, Err(reason.clone()), "{deck}: {}", device.name);
+        }
+    };
+
+    let (rtol, mut devices) = load("a2_gate_setup.sp");
+    let [m1, m2, m3, m4, m5, m6] = devices.as_mut_slice() else {
+        panic!("a2_gate_setup.sp: six devices")
+    };
+    // The check reaches the size set up last on each card, m2 and m6. Every
+    // device of a checked card is refused before its size is confirmed.
+    for unconfirmed in [&*m1, &*m2, &*m5, &*m6] {
+        refuses("a2_gate_setup.sp", unconfirmed);
+    }
+    // The oracle keeps the scaled a2 on m1 and m5, the values of the unchecked
+    // m3 and m4 at the same sizes, and clamps m2 and m6, where they differ.
+    assert!((m1.oracle.1 - m3.oracle.1).abs() <= rtol * m3.oracle.1);
+    assert!((m5.oracle.1 - m4.oracle.1).abs() <= rtol * m4.oracle.1);
+    assert!((m2.oracle.1 - m4.oracle.1).abs() > rtol * m4.oracle.1);
+    assert!((m6.oracle.1 - m3.oracle.1).abs() > rtol * m3.oracle.1);
+    for control in [&*m3, &*m4] {
+        compare("a2_gate_setup.sp", rtol, control);
+    }
+    // When setup identifies the size set up last on each card, its current
+    // and saturation voltage match the oracle.
+    for confirmed in [m2, m6] {
+        confirmed.dc = confirmed.dc.clone().with_checked_geometry(&confirmed.inst);
+        compare("a2_gate_setup.sp", rtol, confirmed);
+    }
+
+    let (rtol, mut devices) = load("a2_gate_prefix.sp");
+    let [m1, m2] = devices.as_mut_slice() else {
+        panic!("a2_gate_prefix.sp: two devices")
+    };
+    // The oracle skips the shorter name: m1 keeps 1.3 where the extension
+    // is clamped, at the same size and bias.
+    refuses("a2_gate_prefix.sp", m1);
+    assert!((m1.oracle.1 - m2.oracle.1).abs() > rtol * m2.oracle.1);
+    compare("a2_gate_prefix.sp", rtol, m2);
 }
 
 /// Omitting the body-junction current on these ngspice-47 probes moves a
