@@ -731,34 +731,29 @@ impl Dc {
     }
 
     /// One stress factor (13.1.3) from its width, length and product
-    /// coefficients and exponents.
+    /// coefficients and exponents, as the oracle forms it
+    /// (`docs/bsim4.md`, the stress probes): `1 + lk / Le^llod +
+    /// wk / Wf^wlod + pk / (Le^llod Wf^wlod)`, with `Le = L + XL` and `Wf`
+    /// the adjusted width of one finger, both in metres. An exponent the
+    /// card omits is zero and leaves its coefficient undivided; a zero or
+    /// a negative exponent is carried as written.
     fn stress_factor(
         g: &StressGeometry,
         (lk, llod): (f64, f64),
         (wk, wlod): (f64, f64),
         pk: f64,
-    ) -> Result<f64, Unsupported> {
+    ) -> f64 {
         let mut k = 1.0;
         if wk != 0.0 {
             k += wk / g.width.powf(wlod);
         }
         if lk != 0.0 {
-            if llod != 1.0 {
-                return Err(Unsupported(
-                    "a stress length reference (llod*) other than 1",
-                ));
-            }
-            k += lk / g.length;
+            k += lk / g.length.powf(llod);
         }
         if pk != 0.0 {
-            if llod != 1.0 || wlod != 1.0 {
-                return Err(Unsupported(
-                    "a stress reference (llod*, wlod*) other than 1",
-                ));
-            }
-            k += pk / (g.length * g.width);
+            k += pk / (g.length.powf(llod) * g.width.powf(wlod));
         }
-        Ok(k)
+        k
     }
 
     /// The shifts the stress effect gives the card's threshold parameters
@@ -778,7 +773,7 @@ impl Dc {
         let p = &self.params;
         let g = self.stress_geometry(inst)?;
         let kstress_vth0 =
-            Self::stress_factor(&g, (p.lkvth0, p.llodvth), (p.wkvth0, p.wlodvth), p.pkvth0)?;
+            Self::stress_factor(&g, (p.lkvth0, p.llodvth), (p.wkvth0, p.wlodvth), p.pkvth0);
         // The root keeps the base away from zero however small the stress
         // factor, and makes it even in the factor: the oracle shifts by as
         // much at a negative factor as at its opposite.
@@ -806,7 +801,7 @@ impl Dc {
         let p = &self.params;
         let g = self.stress_geometry(inst)?;
         let ku0 = self.stress_ku0()?;
-        let kstress_u0 = Self::stress_factor(&g, (p.lku0, p.llodku0), (p.wku0, p.wlodku0), p.pku0)?;
+        let kstress_u0 = Self::stress_factor(&g, (p.lku0, p.llodku0), (p.wku0, p.wlodku0), p.pku0);
         if kstress_u0 <= 0.0 || p.vsat <= 0.0 {
             return Err(Unsupported(
                 "a non-positive stress factor or saturation velocity",
@@ -6556,32 +6551,21 @@ mod tests {
     #[test]
     fn stress_terms_not_held_to_the_oracle_are_refused() {
         let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
-        // The last column marks a term of the threshold: the others reach
-        // only the saturation velocity, so `Dc::vth` still returns.
-        for (parameter, value, reason, in_threshold) in [
-            ("lkvth0", 1e-7, "llod", true),
-            ("pku0", 1e-13, "llod", false),
-            ("wku0", -1.1e-5, "non-positive stress factor", false),
+        // A width term that takes the factor of the saturation velocity to
+        // zero or below it reaches no term of the threshold, so `Dc::vth`
+        // still returns.
+        let dc = stress_card(Polarity::Nmos, &[("wku0", -1.1e-5)]);
+        for error in [
+            dc.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
+            dc.evaluate(&inst, 1.0, 1.5, 0.0).unwrap_err(),
         ] {
-            let dc = stress_card(Polarity::Nmos, &[(parameter, value)]);
-            let mut errors = vec![
-                dc.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
-                dc.evaluate(&inst, 1.0, 1.5, 0.0).unwrap_err(),
-            ];
-            if in_threshold {
-                errors.push(dc.vth(&inst, 1.0, 1.5, 0.0).unwrap_err());
-            } else {
-                assert!(dc.vth(&inst, 1.0, 1.5, 0.0).is_ok(), "{parameter}");
-            }
-            assert!(
-                errors.iter().all(|e| e.0.contains(reason)),
-                "{parameter}: {errors:?}"
-            );
-            // Off the stress effect the card evaluates.
-            assert!(dc
-                .evaluate(&stressed(10e-6, 1.0, 0.0, 0.0, 0.0), 1.0, 1.5, 0.0)
-                .is_ok());
+            assert!(error.0.contains("non-positive stress factor"), "{error:?}");
         }
+        assert!(dc.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+        // Off the stress effect the card evaluates.
+        assert!(dc
+            .evaluate(&stressed(10e-6, 1.0, 0.0, 0.0, 0.0), 1.0, 1.5, 0.0)
+            .is_ok());
         // A `tku0` that zeroes the factor of the stress effect, and a
         // fractional finger count.
         let dc = stress_card(Polarity::Nmos, &[("tku0", -1.0 / (400.15 / 300.15 - 1.0))]);
@@ -6613,6 +6597,318 @@ mod tests {
             Err(Unsupported(
                 "a fractional finger count with the stress effect"
             ))
+        );
+    }
+
+    /// The intrinsic card of `stress_effect_references.sp`: the velocity
+    /// coefficients of the pinned sky130 card taken off, so that only the
+    /// coefficients `extra` gives act.
+    fn reference_card(polarity: Polarity, extra: &[(&str, f64)]) -> Dc {
+        let mut dc = stress_card(polarity, &[("wkvth0", 0.0), ("ku0", 0.0), ("kvsat", 0.0)]);
+        for (n, v) in extra {
+            assert!(dc.params.set(n, *v));
+        }
+        dc
+    }
+
+    /// ngspice-47 on `stress_effect_references.sp`: each stress factor is
+    /// `1 + lk / Le^llod + wk / Wf^wlod + pk / (Le^llod Wf^wlod)`, with `Le`
+    /// the drawn length and `Wf` the adjusted width of one finger, both in
+    /// metres; an exponent the card omits is zero, and a negative one is
+    /// carried as written. Every card below has a factor of 1.3 at `L = 1 µm`
+    /// and `W = 1 µm`, where they print alike, and parts at the other sizes.
+    #[test]
+    fn stress_references_away_from_one_follow_the_oracle() {
+        let at = |l: f64, w: f64| Instance {
+            w,
+            l,
+            nf: 1.0,
+            sa: 1e-6,
+            sb: 1e-6,
+            sd: 0.0,
+            ..Instance::default()
+        };
+        let (vds, vgs, vbs) = (1.0, 1.5, 0.0);
+        let at_one_um = 0.3057435897410466_f64;
+        // The length reference of the threshold factor at 2, 3, 0 and -1.
+        for (lkvth0, llodvth, l, want) in [
+            (3e-13, 2.0, 0.15e-6, 0.3008223537352938),
+            (3e-13, 2.0, 0.5e-6, 0.3043860064831745),
+            (3e-13, 2.0, 1e-6, at_one_um),
+            (3e-13, 2.0, 5e-6, 0.3020122170309975),
+            (3e-19, 3.0, 0.5e-6, 0.3028380015472646),
+            (3e-19, 3.0, 1e-6, at_one_um),
+            (3e-19, 3.0, 2e-6, 0.3047228915640713),
+            (0.3, 0.0, 0.15e-6, 0.3091169916400777),
+            (0.3, 0.0, 1e-6, at_one_um),
+            (0.3, 0.0, 5e-6, 0.3015664335659702),
+            (3e5, -1.0, 0.15e-6, 0.311342929415956),
+            (3e5, -1.0, 0.5e-6, 0.3083906279459463),
+            (3e5, -1.0, 1e-6, at_one_um),
+            (3e5, -1.0, 5e-6, 0.3008145454544803),
+        ] {
+            let dc = reference_card(Polarity::Nmos, &[("lkvth0", lkvth0), ("llodvth", llodvth)]);
+            let vth = dc.vth(&at(l, 10e-6), vds, vgs, vbs).unwrap();
+            assert!(
+                (vth - want).abs() < 1e-9,
+                "lkvth0 = {lkvth0}, llodvth = {llodvth}, L = {l}: {vth}"
+            );
+        }
+        // `xl` enters the reference; on fingers the distance is the mean over
+        // the fingers and the length is the drawn one.
+        let with_xl = reference_card(
+            Polarity::Nmos,
+            &[("lkvth0", 3e-13), ("llodvth", 2.0), ("xl", 0.1e-6)],
+        );
+        let vth = with_xl.vth(&at(1e-6, 10e-6), vds, vgs, vbs).unwrap();
+        assert!((vth - 0.3059832229559995).abs() < 1e-9, "{vth}");
+        let fingers = reference_card(Polarity::Nmos, &[("lkvth0", 3e-13), ("llodvth", 2.0)]);
+        for (nf, sd, want) in [
+            (2.0, 1e-6, 0.3028717948701014),
+            (4.0, 0.5e-6, 0.3009273504262323),
+        ] {
+            let inst = Instance {
+                nf,
+                sd,
+                ..at(1e-6, 10e-6)
+            };
+            let vth = fingers.vth(&inst, vds, vgs, vbs).unwrap();
+            assert!((vth - want).abs() < 1e-9, "nf = {nf}: {vth}");
+        }
+        // The product term takes both exponents and the width of one finger.
+        for (pkvth0, llodvth, wlodvth, l, w, want) in [
+            (1e-24, 2.0, 2.0, 0.5e-6, 1e-6, 0.3019298386514211),
+            (1e-24, 2.0, 2.0, 1e-6, 1e-6, 0.3037333333320228),
+            (1e-24, 2.0, 2.0, 2e-6, 5e-6, 0.304851485146137),
+            (1e-6, 0.5, 0.5, 0.15e-6, 1e-6, 0.3033056230481578),
+            (1e-6, 0.5, 0.5, 1e-6, 1e-6, 0.3037333333320228),
+            (1e-6, 0.5, 0.5, 5e-6, 10e-6, 0.3017840595188223),
+            (1e-12, 0.0, 2.0, 0.5e-6, 1e-6, 0.3048246078816259),
+            (1e-12, 0.0, 2.0, 1e-6, 1e-6, 0.3037333333320228),
+            (1.0, -1.0, 1.0, 0.5e-6, 1e-6, 0.3064328130090046),
+            (1.0, -1.0, 1.0, 1e-6, 1e-6, 0.3037333333320228),
+            (1.0, -1.0, 1.0, 2e-6, 5e-6, 0.3034999999991072),
+            (1.0, 1.0, -1.0, 0.5e-6, 1e-6, 0.3032164027538452),
+            (1.0, 1.0, -1.0, 1e-6, 1e-6, 0.3037333333320228),
+            (1.0, 1.0, -1.0, 2e-6, 5e-6, 0.3013999999999429),
+        ] {
+            let dc = reference_card(
+                Polarity::Nmos,
+                &[
+                    ("pkvth0", pkvth0),
+                    ("llodvth", llodvth),
+                    ("wlodvth", wlodvth),
+                ],
+            );
+            let vth = dc.vth(&at(l, w), vds, vgs, vbs).unwrap();
+            assert!(
+                (vth - want).abs() < 1e-9,
+                "pkvth0 = {pkvth0}, llodvth = {llodvth}, wlodvth = {wlodvth}, {l} x {w}: {vth}"
+            );
+        }
+        // The velocity factor has the same form with its own references, and
+        // is seen through `vdsat` and the current; these cards shift no
+        // threshold.
+        let at_one_um = 0.9192774837112927_f64;
+        for (extra, l, w, want) in [
+            (
+                vec![("lku0", 3e-13), ("llodku0", 2.0)],
+                0.15e-6,
+                10e-6,
+                0.4607225708206986,
+            ),
+            (
+                vec![("lku0", 3e-13), ("llodku0", 2.0)],
+                0.5e-6,
+                10e-6,
+                0.7894881131890112,
+            ),
+            (
+                vec![("lku0", 3e-13), ("llodku0", 2.0)],
+                1e-6,
+                10e-6,
+                at_one_um,
+            ),
+            (
+                vec![("lku0", 3e-13), ("llodku0", 2.0)],
+                5e-6,
+                10e-6,
+                1.047899289901453,
+            ),
+            (
+                vec![("lku0", 3e-4), ("llodku0", 0.5)],
+                0.5e-6,
+                10e-6,
+                0.7946141714850665,
+            ),
+            (
+                vec![("lku0", 3e-4), ("llodku0", 0.5)],
+                1e-6,
+                10e-6,
+                at_one_um,
+            ),
+            (
+                vec![("lku0", 3e-4), ("llodku0", 0.5)],
+                5e-6,
+                10e-6,
+                1.047811759912072,
+            ),
+            (
+                vec![("lku0", 0.3), ("llodku0", 0.0)],
+                0.15e-6,
+                10e-6,
+                0.4823811880930383,
+            ),
+            (
+                vec![("lku0", 0.3), ("llodku0", 0.0)],
+                1e-6,
+                10e-6,
+                at_one_um,
+            ),
+            (
+                vec![("lku0", 0.3), ("llodku0", 0.0)],
+                5e-6,
+                10e-6,
+                1.047718170425824,
+            ),
+            (
+                vec![("lku0", 3e5), ("llodku0", -1.0)],
+                1e-6,
+                10e-6,
+                at_one_um,
+            ),
+            (
+                vec![("lku0", 3e5), ("llodku0", -1.0)],
+                5e-6,
+                10e-6,
+                1.04740279428055,
+            ),
+            (
+                vec![("pku0", 1e-18), ("llodku0", 2.0), ("wlodku0", 1.0)],
+                0.5e-6,
+                1e-6,
+                0.7838840751975586,
+            ),
+            (
+                vec![("pku0", 1e-18), ("llodku0", 2.0), ("wlodku0", 1.0)],
+                1e-6,
+                1e-6,
+                0.9163391146036736,
+            ),
+            (
+                vec![("pku0", 1e-18), ("llodku0", 2.0), ("wlodku0", 1.0)],
+                2e-6,
+                5e-6,
+                0.996141659284774,
+            ),
+            (
+                vec![("pku0", 1e-24), ("llodku0", 2.0), ("wlodku0", 2.0)],
+                0.5e-6,
+                1e-6,
+                0.7838840751975586,
+            ),
+            (
+                vec![("pku0", 1e-24), ("llodku0", 2.0), ("wlodku0", 2.0)],
+                1e-6,
+                1e-6,
+                0.9163391146036736,
+            ),
+            (
+                vec![("pku0", 1e-24), ("llodku0", 2.0), ("wlodku0", 2.0)],
+                2e-6,
+                5e-6,
+                0.9962971483542107,
+            ),
+        ] {
+            let mut terms: Vec<(&str, f64)> = vec![("kvth0", 0.0), ("ku0", 1e-7), ("kvsat", 1.0)];
+            terms.extend_from_slice(&extra);
+            let dc = reference_card(Polarity::Nmos, &terms);
+            let op = dc.evaluate(&at(l, w), vds, vgs, vbs).unwrap();
+            assert!(
+                (op.vdsat / want - 1.0).abs() < 1e-8,
+                "{terms:?}, {l} x {w}: vdsat = {}",
+                op.vdsat
+            );
+        }
+        let dc = reference_card(
+            Polarity::Nmos,
+            &[
+                ("kvth0", 0.0),
+                ("ku0", 1e-7),
+                ("kvsat", 1.0),
+                ("lku0", 3e-13),
+                ("llodku0", 2.0),
+            ],
+        );
+        let op = dc.evaluate(&at(1e-6, 10e-6), vds, vgs, vbs).unwrap();
+        assert!(
+            (op.id / 1.786405300799754e-3 - 1.0).abs() < 1e-8,
+            "id = {}",
+            op.id
+        );
+        // The shifts of `k2` and `eta0` divide by the root of that factor,
+        // raised to `lodk2` and to `lodeta0`.
+        let shifts = reference_card(
+            Polarity::Nmos,
+            &[
+                ("lkvth0", 3e-13),
+                ("llodvth", 2.0),
+                ("wkvth0", 2e-7),
+                ("wlodvth", 1.0),
+                ("stk2", 1e-9),
+                ("lodk2", 0.5),
+                ("steta0", 1e-9),
+                ("lodeta0", 2.0),
+                ("eta0", 0.08),
+                ("etab", 0.05),
+                ("ku0", -2.7e-8),
+                ("kvsat", 0.2),
+                ("wlodku0", 1.0),
+            ],
+        );
+        let op = shifts.evaluate(&at(1e-6, 10e-6), vds, vgs, vbs).unwrap();
+        assert!((op.vth - 0.3056565646367186).abs() < 1e-9, "{}", op.vth);
+        assert!(
+            (op.id / 1.753607180179097e-3 - 1.0).abs() < 1e-8,
+            "id = {}",
+            op.id
+        );
+        let on_fingers = Instance {
+            nf: 2.0,
+            sd: 1e-6,
+            ..at(1e-6, 10e-6)
+        };
+        let vth = shifts.vth(&on_fingers, vds, vgs, -1.0).unwrap();
+        assert!((vth - 0.424976743186511).abs() < 1e-9, "{vth}");
+        // A p-channel card at the mirrored biases takes both factors with
+        // its own `vth0`.
+        let pmos = reference_card(
+            Polarity::Pmos,
+            &[
+                ("vfb", -0.7701697147159039),
+                ("lkvth0", 3e-13),
+                ("llodvth", 2.0),
+                ("pkvth0", 1e-24),
+                ("wlodvth", 2.0),
+                ("ku0", 1e-7),
+                ("kvsat", 1.0),
+                ("wlodku0", 2.0),
+                ("lku0", 3e-13),
+                ("llodku0", 2.0),
+                ("pku0", 1e-24),
+            ],
+        );
+        let op = pmos.evaluate(&at(1e-6, 1e-6), -vds, -vgs, 0.0).unwrap();
+        assert!((op.vth - 0.2967536231878688).abs() < 1e-9, "{}", op.vth);
+        assert!(
+            (op.vdsat / 0.9175526895666531 - 1.0).abs() < 1e-8,
+            "vdsat = {}",
+            op.vdsat
+        );
+        assert!(
+            (op.id.abs() / 1.787633604611736e-4 - 1.0).abs() < 1e-8,
+            "id = {}",
+            op.id
         );
     }
 

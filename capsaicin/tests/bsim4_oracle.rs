@@ -32,7 +32,11 @@
 //! to the control the law predicts; the `stress_effect_k2_eta0` decks hold
 //! the stress shifts of `k2` and `eta0` at three temperatures, each card
 //! next to the control with its `vth0`, `k2` and `eta0` moved by the law,
-//! at stress factors from -1 to 10. The `threshold_pocket_dits` decks hold the drain-induced
+//! at stress factors from -1 to 10; the `stress_effect_references` decks
+//! hold the length and product references of the stress factors (`llodvth`,
+//! `wlodvth`, `llodku0`, `wlodku0`) away from 1 at the same three
+//! temperatures, each card next to the control with its coefficients folded
+//! into exponent 1. The `threshold_pocket_dits` decks hold the drain-induced
 //! threshold shift a pocket implant leaves (2.3.3), `dvtp0` and `dvtp1`, as
 //! the oracle forms it. `resistance_body.sp` and `resistance_body_temperature.sp`
 //! hold the body dependence of the source/drain resistance (`prwb`), the
@@ -2814,6 +2818,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "stress_effect_k2_eta0.sp",
         "stress_effect_k2_eta0_temperature.sp",
         "stress_effect_k2_eta0_cold.sp",
+        "stress_effect_references.sp",
+        "stress_effect_references_temperature.sp",
+        "stress_effect_references_cold.sp",
         "pinned_sky130_nfet_01v8.sp",
         "pinned_sky130_nfet_01v8_ss.sp",
         "pinned_sky130_nfet_01v8_ff.sp",
