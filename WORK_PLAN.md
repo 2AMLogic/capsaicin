@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T00:14:29Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T01:58:49Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -32,10 +32,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain
-- **#310**: Spec: mixed-signal co-simulation bridge between capsaicin and iapyx
-- **#312**: capsaicin-corpus run fails with relative --manifest or --home, and size fails with relative --home
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -49,15 +46,17 @@ Issues currently being built (`loom:building`).
 
 - **#80**: [Epic #3] Benchmark harness (criterion) wired to docs/benchmarks.md
 - **#81**: [Epic #3] Release workflow and changelog for the first functional crate version
+- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
-- **#309**: Probe a plain corpus oracle only once for its version
+- **#310**: Spec: mixed-signal co-simulation bridge between capsaicin and iapyx
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#313**: fix(corpus): ask a plain oracle for its version only once
+- **#317**: docs(specs): specify the mixed-signal co-simulation contract
+- **#319**: feat(bsim4): hold the isolated 20 V devices and zero a checked prwg
 
 ## Approved (Awaiting Merge)
 
@@ -76,7 +75,6 @@ Issues carrying `loom:curated`.
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
 - **#310**: Spec: mixed-signal co-simulation bridge between capsaicin and iapyx *(curated)*
-- **#312**: capsaicin-corpus run fails with relative --manifest or --home, and size fails with relative --home *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -84,6 +82,7 @@ Issues carrying `loom:curated`.
 - **#250**: [Epic #24] Phase 2: SG13G2 compiled device coverage *(architect)* *(held)*
 - **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)* *(held)*
 - **#208**: Replace BSIM4 deck name inventories with fixture pair checks *(hermit)* *(held)*
+- **#318**: Reuse the prepared BSIM4 card when solving intrinsic biases *(hermit)*
 
 ## Epics
 
@@ -100,12 +99,12 @@ Issues carrying `loom:curated`.
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 4 |
-| In Progress (`loom:building`) | 5 |
-| Held, no other bucket | 16 |
-| PRs awaiting review | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 6 |
+| Held, no other bucket | 17 |
+| PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 2 |
-| Curated | 7 |
-| Architect / Hermit proposals | 4 |
+| Curated | 6 |
+| Architect / Hermit proposals | 5 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
