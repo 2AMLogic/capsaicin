@@ -409,6 +409,19 @@ pub struct ResolvedInstance {
     pub path: Vec<String>,
     /// The subcircuit calls on the way, outermost first, by element name.
     pub calls: Vec<String>,
+    /// For each call on `calls`, whether ngspice writes the MOSFET's
+    /// type letter before the call's name. Below the last call into a
+    /// subcircuit defined at the top level, the first call takes it; a
+    /// later one does when it enters a subcircuit defined directly
+    /// inside the one it is written in, and the calls below it stay in
+    /// that nesting, each entering a subcircuit defined directly inside
+    /// the one it is written in or a sibling of it, never two siblings
+    /// in a row. `dev_n_scoped` of the mini fixtures defines `leaf` and
+    /// calls it as `xcore`, and its MOSFET is `m.x1.m.xcore.m0`; through
+    /// a wrapper over `dev_n` it is `m.x1.xcore.mdev_n`, and through a
+    /// local subcircuit that calls a global one, `m.x1.xb.xg.m0`.
+    /// Measured on ngspice-47 in `tests/instance_name_oracle.rs`.
+    pub local_calls: Vec<bool>,
     /// The MOSFET's element name inside the library; empty for an `M`
     /// line.
     pub mos: String,
@@ -453,14 +466,19 @@ pub struct ResolvedInstance {
 impl ResolvedInstance {
     /// ngspice's name for the MOSFET when the top-level instance is
     /// called `top`: `m.x1.msky130...` inside a wrapper, `top` itself
-    /// for an `M` line.
+    /// for an `M` line. A call into a subcircuit defined inside the
+    /// subcircuit it is written in is written `m.<call>`
+    /// ([`Self::local_calls`]): `m.x1.m.xcore.m0` in `dev_n_scoped`.
     pub fn ngspice_name(&self, top: &str) -> String {
         if self.calls.is_empty() && self.mos.is_empty() {
             return top.to_owned();
         }
         let mut name = String::from("m.");
         name.push_str(top);
-        for call in &self.calls {
+        for (index, call) in self.calls.iter().enumerate() {
+            if self.local_calls.get(index) == Some(&true) {
+                name.push_str(".m");
+            }
             name.push('.');
             name.push_str(call);
         }
@@ -1233,6 +1251,7 @@ impl<'a> Walk<'a> {
             .map(|(id, _)| self.lib.scope(*id).name.to_string())
             .collect();
         out.calls = self.calls.iter().map(|s| s.to_string()).collect();
+        out.local_calls = local_calls(self.lib, &self.scopes);
         out.mos = element.name.to_string();
         out.model_scope = Some(model_scope);
         out.wrapper = self.wrapper.iter().map(|s| s.to_string()).collect();
@@ -1668,6 +1687,7 @@ fn mos(
         device: family.name.to_string(),
         path: Vec::new(),
         calls: Vec::new(),
+        local_calls: Vec::new(),
         mos: String::new(),
         family: family.name.to_string(),
         bin: bin.to_owned(),
@@ -1689,6 +1709,50 @@ fn mos(
         series: [None, None, None, None],
         location: line_location,
     })
+}
+
+/// For each call on the way, whether ngspice writes the MOSFET's type
+/// letter before the call's name
+/// ([`ResolvedInstance::local_calls`]). `scopes` is the walk's: the
+/// library root, then the subcircuit the instance enters and the one
+/// each call enters, in order. Below the last call into a subcircuit
+/// defined at the top level, the first call takes the letter. A later
+/// one does when it enters a subcircuit defined directly inside the one
+/// it is written in, and every call below it enters one defined directly
+/// inside the one it is written in or a sibling of it, no two of them
+/// siblings in a row.
+fn local_calls(lib: &Library, scopes: &[(ScopeId, Bindings<'_>)]) -> Vec<bool> {
+    let parent = |id: ScopeId| lib.scope(id).parent;
+    let entered: Vec<ScopeId> = scopes[1..].iter().map(|(id, _)| *id).collect();
+    let calls = entered.len().saturating_sub(1);
+    let own: Vec<bool> = (0..calls)
+        .map(|call| parent(entered[call + 1]) == Some(entered[call]))
+        .collect();
+    let sibling: Vec<bool> = (0..calls)
+        .map(|call| {
+            let into = parent(entered[call + 1]);
+            into != Some(ScopeId::ROOT) && into == parent(entered[call])
+        })
+        .collect();
+    let last_global = entered
+        .iter()
+        .rposition(|id| parent(*id) == Some(ScopeId::ROOT));
+    let first = last_global.unwrap_or(0);
+    (0..calls)
+        .map(|call| {
+            call >= first
+                && own[call]
+                && (call == first || {
+                    let own_below = &own[call + 1..];
+                    let sibling_below = &sibling[call + 1..];
+                    own_below
+                        .iter()
+                        .zip(sibling_below)
+                        .all(|(own, sibling)| *own || *sibling)
+                        && sibling_below.windows(2).all(|pair| !(pair[0] && pair[1]))
+                })
+        })
+        .collect()
 }
 
 /// Takes `m` out of a call's parameters when the subcircuit does not
