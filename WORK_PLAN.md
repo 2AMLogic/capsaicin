@@ -7,12 +7,12 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T01:58:49Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T05:59:15Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#325**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -49,14 +49,13 @@ Issues currently being built (`loom:building`).
 - **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
-- **#310**: Spec: mixed-signal co-simulation bridge between capsaicin and iapyx
+- **#322**: bsim4: the paramchk clamp of a2 is not gated on the checked geometry, as prwg now is
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#317**: docs(specs): specify the mixed-signal co-simulation contract
-- **#319**: feat(bsim4): hold the isolated 20 V devices and zero a checked prwg
+- **#327**: fix(bsim4): bracket the body solve and hold the reverse-iso device
 
 ## Approved (Awaiting Merge)
 
@@ -64,6 +63,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 
 - **#82**: feat: add the solver trait with in-house and faer sparse LU
 - **#85**: feat: add the tag-triggered release workflow and the changelog — closes #81
+- **#325**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -71,10 +71,9 @@ Issues carrying `loom:curated`.
 
 - **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle *(curated)*
 - **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
-- **#263**: bsim4: hold that the core refuses the bins the _bins_fingers decks leave out *(curated)* *(held)*
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
-- **#310**: Spec: mixed-signal co-simulation bridge between capsaicin and iapyx *(curated)*
+- **#322**: bsim4: the paramchk clamp of a2 is not gated on the checked geometry, as prwg now is *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -82,7 +81,7 @@ Issues carrying `loom:curated`.
 - **#250**: [Epic #24] Phase 2: SG13G2 compiled device coverage *(architect)* *(held)*
 - **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)* *(held)*
 - **#208**: Replace BSIM4 deck name inventories with fixture pair checks *(hermit)* *(held)*
-- **#318**: Reuse the prepared BSIM4 card when solving intrinsic biases *(hermit)*
+- **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser *(hermit)*
 
 ## Epics
 
@@ -96,15 +95,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 6 |
 | Held, no other bucket | 17 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 2 |
-| Curated | 6 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 3 |
+| Curated | 5 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
