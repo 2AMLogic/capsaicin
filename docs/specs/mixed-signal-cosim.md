@@ -59,7 +59,7 @@ says in what order they land.
 | D2 | The analog integration is the master clock. The digital engine never runs past the analog engine's committed time. | 4.1 |
 | D3 | Scheduled times at the boundary are integer femtoseconds. Digital events lie on the design's precision grid. | 3 |
 | D4 | A digital event's time is an analog breakpoint: the analog lands on it exactly. | 4.3 |
-| D5 | A continuous watched crossing cuts the analog step at a solved point within the crossing tolerance. A zero-duration bridge drive can report a jump at its start. Delivery follows the grid and causal order in section 3. | 4.4 |
+| D5 | A continuous crossing cuts the analog step within the crossing tolerance. A watch that changes sides across a breakpoint reports a jump at the breakpoint time. Delivery follows the grid and causal order in section 3. | 4.4 |
 | D6 | The digital engine is advanced only at committed analog times, so it never rolls back. An analog rejection is the analog engine's own and never crosses the boundary. | 4.7 |
 | D7 | All bridge inputs due at a tick are applied as a group before the design's own events. A benchmark avoids sampling ties. | 4.6 |
 | D8 | Initialisation is a bounded fixed-point iteration between the operating point and the digital time-zero settle. | 4.5 |
@@ -78,12 +78,12 @@ integer tick timestamps on the grid of the design's declared precision
 - A tick $\tau$ becomes an analog time as $\tau \times 10^{-15}$, computed as
   one multiplication. The analog engine lands on that time by clipping its
   step. It uses the same conversion for each comparison to a grid point.
-- A continuous crossing solved at $t_c$ is due at the least grid tick
-  $\tau$ whose converted time is at or after $t_c$. If $t_c$ is the converted
-  grid point, use that tick. An off-grid crossing waits less than one
-  precision interval, $P$ femtoseconds. A jump caused by a zero-duration
-  driver update at tick $\tau$ is due at $\tau+P$, since the digital engine
-  has already settled $\tau$ (4.4).
+- A continuous crossing or breakpoint jump is due at the first unprocessed
+  grid tick whose converted time is at or after the crossing time. An
+  off-grid crossing waits less than $P$ femtoseconds. At a grid tick $\tau$, a
+  source or device breakpoint processed on arrival is due at $\tau$. A
+  jump caused by driver updates from that tick's digital settle is due
+  at $\tau+P$ (4.4).
 - Receiver timer durations are whole multiples of $P$ and are measured
   from the tick that starts the timer. Driver ramp durations are whole
   femtoseconds and their ends may lie between digital grid points.
@@ -121,14 +121,16 @@ for its next tick.
    advance limit (5.2). For an idle design with a receiver deadline at
    20 ps, the kernel returns 20 ps.
 2. Advance the analog engine to the limit or to an earlier watched
-   crossing. It returns all watches reached at one accepted landing,
-   including crossings exactly at the limit and a jump at the current
-   time (4.4).
+   crossing. At a breakpoint, finish the incoming continuous interval,
+   then process any jump from the analog circuit at that time (4.4).
+   Both phases run even when the breakpoint equals the limit.
 3. For each returned watch, record its new region and queue the change for
    the delivery tick in section 3. Combine watches from one receiver at
-   the same landing into one region record. Update the watch set from the
-   reported values before resuming integration. If the analog engine
-   stopped short of the limit, return to step 1 with the queued delivery.
+   the same phase into one region record. Update the watch set from the
+   reported values. If the return marks a pending right limit, call
+   `advance to` with the landing time as its limit and process that report.
+   If the completed landing is short of the limit selected in step 1,
+   return to that step with the queued delivery.
 4. Once the analog engine has committed at the selected tick, process all
    crossing records and timers due there (4.6). Queue the resulting input
    batch, then advance the digital engine once through that tick.
@@ -157,10 +159,9 @@ must:
   leave the old end breakpoint in place; a stale breakpoint only costs a
   point.
 
-With a zero duration the target applies from the first point after $\tau$.
-The published solution at $\tau$ stays the left limit. Before taking the
-first positive step, the analog engine determines the right-hand values
-as described in 4.4.
+With a zero duration the target applies at $\tau^+$ after the settle.
+Before taking a positive step, the analog engine determines the right-hand
+values under the new stamps (4.4).
 
 ### 4.4 Analog to digital: crossings (D5)
 
@@ -171,7 +172,9 @@ voltages), a threshold $V$ and a target side, including which side owns
 equality (5.1). The watch tests the residual $r=q-V$, evaluating a
 supply-tracking threshold at each solved time.
 
-**Continuous crossings.** Bracketing assumes at most
+**Continuous crossings.** The trial interval starts with the outgoing
+solution at $t_n$ and ends with the incoming solution if its endpoint is
+a breakpoint. Bracketing assumes at most
 one side change per watch in the trial interval. Pulses that leave and
 return to the same side between solved points require smaller steps.
 
@@ -236,24 +239,44 @@ probe solves at 5.00005 ps. Its positive residual is
 $0.5\,\mathrm{\mu V}$ and the bracket is 0.00005 ps wide. The solver
 commits the probe with the upward watch reached.
 
-**Jumps from zero-duration bridge drives.** At a settled tick $\tau$, apply
-all zero-duration driver changes together in one right-limit solve before
-the next positive step. Use the new driver stamps and hold the dynamic
-state fixed at its accepted values. Compute the consistent algebraic
-values for $\tau^+$ and use them to restart integration. The committed
-time and the public values read at $\tau$ stay at the left limit. If no
-finite consistent state can be solved, report an analog failure.
+**Jumps at breakpoints.** At a source or device breakpoint $b$, including
+the end of a scheduled driver ramp, land using the incoming source values
+and slopes. If a continuous watch fires on that landing, return it first
+with the right limit marked pending so the coordinator can re-arm from
+the incoming region. At the same $b$, apply all coincident analog changes
+together using the outgoing source values **and slopes**, with the
+existing digital drives. Preserve continuous storage state (capacitor
+voltages and inductor currents) and solve for consistent right-hand
+algebraic values and derivatives. If there is no finite consistent right
+limit, report an analog failure at $b$.
 
-Compare each armed watch's side at the left limit with its side on that
-right-limit solution. A watch that reaches its target side reports a
-jump with its watch ID and right-hand value. The accepted discontinuity
-fixes the crossing time at $\tau$ and the two solved sides establish the
-transition. Return all such watches in one report
-before taking a positive step, even though the committed time stays
-at $\tau$. Consume the report once and start the next search, including
-any newly armed watches, from the right-hand values. If no watch changes
-side, continue the advance from the same right-hand state. The coordinator
-queues a reported jump for $\tau+P$ under section 3.
+Compare the armed watches on these two solutions, using the threshold
+on each side for a supply-tracking watch. Return every watch that
+reaches its target side in one jump report with its ID and both pairs
+$(q,V)$. The two sides establish a crossing at exactly $b$ even if both
+residuals exceed $\varepsilon_v$ in magnitude. Consume the report once,
+re-arm from the outgoing region and restart from the right-hand state.
+A breakpoint with no side change produces no jump record. The public
+analog sample at $b$ remains the incoming value. A clock at $b$ samples
+the input batch including the jump if the receiver is immediate (4.6).
+
+For example, connect a $1\,\mu\mathrm{H}$ inductor from `out` to ground
+and a current source `PWL(0 0 10n 0 11n 1m 12n 1m)` from ground to
+`out`. At 10 ns the slope goes from zero to
+$1\,\mathrm{mA/ns}$, so $v(\mathrm{out})=L\,di/dt$ jumps from 0 V to
+1 V at the same current. With a 0.5 V comparator, zero receiver delay
+and 1 ps precision, the 10 ns clock samples `1`. At 11 ns the slope
+returns to zero, the jump report gives 1 V then 0 V, and a clock there
+samples `0`. O12 in 6.3 gives the delayed oracle trace.
+
+**Jumps after a digital settle.** Apply the resulting driver changes
+together, starting from the state after any analog breakpoint at $\tau$.
+Use the same right-limit solve and watch comparison before taking a
+positive step. Return any jump at the unchanged committed time $\tau$,
+even when the advance limit is later. It is due at $\tau+P$ because the
+digital engine has already settled $\tau$. At startup, use the settled
+initial state (4.5) as the incoming state for the first transient segment.
+A jump on entering that segment is due at the first tick after zero.
 
 For example, with 1 ps precision a digital event at 10 ps changes a driver
 from 0 V to 1 V with zero rise time. A receiver with threshold 0.5 V and
@@ -303,9 +326,10 @@ timer, one or more crossings due at $\tau$, a ramp end, or the stop time.
   empty, so zero-delay feedback inside the digital partition is resolved by
   the digital engine alone, in delta cycles the analog side never sees.
 - **Between the sides**, the analog commits at $\tau$ first. Process all
-  crossing records due there in crossing-time order, keeping records from
-  each landing together. Then process the receiver timers due there,
-  including timers started during this processing with zero duration.
+  crossing records due there in crossing-time order. At a shared time,
+  process the incoming continuous crossings first, then the analog jump,
+  keeping each phase's records together. Then process the receiver timers
+  due there, including timers started during this processing with zero duration.
   A crossing invalidates a timer whose condition no longer holds. Resolve
   grace expiry, glitch confirmation and output delay in that order (5.1).
   Queue the final changed value of each input as one batch. The digital
@@ -344,7 +368,7 @@ that is later rejected. Under this contract it cannot, by construction:
   restore, because it holds no trial state: it is advanced only by step 4 of
   the loop, after the analog has committed.
 - **What is committed.** The analog engine publishes accepted landings and
-  their complete crossing sets, including the right-limit jump report in
+  their complete crossing sets, including both kinds of jump report in
   4.4. The queue can hold such a crossing while the digital state and
   port values still reflect $T_c$. `read` returns committed values only.
 - **What may be retracted.** Nothing. A crossing that is found in a trial
@@ -467,8 +491,8 @@ strictly above $V$. From above, the downward watch fires on a solved point
 at or below $V$, and arms the upward watch again. For a receiver with a
 band, equality belongs to the low or high region at its respective
 boundary. Arm a watch towards the opposite side of each distinct
-boundary from the solved region. After any crossing landing, use the
-solved region to re-arm watches while delivery waits.
+boundary from the solved region. Re-arm after each reported phase at a
+landing, using the outgoing region for a jump, even while delivery waits.
 
 The coordinator tracks receiver deadlines and schedules the earliest as a
 kernel wakeup (4.2). On entry to the band, start the grace timer if configured.
@@ -525,8 +549,8 @@ crate decides their spelling.
 | add breakpoint | time $t$ | | The integration lands on $t$ by clipping the step and restarts after it |
 | watch | quantity, threshold, target side and ownership of equality | watch id | Detect a transition from the starting side as defined in 4.4 and 5.1 |
 | withdraw watch | watch id | | |
-| advance to | time $t_{max}$ | committed time and complete set of reached watches with IDs and solved values, or failure | Stops at the first crossing or at $t_{max}$, whichever comes first. Tags the full set as continuous or as a right-limit jump at the current time (4.4). Includes crossings at $t_{max}$. Each returned watch is consumed once. |
-| read | quantity | value | At the committed time only |
+| advance to | time $t_{max}$ | committed time, complete watch set for this phase and whether the right limit is pending, or failure | Stop at the first crossing or at $t_{max}$, including crossings exactly at the limit. Report continuous hits (IDs and solved values), an analog breakpoint jump or a post-settle jump (IDs and both sides for either jump). If the right limit is pending, a same-time call after re-arming completes it and clears the flag before the digital settle (4.2, 4.4). Each phase is consumed once. |
+| read | quantity | value | At the committed time only. At a breakpoint this is the incoming value. The jump report carries the outgoing value. |
 | drive | driver, ramp from the committed time to an end time, with its two stamps | | Replaces what the driver stamps from the committed time and adds start and end breakpoints (4.3). At initialisation applies a static stamp before the operating-point solve (4.5). |
 | notifications | step accepted, step rejected, restart, cut | | Synchronous calls to the coordinator, which may add breakpoints and withdraw watches in them but may not read quantities or drive. Each carries time, step size and order; a rejection also its cause. The run record counts them |
 
@@ -659,6 +683,8 @@ The probes use `tools/oracle/ngspice -b`.
 | O9 | P4, a Verilog inverter hosted by the oracle | Output `1` at 1.0 ns (the model's delay); `0` at 1507 ns after the input rose at 1506 ns; statistics: 1 timestep backup, no effect on the outputs |
 | O10 | P4 with an absolute path containing capital letters in `lib_args` | The path reached the shim lower-cased and the engine library was not found; with a lower-case working directory and the module's full lower-case path it loaded |
 | O11 | The SAR analog partition at 1.8 V and 3.3 V, with the DAC sequence replayed as ramps (7.4) | Four comparator transitions through 100 ns at each supply, including a rise after the last clock edge |
+| O12 | The inductor and current source in 4.4 with an `adc_bridge` on `out`, both thresholds 0.5 V and both delays 1 ps. `.options method=gear maxord=1` and `.tran 1p 12n 0 1p`, repeated with both 1 ps step arguments set to 5 ps | In both runs `out` was 0 V at 10 ns and about 1 V at the next point. At 11 ns it was about 1 V and fell to about 0 V at the next point. `eprint` reported the rising edge at about 10.001 ns with either step limit. |
+| O13 | First 1.8 V DAC edge in the analog replay of 7.4, with its 100 ps ramp starting at 10 ns and then at 10.001 ns. Maximum step 0.1 ps | At 10.100 ns the two `b3` voltages were 0.446129 V and 0.439511 V. At each ramp's own end both were 0.446129 V. |
 
 P1, the loop of 4.9:
 
@@ -845,7 +871,7 @@ One directory under `corpus/`, per benchmark:
 | `sar4.v` | The digital partition, one source for iapyx and for the oracle |
 | `manifest.toml` | The boundary of 5.3 |
 | `oracle/` | The two oracle decks of 7.3, relative lower-case paths only (O10) |
-| `expected/` | The oracle's event log from `eprint`, its analog nodes as a raw file, its statistics block, and the output of `tools/oracle/ngspice --version` with the identity of the Icarus build |
+| `expected/` | The coupled oracle's `eprint` event log, ramp starts, analog raw file and statistics, the waveform replay raw file, and the output of `tools/oracle/ngspice --version` with the identity of the Icarus build |
 | `analytical.json` | The crossing times and settled values from the closed-form response, with the derivation beside them |
 | `tolerances.toml` | The tolerances below |
 
@@ -860,11 +886,19 @@ Tolerances are derived, and each records what it is derived from:
   here). For the oracle comparison add 10 ps for the fourth `.tran`
   argument, 1 ps for the receiver delay, and the bound on the clock-to-ramp
   delay from the chosen oracle digital path. Record that delay bound from
-  the deck's component delays and check the ramp starts against it.
-- **Analog waveforms.** `x` and the four plates by `capsaicin-diff` on the
-  union of sample times: a relative tolerance of $10^{-3}$ and an absolute
-  $10^{-4}\,\mathrm{V}$ to start, tightened or justified by the follow-on's
-  measurements and then committed.
+  the deck's component delays. Check the start of each changed driver's
+  source ramp against the clock edge that commands it. Capsaicin must
+  start at that tick (4.3). The oracle must meet its path's delay bound.
+- **Analog waveforms.** A permitted 1 ps shift can change a plate voltage
+  by 6.6 mV during a ramp (O13). After the ramp-start checks pass, replay
+  the oracle's DAC transitions on the 7.1 analog network, starting each
+  changed bit's ramp at its corresponding capsaicin clock edge. Use the
+  fixture's levels, durations and resistances and run the full sequence
+  from the initial state. Compare the coupled capsaicin run's `x` and four
+  plate voltages with this oracle replay by `capsaicin-diff` on the union
+  of sample times. Start with relative tolerance $10^{-3}$ and absolute
+  tolerance $10^{-4}\,\mathrm{V}$. The follow-on measures and commits the
+  final bounds.
 - **Counts.** Exactly four comparator transitions after initialisation
   through 100 ns, in the directions in 7.4. The initial `1` in the event
   log is the initial state. The post-`done` rise is the fourth transition.
