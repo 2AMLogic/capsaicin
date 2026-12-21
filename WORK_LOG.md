@@ -12,6 +12,9 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-21
 
+- **PR #343**: test(modelcard): hold every instance-name nesting to the oracle
+- **PR #342**: fix(bsim4): take the 20 V devices to the full body bias
+- **Issue #340** (closed): Re-measure the UNSTEADY instance-name shapes and reconcile the repeatability wording
 - **PR #339**: fix(modelcard): name calls into local subcircuits as ngspice does
 - **PR #338**: feat(bsim4): hold the catalogued devices on the default grid
 - **PR #335**: feat(bsim4): hold the gf180mcu 5 V wrappers and _dss FETs
