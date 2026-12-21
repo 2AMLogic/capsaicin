@@ -39,9 +39,9 @@ fn spawning() -> RwLockReadGuard<'static, ()> {
     SCRIPT_WRITE.read().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A stand-in for ngspice: honours `--version`, `-r FILE` and `-o FILE`, records
-/// its arguments, the run directory and the injected environment, and exits
-/// with `$FAKE_EXIT` (0).
+/// A stand-in for ngspice: honours `--version`, `-r FILE` and `-o FILE`, names
+/// the deck `$deck`, records its arguments, the run directory and the injected
+/// environment, and exits with `$FAKE_EXIT` (0).
 fn fake_oracle(body: &str) -> Oracle {
     let dir = temp_dir("oracle");
     let path = dir.join("ngspice");
@@ -49,9 +49,9 @@ fn fake_oracle(body: &str) -> Oracle {
         "#!/bin/sh\n\
     if [ \"$1\" = --version ]; then echo '** ngspice-47 : fixture'; exit 0; fi\n\
     printf '%s\\n' \"$@\" > args.txt\n\
-    raw=; log=\n\
+    raw=; log=; deck=\n\
     while [ $# -gt 0 ]; do\n\
-    case \"$1\" in -r) shift; raw=$1;; -o) shift; log=$1;; esac\n\
+    case \"$1\" in -r) shift; raw=$1;; -o) shift; log=$1;; -*) ;; *) deck=$1;; esac\n\
     shift\n\
     done\n\
     printenv CAPSAICIN_PDK_FIX > pdk_env.txt\n\
@@ -68,6 +68,175 @@ fn fake_oracle(body: &str) -> Oracle {
         path,
         kind: "flag".into(),
         version: None,
+    }
+}
+
+/// A stand-in for the repository's wrapper `tools/oracle/ngspice`, answering
+/// `--version` as the pin does: the release it declares, its pin, its
+/// configure options and the binary providing it. A deck's arguments go to
+/// that binary, as the wrapper passes them on.
+fn fake_wrapper(binary: &Path, release: &str) -> PathBuf {
+    let dir = temp_dir("wrapper");
+    let path = dir.join("ngspice");
+    let script = format!(
+        "#!/bin/sh\n\
+    if [ \"$1\" = --version ]; then\n\
+    echo \"ngspice {release}\"\n\
+    echo \"pin https://example.invalid/pin\"\n\
+    echo \"source https://example.invalid/ngspice.tar.gz sha256=abc\"\n\
+    echo \"configure --disable-openmp\"\n\
+    echo \"binary {}\"\n\
+    exit 0\n\
+    fi\n\
+    exec \"{}\" \"$@\"\n",
+        binary.display(),
+        binary.display()
+    );
+    {
+        let _writing = SCRIPT_WRITE.write().unwrap_or_else(PoisonError::into_inner);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+/// A stand-in launcher that notes each `--version` call in `asked`, answering
+/// the first with `** ngspice-47 : fixture` and the rest with
+/// `** ngspice-48 : fixture`: a report shows which answer was read, and the
+/// note how many times the launcher was asked. A deck's arguments go to
+/// `binary`.
+fn counting_launcher(binary: &Path, asked: &Path) -> PathBuf {
+    let path = temp_dir("launcher").join("ngspice");
+    let script = format!(
+        "#!/bin/sh\n\
+     if [ \"$1\" = --version ]; then\n\
+     if [ -f \"{}\" ]; then echo '** ngspice-48 : fixture'; else echo '** ngspice-47 : fixture'; fi\n\
+     echo call >> \"{}\"\n\
+     exit 0\n\
+     fi\n\
+     exec \"{}\" \"$@\"\n",
+        asked.display(),
+        asked.display(),
+        binary.display()
+    );
+    {
+        let _writing = SCRIPT_WRITE.write().unwrap_or_else(PoisonError::into_inner);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+/// How many times a [`counting_launcher`] was asked for its version.
+fn version_calls(asked: &Path) -> usize {
+    fs::read_to_string(asked)
+        .map(|notes| notes.lines().count())
+        .unwrap_or(0)
+}
+
+/// A corpus on disk for the CLI: a manifest with one verified deck.
+fn corpus_on_disk() -> (PathBuf, PathBuf) {
+    let corpus = temp_dir("corpus-cli");
+    fs::create_dir_all(corpus.join("decks")).unwrap();
+    fs::write(
+        corpus.join("manifest.toml"),
+        r#"
+[schema]
+version = 1
+
+[policy]
+min_decks = 1
+min_pdks = 1
+min_ci_decks = 0
+
+[[pdk]]
+id = "generic"
+title = "No PDK"
+licence = "MIT"
+
+[[deck]]
+id = "one"
+title = "one"
+pdk = "generic"
+path = "decks/one.spice"
+licence = "MIT"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+analyses = ["op"]
+devices = 2
+nodes = 1
+runtime = "short"
+verified = true
+"#,
+    )
+    .unwrap();
+    fs::write(
+        corpus.join("decks/one.spice"),
+        "V1 a 0 1\nR1 a 0 1\n.op\n.end\n",
+    )
+    .unwrap();
+    (corpus, temp_dir("home-cli"))
+}
+
+/// What a fixture under the temp directory is called from there: a relative
+/// path, as a caller gives one from the directory the CLI is invoked in.
+fn from_temp(dir: &Path) -> PathBuf {
+    dir.strip_prefix(std::env::temp_dir())
+        .expect("the fixture lies under the temp directory")
+        .to_path_buf()
+}
+
+/// The CLI run from the temp directory over a corpus, with the manifest, the
+/// home and the oracle named as given.
+fn cli_from_temp(
+    command: &str,
+    manifest: &Path,
+    home: &Path,
+    oracle: &Path,
+) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_capsaicin-corpus"))
+        .arg(command)
+        .arg("--manifest")
+        .arg(manifest)
+        .arg("--home")
+        .arg(home)
+        .arg("--ngspice")
+        .arg(oracle)
+        .current_dir(std::env::temp_dir())
+        .output()
+        .expect("the binary runs")
+}
+
+/// What the CLI wrote, standard output then standard error.
+fn said(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// A body for [`fake_oracle`] that opens the deck and creates the raw and the
+/// log files where they are named, as ngspice does, and fails when one of
+/// them is missing where the oracle runs.
+const OPENS_EVERY_FILE: &str = "cat \"$deck\" > /dev/null || exit 1\n\
+    echo raw > \"$raw\" || exit 1\n\
+    echo log > \"$log\" || exit 1";
+
+/// `run` exited 0 with the one deck passed, the oracle in `run_dir`, and a
+/// nonempty `out.raw` and `ngspice.log` there.
+fn assert_ran_in(out: &std::process::Output, run_dir: &Path) {
+    let said = said(out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("1 passed, 0 failed, 0 timed out"), "{said}");
+    assert!(
+        run_dir.join("args.txt").is_file(),
+        "the oracle did not run in {}: {said}",
+        run_dir.display()
+    );
+    for name in ["out.raw", "ngspice.log"] {
+        let file = run_dir.join(name);
+        let bytes = fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        assert!(!bytes.is_empty(), "{} is empty", file.display());
     }
 }
 
@@ -164,7 +333,7 @@ fn fixture() -> (Manifest, PathBuf, PathBuf) {
 fn run_with(oracle: Oracle, m: &Manifest, corpus: &Path, home: &Path, sel: Selection) -> Report {
     let _spawning = spawning();
     let mut oracle = oracle;
-    oracle.version = run::oracle_version(&oracle.path);
+    oracle.identify().unwrap();
     run::run_all(&oracle, m, corpus, home, &sel).unwrap()
 }
 
@@ -268,7 +437,7 @@ fn an_unknown_deck_in_the_selection_is_an_error() {
     let oracle = fake_oracle("echo raw > \"$raw\"");
     let _spawning = spawning();
     let mut oracle = oracle;
-    oracle.version = run::oracle_version(&oracle.path);
+    oracle.identify().unwrap();
     let err = run::run_all(
         &oracle,
         &m,
@@ -281,10 +450,313 @@ fn an_unknown_deck_in_the_selection_is_an_error() {
 }
 
 #[test]
-fn oracle_version_is_read_from_the_version_banner() {
-    let oracle = fake_oracle("");
+fn a_launcher_reports_the_release_of_its_banner() {
+    let binary = fake_oracle("");
+    let asked = temp_dir("asked").join("calls");
+    let launcher = counting_launcher(&binary.path, &asked);
     let _spawning = spawning();
-    assert_eq!(run::oracle_version(&oracle.path).as_deref(), Some("47"));
+    let mut oracle = Oracle::new(&launcher, "flag");
+    oracle.identify().unwrap();
+    assert_eq!(oracle.version.as_deref(), Some("47"));
+    assert_eq!(version_calls(&asked), 1, "the launcher's --version calls");
+}
+
+#[test]
+fn a_wrapper_is_validated_against_the_binary_it_names_and_runs_a_deck() {
+    let (m, corpus, home) = fixture();
+    let binary = fake_oracle("echo raw > \"$raw\"");
+    let wrapper = fake_wrapper(&binary.path, "47");
+    let ws = temp_dir("ws");
+    let _spawning = spawning();
+    let oracle = run::resolve_oracle(Some(&wrapper), &ws, false).unwrap();
+    assert_eq!(oracle.path, wrapper);
+    assert_eq!(oracle.kind, "flag");
+    assert!(!oracle.pinned_at(&ws));
+    assert_eq!(oracle.version.as_deref(), Some("47"));
+    let report = run::run_all(
+        &oracle,
+        &m,
+        &corpus,
+        &home,
+        &Selection::Ids(vec!["one".into()]),
+    )
+    .unwrap();
+    assert_eq!(report.decks[0].status, Status::Pass);
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(json.contains("\"version\":\"47\""), "{json}");
+    let args = fs::read_to_string(Path::new(&report.decks[0].run_dir).join("args.txt")).unwrap();
+    assert!(args.starts_with("-n\n-b\n"), "{args}");
+}
+
+#[test]
+fn a_wrapper_declaring_another_release_than_its_binary_is_refused() {
+    let binary = fake_oracle("");
+    let other = fake_wrapper(&binary.path, "46");
+    let suffix = fake_wrapper(&binary.path, "7");
+    let _spawning = spawning();
+    for (wrapper, declared) in [(&other, "46"), (&suffix, "7")] {
+        let err = run::resolve_oracle(Some(wrapper), Path::new("/nowhere"), false).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{} --version says ngspice {declared}, but its binary reports ngspice-47",
+                wrapper.display()
+            )
+        );
+    }
+}
+
+#[test]
+fn the_cli_reports_the_release_of_the_binary_a_wrapper_names() {
+    let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
+    let (corpus, home) = corpus_on_disk();
+    let binary = fake_oracle("echo raw > \"$raw\"");
+    let wrapper = fake_wrapper(&binary.path, "47");
+    let report = home.join("report.json");
+    let _spawning = spawning();
+    let out = std::process::Command::new(bin)
+        .args(["run", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .arg("--home")
+        .arg(&home)
+        .arg("--ngspice")
+        .arg(&wrapper)
+        .arg("--json")
+        .arg(&report)
+        .output()
+        .expect("the binary runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(json["oracle"]["version"], "47");
+    assert_eq!(json["oracle"]["path"], wrapper.display().to_string());
+    assert_eq!(json["oracle"]["kind"], "flag");
+    assert_eq!(json["oracle"]["pinned"], false);
+    assert_eq!(json["decks"][0]["status"], "pass");
+}
+
+#[test]
+fn the_cli_reports_the_release_of_a_plain_launcher() {
+    let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
+    let (corpus, home) = corpus_on_disk();
+    let binary = fake_oracle("echo raw > \"$raw\"");
+    let launcher = temp_dir("launcher").join("ngspice");
+    {
+        let _writing = SCRIPT_WRITE.write().unwrap_or_else(PoisonError::into_inner);
+        fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'ngspice 47'; exit 0; fi\nexec \"{}\" \"$@\"\n",
+                binary.path.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let report = home.join("report.json");
+    let _spawning = spawning();
+    let out = std::process::Command::new(bin)
+        .args(["run", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .arg("--home")
+        .arg(&home)
+        .arg("--ngspice")
+        .arg(&launcher)
+        .arg("--json")
+        .arg(&report)
+        .output()
+        .expect("the binary runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(json["oracle"]["version"], "47");
+    assert_eq!(json["oracle"]["path"], launcher.display().to_string());
+    assert_eq!(json["decks"][0]["status"], "pass");
+}
+
+#[test]
+fn the_cli_asks_a_launcher_for_its_version_once_and_records_that_answer() {
+    let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
+    let (corpus, home) = corpus_on_disk();
+    let binary = fake_oracle("echo raw > \"$raw\"");
+    let asked = temp_dir("asked").join("calls");
+    let launcher = counting_launcher(&binary.path, &asked);
+    let report = home.join("report.json");
+    let _spawning = spawning();
+    let out = std::process::Command::new(bin)
+        .args(["run", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .arg("--home")
+        .arg(&home)
+        .arg("--ngspice")
+        .arg(&launcher)
+        .arg("--json")
+        .arg(&report)
+        .output()
+        .expect("the binary runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(version_calls(&asked), 1, "the launcher's --version calls");
+    assert_eq!(json["oracle"]["version"], "47");
+    assert_eq!(json["oracle"]["path"], launcher.display().to_string());
+    assert_eq!(json["decks"][0]["status"], "pass");
+}
+
+#[test]
+fn the_cli_refuses_a_wrapper_whose_binary_reports_another_release_before_any_deck_runs() {
+    let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
+    let (corpus, home) = corpus_on_disk();
+    let binary = fake_oracle("");
+    let wrapper = fake_wrapper(&binary.path, "46");
+    let report = home.join("report.json");
+    let _spawning = spawning();
+    let out = std::process::Command::new(bin)
+        .args(["run", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .arg("--home")
+        .arg(&home)
+        .arg("--ngspice")
+        .arg(&wrapper)
+        .arg("--json")
+        .arg(&report)
+        .output()
+        .expect("the binary runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(&format!(
+            "{} --version says ngspice 46, but its binary reports ngspice-47",
+            wrapper.display()
+        )),
+        "{err}"
+    );
+    assert!(!report.exists(), "a refused oracle wrote a report");
+    assert!(
+        !home.join("run").exists(),
+        "a deck ran under a refused oracle"
+    );
+}
+
+#[test]
+fn the_cli_refuses_an_oracle_that_is_not_a_file_before_any_deck_runs() {
+    let bin = env!("CARGO_BIN_EXE_capsaicin-corpus");
+    let (corpus, home) = corpus_on_disk();
+    let _spawning = spawning();
+    let out = std::process::Command::new(bin)
+        .args(["run", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .arg("--home")
+        .arg(&home)
+        .args(["--ngspice", "/nonexistent/ngspice"])
+        .output()
+        .expect("the binary runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("/nonexistent/ngspice is not a file"), "{err}");
+    assert!(
+        !home.join("run").exists(),
+        "a deck ran without an oracle: {err}"
+    );
+}
+
+#[test]
+fn the_cli_exports_a_relative_home_from_a_directory_with_a_quote() {
+    let cwd = temp_dir("3\" wafer");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/manifest.toml");
+    let out = std::process::Command::new("sh")
+        .current_dir(cwd)
+        .args([
+            "-c",
+            r#"
+            exports=$("$1" env --manifest "$2" --home cache) || exit 1
+            eval "$exports" && printf '%s' "$CAPSAICIN_PDK_SKY130"
+        "#,
+            "sh",
+        ])
+        .arg(env!("CARGO_BIN_EXE_capsaicin-corpus"))
+        .arg(manifest)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(out.stdout, b"cache/source/sky130_fd_pr");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_cli_reports_a_removed_invocation_directory_before_running_the_oracle() {
+    let (corpus, home) = corpus_on_disk();
+    let cwd = home.join("removed");
+    fs::create_dir(&cwd).unwrap();
+    let oracle = fake_oracle(OPENS_EVERY_FILE);
+    let _spawning = spawning();
+    let out = std::process::Command::new("sh")
+        .current_dir(&cwd)
+        .args(["-c", r#"rmdir "$1" && shift && exec "$@""#, "sh"])
+        .arg(&cwd)
+        .arg(env!("CARGO_BIN_EXE_capsaicin-corpus"))
+        .args(["run", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .args(["--home", "../cache", "--ngspice"])
+        .arg(oracle.path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("cannot resolve the invocation directory"),
+        "{err}"
+    );
+    assert!(!home.join("cache").exists());
+}
+
+#[test]
+fn the_cli_runs_a_deck_with_a_relative_manifest() {
+    let (corpus, home) = corpus_on_disk();
+    let oracle = fake_oracle(OPENS_EVERY_FILE);
+    let _spawning = spawning();
+    let out = cli_from_temp(
+        "run",
+        &from_temp(&corpus).join("manifest.toml"),
+        &home,
+        &oracle.path,
+    );
+    assert_ran_in(&out, &home.join("run/one"));
+}
+
+#[test]
+fn the_cli_runs_a_deck_with_a_relative_home_created_on_demand() {
+    let (corpus, home) = corpus_on_disk();
+    let oracle = fake_oracle(OPENS_EVERY_FILE);
+    let _spawning = spawning();
+    let out = cli_from_temp(
+        "run",
+        &corpus.join("manifest.toml"),
+        &from_temp(&home).join("on/demand"),
+        &oracle.path,
+    );
+    assert_ran_in(&out, &home.join("on/demand/run/one"));
+}
+
+#[test]
+fn the_cli_sizes_a_deck_with_a_relative_home() {
+    let (corpus, home) = corpus_on_disk();
+    let oracle = fake_oracle(
+        "cat \"$deck\" > /dev/null || exit 1\nprintf '  1 : v1 a 0 1\\n  2 : r1 a 0 1\\n'",
+    );
+    let _spawning = spawning();
+    let out = cli_from_temp(
+        "size",
+        &corpus.join("manifest.toml"),
+        &from_temp(&home),
+        &oracle.path,
+    );
+    let said = said(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("devices = 2     nodes = 1"), "{said}");
 }
 
 #[test]
@@ -292,13 +764,22 @@ fn the_workspace_oracle_is_preferred_over_the_path() {
     let ws = temp_dir("ws");
     let pinned = ws.join("tools/oracle");
     fs::create_dir_all(&pinned).unwrap();
-    fs::write(pinned.join("ngspice"), "#!/bin/sh\necho pinned\n").unwrap();
-    fs::set_permissions(pinned.join("ngspice"), fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let _writing = SCRIPT_WRITE.write().unwrap_or_else(PoisonError::into_inner);
+        fs::write(
+            pinned.join("ngspice"),
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '** ngspice-47 : pinned'; exit 0; fi\n",
+        )
+        .unwrap();
+        fs::set_permissions(pinned.join("ngspice"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let flagged = fake_oracle("").path;
+    let _spawning = spawning();
     let got = run::resolve_oracle(None, &ws, false).unwrap();
     assert_eq!(got.path, pinned.join("ngspice"));
     assert_eq!(got.kind, "workspace");
     assert!(got.pinned_at(&ws));
-    let flagged = PathBuf::from("/custom/ngspice");
+    assert_eq!(got.version.as_deref(), Some("47"));
     let got = run::resolve_oracle(Some(&flagged), &ws, false).unwrap();
     assert_eq!(got.path, flagged);
     assert_eq!(got.kind, "flag");
@@ -426,12 +907,15 @@ runtime = "short"
     )
     .unwrap();
     let home = temp_dir("home-missing");
+    let oracle = fake_oracle("");
+    let _spawning = spawning();
     let out = std::process::Command::new(bin)
         .args(["size", "--manifest"])
         .arg(corpus.join("manifest.toml"))
         .arg("--home")
         .arg(&home)
-        .args(["--ngspice", "/nonexistent/ngspice"])
+        .arg("--ngspice")
+        .arg(&oracle.path)
         .output()
         .expect("the binary runs");
     let err = String::from_utf8_lossy(&out.stderr);

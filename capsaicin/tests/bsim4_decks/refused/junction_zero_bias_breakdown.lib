@@ -1,0 +1,17 @@
+* Resolved 4.5 mirrors with layout-derived area or active tunnelling density.
+.subckt layout_source d g s b
+m1 d g s b diode w=10u l=1u nrs=1 nrd=0 ad=10p ps=20u
+.model diode nmos level=54 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=1000 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 version=4.5 diomod=0 jss=1 jsd=0 bvs=10 xjbvs=1e15 dmcg=1u
+.ends layout_source
+.subckt layout_drain d g s b
+m1 d g s b diode w=10u l=1u nrs=0 nrd=1 as=10p pd=20u
+.model diode nmos level=54 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=1000 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 version=4.5 diomod=0 jss=0 jsd=1 bvd=10 xjbvd=1e15 dmcg=1u
+.ends layout_drain
+.subckt tunnelling_source d g s b
+m1 d g s b diode w=10u l=1u nrs=1 nrd=0 as=10p ad=10p
+.model diode nmos level=54 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=1000 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 version=4.5 diomod=0 jss=1 jsd=0 bvs=10 xjbvs=1e15 jtss=1e-10
+.ends tunnelling_source
+.subckt tunnelling_drain d g s b
+m1 d g s b diode w=10u l=1u nrs=0 nrd=1 as=10p ad=10p
+.model diode nmos level=54 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=1000 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 version=4.5 diomod=0 jss=0 jsd=1 bvd=10 xjbvd=1e15 jtsd=1e-10
+.ends tunnelling_drain

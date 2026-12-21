@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# A stand-in for the repository's oracle wrapper, tools/oracle/ngspice, named
+# as a checkout has it and answering --version as capsaicin-bench's
+# fake-ngspice.sh does: a release and the binary providing it, ngspice in the
+# directory above this one. Anything else runs that binary as the wrapper
+# does, with -n added.
+here=$(cd -P "$(dirname "$0")/.." && pwd -P)
+if [ "${1:-}" = --version ]; then
+    echo "ngspice 47"
+    echo "pin https://example.invalid/pin"
+    echo "configure --disable-openmp"
+    echo "binary $here/ngspice"
+    exit 0
+fi
+exec "$here/ngspice" -n "$@"

@@ -89,55 +89,18 @@ impl Release {
 }
 
 macro_rules! parameters {
-    ($( $(#[$meta:meta])* pub $name:ident : $ty:ty = $default:expr , )*) => {
+    (
+        $( $(#[$meta:meta])* pub $name:ident : $ty:ty = $default:expr , )*
+
+        given {
+            $( $(#[$flag_meta:meta])* $card:literal => $flag:ident , )*
+        }
+    ) => {
         /// The size-independent parameters of one model card.
         #[derive(Clone, Debug, PartialEq)]
         pub struct Params {
             $( $(#[$meta])* pub $name: $ty, )*
-            /// An explicit positive `vtl` enables the source-end velocity limit.
-            pub vtl_given: bool,
-            /// Whether the card wrote `vfb`: without it the flat-band
-            /// voltage follows from `vth0` (2.1.4).
-            pub vfb_given: bool,
-            /// Whether the card wrote `vth0`; with both given `vth0` wins.
-            pub vth0_given: bool,
-            /// Whether the card wrote `k1` and `k2`: without them the two
-            /// follow from `ndep`, `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12).
-            pub k1_given: bool,
-            pub k2_given: bool,
-            /// Whether the card wrote `dsub`: without it `dsub` takes the
-            /// value of `drout`.
-            pub dsub_given: bool,
-            /// Whether the card wrote `toxe` or `toxp`: with only `toxp` the
-            /// electrical thickness follows from it and `dtox`.
-            pub toxe_given: bool,
-            pub toxp_given: bool,
-            /// Whether the card wrote `wlc`, `wwc` or `wwlc`; each falls back
-            /// to its DC counterpart on its own.
-            pub wlc_given: bool,
-            pub wwc_given: bool,
-            pub wwlc_given: bool,
-            /// Whether the card wrote `dwc` or `dwj`: `dwc` defaults to
-            /// `wint` and `dwj` to the effective `dwc`.
-            pub dwc_given: bool,
-            pub dwj_given: bool,
-            /// Whether the card wrote `ud`: an omitted value takes the
-            /// default of its [`Release`].
-            pub ud_given: bool,
-            /// Whether the card wrote `uc` or `uc1`: an omitted value takes
-            /// the default of the card's `mobmod`.
-            pub uc_given: bool,
-            pub uc1_given: bool,
-            /// Whether the card wrote the prefactors `rbps0`, `rbpd0`,
-            /// `rbsbx0`, `rbsby0`, `rbdbx0` and `rbdby0`: the scalable
-            /// substrate network (`rbodymod = 2`) keeps the resistances whose
-            /// prefactor the card wrote (8.3.2).
-            pub rbps0_given: bool,
-            pub rbpd0_given: bool,
-            pub rbsbx0_given: bool,
-            pub rbsby0_given: bool,
-            pub rbdbx0_given: bool,
-            pub rbdby0_given: bool,
+            $( $(#[$flag_meta])* pub $flag: bool, )*
             /// The release the card declares with `version`.
             pub release: Release,
             /// The `l`, `w` and `p` terms of the geometry scaling.
@@ -146,7 +109,12 @@ macro_rules! parameters {
 
         impl Default for Params {
             fn default() -> Self {
-                Self { $( $name: $default, )* vtl_given: false, vfb_given: false, vth0_given: false, k1_given: false, k2_given: false, dsub_given: false, toxe_given: false, toxp_given: false, wlc_given: false, wwc_given: false, wwlc_given: false, dwc_given: false, dwj_given: false, ud_given: false, uc_given: false, uc1_given: false, rbps0_given: false, rbpd0_given: false, rbsbx0_given: false, rbsby0_given: false, rbdbx0_given: false, rbdby0_given: false, release: Release::default(), geometry: Geometry::default() }
+                Self {
+                    $( $name: $default, )*
+                    $( $flag: false, )*
+                    release: Release::default(),
+                    geometry: Geometry::default(),
+                }
             }
         }
 
@@ -186,18 +154,6 @@ macro_rules! parameters {
                     }
                     return true;
                 }
-                if name.eq_ignore_ascii_case("vfb") {
-                    self.vfb_given = true;
-                }
-                if name.eq_ignore_ascii_case("ud") {
-                    self.ud_given = true;
-                }
-                if name.eq_ignore_ascii_case("uc") {
-                    self.uc_given = true;
-                }
-                if name.eq_ignore_ascii_case("uc1") {
-                    self.uc1_given = true;
-                }
                 if name.eq_ignore_ascii_case("mobmod") {
                     // An omitted `uc` or `uc1` takes the default of the
                     // mobility model the card selects.
@@ -210,40 +166,11 @@ macro_rules! parameters {
                         }
                     }
                 }
-                if name.eq_ignore_ascii_case("vth0") {
-                    self.vth0_given = true;
-                }
-                if name.eq_ignore_ascii_case("k1") {
-                    self.k1_given = true;
-                }
-                if name.eq_ignore_ascii_case("k2") {
-                    self.k2_given = true;
-                }
-                if name.eq_ignore_ascii_case("dsub") {
-                    self.dsub_given = true;
-                }
-                if name.eq_ignore_ascii_case("toxe") {
-                    self.toxe_given = true;
-                }
-                if name.eq_ignore_ascii_case("toxp") {
-                    self.toxp_given = true;
-                }
-                match name.to_ascii_lowercase().as_str() {
-                    "vtl" => self.vtl_given = true,
-                    "wlc" => self.wlc_given = true,
-                    "wwc" => self.wwc_given = true,
-                    "wwlc" => self.wwlc_given = true,
-                    "dwc" => self.dwc_given = true,
-                    "dwj" => self.dwj_given = true,
-                    "rbps0" => self.rbps0_given = true,
-                    "rbpd0" => self.rbpd0_given = true,
-                    "rbsbx0" => self.rbsbx0_given = true,
-                    "rbsby0" => self.rbsby0_given = true,
-                    "rbdbx0" => self.rbdbx0_given = true,
-                    "rbdby0" => self.rbdby0_given = true,
+                let lower = name.to_ascii_lowercase();
+                match lower.as_str() {
+                    $( $card => self.$flag = true, )*
                     _ => {}
                 }
-                let lower = name.to_ascii_lowercase();
                 // `at` and `lambda` are fields spelled with a trailing
                 // underscore; a card spells them without it.
                 let lower = match lower.as_str() {
@@ -275,8 +202,9 @@ macro_rules! geometry_scaled {
     ($($(#[$meta:meta])* $name:ident),* $(,)?) => {
         /// The length, width and product terms of the geometry scaling, as
         /// `[l, w, p]`, in the unit of the parameter times the selected length unit to
-        /// the power of the term.
-        #[derive(Clone, Debug, Default, PartialEq)]
+        /// the power of the term. An omitted source-leakage geometry term
+        /// is negative infinity until it inherits its drain counterpart.
+        #[derive(Clone, Debug, PartialEq)]
         pub struct Geometry {
             $(
                 $(#[$meta])*
@@ -285,11 +213,22 @@ macro_rules! geometry_scaled {
             )*
         }
 
+        impl Default for Geometry {
+            fn default() -> Self {
+                Self {
+                    $($name: match stringify!($name) {
+                        "agisl" | "bgisl" | "cgisl" | "egisl" => [f64::NEG_INFINITY; 3],
+                        _ => [0.0; 3],
+                    },)*
+                }
+            }
+        }
+
         impl Geometry {
             /// The parameters whose scaling no committed deck holds yet
             /// (`docs/bsim4.md`); a nonzero term of theirs is refused.
-            pub const UNHELD: [&'static str; 9] =
-                ["dvt0w", "dvt1w", "dvt2w", "vbm", "nsub", "xt", "ud", "ud1", "prt"];
+            /// `vbm` moves the oracle's body limit, which is not held.
+            pub const UNHELD: [&'static str; 1] = ["vbm"];
 
             /// The `[l, w, p]` terms of the parameter the card spells
             /// `name`.
@@ -380,11 +319,16 @@ macro_rules! geometry_scaled {
                 if !p.dsub_given {
                     p.dsub = p.drout;
                 }
-                let unit = if p.binunit == 1 { 1.0e6 } else { 1.0 };
-                let (l, w) = (leff * unit, weff * unit);
+                p.inherit_source_leakage();
+                // Round each inverse geometry factor before multiplying the card
+                // term. At cancellation this decides whether nsub is positive.
+                let unit = if p.binunit == 1 { 1.0e-6 } else { 1.0 };
+                let inv_l = unit / leff;
+                let inv_w = unit / weff;
+                let inv_area = (unit * unit) / (leff * weff);
                 $(
-                    let [lt, wt, pt] = self.geometry.$name;
-                    p.$name = p.$name + lt / l + wt / w + pt / (l * w);
+                    let [lt, wt, pt] = p.geometry.$name;
+                    p.$name = p.$name + lt * inv_l + wt * inv_w + pt * inv_area;
                 )*
                 $(
                     if !p.$name.is_finite() {
@@ -421,6 +365,8 @@ geometry_scaled! {
     // Output conductance (5.7) and impact ionisation (6.1).
     pclm, pdiblc1, pdiblc2, pdiblcb, drout, pvag, fprout, pdits, pditsd, pscbe1, pscbe2,
     alpha0, alpha1, beta0,
+    // Gate-induced drain and source leakage (Chapter 6).
+    agidl, bgidl, cgidl, egidl, agisl, bgisl, cgisl, egisl,
     // Width at bias (1.3.2a).
     dwg, dwb,
 }
@@ -438,8 +384,11 @@ parameters! {
     pub diomod: i32 = 1,
     /// `binunit`: geometry coefficients use micrometres at 1, metres otherwise.
     pub binunit: i32 = 1,
-    /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1).
+    /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1)
+    /// and zeroes a negative `prwg` at the geometry reached by the check.
     pub paramchk: i32 = 1,
+    /// `geomod`: geometry of the end diffusions (Chapter 11).
+    pub geomod: i32 = 0,
     /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter.
     pub permod: i32 = 1,
     /// `rbodymod`: the substrate-resistance network (8.3.2); 0, 1 (the
@@ -732,14 +681,15 @@ parameters! {
     pub cgidl: f64 = 0.5,
     /// `egidl`: GIDL band-bending parameter, in volts.
     pub egidl: f64 = 0.8,
-    /// `agisl`: the source-side counterpart of `agidl`.
-    pub agisl: f64 = 0.0,
+    /// `agisl`: the source-side counterpart of `agidl`. Negative infinity
+    /// denotes omission here and for the other three source coefficients.
+    pub agisl: f64 = f64::NEG_INFINITY,
     /// `bgisl`: the source-side counterpart of `bgidl`.
-    pub bgisl: f64 = 2.3e9,
+    pub bgisl: f64 = f64::NEG_INFINITY,
     /// `cgisl`: the source-side counterpart of `cgidl`.
-    pub cgisl: f64 = 0.5,
+    pub cgisl: f64 = f64::NEG_INFINITY,
     /// `egisl`: the source-side counterpart of `egidl`.
-    pub egisl: f64 = 0.8,
+    pub egisl: f64 = f64::NEG_INFINITY,
 
     // Junction diode (Chapter 10.1).
     /// `jss`: source-side junction saturation current per area, in A/m².
@@ -775,6 +725,14 @@ parameters! {
     pub njswd: f64 = 1.0,
     /// `njswgd`: emission coefficient of the drain junction gate-edge sidewall.
     pub njswgd: f64 = 1.0,
+    /// `bvs`: breakdown voltage of the source junction, in volts.
+    pub bvs: f64 = 10.0,
+    /// `bvd`: drain breakdown voltage; omission inherits `bvs`.
+    pub bvd: f64 = f64::NEG_INFINITY,
+    /// `xjbvs`: source junction breakdown fitting coefficient.
+    pub xjbvs: f64 = 1.0,
+    /// `xjbvd`: drain breakdown coefficient; omission inherits `xjbvs`.
+    pub xjbvd: f64 = f64::NEG_INFINITY,
     /// `ijthdfwd`: forward limiting current of the drain junction, in A.
     pub ijthdfwd: f64 = 0.1,
     /// `ijthsfwd`: forward limiting current of the source junction, in A.
@@ -785,12 +743,25 @@ parameters! {
     pub ijthsrev: f64 = 0.1,
     /// `jtss`: trap-assisted tunnelling current of the source junction, in A/m².
     pub jtss: f64 = 0.0,
+    /// Drain junction tunnelling density; omission inherits `jtss`.
+    pub jtsd: f64 = f64::NEG_INFINITY,
+    /// Source and drain isolation-sidewall tunnelling densities, in A/m.
+    pub jtssws: f64 = 0.0,
+    pub jtsswd: f64 = f64::NEG_INFINITY,
+    /// Source and drain gate-edge tunnelling densities, in A/m.
+    pub jtsswgs: f64 = 0.0,
+    pub jtsswgd: f64 = f64::NEG_INFINITY,
     /// `jtsw`: ... its sidewall counterpart, in A/m.
     pub jtsw: f64 = 0.0,
     /// `njts`: its emission coefficient.
     pub njts: f64 = 20.0,
 
     // Layout (Chapter 11 and Appendix A.11, A.14).
+    /// Diffusion distances used when the layout supplies an area or perimeter.
+    pub dmcg: f64 = 0.0,
+    pub dmci: f64 = 0.0,
+    pub dmdg: f64 = 0.0,
+    pub dmcgt: f64 = 0.0,
     /// `xl`: channel length offset, in metres.
     pub xl: f64 = 0.0,
     /// `xw`: channel width offset, in metres.
@@ -910,9 +881,101 @@ parameters! {
     pub tnj: f64 = 0.0,
     pub tnjsw: f64 = 0.0,
     pub tnjswg: f64 = 0.0,
+
+    // The flags of explicit presence: each card spelling and the flag it sets.
+    given {
+        /// An explicit positive `vtl` enables the source-end velocity limit.
+        "vtl" => vtl_given,
+        /// Whether the card wrote `vfb`: without it the flat-band
+        /// voltage follows from `vth0` (2.1.4).
+        "vfb" => vfb_given,
+        /// Whether the card wrote `vth0`; with both given `vth0` wins.
+        "vth0" => vth0_given,
+        /// Whether the card wrote `k1` and `k2`: without them the two
+        /// follow from `ndep`, `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12).
+        "k1" => k1_given,
+        "k2" => k2_given,
+        /// Whether the card wrote `dsub`: without it `dsub` takes the
+        /// value of `drout`.
+        "dsub" => dsub_given,
+        /// Whether the card wrote `toxe` or `toxp`: with only `toxp` the
+        /// electrical thickness follows from it and `dtox`.
+        "toxe" => toxe_given,
+        "toxp" => toxp_given,
+        /// Whether the card wrote `wlc`, `wwc` or `wwlc`; each falls back
+        /// to its DC counterpart on its own.
+        "wlc" => wlc_given,
+        "wwc" => wwc_given,
+        "wwlc" => wwlc_given,
+        /// Whether the card wrote `dwc` or `dwj`: `dwc` defaults to
+        /// `wint` and `dwj` to the effective `dwc`.
+        "dwc" => dwc_given,
+        "dwj" => dwj_given,
+        /// Whether the card wrote `ud`: an omitted value takes the
+        /// default of its [`Release`].
+        "ud" => ud_given,
+        /// Whether the card wrote `uc` or `uc1`: an omitted value takes
+        /// the default of the card's `mobmod`.
+        "uc" => uc_given,
+        "uc1" => uc1_given,
+        /// Whether the card wrote the prefactors `rbps0`, `rbpd0`,
+        /// `rbsbx0`, `rbsby0`, `rbdbx0` and `rbdby0`: the scalable
+        /// substrate network (`rbodymod = 2`) keeps the resistances whose
+        /// prefactor the card wrote (8.3.2).
+        "rbps0" => rbps0_given,
+        "rbpd0" => rbpd0_given,
+        "rbsbx0" => rbsbx0_given,
+        "rbsby0" => rbsby0_given,
+        "rbdbx0" => rbdbx0_given,
+        "rbdby0" => rbdby0_given,
+    }
 }
 
 impl Params {
+    /// The 4.5 oracle uses the drain coefficients for source leakage and
+    /// ignores the source parameters. On 4.6 each omitted coefficient,
+    /// including each geometry term, inherits its drain counterpart.
+    fn inherit_source_leakage(&mut self) {
+        let inherit = |source, drain| {
+            if self.release == Release::Bsim45 {
+                drain
+            } else {
+                given(source).unwrap_or(drain)
+            }
+        };
+        for (source, drain, source_terms, drain_terms) in [
+            (
+                &mut self.agisl,
+                self.agidl,
+                &mut self.geometry.agisl,
+                self.geometry.agidl,
+            ),
+            (
+                &mut self.bgisl,
+                self.bgidl,
+                &mut self.geometry.bgisl,
+                self.geometry.bgidl,
+            ),
+            (
+                &mut self.cgisl,
+                self.cgidl,
+                &mut self.geometry.cgisl,
+                self.geometry.cgidl,
+            ),
+            (
+                &mut self.egisl,
+                self.egidl,
+                &mut self.geometry.egisl,
+                self.geometry.egidl,
+            ),
+        ] {
+            *source = inherit(*source, drain);
+            for (source_term, drain_term) in source_terms.iter_mut().zip(drain_terms) {
+                *source_term = inherit(*source_term, drain_term);
+            }
+        }
+    }
+
     /// The drain junction inherits the source coefficient only while no
     /// override is present. Card input and public field writes share it.
     pub fn drain_emission_coefficient(&self) -> f64 {
@@ -969,7 +1032,8 @@ pub struct Instance {
     /// default is zero rather than the manual's one square.
     pub nrd: f64,
     pub nrs: f64,
-    /// `ad`, `as`: junction areas, in m².
+    /// `ad`, `as`: junction areas in m². Negative infinity means the
+    /// instance omits the area and the layout determines it.
     pub ad: f64,
     pub as_: f64,
     /// Junction perimeters in metres. Negative infinity means the card
@@ -1003,8 +1067,8 @@ impl Default for Instance {
             sd: 0.0,
             nrd: 0.0,
             nrs: 0.0,
-            ad: 0.0,
-            as_: 0.0,
+            ad: f64::NEG_INFINITY,
+            as_: f64::NEG_INFINITY,
             pd: f64::NEG_INFINITY,
             ps: f64::NEG_INFINITY,
             delvto: 0.0,
@@ -1063,6 +1127,68 @@ mod tests {
         assert!(p.set("RSW", 150.0) && p.set("Rdw", 250.0));
         assert!(p.set("rswMIN", 5.0) && p.set("RdwMin", 7.5));
         assert_eq!((p.rsw, p.rdw, p.rswmin, p.rdwmin), (150.0, 250.0, 5.0, 7.5));
+    }
+
+    #[test]
+    fn source_leakage_terms_inherit_individually_until_overridden() {
+        let mut params = Params::default();
+        // At 1 um by 10 um the 4.62 oracle inherits the drain length
+        // term even with a written zero agisl; only a written lagisl=0
+        // switches the geometry-induced source leakage off.
+        params.set("version", 4.62);
+        params.set("agidl", 0.0);
+        params.set("lagidl", 1e-7);
+        params.set("agisl", 0.0);
+        let scaled = params.scaled(1e-6, 10e-6).unwrap();
+        assert_eq!(scaled.agisl, scaled.agidl);
+        assert_eq!(scaled.agisl, 1e-7);
+        params.set("lagisl", 0.0);
+        assert_eq!(params.scaled(1e-6, 10e-6).unwrap().agisl, 0.0);
+        params.set("version", 4.5);
+        assert_eq!(params.scaled(1e-6, 10e-6).unwrap().agisl, 1e-7);
+    }
+
+    #[test]
+    fn a_card_entry_sets_its_presence_flag_and_no_other_name_does() {
+        type Flag = fn(&Params) -> bool;
+        let flags: [(&str, Flag); 22] = [
+            ("vtl", |p| p.vtl_given),
+            ("vfb", |p| p.vfb_given),
+            ("vth0", |p| p.vth0_given),
+            ("k1", |p| p.k1_given),
+            ("k2", |p| p.k2_given),
+            ("dsub", |p| p.dsub_given),
+            ("toxe", |p| p.toxe_given),
+            ("toxp", |p| p.toxp_given),
+            ("wlc", |p| p.wlc_given),
+            ("wwc", |p| p.wwc_given),
+            ("wwlc", |p| p.wwlc_given),
+            ("dwc", |p| p.dwc_given),
+            ("dwj", |p| p.dwj_given),
+            ("ud", |p| p.ud_given),
+            ("uc", |p| p.uc_given),
+            ("uc1", |p| p.uc1_given),
+            ("rbps0", |p| p.rbps0_given),
+            ("rbpd0", |p| p.rbpd0_given),
+            ("rbsbx0", |p| p.rbsbx0_given),
+            ("rbsby0", |p| p.rbsby0_given),
+            ("rbdbx0", |p| p.rbdbx0_given),
+            ("rbdby0", |p| p.rbdby0_given),
+        ];
+        for name in Params::names() {
+            let mut p = Params::with_polarity(Polarity::Nmos);
+            assert!(p.set(&name.to_ascii_uppercase(), 1.0), "{name}");
+            let written: Vec<&str> = flags
+                .iter()
+                .filter(|(_, flag)| flag(&p))
+                .map(|(card, _)| *card)
+                .collect();
+            if flags.iter().any(|(card, _)| *card == name) {
+                assert_eq!(written, [name]);
+            } else {
+                assert!(written.is_empty(), "{name} sets {written:?}");
+            }
+        }
     }
 
     #[test]

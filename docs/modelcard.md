@@ -460,7 +460,9 @@ a comparison.
   source and drain resistors and a nested resistor subcircuit; sky130's
   20 V devices add a drift resistor, which the reader follows
   (`series`, above), and diodes. The reader resolves the MOSFET and lists
-  the rest in `wrapper`.
+  the rest in `wrapper`. A port that reaches the MOSFET through none of
+  them, as the fifth port `sub` of sky130's isolated 20 V devices reaches
+  a diode alone, is wired to nothing.
 - **Fixed geometries.** The sky130 MOS capacitors and RF devices take no
   `l` or `w`: they resolve with their own defaults to one bin of their
   family, and `mos_devices` says so by giving a wrapper that declares

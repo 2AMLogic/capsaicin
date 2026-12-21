@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# A stand-in for the ngspice binary in capsaicin-device-oracle's tests. It
+# answers --version with the banner ngspice 47 prints for it. A batch run
+# writes to stdout what a test reads back from the harness's log: the
+# arguments it was given and the .spiceinit of the directory it runs in.
+# Shell builtins only, so a test can find it on a PATH that holds nothing else.
+case "${1:-}" in
+--version)
+    echo "******"
+    echo "** ngspice-47 : Circuit level simulation program"
+    echo "** Compiled with KLU Direct Linear Solver"
+    echo "** The U. C. Berkeley CAD Group"
+    echo "******"
+    exit 0
+    ;;
+esac
+printf 'cwd %s\n' "$PWD"
+printf 'args'
+for arg in "$@"; do printf ' [%s]' "$arg"; done
+printf '\n'
+if [ -f .spiceinit ]; then
+    echo "spiceinit:"
+    while IFS= read -r line; do
+        printf '> %s\n' "$line"
+    done <.spiceinit
+fi
