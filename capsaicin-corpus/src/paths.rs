@@ -60,19 +60,6 @@ pub fn corpus_home(given: Option<&Path>) -> PathBuf {
     base.join("capsaicin/corpus")
 }
 
-/// `path` made absolute: as it is when it already is, else joined to the
-/// current directory. The oracle runs in a per-deck directory, where a
-/// relative path would name another file.
-pub fn absolute(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,22 +200,5 @@ mod tests {
         );
         std::env::remove_var("HOME");
         assert_eq!(corpus_home(None), PathBuf::from("./capsaicin/corpus"));
-    }
-
-    #[test]
-    fn a_relative_path_is_joined_to_the_current_directory_and_an_absolute_one_kept() {
-        let here = std::env::current_dir().unwrap();
-        assert_eq!(
-            absolute(Path::new("scratch/home")),
-            here.join("scratch/home")
-        );
-        assert_eq!(
-            absolute(Path::new("./capsaicin/corpus")),
-            here.join("./capsaicin/corpus")
-        );
-        assert_eq!(
-            absolute(Path::new("/already/absolute")),
-            PathBuf::from("/already/absolute")
-        );
     }
 }

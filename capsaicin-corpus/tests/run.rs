@@ -664,6 +664,56 @@ fn the_cli_refuses_an_oracle_that_is_not_a_file_before_any_deck_runs() {
 }
 
 #[test]
+fn the_cli_exports_a_relative_home_from_a_directory_with_a_quote() {
+    let cwd = temp_dir("3\" wafer");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/manifest.toml");
+    let out = std::process::Command::new("sh")
+        .current_dir(cwd)
+        .args([
+            "-c",
+            r#"
+            exports=$("$1" env --manifest "$2" --home cache) || exit 1
+            eval "$exports" && printf '%s' "$CAPSAICIN_PDK_SKY130"
+        "#,
+            "sh",
+        ])
+        .arg(env!("CARGO_BIN_EXE_capsaicin-corpus"))
+        .arg(manifest)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(out.stdout, b"cache/source/sky130_fd_pr");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_cli_reports_a_removed_invocation_directory_before_running_the_oracle() {
+    let (corpus, home) = corpus_on_disk();
+    let cwd = home.join("removed");
+    fs::create_dir(&cwd).unwrap();
+    let oracle = fake_oracle(OPENS_EVERY_FILE);
+    let _spawning = spawning();
+    let out = std::process::Command::new("sh")
+        .current_dir(&cwd)
+        .args(["-c", r#"rmdir "$1" && shift && exec "$@""#, "sh"])
+        .arg(&cwd)
+        .arg(env!("CARGO_BIN_EXE_capsaicin-corpus"))
+        .args(["run", "--manifest"])
+        .arg(corpus.join("manifest.toml"))
+        .args(["--home", "../cache", "--ngspice"])
+        .arg(oracle.path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("cannot resolve the invocation directory"),
+        "{err}"
+    );
+    assert!(!home.join("cache").exists());
+}
+
+#[test]
 fn the_cli_runs_a_deck_with_a_relative_manifest() {
     let (corpus, home) = corpus_on_disk();
     let oracle = fake_oracle(OPENS_EVERY_FILE);

@@ -111,10 +111,17 @@ fn parse_args() -> Result<(String, Options), ExitCode> {
             _ => return Err(usage(&format!("unexpected argument {arg}"))),
         }
     }
-    // The oracle runs in a per-deck directory, so a relative manifest or home
-    // is resolved against the invocation directory here, not there.
-    opts.manifest = paths::absolute(&opts.manifest);
-    opts.home = paths::absolute(&opts.home);
+    // Only run and size pass paths to an oracle in a per-deck directory.
+    if matches!(command.as_str(), "run" | "size")
+        && (opts.manifest.is_relative() || opts.home.is_relative())
+    {
+        let cwd = std::env::current_dir().map_err(|e| {
+            eprintln!("capsaicin-corpus: cannot resolve the invocation directory: {e}");
+            ExitCode::FAILURE
+        })?;
+        opts.manifest = cwd.join(opts.manifest);
+        opts.home = cwd.join(opts.home);
+    }
     Ok((command, opts))
 }
 
