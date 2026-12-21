@@ -67,6 +67,7 @@ pub struct Dc {
     pub temp_k: f64,
     /// Drawn width, length and finger count at which setup confirmed the
     /// oracle's check of this model. Other sizes have no such confirmation.
+    /// [`Dc::with_checked_geometry`] says what it permits.
     checked_geometry: Option<[f64; 3]>,
 }
 
@@ -373,9 +374,10 @@ impl Dc {
     }
 
     /// Record the geometry that model setup established receives the parameter
-    /// check. This permits the negative `prwg` clamp and the `a2` limits only
-    /// at that size. With no setup information, a current calculation on such
-    /// a card returns [`Unsupported`].
+    /// check. At that size the core can clamp a negative `prwg`, apply the
+    /// `a2` limits, and clamp an internal resistance that turns negative
+    /// with temperature. Without confirmation, current calculations that
+    /// need one of these adjustments return [`Unsupported`].
     pub fn with_checked_geometry(mut self, inst: &Instance) -> Self {
         self.checked_geometry = Some([inst.w, inst.l, inst.nf]);
         self
@@ -850,7 +852,7 @@ impl Dc {
             return Err(Unsupported("source-end velocity vtl scaled to zero"));
         }
         dc.check_current(inst)?;
-        dc.temperature_scaled_resistances()?;
+        dc.temperature_scaled_resistances(inst)?;
         Ok(dc)
     }
 
@@ -860,10 +862,13 @@ impl Dc {
     /// (T/Tnom - 1)` in its own unit, the same at every width. The checks
     /// of the card's own values run before this. The oracle sets an
     /// external resistance the shift makes negative to zero. An internal
-    /// one it sets to zero at one geometry of the model only, the instance
-    /// it sets up first, and keeps at the others, so that card is refused
+    /// one it sets to zero on a checked card at one geometry of the model,
+    /// the instance it sets up last, and keeps at the others. A model the
+    /// deck sets up at one geometry alone is that one: where the check is
+    /// confirmed at the geometry of `inst`, the clamp is the oracle's;
+    /// elsewhere, and on an unchecked card, the card is refused
     /// (`docs/bsim4.md`).
-    fn temperature_scaled_resistances(&mut self) -> Result<(), Unsupported> {
+    fn temperature_scaled_resistances(&mut self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &mut self.params;
         if p.prt == 0.0 {
             return Ok(());
@@ -878,12 +883,16 @@ impl Dc {
         let rdsw = p.rdsw + shift;
         let rdswmin = p.rdswmin + shift;
         if rdsw < 0.0 || rdswmin < 0.0 {
-            return Err(Unsupported(
-                "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
-            ));
+            let confirmed =
+                p.paramchk == 1 && self.checked_geometry == Some([inst.w, inst.l, inst.nf]);
+            if !confirmed {
+                return Err(Unsupported(
+                    "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
+                ));
+            }
         }
-        p.rdsw = rdsw;
-        p.rdswmin = rdswmin;
+        p.rdsw = rdsw.max(0.0);
+        p.rdswmin = rdswmin.max(0.0);
         Ok(())
     }
 
@@ -1173,32 +1182,90 @@ impl Dc {
             let core = self.core_n::<false>(inst, d, g, body, None)?;
             Ok(body - shifted - resistance * core.isub)
         };
-        let mut body = shifted;
-        for _ in 0..50 {
-            let r = residual(body)?;
-            if r.abs() <= 1.0e-13 * (1.0 + body.abs()) {
-                return Ok(vbs + body - b);
+        let settled = |body: f64, r: f64| r.abs() <= 1.0e-13 * (1.0 + body.abs());
+        let (low, r_low) = (shifted, residual(shifted)?);
+        if settled(low, r_low) {
+            return Ok(vbs + low - b);
+        }
+        // The substrate current enters the body node, so the root lies at or
+        // beyond the unloaded bias, where the residual is `-R Isub`. That
+        // current need not fall as the body rises: with a large `alpha0` the
+        // impact ionisation grows with the reverse body bias up to a peak
+        // and decreases beyond it, and the residual then has a stationary
+        // point on the way to a root that a Newton step from the unloaded
+        // bias runs into (`body_resistance_peak.sp`). Bracket the root
+        // first: probe from the drop the unloaded current would give,
+        // doubling the distance until the residual changes sign.
+        let toward_root = if r_low < 0.0 { 1.0 } else { -1.0 };
+        let reach = 1.0e3 * (1.0 + shifted.abs());
+        let mut span = r_low.abs().max(1.0e-9 * (1.0 + shifted.abs()));
+        let (high, r_high) = loop {
+            let high = shifted + toward_root * span;
+            let r_high = residual(high)?;
+            if r_high * r_low <= 0.0 {
+                break (high, r_high);
             }
-            // The slope of the residual is 1 - R dIsub/dVbs, near 1.
-            let step = 1.0e-7 * (1.0 + body.abs());
-            let slope = (residual(body + step)? - r) / step;
-            let newton = if slope.is_finite() && slope != 0.0 {
-                r / slope
-            } else {
-                r
+            if span >= reach {
+                return Err(Unsupported(
+                    "the substrate-resistance network without a converged intrinsic body potential",
+                ));
             }
-            .clamp(-0.5, 0.5);
-            // Damped Newton: halve the step until the residual shrinks.
-            let mut damping = 1.0;
-            let trial = loop {
-                let trial = body - damping * newton;
-                match residual(trial) {
-                    Ok(r_trial) if r_trial.abs() < r.abs() => break trial,
-                    _ if damping > 1.0e-4 => damping *= 0.5,
-                    _ => break trial,
+            span *= 2.0;
+        };
+        if settled(high, r_high) {
+            return Ok(vbs + high - b);
+        }
+        // Regula falsi inside the bracket, halving the residual kept at the
+        // end that stays when the other end moves twice in a row.
+        let (mut lo, mut r_lo, mut hi, mut r_hi) = if r_low < 0.0 {
+            (low, r_low, high, r_high)
+        } else {
+            (high, r_high, low, r_low)
+        };
+        // The ends of the bracket as evaluated, for a residual too steep
+        // to meet the tolerance between two adjacent floating-point biases.
+        let (mut at_low, mut at_high) = (r_low.abs(), r_high.abs());
+        let mut side = 0;
+        for _ in 0..200 {
+            // Interpolate; where that gives no point strictly inside the
+            // bracket, bisect, so the search stops only once the ends are
+            // adjacent floating-point biases.
+            let mut mid = (lo * r_hi - hi * r_lo) / (r_hi - r_lo);
+            if !(lo < mid && mid < hi) {
+                mid = lo + 0.5 * (hi - lo);
+                if !(lo < mid && mid < hi) {
+                    break;
                 }
-            };
-            body = trial;
+            }
+            let r_mid = residual(mid)?;
+            if settled(mid, r_mid) {
+                return Ok(vbs + mid - b);
+            }
+            if r_mid < 0.0 {
+                lo = mid;
+                r_lo = r_mid;
+                at_low = r_mid.abs();
+                if side < 0 {
+                    r_hi *= 0.5;
+                }
+                side = -1;
+            } else {
+                hi = mid;
+                r_hi = r_mid;
+                at_high = r_mid.abs();
+                if side > 0 {
+                    r_lo *= 0.5;
+                }
+                side = 1;
+            }
+        }
+        // A residual that crosses zero between two adjacent biases, with a
+        // slope of thousands, leaves the closer of the two within a
+        // nanovolt of the equation: that bias is the root to the precision
+        // of the arithmetic. A larger residual is a jump the model makes
+        // without a root.
+        if (at_low.min(at_high) <= 1.0e-9 * (1.0 + hi.abs())) && hi.next_down() <= lo {
+            return Ok(vbs + if at_low < at_high { lo } else { hi } - b);
         }
         Err(Unsupported(
             "the substrate-resistance network without a converged intrinsic body potential",
@@ -1995,6 +2062,23 @@ impl Dc {
                     vbs - source,
                     body_shift,
                 )?;
+                // A body-dependent contact at a body lifted forward of the
+                // source by more than a volt (the held decks lift it by at
+                // most a tenth of a volt, the unheld case by volts) has a
+                // second, collapsed root that the coupled Newton can reach
+                // instead of the oracle's (`docs/bsim4.md`, the
+                // substrate-resistance network): the point is not held, so
+                // refuse it.
+                if external
+                    && p.prwb != 0.0
+                    && (p.rsw != 0.0 || p.rdw != 0.0)
+                    && self.has_body_network()
+                    && intrinsic_vbs > 1.0
+                {
+                    return Err(Unsupported(
+                        "a body-dependent external contact at a body lifted forward of the source",
+                    ));
+                }
                 let body = source + intrinsic_vbs;
                 let source_ohms = resistance(source, body, p.rsw, p.rswmin, source_diffusion);
                 let drain_ohms = resistance(drain, body, p.rdw, p.rdwmin, drain_diffusion);
@@ -7143,5 +7227,418 @@ mod tests {
                 .unwrap_err(),
             reason
         );
+    }
+
+    /// A card whose substrate current lifts the intrinsic body by volts
+    /// through the substrate-resistance network: impact ionisation under a
+    /// strong body effect, as `body_resistance_peak.sp` writes it.
+    fn peak_card(temp_c: f64) -> Dc {
+        let mut p = Params::with_polarity(Polarity::Nmos);
+        for (name, value) in [
+            ("toxe", 1.0e-8),
+            ("toxm", 1.0e-8),
+            ("toxp", 1.0e-8),
+            ("u0", 0.07),
+            ("vth0", 0.8),
+            ("k1", 1.0),
+            ("k2", -0.05),
+            ("k3", 0.0),
+            ("k3b", 0.4),
+            ("lpe0", 0.0),
+            ("lpeb", -2.0e-7),
+            ("eta0", 0.04),
+            ("etab", 0.0),
+            ("dvt0", 0.0),
+            ("dvt0w", 0.0),
+            ("dvt1", 0.5),
+            ("dvt2", -0.2),
+            ("dsub", 0.4),
+            ("ua", -1.0e-10),
+            ("ub", 4.0e-18),
+            ("uc", 7.0e-11),
+            ("ud", 0.0),
+            ("up", 0.0),
+            ("a0", 0.97),
+            ("ags", 0.6),
+            ("b0", 0.0),
+            ("b1", 0.0),
+            ("keta", 0.08),
+            ("rdsw", 5000.0),
+            ("prwg", 0.0),
+            ("prwb", 0.6),
+            ("rdswmin", 0.0),
+            ("wr", 1.0),
+            ("a1", 0.4),
+            ("a2", 0.55),
+            ("vsat", 1.0e5),
+            ("alpha0", 4.0e-5),
+            ("beta0", 37.0),
+            ("pclm", 0.2),
+            ("pdiblc1", 0.2),
+            ("pdiblc2", 0.0002),
+            ("pdiblcb", -0.27),
+            ("drout", 0.36),
+            ("pvag", 2.0),
+            ("pscbe1", 4.0e9),
+            ("pscbe2", 1.7e-6),
+            ("delta", 0.15),
+            ("nfactor", 0.28),
+            ("voff", -0.2),
+            ("cit", -0.001),
+            ("nsub", 6.0e16),
+            ("ndep", 1.7e17),
+            ("nsd", 1.0e20),
+            ("xj", 1.5e-7),
+            ("tnom", 30.0),
+            ("rsh", 0.0),
+            ("rbodymod", 1.0),
+            ("rbpb", 50.0),
+            ("rbps", 50.0),
+            ("rbpd", 50.0),
+            ("rbsb", 50.0),
+            ("rbdb", 50.0),
+            ("gbmin", 1.0e-12),
+        ] {
+            assert!(p.set(name, value), "{name}");
+        }
+        Dc::new(p, Polarity::Nmos, temp_c)
+    }
+
+    /// The residual of the body equation at `body`, relative to the
+    /// unloaded body bias `vbs`: the bias less the drop the substrate
+    /// current leaves across the network.
+    fn body_residual(dc: &Dc, inst: &Instance, vds: f64, vgs: f64, vbs: f64, body: f64) -> f64 {
+        let resistance = dc
+            .body_resistance(inst)
+            .unwrap()
+            .expect("the card has the network");
+        let core = dc
+            .core_n::<false>(inst, vds, vgs, body, None)
+            .expect("the intrinsic point");
+        body - vbs - resistance * core.isub
+    }
+
+    /// The damped Newton the solve of the body used before it bracketed its
+    /// root: from the unloaded bias, along the finite-difference slope of the
+    /// residual, halving each step until the residual shrinks. Returns the
+    /// bias it ends at.
+    fn unbracketed_newton(dc: &Dc, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> f64 {
+        let mut body = vbs;
+        for _ in 0..50 {
+            let r = body_residual(dc, inst, vds, vgs, vbs, body);
+            if r.abs() <= 1.0e-13 * (1.0 + body.abs()) {
+                return body;
+            }
+            let step = 1.0e-7 * (1.0 + body.abs());
+            let slope = (body_residual(dc, inst, vds, vgs, vbs, body + step) - r) / step;
+            let newton = if slope.is_finite() && slope != 0.0 {
+                r / slope
+            } else {
+                r
+            }
+            .clamp(-0.5, 0.5);
+            let mut damping = 1.0;
+            let trial = loop {
+                let trial = body - damping * newton;
+                let r_trial = body_residual(dc, inst, vds, vgs, vbs, trial);
+                if r_trial.abs() < r.abs() || damping <= 1.0e-4 {
+                    break trial;
+                }
+                damping *= 0.5;
+            };
+            body = trial;
+        }
+        body
+    }
+
+    /// The substrate current first rises and then falls as the body rises
+    /// from a reverse bias, while the threshold falls and the drain bias
+    /// left over shrinks, so the residual of the body equation has a
+    /// stationary point of its own between the unloaded bias and its root.
+    /// From the unloaded bias the damped Newton runs into that point and
+    /// stays there, volts short of the root, wherever the unloaded drop is
+    /// deep enough. The solve brackets the root first, from the drop the
+    /// unloaded current would give, and finds it where ngspice-47 leaves its
+    /// intrinsic body (`body_resistance_peak.sp` and its 125 C and -40 C
+    /// copies: `m2#body`, `m4#body` and `m6#body`), on the points that trap
+    /// the damped Newton and on those that do not.
+    #[test]
+    fn the_body_solve_brackets_its_root_beyond_the_stationary_point() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        for (temp_c, vds, vgs, vbs, traps, oracle_body, oracle_isub) in [
+            (
+                27.0,
+                20.0,
+                10.0,
+                -10.0,
+                true,
+                -4.141403985,
+                2.343438405969864e-1,
+            ),
+            (
+                27.0,
+                20.0,
+                5.0,
+                0.0,
+                true,
+                5.523497252e-1,
+                2.209398900075025e-2,
+            ),
+            (
+                27.0,
+                20.0,
+                5.0,
+                -5.0,
+                true,
+                4.768306998e-1,
+                2.190732279940081e-1,
+            ),
+            (
+                125.0,
+                20.0,
+                10.0,
+                -10.0,
+                false,
+                -4.972696496,
+                2.010921401639619e-1,
+            ),
+            (
+                125.0,
+                20.0,
+                5.0,
+                0.0,
+                false,
+                5.331886887e-1,
+                2.132754753823991e-2,
+            ),
+            (
+                125.0,
+                20.0,
+                5.0,
+                -5.0,
+                true,
+                4.133451582e-1,
+                2.165338063265409e-1,
+            ),
+            (
+                -40.0,
+                20.0,
+                10.0,
+                -10.0,
+                true,
+                -3.595532614,
+                2.561786954553981e-1,
+            ),
+            (
+                -40.0,
+                20.0,
+                5.0,
+                0.0,
+                true,
+                5.701679328e-1,
+                2.28067173067676e-2,
+            ),
+            (
+                -40.0,
+                20.0,
+                5.0,
+                -5.0,
+                true,
+                5.089892485e-1,
+                2.203595699395277e-1,
+            ),
+        ] {
+            let dc = peak_card(temp_c);
+            let unloaded = body_residual(&dc, &inst, vds, vgs, vbs, vbs);
+            assert!(unloaded < -1.0, "{temp_c} C {vbs} V: {unloaded}");
+            let stalled = unbracketed_newton(&dc, &inst, vds, vgs, vbs);
+            let residual = body_residual(&dc, &inst, vds, vgs, vbs, stalled);
+            if traps {
+                assert!(
+                    residual < -1.0 && (stalled - oracle_body).abs() > 1.0,
+                    "{temp_c} C {vbs} V: the damped Newton reaches {stalled} with {residual}"
+                );
+            } else {
+                assert!(
+                    residual.abs() <= 1.0e-13 * (1.0 + stalled.abs()),
+                    "{temp_c} C {vbs} V: the damped Newton reaches {stalled} with {residual}"
+                );
+            }
+            let solved = dc.body_node(&inst, vds, vgs, vbs).unwrap();
+            assert!(
+                (solved - oracle_body).abs() <= 2e-9,
+                "{temp_c} C {vbs} V: the body {solved}, the oracle's {oracle_body}"
+            );
+            assert!(solved > vbs);
+            let residual = body_residual(&dc, &inst, vds, vgs, vbs, solved);
+            assert!(
+                residual.abs() <= 1.0e-13 * (1.0 + solved.abs()),
+                "{temp_c} C {vbs} V: the residual {residual}"
+            );
+            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            assert!(
+                ((point.isub - oracle_isub) / oracle_isub).abs() <= 2e-9,
+                "{temp_c} C {vbs} V: isub {}, the oracle's {oracle_isub}",
+                point.isub
+            );
+        }
+    }
+
+    /// Where the residual crosses zero between two adjacent floating-point
+    /// biases, with a slope in the thousands, the root is the closer of the
+    /// two to the precision of the arithmetic: the solve returns it, within a
+    /// nanovolt of the equation, where ngspice-47 leaves the body of `m5` of
+    /// `body_resistance_peak_cold.sp`.
+    #[test]
+    fn the_body_solve_ends_on_the_closer_of_two_adjacent_biases() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        let (vds, vgs, vbs) = (20.0, 5.0, -2.0);
+        let dc = peak_card(-40.0);
+        let solved = dc.body_node(&inst, vds, vgs, vbs).unwrap();
+        assert!((solved - 5.4208610253e-1).abs() <= 1e-9);
+        let residual = body_residual(&dc, &inst, vds, vgs, vbs, solved);
+        assert!(residual.abs() <= 1.0e-9 * (1.0 + solved.abs()));
+        // Neither adjacent bias meets the ordinary tolerance of the solve.
+        let tolerance = 1.0e-13 * (1.0 + solved.abs());
+        let above = body_residual(&dc, &inst, vds, vgs, vbs, solved.next_up());
+        assert!(
+            above.abs() > tolerance && above.signum() != residual.signum(),
+            "the residual moves {above} {residual} between adjacent biases"
+        );
+        let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+        assert!(((point.isub - 1.0168344409545e-1) / 1.0168344409545e-1).abs() <= 1e-8);
+    }
+
+    /// The bracket of the body solve ends only on adjacent floating-point
+    /// biases: `m5` of `body_resistance_peak_cold.sp` at `Vbs = -0.57 V`
+    /// leaves a bracket three steps wide where interpolation makes no
+    /// progress, and the oracle's values are `isub = 0.04510649270 A`
+    /// and `id = 0.03611682772 A`.
+    #[test]
+    fn the_body_solve_bisects_where_interpolation_stalls() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        let point = peak_card(-40.0)
+            .evaluate(&inst, 20.0, 5.0, -0.57)
+            .expect("a root the oracle solves");
+        assert!(((point.isub - 0.04510649270) / 0.04510649270).abs() <= 1e-8);
+        assert!(((point.id - 0.03611682772) / 0.03611682772).abs() <= 1e-8);
+    }
+
+    /// `m15` of `body_resistance_peak_cold.sp` with a body term on the
+    /// contacts (`prwb = 0.6`): the oracle's `isub` is `0.1491005680880785 A`,
+    /// and the core's coupled Newton reaches a second root of its own
+    /// equations at `1.38 A`. The point is refused, never returned wrong.
+    #[test]
+    fn a_body_dependent_contact_at_a_lifted_body_is_not_answered_wrongly() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        let mut p = peak_card(-40.0).params;
+        for (name, value) in [
+            ("rdsmod", 1.0),
+            ("rsw", 100.0),
+            ("rdw", 100.0),
+            ("rswmin", 0.0),
+            ("rdwmin", 0.0),
+            ("prwb", 0.6),
+        ] {
+            assert!(p.set(name, value), "{name}");
+        }
+        let dc = Dc::new(p, Polarity::Nmos, -40.0);
+        if let Ok(point) = dc.evaluate(&inst, 20.0, 5.0, -2.0) {
+            assert!(((point.isub - 0.1491005680880785) / 0.1491005680880785).abs() <= 1e-6);
+        }
+    }
+
+    /// Where the deck confirms that the oracle checked the one geometry it
+    /// sets the model up at, the clamp of an internal resistance the
+    /// temperature makes negative is the oracle's (`resistance_prt_clamp.sp`
+    /// and its 125 C and -40 C copies): the minimum at zero and `rdsw`
+    /// shifted, and the card without any resistance when both turn negative.
+    /// An unchecked card, and a size the check did not cover, stay refused.
+    #[test]
+    fn a_negative_internal_resistance_is_clamped_at_the_checked_geometry() {
+        let inst = wide(1e-6);
+        let close = |a: f64, b: f64| ((a - b) / b).abs() < 1e-12;
+        let internal = |temp_c: f64, prt: f64, rdsw: f64, rdswmin: f64| {
+            let mut c = intrinsic_card();
+            for (name, value) in [
+                ("vsat", 8.0e4),
+                ("tnom", 25.0),
+                ("prt", prt),
+                ("rdsw", rdsw),
+                ("rdswmin", rdswmin),
+                ("paramchk", 1.0),
+            ] {
+                assert!(c.params.set(name, value));
+            }
+            Dc::new(c.params, Polarity::Nmos, temp_c)
+        };
+        let shift = 454.0 * ((-40.0 + KELVIN) / (25.0 + KELVIN) - 1.0);
+        let reason = Unsupported(
+            "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
+        );
+        for (with, without) in [
+            (
+                internal(-40.0, 454.0, 200.0, 50.0),
+                internal(-40.0, 0.0, 200.0 + shift, 0.0),
+            ),
+            (
+                internal(-40.0, 454.0, 50.0, 50.0),
+                internal(-40.0, 0.0, 0.0, 0.0),
+            ),
+        ] {
+            // Without the geometry the check covered, the card is refused.
+            assert_eq!(
+                with.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(reason.clone())
+            );
+            let confirmed = with.clone().with_checked_geometry(&inst);
+            for (vds, vgs, vbs) in [(3.0, 1.5, 0.0), (0.5, 1.5, -0.6)] {
+                let got = confirmed.evaluate(&inst, vds, vgs, vbs).unwrap();
+                let want = without.evaluate(&inst, vds, vgs, vbs).unwrap();
+                assert!(
+                    close(got.vdsat, want.vdsat) && close(got.id, want.id),
+                    "vdsat {} against {}, id {} against {}",
+                    got.vdsat,
+                    want.vdsat,
+                    got.id,
+                    want.id
+                );
+                assert!(
+                    close(got.gm, want.gm) && close(got.gds, want.gds) && close(got.gmb, want.gmb),
+                    "the conductances"
+                );
+                assert_eq!(got.vth, want.vth);
+            }
+            // Another size of the model was not the one the oracle checked.
+            let other = wide(0.15e-6);
+            assert_eq!(
+                confirmed.evaluate(&other, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(reason.clone())
+            );
+            // The parameter check off, the oracle keeps the negative value.
+            let mut unchecked = with.clone();
+            assert!(unchecked.params.set("paramchk", 0.0));
+            let unchecked = unchecked.with_checked_geometry(&inst);
+            assert_eq!(
+                unchecked.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(reason.clone())
+            );
+        }
     }
 }

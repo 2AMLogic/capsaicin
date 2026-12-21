@@ -129,6 +129,10 @@ jobs:
       # a deck that would skip, so the wiring cannot regress to a pass on the
       # decks that need no PDK.
       - name: Compare the pinned BSIM4 decks against the oracle references
+        # Compile the nested bias solves with optimization for the job's
+        # time budget. The test profile keeps its debug assertions.
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "1"
         run: |
           eval "$(cargo run -q -p capsaicin-corpus -- env --home "$CAPSAICIN_CORPUS_HOME")"
           CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle

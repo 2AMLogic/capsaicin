@@ -1207,6 +1207,8 @@ const CORPUS_SOURCES: &str = concat!(
 );
 const CORPUS_COMPARE: &str = concat!(
     "      - name: Compare the pinned BSIM4 decks against the oracle references\n",
+    "        env:\n",
+    "          CARGO_PROFILE_TEST_OPT_LEVEL: \"1\"\n",
     "        run: |\n",
     "          eval \"$(cargo run -q -p capsaicin-corpus -- env --home \"$CAPSAICIN_CORPUS_HOME\")\"\n",
     "          CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle\n",
@@ -1269,7 +1271,7 @@ fn a_comparison_before_the_sources_are_verified_fails() {
             &workflow_with_steps(&[CHECKOUT, CORPUS_COMPARE, CORPUS_SOURCES]),
         ),
         Err(format!(
-            "{CORPUS_WORKFLOW} compares the pinned BSIM4 decks on line 9, before the sources are verified on line 14"
+            "{CORPUS_WORKFLOW} compares the pinned BSIM4 decks on line 11, before the sources are verified on line 16"
         ))
     );
 }

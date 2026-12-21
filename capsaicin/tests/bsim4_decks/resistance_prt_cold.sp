@@ -2,8 +2,8 @@
 * at -40 C, 65 C below the `tnom` of 25 C the cards write: `resistance_prt.sp` at one temperature. The
 * shift is -98.98 ohm m on every card with `prt = 454`: `rdsw` and `rdswmin` of the base card fall to
 * 101.02 and 1.02 ohm m. On `ext_clamp` the four external resistances turn negative and the oracle sets
-* them to zero, on an unchecked card too. An internal resistance that turns negative is not held
-* (`docs/bsim4.md`), and no instance here has one.
+* them to zero, on an unchecked card too. An internal resistance that turns negative is clamped on a checked
+* card at the geometry the check covered and refused elsewhere (`resistance_prt_clamp.sp`); no instance here has one.
 
 .model base nmos vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rsh=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 pscbe1=1e8 pscbe2=0 level=54 version=4.5 vsat=8e4 rdsw=200 prwg=0 rdswmin=100 tnom=25 prt=454 paramchk=1 
 .model plain nmos vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rsh=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 pscbe1=1e8 pscbe2=0 level=54 version=4.5 vsat=8e4 rdsw=200 prwg=0 rdswmin=100 tnom=25 prt=454 paramchk=0 
