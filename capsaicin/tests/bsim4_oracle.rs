@@ -78,8 +78,9 @@
 //! `nfet_g5v0d10v5` and `pfet_g5v0d10v5`, and `nfet_01v8_lvt`,
 //! `pfet_01v8_lvt` and `pfet_01v8_hvt`, which take the instances of the
 //! 1.8 V decks at geometries chosen bin by bin. The native gf180mcu
-//! `nfet_06v0_nvt`, which the library gives the `typical` section alone,
-//! is held at that corner, at its `tnom` of 25 °C and at −40 °C and 125 °C.
+//! `nfet_06v0_nvt` is held at the `typical` corner, at its `tnom` of 25 °C
+//! and at −40 °C and 125 °C; the copies of its `_grid` deck hold its other
+//! four corners.
 //! The 16 V pair
 //! `nfet_g5v0d16v0` and `pfet_g5v0d16v0` and the RF FETs `rf_nfet_01v8`,
 //! `rf_pfet_01v8` and `rf_nfet_g5v0d10v5` are the pinned `rdsmod = 1`
@@ -1749,6 +1750,190 @@ fn grid_drain_nodes(device: &str, family: &str, suffix: &str) -> Vec<String> {
     named
 }
 
+/// The section of the library a deck of the default grid reads at `corner`.
+/// A process corner is a section of the library. A discrete corner file
+/// names its corner, and `leak` and `wafer` are such files beside the
+/// `default` section.
+fn grid_section<'a>(default: &'a str, corner: &'a str) -> &'a str {
+    if PROCESS_CORNERS.contains(&corner) {
+        corner
+    } else {
+        default
+    }
+}
+
+/// `text`, an `.include` line or the file it names, with the discrete
+/// corner file of the `default` corner replaced by that of `corner`.
+fn grid_corner_file(text: &str, default: &str, corner: &str) -> String {
+    text.replace(
+        &format!("__{default}_discrete."),
+        &format!("__{corner}_discrete."),
+    )
+}
+
+/// What keeps `copy` from being the deck `base` of the default grid at
+/// `corner` and `celsius`: the first line that differs, or `None` when it
+/// is that copy. The oracle is given every `.lib`, `.include` and `.temp`
+/// line of a deck, and `parse` keeps of them the last section, the files
+/// under the PDK variable and the last temperature. So the lines are
+/// compared whole, in their order and in their place among the others.
+/// Three kinds change, each in one way: a `.lib` line takes the section of
+/// the corner, an `.include` line its discrete corner file and a `.temp`
+/// line the temperature. Every other line is the deck's own. Two kinds are
+/// left out: the first line, which states the corner and the temperature,
+/// and the `* drain node:` lines, the oracle's solution at one corner and
+/// temperature (`grid_drain_nodes`).
+fn grid_copy_difference(
+    base: &str,
+    copy: &str,
+    default: &str,
+    corner: &str,
+    celsius: f64,
+) -> Option<String> {
+    // The lines compared, each with its number in its file.
+    fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+        text.lines()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, line)| !line.starts_with("* drain node: "))
+            .map(|(index, line)| (index + 1, line))
+    }
+    let mut expected = lines(base).map(|(_, line)| {
+        if line.starts_with(".lib ") {
+            let (library, _) = line.rsplit_once(' ').expect("a `.lib` line has a space");
+            format!("{library} {}", grid_section(default, corner))
+        } else if line.starts_with(".include ") {
+            grid_corner_file(line, default, corner)
+        } else if line.starts_with(".temp ") {
+            format!(".temp {celsius}")
+        } else {
+            line.to_owned()
+        }
+    });
+    let mut found = lines(copy);
+    loop {
+        match (expected.next(), found.next()) {
+            (None, None) => return None,
+            (Some(expected), Some((_, line))) if expected == line => {}
+            (Some(expected), Some((number, line))) => {
+                return Some(format!(
+                    "line {number} is `{line}` where the deck gives `{expected}`"
+                ));
+            }
+            (Some(expected), None) => {
+                return Some(format!("it ends where the deck gives `{expected}`"));
+            }
+            (None, Some((number, line))) => {
+                return Some(format!(
+                    "line {number}, `{line}`, is past the end of the deck"
+                ));
+            }
+        }
+    }
+}
+
+/// A copy that reads a second section, a file outside the PDK or a second
+/// temperature is not its deck at another corner, although `parse` reads
+/// the same library, section and temperature from it. Nor is one that
+/// keeps the section or the corner file of its deck, moves a line, or has
+/// fewer or more lines.
+#[test]
+fn a_copy_of_a_grid_deck_changes_the_corner_or_the_temperature_alone() {
+    // A process corner is a section of the library.
+    let lib = ".lib \"$CAPSAICIN_PDK_GF180MCU/sm141064.spice\"";
+    let include = ".include \"$CAPSAICIN_PDK_GF180MCU/design.spice\"";
+    let instance = "x1 d g 0 b nfet_03v3 w=1u l=0.28u\n";
+    let deck = |section: &str, celsius: f64| {
+        format!(
+            "* A device at the `{section}` corner and {celsius} C.\n\
+             {include}\n\
+             {lib} {section}\n\
+             .temp {celsius}\n\
+             {instance}"
+        )
+    };
+    let base = deck("typical", 27.0);
+    let ff = deck("ff", 27.0);
+    let hot = deck("typical", 125.0);
+    let differs = |copy: &str, corner: &str, celsius: f64| {
+        grid_copy_difference(&base, copy, "typical", corner, celsius)
+    };
+    assert_eq!(differs(&ff, "ff", 27.0), None);
+    assert_eq!(differs(&hot, "typical", 125.0), None);
+    // The drain nodes of a copy are its own.
+    let named = ff.replace(".temp 27\n", ".temp 27\n* drain node: m.x1.m0 3.2\n");
+    assert_eq!(differs(&named, "ff", 27.0), None);
+    for (copy, corner, celsius, difference) in [
+        // The deck itself, at the corner or the temperature of a copy.
+        (base.clone(), "ff", 27.0, "line 3 is "),
+        (base.clone(), "typical", 125.0, "line 4 is "),
+        // Another section ahead of the copy's own, which `parse` replaces.
+        (
+            ff.replace(&format!("{lib} ff\n"), &format!("{lib} ss\n{lib} ff\n")),
+            "ff",
+            27.0,
+            "line 3 is ",
+        ),
+        // A file outside the PDK, which `parse` passes over.
+        (
+            ff.replace(
+                include,
+                &format!(".include \"missing-corner.lib\"\n{include}"),
+            ),
+            "ff",
+            27.0,
+            "line 2 is ",
+        ),
+        // Another temperature ahead of the copy's own.
+        (
+            hot.replace(".temp 125\n", ".temp 27\n.temp 125\n"),
+            "typical",
+            125.0,
+            "line 4 is ",
+        ),
+        // Another bias, a line moved, a line less and a line more.
+        (ff.replace(" 0 b ", " 0 0 "), "ff", 27.0, "line 5 is "),
+        (
+            ff.replace(
+                &format!("{include}\n{lib} ff\n"),
+                &format!("{lib} ff\n{include}\n"),
+            ),
+            "ff",
+            27.0,
+            "line 2 is ",
+        ),
+        (ff.replace(instance, ""), "ff", 27.0, "it ends where "),
+        (format!("{ff}{instance}"), "ff", 27.0, "line 6, "),
+    ] {
+        let found = differs(&copy, corner, celsius).unwrap_or_else(|| panic!("{copy}"));
+        assert!(found.starts_with(difference), "{found}");
+    }
+
+    // A discrete corner file names its corner, beside the section of a
+    // process corner or, at `leak`, beside the default section.
+    let deck = |section: &str, corner: &str| {
+        format!(
+            "* A device at the `{corner}` corner and 27 C.\n\
+             .lib \"$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice\" {section}\n\
+             .include \"$CAPSAICIN_PDK_SKY130/cells/nfet_20v0/\
+             sky130_fd_pr__nfet_20v0__{corner}_discrete.corner.spice\"\n\
+             .temp 27\n\
+             x1 d g 0 b sky130_fd_pr__nfet_20v0\n"
+        )
+    };
+    let base = deck("tt", "tt");
+    let differs = |copy: &str, corner: &str| grid_copy_difference(&base, copy, "tt", corner, 27.0);
+    assert_eq!(differs(&deck("fs", "fs"), "fs"), None);
+    assert_eq!(differs(&deck("tt", "leak"), "leak"), None);
+    for (copy, corner, difference) in [
+        (deck("leak", "leak"), "leak", "line 2 is "),
+        (deck("fs", "tt"), "fs", "line 3 is "),
+    ] {
+        let found = differs(&copy, corner).unwrap_or_else(|| panic!("{copy}"));
+        assert!(found.starts_with(difference), "{found}");
+    }
+}
+
 /// `docs/models.md` asks a model to pass over the default grid for every
 /// catalogued device, corner and temperature. Each `_grid` deck has a copy
 /// at every other corner of its device and at −40 °C and 125 °C, and a copy
@@ -1773,23 +1958,19 @@ fn the_default_grid_is_held_at_every_corner_and_temperature() {
     let dir = decks_dir();
     let read =
         |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-    // A deck without the first line of its description, which states the
-    // corner and the temperature, without the lines that select them and
-    // without the drain nodes the oracle solved.
-    let rest = |text: &str| -> Vec<String> {
-        text.lines()
-            .skip(1)
-            .filter(|line| {
-                ![".lib ", ".include ", ".temp ", "* drain node: "]
-                    .iter()
-                    .any(|card| line.starts_with(card))
+    // The MOSFETs a deck names the drain of, one for each of its
+    // `* drain node:` lines, in the order of their names.
+    let named = |text: &str| -> Vec<String> {
+        let mut named: Vec<String> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("* drain node: "))
+            .map(|node| {
+                node.split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
             })
-            .map(str::to_owned)
-            .collect()
-    };
-    // The MOSFETs a deck names the drain of, in the order of their names.
-    let named = |deck: &Deck| -> Vec<String> {
-        let mut named: Vec<String> = deck.drain_nodes.keys().cloned().collect();
+            .collect();
         named.sort_unstable();
         named
     };
@@ -1816,8 +1997,27 @@ fn the_default_grid_is_held_at_every_corner_and_temperature() {
             .unwrap_or_else(|| panic!("{base_name}: a pinned deck reads a library"));
         assert_eq!(base.temp, 27.0, "{base_name}: the temperature of the deck");
         assert_eq!(base_library.lib.1, default, "{base_name}: the corner");
+        // The library, the section and the temperature above are what
+        // `parse` kept. They are all the deck has when it has one `.lib`
+        // line, one `.temp` line and no `.include` line but those of the
+        // files under the PDK variable.
+        for (card, kept) in [
+            (".lib ", 1),
+            (".include ", base_library.includes.len()),
+            (".temp ", 1),
+        ] {
+            assert_eq!(
+                base_text
+                    .lines()
+                    .filter(|line| line.starts_with(card))
+                    .count(),
+                kept,
+                "{base_name}: the `{}` lines of the deck",
+                card.trim_end()
+            );
+        }
         assert_eq!(
-            named(&base),
+            named(&base_text),
             grid_drain_nodes(device, family, ""),
             "{base_name}: the MOSFETs whose drain the deck takes from the oracle"
         );
@@ -1834,23 +2034,11 @@ fn the_default_grid_is_held_at_every_corner_and_temperature() {
             let copy = parse(&dir.join(&name));
             let text = read(&name);
             assert_eq!(copy.temp, celsius, "{name}: the temperature of the deck");
-            // A process corner is a section of the library. A discrete
-            // corner file names its corner, and `leak` and `wafer` are such
-            // files beside the default section.
-            let section = if corner == default || PROCESS_CORNERS.contains(&corner) {
-                corner
-            } else {
-                default
-            };
+            let section = grid_section(default, corner);
             let includes: Vec<String> = base_library
                 .includes
                 .iter()
-                .map(|file| {
-                    file.replace(
-                        &format!("__{default}_discrete."),
-                        &format!("__{corner}_discrete."),
-                    )
-                })
+                .map(|file| grid_corner_file(file, default, corner))
                 .collect();
             let library = copy
                 .library
@@ -1866,13 +2054,16 @@ fn the_default_grid_is_held_at_every_corner_and_temperature() {
                         .contains(&format!("at the `{corner}` corner and {celsius} C"))),
                 "{name}: the first line states the corner and the temperature"
             );
+            if let Some(difference) =
+                grid_copy_difference(&base_text, &text, default, corner, celsius)
+            {
+                panic!(
+                    "{name}: a copy of {base_name} changes the corner or the temperature alone: \
+                     {difference}"
+                );
+            }
             assert_eq!(
-                rest(&text),
-                rest(&base_text),
-                "{name}: a copy of {base_name} changes the corner or the temperature alone"
-            );
-            assert_eq!(
-                named(&copy),
+                named(&text),
                 grid_drain_nodes(device, family, &suffix),
                 "{name}: the MOSFETs whose drain the copy takes from the oracle"
             );

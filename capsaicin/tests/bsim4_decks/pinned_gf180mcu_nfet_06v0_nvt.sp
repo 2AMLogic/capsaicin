@@ -1,7 +1,7 @@
 * The pinned gf180mcu `nfet_06v0_nvt` card at the `typical` corner and 25 C, its `tnom`: the DC core
 * on the native 6 V PDK card (docs/bsim4.md, the pinned `nfet_06v0_nvt` section). The library gives the
-* device one section: `ff`, `ss`, `fs` and `sf` load `nfet_06v0_nvt_t` beside their own 3.3 V cards, so
-* `typical` is its only corner. It is a `version = 4.6` card, which the oracle runs as BSIM4.6.5, with
+* device one card, which each corner section loads with its own `u0`, `vth0`, `xl`, `xw` and `toxe`; its
+* `_grid` copies hold the other corners. It is a `version = 4.6` card, which the oracle runs as BSIM4.6.5, with
 * one bin from 1.8 to 50 um in length and from 0.8 to 100 um in width, and it writes `dvtp0 = 1e-8`
 * with `dvtp1 = 0`: the pocket-implant DITS shift of the threshold (2.3.3), which raises the threshold
 * by `n vt ln(1 + 2 dvtp0 / Leff)` at every drain bias. The model-card reader (`capsaicin-modelcard`)

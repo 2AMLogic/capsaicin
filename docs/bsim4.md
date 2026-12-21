@@ -375,7 +375,7 @@ the increment implements; each line is held to the oracle by
 | The pinned gf180mcu `nfet_06v0` card | — | yes: the five corners meet the current and conductance tolerances of `docs/models.md`, and the typical corner meets them at −40 °C and 125 °C | `pinned_gf180mcu_nfet_06v0.sp` and its `_ss`, `_ff`, `_sf` and `_fs` copies hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and its `_ss`, `_ff`, `_sf` and `_fs` copies hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner; `pinned_gf180mcu_nfet_06v0_current_cold.sp` and `pinned_gf180mcu_nfet_06v0_current_hot.sp` hold them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it; the Corpus workflow compares them in CI (below) |
 | The pinned gf180mcu `pfet_06v0` card | — | yes at the five corners and at −40, 25 and 125 °C, as a 4.6 card with the DITS output conductance and `prt` | `pinned_gf180mcu_pfet_06v0.sp` holds `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` of 25 instances at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_cold` and `_hot` copies at −40 °C and 125 °C (below). They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The pinned gf180mcu `nfet_03v3` and `pfet_03v3` cards | — | yes at the five corners and at −40, 27 and 125 °C, with `tvoff` and an active SCBE term | `pinned_gf180mcu_nfet_03v3.sp` and `pinned_gf180mcu_pfet_03v3.sp` hold `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs` of 29 instances in eight bins at `1e-3`, with the `docs/models.md` floors, at the `typical` corner and 27 °C; their `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and their `_cold` and `_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
-| The pinned gf180mcu `nfet_06v0_nvt` card | — | yes at its `tnom` of 25 °C and at −40 °C and 125 °C, at the `typical` corner the library gives it alone: a 4.6 card with the pocket-implant shift of the threshold | `pinned_gf180mcu_nfet_06v0_nvt.sp` holds the nine quantities of 25 instances at `1e-3`, with the `docs/models.md` floors (below); its `_cold` and `_hot` copies repeat them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
+| The pinned gf180mcu `nfet_06v0_nvt` card | — | yes at the `typical` corner, at its `tnom` of 25 °C and at −40 °C and 125 °C: a 4.6 card with the pocket-implant shift of the threshold. The default grid (below) holds its other four corners | `pinned_gf180mcu_nfet_06v0_nvt.sp` holds the nine quantities of 25 instances at `1e-3`, with the `docs/models.md` floors (below); its `_cold` and `_hot` copies repeat them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The pinned gf180mcu 5 V wrappers `nfet_05v0` and `pfet_05v0`, and the `_dss` FETs `nfet_03v3_dss`, `pfet_03v3_dss`, `nfet_06v0_dss` and `pfet_06v0_dss`, the 3.3 V and the 6 V cards behind a salicide-blocked diffusion on the drain and on the source | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core: each block is a call to a resistor subcircuit of the library, whose one resistor reads the circuit temperature, the width and block length the call passes and the corner's sheet resistance, with the voltage across itself at zero coefficients, and whose junction diode sits on the port. The model-card reader follows the call as one resistor on the way (`Walk::through_link`), and the comparison solves the biases of the MOSFET behind the two blocks | `pinned_gf180mcu_nfet_05v0.sp` (26 instances) and `pinned_gf180mcu_pfet_05v0.sp` (27) hold the nine quantities of the 6 V decks' instances and the wrapper's default size at `1e-3`, with the `docs/models.md` floors; `pinned_gf180mcu_nfet_03v3_dss.sp` and `pinned_gf180mcu_pfet_03v3_dss.sp` (44 each) and `pinned_gf180mcu_nfet_06v0_dss.sp` and `pinned_gf180mcu_pfet_06v0_dss.sp` (40 each) hold the instances of the card's deck and what the blocks add. Their `_<corner>`, `_cold` and `_hot` copies repeat them: 42 decks, 13,923 values, 12,834 above the floors within `9.14e-5` at `1e-3`, a `gmbs` at the forward body bias. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it (below) |
 | The default grid of `docs/models.md` at the default geometry of the `device-oracle` catalogue: the 17 sky130 and the 11 gf180mcu devices, the 16 V pair through its wrappers | — | yes at every corner the library gives the device and at −40, 27 and 125 °C, with no change to the DC core. The nine devices whose drain reaches the MOSFET through a resistance of the wrapper leave out the drain's step of 0 V, where the oracle's drain is a node its own solve converges; the native 20 V device takes the full body bias without its instance at the drain and body biases of the supply with the gate at ground, and the p-channel 20 V device stops the body at half the supply, since there the internal drain diode of the wrapper conducts past its breakdown and lowers the drain of the MOSFET. The solve behind the resistors of a wrapper stops when its seed is the root, as at a drain port at the source potential | `pinned_<pdk>_<device>_grid.sp` holds the nine quantities at `1e-3`, with the `docs/models.md` floors: 195 instances on the 19 devices with a driven drain, 156 behind a drain resistance, 155 on `nfet_20v0_nvt` and 104 on `pfet_20v0`; 28 decks, 45,504 values, 37,233 above the floors within `1.04e-4`, the 16 V pair through its wrappers within `9.5e-8` and `nfet_20v0_nvt` within `3.0e-6`. `pinned_sky130_pfet_20v0_grid_body.sp` holds the third step of the body of the p-channel 20 V device, 52 instances, 393 observables above the floors within `6.6e-7`, the 18 where the wrapper's drain diode conducts at the oracle's own drain node (below) `a_drain_port_at_the_source_potential_is_its_own_solution` holds the solve on the `impact_ionisation.sp` card. The `_ss`, `_ff`, `_sf` and `_fs` copies of each grid deck, the `_leak` and `_wafer` copies of the 20 V devices that have those corner files, and the `_tt_cold` and `_tt_hot` copies (`_cold` and `_hot` on gf180mcu) repeat every instance at the other corners and at −40 °C and 125 °C: 165 decks, 29,922 instances, 269,298 values, 219,903 above the floors within `2.35e-4`, the 99 sky130 decks within `1.40e-4`. The `_fs`, `_sf`, `_leak`, `_tt_cold` and `_tt_hot` copies of the body-step deck of `pfet_20v0` hold its 52 instances again, each at the drain nodes the oracle solved at that corner or temperature: 2,340 values, 1,975 above the floors within `1.08e-6`. `the_default_grid_is_held_at_every_corner_and_temperature` holds each of the 170 copies to its deck with the corner or the temperature changed alone ("The corners and temperatures of the grid" below). They need their PDK variable and are skipped without it (below) |
 | The pinned gf180mcu 10 V asymmetric pair, `nfet_10v0_asym` and `pfet_10v0_asym` | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core: each wrapper puts a drift resistor with temperature coefficients and the fingers as its multiplier, and a resistor that reads the voltage between the drain and the source port, `temper` and the instance's `dtemp`, on the drain of its core; the model-card reader follows both and the comparison solves the biases of the core behind them | `pinned_gf180mcu_nfet_10v0_asym.sp` and `pinned_gf180mcu_pfet_10v0_asym.sp` hold the nine quantities of 35 instances each at `1e-3`, with the `docs/models.md` floors: the drain to the 10 V of the device and the gate from off to 10 V, a reverse and a forward body bias, reverse operation at −0.1 V and −0.5 V, the extreme sizes, fingers and `m`. Their `_bias` decks hold a grid of 40 biases at the default size, and their `_<corner>`, `_cold` and `_hot` copies repeat both at the other corners and at −40 °C and 125 °C: 28 decks, 8,599 observables above the floors within `5.42e-5` (below). They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
@@ -2277,8 +2277,9 @@ the five corners and at −40, 25 and 125 °C, with the DITS output
 conductance (`pdits = 0.01`) and `prt = 454` (the `pfet_06v0` section
 above);
 `nfet_06v0_nvt` is held since the pocket-implant increment, at the
-`typical` section the library gives it alone (the `nfet_06v0_nvt` section
-below); the two `10v0_asym_core` cards are 4.6 cards not compared yet;
+`typical` corner (the `nfet_06v0_nvt` section below), and at its other
+four corners on the default grid; the two `10v0_asym_core` cards are
+4.6 cards not compared yet;
 the 3.3 V cards
 carry `tvoff`, held since the
 offset-scaling increment (`nfet_03v3` below); all three carry
@@ -2357,13 +2358,18 @@ pocket-implant shift of the threshold: it writes `dvtp0 = 1e-8` with
 `dvtp1 = 0`, so the shift is `n vt ln(1 + 2e-8 / Leff)` at every drain
 bias: `0.42 mV` at the shortest length and `0.06 mV` at `L = 10 µm` at
 25 °C, `0.33 mV` at −40 °C and `0.56 mV` at 125 °C on the shortest, where
-the threshold is `-89 mV`. The library gives the device one card and one
-section: `ff`, `ss`, `fs` and `sf` load `nfet_06v0_nvt_t` beside their own
-3.3 V cards, so `typical` is its only corner, and `nfet_06v0_nvt_stat`
-carries the mismatch wrappers, which the DC core does not read. The card
+the threshold is `-89 mV`. The library gives the device one card, in the
+section `nfet_06v0_nvt_t`, which all five corner sections load, and each
+corner section sets the `u0`, `vth0`, `xl`, `xw` and `toxe` the card reads
+(`nfet_06v0_nvt_u0` and the like). The decks of this section hold the
+card at `typical`; the copies of its grid deck hold the other four
+corners ("The corners and temperatures of the grid" below).
+`nfet_06v0_nvt_stat` carries the mismatch wrappers, which the DC core
+does not read. The card
 is a `version = 4.6` card, which the oracle runs as 4.6.5, with
 `paramchk = 1`, `tnom = 25 °C`, `binunit = 1`, one bin from `L = 1.8 µm`
-to `50 µm` and `W = 0.8 µm` to `100 µm`, and `vth0 = -0.039`, `u0 = 0.0701`,
+to `50 µm` and `W = 0.8 µm` to `100 µm`, and, at `typical`,
+`vth0 = -0.039` and `u0 = 0.0701`, with
 `lint = 1e-7`, `a2 = 0.47`, `minv = -0.5`, `ngate = 1e20` and
 `toxp = 1.6e-8` above `toxm = 1.52e-8`.
 
@@ -2780,7 +2786,16 @@ of the deck the oracle prints `vth = -0.0916 V` at `typical` and
 `-0.2883 V` at `ff`. A copy is its deck with the corner or the temperature
 changed and nothing else, the same instances at the same biases, observed
 alike; `the_default_grid_is_held_at_every_corner_and_temperature` holds
-that for the 165 copies. The DC core is unchanged.
+that for the 165 copies. It compares every line after the first, whole
+and in order: the `.lib` line of a copy takes the section of its corner,
+an `.include` line the discrete corner file of its corner and the `.temp`
+line its temperature, and every other line is the deck's own. A copy
+that reads a second section, a file outside the PDK or a second
+temperature is refused; the reader of the comparison, which keeps the
+last section, the files under the PDK variable and the last
+temperature, would not see one
+(`a_copy_of_a_grid_deck_changes_the_corner_or_the_temperature_alone`).
+The DC core is unchanged.
 
 | Copies | Decks | Instances | Values | Above the floors | Largest error |
 |---|---|---|---|---|---|
