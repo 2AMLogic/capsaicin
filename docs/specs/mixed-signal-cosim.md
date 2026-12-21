@@ -425,21 +425,37 @@ The oracle ran this loop (deck P1 in 6.3, observed):
 | Inverter output falls | 921.8 ns |
 | Driver ramp | starts at the analog point 921.8 ns; 0.5 V at 922.3 ns; no point at its end |
 | Next analog points | 923.3 ns, 925.3 ns, 929.3 ns, 939.3 ns |
-| Like edges of the receiver output | 920.8 ns, 1335.3 ns, 1749.8 ns: a period of 829.0 ns |
+| Consecutive transitions of the receiver output | 920.8 ns (rising), 1335.3 ns (falling), 1749.8 ns (rising): a period of 829.0 ns |
 
-Under the contract the same loop gives, to first order: the analog lands on
-the crossing at about 917.1 ns; the receiver's output rises at 918.1 ns; the
-inverter's output falls at 919.1 ns; the ramp runs from 919.1 ns to 920.1 ns,
-both ends solved points. Each half cycle is $405.5\,\mathrm{ns}$ of RC, the
-2 ns of delay and about 0.5 ns for the ramp, so the period is about 815.9 ns.
+Apply the contract's time ordering to P1's ideal driver and RC circuit.
+With the capacitor initially at 0 V and the driver initialised at 1 V
+(4.5), the first crossing is at $-1000\ln(0.4)$ ns, about 916.29 ns.
+Ignoring refinement and grid errors, the receiver output rises at 917.29 ns
+and the inverter output falls at 918.29 ns. The ramp runs from 918.29 ns
+to 919.29 ns, with both ends solved points.
 
-The 13 ns between the two periods is the oracle's, not the contract's: its
-receiver reacts at its next analog point, 2.5 to 3.5 ns after each crossing,
-so its waveform overshoots each threshold by about 1 to 1.5 mV before the
-driver answers, and each millivolt of overshoot costs 1.7 to 2.5 ns. A
-comparison of periods between the two therefore needs a tolerance that
-covers the oracle's largest analog step, or an oracle run whose largest step
-is bounded (6.4).
+For the steady-state period, take the rising 0.6 V crossing as time zero
+and neglect the crossing refinement and grid-quantisation errors. During
+the 2 ns receiver and inverter delay the node continues charging toward
+1 V. At the start of the falling ramp it reaches
+$1 - 0.4\exp(-2/1000) = 0.6007992$ V. Solving the RC equation with the
+source falling linearly from 1 V to 0 V in the next 1 ns gives a node
+voltage of $1000 + (0.6007992005 - 1001)\exp(-1/1000)$ volts, or
+0.6006984 V, at the ramp's end. The remaining discharge to
+0.4 V takes $1000\ln(0.6006984/0.4)$ ns. The half-cycle therefore takes
+409.6284 ns (the 2 ns delay, the 1 ns ramp and the discharge). By symmetry
+the period is 819.2568 ns.
+
+To check this estimate, repeat P1 with `.tran 5n 3u 0 10p uic` and
+`.tran 5n 3u 0 2p uic`. After running each deck, use `eprint d1` to
+read the receiver transitions. The pinned oracle's first rising-to-rising
+periods were 819.273 ns and 819.258 ns respectively (O5). The original P1
+period exceeds the analytical period by about 9.74 ns. The coarse run detects
+thresholds at its own analog points, overshooting them, and need not
+solve a point at the end of the driver ramp. The excess shrinks as the
+maximum analog step decreases. A period comparison needs an oracle step
+bound and a tolerance that accounts for its time discretisation as well
+as the contract's crossing and grid errors (6.4).
 
 ## 5. Bridge elements and the engine boundary
 
@@ -638,11 +654,15 @@ through it for the differential test.
   `spice2poly`, `tlines`), the start-up file, and the co-simulation pieces
   `ivlng.so`, `ivlng.vpi`, the scripts `vlnggen` and `ghnggen`, and the
   interface header `cosim.h`.
-- The oracle wrapper adds `-n`, so the start-up file that would load the
-  code models is never read. It is not needed: an `A` device runs with no
-  `codemodel` line at all (observed, O1). A fixture deck must carry none: a
-  deck that adds one exited with a segmentation fault, status 139, on both
-  runs (O2), and the cause was not investigated.
+- The oracle wrapper adds `-n`, which suppresses the user and local
+  `.spiceinit` files. The installed system startup file
+  `share/ngspice/scripts/spinit` is still read and loads the XSPICE code-model
+  libraries. Preserve that file and the installed libraries when packaging
+  or running the mixed-mode oracle. If `SPICE_SCRIPTS` is set, it must name
+  a directory containing the installed startup file (O14). An `A` device
+  runs with no deck-level `codemodel` line (O1). A fixture deck must omit
+  such lines because adding one in O2 produced a segmentation fault,
+  status 139, on both runs. The cause remains open.
 - The Icarus route needs an Icarus Verilog built with its shared engine
   library enabled (documented, section 10.3.2). The host's Icarus 13.0 has
   no such library, and neither does the build iapyx's oracle tool makes,
@@ -675,8 +695,8 @@ The probes use `tools/oracle/ngspice -b`.
 | O1 | An analog code model (a gain of 2), no `codemodel` line | Runs; `v(out)` is 2.0 V |
 | O2 | O1 plus a `codemodel` line | Segmentation fault, status 139, both runs, no output |
 | O3 | P1 with `in_low=0.4 in_high=0.6`, the plain band | The receiver's output becomes unknown at 515.8 ns, when the node passes 0.4 V, and stays unknown: the driver's mid-rail level is inside the band |
-| O4 | The O3 deck without `uic`, so with its operating point computed | Fails: "Too many analog/event-driven solution alternations", "iteration limit reached" |
-| O5 | P1 as written, from initial conditions | The table in 4.9; statistics: 0 timestep backups |
+| O4 | The O3 deck without `uic`, so with its operating point computed | Fails after the alternating analog and digital operating-point solves exhaust their iteration budget |
+| O5 | P1 as written, from initial conditions, then with maximum steps of 10 ps and 2 ps (4.9) | Periods of 829.0 ns, 819.273 ns and 819.258 ns from the first two rising receiver edges. The original run reported zero timestep backups. |
 | O6 | P2, points every 40 ns: 480 ns, 520 ns | Output `1` at 520 ns plus the 1 ps delay |
 | O7 | P3, points every 40 ns: 460 ns, 500 ns, 540 ns | Output `1` at 500 ns plus the 1 ps delay |
 | O8 | P1, analog points at the first switch | A point at the ramp's start; the ramp's end is not a point |
@@ -685,6 +705,7 @@ The probes use `tools/oracle/ngspice -b`.
 | O11 | The SAR analog partition at 1.8 V and 3.3 V, with the DAC sequence replayed as ramps (7.4) | Four comparator transitions through 100 ns at each supply, including a rise after the last clock edge |
 | O12 | The inductor and current source in 4.4 with an `adc_bridge` on `out`, both thresholds 0.5 V and both delays 1 ps. `.options method=gear maxord=1` and `.tran 1p 12n 0 1p`, repeated with both 1 ps step arguments set to 5 ps | In both runs `out` was 0 V at 10 ns and about 1 V at the next point. At 11 ns it was about 1 V and fell to about 0 V at the next point. `eprint` reported the rising edge at about 10.001 ns with either step limit. |
 | O13 | First 1.8 V DAC edge in the analog replay of 7.4, with its 100 ps ramp starting at 10 ns and then at 10.001 ns. Maximum step 0.1 ps | At 10.100 ns the two `b3` voltages were 0.446129 V and 0.439511 V. At each ramp's own end both were 0.446129 V. |
+| O14 | P1 with `.print tran v(n1)`, with `SPICE_SCRIPTS` naming an empty directory, then with a symlink to the installed `spinit` in that directory | The empty directory makes the ADC model unavailable (exit 1). The symlink restores the run (exit 0), with the installed code-model libraries in place. |
 
 P1, the loop of 4.9:
 
