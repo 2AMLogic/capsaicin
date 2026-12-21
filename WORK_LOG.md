@@ -10,8 +10,24 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-21
+
+- **PR #315**: fix(corpus): resolve --manifest/--home from the invocation directory
+- **PR #313**: fix(corpus): ask a plain oracle for its version only once
+- **Issue #312** (closed): capsaicin-corpus run fails with relative --manifest or --home, and size fails with relative --home
+- **Issue #309** (closed): Probe a plain corpus oracle only once for its version
+
 ### 2026-12-20
 
+- **PR #311**: test(bsim4): carry the RF cells' junction areas in pinned decks
+- **PR #304**: feat(bsim4): bound the junction current behind a terminal resistance
+- **PR #139**: docs(sources): Xyce provenance for the six spec-route specs
+- **PR #133**: docs(specs): Xyce DC operating-point continuation (spec route)
+- **PR #308**: fix(corpus): validate a wrapper's binary against its declared release
+- **PR #306**: refactor(bsim4): generate presence flags from one declaration
+- **Issue #127** (closed): Spec: Xyce DC operating-point continuation (gmin, source and pseudo-transient stepping, arc length)
+- **Issue #287** (closed): Unify capsaicin-corpus's ngspice lookup with the shared identification
+- **Issue #305** (closed): Generate BSIM4 model-card presence flags from one declaration
 - **PR #273**: fix(device-oracle): resolve the pinned wrapper to its binary
 - **PR #303**: feat(bsim4): hold eight refused geometry terms to the oracle
 - **PR #299**: feat(bsim4): hold the sky130 20 V n-channel devices to the oracle
