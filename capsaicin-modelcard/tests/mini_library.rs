@@ -643,6 +643,50 @@ fn expanded_model_names_are_what_ngspice_resolves() {
     global.check(&load_m("typical"), &oracle);
 }
 
+#[test]
+fn model_parameters_and_bin_bounds_use_the_declaring_call() {
+    let path = "devices/model_scope.lib";
+    let lib = Library::load(fixture(path)).unwrap();
+    let measurement = Measurement {
+        name: "model-parameter-scope",
+        setup: vec![include(path)],
+        probes: vec![
+            probe(
+                "x1",
+                "x1 d g 0 0 global_wrapper",
+                Instance::subckt("global_wrapper"),
+            ),
+            probe(
+                "x2",
+                "x2 d g 0 0 local_wrapper",
+                Instance::subckt("local_wrapper"),
+            ),
+            probe(
+                "x3",
+                "x3 d g 0 0 local_wrapper vtset=0.3",
+                Instance::subckt("local_wrapper").with("vtset", 0.3),
+            ),
+        ],
+        refused: &[],
+    };
+    // ngspice-47: the model uses its declaring call's vtset, while the
+    // width uses the value visible at the MOSFET line.
+    let expected = [
+        ("core", 0.4, 8e-6),
+        ("inner.0", 0.6, 9e-6),
+        ("inner.1", 0.2, 9e-6),
+    ];
+    for (probe, (bin, vth0, width)) in measurement.probes.iter().zip(expected) {
+        let fet = resolve(&lib, &probe.instance);
+        assert_eq!(fet.param("vth0"), Some(vth0), "{}", probe.line);
+        assert_eq!(fet.bin, bin, "{}", probe.line);
+        assert!(common::close(fet.w, width), "{}", probe.line);
+    }
+    if let Some(oracle) = common::ngspice() {
+        measurement.check(&lib, &oracle);
+    }
+}
+
 /// The port a terminal is wired to, the resistors on the way from it and
 /// their sum at 27 °C.
 fn port(terminal: &Option<SeriesResistance>) -> Option<(String, String, f64)> {
@@ -744,13 +788,199 @@ fn series_resistances_of_the_wrappers_are_resolved() {
     }
 
     // An `M` line has no wrapper, and the gf180mcu DSS shape puts its
-    // resistors in a subcircuit of their own.
+    // resistors in a subcircuit of their own, each followed as one step.
     let tm = load_m("typical");
     let line = resolve(&tm, &Instance::mos("dev_p").w(1e-6).l(5e-7));
     assert_eq!(line.series, [None, None, None, None]);
     let dss = resolve(&tm, &Instance::subckt("dev_p_dss").w(1e-6).l(5e-7));
-    assert_eq!(port(&dss.series[0]), None);
+    assert_eq!(port(&dss.series[0]), wired("d", "xr1.r1", 1000.0));
     assert_eq!(port(&dss.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&dss.series[2]), wired("s", "xr2.r1", 1000.0));
+}
+
+/// The shape of the gf180mcu `_dss` FETs: the drain and the source reach
+/// their MOSFET through a call to a resistor subcircuit, whose resistor
+/// reads the circuit temperature, the call's parameters and the voltage
+/// across itself. The reader follows the call as one resistor on the way.
+#[test]
+fn a_resistor_in_a_called_subcircuit_is_followed() {
+    let tt = load("series");
+    let close = |got: f64, expected: f64| {
+        assert!(
+            (got - expected).abs() <= 1e-12 * expected.abs(),
+            "{got:e} here, {expected:e} expected"
+        );
+    };
+    let at = |terminal: f64, port: f64| {
+        move |node: &str| {
+            if node == SeriesResistance::TERMINAL {
+                terminal
+            } else {
+                port
+            }
+        }
+    };
+    let sab = resolve(&tt, &Instance::subckt("dev_n_sab").w(10.0).l(1.0));
+    assert_eq!(sab.path, ["dev_n_sab"]);
+    assert_eq!(sab.wrapper, ["x:xr1", "x:xr2"]);
+    assert_eq!(sab.ngspice_name("x1"), "m.x1.m0");
+    let drain = sab.series[0].as_ref().unwrap();
+    assert_eq!(drain.port, "d");
+    assert_eq!(drain.names().collect::<Vec<_>>(), ["xr1.rb"]);
+    // The voltage it reads is between the port and the MOSFET's terminal.
+    assert!(drain.reads_terminal());
+    let Resistance::Expression { nodes, .. } = &drain.resistors[0].value else {
+        panic!("the resistor follows the temperature");
+    };
+    assert_eq!(
+        nodes.as_slice(),
+        [("d".to_owned(), SeriesResistance::TERMINAL.to_owned())]
+    );
+    // 60 Ω per square over two squares, `1 + 0.001 (T - 25)` on them, and
+    // the voltage across the resistor at its zero coefficient.
+    close(drain.ohms_at(27.0, &at(1.0, 0.0)).unwrap(), 12.0 * 1.002);
+    close(drain.ohms_at(27.0, &at(-7.0, 3.0)).unwrap(), 12.0 * 1.002);
+    close(drain.ohms_at(125.0, &at(0.0, 0.0)).unwrap(), 12.0 * 1.1);
+    let source = sab.series[2].as_ref().unwrap();
+    assert_eq!(source.port, "s");
+    assert_eq!(source.names().collect::<Vec<_>>(), ["xr2.rb"]);
+    close(source.ohms_at(27.0, &at(0.0, 0.0)).unwrap(), 3.0 * 1.002);
+    assert_eq!(port(&sab.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&sab.series[3]), wired("b", "", 0.0));
+
+    // The wrapper's multiplier reaches the MOSFET and not the call, whose
+    // line carries none (`tests/multiplier_oracle.rs`): the sheet
+    // resistance stays per device.
+    let doubled = resolve(&tt, &Instance::subckt("dev_n_sab").w(10.0).l(1.0).m(2.0));
+    assert_eq!(doubled.instance_param("m"), Some(2.0));
+    close(
+        doubled.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &at(0.0, 0.0))
+            .unwrap(),
+        12.0 * 1.002,
+    );
+    // A salicide block of no length: the call's expression takes 1e-15.
+    let none = resolve(
+        &tt,
+        &Instance::subckt("dev_n_sab")
+            .w(10.0)
+            .l(1.0)
+            .with("d_sab", 0.0),
+    );
+    close(
+        none.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &at(0.0, 0.0))
+            .unwrap(),
+        60.0 * 1e-15 / 10.0 * 1.002,
+    );
+    // Behind a cell: the port read is the cell's, the terminal the MOSFET's.
+    let cell = resolve(&tt, &Instance::subckt("dev_n_sab_cell"));
+    assert_eq!(cell.path, ["dev_n_sab_cell", "dev_n_sab"]);
+    assert_eq!(cell.calls, ["xcore"]);
+    assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.m0");
+    let drain = cell.series[0].as_ref().unwrap();
+    assert_eq!((drain.port.as_str(), drain.reads_terminal()), ("d", true));
+
+    // A junction on the MOSFET's side would draw its current through the
+    // resistor, and a call with a multiplier of its own is not followed.
+    let shunt = resolve(&tt, &Instance::subckt("dev_n_sab_shunt"));
+    assert_eq!(port(&shunt.series[0]), None);
+    assert_eq!(port(&shunt.series[2]), wired("s", "", 0.0));
+    let multiplied = resolve(&tt, &Instance::subckt("dev_n_sab_m"));
+    assert_eq!(port(&multiplied.series[0]), None);
+}
+
+/// Where replacing a call with one resistor would change the circuit.
+#[test]
+fn a_series_link_that_is_more_than_a_resistor_is_not_followed() {
+    let tt = load("series");
+    let drain = |name: &str, m: Option<f64>| {
+        let mut instance = Instance::subckt(name);
+        if let Some(m) = m {
+            instance = instance.m(m);
+        }
+        port(&resolve(&tt, &instance).series[0])
+    };
+    // A diode on the far node loads the resistor that continues from it,
+    // and on the port itself the port is shared.
+    assert_eq!(drain("dev_n_link_loaded", None), None);
+    let at_port = resolve(&tt, &Instance::subckt("dev_n_link_port"));
+    assert_eq!(port(&at_port.series[0]), wired("d", "xl.rb", 100.0));
+    // Ports of the callee on one node of the call.
+    assert_eq!(drain("dev_n_link_alias", None), None);
+    // A global node inside the callee is not the call's.
+    assert_eq!(drain("dev_n_link_global", None), None);
+    // The caller's spelling of a port reaches the resistor's voltage.
+    let case = resolve(&tt, &Instance::subckt("dev_n_link_case"));
+    let link = case.series[0].as_ref().unwrap();
+    assert_eq!(link.port, "d");
+    let Resistance::Expression { nodes, .. } = &link.resistors[0].value else {
+        panic!("the resistor reads a voltage");
+    };
+    assert_eq!(
+        nodes.as_slice(),
+        [("d".to_owned(), SeriesResistance::TERMINAL.to_owned())]
+    );
+    // A declared `m` multiplies no device; a callee without it takes the
+    // multiplier above only when a call gives it a multiplier.
+    assert_eq!(
+        drain("dev_n_link_declared", None),
+        wired("d", "xl.rb", 100.0)
+    );
+    assert_eq!(
+        drain("dev_n_link_declared", Some(4.0)),
+        wired("d", "xl.rb", 100.0)
+    );
+    assert_eq!(
+        drain("dev_n_link_dropped", Some(4.0)),
+        wired("d", "xl.rb", 100.0)
+    );
+    assert_eq!(
+        drain("dev_n_link_taken", Some(4.0)),
+        wired("d", "xl.rb", 25.0)
+    );
+}
+
+#[test]
+fn series_link_parameters_follow_the_call_scope() {
+    let fet = resolve(&load("series"), &Instance::subckt("dev_n_link_scope"));
+    // The drain shadows a global. The source inherits a parameter through
+    // another wrapper, and there is no global by that name.
+    assert_eq!(port(&fet.series[0]), wired("d", "xd.rb", 50.0));
+    assert_eq!(port(&fet.series[2]), wired("s", "xs.rb", 50.0));
+}
+
+#[test]
+fn a_modeled_series_resistor_leaves_the_mosfet_resolved() {
+    let fet = resolve(&load("series"), &Instance::subckt("dev_n_link_model"));
+    assert_eq!(fet.path, ["dev_n_link_model", "dev_n"]);
+    assert!(fet.series[0].is_none()); // called link, global model
+    assert!(fet.series[1].is_none()); // direct resistor, local model
+    assert_eq!(port(&fet.series[2]), wired("s", "xs.rb", 75.0));
+}
+
+#[test]
+fn opening_a_selected_diode_inside_a_link_unloads_only_that_branch() {
+    let lib = load("series");
+    for (device, scope, names, ohms) in [
+        ("dev_n_link_loaded", "link_far", "rout+xl.rb", 1100.0),
+        ("dev_n_sab_shunt", "dev_n_sab_shunt_res", "xr1.rb", 12.0),
+    ] {
+        let call = Instance::subckt(device);
+        assert!(lib.resolve_each(&call).unwrap()[0].series[0].is_none());
+        for other in [(device, "d1"), (scope, "d2")] {
+            let fets = lib.resolve_each_with_open_diodes(&call, &[other]).unwrap();
+            assert!(fets[0].series[0].is_none());
+        }
+        let fets = lib
+            .resolve_each_with_open_diodes(&call, &[(scope, "D1")])
+            .unwrap();
+        assert_eq!(port(&fets[0].series[0]), wired("d", names, ohms));
+    }
 }
 
 /// The resistors of a wrapper that read the temperature and the voltage

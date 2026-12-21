@@ -935,6 +935,27 @@ impl Parser<'_> {
         scale
     }
 
+    /// An argument of `v(...)`: a node name written as digits alone, as the
+    /// ports of gf180mcu's resistor subcircuits are (`v(1,2)`), is a name
+    /// and not a number.
+    fn node_name(&mut self) -> Result<Node, Error> {
+        self.skip_ws();
+        if self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            let start = self.pos;
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.pos += 1;
+            }
+            if !self
+                .peek()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+            {
+                return Ok(Node::Var(self.src[start..self.pos].into()));
+            }
+            self.pos = start;
+        }
+        self.ternary(false)
+    }
+
     fn identifier(&mut self) -> Result<Node, Error> {
         let start = self.pos;
         while self.peek().is_some_and(|c| c.is_alphanumeric() || c == '_') {
@@ -949,7 +970,11 @@ impl Parser<'_> {
             self.skip_ws();
             if !self.at(")") {
                 loop {
-                    args.push(self.ternary(false)?);
+                    args.push(if name == "v" {
+                        self.node_name()?
+                    } else {
+                        self.ternary(false)?
+                    });
                     self.skip_ws();
                     if self.eat(",") {
                         self.settle_negation()?;
@@ -1262,6 +1287,13 @@ mod tests {
         assert_eq!(value.number, 10.0);
         let value = Expr::parse("v(s,d)").unwrap().eval(&nodes).unwrap();
         assert_eq!(value.number, -10.0);
+        // A node named by digits alone is a name: `1` and `2` are the ports
+        // of gf180mcu's `nplus_u_m1`.
+        let expression = Expr::parse("v(1,2)").unwrap();
+        assert_eq!(expression.parameters(), Vec::<&str>::new());
+        assert_eq!(expression.node_voltages(), [("1", "2")]);
+        // A number with a fraction is no node name.
+        assert!(Expr::parse("v(1.5,2)").unwrap().node_voltages().is_empty());
     }
 
     #[test]
@@ -1276,9 +1308,14 @@ mod tests {
         assert_eq!(err.message(), "`v` takes 1 or 2 argument(s), not 3");
         let err = Expr::parse("v(d+1,s)").unwrap().eval(&scope).unwrap_err();
         assert_eq!(err.message(), "`v` takes node names, not expressions");
-        // A number is no node name either.
-        let err = Expr::parse("v(2)").unwrap().eval(&scope).unwrap_err();
+        // A number is no node name either; digits alone are one.
+        let err = Expr::parse("v(2.5)").unwrap().eval(&scope).unwrap_err();
         assert_eq!(err.message(), "`v` takes node names, not expressions");
+        let err = Expr::parse("v(2)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(
+            err.message(),
+            "`v(2, 0)` reads a node voltage, which is not known here"
+        );
     }
 
     /// Three references written over four names, `a`, `b`, `x` and `y`,
@@ -1336,7 +1373,7 @@ mod tests {
         assert_eq!(expression.parameters(), ["a", "b", "tem"]);
         assert_eq!(expression.node_voltages(), [("d", "0"), ("s", "d")]);
         assert!(!expression.reads_temper());
-        let expression = Expr::parse("1 ? v(x,y) : v(1)").unwrap();
+        let expression = Expr::parse("1 ? v(x,y) : v(1.5)").unwrap();
         assert_eq!(
             expression.node_voltages(),
             [("x", "y")],
