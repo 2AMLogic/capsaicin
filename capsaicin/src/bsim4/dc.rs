@@ -2317,17 +2317,21 @@ impl Dc {
         // as a slope. So the narrow step, which stays on the local branch, is
         // taken whenever the two disagree beyond what its roundoff allows.
         const WIDE_STEP: f64 = 1.0e-5;
+        const NARROW_STEP: f64 = 1.0e-8;
         let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
         let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
-            let central = |h: f64| -> Result<f64, Unsupported> { Ok((f(h)? - f(-h)?) / (2.0 * h)) };
-            let (wide, narrow) = (central(WIDE_STEP)?, central(1.0e-8)?);
-            let noise = current_roundoff(i0) / 1.0e-8;
+            let wide = (f(WIDE_STEP)? - f(-WIDE_STEP)?) / (2.0 * WIDE_STEP);
+            let i_plus = f(NARROW_STEP)?;
+            let i_minus = f(-NARROW_STEP)?;
+            let narrow = (i_plus - i_minus) / (2.0 * NARROW_STEP);
+            let noise = current_roundoff(i0) / NARROW_STEP;
             if (wide - narrow).abs() <= 1.0e-3 * wide.abs() + noise {
                 return Ok(wide);
             }
             // The narrow stencil must itself sit on one branch: its
             // one-sided slopes agree beyond the roundoff of the current.
-            let (fwd, bwd) = ((f(1.0e-8)? - i0) / 1.0e-8, (i0 - f(-1.0e-8)?) / 1.0e-8);
+            let fwd = (i_plus - i0) / NARROW_STEP;
+            let bwd = (i0 - i_minus) / NARROW_STEP;
             if (fwd - bwd).abs() > 1.0e-3 * narrow.abs() + 4.0 * noise {
                 return Err(Unsupported(
                     "a conductance across a discontinuity of the current",
@@ -4794,6 +4798,13 @@ mod tests {
             (op.gm - -0.0459676).abs() < 1e-3 * 0.0459676,
             "gm = {}",
             op.gm
+        );
+        // Put the pole 5 nV above the operating overdrive so the 10 nV
+        // stencil straddles it and the one-sided slopes disagree.
+        c.params.set("prwg", -1.0 / (op.vgsteff + 5.0e-9));
+        assert_eq!(
+            c.evaluate(&inst, 1.5, 1.3, 0.0).unwrap_err(),
+            Unsupported("a conductance across a discontinuity of the current")
         );
     }
 
