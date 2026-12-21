@@ -686,12 +686,16 @@ type Series = [Option<SeriesResistance>; 4];
 /// back to back gives two, each with the oracle's name of its MOSFET and,
 /// for each of its terminals, the port of the cell it is wired to through
 /// resistors.
+#[derive(Clone)]
 struct Resolved {
     params: Params,
     polarity: Polarity,
     instance: Instance,
     oracle: String,
     series: Series,
+    /// The MOSFET's model as the oracle names it: the model of an `m` line,
+    /// the bin a call selects.
+    model: String,
     /// The ports of the wrapper the line instantiates, in the order of
     /// the line's nodes; empty for an `m` line.
     ports: Vec<String>,
@@ -700,28 +704,49 @@ struct Resolved {
     rest: Vec<String>,
 }
 
-/// A flat deck establishes the checked geometry if this model has a single
-/// size and its name cannot be skipped as the prefix of another model name.
-/// Library calls need the expanded model setup to establish the same fact.
-fn dc_for_device(deck: &Deck, device: &Device, fet: &Resolved) -> Dc {
-    let dc = Dc::new(fet.params.clone(), fet.polarity, fet.instance.temp);
-    if deck.library.is_some() || device.is_call {
-        return dc;
-    }
-    let name = device.model.to_ascii_lowercase();
-    let has_extension = deck
-        .models
-        .keys()
-        .any(|other| other.len() > name.len() && other.to_ascii_lowercase().starts_with(&name));
-    let single_size = deck
-        .devices
+/// The geometries at which the oracle's parameter check is known to have
+/// run, by MOSFET model: a model every MOSFET of the deck names at one
+/// size, width, length and fingers, when no other MOSFET model name of the
+/// deck extends its own. The oracle checks the last geometry set up for a
+/// shared model and skips a model whose name is the prefix of a later
+/// one's; a model of another device type whose name extends it does not
+/// disturb the check (`docs/bsim4.md`, a negative `prwg`). A flat deck is
+/// read through the models it declares and a library deck through the
+/// MOSFETs the reader resolves.
+fn checked_geometries(deck: &Deck, fets: &[&Resolved]) -> HashMap<String, [f64; 3]> {
+    let size = |fet: &Resolved| [fet.instance.w, fet.instance.l, fet.instance.nf];
+    let mut names: Vec<String> = fets
         .iter()
-        .filter(|d| d.model.eq_ignore_ascii_case(&name))
-        .all(|d| {
-            let i = &d.instance;
-            [i.w, i.l, i.nf] == [fet.instance.w, fet.instance.l, fet.instance.nf]
-        });
-    if single_size && !has_extension {
+        .map(|fet| fet.model.to_ascii_lowercase())
+        .collect();
+    if deck.library.is_none() {
+        names.extend(deck.models.keys().map(|name| name.to_ascii_lowercase()));
+    }
+    names.sort_unstable();
+    names.dedup();
+    let mut checked = HashMap::new();
+    for fet in fets {
+        let model = fet.model.to_ascii_lowercase();
+        let single_size = fets
+            .iter()
+            .filter(|other| other.model.eq_ignore_ascii_case(&model))
+            .all(|other| size(other) == size(fet));
+        let extended = names
+            .iter()
+            .any(|other| other.len() > model.len() && other.starts_with(&model));
+        if single_size && !extended {
+            checked.insert(model, size(fet));
+        }
+    }
+    checked
+}
+
+/// The DC core of one MOSFET, with the parameter check confirmed where the
+/// deck establishes that the oracle ran it at the geometry of its model.
+fn dc_for_device(deck: &Deck, fet: &Resolved, fets: &[&Resolved]) -> Dc {
+    let dc = Dc::new(fet.params.clone(), fet.polarity, fet.instance.temp);
+    let size = [fet.instance.w, fet.instance.l, fet.instance.nf];
+    if checked_geometries(deck, fets).get(&fet.model.to_ascii_lowercase()) == Some(&size) {
         dc.with_checked_geometry(&fet.instance)
     } else {
         dc
@@ -745,6 +770,7 @@ fn resolve(
             instance: device.instance.clone(),
             oracle: device.name.clone(),
             series: [None, None, None, None],
+            model: device.model.clone(),
             ports: Vec::new(),
             nodes: device.nodes.clone(),
             rest: Vec::new(),
@@ -778,6 +804,7 @@ fn resolve(
         .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", device.name))
         .into_iter()
         .map(|fet| {
+            let model = fet.bin.clone();
             let (params, polarity, instance, oracle, series) =
                 resolved(deck_name, &device.name, device.instance.temp, fet);
             Resolved {
@@ -786,6 +813,7 @@ fn resolve(
                 instance,
                 oracle,
                 series,
+                model,
                 ports: ports.clone(),
                 nodes: device.nodes.clone(),
                 rest: device.rest.clone(),
@@ -974,21 +1002,160 @@ fn behind(
         let source = out_of_source * rs;
         (vds - into_drain * rd - source, vgs - source, vbs - source)
     };
-    // The operating point at `x`. The substrate current shifts the drain
-    // bias through `rd`, so the evaluation is repeated with the current
-    // the previous one gave until that shift stops moving.
+    // The operating point at `x`. The substrate current crosses the
+    // resistor on the operating drain and so moves the bias it flows at,
+    // which moves the current: a larger current leaves the MOSFET a lower
+    // drain bias and there a smaller current, so the current at the
+    // unshifted biases and the current that uses up the whole drain bias
+    // bracket the root. Regula falsi in that bracket keeps every trial in
+    // the operating frame of the device, where the plain iteration on the
+    // current diverged once the drop of the current moved the current by
+    // more than itself, as it does behind the drift resistor of sky130's
+    // `nfet_20v0_reverse_iso` (`docs/bsim4.md`, the sky130 20 V devices).
+    // The bias is settled to a part in 1e11 of the port bias, which leaves
+    // the current the outer solve holds to 1e-9: the solve of the intrinsic
+    // body leaves the substrate current a noise of a part in 1e13, which
+    // would hide a tighter bias.
+    let tolerance = 1e-11 * vds.abs().max(1e-3);
     let evaluate = |x: f64| -> Result<OperatingPoint, Unsupported> {
-        let mut isub = 0.0;
-        for _ in 0..50 {
+        let at = |isub: f64| -> Result<(OperatingPoint, f64), Unsupported> {
             let (a, b, c) = biases(x, isub);
             let point = dc.evaluate(inst, a, b, c)?;
-            let settled = (point.isub - isub).abs() * rd <= 1e-15 * vds.abs().max(1e-3);
-            isub = point.isub;
-            if settled {
+            let residual = point.isub - isub;
+            Ok((point, residual))
+        };
+        // The drop per unit of substrate current, and the drain bias it
+        // has to use up: the external drain behind `rd` in forward
+        // operation, the operating source at twice `rs` in reverse, where
+        // the current moves both terminals apart.
+        let (a0, b0, _) = biases(x, 0.0);
+        let forward = type_sign * (vds - x * (rd + rs)) >= 0.0;
+        let (drop, bias) = if forward {
+            (rd, type_sign * a0)
+        } else {
+            (2.0 * rs, type_sign * (vgs - b0 - a0))
+        };
+        let ceiling = if drop > 0.0 {
+            (bias / drop).max(0.0)
+        } else {
+            f64::INFINITY
+        };
+        let settled = |residual: f64| residual.abs() * drop <= tolerance;
+        // The residual is positive below the root, where the MOSFET gives
+        // more current than the drop accounts for, and negative above it.
+        // The core refuses a point at a drain bias the decks are not held
+        // at, as one whose substrate current lifts the body onto its
+        // junctions; that is the side of the root where the drain bias is
+        // high and the current low, so a refusal counts as a residual that
+        // is positive without bound, and the last one is reported when no
+        // operating point remains in the bracket.
+        let mut refusal: Option<Unsupported> = None;
+        let (mut lo, mut r_lo, mut best) = match at(0.0) {
+            Ok((point, residual)) => (0.0, residual, Some((point, residual))),
+            Err(e) => {
+                refusal = Some(e);
+                (0.0, f64::INFINITY, None)
+            }
+        };
+        if r_lo == 0.0 {
+            return Ok(best.unwrap().0);
+        }
+        // A current that moves no bias has nowhere else to go.
+        if !r_lo.is_finite() && !ceiling.is_finite() {
+            return Err(refusal.expect("a point the core refused"));
+        }
+        let mut hi = if r_lo.is_finite() {
+            r_lo.min(ceiling)
+        } else {
+            ceiling
+        };
+        let (mut r_hi, mut point_hi) = match at(hi) {
+            Ok((point, residual)) => (residual, Some(point)),
+            Err(e) => {
+                refusal = Some(e);
+                (f64::INFINITY, None)
+            }
+        };
+        while r_hi > 0.0 && hi < ceiling {
+            lo = hi;
+            r_lo = r_hi;
+            if let Some(point) = point_hi.take() {
+                best = Some((point, r_hi));
+            }
+            hi = if r_hi.is_finite() {
+                (2.0 * hi).min(ceiling)
+            } else {
+                0.5 * (hi + ceiling)
+            };
+            (r_hi, point_hi) = match at(hi) {
+                Ok((point, residual)) => (residual, Some(point)),
+                Err(e) => {
+                    refusal = Some(e);
+                    (f64::INFINITY, None)
+                }
+            };
+        }
+        if let Some(point) = point_hi {
+            if settled(r_hi) {
                 return Ok(point);
             }
+            if r_hi.abs() < best.as_ref().map_or(f64::INFINITY, |(_, r)| r.abs()) {
+                best = Some((point, r_hi));
+            }
         }
-        panic!("the substrate current behind the resistors of the wrapper did not settle");
+        if hi <= lo {
+            return match best {
+                Some((point, residual)) if settled(residual) => Ok(point),
+                _ => Err(refusal.expect("the unshifted biases gave an operating point")),
+            };
+        }
+        let mut side = 0;
+        for _ in 0..200 {
+            let mid = if r_lo.is_finite() {
+                (lo * r_hi - hi * r_lo) / (r_hi - r_lo)
+            } else {
+                0.5 * (lo + hi)
+            };
+            if !(lo..hi).contains(&mid) {
+                break;
+            }
+            let (point, r_mid) = match at(mid) {
+                Ok(probe) => probe,
+                Err(e) => {
+                    refusal = Some(e);
+                    lo = mid;
+                    r_lo = f64::INFINITY;
+                    continue;
+                }
+            };
+            if settled(r_mid) {
+                return Ok(point);
+            }
+            if r_mid.abs() < best.as_ref().map_or(f64::INFINITY, |(_, r)| r.abs()) {
+                best = Some((point, r_mid));
+            }
+            if r_mid < 0.0 {
+                hi = mid;
+                r_hi = r_mid;
+                if side > 0 && r_lo.is_finite() {
+                    r_lo *= 0.5;
+                }
+                side = 1;
+            } else {
+                lo = mid;
+                r_lo = r_mid;
+                if side < 0 {
+                    r_hi *= 0.5;
+                }
+                side = -1;
+            }
+        }
+        match best {
+            Some((point, residual)) if settled(residual) => Ok(point),
+            _ => Err(refusal.unwrap_or_else(|| {
+                panic!("the substrate current behind the resistors of the wrapper did not settle")
+            })),
+        }
     };
     let at =
         |x: f64| evaluate(x).unwrap_or_else(|e| panic!("behind the resistors of the wrapper: {e}"));
@@ -1028,8 +1195,8 @@ fn behind(
         Err(_) => end.unwrap_or(0.5 * limit),
     };
     let mut residual = f64::INFINITY;
+    let mut point = at(x);
     for _ in 0..200 {
-        let point = at(x);
         residual = point.id - x;
         // The residual falls as the current rises, whichever way the
         // device conducts: it is positive where the MOSFET conducts more
@@ -1042,16 +1209,36 @@ fn behind(
         }
         let slope = 1.0 + point.gds * (rd + rs) + (point.gm + point.gmb) * rs;
         let step = x + residual / slope;
-        let next = if low < step && step < high {
+        let mut next = if low < step && step < high {
             step
         } else {
             0.5 * (low + high)
+        };
+        // A current the core refuses lies at biases the decks are not held
+        // at, beyond the root on the side of the current that had an
+        // operating point: halve the way back to it until the core gives
+        // one. The resistors of a wrapper whose value depends on the drain
+        // it reads are first taken at the port biases, which leaves the
+        // MOSFET a drain bias its substrate current lifts the body onto its
+        // junctions at, on the way to a loaded point that is held.
+        let next_point = loop {
+            match evaluate(next) {
+                Ok(point) => break point,
+                Err(e) => {
+                    let back = 0.5 * (x + next);
+                    if back == next || back == x {
+                        panic!("behind the resistors of the wrapper: {e}");
+                    }
+                    next = back;
+                }
+            }
         };
         let done = next == x || (next - x).abs() <= 1e-13 * x.abs().max(1e-12);
         x = next;
         if done {
             break;
         }
+        point = next_point;
     }
     let point = at(x);
     assert!(
@@ -2618,6 +2805,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "resistance_prt.sp",
         "resistance_prt_temperature.sp",
         "resistance_prt_cold.sp",
+        "resistance_prt_clamp.sp",
+        "resistance_prt_clamp_temperature.sp",
+        "resistance_prt_clamp_cold.sp",
         "external_resistance.sp",
         "external_resistance_cold.sp",
         "external_resistance_limits.sp",
@@ -2641,6 +2831,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "body_resistance_junction_geometry.sp",
         "body_resistance_junction_reverse.sp",
         "body_resistance_junction_zero_bias.sp",
+        "body_resistance_peak.sp",
+        "body_resistance_peak_temperature.sp",
+        "body_resistance_peak_cold.sp",
         "pinned_sky130_nfet_20v0.sp",
         "pinned_sky130_nfet_20v0_fs.sp",
         "pinned_sky130_nfet_20v0_sf.sp",
@@ -2672,6 +2865,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_nfet_20v0_iso_wafer.sp",
         "pinned_sky130_nfet_20v0_iso_tt_cold.sp",
         "pinned_sky130_nfet_20v0_iso_tt_hot.sp",
+        "pinned_sky130_nfet_20v0_reverse_iso.sp",
+        "pinned_sky130_nfet_20v0_reverse_iso_fs.sp",
+        "pinned_sky130_nfet_20v0_reverse_iso_sf.sp",
+        "pinned_sky130_nfet_20v0_reverse_iso_leak.sp",
+        "pinned_sky130_nfet_20v0_reverse_iso_wafer.sp",
+        "pinned_sky130_nfet_20v0_reverse_iso_tt_cold.sp",
+        "pinned_sky130_nfet_20v0_reverse_iso_tt_hot.sp",
         "pinned_sky130_nfet_20v0_nvt_iso.sp",
         "pinned_sky130_nfet_20v0_nvt_iso_fs.sp",
         "pinned_sky130_nfet_20v0_nvt_iso_sf.sp",
@@ -2802,6 +3002,7 @@ fn operating_point_parameters_match_the_oracle() {
                     .map(move |fet| (device, fet))
             })
             .collect();
+        let expanded: Vec<_> = devices.iter().map(|(_, fet)| fet).collect();
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         // The observables of one instance, in the order of the expected file.
         let mut rows: Vec<(String, Vec<(String, f64)>)> = Vec::new();
@@ -2816,7 +3017,7 @@ fn operating_point_parameters_match_the_oracle() {
         for (instance, observables) in rows {
             // ngspice prints element names in lower case; the RF cores
             // spell their MOSFET with upper-case letters.
-            let (device, found) = devices
+            let (_, found) = devices
                 .iter()
                 .find(|(_, fet)| fet.oracle.eq_ignore_ascii_case(&instance))
                 .unwrap_or_else(|| panic!("{deck_name}: no instance {instance}"));
@@ -2829,7 +3030,7 @@ fn operating_point_parameters_match_the_oracle() {
                 rest,
                 ..
             } = found;
-            let dc = dc_for_device(&circuit, device, found);
+            let dc = dc_for_device(&circuit, found, &expanded);
             let type_sign = match polarity {
                 Polarity::Nmos => 1.0,
                 Polarity::Pmos => -1.0,
@@ -2985,18 +3186,26 @@ fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
     let [(_, _, control_id), (_, _, control_vdsat)] = observations[4];
     let reason =
         Unsupported("negative scaled prwg without a confirmed parameter check at this geometry");
-    for (device, [(name, id, want_id), (owner, vdsat, want_vdsat)]) in
-        circuit.devices.iter().zip(observations)
+    let resolved: Vec<_> = circuit
+        .devices
+        .iter()
+        .map(|device| {
+            let fets = resolve(&circuit, None, deck, device);
+            let [fet] = fets.as_slice() else {
+                panic!("{}: expected one MOSFET", device.name)
+            };
+            fet.clone()
+        })
+        .collect();
+    for (fet, [(name, id, want_id), (owner, vdsat, want_vdsat)]) in
+        resolved.iter().zip(observations)
     {
-        assert_eq!((name, owner), (&device.name, &device.name));
+        assert_eq!((name, owner), (&fet.oracle, &fet.oracle));
         assert_eq!((id.as_str(), vdsat.as_str()), ("id", "vdsat"));
-        let fets = resolve(&circuit, None, deck, device);
-        let [fet] = fets.as_slice() else {
-            panic!("{name}: expected one MOSFET")
-        };
-        let mut dc = dc_for_device(&circuit, device, fet);
+        let fets: Vec<_> = resolved.iter().collect();
+        let mut dc = dc_for_device(&circuit, fet, &fets);
         let inst = &fet.instance;
-        let [d, g, s, b] = &device.nodes;
+        let [d, g, s, b] = &fet.nodes;
         assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
         let (vd, vg) = (circuit.nodes[d], circuit.nodes[g]);
         if matches!(name.as_str(), "m1" | "m2" | "m3") {
@@ -3023,6 +3232,76 @@ fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
         check(deck, name, id, point.id, *want_id, 1e-12, rtol);
         check(deck, name, vdsat, point.vdsat, *want_vdsat, 0.0, rtol);
     }
+}
+
+/// A library deck confirms the oracle's parameter check for a model the
+/// expanded circuit sets up at one geometry, as sky130's wrappers do when
+/// they fix the size of their MOSFET: there the negative `prwg` of
+/// `nfet_20v0_reverse_iso` is set to zero (`pinned_sky130_nfet_20v0_reverse_iso.sp`).
+/// A model the deck calls at two sizes has no one geometry the check covers,
+/// and a model whose name another model of the circuit extends can be
+/// skipped by the check; neither is confirmed.
+#[test]
+fn a_library_deck_confirms_the_check_at_the_one_geometry_of_its_model() {
+    let library = Deck {
+        models: HashMap::new(),
+        open_diodes: Vec::new(),
+        devices: Vec::new(),
+        nodes: HashMap::new(),
+        temp: 27.0,
+        library: Some(PdkLibrary {
+            variable: "CAPSAICIN_PDK_TEST".to_string(),
+            includes: Vec::new(),
+            lib: ("library.lib".to_string(), "tt".to_string()),
+        }),
+        hsa: false,
+    };
+    let resolved = |model: &str, w: f64| Resolved {
+        params: Params::with_polarity(Polarity::Nmos),
+        polarity: Polarity::Nmos,
+        instance: Instance {
+            w,
+            l: 1.5e-6,
+            ..Instance::default()
+        },
+        oracle: String::new(),
+        series: [None, None, None, None],
+        model: model.to_string(),
+        ports: Vec::new(),
+        nodes: std::array::from_fn(|_| String::new()),
+        rest: Vec::new(),
+    };
+    let fixed = [
+        resolved("card.base", 30e-6),
+        resolved("card.base", 30e-6),
+        resolved("card.other", 10e-6),
+    ];
+    let checked = checked_geometries(&library, &fixed.iter().collect::<Vec<_>>());
+    assert_eq!(
+        checked,
+        HashMap::from([
+            ("card.base".to_string(), [30e-6, 1.5e-6, 1.0]),
+            ("card.other".to_string(), [10e-6, 1.5e-6, 1.0]),
+        ])
+    );
+    let shared = [resolved("card.base", 30e-6), resolved("card.base", 10e-6)];
+    assert!(checked_geometries(&library, &shared.iter().collect::<Vec<_>>()).is_empty());
+    let extended = [resolved("card.base", 30e-6), resolved("card.base.0", 10e-6)];
+    assert_eq!(
+        checked_geometries(&library, &extended.iter().collect::<Vec<_>>()),
+        HashMap::from([("card.base.0".to_string(), [10e-6, 1.5e-6, 1.0])])
+    );
+    // A flat deck is read through the models it declares.
+    let flat = Deck {
+        library: None,
+        models: HashMap::from([(
+            "card.base_d".to_string(),
+            (Params::with_polarity(Polarity::Nmos), Polarity::Nmos),
+        )]),
+        ..library
+    };
+    let single = [resolved("card.base", 30e-6)];
+    assert!(checked_geometries(&flat, &single.iter().collect::<Vec<_>>()).is_empty());
 }
 
 /// Omitting the body-junction current on these ngspice-47 probes moves a
