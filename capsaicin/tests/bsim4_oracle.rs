@@ -192,6 +192,18 @@
 //! pair is held through its wrapper, behind the drift resistor of the
 //! wrapper, for the first time. `docs/bsim4.md` has the measurements.
 //!
+//! Each `_grid` deck is repeated at the other corners its library gives the
+//! device and at −40 °C and 125 °C: `_ss`, `_ff`, `_sf` and `_fs`, with
+//! `_tt_cold` and `_tt_hot` on sky130 and `_cold` and `_hot` on gf180mcu;
+//! the 20 V devices take the corners of their discrete corner files, `_fs`
+//! and `_sf`, with `_leak` and `_wafer` on `nfet_20v0` and `_leak` on
+//! `pfet_20v0`. A copy changes the corner or the temperature and nothing
+//! else (`the_default_grid_is_held_at_every_corner_and_temperature`). On
+//! `nfet_20v0` at `leak` and `wafer` the internal drain diode of the wrapper
+//! conducts at its breakdown where the drain and the body are at the supply
+//! and the device is off; there the copy names the drain the oracle solved
+//! in a `* drain node:` line, as the deck of the next paragraph does.
+//!
 //! `pinned_sky130_pfet_20v0_grid_body.sp` holds the third step of the body
 //! of the p-channel 20 V device, which the grid deck leaves out. A
 //! `* drain node:` comment names a MOSFET and the drain voltage the
@@ -201,7 +213,10 @@
 //! the biases behind the resistors. The deck names the eighteen instances
 //! at which the wrapper's internal drain diode conducts past its
 //! breakdown; at the other 34 the biases are solved behind the drift
-//! resistor as on the grid deck.
+//! resistor as on the grid deck. Its copies at `_fs`, `_sf`, `_leak`,
+//! `_tt_cold` and `_tt_hot` each name the instances at which the diode
+//! conducts at that corner or temperature, from 11 at 125 °C to 19 at `sf`
+//! and at −40 °C.
 //!
 //! The `pinned_sky130_nfet_20v0`, `pinned_sky130_nfet_20v0_nvt` and
 //! `pinned_sky130_nfet_20v0_zvt` decks hold the 20 V n-channel devices of
@@ -1661,6 +1676,211 @@ fn pinned_bins_cover_the_required_bias_and_finger_decks() {
             }
         }
     }
+}
+
+/// The corners the libraries give a device beside the default one, `tt` in
+/// sky130 and `typical` in gf180mcu.
+const PROCESS_CORNERS: [&str; 4] = ["ss", "ff", "sf", "fs"];
+
+/// The 28 devices of the `device-oracle` catalogue, each with the corners its
+/// `pinned_<pdk>_<device>_grid` deck is repeated at. The sky130 20 V devices
+/// come in discrete corner files: `nfet_20v0` has `leak` and `wafer` beside
+/// the two process corners, `pfet_20v0` has `leak`, and the native device has
+/// the two process corners alone.
+const GRID_DEVICES: [(&str, &[&str]); 28] = [
+    ("gf180mcu_nfet_03v3", &PROCESS_CORNERS),
+    ("gf180mcu_nfet_03v3_dss", &PROCESS_CORNERS),
+    ("gf180mcu_nfet_05v0", &PROCESS_CORNERS),
+    ("gf180mcu_nfet_06v0", &PROCESS_CORNERS),
+    ("gf180mcu_nfet_06v0_dss", &PROCESS_CORNERS),
+    ("gf180mcu_nfet_06v0_nvt", &PROCESS_CORNERS),
+    ("gf180mcu_pfet_03v3", &PROCESS_CORNERS),
+    ("gf180mcu_pfet_03v3_dss", &PROCESS_CORNERS),
+    ("gf180mcu_pfet_05v0", &PROCESS_CORNERS),
+    ("gf180mcu_pfet_06v0", &PROCESS_CORNERS),
+    ("gf180mcu_pfet_06v0_dss", &PROCESS_CORNERS),
+    ("sky130_esd_nfet_01v8", &PROCESS_CORNERS),
+    ("sky130_esd_nfet_g5v0d10v5", &PROCESS_CORNERS),
+    ("sky130_esd_pfet_g5v0d10v5", &PROCESS_CORNERS),
+    ("sky130_nfet_01v8", &PROCESS_CORNERS),
+    ("sky130_nfet_01v8_lvt", &PROCESS_CORNERS),
+    ("sky130_nfet_03v3_nvt", &PROCESS_CORNERS),
+    ("sky130_nfet_05v0_nvt", &PROCESS_CORNERS),
+    ("sky130_nfet_20v0", &["fs", "sf", "leak", "wafer"]),
+    ("sky130_nfet_20v0_nvt", &["fs", "sf"]),
+    ("sky130_nfet_g5v0d10v5", &PROCESS_CORNERS),
+    ("sky130_nfet_g5v0d16v0", &PROCESS_CORNERS),
+    ("sky130_pfet_01v8", &PROCESS_CORNERS),
+    ("sky130_pfet_01v8_hvt", &PROCESS_CORNERS),
+    ("sky130_pfet_01v8_lvt", &PROCESS_CORNERS),
+    ("sky130_pfet_20v0", &["fs", "sf", "leak"]),
+    ("sky130_pfet_g5v0d10v5", &PROCESS_CORNERS),
+    ("sky130_pfet_g5v0d16v0", &PROCESS_CORNERS),
+];
+
+/// The decks that hold the default grid of a device: its `_grid` deck and,
+/// for the p-channel 20 V device, the third step of its body in
+/// `_grid_body`, which its grid deck leaves out.
+fn grid_families(device: &str) -> &'static [&'static str] {
+    if device == "sky130_pfet_20v0" {
+        &["grid", "grid_body"]
+    } else {
+        &["grid"]
+    }
+}
+
+/// The instances `x<N>` whose MOSFET a deck of the default grid names the
+/// drain of, by the device, the family and the suffix of the deck: those at
+/// which the oracle's solution has the wrapper's internal drain diode
+/// conducting, `5e-5 A` and more. At every other instance of the
+/// `_grid_body` decks the diode carries at most `3.1e-10 A`.
+fn grid_drain_nodes(device: &str, family: &str, suffix: &str) -> Vec<String> {
+    let instances: Vec<u32> = match (device, family, suffix) {
+        ("sky130_nfet_20v0", "grid", "_leak") => vec![144, 145],
+        ("sky130_nfet_20v0", "grid", "_wafer") => vec![144, 145, 146],
+        ("sky130_pfet_20v0", "grid_body", "") => (27..=31).chain(40..=52).collect(),
+        ("sky130_pfet_20v0", "grid_body", "_fs" | "_leak") => (27..=31).chain(40..=48).collect(),
+        ("sky130_pfet_20v0", "grid_body", "_sf" | "_tt_cold") => (27..=32).chain(40..=52).collect(),
+        ("sky130_pfet_20v0", "grid_body", "_tt_hot") => (27..=30).chain(40..=46).collect(),
+        _ => Vec::new(),
+    };
+    let mut named: Vec<String> = instances.iter().map(|n| format!("m.x{n}.m1")).collect();
+    named.sort_unstable();
+    named
+}
+
+/// `docs/models.md` asks a model to pass over the default grid for every
+/// catalogued device, corner and temperature. Each `_grid` deck has a copy
+/// at every other corner of its device and at −40 °C and 125 °C, and a copy
+/// is its deck with the corner or the temperature changed and nothing else:
+/// the same instances at the same biases, observed alike. The `_grid_body`
+/// deck of `pfet_20v0`, the third step of its body, has the same copies.
+///
+/// Some decks also name drain nodes. On `nfet_20v0` at the `leak` and the
+/// `wafer` corner the wrapper's internal drain diode, which every deck of
+/// the device leaves out, conducts at its breakdown of 40 V at the
+/// instances with the drain and the body at the supply and the device off,
+/// and its current through the drift resistor lowers the drain of the
+/// MOSFET by 0.12 V to 0.15 V. At those instances the copy gives the drain
+/// the oracle solved, `v(x<N>.d1)`, as
+/// `pinned_sky130_pfet_20v0_grid_body.sp` does. On that deck the diode
+/// conducts at 18 of the 52 instances, and at 11 to 19 of them on its
+/// copies: where it conducts moves with the corner and the temperature, so
+/// each copy names its own instances at the drains the oracle solved there
+/// (`grid_drain_nodes`).
+#[test]
+fn the_default_grid_is_held_at_every_corner_and_temperature() {
+    let dir = decks_dir();
+    let read =
+        |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    // A deck without the first line of its description, which states the
+    // corner and the temperature, without the lines that select them and
+    // without the drain nodes the oracle solved.
+    let rest = |text: &str| -> Vec<String> {
+        text.lines()
+            .skip(1)
+            .filter(|line| {
+                ![".lib ", ".include ", ".temp ", "* drain node: "]
+                    .iter()
+                    .any(|card| line.starts_with(card))
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    // The MOSFETs a deck names the drain of, in the order of their names.
+    let named = |deck: &Deck| -> Vec<String> {
+        let mut named: Vec<String> = deck.drain_nodes.keys().cloned().collect();
+        named.sort_unstable();
+        named
+    };
+    let mut copies = 0;
+    let decks = GRID_DEVICES.iter().flat_map(|(device, corners)| {
+        grid_families(device)
+            .iter()
+            .map(move |family| (*device, *corners, *family))
+    });
+    for (device, corners, family) in decks {
+        let sky130 = device.starts_with("sky130_");
+        let default = if sky130 { "tt" } else { "typical" };
+        let (cold, hot) = if sky130 {
+            ("_tt_cold", "_tt_hot")
+        } else {
+            ("_cold", "_hot")
+        };
+        let base_name = pinned_deck(device, family, "");
+        let base = parse(&dir.join(&base_name));
+        let base_text = read(&base_name);
+        let base_library = base
+            .library
+            .as_ref()
+            .unwrap_or_else(|| panic!("{base_name}: a pinned deck reads a library"));
+        assert_eq!(base.temp, 27.0, "{base_name}: the temperature of the deck");
+        assert_eq!(base_library.lib.1, default, "{base_name}: the corner");
+        assert_eq!(
+            named(&base),
+            grid_drain_nodes(device, family, ""),
+            "{base_name}: the MOSFETs whose drain the deck takes from the oracle"
+        );
+        let at_corners = corners
+            .iter()
+            .map(|corner| (format!("_{corner}"), *corner, 27.0));
+        let at_temperatures = [
+            (cold.to_owned(), default, -40.0),
+            (hot.to_owned(), default, 125.0),
+        ];
+        for (suffix, corner, celsius) in at_corners.chain(at_temperatures) {
+            let name = pinned_deck(device, family, &suffix);
+            assert!(dir.join(&name).is_file(), "missing required deck {name}");
+            let copy = parse(&dir.join(&name));
+            let text = read(&name);
+            assert_eq!(copy.temp, celsius, "{name}: the temperature of the deck");
+            // A process corner is a section of the library. A discrete
+            // corner file names its corner, and `leak` and `wafer` are such
+            // files beside the default section.
+            let section = if corner == default || PROCESS_CORNERS.contains(&corner) {
+                corner
+            } else {
+                default
+            };
+            let includes: Vec<String> = base_library
+                .includes
+                .iter()
+                .map(|file| {
+                    file.replace(
+                        &format!("__{default}_discrete."),
+                        &format!("__{corner}_discrete."),
+                    )
+                })
+                .collect();
+            let library = copy
+                .library
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: a pinned deck reads a library"));
+            assert_eq!(library.lib.0, base_library.lib.0, "{name}: the library");
+            assert_eq!(library.lib.1, section, "{name}: the section of the library");
+            assert_eq!(library.includes, includes, "{name}: the included files");
+            assert!(
+                text.lines()
+                    .next()
+                    .is_some_and(|first| first
+                        .contains(&format!("at the `{corner}` corner and {celsius} C"))),
+                "{name}: the first line states the corner and the temperature"
+            );
+            assert_eq!(
+                rest(&text),
+                rest(&base_text),
+                "{name}: a copy of {base_name} changes the corner or the temperature alone"
+            );
+            assert_eq!(
+                named(&copy),
+                grid_drain_nodes(device, family, &suffix),
+                "{name}: the MOSFETs whose drain the copy takes from the oracle"
+            );
+            copies += 1;
+        }
+    }
+    // 165 copies of the 28 grid decks and 5 of the body step of `pfet_20v0`.
+    assert_eq!(copies, 170);
 }
 
 /// The `_bins` deck of one binned device at one of its seven corners and

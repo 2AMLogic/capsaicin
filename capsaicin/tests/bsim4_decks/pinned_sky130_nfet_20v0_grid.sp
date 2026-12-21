@@ -12,6 +12,11 @@
 * own node next to the MOSFET `m1`; the model-card reader follows it and the comparison
 * finds the drain it reads by the secant method. The diode `dndrain2` at the
 * internal drain node is left out, as on the other decks of the device.
+* With the drain and the body at the supply and the device off, that diode sees its
+* breakdown of 40 V, and its current through the drift resistor lowers the drain of the
+* MOSFET. Where that moves a judged value, at the `leak` and the `wafer` corner, a
+* `* drain node:` line of the copy gives the drain of the MOSFET as the oracle solved
+* it, and the comparison evaluates the MOSFET there.
 * The model-card reader (`capsaicin-modelcard`) selects the corner section and the bin
 * and evaluates the bin's expressions and geometry terms.
 * The nine quantities use the docs/models.md tolerance and floors. The deck needs
