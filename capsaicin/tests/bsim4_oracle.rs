@@ -1038,13 +1038,17 @@ fn substrate_point(
     // Regula falsi, bisecting from a refused lower endpoint.
     let mut side = 0;
     for _ in 0..200 {
-        let mid = if r_lo.is_finite() {
+        let mut mid = if r_lo.is_finite() {
             (lo * r_hi - hi * r_lo) / (r_hi - r_lo)
         } else {
             lo + 0.5 * (hi - lo)
         };
+        // Bisect where interpolation gives no interior point.
         if !(lo < mid && mid < hi) {
-            break;
+            mid = lo + 0.5 * (hi - lo);
+            if !(lo < mid && mid < hi) {
+                break;
+            }
         }
         let point = match at(mid) {
             Ok(point) => point,
@@ -1109,6 +1113,32 @@ fn the_substrate_current_search_refuses_missing_brackets() {
     }
 }
 
+/// In reverse operation the substrate current crosses the resistor on the
+/// operating drain, the external source, and the bias reaches zero at
+/// `-type_sign * a0 / rs`. With `m2` of `impact_ionisation.sp` at
+/// `alpha0 = 1e-4`, `beta0 = 1`, `Rd = 1 ohm`, `Rs = 500 ohm` and the port
+/// biases `(-2, -1, -2)` V at 27 C, the oracle's substrate current is
+/// `1.27437 mA`, above the ceiling a doubled resistance gave.
+#[test]
+fn the_reverse_bracket_holds_a_large_source_resistance() {
+    let deck = "impact_ionisation.sp";
+    let circuit = parse(&decks_dir().join(deck));
+    let device = circuit
+        .devices
+        .iter()
+        .find(|d| d.name.eq_ignore_ascii_case("m2"))
+        .expect("m2");
+    let (mut params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+    assert!(params.set("alpha0", 1e-4) && params.set("beta0", 1.0));
+    let dc = Dc::new(params, polarity, 27.0);
+    let (a, b, c) = behind(&dc, &inst, 1.0, (1.0, 500.0), (-2.0, -1.0, -2.0));
+    let isub = dc.evaluate(&inst, a, b, c).unwrap().isub;
+    assert!(
+        ((isub - 1.27437e-3) / 1.27437e-3).abs() <= 1e-4,
+        "isub = {isub:.6e}"
+    );
+}
+
 /// The biases of the MOSFET's terminals behind the resistors its wrapper
 /// puts between them and the cell's ports: `rd` and `rs` are the
 /// resistances on the drain and the source at the port biases, and `ports`
@@ -1164,14 +1194,15 @@ fn behind(
     let evaluate = |x: f64| -> Result<OperatingPoint, Unsupported> {
         // The drop per unit of substrate current, and the drain bias it
         // has to use up: the external drain behind `rd` in forward
-        // operation, the operating source at twice `rs` in reverse, where
-        // the current moves both terminals apart.
-        let (a0, b0, _) = biases(x, 0.0);
+        // operation, the resistor `rs` on the operating drain in reverse.
+        let (a0, _, _) = biases(x, 0.0);
         let forward = type_sign * (vds - x * (rd + rs)) >= 0.0;
+        // In reverse the bias is `a0 + type_sign * rs * isub`, which
+        // reaches zero at `-type_sign * a0 / rs`.
         let (drop, bias) = if forward {
             (rd, type_sign * a0)
         } else {
-            (2.0 * rs, type_sign * (vgs - b0 - a0))
+            (rs, -type_sign * a0)
         };
         let ceiling = if drop > 0.0 {
             (bias / drop).max(0.0)

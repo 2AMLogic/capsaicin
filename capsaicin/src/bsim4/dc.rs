@@ -1214,10 +1214,16 @@ impl Dc {
         // to meet the tolerance between two adjacent floating-point biases.
         let (mut at_low, mut at_high) = (r_low.abs(), r_high.abs());
         let mut side = 0;
-        for _ in 0..100 {
-            let mid = (lo * r_hi - hi * r_lo) / (r_hi - r_lo);
-            if !(lo..hi).contains(&mid) {
-                break;
+        for _ in 0..200 {
+            // Interpolate; where that gives no point strictly inside the
+            // bracket, bisect, so the search stops only once the ends are
+            // adjacent floating-point biases.
+            let mut mid = (lo * r_hi - hi * r_lo) / (r_hi - r_lo);
+            if !(lo < mid && mid < hi) {
+                mid = lo + 0.5 * (hi - lo);
+                if !(lo < mid && mid < hi) {
+                    break;
+                }
             }
             let r_mid = residual(mid)?;
             if settled(mid, r_mid) {
@@ -2044,6 +2050,23 @@ impl Dc {
                     vbs - source,
                     body_shift,
                 )?;
+                // A body-dependent contact at a body lifted forward of the
+                // source by more than a volt (the held decks lift it by at
+                // most a tenth of a volt, the unheld case by volts) has a
+                // second, collapsed root that the coupled Newton can reach
+                // instead of the oracle's (`docs/bsim4.md`, the
+                // substrate-resistance network): the point is not held, so
+                // refuse it.
+                if external
+                    && p.prwb != 0.0
+                    && (p.rsw != 0.0 || p.rdw != 0.0)
+                    && self.has_body_network()
+                    && intrinsic_vbs > 1.0
+                {
+                    return Err(Unsupported(
+                        "a body-dependent external contact at a body lifted forward of the source",
+                    ));
+                }
                 let body = source + intrinsic_vbs;
                 let source_ohms = resistance(source, body, p.rsw, p.rswmin, source_diffusion);
                 let drain_ohms = resistance(drain, body, p.rdw, p.rdwmin, drain_diffusion);
@@ -7392,6 +7415,53 @@ mod tests {
         );
         let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
         assert!(((point.isub - 1.0168344409545e-1) / 1.0168344409545e-1).abs() <= 1e-8);
+    }
+
+    /// The bracket of the body solve ends only on adjacent floating-point
+    /// biases: `m5` of `body_resistance_peak_cold.sp` at `Vbs = -0.57 V`
+    /// leaves a bracket three steps wide where interpolation makes no
+    /// progress, and the oracle's values are `isub = 0.04510649270 A`
+    /// and `id = 0.03611682772 A`.
+    #[test]
+    fn the_body_solve_bisects_where_interpolation_stalls() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        let point = peak_card(-40.0)
+            .evaluate(&inst, 20.0, 5.0, -0.57)
+            .expect("a root the oracle solves");
+        assert!(((point.isub - 0.04510649270) / 0.04510649270).abs() <= 1e-8);
+        assert!(((point.id - 0.03611682772) / 0.03611682772).abs() <= 1e-8);
+    }
+
+    /// `m15` of `body_resistance_peak_cold.sp` with a body term on the
+    /// contacts (`prwb = 0.6`): the oracle's `isub` is `0.1491005680880785 A`,
+    /// and the core's coupled Newton reaches a second root of its own
+    /// equations at `1.38 A`. The point is refused, never returned wrong.
+    #[test]
+    fn a_body_dependent_contact_at_a_lifted_body_is_not_answered_wrongly() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        let mut p = peak_card(-40.0).params;
+        for (name, value) in [
+            ("rdsmod", 1.0),
+            ("rsw", 100.0),
+            ("rdw", 100.0),
+            ("rswmin", 0.0),
+            ("rdwmin", 0.0),
+            ("prwb", 0.6),
+        ] {
+            assert!(p.set(name, value), "{name}");
+        }
+        let dc = Dc::new(p, Polarity::Nmos, -40.0);
+        if let Ok(point) = dc.evaluate(&inst, 20.0, 5.0, -2.0) {
+            assert!(((point.isub - 0.1491005680880785) / 0.1491005680880785).abs() <= 1e-6);
+        }
     }
 
     /// Where the deck confirms that the oracle checked the one geometry it

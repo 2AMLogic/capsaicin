@@ -3978,7 +3978,9 @@ milliohms, the drain at its port bias, `isub = 1.38 A` and the body
 from the unloaded biases; the oracle's solution has a lift of 3.7 V and
 lies near another root of the core's equations without lying on it, so
 the body term of a contact at so forward a body is not held either. The
-deck takes the contact without a body term.
+deck takes the contact without a body term, and the core refuses a body-dependent
+contact whose body is lifted more than a volt forward of the source
+(`a_body_dependent_contact_at_a_lifted_body_is_not_answered_wrongly`).
 
 **The junction current, which the core does not model.** The junction
 current of a forward-biased body junction crosses the network as well. The
