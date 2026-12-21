@@ -156,6 +156,24 @@
 //! behind the two resistors, carries a current the comparison does not
 //! model.
 //!
+//! The `pinned_gf180mcu_nfet_05v0` and `pinned_gf180mcu_pfet_05v0` decks
+//! hold the 5 V wrappers of gf180mcu, the 6 V cards behind the library's
+//! mismatch wrapper with its draws switched off. The
+//! `pinned_gf180mcu_<device>_dss` decks hold the four `_dss` FETs, the 3.3 V
+//! and the 6 V cards behind a salicide-blocked diffusion on the drain and
+//! on the source: each is a call to a subcircuit of the library that holds
+//! one resistor, whose expression reads the circuit temperature, the width
+//! and the block length the call passes and the corner's sheet resistance,
+//! with the voltage across itself at zero coefficients, and a junction
+//! diode on the port side, whose current never reaches the MOSFET. The
+//! reader follows each call as one resistor on the way
+//! (`Walk::through_link`), and the comparison takes the self-reading path
+//! (`behind_a_self_reading_resistor`) since the expression reads the
+//! voltage at the MOSFET's terminal. The body junction's own current
+//! crosses the source block, so the decks keep their forward body bias at
+//! 0.3 V: at 0.5 V and −40 °C it moves `vth` by `1.26e-3`. Each device is
+//! held at the five corners and at −40 °C, 27 °C and 125 °C.
+//!
 //! The `pinned_sky130_nfet_20v0`, `pinned_sky130_nfet_20v0_nvt` and
 //! `pinned_sky130_nfet_20v0_zvt` decks hold the 20 V n-channel devices of
 //! sky130, each behind the drift resistor of its wrapper, whose
@@ -2305,6 +2323,48 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_pfet_10v0_asym_bias_fs.sp",
         "pinned_gf180mcu_pfet_10v0_asym_bias_cold.sp",
         "pinned_gf180mcu_pfet_10v0_asym_bias_hot.sp",
+        "pinned_gf180mcu_nfet_05v0.sp",
+        "pinned_gf180mcu_nfet_05v0_ss.sp",
+        "pinned_gf180mcu_nfet_05v0_ff.sp",
+        "pinned_gf180mcu_nfet_05v0_sf.sp",
+        "pinned_gf180mcu_nfet_05v0_fs.sp",
+        "pinned_gf180mcu_nfet_05v0_cold.sp",
+        "pinned_gf180mcu_nfet_05v0_hot.sp",
+        "pinned_gf180mcu_pfet_05v0.sp",
+        "pinned_gf180mcu_pfet_05v0_ss.sp",
+        "pinned_gf180mcu_pfet_05v0_ff.sp",
+        "pinned_gf180mcu_pfet_05v0_sf.sp",
+        "pinned_gf180mcu_pfet_05v0_fs.sp",
+        "pinned_gf180mcu_pfet_05v0_cold.sp",
+        "pinned_gf180mcu_pfet_05v0_hot.sp",
+        "pinned_gf180mcu_nfet_03v3_dss.sp",
+        "pinned_gf180mcu_nfet_03v3_dss_ss.sp",
+        "pinned_gf180mcu_nfet_03v3_dss_ff.sp",
+        "pinned_gf180mcu_nfet_03v3_dss_sf.sp",
+        "pinned_gf180mcu_nfet_03v3_dss_fs.sp",
+        "pinned_gf180mcu_nfet_03v3_dss_cold.sp",
+        "pinned_gf180mcu_nfet_03v3_dss_hot.sp",
+        "pinned_gf180mcu_pfet_03v3_dss.sp",
+        "pinned_gf180mcu_pfet_03v3_dss_ss.sp",
+        "pinned_gf180mcu_pfet_03v3_dss_ff.sp",
+        "pinned_gf180mcu_pfet_03v3_dss_sf.sp",
+        "pinned_gf180mcu_pfet_03v3_dss_fs.sp",
+        "pinned_gf180mcu_pfet_03v3_dss_cold.sp",
+        "pinned_gf180mcu_pfet_03v3_dss_hot.sp",
+        "pinned_gf180mcu_nfet_06v0_dss.sp",
+        "pinned_gf180mcu_nfet_06v0_dss_ss.sp",
+        "pinned_gf180mcu_nfet_06v0_dss_ff.sp",
+        "pinned_gf180mcu_nfet_06v0_dss_sf.sp",
+        "pinned_gf180mcu_nfet_06v0_dss_fs.sp",
+        "pinned_gf180mcu_nfet_06v0_dss_cold.sp",
+        "pinned_gf180mcu_nfet_06v0_dss_hot.sp",
+        "pinned_gf180mcu_pfet_06v0_dss.sp",
+        "pinned_gf180mcu_pfet_06v0_dss_ss.sp",
+        "pinned_gf180mcu_pfet_06v0_dss_ff.sp",
+        "pinned_gf180mcu_pfet_06v0_dss_sf.sp",
+        "pinned_gf180mcu_pfet_06v0_dss_fs.sp",
+        "pinned_gf180mcu_pfet_06v0_dss_cold.sp",
+        "pinned_gf180mcu_pfet_06v0_dss_hot.sp",
         "version_defaults.sp",
         "stress_effect.sp",
         "stress_effect_temperature.sp",

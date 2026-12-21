@@ -248,3 +248,52 @@ xsecond d g s b missing_subckt_child
 .subckt missing_subckt_child d g s b
 xinner d g s b absent_subckt
 .ends missing_subckt_child
+
+* The shape of the gf180mcu `_dss` FETs: the MOSFET behind a call to a
+* resistor subcircuit on the drain and on the source, as `nplus_u_m1` is.
+* The callee holds one resistor between two of its ports, whose expression
+* reads the circuit temperature, the call's parameters, a global sheet
+* resistance and the voltage across itself, and a junction diode from its
+* third port to the port side. The call passes the width and the length of
+* the salicide-blocked diffusion, and the ports of the callee are named
+* by digits alone, which its `v(1,2)` reads. Sizes are in micrometres.
+.param sab_sheet = 60
+.subckt dev_n_sab_res 1 2 3 lr=lr wr=wr dtemp=0
+.param r_l='lr' r_w='wr' r_n='r_l/r_w'
+.param r_temp='1+0.001*(temper+dtemp-25)'
+.model sab_junction d
+d1 3 1 sab_junction area='r_w*r_l'
+rb 1 2 r='r_temp*r_n*(sab_sheet+0*abs(v(1,2))/r_n)'
+.ends dev_n_sab_res
+
+.subckt dev_n_sab d g s b w=10 l=1 m=1 s_sab=0.5 d_sab=2
+.param sab_l='(d_sab==0)?1e-15:d_sab'
+xr1 d d1 b dev_n_sab_res wr='w' lr='(d_sab==0)?1e-15:d_sab'
+xr2 s s1 b dev_n_sab_res wr='w' lr='s_sab'
+m0 d1 g s1 b dev_n_sab__base l = {l} w = {w} m = {m}
+.model dev_n_sab__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_sab
+
+* The same behind a cell.
+.subckt dev_n_sab_cell d g s b
+xcore d g s b dev_n_sab
+.ends dev_n_sab_cell
+
+* The junction diode on the MOSFET's side of the resistor: its current
+* would cross the resistor, and the drain has no path.
+.subckt dev_n_sab_shunt d g s b
+.param w = 10
+xr1 d d1 b dev_n_sab_shunt_res wr='w' lr='2'
+xcore d1 g s b dev_n l = 1 w = {w}
+.ends dev_n_sab_shunt
+.subckt dev_n_sab_shunt_res p_in p_out bulk wr=wr lr=lr
+rb p_in p_out r='lr/wr*sab_sheet'
+d1 bulk p_out sab_junction area='wr*lr'
+.ends dev_n_sab_shunt_res
+
+* A call that carries a multiplier of its own: the resistors are not followed.
+.subckt dev_n_sab_m d g s b
+.param w = 10
+xr1 d d1 b dev_n_sab_res wr='w' lr='2' m=2
+xcore d1 g s b dev_n l = 1 w = {w}
+.ends dev_n_sab_m

@@ -480,13 +480,110 @@ fn series_resistances_of_the_wrappers_are_resolved() {
     }
 
     // An `M` line has no wrapper, and the gf180mcu DSS shape puts its
-    // resistors in a subcircuit of their own.
+    // resistors in a subcircuit of their own, each followed as one step.
     let tm = load_m("typical");
     let line = resolve(&tm, &Instance::mos("dev_p").w(1e-6).l(5e-7));
     assert_eq!(line.series, [None, None, None, None]);
     let dss = resolve(&tm, &Instance::subckt("dev_p_dss").w(1e-6).l(5e-7));
-    assert_eq!(port(&dss.series[0]), None);
+    assert_eq!(port(&dss.series[0]), wired("d", "xr1.r1", 1000.0));
     assert_eq!(port(&dss.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&dss.series[2]), wired("s", "xr2.r1", 1000.0));
+}
+
+/// The shape of the gf180mcu `_dss` FETs: the drain and the source reach
+/// their MOSFET through a call to a resistor subcircuit, whose resistor
+/// reads the circuit temperature, the call's parameters and the voltage
+/// across itself. The reader follows the call as one resistor on the way.
+#[test]
+fn a_resistor_in_a_called_subcircuit_is_followed() {
+    let tt = load("series");
+    let close = |got: f64, expected: f64| {
+        assert!(
+            (got - expected).abs() <= 1e-12 * expected.abs(),
+            "{got:e} here, {expected:e} expected"
+        );
+    };
+    let at = |terminal: f64, port: f64| {
+        move |node: &str| {
+            if node == SeriesResistance::TERMINAL {
+                terminal
+            } else {
+                port
+            }
+        }
+    };
+    let sab = resolve(&tt, &Instance::subckt("dev_n_sab").w(10.0).l(1.0));
+    assert_eq!(sab.path, ["dev_n_sab"]);
+    assert_eq!(sab.wrapper, ["x:xr1", "x:xr2"]);
+    assert_eq!(sab.ngspice_name("x1"), "m.x1.m0");
+    let drain = sab.series[0].as_ref().unwrap();
+    assert_eq!(drain.port, "d");
+    assert_eq!(drain.names().collect::<Vec<_>>(), ["xr1.rb"]);
+    // The voltage it reads is between the port and the MOSFET's terminal.
+    assert!(drain.reads_terminal());
+    let Resistance::Expression { nodes, .. } = &drain.resistors[0].value else {
+        panic!("the resistor follows the temperature");
+    };
+    assert_eq!(
+        nodes.as_slice(),
+        [("d".to_owned(), SeriesResistance::TERMINAL.to_owned())]
+    );
+    // 60 Ω per square over two squares, `1 + 0.001 (T - 25)` on them, and
+    // the voltage across the resistor at its zero coefficient.
+    close(drain.ohms_at(27.0, &at(1.0, 0.0)).unwrap(), 12.0 * 1.002);
+    close(drain.ohms_at(27.0, &at(-7.0, 3.0)).unwrap(), 12.0 * 1.002);
+    close(drain.ohms_at(125.0, &at(0.0, 0.0)).unwrap(), 12.0 * 1.1);
+    let source = sab.series[2].as_ref().unwrap();
+    assert_eq!(source.port, "s");
+    assert_eq!(source.names().collect::<Vec<_>>(), ["xr2.rb"]);
+    close(source.ohms_at(27.0, &at(0.0, 0.0)).unwrap(), 3.0 * 1.002);
+    assert_eq!(port(&sab.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&sab.series[3]), wired("b", "", 0.0));
+
+    // The wrapper's multiplier reaches the MOSFET and not the call, whose
+    // line carries none (`tests/multiplier_oracle.rs`): the sheet
+    // resistance stays per device.
+    let doubled = resolve(&tt, &Instance::subckt("dev_n_sab").w(10.0).l(1.0).m(2.0));
+    assert_eq!(doubled.instance_param("m"), Some(2.0));
+    close(
+        doubled.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &at(0.0, 0.0))
+            .unwrap(),
+        12.0 * 1.002,
+    );
+    // A salicide block of no length: the call's expression takes 1e-15.
+    let none = resolve(
+        &tt,
+        &Instance::subckt("dev_n_sab")
+            .w(10.0)
+            .l(1.0)
+            .with("d_sab", 0.0),
+    );
+    close(
+        none.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &at(0.0, 0.0))
+            .unwrap(),
+        60.0 * 1e-15 / 10.0 * 1.002,
+    );
+    // Behind a cell: the port read is the cell's, the terminal the MOSFET's.
+    let cell = resolve(&tt, &Instance::subckt("dev_n_sab_cell"));
+    assert_eq!(cell.path, ["dev_n_sab_cell", "dev_n_sab"]);
+    assert_eq!(cell.calls, ["xcore"]);
+    assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.m0");
+    let drain = cell.series[0].as_ref().unwrap();
+    assert_eq!((drain.port.as_str(), drain.reads_terminal()), ("d", true));
+
+    // A junction on the MOSFET's side would draw its current through the
+    // resistor, and a call with a multiplier of its own is not followed.
+    let shunt = resolve(&tt, &Instance::subckt("dev_n_sab_shunt"));
+    assert_eq!(port(&shunt.series[0]), None);
+    assert_eq!(port(&shunt.series[2]), wired("s", "", 0.0));
+    let multiplied = resolve(&tt, &Instance::subckt("dev_n_sab_m"));
+    assert_eq!(port(&multiplied.series[0]), None);
 }
 
 /// The resistors of a wrapper that read the temperature and the voltage

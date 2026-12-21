@@ -162,10 +162,12 @@ it is wired to and the resistors on the way from the port
 or an expression that
 reads the circuit temperature `temper` or the voltage `v(a, b)` between
 two nodes ([`Resistance::Expression`]), which keeps the parameters the
-resolver bound for it and the nodes it reads. Both forms divide the
-resistance by the effective element multiplier. A call's implicit `m`
-applies to resistors in its subcircuit. If a resistor also has an explicit
-`m`, ngspice's default mode uses the call's value for a fixed resistor
+resolver bound for it and the nodes it reads. A node named by digits
+alone is a name, as the ports of gf180mcu's resistor subcircuits are.
+Both forms divide the resistance by the effective element multiplier. A
+call's implicit `m` applies to resistors in its subcircuit. If a resistor
+also has an explicit `m`, ngspice's default mode uses the call's value for
+a fixed resistor
 and the line's value for a behavioural resistor. A resistance expression
 that reads `time` or `hertz` uses the behavioural multiplier even at the
 DC operating point, where both variables are zero. In HSPICE compatibility
@@ -191,23 +193,34 @@ current through a particular diode can pass its defining subcircuit and
 element name to `Library::resolve_each_with_open_diodes`. If different
 scopes define subcircuits with that name, the resolver returns an error
 before following any terminal path. A terminal is `None` when the wrappers
-connect it otherwise: a shared series resistor, a branch at an internal node,
-ground (`0` or ngspice's default alias `gnd`), a node declared with
-`.global` in the loaded library, a resistor with a model, or a subcircuit
-in place of the resistor, as gf180mcu's DSS devices have. A resistor
-expression can read a local port or, for the resistor next to the MOSFET,
-its terminal. Reading ground or a global node leaves the path `None`,
-even if the node name also appears in the subcircuit's port list. An `M`
+connect it otherwise: a shared series resistor, a branch at an internal
+node, ground (`0` or ngspice's default alias `gnd`), a node declared with
+`.global` in the loaded library, a resistor with a model, or a call that
+is no series link. A call to a subcircuit that is a series link is one
+step on the way: one resistor between two of its ports, and nothing beside
+it but diodes and capacitors, each on a port away from the MOSFET's side,
+which is the shape of the blocks of gf180mcu's `_dss` FETs, `nplus_u_m1`,
+`pplus_u_m1`, `nplus_u_m2` and `pplus_u_m2`. The call's line carries no
+multiplier; its arguments bind the callee's parameters, the multiplier of
+the call above goes in as the parameter `m` and multiplies nothing, and
+the resistor's `v(a, b)` is answered at the call's nodes, the MOSFET's
+terminal among them. A resistor expression can read a local port or, for
+the resistor next to the MOSFET, its terminal. Reading ground or a global
+node leaves the path `None`, even if the node name also appears in the
+subcircuit's port list. An `M`
 line has no wrapper, and all four are `None`. sky130's fifteen `aF` RF cells
 put a gate, a drain and a source resistor around a standard wrapper;
 gf180mcu's 10 V asymmetric pair has a drift resistor with temperature
 coefficients and a resistor that reads the drain-to-source voltage and
-`temper`; and sky130's 20 V n-channel devices a drift resistor that reads
+`temper`; sky130's 20 V n-channel devices a drift resistor that reads
 the ports, the temperature through its parameters and the voltage at the
-MOSFET's drain;
+MOSFET's drain; and gf180mcu's `_dss` FETs a resistor subcircuit on the
+drain and on the source;
 [`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17),
-[`bsim4.md`](bsim4.md#the-pinned-gf180mcu-10-v-asymmetric-pair-ngspice-47-2026-12-19)
-and [`bsim4.md`](bsim4.md#the-pinned-sky130-20-v-devices-ngspice-47-2026-12-19)
+[`bsim4.md`](bsim4.md#the-pinned-gf180mcu-10-v-asymmetric-pair-ngspice-47-2026-12-19),
+[`bsim4.md`](bsim4.md#the-pinned-sky130-20-v-devices-ngspice-47-2026-12-19)
+and
+[`bsim4.md`](bsim4.md#the-pinned-gf180mcu-5-v-wrappers-and-the-_dss-fets-ngspice-47-2026-12-21)
 hold them to the oracle through this field.
 
 `resolve` stops at the first MOSFET the subcircuits hold. A cell that puts
@@ -353,7 +366,13 @@ oracle built, these tests print why and pass.
   terminal written after the call it wraps, two resistors in series
   through a nested wrapper, a call whose nodes are not in the order of
   the MOSFET's terminals, the paths that are not one chain of plain
-  resistors, and the DSS shape. The fifteen sky130 `aF` cells are held to
+  resistors, and the DSS shape.
+  `a_resistor_in_a_called_subcircuit_is_followed` holds the `_dss` shape:
+  the resistor in its own subcircuit, its ports named by digits, its
+  value at two temperatures, the multiplier that does not reach it, a
+  block of no length, the same behind a cell, and the two shapes refused,
+  a diode on the MOSFET's side and a call with a multiplier. The fifteen
+  sky130 `aF` cells are held to
   the oracle end to end by the BSIM4 comparison
   ([`bsim4.md`](bsim4.md#other-pinned-sky130-devices-ngspice-47-2026-12-17)):
   their intrinsic quantities agree within `1.5e-6` below 125 °C, which
@@ -460,11 +479,12 @@ a comparison.
   lets a call with `m` anywhere in the deck count, including one in
   another instance of the deck, so `elsewhere.sp` resolves to 4 under
   ngspice and to 1 here.
-- **Wrappers with more than a MOSFET.** The gf180mcu DSS devices add
-  source and drain resistors and a nested resistor subcircuit; sky130's
-  20 V devices add a drift resistor, which the reader follows
-  (`series`, above), and diodes. The reader resolves the MOSFET and lists
-  the rest in `wrapper`. A port that reaches the MOSFET through none of
+- **Wrappers with more than a MOSFET.** The gf180mcu DSS devices put a
+  nested resistor subcircuit on the source and the drain, each followed
+  as a series link (`series`, above); sky130's
+  20 V devices add a drift resistor, which the reader follows, and diodes.
+  The reader resolves the MOSFET and lists the calls and the rest in
+  `wrapper`. A port that reaches the MOSFET through none of
   them, as the fifth port `sub` of sky130's isolated 20 V devices reaches
   a diode alone, is wired to nothing.
 - **Fixed geometries.** The sky130 MOS capacitors and RF devices take no
