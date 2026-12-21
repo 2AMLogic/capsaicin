@@ -17,4 +17,6 @@ harness = false
 [dev-dependencies]
 capsaicin-modelcard = { path = "../capsaicin-modelcard" }
 capsaicin-netlist = { path = "../capsaicin-netlist" }
+# Parses the workflows for tests/ci_workflow.rs. The default `encoding` feature
+# stays off: it would add encoding_rs, and the workflows are read as UTF-8.
 saphyr = { version = "0.4", default-features = false }
