@@ -181,10 +181,7 @@ pub fn body_with_measures(
 /// block that seeds the run, runs it and prints one `VARIANT` line.
 pub fn process_deck(body: &str, hooks: &Hooks, variant: &Variant) -> String {
     let mut commands = Vec::new();
-    commands.extend(reach(variant));
-    commands.push("run".to_owned());
-    commands.extend(measure_commands(hooks));
-    commands.push(echo_command(variant, hooks));
+    append_variant(&mut commands, variant, hooks);
     commands.push("quit".to_owned());
     with_control(body, &commands)
 }
@@ -199,10 +196,7 @@ pub fn driver(entries: &[DriverEntry], hooks: &Hooks) -> String {
             }
             DriverEntry::Reset { .. } => {}
         }
-        commands.extend(reach(entry.variant()));
-        commands.push("run".to_owned());
-        commands.extend(measure_commands(hooks));
-        commands.push(echo_command(entry.variant(), hooks));
+        append_variant(&mut commands, entry.variant(), hooks);
     }
     commands.push("quit".to_owned());
     with_control(
@@ -275,33 +269,25 @@ fn file_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// Seed the sample and `reset`, so that a sample is a function of its seed
-/// alone: `setseed` takes effect at the `reset` that follows it, and a fresh
-/// process and a loop then draw the same sample.
-fn reach(variant: &Variant) -> Vec<String> {
-    let mut commands = Vec::new();
+/// Append the commands that take the loaded deck to one variant and measure
+/// it, in the order both arrangements run them: seed the sample and `reset`,
+/// so that a sample is a function of its seed alone (`setseed` takes effect
+/// at the `reset` that follows it, and a fresh process and a loop then draw
+/// the same sample), `run`, one `meas` per figure of merit in deck order, and
+/// the `VARIANT` line that prints them.
+fn append_variant(commands: &mut Vec<String>, variant: &Variant, hooks: &Hooks) {
     if let Some(seed) = variant.seed {
         commands.push(format!("setseed {seed}"));
     }
     commands.push("reset".to_owned());
-    commands
-}
-
-fn measure_commands(hooks: &Hooks) -> Vec<String> {
-    hooks
-        .measures
-        .iter()
-        .map(|measure| measure.command.clone())
-        .collect()
-}
-
-fn echo_command(variant: &Variant, hooks: &Hooks) -> String {
+    commands.push("run".to_owned());
+    commands.extend(hooks.measures.iter().map(|measure| measure.command.clone()));
     let values: Vec<String> = hooks
         .measures
         .iter()
         .map(|measure| format!("$&{}", measure.name))
         .collect();
-    format!("echo VARIANT {} {}", variant.id, values.join(" "))
+    commands.push(format!("echo VARIANT {} {}", variant.id, values.join(" ")));
 }
 
 /// The text with a `.control` block holding `commands`, before the final
