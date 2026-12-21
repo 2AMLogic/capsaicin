@@ -39,9 +39,9 @@ fn spawning() -> RwLockReadGuard<'static, ()> {
     SCRIPT_WRITE.read().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A stand-in for ngspice: honours `--version`, `-r FILE` and `-o FILE`, records
-/// its arguments, the run directory and the injected environment, and exits
-/// with `$FAKE_EXIT` (0).
+/// A stand-in for ngspice: honours `--version`, `-r FILE` and `-o FILE`, names
+/// the deck `$deck`, records its arguments, the run directory and the injected
+/// environment, and exits with `$FAKE_EXIT` (0).
 fn fake_oracle(body: &str) -> Oracle {
     let dir = temp_dir("oracle");
     let path = dir.join("ngspice");
@@ -49,9 +49,9 @@ fn fake_oracle(body: &str) -> Oracle {
         "#!/bin/sh\n\
     if [ \"$1\" = --version ]; then echo '** ngspice-47 : fixture'; exit 0; fi\n\
     printf '%s\\n' \"$@\" > args.txt\n\
-    raw=; log=\n\
+    raw=; log=; deck=\n\
     while [ $# -gt 0 ]; do\n\
-    case \"$1\" in -r) shift; raw=$1;; -o) shift; log=$1;; esac\n\
+    case \"$1\" in -r) shift; raw=$1;; -o) shift; log=$1;; -*) ;; *) deck=$1;; esac\n\
     shift\n\
     done\n\
     printenv CAPSAICIN_PDK_FIX > pdk_env.txt\n\
@@ -175,6 +175,69 @@ verified = true
     )
     .unwrap();
     (corpus, temp_dir("home-cli"))
+}
+
+/// What a fixture under the temp directory is called from there: a relative
+/// path, as a caller gives one from the directory the CLI is invoked in.
+fn from_temp(dir: &Path) -> PathBuf {
+    dir.strip_prefix(std::env::temp_dir())
+        .expect("the fixture lies under the temp directory")
+        .to_path_buf()
+}
+
+/// The CLI run from the temp directory over a corpus, with the manifest, the
+/// home and the oracle named as given.
+fn cli_from_temp(
+    command: &str,
+    manifest: &Path,
+    home: &Path,
+    oracle: &Path,
+) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_capsaicin-corpus"))
+        .arg(command)
+        .arg("--manifest")
+        .arg(manifest)
+        .arg("--home")
+        .arg(home)
+        .arg("--ngspice")
+        .arg(oracle)
+        .current_dir(std::env::temp_dir())
+        .output()
+        .expect("the binary runs")
+}
+
+/// What the CLI wrote, standard output then standard error.
+fn said(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// A body for [`fake_oracle`] that opens the deck and creates the raw and the
+/// log files where they are named, as ngspice does, and fails when one of
+/// them is missing where the oracle runs.
+const OPENS_EVERY_FILE: &str = "cat \"$deck\" > /dev/null || exit 1\n\
+    echo raw > \"$raw\" || exit 1\n\
+    echo log > \"$log\" || exit 1";
+
+/// `run` exited 0 with the one deck passed, the oracle in `run_dir`, and a
+/// nonempty `out.raw` and `ngspice.log` there.
+fn assert_ran_in(out: &std::process::Output, run_dir: &Path) {
+    let said = said(out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("1 passed, 0 failed, 0 timed out"), "{said}");
+    assert!(
+        run_dir.join("args.txt").is_file(),
+        "the oracle did not run in {}: {said}",
+        run_dir.display()
+    );
+    for name in ["out.raw", "ngspice.log"] {
+        let file = run_dir.join(name);
+        let bytes = fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        assert!(!bytes.is_empty(), "{} is empty", file.display());
+    }
 }
 
 fn fixture() -> (Manifest, PathBuf, PathBuf) {
@@ -598,6 +661,52 @@ fn the_cli_refuses_an_oracle_that_is_not_a_file_before_any_deck_runs() {
         !home.join("run").exists(),
         "a deck ran without an oracle: {err}"
     );
+}
+
+#[test]
+fn the_cli_runs_a_deck_with_a_relative_manifest() {
+    let (corpus, home) = corpus_on_disk();
+    let oracle = fake_oracle(OPENS_EVERY_FILE);
+    let _spawning = spawning();
+    let out = cli_from_temp(
+        "run",
+        &from_temp(&corpus).join("manifest.toml"),
+        &home,
+        &oracle.path,
+    );
+    assert_ran_in(&out, &home.join("run/one"));
+}
+
+#[test]
+fn the_cli_runs_a_deck_with_a_relative_home_created_on_demand() {
+    let (corpus, home) = corpus_on_disk();
+    let oracle = fake_oracle(OPENS_EVERY_FILE);
+    let _spawning = spawning();
+    let out = cli_from_temp(
+        "run",
+        &corpus.join("manifest.toml"),
+        &from_temp(&home).join("on/demand"),
+        &oracle.path,
+    );
+    assert_ran_in(&out, &home.join("on/demand/run/one"));
+}
+
+#[test]
+fn the_cli_sizes_a_deck_with_a_relative_home() {
+    let (corpus, home) = corpus_on_disk();
+    let oracle = fake_oracle(
+        "cat \"$deck\" > /dev/null || exit 1\nprintf '  1 : v1 a 0 1\\n  2 : r1 a 0 1\\n'",
+    );
+    let _spawning = spawning();
+    let out = cli_from_temp(
+        "size",
+        &corpus.join("manifest.toml"),
+        &from_temp(&home),
+        &oracle.path,
+    );
+    let said = said(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("devices = 2     nodes = 1"), "{said}");
 }
 
 #[test]

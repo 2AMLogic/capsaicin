@@ -111,6 +111,10 @@ fn parse_args() -> Result<(String, Options), ExitCode> {
             _ => return Err(usage(&format!("unexpected argument {arg}"))),
         }
     }
+    // The oracle runs in a per-deck directory, so a relative manifest or home
+    // is resolved against the invocation directory here, not there.
+    opts.manifest = paths::absolute(&opts.manifest);
+    opts.home = paths::absolute(&opts.home);
     Ok((command, opts))
 }
 
