@@ -377,6 +377,7 @@ the increment implements; each line is held to the oracle by
 | The pinned gf180mcu `nfet_03v3` and `pfet_03v3` cards | — | yes at the five corners and at −40, 27 and 125 °C, with `tvoff` and an active SCBE term | `pinned_gf180mcu_nfet_03v3.sp` and `pinned_gf180mcu_pfet_03v3.sp` hold `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs` of 29 instances in eight bins at `1e-3`, with the `docs/models.md` floors, at the `typical` corner and 27 °C; their `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and their `_cold` and `_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The pinned gf180mcu `nfet_06v0_nvt` card | — | yes at its `tnom` of 25 °C and at −40 °C and 125 °C, at the `typical` corner the library gives it alone: a 4.6 card with the pocket-implant shift of the threshold | `pinned_gf180mcu_nfet_06v0_nvt.sp` holds the nine quantities of 25 instances at `1e-3`, with the `docs/models.md` floors (below); its `_cold` and `_hot` copies repeat them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The pinned gf180mcu 5 V wrappers `nfet_05v0` and `pfet_05v0`, and the `_dss` FETs `nfet_03v3_dss`, `pfet_03v3_dss`, `nfet_06v0_dss` and `pfet_06v0_dss`, the 3.3 V and the 6 V cards behind a salicide-blocked diffusion on the drain and on the source | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core: each block is a call to a resistor subcircuit of the library, whose one resistor reads the circuit temperature, the width and block length the call passes and the corner's sheet resistance, with the voltage across itself at zero coefficients, and whose junction diode sits on the port. The model-card reader follows the call as one resistor on the way (`Walk::through_link`), and the comparison solves the biases of the MOSFET behind the two blocks | `pinned_gf180mcu_nfet_05v0.sp` (26 instances) and `pinned_gf180mcu_pfet_05v0.sp` (27) hold the nine quantities of the 6 V decks' instances and the wrapper's default size at `1e-3`, with the `docs/models.md` floors; `pinned_gf180mcu_nfet_03v3_dss.sp` and `pinned_gf180mcu_pfet_03v3_dss.sp` (44 each) and `pinned_gf180mcu_nfet_06v0_dss.sp` and `pinned_gf180mcu_pfet_06v0_dss.sp` (40 each) hold the instances of the card's deck and what the blocks add. Their `_<corner>`, `_cold` and `_hot` copies repeat them: 42 decks, 13,923 values, 12,834 above the floors within `9.14e-5` at `1e-3`, a `gmbs` at the forward body bias. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it (below) |
+| The default grid of `docs/models.md` at the default geometry of the `device-oracle` catalogue: the 17 sky130 and the 11 gf180mcu devices, the 16 V pair through its wrappers | — | yes at the default corner of each library and 27 °C. The nine devices whose drain reaches the MOSFET through a resistance of the wrapper leave out the drain's step of 0 V, where the oracle's drain is a node its own solve converges, and the native and the p-channel 20 V devices stop the body at half the supply, where two points are not held. The solve behind the resistors of a wrapper now stops when its seed is the root, as at a drain port at the source potential | `pinned_<pdk>_<device>_grid.sp` holds the nine quantities at `1e-3`, with the `docs/models.md` floors: 195 instances on the 19 devices with a driven drain, 156 behind a drain resistance and 104 on `nfet_20v0_nvt` and `pfet_20v0`; 28 decks, 45,045 values, 36,834 above the floors within `1.04e-4`, the 16 V pair through its wrappers within `9.5e-8`. `a_drain_port_at_the_source_potential_is_its_own_solution` holds the solve on the `impact_ionisation.sp` card. They need their PDK variable and are skipped without it (below) |
 | The pinned gf180mcu 10 V asymmetric pair, `nfet_10v0_asym` and `pfet_10v0_asym` | — | yes at the five corners and at −40, 27 and 125 °C, with no change to the DC core: each wrapper puts a drift resistor with temperature coefficients and the fingers as its multiplier, and a resistor that reads the voltage between the drain and the source port, `temper` and the instance's `dtemp`, on the drain of its core; the model-card reader follows both and the comparison solves the biases of the core behind them | `pinned_gf180mcu_nfet_10v0_asym.sp` and `pinned_gf180mcu_pfet_10v0_asym.sp` hold the nine quantities of 35 instances each at `1e-3`, with the `docs/models.md` floors: the drain to the 10 V of the device and the gate from off to 10 V, a reverse and a forward body bias, reverse operation at −0.1 V and −0.5 V, the extreme sizes, fingers and `m`. Their `_bias` decks hold a grid of 40 biases at the default size, and their `_<corner>`, `_cold` and `_hot` copies repeat both at the other corners and at −40 °C and 125 °C: 28 decks, 8,599 observables above the floors within `5.42e-5` (below). They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it |
 | The stress effect (chapter 13): the threshold shift (13.1.6) and the saturation-velocity factor (13.1.5), the finger average (13.1.8) and the stress factors (13.1.3, 13.1.5) with the width of one finger, on a card of either polarity; the oracle leaves the mobility (13.1.4) unchanged; the temperature coefficient `tku0` divides `ku0` by `1 + tku0 (T/Tnom − 1)`, temperatures in kelvin; the shifts of `k2` (`stk2`) and `eta0` (`steta0`), over the root of `Kstress_vth0² + 1e-9` raised to `lodk2` and to `lodeta0`, a root every shift of the threshold divides by | 13 | yes, as the oracle applies it | `2e-4` relative. `stress_effect.sp`: distances from 0.5 µm to 10 µm about references of 3 µm and 1.04 µm, two and four fingers with and without `sd`, a 1 µm width, reverse body bias, reverse operation, a `pmos` card, near threshold, `kvsat` of 0, 0.2, 1 and 2 and the pair −2 and −1 that the lower limit makes equal, a width exponent of 0.5 at both 10 µm and 1 µm and an exponent of 1.1 at 10 µm, and the length, product and `u0` width terms of the stress factors. `stress_effect_temperature.sp` repeats selected biases at 127 °C with `at` of 0, `3.3e4` and `1e5`. `stress_effect_tku0.sp`, `stress_effect_tku0_temperature.sp` and `stress_effect_tku0_cold.sp` hold `tku0` at 27, 127 and −40 °C on 72, 82 and 72 instances (576, 656 and 576 observables, largest error `3.4e-8`): each card that writes `tku0` next to the control the law predicts, which the oracle prints alike to within `6e-12`, at saturation, in the linear region, at a reverse body bias, on two fingers, in reverse operation, with the effect off, with length and width terms in the stress factor of `ku0`, on a card whose `tnom` is 25 °C and on a p-channel card. `stress_effect_k2_eta0.sp`, `stress_effect_k2_eta0_temperature.sp` and `stress_effect_k2_eta0_cold.sp` hold the shifts of `k2` and `eta0` and that base at 27, 125 and −40 °C on 126 instances each (1008 observables each, largest error `1.7e-7`, a `gmbs` of −2.4 µS): each card next to the control with its `vth0`, `k2` and `eta0` moved by the law, which the oracle prints alike to within `3e-15`, with `lodk2` at −1, 0, 0.5, 2 and 10 and `lodeta0` at −2, 0 and 2, a negative coefficient, `etab`, the smooth floor of the DIBL coefficient, another `toxm`, a `k2` the shift makes negative at its body limit, the length and the product term of the stress factor, `xw`, `wlod` and `wlodvth = 0.5`, stress factors of 1e-4, 0, −1, 1 and −0.1, fingers, reverse operation, `delvto`, `m = 3`, a p-channel card and a card whose `tnom` is 25 °C |
 | The pinned sky130 `nfet_01v8` card | — | yes at the five corners and at −40, 27 and 125 °C, stress effect included | `pinned_sky130_nfet_01v8.sp` holds `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`, `gds` and `gmbs` of 24 instances at the `tt` corner and 27 °C at `1e-3`, with the `docs/models.md` floors; its `_ss`, `_ff`, `_sf` and `_fs` copies hold the same instances at the other corners, and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
@@ -386,7 +387,7 @@ the increment implements; each line is held to the oracle by
 | The pinned sky130 `pfet_01v8_lvt` card | — | yes at the five corners and at −40, 27 and 125 °C, a numeric `tvoff` included | `pinned_sky130_pfet_01v8_lvt.sp` holds the nine quantities of 23 instances at `1e-3`, with the two shortest lengths moved to 0.35 µm (below); its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them. It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 `nfet_01v8_lvt` card | — | yes at the five corners and at −40, 27 and 125 °C, at geometries chosen bin by bin | `pinned_sky130_nfet_01v8_lvt.sp` holds the nine quantities of the 24 instances of the `nfet_01v8` deck at `1e-3`, with the two-finger instances at 3 µm and the four-finger one at 2 µm (below); its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them. It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 `pfet_01v8_hvt` card | — | yes at the five corners and at −40, 27 and 125 °C, at geometries chosen bin by bin | `pinned_sky130_pfet_01v8_hvt.sp` holds the nine quantities of the 23 instances of the `pfet_01v8` deck at `1e-3`, with the four-finger stress instance at 4 µm (below); its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them. It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
-| The pinned sky130 16 V pair, `nfet_g5v0d16v0` and `pfet_g5v0d16v0` | — | yes at the five corners and at −40, 27 and 125 °C,: the first pinned `rdsmod = 1` cards, with the external source and drain resistances, diffusion squares in series, and the stress effect | `pinned_sky130_nfet_g5v0d16v0.sp` and `pinned_sky130_pfet_g5v0d16v0.sp` hold the nine quantities of 27 and 23 instances at `1e-3`, with the `docs/models.md` floors; every instance gives its size, because the wrapper defaults lie in no bin. The n-channel drain bias goes to 16 V at `tt`, `ss`, `fs` and 125 °C, where the substrate current is 41 mA and lifts the intrinsic body by 1.03 V (below); at the `ff` and `sf` corners and at −40 °C the n-channel deck stops at 14 V. Their `_<corner>` copies and their `_tt_cold` and `_tt_hot` copies repeat the instances (below). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
+| The pinned sky130 16 V pair, `nfet_g5v0d16v0` and `pfet_g5v0d16v0` | — | yes at the five corners and at −40, 27 and 125 °C,: the first pinned `rdsmod = 1` cards, with the external source and drain resistances, diffusion squares in series, and the stress effect | `pinned_sky130_nfet_g5v0d16v0.sp` and `pinned_sky130_pfet_g5v0d16v0.sp` hold the nine quantities of 27 and 23 instances at `1e-3`, with the `docs/models.md` floors; every instance gives its size, because the wrapper defaults lie in no bin. The n-channel drain bias goes to 16 V at `tt`, `ss`, `fs` and 125 °C, where the substrate current is 41 mA and lifts the intrinsic body by 1.03 V (below); at the `ff` and `sf` corners and at −40 °C the n-channel deck stops at 14 V. Their `_<corner>` copies and their `_tt_cold` and `_tt_hot` copies repeat the instances (below), and `pinned_sky130_<device>_grid.sp` holds each device through its wrapper, behind the drift resistor of the wrapper and with its own stress distances ("The default grid at the catalogue's geometry"). They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 RF n-channel FETs, `rf_nfet_01v8` | — | yes at the five corners and at −40, 27 and 125 °C,: `rdsmod = 1` with `rsw = rdw`, `rgatemod = 3`, the cells' multipliers, diffusion squares and junction areas and perimeters, as the cells write them | `pinned_sky130_rf_nfet_01v8.sp` holds the nine quantities of 28 instances at `1e-3`: the calls of the 18 cells and the first cell at seven biases, without squares and at `m = 1`; its `_<corner>` copies and its `_tt_cold` and `_tt_hot` copies repeat them, the hot deck with the three instances at the forward body bias at 0.35 V. With the cells' junctions the seven decks agree within `9.4e-7` at the corners, `3.5e-8` at −40 °C and `1.2e-5` at 125 °C, where the omitted geometry left `1.2e-4` (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
 | The pinned sky130 RF p-channel FETs, `rf_pfet_01v8` | — | yes at the five corners and at −40, 27 and 125 °C: `rdsmod = 1` with `rsw = rdw`, a gate and body dependence of the external resistance (`prwg = 0.1376`, `prwb = -0.3235`), `rgatemod = 3`, the cells' multipliers, diffusion squares and junction areas and perimeters | `pinned_sky130_rf_pfet_01v8.sp` holds the nine quantities of 28 instances at `1e-3`, on the cores and bins of the n-channel deck at the negated biases, and its `_<corner>` and `_tt_cold`/`_tt_hot` copies repeat them (below), the hot deck with the three instances at the forward body bias at −0.35 V: within `9.0e-7` at the corners, `1.5e-7` at −40 °C and `1.2e-5` at 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it |
 | The pinned sky130 5 V RF n-channel FETs, `rf_nfet_g5v0d10v5` | — | yes at the five corners and at −40, 27 and 125 °C: `rdsmod = 1` with `rsw = rdw` and both a gate and a body dependence of the external resistance, `rgatemod = 3`, the cells' multipliers, `2` to `10`, diffusion squares and junction areas and perimeters | `pinned_sky130_rf_nfet_g5v0d10v5.sp` holds the nine quantities of 18 instances at `1e-3`: the calls of the eight cells and the first cell at seven biases, without squares and at `m = 1`, and its `_<corner>` and `_tt_cold`/`_tt_hot` copies repeat them: within `3.9e-8` at the corners, `3.6e-8` at −40 °C and `5.9e-5` at 125 °C, where the cell's junction carries 1.2 µA on the forward body bias. The drain bias goes to 4.5 V where the substrate current of the card peaks (below). It needs `CAPSAICIN_PDK_SKY130` and is skipped without it |
@@ -2614,6 +2615,103 @@ FET within `1.4e-5`, the p-channel ones within `7e-6`; the six above
 five corners and two temperatures. They need `CAPSAICIN_PDK_GF180MCU` and
 are skipped without it.
 
+### The default grid at the catalogue's geometry (ngspice-47, 2026-12-21)
+
+The `device-oracle` catalogue gives each of the 28 devices a polarity, a
+nominal supply and a default geometry inside the model bins of its card
+([`models.md`](models.md), the reference table), and asks a first
+implementation to pass over the default grid for every catalogued device,
+corner and temperature. The `pinned_<pdk>_<device>_grid` decks hold that
+grid at that geometry at the `tt` or `typical` corner of the library and
+27 °C, the temperature of the other decks: the gate in 13 steps from 0 V to
+the nominal supply, the drain in 5 steps, and the body in 3 steps from 0 V
+to the reverse bias of the supply, with the sign of the on state on every
+axis; the body outermost, then the drain, then the gate. The supply is
+1.8 V on the 1.8 V devices, 3.3 V, 5 V on the 5 V, the 16 V and the ESD
+devices, 6 V on the gf180mcu 6 V FETs and 20 V on the 20 V devices.
+
+What the oracle settled, recorded here and held by the decks:
+
+- **The drain's step of 0 V is no model value behind a resistance.** On
+  the 19 devices whose drain is the terminal of an ideal source the oracle
+  prints exactly `0` for `vdseff`, `id`, `gm`, `gmbs` and `isub` at that
+  step, at all 741 gate and body biases of the decks. On the nine whose
+  drain reaches the MOSFET through a resistance of the wrapper, the three
+  20 V devices, the 16 V pair through its wrappers and the four `_dss`
+  FETs, the drain of the MOSFET is a node the oracle's own solve converges,
+  and there it prints that solve's residual, different at every instance.
+  Measured on the grid with the step included, the largest over the 26
+  instances of each deck at which the body is biased:
+
+  | Deck | `vdseff` | `id` | `gm` |
+  |---|---|---|---|
+  | `pinned_sky130_nfet_20v0_grid` | `4.1e-8 V` | `4.0e-11 A` | `7.5e-11 S` |
+  | `pinned_sky130_nfet_20v0_nvt_grid` | `3.1e-8 V` | `3.8e-11 A` | `1.9e-11 S` |
+  | `pinned_sky130_pfet_20v0_grid` | `1.8e-8 V` | `2.1e-11 A` | `1.3e-11 S` |
+  | `pinned_sky130_nfet_g5v0d16v0_grid` | `6.0e-9 V` | `3.2e-12 A` | `2.9e-12 S` |
+  | `pinned_sky130_pfet_g5v0d16v0_grid` | `8.2e-9 V` | `2.5e-12 A` | `1.9e-12 S` |
+  | `pinned_gf180mcu_nfet_03v3_dss_grid` | `2.4e-11 V` | `1.4e-13 A` | `1.0e-13 S` |
+  | `pinned_gf180mcu_pfet_03v3_dss_grid` | `7.7e-11 V` | `1.3e-13 A` | `9.1e-14 S` |
+  | `pinned_gf180mcu_nfet_06v0_dss_grid` | `1.2e-10 V` | `6.3e-13 A` | `2.7e-13 S` |
+  | `pinned_gf180mcu_pfet_06v0_dss_grid` | `2.7e-10 V` | `3.5e-13 A` | `1.7e-13 S` |
+
+  The current is the conductance at that residual drain, and `gm` and
+  `gmbs` follow it: on `nfet_20v0` at `Vds = 0`, `Vgs = 20 V` and
+  `Vbs = -20 V` the oracle prints `vdseff = 8.43e-10 V`, `id = 3.89e-11 A`,
+  `gds = 4.58e-2 S` and `gm = -1.67e-12 S`. No model value holds these. The
+  nine decks leave the step out and take the drain from a quarter of the
+  supply: 156 instances.
+- **The 16 V pair through its wrapper.** `sky130_fd_pr__nfet_g5v0d16v0`
+  and `sky130_fd_pr__pfet_g5v0d16v0` put a drift resistor on the drain of
+  their core, `(1/w) rdiff rdiff_mult` for the n-channel one and
+  `(1/w) rdiff` for the p-channel one, each a constant at a temperature
+  with its `tc1` and `tc2`, and two junction diodes; they pass `sa = 0.28`
+  and a fixed `sb` to the core, `1.585` and `1.19`. The decks hold the pair
+  at the catalogue's geometry, 5 µm by 0.7 µm and 5 µm by 0.66 µm, the
+  wrapper's own defaults, through the wrapper: the reader follows the
+  resistor, the diode at the core's drain node, `dnw2`, is left out as on
+  the 20 V devices, and the one at the drain port carries no current to the
+  core. The MOSFET is `m.x<N>.xmain1.msky130_fd_pr__<device>__base`. The
+  two decks agree within `9.5e-8` and `3.6e-8`.
+- **Not held at the full reverse body bias of the 20 V devices.** On
+  `pfet_20v0` at `Vbs = +20 V` the comparison disagrees where it agrees at
+  `+10 V`: at `Vds = -15 V`, `Vgs = -3.33 V` the oracle prints
+  `vgsteff = 4.502943e-1 V`, `id = 3.880257e-4 A` and `isub = 2.221443e-9 A`,
+  where the comparison gives `4.522852e-1 V` (`4.4e-3`), `3.962286e-4 A`
+  (`2.1e-2`) and `3.902388e-8 A`; at `Vds = -20 V` the same gate bias
+  gives `vth = 2.882164 V` against `2.877578 V` (`1.6e-3`), `id = 3.883753e-4 A`
+  against `4.054729e-4 A` (`4.4e-2`) and `isub = 2.580599e-9 A` against
+  `3.151796e-7 A`; and in the off state at `Vgs = -1.67 V` the oracle prints
+  `vgsteff = 7.406245e-20 V` against `7.981634e-20 V` here (`7.8e-2`).
+  Not located. On `nfet_20v0_nvt` at `Vds = 5 V`, `Vgs = 0`
+  and `Vbs = -20 V` the oracle prints `vth = 7.89838e-1 V` and
+  `id = 4.85e-14 A`, the device off by the body effect, and the solve of
+  the biases behind the drift resistor does not converge: it stops with a
+  residual of `-2.07e-3 A`, before and without the change to the solve
+  below. The two decks stop the body at half the supply, 104 instances;
+  `nfet_20v0` takes all three steps and agrees within `8.9e-6`.
+
+The solve behind the resistors of a wrapper (`behind` in the comparison)
+brackets the current between zero and the current that uses up the drain
+bias, and where the drain bias is below 100 nV it has no bracket and takes
+Newton's steps alone. At a drain port at the source potential the seed, the
+current at the port biases, is the root, and its residual of zero sent the
+solve to the half of an infinite bracket, a current the core refuses; it
+now stops when the step leaves the current where it is. The decks of the
+resistive wrappers no longer reach that point, since they leave the zero
+step out; `a_drain_port_at_the_source_potential_is_its_own_solution` holds
+the solve there on the `impact_ionisation.sp` card, with the resistance on
+the drain, on the source and on both.
+
+Of the 45,045 values 36,834 are above the floors, within `1.04e-4` at
+`1e-3`: the 17 sky130 decks within `1.04e-4` and the 11 gf180mcu decks
+within `8.4e-5`. The largest errors are `gds` at the drain's step of 0 V,
+where the comparison takes the derivative across the swap of source and
+drain; no `vth` is above `2.4e-9`. The decks need their PDK variable and
+are skipped without it. The corners and temperatures of the grid are not
+committed: the Corpus workflow compares the pinned decks in one job of 45
+minutes, and the 28 decks take 52 s of it here.
+
 ### The pinned sky130 20 V devices (ngspice-47, 2026-12-19)
 
 `nfet_20v0`, `nfet_20v0_nvt` and `nfet_20v0_zvt` are the 20 V n-channel
@@ -2868,6 +2966,11 @@ Not held:
 - The extracted cells without a subcircuit (`rf_nfet_20v0_withptap`,
   `esd_rf_nfet_20v0_hbm` and the like), whose MOSFETs sit between
   internal nodes.
+- On the default grid ("The default grid at the catalogue's geometry"):
+  `pfet_20v0` at the body bias of `+20 V`, where the threshold disagrees
+  by `4.6 mV` and the current by `4.4e-2`, and `nfet_20v0_nvt` at
+  `Vds = 5 V`, `Vgs = 0 V`, `Vbs = -20 V`, where the solve behind the
+  drift resistor does not converge.
 
 ### Other pinned sky130 devices (ngspice-47, 2026-12-17)
 
