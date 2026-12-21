@@ -901,6 +901,44 @@ fn a_series_link_that_is_more_than_a_resistor_is_not_followed() {
     );
 }
 
+#[test]
+fn series_link_parameters_follow_the_call_scope() {
+    let fet = resolve(&load("series"), &Instance::subckt("dev_n_link_scope"));
+    // The drain shadows a global. The source inherits a parameter through
+    // another wrapper, and there is no global by that name.
+    assert_eq!(port(&fet.series[0]), wired("d", "xd.rb", 50.0));
+    assert_eq!(port(&fet.series[2]), wired("s", "xs.rb", 50.0));
+}
+
+#[test]
+fn a_modeled_series_resistor_leaves_the_mosfet_resolved() {
+    let fet = resolve(&load("series"), &Instance::subckt("dev_n_link_model"));
+    assert_eq!(fet.path, ["dev_n_link_model", "dev_n"]);
+    assert!(fet.series[0].is_none()); // called link, global model
+    assert!(fet.series[1].is_none()); // direct resistor, local model
+    assert_eq!(port(&fet.series[2]), wired("s", "xs.rb", 75.0));
+}
+
+#[test]
+fn opening_a_selected_diode_inside_a_link_unloads_only_that_branch() {
+    let lib = load("series");
+    for (device, scope, names, ohms) in [
+        ("dev_n_link_loaded", "link_far", "rout+xl.rb", 1100.0),
+        ("dev_n_sab_shunt", "dev_n_sab_shunt_res", "xr1.rb", 12.0),
+    ] {
+        let call = Instance::subckt(device);
+        assert!(lib.resolve_each(&call).unwrap()[0].series[0].is_none());
+        for other in [(device, "d1"), (scope, "d2")] {
+            let fets = lib.resolve_each_with_open_diodes(&call, &[other]).unwrap();
+            assert!(fets[0].series[0].is_none());
+        }
+        let fets = lib
+            .resolve_each_with_open_diodes(&call, &[(scope, "D1")])
+            .unwrap();
+        assert_eq!(port(&fets[0].series[0]), wired("d", names, ohms));
+    }
+}
+
 /// The resistors of a wrapper that read the temperature and the voltage
 /// between two ports of the instance, as the gf180mcu 10 V asymmetric pair
 /// has them: the reader follows them, and their value is taken at the

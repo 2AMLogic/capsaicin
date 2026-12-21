@@ -380,3 +380,39 @@ xl d d1 link_given
 xs s s1 link_given m=2
 xcore d1 g s1 b dev_n
 .ends dev_n_link_taken
+
+* Free parameters in a resistor link come from the enclosing call.
+.param sheet = 100
+.subckt link_sheet a b
+rb a b r={sheet}
+.ends link_sheet
+.subckt link_local a b
+rb a b r={local_sheet}
+.ends link_local
+.subckt dev_n_link_scope d g s b
+.param sheet=50 local_sheet=50
+xd d di link_sheet
+xinner di g s b link_source_wrapper
+.ends dev_n_link_scope
+.subckt link_source_wrapper d g s b
+xs s si link_local
+xcore d g si b dev_n
+.ends link_source_wrapper
+
+* A model name in resistor value position, and an explicit expression
+* using the same spelling as a model in the library.
+.model rm r (rsh=100 defw=1u)
+.subckt link_model a b
+rb a b RM
+.ends link_model
+.subckt link_expr a b
+rb a b {rm}
+.ends link_expr
+.subckt dev_n_link_model d g s b
+.param rm=75
+.model gate_model r (rsh=100 defw=1u)
+xd d di link_model
+rg g gi gate_model
+xs s si link_expr
+xcore di gi si b dev_n
+.ends dev_n_link_model

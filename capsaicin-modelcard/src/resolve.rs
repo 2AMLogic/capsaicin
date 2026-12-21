@@ -63,7 +63,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::ast::{Element, Param, ParamValue};
 use crate::error::{Error, Location};
-use crate::expr::{self, Expr, Scope as ExprScope, Value};
+use crate::expr::{Expr, Scope as ExprScope, Value};
 use crate::library::{Family, Library, Resolved, ScopeData, ScopeId, SharedCard};
 
 /// How far outside its stated bounds a bin still matches in ngspice's
@@ -550,7 +550,7 @@ fn resolve_instances(
                 dropped: None,
                 takers: &takers,
             };
-            let found = walk.subckt(id, &passed)?;
+            let found = walk.subckt(id, &passed, &Bindings::new(lib))?;
             if found.is_empty() {
                 return Err(Error::new(format!("subcircuit `{name}` holds no MOSFET")));
             }
@@ -648,7 +648,12 @@ impl<'a> Walk<'a> {
     /// Resolves a subcircuit call with `passed` bound over its defaults:
     /// the first MOSFET or every MOSFET below it, in the order the
     /// subcircuits write them.
-    fn subckt(&mut self, id: ScopeId, passed: &[Passed]) -> Result<Vec<WalkedMosfet>, Error> {
+    fn subckt(
+        &mut self,
+        id: ScopeId,
+        passed: &[Passed],
+        caller: &Bindings<'a>,
+    ) -> Result<Vec<WalkedMosfet>, Error> {
         let lib = self.lib;
         let scope = lib.scope(id);
         if self.path.len() >= MAX_DEPTH {
@@ -673,14 +678,19 @@ impl<'a> Walk<'a> {
             self.dropped = Some(m);
         }
         let wrapper_len = self.wrapper.len();
-        let found = self.subckt_body(id, &passed);
+        let found = self.subckt_body(id, &passed, caller);
         self.wrapper.truncate(wrapper_len);
         self.multiplier = outer;
         self.dropped = None;
         found
     }
 
-    fn subckt_body(&mut self, id: ScopeId, passed: &[Passed]) -> Result<Vec<WalkedMosfet>, Error> {
+    fn subckt_body(
+        &mut self,
+        id: ScopeId,
+        passed: &[Passed],
+        caller: &Bindings<'a>,
+    ) -> Result<Vec<WalkedMosfet>, Error> {
         let lib = self.lib;
         let scope = lib.scope(id);
         let header = || scope.location.clone();
@@ -703,7 +713,7 @@ impl<'a> Walk<'a> {
         let multiplier = declares(scope, "m")
             .then(|| self.multiplier.take())
             .flatten();
-        let mut bindings = self.enter(scope, passed, multiplier)?;
+        let mut bindings = caller.enter(scope, passed, multiplier)?;
         // The multiplier a call without `m` does not take is a parameter
         // `m` in the subcircuit it lands in.
         if let Some(m) = self.dropped.take() {
@@ -755,41 +765,6 @@ impl<'a> Walk<'a> {
         Ok(found)
     }
 
-    /// The parameters of `scope` bound for a call that passes `passed`:
-    /// each formal parameter to its argument or, in order, to its default
-    /// evaluated before the next came into scope. `multiplier` is the
-    /// effective `m` of the call when `scope` declares one.
-    fn enter(
-        &self,
-        scope: &'a ScopeData,
-        passed: &[Passed],
-        multiplier: Option<Resolved>,
-    ) -> Result<Bindings<'a>, Error> {
-        let mut bindings = Bindings::new(self.lib);
-        for param in &scope.params {
-            let argument = passed
-                .iter()
-                .find(|p| p.name == param.name)
-                .map(|p| p.value);
-            // Bind the effective argument once. Any use of the declared
-            // parameter below this point goes through the expression scope.
-            let argument = if &*param.name == "m" {
-                match (multiplier, argument) {
-                    (Some(outer), Some(inner)) => Some(combine(self.lib.bin_rule(), outer, inner)),
-                    (outer, inner) => outer.or(inner),
-                }
-            } else {
-                argument
-            };
-            let value = match argument {
-                Some(value) => value,
-                None => param.value.eval_pair(&bindings, &param.location)?,
-            };
-            bindings.bind(&param.name, value, argument.is_none().then_some(param));
-        }
-        Ok(bindings)
-    }
-
     /// A call to a subcircuit that is a series link: one resistor between
     /// two of its ports, and nothing but diodes and capacitors, each on a
     /// port away from the MOSFET's side, beside it. gf180mcu's `_dss`
@@ -807,7 +782,7 @@ impl<'a> Walk<'a> {
         id: ScopeId,
         element: &'a Element,
         side: usize,
-        bindings: &Bindings<'_>,
+        bindings: &Bindings<'a>,
         terminal: Option<&str>,
     ) -> Result<Option<(SeriesResistor, usize, bool)>, Error> {
         let Some(callee) = element
@@ -854,27 +829,25 @@ impl<'a> Walk<'a> {
         if actual(side).eq_ignore_ascii_case(actual(far)) {
             return Ok(None);
         }
-        let branch = |e: &Element| {
-            matches!(e.kind(), 'd' | 'c')
-                && e.nodes
-                    .iter()
-                    .all(|n| port(n).is_some_and(|p| !actual(p).eq_ignore_ascii_case(actual(side))))
-        };
-        // A diode on the far node draws current through whatever the way
-        // continues with from there.
-        let loaded = scope.elements.iter().any(|e| {
-            e.kind() == 'd'
-                && e.nodes
-                    .iter()
-                    .any(|n| port(n).is_some_and(|p| actual(p).eq_ignore_ascii_case(actual(far))))
-        });
-        if !scope
-            .elements
-            .iter()
-            .filter(|e| !std::ptr::eq(*e, resistor))
-            .all(branch)
-        {
-            return Ok(None);
+        let mut loaded = false;
+        for branch in &scope.elements {
+            if std::ptr::eq(branch, resistor) || self.is_open_diode(callee, branch) {
+                continue;
+            }
+            if !matches!(branch.kind(), 'c' | 'd') {
+                return Ok(None);
+            }
+            for node in &branch.nodes {
+                let Some(p) = port(node) else {
+                    return Ok(None);
+                };
+                if actual(p).eq_ignore_ascii_case(actual(side)) {
+                    return Ok(None);
+                }
+                // A diode on the far node draws current through any
+                // resistor that continues from that node.
+                loaded |= branch.kind() == 'd' && actual(p).eq_ignore_ascii_case(actual(far));
+            }
         }
         let passed = element
             .params
@@ -893,7 +866,7 @@ impl<'a> Walk<'a> {
         // it on its devices; into any other it goes in as a parameter `m`.
         let declared_m = declares(scope, "m");
         let taker = self.takers.contains(&callee);
-        let mut inner = self.enter(
+        let mut inner = bindings.enter(
             scope,
             &passed,
             if declared_m { self.multiplier } else { None },
@@ -907,7 +880,7 @@ impl<'a> Walk<'a> {
             }
         }
         let terminal = terminal.map(|_| scope.ports[side].as_ref());
-        let Some(value) = resistance(resistor, &scope.ports, &inner, terminal, call_m)? else {
+        let Some(value) = resistance(resistor, callee, &inner, terminal, call_m)? else {
             return Ok(None);
         };
         let value = match value {
@@ -988,7 +961,7 @@ impl<'a> Walk<'a> {
         &mut self,
         id: ScopeId,
         element: &Element,
-        bindings: &Bindings<'_>,
+        bindings: &Bindings<'a>,
     ) -> Result<Vec<WalkedMosfet>, Error> {
         let Some(target) = element.target.as_deref() else {
             return Err(
@@ -1030,7 +1003,7 @@ impl<'a> Walk<'a> {
             });
         }
         self.calls.push(element.name.clone());
-        let nested = self.subckt(callee, &passed).and_then(|nested| {
+        let nested = self.subckt(callee, &passed, bindings).and_then(|nested| {
             nested
                 .into_iter()
                 .map(|out| self.through(id, callee, element, out, bindings))
@@ -1049,7 +1022,7 @@ impl<'a> Walk<'a> {
         callee: ScopeId,
         element: &'a Element,
         mut out: WalkedMosfet,
-        bindings: &Bindings<'_>,
+        bindings: &Bindings<'a>,
     ) -> Result<WalkedMosfet, Error> {
         let ports = &self.lib.scope(callee).ports;
         for terminal in &mut out.paths {
@@ -1089,7 +1062,7 @@ impl<'a> Walk<'a> {
         callee: ScopeId,
         element: &'a Element,
         resistors: &mut [SeriesResistor],
-        bindings: &Bindings<'_>,
+        bindings: &Bindings<'a>,
     ) -> Result<bool, Error> {
         let ports = &self.lib.scope(callee).ports;
         for resistor in resistors {
@@ -1119,6 +1092,14 @@ impl<'a> Walk<'a> {
         Ok(true)
     }
 
+    fn is_open_diode(&self, id: ScopeId, element: &Element) -> bool {
+        element.kind() == 'd'
+            && self
+                .open_diodes
+                .iter()
+                .any(|&(owner, diode)| owner == id && element.name.eq_ignore_ascii_case(diode))
+    }
+
     /// Follows a terminal of `start` to a port through resistors. All
     /// paths stop at a port, even if other branches share that port. At an
     /// internal node, exactly one resistor must continue the chain.
@@ -1132,7 +1113,7 @@ impl<'a> Walk<'a> {
         id: ScopeId,
         node: &'a str,
         start: &'a Element,
-        bindings: &Bindings<'_>,
+        bindings: &Bindings<'a>,
         at_terminal: bool,
     ) -> Result<Option<PortPath>, Error> {
         let scope = self.lib.scope(id);
@@ -1154,13 +1135,9 @@ impl<'a> Walk<'a> {
                 .count()
                 > 1;
             let mut neighbors = scope.elements.iter().filter_map(|element| {
-                if std::ptr::eq(element, from) || element.kind() == 'c' {
-                    return None;
-                }
-                if element.kind() == 'd'
-                    && self.open_diodes.iter().any(|&(owner, diode)| {
-                        owner == id && element.name.eq_ignore_ascii_case(diode)
-                    })
+                if std::ptr::eq(element, from)
+                    || element.kind() == 'c'
+                    || self.is_open_diode(id, element)
                 {
                     return None;
                 }
@@ -1192,9 +1169,7 @@ impl<'a> Walk<'a> {
             let call_m = self.multiplier.map(|(nominal, _)| nominal);
             let (step, far, link_loaded) = match resistor.kind() {
                 'r' if resistor.nodes.len() == 2 => {
-                    let Some(value) =
-                        resistance(resistor, &scope.ports, bindings, terminal, call_m)?
-                    else {
+                    let Some(value) = resistance(resistor, id, bindings, terminal, call_m)? else {
                         return Ok(None);
                     };
                     (
@@ -1230,7 +1205,7 @@ impl<'a> Walk<'a> {
         id: ScopeId,
         element: &'a Element,
         passed: &[Passed],
-        bindings: &Bindings<'_>,
+        bindings: &Bindings<'a>,
     ) -> Result<WalkedMosfet, Error> {
         let Some(target) = element.target.as_deref() else {
             return Err(
@@ -1288,21 +1263,29 @@ impl<'a> Walk<'a> {
 /// formal port has the same name.
 fn resistance(
     element: &Element,
-    ports: &[Box<str>],
+    id: ScopeId,
     bindings: &Bindings<'_>,
     terminal: Option<&str>,
     call_m: Option<f64>,
 ) -> Result<Option<Resistance>, Error> {
-    // The word after the nodes has its quotes off already; braces or
-    // parentheses around it are part of the expression.
+    let scope = bindings.lib.scope(id);
     let (value, rest) = match (element.target.as_deref(), element.params.as_slice()) {
-        (Some(value), rest) => (
-            match expr::parse_number(value) {
-                Some(number) => ParamValue::Num(number),
-                None => ParamValue::Expr(value.into()),
-            },
-            rest,
-        ),
+        (Some(word), rest) => {
+            // A bare model name denotes a modeled resistor. A parameter
+            // declared in this subcircuit or at the root takes precedence.
+            // Braced and quoted values are always expressions.
+            let name = word.to_ascii_lowercase();
+            if bindings
+                .lib
+                .chain(id)
+                .any(|owner| bindings.lib.scope(owner).models.contains_key(name.as_str()))
+                && !declares(scope, &name)
+                && bindings.lib.globals().definition(&name).is_none()
+            {
+                return Ok(None);
+            }
+            (ParamValue::from_text(word), rest)
+        }
         (None, [param, rest @ ..]) if &*param.name == "r" => (param.value.clone(), rest),
         _ => return Ok(None),
     };
@@ -1372,7 +1355,8 @@ fn resistance(
         if terminal.is_some_and(|terminal| terminal.eq_ignore_ascii_case(node)) {
             return Some(SeriesResistance::TERMINAL.to_owned());
         }
-        ports
+        scope
+            .ports
             .iter()
             .find(|p| p.eq_ignore_ascii_case(node))
             .map(|p| p.to_string())
@@ -1401,12 +1385,14 @@ fn follows_temperature(expression: &Expr, parameters: &BTreeMap<String, Binding>
 
 /// Each default was evaluated before the next local parameter came into
 /// scope. Call arguments and inherited multipliers already have their value.
+#[derive(Clone)]
 struct LocalParameter<'a> {
     name: &'a str,
     value: Resolved,
     definition: Option<&'a Param>,
 }
 
+#[derive(Clone)]
 struct Bindings<'a> {
     lib: &'a Library,
     locals: Vec<LocalParameter<'a>>,
@@ -1421,6 +1407,41 @@ impl<'a> Bindings<'a> {
             locals: Vec::new(),
             by_name: BTreeMap::new(),
         }
+    }
+
+    /// The parameters of `scope` bound for a call that passes `passed`:
+    /// each formal parameter to its argument or, in order, to its default
+    /// evaluated before the next came into scope. `multiplier` is the
+    /// effective `m` of the call when `scope` declares one.
+    fn enter(
+        &self,
+        scope: &'a ScopeData,
+        passed: &[Passed],
+        multiplier: Option<Resolved>,
+    ) -> Result<Self, Error> {
+        let mut bindings = self.clone();
+        for param in &scope.params {
+            let argument = passed
+                .iter()
+                .find(|p| p.name == param.name)
+                .map(|p| p.value);
+            // Bind the effective argument once. Any use of the declared
+            // parameter below this point goes through the expression scope.
+            let argument = if &*param.name == "m" {
+                match (multiplier, argument) {
+                    (Some(outer), Some(inner)) => Some(combine(self.lib.bin_rule(), outer, inner)),
+                    (outer, inner) => outer.or(inner),
+                }
+            } else {
+                argument
+            };
+            let value = match argument {
+                Some(value) => value,
+                None => param.value.eval_pair(&bindings, &param.location)?,
+            };
+            bindings.bind(&param.name, value, argument.is_none().then_some(param));
+        }
+        Ok(bindings)
     }
 
     fn bind(&mut self, name: &'a str, value: Resolved, definition: Option<&'a Param>) {
