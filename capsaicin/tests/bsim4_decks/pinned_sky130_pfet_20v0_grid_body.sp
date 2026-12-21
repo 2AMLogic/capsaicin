@@ -6,8 +6,9 @@
 * The library gives the device in discrete corner files, which the deck includes beside
 * the entry point. Beyond a body bias of half the supply the diode `dnw2` at the node
 * next to the MOSFET conducts past its breakdown of 31 V, and its current through the
-* drift resistor lowers the drain of the MOSFET, by 1.07 V at `Vbs = +12 V` and by
-* 8.8 V at `Vbs = +20 V` with the drain at the supply. At the instances it conducts a
+* drift resistor lowers the drain of the MOSFET, at the `tt` corner and 27 C by 1.07 V
+* at `Vbs = +12 V` and by 8.8 V at `Vbs = +20 V` with the drain at the supply. At the
+* instances it conducts, which differ by corner and temperature, a
 * `* drain node:` line gives the drain of the MOSFET as the oracle solved it, above its
 * source port, and the comparison evaluates the MOSFET there; everywhere else the
 * model-card reader follows the wrapper's drift resistor and the comparison solves the
