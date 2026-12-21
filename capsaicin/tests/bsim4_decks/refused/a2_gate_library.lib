@@ -1,0 +1,32 @@
+* Self-authored model-scope probes on the card of a2_gate_setup.sp.
+.lib tt
+.subckt pair d g s b
+.model shared nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 pscbe1=1e8 pscbe2=0 paramchk=1 rdsw=200 vsat=8e4 a2=0.9 la2=0.06
+m1 d g s b shared w=10u l=0.15u
+m2 d g s b shared w=10u l=0.20u
+.ends
+.subckt one d g s b l=0.15u
+.model single nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 pscbe1=1e8 pscbe2=0 paramchk=1 rdsw=200 vsat=8e4 a2=0.9 la2=0.06
+m1 d g s b single w=10u l={l}
+.ends
+.model globalcard nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 pscbe1=1e8 pscbe2=0 paramchk=1 rdsw=200 vsat=8e4 a2=0.9 la2=0.06
+.subckt global_one d g s b l=0.15u
+m1 d g s b globalcard w=10u l={l}
+.ends
+.subckt prefixed d g s b
+.model short nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 pscbe1=1e8 pscbe2=0 paramchk=1 rdsw=200 vsat=8e4 a2=0.9 la2=0.06
+.model shortext nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 pscbe1=1e8 pscbe2=0 paramchk=1 rdsw=200 vsat=8e4 a2=0.9 la2=0.06
+m1 d g s b short w=10u l=0.15u
+m2 d g s b shortext w=10u l=0.15u
+.ends
+.subckt nested d g s b
+x1 d g s b one l=0.15u
+x10 d g s b one l=0.20u
+.ends
+.subckt binned d g s b
+.model bins.1 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 pscbe1=1e8 pscbe2=0 paramchk=1 rdsw=200 vsat=8e4 a2=0.9 la2=0.06 lmin=0.1u lmax=0.17u wmin=1u wmax=30u
+.model bins.2 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 pscbe1=1e8 pscbe2=0 paramchk=1 rdsw=200 vsat=8e4 a2=0.9 la2=0.06 lmin=0.17u lmax=0.21u wmin=1u wmax=30u
+m1 d g s b bins w=10u l=0.15u
+m2 d g s b bins w=10u l=0.20u
+.ends
+.endl tt

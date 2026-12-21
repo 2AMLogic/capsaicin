@@ -148,7 +148,11 @@ gf180mcu; `scale()` says which. What comes out is in metres:
 selected card's parameters evaluated, `instance_params` the MOSFET
 line's parameters evaluated and scaled, `bin` the card's name, `path`
 the subcircuits entered and `calls` their element names, so that
-`ngspice_name("x1")` is the device `showmod` reports on.
+`ngspice_name("x1")` is the device `showmod` reports on. `model_scope`
+records the depth of the call declaring the selected card, or zero for a
+library-global card. `ngspice_model_name("x1")` gives its expanded model
+name (for example `x1:card.8` for a local bin), when the defining scope
+is established from the resolved path.
 
 `series` says how each of the MOSFET's four terminals reaches the
 instance, in the order `d`, `g`, `s`, `b` ([`SeriesResistance`]): the port

@@ -937,18 +937,38 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   the helper treat the checked `kr110` and `kr005` as unconfirmed, and the
   oracle's 192 values are the same under either name.
 
-  A library deck is not flat: in its expanded netlist every call has a
-  model of its own, and the oracle checks each instance at its own size.
-  Two calls of `sky130_fd_pr__pfet_01v8` in one bin (`.8`: `a2 = -0.58`,
-  `la2 = 2.81e-7` at `binunit = 2`, about 1.29 at `L = 0.15 µm`), at
-  `Vds = Vgs = -1.8 V` and `Vbs = 0`, print `vdsat = 0.781816953 V` for
+  A library call can have one or more MOSFETs sharing a model. ngspice's
+  expanded netlist names a model declared in a subcircuit by the defining
+  call's path and a colon (`xp:shared`), and leaves a global model name
+  as written. `refused/a2_gate_mixed.sp` loads an unused library beside
+  the flat setup probe and prints the same 12 values. In
+  `refused/a2_gate_library.sp`, `xp` uses one local card for both sizes
+  and `xg1` and `xg2` share a global card across separate calls. Both
+  groups print 0.617736217 V and 0.556547906 V at 0.15 and 0.20 µm,
+  respectively. The local cards of separate calls `x1` and `x10` print
+  the clamped values of 0.501523540 V and 0.556547906 V, as do the two
+  nested calls of `xnested` and the two separate bins within `xb`. Within
+  `xn`, the prefix pair prints 0.617736217 V and 0.501523540 V at 0.15 µm.
+  The comparison groups resolved MOSFETs by their expanded model name
+  (including the selected bin), checks for a single evaluated size and
+  leaves a model whose name is a prefix of another unconfirmed. An
+  unresolved defining scope leaves setup unconfirmed. The flat-model
+  checks also apply in mixed decks.
+  The two library probes hold `id` and `vdsat` at `2e-4` and can be
+  regenerated from the repository root with
+  `CAPSAICIN_PDK_A2_GATE="$PWD/capsaicin/tests/bsim4_decks/refused" capsaicin/tests/bsim4_decks/update_expected.sh refused/a2_gate_mixed refused/a2_gate_library`.
+
+  Two single-MOSFET calls of `sky130_fd_pr__pfet_01v8` in one bin (`.8`:
+  `a2 = -0.58`, `la2 = 2.81e-7` at `binunit = 2`, about 1.29 at
+  `L = 0.15 µm`), at `Vds = Vgs = -1.8 V` and `Vbs = 0`, print
+  `vdsat = 0.781816953 V` for
   10 µm × 0.15 µm and 0.759803602 V for 20 µm × 0.17 µm, alone and
   together, in either order, and with the first call named `x1` before a
   `x10` or `xa` before `xa1`. The first is the `vdsat` of `x2` in
   `pinned_sky130_pfet_01v8.sp`, where the clamped card matches. The
-  comparison therefore confirms every library call; without the
-  confirmation the gate would refuse x1 to x9 of that deck, whose bin
-  scales `a2` above 1.
+  comparison confirms these calls because each owns its selected model
+  at one size. Without that confirmation the gate would refuse x1 to x9
+  of that deck, whose bin scales `a2` above 1.
 - **The diffusion resistance: `rsh` with `nrs` and `nrd` (ngspice-47,
   2026-12-17).** The oracle does not add the squares to `Rds` of
   (5.3.2). It puts a fixed resistance of `rsh · nrs` at the source and

@@ -413,6 +413,10 @@ pub struct ResolvedInstance {
     pub family: String,
     /// The model card selected.
     pub bin: String,
+    /// Depth of the call that owns the selected model card, including the
+    /// top-level call. Zero denotes a global card; `None` means its defining
+    /// scope was not on the call path.
+    pub model_scope: Option<usize>,
     /// `nmos` or `pmos`.
     pub kind: String,
     /// The card's `level`: 54 for BSIM4.
@@ -460,6 +464,23 @@ impl ResolvedInstance {
         name.push('.');
         name.push_str(&self.mos);
         name
+    }
+
+    /// The selected model's expanded name. ngspice prefixes a local card
+    /// with the instance path of the scope declaring it and a colon.
+    pub fn ngspice_model_name(&self, top: &str) -> Option<String> {
+        let depth = self.model_scope?;
+        if depth == 0 {
+            return Some(self.bin.clone());
+        }
+        let mut name = top.to_owned();
+        for call in self.calls.get(..depth - 1)? {
+            name.push('.');
+            name.push_str(call);
+        }
+        name.push(':');
+        name.push_str(&self.bin);
+        Some(name)
     }
 
     pub fn param(&self, name: &str) -> Option<f64> {
@@ -519,6 +540,7 @@ fn resolve_instances(
                 first_only,
                 open_diodes,
                 path: Vec::new(),
+                scopes: Vec::new(),
                 calls: Vec::new(),
                 wrapper: Vec::new(),
                 multiplier: None,
@@ -604,6 +626,7 @@ struct Walk<'a> {
     first_only: bool,
     open_diodes: &'a [(ScopeId, &'a str)],
     path: Vec<Box<str>>,
+    scopes: Vec<ScopeId>,
     calls: Vec<Box<str>>,
     wrapper: Vec<Box<str>>,
     /// The multiplier the call into the current subcircuit carries, the
@@ -728,6 +751,7 @@ impl<'a> Walk<'a> {
             }
         }
         self.path.push(scope.name.clone());
+        self.scopes.push(id);
         let mut found = Vec::new();
         for element in &scope.elements {
             match element.kind() {
@@ -741,6 +765,7 @@ impl<'a> Walk<'a> {
                 break;
             }
         }
+        self.scopes.pop();
         self.path.pop();
         Ok(found)
     }
@@ -1023,6 +1048,13 @@ impl<'a> Walk<'a> {
         out.path = self.path.iter().map(|s| s.to_string()).collect();
         out.calls = self.calls.iter().map(|s| s.to_string()).collect();
         out.mos = element.name.to_string();
+        if owner != ScopeId::ROOT {
+            out.model_scope = self
+                .scopes
+                .iter()
+                .rposition(|&scope| scope == owner)
+                .map(|i| i + 1);
+        }
         out.wrapper = self.wrapper.iter().map(|s| s.to_string()).collect();
         let mut paths = [None, None, None, None];
         if element.nodes.len() == paths.len() {
@@ -1412,6 +1444,7 @@ fn mos(
         mos: String::new(),
         family: family.name.to_string(),
         bin: bin.to_owned(),
+        model_scope: (owner == ScopeId::ROOT).then_some(0),
         kind: card.kind.to_string(),
         level: params.get("level").copied(),
         l,
