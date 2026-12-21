@@ -248,3 +248,17 @@ xsecond d g s b missing_subckt_child
 .subckt missing_subckt_child d g s b
 xinner d g s b absent_subckt
 .ends missing_subckt_child
+
+* The cards in the outer wrapper, the MOSFET in a subcircuit defined
+* inside it: the scope declaring the card is the outer call, so the call
+* below it stays out of the card's expanded name.
+.subckt dev_n_scoped d g s b
+.param w = 1
+.subckt leaf d g s b
+.param l = 1 w = 1
+m0 d g s b dev_n_scoped__model l = {l} w = {w}
+.ends leaf
+.model dev_n_scoped__model.0 nmos level = 54 lmin = 1e-7 lmax = 1e-6 wmin = 1e-7 wmax = 1e-5
++ vth0 = 0.33
+xcore d g s b leaf l = 0.15 w = {w}
+.ends dev_n_scoped
