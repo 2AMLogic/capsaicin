@@ -31,8 +31,8 @@ fn temp_dir(tag: &str) -> PathBuf {
 /// Writing a script while another thread forks leaves the fork's child holding
 /// the write descriptor until it execs, and `exec` of a file open for writing
 /// fails with `ETXTBSY` ("Text file busy"). Tests run on parallel threads, so
-/// `fake_oracle` writes under the write side of this lock and every test that
-/// spawns an oracle holds the read side, which keeps the two from overlapping.
+/// executable fixture writes take the write lock and every child process spawn
+/// takes the read lock, including commands that do not run an oracle.
 static SCRIPT_WRITE: RwLock<()> = RwLock::new(());
 
 fn spawning() -> RwLockReadGuard<'static, ()> {
@@ -326,7 +326,10 @@ fn fixture() -> (Manifest, PathBuf, PathBuf) {
             },
         ],
     };
-    fetch::materialize(&home, &m.source[0], false).unwrap();
+    {
+        let _spawning = spawning();
+        fetch::materialize(&home, &m.source[0], false).unwrap();
+    }
     (m, corpus, home)
 }
 
@@ -667,7 +670,8 @@ fn the_cli_refuses_an_oracle_that_is_not_a_file_before_any_deck_runs() {
 fn the_cli_exports_a_relative_home_from_a_directory_with_a_quote() {
     let cwd = temp_dir("3\" wafer");
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/manifest.toml");
-    let out = std::process::Command::new("sh")
+    let mut command = std::process::Command::new("sh");
+    command
         .current_dir(cwd)
         .args([
             "-c",
@@ -678,9 +682,11 @@ fn the_cli_exports_a_relative_home_from_a_directory_with_a_quote() {
             "sh",
         ])
         .arg(env!("CARGO_BIN_EXE_capsaicin-corpus"))
-        .arg(manifest)
-        .output()
-        .unwrap();
+        .arg(manifest);
+    let out = {
+        let _spawning = spawning();
+        command.output().unwrap()
+    };
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(out.stdout, b"cache/source/sky130_fd_pr");
 }
