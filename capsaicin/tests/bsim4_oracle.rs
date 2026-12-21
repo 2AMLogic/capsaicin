@@ -174,6 +174,20 @@
 //! 0.3 V: at 0.5 V and −40 °C it moves `vth` by `1.26e-3`. Each device is
 //! held at the five corners and at −40 °C, 27 °C and 125 °C.
 //!
+//! The `pinned_<pdk>_<device>_grid` decks hold every device of the
+//! `device-oracle` catalogue at its default geometry on the default grid
+//! of `docs/models.md`, at the default corner of its library and 27 °C:
+//! the gate in 13 steps from 0 V to the nominal supply, the drain in 5
+//! steps and the body in 3 steps towards the reverse bias, the body
+//! outermost. The nine devices whose drain reaches the MOSFET through a
+//! resistance of the wrapper, the 20 V and the 16 V devices and the
+//! `_dss` FETs, leave out the drain's step of 0 V, where the oracle's
+//! drain is a node its own solve converges and what it prints there is
+//! that solve's residual; the native and the p-channel 20 V devices stop
+//! the body at half the supply, where two points are not held. The 16 V
+//! pair is held through its wrapper, behind the drift resistor of the
+//! wrapper, for the first time. `docs/bsim4.md` has the measurements.
+//!
 //! The `pinned_sky130_nfet_20v0`, `pinned_sky130_nfet_20v0_nvt` and
 //! `pinned_sky130_nfet_20v0_zvt` decks hold the 20 V n-channel devices of
 //! sky130, each behind the drift resistor of its wrapper, whose
@@ -1291,6 +1305,12 @@ fn behind(
         let step = x + residual / slope;
         let mut next = if low < step && step < high {
             step
+        } else if step == x {
+            // The step leaves the current where it is: the seed is the
+            // root, as at a drain port at the source potential, where no
+            // bias drives a current through the resistors and there is no
+            // bracket to bisect towards.
+            break;
         } else {
             0.5 * (low + high)
         };
@@ -1462,6 +1482,35 @@ fn a_starved_device_converges_behind_its_resistors() {
         );
     }
 }
+
+/// A drain port at the source potential drives no current through the
+/// resistors, so the seed, the current at the port biases, is the root.
+/// The solve has no bracket there to bisect towards, and its first step
+/// must not take the half of an infinite bracket: the biases behind the
+/// resistors are the port biases themselves, with the resistance on the
+/// drain, on the source and on both.
+#[test]
+fn a_drain_port_at_the_source_potential_is_its_own_solution() {
+    let circuit = parse(&decks_dir().join("impact_ionisation.sp"));
+    let device = &circuit.devices[4];
+    let (params, polarity, inst) = single(resolve(&circuit, None, "impact_ionisation.sp", device));
+    let dc = Dc::new(params, polarity, inst.temp);
+    for ports in [(0.0, 1.5, 0.0), (0.0, 0.7, -1.8), (0.0, 2.5, 0.0)] {
+        for (rd, rs) in [(1e5, 0.0), (0.0, 1e5), (3e3, 1e4)] {
+            let (vds, vgs, vbs) = behind(&dc, &inst, 1.0, (rd, rs), ports);
+            let error = (vds - ports.0)
+                .abs()
+                .max((vgs - ports.1).abs())
+                .max((vbs - ports.2).abs());
+            assert!(
+                error <= 1e-15,
+                "{ports:?} behind {rd:?} and {rs:?}: the biases are {:?}",
+                (vds, vgs, vbs)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_resistor_that_reads_the_source_settles_at_its_own_current() {
     let circuit = parse(&decks_dir().join("impact_ionisation.sp"));
@@ -3024,6 +3073,34 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "junction_independent_loads.sp",
         "junction_symmetric_shunts.sp",
         "junction_symmetric_networks.sp",
+        "pinned_gf180mcu_nfet_03v3_dss_grid.sp",
+        "pinned_gf180mcu_nfet_03v3_grid.sp",
+        "pinned_gf180mcu_nfet_05v0_grid.sp",
+        "pinned_gf180mcu_nfet_06v0_dss_grid.sp",
+        "pinned_gf180mcu_nfet_06v0_grid.sp",
+        "pinned_gf180mcu_nfet_06v0_nvt_grid.sp",
+        "pinned_gf180mcu_pfet_03v3_dss_grid.sp",
+        "pinned_gf180mcu_pfet_03v3_grid.sp",
+        "pinned_gf180mcu_pfet_05v0_grid.sp",
+        "pinned_gf180mcu_pfet_06v0_dss_grid.sp",
+        "pinned_gf180mcu_pfet_06v0_grid.sp",
+        "pinned_sky130_esd_nfet_01v8_grid.sp",
+        "pinned_sky130_esd_nfet_g5v0d10v5_grid.sp",
+        "pinned_sky130_esd_pfet_g5v0d10v5_grid.sp",
+        "pinned_sky130_nfet_01v8_grid.sp",
+        "pinned_sky130_nfet_01v8_lvt_grid.sp",
+        "pinned_sky130_nfet_03v3_nvt_grid.sp",
+        "pinned_sky130_nfet_05v0_nvt_grid.sp",
+        "pinned_sky130_nfet_20v0_grid.sp",
+        "pinned_sky130_nfet_20v0_nvt_grid.sp",
+        "pinned_sky130_nfet_g5v0d10v5_grid.sp",
+        "pinned_sky130_nfet_g5v0d16v0_grid.sp",
+        "pinned_sky130_pfet_01v8_grid.sp",
+        "pinned_sky130_pfet_01v8_hvt_grid.sp",
+        "pinned_sky130_pfet_01v8_lvt_grid.sp",
+        "pinned_sky130_pfet_20v0_grid.sp",
+        "pinned_sky130_pfet_g5v0d10v5_grid.sp",
+        "pinned_sky130_pfet_g5v0d16v0_grid.sp",
     ] {
         assert!(decks
             .iter()
