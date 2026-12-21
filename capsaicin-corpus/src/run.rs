@@ -5,11 +5,13 @@ use std::{
     fmt,
     fs::{self, File},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
-use capsaicin_device_oracle::identify::{banner_version, on_path, recognize, Launcher, Recognized};
+use capsaicin_device_oracle::identify::{
+    banner_version, on_path, recognize_with_response, version_output, Launcher, Recognized,
+};
 use serde::Serialize;
 
 use crate::{
@@ -110,12 +112,17 @@ impl Oracle {
     /// `tools/oracle/ngspice` does, is the wrapper: the binary it names must
     /// report the release the wrapper declares, and that is the release
     /// recorded. Any other file is the oracle itself, a launcher script among
-    /// them, and its own banner is read.
+    /// them, and its release is read from the answer that recognized it, so
+    /// that it is asked once.
     pub fn identify(&mut self) -> Result<(), Error> {
-        match recognize(&self.path, Launcher::AsOracle) {
-            Ok(Recognized::Oracle) => self.version = oracle_release(&version_text(&self.path)?),
-            Ok(Recognized::Wrapper { binary, wrapper }) => {
-                let text = version_text(&binary)?;
+        let (what, response) = recognize_with_response(&self.path, Launcher::AsOracle)
+            .map_err(|e| Error::Oracle(e.to_string()))?;
+        match what {
+            Recognized::Oracle => self.version = oracle_release(&version_text(&response)),
+            Recognized::Wrapper { binary, wrapper } => {
+                let response = version_output(&binary)
+                    .map_err(|e| Error::Oracle(format!("{}: {e}", binary.display())))?;
+                let text = version_text(&response);
                 let reported = banner_version(
                     text.lines()
                         .filter_map(|line| line.trim().strip_prefix("** ")),
@@ -125,7 +132,6 @@ impl Oracle {
                     .map_err(|e| Error::Oracle(e.to_string()))?;
                 self.version = release(reported);
             }
-            Err(e) => return Err(Error::Oracle(e.to_string())),
         }
         Ok(())
     }
@@ -187,17 +193,14 @@ fn is_executable(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
-/// The text a file reports in response to `--version`.
-fn version_text(path: &Path) -> Result<String, Error> {
-    let out = Command::new(path)
-        .arg("--version")
-        .output()
-        .map_err(|e| Error::Oracle(format!("{}: {e}", path.display())))?;
-    Ok(format!(
+/// The text of a `--version` response: the standard output, then the
+/// standard error.
+fn version_text(response: &Output) -> String {
+    format!(
         "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    ))
+        String::from_utf8_lossy(&response.stdout),
+        String::from_utf8_lossy(&response.stderr)
+    )
 }
 
 /// The numeric release an ordinary oracle reports: `ngspice-47` in a
