@@ -178,11 +178,30 @@ const JUNCTION_DISPLACEMENT: f64 = 1.0e-4;
 struct TerminalNodes {
     source: f64,
     drain: f64,
+    /// Intrinsic body voltage relative to the solved source.
+    vbs: f64,
     source_ohms: f64,
     drain_ohms: f64,
 }
 
 impl TerminalNodes {
+    fn intrinsic_biases(&self, gate: f64) -> (f64, f64, f64) {
+        (self.drain - self.source, gate - self.source, self.vbs)
+    }
+
+    /// Unloaded forward biases at the two side junctions, each referred to
+    /// its own intrinsic terminal. The body network divides the external
+    /// bulk and intrinsic body voltages at each side node.
+    fn junction_biases(&self, vbulk: f64, network: Option<SubstrateNetwork>) -> [f64; 2] {
+        let vds = self.drain - self.source;
+        let bulk = vbulk - self.source;
+        let Some(network) = network else {
+            return [bulk, bulk - vds];
+        };
+        let node = |(to_bulk, to_body)| (to_bulk * bulk + to_body * self.vbs) / (to_bulk + to_body);
+        [node(network.source), node(network.drain) - vds]
+    }
+
     fn junction_drops(&self, [source, drain]: [f64; 2]) -> [f64; 2] {
         [self.source_ohms * source, self.drain_ohms * drain]
     }
@@ -948,8 +967,12 @@ impl Dc {
     /// `rbodymod` 1 or 2 card, solving the internal biases also requires a
     /// supported current model.
     pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
-        let dc = self.for_instance(inst)?;
-        let (vds, vgs, vbs) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let dc = if self.has_terminal_resistance(inst) || self.has_body_network() {
+            self.for_current(inst)?
+        } else {
+            self.for_instance(inst)?
+        };
+        let (vds, vgs, vbs) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         let (vds, _, vbs) = forward_biases(vds, vgs, vbs);
         let sized = dc.size(inst)?;
         let body = dc.body::<false>(&sized, vbs);
@@ -1593,27 +1616,6 @@ impl Dc {
             || (vds < 0.0 && !close(reverse_gds(nominal), reverse_gds(displaced), 1e-14))
     }
 
-    /// Unloaded forward biases at the two side junctions, each referred to
-    /// its own intrinsic terminal. The body network divides the external
-    /// bulk and intrinsic body voltages at each side node.
-    fn terminal_junction_biases(
-        &self,
-        inst: &Instance,
-        vgs: f64,
-        vbulk: f64,
-        nodes: &TerminalNodes,
-        network: Option<SubstrateNetwork>,
-    ) -> Result<[f64; 2], Unsupported> {
-        let vds = nodes.drain - nodes.source;
-        let bulk = vbulk - nodes.source;
-        let Some(network) = network else {
-            return Ok([bulk, bulk - vds]);
-        };
-        let body = self.body_node(inst, vds, vgs - nodes.source, bulk)?;
-        let node = |(to_bulk, to_body)| (to_bulk * bulk + to_body * body) / (to_bulk + to_body);
-        Ok([node(network.source), node(network.drain) - vds])
-    }
-
     /// Equal, bias-independent resistances, including the contact,
     /// minimum and diffusion terms of either resistance mode.
     fn equal_fixed_resistances(&self, nodes: &TerminalNodes) -> bool {
@@ -1700,17 +1702,14 @@ impl Dc {
     /// its terminal, would move the intrinsic source or drain by more than
     /// [`JUNCTION_DISPLACEMENT`], a current the DC core does not model,
     /// or whose smaller move appreciably changes a reported observable.
-    /// `intrinsic` gives the biases of the intrinsic device, relative to
-    /// its source, at internal ends of the resistances it takes.
     fn check_terminal_junctions(
         &self,
         inst: &Instance,
-        ports @ [_, vgs, vbulk]: [f64; 3],
+        ports: [f64; 3],
         nodes: &TerminalNodes,
-        intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
     ) -> Result<(), Unsupported> {
         let network = self.substrate_network(inst)?;
-        let biases = self.terminal_junction_biases(inst, vgs, vbulk, nodes, network)?;
+        let biases = nodes.junction_biases(ports[2], network);
         let current = |ohms, bias, side| {
             if ohms == 0.0 && network.is_none() {
                 0.0
@@ -1731,7 +1730,7 @@ impl Dc {
         };
         let trials = terminal_current_trials(currents, exact, difference);
         self.check_terminal_loads(
-            inst, ports, nodes, intrinsic, trials, response.map(|ohms| -ohms),
+            inst, ports, nodes, trials, response.map(|ohms| -ohms),
             Unsupported("a body junction current across the resistance of its terminal, which is not modelled"),
         )
     }
@@ -1744,14 +1743,12 @@ impl Dc {
         inst: &Instance,
         ports @ [vds, vgs, vbulk]: [f64; 3],
         nodes: &TerminalNodes,
-        intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
     ) -> Result<(), Unsupported> {
         let p = &self.params;
         if p.agidl == 0.0 && p.agisl == 0.0 {
             return Ok(());
         }
-        let (_, _, body) = intrinsic(nodes.source, nodes.drain, 0.0)?;
-        let bulk = vbulk.min(body + nodes.source);
+        let bulk = vbulk.min(nodes.vbs + nodes.source);
         let sized = self.size(inst)?;
         let width = sized.weffcj * inst.nf.max(1.0);
         // The drain field uses Vgs after poly depletion, and the source
@@ -1822,28 +1819,18 @@ impl Dc {
             f64::INFINITY
         };
         let trials = terminal_current_trials([-source, -drain], [false; 2], difference);
-        self.check_terminal_loads(
-            inst,
-            ports,
-            nodes,
-            intrinsic,
-            trials,
-            [-body_ohms; 2],
-            reason,
-        )
+        self.check_terminal_loads(inst, ports, nodes, trials, [-body_ohms; 2], reason)
     }
 
     /// Check the trial currents at the physical source and drain,
     /// both at their direct voltage drops and after solving the coupled nodes.
     /// The body response converts each injected current to the intrinsic
     /// body shift before substrate-current feedback.
-    #[allow(clippy::too_many_arguments)]
     fn check_terminal_loads(
         &self,
         inst: &Instance,
-        ports: [f64; 3],
+        ports @ [_, gate, bulk]: [f64; 3],
         nodes: &TerminalNodes,
-        intrinsic: &impl Fn(f64, f64, f64) -> Result<(f64, f64, f64), Unsupported>,
         trials: Vec<[f64; 2]>,
         body_response: [f64; 2],
         reason: Unsupported,
@@ -1852,18 +1839,14 @@ impl Dc {
             return Ok(());
         }
         let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
-        let (d, g, b) = intrinsic(nodes.source, nodes.drain, 0.0)?;
+        let (d, g, b) = nodes.intrinsic_biases(gate);
         let nominal = self.biased(inst, d, g, b)?;
         let nominal_body = b + nodes.source;
-        let check = |source, drain, body_shift| {
-            if source == nodes.source && drain == nodes.drain && body_shift == 0.0 {
-                return Ok(());
-            }
-            let (d, g, b) = intrinsic(source, drain, body_shift)?;
+        let check = |source, drain, b| {
             if self.has_body_network() && !range.contains(&(b + source - nominal_body)) {
                 return Err(reason.clone());
             }
-            let displaced = self.biased(inst, d, g, b)?;
+            let displaced = self.biased(inst, drain - source, gate - source, b)?;
             if Self::junction_moves_an_observable(nodes.drain - nodes.source, &nominal, &displaced)
             {
                 return Err(reason.clone());
@@ -1879,7 +1862,20 @@ impl Dc {
             if !range.contains(&body_shift) {
                 return Err(reason);
             }
-            check(nodes.source + drops[0], nodes.drain + drops[1], body_shift)?;
+            let moved =
+                |source, drain| source != nodes.source || drain != nodes.drain || body_shift != 0.0;
+            let source = nodes.source + drops[0];
+            let drain = nodes.drain + drops[1];
+            if moved(source, drain) {
+                let body = self.loaded_body_node(
+                    inst,
+                    drain - source,
+                    gate - source,
+                    bulk - source,
+                    body_shift,
+                )?;
+                check(source, drain, body)?;
+            }
             if ports[0] == 0.0 && currents[0] == currents[1] && self.equal_fixed_resistances(nodes)
             {
                 // The direct common shift is the coupled solution: Vds
@@ -1892,7 +1888,9 @@ impl Dc {
             {
                 return Err(reason);
             }
-            check(loaded.source, loaded.drain, body_shift)?;
+            if moved(loaded.source, loaded.drain) {
+                check(loaded.source, loaded.drain, loaded.vbs)?;
+            }
         }
         Ok(())
     }
@@ -1901,7 +1899,8 @@ impl Dc {
     /// equivalent n-channel card referred to the external source, and with
     /// terminal resistances the voltages at their internal ends, which the
     /// oracle reports; with the substrate-resistance network, the body bias
-    /// at the intrinsic body node.
+    /// at the intrinsic body node. The card is already scaled to the
+    /// instance and prepared for current if either network needs a solve.
     fn intrinsic_biases(
         &self,
         inst: &Instance,
@@ -1911,32 +1910,20 @@ impl Dc {
     ) -> Result<(f64, f64, f64), Unsupported> {
         let sign = self.sign();
         let (d, g, b) = (sign * vds, sign * vgs, sign * vbs);
-        if !self.has_terminal_resistance(inst) && !self.has_body_network() {
-            return Ok((d, g, b));
-        }
-        let dc = self.for_current(inst)?;
-        let nodes = if self.has_terminal_resistance(inst) {
-            Some(dc.external_nodes(inst, [d, g, b], None)?)
+        if self.has_terminal_resistance(inst) {
+            let nodes = self.external_nodes(inst, [d, g, b], None)?;
+            let (vds, vgs, body) = nodes.intrinsic_biases(g);
+            self.check_body_junctions(inst, vds, vgs, body, b - nodes.source)?;
+            self.check_terminal_leakage(inst, [d, g, b], &nodes)?;
+            self.check_terminal_junctions(inst, [d, g, b], &nodes)?;
+            Ok((vds, vgs, body))
+        } else if self.has_body_network() {
+            let body = self.body_node(inst, d, g, b)?;
+            self.check_body_junctions(inst, d, g, body, b)?;
+            Ok((d, g, body))
         } else {
-            None
-        };
-        // The biases of the intrinsic device, relative to its source, at
-        // internal ends of the resistances `source` and `drain` give, both
-        // against the external source.
-        let intrinsic =
-            |source: f64, drain: f64, body_shift: f64| -> Result<(f64, f64, f64), Unsupported> {
-                let body =
-                    dc.loaded_body_node(inst, drain - source, g - source, b - source, body_shift)?;
-                Ok((drain - source, g - source, body))
-            };
-        let (source, drain) = nodes.map_or((0.0, d), |nodes| (nodes.source, nodes.drain));
-        let (vds, vgs, body) = intrinsic(source, drain, 0.0)?;
-        dc.check_body_junctions(inst, vds, vgs, body, b - source)?;
-        if let Some(nodes) = nodes {
-            dc.check_terminal_leakage(inst, [d, g, b], &nodes, &intrinsic)?;
-            dc.check_terminal_junctions(inst, [d, g, b], &nodes, &intrinsic)?;
+            Ok((d, g, b))
         }
-        Ok((vds, vgs, body))
     }
 
     /// The voltages at the internal ends of the source and drain
@@ -2050,19 +2037,20 @@ impl Dc {
             let r = residual(x)?;
             if added_residual.is_none() && norm(r) <= tolerance {
                 let [source, drain] = x;
-                let body = source
-                    + self.loaded_body_node(
-                        inst,
-                        drain - source,
-                        vgs - source,
-                        vbs - source,
-                        body_shift,
-                    )?;
+                let intrinsic_vbs = self.loaded_body_node(
+                    inst,
+                    drain - source,
+                    vgs - source,
+                    vbs - source,
+                    body_shift,
+                )?;
+                let body = source + intrinsic_vbs;
                 let source_ohms = resistance(source, body, p.rsw, p.rswmin, source_diffusion);
                 let drain_ohms = resistance(drain, body, p.rdw, p.rdwmin, drain_diffusion);
                 return Ok(TerminalNodes {
                     source,
                     drain,
+                    vbs: intrinsic_vbs,
                     source_ohms,
                     drain_ohms,
                 });
@@ -2349,7 +2337,7 @@ impl Dc {
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
         let dc = self.for_current(inst)?;
-        let (d, g, b) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (d, g, b) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         dc.biased(inst, d, g, b)
     }
 
@@ -2378,17 +2366,21 @@ impl Dc {
         // as a slope. So the narrow step, which stays on the local branch, is
         // taken whenever the two disagree beyond what its roundoff allows.
         const WIDE_STEP: f64 = 1.0e-5;
+        const NARROW_STEP: f64 = 1.0e-8;
         let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
         let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
-            let central = |h: f64| -> Result<f64, Unsupported> { Ok((f(h)? - f(-h)?) / (2.0 * h)) };
-            let (wide, narrow) = (central(WIDE_STEP)?, central(1.0e-8)?);
-            let noise = current_roundoff(i0) / 1.0e-8;
+            let wide = (f(WIDE_STEP)? - f(-WIDE_STEP)?) / (2.0 * WIDE_STEP);
+            let i_plus = f(NARROW_STEP)?;
+            let i_minus = f(-NARROW_STEP)?;
+            let narrow = (i_plus - i_minus) / (2.0 * NARROW_STEP);
+            let noise = current_roundoff(i0) / NARROW_STEP;
             if (wide - narrow).abs() <= 1.0e-3 * wide.abs() + noise {
                 return Ok(wide);
             }
             // The narrow stencil must itself sit on one branch: its
             // one-sided slopes agree beyond the roundoff of the current.
-            let (fwd, bwd) = ((f(1.0e-8)? - i0) / 1.0e-8, (i0 - f(-1.0e-8)?) / 1.0e-8);
+            let fwd = (i_plus - i0) / NARROW_STEP;
+            let bwd = (i0 - i_minus) / NARROW_STEP;
             if (fwd - bwd).abs() > 1.0e-3 * narrow.abs() + 4.0 * noise {
                 return Err(Unsupported(
                     "a conductance across a discontinuity of the current",
@@ -2469,7 +2461,7 @@ impl Dc {
         vbs: f64,
     ) -> Result<f64, Unsupported> {
         let dc = self.for_current(inst)?;
-        let (d, g, b) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (d, g, b) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         Ok(inst.m * dc.signed_biased(inst, d, g, b, None)?)
     }
 
@@ -3635,6 +3627,22 @@ mod tests {
     }
 
     #[test]
+    fn a_loaded_threshold_reports_the_geometry_cancelled_velocity() {
+        let inst = Instance {
+            nrs: 1.0,
+            ..Instance::default()
+        };
+        for load in [("rsh", 10.0), ("rdsmod", 1.0), ("rbodymod", 1.0)] {
+            let dc = card(&[("vtl", 2.0e4), ("lvtl", -2.0e4), load]);
+            assert_eq!(
+                dc.vth(&inst, 2.0, 1.5, 0.0),
+                Err(Unsupported("source-end velocity vtl scaled to zero")),
+                "{load:?}"
+            );
+        }
+    }
+
+    #[test]
     fn substrate_doping_at_geometry_cancellation_matches_the_oracle() {
         // Values printed by ngspice-47 for the length, width and product
         // terms separately. The product probe keeps the other side at 1 µm.
@@ -4474,9 +4482,7 @@ mod tests {
             card.temp_k = temp + KELVIN;
             let dc = card.for_current(&inst).unwrap();
             let nodes = dc.external_nodes(&inst, [vds, vgs, vbs], None).unwrap();
-            let biases = dc
-                .terminal_junction_biases(&inst, vgs, vbs, &nodes, None)
-                .unwrap();
+            let biases = nodes.junction_biases(vbs, None);
             let currents = [
                 dc.junction_current_bound(&inst, biases[0], Junction::Source),
                 dc.junction_current_bound(&inst, biases[1], Junction::Drain),
@@ -4856,6 +4862,13 @@ mod tests {
             "gm = {}",
             op.gm
         );
+        // Put the pole 5 nV above the operating overdrive so the 10 nV
+        // stencil straddles it and the one-sided slopes disagree.
+        c.params.set("prwg", -1.0 / (op.vgsteff + 5.0e-9));
+        assert_eq!(
+            c.evaluate(&inst, 1.5, 1.3, 0.0).unwrap_err(),
+            Unsupported("a conductance across a discontinuity of the current")
+        );
     }
 
     /// (5.3.2): the body term of the resistance is `prwb` times the body
@@ -5138,12 +5151,13 @@ mod tests {
                 // whatever the card's parameter check.
                 let expected = [100.0, 300.0, 50.0, 150.0].map(|value| (value + delta).max(0.0));
                 for (vds, vgs, vbs) in [(3.0, 1.5, 0.0), (0.5, 1.5, -0.6)] {
-                    let with = external(temp_c, tnom, paramchk, 454.0, [100.0, 300.0, 50.0, 150.0])
-                        .evaluate(&inst, vds, vgs, vbs)
-                        .unwrap();
+                    let card = external(temp_c, tnom, paramchk, 454.0, [100.0, 300.0, 50.0, 150.0]);
+                    let with = card.evaluate(&inst, vds, vgs, vbs).unwrap();
                     let without = external(temp_c, tnom, paramchk, 0.0, expected)
                         .evaluate(&inst, vds, vgs, vbs)
                         .unwrap();
+                    assert_eq!(card.vth(&inst, vds, vgs, vbs), Ok(without.vth));
+                    assert_eq!(card.drain_current(&inst, vds, vgs, vbs), Ok(without.id));
                     assert!(
                         close(with.vdsat, without.vdsat) && close(with.id, without.id),
                         "external, paramchk = {paramchk}, T = {temp_c}: vdsat {} against {}, id {} against {}",
@@ -6402,6 +6416,32 @@ mod tests {
             near("gds", op.gds, gds);
             near("gmbs", op.gmb, gmbs);
         }
+    }
+
+    #[test]
+    fn a_coupled_trial_returns_its_shifted_source_relative_body_bias() {
+        let inst = wide(1e-6);
+        let dc = network(&[("rdsmod", 1.0), ("rsw", 100.0), ("rdw", 200.0)])
+            .for_current(&inst)
+            .unwrap();
+        let ports = [3.0, 1.5, -0.2];
+        let nominal = dc.external_nodes(&inst, ports, None).unwrap();
+        let shift = 2.0e-5;
+        let trial = dc
+            .external_nodes(&inst, ports, Some((&nominal, [1.0e-9, -2.0e-9], shift)))
+            .unwrap();
+        let body = dc
+            .loaded_body_node(
+                &inst,
+                trial.drain - trial.source,
+                ports[1] - trial.source,
+                ports[2] - trial.source,
+                shift,
+            )
+            .unwrap();
+        assert_ne!(trial.source, nominal.source);
+        assert_ne!(body, nominal.vbs);
+        assert_eq!(trial.vbs, body);
     }
 
     /// The scalable network of `rbodymod = 2` (8.3.2) as the oracle forms
