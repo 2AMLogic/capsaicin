@@ -4327,6 +4327,48 @@ fn stress_shifts_with_unheld_body_limit_are_refused() {
     }
 }
 
+/// The degenerate threshold cards of `refused/threshold_degenerate.sp`:
+/// the oracle solves them and prints numbers no model holds. The DC core
+/// refuses each at its three entry points, by the parameter the card
+/// degenerates.
+#[test]
+fn degenerate_threshold_cards_are_refused() {
+    let deck = "threshold_degenerate.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 4);
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        assert_eq!(b, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        let dc = Dc::new(params, polarity, inst.temp);
+        let reason = match device.name.as_str() {
+            "m1" | "m2" => Unsupported("dsub (or drout, when dsub is omitted) at or below 0"),
+            "m3" | "m4" => Unsupported("a card that gives toxp or dtox but omits toxe"),
+            other => panic!("{deck}: unexpected device {other}"),
+        };
+        assert_eq!(
+            dc.vth(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{}",
+            device.name
+        );
+        assert_eq!(
+            dc.evaluate(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{}",
+            device.name
+        );
+        assert_eq!(
+            dc.drain_current(&inst, vds, vgs, vbs),
+            Err(reason),
+            "{}",
+            device.name
+        );
+    }
+}
+
 /// At 125 °C the geometry terms on m1 of the 4.6 deck activate ud through
 /// ud1. The threshold still agrees with ngspice-47 at that temperature.
 #[test]
@@ -4396,6 +4438,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "diffusion_multiplier_zero.sp",
         "diffusion_multiplier_negative.sp",
         "drout_scaled.sp",
+        "drout_negative.sp",
+        "dsub_negative.sp",
         "dvt1w_scaled.sp",
         "nsub_scaled.sp",
         "nsub_scaled_zero.sp",
