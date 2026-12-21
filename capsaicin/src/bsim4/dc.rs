@@ -778,11 +778,17 @@ impl Dc {
         let params = self.params.scaled(leff, weffp).ok_or(Unsupported(
             "a geometry-scaled parameter outside the finite range",
         ))?;
-        let dc = Dc {
+        let mut dc = Dc {
             params,
             polarity: self.polarity,
             temp_k: self.temp_k,
         };
+        // The oracle's parameter check sets a negative `prwg` to zero on a
+        // checked card and prints a warning; an unchecked card keeps it
+        // (`docs/bsim4.md`, the source/drain resistance).
+        if dc.params.paramchk == 1 && dc.params.prwg < 0.0 {
+            dc.params.prwg = 0.0;
+        }
         dc.check(inst)?;
         Ok(dc)
     }
@@ -4757,11 +4763,13 @@ mod tests {
     #[test]
     fn the_conductances_stay_on_the_branch_of_the_gate_resistance_pole() {
         // With prwg = -1 the factor 1/(1 + prwg Vgsteff) has a pole near
-        // Vgsteff = 1; the oracle's gm there is -0.0459676 S.
+        // Vgsteff = 1; the oracle's gm there is -0.0459676 S, on the
+        // unchecked card of `derivative_branches.sp`.
         let mut c = intrinsic_card();
         c.params.set("rdsw", 200.0);
         c.params.set("prwg", -1.0);
         c.params.set("vsat", 8.0e4);
+        c.params.set("paramchk", 0.0);
         let inst = wide(1e-6);
         let op = c.evaluate(&inst, 1.5, 1.3, 0.0).unwrap();
         assert!(
@@ -4812,6 +4820,45 @@ mod tests {
         );
     }
 
+    /// The oracle's parameter check sets a negative `prwg` to zero on a
+    /// checked card and keeps it on an unchecked one. On the 10 µm × 1 µm
+    /// device with `rdsw = 200` and `vsat = 8e4 m/s` at `Vds = 0.5 V`,
+    /// `Vgs = 1.5 V`, `Vbs = 0`, ngspice-47 prints `vdsat = 0.8802783166 V`
+    /// for `prwg = -0.26` and for `prwg = -1` at `paramchk = 1`, the digits
+    /// of `prwg = 0`, and `0.8843060199 V` for `prwg = -0.26` at
+    /// `paramchk = 0` (`resistance_gate_check.sp`).
+    #[test]
+    fn a_negative_gate_dependence_of_the_resistance_is_zero_on_a_checked_card() {
+        let inst = wide(1e-6);
+        let evaluate = |paramchk: i32, prwg: f64| {
+            let mut card = intrinsic_card();
+            for (name, value) in [("rdsw", 200.0), ("vsat", 8.0e4), ("prwg", prwg)] {
+                assert!(card.params.set(name, value));
+            }
+            assert!(card.params.set("paramchk", f64::from(paramchk)));
+            card.evaluate(&inst, 0.5, 1.5, 0.0).unwrap()
+        };
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-30);
+        let plain = evaluate(1, 0.0);
+        assert!((plain.vdsat - 0.8802783166487365).abs() < 1e-12);
+        for prwg in [-0.26, -1.0, -0.5] {
+            let checked = evaluate(1, prwg);
+            assert!(
+                same(checked.vdsat, plain.vdsat)
+                    && same(checked.id, plain.id)
+                    && same(checked.gm, plain.gm)
+                    && same(checked.gds, plain.gds)
+                    && same(checked.gmb, plain.gmb),
+                "prwg = {prwg} on a checked card: vdsat {} against {}",
+                checked.vdsat,
+                plain.vdsat
+            );
+        }
+        let kept = evaluate(0, -0.26);
+        assert!((kept.vdsat - 0.8843060199178472).abs() < 1e-12);
+        assert!(kept.id < plain.id);
+    }
+
     /// (5.3.1): the oracle adds `rdswmin / (1e6 Weffcj)^wr` to the gated and
     /// floored `rdsw` term, outside the gate and body factors. The operating
     /// point with a minimum is so the one of the card without it whose
@@ -4826,6 +4873,7 @@ mod tests {
                 ("rdswmin", rdswmin),
                 ("vsat", 8.0e4),
                 ("prwg", prwg),
+                ("paramchk", 0.0),
             ] {
                 assert!(c.params.set(name, value));
             }

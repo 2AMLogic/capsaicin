@@ -384,7 +384,8 @@ parameters! {
     pub diomod: i32 = 1,
     /// `binunit`: geometry coefficients use micrometres at 1, metres otherwise.
     pub binunit: i32 = 1,
-    /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1).
+    /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1)
+    /// and sets a negative `prwg` to zero.
     pub paramchk: i32 = 1,
     /// `geomod`: geometry of the end diffusions (Chapter 11).
     pub geomod: i32 = 0,
