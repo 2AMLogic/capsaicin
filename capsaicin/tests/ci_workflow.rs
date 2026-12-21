@@ -466,6 +466,19 @@ fn runs_apt(line: &str) -> bool {
         .any(|word| word == "apt" || word == "apt-get")
 }
 
+/// Recognizes the pinned executable relative to the repository or workspace.
+fn pinned_oracle_path(path: &str) -> bool {
+    let path = path
+        .strip_prefix("${{")
+        .and_then(|expr| expr.split_once("}}/"))
+        .filter(|(expr, _)| expr.trim_ascii() == "github.workspace")
+        .map_or(path, |(_, rest)| rest.trim_start_matches('/'));
+    // A trailing slash or dot would require the wrapper to be a directory.
+    let relative = Path::new(path);
+    path.ends_with("/ngspice")
+        && relative.strip_prefix(".").unwrap_or(relative) == Path::new(ORACLE)
+}
+
 /// Checks that a workflow installs no ngspice and hands no job an `NGSPICE`
 /// variable that is not the pinned wrapper, or names the first line that
 /// drifts.
@@ -493,8 +506,9 @@ fn check_no_system_ngspice(name: &str, workflow: &Yaml) -> Result<(), String> {
     // match on another.
     for (named, line) in commands.chain(inputs).chain(assignments(workflow)) {
         let installs = runs_apt(&line) && line.contains("ngspice");
-        let names_another =
-            (named.contains("NGSPICE=") || line.contains("NGSPICE:")) && !named.contains(ORACLE);
+        let names_another = (named.contains("NGSPICE=") || line.contains("NGSPICE:"))
+            && !named.contains(ORACLE)
+            && !pinned_oracle_path(&line);
         if installs || names_another {
             let (source, text) = if installs {
                 (format!("apt, not {ORACLE}"), line)
@@ -546,14 +560,9 @@ fn check_probe_job(workflow: &Yaml) -> Result<(), String> {
     let oracle = [steps[lines[run].step], job, workflow]
         .into_iter()
         .find_map(|scope| field(scope, &["env", "CAPSAICIN_NGSPICE"]));
-    if !matches!(
-        text(oracle),
-        Some(ORACLE | "./tools/oracle/ngspice" | "${{ github.workspace }}/tools/oracle/ngspice")
-    ) {
-        return Err(format!(
-            "{name} does not hand the command the pinned oracle"
-        ));
-    }
+    text(oracle)
+        .filter(|path| pinned_oracle_path(path))
+        .ok_or_else(|| format!("{name} does not hand the command the pinned oracle"))?;
     if provide > run {
         return Err(format!(
             "{name} provides the pinned oracle at {}, after the command runs at {}",
@@ -1074,13 +1083,43 @@ fn netlist_probe_values_are_rederived_under_the_pinned_oracle() {
 }
 
 #[test]
-fn a_job_on_the_pinned_oracle_passes() {
+fn probe_paths_must_name_the_pinned_oracle() {
     let workspace = "${{ github.workspace }}/tools/oracle/ngspice";
-    for path in [workspace, ORACLE, "./tools/oracle/ngspice"] {
+    let drift = Err(format!(
+        "{NETLIST_WORKFLOW} does not hand the command the pinned oracle"
+    ));
+    for (path, allowed) in [
+        (workspace, true),
+        ("${{github.workspace}}/tools/oracle/ngspice", true),
+        ("${{ github.workspace }}/./tools/oracle/ngspice", true),
+        ("${{github.workspace}}/tools/./oracle/ngspice", true),
+        (ORACLE, true),
+        ("./tools/oracle/ngspice", true),
+        ("tools/./oracle/ngspice", true),
+        ("ngspice", false),
+        ("/usr/bin/ngspice", false),
+        ("${{github.workspace}}/tools/oracle/ngspice-old", false),
+        ("${{github.workspace}}tools/oracle/ngspice", false),
+        ("${{runner.temp}}/tools/oracle/ngspice", false),
+        ("tools/oracle/ngspice/.", false),
+        ("tools/../tools/oracle/ngspice", false),
+    ] {
         let probe = PROBE_VALUES.replace(workspace, path);
         let workflow = workflow_from(&[CHECKOUT, CACHE_RESTORE, PROVIDE_ORACLE, &probe]);
-        assert_eq!(check_probe_job(&workflow), Ok(()), "{path}");
-        assert_eq!(check_no_system_ngspice(NETLIST_WORKFLOW, &workflow), Ok(()));
+        let expected = if allowed { Ok(()) } else { drift.clone() };
+        assert_eq!(check_probe_job(&workflow), expected, "{path}");
+        if allowed {
+            assert_eq!(
+                check_no_system_ngspice(NETLIST_WORKFLOW, &workflow),
+                Ok(()),
+                "{path}"
+            );
+        } else if matches!(path, "ngspice" | "/usr/bin/ngspice") {
+            assert_eq!(
+                check_no_system_ngspice(NETLIST_WORKFLOW, &workflow),
+                Err(format!("{NETLIST_WORKFLOW} takes its ngspice from a name that is not {ORACLE}: CAPSAICIN_NGSPICE={path}"))
+            );
+        }
     }
 }
 
@@ -1134,24 +1173,6 @@ fn custom_shells_must_use_the_pinned_oracle() {
 }
 
 #[test]
-fn an_ngspice_handed_over_by_name_fails() {
-    let bare = PROBE_VALUES.replace("${{ github.workspace }}/tools/oracle/ngspice", "ngspice");
-    let workflow = workflow_from(&[CHECKOUT, CACHE_RESTORE, PROVIDE_ORACLE, &bare]);
-    assert_eq!(
-        check_no_system_ngspice(NETLIST_WORKFLOW, &workflow),
-        Err(format!(
-            "{NETLIST_WORKFLOW} takes its ngspice from a name that is not {ORACLE}: CAPSAICIN_NGSPICE=ngspice"
-        ))
-    );
-    assert_eq!(
-        check_probe_job(&workflow),
-        Err(format!(
-            "{NETLIST_WORKFLOW} does not hand the command the pinned oracle"
-        ))
-    );
-}
-
-#[test]
 fn an_ngspice_is_judged_by_the_name_and_the_line_that_hand_it_over() {
     let job = |fields: &str| fixture(&format!("jobs:\n  j:\n    uses: ./probe.yml\n    {fields}"));
     let step = |fields: &str| workflow_from(&[&format!("      - uses: ./probe\n        {fields}")]);
@@ -1196,55 +1217,35 @@ fn probe_requires_the_exact_oracle_variable_in_its_own_environment() {
     let renamed = PROBE_VALUES.replace("CAPSAICIN_NGSPICE:", "UNUSED_NGSPICE:");
     let other_step =
         "      - run: echo done\n        env: {CAPSAICIN_NGSPICE: tools/oracle/ngspice}";
-    let wrong_path = PROBE_VALUES.replace("/tools/oracle/ngspice", "/tools/oracle/ngspice-old");
-    for probe in [renamed, wrong_path] {
-        let workflow =
-            workflow_from(&[CHECKOUT, CACHE_RESTORE, PROVIDE_ORACLE, &probe, other_step]);
-        assert_eq!(
-            check_probe_job(&workflow),
-            Err(format!(
-                "{NETLIST_WORKFLOW} does not hand the command the pinned oracle"
-            ))
-        );
-    }
+    let workflow = workflow_from(&[
+        CHECKOUT,
+        CACHE_RESTORE,
+        PROVIDE_ORACLE,
+        &renamed,
+        other_step,
+    ]);
+    assert_eq!(
+        check_probe_job(&workflow),
+        Err(format!(
+            "{NETLIST_WORKFLOW} does not hand the command the pinned oracle"
+        ))
+    );
 }
 
 #[test]
-fn an_oracle_cache_of_its_own_fails() {
+fn probe_cache_and_step_order_drifts_fail() {
     const OWN_KEY: &str = "oracle-${{ runner.os }}-${{ runner.arch }}-netlist";
     let own = CACHE_RESTORE.replace(
         &format!("key: {ORACLE_CACHE_KEY}"),
         &format!("key: {OWN_KEY}"),
     );
-    let workflow = workflow_from(&[CHECKOUT, &own, PROVIDE_ORACLE, PROBE_VALUES]);
-    assert_eq!(
-        check_probe_job(&workflow),
-        Err(format!(
-            "{NETLIST_WORKFLOW} keys the oracle cache `{OWN_KEY}`, so it shares no build with oracle.yml: `{ORACLE_CACHE_KEY}`"
-        ))
-    );
-}
-
-#[test]
-fn an_oracle_cache_restored_after_it_was_provided_fails() {
-    let workflow = workflow_from(&[CHECKOUT, PROVIDE_ORACLE, CACHE_RESTORE, PROBE_VALUES]);
-    assert_eq!(
-        check_probe_job(&workflow),
-        Err(format!(
-            "{NETLIST_WORKFLOW} restores the oracle cache at step 3, after the pinned oracle is provided at step 2, line 1"
-        ))
-    );
-}
-
-#[test]
-fn probe_values_rederived_before_the_oracle_was_provided_fail() {
-    let workflow = workflow_from(&[CHECKOUT, CACHE_RESTORE, PROBE_VALUES, PROVIDE_ORACLE]);
-    assert_eq!(
-        check_probe_job(&workflow),
-        Err(format!(
-            "{NETLIST_WORKFLOW} provides the pinned oracle at step 4, line 1, after the command runs at step 3, line 1"
-        ))
-    );
+    for (steps, drift) in [
+        ([CHECKOUT, &own, PROVIDE_ORACLE, PROBE_VALUES], format!("keys the oracle cache `{OWN_KEY}`, so it shares no build with oracle.yml: `{ORACLE_CACHE_KEY}`")),
+        ([CHECKOUT, PROVIDE_ORACLE, CACHE_RESTORE, PROBE_VALUES], "restores the oracle cache at step 3, after the pinned oracle is provided at step 2, line 1".to_string()),
+        ([CHECKOUT, CACHE_RESTORE, PROBE_VALUES, PROVIDE_ORACLE], "provides the pinned oracle at step 4, line 1, after the command runs at step 3, line 1".to_string()),
+    ] {
+        assert_eq!(check_probe_job(&workflow_from(&steps)), Err(format!("{NETLIST_WORKFLOW} {drift}")));
+    }
 }
 
 /// The corpus steps the comparison of the pinned BSIM4 decks rests on, as the
