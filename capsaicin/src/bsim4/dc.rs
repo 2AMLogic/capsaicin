@@ -65,6 +65,9 @@ pub struct Dc {
     pub polarity: Polarity,
     /// The temperature of evaluation, in kelvin.
     pub temp_k: f64,
+    /// Drawn width, length and finger count at which setup confirmed the
+    /// oracle's check of this model. Other sizes have no such confirmation.
+    checked_geometry: Option<[f64; 3]>,
 }
 
 /// The operating point of one instance: the drain current into the drain
@@ -346,7 +349,17 @@ impl Dc {
             params,
             polarity,
             temp_k: temp_c + KELVIN,
+            checked_geometry: None,
         }
+    }
+
+    /// Record the geometry that model setup established receives the parameter
+    /// check. This permits the negative `prwg` clamp only at that size. With
+    /// no setup information, a current calculation on such a card returns
+    /// [`Unsupported`].
+    pub fn with_checked_geometry(mut self, inst: &Instance) -> Self {
+        self.checked_geometry = Some([inst.w, inst.l, inst.nf]);
+        self
     }
 
     /// Thermal voltage at the temperature of evaluation.
@@ -782,6 +795,7 @@ impl Dc {
             params,
             polarity: self.polarity,
             temp_k: self.temp_k,
+            checked_geometry: self.checked_geometry,
         };
         dc.check(inst)?;
         Ok(dc)
@@ -789,6 +803,16 @@ impl Dc {
 
     fn for_current(&self, inst: &Instance) -> Result<Dc, Unsupported> {
         let mut dc = self.for_instance(inst)?;
+        // The oracle may skip the model or check another geometry of it.
+        // Only setup can establish whether the scaled prwg was clamped.
+        if dc.params.paramchk == 1 && dc.params.prwg < 0.0 {
+            if self.checked_geometry != Some([inst.w, inst.l, inst.nf]) {
+                return Err(Unsupported(
+                    "negative scaled prwg without a confirmed parameter check at this geometry",
+                ));
+            }
+            dc.params.prwg = 0.0;
+        }
         // The oracle's current limit is singular if geometry cancels an
         // explicitly enabled vtl. An omitted or nonpositive base disables it.
         if self.params.vtl_given && self.params.vtl > 0.0 && dc.params.vtl == 0.0 {
@@ -4757,11 +4781,13 @@ mod tests {
     #[test]
     fn the_conductances_stay_on_the_branch_of_the_gate_resistance_pole() {
         // With prwg = -1 the factor 1/(1 + prwg Vgsteff) has a pole near
-        // Vgsteff = 1; the oracle's gm there is -0.0459676 S.
+        // Vgsteff = 1; the oracle's gm there is -0.0459676 S, on the
+        // unchecked card of `derivative_branches.sp`.
         let mut c = intrinsic_card();
         c.params.set("rdsw", 200.0);
         c.params.set("prwg", -1.0);
         c.params.set("vsat", 8.0e4);
+        c.params.set("paramchk", 0.0);
         let inst = wide(1e-6);
         let op = c.evaluate(&inst, 1.5, 1.3, 0.0).unwrap();
         assert!(
@@ -4812,6 +4838,80 @@ mod tests {
         );
     }
 
+    #[test]
+    fn negative_scaled_prwg_requires_the_checked_geometry_for_current() {
+        let inst = wide(1e-6);
+        let mut card = intrinsic_card();
+        card.params.set("prwg", 0.5);
+        card.params.set("lprwg", -1.0);
+        card.params.set("rdsw", 200.0);
+        let reason = Unsupported(
+            "negative scaled prwg without a confirmed parameter check at this geometry",
+        );
+        assert_eq!(card.evaluate(&inst, 0.5, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(
+            card.drain_current(&inst, 0.5, 1.5, 0.0),
+            Err(reason.clone())
+        );
+        // At intrinsic terminal biases the threshold does not use prwg.
+        assert!(card.vth(&inst, 0.5, 1.5, 0.0).is_ok());
+        let mut external = card.clone();
+        external.params.set("rdsmod", 1.0);
+        assert_eq!(external.vth(&inst, 0.5, 1.5, 0.0), Err(reason.clone()));
+        let confirmed = card.with_checked_geometry(&inst);
+        assert!(confirmed.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
+        for (dimension, value) in [("w", 1e-6), ("l", 0.5e-6), ("nf", 2.0)] {
+            let mut other = inst.clone();
+            assert!(other.set(dimension, value));
+            assert_eq!(
+                confirmed.evaluate(&other, 0.5, 1.5, 0.0),
+                Err(reason.clone()),
+                "{dimension}"
+            );
+        }
+    }
+
+    /// The oracle's parameter check sets a negative `prwg` to zero on a
+    /// confirmed geometry and keeps it on an unchecked card. On the 10 µm × 1 µm
+    /// device with `rdsw = 200` and `vsat = 8e4 m/s` at `Vds = 0.5 V`,
+    /// `Vgs = 1.5 V`, `Vbs = 0`, ngspice-47 prints `vdsat = 0.8802783166 V`
+    /// for `prwg = -0.26` and for `prwg = -1` at `paramchk = 1`, the digits
+    /// of `prwg = 0`, and `0.8843060199 V` for `prwg = -0.26` at
+    /// `paramchk = 0` (`resistance_gate_check.sp`).
+    #[test]
+    fn a_negative_gate_dependence_of_the_resistance_is_zero_on_a_checked_card() {
+        let inst = wide(1e-6);
+        let evaluate = |paramchk: i32, prwg: f64| {
+            let mut card = intrinsic_card();
+            for (name, value) in [("rdsw", 200.0), ("vsat", 8.0e4), ("prwg", prwg)] {
+                assert!(card.params.set(name, value));
+            }
+            assert!(card.params.set("paramchk", f64::from(paramchk)));
+            card.with_checked_geometry(&inst)
+                .evaluate(&inst, 0.5, 1.5, 0.0)
+                .unwrap()
+        };
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-30);
+        let plain = evaluate(1, 0.0);
+        assert!((plain.vdsat - 0.8802783166487365).abs() < 1e-12);
+        for prwg in [-0.26, -1.0, -0.5] {
+            let checked = evaluate(1, prwg);
+            assert!(
+                same(checked.vdsat, plain.vdsat)
+                    && same(checked.id, plain.id)
+                    && same(checked.gm, plain.gm)
+                    && same(checked.gds, plain.gds)
+                    && same(checked.gmb, plain.gmb),
+                "prwg = {prwg} on a checked card: vdsat {} against {}",
+                checked.vdsat,
+                plain.vdsat
+            );
+        }
+        let kept = evaluate(0, -0.26);
+        assert!((kept.vdsat - 0.8843060199178472).abs() < 1e-12);
+        assert!(kept.id < plain.id);
+    }
+
     /// (5.3.1): the oracle adds `rdswmin / (1e6 Weffcj)^wr` to the gated and
     /// floored `rdsw` term, outside the gate and body factors. The operating
     /// point with a minimum is so the one of the card without it whose
@@ -4826,6 +4926,7 @@ mod tests {
                 ("rdswmin", rdswmin),
                 ("vsat", 8.0e4),
                 ("prwg", prwg),
+                ("paramchk", 0.0),
             ] {
                 assert!(c.params.set(name, value));
             }

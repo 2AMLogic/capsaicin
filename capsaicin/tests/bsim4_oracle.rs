@@ -178,6 +178,20 @@
 //! diffusion resistance, a junction current the core bounds but does not
 //! model (`junction_currents_that_move_a_terminal_are_refused`).
 //!
+//! The `pinned_sky130_nfet_20v0_iso` and `pinned_sky130_nfet_20v0_nvt_iso`
+//! decks hold the isolated 20 V n-channel devices, whose wrappers have a
+//! fifth port, `sub`, that reaches a substrate diode alone. A line that
+//! calls a wrapper of more than four ports names its nodes up to the model
+//! (`Device::rest`); the deck ties `sub` to the source. Beside the
+//! internal drain diode, the substrate diode from `sub` to the drain port
+//! is exempted by name: its current runs between two ports and never
+//! reaches the MOSFET. The `pinned_sky130_rf_nfet_20v0_nvt_withptap`
+//! decks hold the cell of two calls of the native device with every
+//! terminal at a port, `x0` and `x1`, each behind its own drift resistor.
+//! The isolated device takes the corners of the base device, whose corner
+//! files set its deltas; the native isolated device and the cell take
+//! the three corners of the native device.
+//!
 //! The `pinned_sky130_rf_nfet_01v8_lvt` decks hold the `b` cores of that
 //! device, which the entry point of the library carries, the counterpart
 //! of `pinned_sky130_rf_nfet_01v8.sp`. The `pinned_sky130_rf_nfet_01v8_lvt_af`,
@@ -386,6 +400,10 @@ struct Device {
     model: String,
     /// drain, gate, source, bulk
     nodes: [String; 4],
+    /// The nodes of the further ports of a call of a wrapper with more
+    /// than four, in the order of the line: none reaches a terminal of the
+    /// MOSFET or a branch the comparison counts.
+    rest: Vec<String>,
     instance: Instance,
     call: Vec<(String, f64)>,
     /// Whether the line is an `x` subcircuit call, which may carry no
@@ -531,7 +549,8 @@ fn parse(path: &Path) -> Deck {
                 deck.devices.push(Device {
                     name: fields[0].to_string(),
                     model: fields[5].to_string(),
-                    nodes: nodes(&fields),
+                    nodes: nodes(&fields[1..5]),
+                    rest: Vec::new(),
                     instance,
                     call: Vec::new(),
                     is_call: false,
@@ -544,7 +563,22 @@ fn parse(path: &Path) -> Deck {
                     .next()
                     .is_some_and(|c| c.is_ascii_digit() || c.is_ascii_alphabetic()) =>
             {
-                let call = fields[6..]
+                // The model is the last field that is no `name=value`
+                // parameter; the nodes of the line come before it, one per
+                // port of the wrapper.
+                let model = fields
+                    .iter()
+                    .rposition(|field| !field.contains('='))
+                    .expect("the model of a call");
+                let wired = &fields[1..model];
+                assert!(
+                    wired.len() >= 4,
+                    "{}: {} names fewer than four nodes",
+                    path.display(),
+                    fields[0]
+                );
+                let (terminals, rest) = wired.split_at(4);
+                let call = fields[model + 1..]
                     .iter()
                     .map(|item| {
                         let (name, value) = item.split_once('=').expect("`name=value`");
@@ -553,8 +587,9 @@ fn parse(path: &Path) -> Deck {
                     .collect();
                 deck.devices.push(Device {
                     name: fields[0].to_string(),
-                    model: fields[5].to_string(),
-                    nodes: nodes(&fields),
+                    model: fields[model].to_string(),
+                    nodes: nodes(terminals),
+                    rest: rest.iter().map(|node| node.to_string()).collect(),
                     instance: Instance {
                         temp: deck.temp,
                         ..Instance::default()
@@ -577,12 +612,13 @@ fn parse(path: &Path) -> Deck {
     deck
 }
 
+/// The nodes of the drain, gate, source and bulk of a device line.
 fn nodes(fields: &[&str]) -> [String; 4] {
     [
+        fields[0].to_string(),
         fields[1].to_string(),
         fields[2].to_string(),
         fields[3].to_string(),
-        fields[4].to_string(),
     ]
 }
 
@@ -660,6 +696,36 @@ struct Resolved {
     /// the line's nodes; empty for an `m` line.
     ports: Vec<String>,
     nodes: [String; 4],
+    /// The nodes of the ports beyond the fourth, as on the line.
+    rest: Vec<String>,
+}
+
+/// A flat deck establishes the checked geometry if this model has a single
+/// size and its name cannot be skipped as the prefix of another model name.
+/// Library calls need the expanded model setup to establish the same fact.
+fn dc_for_device(deck: &Deck, device: &Device, fet: &Resolved) -> Dc {
+    let dc = Dc::new(fet.params.clone(), fet.polarity, fet.instance.temp);
+    if deck.library.is_some() || device.is_call {
+        return dc;
+    }
+    let name = device.model.to_ascii_lowercase();
+    let has_extension = deck
+        .models
+        .keys()
+        .any(|other| other.len() > name.len() && other.to_ascii_lowercase().starts_with(&name));
+    let single_size = deck
+        .devices
+        .iter()
+        .filter(|d| d.model.eq_ignore_ascii_case(&name))
+        .all(|d| {
+            let i = &d.instance;
+            [i.w, i.l, i.nf] == [fet.instance.w, fet.instance.l, fet.instance.nf]
+        });
+    if single_size && !has_extension {
+        dc.with_checked_geometry(&fet.instance)
+    } else {
+        dc
+    }
 }
 
 fn resolve(
@@ -681,6 +747,7 @@ fn resolve(
             series: [None, None, None, None],
             ports: Vec::new(),
             nodes: device.nodes.clone(),
+            rest: Vec::new(),
         }];
     }
     let library =
@@ -693,7 +760,7 @@ fn resolve(
         .collect();
     assert_eq!(
         ports.len(),
-        device.nodes.len(),
+        device.nodes.len() + device.rest.len(),
         "{deck_name}: {} has a different number of nodes than its subcircuit has ports",
         device.name
     );
@@ -721,6 +788,7 @@ fn resolve(
                 series,
                 ports: ports.clone(),
                 nodes: device.nodes.clone(),
+                rest: device.rest.clone(),
             }
         })
         .collect()
@@ -1357,6 +1425,7 @@ fn on_two_fingers(
                 name: instance.name.clone(),
                 model: instance.model.clone(),
                 nodes: instance.nodes.clone(),
+                rest: instance.rest.clone(),
                 instance: instance.instance.clone(),
                 call,
                 is_call: true,
@@ -2545,6 +2614,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "resistance_minimum.sp",
         "resistance_minimum_temperature.sp",
         "resistance_minimum_cold.sp",
+        "resistance_gate_check.sp",
         "resistance_prt.sp",
         "resistance_prt_temperature.sp",
         "resistance_prt_cold.sp",
@@ -2595,6 +2665,23 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_pfet_20v0_leak.sp",
         "pinned_sky130_pfet_20v0_tt_cold.sp",
         "pinned_sky130_pfet_20v0_tt_hot.sp",
+        "pinned_sky130_nfet_20v0_iso.sp",
+        "pinned_sky130_nfet_20v0_iso_fs.sp",
+        "pinned_sky130_nfet_20v0_iso_sf.sp",
+        "pinned_sky130_nfet_20v0_iso_leak.sp",
+        "pinned_sky130_nfet_20v0_iso_wafer.sp",
+        "pinned_sky130_nfet_20v0_iso_tt_cold.sp",
+        "pinned_sky130_nfet_20v0_iso_tt_hot.sp",
+        "pinned_sky130_nfet_20v0_nvt_iso.sp",
+        "pinned_sky130_nfet_20v0_nvt_iso_fs.sp",
+        "pinned_sky130_nfet_20v0_nvt_iso_sf.sp",
+        "pinned_sky130_nfet_20v0_nvt_iso_tt_cold.sp",
+        "pinned_sky130_nfet_20v0_nvt_iso_tt_hot.sp",
+        "pinned_sky130_rf_nfet_20v0_nvt_withptap.sp",
+        "pinned_sky130_rf_nfet_20v0_nvt_withptap_fs.sp",
+        "pinned_sky130_rf_nfet_20v0_nvt_withptap_sf.sp",
+        "pinned_sky130_rf_nfet_20v0_nvt_withptap_tt_cold.sp",
+        "pinned_sky130_rf_nfet_20v0_nvt_withptap_tt_hot.sp",
         "junction_terminal_resistance.sp",
         "junction_terminal_resistance_temperature.sp",
         "junction_terminal_resistance_cold.sp",
@@ -2646,6 +2733,45 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     }
 }
 
+/// A call of a wrapper with more than four ports, as the isolated sky130
+/// 20 V devices have one: the line names a node per port, the model after
+/// them and its parameters last. A call of four ports and an `m` line
+/// parse as before.
+#[test]
+fn a_call_names_its_nodes_up_to_its_model_and_its_parameters_last() {
+    let isolated = parse(&decks_dir().join("pinned_sky130_nfet_20v0_iso.sp"));
+    let first = &isolated.devices[0];
+    assert_eq!(first.name, "x1");
+    assert_eq!(first.model, "sky130_fd_pr__nfet_20v0_iso");
+    assert_eq!(first.nodes, ["d1", "g1", "0", "b1"]);
+    assert_eq!(first.rest, ["sub1"]);
+    assert!(first.call.is_empty());
+    assert!(first.is_call);
+    let nineteenth = &isolated.devices[18];
+    assert_eq!(nineteenth.name, "x19");
+    assert_eq!(nineteenth.model, "sky130_fd_pr__nfet_20v0_iso");
+    assert_eq!(nineteenth.rest, ["sub19"]);
+    assert_eq!(nineteenth.call, [("m".to_string(), 2.0)]);
+    // The node of the fifth port is biased like any other.
+    assert!(isolated.nodes.contains_key("sub1"));
+    assert_eq!(isolated.open_diodes.len(), 2);
+
+    let plain = parse(&decks_dir().join("pinned_sky130_nfet_20v0.sp"));
+    let first = &plain.devices[0];
+    assert_eq!(first.model, "sky130_fd_pr__nfet_20v0");
+    assert_eq!(first.nodes, ["d1", "g1", "0", "b1"]);
+    assert!(first.rest.is_empty());
+    assert_eq!(plain.devices[18].call, [("m".to_string(), 2.0)]);
+
+    let bare = parse(&decks_dir().join("current_terms.sp"));
+    let first = &bare.devices[0];
+    assert_eq!(first.model, "base");
+    assert_eq!(first.nodes, ["d", "g", "0", "0"]);
+    assert!(first.rest.is_empty());
+    assert!(!first.is_call);
+    assert_eq!(first.call, Vec::<(String, f64)>::new());
+}
+
 #[test]
 fn operating_point_parameters_match_the_oracle() {
     let mut loaded = Libraries::new();
@@ -2670,7 +2796,11 @@ fn operating_point_parameters_match_the_oracle() {
         let devices: Vec<_> = circuit
             .devices
             .iter()
-            .flat_map(|device| resolve(&circuit, library, &deck_name, device))
+            .flat_map(|device| {
+                resolve(&circuit, library, &deck_name, device)
+                    .into_iter()
+                    .map(move |fet| (device, fet))
+            })
             .collect();
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         // The observables of one instance, in the order of the expected file.
@@ -2686,20 +2816,20 @@ fn operating_point_parameters_match_the_oracle() {
         for (instance, observables) in rows {
             // ngspice prints element names in lower case; the RF cores
             // spell their MOSFET with upper-case letters.
-            let found = devices
+            let (device, found) = devices
                 .iter()
-                .find(|fet| fet.oracle.eq_ignore_ascii_case(&instance))
+                .find(|(_, fet)| fet.oracle.eq_ignore_ascii_case(&instance))
                 .unwrap_or_else(|| panic!("{deck_name}: no instance {instance}"));
             let Resolved {
-                params,
                 polarity,
                 instance: inst,
                 series,
                 ports: cell_ports,
                 nodes,
+                rest,
                 ..
             } = found;
-            let dc = Dc::new(params.clone(), *polarity, inst.temp);
+            let dc = dc_for_device(&circuit, device, found);
             let type_sign = match polarity {
                 Polarity::Nmos => 1.0,
                 Polarity::Pmos => -1.0,
@@ -2708,14 +2838,25 @@ fn operating_point_parameters_match_the_oracle() {
                 cell_ports.is_empty() || series.iter().all(Option::is_some),
                 "{deck_name}: @{instance}: the wrapper has a terminal without an independent path to a port through resistors"
             );
-            // The potential of a port of the wrapper: the deck's node it is
-            // wired to.
+            // The potential of the port at `position` of the wrapper: the
+            // deck's node it is wired to.
+            let at_port_index = |position: usize| {
+                let wired = nodes
+                    .get(position)
+                    .or_else(|| rest.get(position - 4))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{deck_name}: @{instance}: the line names no node for port {position}"
+                        )
+                    });
+                node(wired)
+            };
             let at_port = |port: &str| {
                 let position = cell_ports
                     .iter()
                     .position(|p| p.eq_ignore_ascii_case(port))
                     .unwrap_or_else(|| panic!("{deck_name}: @{instance}: no port {port}"));
-                node(&nodes[position])
+                at_port_index(position)
             };
             // The voltage of the MOSFET's terminal `terminal`: the deck's
             // node at the port it is wired to, or at its own position on
@@ -2729,7 +2870,7 @@ fn operating_point_parameters_match_the_oracle() {
                             panic!("{deck_name}: @{instance}: no port {}", wired.port)
                         })
                 });
-                node(&nodes[position])
+                at_port_index(position)
             };
             let ports = (at(0) - at(2), at(1) - at(2), at(3) - at(2));
             // The resistance on a terminal's way, at the temperature of the
@@ -2823,6 +2964,64 @@ fn operating_point_parameters_match_the_oracle() {
                 check(&deck_name, &instance, &parameter, got, want, floor, rtol);
             }
         }
+    }
+}
+
+/// The wide shared device (m1) and the earlier prefix name (m3) both
+/// retain prwg in ngspice. Their single-size, distinct-name control (m5)
+/// has identical card parameters and biases but clamps prwg to zero.
+#[test]
+fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
+    let deck = "resistance_gate_setup.sp";
+    let path = decks_dir().join("refused").join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let rtol = tolerance(&reference);
+    let rows = expected(&reference);
+    let (observations, remainder) = rows.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    assert_eq!(observations.len(), 5);
+    assert_eq!(circuit.devices.len(), observations.len());
+    let [(_, _, control_id), (_, _, control_vdsat)] = observations[4];
+    let reason =
+        Unsupported("negative scaled prwg without a confirmed parameter check at this geometry");
+    for (device, [(name, id, want_id), (owner, vdsat, want_vdsat)]) in
+        circuit.devices.iter().zip(observations)
+    {
+        assert_eq!((name, owner), (&device.name, &device.name));
+        assert_eq!((id.as_str(), vdsat.as_str()), ("id", "vdsat"));
+        let fets = resolve(&circuit, None, deck, device);
+        let [fet] = fets.as_slice() else {
+            panic!("{name}: expected one MOSFET")
+        };
+        let mut dc = dc_for_device(&circuit, device, fet);
+        let inst = &fet.instance;
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vd, vg) = (circuit.nodes[d], circuit.nodes[g]);
+        if matches!(name.as_str(), "m1" | "m2" | "m3") {
+            assert_eq!(
+                dc.evaluate(inst, vd, vg, 0.0),
+                Err(reason.clone()),
+                "{name}"
+            );
+            assert_eq!(
+                dc.drain_current(inst, vd, vg, 0.0),
+                Err(reason.clone()),
+                "{name}"
+            );
+            if name != "m2" {
+                assert!((control_id - want_id).abs() > rtol * want_id);
+                assert!((control_vdsat - want_vdsat).abs() > rtol * want_vdsat);
+                continue;
+            }
+            // When setup does identify m2 as the checked size of the shared
+            // card, its current and saturation voltage also match the oracle.
+            dc = dc.with_checked_geometry(inst);
+        }
+        let point = dc.evaluate(inst, vd, vg, 0.0).unwrap();
+        check(deck, name, id, point.id, *want_id, 1e-12, rtol);
+        check(deck, name, vdsat, point.vdsat, *want_vdsat, 0.0, rtol);
     }
 }
 

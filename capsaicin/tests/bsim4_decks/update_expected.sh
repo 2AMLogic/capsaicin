@@ -44,6 +44,7 @@ else
 fi
 for deck in "$@"; do
   name="${deck%.sp}"
+  mkdir -p "$TMP/$(dirname "$deck")"
   # A deck that reads a PDK library goes through a `$CAPSAICIN_PDK_*` variable,
   # the corpus's convention. Without the variable the oracle cannot open the
   # library, so the deck is left as committed.
