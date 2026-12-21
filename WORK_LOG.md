@@ -12,6 +12,17 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-21
 
+- **PR #339**: fix(modelcard): name calls into local subcircuits as ngspice does
+- **PR #338**: feat(bsim4): hold the catalogued devices on the default grid
+- **PR #335**: feat(bsim4): hold the gf180mcu 5 V wrappers and _dss FETs
+- **PR #333**: refactor: share the per-variant commands of the sweep benchmark decks
+- **PR #332**: test: hold ngspice_model_name's spelling to the ngspice oracle
+- **PR #327**: fix(bsim4): bracket the body solve and hold the reverse-iso device
+- **PR #329**: fix(bsim4): gate the checked a2 limits on the confirmed geometry
+- **Issue #336** (closed): Resolve the ngspice MOSFET instance name inside a locally defined subcircuit
+- **Issue #330** (closed): Share per-variant control commands between the sweep benchmark runners
+- **Issue #331** (closed): Hold ngspice_model_name's expanded name to the oracle, not only to its own distinctness
+- **Issue #322** (closed): bsim4: the paramchk clamp of a2 is not gated on the checked geometry, as prwg now is
 - **PR #324**: refactor(bsim4): reuse the prepared card and solved body bias
 - **PR #323**: refactor(bsim4): reuse narrow current samples in conductance checks
 - **PR #319**: feat(bsim4): hold the isolated 20 V devices and zero a checked prwg
