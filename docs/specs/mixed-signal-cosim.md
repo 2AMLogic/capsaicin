@@ -57,11 +57,11 @@ says in what order they land.
 |---|---|---|
 | D1 | The coupling lives in cosim-bridge, a thin third crate. Each engine implements one side of two small sets of operations; neither engine depends on the other. | 5.4 |
 | D2 | The analog integration is the master clock. The digital engine never runs past the analog engine's committed time. | 4.1 |
-| D3 | Every time that crosses the boundary is an integer number of femtoseconds. | 3 |
+| D3 | Scheduled times at the boundary are integer femtoseconds. Digital events lie on the design's precision grid. | 3 |
 | D4 | A digital event's time is an analog breakpoint: the analog lands on it exactly. | 4.3 |
-| D5 | An analog-to-digital crossing cuts the analog step at the crossing time, found by interpolation. The digital event is at that time. | 4.4 |
+| D5 | A watched crossing cuts the analog step at a solved point within the crossing tolerance. Delivery is on the first digital tick at or after that point. | 4.4 |
 | D6 | The digital engine is advanced only at committed analog times, so it never rolls back. An analog rejection is the analog engine's own and never crosses the boundary. | 4.7 |
-| D7 | At a shared tick, bridge inputs run before the design's own events. A benchmark never depends on it. | 4.6 |
+| D7 | All bridge inputs due at a tick are applied as a group before the design's own events. A benchmark avoids sampling ties. | 4.6 |
 | D8 | Initialisation is a bounded fixed-point iteration between the operating point and the digital time-zero settle. | 4.5 |
 | D9 | The oracle is the pinned ngspice: its built-in bridges, and for Verilog its co-simulation model hosting Icarus Verilog. Its analog-to-digital crossing is quantised to its analog time points, which sets the fixture's time tolerance. | 6 |
 | D10 | The first benchmark is a 4-bit successive-approximation loop: final code exact, event timestamps within tolerance, analog waveforms by `capsaicin-diff`. | 7 |
@@ -71,33 +71,36 @@ says in what order they land.
 
 **D3.** A tick is one femtosecond ($10^{-15}\,\mathrm{s}$), the finest
 precision Verilog has. The analog engine keeps time as a real number of
-seconds; the digital engine keeps it in the units of its design's precision.
-Across the boundary both are ticks.
+seconds and reports a solved crossing time in seconds. Digital events have
+integer tick timestamps on the grid of the design's declared precision
+`P`, expressed as a positive integer number of femtoseconds.
 
 - A tick $\tau$ becomes an analog time as $\tau \times 10^{-15}$, computed as
-  one multiplication. The analog engine must land on it by clipping its step,
-  never by rounding the difference.
-- An analog time $t$ becomes a tick as the nearest integer to
-  $t \times 10^{15}$, an exact half going to the later tick. The result is
-  never earlier than the last tick the digital engine has run, and never
-  later than the tick of the step's end.
-- When the digital design's precision is coarser than one femtosecond, the
-  tick is then rounded to the nearest multiple of the precision in
-  femtoseconds, the same way. A design must declare its timescale.
-- The double format holds a femtosecond exactly up to about nine seconds of
-  simulated time, so no rounding of the analog time is needed inside a run.
+  one multiplication. The analog engine lands on that time by clipping its
+  step. It uses the same conversion for each comparison to a grid point.
+- A crossing solved at $t_c$ is due at the least grid tick $\tau$ whose
+  converted time is at or after $t_c$. If $t_c$ is the converted grid
+  point, use that tick. An off-grid crossing waits less than one precision
+  interval, $P$ femtoseconds.
+- Receiver timer durations are whole multiples of $P$ and are measured
+  from the tick that starts the timer. Driver ramp durations are whole
+  femtoseconds and their ends may lie between digital grid points.
+- Reject a run if consecutive femtosecond ticks through its stop time
+  cannot be distinguished in the analog time representation.
 
-The run ends at a stop time $T_{stop}$ given in the manifest. When the
-digital design finishes earlier, the run ends where the design finished.
+The manifest's stop time $T_{stop}$ is on the digital grid. Process all
+work due there before stopping. When the digital design finishes earlier,
+the run ends after its time step completes.
 
 ## 4. The coupling model
 
 ### 4.1 Who owns time (D2)
 
-A *coordinator* in cosim-bridge drives both engines. Between them it keeps
-the **committed time** $T_c$: the latest time at which the analog solution,
-the digital state and the values on every boundary port agree with each
-other.
+A *coordinator* in cosim-bridge drives both engines. The **synchronized
+time** $T_c$ is the last tick at which the analog solution, the digital
+state and all boundary updates have been committed. The analog engine can
+commit intermediate points ahead of $T_c$ while the digital engine waits
+for its next tick.
 
 - The analog engine integrates under its own step control, as it does
   without a digital side.
@@ -108,24 +111,23 @@ other.
 
 ### 4.2 The loop
 
-One pass of the coordinator, from committed time $T_c$:
-
-1. Let $\tau_d$ be the digital engine's next event time, or none.
-   Let $t_{max}$ be the lesser of $\tau_d$ as an analog time and $T_{stop}$;
-   with no digital event it is $T_{stop}$.
-2. The analog engine advances towards $t_{max}$ (section 5.2) and stops at
-   the earliest of: a watched crossing (4.4), $t_{max}$, $T_{stop}$, or its
-   own failure. It commits its state where it stops.
-3. At a crossing, the receiver that owns the watched threshold takes it
-   (4.4 and 5.1); any other receiver change is deferred to the next pass.
-4. Every receiver output that changed becomes a digital input update at the
-   stop tick. The digital engine advances to that tick, running its events
-   through all regions of the time step.
-5. Every digital output port that changed is read and given to its driver
-   (4.3), which stamps from this time on.
-6. Both engines are now at one time. It is the new $T_c$, unless the pass
-   left a second crossing, a timer expiry or a wakeup still due at that
-   tick: then a **boundary round** repeats steps 3 to 5 there (4.6).
+1. Choose the earliest of the next design event, the next receiver timer,
+   the first queued crossing's delivery tick and $T_{stop}$. That tick
+   supplies the analog advance limit (5.2).
+2. Advance the analog engine to the limit or to an earlier watched
+   crossing. On success it commits the landing and returns all watches
+   reached there, including crossings exactly at the limit (4.4).
+3. For each returned watch, record its new region and queue the change for
+   the delivery tick in section 3. Combine watches from one receiver at
+   the same landing into one region record. Update the watch set from the
+   committed landing before resuming integration. If the analog engine
+   stopped short of the limit, return to step 1 with the queued delivery.
+4. Once the analog engine has committed at the selected tick, process all
+   crossing records and timers due there (4.6). Queue the resulting input
+   batch, then advance the digital engine once through that tick.
+5. Read the settled digital outputs and apply any changed driver stamps
+   from that same tick (4.3). This tick becomes $T_c$. Continue from step 1
+   unless the run has ended.
 
 ### 4.3 Digital events to the analog (D4)
 
@@ -157,47 +159,53 @@ re-solve at $\tau^{+}$.
 A receiver does not see analog time points. The coordinator registers a
 **watch** with the analog engine for each threshold the receiver is waiting
 for: a watched quantity $q$ (a node voltage, or the difference of two node
-voltages), a threshold $V$ and a side. When an accepted trial step
-$[t_n, t_{n+1}]$ reaches or passes $V$ from the other side, the step is
-**cut**: a crossing is declared inside it and the analog lands on the
-crossing time $t_c$.
+voltages), a threshold $V$ and a target side, including which side owns
+equality (5.1). The watch tests the residual $r=q-V$, evaluating a
+supply-tracking threshold at each solved time. Bracketing assumes at most
+one side change per watch in the trial interval. Pulses that leave and
+return to the same side between solved points require smaller steps.
 
-- *When.* The check runs on a trial step that has converged at its end,
-  before the local-error test: a step about to be cut is not worth testing
-  for error, and the shortened step takes the test instead.
+1. After a trial endpoint passes convergence and the local-error test,
+   check all armed watches against their sides at $t_n$. If any reaches
+   its target side, start a bracket $[a,b]=[t_n,t_{n+1}]$. At $a$ every
+   watch is still on its starting side. At $b$ at least one is on its
+   target side.
+2. For each watch on its target side at $b$, linearly interpolate its
+   residual between $a$ and $b$. Use the earliest resulting estimate. If
+   the first estimate is at an endpoint, use the midpoint. After the first
+   estimate, use the midpoint whenever the estimate is outside the middle
+   half of the bracket.
+3. Restore the accepted state at $t_n$ and solve to the chosen time
+   without publishing the trial. Test all watches on this one solution. If
+   any reaches its target side, replace $b$ and its watch set with this
+   solved time and set. Otherwise replace $a$. If a trial fails convergence
+   or error control, discard the bracket and use the analog controller's
+   normal smaller-step retry (4.7).
+4. Check the bounds on the original bracket and after each refinement.
+   Commit $t_c=b$ only if $b-a\le\varepsilon_t$ and every watch on its target
+   side at $b$ has $\lvert r(b)\rvert\le\varepsilon_v$. Return that entire
+   watch set with the solved landing. Use the saved solution and history
+   for $b$ even if the last refinement solved to $a$. Start the next
+   advance with the updated watch set at $b$. A cut leaves the controller's
+   remembered step proposal intact.
+5. If eight estimates cannot meet both bounds, or the bracket has no
+   representable interior time before it meets them, fail the run with a
+   crossing refinement diagnosis. Record $t_n$, the final bracket, both
+   bounds, and the watch IDs and endpoint residuals at $b$. Publish no
+   crossing from the failed trial.
 
-- *Upper crossing:* $q(t_n) < V \le q(t_{n+1})$. *Lower crossing:*
-  $q(t_n) > V \ge q(t_{n+1})$. The sides follow the receiver's boundary rule
-  (5.1): a value exactly at the lower threshold counts as below, exactly at
-  the upper threshold as above.
-- *Estimate.* The first estimate is linear interpolation between the two
-  ends: $t^{(1)} = t_n + h\,(V - q(t_n)) / (q(t_{n+1}) - q(t_n))$.
-- *Cut.* The cut inserts a breakpoint at $t^{(k)}$ and makes the engine
-  retake the step from $t_n$ to that stop time, under the step-control rules
-  of a rejected-step retry ([`xyce-transient.md`](xyce-transient.md),
-  section 7). The landing point $t^{(k)}$ is solved, never interpolated.
-- *Refine.* Let $v^{(k)} = q(t^{(k)})$. The search stops when
-  $\lvert v^{(k)} - V \rvert \le \varepsilon_v$ or $v^{(k)}$ is on the far
-  side. Otherwise $t^{(k+1)}$ is the secant estimate through the two most
-  recent points on opposite sides. At most eight estimates are made; at the
-  cap the crossing is declared at the last landing and the residual is
-  written to the run record.
-- *Crossing-time tolerance.* $\varepsilon_v$ defaults to the analog
-  engine's own voltage convergence tolerance at the threshold,
-  $\mathrm{reltol}\,\lvert V\rvert + \mathrm{vntol}$: a crossing located
-  more exactly than the solution is not meaningful. The time uncertainty
-  that follows is $\varepsilon_t = \varepsilon_v / \lvert\dot q\rvert$, plus
-  one tick of rounding. A receiver may set $\varepsilon_v$ tighter; never
-  looser than the default.
-- *Several watches.* The earliest crossing wins; equal times are broken by
-  watch index. The other watches stay armed and are examined again from the
-  landing point.
-- *Not a failure.* A cut is not a rejection: it does not count towards any
-  failure limit and does not shrink the step the controller remembers.
+$\varepsilon_t$ is the manifest's positive crossing-time bound (default
+1 ps). Each watch's $\varepsilon_v$ defaults to
+$\mathrm{reltol}\,\lvert V(b)\rvert+\mathrm{vntol}$ and may be tightened.
+The solved landing is within $\varepsilon_t$ of a crossing bracketed by the
+solved trajectory. For an immediate receiver, the additional delivery
+uncertainty is bounded by one precision interval $P$ (section 3). A
+declared receiver delay is added separately.
 
-The crossing becomes a digital input update at the tick of $t_c$, and the
-receiver decides what value it carries (5.1): a hysteresis receiver changes
-state at once; one with an unknown band or a glitch filter may defer.
+For example, on a normalized step with $q(t)=2t-t^2$ and a 0.5 V upper
+threshold, the first estimate is 0.5. Its residual is 0.25 V, so a tighter
+voltage bound requires another solve. The new bracket is $[0,0.5]$ and
+contains the crossing near 0.293.
 
 ### 4.5 Initialisation (D8)
 
@@ -214,44 +222,56 @@ is fixed and iterated:
 3. The analog engine computes the operating point with those stamps, or
    takes the initial conditions the deck gives it.
 4. Each receiver evaluates its watched quantity at the operating point.
-   Outputs that change are delivered as input updates at tick zero, and the
-   digital engine settles tick zero again.
-5. If that changed any driver's port, go to 3.
+   Apply its region rule immediately for initialisation, using `x` as the
+   previous value if the point is inside the band. Compare against the
+   inputs that the digital engine already sees, then queue any changes
+   together at tick zero and settle the batch.
+5. If that changed any driver's port, repeat steps 2–4. Restamp every
+   driver from the newly settled values before the next operating-point
+   solve. Later zero-time settles run work triggered by the new inputs,
+   preserving the state from earlier zero-time settles.
 
-The iteration is bounded by the round limit of 4.6. At the limit there is no
-consistent initial state, and the run fails with that diagnosis. A loop of
-combinational logic through the analog has none: the oracle refuses the same
-loop (observation O4).
+Once the iteration converges, arm the watches from the final solved
+regions and start any applicable grace timers. Allow at most 32
+operating-point solves by default. If the last permitted solve still
+changes a driver, fail with an initialisation convergence diagnosis. The
+oracle also refuses the oscillating loop of observation O4.
 
 ### 4.6 Simultaneous events and delta cycles (D7)
 
-Several things can fall on one tick $\tau$: a digital event of the design, a
-coordinator wakeup (5.1), one or more crossings that round to $\tau$, a ramp
-end, the stop time.
+Several things can fall on one tick $\tau$: a design event, a receiver
+timer, one or more crossings due at $\tau$, a ramp end, or the stop time.
 
 - **Within the digital engine** nothing changes. `advance to` $\tau$ runs the
   time step's regions in the standard's order until the queue at $\tau$ is
   empty, so zero-delay feedback inside the digital partition is resolved by
   the digital engine alone, in delta cycles the analog side never sees.
-- **Between the sides**, the order at $\tau$ is: the analog lands on $\tau$
-  and commits; crossing and receiver outputs are delivered as input updates
-  at $\tau$; the digital engine runs $\tau$, with those updates ahead of the
-  design's own events at $\tau$; the drivers stamp from $\tau$. The analog
-  side wins a tie because its value at $\tau$ exists at $\tau$.
-- **Boundary rounds.** A pass can end with the analog still committed at a
-  tick it was already at: a second crossing that rounds to the same tick, a
-  receiver timer that expires there, or a wakeup due there. Steps 3 to 5
-  then repeat at that tick. At most 32 boundary rounds run at one tick;
-  beyond that the run fails with a convergence-limit diagnosis that names
-  the tick, and never hangs.
-- **A crossing at the landing time.** A step that ends exactly on $\tau$ and
-  whose end value reaches a threshold declares the crossing at $\tau$, after
-  a linear estimate strictly inside the step would have cut earlier.
+- **Between the sides**, the analog commits at $\tau$ first. Process all
+  crossing records due there in solved-time order, keeping records from
+  each landing together. Then process the receiver timers due there,
+  including timers started during this processing with zero duration.
+  A crossing invalidates a timer whose condition no longer holds. Resolve
+  grace expiry, glitch confirmation and output delay in that order (5.1).
+  Queue the final changed value of each input as one batch. The digital
+  engine applies the batch before any design event at $\tau$, then
+  settles once. The settled outputs determine the stamps from $\tau$.
+- **Coincident inputs.** If two watches reach their target sides on the
+  same accepted landing at a clock edge, both records come from that
+  landing. A third receiver with a timer due at the edge is processed
+  before the clock as well. The clock sees all three resulting inputs.
 - **Benchmark rule.** The order above is for determinism, not for physics: a
   transition that coincides with the edge that samples it is a setup
   violation in silicon. A benchmark must not place a bridge transition
   within its time tolerance of an edge that samples it, and the oracle's own
   order at one timestamp is neither documented nor probed (6.5).
+
+In these two runs the digital precision is 1 ps, the clock event is at
+2 ps and the receiver has zero delay.
+
+| Solved crossing | Analog commits | At the 2 ps clock event |
+|---|---|---|
+| 1.4 ps | At 1.4 ps, then at 2 ps | The input is applied before the clock samples it. The responding ramp starts at 2 ps. |
+| 1.6 ps | At 1.6 ps, then at 2 ps | The input is applied before the clock samples it. The responding ramp starts at 2 ps. |
 
 ### 4.7 Rejected steps, cuts and committed state (D6)
 
@@ -263,16 +283,17 @@ that is later rejected. Under this contract it cannot, by construction:
   as it does without a digital side. The digital engine owns nothing to
   restore, because it holds no trial state: it is advanced only by step 4 of
   the loop, after the analog has committed.
-- **What is committed.** The analog state at $T_c$, the digital state at the
-  tick of $T_c$, and the port values both sides read there. Trial values are
-  never visible across the boundary: `read` returns committed values only.
+- **What is committed.** The analog engine publishes accepted landings and
+  their complete crossing sets. The queue can hold such a crossing while
+  the digital state and port values still reflect $T_c$. `read` returns
+  committed values only.
 - **What may be retracted.** Nothing. A crossing that is found in a trial
   step causes a cut before anything is delivered. A driver's ramp is a
   function of time with fixed parameters, so an analog retry after
   $T_c$ evaluates the same ramp at earlier times and needs no correction.
-- **Bound of a rollback.** An analog rollback never goes behind $T_c$, and
-  the digital engine's time never exceeds $T_c$. So a rejection after the
-  digital side has reacted at $T_c$ costs analog work only.
+- **Bound of a rollback.** An analog rollback stops at the last accepted
+  point $t_n$, at or after $T_c$. A rejection cannot retract a queued
+  crossing or undo a digital reaction.
 - **After a cut**, the remaining interval $[t_c, t_{n+1}]$ is integrated
   afresh from the landing point, under the restart rules.
 
@@ -286,11 +307,12 @@ contract's form of that breakpoint.
 
 | Condition | Outcome |
 |---|---|
-| More than 32 boundary rounds at one tick, including at initialisation | failure: convergence limit, naming the tick |
+| Initialisation still changes a driver after the last allowed operating-point solve | failure: initialisation convergence limit at tick zero |
+| The crossing search exhausts its budget or time resolution | failure: crossing refinement, with bracket and residuals (4.4) |
 | The analog engine's own failure (step too small, too many rejections) | the run fails with that diagnosis and $T_c$ |
 | The digital design finishes (`$finish`) | the run ends at that tick after its time step completes, as the standard says |
 | A driver receives `x` under the fault policy | failure: unknown logic value, naming the port and the tick |
-| A `schedule`, `write` or `advance to` names a time before the engine's current time | rejected as a usage error, never silently ignored |
+| A port update names a processed digital tick outside initialisation, or `advance to` goes backwards | rejected as a usage error |
 
 ### 4.9 A worked example: a relaxation oscillator
 
@@ -365,19 +387,29 @@ analog quantity drives.
 | `t_glitch` | Inertial filter: a candidate change must persist this long before it is emitted |
 | `delay` | An added delay on every emitted change, in ticks |
 
-The output rule, on the solved values only:
+With $v_{il}<v_{ih}$, the low region is $q\le v_{il}$ and requests `0`.
+The high region is $q\ge v_{ih}$ and requests `1`. Inside the band the
+receiver holds its previous value, initially `x`. If `t_x_grace` is
+configured, it requests `x` at the deadline while still inside the band.
 
-- at or below $v_{il}$: `0`; at or above $v_{ih}$: `1`;
-- strictly inside the band: with `t_x_grace` absent, the previous value;
-  with a duration, the previous value until it elapses, then `x`; with zero,
-  `x` at once;
-- with $v_{il} = v_{ih}$ there is no band and the receiver is a comparator;
-- before the first excursion out of the band the output is `x`.
+With $v_{il}=v_{ih}=V$, the comparator requests `0` for $q\le V$ and `1` for
+$q>V$. At equality, including at initialisation, the receiver requests
+`0` and arms the upward watch. That watch fires when a solved point moves
+strictly above $V$. From above, the downward watch fires on a solved point
+at or below $V$, and arms the upward watch again. For a receiver with a
+band, equality belongs to the low or high region at its respective
+boundary. Arm a watch towards the opposite side of each distinct
+boundary from the solved region. After any crossing landing, use the
+solved region to re-arm watches while delivery waits.
 
-A timer of the receiver (`t_x_grace`, `t_glitch`, `delay`) is a coordinator
-wakeup scheduled on the digital engine, so the analog lands on its deadline
-and no crossing or timer is ever missed between analog points. A receiver
-whose timers can change its output must always have a wakeup outstanding.
+The coordinator includes pending receiver deadlines in its next-tick
+selection (4.2). On entry to the band, start the grace timer if configured.
+On exit, cancel it. A candidate change must stay valid through its
+`t_glitch` deadline to emit. A superseding candidate cancels a pending
+confirmation. Each emitted change schedules its input update after
+`delay`. Crossing records for a receiver use its actual region sequence
+through the tick when updating timer conditions. Deliver the final input
+value in the pre-settle batch (4.6).
 
 **Bidirectional net** (open-drain, tri-state). A driver and a receiver on
 one analog node. The digital side sees two ports: a drive output and a sense
@@ -390,8 +422,8 @@ Verilog, so no new rule is needed.
 
 | Digital | Driver stamps | From the analog side |
 |---|---|---|
-| `0` | $v_{low}$ through $r_{out\_low}$, after a fall ramp | value at or below $v_{il}$ |
-| `1` | $v_{high}$ through $r_{out\_high}$, after a rise ramp | value at or above $v_{ih}$ |
+| `0` | $v_{low}$ through $r_{out\_low}$, after a fall ramp | low region, including equality on a comparator |
+| `1` | $v_{high}$ through $r_{out\_high}$, after a rise ramp | high region, strictly above threshold on a comparator |
 | `x` | `mid_rail`: the arithmetic midpoints of the two voltages and the two conductances; `hold_previous`: the target stands; `fault`: the run fails | value strictly inside the band, at once or once `t_x_grace` has elapsed; the start of the run |
 | `z` | $v_{low}$ through $r_{off}$ | never produced by a receiver |
 
@@ -410,31 +442,31 @@ crate decides their spelling.
 
 | Operation | Given | Returns | Contract |
 |---|---|---|---|
+| initialise | power-on input batch | | Settle tick zero, including the design's initial events. Subsequent zero-time settles use the input batch operation. |
 | current time | | tick | Every event at or before it has run through all regions of its time step |
-| next event time | | tick, or none | The earliest time after the current one with a pending event: the design's own, or a wakeup |
-| schedule wakeup | tick, wakeup | | A coordinator-owned event, not before the current time; the engine runs it like any other and the coordinator's callback runs then |
+| next event time | | tick, or none | The earliest time with a pending design event after the current one |
 | advance to | tick $\tau$ | running, or finished | Runs every event with time at or before $\tau$, each time step through its regions in the standard's order; returns with the current time at $\tau$; if the design finished, stops there and says so |
 | read port | port | `0`, `1`, `x` or `z` | The settled value at the current time, after strength resolution |
-| write port | port, value, tick $\tau$ | | An input update at $\tau$, not before the current time; of the events at $\tau$, input updates run first |
+| queue input batch | tick $\tau$, changed ports and values | | Apply the entire batch before any design event at $\tau$. At initialisation, additional tick-zero batches trigger new work in the existing state (4.5). |
 
 **Analog side (capsaicin).**
 
 | Operation | Given | Returns | Contract |
 |---|---|---|---|
+| solve initial state | current static driver stamps and deck initial conditions | committed point at time zero, or failure | Recompute the operating point or apply the deck's prescribed initial conditions (4.5). Start transient integration from the final initial point. |
 | add breakpoint | time $t$ | | The integration lands on $t$ by clipping the step and restarts after it |
-| watch | quantity, threshold, side | watch id | From the committed time on, a step that reaches or passes the threshold from the other side is cut at the crossing (4.4) |
+| watch | quantity, threshold, target side and ownership of equality | watch id | Detect a transition from the starting side as defined in 4.4 and 5.1 |
 | withdraw watch | watch id | | |
-| advance to | time $t_{max}$ | stopped at $t_{max}$; or at a crossing, with the watch id, the time and the solved value; or finished; or failed | Integrates under its own step control, never beyond $t_{max}$, and commits its state where it stops |
+| advance to | time $t_{max}$ | committed time and complete set of reached watches with IDs and solved values, or failure | Stops at the first crossing or at $t_{max}$, whichever comes first. Reports the full set on the accepted landing, including at $t_{max}$. Each returned watch is consumed once. |
 | read | quantity | value | At the committed time only |
-| drive | driver, ramp from the committed time to an end time, with its two stamps | | Replaces what the driver stamps from the committed time; adds breakpoints at the start and the end (4.3) |
+| drive | driver, ramp from the committed time to an end time, with its two stamps | | Replaces what the driver stamps from the committed time and adds start and end breakpoints (4.3). At initialisation applies a static stamp before the operating-point solve (4.5). |
 | notifications | step accepted, step rejected, restart, cut | | Synchronous calls to the coordinator, which may add breakpoints and withdraw watches in them but may not read quantities or drive. Each carries time, step size and order; a rejection also its cause. The run record counts them |
 
 **What the coordinator guarantees.** It calls `advance to` on the digital
-engine only for a tick at or before the analog engine's committed time; it
-writes a port only at the current tick or later; it keeps exactly one watch
-per threshold a receiver waits for; it keeps a wakeup outstanding whenever a
-receiver timer is pending; and it writes a run record with the counts of
-accepted steps, rejections, cuts, breakpoints and boundary rounds.
+engine only after the analog engine has committed at that tick. It stages
+the complete batch before the runtime settle, maintains the watch set and
+pending receiver deadlines, and records the counts of accepted steps,
+rejections, cuts, breakpoints and initialisation solves.
 
 The operations are the same behind a process boundary. This version is
 in-process; a later adapter that runs the digital side as another process
@@ -449,14 +481,15 @@ A mixed-signal job is described once, apart from both partitions:
 | Field | Content |
 |---|---|
 | timescale | The digital precision, and the unit the analog deck's times are written in |
-| stop time | $T_{stop}$ |
+| stop time | $T_{stop}$ on the digital grid |
 | supplies | Name, positive and negative analog node, and nominal span, for each supply a receiver's thresholds refer to |
 | ports | Digital port and bit slice; direction: to analog, to digital, or both; the analog node or node pair; the driver or receiver parameters; a declared power-on value, if any |
-| limits | The round limit, if not the default |
+| limits | Optional initialisation solve limit and positive crossing-time bound |
 
-It is validated before either engine starts: thresholds in order, durations
-and resistances not negative, one driver per analog node unless the port is
-bidirectional, matching widths. cosim-bridge's issue #3 specifies the file.
+Validate before either engine starts: thresholds in order, nonnegative
+durations and resistances, timer durations and stop time on the grid,
+one driver per analog node unless the port is bidirectional, and matching
+widths. cosim-bridge's issue #3 specifies the file.
 
 ### 5.4 Where the code lives, and the pinned reference (D1)
 
@@ -542,7 +575,7 @@ through it for the differential test.
 
 ### 6.3 Observations
 
-Each deck was run once through `tools/oracle/ngspice -b` unless said.
+The probes use `tools/oracle/ngspice -b`.
 
 | | Deck | Result |
 |---|---|---|
@@ -556,6 +589,7 @@ Each deck was run once through `tools/oracle/ngspice -b` unless said.
 | O8 | P1, analog points at the first switch | A point at the ramp's start; the ramp's end is not a point |
 | O9 | P4, a Verilog inverter hosted by the oracle | Output `1` at 1.0 ns (the model's delay); `0` at 1507 ns after the input rose at 1506 ns; statistics: 1 timestep backup, no effect on the outputs |
 | O10 | P4 with an absolute path containing capital letters in `lib_args` | The path reached the shim lower-cased and the engine library was not found; with a lower-case working directory and the module's full lower-case path it loaded |
+| O11 | The SAR analog partition at 1.8 V and 3.3 V, with the DAC sequence replayed as ramps (7.4) | Four comparator transitions through 100 ns at each supply, including a rise after the last clock edge |
 
 P1, the loop of 4.9:
 
@@ -607,8 +641,8 @@ These decide the fixture's tolerances.
   the first analog point at which the input has passed the threshold, plus
   its delay (O6, O7). It neither interpolates the crossing nor cuts the step
   to it. The error is up to one analog step, and the analog step is the
-  oracle's own choice: 40 ns in O6. The contract lands on the crossing, so
-  the two agree on a timestamp only to within the oracle's largest step.
+  oracle's own choice: 40 ns in O6. A comparison includes that step bound
+  and the contract's refinement and digital precision bounds (4.4).
 - **Delays have a floor.** The bridge delays and the hosted model's delay are
   at least 1 ps. The contract has no floor.
 - **No `z` on the analog side, no glitch filter, no grace timer.** The
@@ -647,20 +681,25 @@ anywhere in the loop reaches the result.
 - The converter is a capacitive divider with an isolated top plate `x`:
   bottom plates `b0` to `b3` at 1, 2, 4 and 8 pF, a dummy 1 pF from `x` to
   ground, and 1 TΩ from `x` to ground so the node has a direct-current path.
-  With the bottom plates settled, $V_x = V_{ref}\,\mathit{code}/16$.
+  Once the bottom plates settle, $V_x \approx V_{ref}\,\mathit{code}/16$
+  over the 100 ns window. The top plate leaks on a much longer time scale.
 - Each bottom plate has a driver: $v_{low} = 0$, $v_{high} = V_{ref}$,
-  $r_{out} = 100\,\Omega$, rise and fall 100 ps. The largest time constant is
-  $100\,\Omega \times 4\,\mathrm{pF} = 0.4\,\mathrm{ns}$.
+  $r_{out} = 100\,\Omega$, rise and fall 100 ps, and `c_load = 0` on every
+  pin. The largest individual $RC$ product is
+  $100\,\Omega \times 8\,\mathrm{pF} = 0.8\,\mathrm{ns}$.
 - The comparator is a receiver on $q = V(in) - V(x)$ with equal thresholds
-  at 0 V: its output is `1` while $V_{in} > V_x$. It has no delay.
+  at 0 V: its output is `1` while $V_{in} > V_x$ and `0` otherwise. Its
+  glitch time and propagation delay are both zero.
 - The input is $V_{in} = 0.5\,\mathrm{V}$, so $16\,V_{in}/V_{ref} = 4.44$ and
   the answer is code 4.
 
 ### 7.2 Digital partition
 
 A register `dac[3:0]`, a flag `done`, inputs `clk`, `start` and `comp`. The
-clock has a 20 ns period and its first rising edge at 10 ns; `start` is high
-from tick zero. At each rising edge:
+clock has a 20 ns period and its first rising edge at 10 ns. The `start`
+input is high from tick zero. Use 1 fs digital precision and a stop time
+of 100 ns, including all work due at that tick. The design holds `done`
+and the result through the stop time. At each rising edge:
 
 | Before the edge | At the edge |
 |---|---|
@@ -686,27 +725,37 @@ Two decks over the same analog partition, each with explicit bridges:
 
 ### 7.4 Example timeline
 
-Crossing times are first-order: the response to a 100 ps ramp, about a step
-delayed by 50 ps.
+The 1.8 V trace separates the sample taken at a clock edge from the analog
+response to the new DAC code. The approximate crossing column is from
+O11, the pinned ngspice analog replay. Each source ramps linearly at the
+listed edge over 100 ps. The replay uses the network in 7.1, the operating
+point as its initial state, an explicit differential `adc_bridge` with
+zero thresholds and 1 ps delays, `.options reltol=1e-6 vntol=1e-8`, and
+`.tran 10p 100n 0 10p`.
 
-| Time | Digital | $V_x$ settles to | Comparator |
-|---|---|---|---|
-| 0 | `dac` 0000, `comp` 1 | 0 V | 1 |
-| 10 ns | `dac` takes `1000` | 0.9 V | 1 to 0 at about 10.4 ns |
-| 30 ns | samples 0: bit 3 cleared; takes `0100` | 0.45 V | 0 to 1 at about 30.7 ns |
-| 50 ns | samples 1: bit 2 kept; takes `0110` | 0.675 V | 1 to 0 at about 50.1 ns |
-| 70 ns | samples 0: bit 1 cleared; takes `0101` | 0.5625 V | 0 |
-| 90 ns | samples 0: bit 0 cleared; `dac` is `0100`, `done` takes 1 | 0.45 V | 0 |
+| Time | Comparator sampled | DAC after edge | $V_x$ settles near | Subsequent crossing and transition |
+|---|---|---|---|---|
+| 0 | | `0000` | 0 V | Initial value `1` |
+| 10 ns | | `1000` | 0.9 V | 10.159 ns, `1` to `0` |
+| 30 ns | `0` | `0100` | 0.45 V | 31.436 ns, `0` to `1` |
+| 50 ns | `1` | `0110` | 0.675 V | 50.029 ns, `1` to `0` |
+| 70 ns | `0` | `0101` | 0.5625 V | Holds `0` |
+| 90 ns | `0` | `0100`, `done` becomes `1` | 0.45 V | 90.034 ns, `0` to `1` |
+| 100 ns | | `0100`, `done` is `1` | 0.45 V | Holds `1` |
 
-Result `0100`. The smallest decision margin is 50 mV, at 50 ns, against
-analog settling to one part in $10^{20}$; the comparator's shortest quiet
-time before an edge is 19 ns.
+The 90 ns edge samples `0` while the plate is still at 0.5625 V. The plate
+then drops toward 0.45 V and crosses below the 0.5 V input. The replay's
+`eprint` timestamps are approximately 10.161, 31.444, 50.032 and 90.036 ns.
+The decision margin is smallest at 50 ns (50 mV). The shortest interval
+from a crossing to a sampling edge is about 18.56 ns, before the 50 ns
+edge. Scaling the supply and the input together preserves the codes and
+crossing directions for the 3.3 V variant.
 
 ### 7.5 What exposes a timing error
 
 | Error | Seen in |
 |---|---|
-| A bridge input late by nearly a period (19 ns here): the next edge samples the stale comparator value | the per-edge samples, then the final code |
+| A bridge input late by nearly a period: the next edge samples the stale comparator value | the per-edge samples, then the final code |
 | A driver update late by nearly a period: the comparator is read before the converter settles | the per-edge samples, then the final code |
 | A crossing quantised to analog points, with steps of tens of nanoseconds | the comparator's timestamps; with a larger step, the samples |
 | A same-tick order other than 4.6 | nothing in this benchmark, by design; a scheduler unit test covers the order |
@@ -735,16 +784,21 @@ Tolerances are derived, and each records what it is derived from:
 
 - **Digital state.** The final `dac` and `done`, and the comparator value
   sampled at every edge: exact, four-state.
-- **Event timestamps.** Each comparator transition against the analytical
-  time, within the crossing-time tolerance of 4.4 plus one tick; and against
-  the oracle's, within the oracle's largest analog step plus its 1 ps delay.
-  The oracle deck bounds its largest step with the fourth `.tran` argument,
-  to 10 ps, so the second tolerance is 11 ps plus the first.
+- **Event timestamps.** Use the four threshold crossings in order. Compute
+  the reference on the coupled plate network with the specified piecewise
+  linear sources, including the 1 TΩ leakage. Check capsaicin's comparator
+  transition against that crossing within $\varepsilon_t+P$ (1 ps + 1 fs
+  here). For the oracle comparison add 10 ps for the fourth `.tran`
+  argument, 1 ps for the receiver delay, and the bound on the clock-to-ramp
+  delay from the chosen oracle digital path. Record that delay bound from
+  the deck's component delays and check the ramp starts against it.
 - **Analog waveforms.** `x` and the four plates by `capsaicin-diff` on the
   union of sample times: a relative tolerance of $10^{-3}$ and an absolute
   $10^{-4}\,\mathrm{V}$ to start, tightened or justified by the follow-on's
   measurements and then committed.
-- **Counts.** The number of comparator transitions: exact.
+- **Counts.** Exactly four comparator transitions after initialisation
+  through 100 ns, in the directions in 7.4. The initial `1` in the event
+  log is the initial state. The post-`done` rise is the fourth transition.
 
 **Pass** is all four holding. **Fail** names the first one broken, with the
 expected and the observed values. Three negative controls must fail, each in
@@ -816,8 +870,8 @@ specification, and name their prerequisites.
    both gates as they are.
 2. **The scheduler's alignment.** cosim-bridge's #7 is in progress and was
    written before this contract. Three points are to be reconciled there:
-   that the crossing search is the analog engine's (4.4), that receiver
-   timers are digital wakeups (5.1), and the order at a shared tick (4.6).
+   that the crossing search is the analog engine's (4.4), that the coordinator
+   tracks receiver deadlines (5.1), and the order at a shared tick (4.6).
 3. **A libvvp Icarus in CI (6.5).** A pinned tool script in capsaicin, or a
    flag added to iapyx's oracle tool and taken by reference. Recommended:
    iapyx's tool, since it already builds that release.
