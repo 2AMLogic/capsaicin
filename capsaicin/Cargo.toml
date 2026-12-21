@@ -17,3 +17,4 @@ harness = false
 [dev-dependencies]
 capsaicin-modelcard = { path = "../capsaicin-modelcard" }
 capsaicin-netlist = { path = "../capsaicin-netlist" }
+yaml-rust2 = { version = "0.13", default-features = false }
