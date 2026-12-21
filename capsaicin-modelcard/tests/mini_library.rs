@@ -435,6 +435,29 @@ fn the_model_name_stops_at_the_scope_that_declares_the_card() {
     assert_eq!(fet.ngspice_model_name("x1"), None);
 }
 
+#[test]
+fn the_instance_name_prefixes_a_call_into_a_subcircuit_defined_inside_its_caller() {
+    let series = load("series");
+    // dev_n_scoped defines leaf inside itself and calls it: ngspice
+    // writes the MOSFET's type letter before that call's name
+    // (`tests/instance_name_oracle.rs`, ngspice-47).
+    let scoped = resolve(&series, &Instance::subckt("dev_n_scoped"));
+    assert_eq!(scoped.calls, ["xcore"]);
+    assert_eq!(scoped.local_calls, [true]);
+    assert_eq!(scoped.ngspice_name("x1"), "m.x1.m.xcore.m0");
+
+    // A call into a subcircuit defined at the top level: no prefix, and
+    // the card's name keeps its scope either way.
+    let wide = resolve(&series, &Instance::subckt("dev_n_wide").w(0.5).l(0.15));
+    assert_eq!(wide.calls, ["xinner"]);
+    assert_eq!(wide.local_calls, [false]);
+    assert_eq!(wide.ngspice_name("x2"), "m.x2.xinner.mdev_n");
+    assert_eq!(
+        scoped.ngspice_model_name("x1").as_deref(),
+        Some("x1:dev_n_scoped__model.0")
+    );
+}
+
 /// One MOSFET of a measurement deck: the line ngspice is given for the
 /// top-level instance `top`, and the reader's instance for it.
 struct Probe {
