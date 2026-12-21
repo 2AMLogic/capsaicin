@@ -12,6 +12,14 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-21
 
+- **PR #324**: refactor(bsim4): reuse the prepared card and solved body bias
+- **PR #323**: refactor(bsim4): reuse narrow current samples in conductance checks
+- **PR #319**: feat(bsim4): hold the isolated 20 V devices and zero a checked prwg
+- **PR #317**: docs(specs): specify the mixed-signal co-simulation contract
+- **Issue #263** (closed): bsim4: hold that the core refuses the bins the _bins_fingers decks leave out
+- **Issue #318** (closed): Reuse the prepared BSIM4 card when solving intrinsic biases
+- **Issue #321** (closed): Share samples between the central and one-sided conductance checks
+- **Issue #310** (closed): Spec: mixed-signal co-simulation bridge between capsaicin and iapyx
 - **PR #315**: fix(corpus): resolve --manifest/--home from the invocation directory
 - **PR #313**: fix(corpus): ask a plain oracle for its version only once
 - **Issue #312** (closed): capsaicin-corpus run fails with relative --manifest or --home, and size fails with relative --home
