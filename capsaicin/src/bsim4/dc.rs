@@ -65,6 +65,9 @@ pub struct Dc {
     pub polarity: Polarity,
     /// The temperature of evaluation, in kelvin.
     pub temp_k: f64,
+    /// Drawn width, length and finger count at which setup confirmed the
+    /// oracle's check of this model. Other sizes have no such confirmation.
+    checked_geometry: Option<[f64; 3]>,
 }
 
 /// The operating point of one instance: the drain current into the drain
@@ -346,7 +349,17 @@ impl Dc {
             params,
             polarity,
             temp_k: temp_c + KELVIN,
+            checked_geometry: None,
         }
+    }
+
+    /// Record the geometry that model setup established receives the parameter
+    /// check. This permits the negative `prwg` clamp only at that size. With
+    /// no setup information, a current calculation on such a card returns
+    /// [`Unsupported`].
+    pub fn with_checked_geometry(mut self, inst: &Instance) -> Self {
+        self.checked_geometry = Some([inst.w, inst.l, inst.nf]);
+        self
     }
 
     /// Thermal voltage at the temperature of evaluation.
@@ -778,23 +791,28 @@ impl Dc {
         let params = self.params.scaled(leff, weffp).ok_or(Unsupported(
             "a geometry-scaled parameter outside the finite range",
         ))?;
-        let mut dc = Dc {
+        let dc = Dc {
             params,
             polarity: self.polarity,
             temp_k: self.temp_k,
+            checked_geometry: self.checked_geometry,
         };
-        // The oracle's parameter check sets a negative `prwg` to zero on a
-        // checked card and prints a warning; an unchecked card keeps it
-        // (`docs/bsim4.md`, the source/drain resistance).
-        if dc.params.paramchk == 1 && dc.params.prwg < 0.0 {
-            dc.params.prwg = 0.0;
-        }
         dc.check(inst)?;
         Ok(dc)
     }
 
     fn for_current(&self, inst: &Instance) -> Result<Dc, Unsupported> {
         let mut dc = self.for_instance(inst)?;
+        // The oracle may skip the model or check another geometry of it.
+        // Only setup can establish whether the scaled prwg was clamped.
+        if dc.params.paramchk == 1 && dc.params.prwg < 0.0 {
+            if self.checked_geometry != Some([inst.w, inst.l, inst.nf]) {
+                return Err(Unsupported(
+                    "negative scaled prwg without a confirmed parameter check at this geometry",
+                ));
+            }
+            dc.params.prwg = 0.0;
+        }
         // The oracle's current limit is singular if geometry cancels an
         // explicitly enabled vtl. An omitted or nonpositive base disables it.
         if self.params.vtl_given && self.params.vtl > 0.0 && dc.params.vtl == 0.0 {
@@ -4820,8 +4838,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn negative_scaled_prwg_requires_the_checked_geometry_for_current() {
+        let inst = wide(1e-6);
+        let mut card = intrinsic_card();
+        card.params.set("prwg", 0.5);
+        card.params.set("lprwg", -1.0);
+        card.params.set("rdsw", 200.0);
+        let reason = Unsupported(
+            "negative scaled prwg without a confirmed parameter check at this geometry",
+        );
+        assert_eq!(card.evaluate(&inst, 0.5, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(
+            card.drain_current(&inst, 0.5, 1.5, 0.0),
+            Err(reason.clone())
+        );
+        // At intrinsic terminal biases the threshold does not use prwg.
+        assert!(card.vth(&inst, 0.5, 1.5, 0.0).is_ok());
+        let mut external = card.clone();
+        external.params.set("rdsmod", 1.0);
+        assert_eq!(external.vth(&inst, 0.5, 1.5, 0.0), Err(reason.clone()));
+        let confirmed = card.with_checked_geometry(&inst);
+        assert!(confirmed.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
+        for (dimension, value) in [("w", 1e-6), ("l", 0.5e-6), ("nf", 2.0)] {
+            let mut other = inst.clone();
+            assert!(other.set(dimension, value));
+            assert_eq!(
+                confirmed.evaluate(&other, 0.5, 1.5, 0.0),
+                Err(reason.clone()),
+                "{dimension}"
+            );
+        }
+    }
+
     /// The oracle's parameter check sets a negative `prwg` to zero on a
-    /// checked card and keeps it on an unchecked one. On the 10 µm × 1 µm
+    /// confirmed geometry and keeps it on an unchecked card. On the 10 µm × 1 µm
     /// device with `rdsw = 200` and `vsat = 8e4 m/s` at `Vds = 0.5 V`,
     /// `Vgs = 1.5 V`, `Vbs = 0`, ngspice-47 prints `vdsat = 0.8802783166 V`
     /// for `prwg = -0.26` and for `prwg = -1` at `paramchk = 1`, the digits
@@ -4836,7 +4887,9 @@ mod tests {
                 assert!(card.params.set(name, value));
             }
             assert!(card.params.set("paramchk", f64::from(paramchk)));
-            card.evaluate(&inst, 0.5, 1.5, 0.0).unwrap()
+            card.with_checked_geometry(&inst)
+                .evaluate(&inst, 0.5, 1.5, 0.0)
+                .unwrap()
         };
         let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-30);
         let plain = evaluate(1, 0.0);

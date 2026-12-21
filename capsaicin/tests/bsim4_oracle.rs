@@ -700,6 +700,34 @@ struct Resolved {
     rest: Vec<String>,
 }
 
+/// A flat deck establishes the checked geometry if this model has a single
+/// size and its name cannot be skipped as the prefix of another model name.
+/// Library calls need the expanded model setup to establish the same fact.
+fn dc_for_device(deck: &Deck, device: &Device, fet: &Resolved) -> Dc {
+    let dc = Dc::new(fet.params.clone(), fet.polarity, fet.instance.temp);
+    if deck.library.is_some() || device.is_call {
+        return dc;
+    }
+    let name = device.model.to_ascii_lowercase();
+    let has_extension = deck
+        .models
+        .keys()
+        .any(|other| other.len() > name.len() && other.to_ascii_lowercase().starts_with(&name));
+    let single_size = deck
+        .devices
+        .iter()
+        .filter(|d| d.model.eq_ignore_ascii_case(&name))
+        .all(|d| {
+            let i = &d.instance;
+            [i.w, i.l, i.nf] == [fet.instance.w, fet.instance.l, fet.instance.nf]
+        });
+    if single_size && !has_extension {
+        dc.with_checked_geometry(&fet.instance)
+    } else {
+        dc
+    }
+}
+
 fn resolve(
     deck: &Deck,
     library: Option<&Library>,
@@ -2768,7 +2796,11 @@ fn operating_point_parameters_match_the_oracle() {
         let devices: Vec<_> = circuit
             .devices
             .iter()
-            .flat_map(|device| resolve(&circuit, library, &deck_name, device))
+            .flat_map(|device| {
+                resolve(&circuit, library, &deck_name, device)
+                    .into_iter()
+                    .map(move |fet| (device, fet))
+            })
             .collect();
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         // The observables of one instance, in the order of the expected file.
@@ -2784,12 +2816,11 @@ fn operating_point_parameters_match_the_oracle() {
         for (instance, observables) in rows {
             // ngspice prints element names in lower case; the RF cores
             // spell their MOSFET with upper-case letters.
-            let found = devices
+            let (device, found) = devices
                 .iter()
-                .find(|fet| fet.oracle.eq_ignore_ascii_case(&instance))
+                .find(|(_, fet)| fet.oracle.eq_ignore_ascii_case(&instance))
                 .unwrap_or_else(|| panic!("{deck_name}: no instance {instance}"));
             let Resolved {
-                params,
                 polarity,
                 instance: inst,
                 series,
@@ -2798,7 +2829,7 @@ fn operating_point_parameters_match_the_oracle() {
                 rest,
                 ..
             } = found;
-            let dc = Dc::new(params.clone(), *polarity, inst.temp);
+            let dc = dc_for_device(&circuit, device, found);
             let type_sign = match polarity {
                 Polarity::Nmos => 1.0,
                 Polarity::Pmos => -1.0,
@@ -2933,6 +2964,64 @@ fn operating_point_parameters_match_the_oracle() {
                 check(&deck_name, &instance, &parameter, got, want, floor, rtol);
             }
         }
+    }
+}
+
+/// The wide shared device (m1) and the earlier prefix name (m3) both
+/// retain prwg in ngspice. Their single-size, distinct-name control (m5)
+/// has identical card parameters and biases but clamps prwg to zero.
+#[test]
+fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
+    let deck = "resistance_gate_setup.sp";
+    let path = decks_dir().join("refused").join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let rtol = tolerance(&reference);
+    let rows = expected(&reference);
+    let (observations, remainder) = rows.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    assert_eq!(observations.len(), 5);
+    assert_eq!(circuit.devices.len(), observations.len());
+    let [(_, _, control_id), (_, _, control_vdsat)] = observations[4];
+    let reason =
+        Unsupported("negative scaled prwg without a confirmed parameter check at this geometry");
+    for (device, [(name, id, want_id), (owner, vdsat, want_vdsat)]) in
+        circuit.devices.iter().zip(observations)
+    {
+        assert_eq!((name, owner), (&device.name, &device.name));
+        assert_eq!((id.as_str(), vdsat.as_str()), ("id", "vdsat"));
+        let fets = resolve(&circuit, None, deck, device);
+        let [fet] = fets.as_slice() else {
+            panic!("{name}: expected one MOSFET")
+        };
+        let mut dc = dc_for_device(&circuit, device, fet);
+        let inst = &fet.instance;
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vd, vg) = (circuit.nodes[d], circuit.nodes[g]);
+        if matches!(name.as_str(), "m1" | "m2" | "m3") {
+            assert_eq!(
+                dc.evaluate(inst, vd, vg, 0.0),
+                Err(reason.clone()),
+                "{name}"
+            );
+            assert_eq!(
+                dc.drain_current(inst, vd, vg, 0.0),
+                Err(reason.clone()),
+                "{name}"
+            );
+            if name != "m2" {
+                assert!((control_id - want_id).abs() > rtol * want_id);
+                assert!((control_vdsat - want_vdsat).abs() > rtol * want_vdsat);
+                continue;
+            }
+            // When setup does identify m2 as the checked size of the shared
+            // card, its current and saturation voltage also match the oracle.
+            dc = dc.with_checked_geometry(inst);
+        }
+        let point = dc.evaluate(inst, vd, vg, 0.0).unwrap();
+        check(deck, name, id, point.id, *want_id, 1e-12, rtol);
+        check(deck, name, vdsat, point.vdsat, *want_vdsat, 0.0, rtol);
     }
 }
 
