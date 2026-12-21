@@ -335,11 +335,36 @@ impl SubstrateNetwork {
     }
 }
 
+/// The temperature of evaluation against the card's `tnom`: the ratio the
+/// laws of `tempmod = 0` take, and the difference in kelvin those of
+/// `tempmod = 1` take.
+#[derive(Clone, Copy)]
+struct Temperature {
+    ratio: f64,
+    delta: f64,
+}
+
+/// A series resistance at the temperature of evaluation: (12.4.1) to
+/// (12.4.6) at `tempmod = 0`, which add `prt (T/Tnom - 1)` in the unit of
+/// the resistance, and (12.4.7) to (12.4.12) at `tempmod = 1`, which
+/// multiply it by `1 + prt (T - Tnom)`.
+fn resistance_at_temperature(value: f64, prt: f64, tempmod: i32, t: Temperature) -> f64 {
+    if tempmod == 1 {
+        value * (1.0 + prt * t.delta)
+    } else {
+        value + prt * (t.ratio - 1.0)
+    }
+}
+
 impl Params {
     /// The mobility coefficient after geometry scaling and the temperature
-    /// adjustment of (12.2.5), at `tempmod = 0`.
-    fn ud_at_temperature(&self, temperature_ratio: f64) -> f64 {
-        self.ud + self.ud1 * (temperature_ratio - 1.0)
+    /// adjustment: (12.2.5) at `tempmod = 0`, (12.2.10) at `tempmod = 1`.
+    fn ud_at_temperature(&self, t: Temperature) -> f64 {
+        if self.tempmod == 1 {
+            self.ud * (1.0 + self.ud1 * t.delta)
+        } else {
+            self.ud + self.ud1 * (t.ratio - 1.0)
+        }
     }
 
     /// `toxm`, the oxide thickness `k1` and `k2` were extracted at; a card
@@ -388,6 +413,55 @@ impl Dc {
         THERMAL_VOLTAGE_PER_KELVIN * self.temp_k
     }
 
+    /// The temperature of evaluation against the card's `tnom`.
+    fn temperature(&self) -> Temperature {
+        let tnom = self.params.tnom + KELVIN;
+        Temperature {
+            ratio: self.temp_k / tnom,
+            delta: self.temp_k - tnom,
+        }
+    }
+
+    /// The saturation velocity before the stress factor, at the temperature
+    /// of evaluation: (12.3.1) at `tempmod = 0`, (12.3.2) at `tempmod = 1`.
+    /// The manual's default `at` is a gradient for the first law; on a
+    /// `tempmod = 1` card that omits it the factor turns negative as soon
+    /// as the temperature rises above `tnom`, and the oracle's parameter
+    /// check is fatal there.
+    fn saturation_velocity_at_temperature(&self) -> f64 {
+        let p = &self.params;
+        let t = self.temperature();
+        if p.tempmod == 1 {
+            p.vsat * (1.0 - p.at_ * t.delta)
+        } else {
+            p.vsat - p.at_ * (t.ratio - 1.0)
+        }
+    }
+
+    /// The mobility coefficients `ua`, `ub`, `uc` and `ud` at the
+    /// temperature of evaluation: (12.2.2) to (12.2.5) at `tempmod = 0`,
+    /// each gaining its coefficient times `T/Tnom - 1`; (12.2.7) to
+    /// (12.2.10) at `tempmod = 1`, each multiplied by `1 + x1 (T - Tnom)`.
+    fn mobility_coefficients_at_temperature(&self) -> [f64; 4] {
+        let p = &self.params;
+        let t = self.temperature();
+        if p.tempmod == 1 {
+            [
+                p.ua * (1.0 + p.ua1 * t.delta),
+                p.ub * (1.0 + p.ub1 * t.delta),
+                p.uc * (1.0 + p.uc1 * t.delta),
+                p.ud * (1.0 + p.ud1 * t.delta),
+            ]
+        } else {
+            [
+                p.ua + p.ua1 * (t.ratio - 1.0),
+                p.ub + p.ub1 * (t.ratio - 1.0),
+                p.uc + p.uc1 * (t.ratio - 1.0),
+                p.ud_at_temperature(t),
+            ]
+        }
+    }
+
     /// The gate capacitance per unit area the DC core uses (section 1.1).
     pub fn coxe(&self) -> f64 {
         let p = &self.params;
@@ -404,8 +478,8 @@ impl Dc {
     /// What the oracle decks do not reach is refused, not approximated.
     fn check(&self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &self.params;
-        if p.tempmod != 0 {
-            return Err(Unsupported("tempmod other than 0"));
+        if p.tempmod != 0 && p.tempmod != 1 {
+            return Err(Unsupported("tempmod other than 0 or 1"));
         }
         if p.rbodymod != 0 && p.rbodymod != 1 && p.rbodymod != 2 {
             return Err(Unsupported("rbodymod other than 0, 1 or 2"));
@@ -505,8 +579,8 @@ impl Dc {
                 "physical oxide thickness toxp outside the positive finite range",
             ));
         }
-        let ratio = self.temp_k / (p.tnom + KELVIN);
-        let vsat = p.vsat - p.at_ * (ratio - 1.0);
+        let t = self.temperature();
+        let vsat = self.saturation_velocity_at_temperature();
         if !vsat.is_finite() || vsat <= 0.0 {
             return Err(Unsupported(
                 "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
@@ -593,7 +667,7 @@ impl Dc {
             // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
             // with a `ud` term, the CLM and SCBE length away from
             // `epsrox = 3.9`, and the conductances under stress.
-            if p.ud_at_temperature(ratio) != 0.0 {
+            if p.ud_at_temperature(t) != 0.0 {
                 return Err(Unsupported("the ud mobility term on a 4.6 card"));
             }
             if p.epsrox != 3.9 {
@@ -856,32 +930,34 @@ impl Dc {
         Ok(dc)
     }
 
-    /// (12.4.1) to (12.4.6) at `tempmod = 0`: each series resistance the
-    /// card gives, `rdsw` and `rdswmin` of an `rdsmod = 0` card and `rsw`,
-    /// `rdw`, `rswmin` and `rdwmin` of an `rdsmod = 1` card, gains `prt
-    /// (T/Tnom - 1)` in its own unit, the same at every width. The checks
-    /// of the card's own values run before this. The oracle sets an
-    /// external resistance the shift makes negative to zero. An internal
-    /// one it sets to zero on a checked card at one geometry of the model,
-    /// the instance it sets up last, and keeps at the others. A model the
-    /// deck sets up at one geometry alone is that one: where the check is
-    /// confirmed at the geometry of `inst`, the clamp is the oracle's;
-    /// elsewhere, and on an unchecked card, the card is refused
-    /// (`docs/bsim4.md`).
+    /// (12.4.1) to (12.4.6) at `tempmod = 0` and (12.4.7) to (12.4.12) at
+    /// `tempmod = 1`: each series resistance the card gives, `rdsw` and
+    /// `rdswmin` of an `rdsmod = 0` card and `rsw`, `rdw`, `rswmin` and
+    /// `rdwmin` of an `rdsmod = 1` card, gains `prt (T/Tnom - 1)` in its
+    /// own unit or is multiplied by `1 + prt (T - Tnom)`, the same at every
+    /// width. The checks of the card's own values run before this. The
+    /// oracle sets an external resistance the shift makes negative to
+    /// zero. An internal one it sets to zero on a checked card at one
+    /// geometry of the model, the instance it sets up last, and keeps at
+    /// the others. A model the deck sets up at one geometry alone is that
+    /// one: where the check is confirmed at the geometry of `inst`, the
+    /// clamp is the oracle's; elsewhere, and on an unchecked card, the
+    /// card is refused (`docs/bsim4.md`).
     fn temperature_scaled_resistances(&mut self, inst: &Instance) -> Result<(), Unsupported> {
-        let p = &mut self.params;
-        if p.prt == 0.0 {
+        if self.params.prt == 0.0 {
             return Ok(());
         }
-        let shift = p.prt * (self.temp_k / (p.tnom + KELVIN) - 1.0);
+        let (t, tempmod, prt) = (self.temperature(), self.params.tempmod, self.params.prt);
+        let p = &mut self.params;
+        let at_temperature = |value: f64| resistance_at_temperature(value, prt, tempmod, t);
         if p.rdsmod == 1 {
             for value in [&mut p.rsw, &mut p.rdw, &mut p.rswmin, &mut p.rdwmin] {
-                *value = (*value + shift).max(0.0);
+                *value = at_temperature(*value).max(0.0);
             }
             return Ok(());
         }
-        let rdsw = p.rdsw + shift;
-        let rdswmin = p.rdswmin + shift;
+        let rdsw = at_temperature(p.rdsw);
+        let rdswmin = at_temperature(p.rdswmin);
         if rdsw < 0.0 || rdswmin < 0.0 {
             let confirmed =
                 p.paramchk == 1 && self.checked_geometry == Some([inst.w, inst.l, inst.nf]);
@@ -2323,11 +2399,12 @@ impl Dc {
     /// magnitude: the signed external drain current of a forward p-channel
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
-    /// The current model requires `mobmod` 0 or 1, `tempmod = 0`, `rdsmod`
+    /// The current model requires `mobmod` 0 or 1, `tempmod` 0 or 1, `rdsmod`
     /// 0 or 1, finite `a1`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
-    /// positive `a2` and positive `pclm`. A nonzero `prt` adds `prt (T/Tnom -
-    /// 1)` to each series resistance the card gives; it changes nothing at
-    /// the nominal temperature. A card of the
+    /// positive `a2` and positive `pclm`. At `tempmod = 0` a nonzero `prt`
+    /// adds `prt (T/Tnom - 1)` to each series resistance the card gives; at
+    /// `tempmod = 1` it multiplies each by `1 + prt (T - Tnom)`; it changes
+    /// nothing at the nominal temperature. A card of the
     /// 4.6 line is held to the oracle's 4.6.5 code with zero temperature-adjusted `ud`,
     /// `epsrox = 3.9` and the stress effect off.
     /// Effective channel dimensions, junction width and depth, oxide
@@ -2617,11 +2694,14 @@ impl Dc {
         let s = self.size(inst)?;
         let b = self.body::<TRACK>(&s, vbs);
         let vt = self.vt();
-        let ratio = self.temp_k / (p.tnom + KELVIN);
-        // Low-field mobility including temperature (12.2.1) and the
-        // length-dependent pocket-implant factor (5.2.7). The instance's
-        // `mulu0` scales the `u0` of the card after its geometry scaling.
-        let u0 = p.u0 * inst.mulu0 * ratio.powf(p.ute) * (1.0 - p.up * (-s.leff / p.lp).exp());
+        // Low-field mobility including temperature (12.2.1), the same at
+        // both `tempmod` values, and the length-dependent pocket-implant
+        // factor (5.2.7). The instance's `mulu0` scales the `u0` of the
+        // card after its geometry scaling.
+        let u0 = p.u0
+            * inst.mulu0
+            * self.temperature().ratio.powf(p.ute)
+            * (1.0 - p.up * (-s.leff / p.lp).exp());
         if !u0.is_finite() || u0 <= 0.0 {
             return Err(Unsupported(
                 "low-field mobility u0 at the temperature of evaluation outside the positive finite range",
@@ -2629,14 +2709,10 @@ impl Dc {
         }
         let phis_m_vbs = s.phis - b.vbs_eff;
 
-        // (12.2.1) to (12.2.5), (12.3.1): the temperature mapping.
-        let (uat, ubt, uct, udt) = (
-            p.ua + p.ua1 * (ratio - 1.0),
-            p.ub + p.ub1 * (ratio - 1.0),
-            p.uc + p.uc1 * (ratio - 1.0),
-            p.ud_at_temperature(ratio),
-        );
-        let vsat = (p.vsat - p.at_ * (ratio - 1.0)) * self.stress_velocity(inst)?;
+        // (12.2.2) to (12.2.5) and (12.3.1) at `tempmod = 0`, (12.2.7) to
+        // (12.2.10) and (12.3.2) at `tempmod = 1`: the temperature mapping.
+        let [uat, ubt, uct, udt] = self.mobility_coefficients_at_temperature();
+        let vsat = self.saturation_velocity_at_temperature() * self.stress_velocity(inst)?;
 
         let overdrive = self.threshold_and_overdrive(&s, &b, vds, vgs, op)?;
         let vth = overdrive.vth;
@@ -5242,13 +5318,379 @@ mod tests {
             internal(-40.0, 25.0, 1, 454.0, 200.0, 50.0).vth(&inst, 3.0, 1.5, 0.0),
             internal(-40.0, 25.0, 1, 0.0, 200.0, 50.0).vth(&inst, 3.0, 1.5, 0.0)
         );
-        // The multiplicative law of `tempmod = 1` is not held.
-        let mut other = internal(125.0, 25.0, 1, 454.0, 200.0, 50.0);
-        assert!(other.params.set("tempmod", 1.0));
-        assert_eq!(
-            other.drain_current(&inst, 3.0, 1.5, 0.0),
-            Err(Unsupported("tempmod other than 0"))
+        // The multiplicative law of `tempmod = 1` is held in
+        // `the_temperature_model_of_tempmod_1_holds_the_oracle`.
+    }
+
+    /// `tempmod = 1` (12.2.6 to 12.2.10, 12.3.2, 12.4.7 to 12.4.12): each
+    /// law the selector changes is a factor on the card's value, with the
+    /// difference from `tnom` in kelvin: `1 + x1 ΔT` for the mobility
+    /// coefficients and the resistances, `1 - at ΔT` for the velocity. At
+    /// `tempmod = 0` each coefficient is added instead, times `T/Tnom - 1`.
+    /// A card at `tempmod = 1` is so the card at `tempmod = 0` whose
+    /// values carry the factor, and ngspice-47 prints the two alike to the
+    /// last digit (`temperature_model*.sp`). Everything else is as at
+    /// `tempmod = 0`: the threshold (12.1.1), `tvoff` (12.1.3), `ute`, the
+    /// stress effect and the thermal voltage. The manual's default `at` is
+    /// a gradient for the additive law; under the factor it takes the
+    /// velocity below zero above `tnom`, where the oracle's parameter check
+    /// is fatal (`aborted/vsat_at_tempmod.sp`).
+    #[test]
+    fn the_temperature_model_of_tempmod_1_holds_the_oracle() {
+        const MOBILITY: [(&str, &str); 4] =
+            [("ua", "ua1"), ("ub", "ub1"), ("uc", "uc1"), ("ud", "ud1")];
+        const RESISTANCES: [&str; 6] = ["rdsw", "rdswmin", "rsw", "rdw", "rswmin", "rdwmin"];
+        // The card at `tempmod = 0` that the laws predict for a card at
+        // `tempmod = 1` with `terms`: each value carries its factor and each
+        // coefficient is zero.
+        fn scaled<'a>(terms: &[(&'a str, f64)], delta: f64) -> Vec<(&'a str, f64)> {
+            let get = |name: &str| {
+                terms
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| *n == name)
+                    .map_or(0.0, |(_, v)| *v)
+            };
+            let governed = |name: &str| {
+                MOBILITY.iter().any(|pair| pair.0 == name || pair.1 == name)
+                    || ["vsat", "at", "prt"].contains(&name)
+                    || RESISTANCES.contains(&name)
+            };
+            let mut out: Vec<(&str, f64)> = terms
+                .iter()
+                .copied()
+                .filter(|(name, _)| !governed(name))
+                .collect();
+            let prt = get("prt");
+            for (name, slope) in MOBILITY {
+                out.push((name, get(name) * (1.0 + get(slope) * delta)));
+                out.push((slope, 0.0));
+            }
+            out.push(("vsat", get("vsat") * (1.0 - get("at") * delta)));
+            out.push(("at", 0.0));
+            for name in RESISTANCES {
+                out.push((name, get(name) * (1.0 + prt * delta)));
+            }
+            out.push(("prt", 0.0));
+            out
+        }
+        fn with<'a>(base: &[(&'a str, f64)], extra: &[(&'a str, f64)]) -> Vec<(&'a str, f64)> {
+            let mut all = base.to_vec();
+            all.extend_from_slice(extra);
+            all
+        }
+        let card = |polarity: Polarity, tempmod: i32, terms: &[(&str, f64)]| {
+            let mut c = intrinsic_card();
+            for (name, value) in terms {
+                assert!(c.params.set(name, *value), "{name}");
+            }
+            assert!(c.params.set("tempmod", f64::from(tempmod)));
+            Dc::new(c.params, polarity, 27.0)
+        };
+        let compare = |polarity: Polarity,
+                       inst: &Instance,
+                       tnom: f64,
+                       biases: &[(f64, f64, f64)],
+                       terms: &[(&str, f64)]| {
+            for temp_c in [200.0, 125.0, 60.0, 27.0, -40.0] {
+                let temp_k = temp_c + KELVIN;
+                let one = Dc {
+                    temp_k,
+                    ..card(polarity, 1, terms)
+                };
+                let control = Dc {
+                    temp_k,
+                    ..card(polarity, 0, &scaled(terms, temp_k - (tnom + KELVIN)))
+                };
+                for &(vds, vgs, vbs) in biases {
+                    let a = one.evaluate(inst, vds, vgs, vbs).unwrap();
+                    let b = control.evaluate(inst, vds, vgs, vbs).unwrap();
+                    let near = |x: f64, y: f64| ((x - y) / y.abs().max(1e-300)).abs() < 1e-12;
+                    assert!(
+                        near(a.id, b.id) && near(a.vdsat, b.vdsat) && near(a.vdseff, b.vdseff),
+                        "T = {temp_c}, tnom = {tnom}, {terms:?} at ({vds}, {vgs}, {vbs}): id {} against {}, vdsat {} against {}",
+                        a.id,
+                        b.id,
+                        a.vdsat,
+                        b.vdsat
+                    );
+                    assert!(
+                        near(a.gm, b.gm) && near(a.gds, b.gds) && near(a.gmb, b.gmb),
+                        "T = {temp_c}, tnom = {tnom}, {terms:?}: the conductances at ({vds}, {vgs}, {vbs})"
+                    );
+                    assert!(
+                        near(a.isub, b.isub),
+                        "T = {temp_c}, tnom = {tnom}, {terms:?}: isub at ({vds}, {vgs}, {vbs})"
+                    );
+                    assert_eq!(a.vth, b.vth);
+                    assert_eq!(one.drain_current(inst, vds, vgs, vbs), Ok(a.id));
+                    assert_eq!(one.vth(inst, vds, vgs, vbs), Ok(a.vth));
+                }
+            }
+        };
+
+        let common: &[(&str, f64)] = &[
+            ("vsat", 8.0e4),
+            ("at", 1.0e-3),
+            ("ua", 1.0e-10),
+            ("ua1", 1.0e-12),
+            ("ub", 5.0e-19),
+            ("ub1", 1.0e-20),
+            ("uc", -2.0e-11),
+            ("uc1", 1.0e-12),
+            ("ud", 2.0e-15),
+            ("ud1", 3.0e-16),
+            ("rdsw", 200.0),
+            ("rdswmin", 100.0),
+            ("prt", 2.0e-3),
+        ];
+        let device = wide(1e-6);
+        let n_channel = [
+            (3.0, 1.5, 0.0),
+            (0.5, 1.5, 0.0),
+            (0.5, 1.5, -1.0),
+            (0.5, 0.9, 0.5),
+            (3.0, 2.5, -1.5),
+            (-1.0, 1.5, 0.0),
+        ];
+        let p_channel = n_channel
+            .iter()
+            .map(|&(d, g, b)| (-d, -g, -b))
+            .collect::<Vec<_>>();
+        let n = &n_channel[..];
+        // The internal resistances, on a checked and an unchecked card, at
+        // three nominal temperatures, with `mobmod = 1`, with the gate,
+        // body and width dependence of the resistance, with impact
+        // ionisation, on fingers with `m = 3`, and on a short and narrow
+        // device.
+        compare(Polarity::Nmos, &device, 27.0, n, common);
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("paramchk", 0.0)]),
         );
+        compare(
+            Polarity::Nmos,
+            &device,
+            25.0,
+            n,
+            &with(common, &[("tnom", 25.0)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &device,
+            125.0,
+            n,
+            &with(common, &[("tnom", 125.0)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("mobmod", 1.0)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("prwg", 0.5), ("prwb", 0.2), ("wr", 1.2)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("alpha0", 1.0e-6), ("beta0", 10.0)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &Instance {
+                nf: 2.0,
+                m: 3.0,
+                w: 20e-6,
+                ..wide(1e-6)
+            },
+            27.0,
+            n,
+            common,
+        );
+        compare(
+            Polarity::Nmos,
+            &Instance {
+                w: 0.5e-6,
+                ..wide(0.15e-6)
+            },
+            27.0,
+            n,
+            common,
+        );
+        // The external resistances.
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(
+                common,
+                &[
+                    ("rdsmod", 1.0),
+                    ("rdsw", 0.0),
+                    ("rdswmin", 0.0),
+                    ("prwg", 0.5),
+                    ("prwb", 0.2),
+                    ("rsw", 100.0),
+                    ("rdw", 300.0),
+                    ("rswmin", 100.0),
+                    ("rdwmin", 150.0),
+                ],
+            ),
+        );
+        // A negative coefficient on each law.
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(
+                common,
+                &[("ua1", -1.0e-12), ("at", -1.0e-3), ("prt", -2.0e-3)],
+            ),
+        );
+        // The 4.6 line, where the multiplicative law holds too.
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("version", 4.6), ("ud", 0.0), ("ud1", 0.0)]),
+        );
+        // A p-channel card at the mirrored biases, with and without the
+        // stress effect, which keeps its own laws.
+        compare(Polarity::Pmos, &device, 27.0, &p_channel, common);
+        let stress = [
+            ("ku0", 1.0e-7),
+            ("kvsat", 0.8),
+            ("kvth0", 2.0e-8),
+            ("tku0", 0.01),
+            ("saref", 1.04e-6),
+            ("sbref", 1.04e-6),
+        ];
+        let stressed = Instance {
+            w: 2e-6,
+            sa: 0.3e-6,
+            sb: 0.9e-6,
+            ..wide(0.5e-6)
+        };
+        compare(Polarity::Nmos, &stressed, 27.0, n, &with(common, &stress));
+        compare(
+            Polarity::Pmos,
+            &stressed,
+            27.0,
+            &p_channel,
+            &with(common, &stress),
+        );
+        // Every coefficient at zero: the selector then moves nothing, and
+        // the threshold (12.1.1), `tvoff` (12.1.3), `ute` and the users of
+        // the thermal voltage are as at `tempmod = 0`.
+        compare(
+            Polarity::Nmos,
+            &Instance {
+                w: 3e-6,
+                ..wide(0.3e-6)
+            },
+            27.0,
+            n,
+            &with(
+                common,
+                &[
+                    ("ua1", 0.0),
+                    ("ub1", 0.0),
+                    ("uc1", 0.0),
+                    ("ud1", 0.0),
+                    ("at", 0.0),
+                    ("prt", 0.0),
+                    ("kt1", -0.11),
+                    ("kt1l", 2.0e-8),
+                    ("kt2", 0.022),
+                    ("ute", -1.5),
+                    ("tvoff", 0.01),
+                    ("voff", -0.12),
+                    ("nfactor", 1.5),
+                    ("minv", 0.3),
+                    ("cit", 2.0e-4),
+                    ("cdsc", 5.0e-4),
+                    ("cdscd", 2.0e-4),
+                    ("cdscb", 1.0e-4),
+                    ("dvtp0", 5.0e-8),
+                    ("dvtp1", 0.5),
+                    ("ngate", 3.0e20),
+                ],
+            ),
+        );
+
+        // The manual's default `at` is a gradient for the additive law. As
+        // a factor on a card that omits it, it turns the velocity negative
+        // above `tnom`; the oracle's parameter check is fatal there. The
+        // threshold does not need the velocity.
+        let omitted = card(Polarity::Nmos, 1, &[("vsat", 8.0e4)]);
+        assert_eq!(omitted.params.at_, 3.3e4);
+        let plain = card(Polarity::Nmos, 0, &[("vsat", 8.0e4)]);
+        assert!(omitted.evaluate(&device, 3.0, 1.5, 0.0).is_ok());
+        assert_eq!(
+            omitted.vth(&device, 3.0, 1.5, 0.0),
+            plain.vth(&device, 3.0, 1.5, 0.0)
+        );
+        let cold = Dc {
+            temp_k: -40.0 + KELVIN,
+            ..omitted.clone()
+        };
+        assert!(cold.evaluate(&device, 3.0, 1.5, 0.0).is_ok());
+        assert_eq!(
+            cold.vth(&device, 3.0, 1.5, 0.0),
+            Dc {
+                temp_k: -40.0 + KELVIN,
+                ..plain.clone()
+            }
+            .vth(&device, 3.0, 1.5, 0.0)
+        );
+        let reason = Unsupported(
+            "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
+        );
+        for temp_c in [30.0, 125.0] {
+            let hot = Dc {
+                temp_k: temp_c + KELVIN,
+                ..omitted.clone()
+            };
+            assert_eq!(
+                hot.evaluate(&device, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(reason.clone()),
+                "T = {temp_c}"
+            );
+            assert_eq!(
+                hot.drain_current(&device, 3.0, 1.5, 0.0),
+                Err(reason.clone())
+            );
+            assert!(hot.vth(&device, 3.0, 1.5, 0.0).is_ok());
+        }
+        // The later manuals give other meanings to 2 and 3; neither is held.
+        for tempmod in [2, 3, -1] {
+            let other = card(Polarity::Nmos, tempmod, common);
+            assert_eq!(other.params.tempmod, tempmod);
+            let why = Unsupported("tempmod other than 0 or 1");
+            assert_eq!(other.vth(&device, 3.0, 1.5, 0.0), Err(why.clone()));
+            assert_eq!(
+                other.evaluate(&device, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(why.clone())
+            );
+            assert_eq!(
+                other.drain_current(&device, 3.0, 1.5, 0.0),
+                Err(why.clone())
+            );
+        }
     }
 
     /// The oracle limits a swing factor below 0.5 with the function that
