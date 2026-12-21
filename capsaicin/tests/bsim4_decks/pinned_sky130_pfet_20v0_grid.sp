@@ -5,7 +5,9 @@
 * 4 steps from a quarter of the supply to the supply; the step of 0 V is left out, since
 * behind the resistance the oracle's drain is a node its solve converges, and there
 * `vdseff`, `id` and `gm` are that solve's residual, not a model value; the body takes
-* 2 steps from 0 V to the reverse bias of half the supply; the body outermost, then the drain, then the gate;
+* 2 steps from 0 V to the reverse bias of half the supply, since beyond it the diode `dnw2` conducts past
+* its breakdown of 31 V at the drain bias of the supply and its current through the drift resistor
+* lowers the drain of the MOSFET; the body outermost, then the drain, then the gate;
 * 104 instances.
 * The library gives the device in discrete corner files, which the deck includes beside
 * the entry point. The wrapper's drift resistor reads the ports and the voltage at its
