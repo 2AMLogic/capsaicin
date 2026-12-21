@@ -355,7 +355,7 @@ the increment implements; each line is held to the oracle by
 | Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
 | Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
 | Mobility (5.2.4, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`; `mobmod` 0, and `mobmod` 1 as the oracle computes it (below) | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases. `mobility_body_factor.sp` and its 125 °C and −40 °C copies hold `mobmod = 1` on 29 and 16 instances at `2e-4` (largest error `4.1e-6`): the body factor at reverse, zero and forward body bias, with `ub`, with `ud`, at the denominator limit, in saturation, in reverse operation, on a short channel, on fingers, with `m = 3`, on `pmos` cards at mirrored biases, on the 4.6 line, on a checked card, with the internal and the external resistance, and with the temperature coefficients `ua1`, `ub1` and `uc1` |
-| The non-saturation coefficient (5.6.2) for either sign of `a1` | 5.6 | yes, as the oracle forms it (below) | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2`. The two `nonsaturation_gate` decks hold both limits of the gate-dependent coefficient, including its size dependence at 125 °C. |
+| The non-saturation coefficient (5.6.2) for either sign of `a1` | 5.6 | yes, as the oracle forms it (below); a scaled `a2` outside 0.01 to 1 on a checked card needs confirmation that the oracle checks this geometry | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2`. The two `nonsaturation_gate` decks hold both limits of the gate-dependent coefficient, including its size dependence at 125 °C. `refused/a2_gate_setup.sp` and `refused/a2_gate_prefix.sp` hold the parameter check to one geometry of a model: the size set up last of a shared card, and a skipped prefix name. |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device, and `m8`, the control of the degenerate cards (below) with `xj = 1e-9` and `pclm = 0.5`; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.3.2, 5.4.5, 5.6.2): `rdsw`, `prwg`, `prwb`, `rdswmin`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below); a negative scaled `prwg` needs confirmation that the oracle checks this geometry | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s`; `resistance_body.sp` holds `prwb` at `2e-4` with and without `prwg`, at reverse and forward body bias, in the linear and the saturated region, with `wr`, on two fingers and on a `pmos` card, on `vdsat`, `id`, `gm`, `gds` and `gmbs`; `resistance_body_temperature.sp` repeats it at 125 °C; `resistance_minimum.sp` holds `rdswmin` at `2e-4` with and without `rdsw`, with `prwg`, with `prwb`, with `wr`, at three widths, on fingers, on a checked card and on `pmos` cards, on `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs`, and `resistance_minimum_temperature.sp` and `resistance_minimum_cold.sp` repeat it at 125 °C and −40 °C. `resistance_gate_check.sp` holds a negative `prwg` at `2e-4` on 31 instances: zero at a confirmed checked geometry, on the internal and the external resistance, at two geometries, on fingers, in reverse operation and on a p-channel card, and kept on an unchecked one |
 | The external source/drain resistance, `rdsmod = 1`, with fixed contacts, `rsw`, `rdw`, `rswmin`, `rdwmin`, `prwg`, `prwb` and `wr` | 5.3 | yes, as the oracle forms it (below) | Three `external_resistance` decks hold 15 instances each at 27, 125 and −40 °C. They cover default, unequal and minimum resistances, two body biases, width scaling, negative `prwg`, low drain bias, four fingers, `m = 3` and both directions for both polarities. `external_resistance_limits.sp` covers the gate–drain smoothing at 3 and 3.5 V, the fixed contacts on a wide device and the gate flat-band offset. Each device has eight observables at `2e-4` relative. Impact ionisation on these cards is held by `m24` to `m30` of `diffusion_resistance.sp`, with the substrate current crossing the drain-side resistance. With the substrate-resistance network, the body term of each external resistance sees the intrinsic body node, lifted by the network; `m41` to `m43` of `body_resistance.sp` hold it. |
@@ -891,14 +891,88 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   1.237999048 mA. The independently checked control draws 1.266926325 mA
   with the same parameters and biases. The comparison refuses the
   ambiguous currents and checks the control and the confirmed narrow
-  geometry against ngspice. It confirms the check for a library deck from
-  the MOSFETs the reader resolves, as it does for a flat deck from the
-  models the deck declares: a model every MOSFET of the deck names at one
-  size, width, length and fingers, whose name no other MOSFET model of the
-  deck extends. A model of another device type whose name extends it does
-  not disturb the check: beside `base`, a diode model `base_d`, defined
-  before or after it, leaves the check on `base`, where a MOSFET model
-  `based` takes it away.
+  geometry against ngspice. The comparison uses the expanded MOSFET model
+  names described below. In the oracle, a diode model `base_d` defined
+  before or after the MOSFET model `base` leaves its check in place. A
+  MOSFET model named `based` can cause the oracle to skip `base`.
+- **The `a2` limits of a checked card at one geometry (ngspice-47,
+  2026-12-21).** The parameter check applies the `a2` limits by the rule
+  it applies to `prwg`: once per model, at the geometry set up last, and a
+  model named before a longer name that extends it can be skipped
+  altogether. Measured with `a2 = 0.9` and `la2 = 0.06` on the `kr110` card
+  of `a2_clm_limits.sp` (`rdsw = 200`, `vsat = 8e4 m/s`), so that the
+  scaled `a2` is 1.3 at `L = 0.15 µm` and 1.2 at `L = 0.20 µm`, on
+  `W = 10 µm` devices at `Vds = 3 V`, `Vgs = 1.5 V`, `Vbs = 0`. `Vdsat` in
+  volts:
+
+  | Card, and the order of its instances | `paramchk` | m1 | m2 |
+  |---|---|---:|---:|
+  | One card; m1 at 0.15 µm, then m2 at 0.20 µm | 0 | 0.617736217 | 0.634330566 |
+  | The same two instances | 1 | 0.617736217 | 0.556547906 |
+  | One card; m2 at 0.20 µm, then m1 at 0.15 µm | 1 | 0.501523540 | 0.634330566 |
+  | `kr110` for m1 and `kr110ext` for m2, both at 0.15 µm | 1 | 0.617736217 | 0.501523540 |
+
+  For the size it checks the oracle prints `Warning: A2 = 1.2 is larger
+  than 1. A2 is set to 1 and A1 is set to 0.`, and the same of 1.3 on the
+  third and the fourth row. A checked size prints the `Vdsat` of
+  `a2 = 1`: 0.501523540 V at 0.15 µm and 0.556547906 V at 0.20 µm. Every
+  other device prints the value of its scaled `a2`, that of the unchecked
+  card in the first row. The clamp is what separates a checked device
+  from the unchecked one at its size: 0.556547906 V against 0.634330566 V
+  at 0.20 µm, and 0.501523540 V against 0.617736217 V at 0.15 µm. The
+  core used to clamp the scaled `a2` at every geometry, so the second
+  row's m1 disagreed with the oracle by 19 % in `Vdsat`, the third row's
+  m2 by 12 % and the fourth row's m1 by 19 %.
+
+  `refused/a2_gate_setup.sp` holds the first three rows on three cards
+  (`shared`, `plain` and `reverse`) and `refused/a2_gate_prefix.sp` the
+  fourth, at `2e-4`; the largest relative error is `1.3e-14`. At
+  `paramchk = 1` the core refuses a positive scaled `a2` outside 0.01 to 1
+  from `Dc::evaluate` and `Dc::drain_current` until
+  `Dc::with_checked_geometry` confirms the size. There the limits apply as
+  before: `a2 = 1` and `a1 = 0` from above, `a2 = 0.01` with `a1` kept from
+  below (`nonsaturation_gate.sp`, `a2_clm_limits.sp`). `paramchk` of 0 or 2
+  and an in-range `a2` need no confirmation, and a non-positive `a2` is
+  still refused by name. A threshold at intrinsic terminal biases can
+  still be evaluated without the current. The comparison confirms a flat
+  deck's card as for `prwg`: one size and no model name extending it.
+  `a2_clm_limits.sp` names its two `paramchk = 2` cards `r110_sel2` and
+  `r005_sel2` for that reason; as `kr110_sel2` and `kr005_sel2` they made
+  the helper treat the checked `kr110` and `kr005` as unconfirmed, and the
+  oracle's 192 values are the same under either name.
+
+  A library call can have one or more MOSFETs sharing a model. ngspice's
+  expanded netlist names a model declared in a subcircuit by the defining
+  call's path and a colon (`xp:shared`), and leaves a global model name
+  as written. `refused/a2_gate_mixed.sp` loads an unused library beside
+  the flat setup probe and prints the same 12 values. In
+  `refused/a2_gate_library.sp`, `xp` uses one local card for both sizes
+  and `xg1` and `xg2` share a global card across separate calls. Both
+  groups print 0.617736217 V and 0.556547906 V at 0.15 and 0.20 µm,
+  respectively. The local cards of separate calls `x1` and `x10` print
+  the clamped values of 0.501523540 V and 0.556547906 V, as do the two
+  nested calls of `xnested` and the two separate bins within `xb`. Within
+  `xn`, the prefix pair prints 0.617736217 V and 0.501523540 V at 0.15 µm.
+  The comparison groups resolved MOSFETs by their expanded model name
+  (including the selected bin), checks for a single evaluated size and
+  leaves a model whose name is a prefix of another unconfirmed. An
+  unresolved defining scope leaves setup unconfirmed. The flat-model
+  checks also apply in mixed decks.
+  The two library probes hold `id` and `vdsat` at `2e-4` and can be
+  regenerated from the repository root with
+  `CAPSAICIN_PDK_A2_GATE="$PWD/capsaicin/tests/bsim4_decks/refused" capsaicin/tests/bsim4_decks/update_expected.sh refused/a2_gate_mixed refused/a2_gate_library`.
+
+  Two single-MOSFET calls of `sky130_fd_pr__pfet_01v8` in one bin (`.8`:
+  `a2 = -0.58`, `la2 = 2.81e-7` at `binunit = 2`, about 1.29 at
+  `L = 0.15 µm`), at `Vds = Vgs = -1.8 V` and `Vbs = 0`, print
+  `vdsat = 0.781816953 V` for
+  10 µm × 0.15 µm and 0.759803602 V for 20 µm × 0.17 µm, alone and
+  together, in either order, and with the first call named `x1` before a
+  `x10` or `xa` before `xa1`. The first is the `vdsat` of `x2` in
+  `pinned_sky130_pfet_01v8.sp`, where the clamped card matches. The
+  comparison confirms these calls because each owns its selected model
+  at one size. Without that confirmation the gate would refuse x1 to x9
+  of that deck, whose bin scales `a2` above 1.
 - **The diffusion resistance: `rsh` with `nrs` and `nrd` (ngspice-47,
   2026-12-17).** The oracle does not add the squares to `Rds` of
   (5.3.2). It puts a fixed resistance of `rsh · nrs` at the source and
@@ -1330,7 +1404,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   Below 0.01 the check preserves `a1`. Above 1 it also sets `a1 = 0`.
   At exactly 1 a negative `a1` still moves the coefficient. The same
   check sets a negative `prwg` to zero at the geometry it reaches (the
-  source/drain resistance above). On the
+  source/drain resistance above), and it reaches these `a2` limits at
+  that geometry alone (the `a2` limits of a checked card, beside it). On the
   resistive card in `a2_clm_limits.sp`, `a2 = 1.1` and `0.005` produce saturation voltages
   of 0.501524 V and 0.004743932 V. Selectors 0 and 2 use the card values,
   giving 0.543296 V and 0.002369309 V at the same bias. The core refuses a
@@ -2114,7 +2189,10 @@ Two properties of the card shape the deck:
   point. The oracle runs the deck without a warning. Twenty-three bins
   write `a2` above 1, among them bin `.26` (`a2 = 2.76`, the 4 µm-wide
   0.15 µm device), where the default `paramchk = 1` limits the
-  coefficient to 1, the limit `a2_clm_limits.sp` holds; 34 write a
+  coefficient to 1, the limit `a2_clm_limits.sp` holds; bin `.8`, of x1
+  to x9, scales `a2` above 1 through `la2` (the `a2` limits of a checked
+  card, under the source/drain resistance). The check reaches every
+  instance of a library deck. 34 write a
   negative `pdiblc2`, among them bin `.3` (`-2.16e-5`, the 3 µm device),
   which agrees with the value as written.
 - **The card writes geometry terms for the gate-induced drain leakage**

@@ -686,16 +686,14 @@ type Series = [Option<SeriesResistance>; 4];
 /// back to back gives two, each with the oracle's name of its MOSFET and,
 /// for each of its terminals, the port of the cell it is wired to through
 /// resistors.
-#[derive(Clone)]
 struct Resolved {
     params: Params,
     polarity: Polarity,
     instance: Instance,
     oracle: String,
+    /// The expanded, lowercased model name, if its defining scope is known.
+    model: Option<String>,
     series: Series,
-    /// The MOSFET's model as the oracle names it: the model of an `m` line,
-    /// the bin a call selects.
-    model: String,
     /// The ports of the wrapper the line instantiates, in the order of
     /// the line's nodes; empty for an `m` line.
     ports: Vec<String>,
@@ -704,53 +702,58 @@ struct Resolved {
     rest: Vec<String>,
 }
 
-/// The geometries at which the oracle's parameter check is known to have
-/// run, by MOSFET model: a model every MOSFET of the deck names at one
-/// size, width, length and fingers, when no other MOSFET model name of the
-/// deck extends its own. The oracle checks the last geometry set up for a
-/// shared model and skips a model whose name is the prefix of a later
-/// one's; a model of another device type whose name extends it does not
-/// disturb the check (`docs/bsim4.md`, a negative `prwg`). A flat deck is
-/// read through the models it declares and a library deck through the
-/// MOSFETs the reader resolves.
-fn checked_geometries(deck: &Deck, fets: &[&Resolved]) -> HashMap<String, [f64; 3]> {
-    let size = |fet: &Resolved| [fet.instance.w, fet.instance.l, fet.instance.nf];
-    let mut names: Vec<String> = fets
-        .iter()
-        .map(|fet| fet.model.to_ascii_lowercase())
-        .collect();
-    if deck.library.is_none() {
-        names.extend(deck.models.keys().map(|name| name.to_ascii_lowercase()));
-    }
-    names.sort_unstable();
-    names.dedup();
-    let mut checked = HashMap::new();
-    for fet in fets {
-        let model = fet.model.to_ascii_lowercase();
-        let single_size = fets
-            .iter()
-            .filter(|other| other.model.eq_ignore_ascii_case(&model))
-            .all(|other| size(other) == size(fet));
-        let extended = names
-            .iter()
-            .any(|other| other.len() > model.len() && other.starts_with(&model));
-        if single_size && !extended {
-            checked.insert(model, size(fet));
+/// Compute the checked geometries once per deck. Each expanded model must
+/// have a single size, and no other MOSFET model name may extend its name.
+fn checked_geometries(deck: &Deck, devices: &[Resolved]) -> HashMap<String, [f64; 3]> {
+    let mut sizes = HashMap::new();
+    for fet in devices {
+        let Some(model) = &fet.model else {
+            // An unknown defining scope could share or extend any model name.
+            return HashMap::new();
+        };
+        let size = [fet.instance.w, fet.instance.l, fet.instance.nf];
+        let shared = sizes.entry(model.clone()).or_insert(Some(size));
+        if *shared != Some(size) {
+            *shared = None;
         }
     }
-    checked
+
+    // Flat declarations also participate in a deck that loads a library.
+    // A model with multiple sizes can still extend another model's name.
+    let names: Vec<_> = deck
+        .models
+        .keys()
+        .map(|name| name.to_ascii_lowercase())
+        .chain(sizes.keys().cloned())
+        .collect();
+    sizes
+        .into_iter()
+        .filter_map(|(model, size)| {
+            let size = size?;
+            let extended = names
+                .iter()
+                .any(|other| other.len() > model.len() && other.starts_with(&model));
+            (!extended).then_some((model, size))
+        })
+        .collect()
 }
 
-/// The DC core of one MOSFET, with the parameter check confirmed where the
-/// deck establishes that the oracle ran it at the geometry of its model.
+/// Apply the parameter check only at the confirmed geometry of this model.
 fn dc_for_device(fet: &Resolved, checked: &HashMap<String, [f64; 3]>) -> Dc {
     let dc = Dc::new(fet.params.clone(), fet.polarity, fet.instance.temp);
     let size = [fet.instance.w, fet.instance.l, fet.instance.nf];
-    if checked.get(&fet.model.to_ascii_lowercase()) == Some(&size) {
+    if fet.model.as_ref().and_then(|name| checked.get(name)) == Some(&size) {
         dc.with_checked_geometry(&fet.instance)
     } else {
         dc
     }
+}
+
+fn resolve_deck(deck: &Deck, library: Option<&Library>, name: &str) -> Vec<Resolved> {
+    deck.devices
+        .iter()
+        .flat_map(|device| resolve(deck, library, name, device))
+        .collect()
 }
 
 fn resolve(
@@ -769,8 +772,8 @@ fn resolve(
             polarity: *polarity,
             instance: device.instance.clone(),
             oracle: device.name.clone(),
+            model: Some(device.model.to_ascii_lowercase()),
             series: [None, None, None, None],
-            model: device.model.clone(),
             ports: Vec::new(),
             nodes: device.nodes.clone(),
             rest: Vec::new(),
@@ -804,7 +807,9 @@ fn resolve(
         .unwrap_or_else(|e| panic!("{deck_name}: {}: {e}", device.name))
         .into_iter()
         .map(|fet| {
-            let model = fet.bin.clone();
+            let model = fet
+                .ngspice_model_name(&device.name)
+                .map(|name| name.to_ascii_lowercase());
             let (params, polarity, instance, oracle, series) =
                 resolved(deck_name, &device.name, device.instance.temp, fet);
             Resolved {
@@ -812,8 +817,8 @@ fn resolve(
                 polarity,
                 instance,
                 oracle,
-                series,
                 model,
+                series,
                 ports: ports.clone(),
                 nodes: device.nodes.clone(),
                 rest: device.rest.clone(),
@@ -1662,6 +1667,7 @@ fn on_two_fingers(
             held,
             refusals: Vec::new(),
         };
+        let mut devices = Vec::new();
         for instance in &bins.devices {
             let mut call = instance.call.clone();
             call.extend(on_fingers.iter().cloned());
@@ -1674,12 +1680,23 @@ fn on_two_fingers(
                 call,
                 is_call: true,
             };
-            let (params, polarity, inst) = single(resolve(&bins, Some(library), &bins_name, &two));
-            let dc = Dc::new(params.clone(), polarity, inst.temp);
+            let fets = resolve(&bins, Some(library), &bins_name, &two);
+            assert_eq!(
+                fets.len(),
+                1,
+                "{bins_name}: {}: expected one MOSFET",
+                two.name
+            );
+            devices.extend(fets);
             deck.bins.push(size(&instance.call));
+        }
+        let checked = checked_geometries(&bins, &devices);
+        for fet in &devices {
+            let inst = &fet.instance;
+            let dc = dc_for_device(fet, &checked);
             deck.refusals.push([
-                refusal(dc.vth(&inst, vds, vgs, vbs)),
-                refusal(dc.evaluate(&inst, vds, vgs, vbs)),
+                refusal(dc.vth(inst, vds, vgs, vbs)),
+                refusal(dc.evaluate(inst, vds, vgs, vbs)),
             ]);
         }
         decks.push(deck);
@@ -3050,17 +3067,8 @@ fn operating_point_parameters_match_the_oracle() {
             }
             None => None,
         };
-        let devices: Vec<_> = circuit
-            .devices
-            .iter()
-            .flat_map(|device| {
-                resolve(&circuit, library, &deck_name, device)
-                    .into_iter()
-                    .map(move |fet| (device, fet))
-            })
-            .collect();
-        let expanded: Vec<_> = devices.iter().map(|(_, fet)| fet).collect();
-        let checked = checked_geometries(&circuit, &expanded);
+        let devices = resolve_deck(&circuit, library, &deck_name);
+        let checked = checked_geometries(&circuit, &devices);
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         // The observables of one instance, in the order of the expected file.
         let mut rows: Vec<(String, Vec<(String, f64)>)> = Vec::new();
@@ -3075,9 +3083,9 @@ fn operating_point_parameters_match_the_oracle() {
         for (instance, observables) in rows {
             // ngspice prints element names in lower case; the RF cores
             // spell their MOSFET with upper-case letters.
-            let (_, found) = devices
+            let found = devices
                 .iter()
-                .find(|(_, fet)| fet.oracle.eq_ignore_ascii_case(&instance))
+                .find(|fet| fet.oracle.eq_ignore_ascii_case(&instance))
                 .unwrap_or_else(|| panic!("{deck_name}: no instance {instance}"));
             let Resolved {
                 polarity,
@@ -3244,21 +3252,9 @@ fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
     let [(_, _, control_id), (_, _, control_vdsat)] = observations[4];
     let reason =
         Unsupported("negative scaled prwg without a confirmed parameter check at this geometry");
-    let resolved: Vec<_> = circuit
-        .devices
-        .iter()
-        .map(|device| {
-            let fets = resolve(&circuit, None, deck, device);
-            let [fet] = fets.as_slice() else {
-                panic!("{}: expected one MOSFET", device.name)
-            };
-            fet.clone()
-        })
-        .collect();
-    let fets: Vec<_> = resolved.iter().collect();
-    let checked = checked_geometries(&circuit, &fets);
-    for (fet, [(name, id, want_id), (owner, vdsat, want_vdsat)]) in
-        resolved.iter().zip(observations)
+    let devices = resolve_deck(&circuit, None, deck);
+    let checked = checked_geometries(&circuit, &devices);
+    for (fet, [(name, id, want_id), (owner, vdsat, want_vdsat)]) in devices.iter().zip(observations)
     {
         assert_eq!((name, owner), (&fet.oracle, &fet.oracle));
         assert_eq!((id.as_str(), vdsat.as_str()), ("id", "vdsat"));
@@ -3325,7 +3321,7 @@ fn a_library_deck_confirms_the_check_at_the_one_geometry_of_its_model() {
         },
         oracle: String::new(),
         series: [None, None, None, None],
-        model: model.to_string(),
+        model: Some(model.to_string()),
         ports: Vec::new(),
         nodes: std::array::from_fn(|_| String::new()),
         rest: Vec::new(),
@@ -3335,7 +3331,7 @@ fn a_library_deck_confirms_the_check_at_the_one_geometry_of_its_model() {
         resolved("card.base", 30e-6),
         resolved("card.other", 10e-6),
     ];
-    let checked = checked_geometries(&library, &fixed.iter().collect::<Vec<_>>());
+    let checked = checked_geometries(&library, &fixed);
     assert_eq!(
         checked,
         HashMap::from([
@@ -3344,15 +3340,18 @@ fn a_library_deck_confirms_the_check_at_the_one_geometry_of_its_model() {
         ])
     );
     let shared = [resolved("card.base", 30e-6), resolved("card.base", 10e-6)];
-    assert!(checked_geometries(&library, &shared.iter().collect::<Vec<_>>()).is_empty());
+    assert!(checked_geometries(&library, &shared).is_empty());
     let extended = [resolved("card.base", 30e-6), resolved("card.base.0", 10e-6)];
     assert_eq!(
-        checked_geometries(&library, &extended.iter().collect::<Vec<_>>()),
+        checked_geometries(&library, &extended),
         HashMap::from([("card.base.0".to_string(), [10e-6, 1.5e-6, 1.0])])
     );
-    // A flat deck is read through the models it declares.
-    let flat = Deck {
-        library: None,
+    let mut unknown = [resolved("card.base", 30e-6), resolved("other", 10e-6)];
+    unknown[1].model = None;
+    assert!(checked_geometries(&library, &unknown).is_empty());
+
+    // Flat MOSFET declarations count even alongside a library.
+    let mixed = Deck {
         models: HashMap::from([(
             "card.base_d".to_string(),
             (Params::with_polarity(Polarity::Nmos), Polarity::Nmos),
@@ -3360,7 +3359,180 @@ fn a_library_deck_confirms_the_check_at_the_one_geometry_of_its_model() {
         ..library
     };
     let single = [resolved("card.base", 30e-6)];
-    assert!(checked_geometries(&flat, &single.iter().collect::<Vec<_>>()).is_empty());
+    assert!(checked_geometries(&mixed, &single).is_empty());
+}
+
+/// ngspice's parameter check clamps the `a2` of a checked card at the
+/// geometry it sets up last for the model, and skips a model named before a
+/// longer name that extends it. In `refused/a2_gate_setup.sp` m1 shares its
+/// card with m2, the size set up last, and keeps its scaled `a2` of 1.3 as
+/// the unchecked m3 does; m2 takes the clamp, which the unchecked m4 at its
+/// size does not; m5 and m6 repeat both sizes of the shared card in the
+/// reverse order. In `refused/a2_gate_prefix.sp` m1 is on the skipped name
+/// and m2 on the extension, which takes the clamp. Both current entry points
+/// refuse every unconfirmed device; a confirmed size, the extension and the
+/// unchecked control match the oracle.
+#[test]
+fn out_of_range_a2_requires_model_setup_at_the_evaluated_size() {
+    /// One device of a deck, with the biases of its sources and the oracle's
+    /// `id` and `vdsat`.
+    struct Observed {
+        name: String,
+        dc: Dc,
+        inst: Instance,
+        vd: f64,
+        vg: f64,
+        oracle: (f64, f64),
+    }
+    let reason = Unsupported(
+        "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+    );
+    let load = |deck: &str| {
+        let directory = decks_dir().join("refused");
+        let path = directory.join(deck);
+        let circuit = parse(&path);
+        let reference = path.with_extension("expected");
+        let rtol = tolerance(&reference);
+        let rows = expected(&reference);
+        let (observations, remainder) = rows.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let library = circuit.library.as_ref().map(|library| {
+            assert_eq!(library.variable, "CAPSAICIN_PDK_A2_GATE");
+            Library::load_section(directory.join(&library.lib.0), &library.lib.1).unwrap()
+        });
+        let fets = resolve_deck(&circuit, library.as_ref(), deck);
+        assert_eq!(fets.len(), observations.len());
+        let checked = checked_geometries(&circuit, &fets);
+        let devices = fets
+            .iter()
+            .zip(observations)
+            .map(|(fet, [(name, id, want_id), (owner, vdsat, want_vdsat)])| {
+                assert_eq!((name, owner), (&fet.oracle, &fet.oracle));
+                assert_eq!((id.as_str(), vdsat.as_str()), ("id", "vdsat"));
+                let [d, g, s, b] = &fet.nodes;
+                assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+                Observed {
+                    name: fet.oracle.clone(),
+                    dc: dc_for_device(fet, &checked),
+                    inst: fet.instance.clone(),
+                    vd: circuit.nodes[d],
+                    vg: circuit.nodes[g],
+                    oracle: (*want_id, *want_vdsat),
+                }
+            })
+            .collect::<Vec<_>>();
+        (rtol, devices)
+    };
+    let compare = |deck: &str, rtol: f64, device: &Observed| {
+        let point = device
+            .dc
+            .evaluate(&device.inst, device.vd, device.vg, 0.0)
+            .unwrap();
+        check(
+            deck,
+            &device.name,
+            "id",
+            point.id,
+            device.oracle.0,
+            1e-12,
+            rtol,
+        );
+        check(
+            deck,
+            &device.name,
+            "vdsat",
+            point.vdsat,
+            device.oracle.1,
+            0.0,
+            rtol,
+        );
+    };
+    // Both current entry points refuse the device.
+    let refuses = |deck: &str, device: &Observed| {
+        for current in [
+            device
+                .dc
+                .evaluate(&device.inst, device.vd, device.vg, 0.0)
+                .map(|_| ()),
+            device
+                .dc
+                .drain_current(&device.inst, device.vd, device.vg, 0.0)
+                .map(|_| ()),
+        ] {
+            assert_eq!(current, Err(reason.clone()), "{deck}: {}", device.name);
+        }
+    };
+
+    for deck in ["a2_gate_setup.sp", "a2_gate_mixed.sp"] {
+        let (rtol, mut devices) = load(deck);
+        let [m1, m2, m3, m4, m5, m6] = devices.as_mut_slice() else {
+            panic!("{deck}: six devices")
+        };
+        // The check reaches the size set up last on each card, m2 and m6. Every
+        // device of a checked card is refused before its size is confirmed.
+        for unconfirmed in [&*m1, &*m2, &*m5, &*m6] {
+            refuses(deck, unconfirmed);
+        }
+        // The oracle keeps the scaled a2 on m1 and m5, the values of the unchecked
+        // m3 and m4 at the same sizes, and clamps m2 and m6, where they differ.
+        assert!((m1.oracle.1 - m3.oracle.1).abs() <= rtol * m3.oracle.1);
+        assert!((m5.oracle.1 - m4.oracle.1).abs() <= rtol * m4.oracle.1);
+        assert!((m2.oracle.1 - m4.oracle.1).abs() > rtol * m4.oracle.1);
+        assert!((m6.oracle.1 - m3.oracle.1).abs() > rtol * m3.oracle.1);
+        for control in [&*m3, &*m4] {
+            compare(deck, rtol, control);
+        }
+        // When setup identifies the size set up last on each card, its current
+        // and saturation voltage match the oracle.
+        for confirmed in [m2, m6] {
+            confirmed.dc = confirmed.dc.clone().with_checked_geometry(&confirmed.inst);
+            compare(deck, rtol, confirmed);
+        }
+    }
+
+    let (rtol, mut devices) = load("a2_gate_prefix.sp");
+    let [m1, m2] = devices.as_mut_slice() else {
+        panic!("a2_gate_prefix.sp: two devices")
+    };
+    // The oracle skips the shorter name: m1 keeps 1.3 where the extension
+    // is clamped, at the same size and bias.
+    refuses("a2_gate_prefix.sp", m1);
+    assert!((m1.oracle.1 - m2.oracle.1).abs() > rtol * m2.oracle.1);
+    compare("a2_gate_prefix.sp", rtol, m2);
+
+    let deck = "a2_gate_library.sp";
+    let (rtol, mut devices) = load(deck);
+    let [pair1, pair2, local1, local2, global1, global2, prefix, extension, nested1, nested2, bin1, bin2] =
+        devices.as_mut_slice()
+    else {
+        panic!("{deck}: twelve MOSFETs")
+    };
+    // Shared models retain both sizes in the expanded deck, whether the
+    // declaration is local to a call or global across separate calls.
+    for ambiguous in [&*pair1, &*pair2, &*global1, &*global2, &*prefix] {
+        refuses(deck, ambiguous);
+    }
+    for unconfirmed in [&*pair1, &*global1, &*prefix] {
+        assert!((unconfirmed.oracle.1 - local1.oracle.1).abs() > rtol * local1.oracle.1);
+    }
+    // Each one-MOSFET local call owns a distinct model despite x1 and x10
+    // sharing a name prefix. The local extension and each selected bin
+    // of xb also own a distinct model.
+    for confirmed in [
+        &*local1,
+        &*local2,
+        &*extension,
+        &*nested1,
+        &*nested2,
+        &*bin1,
+        &*bin2,
+    ] {
+        compare(deck, rtol, confirmed);
+    }
+    for checked in [pair2, global2] {
+        checked.dc = checked.dc.clone().with_checked_geometry(&checked.inst);
+        compare(deck, rtol, checked);
+    }
 }
 
 /// Omitting the body-junction current on these ngspice-47 probes moves a
