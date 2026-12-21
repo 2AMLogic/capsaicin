@@ -389,10 +389,10 @@ macro usage. An ignored directive leaves no token: one that takes operands (`` `
 - A function-like macro must be called with an argument list. Its actual
   arguments are collected before expansion, then each is expanded and
   substituted for its parameter. A comma separates arguments only outside
-  nested parentheses, brackets and braces (crate's rule). Each closing
-  delimiter must match its opener. An argument may be empty and may span
-  lines. A count that differs from the definition is the
-  `wrong_argument_count` diagnostic.
+  nested parentheses, brackets, braces and attribute delimiters (`(* ... *)`).
+  Each closing delimiter must match its opener (crate's rule). An argument
+  may be empty and may span lines. A count that differs from the definition
+  is the `wrong_argument_count` diagnostic.
 - A formal argument is any word, a reserved word included: the LRM's grammar
   asks for a simple identifier, but the PSP sources name theirs `min` and
   `max`, which Annex B reserves, so the preprocessor substitutes a parameter

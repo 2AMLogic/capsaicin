@@ -36,7 +36,7 @@ use std::ops::Range;
 
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::keywords::keyword;
-use crate::source::{SourceFile, Span};
+use crate::source::{FileId, SourceFile, Span};
 
 /// The base of a based constant (LRM clause 2.6.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -180,35 +180,54 @@ fn punct(b: &[u8], i: usize) -> Option<(&'static str, usize)> {
     })
 }
 
+#[derive(Clone, Copy)]
+struct SourceText<'a> {
+    id: FileId,
+    text: &'a str,
+}
+
 /// Lexes the number that starts at the digit `start`, as an integer or a
 /// real (LRM clause 2.6).
-fn number(src: &SourceFile, start: usize, lexer: &mut Lexer) -> (TokenKind, usize) {
+fn number(src: SourceText<'_>, start: usize, lexer: &mut Lexer) -> (TokenKind, usize) {
     let b = src.text.as_bytes();
     let n = b.len();
     let mut i = scan_digits(b, start, n);
     let mut real = false;
     let mut exponent = false;
+    let mut fraction_end = None;
     if b.get(i) == Some(&b'.') {
         if b.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
             real = true;
             i = scan_digits(b, i + 1, n);
         } else {
-            lexer.report(
-                src,
-                DiagnosticKind::MalformedNumber,
-                i,
-                i + 1,
-                "a real number needs a digit on the right of the decimal point",
-            );
+            // A base supplied later by a macro can leave this point as punctuation.
+            if !lexer.split_based {
+                lexer.report(
+                    src,
+                    DiagnosticKind::MalformedNumber,
+                    i,
+                    i + 1,
+                    "a real number needs a digit on the right of the decimal point",
+                );
+            }
             return (TokenKind::Integer(src.text[start..i].to_string()), i + 1);
         }
     }
     if matches!(b.get(i), Some(b'e') | Some(b'E')) {
         let sign = usize::from(matches!(b.get(i + 1), Some(b'+') | Some(b'-')));
         if b.get(i + 1 + sign).is_some_and(|c| c.is_ascii_digit()) {
+            let could_follow_hex = lexer.split_based && !real && sign == 1;
             real = true;
             exponent = true;
             i = scan_digits(b, i + 1 + sign, n);
+            // Before expansion, 1e+3.5 can mean hex 1e plus real 3.5.
+            // Keep the fraction with the ambiguous spelling until the base is known.
+            if could_follow_hex
+                && b.get(i) == Some(&b'.')
+                && b.get(i + 1).is_some_and(u8::is_ascii_digit)
+            {
+                fraction_end = Some(scan_digits(b, i + 1, n));
+            }
         }
     }
     if !exponent && b.get(i).is_some_and(|c| SCALE_FACTORS.contains(c)) {
@@ -222,15 +241,15 @@ fn number(src: &SourceFile, start: usize, lexer: &mut Lexer) -> (TokenKind, usiz
         } else {
             TokenKind::Integer(text)
         },
-        i,
+        fraction_end.unwrap_or(i),
     )
 }
 
 /// Lexes the string that starts at the quote `start` (LRM clause 2.7). A
 /// string sits on one line; the escapes of Table 2-2 are resolved and any
 /// other escaped character stands for itself.
-fn string(src: &SourceFile, start: usize, lexer: &mut Lexer) -> (TokenKind, usize) {
-    let text = &src.text;
+fn string(src: SourceText<'_>, start: usize, lexer: &mut Lexer) -> (TokenKind, usize) {
+    let text = src.text;
     let mut chars = text[start + 1..].char_indices().peekable();
     let mut value = String::new();
     let unterminated = |lexer: &mut Lexer, end: usize| {
@@ -298,7 +317,7 @@ fn string(src: &SourceFile, start: usize, lexer: &mut Lexer) -> (TokenKind, usiz
 
 /// The apostrophe, optional sign and base of a based constant (LRM 2.6.1).
 fn based_prefix(
-    src: &SourceFile,
+    src: SourceText<'_>,
     start: usize,
     lexer: &mut Lexer,
 ) -> (Option<(Base, bool)>, usize) {
@@ -420,7 +439,7 @@ impl Lexeme {
 
 pub(crate) struct LexError {
     pub(crate) kind: DiagnosticKind,
-    span: Span,
+    pub(crate) span: Span,
     message: String,
 }
 
@@ -455,15 +474,51 @@ impl Lexer {
     }
 
     pub(crate) fn next(&mut self, src: &SourceFile, on_line: bool) -> Option<Lexeme> {
-        while self.pending.is_empty() && self.pos < src.text.len() {
-            self.pos = self.scan(src, on_line);
+        self.next_in(
+            SourceText {
+                id: src.id,
+                text: &src.text,
+            },
+            on_line,
+        )
+    }
+
+    fn next_in(&mut self, input: SourceText<'_>, on_line: bool) -> Option<Lexeme> {
+        while self.pending.is_empty() && self.pos < input.text.len() {
+            self.pos = self.scan(input, on_line);
         }
         self.pending.pop_front()
     }
 
+    /// Finds the first ordinary token boundary at or beyond `end`, starting
+    /// at a known boundary. Used when a numeric token was split by a base.
+    pub(crate) fn token_boundary(src: &SourceFile, start: u32, end: u32) -> u32 {
+        let mut lexer = Lexer {
+            pos: start as usize,
+            ..Self::default()
+        };
+        while lexer.pos < end as usize {
+            lexer.next(src, false);
+        }
+        lexer.pos as u32
+    }
+
+    /// Lexes only the supplied portion of an expanded number, retaining file offsets.
+    pub(crate) fn within(src: &SourceFile, span: Span) -> impl Iterator<Item = Lexeme> + '_ {
+        let input = SourceText {
+            id: src.id,
+            text: &src.text[..span.end as usize],
+        };
+        let mut lexer = Lexer {
+            pos: span.start as usize,
+            ..Self::default()
+        };
+        std::iter::from_fn(move || lexer.next_in(input, false))
+    }
+
     fn report(
         &mut self,
-        src: &SourceFile,
+        src: SourceText<'_>,
         kind: DiagnosticKind,
         start: usize,
         end: usize,
@@ -485,8 +540,8 @@ impl Lexer {
         });
     }
 
-    fn scan(&mut self, src: &SourceFile, on_line: bool) -> usize {
-        let text = src.text.as_str();
+    fn scan(&mut self, src: SourceText<'_>, on_line: bool) -> usize {
+        let text = src.text;
         let b = text.as_bytes();
         let n = b.len();
         let mut i = self.pos;

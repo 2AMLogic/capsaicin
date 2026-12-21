@@ -123,6 +123,50 @@ fn based_digits_are_resolved_after_macro_expansion() {
 }
 
 #[test]
+fn a_macro_supplied_hex_literal_ends_before_the_operator() {
+    for (op, rhs) in [
+        ("+", "3"),
+        ("-", "3"),
+        ("+", "3.5"),
+        ("-", "3e+2"),
+        ("+", "3k"),
+    ] {
+        let field = format!("1e{op}{rhs}");
+        let inline = ok(&[], &format!("8'h {field};"));
+        assert_eq!(inline.spelling(), format!("8 'h 1e {op} {rhs} ;"));
+        for text in [
+            format!("`define HEX 8'h\n`HEX {field};"),
+            format!("`define HEX(d) 8'h d\n`HEX({field});"),
+            format!("`define DIGITS {field}\n8'h `DIGITS;"),
+        ] {
+            let expanded = ok(&[], &text);
+            assert!(
+                expanded
+                    .tokens()
+                    .iter()
+                    .map(|t| &t.kind)
+                    .eq(inline.tokens().iter().map(|t| &t.kind)),
+                "{text}"
+            );
+            let operator = &expanded.tokens()[2];
+            assert_eq!(expanded.text(operator), op);
+            let location = expanded.location(operator);
+            assert_eq!(
+                (location.line, location.column),
+                common::line_column(&text, op, 0)
+            );
+        }
+    }
+    assert_eq!(
+        spelling(&[], "`define HEX 8'h\n`HEX 1.member;"),
+        "8 1 . member ;"
+    );
+    let diagnostics = common::run(&[], "1e+3.5").unwrap_err();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics.first().unwrap().location.column, 5);
+}
+
+#[test]
 fn direct_based_digits_do_not_swallow_an_operator() {
     for separator in ["", " ", "\n"] {
         let stream = ok(&[], &format!("4'sh{separator}1e+3 4'b x 4'b01?"));
@@ -186,6 +230,18 @@ fn an_expanded_comma_does_not_split_an_argument() {
         ),
         "] tail"
     );
+}
+
+#[test]
+fn commas_in_an_attribute_stay_in_the_same_macro_argument() {
+    let attr = r#"(* units = "V", desc = "bias" *)"#;
+    let inline = spelling(&[], &format!("{attr} parameter real v = 1.0;"));
+    for call in [
+        format!("`define ATTR(a) a\n`ATTR({attr}) parameter real v = 1.0;"),
+        format!("`define DECL(a, v) a parameter real v\n`DECL({attr}, v) = 1.0;"),
+    ] {
+        assert_eq!(spelling(&[], &call), inline);
+    }
 }
 
 #[test]
@@ -340,6 +396,19 @@ fn lexical_errors_are_reported_only_in_the_selected_branch() {
     let error = diagnostics.first().unwrap();
     assert_eq!(error.kind, DiagnosticKind::MalformedNumber);
     assert_eq!(error.location.to_string(), "<string>:2:25");
+}
+
+#[test]
+fn lexical_errors_in_a_macro_argument_follow_its_conditional() {
+    let text =
+        "`define ID(x) x\nparameter real gain = `ID(\n`ifdef VENDOR\n.5\n`else\n1.0\n`endif\n);";
+    assert_eq!(spelling(&[], text), "parameter real gain = 1.0 ;");
+    let config = Config::default().with_define(Define::flag("VENDOR"));
+    let diagnostics = run_with(config, &[], text).unwrap_err();
+    assert_eq!(diagnostics.len(), 1);
+    let error = diagnostics.first().unwrap();
+    assert_eq!(error.kind, DiagnosticKind::MalformedNumber);
+    assert_eq!(error.location.to_string(), "<string>:4:1");
 }
 
 #[test]

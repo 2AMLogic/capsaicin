@@ -30,7 +30,7 @@ use crate::config::{Config, Define};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::files::{normalize_path, FileProvider};
 use crate::keywords::keyword;
-use crate::lexer::{self, Lexeme, Lexer, RawToken, TokenKind};
+use crate::lexer::{self, LexError, Lexeme, Lexer, RawToken, TokenKind};
 use crate::source::{FileId, Location, SourceMap, Span};
 
 /// The most diagnostics one run collects before it stops.
@@ -274,7 +274,7 @@ struct FileLevel {
     path: PathBuf,
     id: FileId,
     lexer: Lexer,
-    next: Option<Lexeme>,
+    next: Option<InputToken>,
     frames: Vec<Frame>,
     /// The `ifdef or `ifndef met in skipped text and not yet closed: their
     /// `else, `elsif and `endif belong to them.
@@ -286,24 +286,38 @@ struct FileLevel {
 /// The substituted text of one macro expansion being read.
 struct MacroLevel {
     invocation: Arc<Invocation>,
-    tokens: Vec<Token>,
-    pos: usize,
+    tokens: std::vec::IntoIter<Token>,
 }
 
-/// An input token with its original logical line boundary.
+/// A token or pending lexical error with its original logical line boundary.
 struct InputToken {
-    token: Token,
+    token: Result<Token, Box<LexError>>,
     starts_line: bool,
+}
+
+impl From<Lexeme> for InputToken {
+    fn from(lexeme: Lexeme) -> Self {
+        let starts_line = lexeme.starts_line();
+        let token = match lexeme {
+            Lexeme::Token(raw) => Ok(Token::from(raw)),
+            Lexeme::Error { error, .. } => Err(error),
+        };
+        Self { token, starts_line }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputBoundary {
+    Stream,
+    Level,
+    Line,
 }
 
 enum Level {
     File(FileLevel),
     Macro(MacroLevel),
     /// One actual argument is a bounded input to the same token pump.
-    Argument {
-        tokens: Vec<InputToken>,
-        pos: usize,
-    },
+    Argument(std::vec::IntoIter<InputToken>),
 }
 
 /// Preprocesses Verilog-A source text.
@@ -563,14 +577,23 @@ impl Preprocessor {
     /// Reads the stack to its end.
     fn run(&mut self) -> Result<TokenStream, Diagnostics> {
         let mut next = self.next_token();
-        while let Some(mut token) = next {
-            next = self.next_token();
-            if matches!(&token.kind, TokenKind::Based { digits, .. } if digits.is_empty())
-                && !self.read_based_digits(&mut token, &mut next)
-            {
-                continue;
+        while let Some(token) = next.take() {
+            match &token.kind {
+                TokenKind::Based { digits, .. } if digits.is_empty() => {
+                    next = self.next_token();
+                    self.read_based_digits(token, &mut next);
+                    continue;
+                }
+                // Before the base is known, a span can include a suffix beyond
+                // the decimal token (e.g. the fraction in 1e+3.5 or the dot in 9.).
+                TokenKind::Integer(text) | TokenKind::Real(text)
+                    if text.len() != (token.span.end - token.span.start) as usize =>
+                {
+                    self.emit_number_text(token.span, token.invocation);
+                }
+                _ => self.tokens.push(token),
             }
-            self.tokens.push(token);
+            next = self.next_token();
         }
         self.stack.clear();
         if self.diagnostics.is_empty() {
@@ -586,55 +609,89 @@ impl Preprocessor {
     /// Resolves a based literal's digit field after macro substitution. A
     /// number-like word such as 837FF can span several lexer tokens when it
     /// comes from standalone macro text.
-    fn read_based_digits(&mut self, prefix: &mut Token, next: &mut Option<Token>) -> bool {
+    fn read_based_digits(&mut self, prefix: Token, next: &mut Option<Token>) {
+        let Some(first) = next.as_ref().filter(|token| self.digit_bytes(token) > 0) else {
+            self.report_token(
+                DiagnosticKind::MalformedNumber,
+                &prefix,
+                "a based constant needs at least one digit after its base",
+            );
+            return;
+        };
+        let origin = first.invocation.clone();
+        let mut value_span = first.span;
+        let mut tail = None;
+        while let Some(token) = next.take() {
+            let length = self.digit_bytes(&token);
+            value_span.end = token.span.start + length as u32;
+            *next = self.next_token();
+            if value_span.end < token.span.end {
+                tail = Some(Span {
+                    start: value_span.end,
+                    ..token.span
+                });
+                break;
+            }
+            if !next.as_ref().is_some_and(|following| {
+                following.span.file == value_span.file
+                    && following.span.start == value_span.end
+                    && following.invocation == origin
+                    && self.digit_bytes(following) > 0
+            }) {
+                break;
+            }
+        }
+        self.emit_based_value(prefix, value_span, origin.clone());
+        if let Some(mut span) = tail {
+            // The sign in 1e+3k belongs to the expression. Its right operand
+            // may extend into the next original token (here, the scale factor).
+            let mut boundary = span.start;
+            while let Some(token) = next.as_ref() {
+                if token.span.file != span.file
+                    || token.span.start != span.end
+                    || token.invocation != origin
+                {
+                    break;
+                }
+                if boundary < span.end {
+                    boundary =
+                        Lexer::token_boundary(self.sources.file(span.file), boundary, span.end);
+                }
+                if boundary == span.end {
+                    break;
+                }
+                span.end = token.span.end;
+                *next = self.next_token();
+            }
+            self.emit_number_text(span, origin);
+        }
+    }
+
+    fn emit_based_value(
+        &mut self,
+        mut prefix: Token,
+        value_span: Span,
+        origin: Option<Arc<Invocation>>,
+    ) {
         let TokenKind::Based { base, digits, .. } = &mut prefix.kind else {
             unreachable!("only called on a based prefix");
         };
-        let base = *base;
-        if !next
-            .as_ref()
-            .is_some_and(|token| self.is_digit_field(token))
-        {
-            self.report_token(
-                DiagnosticKind::MalformedNumber,
-                prefix,
-                "a based constant needs at least one digit after its base",
-            );
-            return false;
-        }
-        let first = next.take().expect("a digit token was found");
-        let mut value_span = first.span;
-        *next = self.next_token();
-        while next.as_ref().is_some_and(|token| {
-            token.span.file == value_span.file
-                && token.span.start == value_span.end
-                && token.invocation == first.invocation
-                && self.is_digit_field(token)
-        }) {
-            value_span.end = next
-                .take()
-                .expect("a contiguous digit token was found")
-                .span
-                .end;
-            *next = self.next_token();
-        }
-
         let value = self.sources.text(value_span);
-        if let Some((range, message)) = lexer::invalid_based_digits(base, value) {
+        if let Some((range, message)) = lexer::invalid_based_digits(*base, value) {
             let at = value_span.start as usize;
             self.report(
                 DiagnosticKind::MalformedNumber,
                 Span::new(value_span.file, at + range.start, at + range.end),
-                first.invocation.as_deref().or(prefix.invocation.as_deref()),
+                origin.as_deref().or(prefix.invocation.as_deref()),
                 message,
             );
-            return false;
+            return;
         }
         *digits = value.to_owned();
         // A source span can cover the whole literal only when the spelling
         // is contiguous in the original text, apart from white space.
         if prefix.span.file == value_span.file
-            && prefix.invocation == first.invocation
+            && prefix.invocation == origin
             && prefix.span.end <= value_span.start
             && self
                 .sources
@@ -649,14 +706,33 @@ impl Preprocessor {
             prefix.span.end = value_span.end;
         } else {
             prefix.span = value_span;
-            prefix.invocation = first.invocation.or(prefix.invocation.take());
+            prefix.invocation = origin.or(prefix.invocation.take());
         }
-        true
+        self.tokens.push(prefix);
     }
 
-    fn is_digit_field(&self, token: &Token) -> bool {
-        let text = self.sources.text(token.span);
-        !text.is_empty() && text.bytes().all(lexer::is_based_digit_text)
+    fn emit_number_text(&mut self, span: Span, invocation: Option<Arc<Invocation>>) {
+        let source = self.sources.file(span.file);
+        for lexeme in Lexer::within(source, span) {
+            match lexeme {
+                Lexeme::Token(raw) => self.tokens.push(Token {
+                    invocation: invocation.clone(),
+                    ..Token::from(raw)
+                }),
+                Lexeme::Error { error, .. } if self.diagnostics.len() < MAX_DIAGNOSTICS => {
+                    self.diagnostics.push(error.into_diagnostic(source));
+                }
+                Lexeme::Error { .. } => {}
+            }
+        }
+    }
+
+    fn digit_bytes(&self, token: &Token) -> usize {
+        self.sources
+            .text(token.span)
+            .bytes()
+            .take_while(|&byte| lexer::is_based_digit_text(byte))
+            .count()
     }
 
     /// The next token of the stream, after the directives in it are
@@ -664,7 +740,10 @@ impl Preprocessor {
     /// the top-level file or the actual argument being expanded.
     fn next_token(&mut self) -> Option<Token> {
         loop {
-            let token = self.next_input()?.token;
+            if !self.prepare_token(InputBoundary::Stream) {
+                return None;
+            }
+            let token = self.take_input()?.token.ok()?;
             if self.skipping() {
                 self.skipped(token);
                 continue;
@@ -693,26 +772,31 @@ impl Preprocessor {
         }
     }
 
-    /// Reads unexpanded input across exhausted macro and file levels. An
-    /// argument is a separate input: reaching its end leaves the caller's
-    /// remaining tokens untouched.
-    fn next_input(&mut self) -> Option<InputToken> {
-        if !self.prepare_input() {
-            return None;
-        }
-        let token = self.peek()?;
-        let starts_line = self.next_starts_line();
-        self.advance();
-        Some(InputToken { token, starts_line })
-    }
-
-    /// Finds the next input token without consuming it.
-    fn prepare_input(&mut self) -> bool {
-        loop {
-            if self.prepare_raw(false) {
-                return true;
+    /// Prepares the next unexpanded token or lexical error. Argument collection
+    /// keeps both in source order until expansion selects the active branches.
+    fn prepare_input(&mut self, boundary: InputBoundary) -> bool {
+        while !self.diagnostics_full() {
+            let on_line = boundary == InputBoundary::Line;
+            let starts_line = match self.stack.last_mut() {
+                Some(Level::File(file)) => {
+                    if file.next.is_none() {
+                        file.next = file
+                            .lexer
+                            .next(self.sources.file(file.id), on_line)
+                            .map(Into::into);
+                    }
+                    file.next.as_ref().map(|input| input.starts_line)
+                }
+                Some(Level::Argument(tokens)) => {
+                    tokens.as_slice().first().map(|input| input.starts_line)
+                }
+                Some(Level::Macro(level)) => level.tokens.as_slice().first().map(|_| false),
+                None => return false,
+            };
+            if let Some(starts_line) = starts_line {
+                return !(on_line && starts_line);
             }
-            if self.diagnostics_full() {
+            if boundary != InputBoundary::Stream {
                 return false;
             }
             match self.stack.last() {
@@ -720,96 +804,74 @@ impl Preprocessor {
                 Some(Level::Macro(_)) => {
                     self.stack.pop();
                 }
-                Some(Level::Argument { .. }) | None => return false,
-            }
-        }
-    }
-
-    /// Prepares a token on the current level, reporting lexical errors in
-    /// active text. An unclosed comment is structural even in skipped text.
-    fn prepare_raw(&mut self, on_line: bool) -> bool {
-        while !self.diagnostics_full() {
-            let Some(Level::File(file)) = self.stack.last_mut() else {
-                return self.peek().is_some() && !(on_line && self.next_starts_line());
-            };
-            let id = file.id;
-            if file.next.is_none() {
-                file.next = file.lexer.next(self.sources.file(id), on_line);
-            }
-            let Some(next) = &file.next else {
-                return false;
-            };
-            match next {
-                _ if on_line && next.starts_line() => return false,
-                Lexeme::Token(_) => return true,
-                Lexeme::Error { .. } => {}
-            }
-            let Some(Lexeme::Error { error, .. }) = file.next.take() else {
-                unreachable!("the next lexeme is an error");
-            };
-            if !self.skipping() || error.kind == DiagnosticKind::UnterminatedComment {
-                self.record(error.into_diagnostic(self.sources.file(id)));
+                Some(Level::Argument(_)) | None => return false,
             }
         }
         false
     }
 
-    /// The next token of the level on top of the stack, not consumed: as
-    /// the lexer read it from a file, or as macro text substituted it.
-    fn peek(&self) -> Option<Token> {
+    /// Reports errors according to the conditional state at the point of use.
+    fn prepare_token(&mut self, boundary: InputBoundary) -> bool {
+        while self.prepare_input(boundary) {
+            if self.peek().is_some() {
+                return true;
+            }
+            if let Some(InputToken {
+                token: Err(error), ..
+            }) = self.take_input()
+            {
+                if !self.skipping() || error.kind == DiagnosticKind::UnterminatedComment {
+                    self.record_lex_error(*error);
+                }
+            }
+        }
+        false
+    }
+
+    fn record_lex_error(&mut self, error: LexError) {
+        let source = self.sources.file(error.span.file);
+        self.record(error.into_diagnostic(source));
+    }
+
+    fn peek(&self) -> Option<&Token> {
         match self.stack.last()? {
-            Level::File(file) => match &file.next {
-                Some(Lexeme::Token(raw)) => Some(Token::from(raw.clone())),
-                _ => None,
-            },
-            Level::Macro(macro_level) => macro_level.tokens.get(macro_level.pos).cloned(),
-            Level::Argument { tokens, pos } => tokens.get(*pos).map(|raw| raw.token.clone()),
+            Level::File(file) => file.next.as_ref()?.token.as_ref().ok(),
+            Level::Macro(level) => level.tokens.as_slice().first(),
+            Level::Argument(tokens) => tokens.as_slice().first()?.token.as_ref().ok(),
         }
     }
 
-    fn advance(&mut self) {
-        match self.stack.last_mut() {
-            Some(Level::File(file)) => file.next = None,
-            Some(Level::Macro(macro_level)) => macro_level.pos += 1,
-            Some(Level::Argument { pos, .. }) => *pos += 1,
-            None => {}
+    fn take_input(&mut self) -> Option<InputToken> {
+        match self.stack.last_mut()? {
+            Level::File(file) => file.next.take(),
+            Level::Macro(level) => Some(InputToken {
+                token: Ok(level.tokens.next()?),
+                starts_line: false,
+            }),
+            Level::Argument(tokens) => tokens.next(),
         }
     }
 
     /// The next token of the logical line being read, or `None` once
     /// the line is over: the operand of a directive cannot be on the next line.
     fn next_on_line(&mut self) -> Option<Token> {
-        if !self.prepare_raw(true) {
+        if !self.prepare_token(InputBoundary::Line) {
             return None;
         }
-        let next = self.peek();
-        self.advance();
-        next
+        self.take_input()?.token.ok()
     }
 
     /// Drops the rest of a `" string of macro text, up to its closing `"`,
     /// once the opening one is reported.
     fn skip_macro_string(&mut self) {
-        while self.prepare_raw(false) {
+        while self.prepare_token(InputBoundary::Level) {
             let closing = self
                 .peek()
                 .is_some_and(|next| next.kind == TokenKind::MacroQuote);
-            self.advance();
+            self.take_input();
             if closing {
                 break;
             }
-        }
-    }
-
-    /// Whether the next token of the stack starts a logical source line.
-    /// The text of a macro never does.
-    fn next_starts_line(&self) -> bool {
-        match self.stack.last() {
-            Some(Level::File(file)) => file.next.as_ref().is_some_and(Lexeme::starts_line),
-            Some(Level::Argument { tokens, pos }) => {
-                tokens.get(*pos).is_some_and(|raw| raw.starts_line)
-            }
-            _ => false,
         }
     }
 
@@ -845,7 +907,7 @@ impl Preprocessor {
     fn file_level(&self) -> Option<&FileLevel> {
         self.stack.iter().rev().find_map(|level| match level {
             Level::File(file) => Some(file),
-            Level::Macro(_) | Level::Argument { .. } => None,
+            Level::Macro(_) | Level::Argument(_) => None,
         })
     }
 
@@ -853,7 +915,7 @@ impl Preprocessor {
     fn frames(&mut self) -> &mut Vec<Frame> {
         let found = self.stack.iter_mut().rev().find_map(|level| match level {
             Level::File(file) => Some(&mut file.frames),
-            Level::Macro(_) | Level::Argument { .. } => None,
+            Level::Macro(_) | Level::Argument(_) => None,
         });
         found.expect("the bottom of the stack is a file")
     }
@@ -1121,7 +1183,7 @@ impl Preprocessor {
             return;
         }
         // A parameter list follows the name with no space or comment between.
-        let adjacent_parenthesis = self.prepare_raw(true)
+        let adjacent_parenthesis = self.prepare_token(InputBoundary::Line)
             && self.peek().is_some_and(|token| {
                 token.is_punct("(")
                     && token.span.file == name_span.file
@@ -1154,7 +1216,7 @@ impl Preprocessor {
     /// name touches and its `)`. A formal argument is any word: the models
     /// name them `min` and `max`, which are reserved words.
     fn read_parameters(&mut self, name: &str, name_span: Span) -> Option<Vec<String>> {
-        self.advance();
+        self.take_input();
         let mut params = Vec::new();
         loop {
             let found = self.next_on_line();
@@ -1334,7 +1396,7 @@ impl Preprocessor {
             .iter()
             .filter_map(|level| match level {
                 Level::File(file) => Some(file.path.as_path()),
-                Level::Macro(_) | Level::Argument { .. } => None,
+                Level::Macro(_) | Level::Argument(_) => None,
             })
             .collect();
         let first = files.iter().position(|file| *file == path)?;
@@ -1450,8 +1512,7 @@ impl Preprocessor {
         }
         self.stack.push(Level::Macro(MacroLevel {
             invocation,
-            tokens: body,
-            pos: 0,
+            tokens: body.into_iter(),
         }));
     }
 
@@ -1468,7 +1529,7 @@ impl Preprocessor {
             .take_while(|level| !matches!(level, Level::File(_)))
             .filter_map(|level| match level {
                 Level::Macro(macro_level) => Some(macro_level),
-                Level::File(_) | Level::Argument { .. } => None,
+                Level::File(_) | Level::Argument(_) => None,
             })
     }
 
@@ -1491,7 +1552,9 @@ impl Preprocessor {
         name: &str,
         count: usize,
     ) -> Option<Vec<Vec<Token>>> {
-        if !self.prepare_input() || !self.peek().is_some_and(|token| token.is_punct("(")) {
+        if !self.prepare_token(InputBoundary::Stream)
+            || !self.peek().is_some_and(|token| token.is_punct("("))
+        {
             self.report_token(
                 DiagnosticKind::WrongArgumentCount,
                 call,
@@ -1499,29 +1562,44 @@ impl Preprocessor {
             );
             return None;
         }
-        self.advance();
+        self.take_input();
         let mut arguments = Vec::new();
         let mut current = Vec::new();
         let mut expected = vec![")"];
         loop {
-            let Some(raw) = self.next_input() else {
+            if !self.prepare_input(InputBoundary::Stream) {
                 self.report_token(
                     DiagnosticKind::UnclosedArgumentList,
                     call,
                     format!("macro `{name} has no closing parenthesis for its argument list"),
                 );
                 return None;
+            }
+            let raw = self.take_input().expect("prepared an argument item");
+            let token = match raw.token {
+                Ok(ref token) => token,
+                // An unterminated comment consumes the rest of this file, so
+                // the argument may never reach replay.
+                Err(error) if error.kind == DiagnosticKind::UnterminatedComment => {
+                    self.record_lex_error(*error);
+                    continue;
+                }
+                Err(_) => {
+                    current.push(raw);
+                    continue;
+                }
             };
-            match &raw.token.kind {
+            match &token.kind {
                 TokenKind::Punct("(") => expected.push(")"),
                 TokenKind::Punct("[") => expected.push("]"),
                 TokenKind::Punct("{") => expected.push("}"),
-                TokenKind::Punct(closer @ (")" | "]" | "}")) => {
+                TokenKind::Punct("(*") => expected.push("*)"),
+                TokenKind::Punct(closer @ (")" | "]" | "}" | "*)")) => {
                     let next = expected.pop().expect("argument list is still open");
                     if *closer != next {
                         self.report_token(
                             DiagnosticKind::MismatchedArgumentDelimiter,
-                            &raw.token,
+                            token,
                             format!("macro `{name} expected '{next}' in its argument list, found '{closer}'"),
                         );
                         return None;
@@ -1565,7 +1643,7 @@ impl Preprocessor {
     /// reading any tokens that follow the argument in the enclosing input.
     fn expand_argument(&mut self, tokens: Vec<InputToken>) -> Vec<Token> {
         let depth = self.stack.len();
-        self.stack.push(Level::Argument { tokens, pos: 0 });
+        self.stack.push(Level::Argument(tokens.into_iter()));
         let mut expanded = Vec::new();
         while let Some(token) = self.next_token() {
             expanded.push(token);
