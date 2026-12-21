@@ -150,7 +150,11 @@ line's parameters evaluated and scaled, `bin` the card's name, `path`
 the subcircuits entered and `calls` their element names, so that
 `ngspice_name("x1")` is the device `showmod` reports on. `model_scope`
 records the depth of the call declaring the selected card, or zero for a
-library-global card. `ngspice_model_name("x1")` gives its expanded model
+library-global card. The resolver evaluates bin bounds and model parameters
+with the bindings at that depth. A global model therefore reads the
+library globals even when a wrapper defines a parameter of the same name.
+The MOSFET line reads the bindings at its own call depth.
+`ngspice_model_name("x1")` gives its expanded model
 name: the instance path of the call whose subcircuit declares the card, a
 colon and the bin, as ngspice names it; the card's name alone for a
 library-global card, whether reached through a wrapper or named by an `M`

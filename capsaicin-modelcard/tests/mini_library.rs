@@ -643,6 +643,50 @@ fn expanded_model_names_are_what_ngspice_resolves() {
     global.check(&load_m("typical"), &oracle);
 }
 
+#[test]
+fn model_parameters_and_bin_bounds_use_the_declaring_call() {
+    let path = "devices/model_scope.lib";
+    let lib = Library::load(fixture(path)).unwrap();
+    let measurement = Measurement {
+        name: "model-parameter-scope",
+        setup: vec![include(path)],
+        probes: vec![
+            probe(
+                "x1",
+                "x1 d g 0 0 global_wrapper",
+                Instance::subckt("global_wrapper"),
+            ),
+            probe(
+                "x2",
+                "x2 d g 0 0 local_wrapper",
+                Instance::subckt("local_wrapper"),
+            ),
+            probe(
+                "x3",
+                "x3 d g 0 0 local_wrapper vtset=0.3",
+                Instance::subckt("local_wrapper").with("vtset", 0.3),
+            ),
+        ],
+        refused: &[],
+    };
+    // ngspice-47: the model uses its declaring call's vtset, while the
+    // width uses the value visible at the MOSFET line.
+    let expected = [
+        ("core", 0.4, 8e-6),
+        ("inner.0", 0.6, 9e-6),
+        ("inner.1", 0.2, 9e-6),
+    ];
+    for (probe, (bin, vth0, width)) in measurement.probes.iter().zip(expected) {
+        let fet = resolve(&lib, &probe.instance);
+        assert_eq!(fet.param("vth0"), Some(vth0), "{}", probe.line);
+        assert_eq!(fet.bin, bin, "{}", probe.line);
+        assert!(common::close(fet.w, width), "{}", probe.line);
+    }
+    if let Some(oracle) = common::ngspice() {
+        measurement.check(&lib, &oracle);
+    }
+}
+
 /// The port a terminal is wired to, the resistors on the way from it and
 /// their sum at 27 °C.
 fn port(terminal: &Option<SeriesResistance>) -> Option<(String, String, f64)> {

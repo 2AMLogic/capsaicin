@@ -542,15 +542,14 @@ fn resolve_instances(
                 lib,
                 first_only,
                 open_diodes,
-                path: Vec::new(),
-                scopes: Vec::new(),
+                scopes: vec![(ScopeId::ROOT, Bindings::new(lib))],
                 calls: Vec::new(),
                 wrapper: Vec::new(),
                 multiplier: None,
                 dropped: None,
                 takers: &takers,
             };
-            let found = walk.subckt(id, &passed, &Bindings::new(lib))?;
+            let found = walk.subckt(id, &passed)?;
             if found.is_empty() {
                 return Err(Error::new(format!("subcircuit `{name}` holds no MOSFET")));
             }
@@ -583,6 +582,7 @@ fn resolve_instances(
                     multiplier: None,
                     sizes_literal: true,
                 },
+                &bindings,
                 &bindings,
             )?]
         }
@@ -628,8 +628,9 @@ struct Walk<'a> {
     lib: &'a Library,
     first_only: bool,
     open_diodes: &'a [(ScopeId, &'a str)],
-    path: Vec<Box<str>>,
-    scopes: Vec<ScopeId>,
+    /// Active calls and their bindings, starting with the library root.
+    /// A model uses the bindings of the call that declares its family.
+    scopes: Vec<(ScopeId, Bindings<'a>)>,
     calls: Vec<Box<str>>,
     wrapper: Vec<Box<str>>,
     /// The multiplier the call into the current subcircuit carries, the
@@ -645,18 +646,21 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
+    fn bindings(&self) -> &Bindings<'a> {
+        &self
+            .scopes
+            .last()
+            .expect("the library root is always active")
+            .1
+    }
+
     /// Resolves a subcircuit call with `passed` bound over its defaults:
     /// the first MOSFET or every MOSFET below it, in the order the
     /// subcircuits write them.
-    fn subckt(
-        &mut self,
-        id: ScopeId,
-        passed: &[Passed],
-        caller: &Bindings<'a>,
-    ) -> Result<Vec<WalkedMosfet>, Error> {
+    fn subckt(&mut self, id: ScopeId, passed: &[Passed]) -> Result<Vec<WalkedMosfet>, Error> {
         let lib = self.lib;
         let scope = lib.scope(id);
-        if self.path.len() >= MAX_DEPTH {
+        if self.scopes.len() > MAX_DEPTH {
             return Err(Error::new(format!(
                 "subcircuit calls nest more than {MAX_DEPTH} deep at `{}`",
                 scope.name
@@ -678,19 +682,14 @@ impl<'a> Walk<'a> {
             self.dropped = Some(m);
         }
         let wrapper_len = self.wrapper.len();
-        let found = self.subckt_body(id, &passed, caller);
+        let found = self.subckt_body(id, &passed);
         self.wrapper.truncate(wrapper_len);
         self.multiplier = outer;
         self.dropped = None;
         found
     }
 
-    fn subckt_body(
-        &mut self,
-        id: ScopeId,
-        passed: &[Passed],
-        caller: &Bindings<'a>,
-    ) -> Result<Vec<WalkedMosfet>, Error> {
+    fn subckt_body(&mut self, id: ScopeId, passed: &[Passed]) -> Result<Vec<WalkedMosfet>, Error> {
         let lib = self.lib;
         let scope = lib.scope(id);
         let header = || scope.location.clone();
@@ -713,7 +712,7 @@ impl<'a> Walk<'a> {
         let multiplier = declares(scope, "m")
             .then(|| self.multiplier.take())
             .flatten();
-        let mut bindings = caller.enter(scope, passed, multiplier)?;
+        let mut bindings = self.bindings().enter(scope, passed, multiplier)?;
         // The multiplier a call without `m` does not take is a parameter
         // `m` in the subcircuit it lands in.
         if let Some(m) = self.dropped.take() {
@@ -745,13 +744,12 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        self.path.push(scope.name.clone());
-        self.scopes.push(id);
+        self.scopes.push((id, bindings));
         let mut found = Vec::new();
         for element in &scope.elements {
             match element.kind() {
-                'm' => found.push(self.mosfet(id, element, passed, &bindings)?),
-                'x' => found.extend(self.call(id, element, &bindings)?),
+                'm' => found.push(self.mosfet(id, element, passed)?),
+                'x' => found.extend(self.call(id, element)?),
                 _ => self
                     .wrapper
                     .push(format!("{}:{}", element.kind(), element.name).into()),
@@ -761,7 +759,6 @@ impl<'a> Walk<'a> {
             }
         }
         self.scopes.pop();
-        self.path.pop();
         Ok(found)
     }
 
@@ -957,12 +954,7 @@ impl<'a> Walk<'a> {
     /// Follows one subcircuit call: the MOSFETs the callee holds, each with
     /// its terminals followed on to the ports of this scope; empty when the
     /// callee holds none.
-    fn call(
-        &mut self,
-        id: ScopeId,
-        element: &Element,
-        bindings: &Bindings<'a>,
-    ) -> Result<Vec<WalkedMosfet>, Error> {
+    fn call(&mut self, id: ScopeId, element: &Element) -> Result<Vec<WalkedMosfet>, Error> {
         let Some(target) = element.target.as_deref() else {
             return Err(
                 Error::new(format!("call `{}` names no subcircuit", element.name))
@@ -988,7 +980,7 @@ impl<'a> Walk<'a> {
         let skip = if self.first_only {
             self.lib.mos_below(callee, &mut Vec::new()).is_none()
         } else {
-            self.is_mos_free(callee, self.path.len())
+            self.is_mos_free(callee, self.scopes.len() - 1)
         };
         if skip {
             self.wrapper.push(format!("x:{}", element.name).into());
@@ -998,15 +990,15 @@ impl<'a> Walk<'a> {
         for param in &element.params {
             passed.push(Passed {
                 name: param.name.clone(),
-                value: param.value.eval_pair(bindings, &param.location)?,
+                value: param.value.eval_pair(self.bindings(), &param.location)?,
                 literal: matches!(param.value, ParamValue::Num(_)),
             });
         }
         self.calls.push(element.name.clone());
-        let nested = self.subckt(callee, &passed, bindings).and_then(|nested| {
+        let nested = self.subckt(callee, &passed).and_then(|nested| {
             nested
                 .into_iter()
-                .map(|out| self.through(id, callee, element, out, bindings))
+                .map(|out| self.through(id, callee, element, out, self.bindings()))
                 .collect()
         });
         self.calls.pop();
@@ -1205,8 +1197,8 @@ impl<'a> Walk<'a> {
         id: ScopeId,
         element: &'a Element,
         passed: &[Passed],
-        bindings: &Bindings<'a>,
     ) -> Result<WalkedMosfet, Error> {
+        let bindings = self.bindings();
         let Some(target) = element.target.as_deref() else {
             return Err(
                 Error::new(format!("MOSFET `{}` names no model", element.name))
@@ -1217,6 +1209,11 @@ impl<'a> Walk<'a> {
             Error::new(format!("`{target}` is not a model family in this library"))
                 .at(element.location.clone())
         })?;
+        let model_scope = self
+            .scopes
+            .iter()
+            .rposition(|(id, _)| *id == owner)
+            .expect("the declaring scope of a visible model is active");
         let mut out = mos(
             self.lib,
             owner,
@@ -1229,17 +1226,15 @@ impl<'a> Walk<'a> {
                 sizes_literal: sizes_are_literal(element, passed),
             },
             bindings,
+            &self.scopes[model_scope].1,
         )?;
-        out.path = self.path.iter().map(|s| s.to_string()).collect();
+        out.path = self.scopes[1..]
+            .iter()
+            .map(|(id, _)| self.lib.scope(*id).name.to_string())
+            .collect();
         out.calls = self.calls.iter().map(|s| s.to_string()).collect();
         out.mos = element.name.to_string();
-        if owner != ScopeId::ROOT {
-            out.model_scope = self
-                .scopes
-                .iter()
-                .rposition(|&scope| scope == owner)
-                .map(|i| i + 1);
-        }
+        out.model_scope = Some(model_scope);
         out.wrapper = self.wrapper.iter().map(|s| s.to_string()).collect();
         let mut paths = [None, None, None, None];
         if element.nodes.len() == paths.len() {
@@ -1598,6 +1593,7 @@ fn mos(
     family: &Family,
     line: MosLine<'_>,
     bindings: &Bindings<'_>,
+    model_bindings: &Bindings<'_>,
 ) -> Result<ResolvedInstance, Error> {
     let MosLine {
         params,
@@ -1649,7 +1645,7 @@ fn mos(
     };
     let nf = instance_params.get("nf").copied().unwrap_or(1.0);
     let (bin, card) = select_bin(
-        lib,
+        model_bindings,
         owner,
         family,
         l,
@@ -1664,7 +1660,7 @@ fn mos(
         let Value {
             number,
             statistical: draw,
-        } = bindings.eval(&param.value, &param.location)?;
+        } = model_bindings.eval(&param.value, &param.location)?;
         statistical |= draw;
         params.insert(param.name.clone(), number);
     }
@@ -1785,8 +1781,8 @@ fn sizes_are_literal(element: &Element, passed: &[Passed]) -> bool {
 
 /// The bin of `family` that ngspice picks for `(l, w, nf)` under `rule`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn select_bin<'a>(
-    lib: &'a Library,
+fn select_bin<'a>(
+    model_bindings: &Bindings<'a>,
     owner: ScopeId,
     family: &'a Family,
     l: f64,
@@ -1799,7 +1795,7 @@ pub(crate) fn select_bin<'a>(
     // The literal rule of HSPICE mode applies to a family copied per
     // instance, which is a family defined inside a subcircuit.
     let literal_rule = rule == BinRule::Hspice && sizes_literal && owner != ScopeId::ROOT;
-    let models = &lib.scope(owner).models;
+    let models = &model_bindings.lib.scope(owner).models;
     let mut chosen: Option<(&Box<str>, &SharedCard)> = None;
     let mut best: Option<(f64, f64)> = None;
     let width = match rule {
@@ -1808,8 +1804,17 @@ pub(crate) fn select_bin<'a>(
     };
     for name in &family.bins {
         let card = &models[name];
-        let bound = |key: &str| lib.card_number(card, key);
-        let (lmin, lmax, wmin, wmax) = (bound("lmin"), bound("lmax"), bound("wmin"), bound("wmax"));
+        let bound = |key: &str| {
+            card.param(key)
+                .map(|v| model_bindings.eval(v, &card.location).map(|v| v.number))
+                .transpose()
+        };
+        let (lmin, lmax, wmin, wmax) = (
+            bound("lmin")?,
+            bound("lmax")?,
+            bound("wmin")?,
+            bound("wmax")?,
+        );
         let inside = if literal_rule {
             within(l, lmin, lmax, relative(LITERAL_EDGE_TOLERANCE))
                 && within(width, wmin, wmax, relative(LITERAL_EDGE_TOLERANCE))
