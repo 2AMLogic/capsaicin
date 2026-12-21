@@ -206,9 +206,15 @@ step on the way: one resistor between two of its ports, and nothing beside
 it but diodes and capacitors, each on a port away from the MOSFET's side,
 which is the shape of the blocks of gf180mcu's `_dss` FETs, `nplus_u_m1`,
 `pplus_u_m1`, `nplus_u_m2` and `pplus_u_m2`. The call's line carries no
-multiplier; its arguments bind the callee's parameters, the multiplier of
-the call above goes in as the parameter `m` and multiplies nothing, and
-the resistor's `v(a, b)` is answered at the call's nodes, the MOSFET's
+multiplier; its arguments bind the callee's parameters, and the
+multiplier of the call above follows the rules of any call without `m`
+(a declared `m` takes it as a parameter, a callee some call gives a
+multiplier keeps it on the resistor, any other takes it as a parameter
+that multiplies nothing). Ports of the callee wired to the MOSFET's node,
+a resistor end on a global node, and a diode on the far node when the
+way goes on through another resistor leave the path `None`; a diode on
+the far node that is the wrapper's port marks the port shared. The
+resistor's `v(a, b)` is answered at the call's nodes, the MOSFET's
 terminal among them. A resistor expression can read a local port or, for
 the resistor next to the MOSFET, its terminal. Reading ground or a global
 node leaves the path `None`, even if the node name also appears in the

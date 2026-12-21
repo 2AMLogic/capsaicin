@@ -850,6 +850,57 @@ fn a_resistor_in_a_called_subcircuit_is_followed() {
     assert_eq!(port(&multiplied.series[0]), None);
 }
 
+/// Where replacing a call with one resistor would change the circuit.
+#[test]
+fn a_series_link_that_is_more_than_a_resistor_is_not_followed() {
+    let tt = load("series");
+    let drain = |name: &str, m: Option<f64>| {
+        let mut instance = Instance::subckt(name);
+        if let Some(m) = m {
+            instance = instance.m(m);
+        }
+        port(&resolve(&tt, &instance).series[0])
+    };
+    // A diode on the far node loads the resistor that continues from it,
+    // and on the port itself the port is shared.
+    assert_eq!(drain("dev_n_link_loaded", None), None);
+    let at_port = resolve(&tt, &Instance::subckt("dev_n_link_port"));
+    assert_eq!(port(&at_port.series[0]), wired("d", "xl.rb", 100.0));
+    // Ports of the callee on one node of the call.
+    assert_eq!(drain("dev_n_link_alias", None), None);
+    // A global node inside the callee is not the call's.
+    assert_eq!(drain("dev_n_link_global", None), None);
+    // The caller's spelling of a port reaches the resistor's voltage.
+    let case = resolve(&tt, &Instance::subckt("dev_n_link_case"));
+    let link = case.series[0].as_ref().unwrap();
+    assert_eq!(link.port, "d");
+    let Resistance::Expression { nodes, .. } = &link.resistors[0].value else {
+        panic!("the resistor reads a voltage");
+    };
+    assert_eq!(
+        nodes.as_slice(),
+        [("d".to_owned(), SeriesResistance::TERMINAL.to_owned())]
+    );
+    // A declared `m` multiplies no device; a callee without it takes the
+    // multiplier above only when a call gives it a multiplier.
+    assert_eq!(
+        drain("dev_n_link_declared", None),
+        wired("d", "xl.rb", 100.0)
+    );
+    assert_eq!(
+        drain("dev_n_link_declared", Some(4.0)),
+        wired("d", "xl.rb", 100.0)
+    );
+    assert_eq!(
+        drain("dev_n_link_dropped", Some(4.0)),
+        wired("d", "xl.rb", 100.0)
+    );
+    assert_eq!(
+        drain("dev_n_link_taken", Some(4.0)),
+        wired("d", "xl.rb", 25.0)
+    );
+}
+
 /// The resistors of a wrapper that read the temperature and the voltage
 /// between two ports of the instance, as the gf180mcu 10 V asymmetric pair
 /// has them: the reader follows them, and their value is taken at the

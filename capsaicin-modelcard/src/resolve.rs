@@ -809,7 +809,7 @@ impl<'a> Walk<'a> {
         side: usize,
         bindings: &Bindings<'_>,
         terminal: Option<&str>,
-    ) -> Result<Option<(SeriesResistor, usize)>, Error> {
+    ) -> Result<Option<(SeriesResistor, usize, bool)>, Error> {
         let Some(callee) = element
             .target
             .as_deref()
@@ -834,6 +834,11 @@ impl<'a> Walk<'a> {
         if resistors.next().is_some() || resistor.nodes.len() != 2 {
             return Ok(None);
         }
+        // A resistor end that names a global node joins the circuit's
+        // node, not the call's.
+        if resistor.nodes.iter().any(|n| self.lib.is_global_node(n)) {
+            return Ok(None);
+        }
         let (Some(a), Some(b)) = (port(&resistor.nodes[0]), port(&resistor.nodes[1])) else {
             return Ok(None);
         };
@@ -843,10 +848,26 @@ impl<'a> Walk<'a> {
             (false, true) => a,
             _ => return Ok(None),
         };
+        // Two ports of the callee can be wired to one node of the call, so
+        // the sides are compared by the nodes the call connects.
+        let actual = |p: usize| element.nodes[p].as_ref();
+        if actual(side).eq_ignore_ascii_case(actual(far)) {
+            return Ok(None);
+        }
         let branch = |e: &Element| {
             matches!(e.kind(), 'd' | 'c')
-                && e.nodes.iter().all(|n| port(n).is_some_and(|p| p != side))
+                && e.nodes
+                    .iter()
+                    .all(|n| port(n).is_some_and(|p| !actual(p).eq_ignore_ascii_case(actual(side))))
         };
+        // A diode on the far node draws current through whatever the way
+        // continues with from there.
+        let loaded = scope.elements.iter().any(|e| {
+            e.kind() == 'd'
+                && e.nodes
+                    .iter()
+                    .any(|n| port(n).is_some_and(|p| actual(p).eq_ignore_ascii_case(actual(far))))
+        });
         if !scope
             .elements
             .iter()
@@ -866,15 +887,26 @@ impl<'a> Walk<'a> {
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
+        // The rules of `Walk::subckt` for a call without `m`: a callee that
+        // declares `m` takes the multiplier above as that parameter and
+        // multiplies no device; one that some call gives a multiplier keeps
+        // it on its devices; into any other it goes in as a parameter `m`.
         let declared_m = declares(scope, "m");
-        let mut inner = self.enter(scope, &passed, None)?;
-        if let (false, Some(m)) = (declared_m, self.multiplier) {
-            // A call without `m` passes the multiplier above it in as a
-            // parameter, which multiplies nothing.
-            inner.bind("m", m, None);
+        let taker = self.takers.contains(&callee);
+        let mut inner = self.enter(
+            scope,
+            &passed,
+            if declared_m { self.multiplier } else { None },
+        )?;
+        let mut call_m = None;
+        if !declared_m {
+            if taker {
+                call_m = self.multiplier.map(|(nominal, _)| nominal);
+            } else if let Some(m) = self.multiplier {
+                inner.bind("m", m, None);
+            }
         }
         let terminal = terminal.map(|_| scope.ports[side].as_ref());
-        let call_m = declared_m.then(|| inner.lookup("m")).flatten();
         let Some(value) = resistance(resistor, &scope.ports, &inner, terminal, call_m)? else {
             return Ok(None);
         };
@@ -896,12 +928,13 @@ impl<'a> Walk<'a> {
                     if self.lib.is_global_node(node) {
                         return None;
                     }
+                    // The caller's own spelling of the port.
                     self.lib
                         .scope(id)
                         .ports
                         .iter()
-                        .any(|p| p.as_ref() == node.as_ref())
-                        .then(|| node.to_string())
+                        .find(|p| p.eq_ignore_ascii_case(node))
+                        .map(|p| p.to_string())
                 };
                 let mut mapped = Vec::with_capacity(nodes.len());
                 for (a, b) in &nodes {
@@ -925,6 +958,7 @@ impl<'a> Walk<'a> {
                 value,
             },
             far,
+            loaded,
         )))
     }
 
@@ -1105,6 +1139,8 @@ impl<'a> Walk<'a> {
         let mut resistors: Vec<SeriesResistor> = Vec::new();
         let mut current = node;
         let mut from = start;
+        // A diode of the last link sits on `current`.
+        let mut loaded = false;
         loop {
             // Global nodes may have connections outside this scope, so
             // their resistors cannot be attributed to this MOSFET alone.
@@ -1135,25 +1171,26 @@ impl<'a> Walk<'a> {
                 Some((element, side))
             });
             let next = neighbors.next();
-            if scope.ports.iter().any(|p| p.eq_ignore_ascii_case(current)) {
+            if let Some(declared) = scope.ports.iter().find(|p| p.eq_ignore_ascii_case(current)) {
                 resistors.reverse();
                 return Ok(Some(PortPath {
                     series: SeriesResistance {
-                        port: current.to_owned(),
+                        port: declared.to_string(),
                         resistors,
                     },
-                    shared: multiple_terminals || next.is_some(),
+                    shared: multiple_terminals || next.is_some() || loaded,
                 }));
             }
             let Some((resistor, side)) = next else {
                 return Ok(None);
             };
-            if multiple_terminals || neighbors.next().is_some() {
+            // A loaded internal node passes the diode's current on.
+            if loaded || multiple_terminals || neighbors.next().is_some() {
                 return Ok(None);
             }
             let terminal = (at_terminal && resistors.is_empty()).then_some(current);
             let call_m = self.multiplier.map(|(nominal, _)| nominal);
-            let (step, far) = match resistor.kind() {
+            let (step, far, link_loaded) = match resistor.kind() {
                 'r' if resistor.nodes.len() == 2 => {
                     let Some(value) =
                         resistance(resistor, &scope.ports, bindings, terminal, call_m)?
@@ -1166,6 +1203,7 @@ impl<'a> Walk<'a> {
                             value,
                         },
                         1 - side,
+                        false,
                     )
                 }
                 'x' => {
@@ -1177,6 +1215,7 @@ impl<'a> Walk<'a> {
                 }
                 _ => return Ok(None),
             };
+            loaded = link_loaded;
             resistors.push(step);
             if resistors.len() > scope.elements.len() {
                 return Ok(None);

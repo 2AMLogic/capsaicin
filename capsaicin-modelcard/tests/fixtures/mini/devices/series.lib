@@ -311,3 +311,72 @@ m0 d g s b dev_n_scoped__model l = {l} w = {w}
 + vth0 = 0.33
 xcore d g s b leaf l = 0.15 w = {w}
 .ends dev_n_scoped
+
+* Series links that ngspice reads differently from one resistor on the way.
+.global vlink
+* A diode on the far node: its current crosses the resistor behind it.
+.subckt link_far a b c
+rb a b 100
+d1 a c sab_junction
+.ends link_far
+.subckt dev_n_link_loaded d g s b
+xl tap d1 b link_far
+rout d tap 1k
+xcore d1 g s b dev_n
+.ends dev_n_link_loaded
+* The same diode with the far node the port itself: shared, still followed.
+.subckt dev_n_link_port d g s b
+xl d d1 b link_far
+xcore d1 g s b dev_n
+.ends dev_n_link_port
+* Two ports of the callee on the MOSFET's node.
+.subckt link_alias near far aux bulk
+rb near far 100
+d1 aux bulk sab_junction
+.ends link_alias
+.subckt dev_n_link_alias d g s b
+xl d1 d d1 b link_alias
+xcore d1 g s b dev_n
+.ends dev_n_link_alias
+* A resistor end on a global node of the callee.
+.subckt link_global a vlink
+rb a vlink 100
+.ends link_global
+.subckt dev_n_link_global d g s b
+xl d1 d link_global
+xcore d1 g s b dev_n
+.ends dev_n_link_global
+* A port written in the other case by the caller, the resistor reading v(a,b).
+.subckt link_volt a b
+rb a b r='100+0*abs(v(a,b))'
+.ends link_volt
+.subckt dev_n_link_case d g s b
+xl D d1 link_volt
+m0 d1 g s b dev_n_case__base l = 1 w = 1
+.model dev_n_case__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_link_case
+* The multiplier: a declared `m` is a parameter and multiplies nothing, a
+* callee without one takes the multiplier above only when some call
+* gives it a multiplier.
+.subckt link_m4 a b m=4
+rb a b 100
+.ends link_m4
+.subckt dev_n_link_declared d g s b
+xl d d1 link_m4
+xcore d1 g s b dev_n
+.ends dev_n_link_declared
+.subckt link_plain a b x=0
+rb a b 100
+.ends link_plain
+.subckt link_given a b x=0
+rb a b 100
+.ends link_given
+.subckt dev_n_link_dropped d g s b
+xl d d1 link_plain
+xcore d1 g s b dev_n
+.ends dev_n_link_dropped
+.subckt dev_n_link_taken d g s b
+xl d d1 link_given
+xs s s1 link_given m=2
+xcore d1 g s1 b dev_n
+.ends dev_n_link_taken
