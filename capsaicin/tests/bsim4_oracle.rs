@@ -743,10 +743,10 @@ fn checked_geometries(deck: &Deck, fets: &[&Resolved]) -> HashMap<String, [f64; 
 
 /// The DC core of one MOSFET, with the parameter check confirmed where the
 /// deck establishes that the oracle ran it at the geometry of its model.
-fn dc_for_device(deck: &Deck, fet: &Resolved, fets: &[&Resolved]) -> Dc {
+fn dc_for_device(fet: &Resolved, checked: &HashMap<String, [f64; 3]>) -> Dc {
     let dc = Dc::new(fet.params.clone(), fet.polarity, fet.instance.temp);
     let size = [fet.instance.w, fet.instance.l, fet.instance.nf];
-    if checked_geometries(deck, fets).get(&fet.model.to_ascii_lowercase()) == Some(&size) {
+    if checked.get(&fet.model.to_ascii_lowercase()) == Some(&size) {
         dc.with_checked_geometry(&fet.instance)
     } else {
         dc
@@ -965,6 +965,150 @@ fn check(
     );
 }
 
+/// Solve for the substrate current whose drop across the operating drain
+/// resistance leaves the MOSFET at the bias that produces that current.
+fn substrate_point(
+    drop: f64,
+    ceiling: f64,
+    tolerance: f64,
+    mut at: impl FnMut(f64) -> Result<OperatingPoint, Unsupported>,
+) -> Result<OperatingPoint, Unsupported> {
+    let no_bracket =
+        Unsupported("no bracket for the substrate current behind the wrapper resistors");
+    let settled = |residual: f64| residual.abs() * drop <= tolerance;
+    let mut refusal = None;
+    let mut lo = 0.0;
+    let mut r_lo = match at(lo) {
+        Ok(point) => {
+            // Impact ionisation is a magnitude in both operating directions.
+            // A negative seed would double away from the positive ceiling.
+            if !point.isub.is_finite() || point.isub < 0.0 {
+                return Err(no_bracket);
+            }
+            if settled(point.isub) {
+                return Ok(point);
+            }
+            point.isub
+        }
+        Err(e) if !ceiling.is_finite() => return Err(e),
+        Err(e) => {
+            refusal = Some(e);
+            f64::INFINITY
+        }
+    };
+
+    // A refused trial can have too much drain bias. Move toward the
+    // ceiling to look for an admissible point above the root, retaining
+    // the core's reason if the search never reaches one.
+    let mut hi = r_lo.min(ceiling);
+    let mut r_hi = f64::INFINITY;
+    for _ in 0..200 {
+        if hi <= lo || !hi.is_finite() {
+            break;
+        }
+        match at(hi) {
+            Ok(point) => {
+                let residual = point.isub - hi;
+                if !residual.is_finite() {
+                    return Err(no_bracket);
+                }
+                if settled(residual) {
+                    return Ok(point);
+                }
+                if residual < 0.0 {
+                    r_hi = residual;
+                    break;
+                }
+                lo = hi;
+                r_lo = residual;
+                hi = (2.0 * hi).min(ceiling);
+            }
+            Err(e) => {
+                refusal = Some(e);
+                lo = hi;
+                r_lo = f64::INFINITY;
+                hi = lo + 0.5 * (ceiling - lo);
+            }
+        }
+    }
+    if !r_hi.is_finite() {
+        return Err(refusal.unwrap_or(no_bracket));
+    }
+
+    // Regula falsi, bisecting from a refused lower endpoint.
+    let mut side = 0;
+    for _ in 0..200 {
+        let mid = if r_lo.is_finite() {
+            (lo * r_hi - hi * r_lo) / (r_hi - r_lo)
+        } else {
+            lo + 0.5 * (hi - lo)
+        };
+        if !(lo < mid && mid < hi) {
+            break;
+        }
+        let point = match at(mid) {
+            Ok(point) => point,
+            Err(e) => {
+                refusal = Some(e);
+                lo = mid;
+                r_lo = f64::INFINITY;
+                continue;
+            }
+        };
+        let r_mid = point.isub - mid;
+        if settled(r_mid) {
+            return Ok(point);
+        }
+        if r_mid < 0.0 {
+            hi = mid;
+            r_hi = r_mid;
+            if side > 0 && r_lo.is_finite() {
+                r_lo *= 0.5;
+            }
+            side = 1;
+        } else {
+            lo = mid;
+            r_lo = r_mid;
+            if side < 0 {
+                r_hi *= 0.5;
+            }
+            side = -1;
+        }
+    }
+    Err(refusal.unwrap_or(Unsupported(
+        "the substrate current behind the wrapper resistors did not settle",
+    )))
+}
+
+/// A negative seed cannot bound a magnitude. A positive residual can also
+/// persist all the way to the bias ceiling or beyond the doubling budget.
+#[test]
+fn the_substrate_current_search_refuses_missing_brackets() {
+    let deck = "impact_ionisation.sp";
+    let circuit = parse(&decks_dir().join(deck));
+    let (params, polarity, inst) = single(resolve(&circuit, None, deck, &circuit.devices[0]));
+    let point = Dc::new(params, polarity, inst.temp)
+        .evaluate(&inst, 0.1, 1.5, 0.0)
+        .unwrap();
+    for (seed, max_calls) in [(-1.0, 1), (0.75, 3), (2.0_f64.powi(-300), 201)] {
+        let mut calls = 0;
+        let result = substrate_point(1.0, 1.0, 0.0, |trial| {
+            calls += 1;
+            assert!(calls <= max_calls && (0.0..=1.0).contains(&trial));
+            Ok(OperatingPoint {
+                isub: seed + 2.0 * trial,
+                ..point.clone()
+            })
+        });
+        assert_eq!(
+            result,
+            Err(Unsupported(
+                "no bracket for the substrate current behind the wrapper resistors"
+            ))
+        );
+    }
+}
+
 /// The biases of the MOSFET's terminals behind the resistors its wrapper
 /// puts between them and the cell's ports: `rd` and `rs` are the
 /// resistances on the drain and the source at the port biases, and `ports`
@@ -1018,12 +1162,6 @@ fn behind(
     // would hide a tighter bias.
     let tolerance = 1e-11 * vds.abs().max(1e-3);
     let evaluate = |x: f64| -> Result<OperatingPoint, Unsupported> {
-        let at = |isub: f64| -> Result<(OperatingPoint, f64), Unsupported> {
-            let (a, b, c) = biases(x, isub);
-            let point = dc.evaluate(inst, a, b, c)?;
-            let residual = point.isub - isub;
-            Ok((point, residual))
-        };
         // The drop per unit of substrate current, and the drain bias it
         // has to use up: the external drain behind `rd` in forward
         // operation, the operating source at twice `rs` in reverse, where
@@ -1040,122 +1178,10 @@ fn behind(
         } else {
             f64::INFINITY
         };
-        let settled = |residual: f64| residual.abs() * drop <= tolerance;
-        // The residual is positive below the root, where the MOSFET gives
-        // more current than the drop accounts for, and negative above it.
-        // The core refuses a point at a drain bias the decks are not held
-        // at, as one whose substrate current lifts the body onto its
-        // junctions; that is the side of the root where the drain bias is
-        // high and the current low, so a refusal counts as a residual that
-        // is positive without bound, and the last one is reported when no
-        // operating point remains in the bracket.
-        let mut refusal: Option<Unsupported> = None;
-        let (mut lo, mut r_lo, mut best) = match at(0.0) {
-            Ok((point, residual)) => (0.0, residual, Some((point, residual))),
-            Err(e) => {
-                refusal = Some(e);
-                (0.0, f64::INFINITY, None)
-            }
-        };
-        if r_lo == 0.0 {
-            return Ok(best.unwrap().0);
-        }
-        // A current that moves no bias has nowhere else to go.
-        if !r_lo.is_finite() && !ceiling.is_finite() {
-            return Err(refusal.expect("a point the core refused"));
-        }
-        let mut hi = if r_lo.is_finite() {
-            r_lo.min(ceiling)
-        } else {
-            ceiling
-        };
-        let (mut r_hi, mut point_hi) = match at(hi) {
-            Ok((point, residual)) => (residual, Some(point)),
-            Err(e) => {
-                refusal = Some(e);
-                (f64::INFINITY, None)
-            }
-        };
-        while r_hi > 0.0 && hi < ceiling {
-            lo = hi;
-            r_lo = r_hi;
-            if let Some(point) = point_hi.take() {
-                best = Some((point, r_hi));
-            }
-            hi = if r_hi.is_finite() {
-                (2.0 * hi).min(ceiling)
-            } else {
-                0.5 * (hi + ceiling)
-            };
-            (r_hi, point_hi) = match at(hi) {
-                Ok((point, residual)) => (residual, Some(point)),
-                Err(e) => {
-                    refusal = Some(e);
-                    (f64::INFINITY, None)
-                }
-            };
-        }
-        if let Some(point) = point_hi {
-            if settled(r_hi) {
-                return Ok(point);
-            }
-            if r_hi.abs() < best.as_ref().map_or(f64::INFINITY, |(_, r)| r.abs()) {
-                best = Some((point, r_hi));
-            }
-        }
-        if hi <= lo {
-            return match best {
-                Some((point, residual)) if settled(residual) => Ok(point),
-                _ => Err(refusal.expect("the unshifted biases gave an operating point")),
-            };
-        }
-        let mut side = 0;
-        for _ in 0..200 {
-            let mid = if r_lo.is_finite() {
-                (lo * r_hi - hi * r_lo) / (r_hi - r_lo)
-            } else {
-                0.5 * (lo + hi)
-            };
-            if !(lo..hi).contains(&mid) {
-                break;
-            }
-            let (point, r_mid) = match at(mid) {
-                Ok(probe) => probe,
-                Err(e) => {
-                    refusal = Some(e);
-                    lo = mid;
-                    r_lo = f64::INFINITY;
-                    continue;
-                }
-            };
-            if settled(r_mid) {
-                return Ok(point);
-            }
-            if r_mid.abs() < best.as_ref().map_or(f64::INFINITY, |(_, r)| r.abs()) {
-                best = Some((point, r_mid));
-            }
-            if r_mid < 0.0 {
-                hi = mid;
-                r_hi = r_mid;
-                if side > 0 && r_lo.is_finite() {
-                    r_lo *= 0.5;
-                }
-                side = 1;
-            } else {
-                lo = mid;
-                r_lo = r_mid;
-                if side < 0 {
-                    r_hi *= 0.5;
-                }
-                side = -1;
-            }
-        }
-        match best {
-            Some((point, residual)) if settled(residual) => Ok(point),
-            _ => Err(refusal.unwrap_or_else(|| {
-                panic!("the substrate current behind the resistors of the wrapper did not settle")
-            })),
-        }
+        substrate_point(drop, ceiling, tolerance, |isub| {
+            let (a, b, c) = biases(x, isub);
+            dc.evaluate(inst, a, b, c)
+        })
     };
     let at =
         |x: f64| evaluate(x).unwrap_or_else(|e| panic!("behind the resistors of the wrapper: {e}"));
@@ -1226,7 +1252,7 @@ fn behind(
                 Ok(point) => break point,
                 Err(e) => {
                     let back = 0.5 * (x + next);
-                    if back == next || back == x {
+                    if !back.is_finite() || back == next || back == x {
                         panic!("behind the resistors of the wrapper: {e}");
                     }
                     next = back;
@@ -3003,6 +3029,7 @@ fn operating_point_parameters_match_the_oracle() {
             })
             .collect();
         let expanded: Vec<_> = devices.iter().map(|(_, fet)| fet).collect();
+        let checked = checked_geometries(&circuit, &expanded);
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         // The observables of one instance, in the order of the expected file.
         let mut rows: Vec<(String, Vec<(String, f64)>)> = Vec::new();
@@ -3030,7 +3057,7 @@ fn operating_point_parameters_match_the_oracle() {
                 rest,
                 ..
             } = found;
-            let dc = dc_for_device(&circuit, found, &expanded);
+            let dc = dc_for_device(found, &checked);
             let type_sign = match polarity {
                 Polarity::Nmos => 1.0,
                 Polarity::Pmos => -1.0,
@@ -3197,13 +3224,14 @@ fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
             fet.clone()
         })
         .collect();
+    let fets: Vec<_> = resolved.iter().collect();
+    let checked = checked_geometries(&circuit, &fets);
     for (fet, [(name, id, want_id), (owner, vdsat, want_vdsat)]) in
         resolved.iter().zip(observations)
     {
         assert_eq!((name, owner), (&fet.oracle, &fet.oracle));
         assert_eq!((id.as_str(), vdsat.as_str()), ("id", "vdsat"));
-        let fets: Vec<_> = resolved.iter().collect();
-        let mut dc = dc_for_device(&circuit, fet, &fets);
+        let mut dc = dc_for_device(fet, &checked);
         let inst = &fet.instance;
         let [d, g, s, b] = &fet.nodes;
         assert_eq!((s.as_str(), b.as_str()), ("0", "0"));

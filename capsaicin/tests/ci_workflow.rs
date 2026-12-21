@@ -1207,6 +1207,8 @@ const CORPUS_SOURCES: &str = concat!(
 );
 const CORPUS_COMPARE: &str = concat!(
     "      - name: Compare the pinned BSIM4 decks against the oracle references\n",
+    "        env:\n",
+    "          CARGO_PROFILE_TEST_OPT_LEVEL: \"1\"\n",
     "        run: |\n",
     "          eval \"$(cargo run -q -p capsaicin-corpus -- env --home \"$CAPSAICIN_CORPUS_HOME\")\"\n",
     "          CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle\n",
