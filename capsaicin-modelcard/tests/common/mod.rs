@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use capsaicin_modelcard::{Library, Pdk, Pdks};
 
@@ -198,20 +199,30 @@ impl Deck {
     }
 }
 
-/// Runs the deck `text` through ngspice and returns what it wrote. The
-/// deck goes into a directory of its own, so the tests that run in
-/// parallel do not share a `.spiceinit`: `spiceinit` is written beside it
-/// unless it is empty.
+static DECKS: AtomicU64 = AtomicU64::new(0);
+
+/// The directory one `run_deck` call writes its deck in: under this
+/// process's own directory, named after the deck and counted per call, so
+/// that two calls on one deck never share it.
+pub fn scratch_dir(name: &str) -> PathBuf {
+    let stem = name.replace(['/', ' '], "_");
+    std::env::temp_dir()
+        .join(format!("capsaicin-modelcard-oracle-{}", std::process::id()))
+        .join(format!("{stem}-{}", DECKS.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Runs the deck `text` through ngspice and returns what it wrote. Each
+/// call writes its deck in a directory of its own, so the tests that run
+/// in parallel, on one deck or many, share neither a `.spiceinit` nor the
+/// files ngspice writes: `spiceinit` is written beside the deck unless it
+/// is empty.
 pub fn run_deck(
     name: &str,
     text: &str,
     spiceinit: &str,
     oracle: &Oracle,
 ) -> Result<String, String> {
-    let stem = name.replace(['/', ' '], "_");
-    let dir = std::env::temp_dir()
-        .join(format!("capsaicin-modelcard-oracle-{}", std::process::id()))
-        .join(&stem);
+    let dir = scratch_dir(name);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let deck = dir.join("deck.spice");
     let output = dir.join("deck.out");
