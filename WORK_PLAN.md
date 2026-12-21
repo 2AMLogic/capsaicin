@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T05:59:15Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T09:59:22Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -49,13 +49,13 @@ Issues currently being built (`loom:building`).
 - **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
-- **#322**: bsim4: the paramchk clamp of a2 is not gated on the checked geometry, as prwg now is
+- **#330**: Share per-variant control commands between the sweep benchmark runners
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#327**: fix(bsim4): bracket the body solve and hold the reverse-iso device
+- **#333**: refactor: share the per-variant commands of the sweep benchmark decks
 
 ## Approved (Awaiting Merge)
 
@@ -73,7 +73,6 @@ Issues carrying `loom:curated`.
 - **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
-- **#322**: bsim4: the paramchk clamp of a2 is not gated on the checked geometry, as prwg now is *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -81,7 +80,7 @@ Issues carrying `loom:curated`.
 - **#250**: [Epic #24] Phase 2: SG13G2 compiled device coverage *(architect)* *(held)*
 - **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)* *(held)*
 - **#208**: Replace BSIM4 deck name inventories with fixture pair checks *(hermit)* *(held)*
-- **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser *(hermit)*
+- **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser *(hermit)* *(held)*
 
 ## Epics
 
@@ -103,7 +102,7 @@ Issues carrying `loom:curated`.
 | Held, no other bucket | 17 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 3 |
-| Curated | 5 |
+| Curated | 4 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
