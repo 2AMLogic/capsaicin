@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T12:29:16Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T15:00:47Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -49,7 +49,7 @@ Issues currently being built (`loom:building`).
 - **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
-- **#336**: Resolve the ngspice MOSFET instance name inside a locally defined subcircuit
+- **#340**: Re-measure the UNSTEADY instance-name shapes and reconcile the repeatability wording
 
 ## PRs Awaiting Review
 
@@ -73,7 +73,7 @@ Issues carrying `loom:curated`.
 - **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
-- **#336**: Resolve the ngspice MOSFET instance name inside a locally defined subcircuit *(curated)*
+- **#340**: Re-measure the UNSTEADY instance-name shapes and reconcile the repeatability wording *(curated)*
 
 ## Proposed (Architect / Hermit)
 
