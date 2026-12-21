@@ -13,6 +13,7 @@ use std::fs;
 use std::iter::once;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::slice::from_ref;
 use std::sync::LazyLock;
 
 use saphyr::{LoadableYamlNode, MarkedYamlOwned as Yaml, SafelyIndex, YamlDataOwned};
@@ -339,61 +340,50 @@ fn commit_sha(text: &str) -> Option<&str> {
         .find(|run| run.len() == 40)
 }
 
-/// Checks that a workflow pins its runner image and its `actions/checkout`
+/// Checks that each job pins its runner image and its steps' `actions/checkout`
 /// major as `CONTRIBUTING.md` records, or names the first pin that drifts.
 fn check_pins(name: &str, contents: &str, workflow: &Yaml) -> Result<(), String> {
     let mut pins = 0;
-    for (key, value) in entries(workflow) {
-        match key.data.as_str() {
-            Some("runs-on") => {
+    for job in jobs(workflow) {
+        if let Some(value) = job.get("runs-on") {
+            pins += 1;
+            let runner = text(Some(value)).map_or_else(|| format!("{value:?}"), str::to_string);
+            if !RUNNER_IMAGES.contains(&runner.as_str()) && runner != MATRIX_RUNNER {
+                return Err(format!(
+                    "{name} runs on {runner}, not a pinned runner image"
+                ));
+            }
+        }
+        // The `os` axis of a matrix lists images; a matrix.include row names one.
+        let matrix = field(job, &["strategy", "matrix"]);
+        let rows = matrix.and_then(|matrix| matrix.get("include")?.data.as_vec());
+        let axes = matrix.into_iter().chain(rows.into_iter().flatten());
+        for value in axes.filter_map(|row| row.get("os")) {
+            for entry in value.data.as_vec().map_or(from_ref(value), Vec::as_slice) {
+                let image = text(Some(entry))
+                    .ok_or_else(|| format!("{name} has a non-string matrix OS entry"))?;
                 pins += 1;
-                let runner = value
-                    .data
-                    .as_str()
-                    .map_or_else(|| format!("{value:?}"), str::to_string);
-                if !RUNNER_IMAGES.contains(&runner.as_str()) && runner != MATRIX_RUNNER {
+                if !RUNNER_IMAGES.contains(&image) {
                     return Err(format!(
-                        "{name} runs on {runner}, not a pinned runner image"
+                        "{name} puts {image} in its matrix, not a pinned runner image"
                     ));
                 }
             }
-            Some("os") => {
-                // A matrix axis lists images; each matrix.include row names one.
-                let images = value
-                    .data
-                    .as_vec()
-                    .map_or(std::slice::from_ref(value), Vec::as_slice);
-                for entry in images {
-                    let image = entry
-                        .data
-                        .as_str()
-                        .ok_or_else(|| format!("{name} has a non-string matrix OS entry"))?;
-                    pins += 1;
-                    if !RUNNER_IMAGES.contains(&image) {
-                        return Err(format!(
-                            "{name} puts {image} in its matrix, not a pinned runner image"
-                        ));
-                    }
-                }
+        }
+        for value in job_steps(job).iter().filter_map(|step| step.get("uses")) {
+            let uses = text(Some(value)).unwrap_or_default();
+            let Some(reference) = uses.strip_prefix("actions/checkout@") else {
+                continue;
+            };
+            pins += 1;
+            if reference != CHECKOUT_MAJOR
+                && !(is_commit_sha(reference)
+                    && checkout_comment(contents, value).is_some_and(names_checkout_major))
+            {
+                return Err(format!(
+                    "{name} checks out with actions/checkout@{reference}, not @{CHECKOUT_MAJOR} or a commit SHA with a `# {CHECKOUT_MAJOR}` comment"
+                ));
             }
-            Some("uses") => {
-                let Some(uses) = value.data.as_str() else {
-                    continue;
-                };
-                let Some(reference) = uses.strip_prefix("actions/checkout@") else {
-                    continue;
-                };
-                pins += 1;
-                if reference != CHECKOUT_MAJOR
-                    && !(is_commit_sha(reference)
-                        && checkout_comment(contents, value).is_some_and(names_checkout_major))
-                {
-                    return Err(format!(
-                        "{name} checks out with actions/checkout@{reference}, not @{CHECKOUT_MAJOR} or a commit SHA with a `# {CHECKOUT_MAJOR}` comment"
-                    ));
-                }
-            }
-            _ => {}
         }
     }
     if pins == 0 {
@@ -475,9 +465,14 @@ fn runs_apt(line: &str) -> bool {
 /// drifts.
 fn check_no_system_ngspice(name: &str, workflow: &Yaml) -> Result<(), String> {
     let lines = run_lines(&steps(workflow));
+    // An input can be a script its action runs, in a language no key names: every line counts.
+    let nodes = jobs(workflow).flat_map(|job| once(job).chain(job_steps(job)));
+    let inputs = nodes.filter_map(|node| node.get("with")?.data.as_mapping());
+    let inputs = inputs.flat_map(|inputs| inputs.values().filter_map(|input| text(Some(input))));
     for text in lines
         .iter()
         .map(|line| line.text)
+        .chain(inputs.flat_map(str::lines).map(str::trim))
         .chain(assignments(workflow).iter().map(String::as_str))
     {
         let installs = runs_apt(text) && text.contains("ngspice");
@@ -822,6 +817,16 @@ fn a_non_string_matrix_entry_fails() {
     );
 }
 
+#[test]
+fn a_key_named_as_a_pin_field_is_no_pin_outside_its_place() {
+    // A workflow input, a job and an action input carry the pin fields' names.
+    let on = "on:\n  workflow_dispatch:\n    inputs:\n      os: {type: string}\n      runs-on: {type: string}\n";
+    let step = "      - uses: actions/github-script@v8\n        with: {uses: actions/checkout@v4, os: plan9}";
+    let workflow =
+        on.to_string() + &workflow_with_steps(&[CHECKOUT, step]).replace("oracle:", "os:");
+    assert_eq!(check_pins("ci.yml", &workflow, &fixture(&workflow)), Ok(()));
+}
+
 /// A full commit SHA, as the checkout action may be pinned by.
 const CHECKOUT_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -1095,16 +1100,19 @@ fn a_job_on_the_pinned_oracle_passes() {
 
 #[test]
 fn an_ngspice_installed_with_apt_fails() {
-    let install = concat!(
-        "      - name: Install ngspice\n",
-        "        run: sudo apt-get update && sudo apt-get install -y ngspice",
-    );
-    assert_eq!(
-        check_no_system_ngspice(NETLIST_WORKFLOW, &workflow_from(&[CHECKOUT, install])),
-        Err(format!(
-            "{NETLIST_WORKFLOW} takes its ngspice from apt, not {ORACLE}: sudo apt-get update && sudo apt-get install -y ngspice"
-        ))
-    );
+    // By a step's own script, and by the script a step hands an action to run.
+    let script = "uses: actions/github-script@v8\n        with:\n          script: |\n            ";
+    let shell = "sudo apt-get update && sudo apt-get install -y ngspice";
+    let javascript = "await exec.exec('sudo', ['apt-get', 'install', '-y', 'ngspice'])";
+    for (step, line) in [("run: ", shell), (script, javascript)] {
+        let install = format!("      - name: Install ngspice\n        {step}{line}");
+        assert_eq!(
+            check_no_system_ngspice(NETLIST_WORKFLOW, &workflow_from(&[CHECKOUT, &install])),
+            Err(format!(
+                "{NETLIST_WORKFLOW} takes its ngspice from apt, not {ORACLE}: {line}"
+            ))
+        );
+    }
 }
 
 #[test]
