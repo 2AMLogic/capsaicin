@@ -419,17 +419,29 @@ oracle built, these tests print why and pass.
   `m.x1.xcore.m0` is refused, and `@m.x2.xinner.mdev_n[w]` the same
   through `dev_n_wide`. `nested_calls_are_named_as_ngspice_names_them`
   holds the nesting itself to `listing expand` on decks of `level = 1`
-  models: a chain of local subcircuits is `m.x1.m.xb.m.xc.m.xd.m0`; a
-  call into a sibling of the local subcircuit `m.x1.m.xb.xc.xd.m0`, the
-  first call alone; a global subcircuit below a local one
-  `m.x1.xb.xg.m0`, no letter anywhere; a local subcircuit of a global
-  one `m.x1.xg.m.xb.m0`; a call two levels out `m.x1.m.xm.xc.xb.m0`.
-  `wrapped_names_resolve_in_ngspice` wraps the last two nestings in a
+  models, on 21 nestings of up to six calls: a chain of local
+  subcircuits is `m.x1.m.xb.m.xc.m.xd.m0`; a call into a sibling of the
+  local subcircuit `m.x1.m.xb.xc.xd.m0`, the first call alone; two local
+  calls and then a sibling call `m.x1.m.xm.m.xc.xb.m0`; a local call, a
+  sibling call and a local one `m.x1.m.xb.xc.m.xd.m0`; a global
+  subcircuit below a local one `m.x1.xb.xg.m0`, no letter anywhere; a
+  local subcircuit of a global one `m.x1.xg.m.xb.m0`; a call two levels
+  out `m.x1.m.xm.xc.xb.m0`. `wrapped_names_resolve_in_ngspice` wraps the
+  nesting with a call two levels out and the chain of sibling calls in a
   subcircuit of their own, `m.x1.m.xa.m.xm.xc.xb.m0` and
   `m.x1.m.xa.m.xb.xc.xd.m0`, and asks ngspice for the width by those
   names. The rule was fitted on 1,977 decks of up to seven calls, each
-  run twice, which gave the same names both times. They need the oracle
-  and no PDK; without the oracle they print why and pass.
+  run twice, which gave the same names both times. Eleven of the 21
+  nestings were at first kept from the oracle, on a report that the
+  listing changed from one run of a deck to the next. The sweep and the
+  report are both of 2026-12-21: the report came from the reading of the
+  rule that preceded the sweep, and it did not reproduce. Re-measured
+  the same day on the same ngspice-47, each of the 21 decks 1,398 times,
+  630 as the test runs it and 768 with the deck's path, environment and
+  comment line lengthened, with and without `-n` and a `.spiceinit`, and
+  again with address-space randomisation off, every run gave the one
+  spelling, the reader's. They need the oracle and no PDK; without the
+  oracle they print why and pass.
 - **Series resistances** (`tests/mini_library.rs`,
   `series_resistances_of_the_wrappers_are_resolved`): the hand-written
   library in the `aF` shape, without the PDKs: a resistor on each

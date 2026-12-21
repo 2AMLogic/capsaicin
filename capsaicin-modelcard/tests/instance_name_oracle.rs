@@ -32,13 +32,19 @@
 //! - The letter is the element's own: a resistor beside the MOSFET is
 //!   `r.x1.r.xcore.r1`, a capacitor `c.x1.c.xcore.c1`.
 //!
-//! The shapes in `STEADY` are probed through `listing expand`, which
+//! Every shape in `STEADY` is probed through `listing expand`, which
 //! prints the expanded MOSFET line under its name, and the wrapped ones
-//! also by `print @<name>[w]`. The shapes in `UNSTEADY` are checked on
-//! the reader alone: they are layouts from an earlier reading of the
-//! rule, where ngspice-47's listing was seen to change from one run of a
-//! deck to the next. The shape with the call two levels out cannot be
-//! probed by name: `show all` lists its MOSFET as `m.x1.m.xm.xc.xb.m0`,
+//! also by `print @<name>[w]`. The last eleven were kept from the oracle
+//! by #339 on a report that ngspice-47's listing changed from one run of
+//! a deck to the next; the report came from the reading of the rule that
+//! preceded the sweep above. It did not reproduce: re-measured on
+//! 2026-12-21, the day of the sweep and the report, each of the 21 decks
+//! 1,398 times on the pinned ngspice-47, 630 times as the test runs it
+//! and 768 times with the deck's path, environment and comment line
+//! lengthened, with and without `-n` and a `.spiceinit`, and again with
+//! address-space randomisation off; every run listed the spelling in
+//! `printed` and no other. The shape with the call two levels out cannot
+//! be probed by name: `show all` lists its MOSFET as `m.x1.m.xm.xc.xb.m0`,
 //! but a lookup by that name, `print @...[w]` or `show`, fails in most
 //! decks; its wrapped form resolves.
 //!
@@ -213,8 +219,9 @@ xa d g s b gi
 .ends ga
 ";
 
-/// The shapes ngspice names the same in every deck.
-const STEADY: [Shape; 10] = [
+/// The shapes ngspice names the same in every deck. The last eleven keep
+/// their definitions where they are used.
+const STEADY: [Shape; 21] = [
     Shape {
         name: "own",
         definitions: OWN,
@@ -285,12 +292,6 @@ const STEADY: [Shape; 10] = [
         local: &[true, true, false, false],
         printed: "m.x1.m.xa.m.xb.xc.xd.m0",
     },
-];
-
-/// The shapes ngspice-47 gives the same in most runs of a deck, and
-/// others in some: a sibling call below a local one, or a local one
-/// below a sibling call.
-const UNSTEADY: [Shape; 11] = [
     Shape {
         name: "own-own-sibling",
         definitions: ".subckt ga d g s b
@@ -714,11 +715,11 @@ fn resolved_as_printed(shape: &Shape) {
     assert_eq!(fet.ngspice_name("x1"), shape.printed, "{}", shape.name);
 }
 
-/// The reader's names on the nestings of local subcircuits, the steady
-/// ones held to the line ngspice lists the MOSFET under.
+/// The reader's names on the nestings of local subcircuits, each held to
+/// the line ngspice lists the MOSFET under.
 #[test]
 fn nested_calls_are_named_as_ngspice_names_them() {
-    for shape in STEADY.iter().chain(&UNSTEADY) {
+    for shape in &STEADY {
         resolved_as_printed(shape);
     }
     let Some(oracle) = oracle() else {
