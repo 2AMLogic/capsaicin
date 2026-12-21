@@ -148,7 +148,18 @@ gf180mcu; `scale()` says which. What comes out is in metres:
 selected card's parameters evaluated, `instance_params` the MOSFET
 line's parameters evaluated and scaled, `bin` the card's name, `path`
 the subcircuits entered and `calls` their element names, so that
-`ngspice_name("x1")` is the device `showmod` reports on. `model_scope`
+`ngspice_name("x1")` is the device `showmod` reports on:
+`m.x1.xcore.mdev_n` through a wrapper. A call into a subcircuit defined
+inside the one it is written in is written `m.<call>`, as ngspice names
+it: `dev_n_scoped` of the mini fixtures defines `leaf` and calls it as
+`xcore`, and its MOSFET is `m.x1.m.xcore.m0`. `local_calls` says which
+calls take that letter: one that enters a subcircuit defined directly
+inside the one it is written in, unless a later call enters a subcircuit
+defined in a scope that holds the first one's subcircuit two or more
+levels down. A call into a subcircuit defined further out takes the
+letter off the calls nested inside that scope, and a call into a
+top-level subcircuit takes it off every call above it.
+`model_scope`
 records the depth of the call declaring the selected card, or zero for a
 library-global card. The resolver evaluates bin bounds and model parameters
 with the bindings at that depth. A global model therefore reads the
@@ -399,6 +410,26 @@ oracle built, these tests print why and pass.
   `x5:dev_n_scoped__model.0` resolves). `showmod` cannot stand in for
   the probe: it cuts a long name to `x3.xinner:dev_n__mode`, and `listing
   e` prints each card's scope without the bin a MOSFET took.
+- **Instance names** (`tests/instance_name_oracle.rs`): the spelling
+  `ngspice_name` gives. `the_fixture_names_resolve_in_ngspice` resolves
+  `dev_n_scoped` of the `series` section, whose MOSFET sits in a
+  subcircuit it defines itself, and a wrapper over a top-level one, and
+  asks the pinned ngspice-47 for the width by the reader's name.
+  Measured on 2026-12-21: `@m.x1.m.xcore.m0[w] = 1.000000e-06`, where
+  `m.x1.xcore.m0` is refused, and `@m.x2.xinner.mdev_n[w]` the same
+  through `dev_n_wide`. `nested_calls_are_named_as_ngspice_names_them`
+  holds the nesting itself to `listing expand` on decks of `level = 1`
+  models: a chain of local subcircuits is `m.x1.m.xb.m.xc.m.xd.m0`; a
+  call into a sibling of the local subcircuit `m.x1.m.xb.xc.xd.m0`, the
+  first call alone; a global subcircuit below a local one
+  `m.x1.xb.xg.m0`, no letter anywhere; a local subcircuit of a global
+  one `m.x1.xg.m.xb.m0`; a call two levels out `m.x1.m.xm.xc.xb.m0`.
+  `wrapped_names_resolve_in_ngspice` wraps the last two nestings in a
+  subcircuit of their own, `m.x1.m.xa.m.xm.xc.xb.m0` and
+  `m.x1.m.xa.m.xb.xc.xd.m0`, and asks ngspice for the width by those
+  names. The rule was fitted on 1,977 decks of up to seven calls, each
+  run twice, which gave the same names both times. They need the oracle
+  and no PDK; without the oracle they print why and pass.
 - **Series resistances** (`tests/mini_library.rs`,
   `series_resistances_of_the_wrappers_are_resolved`): the hand-written
   library in the `aF` shape, without the PDKs: a resistor on each
