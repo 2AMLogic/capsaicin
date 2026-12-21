@@ -506,9 +506,6 @@ impl Dc {
             // `vth0` then follows from `vfb` (2.1.4), given or defaulted.
             return Err(Unsupported("a card that omits vth0"));
         }
-        if p.dvt0 < 0.0 {
-            return Err(Unsupported("a negative dvt0"));
-        }
         if p.dvt1w < 0.0 {
             return Err(Unsupported("a negative dvt1w"));
         }
@@ -540,12 +537,9 @@ impl Dc {
         if p.geometry.unheld().is_some() {
             return Err(Unsupported("the geometry scaling of vbm"));
         }
-        if (p.dvt0 != 0.0 && p.dvt1 == 0.0) || (p.dvt0w != 0.0 && p.dvt1w == 0.0) {
-            // The active shift at exactly zero is outside the verified range.
-            return Err(Unsupported(
-                "a nonzero dvt0 or dvt0w with dvt1 or dvt1w at 0",
-            ));
-        }
+        // A `dvt1` or `dvt1w` at exactly zero with its coefficient active
+        // puts the length factor of (2.4.5) at the exponential floor the
+        // oracle prints too (`threshold_length_floor.sp`).
         // The shifts are finite wherever they are held. A `k2` that the
         // stress makes negative takes the body-bias limit the card's own
         // negative `k2` takes.
@@ -3457,9 +3451,9 @@ mod tests {
             .is_err());
         // dsub = 0 divided by zero at Vds = 0.
         assert!(vth(&card(&[("dsub", 0.0)]), 1e-6, 0.0, 0.0).is_err());
-        // A negative short-channel coefficient; a negative narrow-width one
-        // is held to the oracle (`pinned_sky130_nfet_01v8.sp`).
-        assert!(vth(&card(&[("dvt0", -1.0)]), 0.15e-6, 1.5, 0.0).is_err());
+        // A negative narrow-width coefficient and a negative short-channel
+        // one are held to the oracle (`pinned_sky130_nfet_01v8.sp` and
+        // `threshold_negative_dvt0.sp`).
         assert!(vth(&card(&[("dvt0w", -1.0)]), 0.15e-6, 1.5, 0.0).is_ok());
         // toxp without toxe: the electrical thickness is not the default.
         let mut p = Params::with_polarity(Polarity::Nmos);
@@ -3474,13 +3468,52 @@ mod tests {
         assert!(vth(&card(&[("k2", -0.1)]), 1e-6, 1.5, -6.0).is_ok());
     }
 
+    /// A negative short-channel coefficient is (2.4.3) and (2.4.7) as
+    /// written, which raises the threshold at a short length, and a `dvt1`
+    /// at exactly zero with `dvt0` active puts the length factor of (2.4.5)
+    /// at its exponential floor. ngspice-47 prints both
+    /// (`threshold_negative_dvt0.sp` and `threshold_length_floor.sp`).
+    #[test]
+    fn a_negative_dvt0_and_a_zero_dvt1_hold_the_oracle_digits() {
+        // The cards of the decks: the pocket, narrow-width and DIBL terms off.
+        let off = [("lpe0", 0.0), ("k3", 0.0), ("eta0", 0.0), ("keta", 0.0)];
+        let mut zero = vec![("dvt0", -2.2), ("dvt2", 0.0)];
+        zero.extend(off);
+        assert_eq!(
+            vth(&card(&zero), 0.15e-6, 1.5, 0.0).unwrap(),
+            3.362112349806456e-01
+        );
+        assert_eq!(
+            vth(&card(&zero), 0.3e-6, 1.5, 0.0).unwrap(),
+            3.023677249512319e-01
+        );
+        assert!(vth(&card(&zero), 0.15e-6, 1.5, -2.0).is_ok());
+        let mut flat = vec![("dvt0", 2.2), ("dvt1", 0.0), ("dvt2", 0.0)];
+        flat.extend(off);
+        let floor = card(&flat)
+            .vth(
+                &Instance {
+                    l: 0.15e-6,
+                    ..Instance::default()
+                },
+                1.5,
+                1.5,
+                0.0,
+            )
+            .unwrap();
+        let want = -1.19334369780996e+14;
+        assert!(
+            (floor - want).abs() <= 1e-9 * want.abs(),
+            "{floor} vs {want}"
+        );
+    }
+
     #[test]
     fn every_entry_point_checks_the_effective_threshold_parameters() {
         let inst = Instance::default();
         for (terms, parameter) in [
             (&[("lvbm", 1.0)][..], "vbm"),
             (&[("dsub", 0.5), ("ldsub", -0.5)], "dsub"),
-            (&[("dvt0", 0.0), ("ldvt0", 1.0), ("dvt1", 0.0)], "dvt1"),
             (&[("dvt1w", 5.3e6), ("ldvt1w", -6.0e6)], "dvt1w"),
             (&[("nsub", 6.0e16), ("lnsub", -6.0e16)], "nsub"),
             (&[("nsub", 6.0e16), ("lnsub", -1.0e17)], "nsub"),
