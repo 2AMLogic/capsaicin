@@ -657,7 +657,11 @@ fn the_fixture_names_resolve_in_ngspice() {
     let Some(oracle) = oracle() else {
         return;
     };
-    eprintln!("oracle: {} ({})", common::version(&oracle), oracle.source);
+    eprintln!(
+        "oracle: {} ({})",
+        oracle.identified.version(),
+        oracle.source
+    );
     let lib = Library::load_section(fixture("root.spice"), "series")
         .unwrap_or_else(|e| panic!("loading the series section: {e}"));
     let probes = [
@@ -725,7 +729,11 @@ fn nested_calls_are_named_as_ngspice_names_them() {
     let Some(oracle) = oracle() else {
         return;
     };
-    eprintln!("oracle: {} ({})", common::version(&oracle), oracle.source);
+    eprintln!(
+        "oracle: {} ({})",
+        oracle.identified.version(),
+        oracle.source
+    );
     for shape in &STEADY {
         let out = run_deck(shape.name, &shape.deck(), "", &oracle).expect("ngspice run");
         assert!(
@@ -751,7 +759,11 @@ fn wrapped_names_resolve_in_ngspice() {
     let Some(oracle) = oracle() else {
         return;
     };
-    eprintln!("oracle: {} ({})", common::version(&oracle), oracle.source);
+    eprintln!(
+        "oracle: {} ({})",
+        oracle.identified.version(),
+        oracle.source
+    );
     for shape in STEADY.iter().filter(|s| s.name.starts_with("wrapped-")) {
         let fet = resolve(
             &reader(&definitions(&shape.deck())),
