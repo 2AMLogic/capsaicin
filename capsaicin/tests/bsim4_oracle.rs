@@ -3936,6 +3936,40 @@ fn out_of_range_a2_requires_model_setup_at_the_evaluated_size() {
     }
 }
 
+/// The DC core's two reasons for refusing a body junction, spelled out here
+/// so that the tests hold the engine's wording independently.
+const JUNCTION_TERMINAL_REASON: &str =
+    "a body junction current across the resistance of its terminal, which is not modelled";
+const JUNCTION_NETWORK_REASON: &str =
+    "a body junction behind the substrate-resistance network, whose current is not modelled";
+
+/// Each DC entry point, called once at the bias `[vds, vgs, vbs]`, refuses the
+/// device with exactly `reason`.
+#[track_caller]
+fn assert_refused_at_every_entry_point(
+    deck: &str,
+    instance: &str,
+    dc: &Dc,
+    inst: &Instance,
+    [vds, vgs, vbs]: [f64; 3],
+    reason: &'static str,
+) {
+    for (entry_point, result) in [
+        ("evaluate", dc.evaluate(inst, vds, vgs, vbs).map(|_| ())),
+        (
+            "drain_current",
+            dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
+        ),
+        ("vth", dc.vth(inst, vds, vgs, vbs).map(|_| ())),
+    ] {
+        assert_eq!(
+            result,
+            Err(Unsupported(reason)),
+            "{deck}: {instance}: {entry_point}"
+        );
+    }
+}
+
 /// Omitting the body-junction current on these ngspice-47 probes moves a
 /// conductance or current outside the tolerance recorded in the deck.
 #[test]
@@ -3963,20 +3997,14 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
         assert_eq!(s, "0");
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
         let dc = Dc::new(params, polarity, inst.temp);
-        let reason = Unsupported(
-            "a body junction behind the substrate-resistance network, whose current is not modelled",
+        assert_refused_at_every_entry_point(
+            deck,
+            &device.name,
+            &dc,
+            &inst,
+            [vds, vgs, vbs],
+            JUNCTION_NETWORK_REASON,
         );
-        assert_eq!(
-            dc.evaluate(&inst, vds, vgs, vbs),
-            Err(reason.clone()),
-            "{deck}"
-        );
-        assert_eq!(
-            dc.drain_current(&inst, vds, vgs, vbs),
-            Err(reason.clone()),
-            "{deck}"
-        );
-        assert_eq!(dc.vth(&inst, vds, vgs, vbs), Err(reason), "{deck}");
     }
 }
 
@@ -4001,26 +4029,13 @@ fn junction_currents_that_move_a_terminal_are_refused() {
             assert_eq!(s, "0");
             let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
             let dc = Dc::new(params, polarity, inst.temp);
-            let reason = Unsupported(
-                "a body junction current across the resistance of its terminal, which is not modelled",
-            );
-            assert_eq!(
-                dc.evaluate(&inst, vds, vgs, vbs),
-                Err(reason.clone()),
-                "{deck}: {}",
-                device.name
-            );
-            assert_eq!(
-                dc.drain_current(&inst, vds, vgs, vbs),
-                Err(reason.clone()),
-                "{deck}: {}",
-                device.name
-            );
-            assert_eq!(
-                dc.vth(&inst, vds, vgs, vbs),
-                Err(reason),
-                "{deck}: {}",
-                device.name
+            assert_refused_at_every_entry_point(
+                deck,
+                &device.name,
+                &dc,
+                &inst,
+                [vds, vgs, vbs],
+                JUNCTION_TERMINAL_REASON,
             );
         }
     }
@@ -4039,9 +4054,6 @@ fn unequal_sidewall_junction_currents_are_guarded() {
     let rows = expected(&reference);
     assert_eq!(circuit.devices.len(), 10);
     assert_eq!(rows.len(), 3 * circuit.devices.len());
-    let reason = Unsupported(
-        "a body junction current across the resistance of its terminal, which is not modelled",
-    );
     let observations = rows.as_chunks::<3>().0.as_chunks::<2>().0;
     for (pair, [active, control]) in circuit.devices.as_chunks::<2>().0.iter().zip(observations) {
         let [(.., active_id), (.., active_ibs), (.., active_ibd)] = active;
@@ -4064,21 +4076,19 @@ fn unequal_sidewall_junction_currents_are_guarded() {
             let vds = if d == "0" { 0.0 } else { circuit.nodes[d] };
             let (vgs, vbs) = (circuit.nodes[g], circuit.nodes[b]);
             let dc = Dc::new(params, polarity, inst.temp);
-            let result = dc.evaluate(&inst, vds, vgs, vbs);
             if refused {
-                assert_eq!(result, Err(reason.clone()), "{oracle}");
-                assert_eq!(
-                    dc.drain_current(&inst, vds, vgs, vbs),
-                    Err(reason.clone()),
-                    "{oracle}"
-                );
-                assert_eq!(
-                    dc.vth(&inst, vds, vgs, vbs),
-                    Err(reason.clone()),
-                    "{oracle}"
+                assert_refused_at_every_entry_point(
+                    deck,
+                    oracle,
+                    &dc,
+                    &inst,
+                    [vds, vgs, vbs],
+                    JUNCTION_TERMINAL_REASON,
                 );
             } else {
-                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                let point = dc
+                    .evaluate(&inst, vds, vgs, vbs)
+                    .unwrap_or_else(|e| panic!("{oracle}: {e}"));
                 check(deck, oracle, parameter, point.id.abs(), *want, 1e-12, rtol);
             }
         }
@@ -4099,19 +4109,19 @@ fn junction_currents_through_terminal_and_body_paths_are_refused() {
         let [d, g, s, b] = &device.nodes;
         assert_eq!(s, "0");
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
-        let message = match device.name.as_str() {
-            "m3" | "m4" | "m5" | "m6" =>
-                "a body junction behind the substrate-resistance network, whose current is not modelled",
-            _ => "a body junction current across the resistance of its terminal, which is not modelled",
+        let reason = match device.name.as_str() {
+            "m3" | "m4" | "m5" | "m6" => JUNCTION_NETWORK_REASON,
+            _ => JUNCTION_TERMINAL_REASON,
         };
         let dc = Dc::new(params, polarity, inst.temp);
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
-        ] {
-            assert_eq!(result, Err(Unsupported(message)), "{deck}: {}", device.name);
-        }
+        assert_refused_at_every_entry_point(
+            deck,
+            &device.name,
+            &dc,
+            &inst,
+            [vds, vgs, vbs],
+            reason,
+        );
     }
 }
 
@@ -4211,17 +4221,19 @@ fn forward_junction_breakdown_behind_terminal_resistance_is_guarded() {
             assert_eq!(s, "0");
             let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
             let dc = Dc::new(params, polarity, inst.temp);
-            let result = dc.evaluate(&inst, vds, vgs, vbs);
             if refused {
-                for result in [
-                    result.map(|_| ()),
-                    dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-                    dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
-                ] {
-                    assert_eq!(result, Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")), "{oracle}");
-                }
+                assert_refused_at_every_entry_point(
+                    deck,
+                    oracle,
+                    &dc,
+                    &inst,
+                    [vds, vgs, vbs],
+                    JUNCTION_TERMINAL_REASON,
+                );
             } else {
-                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                let point = dc
+                    .evaluate(&inst, vds, vgs, vbs)
+                    .unwrap_or_else(|e| panic!("{oracle}: {e}"));
                 check(
                     deck,
                     oracle,
@@ -4270,17 +4282,14 @@ fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
         let dc = Dc::new(params, polarity, inst.temp);
         if index < 16 {
             assert!(*want > 1e-12 && *current > 0.0, "{oracle}");
-            for result in [
-                dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-                dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-                dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
-            ] {
-                assert_eq!(
-                    result,
-                    Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")),
-                    "{oracle}"
-                );
-            }
+            assert_refused_at_every_entry_point(
+                deck,
+                oracle,
+                &dc,
+                &inst,
+                [vds, vgs, vbs],
+                JUNCTION_TERMINAL_REASON,
+            );
         } else {
             assert!(want.abs() <= 1e-12 && current.abs() <= 1e-12, "{oracle}");
             let point = dc
