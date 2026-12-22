@@ -7,13 +7,12 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T01:02:33Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T10:23:32Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#325**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
-- **#349**: test: read the workflow contract through a YAML parser *(held: champion critical-file hold)*
+_None._
 
 ## Very Important
 
@@ -33,7 +32,6 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain
 
 ## Issues with Open PRs (Not Dispatchable)
@@ -48,6 +46,7 @@ Issues currently being built (`loom:building`).
 
 - **#80**: [Epic #3] Benchmark harness (criterion) wired to docs/benchmarks.md
 - **#81**: [Epic #3] Release workflow and changelog for the first functional crate version
+- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
 - **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser
@@ -56,7 +55,7 @@ Issues currently being built (`loom:building`).
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#369**: feat: hold the BSIM4 body-bias limit to a vbm below the default
 
 ## Approved (Awaiting Merge)
 
@@ -64,8 +63,6 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 
 - **#82**: feat: add the solver trait with in-house and faer sparse LU
 - **#85**: feat: add the tag-triggered release workflow and the changelog — closes #81
-- **#325**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
-- **#349**: test: read the workflow contract through a YAML parser — closes #326 *(held: champion critical-file hold)*
 
 ## Proposed
 
@@ -75,7 +72,6 @@ Issues carrying `loom:curated`.
 - **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
-- **#363**: corpus.yml does not filter on device-oracle/**, so a change there skips the workflow that runs capsaicin-corpus *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -96,15 +92,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 2 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 5 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 6 |
 | Held, no other bucket | 17 |
-| PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 4 |
-| Curated | 5 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 4 |
 | Architect / Hermit proposals | 4 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
