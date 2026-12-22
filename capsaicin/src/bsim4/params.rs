@@ -167,9 +167,14 @@ macro_rules! parameters {
                 if name.eq_ignore_ascii_case("mobmod") {
                     // The oracle's parameter check resets a selector it has
                     // no mobility model for to its default of 0 with a
-                    // warning: any value but the integers 0 to 3. An omitted
-                    // `ua`, `uc` or `uc1` takes the default of the model the
-                    // card is left with.
+                    // warning: on either line, any value but the integers 0
+                    // to 3. `mobmod = 3` it resets on the 4.5 line alone,
+                    // and a card may declare its `version` after the
+                    // selector: the card keeps the 3 it wrote, and
+                    // `mobility_model` gives the model its line leaves it
+                    // with. An omitted `ua`, `uc` or `uc1` takes the default
+                    // of that model, for 3 those of the reset
+                    // (`ua_default`).
                     let model = if (0.0..=3.0).contains(&value) && value.fract() == 0.0 {
                         value as i32
                     } else {
@@ -316,11 +321,15 @@ macro_rules! geometry_scaled {
             }
 
             /// An omitted `ua` defaults to `1e-9` m/V for `mobmod` 0 and 1
-            /// and to `1e-15` in `(m/V)^eu` for `mobmod` 2.
-            /// `None` for any other selector.
+            /// and to `1e-15` in `(m/V)^eu` for `mobmod` 2. `mobmod` 3
+            /// takes the default of 0, the model the oracle's reset leaves
+            /// a card of the 4.5 line with (`selector_reset.sp`); a card
+            /// of the 4.6 line that keeps the high-k model is refused
+            /// before its mobility is formed. `None` for any other
+            /// selector.
             fn ua_default(mobmod: i32) -> Option<f64> {
                 match mobmod {
-                    0 | 1 => Some(1.0e-9),
+                    0 | 1 | 3 => Some(1.0e-9),
                     2 => Some(1.0e-15),
                     _ => None,
                 }
@@ -330,10 +339,11 @@ macro_rules! geometry_scaled {
             /// `mobmod` 0, in 1/V for `mobmod` 1, and in `(m/V)^eu/V` for
             /// `mobmod` 2 (`docs/bsim4.md`). `uc1` shares those units at
             /// `tempmod` 0; at `tempmod` 1 the same number is in 1/K.
+            /// `mobmod` 3 takes the defaults of 0, as in `ua_default`.
             /// `None` for any other selector.
             fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
                 match mobmod {
-                    0 | 2 => Some((-4.65e-11, -5.6e-11)),
+                    0 | 2 | 3 => Some((-4.65e-11, -5.6e-11)),
                     1 => Some((-0.0465, -0.056)),
                     _ => None,
                 }
@@ -430,7 +440,9 @@ parameters! {
     /// `mobmod`: mobility model selector; 0, 1 or 2. At 1 the oracle scales the
     /// vertical-field degradation by `1 + uc Vbseff`; at 2 the degradation is
     /// `(ua + uc Vbseff) Eeff^eu`, the universal mobility model (5.2.6)
-    /// (`docs/bsim4.md`).
+    /// (`docs/bsim4.md`). A card that writes any other value is left with
+    /// 0, as in the oracle, except 3, which it keeps: the oracle resets
+    /// that one on the 4.5 line alone (`Params::mobility_model`).
     pub mobmod: i32 = 0,
     /// `rdsmod`: where the source/drain resistance lives; 0 or 1.
     pub rdsmod: i32 = 0,
@@ -1039,6 +1051,21 @@ parameters! {
 }
 
 impl Params {
+    /// The mobility model the card is left with on the line it declares:
+    /// its `mobmod`, except that the oracle's parameter check resets
+    /// `mobmod = 3`, the high-k model of the 4.6 line, to 0 with a warning
+    /// on the 4.5 line (`selector_reset.sp`). The reset is taken here and
+    /// not when the card is read, so that it holds whichever of `mobmod`
+    /// and `version` the card writes first. 3 is the high-k model itself,
+    /// on the 4.6 line alone.
+    pub fn mobility_model(&self) -> i32 {
+        if self.mobmod == 3 && self.release == Release::Bsim45 {
+            0
+        } else {
+            self.mobmod
+        }
+    }
+
     /// The 4.5 oracle uses the drain coefficients for source leakage and
     /// ignores the source parameters. On 4.6 each omitted coefficient,
     /// including each geometry term, inherits its drain counterpart.

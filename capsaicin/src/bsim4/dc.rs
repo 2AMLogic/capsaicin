@@ -569,12 +569,13 @@ impl Dc {
                 "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
             ));
         }
-        if p.mobmod == 3 && p.release == Release::Bsim46 {
+        if p.mobility_model() == 3 {
             // `mobmod` 3 is the high-k model of the 4.6 line, (5.13) of the
             // 4.6.4 manual, not held. On the 4.5 line the oracle's parameter
-            // check resets it to 0 with a warning, and an omitted `ua`, `uc`
-            // or `uc1` keeps the defaults of `mobmod` 0, which the current
-            // takes in its `mobmod` 0 path (`selector_reset.sp`).
+            // check resets it to 0 with a warning (`Params::mobility_model`):
+            // an omitted `ua`, `uc` or `uc1` has the defaults of `mobmod` 0,
+            // and the current takes its `mobmod` 0 path
+            // (`selector_reset.sp`).
             return Err(Unsupported("mobmod 3, the high-k model of the 4.6 line"));
         }
         if p.mobmod == 2 && (!p.eu.is_finite() || p.eu < 0.0) {
@@ -4208,9 +4209,11 @@ mod tests {
     /// to its default of 0 with a warning: `rdsmod` other than 0 or 1, and
     /// `mobmod` other than 0, 1, 2 and 3; `mobmod` 3, the high-k model of
     /// the 4.6 line, on the 4.5 line. An omitted `ua`, `uc` and `uc1` then
-    /// keep the defaults of `mobmod` 0 (`selector_reset.sp`).
+    /// take the defaults of `mobmod` 0 (`selector_reset.sp`).
     #[test]
     fn a_selector_the_oracle_resets_takes_its_default() {
+        // The selector each reset leaves the card with.
+        type Selector = fn(&Params) -> i32;
         let inst = wide(1e-6);
         let evaluate = |card: &Dc| card.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
         let mut control = intrinsic_card();
@@ -4226,17 +4229,25 @@ mod tests {
         );
         let external = evaluate(&control);
         assert_ne!(plain, external);
-        for (name, values) in [
-            ("rdsmod", [2.0, 3.0, -1.0, 1.5]),
-            ("mobmod", [3.0, 4.0, -1.0, 2.5]),
-        ] {
+        let selectors: [(&str, [f64; 4], Selector); 2] = [
+            ("rdsmod", [2.0, 3.0, -1.0, 1.5], |p| p.rdsmod),
+            ("mobmod", [3.0, 4.0, -1.0, 2.5], Params::mobility_model),
+        ];
+        for (name, values, selector) in selectors {
             for value in values {
                 let mut card = intrinsic_card();
                 assert!(card.params.set("ua", 1.0e-9) && card.params.set(name, value));
                 let reset = Dc::new(card.params.clone(), Polarity::Nmos, 27.0);
-                assert_eq!(reset.params.rdsmod, 0, "{name} = {value}");
+                assert_eq!(selector(&reset.params), 0, "{name} = {value}");
                 assert_eq!(evaluate(&reset), plain, "{name} = {value}");
             }
+        }
+        // The card keeps a `mobmod` of 3 as written, the one value whose
+        // reset depends on the line, and no other value it resets.
+        for (value, written) in [(3.0, 3), (4.0, 0), (-1.0, 0), (2.5, 0)] {
+            let mut card = intrinsic_card().params;
+            assert!(card.set("mobmod", value));
+            assert_eq!(card.mobmod, written, "mobmod = {value}");
         }
         // A card that writes `rdsmod` after the value it resets carries
         // the resistance the oracle has a model for.
@@ -4245,18 +4256,45 @@ mod tests {
         assert!(kept.params.set("rdsmod", 1.0));
         assert_eq!(kept.params.rdsmod, 1);
         assert_eq!(evaluate(&kept), external);
-        // An omitted `ua` is the default of the model the reset selects.
-        let mut omitted = intrinsic_card().params;
-        omitted.ua_given = false;
-        omitted.uc_given = false;
-        omitted.uc1_given = false;
-        assert!(omitted.set("mobmod", 2.0));
-        assert_eq!(omitted.ua, 1.0e-15);
-        assert!(omitted.set("mobmod", 4.0));
-        assert_eq!(
-            (omitted.ua, omitted.uc, omitted.uc1),
-            (1.0e-9, -4.65e-11, -5.6e-11)
-        );
+        // An omitted `ua` is the default of the model the reset selects, by
+        // every spelling of the reset: a card that writes `mobmod = 2` and
+        // then a value the oracle resets is the card that writes 0
+        // (`mmt` beside `mmu` in `selector_reset.sp`).
+        let omitted = || {
+            let mut card = intrinsic_card();
+            card.params.ua_given = false;
+            card.params.uc_given = false;
+            card.params.uc1_given = false;
+            card
+        };
+        let mut default = omitted();
+        assert!(default.params.set("mobmod", 0.0));
+        assert_eq!(default.params.ua, 1.0e-9);
+        for value in [3.0, 4.0, -1.0, 2.5] {
+            let mut card = omitted();
+            assert!(card.params.set("mobmod", 2.0));
+            assert_eq!(card.params.ua, 1.0e-15);
+            assert!(card.params.set("mobmod", value));
+            assert_eq!(
+                (card.params.ua, card.params.uc, card.params.uc1),
+                (1.0e-9, -4.65e-11, -5.6e-11),
+                "mobmod = {value}"
+            );
+            assert_eq!(evaluate(&card), evaluate(&default), "mobmod = {value}");
+        }
+        // The line decides what a `mobmod` of 3 is, whichever of the two
+        // the card writes first: the high-k model on the 4.6 line, refused,
+        // and the reset on the 4.5 line.
+        for order in [["version", "mobmod"], ["mobmod", "version"]] {
+            for (version, model) in [(4.6, 3), (4.5, 0)] {
+                let mut card = intrinsic_card().params;
+                for name in order {
+                    let value = if name == "version" { version } else { 3.0 };
+                    assert!(card.set(name, value), "{name}");
+                }
+                assert_eq!(card.mobility_model(), model, "{order:?} at {version}");
+            }
+        }
     }
 
     /// The parameter check of a checked card sets an `a2` below 0.01, a
@@ -4915,12 +4953,27 @@ mod tests {
             // The threshold does not need the mobility.
             assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
         }
-        let mut high_k = universal_card(&[]);
-        assert!(high_k.params.set("version", 4.6) && high_k.params.set("mobmod", 3.0));
+        // The refusal holds whichever of `version` and `mobmod` the card
+        // writes first.
         let reason = Unsupported("mobmod 3, the high-k model of the 4.6 line");
-        assert_eq!(high_k.evaluate(&inst, 0.05, 1.5, 0.0), Err(reason.clone()));
-        assert_eq!(high_k.drain_current(&inst, 0.05, 1.5, 0.0), Err(reason));
-        assert!(high_k.vth(&inst, 0.05, 1.5, 0.0).is_ok());
+        for order in [["version", "mobmod"], ["mobmod", "version"]] {
+            let mut high_k = universal_card(&[]);
+            for name in order {
+                let value = if name == "version" { 4.6 } else { 3.0 };
+                assert!(high_k.params.set(name, value), "{name}");
+            }
+            assert_eq!(
+                high_k.evaluate(&inst, 0.05, 1.5, 0.0),
+                Err(reason.clone()),
+                "{order:?}"
+            );
+            assert_eq!(
+                high_k.drain_current(&inst, 0.05, 1.5, 0.0),
+                Err(reason.clone()),
+                "{order:?}"
+            );
+            assert!(high_k.vth(&inst, 0.05, 1.5, 0.0).is_ok());
+        }
         // `m7`: `eu = 0` is held; the degradation is then `ua + uc Vbseff`.
         let unit_field = universal_card(&[("eu", 0.0)])
             .evaluate(&inst, 0.05, 1.5, 0.0)
