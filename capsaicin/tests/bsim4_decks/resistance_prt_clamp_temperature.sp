@@ -1,6 +1,6 @@
 * BSIM4 internal source/drain resistance that the temperature coefficient `prt` turns negative (12.4.1, 12.4.2, tempmod 0) on a checked card whose model the
-* deck sets up at one geometry: at 125 C, 65 C below the `tnom` of 190 C the cards write, the shift is -63.72 ohm m on every card with `prt = 454`,
-* so a minimum of 50 ohm m turns negative and, on `ckboth`, the 50 ohm m of `rdsw` itself. The oracle sets an internal resistance the shift makes negative to
+* deck sets up at one geometry: at 125 C, 65 C below the `tnom` of 190 C the cards write, the shift is -63.72 ohm um on every card with `prt = 454` (every card takes the default `wr` of 1),
+* so a minimum of 50 ohm um turns negative and, on `ckboth`, the 50 ohm um of `rdsw` itself. The oracle sets an internal resistance the shift makes negative to
 * zero at the one geometry it sets the model up at, and prints the operating point of the control that writes the sum with the negative value at zero
 * (`docs/bsim4.md`). Every model here is set up at one geometry alone, width, length and fingers, which is what the comparison needs to confirm the check; an
 * unchecked card keeps the negative value and is refused, as is a model the deck sets up at more than one geometry (`docs/bsim4.md`).

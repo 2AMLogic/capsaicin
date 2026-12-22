@@ -1,7 +1,8 @@
 * BSIM4.5.0 temperature coefficient of the source/drain resistance `prt` (12.4.1 to 12.4.6, tempmod 0)
 * at -40 C, 65 C below the `tnom` of 25 C the cards write: `resistance_prt.sp` at one temperature. The
-* shift is -98.98 ohm m on every card with `prt = 454`: `rdsw` and `rdswmin` of the base card fall to
-* 101.02 and 1.02 ohm m. On `ext_clamp` the four external resistances turn negative and the oracle sets
+* shift is -98.98 on every card with `prt = 454`, in ohm um^wr: ohm um at the `wr` of 1 that all but
+* `wr_half` (0.5) and `wr_two` (2) take. `rdsw` and `rdswmin` of the base card fall to
+* 101.02 and 1.02 ohm um. On `ext_clamp` the four external resistances turn negative and the oracle sets
 * them to zero, on an unchecked card too. An internal resistance that turns negative is clamped on a checked
 * card at the geometry the check covered and refused elsewhere (`resistance_prt_clamp.sp`); no instance here has one.
 
