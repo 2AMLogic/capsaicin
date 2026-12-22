@@ -4752,6 +4752,174 @@ fn a_negative_a2_on_an_unchecked_card_is_refused_at_a_confirmed_geometry() {
     }
 }
 
+/// A selector written to the public field of a card, past `Params::set`,
+/// is the selector of the card that writes that value last: the reset of
+/// the oracle's parameter check holds for it, and an omitted `ua`, `uc` and
+/// `uc1` take the defaults of the model the reset leaves. On the `mmu` card
+/// of `selector_reset.sp`, which omits `ua`, `mobmod = 2` and then a field
+/// of 3 is the deck's `mmt` card (`mobmod = 2 mobmod = 3`), which the oracle
+/// prints as `mmu`: `id = 1.5075 mA` at 27 °C, where the `ua` of
+/// `mobmod = 2` left in place gives 2.1706 mA. A field of 4 or -1 is reset
+/// the same way. An `rdsmod` field of 2, 3 or -1 on the `rr0` card is the
+/// deck's `rr2`, and of 2 on `rr1`, which writes the external resistances,
+/// its `rrq`. The field, the setter and the deck's own card agree to the
+/// last digit at both current entry points, and each is held to the
+/// oracle's values of the control at the tolerance of the deck, at the
+/// three temperatures.
+#[test]
+fn a_selector_written_to_the_field_is_reset_as_the_card_that_writes_it() {
+    for deck in [
+        "selector_reset.sp",
+        "selector_reset_temperature.sp",
+        "selector_reset_cold.sp",
+    ] {
+        let path = decks_dir().join(deck);
+        let circuit = parse(&path);
+        let devices = resolve_deck(&circuit, None, deck);
+        let expected_path = path.with_extension("expected");
+        let rtol = tolerance(&expected_path);
+        let oracle = expected(&expected_path);
+        let card = |model: &str| {
+            let (params, polarity) = &circuit.models[model];
+            assert_eq!(*polarity, Polarity::Nmos, "{deck}: {model}");
+            params.clone()
+        };
+        // The instance of a control, with its card and its biases.
+        let control = |instance: &str, model: &str| {
+            let fet = devices
+                .iter()
+                .find(|fet| fet.oracle == instance)
+                .unwrap_or_else(|| panic!("{deck}: no instance {instance}"));
+            assert_eq!(fet.model.as_deref(), Some(model), "{deck}: {instance}");
+            assert_eq!(fet.params, card(model), "{deck}: {instance}");
+            let [d, g, s, b] = &fet.nodes;
+            assert_eq!(s, "0", "{deck}: {instance}");
+            let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+            let biases = (node(d), node(g), node(b));
+            // Forward operation, so the values are the oracle's as printed.
+            assert!(biases.0 > 0.0, "{deck}: {instance}");
+            (fet.instance.clone(), biases)
+        };
+        // One card at the instance of a control, held to the oracle's
+        // values of that control.
+        let held = |what: &str,
+                    instance: &str,
+                    params: Params,
+                    inst: &Instance,
+                    (vds, vgs, vbs): (f64, f64, f64)| {
+            let label = format!("{instance} ({what})");
+            let dc = Dc::new(params, Polarity::Nmos, inst.temp);
+            let point = dc
+                .evaluate(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {label}: {e}"));
+            let current = dc
+                .drain_current(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {label}: {e}"));
+            assert_eq!(current, point.id, "{deck}: {label}");
+            let vth = dc
+                .vth(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {label}: {e}"));
+            let mut compared = 0;
+            for (name, parameter, want) in &oracle {
+                if name != instance {
+                    continue;
+                }
+                let (got, floor) = match parameter.as_str() {
+                    "id" => (point.id, 1e-12),
+                    "vth" => (vth, 0.0),
+                    "vgsteff" => (point.vgsteff, 0.0),
+                    "vdsat" => (point.vdsat, 0.0),
+                    "vdseff" => (point.vdseff, 0.0),
+                    "gm" => (point.gm, 1e-14),
+                    "gds" => (point.gds, 1e-14),
+                    "gmbs" => (point.gmb, 1e-14),
+                    other => panic!("{deck}: {other} is not compared"),
+                };
+                check(deck, &label, parameter, got, *want, floor, rtol);
+                compared += 1;
+            }
+            assert_eq!(compared, 8, "{deck}: {label}");
+            point
+        };
+
+        // `mmt`: `mobmod = 2` and then 3 on the card that omits `ua`.
+        let (inst, biases) = control("m41", "mmt");
+        let own = held("the deck's mmt", "m41", card("mmt"), &inst, biases);
+        for value in [3, 4, -1] {
+            let mut setter = card("mmu");
+            assert!(
+                !setter.ua_given && !setter.uc_given && !setter.uc1_given,
+                "{deck}: mmu omits ua, uc and uc1"
+            );
+            assert!(setter.set("mobmod", 2.0));
+            let mut field = setter.clone();
+            assert!(setter.set("mobmod", f64::from(value)));
+            field.mobmod = value;
+            // The field write leaves the `ua` of `mobmod = 2` on the card;
+            // the setter has taken the default of the reset already.
+            assert_eq!((field.ua, setter.ua), (1.0e-15, 1.0e-9), "{deck}");
+            let by_setter = held(
+                &format!("mobmod = 2, then {value} through the setter"),
+                "m41",
+                setter,
+                &inst,
+                biases,
+            );
+            let by_field = held(
+                &format!("mobmod = 2, then {value} in the field"),
+                "m41",
+                field,
+                &inst,
+                biases,
+            );
+            assert_eq!(by_field, by_setter, "{deck}: mobmod field {value}");
+            assert_eq!(by_field, own, "{deck}: mobmod field {value}");
+        }
+
+        // `rr2`: `rdsmod = 2` on the `rr0` card, the internal resistance.
+        let (inst, biases) = control("m15", "rr2");
+        let own = held("the deck's rr2", "m15", card("rr2"), &inst, biases);
+        for value in [2, 3, -1] {
+            let mut field = card("rr0");
+            assert_eq!(field.rdsmod, 0, "{deck}: rr0");
+            field.rdsmod = value;
+            let by_field = held(
+                &format!("rdsmod = {value} in the field"),
+                "m15",
+                field,
+                &inst,
+                biases,
+            );
+            assert_eq!(by_field, own, "{deck}: rdsmod field {value}");
+        }
+        // `rrq`: the reset of a card that writes the external resistances,
+        // which `rr1` selects.
+        let (inst, biases) = control("m18", "rrq");
+        let own = held("the deck's rrq", "m18", card("rrq"), &inst, biases);
+        let mut field = card("rr1");
+        assert_eq!((field.rdsmod, field.rsw, field.rdw), (1, 50.0, 50.0));
+        let (external_inst, external_biases) = control("m26", "rr1");
+        assert_eq!((&external_inst, external_biases), (&inst, biases));
+        let external = held(
+            "the deck's rr1",
+            "m26",
+            field.clone(),
+            &external_inst,
+            external_biases,
+        );
+        assert_ne!(external, own, "{deck}: rr1 is not the reset");
+        field.rdsmod = 2;
+        let by_field = held(
+            "rdsmod = 2 in the field of rr1",
+            "m18",
+            field,
+            &inst,
+            biases,
+        );
+        assert_eq!(by_field, own, "{deck}: rdsmod field 2 on rr1");
+    }
+}
+
 /// The comparison, run again as a child process with no PDK variable and
 /// the requirement on, fails and names a pinned deck: the skip cannot pass
 /// for a comparison that must cover every deck.

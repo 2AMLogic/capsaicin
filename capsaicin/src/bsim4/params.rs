@@ -178,19 +178,7 @@ macro_rules! parameters {
                     // for 3 those of the reset (`ua_default`).
                     let selector = Self::integer_selector(value);
                     let model = if (0..=3).contains(&selector) { selector } else { 0 };
-                    if let Some(ua) = Self::ua_default(model) {
-                        if !self.ua_given {
-                            self.ua = ua;
-                        }
-                    }
-                    if let Some((uc, uc1)) = Self::uc_defaults(model) {
-                        if !self.uc_given {
-                            self.uc = uc;
-                        }
-                        if !self.uc1_given {
-                            self.uc1 = uc1;
-                        }
-                    }
+                    self.take_mobility_defaults(model);
                     self.mobmod = model;
                     return true;
                 }
@@ -378,6 +366,10 @@ macro_rules! geometry_scaled {
             /// The threshold and the other mobility models do not use it.
             pub(super) fn scaled_for_dc(&self, leff: f64, weff: f64) -> Option<Params> {
                 let mut p = self.clone();
+                // Before the scaling: the reset gives an omitted `ua`,
+                // `uc` and `uc1` their defaults, which the geometry terms
+                // then add to.
+                p.reset_selectors();
                 if !p.dsub_given {
                     p.dsub = p.drout;
                 }
@@ -448,9 +440,15 @@ parameters! {
     /// `(ua + uc Vbseff) Eeff^eu`, the universal mobility model (5.2.6)
     /// (`docs/bsim4.md`). A card that writes any other value is left with
     /// 0, as in the oracle, except 3, which it keeps: the oracle resets
-    /// that one on the 4.5 line alone (`Params::mobility_model`).
+    /// that one on the 4.5 line alone (`Params::mobility_model`). A value
+    /// written to this field is taken as the one a card writes last: the
+    /// reset, and the defaults it gives an omitted `ua`, `uc` and `uc1`
+    /// (`ua_given`, `uc_given`, `uc1_given`), hold for it where the card is
+    /// scaled for an instance (`Params::scaled`).
     pub mobmod: i32 = 0,
-    /// `rdsmod`: where the source/drain resistance lives; 0 or 1.
+    /// `rdsmod`: where the source/drain resistance lives; 0 or 1. Any
+    /// other value is the 0 the oracle resets it to, on a card
+    /// (`Params::set`) and in this field alike.
     pub rdsmod: i32 = 0,
     /// `tempmod`: temperature model; 0 or 1.
     pub tempmod: i32 = 0,
@@ -1082,12 +1080,57 @@ impl Params {
     /// on the 4.5 line (`selector_reset.sp`). The reset is taken here and
     /// not when the card is read, so that it holds whichever of `mobmod`
     /// and `version` the card writes first. 3 is the high-k model itself,
-    /// on the 4.6 line alone.
+    /// on the 4.6 line alone. Any other value without a model, which `set`
+    /// never leaves on a card and a write to the field can, is 0 on
+    /// either line, as the oracle resets a card that writes it.
     pub fn mobility_model(&self) -> i32 {
-        if self.mobmod == 3 && self.release == Release::Bsim45 {
-            0
-        } else {
-            self.mobmod
+        match self.mobmod {
+            model @ 0..=2 => model,
+            3 if self.release == Release::Bsim46 => 3,
+            _ => 0,
+        }
+    }
+
+    /// Gives an omitted `ua`, `uc` and `uc1` the defaults of the mobility
+    /// model `model` (`ua_default`, `uc_defaults`); a value the card wrote
+    /// is kept.
+    fn take_mobility_defaults(&mut self, model: i32) {
+        if let Some(ua) = Self::ua_default(model) {
+            if !self.ua_given {
+                self.ua = ua;
+            }
+        }
+        if let Some((uc, uc1)) = Self::uc_defaults(model) {
+            if !self.uc_given {
+                self.uc = uc;
+            }
+            if !self.uc1_given {
+                self.uc1 = uc1;
+            }
+        }
+    }
+
+    /// What the oracle's parameter check leaves of a selector it has no
+    /// model for, on the copy of the card that is scaled for an instance:
+    /// `mobmod` is the model of the card's line (`mobility_model`), with
+    /// the defaults of `mobmod = 0` for an omitted `ua`, `uc` and `uc1`
+    /// where the check resets it, and `rdsmod` is 0 unless it is 1. A card
+    /// read through `set` carries all of this already, except the `mobmod`
+    /// of 3 it keeps for its line to decide. A selector written to the
+    /// public field does not, and the values of the model selected before
+    /// it stay on the card: the field is taken as the value a card writes
+    /// last, so that `mobmod = 2` and then a field of 3 is the card that
+    /// writes `mobmod = 2 mobmod = 3` (`mmt` of `selector_reset.sp`), with
+    /// the `ua` of `mobmod = 0`. A `mobmod` the check does not reset is left
+    /// with the values the card holds.
+    fn reset_selectors(&mut self) {
+        let model = self.mobility_model();
+        if model != self.mobmod {
+            self.take_mobility_defaults(model);
+            self.mobmod = model;
+        }
+        if self.rdsmod != 1 {
+            self.rdsmod = 0;
         }
     }
 

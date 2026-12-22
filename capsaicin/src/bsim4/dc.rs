@@ -580,9 +580,12 @@ impl Dc {
                 "a negative or non-finite mobility exponent (eu)",
             ));
         }
-        // `rdsmod` is 0 or 1: the card boundary has applied the oracle's
-        // reset of any other value to 0. The external resistances it writes
-        // negative are set to zero at the temperature of evaluation
+        // `rdsmod` is 0 or 1 and `mobmod` the model of the card's line: the
+        // card boundary has applied the oracle's reset of any other value
+        // to 0, and the scaling of the card for this instance the reset of
+        // a value written to the field past it (`Params::reset_selectors`).
+        // The external resistances the card writes negative are set to zero
+        // at the temperature of evaluation
         // (`temperature_scaled_resistances`).
         if self.has_terminal_resistance(inst) && !(inst.m.is_finite() && inst.m > 0.0) {
             return Err(Unsupported(
@@ -4285,6 +4288,97 @@ mod tests {
                 "mobmod = {value}"
             );
             assert_eq!(evaluate(&card), evaluate(&default), "mobmod = {value}");
+        }
+        // A selector written to the public field, past `Params::set`, is
+        // the selector of the card that writes that value last: the reset
+        // and the defaults of an omitted `ua`, `uc` and `uc1` are taken
+        // where the card is scaled for an instance, at every entry point.
+        // `ub` and a reverse body bias carry `uc` into the comparison.
+        let body = |card: &Dc| {
+            (
+                card.evaluate(&inst, 1.0, 1.5, -0.3).unwrap(),
+                card.drain_current(&inst, 1.0, 1.5, -0.3).unwrap(),
+                card.vth(&inst, 1.0, 1.5, -0.3).unwrap(),
+            )
+        };
+        let with_ub = |mut card: Dc| {
+            assert!(card.params.set("ub", 1.0e-18));
+            card
+        };
+        let mut reset = with_ub(omitted());
+        assert!(reset.params.set("mobmod", 0.0));
+        for previous in [1.0, 2.0] {
+            let mut selected = with_ub(omitted());
+            assert!(selected.params.set("mobmod", previous));
+            assert_ne!(body(&selected), body(&reset), "mobmod = {previous}");
+            for value in [3, 4, -1, i32::MAX, i32::MIN] {
+                let mut card = selected.clone();
+                card.params.mobmod = value;
+                // The field write leaves the card's own values as they
+                // stand: the defaults of the model written before it.
+                assert_eq!(card.params.ua, selected.params.ua);
+                assert_eq!(card.params.uc, selected.params.uc);
+                assert_eq!(
+                    body(&card),
+                    body(&reset),
+                    "mobmod = {previous}, then {value} in the field"
+                );
+                let scaled = card.params.scaled(1.0e-6, 1.0e-5).unwrap();
+                assert_eq!(
+                    (scaled.mobmod, scaled.ua, scaled.uc, scaled.uc1),
+                    (0, 1.0e-9, -4.65e-11, -5.6e-11),
+                    "mobmod = {previous}, then {value} in the field"
+                );
+            }
+        }
+        // A value the card wrote is kept through the reset of a field, as
+        // through the reset of a card.
+        let mut written = with_ub(omitted());
+        assert!(written.params.set("mobmod", 2.0) && written.params.set("ua", 2.0e-9));
+        let mut by_card = written.clone();
+        assert!(by_card.params.set("mobmod", 3.0));
+        written.params.mobmod = 3;
+        assert_eq!(body(&written), body(&by_card));
+        assert_ne!(body(&written), body(&reset));
+        // On the 4.6 line a field of 3 is the high-k model, refused, and any
+        // other value without a model is reset.
+        let mut line = with_ub(omitted());
+        assert!(line.params.set("version", 4.6) && line.params.set("mobmod", 2.0));
+        let mut line_reset = line.clone();
+        assert!(line_reset.params.set("mobmod", 0.0));
+        let mut high_k = line.clone();
+        high_k.params.mobmod = 3;
+        let reason = Unsupported("mobmod 3, the high-k model of the 4.6 line");
+        assert_eq!(
+            high_k.evaluate(&inst, 1.0, 1.5, -0.3).map(|_| ()),
+            Err(reason.clone())
+        );
+        assert_eq!(
+            high_k.drain_current(&inst, 1.0, 1.5, -0.3).map(|_| ()),
+            Err(reason)
+        );
+        for value in [4, -1] {
+            let mut card = line.clone();
+            card.params.mobmod = value;
+            assert_eq!(body(&card), body(&line_reset), "4.6, mobmod field {value}");
+        }
+        // An `rdsmod` field without a model is the internal resistance of
+        // the reset, whatever external resistances the card writes.
+        let mut internal = intrinsic_card();
+        assert!(
+            internal.params.set("ua", 1.0e-9)
+                && internal.params.set("rdsw", 200.0)
+                && internal.params.set("rsw", 50.0)
+                && internal.params.set("rdw", 50.0)
+        );
+        let mut selected = internal.clone();
+        assert!(selected.params.set("rdsmod", 1.0));
+        assert_ne!(body(&selected), body(&internal));
+        for value in [2, 3, -1, i32::MAX, i32::MIN] {
+            let mut card = selected.clone();
+            card.params.rdsmod = value;
+            assert_eq!(body(&card), body(&internal), "rdsmod field {value}");
+            assert_eq!(card.params.scaled(1.0e-6, 1.0e-5).unwrap().rdsmod, 0);
         }
         // The line decides what a `mobmod` of 3 is, whichever of the two
         // the card writes first: the high-k model on the 4.6 line, refused,
