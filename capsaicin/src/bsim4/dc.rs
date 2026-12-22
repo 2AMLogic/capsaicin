@@ -621,9 +621,12 @@ impl Dc {
             // written (`refused/nonsaturation_negative_unchecked.sp`), where
             // the saturation Early voltage the core forms from it is not
             // held: a confirmed geometry does not make the card a checked
-            // one. On a checked card the parameter check sets both to 0.01
-            // at the geometry it confirms (`nonsaturation_coefficient`);
-            // `for_current` refuses it at any other.
+            // one, and neither does a `paramchk` the oracle reads as an
+            // integer other than 1 (`aborted/a2_zero_paramchk_fraction.sp`
+            // writes 1.5, read as 2). On a checked card the parameter check
+            // sets both to 0.01 at the geometry it confirms
+            // (`nonsaturation_coefficient`); `for_current` refuses it at
+            // any other.
             return Err(Unsupported(
                 "a non-positive non-saturation coefficient (a2)",
             ));
@@ -4302,8 +4305,10 @@ mod tests {
     /// half taken upward, before its parameter check resets a selector it
     /// has no model for: `mobmod = 2.4` is the universal model and
     /// `rdsmod = 1.1` the external resistance, not the reset, and a 4.6
-    /// card that writes `mobmod = 2.5` is the high-k model, refused
-    /// (`selector_fraction.sp`, `docs/bsim4.md`).
+    /// card that writes `mobmod = 2.5` is the high-k model, refused. It
+    /// reads `paramchk` the same way, and a card is a checked one at 1
+    /// alone: `paramchk = 0.5` is a checked card and `1.5`, read as 2, is
+    /// not (`selector_fraction.sp`, `docs/bsim4.md`).
     #[test]
     fn a_fractional_selector_is_the_nearest_integer() {
         let inst = wide(1e-6);
@@ -4421,6 +4426,41 @@ mod tests {
             assert_eq!(card.params, models[model].params, "rdsmod = {value}");
             assert_eq!(point(&card), point(&models[model]), "rdsmod = {value}");
         }
+        // `paramchk`: the cards write `a2 = 0.005`, which the parameter
+        // check of a checked card sets to 0.01 at the geometry it confirms
+        // and an unchecked card uses as written. The card keeps the integer
+        // the oracle reads; 1 alone is a check.
+        let checked_card = |value: f64| {
+            let mut card = intrinsic_card();
+            assert!(card.params.set("a2", 0.005) && card.params.set("paramchk", value));
+            card.with_checked_geometry(&inst)
+        };
+        let controls = [checked_card(0.0), checked_card(1.0), checked_card(2.0)];
+        assert_ne!(point(&controls[0]), point(&controls[1]));
+        assert_eq!(point(&controls[0]), point(&controls[2]));
+        for (value, read) in [
+            (0.4, 0),
+            (0.49, 0),
+            (-0.4, 0),
+            (-0.5, 0),
+            (-0.6, -1),
+            (0.5, 1),
+            (0.6, 1),
+            (1.4, 1),
+            (1.49, 1),
+            (below_half, 1),
+            (1.5, 2),
+            (1.6, 2),
+            (2.4, 2),
+            (2.5, 3),
+            (1.0e10, i32::MAX),
+            (-1.0e10, i32::MIN),
+        ] {
+            let card = checked_card(value);
+            assert_eq!(card.params.paramchk, read, "paramchk = {value}");
+            let control = &controls[usize::from(read == 1)];
+            assert_eq!(point(&card), point(control), "paramchk = {value}");
+        }
     }
 
     /// The parameter check of a checked card sets an `a2` below 0.01, a
@@ -4447,16 +4487,31 @@ mod tests {
         let unconfirmed = Unsupported(
             "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
         );
-        for a2 in [0.0, -0.005, -0.5, 0.005] {
-            assert_eq!(at(1.0, a2, true).unwrap(), floor, "a2 = {a2}");
-            assert_eq!(at(1.0, a2, false), Err(unconfirmed.clone()), "a2 = {a2}");
+        // The oracle reads `paramchk` as the nearest integer, a half taken
+        // upward: 0.5, 0.6, 1.4 and 1.49 are the checked card.
+        for paramchk in [1.0, 0.5, 0.6, 1.4, 1.49] {
+            for a2 in [0.0, -0.005, -0.5, 0.005] {
+                assert_eq!(
+                    at(paramchk, a2, true).unwrap(),
+                    floor,
+                    "paramchk = {paramchk}, a2 = {a2}"
+                );
+                assert_eq!(
+                    at(paramchk, a2, false),
+                    Err(unconfirmed.clone()),
+                    "paramchk = {paramchk}, a2 = {a2}"
+                );
+            }
         }
         // A geometry the comparison confirms does not make an unchecked
         // card a checked one: with `paramchk` at 0, or at 2, which is no
         // check either, both current entry points refuse the card by name
-        // whether or not the geometry is confirmed.
+        // whether or not the geometry is confirmed. 1.5 and 1.6 are read
+        // as 2, where the fraction dropped would make the card a checked
+        // one (`aborted/a2_zero_paramchk_fraction.sp`), 0.4 as 0 and 2.4
+        // as 2.
         let refused = Unsupported("a non-positive non-saturation coefficient (a2)");
-        for paramchk in [0.0, 2.0] {
+        for paramchk in [0.0, 2.0, 1.5, 1.6, 0.4, 2.4, -0.6] {
             for a2 in [-0.5, -0.005, 0.0] {
                 for checked in [false, true] {
                     let mut dc = intrinsic_card();

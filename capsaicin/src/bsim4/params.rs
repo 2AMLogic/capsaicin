@@ -202,6 +202,16 @@ macro_rules! parameters {
                     self.rdsmod = if selector == 1 { 1 } else { 0 };
                     return true;
                 }
+                if name.eq_ignore_ascii_case("paramchk") {
+                    // The same reading, and no reset: the card keeps the
+                    // integer, and it is a checked card at 1 alone. `0.5`
+                    // is 1; `1.5` is 2, no check, where the fraction
+                    // dropped would make it a checked card
+                    // (`selector_fraction.sp`,
+                    // `aborted/a2_zero_paramchk_fraction.sp`).
+                    self.paramchk = Self::integer_selector(value);
+                    return true;
+                }
                 let lower = name.to_ascii_lowercase();
                 match lower.as_str() {
                     $( $card => self.$flag = true, )*
@@ -450,6 +460,9 @@ parameters! {
     pub binunit: i32 = 1,
     /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1)
     /// and zeroes a negative `prwg` at the geometry reached by the check.
+    /// Any other integer is no check. A card's value is read as the oracle
+    /// reads it, the nearest integer with a half taken upward
+    /// (`Params::integer_selector`).
     pub paramchk: i32 = 1,
     /// `geomod`: geometry of the end diffusions (Chapter 11).
     pub geomod: i32 = 0,
@@ -1047,15 +1060,17 @@ parameters! {
 }
 
 impl Params {
-    /// The integer the oracle reads the card value of `mobmod` or `rdsmod`
-    /// as, before its parameter check sees the selector: the nearest
-    /// integer, a half taken upward. ngspice-47 prints `mobmod = 2.4` as
-    /// model 2, `1.5` as 2, `0.5` as 1 and, on the 4.6 line, `2.5` as the
-    /// high-k model 3; `rdsmod = 1.1` and `0.5` as 1 and `0.4` as 0; and the
-    /// decimal `0.49999999999999994`, the double next below a half, as 1,
-    /// which is what adding a half in double precision before taking the
-    /// floor gives (`selector_fraction.sp`, `docs/bsim4.md`). A value beyond
-    /// the range of an `i32` saturates, and is reset like any other integer
+    /// The integer the oracle reads the card value of `mobmod`, `rdsmod`
+    /// or `paramchk` as, before its parameter check sees the selector: the
+    /// nearest integer, a half taken upward. ngspice-47 prints
+    /// `mobmod = 2.4` as model 2, `1.5` as 2, `0.5` as 1 and, on the 4.6
+    /// line, `2.5` as the high-k model 3; `rdsmod = 1.1` and `0.5` as 1 and
+    /// `0.4` as 0; `paramchk = 0.5` and `1.4` as the checked card of 1 and
+    /// `0.4` and `1.5` as the unchecked ones of 0 and 2; and the decimal
+    /// `0.49999999999999994`, the double next below a half, as 1, which is
+    /// what adding a half in double precision before taking the floor
+    /// gives (`selector_fraction.sp`, `docs/bsim4.md`). A value beyond the
+    /// range of an `i32` saturates, and is reset like any other integer
     /// without a model; a NaN is 0.
     fn integer_selector(value: f64) -> i32 {
         (value + 0.5).floor() as i32

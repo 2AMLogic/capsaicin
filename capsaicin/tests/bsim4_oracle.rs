@@ -4550,7 +4550,10 @@ fn aborted_decks() -> Vec<PathBuf> {
 /// fails to solve its operating point. The refusal holds as the comparison
 /// sets a deck up, with the geometry of the one device confirmed, and
 /// without the confirmation: a confirmed geometry does not make an unchecked
-/// card a checked one (`a2_zero.sp`, `a2_negative.sp`).
+/// card a checked one (`a2_zero.sp`, `a2_negative.sp`), and a card is a
+/// checked one at the `paramchk` the oracle reads as 1 alone: not at 2
+/// (`a2_zero_paramchk_2.sp`), and not at 1.5, which it reads as 2
+/// (`a2_zero_paramchk_fraction.sp`).
 #[test]
 fn degenerate_cards_the_oracle_aborts_on_are_refused() {
     let decks = aborted_decks();
@@ -4577,6 +4580,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "pclm_negative.sp",
         "fprout_negative.sp",
         "a2_zero.sp",
+        "a2_zero_paramchk_2.sp",
+        "a2_zero_paramchk_fraction.sp",
         "a2_negative.sp",
         "diffusion_multiplier_zero.sp",
         "diffusion_multiplier_negative.sp",
