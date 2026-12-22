@@ -12,6 +12,18 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #383**: feat(bsim4): hold velocity overshoot (lambda) to the oracle
+- **PR #389**: docs: state the micrometre width unit of BSIM4 series resistances
+- **PR #385**: docs: give BSIM4 temperature units for both temperature models
+- **PR #382**: test: share the refusal assertion across BSIM4 junction tests
+- **PR #381**: docs: give BSIM4 uc1 units for each temperature model
+- **PR #379**: docs: correct BSIM4 mobility coefficient units for mobmod 2
+- **PR #375**: feat(bsim4): hold the universal mobility model of mobmod 2 to the oracle
+- **Issue #387** (closed): Document the micrometre width convention for BSIM4 series-resistance card values
+- **Issue #384** (closed): docs: BSIM4 ua1, ub1 and at units and the tempmod documentation do not match the two temperature models
+- **Issue #378** (closed): Share the exact-refusal assertion across six BSIM4 junction tests
+- **Issue #380** (closed): Document BSIM4 uc1 units for additive and multiplicative temperature scaling
+- **Issue #377** (closed): Document exponent-dependent BSIM4 ua and uc units for mobmod 2
 - **PR #374**: chore(loom): resync installed Loom to v0.20.165
 - **PR #373**: refactor: share the BSIM4 mobility temperature law with the 4.6 guard
 - **PR #372**: feat(bsim4): hold the external resistance of a 4.6 card to the oracle
