@@ -356,8 +356,8 @@ the increment implements; each line is held to the oracle by
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
 | Bulk charge factor (5.1.1, 5.1.2): `a0`, `ags`, `keta`, `b0`, `b1`, `lpeb`, `k2`, `k3b`, `xj` | 5.1 | yes, as the oracle forms it | `current_terms.sp` (`m3`: every term at once, at `Vbs = 0` and `-1.5 V`); the threshold decks for the terms it shares |
 | Width at bias (1.3.2a): `wint`, `dwg`, `dwb` | 1.3 | yes | `current_terms.sp` (`m4`) |
-| Mobility (5.2.4, 5.2.6, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`, `eu`; `mobmod` 0, `mobmod` 1 and `mobmod` 2 as the oracle computes them (below); `mobmod` 3, the high-k model of the 4.6 line, is refused there, and on the 4.5 line, as for every value that is not one of 0 to 3, the oracle's parameter check resets it to 0 with a warning, an omitted `ua`, `uc` and `uc1` keeping the defaults of `mobmod` 0 | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases. `mobility_body_factor.sp` and its 125 °C and −40 °C copies hold `mobmod = 1` on 29 and 16 instances at `2e-4` (largest error `4.1e-6`): the body factor at reverse, zero and forward body bias, with `ub`, with `ud`, at the denominator limit, in saturation, in reverse operation, on a short channel, on fingers, with `m = 3`, on `pmos` cards at mirrored biases, on the 4.6 line, on a checked card, with the internal and the external resistance, and with the temperature coefficients `ua1`, `ub1` and `uc1`. `mobility_universal.sp` and its 125 °C and −40 °C copies hold `mobmod = 2` on 46 and 55 instances at `2e-4` (largest error `1.4e-6`, a `gds` of `5.3e-8 S`): the omitted coefficients and the given exponent, the body factor at a reverse body bias and at the denominator limit, the flat-band term given, following `vth0` and floored, the threshold the stress shifts, `delvto`, the pocket factor on a short channel, the 4.6 line, a checked card and the geometry terms of `ua`, the internal and the external resistance, the bulk charge factor, four fingers, `m = 3`, reverse operation and subthreshold, a negative `ua` below the denominator limit, the temperature coefficients and `tempmod = 1` away from `tnom`, and p-channel cards at mirrored biases. `mobility_exponent_geometry.sp` checks `leu`, `weu` and `peu` against a written `eu` on both release lines. `selector_reset.sp` and its `_temperature` and `_cold` copies hold the reset at 27, 125 and −40 °C: 40 instances each on 320 values, within `1.1e-7` at `2e-4`, every reset card beside the control the oracle prints alike (below) |
-| The non-saturation coefficient (5.6.2) for either sign of `a1`, and an `a2` below the limit of the parameter check: on a checked card the oracle sets zero and a negative value alike to 0.01, at the geometry it checks | 5.6 | yes, as the oracle forms it (below); a scaled `a2` outside 0.01 to 1 on a checked card needs confirmation that the oracle checks this geometry, and a non-positive `a2` on an unchecked card is refused: at zero the oracle fails the operating point, and a negative value it uses as written, where the saturation Early voltage the core forms from it is not held | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2`. The two `nonsaturation_gate` decks hold both limits of the gate-dependent coefficient, including its size dependence at 125 °C. `refused/a2_gate_setup.sp` and `refused/a2_gate_prefix.sp` hold the parameter check to one geometry of a model: the size set up last of a shared card, and a skipped prefix name. `nonsaturation_zero.sp` and its `_temperature` and `_cold` copies hold the clamp of `a2` at 0, −0.005, −0.5 and −2 to the control at 0.01 at 27, 125 and −40 °C: 34 instances each on 272 values, within `2.7e-7` at `2e-4`, with `a1` of 0.1 and −0.1, on p-channel cards, on the 4.6 line and with the internal resistance; `aborted/a2_zero.sp` records the operating point the oracle fails at zero on an unchecked card. |
+| Mobility (5.2.4, 5.2.6, 5.2.7): `ua`, `ub`, `uc`, `ud`, `up`, `lp`, `u0`, `eu`; `mobmod` 0, `mobmod` 1 and `mobmod` 2 as the oracle computes them (below); `mobmod` 3, the high-k model of the 4.6 line, is refused there, and on the 4.5 line, as for every value that is not one of 0 to 3, the oracle's parameter check resets it to 0 with a warning, an omitted `ua`, `uc` and `uc1` taking the defaults of `mobmod` 0 | 5.2 | yes | `mobility_terms.sp`: one card per coefficient and all together, at two lengths and two body biases. `mobility_body_factor.sp` and its 125 °C and −40 °C copies hold `mobmod = 1` on 29 and 16 instances at `2e-4` (largest error `4.1e-6`): the body factor at reverse, zero and forward body bias, with `ub`, with `ud`, at the denominator limit, in saturation, in reverse operation, on a short channel, on fingers, with `m = 3`, on `pmos` cards at mirrored biases, on the 4.6 line, on a checked card, with the internal and the external resistance, and with the temperature coefficients `ua1`, `ub1` and `uc1`. `mobility_universal.sp` and its 125 °C and −40 °C copies hold `mobmod = 2` on 46 and 55 instances at `2e-4` (largest error `1.4e-6`, a `gds` of `5.3e-8 S`): the omitted coefficients and the given exponent, the body factor at a reverse body bias and at the denominator limit, the flat-band term given, following `vth0` and floored, the threshold the stress shifts, `delvto`, the pocket factor on a short channel, the 4.6 line, a checked card and the geometry terms of `ua`, the internal and the external resistance, the bulk charge factor, four fingers, `m = 3`, reverse operation and subthreshold, a negative `ua` below the denominator limit, the temperature coefficients and `tempmod = 1` away from `tnom`, and p-channel cards at mirrored biases. `mobility_exponent_geometry.sp` checks `leu`, `weu` and `peu` against a written `eu` on both release lines. `selector_reset.sp` and its `_temperature` and `_cold` copies hold the reset at 27, 125 and −40 °C: 41 instances each on 328 values, within `1.1e-7` at `2e-4`, every reset card beside the control the oracle prints alike (below) |
+| The non-saturation coefficient (5.6.2) for either sign of `a1`, and an `a2` below the limit of the parameter check: on a checked card the oracle sets zero and a negative value alike to 0.01, at the geometry it checks | 5.6 | yes, as the oracle forms it (below); a scaled `a2` outside 0.01 to 1 on a checked card needs confirmation that the oracle checks this geometry, and a non-positive `a2` on an unchecked card is refused: at zero the oracle fails the operating point, and a negative value it uses as written, where the saturation Early voltage the core forms from it is not held | `nonsaturation_effect.sp`: `a2` of `0.5`, `0.96`, `0.99` and `1.1` without the resistance, and `0.5`, `0.96` and `1.1` with it at `vsat = 8e4 m/s`, in the linear and the saturated region, on cards of both polarity; `a2_clm_limits.sp`: active channel-length modulation and the `paramchk` limits on `a2`. The two `nonsaturation_gate` decks hold both limits of the gate-dependent coefficient, including its size dependence at 125 °C. `refused/a2_gate_setup.sp` and `refused/a2_gate_prefix.sp` hold the parameter check to one geometry of a model: the size set up last of a shared card, and a skipped prefix name. `nonsaturation_zero.sp` and its `_temperature` and `_cold` copies hold the clamp of `a2` at 0, −0.005, −0.5 and −2 to the control at 0.01 at 27, 125 and −40 °C: 34 instances each on 272 values, within `2.7e-7` at `2e-4`, with `a1` of 0.1 and −0.1, on p-channel cards, on the 4.6 line and with the internal resistance; `aborted/a2_zero.sp` records the operating point the oracle fails at zero on an unchecked card. The seven `pinned_sky130_pfet_01v8_hvt_bins_fingers_a2` decks hold the clamp on the pinned sky130 card: the three bins whose scaled `a2` is not positive on two fingers, at the 13 corners and temperatures the oracle solves, 117 values within `9.5e-10` at `1e-3` ("Two fingers", below). |
 | `Vdsat` (5.6.1), `Vdseff` (5.6.3), the current (5.4.4), reverse `Vds`, on a card of either polarity | 5.4, 5.6 | yes | `current_terms.sp`: two lengths, two body biases, a reversed device, and `m8`, the control of the degenerate cards (below) with `xj = 1e-9` and `pclm = 0.5`; `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`. `dc_edge_cases.sp` checks zero drain bias and parallel multiplicity. `p_channel_terms.sp` repeats the coverage of the `current_*`, `mobility_terms`, `resistance_terms`, `output_conductance`, `impact_ionisation` and `dc_edge_cases` decks on `pmos` cards at the mirrored biases (below), and `p_channel_temperature.sp` repeats `operating_temperature_high.sp` |
 | Source/drain resistance, `rdsmod` 0 (5.3.1, 5.3.2, 5.4.5, 5.6.2): `rdsw`, `prwg`, `prwb`, `rdswmin`, `wr`, the diffusion width (1.3.9) | 5.3, 5.4, 5.6 | yes, as the oracle forms it (below); a negative scaled `prwg` needs confirmation that the oracle checks this geometry | `resistance_terms.sp` at `Vds = 0.5 V` and `dc_edge_cases.sp` at 0 and 0.5 V on a 0.15 µm device with `vsat = 8e4 m/s`; `resistance_body.sp` holds `prwb` at `2e-4` with and without `prwg`, at reverse and forward body bias, in the linear and the saturated region, with `wr`, on two fingers and on a `pmos` card, on `vdsat`, `id`, `gm`, `gds` and `gmbs`; `resistance_body_temperature.sp` repeats it at 125 °C; `resistance_minimum.sp` holds `rdswmin` at `2e-4` with and without `rdsw`, with `prwg`, with `prwb`, with `wr`, at three widths, on fingers, on a checked card and on `pmos` cards, on `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs`, and `resistance_minimum_temperature.sp` and `resistance_minimum_cold.sp` repeat it at 125 °C and −40 °C. `resistance_gate_check.sp` holds a negative `prwg` at `2e-4` on 31 instances: zero at a confirmed checked geometry, on the internal and the external resistance, at two geometries, on fingers, in reverse operation and on a p-channel card, and kept on an unchecked one |
 | The external source/drain resistance, `rdsmod = 1`, with fixed contacts, `rsw`, `rdw`, `rswmin`, `rdwmin`, `prwg`, `prwb` and `wr` | 5.3 | yes, as the oracle forms it (below) | Three `external_resistance` decks hold 15 instances each at 27, 125 and −40 °C. They cover default, unequal and minimum resistances, two body biases, width scaling, negative `prwg`, low drain bias, four fingers, `m = 3` and both directions for both polarities. `external_resistance_limits.sp` covers the gate–drain smoothing at 3 and 3.5 V, the fixed contacts on a wide device and the gate flat-band offset. Each device has eight observables at `2e-4` relative. Impact ionisation on these cards is held by `m24` to `m30` of `diffusion_resistance.sp`, with the substrate current crossing the drain-side resistance. With the substrate-resistance network, the body term of each external resistance sees the intrinsic body node, lifted by the network; `m41` to `m43` of `body_resistance.sp` hold it. `external_resistance_46.sp` and its `_temperature` and `_cold` copies hold the instances of the first deck on cards of the 4.6 line at 27, 125 and −40 °C, each with what the external resistance meets: diffusion squares in series, impact ionisation across the drain-side resistance, the substrate-resistance network on cards of either polarity, a checked card with a negative gate factor, `prt` at `tempmod` 0 and 1, the instance parameters `delvto` and `mulu0`, `ud = 0` written and releases 4.62 and 4.65. 35 instances each on 287 values, within `5.1e-7` at `2e-4` (below). An external resistance the card writes negative is set to zero, on a checked and an unchecked card alike, after the `prt` shift: `external_resistance_negative.sp` and its `_temperature` and `_cold` copies hold 39 instances each on 312 values at 27, 125 and −40 °C, within `5.5e-8` at `2e-4` (below) |
@@ -3922,7 +3922,7 @@ verified PDK variables set, regenerate it with
 
 The table counts **core refusals** over the 140 omitted bins. A bin counts
 once under each named parameter seen across the seven conditions. For
-127 bins the tally contains exactly one named parameter.
+128 bins the tally contains exactly one named parameter.
 Set `CAPSAICIN_BSIM4_REPORT=1` to print the tally and the raw diagnostic
 where the refusal does not match a measured fatal parameter.
 
@@ -3932,26 +3932,45 @@ where the refusal does not match a measured fatal parameter.
 | `nfet_01v8_lvt` | 18 | 5 | 6 | 1 | 3 | 3 | 0 | 0 |
 | `nfet_g5v0d10v5` | 11 | 10 | 0 | 0 | 0 | 1 | 0 | 0 |
 | `pfet_01v8` | 29 | 7 | 2 | 0 | 5 | 15 | 0 | 0 |
-| `pfet_01v8_hvt` | 50 | 8 | 10 | 2 | 13 | 22 | 3 | 0 |
+| `pfet_01v8_hvt` | 50 | 8 | 10 | 2 | 15 | 22 | 0 | 0 |
 | `pfet_g5v0d10v5` | 12 | 1 | 2 | 1 | 0 | 8 | 0 | 0 |
 
-Of the 140 omissions, 138 have at least one condition where both core
-refusals name a fatal parameter measured by ngspice. The other two are
-`pfet_01v8_hvt` bins where both Rust entry points refuse `a2` at all
-seven conditions. On all three bins counted under `a2`, ngspice-47 warns
-and clamps `a2` to 0.01. The operating point solves in 13 of the 21
-probes. The eight aborts name `u0`, with `vsat` also fatal in two.
+Each of the 140 omissions has at least one condition where both core
+refusals name a fatal parameter measured by ngspice, and no bin counts
+under `a2`. On three `pfet_01v8_hvt` bins the geometry-scaled `a2` is not
+positive on two fingers. ngspice-47 warns and clamps it to 0.01, and its
+operating point solves in 13 of their 21 probes; the eight aborts name
+`u0`, with `vsat` also fatal in two. Until the `a2` increment of #120
+(2026-12-22) the core refused the three by `a2` wherever it reached that
+check, the 13 solved probes included, and two of the bins were left out
+on that disagreement alone. The core now clamps `a2` as the oracle does,
+at the geometry the check confirms, and does what the oracle does at all
+21:
 
-| `pfet_01v8_hvt` total W × L (µm) | Core refusal | Measured oracle aborts (other conditions solve) |
+| `pfet_01v8_hvt` total W × L (µm) | The oracle stops and both entry points refuse | Both solve |
 |---|---|---|
-| 0.3888 × 0.1643 | `a2` at all seven | `u0` at `fs` |
-| 0.4762 × 0.2121 | `a2` at all seven | `u0` at `tt` (27 °C, −40 °C and 125 °C), `ss` and `sf` |
-| 0.4762 × 0.1643 | `vsat` at `ss` and `sf`, otherwise `a2` | `u0` and `vsat` at `ss` and `sf` |
+| 0.3888 × 0.1643 | at `fs`, by `u0` | at the other six |
+| 0.4762 × 0.2121 | at `tt` (27 °C, −40 °C and 125 °C), `ss` and `sf`, by `u0` | at `ff` and `fs` |
+| 0.4762 × 0.1643 | at `ss` and `sf`: the oracle by `u0` and `vsat`, the core by `vsat` | at the other five |
 
-The test checks the two `a2`/`u0` disagreements explicitly. The third
-bin qualifies by the shared `vsat` check. For `dsub` and the stress
-guards, too, a core message justifies omission only when the reference
-records the same fatal parameter at that size and condition. For example,
+Each of the three is still refused at one condition at least, so the
+`_bins_fingers` decks, which hold a bin at all seven conditions or at
+none, still leave them out, and
+`fingers_decks_hold_every_bin_the_core_evaluates` finds no bin the core
+evaluates everywhere outside them. The seven
+`pinned_sky130_pfet_01v8_hvt_bins_fingers_a2` decks hold the 13 solved
+operating points instead, each instance as the fingers deck of its corner
+and temperature takes one: 117 values within `9.5e-10` at `1e-3` against
+ngspice-47, the largest on a `gm` at `sf`.
+`clamped_a2_decks_hold_the_bins_the_oracle_solves` holds the decks to the
+measurements, and the coverage test requires the core's outcome to be the
+oracle's at each of the 21 conditions. Reproduce, with
+`CAPSAICIN_PDK_SKY130` set:
+`CAPSAICIN_BSIM4_DECK=bins_fingers_a2 CAPSAICIN_BSIM4_REPORT=1 cargo test -p capsaicin --test bsim4_oracle operating_point_parameters_match_the_oracle -- --nocapture`.
+
+For `dsub` and the stress guards, as for every other parameter, a core
+message justifies omission only when the reference records the same fatal
+parameter at that size and condition. For example,
 ngspice solves `m9` of `stress_effect.sp` (two fingers on the `lod` card)
 with `dsub = 0`, and also solves it with its original `dsub` and
 `wkvth0 = −1.1e-5`. The core refuses the first by `dsub` and evaluates
@@ -4490,10 +4509,21 @@ of `a2`, which is the checked card's alone.
   high-k model of the 4.6 line, is reset the same way on the 4.5 line, where
   an omitted `ua`, `uc` and `uc1` then take the defaults of `mobmod = 0`. On
   the 4.6 line the oracle computes the high-k model, which the core refuses.
-  The reset is applied when the card is read (`Params::set`), so a card that
-  writes `rdsmod = 2 rdsmod = 1` keeps 1 as it keeps the last of any
-  parameter. `selector_reset.sp` holds each reset card beside the control
-  the oracle prints alike, at 27, 125 and −40 °C.
+  The reset of a value neither line has a model for is applied when the card
+  is read (`Params::set`), so a card that writes `rdsmod = 2 rdsmod = 1`
+  keeps 1 as it keeps the last of any parameter. The reset of `mobmod = 3`
+  depends on the line, which a card may declare after the selector: the card
+  keeps the 3 it wrote, takes the defaults of `mobmod = 0` for an omitted
+  `ua`, `uc` and `uc1` at that write, and the model is 0 on the 4.5 line and
+  the refused high-k model on the 4.6 line whichever of `mobmod` and
+  `version` comes first (`Params::mobility_model`). A card that writes
+  `mobmod = 2 mobmod = 3` with `ua` omitted is therefore the card that
+  writes `mobmod = 0`, with `ua = 1e-9` and not the `1e-15` of `mobmod = 2`:
+  the oracle prints `mmt`, `mmo` (`mobmod = 3`) and `mmu` (`mobmod = 0`) of
+  `selector_reset.sp` alike to the last digit at the three temperatures,
+  `id = 1.507536807537699e-3 A` at 27 °C against `1.736116124719874e-3 A`
+  on `mm2`, the `mobmod = 2` card. `selector_reset.sp` holds each reset card
+  beside the control the oracle prints alike, at 27, 125 and −40 °C.
 - An external resistance of an `rdsmod = 1` card that is negative at the
   temperature of evaluation is set to zero with a warning, each of `rsw`,
   `rdw`, `rswmin` and `rdwmin` on its own: a negative `rsw` with a positive
