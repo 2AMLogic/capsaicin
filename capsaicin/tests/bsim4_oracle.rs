@@ -148,8 +148,12 @@
 //! solve across all seven conditions. For each omitted bin,
 //! `fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter`
 //! compares both Rust refusals to single-instance ngspice measurements at
-//! the same condition. Two sky130 HVT bins have a documented disagreement
-//! between the core's `a2` refusal and ngspice's fatal `u0` check.
+//! the same condition. On three sky130 HVT bins the scaled `a2` is not
+//! positive on two fingers: the oracle's parameter check sets it to 0.01
+//! and so does the core, which does what the oracle does at each of their
+//! 21 conditions, and the `pinned_sky130_pfet_01v8_hvt_bins_fingers_a2`
+//! decks hold the 13 operating points the oracle solves there
+//! (`clamped_a2_decks_hold_the_bins_the_oracle_solves`).
 //! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
 //! device (`docs/bsim4.md`).
 //! At −40 °C a forward body bias of 0.5 V is refused on the
@@ -2452,10 +2456,18 @@ fn finger_probes<'a>(measurements: &'a str, device: &str) -> Vec<FingerProbe<'a>
         .collect()
 }
 
-/// Measured ngspice outcomes for the three high-Vt bins where the core
-/// encounters `a2` (tt, ff, ss, fs, sf, cold, hot). Both core entry
-/// points name `a2` except where they reach the shared `vsat` check.
-const HVT_A2_CASES: &[(f64, f64, [&str; 7])] = &[
+/// The three high-Vt bins whose geometry-scaled `a2` is not positive on
+/// two fingers, each with the measured ngspice outcome at the seven
+/// conditions (tt, ff, ss, fs, sf, cold, hot). ngspice-47 warns and sets
+/// such an `a2` to 0.01, and so does the core at the geometry the check
+/// confirms (`nonsaturation_zero.sp`). Until that increment of #120 the
+/// core refused the three by `a2` wherever it reached the check, the 13
+/// conditions the oracle solves included. It now does what the oracle
+/// does at all 21: where the oracle solves, both entry points evaluate
+/// and the `_bins_fingers_a2` deck of the condition holds the instance to
+/// the oracle's values; where the oracle stops, both name a parameter it
+/// reports as fatal.
+const HVT_CLAMPED_A2_BINS: &[(f64, f64, [&str; 7])] = &[
     (0.3888, 0.1643, ["ok", "ok", "ok", "u0", "ok", "ok", "ok"]),
     (0.4762, 0.2121, ["u0", "ok", "u0", "ok", "u0", "u0", "u0"]),
     (
@@ -2466,8 +2478,9 @@ const HVT_A2_CASES: &[(f64, f64, [&str; 7])] = &[
 ];
 
 /// Each omitted bin needs a condition where both Rust entry points name a
-/// parameter in the oracle's fatal diagnostics, or the exact measured
-/// `a2`/`u0` disagreement. Solved operating points never justify omission.
+/// parameter in the oracle's fatal diagnostics. Solved operating points
+/// never justify omission. On the bins of [`HVT_CLAMPED_A2_BINS`] the
+/// core also does what the oracle does at every condition.
 #[test]
 fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
     let dir = decks_dir();
@@ -2498,15 +2511,15 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 probes.len()
             ));
         }
-        let a2_cases = if device.0 == "sky130_pfet_01v8_hvt" {
-            HVT_A2_CASES
+        let clamped_a2 = if device.0 == "sky130_pfet_01v8_hvt" {
+            HVT_CLAMPED_A2_BINS
         } else {
             &[]
         };
-        for &(w, l, _) in a2_cases {
+        for &(w, l, _) in clamped_a2 {
             if !left_out.contains(&(w, l)) {
                 mismatched.push(format!(
-                    "{}: missing documented a2 case at w={w} l={l}",
+                    "{}: the bin of a clamped a2 at w={w} l={l} is not left out",
                     device.0
                 ));
             }
@@ -2521,7 +2534,7 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 ));
                 continue;
             };
-            let a2_case = a2_cases.iter().find(|&&(w, l, _)| *size == (w, l));
+            let clamped = clamped_a2.iter().find(|&&(w, l, _)| *size == (w, l));
             let mut parameters = HashSet::new();
             let mut diagnostics = Vec::new();
             let mut qualified = false;
@@ -2542,13 +2555,25 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 }
                 let agrees = shared_fatal(core, oracle).is_some();
                 qualified |= agrees;
-                if let Some((_, _, expected)) = a2_case {
-                    let fatal = expected[condition];
-                    let parameter = if fatal == "u0,vsat" { "vsat" } else { "a2" };
-                    if core != [Some(parameter); 2] || oracle != fatal {
-                        mismatched.push(format!("{context}; expected both core refusals to name {parameter} and ngspice to report {fatal}"));
-                    } else if fatal == "u0" {
-                        qualified = true;
+                if let Some((_, _, measured)) = clamped {
+                    // The core does what the oracle does: it evaluates
+                    // where the oracle solves and names a parameter the
+                    // oracle reports as fatal where the oracle stops.
+                    let measured = measured[condition];
+                    let as_the_oracle = if measured == "ok" {
+                        refusals == [None; 2]
+                    } else {
+                        agrees
+                    };
+                    if oracle != measured || !as_the_oracle {
+                        mismatched.push(format!(
+                            "{context}; expected ngspice to report {measured} and both entry points to {}",
+                            if measured == "ok" {
+                                "evaluate the instance"
+                            } else {
+                                "refuse it by a parameter ngspice reports"
+                            }
+                        ));
                     }
                 }
                 if report && !agrees && refusals.iter().any(Option::is_some) {
@@ -2624,6 +2649,88 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
         mismatched.join("\n"),
         tally.join("\n")
     );
+}
+
+/// The `_bins_fingers_a2` decks hold the solved operating points of
+/// [`HVT_CLAMPED_A2_BINS`]: the deck of each condition takes exactly the
+/// bins the oracle solves there, 13 in all, each as the `_bins_fingers`
+/// deck of the condition takes an instance (two fingers, its stress
+/// distances and its biases), from the same library section at the same
+/// temperature. `operating_point_parameters_match_the_oracle` compares
+/// their values. The names are built from the fixed list of conditions and
+/// never from the directory, so that a deck removed together with its
+/// expected file is still missed.
+#[test]
+fn clamped_a2_decks_hold_the_bins_the_oracle_solves() {
+    let dir = decks_dir();
+    let device = "sky130_pfet_01v8_hvt";
+    // The size of an instance, as its line writes it, and what the line
+    // writes beside it.
+    let size = |fet: &Device| {
+        let value = |name: &str| {
+            fet.call
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(0.0, |(_, v)| *v)
+        };
+        (value("w"), value("l"))
+    };
+    let on_fingers = |fet: &Device| -> Vec<(String, f64)> {
+        fet.call
+            .iter()
+            .filter(|(name, _)| name != "w" && name != "l")
+            .cloned()
+            .collect()
+    };
+    let biases = |deck: &Deck, fet: &Device| {
+        let [d, g, _, b] = &fet.nodes;
+        (deck.nodes[d], deck.nodes[g], deck.nodes[b])
+    };
+    let mut held = 0;
+    for (condition, suffix) in SKY130_DECKS.into_iter().enumerate() {
+        let fingers_name = pinned_deck(device, "bins_fingers", suffix);
+        let name = pinned_deck(device, "bins_fingers_a2", suffix);
+        assert!(dir.join(&name).is_file(), "missing required deck {name}");
+        let fingers = parse(&dir.join(&fingers_name));
+        let deck = parse(&dir.join(&name));
+        let solved: Vec<(f64, f64)> = HVT_CLAMPED_A2_BINS
+            .iter()
+            .filter(|(_, _, measured)| measured[condition] == "ok")
+            .map(|&(w, l, _)| (w, l))
+            .collect();
+        let sizes: Vec<(f64, f64)> = deck.devices.iter().map(size).collect();
+        assert_eq!(sizes, solved, "{name}: the bins the oracle solves");
+        let library = |deck: &Deck, name: &str| {
+            let library = deck
+                .library
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: a pinned deck reads a library"));
+            (
+                library.variable.clone(),
+                library.lib.clone(),
+                library.includes.clone(),
+            )
+        };
+        assert_eq!(
+            (library(&deck, &name), deck.temp),
+            (library(&fingers, &fingers_name), fingers.temp),
+            "{name}: the library section and the temperature of {fingers_name}"
+        );
+        // The first instance of the fingers deck stands for all of them:
+        // `on_two_fingers` puts what it writes on every bin.
+        let pattern = &fingers.devices[0];
+        for fet in &deck.devices {
+            assert_eq!(fet.model, pattern.model, "{name}: {}", fet.name);
+            assert_eq!(
+                (on_fingers(fet), biases(&deck, fet)),
+                (on_fingers(pattern), biases(&fingers, pattern)),
+                "{name}: {}: the fingers, the stress distances and the biases of {fingers_name}",
+                fet.name
+            );
+        }
+        held += sizes.len();
+    }
+    assert_eq!(held, 13);
 }
 
 /// With only gf180mcu configured, the coverage check must reach its decks
