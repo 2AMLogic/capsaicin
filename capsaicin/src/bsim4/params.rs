@@ -128,11 +128,19 @@ macro_rules! parameters {
                 })
             }
 
-            /// The parameters that change with polarity.
+            /// The default parameters of one polarity. An n-channel card
+            /// takes the table as it stands; a p-channel card takes the same
+            /// table with `vth0 = -0.7` and `u0 = 0.025`, the two defaults
+            /// the manual gives per polarity.
             pub fn with_polarity(p: Polarity) -> Self {
-                let mut s = Self::default();
-                s.set_polarity(p);
-                s
+                match p {
+                    Polarity::Nmos => Self::default(),
+                    Polarity::Pmos => Self {
+                        vth0: -0.7,
+                        u0: 0.025,
+                        ..Self::default()
+                    },
+                }
             }
 
             /// Sets `name = value` from a card. Names are those of the
@@ -995,23 +1003,6 @@ impl Params {
     pub fn drain_temperature_exponent(&self) -> f64 {
         given(self.xtid).unwrap_or(self.xtis)
     }
-
-    fn set_polarity(&mut self, p: Polarity) {
-        match p {
-            Polarity::Nmos => {
-                self.vth0 = 0.7;
-                self.u0 = 0.067;
-                self.vsat = 8.0e4;
-                self.uc = -4.65e-11;
-            }
-            Polarity::Pmos => {
-                self.vth0 = -0.7;
-                self.u0 = 0.025;
-                self.vsat = 8.0e4;
-                self.uc = -4.65e-11;
-            }
-        }
-    }
 }
 
 /// The parameters of one instance: what a device card carries.
@@ -1237,6 +1228,15 @@ mod tests {
     fn polarity_selects_the_default_it_changes() {
         let n = Params::with_polarity(Polarity::Nmos);
         let p = Params::with_polarity(Polarity::Pmos);
+        assert_eq!(n, Params::default());
+        assert_eq!(
+            p,
+            Params {
+                vth0: -0.7,
+                u0: 0.025,
+                ..Params::default()
+            }
+        );
         assert_eq!(n.vth0, 0.7);
         assert_eq!(p.vth0, -0.7);
         assert_eq!(p.u0, 0.025);

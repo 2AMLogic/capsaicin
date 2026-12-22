@@ -14,7 +14,10 @@
 # CAPSAICIN_BSIM4_REQUIRE_PDK makes the skip fail here. The paths filter
 # names the BSIM4 implementation, its decks, the model-card reader that
 # resolves the pinned card and the netlist crate whose number scanner reads
-# the decks, so a change to any of them runs this comparison.
+# the decks, so a change to any of them runs this comparison. The filter also
+# names device-oracle/**, the crate capsaicin-corpus links to identify the
+# oracle its `run` and `size` commands report under and to read the release
+# of its banner: a change to it moves what they report.
 #
 # On a pull request and a push to main, the paths filter limits a run to a
 # change that can move a corpus result. The merge_group trigger carries no
@@ -35,6 +38,7 @@ on:
       - corpus/**
       - capsaicin-corpus/**
       - tools/oracle/**
+      - device-oracle/**
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
       - capsaicin/tests/bsim4_decks/**
@@ -51,6 +55,7 @@ on:
       - corpus/**
       - capsaicin-corpus/**
       - tools/oracle/**
+      - device-oracle/**
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
       - capsaicin/tests/bsim4_decks/**
