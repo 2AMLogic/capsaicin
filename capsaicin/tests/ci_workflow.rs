@@ -256,6 +256,19 @@ fn jobs(workflow: &Yaml) -> impl Iterator<Item = &Yaml> {
         .flat_map(|jobs| jobs.values())
 }
 
+/// Values of the selected matrix axes, including overrides in include rows.
+fn matrix_values(job: &Yaml, select: impl Fn(&str) -> bool) -> impl Iterator<Item = &Yaml> {
+    let matrix = field(job, &["strategy", "matrix"]);
+    let includes = matrix.and_then(|matrix| matrix.get("include")?.data.as_vec());
+    matrix
+        .into_iter()
+        .chain(includes.into_iter().flatten())
+        .filter_map(|row| row.data.as_mapping())
+        .flatten()
+        .filter(move |(key, _)| key.data.as_str().is_some_and(&select))
+        .flat_map(|(_, value)| value.data.as_vec().map_or(from_ref(value), Vec::as_slice))
+}
+
 /// Whether a step of a job runs `command`.
 fn runs(job: &Yaml, command: &str) -> bool {
     job_steps(job)
@@ -310,8 +323,19 @@ fn command_parts(line: &str, shell_comments: bool) -> Vec<(usize, &str)> {
     };
     while let Some((i, c)) = chars.next() {
         match c {
+            // Actions evaluates expressions before the shell sees the line.
+            '$' if line[i..].starts_with("${{") => {
+                let mut string = false;
+                while let Some((_, ch)) = chars.next() {
+                    if ch == '\'' {
+                        string = !string;
+                    } else if ch == '}' && !string && chars.next_if(|(_, c)| *c == '}').is_some() {
+                        break;
+                    }
+                }
+            }
             '\\' if quote != Some('\'') => {
-                chars.next();
+                chars.next_if(|(offset, _)| !line[*offset..].starts_with("${{"));
             }
             _ if quote == Some(c) => quote = None,
             _ if quote.is_some() => (),
@@ -336,7 +360,7 @@ fn command_parts(line: &str, shell_comments: bool) -> Vec<(usize, &str)> {
 
 #[test]
 fn shell_operators_only_separate_commands_when_unquoted() {
-    let cmd = r#"echo 'a;b' "c&&d" e\|f 2>&1"#;
+    let cmd = r#"echo 'a;b' "c&&d" e\|f 2>&1 HOOK=${{ inputs.hook || '}} | default' }}"#;
     for separator in ["&&", "||", ";", "|", "&"] {
         let line = format!("{cmd} {separator} cargo --version # ignore && echo");
         assert_eq!(
@@ -435,20 +459,14 @@ fn check_pins(name: &str, contents: &str, workflow: &Yaml) -> Result<(), String>
                 ));
             }
         }
-        // The `os` axis of a matrix lists images; a matrix.include row names one.
-        let matrix = field(job, &["strategy", "matrix"]);
-        let rows = matrix.and_then(|matrix| matrix.get("include")?.data.as_vec());
-        let axes = matrix.into_iter().chain(rows.into_iter().flatten());
-        for value in axes.filter_map(|row| row.get("os")) {
-            for entry in value.data.as_vec().map_or(from_ref(value), Vec::as_slice) {
-                let image = text(Some(entry))
-                    .ok_or_else(|| format!("{name} has a non-string matrix OS entry"))?;
-                pins += 1;
-                if !RUNNER_IMAGES.contains(&image) {
-                    return Err(format!(
-                        "{name} puts {image} in its matrix, not a pinned runner image"
-                    ));
-                }
+        for entry in matrix_values(job, |key| key == "os") {
+            let image = text(Some(entry))
+                .ok_or_else(|| format!("{name} has a non-string matrix OS entry"))?;
+            pins += 1;
+            if !RUNNER_IMAGES.contains(&image) {
+                return Err(format!(
+                    "{name} puts {image} in its matrix, not a pinned runner image"
+                ));
             }
         }
         for value in job_steps(job).iter().filter_map(|step| step.get("uses")) {
@@ -545,7 +563,10 @@ fn pinned_oracle_path(path: &str) -> bool {
     let path = path
         .strip_prefix("${{")
         .and_then(|expr| expr.split_once("}}/"))
-        .filter(|(expr, _)| expr.trim_ascii() == "github.workspace")
+        .filter(|(expr, _)| {
+            let mut terms = expr.split("||").map(str::trim_ascii);
+            terms.next() == Some("github.workspace") && terms.all(|term| term == "'.'")
+        })
         .map_or(path, |(_, rest)| rest.trim_start_matches('/'));
     // A trailing slash or dot would require the wrapper to be a directory.
     let relative = Path::new(path);
@@ -553,10 +574,16 @@ fn pinned_oracle_path(path: &str) -> bool {
         && relative.strip_prefix(".").unwrap_or(relative) == Path::new(ORACLE)
 }
 
-/// Checks that a workflow installs no ngspice and hands no job an `NGSPICE`
-/// variable that is not the pinned wrapper, or names the first line that
-/// drifts.
+/// Report system ngspice installs and unpinned oracle selections.
 fn check_no_system_ngspice(name: &str, workflow: &Yaml) -> Result<(), String> {
+    for value in jobs(workflow).flat_map(|job| matrix_values(job, |key| key.ends_with("NGSPICE"))) {
+        let path = value.data.as_str().unwrap_or("<non-string>");
+        if !pinned_oracle_path(path) {
+            return Err(format!(
+                "{name} selects {path} in its ngspice matrix, expected {ORACLE}"
+            ));
+        }
+    }
     let defaults = once(workflow)
         .chain(jobs(workflow))
         .filter_map(|scope| field(scope, &["defaults", "run", "shell"]));
@@ -1085,15 +1112,13 @@ const PROBE_VALUES: &str = concat!(
 );
 
 #[test]
-fn no_workflow_runs_an_ngspice_that_is_not_the_pinned_oracle() {
-    let Some(workflows) = workflows() else {
-        return;
-    };
-    for (name, workflow) in workflows {
-        if let Err(drift) = check_no_system_ngspice(name, &workflow.yaml) {
-            panic!("{drift}");
+fn no_workflow_runs_an_ngspice_that_is_not_the_pinned_oracle() -> Result<(), String> {
+    if let Some(workflows) = workflows() {
+        for (name, workflow) in workflows {
+            check_no_system_ngspice(name, &workflow.yaml)?;
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -1104,6 +1129,27 @@ fn netlist_probe_values_are_rederived_under_the_pinned_oracle() {
 }
 
 #[test]
+fn matrix_oracle_selections_must_all_name_the_wrapper() {
+    for path in [ORACLE, "/usr/bin/ngspice", "tools/oracle/ngspice-old"] {
+        for matrix in [
+            format!("NGSPICE: [{ORACLE}, {path}]"),
+            format!("include: [{{NGSPICE: {ORACLE}}}, {{NGSPICE: {path}}}]"),
+        ] {
+            let source =
+                format!("jobs:\n  corpus:\n    strategy:\n      matrix:\n        {matrix}");
+            let result = check_no_system_ngspice(CORPUS_WORKFLOW, &fixture(&source));
+            assert_eq!(result.is_ok(), path == ORACLE, "{matrix}: {result:?}");
+        }
+    }
+}
+
+fn assert_oracle_source(workflow: &Yaml, drift: Option<String>) {
+    let actual = check_no_system_ngspice("fixture", workflow);
+    let expected = drift.map(|why| format!("fixture takes its ngspice from {why}"));
+    assert_eq!(actual.err(), expected);
+}
+
+#[test]
 fn probe_paths_must_name_the_pinned_oracle() {
     let workspace = "${{ github.workspace }}/tools/oracle/ngspice";
     let drift = Err(format!(
@@ -1111,6 +1157,11 @@ fn probe_paths_must_name_the_pinned_oracle() {
     ));
     for (path, allowed) in [
         (workspace, true),
+        ("${{ github.workspace || '.' }}/tools/oracle/ngspice", true),
+        (
+            "${{ github.workspace || '/tmp' }}/tools/oracle/ngspice",
+            false,
+        ),
         ("${{github.workspace}}/tools/oracle/ngspice", true),
         ("${{ github.workspace }}/./tools/oracle/ngspice", true),
         ("${{github.workspace}}/tools/./oracle/ngspice", true),
@@ -1130,47 +1181,41 @@ fn probe_paths_must_name_the_pinned_oracle() {
         let expected = if allowed { Ok(()) } else { drift.clone() };
         assert_eq!(check_probe_job(&workflow), expected, "{path}");
         if allowed {
-            assert_eq!(
-                check_no_system_ngspice(NETLIST_WORKFLOW, &workflow),
-                Ok(()),
-                "{path}"
-            );
+            assert_oracle_source(&workflow, None);
         } else if matches!(path, "ngspice" | "/usr/bin/ngspice") {
-            assert_eq!(
-                check_no_system_ngspice(NETLIST_WORKFLOW, &workflow),
-                Err(format!("{NETLIST_WORKFLOW} takes its ngspice from a name that is not {ORACLE}: CAPSAICIN_NGSPICE={path}"))
-            );
+            let drift = format!("a name that is not {ORACLE}: CAPSAICIN_NGSPICE={path}");
+            assert_oracle_source(&workflow, Some(drift));
         }
     }
 }
 
 #[test]
 fn installation_and_oracle_assignments_are_checked_per_command() {
-    let bison = "sudo apt-get install -y bison";
-    let install = "sudo apt-get install -y ngspice";
     let oracle = "tools/oracle/ngspice --version";
-    let system = "CAPSAICIN_NGSPICE=/usr/bin/ngspice cargo test";
-    let js = "await exec.exec('sudo', ['apt-get', 'install', '-y', 'ngspice'])";
-    let action = format!("      - uses: actions/github-script@v8\n        with:\n          script: |\n            {js}");
-    for (step, drift) in [
-        (folded_run(&[bison, oracle]), None),
-        (
-            folded_run(&[oracle, system]),
-            Some(format!("a name that is not {ORACLE}: {system}")),
-        ),
-        (
-            folded_run(&["sudo apt-get update", install]),
-            Some(format!("apt, not {ORACLE}: {install}")),
-        ),
-        (action, Some(format!("apt, not {ORACLE}: {js}"))),
+    const SYSTEM: &str = "CAPSAICIN_NGSPICE=/usr/bin/ngspice cargo test";
+    const INSTALL: &str = "sudo apt-get install -y ngspice";
+    let fallback =
+        "CAPSAICIN_NGSPICE=${{ github.workspace || '.' }}/tools/oracle/ngspice cargo test";
+    for (first, second) in [
+        ("sudo apt-get install -y bison", oracle),
+        (fallback, oracle),
+        (oracle, SYSTEM),
+        (oracle, INSTALL),
+        ("sudo apt-get update", INSTALL),
     ] {
-        let expected = drift.map_or(Ok(()), |d| {
-            Err(format!("{NETLIST_WORKFLOW} takes its ngspice from {d}"))
-        });
-        assert_eq!(
-            check_no_system_ngspice(NETLIST_WORKFLOW, &workflow_from(&[&step])),
-            expected
-        );
+        for (style, join) in [("|", ""), (">-", " &&")] {
+            let script = format!("{style}\n            {first}{join}\n            {second}");
+            let run = format!("      - run: {script}");
+            let env = format!("      - run: cargo test\n        env:\n          PREPARE: {script}");
+            for (step, prefix) in [(run, ""), (env, "PREPARE=")] {
+                let drift = match second {
+                    INSTALL => Some(format!("apt, not {ORACLE}: {second}")),
+                    SYSTEM => Some(format!("a name that is not {ORACLE}: {prefix}{second}")),
+                    _ => None,
+                };
+                assert_oracle_source(&workflow_from(&[&step]), drift);
+            }
+        }
     }
 }
 
@@ -1210,52 +1255,21 @@ fn custom_shells_and_container_options_must_use_the_pinned_oracle() {
 }
 
 #[test]
-fn an_ngspice_is_judged_by_the_name_and_the_line_that_hand_it_over() {
-    let job = |fields: &str| fixture(&format!("jobs:\n  j:\n    uses: ./probe.yml\n    {fields}"));
-    let step = |fields: &str| workflow_from(&[&format!("      - uses: ./probe\n        {fields}")]);
-    let env = |a: &str, b: &str| {
-        step(&format!(
-            "env:\n          PREPARE: |\n            {a}\n            {b}"
-        ))
-    };
-    let pinned = format!("with: {{CAPSAICIN_NGSPICE: {ORACLE}}}");
-    let other = "with: {CAPSAICIN_NGSPICE: /usr/bin/ngspice}";
-    let oracle = "tools/oracle/ngspice --version";
+fn action_inputs_are_checked_by_name_and_as_scripts() {
+    let script = "await exec.exec('sudo', ['apt-get', 'install', '-y', 'ngspice'])";
     let system = "CAPSAICIN_NGSPICE=/usr/bin/ngspice";
-    let install = "sudo apt-get install -y ngspice";
-    let named = |text: &str| format!("a name that is not {ORACLE}: {text}");
-    let folded_env = |a, b| {
-        step(&format!(
-            "env:\n          PREPARE: >-\n            {a} &&\n            {b}"
-        ))
-    };
-    for (workflow, drift) in [
-        (folded_env("sudo apt-get install -y bison", oracle), None),
-        (
-            folded_env(oracle, system),
-            Some(named(&format!("PREPARE={system}"))),
-        ),
-        (step(&pinned), None),
-        (job(&pinned), None),
-        (step(other), Some(named(system))),
-        (job(other), Some(named(system))),
-        (env("sudo apt-get install -y bison", oracle), None),
-        (
-            env(oracle, system),
-            Some(named(&format!("PREPARE={system}"))),
-        ),
-        (
-            env(oracle, install),
-            Some(format!("apt, not {ORACLE}: {install}")),
-        ),
+    let unpinned = format!("a name that is not {ORACLE}: {system}");
+    let install = format!("apt, not {ORACLE}: {script}");
+    for (input, drift) in [
+        (format!("CAPSAICIN_NGSPICE: {ORACLE}"), None),
+        (system.replace('=', ": "), Some(unpinned)),
+        (format!("script: {script}"), Some(install)),
     ] {
-        let expected = drift.map_or(Ok(()), |drift| {
-            Err(format!("{NETLIST_WORKFLOW} takes its ngspice from {drift}"))
-        });
-        assert_eq!(
-            check_no_system_ngspice(NETLIST_WORKFLOW, &workflow),
-            expected
-        );
+        let job = format!("jobs:\n  j:\n    uses: ./probe.yml\n    with:\n      {input}");
+        let step = format!("      - uses: ./probe\n        with:\n          {input}");
+        for source in [job, workflow_with_steps(&[&step])] {
+            assert_oracle_source(&fixture(&source), drift.clone());
+        }
     }
 }
 
