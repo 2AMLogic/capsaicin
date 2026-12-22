@@ -356,17 +356,20 @@ fn resistance_at_temperature(value: f64, prt: f64, tempmod: i32, t: Temperature)
     }
 }
 
-impl Params {
-    /// The mobility coefficient after geometry scaling and the temperature
-    /// adjustment: (12.2.5) at `tempmod = 0`, (12.2.10) at `tempmod = 1`.
-    fn ud_at_temperature(&self, t: Temperature) -> f64 {
-        if self.tempmod == 1 {
-            self.ud * (1.0 + self.ud1 * t.delta)
-        } else {
-            self.ud + self.ud1 * (t.ratio - 1.0)
-        }
+/// A mobility coefficient at the temperature of evaluation, from its value
+/// after the geometry scaling and its temperature coefficient: (12.2.2) to
+/// (12.2.5) at `tempmod = 0`, which add the coefficient times `T/Tnom - 1`
+/// in the unit of the coefficient, and (12.2.7) to (12.2.10) at
+/// `tempmod = 1`, which multiply it by `1 + x1 (T - Tnom)`.
+fn mobility_at_temperature(value: f64, coefficient: f64, tempmod: i32, t: Temperature) -> f64 {
+    if tempmod == 1 {
+        value * (1.0 + coefficient * t.delta)
+    } else {
+        value + coefficient * (t.ratio - 1.0)
     }
+}
 
+impl Params {
     /// `toxm`, the oxide thickness `k1` and `k2` were extracted at; a card
     /// that omits it uses `toxe`.
     pub fn toxm(&self) -> f64 {
@@ -445,21 +448,12 @@ impl Dc {
     fn mobility_coefficients_at_temperature(&self) -> [f64; 4] {
         let p = &self.params;
         let t = self.temperature();
-        if p.tempmod == 1 {
-            [
-                p.ua * (1.0 + p.ua1 * t.delta),
-                p.ub * (1.0 + p.ub1 * t.delta),
-                p.uc * (1.0 + p.uc1 * t.delta),
-                p.ud * (1.0 + p.ud1 * t.delta),
-            ]
-        } else {
-            [
-                p.ua + p.ua1 * (t.ratio - 1.0),
-                p.ub + p.ub1 * (t.ratio - 1.0),
-                p.uc + p.uc1 * (t.ratio - 1.0),
-                p.ud_at_temperature(t),
-            ]
-        }
+        [
+            mobility_at_temperature(p.ua, p.ua1, p.tempmod, t),
+            mobility_at_temperature(p.ub, p.ub1, p.tempmod, t),
+            mobility_at_temperature(p.uc, p.uc1, p.tempmod, t),
+            mobility_at_temperature(p.ud, p.ud1, p.tempmod, t),
+        ]
     }
 
     /// The gate capacitance per unit area the DC core uses (section 1.1).
@@ -644,7 +638,7 @@ impl Dc {
             // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
             // with a `ud` term, the CLM and SCBE length away from
             // `epsrox = 3.9`, and the conductances under stress.
-            if p.ud_at_temperature(t) != 0.0 {
+            if mobility_at_temperature(p.ud, p.ud1, p.tempmod, t) != 0.0 {
                 return Err(Unsupported("the ud mobility term on a 4.6 card"));
             }
             if p.epsrox != 3.9 {
@@ -7039,6 +7033,55 @@ mod tests {
             // The threshold entry point checks the threshold only.
             assert!(c.vth(&inst, 1.0, 1.5, 0.0).is_ok(), "{parameter}");
             c.params.set(parameter, restored);
+        }
+
+        // A zero `ud` with a nonzero `ud1`: the guard sees the coefficient
+        // at the temperature of evaluation by the law of the card's
+        // `tempmod`, as the current does. At `tnom` both laws leave it at
+        // zero. Away from `tnom` the multiplicative law of `tempmod = 1`
+        // keeps it at zero and the card is the one with `ud1 = 0`; the
+        // additive law of `tempmod = 0` makes it nonzero, and the current
+        // is refused where the threshold is not.
+        let why = Unsupported("the ud mobility term on a 4.6 card");
+        const TNOM: f64 = 27.0;
+        for tempmod in [0, 1] {
+            let version_4_6 = |ud1: f64| {
+                let mut dc = intrinsic_card();
+                assert!(dc.params.set("version", 4.6));
+                assert!(dc.params.set("tempmod", f64::from(tempmod)));
+                // The velocity keeps a positive factor away from `tnom`.
+                assert!(dc.params.set("at", 1.0e-3));
+                assert!(dc.params.set("ud1", ud1));
+                assert_eq!(dc.params.ud, 0.0);
+                dc
+            };
+            for temp_c in [TNOM, 125.0, -40.0] {
+                let one = Dc {
+                    temp_k: temp_c + KELVIN,
+                    ..version_4_6(3.0e-16)
+                };
+                let control = Dc {
+                    temp_k: temp_c + KELVIN,
+                    ..version_4_6(0.0)
+                };
+                let plain = control.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
+                let expected = if tempmod == 0 && temp_c != TNOM {
+                    Err(why.clone())
+                } else {
+                    Ok(plain)
+                };
+                assert_eq!(
+                    one.evaluate(&inst, 1.0, 1.5, 0.0),
+                    expected,
+                    "tempmod = {tempmod}, T = {temp_c}"
+                );
+                assert_eq!(
+                    one.drain_current(&inst, 1.0, 1.5, 0.0),
+                    expected.map(|op| op.id),
+                    "tempmod = {tempmod}, T = {temp_c}"
+                );
+                assert!(one.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+            }
         }
         let stressed = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
         assert_eq!(
