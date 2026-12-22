@@ -569,11 +569,13 @@ impl Dc {
                 "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
             ));
         }
-        if p.mobmod != 0 && p.mobmod != 1 && p.mobmod != 2 {
+        if p.mobmod == 3 && p.release == Release::Bsim46 {
             // `mobmod` 3 is the high-k model of the 4.6 line, (5.13) of the
-            // 4.6.4 manual, not held; on the 4.5 line the oracle resets it,
-            // and any other value, to 0 with a warning.
-            return Err(Unsupported("mobmod other than 0, 1 or 2"));
+            // 4.6.4 manual, not held. On the 4.5 line the oracle's parameter
+            // check resets it to 0 with a warning, and an omitted `ua`, `uc`
+            // or `uc1` keeps the defaults of `mobmod` 0, which the current
+            // takes in its `mobmod` 0 path (`selector_reset.sp`).
+            return Err(Unsupported("mobmod 3, the high-k model of the 4.6 line"));
         }
         if p.mobmod == 2 && (!p.eu.is_finite() || p.eu < 0.0) {
             // The oracle's parameter check resets a negative `eu` to zero
@@ -582,14 +584,10 @@ impl Dc {
                 "a negative or non-finite mobility exponent (eu)",
             ));
         }
-        if p.rdsmod != 0 && p.rdsmod != 1 {
-            return Err(Unsupported("rdsmod other than 0 or 1"));
-        }
-        if p.rdsmod == 1 && (p.rsw < 0.0 || p.rdw < 0.0 || p.rswmin < 0.0 || p.rdwmin < 0.0) {
-            return Err(Unsupported(
-                "a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)",
-            ));
-        }
+        // `rdsmod` is 0 or 1: the card boundary has applied the oracle's
+        // reset of any other value to 0. The external resistances it writes
+        // negative are set to zero at the temperature of evaluation
+        // (`temperature_scaled_resistances`).
         if self.has_terminal_resistance(inst) && !(inst.m.is_finite() && inst.m > 0.0) {
             return Err(Unsupported(
                 "a non-positive or non-finite multiplier m with terminal resistances",
@@ -619,8 +617,14 @@ impl Dc {
                 "a negative minimum source/drain resistance (rdswmin)",
             ));
         }
-        if p.a2 <= 0.0 {
-            // Lambda of (5.6.2e) leaves (5.6.2) without a positive root.
+        if p.a2 <= 0.0 && self.checked_geometry != Some([inst.w, inst.l, inst.nf]) {
+            // On an unchecked card the oracle fails the operating point at
+            // zero (`aborted/a2_zero.sp`) and uses a negative value as
+            // written, where the saturation Early voltage the core forms
+            // from it is not held. On a checked card the parameter check
+            // sets both to 0.01 at the geometry it confirms
+            // (`nonsaturation_coefficient`); `for_current` refuses it at any
+            // other.
             return Err(Unsupported(
                 "a non-positive non-saturation coefficient (a2)",
             ));
@@ -887,10 +891,11 @@ impl Dc {
             }
             dc.params.prwg = 0.0;
         }
-        // The same check limits a positive scaled a2 to 0.01 through 1 at
-        // that size alone, and only `nonsaturation_coefficient` clamps it.
-        // A non-positive a2 is refused by name below, checked or not.
-        let a2_out_of_range = dc.params.a2 > 0.0 && !(0.01..=1.0).contains(&dc.params.a2);
+        // The same check limits a2 to 0.01 through 1, a negative value
+        // included, at that size alone, and only `nonsaturation_coefficient`
+        // clamps it. A non-positive a2 is refused by name below, wherever
+        // the check is not confirmed.
+        let a2_out_of_range = !(0.01..=1.0).contains(&dc.params.a2);
         if dc.params.paramchk == 1
             && a2_out_of_range
             && self.checked_geometry != Some([inst.w, inst.l, inst.nf])
@@ -915,24 +920,31 @@ impl Dc {
     /// `rdwmin` of an `rdsmod = 1` card, gains `prt (T/Tnom - 1)` in its
     /// own unit or is multiplied by `1 + prt (T - Tnom)`, the same at every
     /// width. The checks of the card's own values run before this. The
-    /// oracle sets an external resistance the shift makes negative to
-    /// zero. An internal one it sets to zero on a checked card at one
-    /// geometry of the model, the instance it sets up last, and keeps at
-    /// the others. A model the deck sets up at one geometry alone is that
-    /// one: where the check is confirmed at the geometry of `inst`, the
-    /// clamp is the oracle's; elsewhere, and on an unchecked card, the
-    /// card is refused (`docs/bsim4.md`).
+    /// oracle sets an external resistance that is negative at the
+    /// temperature of evaluation, written so or made so by the shift, to
+    /// zero, on a checked and an unchecked card alike. An internal one it
+    /// sets to zero on a checked card at one geometry of the model, the
+    /// instance it sets up last, and keeps at the others. A model the deck
+    /// sets up at one geometry alone is that one: where the check is
+    /// confirmed at the geometry of `inst`, the clamp is the oracle's;
+    /// elsewhere, and on an unchecked card, the card is refused
+    /// (`docs/bsim4.md`).
     fn temperature_scaled_resistances(&mut self, inst: &Instance) -> Result<(), Unsupported> {
-        if self.params.prt == 0.0 {
+        let (t, tempmod, prt) = (self.temperature(), self.params.tempmod, self.params.prt);
+        let at_temperature = |value: f64| resistance_at_temperature(value, prt, tempmod, t);
+        let p = &mut self.params;
+        if p.rdsmod == 1 {
+            if prt != 0.0 {
+                for value in [&mut p.rsw, &mut p.rdw, &mut p.rswmin, &mut p.rdwmin] {
+                    *value = at_temperature(*value);
+                }
+            }
+            for value in [&mut p.rsw, &mut p.rdw, &mut p.rswmin, &mut p.rdwmin] {
+                *value = value.max(0.0);
+            }
             return Ok(());
         }
-        let (t, tempmod, prt) = (self.temperature(), self.params.tempmod, self.params.prt);
-        let p = &mut self.params;
-        let at_temperature = |value: f64| resistance_at_temperature(value, prt, tempmod, t);
-        if p.rdsmod == 1 {
-            for value in [&mut p.rsw, &mut p.rdw, &mut p.rswmin, &mut p.rdwmin] {
-                *value = at_temperature(*value).max(0.0);
-            }
+        if prt == 0.0 {
             return Ok(());
         }
         let rdsw = at_temperature(p.rdsw);
@@ -4192,12 +4204,109 @@ mod tests {
         assert!((c - a).abs() / a > 0.9);
     }
 
+    /// The oracle's parameter check resets a selector it has no model for
+    /// to its default of 0 with a warning: `rdsmod` other than 0 or 1, and
+    /// `mobmod` other than 0, 1, 2 and 3; `mobmod` 3, the high-k model of
+    /// the 4.6 line, on the 4.5 line. An omitted `ua`, `uc` and `uc1` then
+    /// keep the defaults of `mobmod` 0 (`selector_reset.sp`).
+    #[test]
+    fn a_selector_the_oracle_resets_takes_its_default() {
+        let inst = wide(1e-6);
+        let evaluate = |card: &Dc| card.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
+        let mut control = intrinsic_card();
+        assert!(control.params.set("ua", 1.0e-9));
+        let plain = evaluate(&control);
+        assert!(control.params.set("mobmod", 2.0) && control.params.set("ua", 1.0e-15));
+        let universal = evaluate(&control);
+        assert_ne!(plain, universal);
+        assert!(
+            control.params.set("mobmod", 0.0)
+                && control.params.set("ua", 1.0e-9)
+                && control.params.set("rdsmod", 1.0)
+        );
+        let external = evaluate(&control);
+        assert_ne!(plain, external);
+        for (name, values) in [
+            ("rdsmod", [2.0, 3.0, -1.0, 1.5]),
+            ("mobmod", [3.0, 4.0, -1.0, 2.5]),
+        ] {
+            for value in values {
+                let mut card = intrinsic_card();
+                assert!(card.params.set("ua", 1.0e-9) && card.params.set(name, value));
+                let reset = Dc::new(card.params.clone(), Polarity::Nmos, 27.0);
+                assert_eq!(reset.params.rdsmod, 0, "{name} = {value}");
+                assert_eq!(evaluate(&reset), plain, "{name} = {value}");
+            }
+        }
+        // A card that writes `rdsmod` after the value it resets carries
+        // the resistance the oracle has a model for.
+        let mut kept = intrinsic_card();
+        assert!(kept.params.set("ua", 1.0e-9) && kept.params.set("rdsmod", 2.0));
+        assert!(kept.params.set("rdsmod", 1.0));
+        assert_eq!(kept.params.rdsmod, 1);
+        assert_eq!(evaluate(&kept), external);
+        // An omitted `ua` is the default of the model the reset selects.
+        let mut omitted = intrinsic_card().params;
+        omitted.ua_given = false;
+        omitted.uc_given = false;
+        omitted.uc1_given = false;
+        assert!(omitted.set("mobmod", 2.0));
+        assert_eq!(omitted.ua, 1.0e-15);
+        assert!(omitted.set("mobmod", 4.0));
+        assert_eq!(
+            (omitted.ua, omitted.uc, omitted.uc1),
+            (1.0e-9, -4.65e-11, -5.6e-11)
+        );
+    }
+
+    /// The parameter check of a checked card sets an `a2` below 0.01, a
+    /// negative one included, to 0.01 at the geometry it confirms
+    /// (`nonsaturation_zero.sp`). On an unchecked card the oracle fails the
+    /// operating point at zero and uses a negative value as written, which
+    /// the core refuses.
+    #[test]
+    fn a_non_positive_a2_is_clamped_on_a_checked_card_alone() {
+        let inst = wide(1e-6);
+        let at = |paramchk: f64, a2: f64, checked: bool| {
+            let mut dc = intrinsic_card();
+            assert!(dc.params.set("paramchk", paramchk) && dc.params.set("a2", a2));
+            let dc = if checked {
+                dc.with_checked_geometry(&inst)
+            } else {
+                dc
+            };
+            dc.evaluate(&inst, 1.0, 1.5, 0.0)
+        };
+        let floor = at(1.0, 0.01, true).unwrap();
+        let unconfirmed = Unsupported(
+            "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+        );
+        for a2 in [0.0, -0.005, -0.5, 0.005] {
+            assert_eq!(at(1.0, a2, true).unwrap(), floor, "a2 = {a2}");
+            assert_eq!(at(1.0, a2, false), Err(unconfirmed.clone()), "a2 = {a2}");
+        }
+        let refused = Unsupported("a non-positive non-saturation coefficient (a2)");
+        for a2 in [-0.5, 0.0] {
+            assert_eq!(at(0.0, a2, false), Err(refused.clone()), "a2 = {a2}");
+        }
+        // Below the limit and above zero the unchecked card uses the value.
+        let below = at(0.0, 0.005, false).unwrap().vdsat;
+        assert!(below < floor.vdsat && below > 0.0);
+        let mut zero = intrinsic_card();
+        assert!(zero.params.set("paramchk", 0.0) && zero.params.set("a2", 0.0));
+        for result in [
+            zero.drain_current(&inst, 1.0, 1.5, 0.0).map(|_| ()),
+            zero.evaluate(&inst, 1.0, 1.5, 0.0).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(refused.clone()));
+        }
+        assert!(zero.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+    }
+
     #[test]
     fn what_is_not_held_to_the_oracle_is_refused() {
         let inst = wide(1e-6);
         for (parameter, value, reason) in [
-            ("rdsmod", 2.0, "rdsmod other than 0 or 1"),
-            ("mobmod", 3.0, "mobmod other than 0, 1 or 2"),
             (
                 "rdswmin",
                 -100.0,
@@ -4208,8 +4317,13 @@ mod tests {
                 0.0,
                 "non-positive channel-length modulation coefficient (pclm)",
             ),
-            ("a2", 0.0, "a non-positive non-saturation coefficient (a2)"),
-            ("a2", -0.5, "a non-positive non-saturation coefficient (a2)"),
+            // A checked card clamps a2 below 0.01 at the confirmed geometry
+            // alone (`a_non_positive_a2_is_clamped_on_a_checked_card_alone`).
+            (
+                "a2",
+                0.0,
+                "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+            ),
             (
                 "pdits",
                 -1.0,
@@ -4279,8 +4393,7 @@ mod tests {
         // rsh without positive diffusion squares adds nothing.
         let mut c = intrinsic_card();
         c.params.set("rsh", 10.0);
-        // The external resistances refuse a negative value and a card of
-        // the 4.6 line, each before any solve.
+        // The external resistances of a 4.6 card are refused before any solve.
         let mut external = intrinsic_card();
         external.params.set("rdsmod", 1.0);
         external.params.set("rswmin", 50.0);
@@ -4289,17 +4402,6 @@ mod tests {
             (external.params.rswmin, external.params.rdwmin),
             (50.0, 150.0)
         );
-        let reason =
-            Unsupported("a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)");
-        let mut negative = intrinsic_card();
-        negative.params.set("rdsmod", 1.0);
-        negative.params.set("rsw", -100.0);
-        assert_eq!(negative.evaluate(&inst, 1.0, 1.5, 0.0), Err(reason.clone()));
-        assert_eq!(
-            negative.drain_current(&inst, 1.0, 1.5, 0.0),
-            Err(reason.clone())
-        );
-        assert_eq!(negative.vth(&inst, 1.0, 1.5, 0.0), Err(reason));
         // The fixed contacts remain with zero rsw and rdw. The default
         // external resistances lower the current further, independently
         // of rdsw and rdswmin.
@@ -4310,6 +4412,26 @@ mod tests {
         none.params.set("rdw", 0.0);
         let contact_only = none.evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id;
         assert!(contact_only < plain);
+        // The oracle's parameter check sets an external resistance the card
+        // writes negative to zero, so a negative `rsw` is the card without
+        // it at every entry point (`external_resistance_negative.sp`).
+        let mut source_zero = intrinsic_card();
+        source_zero.params.set("rdsmod", 1.0);
+        source_zero.params.set("rsw", 0.0);
+        let mut negative = source_zero.clone();
+        negative.params.set("rsw", -100.0);
+        assert_eq!(
+            negative.evaluate(&inst, 1.0, 1.5, 0.0),
+            source_zero.evaluate(&inst, 1.0, 1.5, 0.0)
+        );
+        assert_eq!(
+            negative.drain_current(&inst, 1.0, 1.5, 0.0),
+            source_zero.drain_current(&inst, 1.0, 1.5, 0.0)
+        );
+        assert_eq!(
+            negative.vth(&inst, 1.0, 1.5, 0.0),
+            source_zero.vth(&inst, 1.0, 1.5, 0.0)
+        );
         none.params.set("rdsw", 5000.0);
         none.params.set("rdswmin", 5000.0);
         assert_eq!(
@@ -4768,11 +4890,12 @@ mod tests {
                 "below the denominator limit, {what}: {got:e} against the oracle's {want:e}"
             );
         }
-        // `mobmod` 3 is the high-k model of the 4.6 line, not held, and a
-        // negative `eu` is reset to zero by the oracle's parameter check.
+        // A negative `eu` is reset to zero by the oracle's parameter check;
+        // `mobmod` 3, the high-k model of the 4.6 line, is refused on a card
+        // of that line (`selector_reset.sp` holds the oracle's reset to 0 on
+        // the 4.5 line).
         let invalid_eu = "a negative or non-finite mobility exponent (eu)";
         for (name, value, reason) in [
-            ("mobmod", 3.0, "mobmod other than 0, 1 or 2"),
             ("eu", -1.0, invalid_eu),
             // At L = 1 µm this term takes the default 1.67 below zero.
             ("leu", -2.0, invalid_eu),
@@ -4792,6 +4915,12 @@ mod tests {
             // The threshold does not need the mobility.
             assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
         }
+        let mut high_k = universal_card(&[]);
+        assert!(high_k.params.set("version", 4.6) && high_k.params.set("mobmod", 3.0));
+        let reason = Unsupported("mobmod 3, the high-k model of the 4.6 line");
+        assert_eq!(high_k.evaluate(&inst, 0.05, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(high_k.drain_current(&inst, 0.05, 1.5, 0.0), Err(reason));
+        assert!(high_k.vth(&inst, 0.05, 1.5, 0.0).is_ok());
         // `m7`: `eu = 0` is held; the degradation is then `ua + uc Vbseff`.
         let unit_field = universal_card(&[("eu", 0.0)])
             .evaluate(&inst, 0.05, 1.5, 0.0)

@@ -165,14 +165,22 @@ macro_rules! parameters {
                     return true;
                 }
                 if name.eq_ignore_ascii_case("mobmod") {
-                    // An omitted `ua`, `uc` or `uc1` takes the default of
-                    // the mobility model the card selects.
-                    if let Some(ua) = Self::ua_default(value as i32) {
+                    // The oracle's parameter check resets a selector it has
+                    // no mobility model for to its default of 0 with a
+                    // warning: any value but the integers 0 to 3. An omitted
+                    // `ua`, `uc` or `uc1` takes the default of the model the
+                    // card is left with.
+                    let model = if (0.0..=3.0).contains(&value) && value.fract() == 0.0 {
+                        value as i32
+                    } else {
+                        0
+                    };
+                    if let Some(ua) = Self::ua_default(model) {
                         if !self.ua_given {
                             self.ua = ua;
                         }
                     }
-                    if let Some((uc, uc1)) = Self::uc_defaults(value as i32) {
+                    if let Some((uc, uc1)) = Self::uc_defaults(model) {
                         if !self.uc_given {
                             self.uc = uc;
                         }
@@ -180,6 +188,18 @@ macro_rules! parameters {
                             self.uc1 = uc1;
                         }
                     }
+                    self.mobmod = model;
+                    return true;
+                }
+                if name.eq_ignore_ascii_case("rdsmod") {
+                    // The same reset: the oracle has resistance models for 0
+                    // and 1 alone.
+                    self.rdsmod = if value == 0.0 || value == 1.0 {
+                        value as i32
+                    } else {
+                        0
+                    };
+                    return true;
                 }
                 let lower = name.to_ascii_lowercase();
                 match lower.as_str() {
