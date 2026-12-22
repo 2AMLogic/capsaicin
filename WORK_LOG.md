@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #365**: fix: run the corpus workflow on device-oracle/** changes
+- **Issue #363** (closed): corpus.yml does not filter on device-oracle/**, so a change there skips the workflow that runs capsaicin-corpus
 - **PR #362**: test(modelcard): identify the oracle with the shared resolver
 - **Issue #360** (closed): Modelcard oracle tests: replace the private ngspice lookup with the shared wrapper-aware resolver
 
