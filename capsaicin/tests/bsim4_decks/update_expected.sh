@@ -81,7 +81,10 @@ for deck in "$@"; do
     (cd "$TMP/hsa" && "$NGSPICE" -b -o "$TMP/$name.out" "$TMP/$deck") >/dev/null 2>&1 || true
   else
     # -n: ignore any user or system .spiceinit (see aborted/update_abort.sh).
-    "$NGSPICE" -n -b -o "$TMP/$name.out" "$TMP/$deck" >/dev/null 2>&1 || true
+    # Run from the temporary directory: a parameter check that warns (a
+    # negative dvt0, for one) leaves a `bsim4v5.out` debug file in the
+    # working directory of the oracle.
+    (cd "$TMP" && "$NGSPICE" -n -b -o "$TMP/$name.out" "$TMP/$deck") >/dev/null 2>&1 || true
   fi
   # Validate the printed count before the committed file is replaced.
   count="$(grep -c -E '^@' "$TMP/$name.out" || true)"

@@ -68,6 +68,7 @@ version = "0.0.0"
 name = "capsaicin-modelcard"
 version = "0.0.0"
 dependencies = [
+ "capsaicin-device-oracle",
  "capsaicin-netlist",
 ]
 

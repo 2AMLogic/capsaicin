@@ -32,7 +32,11 @@
 //! to the control the law predicts; the `stress_effect_k2_eta0` decks hold
 //! the stress shifts of `k2` and `eta0` at three temperatures, each card
 //! next to the control with its `vth0`, `k2` and `eta0` moved by the law,
-//! at stress factors from -1 to 10. The `threshold_pocket_dits` decks hold the drain-induced
+//! at stress factors from -1 to 10; the `stress_effect_references` decks
+//! hold the length and product references of the stress factors (`llodvth`,
+//! `wlodvth`, `llodku0`, `wlodku0`) away from 1 at the same three
+//! temperatures, each card next to the control with its coefficients folded
+//! into exponent 1. The `threshold_pocket_dits` decks hold the drain-induced
 //! threshold shift a pocket implant leaves (2.3.3), `dvtp0` and `dvtp1`, as
 //! the oracle forms it. `resistance_body.sp` and `resistance_body_temperature.sp`
 //! hold the body dependence of the source/drain resistance (`prwb`), the
@@ -54,7 +58,15 @@
 //! three or five resistances by the prefactors it writes; and the
 //! `resistance_prt` decks the temperature
 //! coefficient of the series resistance (`prt`, 12.4): each resistance the
-//! card gives gains `prt (T/Tnom - 1)`. The `instance_parameters` decks
+//! card gives gains `prt (T/Tnom - 1)`. The `temperature_model` decks
+//! hold the second temperature model, `tempmod = 1` (12.2.6 to 12.2.10,
+//! 12.3.2, 12.4.7 to 12.4.12), at 27, 125 and -40 C: each law is a factor
+//! on the card's value with the difference from `tnom` in kelvin, and
+//! every card at `tempmod = 1` is held beside the `tempmod = 0` card
+//! whose values carry the factor, which the oracle prints alike to the
+//! last digit; with every coefficient at zero the selector moves
+//! nothing, and `aborted/vsat_at_tempmod.sp` records the fatal check on
+//! the default `at` under the factor. The `instance_parameters` decks
 //! hold the instance parameters `delvto`, `mulu0` and `dtemp` as the
 //! oracle applies them. Add `delvto` to the card's signed `vth0`, add it
 //! to a given NMOS `vfb`, and subtract it from a given PMOS `vfb`.
@@ -2660,6 +2672,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "impact_ionisation.sp",
         "operating_temperature.sp",
         "operating_temperature_high.sp",
+        "temperature_model.sp",
+        "temperature_model_temperature.sp",
+        "temperature_model_cold.sp",
         "synthetic_cards.sp",
         "p_channel_terms.sp",
         "p_channel_temperature.sp",
@@ -2803,6 +2818,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "stress_effect_k2_eta0.sp",
         "stress_effect_k2_eta0_temperature.sp",
         "stress_effect_k2_eta0_cold.sp",
+        "stress_effect_references.sp",
+        "stress_effect_references_temperature.sp",
+        "stress_effect_references_cold.sp",
         "pinned_sky130_nfet_01v8.sp",
         "pinned_sky130_nfet_01v8_ss.sp",
         "pinned_sky130_nfet_01v8_ff.sp",
@@ -4309,6 +4327,48 @@ fn stress_shifts_with_unheld_body_limit_are_refused() {
     }
 }
 
+/// The degenerate threshold cards of `refused/threshold_degenerate.sp`:
+/// the oracle solves them and prints numbers no model holds. The DC core
+/// refuses each at its three entry points, by the parameter the card
+/// degenerates.
+#[test]
+fn degenerate_threshold_cards_are_refused() {
+    let deck = "threshold_degenerate.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 4);
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        assert_eq!(b, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        let dc = Dc::new(params, polarity, inst.temp);
+        let reason = match device.name.as_str() {
+            "m1" | "m2" => Unsupported("dsub (or drout, when dsub is omitted) at or below 0"),
+            "m3" | "m4" => Unsupported("a card that gives toxp or dtox but omits toxe"),
+            other => panic!("{deck}: unexpected device {other}"),
+        };
+        assert_eq!(
+            dc.vth(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{}",
+            device.name
+        );
+        assert_eq!(
+            dc.evaluate(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{}",
+            device.name
+        );
+        assert_eq!(
+            dc.drain_current(&inst, vds, vgs, vbs),
+            Err(reason),
+            "{}",
+            device.name
+        );
+    }
+}
+
 /// At 125 °C the geometry terms on m1 of the 4.6 deck activate ud through
 /// ud1. The threshold still agrees with ngspice-47 at that temperature.
 #[test]
@@ -4364,6 +4424,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "toxe_0.sp",
         "vsat_0.sp",
         "vsat_at.sp",
+        "vsat_at_tempmod.sp",
         "u0_0.sp",
         "u0_scaled.sp",
         "u0_pocket.sp",
@@ -4377,6 +4438,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "diffusion_multiplier_zero.sp",
         "diffusion_multiplier_negative.sp",
         "drout_scaled.sp",
+        "drout_negative.sp",
+        "dsub_negative.sp",
         "dvt1w_scaled.sp",
         "nsub_scaled.sp",
         "nsub_scaled_zero.sp",

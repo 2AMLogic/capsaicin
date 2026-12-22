@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use capsaicin_device_oracle::ngspice;
 use capsaicin_modelcard::{Library, Pdk, Pdks};
 
 /// The PDKs under `PDK_ROOT`, or `None` with the reason printed.
@@ -25,74 +26,43 @@ pub fn pdks() -> Option<Pdks> {
     }
 }
 
-/// The ngspice binary the comparison runs: the pinned oracle's.
+/// The ngspice the comparison runs, as the shared resolver identifies it,
+/// and where its path came from.
 #[derive(Clone, Debug)]
 pub struct Oracle {
-    pub binary: PathBuf,
-    /// Where it came from, for the record.
+    /// The oracle: the binary to run and the banner it prints.
+    pub identified: ngspice::Oracle,
+    /// Where the path came from, for the record.
     pub source: &'static str,
 }
 
 /// The ngspice to run. `CAPSAICIN_NGSPICE` names a binary; otherwise the
 /// repository's pinned oracle, `tools/oracle/ngspice`, when it is present,
-/// supplies the verified binary it built (`--path`), and the comparison
-/// runs the pin or not at all; without the script, `ngspice` on `PATH`.
+/// supplies the verified binary it built, and the comparison runs the pin
+/// or not at all; without the script, `ngspice` on `PATH`. The shared
+/// resolver identifies the chosen path, so a path that is the wrapper
+/// gives the binary it provides, the one to run for a deck's `.spiceinit`
+/// to apply. The path is chosen here because the resolver looks for the
+/// wrapper in the working directory, which is this crate's, not the
+/// repository's.
 pub fn ngspice() -> Option<Oracle> {
-    if let Some(path) = std::env::var_os("CAPSAICIN_NGSPICE") {
-        let path = PathBuf::from(path);
-        return path.is_file().then_some(Oracle {
-            binary: path,
-            source: "CAPSAICIN_NGSPICE",
-        });
+    let (path, source) = if let Some(path) = std::env::var_os(ngspice::NGSPICE_ENV) {
+        (PathBuf::from(path), "CAPSAICIN_NGSPICE")
+    } else {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/oracle/ngspice");
+        if script.is_file() {
+            (script, "tools/oracle/ngspice")
+        } else {
+            (PathBuf::from("ngspice"), "ngspice on PATH")
+        }
+    };
+    match ngspice::Oracle::with_version(path) {
+        Ok(identified) => Some(Oracle { identified, source }),
+        Err(e) => {
+            eprintln!("skipping: no ngspice oracle from {source}: {e}");
+            None
+        }
     }
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/oracle/ngspice");
-    if script.is_file() {
-        let out = Command::new(&script).arg("--path").output();
-        return match out {
-            Ok(out) if out.status.success() => {
-                let binary = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-                binary.is_file().then_some(Oracle {
-                    binary,
-                    source: "tools/oracle/ngspice",
-                })
-            }
-            other => {
-                let stderr = other
-                    .as_ref()
-                    .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
-                    .unwrap_or_else(|e| e.to_string());
-                eprintln!("skipping: the pinned oracle is not available: {stderr}");
-                None
-            }
-        };
-    }
-    which("ngspice").map(|binary| Oracle {
-        binary,
-        source: "ngspice on PATH",
-    })
-}
-
-/// The first line of ngspice's banner, for the record.
-pub fn version(oracle: &Oracle) -> String {
-    Command::new(&oracle.binary)
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .find(|l| l.contains("ngspice-"))
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| "unknown".to_owned())
-}
-
-fn which(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
 }
 
 /// The `.spiceinit` written next to a deck, so that ngspice reads the PDK
@@ -230,18 +200,17 @@ pub fn run_deck(
     if !spiceinit.is_empty() {
         std::fs::write(dir.join(".spiceinit"), spiceinit).map_err(|e| e.to_string())?;
     }
-    // The pinned binary, run the way the PDK's own decks are run: in a
-    // directory that holds the PDK's settings, without `-n`. The oracle
-    // script itself adds `-n`; `--path` gives its binary so that sky130's
-    // settings can apply.
-    let status = Command::new(&oracle.binary)
+    // The identified binary, never the oracle script, which adds `-n`: run
+    // the way the PDK's own decks are run, in a directory that holds the
+    // PDK's settings, so that sky130's apply.
+    let status = Command::new(&oracle.identified.path)
         .arg("-b")
         .arg("-o")
         .arg(&output)
         .arg(&deck)
         .current_dir(&dir)
         .status()
-        .map_err(|e| format!("cannot run {}: {e}", oracle.binary.display()))?;
+        .map_err(|e| format!("cannot run {}: {e}", oracle.identified.path.display()))?;
     let text = std::fs::read_to_string(&output).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
     if !status.success() || text.contains("Simulation interrupted") || text.contains("aborted") {

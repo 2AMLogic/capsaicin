@@ -335,9 +335,10 @@ switches it.
 
 The oracle harness must run ngspice with the settings that go with the
 rule. `tools/oracle/ngspice` runs its binary with `-n`, so that no
-`.spiceinit` changes a result; the comparison here takes the verified
-binary the script names (`--path`) and runs it the way the PDK's own
-decks are run, in a directory holding the PDK's settings:
+`.spiceinit` changes a result; the comparison here identifies its oracle
+the way `capsaicin-device-oracle` does, so a path naming the script gives
+the verified binary it provides, and runs that binary the way the PDK's
+own decks are run, in a directory holding the PDK's settings:
 sky130's `spinit` lines (`ngbehavior=hsa`, `ng_nomodcheck`) and nothing
 for gf180mcu. Without the first, sky130's RF devices fall outside every
 card; without the second, ngspice stops on a parameter check in the
