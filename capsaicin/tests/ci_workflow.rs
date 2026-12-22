@@ -205,16 +205,21 @@ fn string_list(value: Option<&Yaml>) -> Option<Vec<&str>> {
         .collect()
 }
 
-/// The lines of a named value, each with its name in front, `NAME=line`, and
-/// bare. A value with no line is its name alone, so an empty one still shows.
+/// The input name is significant even for an empty value. Inputs can carry
+/// scripts in other languages, so keep their comment text for inspection.
 fn named_lines((name, value): (&Yaml, &Yaml)) -> Vec<(String, String)> {
     let name = name.data.as_str().unwrap_or_default();
     let value = value.data.as_str().unwrap_or_default();
-    let named = |line: &str| (format!("{name}={line}"), line.to_string());
-    match value.lines().map(str::trim).collect::<Vec<_>>().as_slice() {
-        [] => vec![named("")],
-        lines => lines.iter().map(|line| named(line)).collect(),
+    let named = |part: &str| (format!("{name}={part}"), part.to_owned());
+    let mut parts = Vec::new();
+    for line in value.lines().chain(value.is_empty().then_some("")) {
+        let commands = command_parts(line, false);
+        if commands.is_empty() {
+            parts.push(named(line.trim()));
+        }
+        parts.extend(commands.into_iter().map(|(_, part)| named(part)));
     }
+    parts
 }
 
 /// Every line of every variable every `env:` block sets, as `NAME=line`, in
@@ -288,8 +293,61 @@ impl RunPosition {
     }
 }
 
-/// The position of the first fragment on the first script line that carries
-/// every fragment. The column preserves command order in folded YAML scripts.
+/// Separate the commands on one parsed script line at shell list and pipe
+/// operators. Keep quoted and escaped operators and redirections in their
+/// command. Offsets are bytes into the original line for order diagnostics.
+fn command_parts(line: &str, shell_comments: bool) -> Vec<(usize, &str)> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut chars = line.char_indices().peekable();
+    let mut emit = |start: usize, end: usize| {
+        let raw = &line[start..end];
+        let part = raw.trim_ascii_start();
+        if !part.is_empty() {
+            parts.push((end - part.len(), part.trim_ascii_end()));
+        }
+    };
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if quote != Some('\'') => {
+                chars.next();
+            }
+            _ if quote == Some(c) => quote = None,
+            _ if quote.is_some() => (),
+            '\'' | '"' => quote = Some(c),
+            '#' if shell_comments && (i == start || line[..i].ends_with([' ', '\t'])) => {
+                emit(start, i);
+                return parts;
+            }
+            // File descriptor duplication, clobber and combined output redirects.
+            '<' | '>' if chars.next_if(|(_, c)| *c == '&' || *c == '|').is_some() => (),
+            '&' if chars.peek().is_some_and(|(_, c)| *c == '>') => (),
+            ';' | '|' | '&' => {
+                emit(start, i);
+                start = i + 1;
+            }
+            _ => (),
+        }
+    }
+    emit(start, line.len());
+    parts
+}
+
+#[test]
+fn shell_operators_only_separate_commands_when_unquoted() {
+    let cmd = r#"echo 'a;b' "c&&d" e\|f 2>&1"#;
+    for separator in ["&&", "||", ";", "|", "&"] {
+        let line = format!("{cmd} {separator} cargo --version # ignore && echo");
+        assert_eq!(
+            command_parts(&line, true),
+            [(0, cmd), (line.find("cargo").unwrap(), "cargo --version")]
+        );
+    }
+}
+
+/// Find the first command carrying every fragment, including its position
+/// within a folded YAML scalar.
 fn first_run_match(steps: &[&Yaml], fragments: &[&str]) -> Option<RunPosition> {
     let (anchor, required) = fragments.split_first()?;
     for (step, yaml) in steps.iter().enumerate() {
@@ -297,18 +355,17 @@ fn first_run_match(steps: &[&Yaml], fragments: &[&str]) -> Option<RunPosition> {
             continue;
         };
         for (line, source) in script.lines().enumerate() {
-            if source.trim_start().starts_with('#') {
-                continue;
-            }
-            if let Some(offset) = source
-                .find(anchor)
-                .filter(|_| required.iter().all(|part| source.contains(part)))
-            {
-                return Some(RunPosition {
-                    step,
-                    line,
-                    column: source[..offset].chars().count(),
-                });
+            for (start, command) in command_parts(source, true) {
+                if let Some(offset) = command
+                    .find(anchor)
+                    .filter(|_| required.iter().all(|part| command.contains(part)))
+                {
+                    return Some(RunPosition {
+                        step,
+                        line,
+                        column: source[..start + offset].chars().count(),
+                    });
+                }
             }
         }
     }
@@ -511,9 +568,8 @@ fn check_no_system_ngspice(name: &str, workflow: &Yaml) -> Result<(), String> {
         .chain(options)
         .filter_map(|node| node.data.as_str())
         .flat_map(str::lines)
-        .map(str::trim)
-        .filter(|line| !line.starts_with('#'))
-        .map(|line| (line.to_owned(), line.to_owned()));
+        .flat_map(|line| command_parts(line, true))
+        .map(|(_, command)| (command.to_owned(), command.to_owned()));
     // An input can be a script its action runs, in a language no key names:
     // every line counts, under the name of the input that holds it.
     let nodes = jobs(workflow).flat_map(|job| once(job).chain(job_steps(job)));
@@ -521,8 +577,6 @@ fn check_no_system_ngspice(name: &str, workflow: &Yaml) -> Result<(), String> {
         .filter_map(|node| node.get("with")?.data.as_mapping())
         .flatten()
         .flat_map(named_lines);
-    // Each line stands alone: text on one line neither triggers nor excuses a
-    // match on another.
     for (named, line) in commands.chain(inputs).chain(assignments(workflow)) {
         let installs = runs_apt(&line) && line.contains("ngspice");
         let names_another = (named.contains("NGSPICE=") || line.contains("NGSPICE:"))
@@ -791,20 +845,13 @@ fn workflows_pin_the_runner_and_the_checkout_action() {
     }
 }
 
-/// Run the pin check on a matrix job with the given OS axis.
+fn fixture_pins(source: &str) -> Result<(), String> {
+    check_pins("ci.yml", source, &fixture(source))
+}
+
 fn matrix_pins(os: &str) -> Result<(), String> {
-    let workflow = format!(
-        "jobs:
-  test:
-    runs-on: {MATRIX_RUNNER}
-    strategy:
-      matrix:
-{os}
-    steps:
-{CHECKOUT}
-"
-    );
-    check_pins("ci.yml", &workflow, &fixture(&workflow))
+    let matrix = format!("runs-on: {MATRIX_RUNNER}\n    strategy:\n      matrix:\n{os}");
+    fixture_pins(&workflow_with_steps(&[CHECKOUT]).replace("runs-on: ubuntu-24.04", &matrix))
 }
 
 /// The drift of a workflow that puts `image` in its matrix.
@@ -848,7 +895,7 @@ fn a_key_named_as_a_pin_field_is_no_pin_outside_its_place() {
     let step = "      - uses: actions/github-script@v8\n        with: {uses: actions/checkout@v4, os: plan9}";
     let workflow =
         on.to_string() + &workflow_with_steps(&[CHECKOUT, step]).replace("oracle:", "os:");
-    assert_eq!(check_pins("ci.yml", &workflow, &fixture(&workflow)), Ok(()));
+    assert_eq!(fixture_pins(&workflow), Ok(()));
 }
 
 /// A full commit SHA, as the checkout action may be pinned by.
@@ -862,7 +909,7 @@ fn checkout_drift(reference: &str) -> String {
 
 fn checkout_pins(reference: &str) -> Result<(), String> {
     let workflow = workflow_with_steps(&[&format!("      - uses: actions/checkout@{reference}")]);
-    check_pins("ci.yml", &workflow, &fixture(&workflow))
+    fixture_pins(&workflow)
 }
 
 #[test]
@@ -878,8 +925,12 @@ fn a_checkout_at_the_major_passes_by_tag_or_by_commented_commit() {
 }
 
 #[test]
-fn a_checkout_at_a_commit_no_comment_places_in_the_major_fails() {
+fn incorrect_checkout_refs_and_commits_without_their_major_fail() {
     for reference in [
+        "v4".into(),
+        "main".into(),
+        format!("{CHECKOUT_MAJOR}\u{a0}"),
+        "3d3c42e5aac5ba805825d # v7".into(),
         CHECKOUT_COMMIT.to_string(),
         // The comment names another major.
         format!("{CHECKOUT_COMMIT} # v6"),
@@ -912,27 +963,7 @@ fn repeated_checkout_commits_need_their_own_major_comments() {
         let second =
             format!("      - uses: &checkout 'actions/checkout@{CHECKOUT_COMMIT}'{suffix}");
         let workflow = workflow_with_steps(&[&first, &second]);
-        assert_eq!(
-            check_pins("ci.yml", &workflow, &fixture(&workflow)),
-            expected
-        );
-    }
-}
-
-#[test]
-fn a_checkout_at_another_tag_or_another_ref_fails() {
-    for reference in [
-        "v4",
-        "main",
-        &format!("{CHECKOUT_MAJOR}\u{a0}"),
-        "3d3c42e5aac5ba805825d # v7",
-    ] {
-        let read = reference.split(" # ").next().unwrap();
-        assert_eq!(
-            checkout_pins(reference),
-            Err(checkout_drift(read)),
-            "{reference}"
-        );
+        assert_eq!(fixture_pins(&workflow), expected);
     }
 }
 
@@ -942,7 +973,7 @@ fn a_trailing_nonbreaking_space_on_a_runner_label_fails() {
         let workflow = workflow_with_steps(&[CHECKOUT])
             .replace("runs-on: ubuntu-24.04", &format!("runs-on: {runner}\u{a0}"));
         assert_eq!(
-            check_pins("ci.yml", &workflow, &fixture(&workflow)),
+            fixture_pins(&workflow),
             Err(format!(
                 "ci.yml runs on {runner}\u{a0}, not a pinned runner image"
             )),
@@ -1013,57 +1044,24 @@ const PDK_INSTALL: &str = concat!(
 );
 
 #[test]
-fn a_pdks_commit_read_from_the_pin_passes() {
-    assert_eq!(
-        check_pdks_pin(
-            DEVICE_ORACLE_WORKFLOW,
-            &workflow_from(&[CHECKOUT, PIN_READ, PDK_INSTALL])
-        ),
-        Ok(())
+fn pdks_pin_must_be_read_and_exported_between_checkout_and_cache() {
+    let check = |steps: &[&str]| check_pdks_pin(DEVICE_ORACLE_WORKFLOW, &workflow_from(steps));
+    assert_eq!(check(&[CHECKOUT, PIN_READ, PDK_INSTALL]), Ok(()));
+    let hardcoded = format!("      - run: echo PDKS_COMMIT={CHECKOUT_COMMIT}");
+    let split_read = PIN_READ.replace(
+        "tools/oracle/ngspice.lock)",
+        "other.lock) && cat tools/oracle/ngspice.lock",
     );
-}
-
-#[test]
-fn a_pdks_commit_written_in_the_workflow_fails() {
-    let sha = "0123456789abcdef0123456789abcdef01234567";
-    let written = format!(
-        "      - name: Hand the pdks commit to the job\n        run: echo \"PDKS_COMMIT={sha}\" >> \"$GITHUB_ENV\""
-    );
-    assert_eq!(
-        check_pdks_pin(
-            DEVICE_ORACLE_WORKFLOW,
-            &workflow_from(&[CHECKOUT, &written, PDK_INSTALL])
-        ),
-        Err(format!(
-            "{DEVICE_ORACLE_WORKFLOW} writes the commit {sha}: the pdks commit is read from {ORACLE_PIN}"
-        ))
-    );
-}
-
-#[test]
-fn a_pdks_commit_read_before_the_checkout_fails() {
-    assert_eq!(
-        check_pdks_pin(
-            DEVICE_ORACLE_WORKFLOW,
-            &workflow_from(&[PIN_READ, CHECKOUT, PDK_INSTALL])
-        ),
-        Err(format!(
-            "{DEVICE_ORACLE_WORKFLOW} reads the pdks commit at step 1, line 1, before its checkout at step 2: {ORACLE_PIN} is not there yet"
-        ))
-    );
-}
-
-#[test]
-fn a_pdks_commit_handed_over_after_the_cache_fails() {
-    assert_eq!(
-        check_pdks_pin(
-            DEVICE_ORACLE_WORKFLOW,
-            &workflow_from(&[CHECKOUT, PDK_INSTALL, PIN_READ])
-        ),
-        Err(format!(
-            "{DEVICE_ORACLE_WORKFLOW} hands the pdks commit to the job at step 4, line 2, after the PDK install is cached at step 2"
-        ))
-    );
+    let split_export = PIN_READ.replace(" >>", " && echo unrelated >>");
+    for (steps, drift) in [
+        ([CHECKOUT, &hardcoded, PDK_INSTALL], format!("writes the commit {CHECKOUT_COMMIT}: the pdks commit is read from {ORACLE_PIN}")),
+        ([PIN_READ, CHECKOUT, PDK_INSTALL], format!("reads the pdks commit at step 1, line 1, before its checkout at step 2: {ORACLE_PIN} is not there yet")),
+        ([CHECKOUT, PDK_INSTALL, PIN_READ], "hands the pdks commit to the job at step 4, line 2, after the PDK install is cached at step 2".into()),
+        ([CHECKOUT, &split_read, PDK_INSTALL], format!("reads no PDKS_REF from {ORACLE_PIN}")),
+        ([CHECKOUT, &split_export, PDK_INSTALL], "does not hand the pdks commit to the job".into()),
+    ] {
+        assert_eq!(check(&steps), Err(format!("{DEVICE_ORACLE_WORKFLOW} {drift}")));
+    }
 }
 
 /// The oracle restored from the cache `oracle.yml` fills.
@@ -1076,10 +1074,7 @@ const CACHE_RESTORE: &str = concat!(
 );
 
 /// The pinned oracle, built on a cache miss and checked against the pin.
-const PROVIDE_ORACLE: &str = concat!(
-    "      - name: Provide the pinned oracle\n",
-    "        run: tools/oracle/ngspice --version\n",
-);
+const PROVIDE_ORACLE: &str = "      - run: tools/oracle/ngspice --version";
 
 /// The probe values re-derived under the pinned oracle.
 const PROBE_VALUES: &str = concat!(
@@ -1150,18 +1145,31 @@ fn probe_paths_must_name_the_pinned_oracle() {
 }
 
 #[test]
-fn an_ngspice_installed_with_apt_fails() {
-    // By a step's own script, and by the script a step hands an action to run.
-    let script = "uses: actions/github-script@v8\n        with:\n          script: |\n            ";
-    let shell = "sudo apt-get update && sudo apt-get install -y ngspice";
-    let javascript = "await exec.exec('sudo', ['apt-get', 'install', '-y', 'ngspice'])";
-    for (step, line) in [("run: ", shell), (script, javascript)] {
-        let install = format!("      - name: Install ngspice\n        {step}{line}");
+fn installation_and_oracle_assignments_are_checked_per_command() {
+    let bison = "sudo apt-get install -y bison";
+    let install = "sudo apt-get install -y ngspice";
+    let oracle = "tools/oracle/ngspice --version";
+    let system = "CAPSAICIN_NGSPICE=/usr/bin/ngspice cargo test";
+    let js = "await exec.exec('sudo', ['apt-get', 'install', '-y', 'ngspice'])";
+    let action = format!("      - uses: actions/github-script@v8\n        with:\n          script: |\n            {js}");
+    for (step, drift) in [
+        (folded_run(&[bison, oracle]), None),
+        (
+            folded_run(&[oracle, system]),
+            Some(format!("a name that is not {ORACLE}: {system}")),
+        ),
+        (
+            folded_run(&["sudo apt-get update", install]),
+            Some(format!("apt, not {ORACLE}: {install}")),
+        ),
+        (action, Some(format!("apt, not {ORACLE}: {js}"))),
+    ] {
+        let expected = drift.map_or(Ok(()), |d| {
+            Err(format!("{NETLIST_WORKFLOW} takes its ngspice from {d}"))
+        });
         assert_eq!(
-            check_no_system_ngspice(NETLIST_WORKFLOW, &workflow_from(&[CHECKOUT, &install])),
-            Err(format!(
-                "{NETLIST_WORKFLOW} takes its ngspice from apt, not {ORACLE}: {line}"
-            ))
+            check_no_system_ngspice(NETLIST_WORKFLOW, &workflow_from(&[&step])),
+            expected
         );
     }
 }
@@ -1216,7 +1224,17 @@ fn an_ngspice_is_judged_by_the_name_and_the_line_that_hand_it_over() {
     let system = "CAPSAICIN_NGSPICE=/usr/bin/ngspice";
     let install = "sudo apt-get install -y ngspice";
     let named = |text: &str| format!("a name that is not {ORACLE}: {text}");
+    let folded_env = |a, b| {
+        step(&format!(
+            "env:\n          PREPARE: >-\n            {a} &&\n            {b}"
+        ))
+    };
     for (workflow, drift) in [
+        (folded_env("sudo apt-get install -y bison", oracle), None),
+        (
+            folded_env(oracle, system),
+            Some(named(&format!("PREPARE={system}"))),
+        ),
         (step(&pinned), None),
         (job(&pinned), None),
         (step(other), Some(named(system))),
@@ -1286,90 +1304,66 @@ fn folded_probe_commands_must_provide_the_oracle_first() {
     };
     let provide = "tools/oracle/ngspice --version";
     assert_eq!(check(&[provide, NETLIST_PROBES]), Ok(()));
+    let missing = check(&[
+        "test -x tools/oracle/ngspice",
+        "cargo --version",
+        NETLIST_PROBES,
+    ]);
+    assert_eq!(
+        missing,
+        Err(format!(
+            "{NETLIST_WORKFLOW} does not provide the pinned oracle"
+        ))
+    );
     let drift = check(&[NETLIST_PROBES, provide]).unwrap_err();
     assert!(drift.contains("after the command runs"), "{drift}");
 }
 
-/// The corpus steps the comparison of the pinned BSIM4 decks rests on, as the
-/// corpus workflow writes them: the sources materialized and verified, then
-/// the PDK variables resolved from them and the comparison required not to
-/// skip.
-const CORPUS_SOURCES: &str = concat!(
-    "      - name: Materialize and verify the sources\n",
-    "        run: |\n",
-    "          cargo run -q -p capsaicin-corpus -- fetch --home \"$CAPSAICIN_CORPUS_HOME\"\n",
-    "          cargo run -q -p capsaicin-corpus -- verify --home \"$CAPSAICIN_CORPUS_HOME\"\n",
-);
-const CORPUS_COMPARE: &str = concat!(
-    "      - name: Compare the pinned BSIM4 decks against the oracle references\n",
-    "        env:\n",
-    "          CARGO_PROFILE_TEST_OPT_LEVEL: \"1\"\n",
-    "        run: |\n",
-    "          eval \"$(cargo run -q -p capsaicin-corpus -- env --home \"$CAPSAICIN_CORPUS_HOME\")\"\n",
-    "          CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle\n",
-);
-
-/// The corpus-job check on a workflow whose one job runs `steps`.
-fn bsim4_job_of(steps: &[&str]) -> Result<(), String> {
-    check_pinned_bsim4_job(CORPUS_WORKFLOW, &workflow_from(steps))
-}
+const FETCH: &str = "cargo run -q -p capsaicin-corpus -- fetch";
+const VERIFY: &str = "cargo run -q -p capsaicin-corpus -- verify";
+const ENV: &str = "eval \"$(cargo run -q -p capsaicin-corpus -- env)\"";
+const COMPARE: &str = "CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle";
 
 #[test]
 fn corpus_compares_the_pinned_bsim4_decks_under_the_verified_pdks() {
-    let Some(workflow) = repo_workflow(CORPUS_WORKFLOW) else {
-        return;
-    };
-    for check in [check_pinned_bsim4_job, check_corpus_paths] {
-        if let Err(drift) = check(CORPUS_WORKFLOW, workflow) {
-            panic!("{drift}");
+    if let Some(workflow) = repo_workflow(CORPUS_WORKFLOW) {
+        for check in [check_pinned_bsim4_job, check_corpus_paths] {
+            check(CORPUS_WORKFLOW, workflow).unwrap_or_else(|drift| panic!("{drift}"));
         }
     }
 }
 
 #[test]
-fn a_corpus_job_that_compares_the_pinned_bsim4_decks_passes() {
-    assert_eq!(
-        bsim4_job_of(&[CHECKOUT, CORPUS_SOURCES, CORPUS_COMPARE]),
-        Ok(())
-    );
-}
-
-/// `CORPUS_SOURCES` with the verification before the materialization.
-const CORPUS_SOURCES_SWAPPED: &str = concat!(
-    "      - name: Materialize and verify the sources\n",
-    "        run: |\n",
-    "          cargo run -q -p capsaicin-corpus -- verify --home \"$CAPSAICIN_CORPUS_HOME\"\n",
-    "          cargo run -q -p capsaicin-corpus -- fetch --home \"$CAPSAICIN_CORPUS_HOME\"\n",
-);
-
-#[test]
-fn a_corpus_job_that_drifts_names_the_first_line_that_does() {
-    let verify = "cargo run -q -p capsaicin-corpus -- verify";
-    let env_line = "          eval \"$(cargo run -q -p capsaicin-corpus -- env --home \"$CAPSAICIN_CORPUS_HOME\")\"\n";
-    let commented = CORPUS_SOURCES.replace(verify, &format!("  # {verify}"));
-    let may_skip = CORPUS_COMPARE.replace("CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test", "cargo test");
-    let unresolved = CORPUS_COMPARE.replace(env_line, "");
-    let w = CORPUS_WORKFLOW;
-    for (steps, drift) in [
-        ([CHECKOUT, &commented, CORPUS_COMPARE], "does not verify the sources against their pins".to_string()),
-        ([CHECKOUT, CORPUS_SOURCES, &may_skip], format!("does not run `{BSIM4_ORACLE_TEST}` with {REQUIRE_PDK} set")),
-        ([CHECKOUT, CORPUS_SOURCES, &unresolved], "does not resolve the PDK variables from the manifest".to_string()),
-        ([CHECKOUT, CORPUS_COMPARE, CORPUS_SOURCES], "compares the pinned BSIM4 decks at step 2, line 2, before the sources are verified at step 3, line 2".to_string()),
-        ([CHECKOUT, CORPUS_SOURCES_SWAPPED, CORPUS_COMPARE], "verifies the sources at step 2, line 1, before it materializes them at step 2, line 2".to_string()),
+fn corpus_comparison_requires_verified_sources_and_the_pdk_environment() {
+    let check = |steps: &[&str]| check_pinned_bsim4_job(CORPUS_WORKFLOW, &workflow_from(steps));
+    let literal = |a: &str, b: &str| format!("      - run: |\n          {a}\n          {b}");
+    let sources = literal(FETCH, VERIFY);
+    let compare = literal(ENV, COMPARE);
+    assert_eq!(check(&[CHECKOUT, &sources, &compare]), Ok(()));
+    let flag_missing = format!("does not run `{BSIM4_ORACLE_TEST}` with {REQUIRE_PDK} set");
+    let misplaced = folded_run(&[
+        ENV,
+        "CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo run -p capsaicin-corpus -- validate",
+        BSIM4_ORACLE_TEST,
+    ]);
+    for (first, second, drift) in [
+        (&literal(FETCH, &format!("# {VERIFY}")), &compare, "does not verify the sources against their pins"),
+        (&sources, &literal(ENV, BSIM4_ORACLE_TEST), &flag_missing),
+        (&sources, &misplaced, &flag_missing),
+        (&sources, &literal("", COMPARE), "does not resolve the PDK variables from the manifest"),
+        (&compare, &sources, "compares the pinned BSIM4 decks at step 2, line 2, before the sources are verified at step 3, line 2"),
+        (&literal(VERIFY, FETCH), &compare, "verifies the sources at step 2, line 1, before it materializes them at step 2, line 2"),
     ] {
-        assert_eq!(bsim4_job_of(&steps), Err(format!("{w} {drift}")));
+        assert_eq!(check(&[CHECKOUT, first, second]), Err(format!("{CORPUS_WORKFLOW} {drift}")));
     }
 }
 
 #[test]
 fn folded_corpus_commands_must_prepare_the_sources_before_comparison() {
-    let commands = [
-        "cargo run -q -p capsaicin-corpus -- fetch --home \"$CAPSAICIN_CORPUS_HOME\"",
-        "cargo run -q -p capsaicin-corpus -- verify --home \"$CAPSAICIN_CORPUS_HOME\"",
-        "eval \"$(cargo run -q -p capsaicin-corpus -- env --home \"$CAPSAICIN_CORPUS_HOME\")\"",
-        "CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle",
-    ];
-    let check = |commands: &[&str]| bsim4_job_of(&[CHECKOUT, &folded_run(commands)]);
+    let check = |commands: &[&str]| {
+        check_pinned_bsim4_job(CORPUS_WORKFLOW, &workflow_from(&[&folded_run(commands)]))
+    };
+    let commands = [FETCH, VERIFY, ENV, COMPARE];
     assert_eq!(check(&commands), Ok(()));
     for (first, second, expected) in [
         (0, 1, "before it materializes them"),
@@ -1403,57 +1397,27 @@ fn workflow_filtered_by(pull_request: &[&str], push: Option<&[&str]>) -> String 
 }
 
 #[test]
-fn corpus_paths_allow_complete_filters_and_unfiltered_pushes() {
+fn corpus_filters_must_include_the_bsim4_and_shared_oracle_sources() {
     let mut paths = vec!["corpus/**", "capsaicin-corpus/**", "tools/oracle/**"];
     paths.extend(CORPUS_BSIM4_PATHS);
     paths.extend(DEVICE_ORACLE_IDENTIFICATION);
-    for push in [Some(paths.as_slice()), None] {
-        let workflow = fixture(&workflow_filtered_by(&paths, push));
-        assert_eq!(check_corpus_paths(CORPUS_WORKFLOW, &workflow), Ok(()));
-    }
-}
-
-#[test]
-fn a_paths_filter_that_omits_the_bsim4_sources_fails() {
-    let mut complete = vec!["corpus/**"];
-    complete.extend(CORPUS_BSIM4_PATHS);
-    complete.extend(DEVICE_ORACLE_IDENTIFICATION);
-    let lacking: Vec<&str> = complete
-        .iter()
-        .copied()
-        .filter(|path| *path != "capsaicin/src/bsim4/**")
-        .collect();
-    let workflow = fixture(&workflow_filtered_by(&complete, Some(&lacking)));
-    assert_eq!(
-        check_corpus_paths(CORPUS_WORKFLOW, &workflow),
-        Err(format!(
-            "{CORPUS_WORKFLOW} filters push without `capsaicin/src/bsim4/**`: a change to it would not run the pinned BSIM4 comparison"
-        ))
-    );
-}
-
-#[test]
-fn a_corpus_paths_filter_that_omits_the_identification_fails() {
-    let mut complete = vec!["corpus/**"];
-    complete.extend(CORPUS_BSIM4_PATHS);
-    complete.extend(DEVICE_ORACLE_IDENTIFICATION);
-    let lacking: Vec<&str> = complete
-        .iter()
-        .copied()
-        .filter(|path| *path != "device-oracle/**")
-        .collect();
-    let not_run = "a change to it would not run the CI-gate decks under the oracle";
-    for (trigger, pull_request, push) in [
-        ("pull_request", &lacking, &complete),
-        ("push", &complete, &lacking),
+    let check = |pull: &[&str], push: Option<&[&str]>| {
+        check_corpus_paths(CORPUS_WORKFLOW, &fixture(&workflow_filtered_by(pull, push)))
+    };
+    assert_eq!(check(&paths, None), Ok(()));
+    assert_eq!(check(&paths, Some(&paths)), Ok(()));
+    for (missing, comparison) in [
+        ("capsaicin/src/bsim4/**", "the pinned BSIM4 comparison"),
+        ("device-oracle/**", "the CI-gate decks under the oracle"),
     ] {
-        let workflow = fixture(&workflow_filtered_by(pull_request, Some(push)));
-        assert_eq!(
-            check_corpus_paths(CORPUS_WORKFLOW, &workflow),
-            Err(format!(
-                "{CORPUS_WORKFLOW} filters {trigger} without `device-oracle/**`: {not_run}"
-            ))
-        );
+        let lacking: Vec<_> = paths.iter().copied().filter(|p| *p != missing).collect();
+        for (trigger, pull, push) in [
+            ("pull_request", &lacking, &paths),
+            ("push", &paths, &lacking),
+        ] {
+            let drift = format!("{CORPUS_WORKFLOW} filters {trigger} without `{missing}`: a change to it would not run {comparison}");
+            assert_eq!(check(pull, Some(push)), Err(drift));
+        }
     }
 }
 
@@ -1611,100 +1575,39 @@ fn psp_and_bsimcmg_decks_run_under_the_pinned_oracle_and_its_models() {
     }
 }
 
-/// The models job of `oracle.yml` as it opens: waiting for the oracle job,
-/// on the x86-64 image.
 const MODELS_HEADER: &str = "    needs: oracle\n    runs-on: ubuntu-24.04\n";
+const PROVIDE_MODELS: &str = "      - run: tools/oracle/osdi --version";
+const MODELS_DECKS: &str = "      - run: tools/oracle/test-osdi.sh";
 
-/// The pinned PSP and BSIM-CMG models, compiled and verified.
-const PROVIDE_MODELS: &str = concat!(
-    "      - name: Provide the pinned PSP and BSIM-CMG models\n",
-    "        run: tools/oracle/osdi --version\n",
-);
-
-/// The two decks run through the oracle against their expected files.
-const MODELS_DECKS: &str = concat!(
-    "      - name: Run the PSP and BSIM-CMG decks against their expected files\n",
-    "        run: tools/oracle/test-osdi.sh\n",
-);
-
-/// The models job of `oracle.yml`, with the given opening lines and `steps`,
-/// each step already indented for its `steps:` block.
-fn models_job(header: &str, steps: &[&str]) -> String {
-    format!("{header}    steps:\n{}\n", steps.join("\n"))
-}
-
-/// The steps the deck tests rest on: the cache restored, the oracle and then
-/// its models provided.
-const DECK_STEPS: [&str; 5] = [
-    CHECKOUT,
-    CACHE_RESTORE,
-    PROVIDE_ORACLE,
-    PROVIDE_MODELS,
-    MODELS_DECKS,
-];
-
-/// The models-job check on a job that opens with `header` and runs `steps`.
 fn deck_job_of(header: &str, steps: &[&str]) -> Result<(), String> {
-    check_models_job(ORACLE_WORKFLOW, &fixture(&models_job(header, steps)))
+    let job = fixture(&format!("{header}    steps:\n{}", steps.join("\n")));
+    check_models_job(ORACLE_WORKFLOW, &job)
 }
 
 #[test]
-fn a_deck_job_on_the_pinned_oracle_and_its_models_passes() {
-    assert_eq!(deck_job_of(MODELS_HEADER, &DECK_STEPS), Ok(()));
-}
-
-#[test]
-fn a_deck_job_that_does_not_wait_for_the_oracle_fails() {
-    assert_eq!(
-        deck_job_of("    runs-on: ubuntu-24.04\n", &DECK_STEPS),
-        Err(format!(
-            "{ORACLE_WORKFLOW} does not wait for the oracle job, so it shares none of its build"
-        ))
-    );
-}
-
-#[test]
-fn a_deck_job_on_an_arm64_runner_fails() {
-    assert_eq!(
-        deck_job_of(
-            "    needs: oracle\n    runs-on: ubuntu-24.04-arm\n",
-            &DECK_STEPS
-        ),
-        Err(format!(
-            "{ORACLE_WORKFLOW} runs off the x86-64 image, and the model compiler publishes no Linux arm64 binary"
-        ))
-    );
-}
-
-#[test]
-fn a_deck_job_with_an_oracle_cache_of_its_own_fails() {
-    const OWN_KEY: &str = "oracle-${{ runner.os }}-${{ runner.arch }}-models";
-    let own = CACHE_RESTORE.replace(
-        &format!("key: {ORACLE_CACHE_KEY}"),
-        &format!("key: {OWN_KEY}"),
-    );
-    assert_eq!(
-        deck_job_of(
-            MODELS_HEADER,
-            &[CHECKOUT, &own, PROVIDE_ORACLE, PROVIDE_MODELS, MODELS_DECKS],
-        ),
-        Err(format!(
-            "{ORACLE_WORKFLOW} keys the oracle cache `{OWN_KEY}`, so it shares no build with the oracle job: `{ORACLE_CACHE_KEY}`"
-        ))
-    );
-}
-
-#[test]
-fn deck_tests_run_before_the_models_are_provided_fail() {
-    assert_eq!(
-        deck_job_of(
-            MODELS_HEADER,
-            &[CHECKOUT, CACHE_RESTORE, PROVIDE_ORACLE, MODELS_DECKS, PROVIDE_MODELS],
-        ),
-        Err(format!(
-            "{ORACLE_WORKFLOW} runs the deck tests at step 4, line 1, before the models are provided at step 5, line 1"
-        ))
-    );
+fn model_decks_require_the_shared_oracle_build_on_x86_64() {
+    let steps = [
+        CHECKOUT,
+        CACHE_RESTORE,
+        PROVIDE_ORACLE,
+        PROVIDE_MODELS,
+        MODELS_DECKS,
+    ];
+    assert_eq!(deck_job_of(MODELS_HEADER, &steps), Ok(()));
+    let own_key = "oracle-${{ runner.os }}-${{ runner.arch }}-models";
+    let own_cache = CACHE_RESTORE.replace(ORACLE_CACHE_KEY, own_key);
+    let mut own_steps = steps;
+    own_steps[1] = &own_cache;
+    let mut reversed = steps;
+    reversed.swap(3, 4);
+    for (header, steps, drift) in [
+        ("    runs-on: ubuntu-24.04\n", steps, "does not wait for the oracle job, so it shares none of its build".into()),
+        ("    needs: oracle\n    runs-on: ubuntu-24.04-arm\n", steps, "runs off the x86-64 image, and the model compiler publishes no Linux arm64 binary".into()),
+        (MODELS_HEADER, own_steps, format!("keys the oracle cache `{own_key}`, so it shares no build with the oracle job: `{ORACLE_CACHE_KEY}`")),
+        (MODELS_HEADER, reversed, "runs the deck tests at step 4, line 1, before the models are provided at step 5, line 1".into()),
+    ] {
+        assert_eq!(deck_job_of(header, &steps), Err(format!("{ORACLE_WORKFLOW} {drift}")));
+    }
 }
 
 #[test]
@@ -1718,6 +1621,18 @@ fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
         )
     };
     assert_eq!(check(&[provide, models, ORACLE_MODELS_TEST]), Ok(()));
+    for (wrapper, first, second, missing) in [
+        (ORACLE, "cargo --version", models, "oracle"),
+        (ORACLE_MODELS, provide, "cargo --version", "models"),
+    ] {
+        let exists = format!("test -x {wrapper}");
+        assert_eq!(
+            check(&[&exists, first, second, ORACLE_MODELS_TEST]),
+            Err(format!(
+                "{ORACLE_WORKFLOW} does not provide the pinned {missing}"
+            ))
+        );
+    }
     for (commands, expected) in [
         (
             [models, provide, ORACLE_MODELS_TEST],
