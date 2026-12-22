@@ -278,6 +278,9 @@ fn fuzz_regressions_dir() -> PathBuf {
 /// is the crash of 2026-12-16: 2,528 bytes, SHA-1
 /// `e10cce73db6268def2b699d8bf37072c19f44641`, from
 /// https://github.com/2AMLogic/capsaicin/actions/runs/49720609224/job/153162994679.
+/// The grouped subtraction chain is 1,587 bytes, SHA-1
+/// `0efe025ffa5c2233a38dc7a9e76a0de4db04c5e7`, from
+/// https://github.com/2AMLogic/capsaicin/actions/runs/50491554868/job/155795079527.
 #[test]
 fn recorded_fuzz_crashes_keep_their_invariants() {
     let mut inputs: Vec<PathBuf> = fs::read_dir(fuzz_regressions_dir())
