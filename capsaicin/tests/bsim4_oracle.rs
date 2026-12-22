@@ -4547,7 +4547,10 @@ fn aborted_decks() -> Vec<PathBuf> {
 /// DC current entry points refuse the card by the parameter of the deck's
 /// `* refuse:` comment. Where the oracle's parameter check is fatal, it
 /// names the same parameter; otherwise the oracle accepts the card and
-/// fails to solve its operating point.
+/// fails to solve its operating point. The refusal holds as the comparison
+/// sets a deck up, with the geometry of the one device confirmed, and
+/// without the confirmation: a confirmed geometry does not make an unchecked
+/// card a checked one (`a2_zero.sp`, `a2_negative.sp`).
 #[test]
 fn degenerate_cards_the_oracle_aborts_on_are_refused() {
     let decks = aborted_decks();
@@ -4574,6 +4577,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "pclm_negative.sp",
         "fprout_negative.sp",
         "a2_zero.sp",
+        "a2_negative.sp",
         "diffusion_multiplier_zero.sp",
         "diffusion_multiplier_negative.sp",
         "drout_scaled.sp",
@@ -4642,22 +4646,103 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         let circuit = parse(&deck);
         assert_eq!(circuit.devices.len(), 1, "{deck_name}");
         let device = &circuit.devices[0];
-        let (params, polarity, inst) = single(resolve(&circuit, None, &deck_name, device));
-        let dc = Dc::new(params, polarity, inst.temp);
+        let devices = resolve_deck(&circuit, None, &deck_name);
+        let [fet] = devices.as_slice() else {
+            panic!("{deck_name}: the line holds more than one MOSFET");
+        };
+        let inst = &fet.instance;
+        let checked = checked_geometries(&circuit, &devices);
+        assert_eq!(
+            fet.model.as_ref().and_then(|model| checked.get(model)),
+            Some(&[inst.w, inst.l, inst.nf]),
+            "{deck_name}: the setup confirms the geometry of the one device"
+        );
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         let [d, g, s, b] = &device.nodes;
         let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
-        for result in [
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+        for (setup, dc) in [
+            ("confirmed", dc_for_device(fet, &checked)),
+            (
+                "unconfirmed",
+                Dc::new(fet.params.clone(), fet.polarity, inst.temp),
+            ),
         ] {
-            let Err(error @ Unsupported(_)) = result else {
-                panic!("{deck_name}: the degenerate card returned a value");
-            };
-            assert!(
-                error.0.contains(refuse),
-                "{deck_name}: {error} does not name {refuse}"
-            );
+            for result in [
+                dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
+                dc.evaluate(inst, vds, vgs, vbs).map(|_| ()),
+            ] {
+                let Err(error @ Unsupported(_)) = result else {
+                    panic!("{deck_name}: the degenerate card returned a value ({setup})");
+                };
+                assert!(
+                    error.0.contains(refuse),
+                    "{deck_name}: {error} does not name {refuse} ({setup})"
+                );
+            }
+        }
+    }
+}
+
+/// `refused/nonsaturation_negative_unchecked.sp`: an unchecked card
+/// (`paramchk = 0`) with `a2 = -0.5`, which the oracle solves with the value
+/// as written, at a saturation voltage the core's saturation Early voltage
+/// does not hold. The DC core refuses the card by `a2` at both current
+/// entry points, set up as the comparison sets a deck up: the geometry of
+/// each model is confirmed there, and the confirmation does not stand in
+/// for the parameter check the card switches off. The card with `a2 = 1`
+/// beside it is held to the values the deck records.
+#[test]
+fn a_negative_a2_on_an_unchecked_card_is_refused_at_a_confirmed_geometry() {
+    let deck = "nonsaturation_negative_unchecked.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    let devices = resolve_deck(&circuit, None, deck);
+    assert_eq!(devices.len(), 2);
+    let checked = checked_geometries(&circuit, &devices);
+    let reason = Unsupported("a non-positive non-saturation coefficient (a2)");
+    for fet in &devices {
+        let inst = &fet.instance;
+        assert_eq!(fet.params.paramchk, 0, "{}", fet.oracle);
+        assert_eq!(
+            fet.model.as_ref().and_then(|model| checked.get(model)),
+            Some(&[inst.w, inst.l, inst.nf]),
+            "{}: the setup confirms the geometry of each model",
+            fet.oracle
+        );
+        let [d, g, s, b] = &fet.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (3.0, 1.5));
+        for (setup, dc) in [
+            ("confirmed", dc_for_device(fet, &checked)),
+            (
+                "unconfirmed",
+                Dc::new(fet.params.clone(), fet.polarity, inst.temp),
+            ),
+        ] {
+            match fet.oracle.as_str() {
+                "m1" => {
+                    assert_eq!(fet.params.a2, -0.5);
+                    for result in [
+                        dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
+                        dc.evaluate(inst, vds, vgs, vbs).map(|_| ()),
+                    ] {
+                        assert_eq!(result, Err(reason.clone()), "{deck}: m1 ({setup})");
+                    }
+                    assert!(dc.vth(inst, vds, vgs, vbs).is_ok(), "{deck}: m1 ({setup})");
+                }
+                "m2" => {
+                    assert_eq!(fet.params.a2, 1.0);
+                    let point = dc.evaluate(inst, vds, vgs, vbs).unwrap();
+                    for (parameter, got, want, floor) in [
+                        ("id", point.id, 1.507536807537699e-03, 1e-12),
+                        ("vdsat", point.vdsat, 1.112198468471841e+00, 0.0),
+                        ("gds", point.gds, 1.15087979718037e-05, 1e-14),
+                    ] {
+                        check(deck, "m2", parameter, got, want, floor, 2e-4);
+                    }
+                }
+                other => panic!("{deck}: unexpected device {other}"),
+            }
         }
     }
 }

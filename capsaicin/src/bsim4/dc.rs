@@ -618,14 +618,17 @@ impl Dc {
                 "a negative minimum source/drain resistance (rdswmin)",
             ));
         }
-        if p.a2 <= 0.0 && self.checked_geometry != Some([inst.w, inst.l, inst.nf]) {
+        let a2_clamped =
+            p.paramchk == 1 && self.checked_geometry == Some([inst.w, inst.l, inst.nf]);
+        if p.a2 <= 0.0 && !a2_clamped {
             // On an unchecked card the oracle fails the operating point at
             // zero (`aborted/a2_zero.sp`) and uses a negative value as
-            // written, where the saturation Early voltage the core forms
-            // from it is not held. On a checked card the parameter check
-            // sets both to 0.01 at the geometry it confirms
-            // (`nonsaturation_coefficient`); `for_current` refuses it at any
-            // other.
+            // written (`refused/nonsaturation_negative_unchecked.sp`), where
+            // the saturation Early voltage the core forms from it is not
+            // held: a confirmed geometry does not make the card a checked
+            // one. On a checked card the parameter check sets both to 0.01
+            // at the geometry it confirms (`nonsaturation_coefficient`);
+            // `for_current` refuses it at any other.
             return Err(Unsupported(
                 "a non-positive non-saturation coefficient (a2)",
             ));
@@ -4300,9 +4303,6 @@ mod tests {
         }
     }
 
-    /// The parameter check of a checked card sets an `a2` below 0.01, a
-    /// negative one included, to 0.01 at the geometry it confirms
-    /// (`nonsaturation_zero.sp`). On an unchecked card the oracle fails the
     /// The oracle reads `mobmod` and `rdsmod` as the nearest integer, a
     /// half taken upward, before its parameter check resets a selector it
     /// has no model for: `mobmod = 2.4` is the universal model and
@@ -4428,8 +4428,13 @@ mod tests {
         }
     }
 
-    /// operating point at zero and uses a negative value as written, which
-    /// the core refuses.
+    /// The parameter check of a checked card sets an `a2` below 0.01, a
+    /// negative one included, to 0.01 at the geometry it confirms
+    /// (`nonsaturation_zero.sp`). On an unchecked card the oracle fails the
+    /// operating point at zero and just below it and uses `a2 = -0.5` as
+    /// written, which the core refuses, at a geometry the comparison
+    /// confirms as at any other
+    /// (`refused/nonsaturation_negative_unchecked.sp`).
     #[test]
     fn a_non_positive_a2_is_clamped_on_a_checked_card_alone() {
         let inst = wide(1e-6);
@@ -4451,22 +4456,40 @@ mod tests {
             assert_eq!(at(1.0, a2, true).unwrap(), floor, "a2 = {a2}");
             assert_eq!(at(1.0, a2, false), Err(unconfirmed.clone()), "a2 = {a2}");
         }
+        // A geometry the comparison confirms does not make an unchecked
+        // card a checked one: with `paramchk` at 0, or at 2, which is no
+        // check either, both current entry points refuse the card by name
+        // whether or not the geometry is confirmed.
         let refused = Unsupported("a non-positive non-saturation coefficient (a2)");
-        for a2 in [-0.5, 0.0] {
-            assert_eq!(at(0.0, a2, false), Err(refused.clone()), "a2 = {a2}");
+        for paramchk in [0.0, 2.0] {
+            for a2 in [-0.5, -0.005, 0.0] {
+                for checked in [false, true] {
+                    let mut dc = intrinsic_card();
+                    assert!(dc.params.set("paramchk", paramchk) && dc.params.set("a2", a2));
+                    let dc = if checked {
+                        dc.with_checked_geometry(&inst)
+                    } else {
+                        dc
+                    };
+                    for result in [
+                        dc.drain_current(&inst, 1.0, 1.5, 0.0).map(|_| ()),
+                        dc.evaluate(&inst, 1.0, 1.5, 0.0).map(|_| ()),
+                    ] {
+                        assert_eq!(
+                            result,
+                            Err(refused.clone()),
+                            "paramchk = {paramchk}, a2 = {a2}, confirmed: {checked}"
+                        );
+                    }
+                    assert!(dc.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+                }
+            }
         }
-        // Below the limit and above zero the unchecked card uses the value.
-        let below = at(0.0, 0.005, false).unwrap().vdsat;
-        assert!(below < floor.vdsat && below > 0.0);
-        let mut zero = intrinsic_card();
-        assert!(zero.params.set("paramchk", 0.0) && zero.params.set("a2", 0.0));
-        for result in [
-            zero.drain_current(&inst, 1.0, 1.5, 0.0).map(|_| ()),
-            zero.evaluate(&inst, 1.0, 1.5, 0.0).map(|_| ()),
-        ] {
-            assert_eq!(result, Err(refused.clone()));
-        }
-        assert!(zero.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+        // Below the limit and above zero the unchecked card uses the value,
+        // at a confirmed geometry as at any other.
+        let below = at(0.0, 0.005, false).unwrap();
+        assert!(below.vdsat < floor.vdsat && below.vdsat > 0.0);
+        assert_eq!(at(0.0, 0.005, true).unwrap(), below);
     }
 
     #[test]
