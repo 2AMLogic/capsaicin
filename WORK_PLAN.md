@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T10:23:32Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T13:41:40Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,7 +25,6 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
-- **#56**: A base-caused CI red cannot be cleared by a rerun: stranded PRs need a branch update, and no role is told to do it
 - **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain
 
 ## Ready
@@ -39,6 +38,7 @@ Human-approved issues (`loom:issue`) ready for implementation — excluding held
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
 - **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface — open PR #82 (approved)
+- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle — open PR #375 (in review)
 
 ## In Progress
 
@@ -46,7 +46,6 @@ Issues currently being built (`loom:building`).
 
 - **#80**: [Epic #3] Benchmark harness (criterion) wired to docs/benchmarks.md
 - **#81**: [Epic #3] Release workflow and changelog for the first functional crate version
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
 - **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser
@@ -55,7 +54,7 @@ Issues currently being built (`loom:building`).
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#369**: feat: hold the BSIM4 body-bias limit to a vbm below the default
+- **#375**: feat(bsim4): hold the universal mobility model of mobmod 2 to the oracle
 
 ## Approved (Awaiting Merge)
 
@@ -94,10 +93,10 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 3 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 6 |
-| Held, no other bucket | 17 |
+| In Progress (`loom:building`) | 5 |
+| Held, no other bucket | 18 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 2 |
 | Curated | 4 |

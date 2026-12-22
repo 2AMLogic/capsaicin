@@ -295,9 +295,8 @@ macro_rules! geometry_scaled {
                 }
             }
 
-            /// The default of an omitted `ua` under the mobility model
-            /// `mobmod`: in m/V, `1e-15` at `mobmod` 2, where it scales a
-            /// field in V/m raised to `eu`, and `1e-9` at `mobmod` 0 and 1.
+            /// An omitted `ua` defaults to `1e-9` m/V for `mobmod` 0 and 1
+            /// and to `1e-15` in `(m/V)^eu` for `mobmod` 2.
             /// `None` for any other selector.
             fn ua_default(mobmod: i32) -> Option<f64> {
                 match mobmod {
@@ -307,9 +306,8 @@ macro_rules! geometry_scaled {
                 }
             }
 
-            /// The defaults of an omitted `uc` and `uc1` under the mobility
-            /// model `mobmod`: in m/V² at `mobmod` 0 and 2 and in 1/V at
-            /// `mobmod` 1, where they scale the vertical-field degradation
+            /// Defaults for omitted `uc` and `uc1`, in m/V² for `mobmod` 0,
+            /// in 1/V for `mobmod` 1, and in `(m/V)^eu/V` for `mobmod` 2
             /// (`docs/bsim4.md`). `None` for any other selector.
             fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
                 match mobmod {
@@ -543,15 +541,15 @@ parameters! {
     // Mobility (Chapter 5.2).
     /// `u0`: low-field mobility in card units, converted to m²/(V·s) by `scaled`.
     pub u0: f64 = 0.067,
-    /// `ua`: first mobility degradation coefficient, in m/V; on a `mobmod` 2
-    /// card, where it scales the effective field in V/m raised to `eu`, the
-    /// default is `1e-15` (`ua_default`).
+    /// `ua`: first mobility degradation coefficient, in m/V for `mobmod` 0 and 1.
+    /// For `mobmod` 2 it multiplies `Eeff^eu`, so its units are `(m/V)^eu`
+    /// and its default is `1e-15` (`ua_default`).
     pub ua: f64 = 1.0e-9,
     /// `ub`: second mobility degradation coefficient, in (m/V)² for `mobmod` 0 and 1.
     pub ub: f64 = 1.0e-19,
     /// `uc`: body bias dependence of the mobility degradation, in m/V² for
-    /// `mobmod` 0 and 2 and in 1/V for `mobmod` 1, where it scales the
-    /// vertical-field degradation; the default is `-0.0465` there.
+    /// `mobmod` 0 and in 1/V for `mobmod` 1 (default `-0.0465`). For
+    /// `mobmod` 2, `uc · Vbseff` has the units of `ua`, so `uc` is in `(m/V)^eu/V`.
     pub uc: f64 = -4.65e-11,
     /// `ud`: mobility degradation due to vertical field at `mobmod` 0 and 1.
     /// At `mobmod` 2, BSIM4.5 ignores it. On BSIM4.6 only zero
