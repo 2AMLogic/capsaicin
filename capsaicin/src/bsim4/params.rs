@@ -232,37 +232,6 @@ macro_rules! geometry_scaled {
             }
         }
 
-        impl Geometry {
-            /// The parameters whose scaling no committed deck holds yet
-            /// (`docs/bsim4.md`); a nonzero term of theirs is refused.
-            /// `vbm` moves the oracle's body limit, which is not held.
-            pub const UNHELD: [&'static str; 1] = ["vbm"];
-
-            /// The `[l, w, p]` terms of the parameter the card spells
-            /// `name`.
-            pub fn term(&self, name: &str) -> Option<[f64; 3]> {
-                $(
-                    if name.eq_ignore_ascii_case(stringify!($name).trim_end_matches('_')) {
-                        return Some(self.$name);
-                    }
-                )*
-                None
-            }
-
-            /// The first unheld parameter with a nonzero term, as the card
-            /// spells it.
-            pub fn unheld(&self) -> Option<&'static str> {
-                self.unheld_terms().next()
-            }
-
-            pub(super) fn unheld_terms(&self) -> impl Iterator<Item = &'static str> + '_ {
-                Self::UNHELD
-                    .iter()
-                    .copied()
-                    .filter(|name| self.term(name).is_some_and(|t| t != [0.0; 3]))
-            }
-        }
-
         impl Params {
             /// Sets a `l<p>`, `w<p>` or `p<p>` term of the geometry
             /// scaling. Returns `false` for any other name.
@@ -422,7 +391,8 @@ parameters! {
     pub ngate: f64 = 0.0,
     /// `nsub`: substrate doping for the derived `k1` and `k2`, in cm⁻³.
     pub nsub: f64 = 6.0e16,
-    /// `vbm`: the body bias at which the depletion width equals the doping profile depth, in volts.
+    /// `vbm`: the body bias at which the depletion width equals the doping profile depth, in
+    /// volts; below the body-bias limit of (2.5.9) it takes that limit's place.
     pub vbm: f64 = -3.0,
     /// `xt`: the doping profile depth for the derived `k1` and `k2`, in metres.
     pub xt: f64 = 1.55e-7,
