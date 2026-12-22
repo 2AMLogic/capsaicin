@@ -319,7 +319,17 @@
 //! device, which the entry point of the library does not load, the same
 //! way. `body_resistance_junction.sp` holds the emission coefficient of
 //! each body junction behind the network: a card that leaves `njd`
-//! unwritten gives its drain junction `njs`, as the oracle does.
+//! unwritten gives its drain junction `njs`, as the oracle does. The
+//! `velocity_overshoot` decks hold velocity overshoot (5.9.1, `lambda`) at
+//! 27, 125 and -40 C, as the oracle computes it and not as (5.9.2) has it:
+//! `Vdsat` and `Vdseff` are those of the plain `Esat`, and the factor of
+//! (5.9.3) then scales `Esat Leff` in the channel conductance, the `pvag`
+//! factor and the Early voltage at saturation, and in the CLM length on the
+//! 4.6 line; the card's own `lambda` switches the term and the
+//! geometry-scaled value acts with either sign.
+//! `refused/velocity_overshoot_reversed_field.sp` and the deck of that name
+//! in `aborted/` record what the oracle does where a negative scaled
+//! `lambda` takes the factor below zero.
 //!
 //! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
 //! fragments, only the decks whose file name contains one of them are
@@ -344,9 +354,9 @@
 //! would be skipped.
 //!
 //! The decks of `bsim4_decks/aborted/` are cards the oracle cannot solve:
-//! the `base` card of `current_terms.sp` with one degenerate value, each in
-//! its own deck because one such card aborts the operating point of the
-//! whole circuit. The `.abort` file beside each holds the diagnostic the
+//! the `base` card of `current_terms.sp` (or the card the deck names) with
+//! one degenerate value, each in its own deck because one such card aborts
+//! the operating point of the whole circuit. The `.abort` file beside each holds the diagnostic the
 //! oracle printed (`aborted/update_abort.sh`), not the values it printed
 //! after the abort; the test requires both DC current entry points to
 //! refuse the card by the parameter the deck names.
@@ -3171,6 +3181,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "mobility_body_factor_temperature.sp",
         "mobility_body_factor_cold.sp",
         "mobility_exponent_geometry.sp",
+        "velocity_overshoot.sp",
+        "velocity_overshoot_temperature.sp",
+        "velocity_overshoot_cold.sp",
         "swing_factor_limit.sp",
         "swing_factor_limit_temperature.sp",
         "swing_factor_limit_cold.sp",
@@ -4293,6 +4306,45 @@ fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
     }
 }
 
+/// The cards of `refused/velocity_overshoot_reversed_field.sp` scale
+/// `lambda` far enough below zero that the factor velocity overshoot puts on
+/// `Esat Leff` is negative at the deck's bias, where the oracle solves the
+/// operating point and prints a negative drain current. The DC core refuses
+/// the point at both current entry points. It gives the threshold, which the
+/// coefficient does not reach, and the same card at a low drain bias, where
+/// the factor is above zero.
+#[test]
+fn a_velocity_overshoot_that_reverses_the_saturation_field_is_refused() {
+    let deck = "velocity_overshoot_reversed_field.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 2);
+    let reason =
+        Unsupported("a saturation field that velocity overshoot (lambda) leaves at or below zero");
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (1.5, 1.2));
+        let dc = Dc::new(params, polarity, inst.temp);
+        assert_eq!(
+            dc.evaluate(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{}",
+            device.name
+        );
+        assert_eq!(
+            dc.drain_current(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{}",
+            device.name
+        );
+        assert!(dc.vth(&inst, vds, vgs, vbs).is_ok(), "{}", device.name);
+        let low = dc.evaluate(&inst, 0.05, vgs, vbs).unwrap();
+        assert!(low.id > 0.0 && low.gds > 0.0, "{}", device.name);
+    }
+}
+
 /// The degenerate threshold cards of `refused/threshold_degenerate.sp`:
 /// the oracle solves them and prints numbers no model holds. The DC core
 /// refuses each at its three entry points, by the parameter the card
@@ -4410,6 +4462,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "nsub_scaled.sp",
         "nsub_scaled_zero.sp",
         "body_resistance_negative.sp",
+        "velocity_overshoot_reversed_field.sp",
     ] {
         assert!(
             decks

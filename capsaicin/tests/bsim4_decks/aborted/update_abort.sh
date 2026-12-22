@@ -14,7 +14,11 @@
 # The oracle is the repository's pinned ngspice (`tools/oracle/ngspice`),
 # the one CI uses; NGSPICE=/path/to/ngspice overrides it.
 #
-# Usage: tests/bsim4_decks/aborted/update_abort.sh
+# Usage: tests/bsim4_decks/aborted/update_abort.sh [deck ...]
+#
+# Without arguments every deck is regenerated; named decks (with or without
+# the `.sp`) alone otherwise, so that an increment can record the deck it
+# adds without running the oracle on all the others.
 set -euo pipefail
 cd "$(dirname "$0")"
 NGSPICE="${NGSPICE:-$(../../../../tools/oracle/ngspice --path)}"
@@ -22,7 +26,18 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 version="$("$NGSPICE" --version 2>&1 | grep -oE 'ngspice-[0-9]+' | head -1)"
 [ -n "$version" ] || { echo "ngspice --version printed no ngspice-NN banner" >&2; exit 1; }
-for deck in *.sp; do
+if [ "$#" -eq 0 ]; then
+  set -- *.sp
+else
+  decks=()
+  for argument in "$@"; do
+    deck="${argument%.sp}.sp"
+    [ -f "$deck" ] || { echo "update_abort.sh: no deck $deck" >&2; exit 1; }
+    decks+=("$deck")
+  done
+  set -- "${decks[@]}"
+fi
+for deck in "$@"; do
   name="${deck%.sp}"
   grep -q -E '^\* refuse: ' "$deck" || { echo "$name": 'no `* refuse:` comment' >&2; exit 1; }
   observe="$(grep -E '^\* observe:' "$deck" | sed -E 's/^\* observe: *//')"

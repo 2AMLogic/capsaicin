@@ -369,9 +369,10 @@ the increment implements; each line is held to the oracle by
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
 | The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes when the temperature-adjusted `ud` is zero, `epsrox = 3.9` and the stress effect is off (below), with the internal or the external resistances | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below); `external_resistance_46*.sp` hold the external resistances on the line, where the 4.6.5 code prints the 4.5.0 operating point (largest error `5.1e-7`) |
 | The temperature coefficient of the series resistance `prt` (12.4.1 to 12.4.6) at `tempmod` 0: `rdsw` and `rdswmin` of an `rdsmod = 0` card and `rsw`, `rdw`, `rswmin` and `rdwmin` of an `rdsmod = 1` card each gain `prt (T/Tnom - 1)` in its own unit; inert at `tnom`. At `tempmod` 1 (12.4.7 to 12.4.12) each is multiplied by `1 + prt (T - Tnom)` instead | 12.4 | yes, as the oracle applies it: an external resistance the shift makes negative is set to zero; an internal one is set to zero on a checked card at the one geometry of the model the deck sets up, where the comparison confirms the check, and refused elsewhere, as the oracle's clamp covers that geometry alone (below) | `resistance_prt.sp` and its `_temperature` and `_cold` copies hold 36 instances each at `2e-4` (largest error `1.5e-7`): the internal resistance at two drain biases, in moderate inversion, near threshold, at a reverse and a forward body bias, with the gate and the body dependence, with two width exponents, at three widths, on four fingers, with `m = 3`, at three lengths, in reverse operation, with a negative coefficient, on cards whose `tnom` is −40 °C and 125 °C, with a dominant minimum, on an unchecked card, on p-channel cards, with impact ionisation and on the 4.6 line; the external resistances by default, on a short and narrow device, gate and body dependent, in reverse, with `m = 3`, on a p-channel card, on fingers and at a low drain bias, and a card whose four resistances turn negative at −40 °C. `resistance_prt_clamp.sp` and its `_temperature` and `_cold` copies hold the clamp of an internal resistance at the checked geometry on 16 instances each at `2e-4` (largest error `5.7e-8`): the minimum alone, the minimum and `rdsw` together, with a negative `prwg`, on a p-channel card, on a 1 µm by 0.15 µm device and on four fingers with `m = 3`. `pinned_gf180mcu_pfet_06v0_cold.sp` and `pinned_gf180mcu_pfet_06v0_hot.sp` hold the pinned card, which writes `prt = 454`, at −40 °C and 125 °C (below) |
-| Deferred current features: non-positive `pclm`, a negative `rdsw` or `rdswmin` on an unchecked card or at a geometry the check did not cover, a negative `fprout`, non-positive `a2`, velocity overshoot (`lambda`), `mobmod` 3 and above (3 is the high-k model of the 4.6 line, (5.13) of the 4.6.4 manual; the oracle resets it to 0 with a warning on the 4.5 line), `rdsmod` other than 0 or 1, and a negative `rsw`, `rdw`, `rswmin` or `rdwmin` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. |
+| Deferred current features: non-positive `pclm`, a negative `rdsw` or `rdswmin` on an unchecked card or at a geometry the check did not cover, a negative `fprout`, non-positive `a2`, `mobmod` 3 and above (3 is the high-k model of the 4.6 line, (5.13) of the 4.6.4 manual; the oracle resets it to 0 with a warning on the 4.5 line), `rdsmod` other than 0 or 1, and a negative `rsw`, `rdw`, `rswmin` or `rdwmin` | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. |
 | Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `drout`, `dsub`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep`, `nsd` and `dsub` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
+| Velocity overshoot (5.9.1 to 5.9.3): `lambda` with its length, width and product terms | 5.9.1 | yes, as the oracle forms it and not as (5.9.2) has it (below): `Vdsat` and `Vdseff` are those of the plain `Esat`, and the factor of (5.9.3) then scales `Esat Leff` in the channel conductance, the `pvag` factor and `VAsat`, and in the CLM length on the 4.6 line; the card's own `lambda` switches the term and the geometry-scaled value acts with either sign. A bias at which a negative scaled coefficient takes the factor to zero or below is refused | `velocity_overshoot.sp` and its `_temperature` and `_cold` copies hold 194 instances (1555 values) each at `2e-4` against ngspice-47 at 27, 125 and −40 °C: the coefficient from `1e-11` to `1e-7`, the drain bias from 0.01 V to 5 V, the gate and the body bias, lengths from 0.05 µm to 10 µm and widths from 0.5 µm to 100 µm, `xj`, `toxe`, `u0`, `vsat` and the pocket factor, the default mobility and `mobmod` 1 and 2, `pclm`, `pvag`, `fprout`, DITS, DIBL, SCBE and impact ionisation, the internal and the external resistance, the source-end velocity limit, the diffusion resistance and the substrate network, fingers, `m`, `delvto`, `mulu0` and the stress effect, a checked and an unchecked card, the geometry terms at `binunit` 1 and 2 with the sign cases, cards of the 4.6 line, p-channel cards at mirrored biases and reverse operation. The largest relative error is `9.3e-6`, a `gmbs` of `1.7e-4 S`; every other value is within `2.4e-6`. `refused/velocity_overshoot_reversed_field.sp` and `aborted/velocity_overshoot_reversed_field.sp` record the oracle below a zero factor. Reproduce: `CAPSAICIN_BSIM4_DECK=velocity_overshoot cargo test -p capsaicin --test bsim4_oracle` |
 | The width exponent `wr` of the source/drain resistance away from 1 (5.3.1, 5.6.2), with `Vdsat` held at `vsat = 8e4 m/s` | 5.3, 5.6 | yes, as the oracle forms it: `Rds = rdsw / (1e6 Weffcj)^wr` at `wr` of 0.5, 0.8, 1.2, 2 and 3 with `prwg`, beside `rdswmin` at 1.5, on a p-channel card and a checked card, at 0.5 µm to 50 µm, on four fingers and with multiplicity, in saturation, in the linear region, near threshold with a reverse body bias and in reverse operation | `width_exponent.sp` holds `vdsat`, `vdseff`, `id`, `gm`, `gds` and `gmbs` on 120 instances (720 values) at `2e-4` against ngspice-47; the largest relative error is `2.9e-7` (`gds`). Reproduce: `CAPSAICIN_BSIM4_DECK=width_exponent cargo test -p capsaicin --test bsim4_oracle` |
 | The geometry scaling the oracle applies to a card: the `l<p>`, `w<p>` and `p<p>` terms of the threshold, charge, mobility, resistance, saturation, output-conductance, impact-ionisation and process parameters (below), `ud`, `ud1`, `prt`, `dvt0w`, `dvt1w`, `dvt2w`, `nsub`, `xt` and `vbm` included | — | yes, as the oracle applies it | `2e-4` relative. `geometry_scaling.sp`: 51 parameters with their length, width and product terms, separately and together, at four geometries and three biases; `geometry_scaling_temperature.sp`: the temperature coefficients at 125 °C; `geometry_scaling_residual.sp` and its `_temperature` and `_cold` copies: 63 instances each at 27, 125 and −40 °C, 504 observables each within `5.1e-7`, every card with a term next to the control that writes the sum |
 | The pinned gf180mcu `nfet_06v0` card | — | yes: the five corners meet the current and conductance tolerances of `docs/models.md`, and the typical corner meets them at −40 °C and 125 °C | `pinned_gf180mcu_nfet_06v0.sp` and its `_ss`, `_ff`, `_sf` and `_fs` copies hold the internal quantities at `1e-4`; `pinned_gf180mcu_nfet_06v0_current.sp` and its `_ss`, `_ff`, `_sf` and `_fs` copies hold the current and conductances at `1e-3`, including the wrapper defaults at the typical corner; `pinned_gf180mcu_nfet_06v0_current_cold.sp` and `pinned_gf180mcu_nfet_06v0_current_hot.sp` hold them at −40 °C and 125 °C. They need `CAPSAICIN_PDK_GF180MCU` and are skipped without it; the Corpus workflow compares them in CI (below) |
@@ -775,6 +776,66 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   bias and temperature comparisons at `2e-4`: 46 and 55 instances, 368 and 440 values each, all above the
   floors, within `1.4e-6`, `9.3e-7` and `7.6e-7`, each on a `gds` of the
   saturation region below `1e-7 S`. No pinned card selects `mobmod = 2`.
+- **Velocity overshoot, `lambda` (ngspice-47, 2026-12-22).** Section
+  5.9.1. Measured on the `ctl` card of `velocity_overshoot.sp` (`vth0 =
+  0.3 V`, `k1 = 0.275`, `toxe = 4 nm`, `u0 = 0.04`, no mobility
+  degradation, `rdsw = 0`, `pscbe2 = 0`) on a 10 µm by 0.1 µm device at
+  `Vds = 1.5 V`, `Vgs = 1.2 V`, where it prints `7.654807e-3 A`:
+  - `lambda = 1e-9` prints the `vth`, `vgsteff`, `vdsat` and `vdseff` of
+    the control to the last digit, and `8.128705e-3 A` (+6.2 %) on the 4.5
+    line and `8.261577e-3 A` (+7.9 %) on the 4.6 line. The manual's
+    (5.9.2), the multiplier `(1 + Vdseff/(Esat Leff))/(1 + Vdseff/(Esat^OV
+    Leff))` on the current, gives `8.317242e-3 A` from the printed values,
+    2.3 % and 0.67 % above them.
+  - The form that reproduces both lines: after `Vdsat` (5.6.2) and `Vdseff`
+    (5.6.3) are formed with the plain `Esat`, the product `Esat Leff` is
+    scaled by `F = 1 + LAMBDA/(Leff μeff) (T² − 1)/(T² + 1)` with
+    `T = (Vds − Vdseff)/(Esat litl) + 1`, the bracket of (5.9.3); `F` is
+    1.2427 at this point. The channel conductance `1/(1 + Vdseff/(Esat
+    Leff))` of (5.4.4), the factor `1 + pvag Vgsteff/(Esat Leff)` and
+    `VAsat` (5.8.4) take the scaled product. On the 4.6 line the CLM length
+    `Leff + Vdsat/Esat` of (5.7.5) takes the scaled field too, which is
+    where the release notes place a fix to `esat` with velocity overshoot
+    (4.6.4, below); on the 4.5 line it keeps the plain field.
+  - On the 4.5 line the conductances the oracle prints carry the slopes of
+    that CLM length at the scaled field. The core, which the deck holds to
+    the oracle's current within `1e-10` from `Vds = 0.01 V` to `5 V`, has a
+    current whose slope is 0.31 % below the printed `gds` at `lambda =
+    1e-9` and 1.9 % below at `1e-8`, and 0.006 % and 0.03 % above the
+    printed `gm`. `Dc::evaluate` forms its stencil the way the oracle
+    prints. On the 4.6 line, and without the coefficient, the printed
+    conductance is the slope.
+  - The card's own `lambda` switches the term. Omitted, zero or negative,
+    the card prints the control to the last digit, whatever the geometry
+    terms make of it: `llambda = 1e-10` alone, with `lambda = 0`, and
+    `lambda = -1e-9` with `llambda = 4e-10` (scaled to `+3e-9`). Above
+    zero, the scaled value acts with either sign: `lambda = 1e-9` with
+    `llambda = -2e-10` (scaled to `-1e-9`) prints `6.951154e-3 A`
+    (−9.2 %), as does `wlambda = -2e-8`, and at `L = 0.2 µm`, where the
+    same card scales to zero, it prints the control. `llambda`, `wlambda`
+    and `plambda` scale like every other term, at `binunit` 1 and 2.
+  - The term has no temperature law of its own: at 125 °C and −40 °C the
+    same form holds through `μeff` and `vsat`.
+  - The parameter check does not limit it. A scaled coefficient above
+    `1e-9` (seen from `1.35e-9`) prints `Warning: Lambda = 3e-09 may be too
+    large.` and is kept, on a checked card and an unchecked one alike.
+  - Where a negative scaled coefficient takes `F` to zero or below, the
+    oracle does not print a device. On the 4.5 line it solves the point and
+    prints a negative drain current: scaled to `-5e-9` (`F = −0.21`) and
+    `-6e-9` (`F = −0.46`) it prints `-7.150015e-3 A` and `-3.470303e-2 A`
+    (`refused/velocity_overshoot_reversed_field.sp`). `F` falls with the
+    mobility: scaled to `-3e-9`, the card prints `4.023905e-3 A` at 27 °C
+    and `-4.064917e-3 A` at 125 °C. On the 4.6 line the operating point
+    does not solve (`aborted/velocity_overshoot_reversed_field.sp`). The
+    core refuses such a bias at `Dc::evaluate` and `Dc::drain_current`;
+    the same card at `Vds = 0.05 V`, where `F` is above zero, is held.
+  `velocity_overshoot.sp` and its 125 °C and −40 °C copies hold it at
+  `2e-4`: 194 instances and 1555 values each, within `8.3e-6`, `7.2e-6`
+  and `9.3e-6`, each the `gmbs` (`1.5e-4 S` to `1.7e-4 S`) of the card with
+  `pdiblcb = -0.3`; every other value is within `2.4e-6`. The pinned
+  libraries write `lambda` 6077 times (sky130) and 6 times (gf180mcu),
+  always as zero and with no geometry term (cards), so the term is off on
+  every pinned card.
 - **Channel-length modulation (5.7.4–5.7.7, 5.8.1–5.8.4).** The
   multiplier on the channel current is
   `1 + ln(1 + Cclm (Vds − Vdseff)/VAsat)/Cclm`. The manual's
@@ -1551,7 +1612,9 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   the names of the device geometry itself (`llint`, `lxl`, `lll`,
   `ltoxe`, `ltnom`), `rsh`, `voffl`, the `*min` resistances and the
   stress, junction and tunnelling parameters, and `llambda` changes
-  nothing. `Params::scaled` applies the form before temperature mapping,
+  nothing on a card that leaves `lambda` at or below zero (the
+  velocity-overshoot note above has the card that writes it).
+  `Params::scaled` applies the form before temperature mapping,
   and the threshold and current support checks see the effective values. This scaling is why the pinned
   `nfet_06v0` card disagreed: its `lu0 = 0.02` raises `u0` from 0.0525 to
   0.0713 m²/(V s) at `L = 1 µm`, and its `lpclm = 0.89` raises `pclm`
