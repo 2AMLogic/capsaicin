@@ -26,19 +26,6 @@ pub(super) fn given(value: f64) -> Option<f64> {
     (value != f64::NEG_INFINITY).then_some(value)
 }
 
-/// How the source and drain resistances enter the drain-current equation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RdsMod {
-    /// `rdsmod = 0`: the bias-dependent resistance is inside `Vdsat` and
-    /// `Ids` (the "internal" case of the manual, section 5.4.2).
-    #[default]
-    Internal,
-    /// `rdsmod = 1`: the oracle puts `rsw` and `rdw` outside the drain-current
-    /// equation and leaves `rdsw` out; each takes the gate and body voltages
-    /// relative to its own internal node.
-    External,
-}
-
 /// The channel polarity.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Polarity {
