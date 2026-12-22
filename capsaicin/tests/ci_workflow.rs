@@ -330,7 +330,12 @@ fn checkout_comment<'a>(contents: &'a str, value: &Yaml) -> Option<&'a str> {
             .nth(index)
             .map(|(byte, _)| &contents[byte..])
     };
-    let source = suffix_at(value.span.start.index())?;
+    let mut source = suffix_at(value.span.start.index())?;
+    // The span starts at the anchor, when present, rather than the scalar.
+    if source.starts_with('&') {
+        let (_, scalar) = source.split_once([' ', '\t', '\r', '\n'])?;
+        source = scalar.trim_ascii_start();
+    }
     // Saphyr includes the trailing comment in a quoted scalar's span. A
     // checkout SHA contains neither quote, so the next matching quote ends it.
     let rest = match source.chars().next()? {
@@ -490,10 +495,12 @@ fn check_no_system_ngspice(name: &str, workflow: &Yaml) -> Result<(), String> {
     let defaults = once(workflow)
         .chain(jobs(workflow))
         .filter_map(|scope| field(scope, &["defaults", "run", "shell"]));
+    let options = jobs(workflow).filter_map(|job| field(job, &["container", "options"]));
     let commands = steps(workflow)
         .into_iter()
         .flat_map(|step| step.get("run").into_iter().chain(step.get("shell")))
         .chain(defaults)
+        .chain(options)
         .filter_map(|node| node.data.as_str())
         .flat_map(str::lines)
         .map(str::trim)
@@ -841,22 +848,14 @@ fn a_key_named_as_a_pin_field_is_no_pin_outside_its_place() {
 /// A full commit SHA, as the checkout action may be pinned by.
 const CHECKOUT_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// A workflow whose one job checks out at `reference`, the text that follows
-/// `actions/checkout@`.
-fn workflow_with_checkout(reference: &str) -> String {
-    workflow_with_steps(&[&format!("      - uses: actions/checkout@{reference}")])
-}
-
-/// The drift of a workflow that checks out at `reference`.
 fn checkout_drift(reference: &str) -> String {
     format!(
         "ci.yml checks out with actions/checkout@{reference}, not @{CHECKOUT_MAJOR} or a commit SHA with a `# {CHECKOUT_MAJOR}` comment"
     )
 }
 
-/// The pin check on a workflow that checks out at `reference`.
 fn checkout_pins(reference: &str) -> Result<(), String> {
-    let workflow = workflow_with_checkout(reference);
+    let workflow = workflow_with_steps(&[&format!("      - uses: actions/checkout@{reference}")]);
     check_pins("ci.yml", &workflow, &fixture(&workflow))
 }
 
@@ -898,13 +897,14 @@ fn a_checkout_at_a_commit_no_comment_places_in_the_major_fails() {
 
 #[test]
 fn repeated_checkout_commits_need_their_own_major_comments() {
-    let first = format!("      - uses: actions/checkout@{CHECKOUT_COMMIT} # v7");
+    let first = format!("      - uses: \"actions/checkout@{CHECKOUT_COMMIT}\" # v7");
     for (suffix, expected) in [
         (" # v7", Ok(())),
         (" # v6", Err(checkout_drift(CHECKOUT_COMMIT))),
         ("", Err(checkout_drift(CHECKOUT_COMMIT))),
     ] {
-        let second = format!("      - uses: 'actions/checkout@{CHECKOUT_COMMIT}'{suffix}");
+        let second =
+            format!("      - uses: &checkout 'actions/checkout@{CHECKOUT_COMMIT}'{suffix}");
         let workflow = workflow_with_steps(&[&first, &second]);
         assert_eq!(
             check_pins("ci.yml", &workflow, &fixture(&workflow)),
@@ -915,8 +915,12 @@ fn repeated_checkout_commits_need_their_own_major_comments() {
 
 #[test]
 fn a_checkout_at_another_tag_or_another_ref_fails() {
-    // The last is a short SHA, which no comment makes a commit SHA.
-    for reference in ["v4", "main", "3d3c42e5aac5ba805825d # v7"] {
+    for reference in [
+        "v4",
+        "main",
+        &format!("{CHECKOUT_MAJOR}\u{a0}"),
+        "3d3c42e5aac5ba805825d # v7",
+    ] {
         let read = reference.split(" # ").next().unwrap();
         assert_eq!(
             checkout_pins(reference),
@@ -927,15 +931,9 @@ fn a_checkout_at_another_tag_or_another_ref_fails() {
 }
 
 #[test]
-fn a_trailing_nonbreaking_space_on_a_checkout_pin_fails() {
-    let reference = format!("{CHECKOUT_MAJOR}\u{a0}");
-    assert_eq!(checkout_pins(&reference), Err(checkout_drift(&reference)));
-}
-
-#[test]
 fn a_trailing_nonbreaking_space_on_a_runner_label_fails() {
     for runner in [X86_64_IMAGE, MATRIX_RUNNER] {
-        let workflow = workflow_with_checkout(CHECKOUT_MAJOR)
+        let workflow = workflow_with_steps(&[CHECKOUT])
             .replace("runs-on: ubuntu-24.04", &format!("runs-on: {runner}\u{a0}"));
         assert_eq!(
             check_pins("ci.yml", &workflow, &fixture(&workflow)),
@@ -1170,18 +1168,21 @@ fn script_environment_objects_must_name_the_pinned_oracle() {
 }
 
 #[test]
-fn custom_shells_must_use_the_pinned_oracle() {
-    for (path, allowed) in [("/usr/bin/ngspice", false), (ORACLE, true)] {
+fn custom_shells_and_container_options_must_use_the_pinned_oracle() {
+    for path in ["ngspice", "/usr/bin/ngspice", ORACLE] {
         let shell = format!("env CAPSAICIN_NGSPICE={path} bash {{0}}");
         let defaults = format!("defaults: {{run: {{shell: '{shell}'}}}}");
         let workflow = workflow_with_steps(&[PROBE_VALUES]);
+        let container =
+            format!("container: {{image: ubuntu:24.04, options: --env CAPSAICIN_NGSPICE={path}}}");
         for source in [
             format!("{workflow}        shell: {shell}\n"),
             workflow.replace("    steps:", &format!("    {defaults}\n    steps:")),
             format!("{defaults}\n{workflow}"),
+            workflow.replace("    steps:", &format!("    {container}\n    steps:")),
         ] {
             let result = check_no_system_ngspice(NETLIST_WORKFLOW, &fixture(&source));
-            assert_eq!(result.is_ok(), allowed, "{source}: {result:?}");
+            assert_eq!(result.is_ok(), path == ORACLE, "{source}: {result:?}");
         }
     }
 }
