@@ -263,47 +263,56 @@ fn first_step(steps: &[&Yaml], holds: impl Fn(&Yaml) -> bool) -> Option<usize> {
     steps.iter().position(|step| holds(step))
 }
 
-/// A line of a step's `run` script, trimmed, with the step that runs it, as
-/// its place among the steps the line was collected from.
-struct RunLine<'a> {
+/// A command match, ordered by its position in the parsed job script.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct RunPosition {
     step: usize,
     line: usize,
-    text: &'a str,
+    column: usize,
 }
 
-impl RunLine<'_> {
-    /// Where a reader finds the line.
-    fn at(&self) -> String {
+impl RunPosition {
+    fn at(self) -> String {
         format!("step {}, line {}", self.step + 1, self.line + 1)
+    }
+
+    fn locations(self, other: Self) -> (String, String) {
+        let (first, second) = (self.at(), other.at());
+        if (self.step, self.line) == (other.step, other.line) {
+            return (
+                format!("{first}, column {}", self.column + 1),
+                format!("{second}, column {}", other.column + 1),
+            );
+        }
+        (first, second)
     }
 }
 
-/// The lines of the steps' `run` scripts, in the order the steps run them.
-fn run_lines<'a>(steps: &[&'a Yaml]) -> Vec<RunLine<'a>> {
-    steps
-        .iter()
-        .enumerate()
-        .flat_map(|(index, step)| {
-            text(step.get("run"))
-                .into_iter()
-                .flat_map(str::lines)
-                .enumerate()
-                .filter(|(_, text)| !text.trim_start().starts_with('#'))
-                .map(move |(line, text)| RunLine {
-                    step: index,
+/// The position of the first fragment on the first script line that carries
+/// every fragment. The column preserves command order in folded YAML scripts.
+fn first_run_match(steps: &[&Yaml], fragments: &[&str]) -> Option<RunPosition> {
+    let (anchor, required) = fragments.split_first()?;
+    for (step, yaml) in steps.iter().enumerate() {
+        let Some(script) = text(yaml.get("run")) else {
+            continue;
+        };
+        for (line, source) in script.lines().enumerate() {
+            if source.trim_start().starts_with('#') {
+                continue;
+            }
+            if let Some(offset) = source
+                .find(anchor)
+                .filter(|_| required.iter().all(|part| source.contains(part)))
+            {
+                return Some(RunPosition {
+                    step,
                     line,
-                    text: text.trim(),
-                })
-        })
-        .collect()
-}
-
-/// The first script line that carries every one of `texts`, as its place
-/// among the lines.
-fn first_run_line(lines: &[RunLine<'_>], texts: &[&str]) -> Option<usize> {
-    lines
-        .iter()
-        .position(|line| texts.iter().all(|text| line.text.contains(text)))
+                    column: source[..offset].chars().count(),
+                });
+            }
+        }
+    }
+    None
 }
 
 /// Whether `text` is a full commit SHA: 40 lowercase hexadecimal digits.
@@ -432,14 +441,13 @@ fn check_pdks_pin(name: &str, workflow: &Yaml) -> Result<(), String> {
         }
     }
     let steps = steps(workflow);
-    let lines = run_lines(&steps);
     let checkout = first_step(&steps, |step| {
         text(step.get("uses")).is_some_and(|uses| uses.starts_with("actions/checkout@"))
     })
     .ok_or_else(|| format!("{name} does not check out"))?;
-    let pin = first_run_line(&lines, &["PDKS_REF", ORACLE_PIN])
+    let pin = first_run_match(&steps, &["PDKS_REF", ORACLE_PIN])
         .ok_or_else(|| format!("{name} reads no PDKS_REF from {ORACLE_PIN}"))?;
-    let export = first_run_line(&lines, &["PDKS_COMMIT=", ">> \"$GITHUB_ENV\""])
+    let export = first_run_match(&steps, &["PDKS_COMMIT=", ">> \"$GITHUB_ENV\""])
         .ok_or_else(|| format!("{name} does not hand the pdks commit to the job"))?;
     let cache = first_step(&steps, |step| {
         text(field(step, &["with", "path"])) == Some(PDK_CACHE_PATH)
@@ -449,19 +457,19 @@ fn check_pdks_pin(name: &str, workflow: &Yaml) -> Result<(), String> {
         text(field(step, &["with", "key"])) == Some(PDK_CACHE_KEY)
     })
     .ok_or_else(|| format!("{name} does not key the PDK install on the pdks commit"))?;
-    first_run_line(&lines, &["checkout \"$PDKS_COMMIT\""])
+    first_run_match(&steps, &["checkout \"$PDKS_COMMIT\""])
         .ok_or_else(|| format!("{name} does not check out the pdks commit"))?;
-    if lines[pin].step < checkout {
+    if pin.step < checkout {
         return Err(format!(
             "{name} reads the pdks commit at {}, before its checkout at step {}: {ORACLE_PIN} is not there yet",
-            lines[pin].at(),
+            pin.at(),
             checkout + 1
         ));
     }
-    if lines[export].step > cache {
+    if export.step > cache {
         return Err(format!(
             "{name} hands the pdks commit to the job at {}, after the PDK install is cached at step {}",
-            lines[export].at(),
+            export.at(),
             cache + 1
         ));
     }
@@ -553,12 +561,11 @@ fn oracle_cache_step(name: &str, steps: &[&Yaml], shares_with: &str) -> Result<u
 /// job restores the shared oracle cache and provides the oracle.
 fn check_probe_job(workflow: &Yaml) -> Result<(), String> {
     let (name, command) = (NETLIST_WORKFLOW, NETLIST_PROBES);
-    let (job, steps, lines, run) = jobs(workflow)
+    let (job, steps, run) = jobs(workflow)
         .find_map(|job| {
             let steps = job_steps(job);
-            let lines = run_lines(&steps);
-            let run = first_run_line(&lines, &[command])?;
-            Some((job, steps, lines, run))
+            let run = first_run_match(&steps, &[command])?;
+            Some((job, steps, run))
         })
         .ok_or_else(|| format!("{name} does not run `{command}`"))?;
     first_step(&steps, |step| {
@@ -566,26 +573,25 @@ fn check_probe_job(workflow: &Yaml) -> Result<(), String> {
     })
     .ok_or_else(|| format!("{name} does not restore the oracle cache"))?;
     let key = oracle_cache_step(name, &steps, "oracle.yml")?;
-    let provide = first_run_line(&lines, &[ORACLE, "--version"])
+    let provide = first_run_match(&steps, &[ORACLE, "--version"])
         .ok_or_else(|| format!("{name} does not provide the pinned oracle"))?;
-    let oracle = [steps[lines[run].step], job, workflow]
+    let oracle = [steps[run.step], job, workflow]
         .into_iter()
         .find_map(|scope| field(scope, &["env", "CAPSAICIN_NGSPICE"]));
     text(oracle)
         .filter(|path| pinned_oracle_path(path))
         .ok_or_else(|| format!("{name} does not hand the command the pinned oracle"))?;
     if provide > run {
+        let (provide_at, run_at) = provide.locations(run);
         return Err(format!(
-            "{name} provides the pinned oracle at {}, after the command runs at {}",
-            lines[provide].at(),
-            lines[run].at()
+            "{name} provides the pinned oracle at {provide_at}, after the command runs at {run_at}"
         ));
     }
-    if key > lines[provide].step {
+    if key > provide.step {
         return Err(format!(
             "{name} restores the oracle cache at step {}, after the pinned oracle is provided at {}",
             key + 1,
-            lines[provide].at()
+            provide.at()
         ));
     }
     Ok(())
@@ -596,14 +602,14 @@ fn check_probe_job(workflow: &Yaml) -> Result<(), String> {
 /// variables resolved from them and required not to skip, or names the first
 /// line that drifts.
 fn check_pinned_bsim4_job(name: &str, workflow: &Yaml) -> Result<(), String> {
-    let lines = run_lines(&steps(workflow));
-    let fetch = first_run_line(&lines, &["capsaicin-corpus -- fetch"])
+    let steps = steps(workflow);
+    let fetch = first_run_match(&steps, &["capsaicin-corpus -- fetch"])
         .ok_or_else(|| format!("{name} does not materialize the pinned sources"))?;
-    let verify = first_run_line(&lines, &["capsaicin-corpus -- verify"])
+    let verify = first_run_match(&steps, &["capsaicin-corpus -- verify"])
         .ok_or_else(|| format!("{name} does not verify the sources against their pins"))?;
-    let env = first_run_line(&lines, &[CORPUS_ENV])
+    let env = first_run_match(&steps, &[CORPUS_ENV])
         .ok_or_else(|| format!("{name} does not resolve the PDK variables from the manifest"))?;
-    let compare = first_run_line(&lines, &[BSIM4_ORACLE_TEST, REQUIRE_PDK]).ok_or_else(|| {
+    let compare = first_run_match(&steps, &[BSIM4_ORACLE_TEST, REQUIRE_PDK]).ok_or_else(|| {
         format!("{name} does not run `{BSIM4_ORACLE_TEST}` with {REQUIRE_PDK} set")
     })?;
     let order = [
@@ -628,7 +634,7 @@ fn check_pinned_bsim4_job(name: &str, workflow: &Yaml) -> Result<(), String> {
     ];
     for (late, early, did, before) in order {
         if late < early {
-            let (at, before_at) = (lines[late].at(), lines[early].at());
+            let (at, before_at) = late.locations(early);
             return Err(format!(
                 "{name} {did} at {at}, before {before} at {before_at}"
             ));
@@ -974,6 +980,14 @@ fn workflow_from(steps: &[&str]) -> Yaml {
     fixture(&workflow_with_steps(steps))
 }
 
+/// A step whose command separators survive YAML folding onto one script line.
+fn folded_run(commands: &[&str]) -> String {
+    format!(
+        "      - run: >-\n          {}\n",
+        commands.join(" &&\n          ")
+    )
+}
+
 /// The checkout that puts the pin in the job's working tree.
 const CHECKOUT: &str = "      - uses: actions/checkout@v7";
 
@@ -1263,6 +1277,19 @@ fn probe_cache_and_step_order_drifts_fail() {
     }
 }
 
+#[test]
+fn folded_probe_commands_must_provide_the_oracle_first() {
+    let check = |commands: &[&str]| {
+        let mut step = folded_run(commands);
+        step.push_str("        env: {CAPSAICIN_NGSPICE: tools/oracle/ngspice}\n");
+        check_probe_job(&workflow_from(&[CHECKOUT, CACHE_RESTORE, &step]))
+    };
+    let provide = "tools/oracle/ngspice --version";
+    assert_eq!(check(&[provide, NETLIST_PROBES]), Ok(()));
+    let drift = check(&[NETLIST_PROBES, provide]).unwrap_err();
+    assert!(drift.contains("after the command runs"), "{drift}");
+}
+
 /// The corpus steps the comparison of the pinned BSIM4 decks rests on, as the
 /// corpus workflow writes them: the sources materialized and verified, then
 /// the PDK variables resolved from them and the comparison required not to
@@ -1331,6 +1358,28 @@ fn a_corpus_job_that_drifts_names_the_first_line_that_does() {
         ([CHECKOUT, CORPUS_SOURCES_SWAPPED, CORPUS_COMPARE], "verifies the sources at step 2, line 1, before it materializes them at step 2, line 2".to_string()),
     ] {
         assert_eq!(bsim4_job_of(&steps), Err(format!("{w} {drift}")));
+    }
+}
+
+#[test]
+fn folded_corpus_commands_must_prepare_the_sources_before_comparison() {
+    let commands = [
+        "cargo run -q -p capsaicin-corpus -- fetch --home \"$CAPSAICIN_CORPUS_HOME\"",
+        "cargo run -q -p capsaicin-corpus -- verify --home \"$CAPSAICIN_CORPUS_HOME\"",
+        "eval \"$(cargo run -q -p capsaicin-corpus -- env --home \"$CAPSAICIN_CORPUS_HOME\")\"",
+        "CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle",
+    ];
+    let check = |commands: &[&str]| bsim4_job_of(&[CHECKOUT, &folded_run(commands)]);
+    assert_eq!(check(&commands), Ok(()));
+    for (first, second, expected) in [
+        (0, 1, "before it materializes them"),
+        (1, 3, "before the sources are verified"),
+        (2, 3, "before the PDK variables are resolved"),
+    ] {
+        let mut reversed = commands;
+        reversed.swap(first, second);
+        let drift = check(&reversed).expect_err(expected);
+        assert!(drift.contains(expected), "{drift}");
     }
 }
 
@@ -1511,7 +1560,6 @@ const ORACLE_MODELS_TEST: &str = "tools/oracle/test-osdi.sh";
 /// x86-64 image alone, or names the first line that drifts.
 fn check_models_job(name: &str, job: &Yaml) -> Result<(), String> {
     let steps = job_steps(job);
-    let lines = run_lines(&steps);
     let needs = job.get("needs");
     if text(needs) != Some("oracle") && string_list(needs).as_deref() != Some(&["oracle"]) {
         return Err(format!(
@@ -1524,31 +1572,29 @@ fn check_models_job(name: &str, job: &Yaml) -> Result<(), String> {
         ));
     }
     let key = oracle_cache_step(name, &steps, "the oracle job")?;
-    let provide = first_run_line(&lines, &[ORACLE, "--version"])
+    let provide = first_run_match(&steps, &[ORACLE, "--version"])
         .ok_or_else(|| format!("{name} does not provide the pinned oracle"))?;
-    let models = first_run_line(&lines, &[ORACLE_MODELS, "--version"])
+    let models = first_run_match(&steps, &[ORACLE_MODELS, "--version"])
         .ok_or_else(|| format!("{name} does not provide the pinned models"))?;
-    let run = first_run_line(&lines, &[ORACLE_MODELS_TEST])
+    let run = first_run_match(&steps, &[ORACLE_MODELS_TEST])
         .ok_or_else(|| format!("{name} does not run the deck tests"))?;
-    if key > lines[provide].step {
+    if key > provide.step {
         return Err(format!(
             "{name} restores the oracle cache at step {}, after the pinned oracle is provided at {}",
             key + 1,
-            lines[provide].at()
+            provide.at()
         ));
     }
     if provide > models {
+        let (models_at, provide_at) = models.locations(provide);
         return Err(format!(
-            "{name} provides the models at {}, before the oracle is provided at {}",
-            lines[models].at(),
-            lines[provide].at()
+            "{name} provides the models at {models_at}, before the oracle is provided at {provide_at}"
         ));
     }
     if models > run {
+        let (run_at, models_at) = run.locations(models);
         return Err(format!(
-            "{name} runs the deck tests at {}, before the models are provided at {}",
-            lines[run].at(),
-            lines[models].at()
+            "{name} runs the deck tests at {run_at}, before the models are provided at {models_at}"
         ));
     }
     Ok(())
@@ -1659,4 +1705,30 @@ fn deck_tests_run_before_the_models_are_provided_fail() {
             "{ORACLE_WORKFLOW} runs the deck tests at step 4, line 1, before the models are provided at step 5, line 1"
         ))
     );
+}
+
+#[test]
+fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
+    let provide = "tools/oracle/ngspice --version";
+    let models = "tools/oracle/osdi --version";
+    let check = |commands: &[&str]| {
+        deck_job_of(
+            MODELS_HEADER,
+            &[CHECKOUT, CACHE_RESTORE, &folded_run(commands)],
+        )
+    };
+    assert_eq!(check(&[provide, models, ORACLE_MODELS_TEST]), Ok(()));
+    for (commands, expected) in [
+        (
+            [models, provide, ORACLE_MODELS_TEST],
+            "before the oracle is provided",
+        ),
+        (
+            [provide, ORACLE_MODELS_TEST, models],
+            "before the models are provided",
+        ),
+    ] {
+        let drift = check(&commands).expect_err(expected);
+        assert!(drift.contains(expected), "{drift}");
+    }
 }
