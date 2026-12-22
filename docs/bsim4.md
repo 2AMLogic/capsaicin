@@ -829,6 +829,12 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
     does not solve (`aborted/velocity_overshoot_reversed_field.sp`). The
     core refuses such a bias at `Dc::evaluate` and `Dc::drain_current`;
     the same card at `Vds = 0.05 V`, where `F` is above zero, is held.
+    The field limit applies at the intrinsic terminals. With a 1 kΩ drain
+    resistance and a 1.5 V supply, both release lines give an intrinsic
+    `Vds` of 0.060329 V and `Id` of 1.43967 mA. The DC core also takes
+    small-signal differences on the positive-field side of the limit.
+    `velocity_overshoot_boundary.sp` holds the resistive cases and the
+    directly biased devices at 0.6091675 V and 0.60917249 V on both lines.
   `velocity_overshoot.sp` and its 125 °C and −40 °C copies hold it at
   `2e-4`: 194 instances and 1555 values each, within `8.3e-6`, `7.2e-6`
   and `9.3e-6`, each the `gmbs` (`1.5e-4 S` to `1.7e-4 S`) of the card with

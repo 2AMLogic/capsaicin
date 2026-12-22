@@ -3182,6 +3182,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "mobility_body_factor_cold.sp",
         "mobility_exponent_geometry.sp",
         "velocity_overshoot.sp",
+        "velocity_overshoot_boundary.sp",
         "velocity_overshoot_temperature.sp",
         "velocity_overshoot_cold.sp",
         "swing_factor_limit.sp",

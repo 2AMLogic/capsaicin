@@ -50,6 +50,9 @@ const ORACLE_EPS_SI: f64 = 1.03594e-10; // F/m
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported(pub &'static str);
 
+const REVERSED_OVERSHOOT_FIELD: Unsupported =
+    Unsupported("a saturation field that velocity overshoot (lambda) leaves at or below zero");
+
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "BSIM4 DC core: {} is not supported yet", self.0)
@@ -2103,8 +2106,24 @@ impl Dc {
         } else {
             None
         };
+        let mut initial = residual(x);
+        // Restart a resistive drain at the external source (zero intrinsic
+        // Vds). With a fixed drain, move the source toward it only until the
+        // field admits a Newton step. Keep the loaded solve at its own seed.
+        while load.is_none() && matches!(initial, Err(REVERSED_OVERSHOOT_FIELD)) {
+            let next = if external || drain_diffusion > 0.0 {
+                [0.0; 2]
+            } else {
+                [0.5 * x[0] + 0.5 * vds, vds]
+            };
+            if x == next {
+                break;
+            }
+            x = next;
+            initial = residual(x);
+        }
+        let mut r = initial?;
         for _ in 0..50 {
-            let r = residual(x)?;
             if added_residual.is_none() && norm(r) <= tolerance {
                 let [source, drain] = x;
                 let intrinsic_vbs = self.loaded_body_node(
@@ -2142,14 +2161,20 @@ impl Dc {
                     drain_ohms,
                 });
             }
-            let (r_source, r_drain) = (
-                residual([x[0] + step, x[1]])?,
-                residual([x[0], x[1] + step])?,
-            );
-            let j = [
-                [(r_source[0] - r[0]) / step, (r_drain[0] - r[0]) / step],
-                [(r_source[1] - r[1]) / step, (r_drain[1] - r[1]) / step],
-            ];
+            let column = |node: usize| -> Result<[f64; 2], Unsupported> {
+                let mut trial = x;
+                trial[node] += step;
+                let (sample, h) = match residual(trial) {
+                    Err(REVERSED_OVERSHOOT_FIELD) => {
+                        trial[node] = x[node] - step;
+                        (residual(trial)?, -step)
+                    }
+                    result => (result?, step),
+                };
+                Ok([(sample[0] - r[0]) / h, (sample[1] - r[1]) / h])
+            };
+            let [source, drain] = [column(0)?, column(1)?];
+            let j = [[source[0], drain[0]], [source[1], drain[1]]];
             let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
             if !det.is_finite() || det == 0.0 {
                 return Err(Unsupported("a singular source/drain resistance"));
@@ -2161,17 +2186,16 @@ impl Dc {
             ];
             // Damped Newton: halve the step until the residual shrinks.
             let mut damping = 1.0;
-            let trial = loop {
+            (x, r) = loop {
                 let trial = [x[0] - damping * newton[0], x[1] - damping * newton[1]];
                 match residual(trial) {
                     Ok(r_trial) if norm(r_trial) < norm(r) || norm(r_trial) <= tolerance => {
-                        break trial
+                        break (trial, r_trial)
                     }
                     _ if damping > 1.0e-4 => damping *= 0.5,
-                    _ => break trial,
+                    result => break (trial, result?),
                 }
             };
-            x = trial;
         }
         Err(Unsupported(
             "source/drain resistances without a converged operating point",
@@ -2478,12 +2502,23 @@ impl Dc {
         const NARROW_STEP: f64 = 1.0e-8;
         let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
         let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
-            let up = f(WIDE_STEP)?;
-            let down = f(-WIDE_STEP)?;
-            let wide = (up - down) / (2.0 * WIDE_STEP);
-            let i_plus = f(NARROW_STEP)?;
-            let i_minus = f(-NARROW_STEP)?;
+            // A positive field at the operating point can end inside either
+            // stencil. Use the narrow difference there, one-sided if needed.
+            let sample = |h| match f(h) {
+                Err(REVERSED_OVERSHOOT_FIELD) => Ok(None),
+                result => result.map(Some),
+            };
+            let (i_plus, i_minus) = match (sample(NARROW_STEP)?, sample(-NARROW_STEP)?) {
+                (Some(plus), Some(minus)) => (plus, minus),
+                (Some(plus), None) => return Ok((plus - i0) / NARROW_STEP),
+                (None, Some(minus)) => return Ok((i0 - minus) / NARROW_STEP),
+                (None, None) => return Err(REVERSED_OVERSHOOT_FIELD),
+            };
             let narrow = (i_plus - i_minus) / (2.0 * NARROW_STEP);
+            let (Some(up), Some(down)) = (sample(WIDE_STEP)?, sample(-WIDE_STEP)?) else {
+                return Ok(narrow);
+            };
+            let wide = (up - down) / (2.0 * WIDE_STEP);
             let noise = current_roundoff(i0) / NARROW_STEP;
             if (wide - narrow).abs() <= 1.0e-3 * wide.abs() + noise {
                 return Ok(wide);
@@ -2853,9 +2888,7 @@ impl Dc {
             let t2 = t * t;
             let factor = 1.0 + p.lambda_ / (s.leff * ueff) * (t2 - 1.0) / (t2 + 1.0);
             if !factor.value.is_finite() || factor.value <= 0.0 {
-                return Err(Unsupported(
-                    "a saturation field that velocity overshoot (lambda) leaves at or below zero",
-                ));
+                return Err(REVERSED_OVERSHOOT_FIELD);
             }
             factor
         } else {
