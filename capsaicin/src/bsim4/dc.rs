@@ -862,7 +862,7 @@ impl Dc {
     /// check that the resulting threshold parameters are supported.
     fn for_instance(&self, inst: &Instance) -> Result<Dc, Unsupported> {
         let (leff, weffp, _) = self.dimensions(inst)?;
-        let params = self.params.scaled(leff, weffp).ok_or(Unsupported(
+        let params = self.params.scaled_for_dc(leff, weffp).ok_or(Unsupported(
             "a geometry-scaled parameter outside the finite range",
         ))?;
         let dc = Dc {
@@ -2399,7 +2399,7 @@ impl Dc {
     /// magnitude: the signed external drain current of a forward p-channel
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
-    /// The current model requires `mobmod` 0 or 1, `tempmod` 0 or 1, `rdsmod`
+    /// The current model requires `mobmod` 0, 1 or 2, `tempmod` 0 or 1, `rdsmod`
     /// 0 or 1, finite `a1`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
     /// positive `a2` and positive `pclm`. At `tempmod = 0` a nonzero `prt`
     /// adds `prt (T/Tnom - 1)` to each series resistance the card gives; at
@@ -2771,8 +2771,8 @@ impl Dc {
         // 1/V, and leaves the `ud` term outside the factor; the manual's
         // (5.2.5) is not what it computes (`docs/bsim4.md`). With
         // `mobmod = 2` the degradation is `(ua + uc Vbseff) Eeff^eu`
-        // (5.2.6), as the oracle computes it (`docs/bsim4.md`): `ub` and
-        // `ud` do not enter, and `Eeff` is in V/m.
+        // (5.2.6), with `Eeff` in V/m and no `ub` term. BSIM4.5 ignores
+        // `ud` here. On BSIM4.6 check_current requires zero adjusted `ud`.
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
         // In the small-signal model the numerator of the UD term retains
         // the operating-point threshold (see the body-bias probe in docs/bsim4.md).
@@ -4281,7 +4281,7 @@ mod tests {
         let inst = wide(1e-6);
         let base = universal_card(&[]);
         // An omitted `ua` takes `1e-15` on a `mobmod = 2` card, and `ub` and
-        // `ud` do not enter: `m2` to `m4` print the digits of `m1`.
+        // `ud` leave the BSIM4.5 drain current unchanged on `m2` to `m4`.
         let mut omitted_params = intrinsic_card().params;
         omitted_params.ua_given = false;
         assert!(
@@ -4426,13 +4426,13 @@ mod tests {
         }
         // `mobmod` 3 is the high-k model of the 4.6 line, not held, and a
         // negative `eu` is reset to zero by the oracle's parameter check.
+        let invalid_eu = "a negative or non-finite mobility exponent (eu)";
         for (name, value, reason) in [
             ("mobmod", 3.0, "mobmod other than 0, 1 or 2"),
-            (
-                "eu",
-                -1.0,
-                "a negative or non-finite mobility exponent (eu)",
-            ),
+            ("eu", -1.0, invalid_eu),
+            // At L = 1 µm this term takes the default 1.67 below zero.
+            ("leu", -2.0, invalid_eu),
+            ("weu", f64::INFINITY, invalid_eu),
         ] {
             let mut refused = universal_card(&[]);
             assert!(refused.params.set(name, value));
@@ -4453,6 +4453,12 @@ mod tests {
             .evaluate(&inst, 0.05, 1.5, 0.0)
             .unwrap();
         assert!((unit_field.id - 1.907064721708812e-4).abs() <= 1.0e-6 * 1.907064721708812e-4);
+        // The same effective exponent from a negative base and a length term.
+        let cancelled = universal_card(&[("eu", -1.0), ("leu", 1.0)]);
+        assert_eq!(
+            cancelled.evaluate(&inst, 0.05, 1.5, 0.0).unwrap(),
+            unit_field
+        );
     }
 
     /// The intrinsic card at `mobmod` with the mobility coefficients of the

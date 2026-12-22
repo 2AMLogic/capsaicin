@@ -335,6 +335,12 @@ macro_rules! geometry_scaled {
             /// pp/(Leff Weff')`. `None` when a scaled value leaves the
             /// finite range.
             pub fn scaled(&self, leff: f64, weff: f64) -> Option<Params> {
+                self.scaled_for_dc(leff, weff).filter(|p| p.eu.is_finite())
+            }
+
+            /// DC checks the scaled exponent only for currents at `mobmod = 2`.
+            /// The threshold and the other mobility models do not use it.
+            pub(super) fn scaled_for_dc(&self, leff: f64, weff: f64) -> Option<Params> {
                 let mut p = self.clone();
                 if !p.dsub_given {
                     p.dsub = p.drout;
@@ -351,7 +357,7 @@ macro_rules! geometry_scaled {
                     p.$name = p.$name + lt * inv_l + wt * inv_w + pt * inv_area;
                 )*
                 $(
-                    if !p.$name.is_finite() {
+                    if stringify!($name) != "eu" && !p.$name.is_finite() {
                         return None;
                     }
                 )*
@@ -378,7 +384,7 @@ geometry_scaled! {
     minv, voff, tvoff, nfactor, cdsc, cdscd, cdscb, cit,
     // Bulk charge, mobility and source/drain resistance (Chapter 5).
     a0, ags, b0, b1, keta,
-    u0, ua, ub, uc, ud, ud1, up, lp, ute, ua1, ub1, uc1,
+    u0, ua, ub, uc, ud, ud1, eu, up, lp, ute, ua1, ub1, uc1,
     prwg, prwb, rdsw, wr, prt,
     // Saturation (5.6) and source-end velocity limit (5.9.2).
     a1, a2, vsat, at_, delta, vtl, xn,
@@ -539,11 +545,14 @@ parameters! {
     /// `mobmod` 0 and 2 and in 1/V for `mobmod` 1, where it scales the
     /// vertical-field degradation; the default is `-0.0465` there.
     pub uc: f64 = -4.65e-11,
-    /// `ud`: mobility degradation due to vertical field, for `mobmod` 0 and 1.
+    /// `ud`: mobility degradation due to vertical field at `mobmod` 0 and 1.
+    /// At `mobmod` 2, BSIM4.5 ignores it. On BSIM4.6 only zero
+    /// temperature-adjusted `ud` is supported.
     pub ud: f64 = 1.0e14,
     /// `eu`: exponent of the effective field in the universal mobility model
-    /// of `mobmod` 2 (5.2.6); 1.0 on a p-channel card. A negative value is
-    /// refused: the oracle's parameter check resets it to zero with a warning.
+    /// of `mobmod` 2 (5.2.6). The p-channel default is 1.0. Geometry scales
+    /// the exponent through `leu`, `weu` and `peu`. The oracle resets a
+    /// negative scaled exponent to zero with a warning. The core refuses it.
     pub eu: f64 = 1.67,
     /// `ud1`: temperature coefficient of `ud` (12.2.5).
     pub ud1: f64 = 0.0,
@@ -1377,5 +1386,9 @@ mod tests {
         assert!(p.set("EU", 1.62));
         assert_eq!(p.eu, 1.62);
         assert!(Params::names().any(|n| n == "eu"));
+        assert!(p.set("LEU", 0.25));
+        assert_eq!(p.scaled(1e-6, 10e-6).unwrap().eu, p.eu + 0.25);
+        assert!(p.set("LEU", f64::MAX));
+        assert!(p.scaled(0.5e-6, 10e-6).is_none());
     }
 }

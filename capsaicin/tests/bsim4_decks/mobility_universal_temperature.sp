@@ -2,7 +2,8 @@
 * degradation is (ua + uc Vbseff) Eeff^eu with Eeff = (Vgsteff + C0 (VTH0 - VFB - Phi_s)) / Toxe,
 * C0 = 2 for NMOS and 2.5 for PMOS; the flat-band term is floored at zero, VTH0 is the threshold the
 * stress shifts and VFB the flat-band voltage, given or following VTH0 (Note 4 of Appendix A). The pocket
-* factor f(Leff) (5.2.7) scales u0; ub and ud do not enter. An omitted ua takes 1e-15, uc and uc1 the
+* factor f(Leff) (5.2.7) scales u0. Both releases omit ub. BSIM4.5 ignores ud. On BSIM4.6 the core requires
+* zero temperature-adjusted ud. An omitted ua takes 1e-15, uc and uc1 the
 * defaults of mobMod = 0, and eu 1.67 on an NMOS card and 1.0 on a PMOS one. m0c is the mobMod = 0 card
 * of the same degradation at its bias: it prints the current of m1 and not its gm, which carries the
 * slope of the exponent. Cards of both polarity and both lines.

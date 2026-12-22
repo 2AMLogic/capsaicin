@@ -3170,6 +3170,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "mobility_body_factor.sp",
         "mobility_body_factor_temperature.sp",
         "mobility_body_factor_cold.sp",
+        "mobility_exponent_geometry.sp",
         "swing_factor_limit.sp",
         "swing_factor_limit_temperature.sp",
         "swing_factor_limit_cold.sp",
