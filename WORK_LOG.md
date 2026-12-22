@@ -12,6 +12,14 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #397**: fix(netlist): preserve grouped left operands when printing binary chains
+- **PR #396**: refactor: remove unused BSIM4 SI constants and RdsMod
+- **PR #393**: test(bsim4): name each seven-deck pinned family once by its stem
+- **PR #392**: refactor(bsim4): write the tempmod temperature law once
+- **Issue #272** (closed): Netlist expression round trip exceeds the nesting limit on a long binary-operator chain
+- **Issue #395** (closed): Remove the unused SI constants and the unused RdsMod enum from the BSIM4 DC core
+- **Issue #386** (closed): List each complete seven-variant BSIM4 deck family once
+- **Issue #388** (closed): Write the BSIM4 tempmod temperature law once for resistance, mobility and velocity
 - **PR #383**: feat(bsim4): hold velocity overshoot (lambda) to the oracle
 - **PR #389**: docs: state the micrometre width unit of BSIM4 series resistances
 - **PR #385**: docs: give BSIM4 temperature units for both temperature models
