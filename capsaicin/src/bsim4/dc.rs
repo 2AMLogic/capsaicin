@@ -532,28 +532,11 @@ impl Dc {
                 "dsub (or drout, when dsub is omitted) at or below 0",
             ));
         }
-        // A `vbm` with a geometry term moves the oracle's body limit, which
-        // is not held (`refused/stress_k2_vbm.sp`).
-        if p.geometry.unheld().is_some() {
-            return Err(Unsupported("the geometry scaling of vbm"));
-        }
         // A `dvt1` or `dvt1w` at exactly zero with its coefficient active
         // puts the length factor of (2.4.5) at the exponential floor the
         // oracle prints too (`threshold_length_floor.sp`).
-        // The shifts are finite wherever they are held. A `k2` that the
-        // stress makes negative takes the body-bias limit the card's own
-        // negative `k2` takes.
-        let stress = self.stress_shifts(inst)?;
-        let k2 = p.k2 + stress.k2;
-        if k2 < 0.0 && p.vbm != -3.0 {
-            return Err(Unsupported("a negative k2 with vbm other than -3"));
-        }
-        // The oracle's body limit depends on vbm even for non-negative
-        // k2 (refused/stress_k2_vbm.sp). Until that limit is held, keep
-        // both new stress coefficients within the tested vbm range.
-        if p.vbm != -3.0 && self.stress_active(inst) && (p.stk2 != 0.0 || p.steta0 != 0.0) {
-            return Err(Unsupported("active stk2 or steta0 with vbm other than -3"));
-        }
+        // The stress shifts are finite wherever they are held.
+        self.stress_shifts(inst)?;
         Ok(())
     }
 
@@ -2198,18 +2181,39 @@ impl Dc {
         let vbs = Tangent::new(vbs, 1.0);
         let p = &self.params;
         let delta1 = 0.001;
+        const DEFAULT_MIN_VBC: f64 = -30.0;
         // `Vbc` is limited to -3..-30 V for a negative `k2`, the card's
-        // with its stress shift, and is -30 V for a non-negative one.
+        // with its stress shift, and is -30 V for a non-negative one. A
+        // `vbm` below that limit takes its place, as the oracle applies
+        // it (`docs/bsim4.md`).
         let vbc = if s.k2 < 0.0 {
             let t = 0.5 * p.k1 / s.k2;
-            (0.9 * (s.phis - t * t)).clamp(-30.0, -3.0)
+            (0.9 * (s.phis - t * t)).clamp(DEFAULT_MIN_VBC, -3.0)
         } else {
-            -30.0
-        };
+            DEFAULT_MIN_VBC
+        }
+        .min(p.vbm);
         // Smooth the lower limit first, then the upper limit. Both steps
         // contribute at either sign of the applied body bias.
-        let lower = vbs - vbc - delta1;
-        let vbs_limited = vbc + 0.5 * (lower + (lower * lower - 4.0 * delta1 * vbc).sqrt());
+        let vbs_limited = if vbc >= DEFAULT_MIN_VBC {
+            // Keep the rounding of the original form in the default range,
+            // where it affects the residual of the loaded body solve.
+            let lower = vbs - vbc - delta1;
+            vbc + 0.5 * (lower + (lower * lower - 4.0 * delta1 * vbc).sqrt())
+        } else {
+            // Rationalize the square-root difference. Above the limit, start
+            // from Vbs so a distant Vbc cannot round away the bias steps
+            // used for the body conductance.
+            let half_gap = 0.5 * vbs - 0.5 * vbc - 0.5 * delta1;
+            let smoothing = -delta1 * vbc;
+            let root = half_gap.hypot(Tangent::from(smoothing.sqrt()));
+            if half_gap.value >= 0.0 {
+                let correction = (0.5 * smoothing) / (0.5 * root + 0.5 * half_gap);
+                vbs + (correction - delta1)
+            } else {
+                vbc + (0.5 * smoothing) / (0.5 * root - 0.5 * half_gap)
+            }
+        };
         let upper_limit = 0.95 * s.phis;
         let upper = upper_limit - vbs_limited - delta1;
         let vbs_eff =
@@ -3463,9 +3467,43 @@ mod tests {
         assert!(Dc::new(p, Polarity::Nmos, 27.0)
             .vth(&Instance::default(), 1.0, 1.0, 0.0)
             .is_err());
-        // A negative k2 moves its limiter with vbm.
-        assert!(vth(&card(&[("k2", -0.1), ("vbm", -8.0)]), 1e-6, 1.5, -6.0).is_err());
+        // A negative k2 moves its limiter with vbm (`body_limit_vbm.sp`).
+        assert!(vth(&card(&[("k2", -0.1), ("vbm", -8.0)]), 1e-6, 1.5, -6.0).is_ok());
         assert!(vth(&card(&[("k2", -0.1)]), 1e-6, 1.5, -6.0).is_ok());
+    }
+
+    /// A `vbm` below the limit of (2.5.9) takes its place at every entry
+    /// point. ngspice-47 at `Vds = 1 V`, `Vgs = 1.5 V`, `Vbs = -6 V` on
+    /// the base card with `k2 = -0.1`: `vth = 0.3302489727640176 V` and
+    /// `id = 2.066943410323035e-3 A` at the default `vbm`, and
+    /// `vth = 0.2109719160398507 V` and `id = 2.491100127635636e-3 A`
+    /// at `vbm = -8 V`.
+    #[test]
+    fn a_lower_vbm_takes_the_place_of_the_body_limit() {
+        let inst = Instance::default();
+        let default = card(&[("k2", -0.1)])
+            .evaluate(&inst, 1.0, 1.5, -6.0)
+            .unwrap();
+        assert!(
+            (default.vth - 0.3302489727640176).abs() < 1e-15,
+            "{}",
+            default.vth
+        );
+        assert!(
+            (default.id / 2.066943410323035e-3 - 1.0).abs() < 1e-12,
+            "{}",
+            default.id
+        );
+        let moved = card(&[("k2", -0.1), ("vbm", -8.0)]);
+        let op = moved.evaluate(&inst, 1.0, 1.5, -6.0).unwrap();
+        assert!((op.vth - 0.2109719160398507).abs() < 1e-15, "{}", op.vth);
+        assert!(
+            (op.id / 2.491100127635636e-3 - 1.0).abs() < 1e-12,
+            "{}",
+            op.id
+        );
+        assert_eq!(moved.vth(&inst, 1.0, 1.5, -6.0), Ok(op.vth));
+        assert_eq!(moved.drain_current(&inst, 1.0, 1.5, -6.0), Ok(op.id));
     }
 
     /// A negative short-channel coefficient is (2.4.3) and (2.4.7) as
@@ -3512,12 +3550,10 @@ mod tests {
     fn every_entry_point_checks_the_effective_threshold_parameters() {
         let inst = Instance::default();
         for (terms, parameter) in [
-            (&[("lvbm", 1.0)][..], "vbm"),
             (&[("dsub", 0.5), ("ldsub", -0.5)], "dsub"),
             (&[("dvt1w", 5.3e6), ("ldvt1w", -6.0e6)], "dvt1w"),
             (&[("nsub", 6.0e16), ("lnsub", -6.0e16)], "nsub"),
             (&[("nsub", 6.0e16), ("lnsub", -1.0e17)], "nsub"),
-            (&[("lk2", -0.1), ("vbm", -8.0)], "vbm"),
         ] {
             let dc = card(terms);
             let errors = [
@@ -6515,22 +6551,15 @@ mod tests {
             "{}",
             op.id
         );
-        // A `k2` the stress makes negative is held at `vbm = -3`, with its
-        // body limit, and refused elsewhere as the card's own one is.
+        // A `k2` the stress makes negative is held at `vbm = -3` and where a
+        // lower `vbm` takes the body limit's place (`stress_k2_vbm.sp`).
         let far = stressed(10e-6, 1.0, 1e-5, 1e-5, 0.0);
         assert!(stress_card(Polarity::Nmos, &[("stk2", 1.0e-6)])
             .vth(&far, 1.0, 1.5, -5.0)
             .is_ok());
         let moved = stress_card(Polarity::Nmos, &[("stk2", 1.0e-6), ("vbm", -5.0)]);
-        for error in [
-            moved.vth(&far, 1.0, 1.5, -5.0).map(|_| ()),
-            moved.evaluate(&far, 1.0, 1.5, -5.0).map(|_| ()),
-        ] {
-            assert_eq!(
-                error,
-                Err(Unsupported("a negative k2 with vbm other than -3"))
-            );
-        }
+        let op = moved.evaluate(&far, 1.0, 1.5, -5.0).unwrap();
+        assert_eq!(moved.vth(&far, 1.0, 1.5, -5.0), Ok(op.vth));
         // Without both distances, and on fingers without a gap, nothing
         // shifts.
         for bare in [
