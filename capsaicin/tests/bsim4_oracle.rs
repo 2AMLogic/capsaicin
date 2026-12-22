@@ -50,6 +50,9 @@
 //! the `diffusion_resistance` decks the diffusion resistance (`rsh` with
 //! `nrs` and `nrd`, at internal nodes), `version_defaults.sp` the
 //! defaults that separate the 4.5 and 4.6 lines, and the
+//! `external_resistance_46` decks the external resistances of an
+//! `rdsmod = 1` card on the 4.6 line, where the 4.6.5 code prints the 4.5.0
+//! operating point, and the
 //! `swing_factor_limit` decks the limit the oracle applies to the swing
 //! factor below 0.5, with the charge of its depletion capacitance, and the
 //! `body_resistance` decks the substrate-resistance network (8.3.2,

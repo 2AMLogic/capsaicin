@@ -569,16 +569,10 @@ impl Dc {
         if p.rdsmod != 0 && p.rdsmod != 1 {
             return Err(Unsupported("rdsmod other than 0 or 1"));
         }
-        if p.rdsmod == 1 {
-            if p.release == Release::Bsim46 {
-                // The external resistances are held on 4.5 cards only.
-                return Err(Unsupported("rdsmod 1 on a 4.6 card"));
-            }
-            if p.rsw < 0.0 || p.rdw < 0.0 || p.rswmin < 0.0 || p.rdwmin < 0.0 {
-                return Err(Unsupported(
-                    "a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)",
-                ));
-            }
+        if p.rdsmod == 1 && (p.rsw < 0.0 || p.rdw < 0.0 || p.rswmin < 0.0 || p.rdwmin < 0.0) {
+            return Err(Unsupported(
+                "a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)",
+            ));
         }
         if self.has_terminal_resistance(inst) && !(inst.m.is_finite() && inst.m > 0.0) {
             return Err(Unsupported(
@@ -4858,49 +4852,47 @@ mod tests {
                 plain.evaluate(&inst, 2.5, 0.5, -0.5),
                 "rdsmod={rdsmod}"
             );
-            // `rdsmod = 1` is refused on a 4.6 card before the leakage.
-            if rdsmod == 0.0 {
-                let mut active = plain.clone();
-                active.params.release = Release::Bsim46;
-                for (name, value) in [
-                    ("agisl", 1.0e-7),
-                    ("bgisl", 1.0e6),
-                    ("cgisl", 0.1),
-                    ("egisl", 0.0),
-                ] {
-                    active.params.set(name, value);
-                }
-                let source_leakage =
-                    Unsupported("gate-induced source leakage (agisl) behind a terminal resistance");
-                for vds in [-0.1, 0.1] {
-                    assert_eq!(
-                        active.evaluate(&inst, vds, -0.1, -0.5),
-                        Err(source_leakage.clone()),
-                        "vds={vds}"
-                    );
-                }
-                // A gate above the physical source switches GISL off in
-                // either direction, even with a reverse-biased body.
-                assert!(active.evaluate(&inst, 0.5, 0.3, -0.5).is_ok());
-                assert!(active.evaluate(&inst, -0.3, 0.1, -0.5).is_ok());
-                active.params.set("agisl", 0.0);
-                assert!(
-                    active.evaluate(&inst, -0.1, -0.1, -0.5).is_ok(),
-                    "rdsmod={rdsmod}"
-                );
-                // At 10 megohms the source drop matters even below 1 nA:
-                // ngspice-47 gives 0.3874 nA for the reverse probe.
-                active.params.set("rsh", 1e7);
-                let source_resistance = Instance { nrd: 0.0, ..inst };
-                assert!(active
-                    .evaluate(&source_resistance, -0.1, -0.1, -0.5)
-                    .is_ok());
-                active.params.set("agisl", 1e-11);
+            let mut active = plain.clone();
+            active.params.release = Release::Bsim46;
+            for (name, value) in [
+                ("agisl", 1.0e-7),
+                ("bgisl", 1.0e6),
+                ("cgisl", 0.1),
+                ("egisl", 0.0),
+            ] {
+                active.params.set(name, value);
+            }
+            let source_leakage =
+                Unsupported("gate-induced source leakage (agisl) behind a terminal resistance");
+            for vds in [-0.1, 0.1] {
                 assert_eq!(
-                    active.evaluate(&source_resistance, -0.1, -0.1, -0.5),
-                    Err(source_leakage)
+                    active.evaluate(&inst, vds, -0.1, -0.5),
+                    Err(source_leakage.clone()),
+                    "vds={vds} rdsmod={rdsmod}"
                 );
             }
+            // A gate above the physical source switches GISL off in
+            // either direction, even with a reverse-biased body.
+            assert!(active.evaluate(&inst, 0.5, 0.3, -0.5).is_ok());
+            assert!(active.evaluate(&inst, -0.3, 0.1, -0.5).is_ok());
+            active.params.set("agisl", 0.0);
+            assert!(
+                active.evaluate(&inst, -0.1, -0.1, -0.5).is_ok(),
+                "rdsmod={rdsmod}"
+            );
+            // At 10 megohms the source drop matters even below 1 nA:
+            // ngspice-47 gives 0.3874 nA for the reverse probe.
+            active.params.set("rsh", 1e7);
+            let source_resistance = Instance { nrd: 0.0, ..inst };
+            assert!(active
+                .evaluate(&source_resistance, -0.1, -0.1, -0.5)
+                .is_ok());
+            active.params.set("agisl", 1e-11);
+            assert_eq!(
+                active.evaluate(&source_resistance, -0.1, -0.1, -0.5),
+                Err(source_leakage),
+                "rdsmod={rdsmod}"
+            );
         }
     }
 
@@ -7046,6 +7038,80 @@ mod tests {
             Err(Unsupported("the stress effect on a 4.6 card"))
         );
         assert!(c.vth(&stressed, 1.0, 1.5, 0.0).is_ok());
+    }
+
+    #[test]
+    fn an_external_resistance_on_a_4_6_card_holds_the_oracle_digits() {
+        // ngspice-47, the `gated` card of `external_resistance.sp` written on
+        // the 4.6 line, 10 µm by 1 µm at (0.5, 1.5, 0) V and at 27, 125 and
+        // -40 °C (`external_resistance_46*.sp`): the 4.6.5 code prints the
+        // operating point of the 4.5.0 one.
+        let inst = wide(1e-6);
+        let mut four_five = intrinsic_card();
+        for (name, value) in [("rdsmod", 1.0), ("prwg", 0.5), ("prwb", 0.2)] {
+            assert!(four_five.params.set(name, value), "{name}");
+        }
+        let mut four_six = four_five.clone();
+        assert!(four_six.params.set("version", 4.6));
+        for (celsius, oracle) in [
+            (
+                27.0,
+                [
+                    1.45134223991749e-3,  // id
+                    3.01270093209231e-1,  // vth
+                    1.10388373668036e+00, // vdsat
+                    1.57580927742225e-3,  // gm
+                    2.17130913633406e-3,  // gds
+                    2.06970346829776e-4,  // gmbs
+                ],
+            ),
+            (
+                125.0,
+                [
+                    9.30134882429302e-4,  // id
+                    2.64859248431546e-1,  // vth
+                    1.15415860358723e+00, // vdsat
+                    9.58762609399899e-4,  // gm
+                    1.39198011466654e-3,  // gds
+                    1.28308086298923e-4,  // gmbs
+                ],
+            ),
+            (
+                -40.0,
+                [
+                    2.13688916658044e-3,  // id
+                    3.26487664262558e-1,  // vth
+                    1.06737858390903e+00, // vdsat
+                    2.40429804137507e-3,  // gm
+                    3.23518801497107e-3,  // gds
+                    3.11355374317772e-4,  // gmbs
+                ],
+            ),
+        ] {
+            let at = |dc: &Dc| Dc {
+                temp_k: celsius + KELVIN,
+                ..dc.clone()
+            };
+            let op = at(&four_six).evaluate(&inst, 0.5, 1.5, 0.0).unwrap();
+            assert_eq!(
+                op,
+                at(&four_five).evaluate(&inst, 0.5, 1.5, 0.0).unwrap(),
+                "{celsius} °C"
+            );
+            for (what, got, want) in [
+                ("id", op.id, oracle[0]),
+                ("vth", op.vth, oracle[1]),
+                ("vdsat", op.vdsat, oracle[2]),
+                ("gm", op.gm, oracle[3]),
+                ("gds", op.gds, oracle[4]),
+                ("gmbs", op.gmb, oracle[5]),
+            ] {
+                assert!(
+                    (got - want).abs() <= 1.0e-6 * want.abs(),
+                    "{celsius} °C {what}: {got:e} against the oracle's {want:e}"
+                );
+            }
+        }
     }
 
     /// The intrinsic card with impact ionisation and the substrate-resistance
