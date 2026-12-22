@@ -232,6 +232,30 @@ macro_rules! geometry_scaled {
             }
         }
 
+        impl Geometry {
+            /// The parameters whose geometry scaling is not supported.
+            pub const UNHELD: [&'static str; 0] = [];
+
+            /// The `[l, w, p]` terms of the parameter the card spells
+            /// `name`, matched case-insensitively.
+            pub fn term(&self, name: &str) -> Option<[f64; 3]> {
+                $(
+                    if name.eq_ignore_ascii_case(stringify!($name).trim_end_matches('_')) {
+                        return Some(self.$name);
+                    }
+                )*
+                None
+            }
+
+            /// The first unheld parameter with a nonzero term, as the card
+            /// spells it.
+            pub fn unheld(&self) -> Option<&'static str> {
+                Self::UNHELD
+                    .into_iter()
+                    .find(|name| self.term(name).is_some_and(|terms| terms != [0.0; 3]))
+            }
+        }
+
         impl Params {
             /// Sets a `l<p>`, `w<p>` or `p<p>` term of the geometry
             /// scaling. Returns `false` for any other name.
@@ -1088,6 +1112,20 @@ mod tests {
         assert!(p.set("RSW", 150.0) && p.set("Rdw", 250.0));
         assert!(p.set("rswMIN", 5.0) && p.set("RdwMin", 7.5));
         assert_eq!((p.rsw, p.rdw, p.rswmin, p.rdwmin), (150.0, 250.0, 5.0, 7.5));
+    }
+
+    #[test]
+    fn geometry_terms_are_available_by_card_name() {
+        let mut p = Params::default();
+        assert!(p.set("lK1", 1.0) && p.set("wvbm", -2.0) && p.set("pat", 3.0));
+        assert_eq!(p.geometry.term("K1"), Some([1.0, 0.0, 0.0]));
+        assert_eq!(p.geometry.term("vbm"), Some([0.0, -2.0, 0.0]));
+        assert_eq!(p.geometry.term("AT"), Some([0.0, 0.0, 3.0]));
+        assert_eq!(p.geometry.term("at_"), None);
+        assert_eq!(p.geometry.term("toxe"), None);
+        let no_unheld_terms: &[&str] = &[];
+        assert_eq!(Geometry::UNHELD.as_slice(), no_unheld_terms);
+        assert_eq!(p.geometry.unheld(), None);
     }
 
     #[test]

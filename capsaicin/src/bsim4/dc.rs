@@ -2181,21 +2181,39 @@ impl Dc {
         let vbs = Tangent::new(vbs, 1.0);
         let p = &self.params;
         let delta1 = 0.001;
+        const DEFAULT_MIN_VBC: f64 = -30.0;
         // `Vbc` is limited to -3..-30 V for a negative `k2`, the card's
         // with its stress shift, and is -30 V for a non-negative one. A
         // `vbm` below that limit takes its place, as the oracle applies
         // it (`docs/bsim4.md`).
         let vbc = if s.k2 < 0.0 {
             let t = 0.5 * p.k1 / s.k2;
-            (0.9 * (s.phis - t * t)).clamp(-30.0, -3.0)
+            (0.9 * (s.phis - t * t)).clamp(DEFAULT_MIN_VBC, -3.0)
         } else {
-            -30.0
+            DEFAULT_MIN_VBC
         }
         .min(p.vbm);
         // Smooth the lower limit first, then the upper limit. Both steps
         // contribute at either sign of the applied body bias.
-        let lower = vbs - vbc - delta1;
-        let vbs_limited = vbc + 0.5 * (lower + (lower * lower - 4.0 * delta1 * vbc).sqrt());
+        let vbs_limited = if vbc >= DEFAULT_MIN_VBC {
+            // Keep the rounding of the original form in the default range,
+            // where it affects the residual of the loaded body solve.
+            let lower = vbs - vbc - delta1;
+            vbc + 0.5 * (lower + (lower * lower - 4.0 * delta1 * vbc).sqrt())
+        } else {
+            // Rationalize the square-root difference. Above the limit, start
+            // from Vbs so a distant Vbc cannot round away the bias steps
+            // used for the body conductance.
+            let half_gap = 0.5 * vbs - 0.5 * vbc - 0.5 * delta1;
+            let smoothing = -delta1 * vbc;
+            let root = half_gap.hypot(Tangent::from(smoothing.sqrt()));
+            if half_gap.value >= 0.0 {
+                let correction = (0.5 * smoothing) / (0.5 * root + 0.5 * half_gap);
+                vbs + (correction - delta1)
+            } else {
+                vbc + (0.5 * smoothing) / (0.5 * root - 0.5 * half_gap)
+            }
+        };
         let upper_limit = 0.95 * s.phis;
         let upper = upper_limit - vbs_limited - delta1;
         let vbs_eff =

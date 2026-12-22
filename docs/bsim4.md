@@ -5036,6 +5036,13 @@ Each statement comes from running the oracle on the `k2neg` card of
   `-30 V` of the card, and leave the limit where it is. At
   `L = 0.15 µm`, `lvbm = -37` gives `-249.7 V`: the threshold at
   `Vbs = -60 V` is then that of a card without a limit in reach.
+- **A distant lower limit preserves the body conductance.** In
+  `body_limit_vbm_large.sp`, metre-based binning with `pvbm = -1e-5` at
+  `L = 1 µm` and `W = 10 µm` gives a limit of about `-1e6 V`. The deck
+  also checks an explicit `vbm = -1e8 V`. At `Vbs = -2 V`, the core
+  adds the rationalized smoothing correction to the applied bias above
+  the lower limit. This preserves the small bias steps used to compute
+  `gmbs`, which the deck checks against ngspice at `2e-4` relative tolerance.
 
 ### The pocket-implant shift of the threshold (ngspice-47, 2026-12-18)
 

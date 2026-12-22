@@ -3,9 +3,7 @@
 * -40 V, which lowers the oracle's body limit below the -30 V the default gives both signs of
 * k2. At the reference distances the k2 shift is zero and the vbm limit still acts; a card using
 * only the eta0 shift exposes the same body limit.
-* ngspice-47 @m1[vth] = 1.732826525040563 V; @m2[vth] = 1.876692177930943 V.
-* ngspice-47 @m3[vth] = 2.032756862274354 V; @m4[vth] = 2.226612507628791 V.
-* ngspice-47 @m5[vth] = 1.696535451378816 V; @m6[vth] = 1.703855712624940 V.
+* See stress_k2_vbm_temperature.expected for the ngspice-47 thresholds at 125 C.
 * reltol: 2e-4
 .temp 125
 .model cross_control nmos vth0=0.3 vfb=-0.7701697147159039 level=54 version=4.5 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=-0.01 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 pscbe1=1e8 pscbe2=0 vsat=1e5 saref=3e-6 sbref=3e-6 kvth0=9.8e-9 wkvth0=2e-7 wlodvth=1 ku0=-2.7e-8 kvsat=0.2 wlodku0=1 stk2=2e-8 vbm=-3
