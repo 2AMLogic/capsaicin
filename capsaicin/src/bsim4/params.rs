@@ -367,6 +367,13 @@ macro_rules! geometry_scaled {
                 if !self.vtl_given || self.vtl <= 0.0 {
                     p.vtl = 0.0;
                 }
+                // The card's own `lambda` switches velocity overshoot
+                // (5.9.1): omitted or at or below zero, the term is off
+                // whatever the scaling makes of it; above zero, the
+                // scaled value acts with either sign.
+                if self.lambda_ <= 0.0 {
+                    p.lambda_ = 0.0;
+                }
                 Some(p)
             }
         }
@@ -386,8 +393,9 @@ geometry_scaled! {
     a0, ags, b0, b1, keta,
     u0, ua, ub, uc, ud, ud1, eu, up, lp, ute, ua1, ub1, uc1,
     prwg, prwb, rdsw, wr, prt,
-    // Saturation (5.6) and source-end velocity limit (5.9.2).
-    a1, a2, vsat, at_, delta, vtl, xn,
+    // Saturation (5.6), velocity overshoot (5.9.1) and source-end
+    // velocity limit (5.9.2).
+    a1, a2, vsat, at_, delta, lambda_, vtl, xn,
     // Output conductance (5.7) and impact ionisation (6.1).
     pclm, pdiblc1, pdiblc2, pdiblcb, drout, pvag, fprout, pdits, pditsd, pscbe1, pscbe2,
     alpha0, alpha1, beta0,
@@ -689,7 +697,8 @@ parameters! {
     pub vsat: f64 = 8.0e4,
     /// `delta`: `Vdseff` smoothing parameter, in volts.
     pub delta: f64 = 0.01,
-    /// `lambda`: velocity overshoot coefficient.
+    /// `lambda`: velocity overshoot coefficient (5.9.3), in m³/(V s); the
+    /// term is off at or below zero.
     pub lambda_: f64 = 0.0,
     /// `vtl`: source-end thermal velocity, in m/s (5.9.5).
     pub vtl: f64 = 2.0e5,
@@ -1202,6 +1211,49 @@ mod tests {
         let no_unheld_terms: &[&str] = &[];
         assert_eq!(Geometry::UNHELD.as_slice(), no_unheld_terms);
         assert_eq!(p.geometry.unheld(), None);
+    }
+
+    #[test]
+    fn the_card_s_own_lambda_switches_the_scaled_coefficient() {
+        // ngspice-47 (`tests/bsim4_decks/velocity_overshoot.sp`): the
+        // geometry terms scale `lambda` like any other parameter, and the
+        // card's own value decides whether velocity overshoot is on.
+        let scaled = |extra: &[(&str, f64)]| {
+            let mut p = Params::default();
+            for (name, value) in extra {
+                assert!(p.set(name, *value), "{name}");
+            }
+            p.scaled(1e-7, 1e-5).unwrap().lambda_
+        };
+        let near = |got: f64, want: f64| (got - want).abs() <= 1e-21;
+        assert_eq!(scaled(&[]), 0.0);
+        assert_eq!(scaled(&[("lambda", 1e-9)]), 1e-9);
+        // 1e-9 + 1e-10 / 0.1 + 2e-8 / 10 + 1e-9 / (0.1 * 10), in µm.
+        assert!(near(
+            scaled(&[
+                ("lambda", 1e-9),
+                ("llambda", 1e-10),
+                ("wlambda", 2e-8),
+                ("plambda", 1e-9),
+            ]),
+            5e-9
+        ));
+        // In metres at `binunit = 2`.
+        assert!(near(
+            scaled(&[("binunit", 2.0), ("lambda", 1e-9), ("llambda", 1e-16)]),
+            2e-9
+        ));
+        // Above zero on the card, the scaled value keeps its sign.
+        assert!(near(
+            scaled(&[("lambda", 1e-9), ("llambda", -2e-10)]),
+            -1e-9
+        ));
+        // Omitted, zero or negative on the card, the term is off whatever
+        // the geometry makes of it.
+        assert_eq!(scaled(&[("llambda", 1e-10)]), 0.0);
+        assert_eq!(scaled(&[("lambda", 0.0), ("llambda", 1e-10)]), 0.0);
+        assert_eq!(scaled(&[("lambda", -1e-9), ("llambda", 4e-10)]), 0.0);
+        assert_eq!(scaled(&[("lambda", -1e-9)]), 0.0);
     }
 
     #[test]

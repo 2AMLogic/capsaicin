@@ -50,6 +50,9 @@ const ORACLE_EPS_SI: f64 = 1.03594e-10; // F/m
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported(pub &'static str);
 
+const REVERSED_OVERSHOOT_FIELD: Unsupported =
+    Unsupported("a saturation field that velocity overshoot (lambda) leaves at or below zero");
+
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "BSIM4 DC core: {} is not supported yet", self.0)
@@ -591,9 +594,6 @@ impl Dc {
             return Err(Unsupported(
                 "a non-positive or non-finite multiplier m with terminal resistances",
             ));
-        }
-        if p.lambda_ != 0.0 {
-            return Err(Unsupported("velocity overshoot (lambda)"));
         }
         if p.pdits < 0.0 {
             // The oracle stops on a negative value on a checked and an
@@ -2106,8 +2106,24 @@ impl Dc {
         } else {
             None
         };
+        let mut initial = residual(x);
+        // Restart a resistive drain at the external source (zero intrinsic
+        // Vds). With a fixed drain, move the source toward it only until the
+        // field admits a Newton step. Keep the loaded solve at its own seed.
+        while load.is_none() && matches!(initial, Err(REVERSED_OVERSHOOT_FIELD)) {
+            let next = if external || drain_diffusion > 0.0 {
+                [0.0; 2]
+            } else {
+                [0.5 * x[0] + 0.5 * vds, vds]
+            };
+            if x == next {
+                break;
+            }
+            x = next;
+            initial = residual(x);
+        }
+        let mut r = initial?;
         for _ in 0..50 {
-            let r = residual(x)?;
             if added_residual.is_none() && norm(r) <= tolerance {
                 let [source, drain] = x;
                 let intrinsic_vbs = self.loaded_body_node(
@@ -2145,14 +2161,20 @@ impl Dc {
                     drain_ohms,
                 });
             }
-            let (r_source, r_drain) = (
-                residual([x[0] + step, x[1]])?,
-                residual([x[0], x[1] + step])?,
-            );
-            let j = [
-                [(r_source[0] - r[0]) / step, (r_drain[0] - r[0]) / step],
-                [(r_source[1] - r[1]) / step, (r_drain[1] - r[1]) / step],
-            ];
+            let column = |node: usize| -> Result<[f64; 2], Unsupported> {
+                let mut trial = x;
+                trial[node] += step;
+                let (sample, h) = match residual(trial) {
+                    Err(REVERSED_OVERSHOOT_FIELD) => {
+                        trial[node] = x[node] - step;
+                        (residual(trial)?, -step)
+                    }
+                    result => (result?, step),
+                };
+                Ok([(sample[0] - r[0]) / h, (sample[1] - r[1]) / h])
+            };
+            let [source, drain] = [column(0)?, column(1)?];
+            let j = [[source[0], drain[0]], [source[1], drain[1]]];
             let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
             if !det.is_finite() || det == 0.0 {
                 return Err(Unsupported("a singular source/drain resistance"));
@@ -2164,17 +2186,16 @@ impl Dc {
             ];
             // Damped Newton: halve the step until the residual shrinks.
             let mut damping = 1.0;
-            let trial = loop {
+            (x, r) = loop {
                 let trial = [x[0] - damping * newton[0], x[1] - damping * newton[1]];
                 match residual(trial) {
                     Ok(r_trial) if norm(r_trial) < norm(r) || norm(r_trial) <= tolerance => {
-                        break trial
+                        break (trial, r_trial)
                     }
                     _ if damping > 1.0e-4 => damping *= 0.5,
-                    _ => break trial,
+                    result => break (trial, result?),
                 }
             };
-            x = trial;
         }
         Err(Unsupported(
             "source/drain resistances without a converged operating point",
@@ -2481,12 +2502,23 @@ impl Dc {
         const NARROW_STEP: f64 = 1.0e-8;
         let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
         let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
-            let up = f(WIDE_STEP)?;
-            let down = f(-WIDE_STEP)?;
-            let wide = (up - down) / (2.0 * WIDE_STEP);
-            let i_plus = f(NARROW_STEP)?;
-            let i_minus = f(-NARROW_STEP)?;
+            // A positive field at the operating point can end inside either
+            // stencil. Use the narrow difference there, one-sided if needed.
+            let sample = |h| match f(h) {
+                Err(REVERSED_OVERSHOOT_FIELD) => Ok(None),
+                result => result.map(Some),
+            };
+            let (i_plus, i_minus) = match (sample(NARROW_STEP)?, sample(-NARROW_STEP)?) {
+                (Some(plus), Some(minus)) => (plus, minus),
+                (Some(plus), None) => return Ok((plus - i0) / NARROW_STEP),
+                (None, Some(minus)) => return Ok((i0 - minus) / NARROW_STEP),
+                (None, None) => return Err(REVERSED_OVERSHOOT_FIELD),
+            };
             let narrow = (i_plus - i_minus) / (2.0 * NARROW_STEP);
+            let (Some(up), Some(down)) = (sample(WIDE_STEP)?, sample(-WIDE_STEP)?) else {
+                return Ok(narrow);
+            };
+            let wide = (up - down) / (2.0 * WIDE_STEP);
             let noise = current_roundoff(i0) / NARROW_STEP;
             if (wide - narrow).abs() <= 1.0e-3 * wide.abs() + noise {
                 return Ok(wide);
@@ -2839,28 +2871,63 @@ impl Dc {
         let root = (t0 * t0 + 4.0 * p.delta * vdsat).sqrt();
         let vdseff = 2.0 * vdsat * vds / (vdsat + vds + p.delta + root);
 
+        // (5.9.1) to (5.9.3): velocity overshoot, as the oracle forms it
+        // (`docs/bsim4.md`). Vdsat and Vdseff above are those of the plain
+        // field. `Esat Leff` is then scaled by `1 + lambda / (Leff ueff)
+        // (T² - 1) / (T² + 1)`, `T = (Vds - Vdseff) / (Esat litl) + 1`, and
+        // the channel conductance (5.4.4), the `pvag` factor and the Early
+        // voltage at saturation (5.8.4) take the scaled field. The CLM
+        // length `Leff + Vdsat / Esat` (5.7.5) takes it on the 4.6 line; on
+        // the 4.5 line it keeps the plain field, and the oracle's
+        // small-signal slopes of it are those of the scaled one. The card's
+        // own `lambda` switches the term (`Params::scaled_for_dc`), and the
+        // scaled coefficient acts with either sign.
+        let litl = (3.0 * p.toxe * p.xj).sqrt();
+        let overshoot = if p.lambda_ != 0.0 {
+            let t = (vds - vdseff) / (esat * litl) + 1.0;
+            let t2 = t * t;
+            let factor = 1.0 + p.lambda_ / (s.leff * ueff) * (t2 - 1.0) / (t2 + 1.0);
+            if !factor.value.is_finite() || factor.value <= 0.0 {
+                return Err(REVERSED_OVERSHOOT_FIELD);
+            }
+            factor
+        } else {
+            Tangent::from(1.0)
+        };
+        let esat_ov = esat * overshoot;
+        let esatl_ov = esatl * overshoot;
+        let overshoot_field = esat_ov - esat;
+        let esat_clm = if p.release == Release::Bsim46 {
+            esat_ov
+        } else if let Some(op) = op {
+            esat_ov - op.overshoot_field
+        } else {
+            esat
+        };
+
         // (5.4.4), (5.4.5): retain the per-finger conductance at zero bias.
         let qch0 = coxeff * vgsteff;
-        let gch =
-            weff / s.leff * ueff * qch0 * (1.0 - vdseff / (2.0 * vbsat)) / (1.0 + vdseff / esatl);
+        let gch = weff / s.leff * ueff * qch0 * (1.0 - vdseff / (2.0 * vbsat))
+            / (1.0 + vdseff / esatl_ov);
         // The series resistance and the CLM factor see one finger.
         let finger_conductance = gch / (1.0 + rds * gch);
         let idso = inst.nf.max(1.0) * finger_conductance * vdseff;
 
         // (5.7.5) to (5.7.7): channel-length modulation.
         // The CLM and SCBE length uses the fixed Si/SiO2 permittivity ratio (11.7/3.9).
-        let litl = (3.0 * p.toxe * p.xj).sqrt();
-        let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl);
+        let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl_ov);
         // (5.7.6): the pocket-implant factor, as the oracle forms it with the
         // square root of `Leff` in metres (`docs/bsim4.md`).
         let pocket = 1.0 / (1.0 + p.fprout * s.leff.sqrt() / (vgsteff + 2.0 * vt));
-        let cclm = pocket * pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
-            / (p.pclm * litl);
+        let cclm =
+            pocket * pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat_clm)
+                / (p.pclm * litl);
         // (5.8.4): the Early voltage at saturation uses the same lambda
         // and includes the drop across the series resistance of one finger.
         let rds_vsat_coxw = rds * vsat * coxe * weff;
-        let vasat = (esatl + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
-            / (2.0 / lambda - 1.0 + rds_vsat_coxw * abulk);
+        let vasat =
+            (esatl_ov + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
+                / (2.0 / lambda - 1.0 + rds_vsat_coxw * abulk);
         if !vasat.value.is_finite() || vasat.value <= 0.0 {
             return Err(Unsupported(
                 "a saturation Early voltage outside the positive finite range",
@@ -2992,6 +3059,7 @@ impl Dc {
             isub: isub.value,
             leff: s.leff,
             weff: weff.value,
+            overshoot_field: overshoot_field.value,
         })
     }
 
@@ -3110,6 +3178,10 @@ struct Core {
     isub: f64,
     leff: f64,
     weff: f64,
+    /// What velocity overshoot adds to `Esat` at this point, in V/m; zero
+    /// without it. The small-signal CLM length of the 4.5 line is taken
+    /// about it.
+    overshoot_field: f64,
 }
 
 struct GateOverdrive<const TRACK: bool> {
@@ -4126,7 +4198,6 @@ mod tests {
         for (parameter, value, reason) in [
             ("rdsmod", 2.0, "rdsmod other than 0 or 1"),
             ("mobmod", 3.0, "mobmod other than 0, 1 or 2"),
-            ("lambda", 0.1, "velocity overshoot (lambda)"),
             (
                 "rdswmin",
                 -100.0,
@@ -4257,6 +4328,279 @@ mod tests {
             a,
             intrinsic_card().evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id
         );
+    }
+
+    /// The `ctl` card of `velocity_overshoot.sp` with `extra`, as that deck
+    /// and its 125 °C and -40 °C copies write their cards.
+    fn overshoot_card(extra: &[(&str, f64)]) -> Dc {
+        let mut dc = card(&[
+            ("u0", 0.04),
+            ("lpe0", 0.0),
+            ("dvt0", 0.0),
+            ("k3", 0.0),
+            ("eta0", 0.0),
+            ("ud", 0.0),
+            ("rdsw", 0.0),
+            ("ua", 0.0),
+            ("ub", 0.0),
+            ("uc", 0.0),
+            ("pscbe2", 0.0),
+        ]);
+        for (name, value) in extra {
+            assert!(dc.params.set(name, *value), "{name}");
+        }
+        dc
+    }
+
+    #[test]
+    fn velocity_overshoot_holds_the_oracle_digits_on_both_lines() {
+        // ngspice-47, `velocity_overshoot.sp` and its 125 °C and -40 °C
+        // copies, 10 µm by 0.1 µm at (1.5, 1.2, 0) V: `m1`, the card without
+        // the coefficient; `m5`, `lambda = 1e-9`; `m160`, the same on the 4.6
+        // line, where the CLM length takes the scaled field too; and `m148`,
+        // whose `llambda` scales the coefficient to `-1e-9`. Each row is id,
+        // gm, gds and gmbs.
+        let inst = wide(1e-7);
+        let cards = [
+            overshoot_card(&[]),
+            overshoot_card(&[("lambda", 1e-9)]),
+            overshoot_card(&[("lambda", 1e-9), ("version", 4.6)]),
+            overshoot_card(&[("lambda", 1e-9), ("llambda", -2e-10)]),
+        ];
+        for (celsius, vth, vdsat, oracle) in [
+            (
+                27.0,
+                2.999768777233502e-1,
+                2.777103835391405e-1,
+                [
+                    [
+                        7.654807486334058e-3,
+                        9.16789435102882e-3,
+                        1.976936346495445e-3,
+                        1.227687897880802e-3,
+                    ],
+                    [
+                        8.128704791540613e-3,
+                        9.905214714065674e-3,
+                        2.126815922429493e-3,
+                        1.315363825688772e-3,
+                    ],
+                    [
+                        8.261577317643654e-3,
+                        1.007854132603955e-2,
+                        2.221341141863977e-3,
+                        1.337649757079333e-3,
+                    ],
+                    [
+                        6.951153921893418e-3,
+                        8.135920877827487e-3,
+                        1.744676660310103e-3,
+                        1.101823816576398e-3,
+                    ],
+                ],
+            ),
+            (
+                125.0,
+                2.640615020778396e-1,
+                3.570302623837023e-1,
+                [
+                    [
+                        5.821259563656605e-3,
+                        6.982268757012278e-3,
+                        1.58179462083080e-3,
+                        8.972010255660311e-4,
+                    ],
+                    [
+                        6.28125064622875e-3,
+                        7.760721855418778e-3,
+                        1.739129069125883e-3,
+                        9.775590409269275e-4,
+                    ],
+                    [
+                        6.385450315055587e-3,
+                        7.892408426245945e-3,
+                        1.82842197404514e-3,
+                        9.971343812456197e-4,
+                    ],
+                    [
+                        4.916036406599105e-3,
+                        5.611146667536485e-3,
+                        1.209848084093171e-3,
+                        7.530054965058141e-4,
+                    ],
+                ],
+            ),
+            (
+                -40.0,
+                3.245312671952809e-1,
+                2.139532337993501e-1,
+                [
+                    [
+                        9.374628392556074e-3,
+                        1.107317583019484e-2,
+                        2.295823757012069e-3,
+                        1.537815891657471e-3,
+                    ],
+                    [
+                        9.82010357856085e-3,
+                        1.170954555055306e-2,
+                        2.424309624387891e-3,
+                        1.624132925900975e-3,
+                    ],
+                    [
+                        9.964021150644093e-3,
+                        1.189591497814113e-2,
+                        2.510271833084058e-3,
+                        1.646704119750939e-3,
+                    ],
+                    [
+                        8.80561317568288e-3,
+                        1.028645780481639e-2,
+                        2.131138286240803e-3,
+                        1.429042749326127e-3,
+                    ],
+                ],
+            ),
+        ] {
+            for (index, (card, want)) in cards.iter().zip(oracle).enumerate() {
+                let dc = Dc {
+                    temp_k: celsius + KELVIN,
+                    ..card.clone()
+                };
+                let op = dc.evaluate(&inst, 1.5, 1.2, 0.0).unwrap();
+                // The coefficient moves neither the threshold nor the
+                // saturation voltage: both are those of the plain field.
+                for (what, got, want) in [
+                    ("vth", op.vth, vth),
+                    ("vdsat", op.vdsat, vdsat),
+                    ("id", op.id, want[0]),
+                    ("gm", op.gm, want[1]),
+                    ("gds", op.gds, want[2]),
+                    ("gmbs", op.gmb, want[3]),
+                ] {
+                    assert!(
+                        (got - want).abs() <= 1.0e-6 * want.abs(),
+                        "{celsius} °C card {index} {what}: {got:e} against the oracle's {want:e}"
+                    );
+                }
+                let id = dc.drain_current(&inst, 1.5, 1.2, 0.0).unwrap();
+                assert_eq!(id, op.id, "{celsius} °C card {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_card_s_own_lambda_switches_velocity_overshoot() {
+        // ngspice-47, `velocity_overshoot.sp`, 10 µm by 0.1 µm at
+        // (1.5, 1.2, 0) V.
+        let inst = wide(1e-7);
+        let at = |inst: &Instance, extra: &[(&str, f64)]| {
+            overshoot_card(extra).evaluate(inst, 1.5, 1.2, 0.0).unwrap()
+        };
+        let control = at(&inst, &[]);
+        // Omitted, zero or negative on the card, the term is off though the
+        // length term scales it above zero (`m158`, `m159`, `m157`).
+        for extra in [
+            &[("llambda", 1e-10)][..],
+            &[("lambda", 0.0), ("llambda", 1e-10)],
+            &[("lambda", -1e-9), ("llambda", 4e-10)],
+        ] {
+            assert_eq!(at(&inst, extra), control, "{extra:?}");
+        }
+        // Above zero on the card, the scaled value acts with either sign:
+        // it raises the current above zero and lowers it below, through the
+        // length term (`m148`) and the width term (`m156`) alike.
+        let on = at(&inst, &[("lambda", 1e-9)]);
+        let by_length = at(&inst, &[("lambda", 1e-9), ("llambda", -2e-10)]);
+        let by_width = at(&inst, &[("lambda", 1e-9), ("wlambda", -2e-8)]);
+        assert!(on.id > control.id && by_length.id < control.id);
+        assert!((by_width.id - by_length.id).abs() <= 1e-12 * by_length.id);
+        // Neither moves the overdrive, the saturation voltage or the
+        // effective drain voltage, which the oracle forms before the term.
+        for op in [&on, &by_length] {
+            assert_eq!(
+                (op.vth, op.vgsteff, op.vdsat, op.vdseff),
+                (control.vth, control.vgsteff, control.vdsat, control.vdseff)
+            );
+        }
+        // A coefficient the geometry scales to zero leaves the current of
+        // the control (`m150`, at 0.2 µm).
+        let long = wide(2e-7);
+        let zero = at(&long, &[("lambda", 1e-9), ("llambda", -2e-10)]);
+        let long_control = at(&long, &[]);
+        assert!((zero.id - long_control.id).abs() <= 1e-9 * long_control.id);
+        assert!((zero.id - 4.20912402916949e-3).abs() <= 1e-6 * zero.id);
+        // The CLM length keeps the plain field on the 4.5 line and takes the
+        // scaled one on the 4.6 line, which differs in nothing else here.
+        let four_six = at(&inst, &[("lambda", 1e-9), ("version", 4.6)]);
+        assert!(four_six.id > on.id);
+        assert_eq!(at(&inst, &[("version", 4.6)]).id, control.id);
+    }
+
+    #[test]
+    fn the_4_5_line_prints_the_slopes_of_the_clm_length_at_the_scaled_field() {
+        // ngspice-47, `velocity_overshoot.sp`, 10 µm by 0.1 µm at
+        // (1.5, 1.2, 0) V. On the 4.5 line the CLM length `Leff + Vdsat /
+        // Esat` keeps the plain field in value, and the conductances the
+        // oracle prints carry the slopes of the scaled one: its `gds` is
+        // 0.31 % above the slope of the current at `lambda = 1e-9` and 1.9 %
+        // at `1e-8`, which the deck holds at `2e-4`. Without the coefficient,
+        // and on the 4.6 line, the printed conductance is the slope.
+        let inst = wide(1e-7);
+        let printed_over_slope = |extra: &[(&str, f64)]| {
+            let dc = overshoot_card(extra);
+            let h = 1e-5;
+            let id = |vds: f64| dc.drain_current(&inst, vds, 1.2, 0.0).unwrap();
+            let slope = (id(1.5 + h) - id(1.5 - h)) / (2.0 * h);
+            dc.evaluate(&inst, 1.5, 1.2, 0.0).unwrap().gds / slope
+        };
+        assert!((printed_over_slope(&[]) - 1.0).abs() < 1e-6);
+        assert!((printed_over_slope(&[("lambda", 1e-9)]) - 1.003137).abs() < 1e-5);
+        assert!((printed_over_slope(&[("lambda", 1e-8)]) - 1.019207).abs() < 1e-5);
+        for lambda in [1e-9, 1e-8] {
+            let ratio = printed_over_slope(&[("lambda", lambda), ("version", 4.6)]);
+            assert!((ratio - 1.0).abs() < 1e-6, "{lambda:e}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_velocity_overshoot_that_reverses_the_saturation_field_is_refused() {
+        // 10 µm by 0.1 µm at (1.5, 1.2, 0) V with `lambda` scaled to -5e-9
+        // and -6e-9: the factor on `Esat Leff` is -0.21 and -0.46. On the
+        // 4.5 line ngspice-47 prints a negative drain current
+        // (`tests/bsim4_decks/refused/velocity_overshoot_reversed_field.sp`),
+        // on the 4.6 line it cannot solve the operating point
+        // (`tests/bsim4_decks/aborted/velocity_overshoot_reversed_field.sp`).
+        let inst = wide(1e-7);
+        let reason = Unsupported(
+            "a saturation field that velocity overshoot (lambda) leaves at or below zero",
+        );
+        for (version, llambda) in [(4.5, -6e-10), (4.5, -7e-10), (4.6, -6e-10)] {
+            let dc =
+                overshoot_card(&[("version", version), ("lambda", 1e-9), ("llambda", llambda)]);
+            assert_eq!(dc.evaluate(&inst, 1.5, 1.2, 0.0), Err(reason.clone()));
+            assert_eq!(dc.drain_current(&inst, 1.5, 1.2, 0.0), Err(reason.clone()));
+            // The coefficient does not reach the threshold.
+            assert_eq!(
+                dc.vth(&inst, 1.5, 1.2, 0.0),
+                overshoot_card(&[("version", version)]).vth(&inst, 1.5, 1.2, 0.0)
+            );
+        }
+        // The refusal is of the bias, not of the card: at Vds = 0.05 V the
+        // bracket of (5.9.3) is small, the factor is above zero and the
+        // oracle's point is held (`m155` of `velocity_overshoot.sp`).
+        let dc = overshoot_card(&[("lambda", 1e-9), ("llambda", -6e-10)]);
+        let low = dc.evaluate(&inst, 0.05, 1.2, 0.0).unwrap();
+        for (what, got, want) in [
+            ("id", low.id, 1.228237474449122e-3),
+            ("gm", low.gm, 1.430546323335061e-3),
+            ("gds", low.gds, 2.110237802623268e-2),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs(),
+                "{what}: {got:e} against the oracle's {want:e}"
+            );
+        }
     }
 
     /// The `base` card of `mobility_universal.sp`: the intrinsic card at
