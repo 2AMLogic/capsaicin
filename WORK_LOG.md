@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #367**: chore(loom): resync installed Loom to v0.20.164
+- **PR #325**: Bump Repo Skills 0.29.20 -> 0.29.29
 - **PR #365**: fix: run the corpus workflow on device-oracle/** changes
 - **Issue #363** (closed): corpus.yml does not filter on device-oracle/**, so a change there skips the workflow that runs capsaicin-corpus
 - **PR #362**: test(modelcard): identify the oracle with the shared resolver
