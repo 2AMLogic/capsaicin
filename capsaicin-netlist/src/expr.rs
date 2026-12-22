@@ -874,7 +874,16 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8, leading: bo
             write_expr(operand, f, 8, false)?;
         }
         ExprKind::Binary(op, left, right) => {
-            write_expr(left, f, op.precedence(), leading)?;
+            // A grouped left operand starts a separate chain in the parser.
+            // Flattening it can exhaust the depth limit even when precedence
+            // alone would allow the parentheses to be dropped. A binary
+            // node's span extends past its right operand only when a closing
+            // delimiter was consumed by `primary`.
+            if matches!(&left.kind, ExprKind::Binary(_, _, last) if left.span.end > last.span.end) {
+                write!(f, "({left})")?;
+            } else {
+                write_expr(left, f, op.precedence(), leading)?;
+            }
             write!(f, " {} ", op.symbol())?;
             // An exponent accepts signs before `!`, then requires a primary.
             // Use that spelling to avoid adding a group at the depth limit.
@@ -1294,6 +1303,22 @@ mod tests {
             assert_round_trip(&expr, text, &file);
             assert_eq!(expr.to_string(), printed, "{text}");
         }
+    }
+
+    #[test]
+    fn grouped_left_chain_round_trips_when_the_flat_chain_is_too_deep() {
+        let file = SourceFile::new(0, "e.sp", String::new());
+        // The enclosing expression and the final primary each use one level.
+        let tail = "-a".repeat(MAX_DEPTH as usize - 2);
+        let grouped = format!("{{a-b}}{tail}");
+        let flat = format!("a-b{tail}");
+
+        let expr = parse(&grouped, &file, 0).unwrap();
+        assert_eq!(
+            parse(&flat, &file, 0).unwrap_err().kind,
+            ErrorKind::ExpressionTooDeep
+        );
+        assert_round_trip(&expr, &grouped, &file);
     }
 
     /// Each family nests one or more levels deeper per step. Every member
