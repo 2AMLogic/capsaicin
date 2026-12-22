@@ -4505,9 +4505,10 @@ of `a2`, which is the checked card's alone.
   reaches, as the limits above (`nonsaturation_zero.sp`). On an unchecked
   card the oracle uses a positive `a2` below 0.01 as written, fails the
   operating point at zero (`aborted/a2_zero.sp`), and computes with a
-  negative value as written: at `a2 = -0.5`, `a1 = 0`, 10 µm by 1 µm and
-  (`Vds`, `Vgs`, `Vbs`) of (3, 1.5, 0) V it prints `Vdsat = 1.1154 V` against
-  `1.1118 V` at `a2 = 1`. The core's saturation Early voltage does not hold
+  negative value as written: on the `nonsaturation_zero.sp` card with
+  `rdsw = 200` and `a1 = 0`, 10 µm by 1 µm at (`Vds`, `Vgs`, `Vbs`) of
+  (3, 1.5, 0) V, it prints `Vdsat = 1.1147 V` at `a2 = -0.5` against
+  `1.1122 V` at `a2 = 1`. The core's saturation Early voltage does not hold
   that point, so a negative `a2` is refused on an unchecked card.
 - A non-positive `pclm` and a negative `fprout` are fatal.
 
