@@ -10,8 +10,17 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #362**: test(modelcard): identify the oracle with the shared resolver
+- **Issue #360** (closed): Modelcard oracle tests: replace the private ngspice lookup with the shared wrapper-aware resolver
+
 ### 2026-12-21
 
+- **PR #361**: feat(bsim4): hold a negative dvt0 and the zero-dvt1 floor to the oracle
+- **PR #357**: refactor(bsim4): derive the polarity defaults from the parameter table
+- **PR #359**: feat(bsim4): hold the stress factor references to the oracle
+- **Issue #354** (closed): Initialize BSIM4 polarity from the shared parameter defaults
 - **PR #356**: feat(bsim4): hold the tempmod = 1 temperature model to the oracle
 - **PR #352**: test(bsim4): hold the default grid at every corner and temperature
 - **PR #355**: test(corpus): guard curl and shell spawns during fixture writes
