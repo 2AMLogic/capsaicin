@@ -2,9 +2,9 @@
 //!
 //! The set is the one the two PDKs' cards can reach, as recorded in
 //! `docs/bsim4.md`: the process, threshold-voltage, channel-charge,
-//! bulk-charge, mobility (`mobmod` 0 and 1), source/drain resistance (`rdsmod` 0
-//! and 1), drain-current, output-conductance, impact-ionisation, GIDL,
-//! junction-diode (`diomod` 0 to 2), layout, stress (chapter 13) and
+//! bulk-charge, mobility (`mobmod` 0, 1 and 2), source/drain resistance
+//! (`rdsmod` 0 and 1), drain-current, output-conductance, impact-ionisation,
+//! GIDL, junction-diode (`diomod` 0 to 2), layout, stress (chapter 13) and
 //! substrate-resistance network (chapter 8.3) parameters, with the
 //! temperature coefficients of `tempmod` 0. Every
 //! default is the one Appendix A of the BSIM4.5.0 manual gives (BSIM Group,
@@ -13,7 +13,8 @@
 //! gets the default, as it does in the oracle. A card that declares the
 //! 4.6 line with `version` ([`Release`]) gets that line's default for `ud`
 //! and `vfb`, the two that differ, and a card that selects `mobmod = 1`
-//! gets that model's defaults for `uc` and `uc1`.
+//! gets that model's defaults for `uc` and `uc1`; one that selects
+//! `mobmod = 2` gets that model's default for `ua`.
 //!
 //! Parameters of the capacitance, gate-tunnelling, non-quasi-static, noise,
 //! well-proximity and 4.6 models are not here: no card of either PDK
@@ -130,14 +131,15 @@ macro_rules! parameters {
 
             /// The default parameters of one polarity. An n-channel card
             /// takes the table as it stands; a p-channel card takes the same
-            /// table with `vth0 = -0.7` and `u0 = 0.025`, the two defaults
-            /// the manual gives per polarity.
+            /// table with `vth0 = -0.7`, `u0 = 0.025` and `eu = 1.0`, the
+            /// three defaults the manual gives per polarity.
             pub fn with_polarity(p: Polarity) -> Self {
                 match p {
                     Polarity::Nmos => Self::default(),
                     Polarity::Pmos => Self {
                         vth0: -0.7,
                         u0: 0.025,
+                        eu: 1.0,
                         ..Self::default()
                     },
                 }
@@ -163,8 +165,13 @@ macro_rules! parameters {
                     return true;
                 }
                 if name.eq_ignore_ascii_case("mobmod") {
-                    // An omitted `uc` or `uc1` takes the default of the
-                    // mobility model the card selects.
+                    // An omitted `ua`, `uc` or `uc1` takes the default of
+                    // the mobility model the card selects.
+                    if let Some(ua) = Self::ua_default(value as i32) {
+                        if !self.ua_given {
+                            self.ua = ua;
+                        }
+                    }
                     if let Some((uc, uc1)) = Self::uc_defaults(value as i32) {
                         if !self.uc_given {
                             self.uc = uc;
@@ -288,13 +295,25 @@ macro_rules! geometry_scaled {
                 }
             }
 
+            /// The default of an omitted `ua` under the mobility model
+            /// `mobmod`: in m/V, `1e-15` at `mobmod` 2, where it scales a
+            /// field in V/m raised to `eu`, and `1e-9` at `mobmod` 0 and 1.
+            /// `None` for any other selector.
+            fn ua_default(mobmod: i32) -> Option<f64> {
+                match mobmod {
+                    0 | 1 => Some(1.0e-9),
+                    2 => Some(1.0e-15),
+                    _ => None,
+                }
+            }
+
             /// The defaults of an omitted `uc` and `uc1` under the mobility
-            /// model `mobmod`: in m/V² at `mobmod` 0 and in 1/V at `mobmod` 1,
-            /// where they scale the vertical-field degradation
+            /// model `mobmod`: in m/V² at `mobmod` 0 and 2 and in 1/V at
+            /// `mobmod` 1, where they scale the vertical-field degradation
             /// (`docs/bsim4.md`). `None` for any other selector.
             fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
                 match mobmod {
-                    0 => Some((-4.65e-11, -5.6e-11)),
+                    0 | 2 => Some((-4.65e-11, -5.6e-11)),
                     1 => Some((-0.0465, -0.056)),
                     _ => None,
                 }
@@ -374,8 +393,10 @@ geometry_scaled! {
 
 parameters! {
     // Model selectors reached by the cards (Appendix A.1).
-    /// `mobmod`: mobility model selector; 0 or 1. At 1 the oracle scales the
-    /// vertical-field degradation by `1 + uc Vbseff` (`docs/bsim4.md`).
+    /// `mobmod`: mobility model selector; 0, 1 or 2. At 1 the oracle scales the
+    /// vertical-field degradation by `1 + uc Vbseff`; at 2 the degradation is
+    /// `(ua + uc Vbseff) Eeff^eu`, the universal mobility model (5.2.6)
+    /// (`docs/bsim4.md`).
     pub mobmod: i32 = 0,
     /// `rdsmod`: where the source/drain resistance lives; 0 or 1.
     pub rdsmod: i32 = 0,
@@ -508,16 +529,22 @@ parameters! {
     // Mobility (Chapter 5.2).
     /// `u0`: low-field mobility in card units, converted to m²/(V·s) by `scaled`.
     pub u0: f64 = 0.067,
-    /// `ua`: first mobility degradation coefficient, in m/V for `mobmod` 0 and 1.
+    /// `ua`: first mobility degradation coefficient, in m/V; on a `mobmod` 2
+    /// card, where it scales the effective field in V/m raised to `eu`, the
+    /// default is `1e-15` (`ua_default`).
     pub ua: f64 = 1.0e-9,
     /// `ub`: second mobility degradation coefficient, in (m/V)² for `mobmod` 0 and 1.
     pub ub: f64 = 1.0e-19,
     /// `uc`: body bias dependence of the mobility degradation, in m/V² for
-    /// `mobmod` 0 and in 1/V for `mobmod` 1, where it scales the
+    /// `mobmod` 0 and 2 and in 1/V for `mobmod` 1, where it scales the
     /// vertical-field degradation; the default is `-0.0465` there.
     pub uc: f64 = -4.65e-11,
     /// `ud`: mobility degradation due to vertical field, for `mobmod` 0 and 1.
     pub ud: f64 = 1.0e14,
+    /// `eu`: exponent of the effective field in the universal mobility model
+    /// of `mobmod` 2 (5.2.6); 1.0 on a p-channel card. A negative value is
+    /// refused: the oracle's parameter check resets it to zero with a warning.
+    pub eu: f64 = 1.67,
     /// `ud1`: temperature coefficient of `ud` (12.2.5).
     pub ud1: f64 = 0.0,
     /// `up`: pocket-implant mobility degradation coefficient.
@@ -916,6 +943,9 @@ parameters! {
         /// Whether the card wrote `ud`: an omitted value takes the
         /// default of its [`Release`].
         "ud" => ud_given,
+        /// Whether the card wrote `ua`: an omitted value takes the default
+        /// of the card's `mobmod` (`ua_default`).
+        "ua" => ua_given,
         /// Whether the card wrote `uc` or `uc1`: an omitted value takes
         /// the default of the card's `mobmod`.
         "uc" => uc_given,
@@ -1242,12 +1272,16 @@ mod tests {
             Params {
                 vth0: -0.7,
                 u0: 0.025,
+                eu: 1.0,
                 ..Params::default()
             }
         );
         assert_eq!(n.vth0, 0.7);
         assert_eq!(p.vth0, -0.7);
         assert_eq!(p.u0, 0.025);
+        // The manual gives `eu` 1.67 on an n-channel card and 1.0 on a
+        // p-channel one, the exponent of `mobmod` 2.
+        assert_eq!((n.eu, p.eu), (1.67, 1.0));
         // The oracle gives both polarities the same `vsat` and `uc` (#179 review).
         assert_eq!((p.vsat, p.uc), (8.0e4, -4.65e-11));
         assert_eq!((n.vsat, n.uc), (8.0e4, -4.65e-11));
@@ -1300,7 +1334,48 @@ mod tests {
         let mut again = Params::with_polarity(Polarity::Nmos);
         assert!(again.set("mobmod", 1.0) && again.set("mobmod", 0.0));
         assert_eq!((again.uc, again.uc1), (-4.65e-11, -5.6e-11));
-        assert!(again.set("mobmod", 2.0));
-        assert_eq!((again.uc, again.uc1), (-4.65e-11, -5.6e-11));
+        let mut refused = Params::with_polarity(Polarity::Nmos);
+        assert!(refused.set("mobmod", 3.0));
+        assert_eq!(
+            (refused.uc, refused.uc1, refused.ua),
+            (-4.65e-11, -5.6e-11, 1.0e-9)
+        );
+    }
+
+    #[test]
+    fn mobmod_2_selects_the_defaults_of_the_universal_mobility_model() {
+        // ngspice-47 prints a `mobmod` 2 card that omits `ua`, `uc` and `uc1`
+        // like one that writes `1e-15`, `-4.65e-11` and `-5.6e-11`
+        // (`mobility_universal*.sp`): the manual's `uc` and `uc1` are those
+        // of `mobmod` 0, and `ua` is three orders below the others, for a
+        // field in V/m raised to `eu`.
+        let mut omitted = Params::with_polarity(Polarity::Nmos);
+        assert!(omitted.set("mobmod", 2.0));
+        assert_eq!(
+            (omitted.ua, omitted.uc, omitted.uc1),
+            (1.0e-15, -4.65e-11, -5.6e-11)
+        );
+        assert_eq!(omitted.eu, 1.67);
+        // A written value is kept, whichever of it and `mobmod` the card
+        // writes first.
+        let mut selector_first = Params::with_polarity(Polarity::Nmos);
+        assert!(selector_first.set("mobmod", 2.0));
+        assert!(selector_first.set("ua", 2.0e-15) && selector_first.set("uc", 0.0));
+        let mut value_first = Params::with_polarity(Polarity::Nmos);
+        assert!(value_first.set("ua", 2.0e-15) && value_first.set("uc", 0.0));
+        assert!(value_first.set("mobmod", 2.0));
+        assert_eq!(value_first, selector_first);
+        // Selecting `mobmod` 0 or 1 again restores the `ua` of those models
+        // where nothing was written.
+        let mut again = Params::with_polarity(Polarity::Nmos);
+        assert!(again.set("mobmod", 2.0) && again.set("mobmod", 1.0));
+        assert_eq!((again.ua, again.uc), (1.0e-9, -0.0465));
+        assert!(again.set("mobmod", 0.0));
+        assert_eq!((again.ua, again.uc), (1.0e-9, -4.65e-11));
+        // `eu` is a card parameter in any case, like the others.
+        let mut p = Params::with_polarity(Polarity::Pmos);
+        assert!(p.set("EU", 1.62));
+        assert_eq!(p.eu, 1.62);
+        assert!(Params::names().any(|n| n == "eu"));
     }
 }

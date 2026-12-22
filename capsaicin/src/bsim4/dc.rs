@@ -475,6 +475,15 @@ impl Dc {
         }
     }
 
+    /// The constant `C0` of the effective field of `mobmod` 2 (5.2.6): 2
+    /// for an n-channel card and 2.5 for a p-channel one.
+    fn universal_c0(&self) -> f64 {
+        match self.polarity {
+            Polarity::Nmos => 2.0,
+            Polarity::Pmos => 2.5,
+        }
+    }
+
     /// What the oracle decks do not reach is refused, not approximated.
     fn check(&self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &self.params;
@@ -563,8 +572,18 @@ impl Dc {
                 "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
             ));
         }
-        if p.mobmod != 0 && p.mobmod != 1 {
-            return Err(Unsupported("mobmod other than 0 or 1"));
+        if p.mobmod != 0 && p.mobmod != 1 && p.mobmod != 2 {
+            // `mobmod` 3 is the high-k model of the 4.6 line, (5.13) of the
+            // 4.6.4 manual, not held; on the 4.5 line the oracle resets it,
+            // and any other value, to 0 with a warning.
+            return Err(Unsupported("mobmod other than 0, 1 or 2"));
+        }
+        if p.mobmod == 2 && (!p.eu.is_finite() || p.eu < 0.0) {
+            // The oracle's parameter check resets a negative `eu` to zero
+            // with a warning (`mobility_universal.sp` holds `eu = 0`).
+            return Err(Unsupported(
+                "a negative or non-finite mobility exponent (eu)",
+            ));
         }
         if p.rdsmod != 0 && p.rdsmod != 1 {
             return Err(Unsupported("rdsmod other than 0 or 1"));
@@ -2713,11 +2732,16 @@ impl Dc {
         let toxm = p.toxm();
         let k1ox = p.k1 * p.toxe / toxm;
         let k2ox = s.k2 * p.toxe / toxm;
-        let offset = 4.0 * (s.vth0 - s.vfb - s.phis).max(0.0);
+        // The flat-band term of the charge thickness (3.1.5) and of the
+        // effective field of `mobmod` 2 (5.2.6), floored at zero as the
+        // oracle forms it: four units in the former, `C0` in the latter.
+        let flat_band = (s.vth0 - s.vfb - s.phis).max(0.0);
+        let offset = 4.0 * flat_band;
         let toxp = p.toxp();
         let field = (vgsteff + offset) / (2.0 * toxp) * 1.0e-8;
         let xdc = 1.9e-9 / (1.0 + field.powf(0.7));
         let coxeff = 1.0 / (toxp / epsox + xdc / ORACLE_EPS_SI);
+        let universal_field = (vgsteff + self.universal_c0() * flat_band) / p.toxe;
 
         // (1.3.2a): the width of one finger at this bias.
         let weff = s.weffp - 2.0 * (p.dwg * vgsteff + p.dwb * (phis_m_vbs.sqrt() - s.sqrt_phis));
@@ -2751,13 +2775,18 @@ impl Dc {
         // (5.2.4), (5.2.7): the mobility. With `mobmod = 1` the oracle
         // scales the two vertical-field terms by `1 + uc Vbseff`, `uc` in
         // 1/V, and leaves the `ud` term outside the factor; the manual's
-        // (5.2.5) is not what it computes (`docs/bsim4.md`).
+        // (5.2.5) is not what it computes (`docs/bsim4.md`). With
+        // `mobmod = 2` the degradation is `(ua + uc Vbseff) Eeff^eu`
+        // (5.2.6), as the oracle computes it (`docs/bsim4.md`): `ub` and
+        // `ud` do not enter, and `Eeff` is in V/m.
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
         // In the small-signal model the numerator of the UD term retains
         // the operating-point threshold (see the body-bias probe in docs/bsim4.md).
         let ud_vth = op.map_or(vth.value, |op| op.vth);
         let ud_term = udt * (ud_vth * p.toxe / (vgsteff + 2.0 * vth)).powi(2);
-        let degradation = if p.mobmod == 1 {
+        let degradation = if p.mobmod == 2 {
+            (uat + uct * b.vbs_eff) * universal_field.powf(p.eu)
+        } else if p.mobmod == 1 {
             (uat * field_arg + ubt * field_arg * field_arg) * (1.0 + uct * b.vbs_eff) + ud_term
         } else {
             (uat + uct * b.vbs_eff) * field_arg + ubt * field_arg * field_arg + ud_term
@@ -4102,7 +4131,7 @@ mod tests {
         let inst = wide(1e-6);
         for (parameter, value, reason) in [
             ("rdsmod", 2.0, "rdsmod other than 0 or 1"),
-            ("mobmod", 2.0, "mobmod other than 0 or 1"),
+            ("mobmod", 3.0, "mobmod other than 0, 1 or 2"),
             ("lambda", 0.1, "velocity overshoot (lambda)"),
             (
                 "rdswmin",
@@ -4234,6 +4263,202 @@ mod tests {
             a,
             intrinsic_card().evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id
         );
+    }
+
+    /// The `base` card of `mobility_universal.sp`: the intrinsic card at
+    /// `mobmod = 2` with `ua = 1e-15` and no temperature coefficients of the
+    /// mobility, as the deck's copies away from 27 °C write it.
+    fn universal_card(extra: &[(&str, f64)]) -> Dc {
+        let mut dc = intrinsic_card();
+        for (name, value) in [("mobmod", 2.0), ("ua", 1.0e-15), ("ua1", 0.0), ("uc1", 0.0)] {
+            assert!(dc.params.set(name, value), "{name}");
+        }
+        for (name, value) in extra {
+            assert!(dc.params.set(name, *value), "{name}");
+        }
+        dc
+    }
+
+    #[test]
+    fn the_universal_mobility_of_mobmod_2_holds_the_oracle_digits() {
+        // ngspice-47, `mobility_universal.sp` and its 125 °C and -40 °C
+        // copies, 10 µm by 1 µm at (0.05, 1.5, 0) V: `m1`, the `base` card,
+        // at the three temperatures.
+        let inst = wide(1e-6);
+        let base = universal_card(&[]);
+        // An omitted `ua` takes `1e-15` on a `mobmod = 2` card, and `ub` and
+        // `ud` do not enter: `m2` to `m4` print the digits of `m1`.
+        let mut omitted_params = intrinsic_card().params;
+        omitted_params.ua_given = false;
+        assert!(
+            omitted_params.set("mobmod", 2.0)
+                && omitted_params.set("ua1", 0.0)
+                && omitted_params.set("uc1", 0.0)
+        );
+        assert_eq!(omitted_params.ua, 1.0e-15);
+        let omitted = Dc::new(omitted_params, Polarity::Nmos, 27.0);
+        let written = universal_card(&[("ub", 1.0e-18), ("ud", 1.0e14)]);
+        for (celsius, oracle) in [
+            (
+                27.0,
+                [
+                    1.518051073041309e-4, // id
+                    2.99999999999958e-1,  // vth
+                    1.112042165751153e+0, // vdsat
+                    1.015800266652435e-4, // gm
+                    2.965597114984017e-3, // gds
+                    1.503484441282513e-5, // gmbs
+                ],
+            ),
+            (
+                125.0,
+                [
+                    1.017723825689875e-4, // id
+                    2.640846243544473e-1, // vth
+                    1.159284785462628e+0, // vdsat
+                    6.526522445265242e-5, // gm
+                    1.990176601893361e-3, // gds
+                    9.191634495144478e-6, // gmbs
+                ],
+            ),
+            (
+                -40.0,
+                [
+                    2.17999700030329e-4,  // id
+                    3.245543894718885e-1, // vth
+                    1.079563442198047e+0, // vdsat
+                    1.502564193312187e-4, // gm
+                    4.255563974816572e-3, // gds
+                    2.297611648504185e-5, // gmbs
+                ],
+            ),
+        ] {
+            let at = |dc: &Dc| Dc {
+                temp_k: celsius + KELVIN,
+                ..dc.clone()
+            };
+            let op = at(&base).evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+            assert_eq!(
+                op,
+                at(&omitted).evaluate(&inst, 0.05, 1.5, 0.0).unwrap(),
+                "{celsius} °C: the omitted ua"
+            );
+            assert_eq!(
+                op,
+                at(&written).evaluate(&inst, 0.05, 1.5, 0.0).unwrap(),
+                "{celsius} °C: ub and ud written"
+            );
+            for (what, got, want) in [
+                ("id", op.id, oracle[0]),
+                ("vth", op.vth, oracle[1]),
+                ("vdsat", op.vdsat, oracle[2]),
+                ("gm", op.gm, oracle[3]),
+                ("gds", op.gds, oracle[4]),
+                ("gmbs", op.gmb, oracle[5]),
+            ] {
+                assert!(
+                    (got - want).abs() <= 1.0e-6 * want.abs(),
+                    "{celsius} °C {what}: {got:e} against the oracle's {want:e}"
+                );
+            }
+        }
+        // `m15`: a written `vfb = 0` puts the flat-band term below zero, where
+        // the oracle floors it, so the field is `Vgsteff / Toxe` alone.
+        let floored = universal_card(&[("vfb", 0.0)])
+            .evaluate(&inst, 0.05, 1.5, 0.0)
+            .unwrap();
+        for (what, got, want) in [
+            ("id", floored.id, 1.643240299356161e-4),
+            ("gm", floored.gm, 1.159635673736193e-4),
+            ("gds", floored.gds, 3.210148262626639e-3),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs(),
+                "the floored flat-band term, {what}: {got:e} against the oracle's {want:e}"
+            );
+        }
+        // `m18` beside `m19`: the threshold the stress shifts is the `VTH0`
+        // of the field. The stressed card prints the control that writes the
+        // shifted `vth0`, to the oracle's digits.
+        let mut stressed = universal_card(&[("vfb", -0.5)]);
+        for (name, value) in [("kvth0", 5.0e-8), ("saref", 3.0e-6), ("sbref", 3.0e-6)] {
+            assert!(stressed.params.set(name, value), "{name}");
+        }
+        let control = universal_card(&[("vfb", -0.5), ("vth0", 0.3714285713928572)]);
+        let stressed_inst = Instance {
+            sa: 0.5e-6,
+            sb: 0.5e-6,
+            ..inst
+        };
+        let op = stressed.evaluate(&stressed_inst, 0.05, 1.5, 0.0).unwrap();
+        // The control's `vth0` is the oracle's printed shift, fifteen digits
+        // of it; the current and the conductances agree to a part in 1e9.
+        let control_op = control.evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+        for (got, want) in [
+            (op.id, control_op.id),
+            (op.gm, control_op.gm),
+            (op.gds, control_op.gds),
+            (op.gmb, control_op.gmb),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-9 * want.abs(),
+                "{got:e} against {want:e}"
+            );
+        }
+        for (what, got, want) in [
+            ("id", op.id, 1.538468403062474e-4),
+            ("vth", op.vth, 3.71428571392815e-1),
+            ("gm", op.gm, 1.165417371094738e-4),
+            ("gmbs", op.gmb, 1.72748007298508e-5),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs(),
+                "the stressed card, {what}: {got:e} against the oracle's {want:e}"
+            );
+        }
+        // `m39`: a negative `ua` below the limit of the mobility denominator.
+        let limited = universal_card(&[("ua", -4.0e-15)])
+            .evaluate(&inst, 0.05, 1.5, 0.0)
+            .unwrap();
+        for (what, got, want) in [
+            ("id", limited.id, 1.45786229538518e-3),
+            ("gm", limited.gm, 2.330796154358346e-3),
+            ("gds", limited.gds, 2.84701180084612e-2),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs(),
+                "below the denominator limit, {what}: {got:e} against the oracle's {want:e}"
+            );
+        }
+        // `mobmod` 3 is the high-k model of the 4.6 line, not held, and a
+        // negative `eu` is reset to zero by the oracle's parameter check.
+        for (name, value, reason) in [
+            ("mobmod", 3.0, "mobmod other than 0, 1 or 2"),
+            (
+                "eu",
+                -1.0,
+                "a negative or non-finite mobility exponent (eu)",
+            ),
+        ] {
+            let mut refused = universal_card(&[]);
+            assert!(refused.params.set(name, value));
+            assert_eq!(
+                refused.evaluate(&inst, 0.05, 1.5, 0.0),
+                Err(Unsupported(reason)),
+                "{name} = {value}"
+            );
+            assert_eq!(
+                refused.drain_current(&inst, 0.05, 1.5, 0.0),
+                Err(Unsupported(reason))
+            );
+            // The threshold does not need the mobility.
+            assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
+        }
+        // `m7`: `eu = 0` is held; the degradation is then `ua + uc Vbseff`.
+        let unit_field = universal_card(&[("eu", 0.0)])
+            .evaluate(&inst, 0.05, 1.5, 0.0)
+            .unwrap();
+        assert!((unit_field.id - 1.907064721708812e-4).abs() <= 1.0e-6 * 1.907064721708812e-4);
     }
 
     /// The intrinsic card at `mobmod` with the mobility coefficients of the
