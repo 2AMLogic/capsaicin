@@ -570,25 +570,43 @@ parameters! {
     /// `prwb`: body bias dependence of the resistance; it multiplies
     /// `√(Φs − Vbseff) − √Φs`, in 1/√V.
     pub prwb: f64 = 0.0,
-    /// `rdswmin`: minimum source/drain resistance, in ohms.
+    /// `rdswmin`: minimum source/drain resistance per unit width, in
+    /// ohm·µm^`wr` (ohm·µm at `wr` 1). The junction width of one finger in
+    /// micrometres, raised to `wr`, divides it to give ohms (see `wr`).
     pub rdswmin: f64 = 0.0,
-    /// `rdsw`: source/drain resistance per unit width, in ohm·metres.
+    /// `rdsw`: source/drain resistance per unit width, in ohm·µm^`wr`,
+    /// divided as `rdswmin` is.
     pub rdsw: f64 = 200.0,
-    /// `rdwmin`: minimum drain resistance for `rdsmod` 1, in ohms.
+    /// `rdwmin`: minimum drain resistance per unit width for `rdsmod` 1, in
+    /// ohm·µm^`wr` (ohm·µm at `wr` 1). The junction width of one finger in
+    /// micrometres, raised to `wr`, and the number of fingers divide it to
+    /// give ohms (see `wr`).
     pub rdwmin: f64 = 0.0,
-    /// `rswmin`: minimum source resistance for `rdsmod` 1, in ohms.
+    /// `rswmin`: minimum source resistance per unit width for `rdsmod` 1,
+    /// in ohm·µm^`wr`, divided as `rdwmin` is.
     pub rswmin: f64 = 0.0,
-    /// `rdw`: drain resistance per unit width for `rdsmod` 1, in ohm·metres.
+    /// `rdw`: drain resistance per unit width for `rdsmod` 1, in
+    /// ohm·µm^`wr`, divided as `rdwmin` is.
     pub rdw: f64 = 100.0,
-    /// `rsw`: source resistance per unit width for `rdsmod` 1, in ohm·metres.
+    /// `rsw`: source resistance per unit width for `rdsmod` 1, in
+    /// ohm·µm^`wr`, divided as `rdwmin` is.
     pub rsw: f64 = 100.0,
     /// `prt`: temperature coefficient of the series resistances. At
     /// `tempmod` 0 each one the card gives gains `prt (T/Tnom - 1)` in its
-    /// own unit, so the coefficient is in ohm·metres (12.4.1 to 12.4.6). At
+    /// own unit, so the coefficient is in ohm·µm^`wr` (12.4.1 to 12.4.6). At
     /// `tempmod` 1 each is multiplied by `1 + prt (T - Tnom)` instead, so
     /// `prt` is in 1/K (12.4.7 to 12.4.12).
     pub prt: f64 = 0.0,
     /// `wr`: exponent of the width in the source/drain resistance (5.3.1).
+    /// The width it raises is the junction width of one finger in
+    /// micrometres, `1e6 · Weffcj` with `Weffcj` in metres. `rdsw` and
+    /// `rdswmin` are divided by `(1e6 · Weffcj)^wr` to give the ohms in
+    /// series with the channel of one finger. `rsw`, `rdw`, `rswmin` and
+    /// `rdwmin` are divided by that and by the number of fingers to give
+    /// the ohms at their terminal. So `wr` also sets the unit of those six
+    /// values, and of `prt` at `tempmod` 0: ohm·µm^`wr`, which is ohm·µm at
+    /// the default of 1. At that default a minimum of 100 is 50 Ω on one
+    /// finger with a junction width of 2 µm, and 10 Ω at 10 µm.
     pub wr: f64 = 1.0,
 
     // Substrate resistance network (Chapter 8.3).

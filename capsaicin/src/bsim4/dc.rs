@@ -5519,7 +5519,7 @@ mod tests {
                     }
                 }
             }
-            // At -40 C the shift is -98.98 ohm m, and a minimum of 50 ohm m
+            // At -40 C the shift is -98.98 ohm·µm, and a minimum of 50 ohm·µm
             // turns negative. The oracle sets it to zero at one geometry of
             // the model only, the instance it sets up first, and keeps it at
             // the others (ngspice-47 prints 2.310340775374993e-03 A, the
@@ -5536,7 +5536,7 @@ mod tests {
             );
             assert_eq!(cold.drain_current(&inst, 3.0, 1.5, 0.0), Err(reason));
             assert!(cold.vth(&inst, 3.0, 1.5, 0.0).is_ok());
-            // A minimum of 100 ohm m stays positive and carries the shift.
+            // A minimum of 100 ohm·µm stays positive and carries the shift.
             let delta = shift(-40.0, 25.0);
             let kept = internal(-40.0, 25.0, paramchk, 454.0, 200.0, 100.0);
             let without = internal(-40.0, 25.0, paramchk, 0.0, 200.0 + delta, 100.0 + delta);
