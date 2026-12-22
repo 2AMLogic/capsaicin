@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T13:41:40Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T18:11:37Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,7 +25,6 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
-- **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain
 
 ## Ready
 
@@ -38,7 +37,7 @@ Human-approved issues (`loom:issue`) ready for implementation — excluding held
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
 - **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface — open PR #82 (approved)
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle — open PR #375 (in review)
+- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle — open PR #390 (fix in progress)
 
 ## In Progress
 
@@ -49,12 +48,14 @@ Issues currently being built (`loom:building`).
 - **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
 - **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser
+- **#386**: List each complete seven-variant BSIM4 deck family once
+- **#388**: Write the BSIM4 tempmod temperature law once for resistance, mobility and velocity
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#375**: feat(bsim4): hold the universal mobility model of mobmod 2 to the oracle
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -93,11 +94,11 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 2 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 5 |
+| In Progress (`loom:building`) | 7 |
 | Held, no other bucket | 18 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 2 |
 | Curated | 4 |
 | Architect / Hermit proposals | 4 |
