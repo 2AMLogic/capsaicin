@@ -2323,13 +2323,13 @@ keeps the negative value, and at a size the check did not cover.
 
 `pinned_gf180mcu_pfet_06v0_cold.sp` and `pinned_gf180mcu_pfet_06v0_hot.sp`
 hold the 25 instances at −40 °C and 125 °C. The shift is `-98.98` and
-`+152.27` ohm·m on a card whose `rdswmin` is `100`: at −40 °C the
-minimum nearly vanishes, at `1.02` ohm·m. Of the 225 observables, 201
-and 203 stand above the floors of `docs/models.md`, within `3.6e-6` and
-`6.2e-6` (`isub`) at `1e-3`: `id` within `6.6e-7` and `4.3e-7`, `vth` to
-`7e-16`. So the card is held at the three temperatures and its corners;
-the common factor on its currents that the 25 °C deck records is still
-not located.
+`+152.27` ohm·µm on a card whose `rdswmin` is `100` and whose `wr` is
+`1`: at −40 °C the minimum nearly vanishes, at `1.02` ohm·µm. Of the
+225 observables, 201 and 203 stand above the floors of `docs/models.md`,
+within `3.6e-6` and `6.2e-6` (`isub`) at `1e-3`: `id` within `6.6e-7` and
+`4.3e-7`, `vth` to `7e-16`. So the card is held at the three temperatures
+and its corners; the common factor on its currents that the 25 °C deck
+records is still not located.
 
 ### The pinned sky130 `nfet_01v8` card (ngspice-47, 2026-12-16)
 

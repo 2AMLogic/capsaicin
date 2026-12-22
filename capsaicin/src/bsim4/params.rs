@@ -6,7 +6,7 @@
 //! (`rdsmod` 0 and 1), drain-current, output-conductance, impact-ionisation,
 //! GIDL, junction-diode (`diomod` 0 to 2), layout, stress (chapter 13) and
 //! substrate-resistance network (chapter 8.3) parameters, with the
-//! temperature coefficients of `tempmod` 0. Every
+//! temperature coefficients of `tempmod` 0 and 1. Every
 //! default is the one Appendix A of the BSIM4.5.0 manual gives (BSIM Group,
 //! UC Berkeley, *BSIM4.5.0 MOSFET Model — User's Manual*, 2005; see row
 //! "BSIM4.5.0 manual" of `docs/sources.md`); a card that omits a parameter
@@ -306,9 +306,11 @@ macro_rules! geometry_scaled {
                 }
             }
 
-            /// Defaults for omitted `uc` and `uc1`, in m/V² for `mobmod` 0,
-            /// in 1/V for `mobmod` 1, and in `(m/V)^eu/V` for `mobmod` 2
-            /// (`docs/bsim4.md`). `None` for any other selector.
+            /// Defaults for omitted `uc` and `uc1`. `uc` is in m/V² for
+            /// `mobmod` 0, in 1/V for `mobmod` 1, and in `(m/V)^eu/V` for
+            /// `mobmod` 2 (`docs/bsim4.md`). `uc1` shares those units at
+            /// `tempmod` 0; at `tempmod` 1 the same number is in 1/K.
+            /// `None` for any other selector.
             fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
                 match mobmod {
                     0 | 2 => Some((-4.65e-11, -5.6e-11)),
@@ -412,7 +414,7 @@ parameters! {
     pub mobmod: i32 = 0,
     /// `rdsmod`: where the source/drain resistance lives; 0 or 1.
     pub rdsmod: i32 = 0,
-    /// `tempmod`: temperature model; 0 only.
+    /// `tempmod`: temperature model; 0 or 1.
     pub tempmod: i32 = 0,
     /// `diomod`: junction diode model; 0, 1 and 2.
     pub diomod: i32 = 1,
@@ -560,7 +562,10 @@ parameters! {
     /// the exponent through `leu`, `weu` and `peu`. The oracle resets a
     /// negative scaled exponent to zero with a warning. The core refuses it.
     pub eu: f64 = 1.67,
-    /// `ud1`: temperature coefficient of `ud` (12.2.5).
+    /// `ud1`: temperature coefficient of `ud`. At `tempmod` 0 `ud` gains
+    /// `ud1 (T/Tnom - 1)` (12.2.5), so `ud1` has the units of `ud`. At
+    /// `tempmod` 1 `ud` is multiplied by `1 + ud1 (T - Tnom)` (12.2.10), so
+    /// `ud1` is in 1/K.
     pub ud1: f64 = 0.0,
     /// `up`: pocket-implant mobility degradation coefficient.
     pub up: f64 = 0.0,
@@ -573,23 +578,43 @@ parameters! {
     /// `prwb`: body bias dependence of the resistance; it multiplies
     /// `√(Φs − Vbseff) − √Φs`, in 1/√V.
     pub prwb: f64 = 0.0,
-    /// `rdswmin`: minimum source/drain resistance, in ohms.
+    /// `rdswmin`: minimum source/drain resistance per unit width, in
+    /// ohm·µm^`wr` (ohm·µm at `wr` 1). The junction width of one finger in
+    /// micrometres, raised to `wr`, divides it to give ohms (see `wr`).
     pub rdswmin: f64 = 0.0,
-    /// `rdsw`: source/drain resistance per unit width, in ohm·metres.
+    /// `rdsw`: source/drain resistance per unit width, in ohm·µm^`wr`,
+    /// divided as `rdswmin` is.
     pub rdsw: f64 = 200.0,
-    /// `rdwmin`: minimum drain resistance for `rdsmod` 1, in ohms.
+    /// `rdwmin`: minimum drain resistance per unit width for `rdsmod` 1, in
+    /// ohm·µm^`wr` (ohm·µm at `wr` 1). The junction width of one finger in
+    /// micrometres, raised to `wr`, and the number of fingers divide it to
+    /// give ohms (see `wr`).
     pub rdwmin: f64 = 0.0,
-    /// `rswmin`: minimum source resistance for `rdsmod` 1, in ohms.
+    /// `rswmin`: minimum source resistance per unit width for `rdsmod` 1,
+    /// in ohm·µm^`wr`, divided as `rdwmin` is.
     pub rswmin: f64 = 0.0,
-    /// `rdw`: drain resistance per unit width for `rdsmod` 1, in ohm·metres.
+    /// `rdw`: drain resistance per unit width for `rdsmod` 1, in
+    /// ohm·µm^`wr`, divided as `rdwmin` is.
     pub rdw: f64 = 100.0,
-    /// `rsw`: source resistance per unit width for `rdsmod` 1, in ohm·metres.
+    /// `rsw`: source resistance per unit width for `rdsmod` 1, in
+    /// ohm·µm^`wr`, divided as `rdwmin` is.
     pub rsw: f64 = 100.0,
-    /// `prt`: temperature coefficient of the series resistances: each one
-    /// the card gives gains `prt (T/Tnom - 1)` in its own unit, so the
-    /// coefficient is in ohm·metres (12.4.1 to 12.4.6).
+    /// `prt`: temperature coefficient of the series resistances. At
+    /// `tempmod` 0 each one the card gives gains `prt (T/Tnom - 1)` in its
+    /// own unit, so the coefficient is in ohm·µm^`wr` (12.4.1 to 12.4.6). At
+    /// `tempmod` 1 each is multiplied by `1 + prt (T - Tnom)` instead, so
+    /// `prt` is in 1/K (12.4.7 to 12.4.12).
     pub prt: f64 = 0.0,
     /// `wr`: exponent of the width in the source/drain resistance (5.3.1).
+    /// The width it raises is the junction width of one finger in
+    /// micrometres, `1e6 · Weffcj` with `Weffcj` in metres. `rdsw` and
+    /// `rdswmin` are divided by `(1e6 · Weffcj)^wr` to give the ohms in
+    /// series with the channel of one finger. `rsw`, `rdw`, `rswmin` and
+    /// `rdwmin` are divided by that and by the number of fingers to give
+    /// the ohms at their terminal. So `wr` also sets the unit of those six
+    /// values, and of `prt` at `tempmod` 0: ohm·µm^`wr`, which is ohm·µm at
+    /// the default of 1. At that default a minimum of 100 is 50 Ω on one
+    /// finger with a junction width of 2 µm, and 10 Ω at 10 µm.
     pub wr: f64 = 1.0,
 
     // Substrate resistance network (Chapter 8.3).
@@ -891,17 +916,31 @@ parameters! {
     pub lodk2: f64 = 1.0,
     pub lodeta0: f64 = 1.0,
 
-    // Temperature (Chapter 12, `tempmod` 0).
+    // Temperature (Chapter 12, `tempmod` 0 and 1).
     /// `ute`: temperature exponent of mobility.
     pub ute: f64 = -1.5,
-    /// `ua1`: temperature coefficient of `ua`, in m/V.
+    /// `ua1`: temperature coefficient of `ua`. At `tempmod` 0 `ua` gains
+    /// `ua1 (T/Tnom - 1)`, so `ua1` has the units of `ua`: m/V for `mobmod` 0
+    /// and 1 and `(m/V)^eu` for `mobmod` 2. At `tempmod` 1 `ua` is multiplied
+    /// by `1 + ua1 (T - Tnom)`, so `ua1` is in 1/K for every `mobmod`.
     pub ua1: f64 = 1.0e-9,
-    /// `ub1`: temperature coefficient of `ub`, in (m/V)².
+    /// `ub1`: temperature coefficient of `ub`. At `tempmod` 0 `ub` gains
+    /// `ub1 (T/Tnom - 1)`, so `ub1` has the units of `ub`: (m/V)² for `mobmod`
+    /// 0 and 1. At `tempmod` 1 `ub` is multiplied by `1 + ub1 (T - Tnom)`, so
+    /// `ub1` is in 1/K. `mobmod` 2 has no `ub` term, so `ub1` has no effect
+    /// there.
     pub ub1: f64 = -1.0e-18,
-    /// `uc1`: temperature coefficient of `uc`, in m/(V²·K) for `mobmod` 0 and
-    /// in 1/(V·K) for `mobmod` 1; the default is `-0.056` there.
+    /// `uc1`: temperature coefficient of `uc`. At `tempmod` 0 `uc` gains
+    /// `uc1 (T/Tnom - 1)`, so `uc1` has the units of `uc`: m/V² for `mobmod` 0,
+    /// 1/V for `mobmod` 1 (default `-0.056`) and `(m/V)^eu/V` for `mobmod` 2.
+    /// At `tempmod` 1 `uc` is multiplied by `1 + uc1 (T - Tnom)`, so `uc1` is
+    /// in 1/K for every `mobmod`.
     pub uc1: f64 = -5.6e-11,
-    /// `at`: temperature coefficient of the saturation velocity, in m/s per kelvin.
+    /// `at`: temperature coefficient of the saturation velocity. At `tempmod`
+    /// 0 `vsat` loses `at (T/Tnom - 1)`, so `at` is in m/s. At `tempmod` 1
+    /// `vsat` is multiplied by `1 - at (T - Tnom)`, so `at` is in 1/K. The
+    /// default is a `tempmod` 0 value: at `tempmod` 1 it turns that factor
+    /// negative above `tnom`.
     pub at_: f64 = 3.3e4,
     /// `tvoff`: temperature coefficient of `voff` in inverse kelvin. The
     /// oracle scales `voff` by `1 + tvoff (T - Tnom)` using temperatures in kelvin.
