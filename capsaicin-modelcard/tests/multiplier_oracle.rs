@@ -288,7 +288,11 @@ fn stacked_deck_matches_ngspice() {
     let Some(oracle) = oracle() else {
         return;
     };
-    eprintln!("oracle: {} ({})", common::version(&oracle), oracle.source);
+    eprintln!(
+        "oracle: {} ({})",
+        oracle.identified.version(),
+        oracle.source
+    );
     let mine = check(&oracle, "stacked", DECK, BinRule::Ngspice, Some(3.0));
     assert_eq!(mine, 3.0);
 }
