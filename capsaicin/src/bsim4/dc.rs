@@ -4209,7 +4209,9 @@ mod tests {
     /// to its default of 0 with a warning: `rdsmod` other than 0 or 1, and
     /// `mobmod` other than 0, 1, 2 and 3; `mobmod` 3, the high-k model of
     /// the 4.6 line, on the 4.5 line. An omitted `ua`, `uc` and `uc1` then
-    /// take the defaults of `mobmod` 0 (`selector_reset.sp`).
+    /// take the defaults of `mobmod` 0 (`selector_reset.sp`). The check
+    /// sees the integer the oracle reads the card value as: `2.5` is 3 and
+    /// `1.5` is 2 (`a_fractional_selector_is_the_nearest_integer`).
     #[test]
     fn a_selector_the_oracle_resets_takes_its_default() {
         // The selector each reset leaves the card with.
@@ -4242,9 +4244,10 @@ mod tests {
                 assert_eq!(evaluate(&reset), plain, "{name} = {value}");
             }
         }
-        // The card keeps a `mobmod` of 3 as written, the one value whose
-        // reset depends on the line, and no other value it resets.
-        for (value, written) in [(3.0, 3), (4.0, 0), (-1.0, 0), (2.5, 0)] {
+        // The card keeps a `mobmod` of 3, written so or as the `2.5` the
+        // oracle reads as 3: the one value whose reset depends on the line.
+        // It keeps no other value it resets.
+        for (value, written) in [(3.0, 3), (4.0, 0), (-1.0, 0), (2.5, 3)] {
             let mut card = intrinsic_card().params;
             assert!(card.set("mobmod", value));
             assert_eq!(card.mobmod, written, "mobmod = {value}");
@@ -4300,6 +4303,131 @@ mod tests {
     /// The parameter check of a checked card sets an `a2` below 0.01, a
     /// negative one included, to 0.01 at the geometry it confirms
     /// (`nonsaturation_zero.sp`). On an unchecked card the oracle fails the
+    /// The oracle reads `mobmod` and `rdsmod` as the nearest integer, a
+    /// half taken upward, before its parameter check resets a selector it
+    /// has no model for: `mobmod = 2.4` is the universal model and
+    /// `rdsmod = 1.1` the external resistance, not the reset, and a 4.6
+    /// card that writes `mobmod = 2.5` is the high-k model, refused
+    /// (`selector_fraction.sp`, `docs/bsim4.md`).
+    #[test]
+    fn a_fractional_selector_is_the_nearest_integer() {
+        let inst = wide(1e-6);
+        // `ua`, `uc` and `uc1` are omitted, so that each card takes the
+        // defaults of the model it is read as; `ub` and a reverse body bias
+        // tell `mobmod` 1 from 0.
+        let mobility = |version: f64, writes: &[f64]| {
+            let mut card = intrinsic_card();
+            card.params.ua_given = false;
+            card.params.uc_given = false;
+            card.params.uc1_given = false;
+            assert!(card.params.set("version", version) && card.params.set("ub", 1.0e-18));
+            for &value in writes {
+                assert!(card.params.set("mobmod", value), "mobmod = {value}");
+            }
+            card
+        };
+        let point = |card: &Dc| card.evaluate(&inst, 1.0, 1.5, -0.3).unwrap();
+        // The double next below a half: a half added to it rounds to one.
+        let below_half = 0.499_999_999_999_999_94;
+        assert!(below_half < 0.5);
+        for version in [4.5, 4.6] {
+            let models = [0.0, 1.0, 2.0].map(|model| mobility(version, &[model]));
+            assert_ne!(point(&models[0]), point(&models[1]), "{version}");
+            assert_ne!(point(&models[1]), point(&models[2]), "{version}");
+            for (value, model) in [
+                (0.4, 0),
+                (0.49, 0),
+                (-0.4, 0),
+                (-0.5, 0),
+                (0.5, 1),
+                (0.6, 1),
+                (1.4, 1),
+                (1.49, 1),
+                (below_half, 1),
+                (1.5, 2),
+                (2.4, 2),
+                (2.49, 2),
+            ] {
+                let card = mobility(version, &[value]);
+                let whole = &models[model];
+                assert_eq!(card.params, whole.params, "mobmod = {value} at {version}");
+                assert_eq!(point(&card), point(whole), "mobmod = {value} at {version}");
+            }
+            // Read as 4 or more, or below 0: reset on either line.
+            for value in [3.5, 3.6, 4.4, -0.6, -1.4, 1.0e10, -1.0e10] {
+                let card = mobility(version, &[value]);
+                assert_eq!(
+                    card.params, models[0].params,
+                    "mobmod = {value} at {version}"
+                );
+            }
+            // A second write is read the same way and takes the defaults of
+            // the model it selects.
+            assert_eq!(mobility(version, &[2.0, 0.5]).params, models[1].params);
+            assert_eq!(mobility(version, &[1.0, 2.4]).params, models[2].params);
+        }
+        // Read as 3: the reset on the 4.5 line, where the oracle prints the
+        // card as `mobmod = 0`, and the high-k model on the 4.6 line, which
+        // the oracle computes and the core refuses, whichever of `version`
+        // and `mobmod` the card writes first.
+        let reason = Unsupported("mobmod 3, the high-k model of the 4.6 line");
+        for value in [2.5, 2.6, 3.4, 3.49] {
+            let reset = mobility(4.5, &[value]);
+            assert_eq!(reset.params.mobmod, 3, "mobmod = {value}");
+            assert_eq!(reset.params.mobility_model(), 0, "mobmod = {value}");
+            assert_eq!(
+                point(&reset),
+                point(&mobility(4.5, &[0.0])),
+                "mobmod = {value}"
+            );
+            for order in [["version", "mobmod"], ["mobmod", "version"]] {
+                let mut high_k = intrinsic_card();
+                for name in order {
+                    let written = if name == "version" { 4.6 } else { value };
+                    assert!(high_k.params.set(name, written), "{name}");
+                }
+                assert_eq!(high_k.params.mobility_model(), 3, "{order:?} at {value}");
+                for result in [
+                    high_k.drain_current(&inst, 1.0, 1.5, -0.3).map(|_| ()),
+                    high_k.evaluate(&inst, 1.0, 1.5, -0.3).map(|_| ()),
+                ] {
+                    assert_eq!(result, Err(reason.clone()), "{order:?} at {value}");
+                }
+                assert!(high_k.vth(&inst, 1.0, 1.5, -0.3).is_ok());
+            }
+        }
+        // `rdsmod`: 1 is the external resistance; 0, and any other integer
+        // through the reset, the internal one.
+        let resistance = |value: f64| {
+            let mut card = intrinsic_card();
+            assert!(card.params.set("ua", 1.0e-9) && card.params.set("rdsmod", value));
+            card
+        };
+        let models = [resistance(0.0), resistance(1.0)];
+        assert_ne!(point(&models[0]), point(&models[1]));
+        for (value, model) in [
+            (0.4, 0),
+            (0.49, 0),
+            (-0.4, 0),
+            (-0.5, 0),
+            (-0.6, 0),
+            (1.5, 0),
+            (1.6, 0),
+            (2.4, 0),
+            (0.5, 1),
+            (0.6, 1),
+            (1.1, 1),
+            (1.4, 1),
+            (1.49, 1),
+            (below_half, 1),
+        ] {
+            let card = resistance(value);
+            assert_eq!(card.params.rdsmod, model as i32, "rdsmod = {value}");
+            assert_eq!(card.params, models[model].params, "rdsmod = {value}");
+            assert_eq!(point(&card), point(&models[model]), "rdsmod = {value}");
+        }
+    }
+
     /// operating point at zero and uses a negative value as written, which
     /// the core refuses.
     #[test]

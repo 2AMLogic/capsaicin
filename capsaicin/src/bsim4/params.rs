@@ -165,21 +165,19 @@ macro_rules! parameters {
                     return true;
                 }
                 if name.eq_ignore_ascii_case("mobmod") {
-                    // The oracle's parameter check resets a selector it has
-                    // no mobility model for to its default of 0 with a
-                    // warning: on either line, any value but the integers 0
-                    // to 3. `mobmod = 3` it resets on the 4.5 line alone,
-                    // and a card may declare its `version` after the
-                    // selector: the card keeps the 3 it wrote, and
-                    // `mobility_model` gives the model its line leaves it
-                    // with. An omitted `ua`, `uc` or `uc1` takes the default
-                    // of that model, for 3 those of the reset
-                    // (`ua_default`).
-                    let model = if (0.0..=3.0).contains(&value) && value.fract() == 0.0 {
-                        value as i32
-                    } else {
-                        0
-                    };
+                    // The oracle reads the selector as an integer first
+                    // (`integer_selector`): `2.4` is 2 and `2.5` is 3. Its
+                    // parameter check then resets a selector it has no
+                    // mobility model for to its default of 0 with a
+                    // warning: on either line, any integer but 0 to 3.
+                    // `mobmod = 3` it resets on the 4.5 line alone, and a
+                    // card may declare its `version` after the selector:
+                    // the card keeps the 3 it wrote, and `mobility_model`
+                    // gives the model its line leaves it with. An omitted
+                    // `ua`, `uc` or `uc1` takes the default of that model,
+                    // for 3 those of the reset (`ua_default`).
+                    let selector = Self::integer_selector(value);
+                    let model = if (0..=3).contains(&selector) { selector } else { 0 };
                     if let Some(ua) = Self::ua_default(model) {
                         if !self.ua_given {
                             self.ua = ua;
@@ -197,13 +195,11 @@ macro_rules! parameters {
                     return true;
                 }
                 if name.eq_ignore_ascii_case("rdsmod") {
-                    // The same reset: the oracle has resistance models for 0
-                    // and 1 alone.
-                    self.rdsmod = if value == 0.0 || value == 1.0 {
-                        value as i32
-                    } else {
-                        0
-                    };
+                    // The same reading and the same reset: the oracle has
+                    // resistance models for 0 and 1 alone, so `1.1` is 1
+                    // and `1.5`, read as 2, is reset.
+                    let selector = Self::integer_selector(value);
+                    self.rdsmod = if selector == 1 { 1 } else { 0 };
                     return true;
                 }
                 let lower = name.to_ascii_lowercase();
@@ -1051,6 +1047,20 @@ parameters! {
 }
 
 impl Params {
+    /// The integer the oracle reads the card value of `mobmod` or `rdsmod`
+    /// as, before its parameter check sees the selector: the nearest
+    /// integer, a half taken upward. ngspice-47 prints `mobmod = 2.4` as
+    /// model 2, `1.5` as 2, `0.5` as 1 and, on the 4.6 line, `2.5` as the
+    /// high-k model 3; `rdsmod = 1.1` and `0.5` as 1 and `0.4` as 0; and the
+    /// decimal `0.49999999999999994`, the double next below a half, as 1,
+    /// which is what adding a half in double precision before taking the
+    /// floor gives (`selector_fraction.sp`, `docs/bsim4.md`). A value beyond
+    /// the range of an `i32` saturates, and is reset like any other integer
+    /// without a model; a NaN is 0.
+    fn integer_selector(value: f64) -> i32 {
+        (value + 0.5).floor() as i32
+    }
+
     /// The mobility model the card is left with on the line it declares:
     /// its `mobmod`, except that the oracle's parameter check resets
     /// `mobmod = 3`, the high-k model of the 4.6 line, to 0 with a warning
