@@ -347,24 +347,24 @@ struct Temperature {
     delta: f64,
 }
 
-/// A series resistance at the temperature of evaluation: (12.4.1) to
-/// (12.4.6) at `tempmod = 0`, which add `prt (T/Tnom - 1)` in the unit of
-/// the resistance, and (12.4.7) to (12.4.12) at `tempmod = 1`, which
-/// multiply it by `1 + prt (T - Tnom)`.
-fn resistance_at_temperature(value: f64, prt: f64, tempmod: i32, t: Temperature) -> f64 {
-    if tempmod == 1 {
-        value * (1.0 + prt * t.delta)
-    } else {
-        value + prt * (t.ratio - 1.0)
-    }
-}
-
-/// A mobility coefficient at the temperature of evaluation, from its value
-/// after the geometry scaling and its temperature coefficient: (12.2.2) to
-/// (12.2.5) at `tempmod = 0`, which add the coefficient times `T/Tnom - 1`
-/// in the unit of the coefficient, and (12.2.7) to (12.2.10) at
-/// `tempmod = 1`, which multiply it by `1 + x1 (T - Tnom)`.
-fn mobility_at_temperature(value: f64, coefficient: f64, tempmod: i32, t: Temperature) -> f64 {
+/// A card value at the temperature of evaluation, from its value after the
+/// geometry scaling and its temperature coefficient, by the law the card's
+/// `tempmod` selects: at `tempmod = 0` the value gains the coefficient
+/// times `T/Tnom - 1`, in its own unit; at `tempmod = 1` it is multiplied
+/// by `1 + coefficient (T - Tnom)`. The manual writes the law for three
+/// sets of values, and each is this one:
+///
+/// - the mobility coefficients `ua`, `ub`, `uc` and `ud`, with `ua1`,
+///   `ub1`, `uc1` and `ud1`: (12.2.2) to (12.2.5) at `tempmod = 0` and
+///   (12.2.7) to (12.2.10) at `tempmod = 1`;
+/// - the saturation velocity, with `-at` because the manual subtracts:
+///   (12.3.1) and (12.3.2);
+/// - the series resistances, with `prt`: (12.4.1) to (12.4.6) and (12.4.7)
+///   to (12.4.12).
+///
+/// `check` refuses every other `tempmod`, so the second branch is
+/// `tempmod = 0` alone.
+fn at_temperature(value: f64, coefficient: f64, tempmod: i32, t: Temperature) -> f64 {
     if tempmod == 1 {
         value * (1.0 + coefficient * t.delta)
     } else {
@@ -436,12 +436,7 @@ impl Dc {
     /// check is fatal there.
     fn saturation_velocity_at_temperature(&self) -> f64 {
         let p = &self.params;
-        let t = self.temperature();
-        if p.tempmod == 1 {
-            p.vsat * (1.0 - p.at_ * t.delta)
-        } else {
-            p.vsat - p.at_ * (t.ratio - 1.0)
-        }
+        at_temperature(p.vsat, -p.at_, p.tempmod, self.temperature())
     }
 
     /// The mobility coefficients `ua`, `ub`, `uc` and `ud` at the
@@ -452,10 +447,10 @@ impl Dc {
         let p = &self.params;
         let t = self.temperature();
         [
-            mobility_at_temperature(p.ua, p.ua1, p.tempmod, t),
-            mobility_at_temperature(p.ub, p.ub1, p.tempmod, t),
-            mobility_at_temperature(p.uc, p.uc1, p.tempmod, t),
-            mobility_at_temperature(p.ud, p.ud1, p.tempmod, t),
+            at_temperature(p.ua, p.ua1, p.tempmod, t),
+            at_temperature(p.ub, p.ub1, p.tempmod, t),
+            at_temperature(p.uc, p.uc1, p.tempmod, t),
+            at_temperature(p.ud, p.ud1, p.tempmod, t),
         ]
     }
 
@@ -659,7 +654,7 @@ impl Dc {
             // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
             // with a `ud` term, the CLM and SCBE length away from
             // `epsrox = 3.9`, and the conductances under stress.
-            if mobility_at_temperature(p.ud, p.ud1, p.tempmod, t) != 0.0 {
+            if at_temperature(p.ud, p.ud1, p.tempmod, t) != 0.0 {
                 return Err(Unsupported("the ud mobility term on a 4.6 card"));
             }
             if p.epsrox != 3.9 {
@@ -935,12 +930,12 @@ impl Dc {
     /// (`docs/bsim4.md`).
     fn temperature_scaled_resistances(&mut self, inst: &Instance) -> Result<(), Unsupported> {
         let (t, tempmod, prt) = (self.temperature(), self.params.tempmod, self.params.prt);
-        let at_temperature = |value: f64| resistance_at_temperature(value, prt, tempmod, t);
+        let shifted = |value: f64| at_temperature(value, prt, tempmod, t);
         let p = &mut self.params;
         if p.rdsmod == 1 {
             if prt != 0.0 {
                 for value in [&mut p.rsw, &mut p.rdw, &mut p.rswmin, &mut p.rdwmin] {
-                    *value = at_temperature(*value);
+                    *value = shifted(*value);
                 }
             }
             for value in [&mut p.rsw, &mut p.rdw, &mut p.rswmin, &mut p.rdwmin] {
@@ -951,8 +946,8 @@ impl Dc {
         if prt == 0.0 {
             return Ok(());
         }
-        let rdsw = at_temperature(p.rdsw);
-        let rdswmin = at_temperature(p.rdswmin);
+        let rdsw = shifted(p.rdsw);
+        let rdswmin = shifted(p.rdswmin);
         if rdsw < 0.0 || rdswmin < 0.0 {
             let confirmed =
                 p.paramchk == 1 && self.checked_geometry == Some([inst.w, inst.l, inst.nf]);
@@ -6648,6 +6643,58 @@ mod tests {
                 other.drain_current(&device, 3.0, 1.5, 0.0),
                 Err(why.clone())
             );
+        }
+    }
+
+    /// (12.3.1) and (12.3.2) subtract where the laws of the mobility
+    /// coefficients and of the resistances add, so the velocity takes the
+    /// law the three share with `-at`. Negating a factor negates the
+    /// product exactly, and a subtraction is the addition of the negated
+    /// operand: the velocity is the subtraction the manual writes to the
+    /// last bit, at both selectors, above and below `tnom`, with the
+    /// gradient of either law and of either sign.
+    #[test]
+    fn the_saturation_velocity_is_the_subtraction_the_manual_writes_to_the_last_bit() {
+        for (vsat, at) in [
+            (8.0e4, 3.3e4),
+            (1.1e5, 5.0e4),
+            (7.3e4, -2.1e4),
+            (9.0e4, 1.0e-3),
+            (1.3e5, -7.0e-4),
+            (8.0e4, 0.0),
+        ] {
+            for tnom in [27.0, 25.0, -10.0] {
+                for temp_c in [-55.0, -40.0, 0.0, 26.9, 27.0, 85.0, 125.0, 200.0] {
+                    let velocity = |tempmod: i32| {
+                        let mut dc = intrinsic_card();
+                        for (name, value) in [
+                            ("vsat", vsat),
+                            ("at", at),
+                            ("tnom", tnom),
+                            ("tempmod", f64::from(tempmod)),
+                        ] {
+                            assert!(dc.params.set(name, value), "{name}");
+                        }
+                        Dc {
+                            temp_k: temp_c + KELVIN,
+                            ..dc
+                        }
+                        .saturation_velocity_at_temperature()
+                    };
+                    let (t, t_nominal) = (temp_c + KELVIN, tnom + KELVIN);
+                    let written = [
+                        vsat - at * (t / t_nominal - 1.0),
+                        vsat * (1.0 - at * (t - t_nominal)),
+                    ];
+                    for (tempmod, expected) in [0, 1].into_iter().zip(written) {
+                        assert_eq!(
+                            velocity(tempmod).to_bits(),
+                            expected.to_bits(),
+                            "tempmod = {tempmod}, vsat = {vsat}, at = {at}, tnom = {tnom}, T = {temp_c}"
+                        );
+                    }
+                }
+            }
         }
     }
 
