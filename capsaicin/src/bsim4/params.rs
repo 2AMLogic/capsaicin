@@ -306,9 +306,11 @@ macro_rules! geometry_scaled {
                 }
             }
 
-            /// Defaults for omitted `uc` and `uc1`, in m/V² for `mobmod` 0,
-            /// in 1/V for `mobmod` 1, and in `(m/V)^eu/V` for `mobmod` 2
-            /// (`docs/bsim4.md`). `None` for any other selector.
+            /// Defaults for omitted `uc` and `uc1`. `uc` is in m/V² for
+            /// `mobmod` 0, in 1/V for `mobmod` 1, and in `(m/V)^eu/V` for
+            /// `mobmod` 2 (`docs/bsim4.md`). `uc1` shares those units at
+            /// `tempmod` 0; at `tempmod` 1 the same number is in 1/K.
+            /// `None` for any other selector.
             fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
                 match mobmod {
                     0 | 2 => Some((-4.65e-11, -5.6e-11)),
@@ -889,8 +891,11 @@ parameters! {
     pub ua1: f64 = 1.0e-9,
     /// `ub1`: temperature coefficient of `ub`, in (m/V)².
     pub ub1: f64 = -1.0e-18,
-    /// `uc1`: temperature coefficient of `uc`, in m/(V²·K) for `mobmod` 0 and
-    /// in 1/(V·K) for `mobmod` 1; the default is `-0.056` there.
+    /// `uc1`: temperature coefficient of `uc`. At `tempmod` 0 `uc` gains
+    /// `uc1 (T/Tnom - 1)`, so `uc1` has the units of `uc`: m/V² for `mobmod` 0,
+    /// 1/V for `mobmod` 1 (default `-0.056`) and `(m/V)^eu/V` for `mobmod` 2.
+    /// At `tempmod` 1 `uc` is multiplied by `1 + uc1 (T - Tnom)`, so `uc1` is
+    /// in 1/K for every `mobmod`.
     pub uc1: f64 = -5.6e-11,
     /// `at`: temperature coefficient of the saturation velocity, in m/s per kelvin.
     pub at_: f64 = 3.3e4,
