@@ -12,6 +12,11 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #374**: chore(loom): resync installed Loom to v0.20.165
+- **PR #373**: refactor: share the BSIM4 mobility temperature law with the 4.6 guard
+- **PR #372**: feat(bsim4): hold the external resistance of a 4.6 card to the oracle
+- **PR #369**: feat: hold the BSIM4 body-bias limit to a vbm below the default
+- **Issue #371** (closed): Share the BSIM4 mobility temperature adjustment with the 4.6 guard
 - **PR #367**: chore(loom): resync installed Loom to v0.20.164
 - **PR #325**: Bump Repo Skills 0.29.20 -> 0.29.29
 - **PR #365**: fix: run the corpus workflow on device-oracle/** changes
