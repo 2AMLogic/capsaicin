@@ -1,11 +1,42 @@
-use super::data::{mosfet_aos, resistor_aos};
-use super::modes::*;
-use super::timing::measure;
-use super::toy::*;
+//! The tests of the Verilog-A route-study harness.
+//!
+//! The harness lives beside its bench in `benches/study/`, outside the
+//! library, and the bench has no test harness of its own. This target
+//! includes the module with a path attribute, so its tests stay under
+//! `cargo test`.
+
+#[allow(dead_code)]
+#[path = "../benches/study/mod.rs"]
+mod study;
+
 use std::time::Duration;
+use study::data::{mosfet_aos, resistor_aos};
+use study::modes::*;
+use study::timing::measure;
+use study::toy::*;
 
 fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs().max(1e-300)
+}
+
+/// The batched resistor columns, as one output per instance.
+fn resistor_outputs(d: &ResistorSoa) -> Vec<ResistorOut> {
+    d.i.iter()
+        .zip(&d.out_g)
+        .map(|(&i, &g)| ResistorOut { i, g })
+        .collect()
+}
+
+/// The batched toy n-MOSFET columns, as one output per instance.
+fn mosfet_outputs(d: &MosfetSoa) -> Vec<MosfetOut> {
+    (0..d.id.len())
+        .map(|j| MosfetOut {
+            id: d.id[j],
+            gm: d.gm[j],
+            gds: d.gds[j],
+            gmb: d.gmb[j],
+        })
+        .collect()
 }
 
 #[test]
@@ -96,7 +127,7 @@ fn resistor_modes_agree() {
 
     let mut soa = ResistorSoa::from_instances(&insts);
     run_resistor_batched(&mut soa);
-    assert_eq!(soa.outputs(), expected);
+    assert_eq!(resistor_outputs(&soa), expected);
 
     let mut direct = insts.clone();
     run_resistor_scalar_direct(&mut direct);
@@ -133,7 +164,7 @@ fn check_mosfet_modes<const SMOOTH: bool>(n: usize, seed: u64, variant: &str) {
     let mut soa = MosfetSoa::from_instances(&insts);
     run_mosfet_batched::<SMOOTH>(&mut soa);
     assert_eq!(
-        soa.outputs(),
+        mosfet_outputs(&soa),
         expected,
         "batched, {variant}, n={n}, seed={seed}"
     );
