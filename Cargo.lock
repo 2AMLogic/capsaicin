@@ -75,6 +75,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsaicin-wasm"
+version = "0.0.0"
+dependencies = [
+ "capsaicin",
+ "capsaicin-netlist",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
