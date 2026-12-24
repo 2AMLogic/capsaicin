@@ -62,8 +62,9 @@ document's own Record.
 
 The timings in [`docs/solver.md`](solver.md) are likewise out of scope for
 this table: they time the sparse LU factorizations on the SuiteSparse
-Matrix Collection matrices named there, with no circuit and no reference
-simulator run. They carry the fields stated in that document.
+Matrix Collection matrices named there and on the DC operating-point
+matrices of the corpus's linear decks, with no analysis run and no
+reference simulator run. They carry the fields stated in that document.
 
 | Date | Circuit | Hardware | Threads | capsaicin | Reference | Time (s) | Ratio | Command |
 |---|---|---|---|---|---|---|---|---|
