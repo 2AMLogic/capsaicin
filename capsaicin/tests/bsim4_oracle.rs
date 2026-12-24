@@ -342,6 +342,14 @@
 //! are inert, and each `hk_` card prints the `mobmod = 2` card beside it
 //! whose `ua` and `uc` are scaled by `(1e-8 / 6)^eu`. The copies away from
 //! 27 C hold the temperature coefficients at `tempmod` 0 and at `tempmod` 1
+//! The `resistance_negative` decks hold a negative internal minimum
+//! `rdswmin` under a positive `rdsw` on an unchecked card, written so or
+//! made so by `prt`, which the oracle keeps as written, and the clamp of a
+//! negative internal resistance on a checked card at the one geometry of
+//! its model; `refused/resistance_negative.sp` records the negative gated
+//! resistance and the dominant minimum, where the oracle's printed
+//! conductances are not the slopes of its own current, and
+//! `refused/resistance_negative_check.sp` a checked card at two geometries.
 //! the same way. The `mobility_high_k_ud` decks hold the `ud` term of the
 //! same model, `ud [2 / (1 + Vgsteff / Vgsteff,Vth)]^ucs` over the overdrive
 //! at the threshold with the body bias at zero, at 27 C and on cards whose
@@ -2955,6 +2963,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "resistance_prt_clamp.sp",
         "resistance_prt_clamp_temperature.sp",
         "resistance_prt_clamp_cold.sp",
+        "resistance_negative.sp",
+        "resistance_negative_temperature.sp",
+        "resistance_negative_cold.sp",
         "external_resistance.sp",
         "external_resistance_cold.sp",
         "external_resistance_limits.sp",
@@ -4293,6 +4304,109 @@ fn a_nonzero_ud_at_mobmod_3_on_a_short_channel_is_refused() {
             );
             continue;
         }
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+        }
+    }
+}
+
+/// `refused/resistance_negative.sp`: an unchecked card with a negative
+/// gated resistance (`rdsw = -50` and `-1000`) or a minimum that takes more
+/// than 0.45 of it (`rdsw = 200`, `rdswmin = -300`). The oracle solves each
+/// with the value as written, but its printed conductances are there not the
+/// slopes of its own current (`docs/bsim4.md`), so the DC core refuses the
+/// three at both current entry points and gives the threshold. The fourth
+/// card, `rdsw = 200` with `rdswmin = -50`, is held to the oracle's current
+/// and conductances (`resistance_negative.sp`).
+#[test]
+fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_is_refused() {
+    let deck = "resistance_negative.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 4);
+    let by_rdsw = Unsupported("a negative source/drain resistance (rdsw)");
+    let by_rdswmin = Unsupported(
+        "a negative minimum source/drain resistance (rdswmin) below 0.45 of the gated resistance",
+    );
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        assert!(
+            (inst.w - 10e-6).abs() < 1e-15 && inst.l == 1e-6,
+            "{}",
+            device.name
+        );
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (3.0, 1.5));
+        let dc = Dc::new(params, polarity, inst.temp);
+        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
+        assert!(
+            (vth - 3.0e-1).abs() <= 1e-6 * 3.0e-1,
+            "{}: vth {vth:e}",
+            device.name
+        );
+        if device.name == "m4" {
+            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            check(
+                deck,
+                "m4",
+                "id",
+                point.id,
+                1.699628407749854e-3,
+                1e-12,
+                2e-4,
+            );
+            check(
+                deck,
+                "m4",
+                "gm",
+                point.gm,
+                2.498118335319495e-3,
+                1e-14,
+                2e-4,
+            );
+            continue;
+        }
+        let reason = match device.name.as_str() {
+            "m1" | "m2" => &by_rdsw,
+            _ => &by_rdswmin,
+        };
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+        }
+    }
+}
+
+/// `refused/resistance_negative_check.sp`: a checked card with `rdsw = -50`
+/// whose model the deck sets up at two geometries. The oracle's parameter
+/// check sets the value to zero at the one geometry of the model it checks
+/// and keeps it at the other, and the comparison cannot tell which is which,
+/// so the DC core refuses both at both current entry points and gives the
+/// threshold. A model the deck sets up at one geometry is held
+/// (`resistance_negative.sp`).
+#[test]
+fn a_negative_resistance_on_a_checked_card_at_an_unconfirmed_geometry_is_refused() {
+    let deck = "resistance_negative_check.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 2);
+    assert!(checked_geometries(&circuit, &resolve_deck(&circuit, None, deck)).is_empty());
+    let reason = Unsupported(
+        "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
+    );
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (3.0, 1.5));
+        let dc = Dc::new(params, polarity, inst.temp);
+        assert!(dc.vth(&inst, vds, vgs, vbs).is_ok(), "{}", device.name);
         for result in [
             dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
             dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
