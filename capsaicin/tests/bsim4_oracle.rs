@@ -343,12 +343,12 @@
 //! whose `ua` and `uc` are scaled by `(1e-8 / 6)^eu`. The copies away from
 //! 27 C hold the temperature coefficients at `tempmod` 0 and at `tempmod` 1
 //! The `resistance_negative` decks hold a negative internal minimum
-//! `rdswmin` under a positive `rdsw` on an unchecked card, written so or
+//! `rdswmin` at `rdsw = 0` on an unchecked card, written so or
 //! made so by `prt`, which the oracle keeps as written, and the clamp of a
 //! negative internal resistance on a checked card at the one geometry of
 //! its model; `refused/resistance_negative.sp` records the negative gated
-//! resistance and the dominant minimum, where the oracle's printed
-//! conductances are not the slopes of its own current, and
+//! resistance and the minimum under a nonzero `rdsw`, where the oracle's
+//! printed conductances can depart from the slopes of its own current, and
 //! `refused/resistance_negative_check.sp` a checked card at two geometries.
 //! the same way. The `mobility_high_k_ud` decks hold the `ud` term of the
 //! same model, `ud [2 / (1 + Vgsteff / Vgsteff,Vth)]^ucs` over the overdrive
@@ -4314,13 +4314,12 @@ fn a_nonzero_ud_at_mobmod_3_on_a_short_channel_is_refused() {
 }
 
 /// `refused/resistance_negative.sp`: an unchecked card with a negative
-/// gated resistance (`rdsw = -50` and `-1000`) or a minimum that takes more
-/// than 0.45 of it (`rdsw = 200`, `rdswmin = -300`). The oracle solves each
-/// with the value as written, but its printed conductances are there not the
-/// slopes of its own current (`docs/bsim4.md`), so the DC core refuses the
-/// three at both current entry points and gives the threshold. The fourth
-/// card, `rdsw = 200` with `rdswmin = -50`, is held to the oracle's current
-/// and conductances (`resistance_negative.sp`).
+/// gated resistance (`rdsw = -50` and `-1000`) or a negative minimum under a
+/// nonzero one (`rdsw = 2000`, `rdswmin = -800`, `prwg = 2`, and
+/// `rdsw = 200`, `rdswmin = -80`, the latter at `Vgs = 2.5 V`). The oracle
+/// solves each with the value as written, but its printed conductances are
+/// there not the slopes of its own current (`docs/bsim4.md`), so the DC core
+/// refuses all four at both current entry points and gives the threshold.
 #[test]
 fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_is_refused() {
     let deck = "resistance_negative.sp";
@@ -4328,7 +4327,7 @@ fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_
     assert_eq!(circuit.devices.len(), 4);
     let by_rdsw = Unsupported("a negative source/drain resistance (rdsw)");
     let by_rdswmin = Unsupported(
-        "a negative minimum source/drain resistance (rdswmin) below 0.45 of the gated resistance",
+        "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)",
     );
     for device in &circuit.devices {
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
@@ -4340,7 +4339,8 @@ fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_
         let [d, g, s, b] = &device.nodes;
         assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
-        assert_eq!((vds, vgs), (3.0, 1.5));
+        let gate = if device.name == "m4" { 2.5 } else { 1.5 };
+        assert_eq!((vds, vgs), (3.0, gate));
         let dc = Dc::new(params, polarity, inst.temp);
         let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
         assert!(
@@ -4348,28 +4348,6 @@ fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_
             "{}: vth {vth:e}",
             device.name
         );
-        if device.name == "m4" {
-            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
-            check(
-                deck,
-                "m4",
-                "id",
-                point.id,
-                1.699628407749854e-3,
-                1e-12,
-                2e-4,
-            );
-            check(
-                deck,
-                "m4",
-                "gm",
-                point.gm,
-                2.498118335319495e-3,
-                1e-14,
-                2e-4,
-            );
-            continue;
-        }
         let reason = match device.name.as_str() {
             "m1" | "m2" => &by_rdsw,
             _ => &by_rdswmin,
