@@ -12,6 +12,12 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-24
 
+- **PR #417**: fix(solver): reject mismatched batch lengths and out-of-range triplets
+- **PR #415**: test: pin refactor_block's pivot-growth span, and correct the Gilbert citation
+- **PR #413**: fix(modelcard): keep temper the circuit temperature under a parameter of that name
+- **Issue #83** (closed): solver: solve_batch truncates silently and from_triplets skips validation
+- **Issue #104** (closed): test: pin refactor_block's pivot-growth span, and correct the Gilbert citation
+- **Issue #411** (closed): model-card reader: a parameter named temper replaces the circuit temperature, unlike ngspice
 - **PR #410**: feat(bsim4): hold the litl fix of 4.6.3 on a 4.6 card
 - **PR #82**: feat: add the solver trait with in-house and faer sparse LU
 - **PR #409**: feat(bsim4): hold a card that omits k1, k2 or vth0
