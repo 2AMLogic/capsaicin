@@ -267,7 +267,7 @@
               <svg id="svg-transfer" class="plot-svg" viewBox="0 0 600 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="BSIM4 Ids versus Vgs linear and log10 subthreshold transfer curves"></svg>
             </div>
             <div class="inspector-bar">
-              <span id="insp-transfer">Cyan log10 axis shows subthreshold slope; dashed orange shows low-Vds DIBL shift.</span>
+              <span id="insp-transfer">Cyan log10 shows subthreshold slope; dashed orange shows DIBL shift.</span>
             </div>
           </div>
 
@@ -433,7 +433,7 @@
                 <svg id="svg-mna-matrix" class="matrix-svg" viewBox="0 0 460 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Compressed sparse column MNA matrix sparsity pattern"></svg>
               </div>
               <div class="inspector-bar">
-                <span id="insp-mna">Hover or click any nonzero slot to inspect CSC index and Jacobian value.</span>
+                <span id="insp-mna">Click or hover nonzero slots for CSC index &amp; Jacobian.</span>
               </div>
             </div>
           </div>
@@ -463,14 +463,14 @@
             <div class="table-block">
               <div class="subhead-line"><span>4-PATH SOLVER COMPARISON</span></div>
               <div class="table-scroll">
-                <table class="data-table" aria-label="Newton strategy comparison table">
+                <table class="data-table strategy-table" aria-label="Newton strategy comparison table">
                   <thead>
                     <tr>
                       <th>Strategy</th>
                       <th>Verdict</th>
                       <th class="num">Solves</th>
                       <th class="num">Steps</th>
-                      <th>Final ||F(x*)||&#8322; / Diagnostic</th>
+                      <th>Final ||F||&#8322; / Status</th>
                     </tr>
                   </thead>
                   <tbody id="strategy-tbody"></tbody>
