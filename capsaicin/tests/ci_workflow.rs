@@ -576,7 +576,12 @@ fn pinned_oracle_path(path: &str) -> bool {
 
 /// Report system ngspice installs and unpinned oracle selections.
 fn check_no_system_ngspice(name: &str, workflow: &Yaml) -> Result<(), String> {
-    for value in jobs(workflow).flat_map(|job| matrix_values(job, |key| key.ends_with("NGSPICE"))) {
+    let selections = jobs(workflow)
+        .filter_map(|job| field(job, &["strategy", "matrix"]))
+        .flat_map(entries)
+        .filter(|(key, _)| key.data.as_str().is_some_and(|k| k.ends_with("NGSPICE")))
+        .flat_map(|(_, value)| value.data.as_vec().map_or(from_ref(value), Vec::as_slice));
+    for value in selections {
         let path = value.data.as_str().unwrap_or("<non-string>");
         if !pinned_oracle_path(path) {
             return Err(format!(
@@ -1134,6 +1139,8 @@ fn matrix_oracle_selections_must_all_name_the_wrapper() {
         for matrix in [
             format!("NGSPICE: [{ORACLE}, {path}]"),
             format!("include: [{{NGSPICE: {ORACLE}}}, {{NGSPICE: {path}}}]"),
+            format!("config: [{{NGSPICE: {path}}}]"),
+            format!("include: [{{config: {{tools: [{{NGSPICE: {path}}}]}}}}]"),
         ] {
             let source =
                 format!("jobs:\n  corpus:\n    strategy:\n      matrix:\n        {matrix}");
