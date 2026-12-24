@@ -148,8 +148,12 @@
 //! solve across all seven conditions. For each omitted bin,
 //! `fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter`
 //! compares both Rust refusals to single-instance ngspice measurements at
-//! the same condition. Two sky130 HVT bins have a documented disagreement
-//! between the core's `a2` refusal and ngspice's fatal `u0` check.
+//! the same condition. On three sky130 HVT bins the scaled `a2` is not
+//! positive on two fingers: the oracle's parameter check sets it to 0.01
+//! and so does the core, which does what the oracle does at each of their
+//! 21 conditions, and the `pinned_sky130_pfet_01v8_hvt_bins_fingers_a2`
+//! decks hold the 13 operating points the oracle solves there
+//! (`clamped_a2_decks_hold_the_bins_the_oracle_solves`).
 //! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
 //! device (`docs/bsim4.md`).
 //! At −40 °C a forward body bias of 0.5 V is refused on the
@@ -2452,10 +2456,18 @@ fn finger_probes<'a>(measurements: &'a str, device: &str) -> Vec<FingerProbe<'a>
         .collect()
 }
 
-/// Measured ngspice outcomes for the three high-Vt bins where the core
-/// encounters `a2` (tt, ff, ss, fs, sf, cold, hot). Both core entry
-/// points name `a2` except where they reach the shared `vsat` check.
-const HVT_A2_CASES: &[(f64, f64, [&str; 7])] = &[
+/// The three high-Vt bins whose geometry-scaled `a2` is not positive on
+/// two fingers, each with the measured ngspice outcome at the seven
+/// conditions (tt, ff, ss, fs, sf, cold, hot). ngspice-47 warns and sets
+/// such an `a2` to 0.01, and so does the core at the geometry the check
+/// confirms (`nonsaturation_zero.sp`). Until that increment of #120 the
+/// core refused the three by `a2` wherever it reached the check, the 13
+/// conditions the oracle solves included. It now does what the oracle
+/// does at all 21: where the oracle solves, both entry points evaluate
+/// and the `_bins_fingers_a2` deck of the condition holds the instance to
+/// the oracle's values; where the oracle stops, both name a parameter it
+/// reports as fatal.
+const HVT_CLAMPED_A2_BINS: &[(f64, f64, [&str; 7])] = &[
     (0.3888, 0.1643, ["ok", "ok", "ok", "u0", "ok", "ok", "ok"]),
     (0.4762, 0.2121, ["u0", "ok", "u0", "ok", "u0", "u0", "u0"]),
     (
@@ -2466,8 +2478,9 @@ const HVT_A2_CASES: &[(f64, f64, [&str; 7])] = &[
 ];
 
 /// Each omitted bin needs a condition where both Rust entry points name a
-/// parameter in the oracle's fatal diagnostics, or the exact measured
-/// `a2`/`u0` disagreement. Solved operating points never justify omission.
+/// parameter in the oracle's fatal diagnostics. Solved operating points
+/// never justify omission. On the bins of [`HVT_CLAMPED_A2_BINS`] the
+/// core also does what the oracle does at every condition.
 #[test]
 fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
     let dir = decks_dir();
@@ -2498,15 +2511,15 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 probes.len()
             ));
         }
-        let a2_cases = if device.0 == "sky130_pfet_01v8_hvt" {
-            HVT_A2_CASES
+        let clamped_a2 = if device.0 == "sky130_pfet_01v8_hvt" {
+            HVT_CLAMPED_A2_BINS
         } else {
             &[]
         };
-        for &(w, l, _) in a2_cases {
+        for &(w, l, _) in clamped_a2 {
             if !left_out.contains(&(w, l)) {
                 mismatched.push(format!(
-                    "{}: missing documented a2 case at w={w} l={l}",
+                    "{}: the bin of a clamped a2 at w={w} l={l} is not left out",
                     device.0
                 ));
             }
@@ -2521,7 +2534,7 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 ));
                 continue;
             };
-            let a2_case = a2_cases.iter().find(|&&(w, l, _)| *size == (w, l));
+            let clamped = clamped_a2.iter().find(|&&(w, l, _)| *size == (w, l));
             let mut parameters = HashSet::new();
             let mut diagnostics = Vec::new();
             let mut qualified = false;
@@ -2542,13 +2555,25 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 }
                 let agrees = shared_fatal(core, oracle).is_some();
                 qualified |= agrees;
-                if let Some((_, _, expected)) = a2_case {
-                    let fatal = expected[condition];
-                    let parameter = if fatal == "u0,vsat" { "vsat" } else { "a2" };
-                    if core != [Some(parameter); 2] || oracle != fatal {
-                        mismatched.push(format!("{context}; expected both core refusals to name {parameter} and ngspice to report {fatal}"));
-                    } else if fatal == "u0" {
-                        qualified = true;
+                if let Some((_, _, measured)) = clamped {
+                    // The core does what the oracle does: it evaluates
+                    // where the oracle solves and names a parameter the
+                    // oracle reports as fatal where the oracle stops.
+                    let measured = measured[condition];
+                    let as_the_oracle = if measured == "ok" {
+                        refusals == [None; 2]
+                    } else {
+                        agrees
+                    };
+                    if oracle != measured || !as_the_oracle {
+                        mismatched.push(format!(
+                            "{context}; expected ngspice to report {measured} and both entry points to {}",
+                            if measured == "ok" {
+                                "evaluate the instance"
+                            } else {
+                                "refuse it by a parameter ngspice reports"
+                            }
+                        ));
                     }
                 }
                 if report && !agrees && refusals.iter().any(Option::is_some) {
@@ -2624,6 +2649,88 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
         mismatched.join("\n"),
         tally.join("\n")
     );
+}
+
+/// The `_bins_fingers_a2` decks hold the solved operating points of
+/// [`HVT_CLAMPED_A2_BINS`]: the deck of each condition takes exactly the
+/// bins the oracle solves there, 13 in all, each as the `_bins_fingers`
+/// deck of the condition takes an instance (two fingers, its stress
+/// distances and its biases), from the same library section at the same
+/// temperature. `operating_point_parameters_match_the_oracle` compares
+/// their values. The names are built from the fixed list of conditions and
+/// never from the directory, so that a deck removed together with its
+/// expected file is still missed.
+#[test]
+fn clamped_a2_decks_hold_the_bins_the_oracle_solves() {
+    let dir = decks_dir();
+    let device = "sky130_pfet_01v8_hvt";
+    // The size of an instance, as its line writes it, and what the line
+    // writes beside it.
+    let size = |fet: &Device| {
+        let value = |name: &str| {
+            fet.call
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(0.0, |(_, v)| *v)
+        };
+        (value("w"), value("l"))
+    };
+    let on_fingers = |fet: &Device| -> Vec<(String, f64)> {
+        fet.call
+            .iter()
+            .filter(|(name, _)| name != "w" && name != "l")
+            .cloned()
+            .collect()
+    };
+    let biases = |deck: &Deck, fet: &Device| {
+        let [d, g, _, b] = &fet.nodes;
+        (deck.nodes[d], deck.nodes[g], deck.nodes[b])
+    };
+    let mut held = 0;
+    for (condition, suffix) in SKY130_DECKS.into_iter().enumerate() {
+        let fingers_name = pinned_deck(device, "bins_fingers", suffix);
+        let name = pinned_deck(device, "bins_fingers_a2", suffix);
+        assert!(dir.join(&name).is_file(), "missing required deck {name}");
+        let fingers = parse(&dir.join(&fingers_name));
+        let deck = parse(&dir.join(&name));
+        let solved: Vec<(f64, f64)> = HVT_CLAMPED_A2_BINS
+            .iter()
+            .filter(|(_, _, measured)| measured[condition] == "ok")
+            .map(|&(w, l, _)| (w, l))
+            .collect();
+        let sizes: Vec<(f64, f64)> = deck.devices.iter().map(size).collect();
+        assert_eq!(sizes, solved, "{name}: the bins the oracle solves");
+        let library = |deck: &Deck, name: &str| {
+            let library = deck
+                .library
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: a pinned deck reads a library"));
+            (
+                library.variable.clone(),
+                library.lib.clone(),
+                library.includes.clone(),
+            )
+        };
+        assert_eq!(
+            (library(&deck, &name), deck.temp),
+            (library(&fingers, &fingers_name), fingers.temp),
+            "{name}: the library section and the temperature of {fingers_name}"
+        );
+        // The first instance of the fingers deck stands for all of them:
+        // `on_two_fingers` puts what it writes on every bin.
+        let pattern = &fingers.devices[0];
+        for fet in &deck.devices {
+            assert_eq!(fet.model, pattern.model, "{name}: {}", fet.name);
+            assert_eq!(
+                (on_fingers(fet), biases(&deck, fet)),
+                (on_fingers(pattern), biases(&fingers, pattern)),
+                "{name}: {}: the fingers, the stress distances and the biases of {fingers_name}",
+                fet.name
+            );
+        }
+        held += sizes.len();
+    }
+    assert_eq!(held, 13);
 }
 
 /// With only gf180mcu configured, the coverage check must reach its decks
@@ -4117,7 +4224,13 @@ fn aborted_decks() -> Vec<PathBuf> {
 /// DC current entry points refuse the card by the parameter of the deck's
 /// `* refuse:` comment. Where the oracle's parameter check is fatal, it
 /// names the same parameter; otherwise the oracle accepts the card and
-/// fails to solve its operating point.
+/// fails to solve its operating point. The refusal holds as the comparison
+/// sets a deck up, with the geometry of the one device confirmed, and
+/// without the confirmation: a confirmed geometry does not make an unchecked
+/// card a checked one (`a2_zero.sp`, `a2_negative.sp`), and a card is a
+/// checked one at the `paramchk` the oracle reads as 1 alone: not at 2
+/// (`a2_zero_paramchk_2.sp`), and not at 1.5, which it reads as 2
+/// (`a2_zero_paramchk_fraction.sp`).
 #[test]
 fn degenerate_cards_the_oracle_aborts_on_are_refused() {
     let decks = aborted_decks();
@@ -4140,6 +4253,13 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "epsrox_0.sp",
         "pdits_negative.sp",
         "pditsl_negative.sp",
+        "pclm_zero.sp",
+        "pclm_negative.sp",
+        "fprout_negative.sp",
+        "a2_zero.sp",
+        "a2_zero_paramchk_2.sp",
+        "a2_zero_paramchk_fraction.sp",
+        "a2_negative.sp",
         "diffusion_multiplier_zero.sp",
         "diffusion_multiplier_negative.sp",
         "drout_scaled.sp",
@@ -4208,23 +4328,272 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         let circuit = parse(&deck);
         assert_eq!(circuit.devices.len(), 1, "{deck_name}");
         let device = &circuit.devices[0];
-        let (params, polarity, inst) = single(resolve(&circuit, None, &deck_name, device));
-        let dc = Dc::new(params, polarity, inst.temp);
+        let devices = resolve_deck(&circuit, None, &deck_name);
+        let [fet] = devices.as_slice() else {
+            panic!("{deck_name}: the line holds more than one MOSFET");
+        };
+        let inst = &fet.instance;
+        let checked = checked_geometries(&circuit, &devices);
+        assert_eq!(
+            fet.model.as_ref().and_then(|model| checked.get(model)),
+            Some(&[inst.w, inst.l, inst.nf]),
+            "{deck_name}: the setup confirms the geometry of the one device"
+        );
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         let [d, g, s, b] = &device.nodes;
         let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
-        for result in [
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+        for (setup, dc) in [
+            ("confirmed", dc_for_device(fet, &checked)),
+            (
+                "unconfirmed",
+                Dc::new(fet.params.clone(), fet.polarity, inst.temp),
+            ),
         ] {
-            let Err(error @ Unsupported(_)) = result else {
-                panic!("{deck_name}: the degenerate card returned a value");
-            };
-            assert!(
-                error.0.contains(refuse),
-                "{deck_name}: {error} does not name {refuse}"
-            );
+            for result in [
+                dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
+                dc.evaluate(inst, vds, vgs, vbs).map(|_| ()),
+            ] {
+                let Err(error @ Unsupported(_)) = result else {
+                    panic!("{deck_name}: the degenerate card returned a value ({setup})");
+                };
+                assert!(
+                    error.0.contains(refuse),
+                    "{deck_name}: {error} does not name {refuse} ({setup})"
+                );
+            }
         }
+    }
+}
+
+/// `refused/nonsaturation_negative_unchecked.sp`: an unchecked card
+/// (`paramchk = 0`) with `a2 = -0.5`, which the oracle solves with the value
+/// as written, at a saturation voltage the core's saturation Early voltage
+/// does not hold. The DC core refuses the card by `a2` at both current
+/// entry points, set up as the comparison sets a deck up: the geometry of
+/// each model is confirmed there, and the confirmation does not stand in
+/// for the parameter check the card switches off. The card with `a2 = 1`
+/// beside it is held to the values the deck records.
+#[test]
+fn a_negative_a2_on_an_unchecked_card_is_refused_at_a_confirmed_geometry() {
+    let deck = "nonsaturation_negative_unchecked.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    let devices = resolve_deck(&circuit, None, deck);
+    assert_eq!(devices.len(), 2);
+    let checked = checked_geometries(&circuit, &devices);
+    let reason = Unsupported("a non-positive non-saturation coefficient (a2)");
+    for fet in &devices {
+        let inst = &fet.instance;
+        assert_eq!(fet.params.paramchk, 0, "{}", fet.oracle);
+        assert_eq!(
+            fet.model.as_ref().and_then(|model| checked.get(model)),
+            Some(&[inst.w, inst.l, inst.nf]),
+            "{}: the setup confirms the geometry of each model",
+            fet.oracle
+        );
+        let [d, g, s, b] = &fet.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (3.0, 1.5));
+        for (setup, dc) in [
+            ("confirmed", dc_for_device(fet, &checked)),
+            (
+                "unconfirmed",
+                Dc::new(fet.params.clone(), fet.polarity, inst.temp),
+            ),
+        ] {
+            match fet.oracle.as_str() {
+                "m1" => {
+                    assert_eq!(fet.params.a2, -0.5);
+                    for result in [
+                        dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
+                        dc.evaluate(inst, vds, vgs, vbs).map(|_| ()),
+                    ] {
+                        assert_eq!(result, Err(reason.clone()), "{deck}: m1 ({setup})");
+                    }
+                    assert!(dc.vth(inst, vds, vgs, vbs).is_ok(), "{deck}: m1 ({setup})");
+                }
+                "m2" => {
+                    assert_eq!(fet.params.a2, 1.0);
+                    let point = dc.evaluate(inst, vds, vgs, vbs).unwrap();
+                    for (parameter, got, want, floor) in [
+                        ("id", point.id, 1.507536807537699e-03, 1e-12),
+                        ("vdsat", point.vdsat, 1.112198468471841e+00, 0.0),
+                        ("gds", point.gds, 1.15087979718037e-05, 1e-14),
+                    ] {
+                        check(deck, "m2", parameter, got, want, floor, 2e-4);
+                    }
+                }
+                other => panic!("{deck}: unexpected device {other}"),
+            }
+        }
+    }
+}
+
+/// A selector written to the public field of a card, past `Params::set`,
+/// is the selector of the card that writes that value last: the reset of
+/// the oracle's parameter check holds for it, and an omitted `ua`, `uc` and
+/// `uc1` take the defaults of the model the reset leaves. On the `mmu` card
+/// of `selector_reset.sp`, which omits `ua`, `mobmod = 2` and then a field
+/// of 3 is the deck's `mmt` card (`mobmod = 2 mobmod = 3`), which the oracle
+/// prints as `mmu`: `id = 1.5075 mA` at 27 °C, where the `ua` of
+/// `mobmod = 2` left in place gives 2.1706 mA. A field of 4 or -1 is reset
+/// the same way. An `rdsmod` field of 2, 3 or -1 on the `rr0` card is the
+/// deck's `rr2`, and of 2 on `rr1`, which writes the external resistances,
+/// its `rrq`. The field, the setter and the deck's own card agree to the
+/// last digit at both current entry points, and each is held to the
+/// oracle's values of the control at the tolerance of the deck, at the
+/// three temperatures.
+#[test]
+fn a_selector_written_to_the_field_is_reset_as_the_card_that_writes_it() {
+    for deck in [
+        "selector_reset.sp",
+        "selector_reset_temperature.sp",
+        "selector_reset_cold.sp",
+    ] {
+        let path = decks_dir().join(deck);
+        let circuit = parse(&path);
+        let devices = resolve_deck(&circuit, None, deck);
+        let expected_path = path.with_extension("expected");
+        let rtol = tolerance(&expected_path);
+        let oracle = expected(&expected_path);
+        let card = |model: &str| {
+            let (params, polarity) = &circuit.models[model];
+            assert_eq!(*polarity, Polarity::Nmos, "{deck}: {model}");
+            params.clone()
+        };
+        // The instance of a control, with its card and its biases.
+        let control = |instance: &str, model: &str| {
+            let fet = devices
+                .iter()
+                .find(|fet| fet.oracle == instance)
+                .unwrap_or_else(|| panic!("{deck}: no instance {instance}"));
+            assert_eq!(fet.model.as_deref(), Some(model), "{deck}: {instance}");
+            assert_eq!(fet.params, card(model), "{deck}: {instance}");
+            let [d, g, s, b] = &fet.nodes;
+            assert_eq!(s, "0", "{deck}: {instance}");
+            let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+            let biases = (node(d), node(g), node(b));
+            // Forward operation, so the values are the oracle's as printed.
+            assert!(biases.0 > 0.0, "{deck}: {instance}");
+            (fet.instance.clone(), biases)
+        };
+        // One card at the instance of a control, held to the oracle's
+        // values of that control.
+        let held = |what: &str,
+                    instance: &str,
+                    params: Params,
+                    inst: &Instance,
+                    (vds, vgs, vbs): (f64, f64, f64)| {
+            let label = format!("{instance} ({what})");
+            let dc = Dc::new(params, Polarity::Nmos, inst.temp);
+            let point = dc
+                .evaluate(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {label}: {e}"));
+            let current = dc
+                .drain_current(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {label}: {e}"));
+            assert_eq!(current, point.id, "{deck}: {label}");
+            let vth = dc
+                .vth(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {label}: {e}"));
+            let mut compared = 0;
+            for (name, parameter, want) in &oracle {
+                if name != instance {
+                    continue;
+                }
+                let (got, floor) = match parameter.as_str() {
+                    "id" => (point.id, 1e-12),
+                    "vth" => (vth, 0.0),
+                    "vgsteff" => (point.vgsteff, 0.0),
+                    "vdsat" => (point.vdsat, 0.0),
+                    "vdseff" => (point.vdseff, 0.0),
+                    "gm" => (point.gm, 1e-14),
+                    "gds" => (point.gds, 1e-14),
+                    "gmbs" => (point.gmb, 1e-14),
+                    other => panic!("{deck}: {other} is not compared"),
+                };
+                check(deck, &label, parameter, got, *want, floor, rtol);
+                compared += 1;
+            }
+            assert_eq!(compared, 8, "{deck}: {label}");
+            point
+        };
+
+        // `mmt`: `mobmod = 2` and then 3 on the card that omits `ua`.
+        let (inst, biases) = control("m41", "mmt");
+        let own = held("the deck's mmt", "m41", card("mmt"), &inst, biases);
+        for value in [3, 4, -1] {
+            let mut setter = card("mmu");
+            assert!(
+                !setter.ua_given && !setter.uc_given && !setter.uc1_given,
+                "{deck}: mmu omits ua, uc and uc1"
+            );
+            assert!(setter.set("mobmod", 2.0));
+            let mut field = setter.clone();
+            assert!(setter.set("mobmod", f64::from(value)));
+            field.mobmod = value;
+            // The field write leaves the `ua` of `mobmod = 2` on the card;
+            // the setter has taken the default of the reset already.
+            assert_eq!((field.ua, setter.ua), (1.0e-15, 1.0e-9), "{deck}");
+            let by_setter = held(
+                &format!("mobmod = 2, then {value} through the setter"),
+                "m41",
+                setter,
+                &inst,
+                biases,
+            );
+            let by_field = held(
+                &format!("mobmod = 2, then {value} in the field"),
+                "m41",
+                field,
+                &inst,
+                biases,
+            );
+            assert_eq!(by_field, by_setter, "{deck}: mobmod field {value}");
+            assert_eq!(by_field, own, "{deck}: mobmod field {value}");
+        }
+
+        // `rr2`: `rdsmod = 2` on the `rr0` card, the internal resistance.
+        let (inst, biases) = control("m15", "rr2");
+        let own = held("the deck's rr2", "m15", card("rr2"), &inst, biases);
+        for value in [2, 3, -1] {
+            let mut field = card("rr0");
+            assert_eq!(field.rdsmod, 0, "{deck}: rr0");
+            field.rdsmod = value;
+            let by_field = held(
+                &format!("rdsmod = {value} in the field"),
+                "m15",
+                field,
+                &inst,
+                biases,
+            );
+            assert_eq!(by_field, own, "{deck}: rdsmod field {value}");
+        }
+        // `rrq`: the reset of a card that writes the external resistances,
+        // which `rr1` selects.
+        let (inst, biases) = control("m18", "rrq");
+        let own = held("the deck's rrq", "m18", card("rrq"), &inst, biases);
+        let mut field = card("rr1");
+        assert_eq!((field.rdsmod, field.rsw, field.rdw), (1, 50.0, 50.0));
+        let (external_inst, external_biases) = control("m26", "rr1");
+        assert_eq!((&external_inst, external_biases), (&inst, biases));
+        let external = held(
+            "the deck's rr1",
+            "m26",
+            field.clone(),
+            &external_inst,
+            external_biases,
+        );
+        assert_ne!(external, own, "{deck}: rr1 is not the reset");
+        field.rdsmod = 2;
+        let by_field = held(
+            "rdsmod = 2 in the field of rr1",
+            "m18",
+            field,
+            &inst,
+            biases,
+        );
+        assert_eq!(by_field, own, "{deck}: rdsmod field 2 on rr1");
     }
 }
 

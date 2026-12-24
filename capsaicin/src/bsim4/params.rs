@@ -152,21 +152,40 @@ macro_rules! parameters {
                     return true;
                 }
                 if name.eq_ignore_ascii_case("mobmod") {
-                    // An omitted `ua`, `uc` or `uc1` takes the default of
-                    // the mobility model the card selects.
-                    if let Some(ua) = Self::ua_default(value as i32) {
-                        if !self.ua_given {
-                            self.ua = ua;
-                        }
-                    }
-                    if let Some((uc, uc1)) = Self::uc_defaults(value as i32) {
-                        if !self.uc_given {
-                            self.uc = uc;
-                        }
-                        if !self.uc1_given {
-                            self.uc1 = uc1;
-                        }
-                    }
+                    // The oracle reads the selector as an integer first
+                    // (`integer_selector`): `2.4` is 2 and `2.5` is 3. Its
+                    // parameter check then resets a selector it has no
+                    // mobility model for to its default of 0 with a
+                    // warning: on either line, any integer but 0 to 3.
+                    // `mobmod = 3` it resets on the 4.5 line alone, and a
+                    // card may declare its `version` after the selector:
+                    // the card keeps the 3 it wrote, and `mobility_model`
+                    // gives the model its line leaves it with. An omitted
+                    // `ua`, `uc` or `uc1` takes the default of that model,
+                    // for 3 those of the reset (`ua_default`).
+                    let selector = Self::integer_selector(value);
+                    let model = if (0..=3).contains(&selector) { selector } else { 0 };
+                    self.take_mobility_defaults(model);
+                    self.mobmod = model;
+                    return true;
+                }
+                if name.eq_ignore_ascii_case("rdsmod") {
+                    // The same reading and the same reset: the oracle has
+                    // resistance models for 0 and 1 alone, so `1.1` is 1
+                    // and `1.5`, read as 2, is reset.
+                    let selector = Self::integer_selector(value);
+                    self.rdsmod = if selector == 1 { 1 } else { 0 };
+                    return true;
+                }
+                if name.eq_ignore_ascii_case("paramchk") {
+                    // The same reading, and no reset: the card keeps the
+                    // integer, and it is a checked card at 1 alone. `0.5`
+                    // is 1; `1.5` is 2, no check, where the fraction
+                    // dropped would make it a checked card
+                    // (`selector_fraction.sp`,
+                    // `aborted/a2_zero_paramchk_fraction.sp`).
+                    self.paramchk = Self::integer_selector(value);
+                    return true;
                 }
                 let lower = name.to_ascii_lowercase();
                 match lower.as_str() {
@@ -283,11 +302,15 @@ macro_rules! geometry_scaled {
             }
 
             /// An omitted `ua` defaults to `1e-9` m/V for `mobmod` 0 and 1
-            /// and to `1e-15` in `(m/V)^eu` for `mobmod` 2.
-            /// `None` for any other selector.
+            /// and to `1e-15` in `(m/V)^eu` for `mobmod` 2. `mobmod` 3
+            /// takes the default of 0, the model the oracle's reset leaves
+            /// a card of the 4.5 line with (`selector_reset.sp`); a card
+            /// of the 4.6 line that keeps the high-k model is refused
+            /// before its mobility is formed. `None` for any other
+            /// selector.
             fn ua_default(mobmod: i32) -> Option<f64> {
                 match mobmod {
-                    0 | 1 => Some(1.0e-9),
+                    0 | 1 | 3 => Some(1.0e-9),
                     2 => Some(1.0e-15),
                     _ => None,
                 }
@@ -297,10 +320,11 @@ macro_rules! geometry_scaled {
             /// `mobmod` 0, in 1/V for `mobmod` 1, and in `(m/V)^eu/V` for
             /// `mobmod` 2 (`docs/bsim4.md`). `uc1` shares those units at
             /// `tempmod` 0; at `tempmod` 1 the same number is in 1/K.
+            /// `mobmod` 3 takes the defaults of 0, as in `ua_default`.
             /// `None` for any other selector.
             fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
                 match mobmod {
-                    0 | 2 => Some((-4.65e-11, -5.6e-11)),
+                    0 | 2 | 3 => Some((-4.65e-11, -5.6e-11)),
                     1 => Some((-0.0465, -0.056)),
                     _ => None,
                 }
@@ -329,6 +353,10 @@ macro_rules! geometry_scaled {
             /// The threshold and the other mobility models do not use it.
             pub(super) fn scaled_for_dc(&self, leff: f64, weff: f64) -> Option<Params> {
                 let mut p = self.clone();
+                // Before the scaling: the reset gives an omitted `ua`,
+                // `uc` and `uc1` their defaults, which the geometry terms
+                // then add to.
+                p.reset_selectors();
                 if !p.dsub_given {
                     p.dsub = p.drout;
                 }
@@ -397,9 +425,17 @@ parameters! {
     /// `mobmod`: mobility model selector; 0, 1 or 2. At 1 the oracle scales the
     /// vertical-field degradation by `1 + uc Vbseff`; at 2 the degradation is
     /// `(ua + uc Vbseff) Eeff^eu`, the universal mobility model (5.2.6)
-    /// (`docs/bsim4.md`).
+    /// (`docs/bsim4.md`). A card that writes any other value is left with
+    /// 0, as in the oracle, except 3, which it keeps: the oracle resets
+    /// that one on the 4.5 line alone (`Params::mobility_model`). A value
+    /// written to this field is taken as the one a card writes last: the
+    /// reset, and the defaults it gives an omitted `ua`, `uc` and `uc1`
+    /// (`ua_given`, `uc_given`, `uc1_given`), hold for it where the card is
+    /// scaled for an instance (`Params::scaled`).
     pub mobmod: i32 = 0,
-    /// `rdsmod`: where the source/drain resistance lives; 0 or 1.
+    /// `rdsmod`: where the source/drain resistance lives; 0 or 1. Any
+    /// other value is the 0 the oracle resets it to, on a card
+    /// (`Params::set`) and in this field alike.
     pub rdsmod: i32 = 0,
     /// `tempmod`: temperature model; 0 or 1.
     pub tempmod: i32 = 0,
@@ -409,6 +445,9 @@ parameters! {
     pub binunit: i32 = 1,
     /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1)
     /// and zeroes a negative `prwg` at the geometry reached by the check.
+    /// Any other integer is no check. A card's value is read as the oracle
+    /// reads it, the nearest integer with a half taken upward
+    /// (`Params::integer_selector`).
     pub paramchk: i32 = 1,
     /// `geomod`: geometry of the end diffusions (Chapter 11).
     pub geomod: i32 = 0,
@@ -1006,6 +1045,82 @@ parameters! {
 }
 
 impl Params {
+    /// The integer the oracle reads the card value of `mobmod`, `rdsmod`
+    /// or `paramchk` as, before its parameter check sees the selector: the
+    /// nearest integer, a half taken upward. ngspice-47 prints
+    /// `mobmod = 2.4` as model 2, `1.5` as 2, `0.5` as 1 and, on the 4.6
+    /// line, `2.5` as the high-k model 3; `rdsmod = 1.1` and `0.5` as 1 and
+    /// `0.4` as 0; `paramchk = 0.5` and `1.4` as the checked card of 1 and
+    /// `0.4` and `1.5` as the unchecked ones of 0 and 2; and the decimal
+    /// `0.49999999999999994`, the double next below a half, as 1, which is
+    /// what adding a half in double precision before taking the floor
+    /// gives (`selector_fraction.sp`, `docs/bsim4.md`). A value beyond the
+    /// range of an `i32` saturates, and is reset like any other integer
+    /// without a model; a NaN is 0.
+    fn integer_selector(value: f64) -> i32 {
+        (value + 0.5).floor() as i32
+    }
+
+    /// The mobility model the card is left with on the line it declares:
+    /// its `mobmod`, except that the oracle's parameter check resets
+    /// `mobmod = 3`, the high-k model of the 4.6 line, to 0 with a warning
+    /// on the 4.5 line (`selector_reset.sp`). The reset is taken here and
+    /// not when the card is read, so that it holds whichever of `mobmod`
+    /// and `version` the card writes first. 3 is the high-k model itself,
+    /// on the 4.6 line alone. Any other value without a model, which `set`
+    /// never leaves on a card and a write to the field can, is 0 on
+    /// either line, as the oracle resets a card that writes it.
+    pub fn mobility_model(&self) -> i32 {
+        match self.mobmod {
+            model @ 0..=2 => model,
+            3 if self.release == Release::Bsim46 => 3,
+            _ => 0,
+        }
+    }
+
+    /// Gives an omitted `ua`, `uc` and `uc1` the defaults of the mobility
+    /// model `model` (`ua_default`, `uc_defaults`); a value the card wrote
+    /// is kept.
+    fn take_mobility_defaults(&mut self, model: i32) {
+        if let Some(ua) = Self::ua_default(model) {
+            if !self.ua_given {
+                self.ua = ua;
+            }
+        }
+        if let Some((uc, uc1)) = Self::uc_defaults(model) {
+            if !self.uc_given {
+                self.uc = uc;
+            }
+            if !self.uc1_given {
+                self.uc1 = uc1;
+            }
+        }
+    }
+
+    /// What the oracle's parameter check leaves of a selector it has no
+    /// model for, on the copy of the card that is scaled for an instance:
+    /// `mobmod` is the model of the card's line (`mobility_model`), with
+    /// the defaults of `mobmod = 0` for an omitted `ua`, `uc` and `uc1`
+    /// where the check resets it, and `rdsmod` is 0 unless it is 1. A card
+    /// read through `set` carries all of this already, except the `mobmod`
+    /// of 3 it keeps for its line to decide. A selector written to the
+    /// public field does not, and the values of the model selected before
+    /// it stay on the card: the field is taken as the value a card writes
+    /// last, so that `mobmod = 2` and then a field of 3 is the card that
+    /// writes `mobmod = 2 mobmod = 3` (`mmt` of `selector_reset.sp`), with
+    /// the `ua` of `mobmod = 0`. A `mobmod` the check does not reset is left
+    /// with the values the card holds.
+    fn reset_selectors(&mut self) {
+        let model = self.mobility_model();
+        if model != self.mobmod {
+            self.take_mobility_defaults(model);
+            self.mobmod = model;
+        }
+        if self.rdsmod != 1 {
+            self.rdsmod = 0;
+        }
+    }
+
     /// The 4.5 oracle uses the drain coefficients for source leakage and
     /// ignores the source parameters. On 4.6 each omitted coefficient,
     /// including each geometry term, inherits its drain counterpart.
