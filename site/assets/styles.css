@@ -976,6 +976,27 @@ code {
   text-align: right;
 }
 
+.strategy-table th,
+.strategy-table td {
+  padding: 4px 6px;
+  vertical-align: top;
+}
+
+.strategy-table th:last-child,
+.strategy-table td:last-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+@media (max-width: 640px) {
+  .strategy-table th:first-child,
+  .strategy-table td:first-child {
+    white-space: normal;
+    line-height: 1.3;
+  }
+}
+
 .data-table tbody tr:hover {
   background: var(--night-900);
 }
