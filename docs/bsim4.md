@@ -4881,7 +4881,7 @@ ionisation; on the 4.6 line; at `mobmod` 1 and 2; and on p-channel cards at
 the mirrored biases. The checked cards, each set up at
 one geometry, print their controls with the negative value at zero: the
 minimum under `rdsw = 200`, `rdsw` alone, both, the shifted minimum,
-four fingers with `m = 3`, impact ionisation and a p-channel card.
+four fingers with `m = 3` and impact ionisation.
 `refused/resistance_negative_check.sp` records a checked card at two
 geometries, which the comparison cannot confirm.
 

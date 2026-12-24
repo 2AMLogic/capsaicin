@@ -342,6 +342,8 @@
 //! are inert, and each `hk_` card prints the `mobmod = 2` card beside it
 //! whose `ua` and `uc` are scaled by `(1e-8 / 6)^eu`. The copies away from
 //! 27 C hold the temperature coefficients at `tempmod` 0 and at `tempmod` 1
+//! the same way.
+//!
 //! The `resistance_negative` decks hold a negative internal minimum
 //! `rdswmin` at `rdsw = 0` on an unchecked card, written so or
 //! made so by `prt`, which the oracle keeps as written, and the clamp of a
@@ -350,7 +352,8 @@
 //! resistance and the minimum under a nonzero `rdsw`, where the oracle's
 //! printed conductances can depart from the slopes of its own current, and
 //! `refused/resistance_negative_check.sp` a checked card at two geometries.
-//! the same way. The `mobility_high_k_ud` decks hold the `ud` term of the
+//!
+//! The `mobility_high_k_ud` decks hold the `ud` term of the
 //! same model, `ud [2 / (1 + Vgsteff / Vgsteff,Vth)]^ucs` over the overdrive
 //! at the threshold with the body bias at zero, at 27 C and on cards whose
 //! own `tnom` is 125 C and -40 C: the term is held at `tnom` alone and on
