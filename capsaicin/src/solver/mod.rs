@@ -18,7 +18,8 @@
 //! Real values only; complex values for AC share the pattern later.
 
 pub mod btf;
-pub mod dense;
+#[cfg(test)]
+mod dense;
 pub mod faer_lu;
 pub mod left_looking;
 pub mod min_degree;
