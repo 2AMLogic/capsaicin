@@ -75,7 +75,15 @@
 //! whose values carry the factor, which the oracle prints alike to the
 //! last digit; with every coefficient at zero the selector moves
 //! nothing, and `aborted/vsat_at_tempmod.sp` records the fatal check on
-//! the default `at` under the factor. The `instance_parameters` decks
+//! the default `at` under the factor. The `temperature_model_later` decks
+//! hold the two temperature models the later manuals define, at 27, 125
+//! and -40 C: `tempmod = 2`, the laws of 1 with the pocket-implant shift
+//! of the threshold at the thermal voltage of `tnom`, on either line, and
+//! `tempmod = 3`, on the 4.6 line, `tempmod = 2` with the mobility
+//! coefficients under a power law; each card beside the control the laws
+//! predict, which the oracle prints alike, and the cards at 3 on the 4.5
+//! line and at 4 on both lines beside the `tempmod = 0` card the oracle
+//! resets them to. The `instance_parameters` decks
 //! hold the instance parameters `delvto`, `mulu0` and `dtemp` as the
 //! oracle applies them. Add `delvto` to the card's signed `vth0`, add it
 //! to a given NMOS `vfb`, and subtract it from a given PMOS `vfb`.
@@ -2923,6 +2931,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "temperature_model.sp",
         "temperature_model_temperature.sp",
         "temperature_model_cold.sp",
+        "temperature_model_later.sp",
+        "temperature_model_later_temperature.sp",
+        "temperature_model_later_cold.sp",
         "synthetic_cards.sp",
         "p_channel_terms.sp",
         "p_channel_temperature.sp",
@@ -3945,12 +3956,16 @@ fn unequal_sidewall_junction_currents_are_guarded() {
 /// the bulk current alone, which the DC core does not model: each card is
 /// refused as its control is, wherever the current would cross the
 /// resistance of its terminal, and held to the oracle's `id` where it would
-/// not. The `tempmod` of 2 and of 3 is refused by name. Where the dropped
+/// not. The `tempmod` of 2 and of 3 are the models of the later manuals,
+/// which the core holds (`temperature_model_later*.sp`): the card at 2
+/// beside the card at 1, and on the 4.6 line the card at 3, whose mobility
+/// coefficients take a power law that moves this card's default `ua1` by
+/// `3e-10`, beside the card at 1 within the tolerance. Where the dropped
 /// fraction would read as another model, the control of that model gives
 /// the other answer, so the reading decides it: `diomod = 0.5` is
 /// evaluated as 1 and not refused as 0, `diomod = 1.5` is refused as 2 and
-/// not evaluated as 1, `permod = 0.5` is evaluated as 1 and not refused as
-/// 0, and `tempmod = 1.5` is refused as 2 and not evaluated as 1. A
+/// not evaluated as 1 and `permod = 0.5` is evaluated as 1 and not refused
+/// as 0. A
 /// `geomod` fraction moves no answer of the core, which refuses every card
 /// whose junction the layout decides; its reading is held in the card
 /// (`the_other_integer_selectors_are_read_as_the_oracle_reads_them` in
@@ -3993,7 +4008,6 @@ fn junction_selector_fractions_take_the_model_the_oracle_reads() {
         match (selector, read) {
             ("diomod", 0 | 2) | ("permod", 0) => Some(JUNCTION_TERMINAL_REASON),
             ("geomod", _) => Some(GATE_EDGE_JUNCTION_REASON),
-            ("tempmod", 2 | 3) => Some("tempmod other than 0 or 1"),
             _ => None,
         }
     };
@@ -4083,17 +4097,23 @@ fn junction_selector_fractions_take_the_model_the_oracle_reads() {
         }
     }
     // The `tempmod` of 2, and of 3 on the 4.6 line, is a model the oracle
-    // keeps and prints as `tempmod = 1` here; the core refuses it by name,
-    // the fraction and the integer alike.
-    for (model, selector, written, kept, control) in [
-        ("ft2", "tempmod", 2.0, 2, "ft1"),
-        ("fth", "tempmod", 1.5, 2, "ft1"),
-        ("gt2", "tempmod", 2.0, 2, "gt1"),
-        ("gtd", "tempmod", 3.0, 3, "gt1"),
-        ("gtg", "tempmod", 2.5, 3, "gt1"),
+    // keeps and prints as `tempmod = 1` here, and the core evaluates it as
+    // the card at 1: alike to the last bit at 2, and within the tolerance
+    // at 3, where the power law on the mobility coefficients moves the
+    // card's default `ua1` by `3e-10`. The integer is read as the fraction
+    // is, and `tempmod = 3` stays the 4.6 line's alone, the reset to 0 on
+    // the 4.5 line (`the_other_integer_selectors_are_read_as_the_oracle_reads_them`
+    // in `dc.rs`).
+    let selector = "tempmod";
+    for (model, written, kept, control, near) in [
+        ("ft2", 2.0, 2, "ft1", false),
+        ("fth", 1.5, 2, "ft1", false),
+        ("gt2", 2.0, 2, "gt1", false),
+        ("gtd", 3.0, 3, "gt1", true),
+        ("gtg", 2.5, 3, "gt1", true),
     ] {
-        let (a, polarity, inst, biases, printed) = card(model);
-        let (b, polarity_b, inst_b, biases_b, printed_b) = card(control);
+        let (a, polarity, inst, biases, _printed) = card(model);
+        let (b, polarity_b, inst_b, biases_b, _printed_b) = card(control);
         assert_eq!((polarity_b, &inst_b, biases_b), (polarity, &inst, biases));
         assert_eq!(read(&b, selector), 1, "{deck}: {control}");
         assert_eq!(
@@ -4101,24 +4121,31 @@ fn junction_selector_fractions_take_the_model_the_oracle_reads() {
             kept,
             "{deck}: {model} (tempmod = {written})"
         );
-        printed_alike(model, control, &printed, &printed_b);
-        assert_eq!(
-            evaluate(&a, &polarity, &inst, biases),
-            Err(Unsupported("tempmod other than 0 or 1")),
-            "{deck}: {model}"
-        );
-        assert!(
-            evaluate(&b, &polarity_b, &inst_b, biases_b).is_ok(),
-            "{deck}: {control}"
-        );
+        let got = evaluate(&a, &polarity, &inst, biases);
+        let reference = evaluate(&b, &polarity_b, &inst_b, biases_b);
+        if near {
+            let (point, other) = (got.unwrap(), reference.unwrap());
+            let near = |x: f64, y: f64| ((x - y) / y.abs().max(1e-300)).abs() < 1e-8;
+            assert!(
+                near(point.id, other.id)
+                    && near(point.gm, other.gm)
+                    && near(point.gds, other.gds)
+                    && near(point.gmb, other.gmb),
+                "{deck}: the core does not answer for {model} as for {control}"
+            );
+        } else {
+            assert_eq!(
+                got, reference,
+                "{deck}: the core does not answer for {model} as for {control}"
+            );
+        }
     }
     // Where the dropped fraction reads as another model, the card that
     // writes that model is the control the core answers for instead.
-    let telltale: [(&str, &str, f64, &str); 4] = [
+    let telltale: [(&str, &str, f64, &str); 3] = [
         ("fdb", "diomod", 0.5, "fd0"),
         ("fdd", "diomod", 1.5, "fd1"),
         ("fpb", "permod", 0.5, "fp0"),
-        ("fth", "tempmod", 1.5, "ft1"),
     ];
     for (fraction, selector, written, other) in telltale {
         let (a, polarity, inst, biases, _) = card(fraction);

@@ -7,7 +7,7 @@
 //! (`rdsmod` 0 and 1), drain-current, output-conductance, impact-ionisation,
 //! GIDL, junction-diode (`diomod` 0 to 2), layout, stress (chapter 13) and
 //! substrate-resistance network (chapter 8.3) parameters, with the
-//! temperature coefficients of `tempmod` 0 and 1. Every
+//! temperature coefficients of `tempmod` 0, 1, 2 and 3. Every
 //! default is the one Appendix A of the BSIM4.5.0 manual gives (BSIM Group,
 //! UC Berkeley, *BSIM4.5.0 MOSFET Model — User's Manual*, 2005; see row
 //! "BSIM4.5.0 manual" of `docs/sources.md`); a card that omits a parameter
@@ -224,10 +224,11 @@ macro_rules! parameters {
             /// (`reset_selector`): `diomod` to 1 outside 0 to 2, `permod` to
             /// 1 outside 0 and 1, `rbodymod` to 0 outside 0 to 2, and
             /// `tempmod` to 0 outside 0 to 3. A `tempmod` the card writes of
-            /// 2 or 3 is a model the core refuses by name (`Dc::check`); on
-            /// the 4.5 line the 3 is the reset, decided with the line the
-            /// card declares (`Params::temperature_model`). Returns `false`
-            /// for any other name.
+            /// 2 or 3 is a model the later manuals define and the core
+            /// holds (`Dc::check`); on the 4.5 line the 3 is the reset,
+            /// decided with the line the card declares
+            /// (`Params::temperature_model`). Returns `false` for any other
+            /// name.
             fn set_selector(&mut self, name: &str, value: f64) -> bool {
                 let selector = Self::integer_selector(value);
                 match name {
@@ -470,11 +471,14 @@ parameters! {
     /// other value is the 0 the oracle resets it to, on a card
     /// (`Params::set`) and in this field alike.
     pub rdsmod: i32 = 0,
-    /// `tempmod`: temperature model; 0 or 1. The oracle reads a card's
-    /// value as the nearest integer, a half taken upward, and keeps 2, and
-    /// 3 on the 4.6 line, which the core refuses by name. Any other value
-    /// is reset to its default of 0 with a warning: `tempmod = 1.5` is 2
-    /// and `tempmod = 3` is 0 on the 4.5 line, whichever of `tempmod` and
+    /// `tempmod`: temperature model; 0, 1, 2 and, on the 4.6 line, 3. The
+    /// oracle reads a card's value as the nearest integer, a half taken
+    /// upward, and keeps 2, and 3 on the 4.6 line, which the later manuals
+    /// define: at 2 the laws of 1 with the pocket-implant DITS shift of the
+    /// threshold at the thermal voltage of `tnom`, at 3 those with the
+    /// mobility coefficients under a power law. Any other value is reset
+    /// to its default of 0 with a warning: `tempmod = 1.5` is 2 and
+    /// `tempmod = 3` is 0 on the 4.5 line, whichever of `tempmod` and
     /// `version` the card writes first (`Params::temperature_model`). A
     /// value written to this field is taken as the one a card writes last:
     /// the reset holds for it where the card is scaled for an instance
@@ -650,8 +654,8 @@ parameters! {
     pub eu: f64 = 1.67,
     /// `ud1`: temperature coefficient of `ud`. At `tempmod` 0 `ud` gains
     /// `ud1 (T/Tnom - 1)` (12.2.5), so `ud1` has the units of `ud`. At
-    /// `tempmod` 1 `ud` is multiplied by `1 + ud1 (T - Tnom)` (12.2.10), so
-    /// `ud1` is in 1/K.
+    /// `tempmod` 1 and 2 `ud` is multiplied by `1 + ud1 (T - Tnom)`
+    /// (12.2.10), so `ud1` is in 1/K; at `tempmod` 3 by `(T/Tnom)^ud1`.
     pub ud1: f64 = 0.0,
     /// `ucs`: exponent of the overdrive factor of the `ud` term in the
     /// high-k mobility model of `mobmod` 3, held at `tnom` alone
@@ -694,8 +698,8 @@ parameters! {
     /// `prt`: temperature coefficient of the series resistances. At
     /// `tempmod` 0 each one the card gives gains `prt (T/Tnom - 1)` in its
     /// own unit, so the coefficient is in ohm·µm^`wr` (12.4.1 to 12.4.6). At
-    /// `tempmod` 1 each is multiplied by `1 + prt (T - Tnom)` instead, so
-    /// `prt` is in 1/K (12.4.7 to 12.4.12).
+    /// `tempmod` 1, 2 and 3 each is multiplied by `1 + prt (T - Tnom)`
+    /// instead, so `prt` is in 1/K (12.4.7 to 12.4.12).
     pub prt: f64 = 0.0,
     /// `wr`: exponent of the width in the source/drain resistance (5.3.1).
     /// The width it raises is the junction width of one finger in
@@ -1013,27 +1017,29 @@ parameters! {
     pub ute: f64 = -1.5,
     /// `ua1`: temperature coefficient of `ua`. At `tempmod` 0 `ua` gains
     /// `ua1 (T/Tnom - 1)`, so `ua1` has the units of `ua`: m/V for `mobmod` 0
-    /// and 1, `(m/V)^eu` for `mobmod` 2 and `(MV/cm)^eu` for `mobmod` 3. At `tempmod` 1 `ua` is multiplied
-    /// by `1 + ua1 (T - Tnom)`, so `ua1` is in 1/K for every `mobmod`.
+    /// and 1, `(m/V)^eu` for `mobmod` 2 and `(MV/cm)^eu` for `mobmod` 3. At `tempmod` 1 and 2 `ua` is multiplied
+    /// by `1 + ua1 (T - Tnom)`, so `ua1` is in 1/K for every `mobmod`; at
+    /// `tempmod` 3 by `(T/Tnom)^ua1`, an exponent without a unit.
     pub ua1: f64 = 1.0e-9,
     /// `ub1`: temperature coefficient of `ub`. At `tempmod` 0 `ub` gains
     /// `ub1 (T/Tnom - 1)`, so `ub1` has the units of `ub`: (m/V)² for `mobmod`
-    /// 0 and 1. At `tempmod` 1 `ub` is multiplied by `1 + ub1 (T - Tnom)`, so
-    /// `ub1` is in 1/K. `mobmod` 2 and 3 have no `ub` term, so `ub1` has no
+    /// 0 and 1. At `tempmod` 1 and 2 `ub` is multiplied by
+    /// `1 + ub1 (T - Tnom)`, so `ub1` is in 1/K; at `tempmod` 3 by
+    /// `(T/Tnom)^ub1`. `mobmod` 2 and 3 have no `ub` term, so `ub1` has no
     /// effect there.
     pub ub1: f64 = -1.0e-18,
     /// `uc1`: temperature coefficient of `uc`. At `tempmod` 0 `uc` gains
     /// `uc1 (T/Tnom - 1)`, so `uc1` has the units of `uc`: m/V² for `mobmod` 0,
     /// 1/V for `mobmod` 1 (default `-0.056`), `(m/V)^eu/V` for `mobmod` 2
     /// and `(MV/cm)^eu/V` for `mobmod` 3.
-    /// At `tempmod` 1 `uc` is multiplied by `1 + uc1 (T - Tnom)`, so `uc1` is
-    /// in 1/K for every `mobmod`.
+    /// At `tempmod` 1 and 2 `uc` is multiplied by `1 + uc1 (T - Tnom)`, so
+    /// `uc1` is in 1/K for every `mobmod`; at `tempmod` 3 by `(T/Tnom)^uc1`.
     pub uc1: f64 = -5.6e-11,
     /// `at`: temperature coefficient of the saturation velocity. At `tempmod`
-    /// 0 `vsat` loses `at (T/Tnom - 1)`, so `at` is in m/s. At `tempmod` 1
-    /// `vsat` is multiplied by `1 - at (T - Tnom)`, so `at` is in 1/K. The
-    /// default is a `tempmod` 0 value: at `tempmod` 1 it turns that factor
-    /// negative above `tnom`.
+    /// 0 `vsat` loses `at (T/Tnom - 1)`, so `at` is in m/s. At `tempmod` 1,
+    /// 2 and 3 `vsat` is multiplied by `1 - at (T - Tnom)`, so `at` is in
+    /// 1/K. The default is a `tempmod` 0 value: at `tempmod` 1 it turns
+    /// that factor negative above `tnom`.
     pub at_: f64 = 3.3e4,
     /// `tvoff`: temperature coefficient of `voff` in inverse kelvin. The
     /// oracle scales `voff` by `1 + tvoff (T - Tnom)` using temperatures in kelvin.
@@ -1168,9 +1174,10 @@ impl Params {
     /// a warning on the 4.5 line. Like `mobility_model`, the reset is taken
     /// when the card is scaled and not when it is read, so that it holds
     /// whichever of `tempmod` and `version` the card writes first. The 2 of
-    /// either line and the 3 of the 4.6 line are models the core refuses by
-    /// name. Any other value, which `set` never leaves on a card and a write
-    /// to the field can, is 0, as the oracle resets a card that writes it.
+    /// either line and the 3 of the 4.6 line are the models the later
+    /// manuals define, which the core holds. Any other value, which `set`
+    /// never leaves on a card and a write to the field can, is 0, as the
+    /// oracle resets a card that writes it.
     pub fn temperature_model(&self) -> i32 {
         match self.tempmod {
             model @ 0..=2 => model,

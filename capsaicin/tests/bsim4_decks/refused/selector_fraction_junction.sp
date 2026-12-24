@@ -1,11 +1,12 @@
 * BSIM4 `diomod`, `permod` and `geomod`, and the `tempmod` of 2 and 3, written as a fraction (ngspice-47), at 125 C: the
 * oracle reads each as the nearest integer, a half taken upward, as it reads `mobmod` and `rdsmod` (`selector_fraction.sp`),
 * and its parameter check resets an integer it has no model for to the default with a warning: `diomod` and `permod` to 1,
-* `tempmod` to 0 on the 4.5 line. The three junction selectors move the bulk current alone: `@m[vth]` is the same on every
+* `tempmod` to 0 on the 4.5 line at 3 and above. The three junction selectors move the bulk current alone: `@m[vth]` is the same on every
 * card here and `@m[id]` moves only through the drop of that current across the terminal resistances, so the oracle's `ibs` and
 * `ibd` tell the readings apart. The external resistances of `rdsmod = 1`, `rsw = rdw = 50`, carry each junction current
-* through its terminal, which the DC core does not model: it refuses a card whose junction current would move a terminal, and
-* the `tempmod` of 2 and 3 by name, so a refusal stands in for the comparison. The diode cards write `as = ad = 5p` and
+* through its terminal, which the DC core does not model: it refuses a card whose junction current would move a terminal, so a
+* refusal stands in for the comparison. The temperature cards are evaluated: the `tempmod` of 2 and 3 is the model the later
+* manuals give (`temperature_model_later.sp`). The diode cards write `as = ad = 5p` and
 * `ps = pd = 20u`: `fd0`, `fd1` and `fd2` are the controls, `fda` (0.4) is read as 0, `fdb` (0.5) and `fdc` (1.4) as 1,
 * `fdd` (1.5) as 2, and `fde` (3) and `fdf` (-0.6) are reset to 1. The perimeter cards write `as = ad = 5p`, `ps = pd = 10u`,
 * the gate width, `jss = 0` and `jsws = 1e-4`, so the isolation perimeter is zero at `permod = 1` and the full 10 um at 0:
