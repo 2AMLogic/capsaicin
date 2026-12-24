@@ -333,7 +333,11 @@
 //! geometry-scaled value acts with either sign.
 //! `refused/velocity_overshoot_reversed_field.sp` and the deck of that name
 //! in `aborted/` record what the oracle does where a negative scaled
-//! `lambda` takes the factor below zero.
+//! `lambda` takes the factor below zero. The `threshold_omitted` decks hold
+//! a card that omits `k1`, `k2` or `vth0` at 27, 125 and -40 C, each card
+//! beside the control that writes what the oracle gives it; the DC core
+//! refuses, by `vbm`, a card that omits both coefficients at `vbm = 0`
+//! (`aborted/threshold_omitted_vbm_zero.sp`).
 //!
 //! The `mobility_high_k` decks hold `mobmod = 3`, the high-k mobility model
 //! of the 4.6 line ((5.13) of the 4.6 manual), at 27, 125 and -40 C, as the
@@ -4687,6 +4691,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "nsub_scaled_zero.sp",
         "body_resistance_negative.sp",
         "velocity_overshoot_reversed_field.sp",
+        "threshold_omitted_vbm_zero.sp",
     ] {
         assert!(
             decks

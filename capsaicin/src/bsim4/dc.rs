@@ -126,6 +126,11 @@ struct Sized {
     /// The flat-band voltage of the equivalent n-channel device: `vfb`
     /// when the card gives it, else from `vth0` (2.1.4).
     vfb: f64,
+    /// The body-effect coefficients as the oracle holds them for this
+    /// card: written, or the default of the one the card omits while it
+    /// writes the other, or the pair (2.2.8) to (2.2.12) derive when it
+    /// writes neither (`Dc::body_coefficients`).
+    k1: f64,
     /// The card's `k2` and `eta0` with the shifts the stress effect gives
     /// them for this instance.
     k2: f64,
@@ -150,6 +155,21 @@ const GIDL_REFUSAL_DROP: f64 = 1.0e-6;
 /// the base is even in the factor and never below `sqrt(1e-9)`
 /// (`docs/bsim4.md`, the stress probes).
 const STRESS_BASE_FLOOR: f64 = 1.0e-9;
+/// The defaults of a card that writes one body-effect coefficient alone:
+/// `k1` at 0.53 V^½ where `k2` is written, `k2` at -0.0186 V where `k1` is
+/// (`Dc::body_coefficients`).
+const DEFAULT_K1: f64 = 0.53;
+const DEFAULT_K2: f64 = -0.0186;
+/// The flat-band voltage the oracle gives a card that omits `vfb` together
+/// with `vth0`, on either release line; its geometry terms do not move it.
+const OMITTED_FLAT_BAND: f64 = -1.0;
+/// What the oracle multiplies the body-bias coefficients `γ1` and `γ2` of
+/// (2.2.10) and (2.2.11) by, and the depletion term of (2.2.12), when it
+/// derives `k1` and `k2`: measured on ngspice-47 to `1e-14` over the doping,
+/// the profile depth, `vbm`, `epsrox`, `toxe` and the nominal temperature,
+/// and shown by no constant of the rest of the model (`docs/bsim4.md`).
+const DERIVED_GAMMA: f64 = 0.99851608796026;
+const DERIVED_VBX_DEPLETION: f64 = 1.00022952483786;
 /// The floor the oracle gives each resistance of the substrate network, in
 /// ohms; a zero or negative value takes it too.
 const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
@@ -495,12 +515,15 @@ impl Dc {
                 "a non-finite substrate resistance (rbpb, rbps, rbpd, rbsb, rbdb)",
             ));
         }
-        if !p.k1_given || !p.k2_given {
-            return Err(Unsupported("a card that omits k1 or k2"));
-        }
-        if !p.vth0_given {
-            // `vth0` then follows from `vfb` (2.1.4), given or defaulted.
-            return Err(Unsupported("a card that omits vth0"));
+        // A card that writes neither `k1` nor `k2` takes the pair (2.2.8)
+        // to (2.2.12) derive, over `vbm`. Its denominator is the negative
+        // square of the overdrive of `vbm` below the surface potential:
+        // zero at `vbm = 0`, where the oracle fails the operating point,
+        // and not a real number above it.
+        if !p.k1_given && !p.k2_given && !(p.vbm.is_finite() && p.vbm < 0.0) {
+            return Err(Unsupported(
+                "vbm at or above zero on a card that omits k1 and k2",
+            ));
         }
         if p.dvt1w < 0.0 {
             return Err(Unsupported("a negative dvt1w"));
@@ -1046,16 +1069,32 @@ impl Dc {
         // used by charge thickness. Poly-gate depletion uses the shifted `vfb`.
         let stress = self.stress_shifts(inst)?;
         let delvto = self.sign() * inst.delvto;
-        let vth0 = self.sign() * (p.vth0 + stress.vth0) + delvto;
+        // A card that omits `vth0` takes it from the flat-band voltage:
+        // `vfb + Φs + k1 √Φs` for the equivalent n-channel device, over the
+        // `k1` the card holds, with `vfb` as written or at the -1 V the
+        // oracle gives it when the card omits that too (`Dc::size`,
+        // `docs/bsim4.md`).
+        let (k1, k2) = self.body_coefficients(ndep, phis)?;
+        let flat_band = if p.vfb_given || p.vth0_given {
+            p.vfb
+        } else {
+            OMITTED_FLAT_BAND
+        };
+        let vth0_card = if p.vth0_given {
+            self.sign() * p.vth0
+        } else {
+            flat_band + phis + k1 * phis.sqrt()
+        };
+        let vth0 = vth0_card + self.sign() * stress.vth0 + delvto;
         // `vfb` on the card is a value of the equivalent n-channel device
         // for either polarity: the oracle prints the same digits for a
         // `pmos` card and an `nmos` one that give the same `vfb`. An omitted
         // `vfb` follows from the `vth0` of the card, before the stress shift
         // (`docs/bsim4.md`, the stress probes) and after `delvto`.
-        let vfb = if p.vfb_given {
-            p.vfb + delvto
+        let vfb = if p.vfb_given || !p.vth0_given {
+            flat_band + delvto
         } else {
-            self.sign() * p.vth0 + delvto - phis - p.k1 * phis.sqrt()
+            self.sign() * p.vth0 + delvto - phis - k1 * phis.sqrt()
         };
         Ok(Sized {
             leff,
@@ -1068,9 +1107,57 @@ impl Dc {
             vbi,
             vth0,
             vfb,
-            k2: p.k2 + stress.k2,
+            k1,
+            k2: k2 + stress.k2,
             eta0: p.eta0 + stress.eta0,
         })
+    }
+
+    /// The body-effect coefficients the oracle holds for this card. A card
+    /// that writes `k1` alone has `k2` at the default of -0.0186 V, with
+    /// `Warning: k1 should be specified with k2.`, and one that writes `k2`
+    /// alone has `k1` at 0.53 V^½: the default is not scaled by the
+    /// geometry terms the card writes for it, where a written value is. A
+    /// card that writes neither takes the pair (2.2.8) to (2.2.12) derive,
+    /// from the doping, the profile depth and the body bias at which the
+    /// depletion width reaches it:
+    ///
+    /// `γ1 = sqrt(2 q εsi NDEP) / Cox`, `γ2 = sqrt(2 q εsi NSUB) / Cox`,
+    /// `Φs - Vbx = q NDEP XT² / (2 εsi)`,
+    /// `k2 = (γ1 - γ2)(sqrt(Φs - Vbx) - sqrt(Φs)) / (2 sqrt(Φs)
+    /// (sqrt(Φs - Vbm) - sqrt(Φs)) + Vbm)` and `k1 = γ2 - 2 k2
+    /// sqrt(Φs - Vbm)`, as the oracle forms it (`docs/bsim4.md`).
+    fn body_coefficients(&self, ndep: f64, phis: f64) -> Result<(f64, f64), Unsupported> {
+        let p = &self.params;
+        if p.k1_given && p.k2_given {
+            return Ok((p.k1, p.k2));
+        }
+        if p.k1_given {
+            return Ok((p.k1, DEFAULT_K2));
+        }
+        if p.k2_given {
+            return Ok((DEFAULT_K1, p.k2));
+        }
+        let nsub = p.nsub * 1.0e6;
+        let sqrt_phis = phis.sqrt();
+        let sqrt_vbm = (phis - p.vbm).sqrt();
+        let sqrt_vbx = (DERIVED_VBX_DEPLETION * ORACLE_CHARGE * ndep * p.xt * p.xt
+            / (2.0 * ORACLE_EPS_SI))
+            .sqrt();
+        let gamma = |doping: f64| {
+            DERIVED_GAMMA * (2.0 * ORACLE_CHARGE * ORACLE_EPS_SI * doping).sqrt() / self.coxe()
+        };
+        let gamma1 = gamma(ndep);
+        let gamma2 = gamma(nsub);
+        let k2 = (gamma1 - gamma2) * (sqrt_vbx - sqrt_phis)
+            / (2.0 * sqrt_phis * (sqrt_vbm - sqrt_phis) + p.vbm);
+        let k1 = gamma2 - 2.0 * k2 * sqrt_vbm;
+        if !k1.is_finite() || !k2.is_finite() {
+            return Err(Unsupported(
+                "a derived k1 or k2 outside the finite range on a card that omits both",
+            ));
+        }
+        Ok((k1, k2))
     }
 
     /// The threshold voltage (2.5.5) of the instance at the terminal
@@ -2262,7 +2349,7 @@ impl Dc {
         // `vbm` below that limit takes its place, as the oracle applies
         // it (`docs/bsim4.md`).
         let vbc = if s.k2 < 0.0 {
-            let t = 0.5 * p.k1 / s.k2;
+            let t = 0.5 * s.k1 / s.k2;
             (0.9 * (s.phis - t * t)).clamp(DEFAULT_MIN_VBC, -3.0)
         } else {
             DEFAULT_MIN_VBC
@@ -2346,14 +2433,14 @@ impl Dc {
         swing: &Swing<TRACK>,
     ) -> Result<Threshold<TRACK>, Unsupported> {
         let p = &self.params;
-        let k1ox = p.k1 * p.toxe / p.toxm();
+        let k1ox = s.k1 * p.toxe / p.toxm();
         let k2ox = s.k2 * p.toxe / p.toxm();
         let vbs_eff = b.vbs_eff;
         let phis_m_vbs = s.phis - vbs_eff;
 
         let lpeb = (1.0 + p.lpeb / s.leff).sqrt();
         let lpe0 = (1.0 + p.lpe0 / s.leff).sqrt();
-        let mut vth = s.vth0 + (k1ox * phis_m_vbs.sqrt() - p.k1 * s.sqrt_phis) * lpeb
+        let mut vth = s.vth0 + (k1ox * phis_m_vbs.sqrt() - s.k1 * s.sqrt_phis) * lpeb
             - k2ox * vbs_eff
             + k1ox * (lpe0 - 1.0) * s.sqrt_phis
             + (p.k3 + p.k3b * vbs_eff) * (p.toxe / (s.weffp + p.w0)) * s.phis;
@@ -2806,7 +2893,7 @@ impl Dc {
         // The oracle's thickness is `1.9 nm / (1 + T^0.7)`, with `T` the
         // field of (3.1.5) in MV/cm; `docs/bsim4.md` records the probes.
         let toxm = p.toxm();
-        let k1ox = p.k1 * p.toxe / toxm;
+        let k1ox = s.k1 * p.toxe / toxm;
         let k2ox = s.k2 * p.toxe / toxm;
         // The flat-band term of the charge thickness (3.1.5) and of the
         // effective field of `mobmod` 2 (5.2.6) and of the high-k model of
@@ -3415,12 +3502,183 @@ mod tests {
         // dvt1 = dvt1w = 0 with dvt0 = dvt0w = 0 is a number, not a NaN.
         let z = card(&[("dvt0", 0.0), ("dvt1", 0.0), ("dvt0w", 0.0), ("dvt1w", 0.0)]);
         assert!(z.vth(&inst, 1.0, 1.0, 0.0).unwrap().is_finite());
-        let mut derived = Params::with_polarity(Polarity::Nmos);
-        derived.set("vth0", 0.3);
-        derived.set("k2", 0.0);
-        assert!(Dc::new(derived, Polarity::Nmos, 27.0)
-            .vth(&inst, 1.0, 1.0, 0.0)
-            .is_err());
+    }
+
+    /// A card that omits `k1`, `k2` or `vth0` takes the value the oracle
+    /// gives it, and the geometry terms of an omitted coefficient move
+    /// nothing (`threshold_omitted.sp`). ngspice-47 on 10 µm by 10 µm
+    /// devices at `Vds = 1 mV` and `Vgs = 1.5 V`, from `Vbs = 0` to
+    /// `-8 V` and at `+0.5 V`, on the base card of that deck.
+    #[test]
+    fn omitted_k1_k2_and_vth0_follow_the_oracle() {
+        let wide = Instance {
+            l: 1.0e-5,
+            ..Instance::default()
+        };
+        let base = [
+            ("toxe", 4e-9),
+            ("lpe0", 0.0),
+            ("k3", 0.0),
+            ("dvt0", 0.0),
+            ("eta0", 0.0),
+        ];
+        let card = |polarity: Polarity, extra: &[(&str, f64)]| {
+            let mut p = Params::with_polarity(polarity);
+            for (n, v) in base {
+                p.set(n, v);
+            }
+            for (n, v) in extra {
+                assert!(p.set(n, *v), "{n}");
+            }
+            Dc::new(p, polarity, 27.0)
+        };
+        let held = |dc: &Dc, want: [f64; 5]| {
+            for (vbs, want) in [0.0, -0.25, -1.0, -8.0, 0.5].into_iter().zip(want) {
+                let got = dc.vth(&wide, 1.0e-3, 1.5, vbs).unwrap();
+                assert!(
+                    (got / want - 1.0).abs() < 1e-12,
+                    "{vbs} V: {got} against {want}"
+                );
+            }
+        };
+        // `vth0` from the flat-band voltage: `vfb + Φs + k1 sqrt(Φs)`.
+        held(
+            &card(Polarity::Nmos, &[("vfb", -0.9), ("k1", 0.275), ("k2", 0.3)]),
+            [
+                0.1701697143992152,
+                0.2804813888002863,
+                0.5918526468922513,
+                3.137308480016902,
+                -0.0722312165068392,
+            ],
+        );
+        // `k1` omitted: 0.53 V^½, and `lk1` does not move the default.
+        held(
+            &card(Polarity::Nmos, &[("vth0", 0.3), ("k2", 0.3)]),
+            [
+                0.3,
+                0.4431250366868732,
+                0.8346820351483331,
+                3.793385692914583,
+                -0.0285782939285446,
+            ],
+        );
+        held(
+            &card(Polarity::Nmos, &[("vth0", 0.3), ("k2", 0.3), ("lk1", 0.1)]),
+            [
+                0.3,
+                0.4431250366868732,
+                0.8346820351483331,
+                3.793385692914583,
+                -0.0285782939285446,
+            ],
+        );
+        // `k2` omitted: -0.0186 V, and `lk2` does not move the default.
+        held(
+            &card(Polarity::Nmos, &[("vth0", 0.3), ("k1", 0.275)]),
+            [
+                0.3,
+                0.3307416269932846,
+                0.4032728657559396,
+                0.7187449067946795,
+                0.2163304307721823,
+            ],
+        );
+        held(
+            &card(
+                Polarity::Nmos,
+                &[("vth0", 0.3), ("k1", 0.275), ("lk2", 0.01)],
+            ),
+            [
+                0.3,
+                0.3307416269932846,
+                0.4032728657559396,
+                0.7187449067946795,
+                0.2163304307721823,
+            ],
+        );
+        // Both omitted: the pair (2.2.8) to (2.2.12) derive, which
+        // saturates the body effect at the default `vbm` of -3 V.
+        held(
+            &card(Polarity::Nmos, &[("vth0", 0.3)]),
+            [
+                0.3,
+                0.3433863310191259,
+                0.4370976364501065,
+                0.6421543897569607,
+                0.1721256201871743,
+            ],
+        );
+        // The derivation reads the geometry terms of its inputs: at 1 µm,
+        // `lvbm = -37` is the `vbm = -40 V` of the explicit card.
+        let short = Instance::default();
+        let moved = card(
+            Polarity::Nmos,
+            &[("vth0", 0.3), ("vbm", -3.0), ("lvbm", -37.0)],
+        );
+        for (vbs, want) in [
+            (-0.25, 0.325513132411585),
+            (-1.0, 0.387408895475474),
+            (-8.0, 0.6962612898025666),
+            (0.5, 0.2324852351776181),
+        ] {
+            let got = moved.vth(&short, 1.0e-3, 1.5, vbs).unwrap();
+            assert!(
+                (got / want - 1.0).abs() < 1e-12,
+                "{vbs} V: {got} against {want}"
+            );
+        }
+        // A card that omits `vfb` together with `vth0` has the flat-band
+        // voltage at -1 V, on either release line.
+        for extra in [
+            &[("k1", 0.275), ("k2", 0.3)][..],
+            &[("version", 4.6), ("k1", 0.275), ("k2", 0.3)][..],
+        ] {
+            held(
+                &card(Polarity::Nmos, extra),
+                [
+                    0.0701697143992152,
+                    0.1804813888002863,
+                    0.4918526468922513,
+                    3.037308480016902,
+                    -0.1722312165068392,
+                ],
+            );
+        }
+        // A p-channel card omits `vth0` to the negated value: at the
+        // mirrored biases the oracle prints the digits of the n-channel
+        // card for it and for the card that writes `vth0 = -0.170169714399215`.
+        let omitted = card(Polarity::Pmos, &[("vfb", -0.9), ("k1", 0.275), ("k2", 0.3)]);
+        let written = card(
+            Polarity::Pmos,
+            &[
+                ("vth0", -0.170169714399215),
+                ("vfb", -0.9),
+                ("k1", 0.275),
+                ("k2", 0.3),
+            ],
+        );
+        for (vbs, want) in [(0.0, 0.1701697143992152), (-1.0, 0.5918526468922513)].into_iter() {
+            let got = omitted.vth(&wide, -1.0e-3, -1.5, -vbs).unwrap();
+            assert!(
+                (got / want - 1.0).abs() < 1e-12,
+                "{vbs} V: {got} against {want}"
+            );
+            let twin = written.vth(&wide, -1.0e-3, -1.5, -vbs).unwrap();
+            assert!(
+                (twin / want - 1.0).abs() < 1e-12,
+                "{vbs} V: {twin} against {want}"
+            );
+        }
+        // The oracle fails the operating point where the derivation
+        // divides by zero; the core names the card.
+        let reason = Unsupported("vbm at or above zero on a card that omits k1 and k2");
+        for vbm in [0.0, 0.4] {
+            let dc = card(Polarity::Nmos, &[("vth0", 0.3), ("vbm", vbm)]);
+            assert_eq!(dc.vth(&wide, 1.0, 1.5, 0.0), Err(reason.clone()));
+            assert_eq!(dc.evaluate(&wide, 1.0, 1.5, 0.0), Err(reason.clone()));
+            assert_eq!(dc.drain_current(&wide, 1.0, 1.5, 0.0), Err(reason.clone()));
+        }
     }
 
     /// `delvto` adds to the signed `vth0` (2.5.5). A given `vfb` shifts
@@ -3625,17 +3883,6 @@ mod tests {
     /// from the equations of 2.5.5 as written is refused, never a number.
     #[test]
     fn inputs_whose_oracle_value_is_not_held_are_refused() {
-        // No vth0, with or without vfb: vth0 then follows from vfb (2.1.4).
-        let mut p = Params::with_polarity(Polarity::Nmos);
-        p.set("k1", 0.275);
-        p.set("k2", 0.0);
-        assert!(Dc::new(p.clone(), Polarity::Nmos, 27.0)
-            .vth(&Instance::default(), 1.0, 1.0, 0.0)
-            .is_err());
-        p.set("vfb", -0.9);
-        assert!(Dc::new(p, Polarity::Nmos, 27.0)
-            .vth(&Instance::default(), 1.0, 1.0, 0.0)
-            .is_err());
         // dsub = 0 divided by zero at Vds = 0.
         assert!(vth(&card(&[("dsub", 0.0)]), 1e-6, 0.0, 0.0).is_err());
         // A negative narrow-width coefficient and a negative short-channel

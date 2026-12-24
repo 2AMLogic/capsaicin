@@ -1064,12 +1064,15 @@ parameters! {
         /// An explicit positive `vtl` enables the source-end velocity limit.
         "vtl" => vtl_given,
         /// Whether the card wrote `vfb`: without it the flat-band
-        /// voltage follows from `vth0` (2.1.4).
+        /// voltage follows from `vth0` (2.1.4), or is `-1 V` where the card
+        /// omits `vth0` too (`Dc::size`).
         "vfb" => vfb_given,
         /// Whether the card wrote `vth0`; with both given `vth0` wins.
         "vth0" => vth0_given,
-        /// Whether the card wrote `k1` and `k2`: without them the two
-        /// follow from `ndep`, `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12).
+        /// Whether the card wrote `k1` and `k2`: without one the default
+        /// of the manual stands, without both the pair follows from `ndep`,
+        /// `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12), unscaled by the
+        /// geometry terms of the coefficient (`Dc::body_coefficients`).
         "k1" => k1_given,
         "k2" => k2_given,
         /// Whether the card wrote `dsub`: without it `dsub` takes the
