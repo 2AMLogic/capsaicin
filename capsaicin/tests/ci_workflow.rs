@@ -14,7 +14,8 @@
 //! them, and the tests then skip.
 //!
 //! The benchmarks have their own workflow, `bench.yml`, which runs the
-//! command `docs/benchmarks.md` documents and nothing that `cargo test` runs.
+//! command `docs/benchmarks.md` documents, and the one test that launches a
+//! bench target, which the `cargo test` job leaves ignored.
 //!
 //! The device-oracle workflow installs the PDK model files from the commit of
 //! the pdks repository that the oracle pin, `tools/oracle/ngspice.lock`, names
@@ -76,6 +77,7 @@ const ORACLE_WORKFLOW: &str = ".github/workflows/oracle.yml";
 const DEVICE_ORACLE_WORKFLOW: &str = ".github/workflows/device-oracle.yml";
 const BENCH_WORKFLOW: &str = ".github/workflows/bench.yml";
 const BENCHMARKS_DOC: &str = "docs/benchmarks.md";
+const REPLAY_TEST: &str = "run: cargo test -p capsaicin-criterion --test replay -- --ignored";
 const NETLIST_WORKFLOW: &str = ".github/workflows/netlist.yml";
 const CORPUS_WORKFLOW: &str = ".github/workflows/corpus.yml";
 const WORKFLOWS: &str = ".github/workflows";
@@ -1690,6 +1692,11 @@ fn benchmarks_run_in_their_own_workflow_never_in_the_test_job() {
         job.iter()
             .any(|line| line.trim().starts_with("run: cargo bench ")),
         "bench does not run `cargo bench`"
+    );
+    assert!(has(&job, REPLAY_TEST), "bench does not replay a record");
+    assert!(
+        !workflow.contains("--ignored") && !workflow.contains("--include-ignored"),
+        "the test job runs ignored tests, which launch a bench target"
     );
 }
 

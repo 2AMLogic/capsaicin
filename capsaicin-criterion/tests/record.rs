@@ -1,4 +1,4 @@
-use capsaicin_criterion::record::{command, record, Command, Environment, Subject};
+use capsaicin_criterion::record::{captured, record, Command, Environment, Subject};
 use capsaicin_criterion::reference::Reference;
 
 fn subject() -> Subject<'static> {
@@ -28,10 +28,9 @@ fn environment() -> Environment {
             configure: "--enable-osdi --with-x=no".to_owned(),
             pin: "https://example.invalid/pdks/blob/0000/tools/versions.lock".to_owned(),
         },
-        command: Command {
+        command: Command::Captured {
             environment: Vec::new(),
             line: "cargo bench -p capsaicin-criterion --bench solver".to_owned(),
-            caveat: None,
         },
         date: "2026-12-15".to_owned(),
     }
@@ -107,16 +106,21 @@ fn a_dirty_checkout_is_named() {
 #[test]
 fn record_names_the_reproducing_command_with_its_environment() {
     let mut environment = environment();
-    environment.command = command(
-        "capsaicin-criterion",
-        "solver",
-        None,
-        Some(std::ffi::OsStr::new("-C target-cpu=native")),
-        &words(&["--sample-size", "10"]),
+    environment.command = captured(
+        &argv(&[
+            "cargo",
+            "bench",
+            "--bench",
+            "solver",
+            "--",
+            "--sample-size",
+            "10",
+        ]),
+        &vars(&[("RUSTFLAGS", "-C target-cpu=native")]),
     );
     assert_eq!(
         line(&record(&subject(), &environment), "command:"),
-        "command:     RUSTFLAGS='-C target-cpu=native' cargo bench -p capsaicin-criterion --bench solver -- --sample-size 10"
+        "command:     RUSTFLAGS='-C target-cpu=native' cargo bench --bench solver -- --sample-size 10"
     );
 }
 
@@ -180,10 +184,9 @@ fn what_the_host_did_not_answer_prints_as_unknown() {
         reference: Reference::Unresolved {
             why: "no checkout".to_owned(),
         },
-        command: Command {
+        command: Command::Captured {
             environment: Vec::new(),
             line: "cargo bench".to_owned(),
-            caveat: None,
         },
         date: "2026-12-15".to_owned(),
     };
@@ -214,294 +217,113 @@ fn a_multi_line_field_keeps_its_lines_inside_the_record() {
     assert!(text.contains("\n               second line"), "{text}");
 }
 
-fn words(strings: &[&str]) -> Vec<String> {
-    strings.iter().map(|s| (*s).to_owned()).collect()
+fn argv(words: &[&str]) -> Vec<Vec<u8>> {
+    words.iter().map(|word| word.as_bytes().to_vec()).collect()
 }
 
-/// Replays `command` in bash with a stand-in `cargo` that prints the
-/// `RUSTFLAGS` it was given and then each argument on a line of its own.
-#[cfg(unix)]
-fn replay(command: &Command, tag: &str) -> Vec<String> {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!(
-        "capsaicin-criterion-test-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let cargo = dir.join("cargo");
-    std::fs::write(
-        &cargo,
-        "#!/bin/sh\nprintf '%s\\n' \"RUSTFLAGS=$RUSTFLAGS\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
-    let line = format!("{} {}", command.environment.join(" "), command.line);
-    let output = std::process::Command::new("bash")
-        .args(["-c", &line])
-        .env("PATH", path)
-        .env_remove("RUSTFLAGS")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "`{line}` failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
+fn vars(pairs: &[(&str, &str)]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    pairs
+        .iter()
+        .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
         .collect()
 }
 
-#[cfg(unix)]
-#[test]
-fn the_reproducing_command_replays_with_its_values_intact() {
-    let command = command(
-        "bench-consumer",
-        "solver",
-        Some("dev"),
-        Some(std::ffi::OsStr::new("-C target-cpu=native")),
-        &words(&[
-            "--sample-size",
-            "10",
-            "--save-baseline",
-            "it's a name",
-            "dot product",
-            "$HOME",
-        ]),
-    );
-    assert_eq!(
-        replay(&command, "replay"),
-        [
-            "RUSTFLAGS=-C target-cpu=native",
-            "bench",
-            "--profile",
-            "dev",
-            "-p",
-            "bench-consumer",
-            "--bench",
-            "solver",
-            "--",
-            "--sample-size",
-            "10",
-            "--save-baseline",
-            "it's a name",
-            "dot product",
-            "$HOME",
-        ]
-    );
-}
-
-#[test]
-fn the_reproducing_command_names_the_package_of_the_calling_target() {
-    let command = command("bench-consumer", "solver", None, None, &[]);
-    assert_eq!(command.line, "cargo bench -p bench-consumer --bench solver");
-    assert!(command.environment.is_empty());
-}
-
-#[test]
-fn the_reproducing_command_drops_the_bench_flag_cargo_adds() {
-    let command = command(
-        "c",
-        "b",
-        None,
-        None,
-        &words(&["--bench", "--sample-size", "10"]),
-    );
-    assert_eq!(
-        command.line,
-        "cargo bench -p c --bench b -- --sample-size 10"
-    );
-}
-
-#[test]
-fn the_reproducing_command_names_a_profile_that_is_not_the_default() {
-    let command = command("c", "b", Some("dev"), None, &[]);
-    assert_eq!(command.line, "cargo bench --profile dev -p c --bench b");
-}
-
-#[test]
-fn the_profile_is_read_from_where_cargo_put_the_executable() {
-    use std::path::Path;
-    let exe = |path: &str| capsaicin_criterion::profile(Path::new(path));
-    assert_eq!(exe("/t/release/deps/placeholder-1a2b"), None);
-    assert_eq!(
-        exe("/t/debug/deps/placeholder-1a2b").as_deref(),
-        Some("dev")
-    );
-    assert_eq!(
-        exe("/t/aarch64-unknown-linux-gnu/debug/deps/placeholder-1a2b").as_deref(),
-        Some("dev")
-    );
-    assert_eq!(
-        exe("/t/x86_64-unknown-linux-gnu/release/deps/placeholder-1a2b"),
-        None
-    );
-    assert_eq!(
-        exe("/t/profiling/deps/placeholder-1a2b").as_deref(),
-        Some("profiling")
-    );
-    assert_eq!(exe("/t/debug/placeholder"), None);
-    assert_eq!(
-        exe("/t/debug/build/pkg/0a1b/out/placeholder-0a1b").as_deref(),
-        Some("dev")
-    );
-    assert_eq!(exe("/t/release/build/pkg/0a1b/out/placeholder-0a1b"), None);
-    assert_eq!(
-        exe("/t/x86_64-unknown-linux-gnu/profiling/build/pkg/0a1b/out/p-0a1b").as_deref(),
-        Some("profiling")
-    );
-}
-
-#[test]
-fn the_profile_of_this_test_executable_matches_how_it_was_built() {
-    let exe = std::env::current_exe().unwrap();
-    let profile = capsaicin_criterion::profile(&exe);
-    if cfg!(debug_assertions) {
-        assert_eq!(profile.as_deref(), Some("dev"), "{}", exe.display());
+fn parts(command: Command) -> (Vec<String>, String) {
+    match command {
+        Command::Captured { environment, line } => (environment, line),
+        Command::Unreproducible { why } => panic!("unreproducible: {why}"),
     }
 }
 
 #[test]
-fn cargo_bench_args_reads_the_build_options_cargo_was_given() {
-    let argv = words(&[
-        "/home/u/.cargo/bin/cargo",
-        "--config",
-        "profile.bench.opt-level=0",
-        "bench",
-        "-p",
-        "c",
-        "--features",
-        "solver",
-        "--",
-        "--sample-size",
-        "10",
-    ]);
-    assert_eq!(
-        capsaicin_criterion::cargo_bench_args(&argv).unwrap(),
-        words(&[
+fn every_word_cargo_was_given_is_kept_on_both_sides_of_the_separator() {
+    let (environment, line) = parts(captured(
+        &argv(&[
+            "/home/u/.cargo/bin/cargo",
+            "--color",
+            "never",
             "--config",
             "profile.bench.opt-level=0",
             "bench",
-            "-p",
-            "c",
             "--features",
-            "solver"
-        ])
+            "solver",
+            "--bench",
+            "placeholder",
+            "dot_product",
+            "--",
+            "--save-baseline",
+            "it's a name",
+            "$HOME",
+            "",
+        ]),
+        &[],
+    ));
+    assert!(environment.is_empty());
+    assert_eq!(
+        line,
+        "cargo --color never --config profile.bench.opt-level=0 bench --features solver \
+         --bench placeholder dot_product -- --save-baseline 'it'\\''s a name' '$HOME' ''"
     );
-    assert!(capsaicin_criterion::cargo_bench_args(&words(&["cargo", "test"])).is_none());
-    assert!(capsaicin_criterion::cargo_bench_args(&words(&["bash", "bench"])).is_none());
-    assert!(capsaicin_criterion::cargo_bench_args(&words(&["cargo-nextest", "bench"])).is_none());
 }
 
 #[test]
-fn the_captured_command_keeps_every_build_option_and_drops_the_bench_flag() {
-    let cargo = words(&["bench", "--features", "solver", "--bench", "solver"]);
-    let command = capsaicin_criterion::captured_command(
-        &cargo,
-        vec!["CARGO_PROFILE_BENCH_OPT_LEVEL=0".to_owned()],
-        &words(&["--bench", "--sample-size", "10"]),
-    );
+fn the_environment_names_what_changes_the_build() {
+    let (environment, _) = parts(captured(
+        &argv(&["cargo", "bench"]),
+        &vars(&[
+            ("PATH", "/bin"),
+            ("RUSTFLAGS", "-C target-cpu=native"),
+            ("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+avx2"),
+            (
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+                "-Ctarget-feature=+fma",
+            ),
+            ("CARGO_TARGET_DIR", "/t"),
+            ("CARGO_PROFILE_BENCH_OPT_LEVEL", "0"),
+            ("CARGO_HOME", "/h"),
+            ("RUSTUP_TOOLCHAIN", "nightly"),
+        ]),
+    ));
     assert_eq!(
-        command.line,
-        "cargo bench --features solver --bench solver -- --sample-size 10"
-    );
-    assert_eq!(command.environment, ["CARGO_PROFILE_BENCH_OPT_LEVEL=0"]);
-    assert!(command.caveat.is_none());
-}
-
-#[test]
-fn the_run_environment_names_what_changes_the_build() {
-    let vars = [
-        ("PATH", "/bin"),
-        ("RUSTFLAGS", "-C target-cpu=native"),
-        ("CARGO_PROFILE_BENCH_OPT_LEVEL", "0"),
-        ("CARGO_HOME", "/h"),
-    ]
-    .map(|(n, v)| (n.into(), v.into()));
-    assert_eq!(
-        capsaicin_criterion::run_environment(vars),
+        environment,
         [
+            "CARGO_ENCODED_RUSTFLAGS=-Ctarget-feature=+avx2",
             "CARGO_PROFILE_BENCH_OPT_LEVEL=0",
-            "RUSTFLAGS='-C target-cpu=native'"
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-Ctarget-feature=+fma",
+            "RUSTFLAGS='-C target-cpu=native'",
+            "RUSTUP_TOOLCHAIN=nightly",
         ]
     );
 }
 
 #[test]
-fn a_caveat_is_printed_with_the_command() {
-    let mut environment = environment();
-    environment.command.caveat = Some("not reproducible from this record: why".to_owned());
-    let text = record(&subject(), &environment);
-    let at = text.find("command:").unwrap();
-    let after = &text[at..];
-    let second = after.lines().nth(1).unwrap();
-    assert!(
-        second
-            .trim_start()
-            .starts_with("not reproducible from this record"),
-        "{after}"
-    );
-}
-
-/// A real `cargo bench`, with a `--config` that changes the build and a
-/// feature-free target: the record's command must carry the `--config`, and
-/// replaying it must print the same command again.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_real_cargo_bench_records_its_build_options_and_replays() {
-    let target =
-        std::env::temp_dir().join(format!("capsaicin-criterion-cargo-{}", std::process::id()));
-    let run = |line: &[&str]| {
-        let output = std::process::Command::new(env!("CARGO"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .env("CARGO_TARGET_DIR", &target)
-            .env("CRITERION_HOME", target.join("criterion"))
-            .env_remove("RUSTFLAGS")
-            .args(line)
-            .output()
-            .unwrap();
+fn what_cannot_be_captured_is_unreproducible() {
+    let bench = argv(&["cargo", "bench"]);
+    let mut not_utf8 = bench.clone();
+    not_utf8.push(vec![0xff]);
+    let cases = [
+        captured(&[], &[]),
+        captured(&argv(&["cargo", "test"]), &[]),
+        captured(&argv(&["bash", "bench"]), &[]),
+        captured(&argv(&["cargo-nextest", "bench"]), &[]),
+        captured(&argv(&["/t/release/deps/placeholder-1a2b"]), &[]),
+        captured(&not_utf8, &[]),
+        captured(&argv(&["cargo", "bench", "two\nlines"]), &[]),
+        // Cargo separates the flags of this variable with a unit separator.
+        captured(
+            &bench,
+            &vars(&[("CARGO_ENCODED_RUSTFLAGS", "-C\u{1f}opt-level=1")]),
+        ),
+    ];
+    for command in cases {
+        let mut environment = environment();
+        environment.command = command;
+        let text = record(&subject(), &environment);
+        let printed = line(&text, "command:");
         assert!(
-            output.status.success(),
-            "{line:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
+            printed.starts_with("command:     unreproducible: "),
+            "{printed}"
         );
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let first = run(&[
-        "bench",
-        "--jobs",
-        "2",
-        "--config",
-        "profile.bench.opt-level=0",
-        "-p",
-        "capsaicin-criterion",
-        "--bench",
-        "placeholder",
-        "--",
-        "--list",
-    ]);
-    let recorded = first
-        .lines()
-        .find_map(|l| l.trim_start().strip_prefix("command:"))
-        .unwrap_or_else(|| panic!("no command line in:\n{first}"))
-        .trim();
-    // Variables the outer cargo exported (`CARGO_PROFILE_*`) come first; the
-    // child inherits them, so the replay needs only the words from `cargo`.
-    let from_cargo = &recorded[recorded.find("cargo bench").unwrap_or(0)..];
-    assert!(
-        from_cargo.starts_with("cargo bench --jobs 2 --config profile.bench.opt-level=0 -p"),
-        "{recorded}"
-    );
-    assert!(
-        !first.contains("not reproducible from this record"),
-        "{first}"
-    );
-    let words: Vec<&str> = from_cargo.split(' ').skip(1).collect();
-    let second = run(&words);
-    assert!(second.contains(recorded), "{second}");
-    let _ = std::fs::remove_dir_all(&target);
+        assert!(printed.ends_with("is not published"), "{printed}");
+    }
 }

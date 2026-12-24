@@ -19,10 +19,7 @@ pub mod reference;
 pub mod statistics;
 pub mod time;
 
-pub use record::{
-    captured_command, cargo_bench_args, command, probe, profile, record, run_environment, Command,
-    Environment, Subject,
-};
+pub use record::{captured, probe, record, Command, Environment, Subject};
 pub use reference::Reference;
 
 use criterion::Criterion;
@@ -31,13 +28,10 @@ use std::process::Command as Process;
 use std::time::SystemTime;
 
 /// Runs `benches` on a criterion configured from this process's arguments,
-/// between the record of the run and the table of its samples. `package` is
-/// the cargo package of the crate that holds the bench target, as
-/// `env!("CARGO_PKG_NAME")` gives it there, and `bench` is the target's name:
-/// the record's reproducing command names both.
-pub fn run(package: &str, bench: &str, subject: Subject<'_>, benches: impl FnOnce(&mut Criterion)) {
+/// between the record of the run and the table of its samples.
+pub fn run(subject: Subject<'_>, benches: impl FnOnce(&mut Criterion)) {
     let started = SystemTime::now();
-    let environment = probe(package, bench);
+    let environment = probe();
     let criterion = Criterion::default().configure_from_args();
     measured(
         criterion,

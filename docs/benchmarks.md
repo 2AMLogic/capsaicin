@@ -91,16 +91,20 @@ From the root of the workspace:
 cargo bench -p capsaicin-criterion --bench placeholder
 ```
 
-The record's `command:` line is the `cargo bench` command cargo was given,
-read from the process that started the benchmark, so `--features`,
-`--config`, `--profile` and `-p` replay as typed. Criterion's arguments
-follow a `--`: `-- --sample-size 10` cuts the samples. `RUSTFLAGS` and any
-`CARGO_PROFILE_*` or `CARGO_BUILD_*` variable set in the environment come
-first in the line. Where the parent is not `cargo bench` (the binary run by
-hand, or under another runner) or the host does not let a process read its
-parent's arguments (only Linux does), the harness rebuilds a line from the
-executable alone, which cannot see `--features` or `--config`, and says so
-under it: the run is not reproducible from that record.
+The record's `command:` line is captured, not rebuilt: it is every argument
+of the `cargo bench` process that started the benchmark, on both sides of any
+`--`, behind the variables of that process's environment that change the build
+(`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_TARGET_*`, `CARGO_PROFILE_*`,
+`CARGO_BUILD_*`, `CARGO_UNSTABLE_*`, `CARGO_INCREMENTAL`, the `RUSTC*`
+overrides and `RUSTUP_TOOLCHAIN`, which is where `cargo +toolchain` arrives).
+The line prints `unreproducible`, with the reason, where the parent is not
+`cargo bench` (the binary run by hand, under another runner or through a cargo
+alias), where the host does not let a process read its parent (only Linux
+does), or where a value cannot be written on one line (several flags in
+`CARGO_ENCODED_RUSTFLAGS`). Such a run is not published. The line is for the
+directory the command was typed in and a POSIX shell. Cargo configuration
+files are not part of it: one outside the checkout, such as
+`$CARGO_HOME/config.toml`, has to be absent or the same where it is replayed.
 The reference line asks `tools/oracle/ngspice --version`, which builds the
 oracle on first use. `CRITERION_HOME` moves where criterion keeps its
 samples.
@@ -119,6 +123,13 @@ pull request and on every push to `main`, on the two architectures of
 cargo bench -p capsaicin-criterion --bench placeholder -- --warm-up-time 1 --measurement-time 2 --sample-size 10
 ```
 
+Before it, the job runs the one test that launches a bench target, which
+replays a recorded command and is ignored under a plain `cargo test`:
+
+```sh
+cargo test -p capsaicin-criterion --test replay -- --ignored
+```
+
 The run proves that the harness builds and completes and that the record
 prints. A time from it is not a measurement: a shared runner's hardware is
 in no row of the results table and is not the same from one run to the next,
@@ -134,9 +145,8 @@ this section.
 1. Declare the target in the crate's `Cargo.toml` with `harness = false`, and
    make `capsaicin-criterion` a dev-dependency of that crate.
 2. In `benches/<name>.rs`, call `capsaicin_criterion::run` once from `main` with
-   `env!("CARGO_PKG_NAME")` (the record's command names the package that
-   holds the target), the target's name, a `Subject` whose three fields say what is measured,
-   and the closure that registers the benchmarks on criterion.
+   a `Subject` whose three fields say what is measured, and the closure that
+   registers the benchmarks on criterion.
 3. Name the target in the command of `bench.yml`, so CI runs it. The test
    above fails until this document gives the same command.
 

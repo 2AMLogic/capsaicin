@@ -1,7 +1,6 @@
 //! The record of a run: the eight fields `docs/benchmarks.md` requires of a
 //! published number, printed before any.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
@@ -31,21 +30,38 @@ pub struct Subject<'a> {
     pub threads: &'a str,
 }
 
-/// The command that reproduces the run, and the environment it needs.
+/// The invocation that built and started the run, captured from the cargo
+/// process itself and never rebuilt from what the bench binary can see.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Command {
-    /// `NAME=value`, one per variable.
-    pub environment: Vec<String>,
-    /// The command line.
-    pub line: String,
-    /// Why the line may not rebuild what ran, when it is not the command
-    /// cargo was given: cargo hands a bench binary nothing of its own
-    /// arguments, so a process cargo did not start cannot say them.
-    pub caveat: Option<String>,
+pub enum Command {
+    /// What `cargo bench` was given.
+    Captured {
+        /// `NAME=value`, one per variable of cargo's environment that changes
+        /// the build.
+        environment: Vec<String>,
+        /// The command line, as a POSIX shell takes it.
+        line: String,
+    },
+    /// The invocation could not be captured.
+    Unreproducible {
+        /// Why not.
+        why: String,
+    },
 }
 
-/// The caveat of a command put together from the executable alone.
-const NOT_CAPTURED: &str = "not reproducible from this record: the cargo command that built this run could not be read (this process was not started by `cargo bench`), so build options such as --features, --config or CARGO_* settings are not in it";
+/// The variables, besides the `CARGO_*` families of [`changes_the_build`],
+/// that change what cargo builds. `RUSTUP_TOOLCHAIN` is how a `+toolchain`
+/// argument, which rustup consumes, reaches cargo.
+const BUILD_VARIABLES: [&str; 8] = [
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_INCREMENTAL",
+    "RUSTC",
+    "RUSTC_BOOTSTRAP",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "RUSTC_WRAPPER",
+    "RUSTFLAGS",
+    "RUSTUP_TOOLCHAIN",
+];
 
 /// Everything the host and the checkout say about a run; [`probe`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,10 +86,8 @@ pub struct Environment {
     pub date: String,
 }
 
-/// Reads the environment of a run of the bench target `bench` of the cargo
-/// package `package`: the package of the crate that holds the target, which
-/// its `main` names with `env!("CARGO_PKG_NAME")`.
-pub fn probe(package: &str, bench: &str) -> Environment {
+/// Reads the environment of this run.
+pub fn probe() -> Environment {
     let hardware = host::hardware();
     let root = repository_root();
     let (commit, dirty) = root.as_deref().map_or((None, None), git);
@@ -91,37 +105,11 @@ pub fn probe(package: &str, bench: &str) -> Environment {
         rustc: rustc_version(),
         target_features: target_features(),
         reference,
-        command: run_command(package, bench),
+        command: invocation(),
         date: time::today(),
         hardware,
         commit,
         dirty,
-    }
-}
-
-/// The command of this run: the one cargo was given, read from the parent
-/// process, so `--features`, `--config` and the like replay; or, where the
-/// parent is not `cargo bench`, the command rebuilt from the executable, with
-/// a caveat that it may not be the one that ran.
-fn run_command(package: &str, bench: &str) -> Command {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match parent_cargo_args() {
-        Some(cargo) => captured_command(&cargo, run_environment(std::env::vars_os()), &args),
-        None => {
-            let mut command = command(
-                package,
-                bench,
-                std::env::current_exe()
-                    .ok()
-                    .as_deref()
-                    .and_then(profile)
-                    .as_deref(),
-                std::env::var_os("RUSTFLAGS").as_deref(),
-                &args,
-            );
-            command.caveat = Some(NOT_CAPTURED.to_owned());
-            command
-        }
     }
 }
 
@@ -166,15 +154,17 @@ pub fn record(subject: &Subject, environment: &Environment) -> String {
         }
     };
     field(&mut text, "reference:", &reference);
-    let mut command = environment.command.environment.join(" ");
-    if !command.is_empty() {
-        command.push(' ');
-    }
-    command.push_str(&environment.command.line);
-    if let Some(caveat) = &environment.command.caveat {
-        command.push('\n');
-        command.push_str(caveat);
-    }
+    let command = match &environment.command {
+        Command::Captured { environment, line } => environment
+            .iter()
+            .chain([line])
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+        Command::Unreproducible { why } => {
+            format!("unreproducible: {why}; a number from this run is not published")
+        }
+    };
     field(&mut text, "command:", &command);
     field(&mut text, "timed:", subject.timed);
     field(
@@ -274,166 +264,117 @@ fn enabled(feature: &str) -> bool {
     }
 }
 
-/// The cargo profile `--profile` must name to rebuild the executable `exe`,
-/// or `None` when it is the profile `cargo bench` uses unasked. Cargo keeps a
-/// target's executable in `<target>/[<triple>/]<profile directory>/deps/` or,
-/// under the build-directory layout of newer cargo, in
-/// `<profile directory>/build/<package>/<hash>/out/`. The directory is `debug`
-/// for `dev`, `release` for `release` and `bench`, and the profile's own name
-/// for any other. `release` is read as `bench` because the two share a
-/// directory; a `--profile release` run replays under `bench`, which differs
-/// only where a manifest sets `[profile.bench]` apart.
-pub fn profile(exe: &Path) -> Option<String> {
-    let layout = exe
-        .ancestors()
-        .skip(1)
-        .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))?;
-    let directory = layout.parent()?.file_name()?.to_str()?;
-    match directory {
-        "release" => None,
-        "debug" => Some("dev".to_owned()),
-        other => Some(other.to_owned()),
+/// The command of a run started by the process with the argument vector
+/// `argv` and the environment `vars`, each word as the operating system holds
+/// it. It is captured when that process is `cargo bench`: every word after the
+/// program, on both sides of any `--`, and the variables that change the
+/// build. Anything else, or a word that cannot be printed as it is, is
+/// [`Command::Unreproducible`].
+pub fn captured(argv: &[Vec<u8>], vars: &[(Vec<u8>, Vec<u8>)]) -> Command {
+    match capture(argv, vars) {
+        Ok((environment, line)) => Command::Captured { environment, line },
+        Err(why) => Command::Unreproducible { why },
     }
 }
 
-/// The command that reruns the bench target `bench` of `package` as this
-/// process ran, from the executable alone (what [`captured_command`] reads from
-/// cargo itself is not here: `--features`, `--config`), under `profile` where it is not the default `bench` profile:
-/// the arguments criterion received follow a `--`, and the environment a
-/// number depends on comes first. Every value is quoted for a POSIX shell, so
-/// the line replays as it prints.
-pub fn command(
-    package: &str,
-    bench: &str,
-    profile: Option<&str>,
-    rustflags: Option<&OsStr>,
-    args: &[String],
-) -> Command {
-    let mut environment = Vec::new();
-    if let Some(flags) = rustflags {
-        environment.push(format!("RUSTFLAGS={}", quoted(&flags.to_string_lossy())));
+fn capture(argv: &[Vec<u8>], vars: &[(Vec<u8>, Vec<u8>)]) -> Result<(Vec<String>, String), String> {
+    let not_cargo = || "this process was not started by `cargo bench`".to_owned();
+    let (program, rest) = argv.split_first().ok_or_else(not_cargo)?;
+    let program = String::from_utf8_lossy(program);
+    if Path::new(program.as_ref())
+        .file_stem()
+        .is_none_or(|stem| stem != "cargo")
+        || !is_bench(rest)
+    {
+        return Err(not_cargo());
     }
-    let mut line = String::from("cargo bench");
-    if let Some(profile) = profile {
-        line.push_str(&format!(" --profile {}", quoted(profile)));
-    }
-    line.push_str(&format!(
-        " -p {} --bench {}",
-        quoted(package),
-        quoted(bench)
-    ));
-    let mut args = args.iter().filter(|arg| *arg != "--bench").peekable();
-    if args.peek().is_some() {
-        line.push_str(" --");
-        for arg in args {
-            line.push(' ');
-            line.push_str(&quoted(arg));
-        }
-    }
-    Command {
-        environment,
-        line,
-        caveat: None,
-    }
-}
-
-/// The environment variables that change what cargo builds, as `NAME=value`
-/// words for a POSIX shell, in name order: `RUSTFLAGS`, and the
-/// `CARGO_PROFILE_*` and `CARGO_BUILD_*` settings.
-pub fn run_environment(
-    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-) -> Vec<String> {
-    let mut found: Vec<(String, String)> = vars
-        .into_iter()
-        .filter_map(|(name, value)| {
-            Some((
-                name.into_string().ok()?,
-                value.to_string_lossy().into_owned(),
-            ))
-        })
-        .filter(|(name, _)| {
-            name == "RUSTFLAGS"
-                || name.starts_with("CARGO_PROFILE_")
-                || name.starts_with("CARGO_BUILD_")
-        })
-        .collect();
-    found.sort();
-    found
-        .into_iter()
-        .map(|(name, value)| format!("{name}={}", quoted(&value)))
-        .collect()
-}
-
-/// The command that reruns a run whose cargo arguments are `cargo` (the
-/// words of `cargo bench ...` before any `--`, as [`cargo_bench_args`] reads
-/// them): those arguments as given, then the arguments criterion received
-/// after a `--`. Every value is quoted for a POSIX shell.
-pub fn captured_command(cargo: &[String], environment: Vec<String>, args: &[String]) -> Command {
     let mut line = String::from("cargo");
-    for word in cargo {
+    for word in rest {
+        let word = printable(word).ok_or_else(|| {
+            "an argument of cargo holds bytes a line of text cannot carry".to_owned()
+        })?;
         line.push(' ');
         line.push_str(&quoted(word));
     }
-    let mut args = args.iter().filter(|arg| *arg != "--bench").peekable();
-    if args.peek().is_some() {
-        line.push_str(" --");
-        for arg in args {
-            line.push(' ');
-            line.push_str(&quoted(arg));
+    let mut found = Vec::new();
+    for (name, value) in vars {
+        let name = String::from_utf8_lossy(name);
+        if !changes_the_build(&name) {
+            continue;
         }
+        let plain_name = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let value = printable(value).filter(|_| plain_name).ok_or_else(|| {
+            format!("the variable {name:?} of cargo cannot be written on a command line")
+        })?;
+        found.push(format!("{name}={}", quoted(value)));
     }
-    Command {
-        environment,
-        line,
-        caveat: None,
-    }
+    found.sort();
+    Ok((found, line))
 }
 
-/// The words cargo was given, from the argument vector `argv` of a process,
-/// when it is `cargo bench`: everything between the program and the first
-/// `--`. `None` for any other process, and for a `cargo` whose subcommand is
-/// not `bench`.
-pub fn cargo_bench_args(argv: &[String]) -> Option<Vec<String>> {
-    let (program, rest) = argv.split_first()?;
-    if Path::new(program).file_stem()?.to_str()? != "cargo" {
-        return None;
-    }
-    let words: Vec<String> = rest
-        .iter()
-        .take_while(|word| *word != "--")
-        .cloned()
-        .collect();
-    let mut words_iter = words.iter();
-    let subcommand = loop {
-        let word = words_iter.next()?;
-        match word.as_str() {
-            "--config" | "-Z" | "-C" => {
-                words_iter.next();
+/// Whether the subcommand among cargo's arguments is `bench`.
+fn is_bench(args: &[Vec<u8>]) -> bool {
+    let mut words = args.iter().map(Vec::as_slice);
+    while let Some(word) = words.next() {
+        match word {
+            b"--config" | b"--color" | b"-Z" | b"-C" => {
+                words.next();
             }
-            w if w.starts_with('-') || w.starts_with('+') => {}
-            w => break w,
+            w if w.starts_with(b"-") || w.starts_with(b"+") => {}
+            w => return w == b"bench",
         }
-    };
-    (subcommand == "bench").then_some(words)
+    }
+    false
 }
 
-/// The arguments of the process that started this one, when it is
-/// `cargo bench` and the host lets a process read its parent's (Linux).
-fn parent_cargo_args() -> Option<Vec<String>> {
+/// Whether the environment variable `name` changes what cargo builds.
+fn changes_the_build(name: &str) -> bool {
+    BUILD_VARIABLES.contains(&name)
+        || ["CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_UNSTABLE_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        // The target directory moves the build without changing it.
+        || (name.starts_with("CARGO_TARGET_") && name != "CARGO_TARGET_DIR")
+}
+
+/// `word` as text, when it is UTF-8 with no control character.
+fn printable(word: &[u8]) -> Option<&str> {
+    std::str::from_utf8(word)
+        .ok()
+        .filter(|word| !word.chars().any(char::is_control))
+}
+
+/// The command of this run, captured from the parent process: its argument
+/// vector and the environment it was started with, which holds none of what
+/// cargo sets for its own children. Only Linux lets a process read these.
+fn invocation() -> Command {
     #[cfg(target_os = "linux")]
     {
         let parent = std::os::unix::process::parent_id();
-        let raw = std::fs::read(format!("/proc/{parent}/cmdline")).ok()?;
-        let raw = raw.strip_suffix(&[0]).unwrap_or(&raw);
-        let argv: Vec<String> = raw
-            .split(|byte| *byte == 0)
-            .map(|word| String::from_utf8_lossy(word).into_owned())
+        let read = |file: &str| -> Option<Vec<Vec<u8>>> {
+            let raw = std::fs::read(format!("/proc/{parent}/{file}")).ok()?;
+            let raw = raw.strip_suffix(&[0]).unwrap_or(&raw);
+            Some(raw.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect())
+        };
+        let (Some(argv), Some(environ)) = (read("cmdline"), read("environ")) else {
+            return Command::Unreproducible {
+                why: "the parent process could not be read".to_owned(),
+            };
+        };
+        let vars: Vec<(Vec<u8>, Vec<u8>)> = environ
+            .iter()
+            .filter_map(|entry| {
+                let at = entry.iter().position(|byte| *byte == b'=')?;
+                Some((entry[..at].to_vec(), entry[at + 1..].to_vec()))
+            })
             .collect();
-        cargo_bench_args(&argv)
+        captured(&argv, &vars)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        None
+        Command::Unreproducible {
+            why: "this host does not let a process read the command that started it".to_owned(),
+        }
     }
 }
 

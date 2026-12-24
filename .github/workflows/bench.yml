@@ -57,5 +57,8 @@ jobs:
         # the oracle itself, so its build is not one here.
         continue-on-error: true
         run: tools/oracle/ngspice --version
+      - name: Replay a recorded command
+        # Builds and launches a bench target, so it is not in the test job.
+        run: cargo test -p capsaicin-criterion --test replay -- --ignored
       - name: Benchmark
         run: cargo bench -p capsaicin-criterion --bench placeholder -- --warm-up-time 1 --measurement-time 2 --sample-size 10

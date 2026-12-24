@@ -18,8 +18,6 @@ fn main() {
     let a: Vec<f64> = (0..ELEMENTS).map(|i| (i % 7) as f64 * 0.25).collect();
     let b: Vec<f64> = (0..ELEMENTS).map(|i| (i % 5) as f64 * 0.5).collect();
     run(
-        env!("CARGO_PKG_NAME"),
-        "placeholder",
         Subject {
             circuit: "none. The placeholder runs no deck: it takes the dot product of two 4096-element f64 vectors, the arithmetic of one block of instances, with no simulator code in it",
             timed: "the dot product alone, inputs and result behind black_box; the vectors are built before the clock starts, and no start-up, parsing or output is timed",
