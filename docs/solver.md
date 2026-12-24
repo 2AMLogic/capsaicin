@@ -84,21 +84,21 @@ minimum in parentheses, on one thread, and carries the eight fields of
    parser, the expander, the assembly and the solver accept are measured;
    the others are named under [The corpus decks](#the-corpus-decks) with
    the reason each was left out.
-2. **Hardware.** AMD Ryzen AI Max+ 395, 16 cores and 32 threads, 124 GiB of
-   memory, Linux 7.0.0-44-generic, on a shared worker with other jobs
-   running: the one-minute load average was 11.2, 10.8 and 17.1 when the
-   three commands started and 10.8, 17.1 and 22.8 when they ended, of 32
-   logical CPUs. No clock or governor setting was fixed; the governor was
-   `powersave`.
+2. **Hardware.** Intel Xeon Platinum 8488C, 16 vCPUs (8 cores, 2 threads
+   per core, 1 socket), 61 GiB of memory, Linux 7.0.0-1018-aws, a shared
+   cloud host with other jobs running: the one-minute load average was 17.1,
+   18.2 and 12.1 when the three commands started and 18.2, 12.1 and 16.1
+   when they ended. That is more runnable work than physical cores, and it
+   changed between commands, so compare absolute times with caution. The
+   ratios for `scircuit` and `ASIC_320ks`, whose two solvers ran in separate
+   processes, carry that difference. The host exposes no frequency governor
+   and none was set.
 3. **Thread count.** One thread per side: `faer` is built without `rayon`
    and runs with `Par::Seq`; the in-house solver has no threading.
 4. **Versions.** `faer` is `faier` 0.25.2 from crates.io, with `dyn-stack`
-   0.13.2; rustc 1.100.1 (20ddd0171 2026-11-25) on the stable channel named
-   by `rust-toolchain.toml`; the capsaicin commit is 8284236, whose
-   `capsaicin/src/solver/`, `capsaicin/benches/solver.rs`,
-   `capsaicin/benches/solver/` and `Cargo.lock` are those of the commit
-   that adds this revision of the tables; no `RUSTFLAGS`, so the x86-64
-   baseline.
+   0.13.2; rustc 1.100.0 (0ef1bc386 2026-11-09) on the stable channel named
+   by `rust-toolchain.toml`; the capsaicin commit is c289af7; no
+   `RUSTFLAGS`, so the x86-64 baseline.
 5. **Command.** Listed under [Reproducing](#reproducing), from a clean
    checkout.
 6. **What is timed.** Each phase on its own, with `Instant::now` around the
@@ -189,42 +189,43 @@ in-house solver only, as defined under [The trait](#the-trait).
 
 | Matrix | Solver | `analyze` | `factor` | `refactor` | `solve` | Relative residual | Pivot growth |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `fpga_dcop_06` | left-looking | 0.566 (0.534) | 0.172 (0.163) | 0.038 (0.037) | 0.010 (0.010) | 4.1e-18 | 1.00 |
-| `fpga_dcop_06` | `faer` | 0.399 (0.382) | 0.187 (0.150) | 0.116 (0.103) | 0.007 (0.007) | 5.6e-18 | — |
-| `memplus` | left-looking | 76.57 (76.05) | 6.196 (6.126) | 1.903 (1.885) | 0.150 (0.142) | 8.0e-18 | 0.20 |
-| `memplus` | `faer` | 25.21 (24.77) | 420.7 (408.3) | 389.3 (388.6) | 9.819 (9.702) | 1.8e-17 | — |
-| `bcircuit` | left-looking | 179.3 (175.4) | 227.0 (225.7) | 76.89 (76.15) | 4.303 (4.228) | 8.0e-19 | 1.00 |
-| `bcircuit` | `faer` | 30.56 (30.02) | 50.58 (48.91) | 44.09 (43.75) | 0.938 (0.885) | 9.3e-19 | — |
-| `hcircuit` | left-looking | 107.4 (102.2) | 34.77 (33.26) | 12.84 (12.11) | 1.568 (1.324) | 2.7e-18 | 11.31 |
-| `hcircuit` | `faer` | 33.89 (32.37) | 149.0 (143.3) | 123.6 (123.1) | 11.43 (11.10) | 8.8e-19 | — |
-| `scircuit` | left-looking | 770.2 (732.5) | 4526 (4461) | 1806 (1793) | 17.60 (17.50) | 2.9e-18 | 0.93 |
-| `scircuit` | `faer` | 138.4 (136.9) | 137.5 (125.6) | 114.0 (111.7) | 15.37 (15.27) | 2.3e-18 | — |
-| `ASIC_320ks` | left-looking | 11516 (10836) | 14542 (14147) | 8101 (7589) | 24.69 (23.81) | 1.6e-32 | 1.00 |
-| `ASIC_320ks` | `faer` | 301.2 (295.5) | 19609 (19416) | 19228 (19055) | 175.0 (174.1) | 1.4e-32 | — |
+| `fpga_dcop_06` | left-looking | 0.956 (0.918) | 0.281 (0.274) | 0.100 (0.078) | 0.015 (0.015) | 4.1e-18 | 1.00 |
+| `fpga_dcop_06` | `faer` | 1.003 (0.946) | 0.443 (0.416) | 0.382 (0.348) | 0.019 (0.018) | 5.6e-18 | — |
+| `memplus` | left-looking | 150.9 (143.8) | 16.25 (15.12) | 4.867 (4.214) | 0.646 (0.576) | 8.0e-18 | 0.20 |
+| `memplus` | `faer` | 68.21 (65.56) | 1091 (1034) | 949.7 (917.1) | 19.28 (16.30) | 1.8e-17 | — |
+| `bcircuit` | left-looking | 327.8 (322.3) | 452.2 (438.3) | 122.3 (119.3) | 3.766 (3.524) | 8.0e-19 | 1.00 |
+| `bcircuit` | `faer` | 76.14 (73.67) | 112.5 (109.1) | 110.2 (102.7) | 2.831 (2.681) | 9.3e-19 | — |
+| `hcircuit` | left-looking | 190.2 (175.3) | 60.42 (55.70) | 27.20 (25.54) | 2.646 (2.292) | 2.7e-18 | 11.31 |
+| `hcircuit` | `faer` | 85.42 (82.78) | 394.9 (376.9) | 332.2 (318.5) | 20.72 (19.73) | 8.8e-19 | — |
+| `scircuit` | left-looking | 1132 (1021) | 8099 (7693) | 2565 (2508) | 20.14 (18.75) | 2.9e-18 | 0.93 |
+| `scircuit` | `faer` | 251.8 (237.8) | 265.1 (237.6) | 202.8 (199.3) | 24.44 (22.14) | 2.3e-18 | — |
+| `ASIC_320ks` | left-looking | 22011 (21808) | 29634 (27855) | 11239 (11152) | 45.34 (42.37) | 1.6e-32 | 1.00 |
+| `ASIC_320ks` | `faer` | 484.2 (447.8) | 87996 (85635) | 83420 (79932) | 417.4 (399.6) | 1.4e-32 | — |
 
 ### The corpus decks' matrices
 
 Times in microseconds, median (minimum), for the decks listed under
 [The corpus decks](#the-corpus-decks). No phase of these matrices takes
-more than about 10 µs, and the clock itself costs some tens of
-nanoseconds, so the smallest figures are close to the floor of the method.
+more than about 30 µs, and none but `analyze` more than 8 µs. The clock
+itself costs some tens of nanoseconds, so the smallest figures are close to
+the floor of the method.
 
 | Deck | Solver | `analyze` | `factor` | `refactor` | `solve` | Relative residual | Pivot growth |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `rlc-ringdown-tran` | left-looking | 0.63 (0.60) | 0.30 (0.26) | 0.04 (0.04) | 0.05 (0.04) | 5.4e-18 | 1.00 |
-| `rlc-ringdown-tran` | `faer` | 0.41 (0.36) | 0.31 (0.29) | 0.08 (0.07) | 0.06 (0.06) | 5.4e-18 | — |
-| `rc-step-tran` | left-looking | 1.20 (1.13) | 0.56 (0.52) | 0.06 (0.06) | 0.05 (0.04) | 1.3e-20 | 1.00 |
-| `rc-step-tran` | `faer` | 0.42 (0.40) | 0.45 (0.35) | 0.09 (0.09) | 0.07 (0.05) | 1.3e-20 | — |
-| `rc-divider-op` | left-looking | 1.28 (1.22) | 0.73 (0.59) | 0.09 (0.07) | 0.06 (0.05) | 1.9e-20 | 1.00 |
-| `rc-divider-op` | `faer` | 0.62 (0.52) | 0.46 (0.39) | 0.13 (0.12) | 0.07 (0.06) | 7.0e-21 | — |
-| `rlc-resonance-ac` | left-looking | 1.47 (1.41) | 0.81 (0.68) | 0.10 (0.08) | 0.07 (0.06) | 2.2e-17 | 1.00 |
-| `rlc-resonance-ac` | `faer` | 0.64 (0.60) | 0.60 (0.52) | 0.15 (0.14) | 0.07 (0.06) | 2.2e-17 | — |
-| `opamp-macro-tran` | left-looking | 2.01 (1.80) | 2.06 (1.80) | 0.14 (0.11) | 0.07 (0.07) | 1.3e-17 | 1.00 |
-| `opamp-macro-tran` | `faer` | 1.04 (0.83) | 0.94 (0.58) | 0.25 (0.21) | 0.11 (0.07) | 1.3e-17 | — |
-| `rc-ladder-ac` | left-looking | 4.74 (3.97) | 2.10 (1.93) | 0.26 (0.25) | 0.20 (0.20) | 2.0e-19 | 1.00 |
-| `rc-ladder-ac` | `faer` | 2.57 (2.42) | 1.27 (1.19) | 0.65 (0.61) | 0.21 (0.19) | 2.0e-19 | — |
-| `rc-ladder-40-tran` | left-looking | 10.22 (9.53) | 3.23 (2.94) | 0.48 (0.46) | 0.37 (0.37) | 2.2e-19 | 1.00 |
-| `rc-ladder-40-tran` | `faer` | 4.47 (4.26) | 2.30 (2.18) | 1.25 (1.22) | 0.37 (0.35) | 2.2e-19 | — |
+| `rlc-ringdown-tran` | left-looking | 1.65 (1.57) | 0.80 (0.76) | 0.13 (0.11) | 0.07 (0.07) | 5.4e-18 | 1.00 |
+| `rlc-ringdown-tran` | `faer` | 1.24 (1.16) | 0.96 (0.89) | 0.32 (0.30) | 0.21 (0.18) | 5.4e-18 | — |
+| `rc-step-tran` | left-looking | 3.70 (3.32) | 1.67 (1.58) | 0.20 (0.16) | 0.13 (0.10) | 1.3e-20 | 1.00 |
+| `rc-step-tran` | `faer` | 1.46 (1.41) | 1.38 (1.15) | 0.40 (0.36) | 0.21 (0.18) | 1.3e-20 | — |
+| `rc-divider-op` | left-looking | 3.23 (2.80) | 1.66 (1.43) | 0.22 (0.18) | 0.09 (0.08) | 1.9e-20 | 1.00 |
+| `rc-divider-op` | `faer` | 1.60 (1.51) | 1.50 (1.31) | 0.45 (0.39) | 0.21 (0.17) | 7.0e-21 | — |
+| `rlc-resonance-ac` | left-looking | 3.72 (3.38) | 2.23 (2.02) | 0.29 (0.24) | 0.13 (0.11) | 2.2e-17 | 1.00 |
+| `rlc-resonance-ac` | `faer` | 2.16 (2.08) | 2.02 (1.86) | 0.63 (0.58) | 0.24 (0.19) | 2.2e-17 | — |
+| `opamp-macro-tran` | left-looking | 4.87 (4.64) | 4.94 (3.97) | 0.26 (0.22) | 0.23 (0.14) | 1.3e-17 | 1.00 |
+| `opamp-macro-tran` | `faer` | 2.43 (2.14) | 2.17 (1.86) | 0.66 (0.64) | 0.25 (0.22) | 1.3e-17 | — |
+| `rc-ladder-ac` | left-looking | 12.17 (10.92) | 5.88 (5.33) | 0.73 (0.68) | 0.43 (0.38) | 2.0e-19 | 1.00 |
+| `rc-ladder-ac` | `faer` | 7.15 (6.73) | 4.35 (3.91) | 1.99 (1.88) | 0.43 (0.37) | 2.0e-19 | — |
+| `rc-ladder-40-tran` | left-looking | 27.59 (25.48) | 7.43 (7.19) | 1.29 (1.10) | 0.71 (0.70) | 2.2e-19 | 1.00 |
+| `rc-ladder-40-tran` | `faer` | 12.39 (11.74) | 7.28 (6.42) | 3.78 (3.29) | 0.57 (0.52) | 2.2e-19 | — |
 
 ### The batch
 
@@ -233,38 +234,39 @@ milliseconds, median (minimum).
 
 | Solver | `factor_batch` | `refactor_batch` | `solve_batch` | Worst relative residual |
 |---|---:|---:|---:|---:|
-| left-looking | 4.180 (4.020) | 0.982 (0.953) | 0.197 (0.190) | 9.4e-19 |
-| `faer` | 2.318 (2.268) | 1.985 (1.967) | 0.142 (0.139) | 6.8e-19 |
+| left-looking | 12.79 (12.53) | 2.894 (2.789) | 0.561 (0.528) | 9.4e-19 |
+| `faer` | 8.554 (6.048) | 5.049 (4.906) | 0.379 (0.361) | 6.8e-19 |
 
 ## Decision
 
 The decision rests on the columns that repeat inside a Newton loop,
 `refactor` and `solve`, and it names every exception:
 
-- `refactor`: the in-house solver takes less time on `fpga_dcop_06` (3.1
-  times), `memplus` (205 times), `hcircuit` (9.6 times), `ASIC_320ks` (2.4
-  times), the oscillator batch (2.0 times) and every corpus deck (1.4 to
-  2.6 times); `faer` takes less on `bcircuit` (1.7 times) and `scircuit`
-  (15.8 times).
-- `solve`: the in-house solver on `memplus` (65 times), `hcircuit` (7.3
-  times) and `ASIC_320ks` (7.1 times); `faer` on `fpga_dcop_06` (about 1.4
-  times), `bcircuit` (4.6 times) and the batch (1.4 times); the same on
-  `scircuit` (1.1 times) and on the corpus decks, where both solvers take
-  0.05 to 0.4 µs.
+- `refactor`: the in-house solver takes less time on `fpga_dcop_06` (3.8
+  times), `memplus` (195 times), `hcircuit` (12 times), `ASIC_320ks` (7.4
+  times), the oscillator batch (1.7 times) and every corpus deck (2.0 to
+  2.9 times); `faer` takes less on `bcircuit` (1.1 times) and `scircuit`
+  (13 times).
+- `solve`: the in-house solver on `memplus` (30 times), `hcircuit` (7.8
+  times), `ASIC_320ks` (9.2 times), `fpga_dcop_06` (1.3 times) and
+  `scircuit` (1.2 times); `faer` on `bcircuit` (1.3 times) and the batch
+  (1.5 times). On the corpus decks both solvers take 0.07 to 0.71 µs, close
+  to the floor of the method: the in-house solver is level or ahead on six
+  and `faer` ahead on `rc-ladder-40-tran` (1.25 times).
 - `factor` (the first factorization with fresh pivots): the in-house solver
-  is ahead on `memplus` (68 times), `hcircuit` (4.3 times) and
-  `ASIC_320ks` (1.3 times), and about level on `fpga_dcop_06` (1.1 times);
-  `faer` on `bcircuit` (4.5 times), `scircuit` (33 times), the batch (1.8
-  times) and six of the seven corpus decks (1.2 to 2.2 times), the same
-  on `rlc-ringdown-tran`. The depth-first search that finds each column's
+  is ahead on `memplus` (67 times), `hcircuit` (6.5 times), `ASIC_320ks`
+  (3.0 times), `fpga_dcop_06` (1.6 times) and `rlc-ringdown-tran` (1.2
+  times); `faer` on `bcircuit` (4.0 times), `scircuit` (31 times), the batch
+  (1.5 times) and five corpus decks (1.1 to 2.3 times), about level on
+  `rc-ladder-40-tran`. The depth-first search that finds each column's
   pattern, done once per `factor`, is where the in-house solver loses
   these.
-- `analyze`: `faer`'s COLAMD is faster on every matrix: by 1.4 times on
-  `fpga_dcop_06`, 3.0 times on `memplus`, 3.2 times on `hcircuit`, 5.9
-  times on `bcircuit`, 5.6 times on `scircuit` and 38 times on
+- `analyze`: `faer`'s COLAMD is faster on every matrix but `fpga_dcop_06`,
+  where the two are level: by 2.2 times on `memplus` and `hcircuit`, 4.3
+  times on `bcircuit`, 4.5 times on `scircuit` and 45 times on
   `ASIC_320ks`, where the plain minimum-degree ordering over an explicit
-  elimination graph takes 0.77 s on `scircuit` and 11.5 s on `ASIC_320ks`;
-  and by 1.5 to 2.9 times on the corpus decks. Analysis runs once per
+  elimination graph takes 1.1 s on `scircuit` and 22 s on `ASIC_320ks`;
+  and by 1.3 to 2.5 times on the corpus decks. Analysis runs once per
   pattern, so this matters for a job of one variant and not for a sweep of
   thousands, and it is the first thing to replace.
 
@@ -280,8 +282,8 @@ reference the next changes to the in-house solver are measured against.
 
 The corpus decks do not move that choice, and at their size they could not:
 their matrices have 2 to 42 unknowns, where the smallest public matrix has
-1,220, and both solvers finish every phase of every deck in about 10 µs or
-less. They are the baseline of the project's own circuits, and their largest
+1,220, and both solvers finish every phase of every deck in less than
+30 µs. They are the baseline of the project's own circuits, and their largest
 row is waiting on the parser: `rc-ladder-1000-tran-long` has 1,002
 unknowns, and the corpus has no linear deck between that and the forty-two
 of `rc-ladder-40-tran`.
@@ -390,7 +392,7 @@ non-recursively, so `oscil` is not picked up as a matrix) and the decks,
 which the benchmark reads from the tree. The benchmark prints the tables
 above; `--decks` also prints one `excluded:` line per deck it left out,
 with the message of the stage that refused it. `--only` runs one solver,
-which is how the two larger matrices were timed: each of the two commands
-took about two minutes, most of it in the three factorizations and three
-refactorizations of `ASIC_320ks`, so one process per solver keeps each run
-short and its output apart.
+which is how the two larger matrices were timed: the two commands took
+about four and nine minutes on the loaded host of Method, most of it in the
+factorizations and refactorizations of `ASIC_320ks`, so one process per
+solver keeps each run short and its output apart.
