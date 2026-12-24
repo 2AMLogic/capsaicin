@@ -47,6 +47,7 @@ fn every_deck_that_assembles_is_one_the_document_measures() {
     assert_eq!(
         measured,
         [
+            ("lc-ladder-ac", 61, 180),
             ("opamp-macro-tran", 7, 17),
             ("rc-divider-op", 4, 9),
             ("rc-ladder-1000-tran-long", 1002, 3003),
@@ -69,19 +70,14 @@ fn every_deck_left_out_is_refused_at_the_stage_the_document_names() {
             .map(|e| e.reason.split(':').next().unwrap_or_default().to_owned())
     };
     assert_eq!(
-        stage("lc-ladder-ac").as_deref(),
-        Some("factorization"),
-        "the deck with the inductor from a node to itself"
-    );
-    assert_eq!(
         stage("noise-rc-ac").as_deref(),
         Some("parser"),
         "the `.noise` card"
     );
     assert_eq!(
         excluded.len(),
-        14,
-        "the document names two decks and counts the rest"
+        13,
+        "the document names one deck and counts the rest"
     );
     let devices = excluded
         .iter()
@@ -89,9 +85,7 @@ fn every_deck_left_out_is_refused_at_the_stage_the_document_names() {
         .count();
     assert_eq!(devices, 12, "the document's count of d/q/m/s decks");
     for e in &excluded {
-        if e.name != "lc-ladder-ac" {
-            assert!(e.reason.starts_with("parser:"), "{}: {}", e.name, e.reason);
-        }
+        assert!(e.reason.starts_with("parser:"), "{}: {}", e.name, e.reason);
     }
 }
 
@@ -154,8 +148,22 @@ fn rc_divider_op_assembles_to_the_system_written_by_hand() {
 
 #[test]
 fn the_reader_refuses_the_inductor_from_a_node_to_itself() {
-    // L1 n1 n1 1u: the branch unknown of L1 has a zero row and a zero
-    // column, so the DC matrix has no acceptable pivot at that column.
-    let err = deck::read_deck(&generic().join("lc-ladder-ac.spice")).unwrap_err();
+    // `L1 n1 n1 1u`: the branch unknown of L1 has a zero row and a zero
+    // column, so the DC matrix has no acceptable pivot at that column. A
+    // zero row is a defect in the circuit, not a case for the solver, so the
+    // reader refuses the deck. `lc-ladder-ac` carried such an inductor and
+    // was refused with this message until #420 removed it; no deck of the
+    // corpus holds one now, so the deck is written here.
+    let path = std::env::temp_dir().join(format!(
+        "capsaicin-solver-decks-self-connected-{}.spice",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        "V1 in 0 AC 1\nRs in n1 50\nL1 n1 n1 1u\nRl n1 0 50\n.ac lin 1 100k 30meg\n",
+    )
+    .unwrap();
+    let err = deck::read_deck(&path).unwrap_err();
+    std::fs::remove_file(&path).unwrap();
     assert_eq!(err, "factorization: singular at column 1");
 }

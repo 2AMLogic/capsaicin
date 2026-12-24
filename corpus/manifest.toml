@@ -370,19 +370,19 @@ description = "Twenty-section RC ladder, 20 points per decade to 10 MHz."
 
 [[deck]]
 id = "generic-lc-ladder-ac"
-title = "Thirty-section LC ladder with 2000 AC points to 30 MHz"
+title = "Low-pass LC ladder with 29 series inductors and 30 shunt capacitors, 2000 AC points to 30 MHz"
 pdk = "generic"
 path = "decks/generic/lc-ladder-ac.spice"
 licence = "MIT"
-sha256 = "6aa5737fc26e128a66fc9a9227c9a8a1c25ab7de231fc7bc9fc73efb99eb6dac"
+sha256 = "1edf2e9091bac6d5ad262bd935889be1d0f8fbf243a3f6d4f118b3ea2aa21336"
 analyses = ["ac"]
-devices = 63
+devices = 62
 nodes = 31
 runtime = "short"
 ci = true
 verified = true
 timeout_s = 600
-description = "Thirty-section LC ladder with 2000 AC points to 30 MHz."
+description = "Low-pass LC ladder: 29 series inductors and 30 shunt capacitors between `Rs` and `Rl`, 2000 AC points to 30 MHz."
 
 [[deck]]
 id = "generic-noise-rc-ac"

@@ -1,8 +1,7 @@
-* 30-section low-pass LC ladder: a two-port AC sweep with 2000 points
+* Low-pass LC ladder, 29 series inductors and 30 shunt capacitors: a two-port AC sweep with 2000 points
 * SPDX-License-Identifier: MIT
 V1 in 0 AC 1
 Rs in n1 50
-L1 n1 n1 1u
 C1 n1 0 10p
 L2 n1 n2 1u
 C2 n2 0 10p
