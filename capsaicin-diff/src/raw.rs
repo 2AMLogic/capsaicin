@@ -86,14 +86,6 @@ impl Data {
         matches!(self, Self::Complex(_))
     }
 
-    /// The number of variables.
-    pub fn n_variables(&self) -> usize {
-        match self {
-            Self::Real(columns) => columns.len(),
-            Self::Complex(columns) => columns.len(),
-        }
-    }
-
     /// The number of points, which is the same for every variable.
     pub fn n_points(&self) -> usize {
         match self {
