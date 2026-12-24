@@ -12,6 +12,13 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-24
 
+- **PR #410**: feat(bsim4): hold the litl fix of 4.6.3 on a 4.6 card
+- **PR #82**: feat: add the solver trait with in-house and faer sparse LU
+- **PR #409**: feat(bsim4): hold a card that omits k1, k2 or vth0
+- **PR #408**: feat(bsim4): hold a negative internal source/drain resistance on an unchecked card
+- **PR #406**: fix(bsim4): read binunit, tempmod, diomod, geomod, permod and rbodymod as the oracle does
+- **PR #405**: feat(bsim4): hold the ud term of mobmod = 3 at tnom
+- **Issue #394** (closed): BSIM4: binunit, tempmod, diomod, geomod, permod and rbodymod drop a card fraction that ngspice rounds (and reset out-of-range values)
 - **PR #403**: feat(bsim4): hold the high-k mobility of mobmod = 3 at ud = 0
 - **PR #402**: chore(loom): resync installed Loom to v0.20.176
 - **PR #401**: refactor: move the Verilog-A route-study harness out of the library
