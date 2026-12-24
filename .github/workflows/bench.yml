@@ -1,0 +1,61 @@
+# Benchmarks: the criterion harness of capsaicin-criterion, with its placeholder
+# benchmark, on every pull request and on every push to main, on Linux x86-64
+# and arm64.
+#
+# The run proves that the harness builds and completes and that the record
+# prints, so the samples are cut to what that needs. A time measured on a
+# shared runner is not a published number: the hardware is neither named in a
+# row of docs/benchmarks.md nor fixed. The command is the one that document
+# gives for CI, and capsaicin/tests/ci_workflow.rs holds the two together.
+#
+# The default `cargo test` job of ci.yml runs no benchmark; the same test
+# pins that too. See docs/benchmarks.md.
+
+name: Benchmarks
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# A newer run supersedes the one before it, except on main, where every
+# commit keeps its own result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bench:
+    name: cargo bench (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain named by rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Restore the cached oracle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/capsaicin/oracle
+          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}
+      - name: Provide the pinned oracle
+        # The record's reference line reads it; the harness prints it as
+        # unresolved when it is missing. The Oracle workflow is the gate for
+        # the oracle itself, so its build is not one here.
+        continue-on-error: true
+        run: tools/oracle/ngspice --version
+      - name: Benchmark
+        run: cargo bench -p capsaicin-criterion --bench placeholder -- --warm-up-time 1 --measurement-time 2 --sample-size 10
