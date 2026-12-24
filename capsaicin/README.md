@@ -11,6 +11,5 @@ trait ([`docs/solver.md`](../docs/solver.md)). `newton` finds the DC
 operating point of a circuit whose nonlinear devices are blocks, with
 device limiting, gmin stepping and source stepping, checked against
 ngspice; no production device model exists yet, and the scheme is in
-[`docs/newton.md`](../docs/newton.md). A measurement harness (`study`)
-sits beside them. The plan and status are in the repository:
-<https://github.com/2AMLogic/capsaicin>.
+[`docs/newton.md`](../docs/newton.md). The plan and status are in the
+repository: <https://github.com/2AMLogic/capsaicin>.

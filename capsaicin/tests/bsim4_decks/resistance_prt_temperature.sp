@@ -1,6 +1,7 @@
 * BSIM4.5.0 temperature coefficient of the source/drain resistance `prt` (12.4.1 to 12.4.6, tempmod 0)
 * at 125 C, 100 C above the `tnom` of 25 C the cards write: `resistance_prt.sp` at one temperature, to
-* hold the law away from `tnom`. The shift is +152.27 ohm m on every card with `prt = 454`; it is zero on
+* hold the law away from `tnom`. The shift is +152.27 on every card with `prt = 454`, in ohm um^wr: ohm um
+* at the `wr` of 1 that all but `wr_half` (0.5) and `wr_two` (2) take. It is zero on
 * `hot_tnom`, whose `tnom` is 125 C, and largest on `cold_tnom`.
 
 .model base nmos vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rsh=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 pscbe1=1e8 pscbe2=0 level=54 version=4.5 vsat=8e4 rdsw=200 prwg=0 rdswmin=100 tnom=25 prt=454 paramchk=1 

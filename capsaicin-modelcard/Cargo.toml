@@ -11,3 +11,7 @@ keywords = ["spice", "circuit", "simulation", "eda", "bsim4"]
 categories = ["science", "simulation"]
 
 [dependencies]
+capsaicin-netlist = { path = "../capsaicin-netlist" }
+
+[dev-dependencies]
+capsaicin-device-oracle = { path = "../device-oracle" }

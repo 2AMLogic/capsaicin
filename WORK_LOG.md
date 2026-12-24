@@ -10,8 +10,157 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #397**: fix(netlist): preserve grouped left operands when printing binary chains
+- **PR #396**: refactor: remove unused BSIM4 SI constants and RdsMod
+- **PR #393**: test(bsim4): name each seven-deck pinned family once by its stem
+- **PR #392**: refactor(bsim4): write the tempmod temperature law once
+- **Issue #272** (closed): Netlist expression round trip exceeds the nesting limit on a long binary-operator chain
+- **Issue #395** (closed): Remove the unused SI constants and the unused RdsMod enum from the BSIM4 DC core
+- **Issue #386** (closed): List each complete seven-variant BSIM4 deck family once
+- **Issue #388** (closed): Write the BSIM4 tempmod temperature law once for resistance, mobility and velocity
+- **PR #383**: feat(bsim4): hold velocity overshoot (lambda) to the oracle
+- **PR #389**: docs: state the micrometre width unit of BSIM4 series resistances
+- **PR #385**: docs: give BSIM4 temperature units for both temperature models
+- **PR #382**: test: share the refusal assertion across BSIM4 junction tests
+- **PR #381**: docs: give BSIM4 uc1 units for each temperature model
+- **PR #379**: docs: correct BSIM4 mobility coefficient units for mobmod 2
+- **PR #375**: feat(bsim4): hold the universal mobility model of mobmod 2 to the oracle
+- **Issue #387** (closed): Document the micrometre width convention for BSIM4 series-resistance card values
+- **Issue #384** (closed): docs: BSIM4 ua1, ub1 and at units and the tempmod documentation do not match the two temperature models
+- **Issue #378** (closed): Share the exact-refusal assertion across six BSIM4 junction tests
+- **Issue #380** (closed): Document BSIM4 uc1 units for additive and multiplicative temperature scaling
+- **Issue #377** (closed): Document exponent-dependent BSIM4 ua and uc units for mobmod 2
+- **PR #374**: chore(loom): resync installed Loom to v0.20.165
+- **PR #373**: refactor: share the BSIM4 mobility temperature law with the 4.6 guard
+- **PR #372**: feat(bsim4): hold the external resistance of a 4.6 card to the oracle
+- **PR #369**: feat: hold the BSIM4 body-bias limit to a vbm below the default
+- **Issue #371** (closed): Share the BSIM4 mobility temperature adjustment with the 4.6 guard
+- **PR #367**: chore(loom): resync installed Loom to v0.20.164
+- **PR #325**: Bump Repo Skills 0.29.20 -> 0.29.29
+- **PR #365**: fix: run the corpus workflow on device-oracle/** changes
+- **Issue #363** (closed): corpus.yml does not filter on device-oracle/**, so a change there skips the workflow that runs capsaicin-corpus
+- **PR #362**: test(modelcard): identify the oracle with the shared resolver
+- **Issue #360** (closed): Modelcard oracle tests: replace the private ngspice lookup with the shared wrapper-aware resolver
+
+### 2026-12-21
+
+- **PR #361**: feat(bsim4): hold a negative dvt0 and the zero-dvt1 floor to the oracle
+- **PR #357**: refactor(bsim4): derive the polarity defaults from the parameter table
+- **PR #359**: feat(bsim4): hold the stress factor references to the oracle
+- **Issue #354** (closed): Initialize BSIM4 polarity from the shared parameter defaults
+- **PR #356**: feat(bsim4): hold the tempmod = 1 temperature model to the oracle
+- **PR #352**: test(bsim4): hold the default grid at every corner and temperature
+- **PR #355**: test(corpus): guard curl and shell spawns during fixture writes
+- **PR #351**: test(bsim4): build the five bias-family deck names by the naming rule
+- **PR #347**: docs: write the roadmap
+- **PR #346**: test(bsim4): hold the width exponent wr of the source/drain resistance to the oracle
+- **PR #345**: test: give each run_deck call a scratch directory of its own
+- **Issue #353** (closed): test flake: capsaicin-corpus a_launcher_reports_the_release_of_its_banner fails on cargo test (ubuntu-24.04) with ETXTBSY
+- **Issue #350** (closed): Express five required BSIM4 bias families with the existing deck naming rule
+- **Issue #208** (closed): Replace BSIM4 deck name inventories with fixture pair checks
+- **Issue #344** (closed): Parallel instance-name oracle probes can delete each other’s deck files
+- **PR #343**: test(modelcard): hold every instance-name nesting to the oracle
+- **PR #342**: fix(bsim4): take the 20 V devices to the full body bias
+- **Issue #340** (closed): Re-measure the UNSTEADY instance-name shapes and reconcile the repeatability wording
+- **PR #339**: fix(modelcard): name calls into local subcircuits as ngspice does
+- **PR #338**: feat(bsim4): hold the catalogued devices on the default grid
+- **PR #335**: feat(bsim4): hold the gf180mcu 5 V wrappers and _dss FETs
+- **PR #333**: refactor: share the per-variant commands of the sweep benchmark decks
+- **PR #332**: test: hold ngspice_model_name's spelling to the ngspice oracle
+- **PR #327**: fix(bsim4): bracket the body solve and hold the reverse-iso device
+- **PR #329**: fix(bsim4): gate the checked a2 limits on the confirmed geometry
+- **Issue #336** (closed): Resolve the ngspice MOSFET instance name inside a locally defined subcircuit
+- **Issue #330** (closed): Share per-variant control commands between the sweep benchmark runners
+- **Issue #331** (closed): Hold ngspice_model_name's expanded name to the oracle, not only to its own distinctness
+- **Issue #322** (closed): bsim4: the paramchk clamp of a2 is not gated on the checked geometry, as prwg now is
+- **PR #324**: refactor(bsim4): reuse the prepared card and solved body bias
+- **PR #323**: refactor(bsim4): reuse narrow current samples in conductance checks
+- **PR #319**: feat(bsim4): hold the isolated 20 V devices and zero a checked prwg
+- **PR #317**: docs(specs): specify the mixed-signal co-simulation contract
+- **Issue #263** (closed): bsim4: hold that the core refuses the bins the _bins_fingers decks leave out
+- **Issue #318** (closed): Reuse the prepared BSIM4 card when solving intrinsic biases
+- **Issue #321** (closed): Share samples between the central and one-sided conductance checks
+- **Issue #310** (closed): Spec: mixed-signal co-simulation bridge between capsaicin and iapyx
+- **PR #315**: fix(corpus): resolve --manifest/--home from the invocation directory
+- **PR #313**: fix(corpus): ask a plain oracle for its version only once
+- **Issue #312** (closed): capsaicin-corpus run fails with relative --manifest or --home, and size fails with relative --home
+- **Issue #309** (closed): Probe a plain corpus oracle only once for its version
+
+### 2026-12-20
+
+- **PR #311**: test(bsim4): carry the RF cells' junction areas in pinned decks
+- **PR #304**: feat(bsim4): bound the junction current behind a terminal resistance
+- **PR #139**: docs(sources): Xyce provenance for the six spec-route specs
+- **PR #133**: docs(specs): Xyce DC operating-point continuation (spec route)
+- **PR #308**: fix(corpus): validate a wrapper's binary against its declared release
+- **PR #306**: refactor(bsim4): generate presence flags from one declaration
+- **Issue #127** (closed): Spec: Xyce DC operating-point continuation (gmin, source and pseudo-transient stepping, arc length)
+- **Issue #287** (closed): Unify capsaicin-corpus's ngspice lookup with the shared identification
+- **Issue #305** (closed): Generate BSIM4 model-card presence flags from one declaration
+- **PR #273**: fix(device-oracle): resolve the pinned wrapper to its binary
+- **PR #303**: feat(bsim4): hold eight refused geometry terms to the oracle
+- **PR #299**: feat(bsim4): hold the sky130 20 V n-channel devices to the oracle
+- **Issue #269** (closed): Share the wrapper-aware oracle resolver with the device harness
+
+### 2026-12-19
+
+- **PR #302**: fix(netlist): stop at an include candidate that is a directory
+- **Issue #288** (closed): capsaicin-netlist passes over an include candidate that is a directory; ngspice 47 stops at it
+- **PR #292**: chore: drop unused direct libc dependency from capsaicin-bench
+- **PR #174**: fix(modelcard): search for library references the way ngspice does
+- **PR #298**: test(bsim4): drop the dead near-zero stress-factor guard references
+- **PR #296**: test(bsim4): drop the stale wkvth0 refusal of a solved oracle probe
+- **PR #290**: feat(bsim4): hold the stress shifts of k2 and eta0 to the oracle
+- **PR #289**: test(bsim4): hold the parameter refusing each omitted two-finger bin
+- **PR #286**: fix(modelcard): answer a resistor's v(a, b) by position, not name
+- **Issue #176** (closed): IncludeSearch swallows a leading .. in the working-directory candidate; ngspice 47 looks in the parent
+- **Issue #291** (closed): Drop the unused direct libc dependency from capsaicin-bench
+- **Issue #171** (closed): capsaicin-modelcard resolves a relative library reference only against the carrying file
+- **Issue #297** (closed): test(bsim4): drop the dead near-zero stress-factor guard references left by #120
+- **Issue #293** (closed): main is red: fingers_core_guards_can_refuse_a_solved_oracle_probe asserts a wkvth0 guard #290 removed
+- **Issue #267** (closed): modelcard: a resistor's v(a, b) is matched by name, so a cell that swaps the wrapper's drain and source port names inverts it
+- **Issue #207** (closed): Reuse the netlist number parser in the BSIM4 oracle harness
+- **Issue #248** (closed): [Epic #24] Phase 2: Pin a PSP and BSIM-CMG capable ngspice oracle
+- **Issue #262** (closed): Make MNA slot assignment exhaustive over resolved elements
+- **Issue #271** (closed): Share the allocation counter for the MNA and Newton integration tests
+- **Issue #52** (closed): Two green pull requests can land a red main: the licence gate is not checked against the merge tree
+- **PR #254**: refactor(tests): reuse the netlist number parser in the BSIM4 harness
+- **PR #259**: feat: pin PSP and BSIM-CMG models for the ngspice oracle
+- **PR #260**: test(bsim4): hold every pinned bin at a forward body bias, in reverse operation and at mid overdrive
+- **PR #261**: test(bsim4): hold the pinned bins in three more regions and on fingers
+- **PR #264**: refactor(mna): exhaustively match resolved elements for slots
+- **PR #265**: fix(bsim4): refuse a negative drout and add the three fingers decks
+- **PR #266**: feat(bsim4): hold the gf180mcu 10 V pair behind its drift resistors
+- **PR #268**: feat(bsim4): hold the instance delvto, mulu0 and dtemp to the oracle
+- **PR #270**: feat(bsim4): hold the scalable substrate-resistance network to the oracle
+- **PR #274**: test: share one counting allocator between the no-allocation tests
+- **PR #275**: feat(bsim4): hold the stress temperature coefficient tku0 to the oracle
+- **PR #59**: chore: gate merges on the notice scan of the merge tree
+
 ### 2026-12-18
 
+- **Issue #128** (closed): Spec: Xyce nonlinear solver (damping, line search, convergence tests, device limiting)
+- **Issue #131** (closed): Spec: Xyce sweeps, sampling and sensitivities (.STEP, Monte Carlo, LHS, PCE, direct and adjoint)
+- **Issue #140** (closed): The notice scan rejects the licence header that docs/specs/README.md requires, so no spec-route spec can merge
+- **Issue #154** (closed): Reader forwards a call's m through a nested call where ngspice drops it
+- **Issue #199** (closed): Reuse the corpus SHA-256 file reader in the profiler and benchmark
+- **Issue #244** (closed): Share one markdown-table reader across the three docs tests
+- **Issue #246** (closed): test: pin the shared docs-table grammar with cases of its own
+- **Issue #256** (closed): ci flake: the "Install the PDKs" step fails on Reference tables from the pinned ngspice (retry-less pdks clone)
+- **PR #134**: docs(specs): Xyce nonlinear solver (spec route)
+- **PR #137**: docs(specs): Xyce sweeps, sampling and sensitivities (spec route)
+- **PR #145**: fix: let the notice scan pass a specification's header Licence line
+- **PR #200**: refactor: reuse the corpus SHA-256 file reader in the profiler
+- **PR #240**: test(bsim4): hold the sky130 aF cells and lvt RF cores to the oracle
+- **PR #241**: feat(modelcard): resolve every MOSFET of a call; hold back-to-back cells
+- **PR #242**: test(bsim4): hold the sky130 cM cores and mcM04 cell to the oracle
+- **PR #243**: fix(bsim4): judge a drain junction by njs and hold the lvt RF cells
+- **PR #245**: test: move the docs tests' markdown-table reader into one module
+- **PR #253**: test: hold the shared docs-table reader to its stated grammar
+- **PR #255**: fix(modelcard): drop a call's m at a nested call without one
+- **PR #258**: ci: retry the device-oracle pdks clone and checkout with backoff
 - **PR #238**: docs(bsim4): record that every bin of the pfet_01v8 card is held
 - **PR #236**: test(bsim4): hold each bin of the standard devices at two more biases
 - **PR #235**: test(bsim4): hold every bin of the standard devices to the oracle

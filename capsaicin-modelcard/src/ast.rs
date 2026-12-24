@@ -16,7 +16,7 @@ pub(crate) enum ParamValue {
 }
 
 impl ParamValue {
-    fn from_text(text: &str) -> Self {
+    pub(crate) fn from_text(text: &str) -> Self {
         let inner = unwrap(text);
         match expr::parse_number(inner) {
             Some(n) => Self::Num(n),
@@ -58,6 +58,8 @@ pub(crate) struct Element {
     pub name: Box<str>,
     pub nodes: Vec<Box<str>>,
     /// The model name, subcircuit name or value that follows the nodes.
+    /// A resistor keeps its delimiters to distinguish a braced or quoted
+    /// expression from a bare model name.
     pub target: Option<Box<str>>,
     pub params: Vec<Param>,
     pub location: Location,
@@ -73,6 +75,7 @@ impl Element {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Statement {
     Param(Vec<Param>, Location),
+    Global(Vec<Box<str>>, Location),
     Model(Arc<ModelCard>),
     /// `.subckt name nodes... [defaults]`: the header, before its body.
     SubcktStart {
@@ -99,6 +102,7 @@ impl Statement {
     pub(crate) fn location(&self) -> &Location {
         match self {
             Statement::Param(_, l)
+            | Statement::Global(_, l)
             | Statement::Ends(_, l)
             | Statement::Include(_, l)
             | Statement::LibStart(_, l)
@@ -172,6 +176,10 @@ pub(crate) fn parse_statement(
             }
             Ok(Statement::Param(rest.pairs(&at), at(first.column)))
         }
+        ".global" => Ok(Statement::Global(
+            positionals.map(Into::into).collect(),
+            at(first.column),
+        )),
         ".include" => {
             let path = positionals
                 .next()
@@ -215,7 +223,7 @@ fn element(
     at: impl Fn(usize) -> Location,
 ) -> Result<Statement, Error> {
     let name: Box<str> = first.text.to_ascii_lowercase().into();
-    let mut positionals: Vec<Box<str>> = rest.positionals().map(Into::into).collect();
+    let mut positionals: Vec<_> = rest.positional_words().collect();
     let params = rest.pairs(&at);
     // A resistor, a capacitor or an inductor may carry its value as its own
     // letter's parameter (`r = ...`); then no word after its two nodes is
@@ -226,11 +234,16 @@ fn element(
     let target = if value_parameter {
         None
     } else if positionals.len() > 1 {
-        positionals.pop()
+        positionals
+            .pop()
+            .map(|word| if kind == 'r' { word } else { unwrap(word) }.into())
     } else {
         None
     };
-    let nodes = positionals;
+    let nodes: Vec<_> = positionals
+        .into_iter()
+        .map(|node| unwrap(node).into())
+        .collect();
     if nodes.is_empty() {
         return Err(
             Error::new(format!("element `{name}` has no nodes: `{}`", first.text))
@@ -378,12 +391,16 @@ impl WordsView<'_> {
 
     /// Words that are not part of an assignment, in order, with quotes off.
     fn positionals(&self) -> impl Iterator<Item = &str> {
+        self.positional_words().map(unwrap)
+    }
+
+    fn positional_words(&self) -> impl Iterator<Item = &str> {
         let used = self.used();
         self.words
             .iter()
             .enumerate()
             .filter(move |(i, _)| !used[*i])
-            .map(|(_, w)| unwrap(&w.text))
+            .map(|(_, w)| w.text.as_str())
     }
 
     /// The `name = value` pairs, in order, with quotes and braces removed

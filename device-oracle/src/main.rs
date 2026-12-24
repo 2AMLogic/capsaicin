@@ -412,8 +412,9 @@ generate: one command produces the reference table for a device
   --pdk-root DIR        PDK root from 2AMLogic/pdks (default $CAPSAICIN_PDK_ROOT,
                         $PDK_ROOT or ~/pdks)
   --cache-dir DIR       table cache (default $XDG_CACHE_HOME/capsaicin/device-oracle)
-  --ngspice PATH        oracle binary (default $CAPSAICIN_NGSPICE, tools/oracle/ngspice
-                        in the current directory, or ngspice on PATH)
+  --ngspice PATH        oracle binary, or the repository's wrapper for it
+                        (default $CAPSAICIN_NGSPICE, tools/oracle/ngspice in the
+                        current directory, or ngspice on PATH)
 
 validate: check a table against the consistency rules in docs/models.md
 

@@ -1,6 +1,6 @@
 * The pinned gf180mcu `nfet_06v0_nvt` card at the `typical` corner and -40 C: the 25 instances of
 * `pinned_gf180mcu_nfet_06v0_nvt.sp`, which holds the card at its `tnom` of 25 C, at another temperature,
-* 65 C below the `tnom` of the card. The library gives the device the `typical` section only. It is a
+* 65 C below the `tnom` of the card. The copies of its `_grid` deck hold the other four corners. It is a
 * `version = 4.6` card, which the oracle runs as BSIM4.6.5, and it writes `dvtp0 = 1e-8` with
 * `dvtp1 = 0`: the pocket-implant DITS shift of the threshold (2.3.3), whose swing factor and thermal
 * voltage follow the temperature. The model-card reader (`capsaicin-modelcard`) selects the corner

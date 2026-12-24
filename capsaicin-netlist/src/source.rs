@@ -84,7 +84,11 @@ impl SourceFile {
     /// The column counts characters, not bytes, so it matches what an editor
     /// shows for non-ASCII text.
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
-        let offset = offset.min(self.text.len());
+        let mut offset = offset.min(self.text.len());
+        // An offset inside a multibyte character reports that character.
+        while !self.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
         let line = match self.line_starts.binary_search(&offset) {
             Ok(i) => i,
             Err(i) => i - 1,
@@ -167,6 +171,17 @@ mod tests {
         assert_eq!(f.line_col(7), (2, 4));
         assert_eq!(f.line_col(9), (3, 2));
         assert_eq!(f.line_col(100), (4, 1));
+    }
+
+    #[test]
+    fn line_col_inside_a_multibyte_character_does_not_panic() {
+        // 'é' occupies bytes 5..7 of line 2; offset 6 is mid-character.
+        let f = SourceFile::new(0, "a.sp", "ab\ncdé\nf\n".to_string());
+        assert_eq!(f.line_col(6), (2, 3));
+        let g = SourceFile::new(0, "b.sp", "\u{20ac}x\n".to_string());
+        assert_eq!(g.line_col(1), (1, 1));
+        assert_eq!(g.line_col(2), (1, 1));
+        assert_eq!(g.line_col(3), (1, 2));
     }
 
     #[test]
