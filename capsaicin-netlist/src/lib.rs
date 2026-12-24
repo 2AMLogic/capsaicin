@@ -53,8 +53,8 @@ pub mod source;
 
 pub use ast::{
     AcSpec, AcSweep, AcSweepKind, Analysis, AnalysisCard, Coupling, DcSweep, Deck, Element,
-    GlobalCard, IcCard, OptionCard, ParamCard, Statement, SubcktDef, SubcktInstance, TempCard,
-    Tran, TwoTerminal, Waveform,
+    GlobalCard, IcCard, OptionCard, ParamCard, SaveCard, SaveVector, Statement, SubcktDef,
+    SubcktInstance, TempCard, Tran, TwoTerminal, Waveform,
 };
 pub use error::{Error, ErrorKind, Result};
 pub use expand::{expand, FlatCircuit, FlatElement, FlatWaveform};

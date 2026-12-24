@@ -54,6 +54,8 @@ pub enum Statement {
     /// `.option` or `.opt`
     Option(OptionCard),
     Analysis(AnalysisCard),
+    /// `.save all v(name) i(name) ...`
+    Save(SaveCard),
     /// `.end`
     End(Span),
 }
@@ -69,6 +71,7 @@ impl Statement {
             Statement::Temp(c) => c.span,
             Statement::Option(c) => c.span,
             Statement::Analysis(c) => c.span,
+            Statement::Save(c) => c.span,
             Statement::End(span) => *span,
         }
     }
@@ -111,6 +114,28 @@ pub struct OptionCard {
 pub struct AnalysisCard {
     pub analysis: Analysis,
     pub span: Span,
+}
+
+/// A `.save` card: the vectors an analysis keeps. The card selects
+/// output; it changes no matrix, and a name is checked by nothing here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveCard {
+    /// The vectors in the order they are written. A vector may repeat, and
+    /// the `.save` cards of a deck are read together.
+    pub vectors: Vec<SaveVector>,
+    pub span: Span,
+}
+
+/// One vector of a `.save` card.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SaveVector {
+    /// `all`: every vector of the analysis.
+    All,
+    /// `v(name)`: the voltage at node `name` or, for a name of the form
+    /// `vname#branch`, the current through the voltage source `vname`.
+    Voltage(String),
+    /// `i(name)`: the current through the voltage source `name`.
+    Current(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
