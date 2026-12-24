@@ -10,6 +10,15 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #403**: feat(bsim4): hold the high-k mobility of mobmod = 3 at ud = 0
+- **PR #402**: chore(loom): resync installed Loom to v0.20.176
+- **PR #401**: refactor: move the Verilog-A route-study harness out of the library
+- **PR #399**: docs(bsim4): record the oracle's high-k mobility model probes
+- **PR #390**: feat(bsim4): hold selector resets and negative external resistance
+- **Issue #400** (closed): Move the Verilog-A route-study harness out of the capsaicin library API
+
 ### 2026-12-22
 
 - **PR #397**: fix(netlist): preserve grouped left operands when printing binary chains

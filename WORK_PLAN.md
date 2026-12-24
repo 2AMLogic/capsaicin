@@ -7,12 +7,12 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T23:50:36Z (snapshot; compare against live labels)_
+_Generated: 2026-12-24T09:31:20Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#82**: feat: add the solver trait with in-house and faer sparse LU *(held: `loom:blocked`, champion critical-file hold)*
 
 ## Very Important
 
@@ -30,14 +30,13 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 
 ## Issues with Open PRs (Not Dispatchable)
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-- **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface — open PR #82 (approved)
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle — open PR #390 (approved)
+- **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface — open PR #82 (approved, held)
 
 ## In Progress
 
@@ -59,9 +58,8 @@ _None._
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#82**: feat: add the solver trait with in-house and faer sparse LU
+- **#82**: feat: add the solver trait with in-house and faer sparse LU *(held)*
 - **#85**: feat: add the tag-triggered release workflow and the changelog — closes #81
-- **#390**: feat(bsim4): hold selector resets and negative external resistance
 
 ## Proposed
 
@@ -90,14 +88,14 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
 | Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 5 |
-| Held, no other bucket | 19 |
+| Held, no other bucket | 18 |
 | PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 3 |
+| Approved PRs awaiting merge | 2 |
 | Curated | 3 |
 | Architect / Hermit proposals | 4 |
 | Active epics | 5 |
