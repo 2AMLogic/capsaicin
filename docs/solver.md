@@ -80,7 +80,7 @@ minimum in parentheses, on one thread, and carries the eight fields of
 1. **Matrices.** Two groups, listed below with their size and entries: the
    public circuit-simulation matrices of the SuiteSparse Matrix Collection,
    and the matrices that the decks of this project's corpus assemble to.
-   Every deck under `corpus/decks/generic/` was tried. The seven that the
+   Every deck under `corpus/decks/generic/` was tried. The eight that the
    parser, the expander, the assembly and the solver accept are measured;
    the others are named under [The corpus decks](#the-corpus-decks) with
    the reason each was left out.
@@ -97,7 +97,9 @@ minimum in parentheses, on one thread, and carries the eight fields of
    and runs with `Par::Seq`; the in-house solver has no threading.
 4. **Versions.** `faer` is `faier` 0.25.2 from crates.io, with `dyn-stack`
    0.13.2; rustc 1.100.0 (0ef1bc386 2026-11-09) on the stable channel named
-   by `rust-toolchain.toml`; the capsaicin commit is c289af7; no
+   by `rust-toolchain.toml`; the capsaicin commit is c289af7, and 13bb419
+   for the `rc-ladder-1000-tran-long` rows (see
+   [The corpus decks](#the-corpus-decks)); no
    `RUSTFLAGS`, so the x86-64 baseline.
 5. **Command.** Listed under [Reproducing](#reproducing), from a clean
    checkout.
@@ -159,9 +161,27 @@ to the corpus.
 | `opamp-macro-tran` | 10 | 5 | `.tran 5u 3m` | 7 | 17 |
 | `rc-ladder-ac` | 41 | 21 | `.ac dec 20 10 10meg` | 22 | 63 |
 | `rc-ladder-40-tran` | 81 | 41 | `.tran 5n 500u` | 42 | 123 |
+| `rc-ladder-1000-tran-long` | 2001 | 1001 | `.tran 10n 10m` | 1002 | 3003 |
 
 The decks are under `corpus/decks/generic/`, and the element and node
 counts are those `corpus/manifest.toml` records for them.
+
+The two `rc-ladder-1000-tran-long` rows of
+[Results](#the-corpus-decks-matrices) were measured on 2026-12-24 at
+13bb419, where the parser reads that deck's `.save` card; every other
+number is from c289af7. The run was on a host of the model Method names
+(Intel Xeon Platinum 8488C, 16 vCPUs, 61 GiB of memory, Linux
+7.0.0-1018-aws), with the versions of Method, one thread per side and no
+`RUSTFLAGS`. The one-minute load average was 9.7, 12.2 and 14.4 when the
+command started and the same when it ended a second later. The command is
+the decks-only one under [Reproducing](#reproducing),
+`cargo bench --bench solver -- --decks ../corpus/decks/generic --repeats 7`,
+which assembled eight decks and left out fourteen. The invocation just
+before it, at a one-minute load of 10.4, gave the in-house solver
+5791.66 (5520.93), 90.83 (87.73), 31.63 (30.60) and 15.61 (15.43) µs and
+`faer` 234.45 (228.49), 107.38 (104.18), 86.01 (82.77) and 11.45 (11.40)
+µs for the four phases: `factor` of this deck is level between the two
+solvers on this host, and each solver keeps its lead on the other three.
 
 The other decks of that directory are not measured:
 
@@ -171,10 +191,6 @@ The other decks of that directory are not measured:
   `Singular { column: 1 }`.
 - `noise-rc-ac` is refused by the parser, which does not read its `.noise`
   card.
-- `rc-ladder-1000-tran-long`, the largest linear deck of the corpus with
-  1,002 unknowns, is refused by the parser, which does not read its `.save`
-  card. It becomes a row of the tables when the parser reads that card;
-  the benchmark needs no change for it.
 - The other twelve decks have a semiconductor or a switch element (`d`,
   `q`, `m` or `s`) that the parser refuses as outside the linear subset.
   Nonlinear devices are not covered.
@@ -205,10 +221,11 @@ in-house solver only, as defined under [The trait](#the-trait).
 ### The corpus decks' matrices
 
 Times in microseconds, median (minimum), for the decks listed under
-[The corpus decks](#the-corpus-decks). No phase of these matrices takes
-more than about 30 µs, and none but `analyze` more than 8 µs. The clock
-itself costs some tens of nanoseconds, so the smallest figures are close to
-the floor of the method.
+[The corpus decks](#the-corpus-decks). No phase of the seven smaller
+matrices takes more than about 30 µs, and none but `analyze` more than
+8 µs; `rc-ladder-1000-tran-long` is the one matrix with a phase over
+100 µs. The clock itself costs some tens of nanoseconds, so the smallest
+figures are close to the floor of the method.
 
 | Deck | Solver | `analyze` | `factor` | `refactor` | `solve` | Relative residual | Pivot growth |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -226,6 +243,8 @@ the floor of the method.
 | `rc-ladder-ac` | `faer` | 7.15 (6.73) | 4.35 (3.91) | 1.99 (1.88) | 0.43 (0.37) | 2.0e-19 | — |
 | `rc-ladder-40-tran` | left-looking | 27.59 (25.48) | 7.43 (7.19) | 1.29 (1.10) | 0.71 (0.70) | 2.2e-19 | 1.00 |
 | `rc-ladder-40-tran` | `faer` | 12.39 (11.74) | 7.28 (6.42) | 3.78 (3.29) | 0.57 (0.52) | 2.2e-19 | — |
+| `rc-ladder-1000-tran-long` | left-looking | 4913.62 (4882.60) | 60.85 (59.33) | 18.48 (18.36) | 12.19 (12.13) | 3.5e-19 | 1.00 |
+| `rc-ladder-1000-tran-long` | `faer` | 139.81 (135.95) | 55.15 (54.52) | 46.81 (46.52) | 9.78 (9.74) | 3.5e-19 | — |
 
 ### The batch
 
@@ -250,23 +269,26 @@ The decision rests on the columns that repeat inside a Newton loop,
 - `solve`: the in-house solver on `memplus` (30 times), `hcircuit` (7.8
   times), `ASIC_320ks` (9.2 times), `fpga_dcop_06` (1.3 times) and
   `scircuit` (1.2 times); `faer` on `bcircuit` (1.3 times) and the batch
-  (1.5 times). On the corpus decks both solvers take 0.07 to 0.71 µs, close
-  to the floor of the method: the in-house solver is level or ahead on six
-  and `faer` ahead on `rc-ladder-40-tran` (1.25 times).
+  (1.5 times). On the seven smaller corpus decks both solvers take 0.07 to
+  0.71 µs, close to the floor of the method: the in-house solver is level
+  or ahead on six and `faer` ahead on `rc-ladder-40-tran` (1.25 times). On
+  `rc-ladder-1000-tran-long` they take 12.19 and 9.78 µs, `faer` ahead by
+  the same 1.25 times.
 - `factor` (the first factorization with fresh pivots): the in-house solver
   is ahead on `memplus` (67 times), `hcircuit` (6.5 times), `ASIC_320ks`
   (3.0 times), `fpga_dcop_06` (1.6 times) and `rlc-ringdown-tran` (1.2
   times); `faer` on `bcircuit` (4.0 times), `scircuit` (31 times), the batch
   (1.5 times) and five corpus decks (1.1 to 2.3 times), about level on
-  `rc-ladder-40-tran`. The depth-first search that finds each column's
-  pattern, done once per `factor`, is where the in-house solver loses
-  these.
+  `rc-ladder-40-tran` and `rc-ladder-1000-tran-long`. The depth-first
+  search that finds each column's pattern, done once per `factor`, is where
+  the in-house solver loses these.
 - `analyze`: `faer`'s COLAMD is faster on every matrix but `fpga_dcop_06`,
   where the two are level: by 2.2 times on `memplus` and `hcircuit`, 4.3
   times on `bcircuit`, 4.5 times on `scircuit` and 45 times on
   `ASIC_320ks`, where the plain minimum-degree ordering over an explicit
   elimination graph takes 1.1 s on `scircuit` and 22 s on `ASIC_320ks`;
-  and by 1.3 to 2.5 times on the corpus decks. Analysis runs once per
+  by 1.3 to 2.5 times on the seven smaller corpus decks; and by 35 times on
+  `rc-ladder-1000-tran-long`. Analysis runs once per
   pattern, so this matters for a job of one variant and not for a sweep of
   thousands, and it is the first thing to replace.
 
@@ -281,12 +303,15 @@ same trait as the alternative a caller can pick per pattern and as the
 reference the next changes to the in-house solver are measured against.
 
 The corpus decks do not move that choice, and at their size they could not:
-their matrices have 2 to 42 unknowns, where the smallest public matrix has
-1,220, and both solvers finish every phase of every deck in less than
-30 µs. They are the baseline of the project's own circuits, and their largest
-row is waiting on the parser: `rc-ladder-1000-tran-long` has 1,002
-unknowns, and the corpus has no linear deck between that and the forty-two
-of `rc-ladder-40-tran`.
+their matrices have 2 to 1,002 unknowns, where the smallest public matrix
+has 1,220. Both solvers finish every phase of every deck in less than
+110 µs, except the `analyze` of `rc-ladder-1000-tran-long`, which takes
+the in-house solver 4.9 ms against `faer`'s 140 µs: the plain
+minimum-degree ordering again, here on a banded matrix whose pivot growth
+is 1.00. They are the baseline of the project's own circuits, and the
+corpus has no linear deck between the forty-two unknowns of
+`rc-ladder-40-tran` and the 1,002 of `rc-ladder-1000-tran-long`, whose
+`.save` card the parser has read since 13bb419.
 
 Both solvers pass the same tests against dense LU, on random matrices whose
 magnitudes span fourteen decades, and the counting allocator in
