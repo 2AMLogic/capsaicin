@@ -12,13 +12,13 @@
 //! interface. The opaque ABI in [`modes`] is a stand-in written for the
 //! study. The models in [`toy`] are not compact models.
 //!
-//! Run `cargo bench --bench scalar_call` for the table.
+//! The module is not part of the `capsaicin` library. `scalar_call.rs`,
+//! beside it, includes it for the measurement, and `tests/study.rs`
+//! includes it for the tests. Run `cargo bench --bench scalar_call` for
+//! the table.
 
 pub mod data;
 pub mod driver;
 pub mod modes;
 pub mod timing;
 pub mod toy;
-
-#[cfg(test)]
-mod tests;

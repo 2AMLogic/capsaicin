@@ -70,15 +70,6 @@ impl ResistorSoa {
         }
         soa
     }
-
-    #[cfg(test)]
-    pub fn outputs(&self) -> Vec<ResistorOut> {
-        self.i
-            .iter()
-            .zip(&self.out_g)
-            .map(|(&i, &g)| ResistorOut { i, g })
-            .collect()
-    }
 }
 
 /// Batched evaluation: every instance of the block.
@@ -204,18 +195,6 @@ impl MosfetSoa {
             soa.vbs.push(i.vbs);
         }
         soa
-    }
-
-    #[cfg(test)]
-    pub fn outputs(&self) -> Vec<MosfetOut> {
-        (0..self.id.len())
-            .map(|j| MosfetOut {
-                id: self.id[j],
-                gm: self.gm[j],
-                gds: self.gds[j],
-                gmb: self.gmb[j],
-            })
-            .collect()
     }
 }
 

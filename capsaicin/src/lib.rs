@@ -10,12 +10,10 @@
 //! current and conductances are held to the oracle ([`bsim4`],
 //! `docs/bsim4.md`). No device model implements a block yet.
 //! It also holds the counter-based Monte Carlo sampling specified in
-//! `docs/monte-carlo.md` ([`monte_carlo`]) and the measurement harness
-//! behind the Verilog-A route study ([`study`]). See
+//! `docs/monte-carlo.md` ([`monte_carlo`]). See
 //! <https://github.com/2AMLogic/capsaicin> for the plan and status.
 
 pub mod bsim4;
 pub mod mna;
 pub mod monte_carlo;
 pub mod newton;
-pub mod study;
