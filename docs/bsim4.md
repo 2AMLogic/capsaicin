@@ -620,7 +620,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   same coefficients the oracle prints the `tempmod = 1` current at
   `tempmod = 2` on the 4.5 line, and at `tempmod = 2` and `3` on the 4.6
   line, at 125 °C and −40 °C; the later manuals give the two other
-  meanings, and neither is held.
+  meanings, and neither is held. A card that writes the 2 as `1.5` is read
+  as that model and refused alike (`refused/selector_fraction_junction.sp`).
 - **The charge thickness (3.1.5).** `XDC = 1.9e-9 / (1 + T^0.7)` metres
   in series with `eps_si`, where `T` is the field of the manual in
   MV/cm, `(vgsteff + 4 max(0, vth0 - vfb - phis)) / (2 toxp)` with the
@@ -4540,12 +4541,62 @@ of `a2`, which is the checked card's alone.
   oracle runs no check: with `a2 = 0` it fails the operating point at
   `paramchk` of 2 and of 1.5 as at 0 (`aborted/a2_zero_paramchk_2.sp`,
   `aborted/a2_zero_paramchk_fraction.sp`), and the core refuses the card by
-  `a2`. The core reads the selectors other than `mobmod`, `rdsmod` and
-  `paramchk` by dropping the fraction, which is not held to the oracle for
-  a fraction of a half or more (#394).
-- A selector it has no model for is reset to its default of 0 with a
-  warning: `rdsmod` at any integer other than 0 and 1, and `mobmod` at any
-  integer other than 0 to 3. `mobmod = 2.5` and `rdsmod = 1.5`, read as 3
+  `a2`.
+- The oracle reads `binunit`, `tempmod`, `diomod`, `geomod`, `permod` and
+  `rbodymod` the same way (probed 2026-12-24), the nearest integer with a
+  half taken upward, and the core reads every integer selector as the
+  oracle does (`Params::set`). `selector_fraction_unit.sp`,
+  `selector_fraction_tempmod.sp`, `selector_fraction_body.sp` and
+  `refused/selector_fraction_junction.sp` hold each fraction beside the
+  control that writes the integer, on 10 µm by 1 µm at (`Vds`, `Vgs`,
+  `Vbs`) of (3, 1.5, −0.3) V. `binunit` of 0.4 and −0.4 is 0, of 0.5, 1.4
+  and `0.49999999999999994` is 1 and of 1.5 is 2, metres as 0 is, on the
+  4.6 line and on p-channel cards alike (`selector_fraction_unit.sp`, at
+  27 °C, with `lvth0 = 1e-8`): `vth` of 3.519503851438943e-01 V and `id` of
+  1.389259177403631e-03 A at 0 and at 2, against 3.419503951438942e-01 V
+  and 1.415179052380654e-03 A at 1; the fraction dropped would make 0.5
+  metres and 1.5 micrometres, each the other's control.
+  `tempmod` of 0.5, 1.4 and the double next below a half is 1 and of 1.5
+  is 2; 3, written so or as the 2.5 it reads, is the reset to 0 on the 4.5
+  line, whichever of `tempmod` and `version` the card writes first, as
+  `mobmod = 3` is (`Params::temperature_model`). `selector_fraction_tempmod.sp`
+  at 125 °C and its `_cold` copy at −40 °C carry the coefficients of
+  `temperature_model.sp`, under which the two models differ: `id` of
+  1.118401951032024e-03 A at 0 and 1.096839783804708e-03 A at 1 at 125 °C,
+  and 1.848543787612819e-03 A and 1.891675719831166e-03 A at −40 °C.
+  `rbodymod` of 0.5 and 1.4 is 1, of 1.5 is 2, and 3, 2.5 and −0.6 are the
+  reset to 0 (`selector_fraction_body.sp`, at 27 °C, the five resistances
+  at 5e5 Ω beside impact ionisation): `id` of 1.415179078440040e-03 A at 0,
+  1.420874761425474e-03 A at 1 and 1.415180218275640e-03 A at 2, the
+  scalable network of a card that writes no prefactor.
+  `diomod` of 0.5 is 1 and of 1.5 is 2, and 3 and −0.6 are reset to 1;
+  `permod` of 0.5 is 1, and 1.5, read as 2, 3 and −0.6 are reset to 1;
+  `geomod` the oracle keeps as it reads it, 3 and −1 included, with a
+  warning for the −1 (`refused/selector_fraction_junction.sp`, at 125 °C).
+  These three move the bulk current alone: `@m[id]` moves only through the
+  drop of that current across the terminal resistances, by 1.8e-3 at the
+  most here, so the deck compares `ibs` and `ibd`. Behind `rsw = rdw = 50`
+  the drain junction of `diomod` 0 and 2 breaks down, `ibd =
+  -7.15545899686873e-05 A` against `-1.32372051222960e-08 A` at 1, and at
+  `permod = 0` the isolation sidewall of a perimeter equal to the gate
+  width carries `ibs = -2.20533554964261e-04 A` where `permod = 1` has
+  none, `-3.04747469624219e-13 A` of gmin. The core does not model those
+  currents: it refuses each card as its control, by the current that would
+  cross the resistance of its terminal or by the gate-edge density, and it
+  evaluates the cards at 1, which it holds to the oracle's `id`. The
+  `tempmod` of 2, and of 3 on the 4.6 line, the oracle keeps and prints
+  here as `tempmod = 1`, `id = 1.125737928080607e-03 A` for each, and the
+  core refuses by name. With the fraction dropped, `diomod = 0.5` would be
+  refused as 0 and `diomod = 1.5` evaluated as 1, `permod = 0.5` refused
+  as 0 and `tempmod = 1.5` evaluated as 1, none a model the oracle runs
+  (`junction_selector_fractions_take_the_model_the_oracle_reads` in
+  `bsim4_oracle.rs`,
+  `the_other_integer_selectors_are_read_as_the_oracle_reads_them` in
+  `dc.rs`).
+- A selector it has no model for is reset to its default with a warning:
+  `rdsmod` to 0 at any integer other than 0 and 1, `mobmod` to 0 at any
+  integer other than 0 to 3, `rbodymod` and `tempmod` to 0, `diomod` and
+  `permod` to 1, each as above. `mobmod = 2.5` and `rdsmod = 1.5`, read as 3
   and 2, are therefore reset on the 4.5 line (`mmq` and `rrq` of
   `selector_reset.sp`), and `mobmod = 2.4` and `rdsmod = 1.1`, read as 2
   and 1, are not. `mobmod = 3`, the
@@ -4578,7 +4629,12 @@ of `a2`, which is the checked card's alone.
   `rr2` (`a_selector_written_to_the_field_is_reset_as_the_card_that_writes_it`
   in `bsim4_oracle.rs`); a field of 3 on the 4.6 line is the high-k model
   itself, with the `ua` of `mobmod = 2` left in place, as no reset runs
-  (`a_selector_the_oracle_resets_takes_its_default` in `dc.rs`).
+  (`a_selector_the_oracle_resets_takes_its_default` in `dc.rs`). A
+  `tempmod`, `diomod`, `permod` or `rbodymod` in the field is reset the
+  same way where the card is scaled (`Params::reset_selectors`): the
+  `tempmod` of 3 to 0 on the 4.5 line and to the refused 3 on the 4.6
+  line, `diomod` and `permod` outside their models to 1 and `rbodymod` to
+  0; a `binunit` or `geomod` in the field is the integer written.
 - An external resistance of an `rdsmod = 1` card that is negative at the
   temperature of evaluation is set to zero with a warning, each of `rsw`,
   `rdw`, `rswmin` and `rdwmin` on its own: a negative `rsw` with a positive
@@ -4983,8 +5039,9 @@ A negative prefactor (`rbpby0 = -100`, `rbps0 = -50` or `rbsbx0 = -100`)
 and both paths of `rbpb` at zero leave the oracle without an operating
 point: its gmin and source stepping fail and it aborts
 (`aborted/body_resistance_negative.sp`). The core refuses such a card at
-the three entry points, and a `rbodymod` other than 0, 1 and 2, which the
-oracle sets to 0 with a warning. The guard of the body junctions takes
+the three entry points. A `rbodymod` other than 0, 1 and 2 is 0 on a card,
+as the oracle sets it with a warning ("What the parameter check does with
+a selector" above; `selector_fraction_body.sp`). The guard of the body junctions takes
 the nodes of the scalable network as it takes those of the fixed one, with
 the contacts at `gbmin` next to the body on the one- and the
 three-resistance network. Two biases of the deck follow from it: the
