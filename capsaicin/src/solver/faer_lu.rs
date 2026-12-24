@@ -15,7 +15,7 @@
 //! may grow the private storage of `U`. That stays so until a `faier`
 //! release fixes it ([faier#53](https://github.com/2AMLogic/faier/issues/53)).
 
-use super::{AnalyzeError, FactorizeError, Pattern, SparseLu};
+use super::{check_solve_lengths, AnalyzeError, FactorizeError, Pattern, SparseLu};
 use dyn_stack::{MemBuffer, MemStack, StackReq};
 use faer::sparse::linalg::lu::{
     factorize_symbolic_lu, LuColOrdering, LuRef, NumericLu, SymbolicLu,
@@ -138,8 +138,9 @@ impl SparseLu for FaerLu {
     }
 
     fn solve(numeric: &mut Numeric, rhs: &[f64], out: &mut [f64]) {
-        let n = rhs.len();
-        out[..n].copy_from_slice(rhs);
+        let n = numeric.symbolic.pattern.n;
+        check_solve_lengths(n, rhs, out);
+        out.copy_from_slice(rhs);
         let y = MatMut::from_column_major_slice_mut(out, n, 1).as_dyn_mut();
         LuRef::new_unchecked(&numeric.symbolic.lu, &numeric.lu).solve_in_place_with_conj(
             Conj::No,

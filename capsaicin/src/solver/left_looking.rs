@@ -1,5 +1,5 @@
 //! In-house sparse LU: block triangular form, minimum-degree ordering and
-//! the left-looking LU of C. F. Gilbert and T. Peierls (Sparse partial
+//! the left-looking LU of J. R. Gilbert and T. Peierls (Sparse partial
 //! pivoting in time proportional to arithmetic operations, SIAM J. Sci.
 //! Stat. Comput. 9(5), 1988), in the design T. A. Davis and
 //! E. Palamadai Natarajan describe for circuit matrices (Algorithm 907:
@@ -20,7 +20,7 @@
 
 use super::btf::BlockTriangular;
 use super::min_degree::minimum_degree;
-use super::{AnalyzeError, FactorizeError, Pattern, SparseLu};
+use super::{check_solve_lengths, AnalyzeError, FactorizeError, Pattern, SparseLu};
 use std::sync::Arc;
 
 /// The pivot threshold: the diagonal entry is taken when it is at least this
@@ -374,6 +374,7 @@ impl SparseLu for LeftLooking {
 
     fn solve(numeric: &mut Numeric, rhs: &[f64], out: &mut [f64]) {
         let symbolic = numeric.symbolic.as_ref();
+        check_solve_lengths(symbolic.n, rhs, out);
         let perm_x = &mut numeric.perm_x[..];
         for (i, (block, numeric)) in symbolic
             .blocks
