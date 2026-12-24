@@ -683,6 +683,25 @@ fn pivot_growth_measures_eliminated_off_diagonal_entries() {
     assert_eq!(quality.pivot_growth(), 2.0, "refactor");
 }
 
+/// The growth matrix scaled by `1e-7`: its `U` entries shrink with the
+/// scale while its `L` multipliers, being ratios, do not. A
+/// refactorization must leave them out of `max_abs_u` as the first
+/// factorization does.
+#[test]
+fn refactor_keeps_the_l_multipliers_out_of_the_pivot_growth() {
+    let n = 16;
+    let entries: Vec<(u32, u32, f64)> = growth_matrix(n)
+        .into_iter()
+        .map(|(r, c, v)| (r, c, v * 1e-7))
+        .collect();
+    let (pattern, values) = Pattern::from_triplets(n, &entries);
+    let symbolic = LeftLooking::analyze(&pattern).unwrap();
+    let mut numeric = LeftLooking::factor(&symbolic, &values).unwrap();
+    let factored = numeric.quality();
+    LeftLooking::refactor(&symbolic, &mut numeric, &values).unwrap();
+    assert_eq!(numeric.quality(), factored, "refactor");
+}
+
 /// `diag(3, 4, 0)` with the zero present in the pattern: three 1x1 blocks in
 /// the identity order, so the zero pivot is column 2 of the permuted matrix,
 /// not column 0 of its own block, on both paths.

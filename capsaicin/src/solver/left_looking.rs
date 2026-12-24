@@ -1,5 +1,5 @@
 //! In-house sparse LU: block triangular form, minimum-degree ordering and
-//! the left-looking LU of C. F. Gilbert and T. Peierls (Sparse partial
+//! the left-looking LU of J. R. Gilbert and T. Peierls (Sparse partial
 //! pivoting in time proportional to arithmetic operations, SIAM J. Sci.
 //! Stat. Comput. 9(5), 1988), in the design T. A. Davis and
 //! E. Palamadai Natarajan describe for circuit matrices (Algorithm 907:
