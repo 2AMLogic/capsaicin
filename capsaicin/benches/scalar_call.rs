@@ -3,8 +3,10 @@
 //! Pass `RUSTFLAGS="-C target-cpu=native"` for the host's full SIMD width;
 //! the default build is the x86-64 baseline.
 
-use capsaicin::study::driver;
+mod study;
+
 use std::time::Duration;
+use study::driver;
 
 const INSTANCES: usize = 4096;
 
