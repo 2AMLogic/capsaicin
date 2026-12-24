@@ -52,7 +52,10 @@
 //! defaults that separate the 4.5 and 4.6 lines, and the
 //! `external_resistance_46` decks the external resistances of an
 //! `rdsmod = 1` card on the 4.6 line, where the 4.6.5 code prints the 4.5.0
-//! operating point, and the
+//! operating point, the `clm_length_46` decks the CLM and SCBE length of
+//! the 4.6 line, which carries the card's `epsrox` as the fix of 4.6.3,
+//! each 4.6 card at another dielectric beside the 4.5 card whose junction
+//! depth the fix scales, which the oracle prints alike, and the
 //! `swing_factor_limit` decks the limit the oracle applies to the swing
 //! factor below 0.5, with the charge of its depletion capacitance, and the
 //! `body_resistance` decks the substrate-resistance network (8.3.2,
@@ -5016,6 +5019,163 @@ fn a_selector_written_to_the_field_is_reset_as_the_card_that_writes_it() {
             biases,
         );
         assert_eq!(by_field, own, "{deck}: rdsmod field 2 on rr1");
+    }
+}
+
+/// The CLM and SCBE length on the 4.6 line is the 4.5 one with the card's
+/// dielectric in it, the fix of 4.6.3: `sqrt(3 (3.9 / epsrox) TOXE XJ)`.
+/// `clm_length_46.sp` and its copies put the law beside its measurement: on
+/// the `highk` and `lowk` cards of `output_conductance.sp`, where the
+/// junction depth enters the current through this length alone, the oracle
+/// prints a 4.6 card as the 4.5 card whose depth is its own times
+/// `3.9 / epsrox`, to all digits, and the two lines alike at `epsrox = 3.9`.
+/// The core forms the same pairs, and the two lines are two cards at
+/// another dielectric: the oracle's `gds` of the 4.6 card leaves the 4.5
+/// one by `1.5e-2` at 2.5 and `1.1e-2` at 5.2 at 27 °C, by less at 125 °C
+/// and by more at −40 °C, upward below 3.9 and downward above it.
+#[test]
+fn the_clm_length_of_a_4_6_card_is_the_4_5_length_at_a_scaled_depth() {
+    for deck in [
+        "clm_length_46.sp",
+        "clm_length_46_temperature.sp",
+        "clm_length_46_cold.sp",
+    ] {
+        let path = decks_dir().join(deck);
+        let circuit = parse(&path);
+        let devices = resolve_deck(&circuit, None, deck);
+        let oracle = expected(&path.with_extension("expected"));
+        let printed = |instance: &str| -> Vec<f64> {
+            oracle
+                .iter()
+                .filter(|(name, _, _)| name == instance)
+                .map(|(_, _, want)| *want)
+                .collect()
+        };
+        let card = |model: &str| circuit.models[model].0.clone();
+        // The DC core of a model at the instance and the biases of a device
+        // of the deck: the card's and the device's temperature.
+        let device = |instance: &str, model: &str| {
+            let fet = devices
+                .iter()
+                .find(|fet| fet.oracle == instance)
+                .unwrap_or_else(|| panic!("{deck}: no instance {instance}"));
+            assert_eq!(fet.model.as_deref(), Some(model), "{deck}: {instance}");
+            let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+            let [d, g, s, b] = &fet.nodes;
+            assert_eq!(s, "0", "{deck}: {instance}");
+            let polarity = circuit.models[model].1;
+            (
+                Dc::new(card(model), polarity, fet.instance.temp),
+                fet.instance.clone(),
+                (node(d), node(g), node(b)),
+            )
+        };
+        let evaluate = |dc: &Dc, inst: &Instance, (vds, vgs, vbs): (f64, f64, f64)| {
+            dc.evaluate(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {:?}: {e}", dc.params.release))
+        };
+        let point = |instance: &str, model: &str| {
+            let (dc, inst, biases) = device(instance, model);
+            evaluate(&dc, &inst, biases)
+        };
+
+        // The control: the two lines at 3.9 are one card.
+        assert_eq!(
+            (card("p45_39").epsrox, card("p46_39").epsrox),
+            (3.9, 3.9),
+            "{deck}"
+        );
+        assert_ne!(card("p45_39").release, card("p46_39").release, "{deck}");
+        assert_eq!(printed("m1"), printed("m2"), "{deck}: m1 and m2 at 3.9");
+        assert_eq!(point("m1", "p45_39"), point("m2", "p46_39"), "{deck}");
+
+        for (four_six, twin, same, on_4_6, twin_card, same_card, epsrox) in [
+            ("m4", "m45", "m3", "p46_25", "d45_25", "p45_25", 2.5),
+            ("m6", "m46", "m5", "p46_52", "d45_52", "p45_52", 5.2),
+        ] {
+            let (line_4_6, line_4_5, twin_params) =
+                (card(on_4_6), card(same_card), card(twin_card));
+            assert_eq!(
+                (line_4_6.release, line_4_6.epsrox, line_4_6.xj),
+                (card("p46_39").release, epsrox, 1.5e-7),
+                "{deck}: {four_six}"
+            );
+            // The twin writes the 4.5 line, the same dielectric and the
+            // depth the fix scales; the control the same dielectric and the
+            // depth of the 4.6 card.
+            assert_eq!(
+                (twin_params.release, twin_params.epsrox),
+                (line_4_5.release, epsrox),
+                "{deck}: {twin}"
+            );
+            assert!(
+                (twin_params.xj - 1.5e-7 * 3.9 / epsrox).abs() <= 1.0e-12,
+                "{deck}: {twin}: xj = {}",
+                twin_params.xj
+            );
+            assert_eq!(
+                (line_4_5.epsrox, line_4_5.xj),
+                (epsrox, 1.5e-7),
+                "{deck}: {same}"
+            );
+            // What the oracle prints alike, the core forms alike.
+            assert_eq!(
+                printed(four_six),
+                printed(twin),
+                "{deck}: {four_six} and {twin}"
+            );
+            let (_, twin_inst, twin_biases) = device(twin, twin_card);
+            let (_, inst, biases) = device(four_six, on_4_6);
+            assert_eq!((&inst, biases), (&twin_inst, twin_biases), "{deck}");
+            assert_eq!(
+                point(twin, twin_card),
+                point(four_six, on_4_6),
+                "{deck}: {twin}"
+            );
+            // The 4.5 card at the same dielectric is another card on both
+            // sides, and `gds` is where the oracle's two lines differ most.
+            let a = printed(four_six);
+            let b = printed(same);
+            assert_eq!((a.len(), b.len()), (8, 8), "{deck}");
+            let differences: Vec<f64> = a.iter().zip(&b).map(|(x, y)| (x - y) / y).collect();
+            let largest = differences
+                .iter()
+                .enumerate()
+                .max_by(|(_, x), (_, y)| x.abs().total_cmp(&y.abs()))
+                .map(|(index, relative)| (index, *relative))
+                .unwrap();
+            assert_eq!(
+                largest.0, 6,
+                "{deck}: {four_six} against {same}: {differences:?}"
+            );
+            // A dielectric below 3.9 lengthens the length and raises the
+            // conductance; one above 3.9 shortens it and lowers the
+            // conductance.
+            let sign = if epsrox < 3.9 { 1.0 } else { -1.0 };
+            assert!(
+                sign * largest.1 > 5.0e-3 && largest.1.abs() < 3.0e-2,
+                "{deck}: {four_six} against {same}: gds differs by {}",
+                largest.1
+            );
+            assert_ne!(
+                point(same, same_card),
+                point(four_six, on_4_6),
+                "{deck}: {four_six} and {same} are two cards"
+            );
+            // The fix is the dielectric under the radical and nothing
+            // else: at 3.9 the two lines are one card at the twin's depth.
+            let (mut at_3_9_on_4_6, mut at_3_9_on_4_5) = (line_4_6, twin_params.clone());
+            assert!(at_3_9_on_4_6.set("epsrox", 3.9));
+            assert!(at_3_9_on_4_5.set("epsrox", 3.9));
+            assert!(at_3_9_on_4_6.set("xj", twin_params.xj));
+            let polarity = circuit.models[on_4_6].1;
+            let dc = |params: Params| Dc::new(params, polarity, twin_inst.temp);
+            assert_eq!(
+                evaluate(&dc(at_3_9_on_4_6), &twin_inst, twin_biases),
+                evaluate(&dc(at_3_9_on_4_5), &twin_inst, twin_biases),
+                "{deck}: the lines at 3.9 and the twin's depth"
+            );
+        }
     }
 }
 

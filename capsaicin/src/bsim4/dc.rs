@@ -693,14 +693,12 @@ impl Dc {
         if p.release == Release::Bsim46 {
             // The oracle's 4.6.5 code departs from its 4.5.0 code here
             // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
-            // with a `ud` term, the CLM and SCBE length away from
-            // `epsrox = 3.9`, and the conductances under stress. The `ud`
-            // term at `mobmod` 3 is the high-k model's own, held above.
+            // with a `ud` term and the conductances under stress. The CLM
+            // and SCBE length takes the card's `epsrox` on the line, the
+            // fix of 4.6.3 (`Dc::evaluate`). The `ud` term at `mobmod` 3
+            // is the high-k model's own, held above.
             if p.mobmod != 3 && at_temperature(p.ud, p.ud1, p.tempmod, t) != 0.0 {
                 return Err(Unsupported("the ud mobility term on a 4.6 card"));
-            }
-            if p.epsrox != 3.9 {
-                return Err(Unsupported("epsrox other than 3.9 on a 4.6 card"));
             }
             if self.stress_active(inst) {
                 return Err(Unsupported("the stress effect on a 4.6 card"));
@@ -2562,8 +2560,9 @@ impl Dc {
     /// adds `prt (T/Tnom - 1)` to each series resistance the card gives; at
     /// `tempmod = 1` it multiplies each by `1 + prt (T - Tnom)`; it changes
     /// nothing at the nominal temperature. A card of the
-    /// 4.6 line is held to the oracle's 4.6.5 code with zero temperature-adjusted `ud`,
-    /// `epsrox = 3.9` and the stress effect off.
+    /// 4.6 line is held to the oracle's 4.6.5 code with zero temperature-adjusted `ud`
+    /// and the stress effect off; its CLM and SCBE length carries the card's
+    /// `epsrox`, the fix of 4.6.3.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
     /// velocity must be positive at the operating temperature, as must
@@ -3035,7 +3034,17 @@ impl Dc {
         // small-signal slopes of it are those of the scaled one. The card's
         // own `lambda` switches the term (`Params::scaled_for_dc`), and the
         // scaled coefficient acts with either sign.
-        let litl = (3.0 * p.toxe * p.xj).sqrt();
+        // (5.7.5), (5.7.14) and (5.9.3): `litl = sqrt(3 TOXE XJ)`, the
+        // permittivity ratio 11.7 / 3.9 under the radical on the 4.5 line.
+        // The fix of 4.6.3 carries the card's dielectric in it on the 4.6
+        // line, `sqrt(3 (3.9 / epsrox) TOXE XJ)`, so a 4.6 card with another
+        // `epsrox` has another length, in the CLM, in SCBE and in the
+        // velocity overshoot alike (`docs/bsim4.md`).
+        let litl = if p.release == Release::Bsim46 {
+            (3.0 * 3.9 / p.epsrox * p.toxe * p.xj).sqrt()
+        } else {
+            (3.0 * p.toxe * p.xj).sqrt()
+        };
         let overshoot = if p.lambda_ != 0.0 {
             let t = (vds - vdseff) / (esat * litl) + 1.0;
             let t2 = t * t;
@@ -3074,8 +3083,8 @@ impl Dc {
         let finger_conductance = gch / (1.0 + rds * gch);
         let idso = inst.nf.max(1.0) * finger_conductance * vdseff;
 
-        // (5.7.5) to (5.7.7): channel-length modulation.
-        // The CLM and SCBE length uses the fixed Si/SiO2 permittivity ratio (11.7/3.9).
+        // (5.7.5) to (5.7.7): channel-length modulation. The CLM and SCBE
+        // length is `litl`, above.
         let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl_ov);
         // (5.7.6): the pocket-implant factor, as the oracle forms it with the
         // square root of `Leff` in metres (`docs/bsim4.md`).
@@ -8996,26 +9005,17 @@ mod tests {
         );
         c.params.set("prt", 0.0);
 
-        // What the 4.6.5 code forms differently from the 4.5.0 code.
-        for (parameter, value, restored, why) in [
-            ("ud", 1.0e14, 0.0, "the ud mobility term on a 4.6 card"),
-            ("epsrox", 2.5, 3.9, "epsrox other than 3.9 on a 4.6 card"),
-        ] {
-            c.params.set(parameter, value);
-            assert_eq!(
-                c.drain_current(&inst, 1.0, 1.5, 0.0),
-                Err(Unsupported(why)),
-                "{parameter}"
-            );
-            assert_eq!(
-                c.evaluate(&inst, 1.0, 1.5, 0.0).map(|_| ()),
-                Err(Unsupported(why)),
-                "{parameter}"
-            );
-            // The threshold entry point checks the threshold only.
-            assert!(c.vth(&inst, 1.0, 1.5, 0.0).is_ok(), "{parameter}");
-            c.params.set(parameter, restored);
-        }
+        // What the 4.6.5 code forms differently from the 4.5.0 code: a `ud`
+        // term, which the core refuses. The CLM and SCBE length, which the
+        // fix of 4.6.3 gives the card's dielectric, is held by
+        // `the_clm_length_of_a_4_6_card_carries_the_cards_dielectric`.
+        let why = Unsupported("the ud mobility term on a 4.6 card");
+        c.params.set("ud", 1.0e14);
+        assert_eq!(c.drain_current(&inst, 1.0, 1.5, 0.0), Err(why.clone()));
+        assert_eq!(c.evaluate(&inst, 1.0, 1.5, 0.0).map(|_| ()), Err(why));
+        // The threshold entry point checks the threshold only.
+        assert!(c.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+        c.params.set("ud", 0.0);
 
         // A zero `ud` with a nonzero `ud1`: the guard sees the coefficient
         // at the temperature of evaluation by the law of the card's
@@ -9071,6 +9071,223 @@ mod tests {
             Err(Unsupported("the stress effect on a 4.6 card"))
         );
         assert!(c.vth(&stressed, 1.0, 1.5, 0.0).is_ok());
+    }
+
+    /// The CLM and SCBE length on the 4.6 line carries the card's
+    /// dielectric, the fix of 4.6.3: `sqrt(3 (3.9 / epsrox) TOXE XJ)`, where
+    /// the 4.5 line keeps `sqrt(3 TOXE XJ)`. ngspice-47, `clm_length_46.sp`
+    /// and its 125 °C and −40 °C copies, on the `highk` and `lowk` cards of
+    /// `output_conductance.sp` at (3, 1.5, 0) V on 10 µm by 1 µm, at 27,
+    /// 125 and −40 °C. `m1` and `m2` are the control at 3.9 on both lines,
+    /// which the oracle prints alike; `m4` and `m6` are 4.6 cards at 2.5 and
+    /// 5.2; `m45` and `m46` the 4.5 cards whose junction depth is theirs
+    /// times `3.9 / epsrox`, which the oracle prints as the 4.6 cards to all
+    /// digits; and `m3` and `m5` the 4.5 cards at the same dielectric, whose
+    /// `gds` the 4.6 one leaves by `1.5e-2` and `1.1e-2`. Each row is id,
+    /// gm, gds and gmbs.
+    #[test]
+    fn the_clm_length_of_a_4_6_card_carries_the_cards_dielectric() {
+        let inst = wide(1e-6);
+        let length_card = |version: f64, epsrox: f64, xj: f64| {
+            let mut dc = card(&[
+                ("toxm", 4e-9),
+                ("toxp", 4e-9),
+                ("lpe0", 0.0),
+                ("k3", 0.0),
+                ("eta0", 0.0),
+                ("etab", 0.0),
+                ("dvt0", 0.0),
+                ("dvt0w", 0.0),
+                ("ua", 0.0),
+                ("ub", 0.0),
+                ("uc", 0.0),
+                ("ud", 0.0),
+                ("up", 0.0),
+                ("rdsw", 0.0),
+                ("rdswmin", 0.0),
+                ("rsh", 0.0),
+                ("prwg", 0.0),
+                ("prwb", 0.0),
+                ("a0", 0.0),
+                ("ags", 0.0),
+                ("b0", 0.0),
+                ("b1", 0.0),
+                ("keta", 0.0),
+                ("pclm", 0.5),
+                ("pdiblc1", 0.0),
+                ("pdiblc2", 0.0),
+                ("alpha0", 0.0),
+                ("a1", 0.0),
+                ("a2", 1.0),
+                ("delta", 0.01),
+                ("vsat", 2e7),
+                ("pscbe1", 1e8),
+                ("pscbe2", 0.0),
+                ("xj", xj),
+                ("epsrox", epsrox),
+                ("u0", 0.04),
+            ]);
+            assert!(dc.params.set("version", version));
+            dc
+        };
+        for (celsius, control, low, high, low_four_five, high_four_five) in [
+            (
+                27.0,
+                [
+                    2.465531528964875e-3,
+                    4.045637933158927e-3,
+                    2.35986440925678e-6,
+                    6.131240654006311e-4,
+                ],
+                [
+                    1.609194008809502e-3,
+                    2.634542036106741e-3,
+                    1.563060712427353e-6,
+                    3.992697818439879e-4,
+                ],
+                [
+                    3.233779490132042e-3,
+                    5.31696046462359e-3,
+                    3.060533566040872e-6,
+                    8.057954061110458e-4,
+                ],
+                [
+                    1.609172870391556e-3,
+                    2.634530096507709e-3,
+                    1.540207431532369e-6,
+                    3.992679723753838e-4,
+                ],
+                [
+                    3.233811859596679e-3,
+                    5.316979282559442e-3,
+                    3.09521797403246e-6,
+                    8.057982580047853e-4,
+                ],
+            ),
+            (
+                125.0,
+                [
+                    1.603427700032142e-3,
+                    2.526915212200033e-3,
+                    9.885655794017553e-7,
+                    3.809097105842448e-4,
+                ],
+                [
+                    1.046372554193814e-3,
+                    1.645249881240477e-3,
+                    6.507350883078747e-7,
+                    2.480287068552434e-4,
+                ],
+                [
+                    2.103309210894483e-3,
+                    3.32152418618062e-3,
+                    1.288147737444377e-6,
+                    5.006471264159607e-4,
+                ],
+                [
+                    1.046367609791068e-3,
+                    1.64524776625643e-3,
+                    6.451198383313683e-7,
+                    2.48028255583833e-4,
+                ],
+                [
+                    2.103316838826342e-3,
+                    3.321527548706382e-3,
+                    1.296763586467688e-6,
+                    5.006478361957137e-4,
+                ],
+            ),
+            (
+                -40.0,
+                [
+                    3.626829735381778e-3,
+                    6.116141036037992e-3,
+                    5.061296600089758e-6,
+                    9.291487162730994e-4,
+                ],
+                [
+                    2.367403633737512e-3,
+                    3.983382169691924e-3,
+                    3.379352934218821e-6,
+                    6.051038739492396e-4,
+                ],
+                [
+                    4.756480563853928e-3,
+                    8.03717925799694e-3,
+                    6.524602372193354e-6,
+                    1.221062358431352e-3,
+                ],
+                [
+                    2.367330308177052e-3,
+                    3.983333100775921e-3,
+                    3.30364592689438e-6,
+                    6.050977994160372e-4,
+                ],
+                [
+                    4.756591775784825e-3,
+                    8.037255968704598e-3,
+                    6.637896873129174e-6,
+                    1.22107195073628e-3,
+                ],
+            ),
+        ] {
+            let at = |dc: &Dc| Dc {
+                temp_k: celsius + KELVIN,
+                ..dc.clone()
+            };
+            let held = |what: &str, op: &OperatingPoint, oracle: [f64; 4]| {
+                for (name, got, want) in [
+                    ("id", op.id, oracle[0]),
+                    ("gm", op.gm, oracle[1]),
+                    ("gds", op.gds, oracle[2]),
+                    ("gmbs", op.gmb, oracle[3]),
+                ] {
+                    assert!(
+                        (got - want).abs() <= 1.0e-6 * want.abs(),
+                        "{celsius} C, {what}, {name}: {got:e} against the oracle's {want:e}"
+                    );
+                }
+            };
+            // The control: at 3.9 the two lines are one card.
+            for version in [4.5, 4.6] {
+                let dc = at(&length_card(version, 3.9, 1.5e-7));
+                held(
+                    "the control at 3.9",
+                    &dc.evaluate(&inst, 3.0, 1.5, 0.0).unwrap(),
+                    control,
+                );
+            }
+            for (epsrox, scaled, four_six, four_five, twin) in [
+                (2.5, 2.34e-7, low, low_four_five, "m45"),
+                (5.2, 1.125e-7, high, high_four_five, "m46"),
+            ] {
+                let line_4_6 = at(&length_card(4.6, epsrox, 1.5e-7));
+                let op = line_4_6.evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+                held("the 4.6 card", &op, four_six);
+                assert_eq!(line_4_6.drain_current(&inst, 3.0, 1.5, 0.0).unwrap(), op.id);
+                // The law: the 4.6 card is the 4.5 card whose junction depth
+                // the fix scales, as the oracle prints it.
+                let line_4_5 = at(&length_card(4.5, epsrox, scaled));
+                assert_eq!(
+                    line_4_5.evaluate(&inst, 3.0, 1.5, 0.0).unwrap(),
+                    op,
+                    "{twin}"
+                );
+                // The 4.5 card at the same dielectric is another card.
+                let same = at(&length_card(4.5, epsrox, 1.5e-7));
+                held(
+                    "the 4.5 card",
+                    &same.evaluate(&inst, 3.0, 1.5, 0.0).unwrap(),
+                    four_five,
+                );
+                // At 3.9 the length is the 4.5 one at every depth.
+                let depth = at(&length_card(4.6, 3.9, scaled));
+                assert_eq!(
+                    depth.evaluate(&inst, 3.0, 1.5, 0.0),
+                    at(&length_card(4.5, 3.9, scaled)).evaluate(&inst, 3.0, 1.5, 0.0)
+                );
+            }
+        }
     }
 
     #[test]
