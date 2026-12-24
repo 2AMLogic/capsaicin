@@ -1,4 +1,4 @@
-* BSIM4 `tempmod` written as a fraction (ngspice-47), at -40 C: the oracle reads the selector as the nearest integer, a half
+* BSIM4 `tempmod` written as a fraction (ngspice-47), at 125 C: the oracle reads the selector as the nearest integer, a half
 * taken upward, as it reads `mobmod` and `rdsmod` (`selector_fraction.sp`), and its parameter check resets an integer it has no
 * temperature model for to the default of 0 with a warning. The cards carry the coefficients of `temperature_model.sp`: at
 * `tempmod = 1` the velocity is `vsat (1 - at (T - Tnom))` and each resistance is multiplied by `1 + prt (T - Tnom)`, where
@@ -10,6 +10,8 @@
 * a model the oracle keeps and the core refuses (`refused/selector_fraction_junction.sp`). The fraction dropped would make
 * `ftb`, `ftf` and `ptb` the cards at 0 and `ftd` and `ftg` the cards at 1. The instances repeat `ftb` beside `ft1` and `ftd`
 * beside `ft0` at zero body bias, at a low drain bias, near threshold and at a larger reverse body bias.
+* This is the hot corner, 98 K above the `tnom` of the cards, where `tempmod` 0 and 1 differ;
+* `selector_fraction_tempmod_cold.sp` repeats the deck below `tnom`.
 * reltol: 2e-4
 .model ft0 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 up=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=0.5 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 pscbe1=1e8 pscbe2=0 paramchk=0 mobmod=0 ua=1e-10 ua1=1e-12 ub=5e-19 ub1=1e-20 uc=-2e-11 uc1=1e-12 ud=2e-15 ud1=3e-16 vsat=8e4 at=1e-3 rdsw=200 rdswmin=100 prt=2e-3 tempmod=0
 .model ft1 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 up=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=0.5 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 pscbe1=1e8 pscbe2=0 paramchk=0 mobmod=0 ua=1e-10 ua1=1e-12 ub=5e-19 ub1=1e-20 uc=-2e-11 uc1=1e-12 ud=2e-15 ud1=3e-16 vsat=8e4 at=1e-3 rdsw=200 rdswmin=100 prt=2e-3 tempmod=1
