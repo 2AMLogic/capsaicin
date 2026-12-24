@@ -2,7 +2,8 @@
 //!
 //! The set is the one the two PDKs' cards can reach, as recorded in
 //! `docs/bsim4.md`: the process, threshold-voltage, channel-charge,
-//! bulk-charge, mobility (`mobmod` 0, 1 and 2), source/drain resistance
+//! bulk-charge, mobility (`mobmod` 0, 1 and 2, and the high-k model of
+//! `mobmod` 3 on the 4.6 line), source/drain resistance
 //! (`rdsmod` 0 and 1), drain-current, output-conductance, impact-ionisation,
 //! GIDL, junction-diode (`diomod` 0 to 2), layout, stress (chapter 13) and
 //! substrate-resistance network (chapter 8.3) parameters, with the
@@ -16,9 +17,9 @@
 //! gets that model's defaults for `uc` and `uc1`; one that selects
 //! `mobmod = 2` gets that model's default for `ua`.
 //!
-//! Parameters of the capacitance, gate-tunnelling, non-quasi-static, noise,
-//! well-proximity and 4.6 models are not here: no card of either PDK
-//! reaches them from the DC core.
+//! Parameters of the capacitance, gate-tunnelling, non-quasi-static, noise
+//! and well-proximity models are not here: no card of either PDK reaches
+//! them from the DC core.
 
 /// A finite card or public-field override can be zero. Keep omission distinct
 /// until the source parameters and instance geometry are available.
@@ -303,10 +304,10 @@ macro_rules! geometry_scaled {
 
             /// An omitted `ua` defaults to `1e-9` m/V for `mobmod` 0 and 1
             /// and to `1e-15` in `(m/V)^eu` for `mobmod` 2. `mobmod` 3
-            /// takes the default of 0, the model the oracle's reset leaves
-            /// a card of the 4.5 line with (`selector_reset.sp`); a card
-            /// of the 4.6 line that keeps the high-k model is refused
-            /// before its mobility is formed. `None` for any other
+            /// takes the default of 0: it is the model the oracle's reset
+            /// leaves a card of the 4.5 line with (`selector_reset.sp`),
+            /// and on the 4.6 line the high-k model's own default, in
+            /// `(MV/cm)^eu` (`mobility_high_k.sp`). `None` for any other
             /// selector.
             fn ua_default(mobmod: i32) -> Option<f64> {
                 match mobmod {
@@ -320,8 +321,8 @@ macro_rules! geometry_scaled {
             /// `mobmod` 0, in 1/V for `mobmod` 1, and in `(m/V)^eu/V` for
             /// `mobmod` 2 (`docs/bsim4.md`). `uc1` shares those units at
             /// `tempmod` 0; at `tempmod` 1 the same number is in 1/K.
-            /// `mobmod` 3 takes the defaults of 0, as in `ua_default`.
-            /// `None` for any other selector.
+            /// `mobmod` 3 takes the defaults of 0 on either line, as in
+            /// `ua_default`. `None` for any other selector.
             fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
                 match mobmod {
                     0 | 2 | 3 => Some((-4.65e-11, -5.6e-11)),
@@ -349,8 +350,8 @@ macro_rules! geometry_scaled {
                 self.scaled_for_dc(leff, weff).filter(|p| p.eu.is_finite())
             }
 
-            /// DC checks the scaled exponent only for currents at `mobmod = 2`.
-            /// The threshold and the other mobility models do not use it.
+            /// DC checks the scaled exponent only for currents at `mobmod` 2
+            /// and 3. The threshold and the other mobility models do not use it.
             pub(super) fn scaled_for_dc(&self, leff: f64, weff: f64) -> Option<Params> {
                 let mut p = self.clone();
                 // Before the scaling: the reset gives an omitted `ua`,
@@ -422,10 +423,11 @@ geometry_scaled! {
 
 parameters! {
     // Model selectors reached by the cards (Appendix A.1).
-    /// `mobmod`: mobility model selector; 0, 1 or 2. At 1 the oracle scales the
-    /// vertical-field degradation by `1 + uc Vbseff`; at 2 the degradation is
-    /// `(ua + uc Vbseff) Eeff^eu`, the universal mobility model (5.2.6)
-    /// (`docs/bsim4.md`). A card that writes any other value is left with
+    /// `mobmod`: mobility model selector; 0, 1, 2 or 3. At 1 the oracle scales
+    /// the vertical-field degradation by `1 + uc Vbseff`; at 2 the degradation
+    /// is `(ua + uc Vbseff) Eeff^eu`, the universal mobility model (5.2.6),
+    /// and at 3, on the 4.6 line, the same over a field in MV/cm, the
+    /// high-k model ((5.13) of the 4.6 manual) (`docs/bsim4.md`). A card that writes any other value is left with
     /// 0, as in the oracle, except 3, which it keeps: the oracle resets
     /// that one on the 4.5 line alone (`Params::mobility_model`). A value
     /// written to this field is taken as the one a card writes last: the
@@ -571,20 +573,25 @@ parameters! {
     pub u0: f64 = 0.067,
     /// `ua`: first mobility degradation coefficient, in m/V for `mobmod` 0 and 1.
     /// For `mobmod` 2 it multiplies `Eeff^eu`, so its units are `(m/V)^eu`
-    /// and its default is `1e-15` (`ua_default`).
+    /// and its default is `1e-15` (`ua_default`); for `mobmod` 3 they are
+    /// `(MV/cm)^eu`, with the default of `mobmod` 0.
     pub ua: f64 = 1.0e-9,
     /// `ub`: second mobility degradation coefficient, in (m/V)² for `mobmod` 0 and 1.
+    /// Inert at `mobmod` 2 and 3.
     pub ub: f64 = 1.0e-19,
     /// `uc`: body bias dependence of the mobility degradation, in m/V² for
     /// `mobmod` 0 and in 1/V for `mobmod` 1 (default `-0.0465`). For
-    /// `mobmod` 2, `uc · Vbseff` has the units of `ua`, so `uc` is in `(m/V)^eu/V`.
+    /// `mobmod` 2, `uc · Vbseff` has the units of `ua`, so `uc` is in `(m/V)^eu/V`,
+    /// and at `mobmod` 3 in `(MV/cm)^eu/V`.
     pub uc: f64 = -4.65e-11,
     /// `ud`: mobility degradation due to vertical field at `mobmod` 0 and 1.
     /// At `mobmod` 2, BSIM4.5 ignores it. On BSIM4.6 only zero
-    /// temperature-adjusted `ud` is supported.
+    /// temperature-adjusted `ud` is supported, and at `mobmod` 3 the core
+    /// refuses a nonzero one: its term there is not located.
     pub ud: f64 = 1.0e14,
     /// `eu`: exponent of the effective field in the universal mobility model
-    /// of `mobmod` 2 (5.2.6). The p-channel default is 1.0. Geometry scales
+    /// of `mobmod` 2 (5.2.6) and in the high-k model of `mobmod` 3. The
+    /// p-channel default is 1.0. Geometry scales
     /// the exponent through `leu`, `weu` and `peu`. The oracle resets a
     /// negative scaled exponent to zero with a warning. The core refuses it.
     pub eu: f64 = 1.67,
@@ -947,18 +954,19 @@ parameters! {
     pub ute: f64 = -1.5,
     /// `ua1`: temperature coefficient of `ua`. At `tempmod` 0 `ua` gains
     /// `ua1 (T/Tnom - 1)`, so `ua1` has the units of `ua`: m/V for `mobmod` 0
-    /// and 1 and `(m/V)^eu` for `mobmod` 2. At `tempmod` 1 `ua` is multiplied
+    /// and 1, `(m/V)^eu` for `mobmod` 2 and `(MV/cm)^eu` for `mobmod` 3. At `tempmod` 1 `ua` is multiplied
     /// by `1 + ua1 (T - Tnom)`, so `ua1` is in 1/K for every `mobmod`.
     pub ua1: f64 = 1.0e-9,
     /// `ub1`: temperature coefficient of `ub`. At `tempmod` 0 `ub` gains
     /// `ub1 (T/Tnom - 1)`, so `ub1` has the units of `ub`: (m/V)² for `mobmod`
     /// 0 and 1. At `tempmod` 1 `ub` is multiplied by `1 + ub1 (T - Tnom)`, so
-    /// `ub1` is in 1/K. `mobmod` 2 has no `ub` term, so `ub1` has no effect
-    /// there.
+    /// `ub1` is in 1/K. `mobmod` 2 and 3 have no `ub` term, so `ub1` has no
+    /// effect there.
     pub ub1: f64 = -1.0e-18,
     /// `uc1`: temperature coefficient of `uc`. At `tempmod` 0 `uc` gains
     /// `uc1 (T/Tnom - 1)`, so `uc1` has the units of `uc`: m/V² for `mobmod` 0,
-    /// 1/V for `mobmod` 1 (default `-0.056`) and `(m/V)^eu/V` for `mobmod` 2.
+    /// 1/V for `mobmod` 1 (default `-0.056`), `(m/V)^eu/V` for `mobmod` 2
+    /// and `(MV/cm)^eu/V` for `mobmod` 3.
     /// At `tempmod` 1 `uc` is multiplied by `1 + uc1 (T - Tnom)`, so `uc1` is
     /// in 1/K for every `mobmod`.
     pub uc1: f64 = -5.6e-11,
