@@ -11,13 +11,6 @@ use std::fmt;
 use crate::ast::*;
 use crate::expr::Expr;
 
-/// Writes every statement of `deck`, one per line, without the title.
-pub fn write_statements(deck: &Deck, out: &mut String) {
-    for statement in &deck.statements {
-        write_statement(statement, out);
-    }
-}
-
 /// Appends `statement` and a newline to `out`.
 pub fn write_statement(statement: &Statement, out: &mut String) {
     match statement {
