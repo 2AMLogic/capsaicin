@@ -471,12 +471,15 @@ impl Dc {
     /// What the oracle decks do not reach is refused, not approximated.
     fn check(&self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &self.params;
+        // The card boundary has read every integer selector as the oracle
+        // does and reset the ones it has no model for (`Params::set`,
+        // `Params::reset_selectors` for a value written to the field), so
+        // the models of 2 and of 3 that the 4.6 line keeps are the ones
+        // that reach here without a model held.
         if p.tempmod != 0 && p.tempmod != 1 {
             return Err(Unsupported("tempmod other than 0 or 1"));
         }
-        if p.rbodymod != 0 && p.rbodymod != 1 && p.rbodymod != 2 {
-            return Err(Unsupported("rbodymod other than 0, 1 or 2"));
-        }
+        // `rbodymod` is 0, 1 or 2 here: the reset of any other integer.
         if p.rbodymod != 0 && !(p.gbmin >= 0.0 && p.gbmin.is_finite()) {
             return Err(Unsupported(
                 "a negative or non-finite body conductance (gbmin)",
@@ -2472,8 +2475,9 @@ impl Dc {
     /// that of the intrinsic device at the lifted body bias; the lift is
     /// solved for with the terminal resistances. On `rbodymod = 2`
     /// [`Dc::scalable_network`] forms the five resistances from the
-    /// effective dimensions of the instance. The network needs `rbodymod`
-    /// 0, 1 or 2, a finite resistance and a non-negative `gbmin`.
+    /// effective dimensions of the instance. A `rbodymod` the oracle has no
+    /// network for is its 0, no network, as on a card; the network needs a
+    /// finite resistance and a non-negative `gbmin`.
     /// Junction current crosses the body network and the resistance of its
     /// terminal. The DC core omits that current from the solve and returns
     /// `Unsupported` if it cannot bound the current, if the estimated drop
@@ -7001,19 +7005,47 @@ mod tests {
             );
             assert!(hot.vth(&device, 3.0, 1.5, 0.0).is_ok());
         }
-        // The later manuals give other meanings to 2 and 3; neither is held.
-        for tempmod in [2, 3, -1] {
-            let other = card(Polarity::Nmos, tempmod, common);
-            assert_eq!(other.params.tempmod, tempmod);
-            let why = Unsupported("tempmod other than 0 or 1");
-            assert_eq!(other.vth(&device, 3.0, 1.5, 0.0), Err(why.clone()));
+        // The oracle keeps a `tempmod` of 2, which the later manuals give
+        // another meaning and the core refuses by name, and resets any
+        // other integer to its default of 0 on the 4.5 line: 3 and -1 are
+        // the card at 0 (`the_other_integer_selectors_are_read_as_the_oracle_reads_them`).
+        let other = card(Polarity::Nmos, 2, common);
+        assert_eq!(other.params.tempmod, 2);
+        let why = Unsupported("tempmod other than 0 or 1");
+        assert_eq!(other.vth(&device, 3.0, 1.5, 0.0), Err(why.clone()));
+        assert_eq!(
+            other.evaluate(&device, 3.0, 1.5, 0.0).map(|_| ()),
+            Err(why.clone())
+        );
+        assert_eq!(
+            other.drain_current(&device, 3.0, 1.5, 0.0),
+            Err(why.clone())
+        );
+        let hot = |tempmod: i32| Dc {
+            temp_k: 125.0 + KELVIN,
+            ..card(Polarity::Nmos, tempmod, common)
+        };
+        let zero = hot(0);
+        assert_ne!(
+            zero.evaluate(&device, 3.0, 1.5, 0.0),
+            hot(1).evaluate(&device, 3.0, 1.5, 0.0)
+        );
+        for tempmod in [3, -1] {
+            let reset = hot(tempmod);
             assert_eq!(
-                other.evaluate(&device, 3.0, 1.5, 0.0).map(|_| ()),
-                Err(why.clone())
+                reset.evaluate(&device, 3.0, 1.5, 0.0),
+                zero.evaluate(&device, 3.0, 1.5, 0.0),
+                "tempmod = {tempmod}"
             );
             assert_eq!(
-                other.drain_current(&device, 3.0, 1.5, 0.0),
-                Err(why.clone())
+                reset.vth(&device, 3.0, 1.5, 0.0),
+                zero.vth(&device, 3.0, 1.5, 0.0),
+                "tempmod = {tempmod}"
+            );
+            assert_eq!(
+                reset.drain_current(&device, 3.0, 1.5, 0.0),
+                zero.drain_current(&device, 3.0, 1.5, 0.0),
+                "tempmod = {tempmod}"
             );
         }
     }
@@ -9000,12 +9032,13 @@ mod tests {
         }
     }
 
-    /// What is not held to the oracle is refused: a third value of
-    /// `rbodymod`, a negative resistance of the scalable network, and
-    /// a forward-biased body junction whose current, which the DC core does
-    /// not model, would move the intrinsic body through the network. That
-    /// current is the oracle's zero-area diode, a decade per 60 mV and
-    /// larger at a colder temperature; a card of the 4.6 line has none.
+    /// What is not held to the oracle is refused: a negative resistance of
+    /// the scalable network, and a forward-biased body junction whose
+    /// current, which the DC core does not model, would move the intrinsic
+    /// body through the network. That current is the oracle's zero-area
+    /// diode, a decade per 60 mV and larger at a colder temperature; a card
+    /// of the 4.6 line has none. A third value of `rbodymod` is not refused
+    /// but reset to 0, as the oracle resets it: the card without a network.
     #[test]
     fn the_substrate_network_refuses_what_is_not_held_to_the_oracle() {
         let inst = Instance {
@@ -9016,18 +9049,21 @@ mod tests {
             ..wide(1e-6)
         };
         let outside = network(&[("rbodymod", 3.0)]);
-        let reason = Unsupported("rbodymod other than 0, 1 or 2");
-        assert_eq!(outside.vth(&inst, 1.0, 1.5, 0.0).unwrap_err(), reason);
+        assert_eq!(outside.params.rbodymod, 0);
+        assert!(!outside.has_body_network());
+        let mut bare = intrinsic_card();
+        assert!(bare.params.set("alpha0", 1.0e-6) && bare.params.set("beta0", 10.0));
         assert_eq!(
-            outside.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
-            reason
+            outside.evaluate(&inst, 1.0, 1.5, 0.0),
+            bare.evaluate(&inst, 1.0, 1.5, 0.0)
         );
         assert_eq!(
-            outside
-                .evaluate(&inst, 1.0, 1.5, 0.0)
-                .map(|_| ())
-                .unwrap_err(),
-            reason
+            outside.vth(&inst, 1.0, 1.5, 0.0),
+            bare.vth(&inst, 1.0, 1.5, 0.0)
+        );
+        assert_eq!(
+            outside.drain_current(&inst, 1.0, 1.5, 0.0),
+            bare.drain_current(&inst, 1.0, 1.5, 0.0)
         );
         // The oracle finds no operating point for a negative one, or for
         // both paths of `rbpb` at zero.
@@ -9888,6 +9924,497 @@ mod tests {
                 unchecked.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
                 Err(reason.clone())
             );
+        }
+    }
+
+    /// The oracle reads `binunit`, `tempmod`, `diomod`, `geomod`, `permod`
+    /// and `rbodymod` as it reads `mobmod` and `rdsmod`, the nearest
+    /// integer with a half taken upward, and its parameter check resets an
+    /// integer it has no model for to the selector's default with a
+    /// warning: `diomod` to 1 outside 0 to 2, `permod` to 1 outside 0 and 1,
+    /// `rbodymod` to 0 outside 0 to 2, and `tempmod` to 0 above 3 and, on
+    /// the 4.5 line alone, at 3, which the 4.6 line keeps as `mobmod` keeps
+    /// its 3. `binunit` and `geomod` it keeps as it reads them. A card
+    /// carries the reading (`Params::set`), and a value written to the
+    /// public field is the value a card writes last: the reset holds where
+    /// the card is scaled (`Params::reset_selectors`). Where the dropped
+    /// fraction would read as another model, the core's answer for that
+    /// model is the other one: for the geometry units, the temperature
+    /// model, the substrate network, and for the junction diode and the
+    /// perimeter, which move the bulk current alone and are refused behind
+    /// a terminal resistance rather than evaluated as another model. A
+    /// `geomod` fraction moves no answer of the core beyond the junction
+    /// bound it takes from a layout the instance leaves open.
+    /// `selector_fraction_unit.sp`, `selector_fraction_tempmod.sp`,
+    /// `selector_fraction_body.sp` and `refused/selector_fraction_junction.sp`
+    /// hold each fraction beside its control to the oracle's digits.
+    #[test]
+    fn the_other_integer_selectors_are_read_as_the_oracle_reads_them() {
+        type Selector = fn(&Params) -> i32;
+        type Reading = (&'static str, Selector, &'static [(f64, i32)]);
+        fn field(params: &mut Params, name: &str, value: i32) {
+            match name {
+                "binunit" => params.binunit = value,
+                "geomod" => params.geomod = value,
+                "tempmod" => params.tempmod = value,
+                "diomod" => params.diomod = value,
+                "permod" => params.permod = value,
+                "rbodymod" => params.rbodymod = value,
+                _ => unreachable!(),
+            }
+        }
+        fn selector(params: &Params, name: &str) -> i32 {
+            match name {
+                "binunit" => params.binunit,
+                "geomod" => params.geomod,
+                "tempmod" => params.temperature_model(),
+                "diomod" => params.diomod,
+                "permod" => params.permod,
+                "rbodymod" => params.rbodymod,
+                _ => unreachable!(),
+            }
+        }
+        const BELOW_HALF: f64 = 0.499_999_999_999_999_94;
+        let below_half = BELOW_HALF;
+        // The integer the oracle leaves on a card of the 4.5 line, by the
+        // value the card writes. A `tempmod` of 2 or 3 the card keeps; the
+        // 3 is the reset on this line (`temperature_model`).
+        let read: [Reading; 6] = [
+            (
+                "binunit",
+                |p| p.binunit,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (3.0, 3),
+                    (-0.6, -1),
+                ],
+            ),
+            (
+                "geomod",
+                |p| p.geomod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (3.0, 3),
+                    (-0.6, -1),
+                ],
+            ),
+            (
+                "tempmod",
+                |p| p.tempmod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (-0.6, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (2.0, 2),
+                    (2.5, 3),
+                    (3.0, 3),
+                    (3.4, 3),
+                    (3.5, 0),
+                    (4.0, 0),
+                    (1.0e10, 0),
+                ],
+            ),
+            (
+                "diomod",
+                |p| p.diomod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (2.0, 2),
+                    (3.0, 1),
+                    (-0.6, 1),
+                    (1.0e10, 1),
+                ],
+            ),
+            (
+                "permod",
+                |p| p.permod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 1),
+                    (2.0, 1),
+                    (3.0, 1),
+                    (-0.6, 1),
+                    (1.0e10, 1),
+                ],
+            ),
+            (
+                "rbodymod",
+                |p| p.rbodymod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (2.0, 2),
+                    (3.0, 0),
+                    (-0.6, 0),
+                    (1.0e10, 0),
+                ],
+            ),
+        ];
+        for (name, selector, table) in read {
+            for &(value, integer) in table {
+                let mut params = Params::with_polarity(Polarity::Nmos);
+                assert!(params.set(name, value), "{name} = {value}");
+                assert_eq!(selector(&params), integer, "{name} = {value}");
+            }
+        }
+        // The card keeps the last value it writes, as for any parameter.
+        let mut last = Params::with_polarity(Polarity::Nmos);
+        assert!(
+            last.set("permod", 2.0)
+                && last.set("permod", 0.5)
+                && last.set("diomod", 3.0)
+                && last.set("diomod", 1.5)
+        );
+        assert_eq!((last.permod, last.diomod), (1, 2));
+        // `tempmod = 3` is the one value whose reset depends on the line:
+        // the card keeps it, and the model is 0 on the 4.5 line and 3 on the
+        // 4.6 line, whichever of `tempmod` and `version` is written first.
+        for order in [["tempmod", "version"], ["version", "tempmod"]] {
+            for (version, model) in [(4.5, 0), (4.6, 3)] {
+                let mut params = Params::with_polarity(Polarity::Nmos);
+                for name in order {
+                    let value = if name == "version" { version } else { 2.5 };
+                    assert!(params.set(name, value), "{name}");
+                }
+                assert_eq!(
+                    (params.tempmod, params.temperature_model()),
+                    (3, model),
+                    "{order:?} at {version}"
+                );
+            }
+        }
+        // A value written to the public field is the value a card writes
+        // last: the reset holds where the card is scaled for an instance.
+        let scaled = |version: f64, name: &str, value: i32| {
+            let mut params = Params::with_polarity(Polarity::Nmos);
+            assert!(params.set("version", version));
+            field(&mut params, name, value);
+            selector(&params.scaled(1.0e-6, 1.0e-5).unwrap(), name)
+        };
+        // (selector, value in the field, what the oracle leaves on the 4.5
+        // line, what on the 4.6 line)
+        for (name, value, on_45, on_46) in [
+            ("binunit", 2, 2, 2),
+            ("binunit", -1, -1, -1),
+            ("binunit", i32::MAX, i32::MAX, i32::MAX),
+            ("geomod", 3, 3, 3),
+            ("geomod", -1, -1, -1),
+            ("geomod", i32::MIN, i32::MIN, i32::MIN),
+            ("tempmod", 2, 2, 2),
+            ("tempmod", 3, 0, 3),
+            ("tempmod", 4, 0, 0),
+            ("tempmod", -1, 0, 0),
+            ("tempmod", i32::MAX, 0, 0),
+            ("diomod", 0, 0, 0),
+            ("diomod", 2, 2, 2),
+            ("diomod", 3, 1, 1),
+            ("diomod", -1, 1, 1),
+            ("diomod", i32::MIN, 1, 1),
+            ("permod", 0, 0, 0),
+            ("permod", 1, 1, 1),
+            ("permod", 2, 1, 1),
+            ("permod", 3, 1, 1),
+            ("permod", -1, 1, 1),
+            ("permod", i32::MAX, 1, 1),
+            ("rbodymod", 0, 0, 0),
+            ("rbodymod", 1, 1, 1),
+            ("rbodymod", 2, 2, 2),
+            ("rbodymod", 3, 0, 0),
+            ("rbodymod", -1, 0, 0),
+            ("rbodymod", i32::MAX, 0, 0),
+        ] {
+            assert_eq!(
+                scaled(4.5, name, value),
+                on_45,
+                "{name} field {value} at 4.5"
+            );
+            assert_eq!(
+                scaled(4.6, name, value),
+                on_46,
+                "{name} field {value} at 4.6"
+            );
+        }
+
+        let inst = wide(1e-6);
+        let point = |dc: &Dc, inst: &Instance| {
+            (
+                dc.evaluate(inst, 3.0, 1.5, -0.3).unwrap(),
+                dc.drain_current(inst, 3.0, 1.5, -0.3).unwrap(),
+                dc.vth(inst, 3.0, 1.5, -0.3).unwrap(),
+            )
+        };
+        // `binunit`: the geometry coefficients are micrometres at 1 and
+        // metres at every other integer; `lvth0 = 1e-8` tells them apart.
+        let unit = |binunit: f64| card(&[("lvth0", 1.0e-8), ("binunit", binunit)]);
+        let micro = point(&unit(1.0), &inst);
+        let metre = point(&unit(0.0), &inst);
+        assert_ne!(micro, metre);
+        assert_eq!(point(&unit(2.0), &inst), metre);
+        assert_eq!(point(&unit(-1.0), &inst), metre);
+        for value in [0.4, -0.4] {
+            assert_eq!(point(&unit(value), &inst), metre, "binunit = {value}");
+        }
+        for value in [0.5, 1.4, below_half] {
+            assert_eq!(point(&unit(value), &inst), micro, "binunit = {value}");
+        }
+        assert_eq!(point(&unit(1.5), &inst), metre, "binunit = 1.5");
+        assert_ne!(point(&unit(0.5), &inst), metre, "the fraction dropped");
+        assert_ne!(point(&unit(1.5), &inst), micro, "the fraction dropped");
+
+        // `tempmod`: at 125 C the velocity of 1, `vsat (1 - at (T - Tnom))`,
+        // is not the velocity of 0, `vsat - at (T/Tnom - 1)`; 2, and 3 on
+        // the 4.6 line, are refused by name, and 3 on the 4.5 line is the
+        // reset to 0.
+        let hot = |extra: &[(&str, f64)]| Dc {
+            temp_k: 125.0 + KELVIN,
+            ..card(extra)
+        };
+        let temperature = |version: f64, tempmod: f64| {
+            hot(&[
+                ("vsat", 8.0e4),
+                ("at", 1.0e-3),
+                ("prt", 2.0e-3),
+                ("rdswmin", 100.0),
+                ("version", version),
+                ("tempmod", tempmod),
+            ])
+        };
+        let zero = point(&temperature(4.5, 0.0), &inst);
+        let one = point(&temperature(4.5, 1.0), &inst);
+        assert_ne!(zero, one);
+        for value in [0.4, -0.4, -0.6, 3.0, 2.5, 3.4, 4.0] {
+            assert_eq!(
+                point(&temperature(4.5, value), &inst),
+                zero,
+                "tempmod = {value}"
+            );
+        }
+        for value in [0.5, 1.4, below_half] {
+            assert_eq!(
+                point(&temperature(4.5, value), &inst),
+                one,
+                "tempmod = {value}"
+            );
+        }
+        let why = Unsupported("tempmod other than 0 or 1");
+        for (version, value) in [
+            (4.5, 1.5),
+            (4.5, 2.0),
+            (4.6, 2.0),
+            (4.6, 2.5),
+            (4.6, 3.0),
+            (4.6, 3.4),
+        ] {
+            let dc = temperature(version, value);
+            assert_eq!(
+                dc.vth(&inst, 3.0, 1.5, -0.3),
+                Err(why.clone()),
+                "tempmod = {value} at {version}"
+            );
+            assert_eq!(
+                dc.evaluate(&inst, 3.0, 1.5, -0.3).map(|_| ()),
+                Err(why.clone()),
+                "tempmod = {value} at {version}"
+            );
+            assert_eq!(
+                dc.drain_current(&inst, 3.0, 1.5, -0.3),
+                Err(why.clone()),
+                "tempmod = {value} at {version}"
+            );
+        }
+        // A field of 3 is the reset on the 4.5 line and the refused model
+        // on the 4.6 line.
+        let mut field_card = temperature(4.5, 1.0);
+        field_card.params.tempmod = 3;
+        assert_eq!(point(&field_card, &inst), zero);
+        let mut line = temperature(4.6, 1.0);
+        line.params.tempmod = 3;
+        assert_eq!(line.vth(&inst, 3.0, 1.5, -0.3), Err(why.clone()));
+
+        // `rbodymod`: the five resistances beside impact ionisation lift
+        // the intrinsic body at 1; the scalable network of 2, of which the
+        // card writes no prefactor, moves the point by little.
+        let body = |rbodymod: f64| {
+            card(&[
+                ("alpha0", 1.0e-6),
+                ("beta0", 20.0),
+                ("rbpb", 5.0e5),
+                ("rbpd", 5.0e5),
+                ("rbps", 5.0e5),
+                ("rbdb", 5.0e5),
+                ("rbsb", 5.0e5),
+                ("rbodymod", rbodymod),
+            ])
+        };
+        let plain = point(&body(0.0), &inst);
+        let network = point(&body(1.0), &inst);
+        let scalable = point(&body(2.0), &inst);
+        assert_ne!(plain, network);
+        assert_ne!(network, scalable);
+        for value in [0.4, -0.4, 3.0, -0.6, 2.5] {
+            assert_eq!(point(&body(value), &inst), plain, "rbodymod = {value}");
+        }
+        for value in [0.5, 1.4, below_half] {
+            assert_eq!(point(&body(value), &inst), network, "rbodymod = {value}");
+        }
+        assert_eq!(point(&body(1.5), &inst), scalable, "rbodymod = 1.5");
+
+        // `diomod` and `permod` move the bulk current alone: behind the
+        // terminal resistances the core refuses the breakdown of 0 and 2,
+        // and the isolation sidewall of `permod = 0`, and evaluates 1.
+        let external: &[(&str, f64)] = &[
+            ("rdsmod", 1.0),
+            ("rsw", 50.0),
+            ("rdw", 50.0),
+            ("prwg", 0.0),
+            ("paramchk", 0.0),
+        ];
+        let refused = Unsupported(
+            "a body junction current across the resistance of its terminal, which is not modelled",
+        );
+        let diode = |diomod: f64| {
+            let mut extra = external.to_vec();
+            extra.extend([
+                ("jss", 1.0e-2),
+                ("jsws", 1.0e-9),
+                ("jswgs", 0.0),
+                ("bvs", 3.0),
+                ("xjbvs", 1.0),
+                ("ijthsfwd", 0.01),
+                ("diomod", diomod),
+            ]);
+            card(&extra)
+        };
+        let junction = Instance {
+            as_: 5.0e-12,
+            ad: 5.0e-12,
+            ps: 20.0e-6,
+            pd: 20.0e-6,
+            ..wide(1e-6)
+        };
+        let ordinary = point(&diode(1.0), &junction);
+        for value in [0.0, 2.0, 0.4, -0.4, 1.5] {
+            let dc = diode(value);
+            assert_eq!(
+                dc.evaluate(&junction, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "diomod = {value}"
+            );
+            assert_eq!(
+                dc.vth(&junction, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "diomod = {value}"
+            );
+            assert_eq!(
+                dc.drain_current(&junction, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "diomod = {value}"
+            );
+        }
+        for value in [0.5, 1.4, below_half, 3.0, -0.6] {
+            assert_eq!(
+                point(&diode(value), &junction),
+                ordinary,
+                "diomod = {value}"
+            );
+        }
+        let edge = Instance {
+            as_: 5.0e-12,
+            ad: 5.0e-12,
+            ps: 10.0e-6,
+            pd: 10.0e-6,
+            ..wide(1e-6)
+        };
+        let perimeter = |permod: f64| {
+            let mut extra = external.to_vec();
+            extra.extend([
+                ("jss", 0.0),
+                ("jsws", 10.0),
+                ("jswgs", 0.0),
+                ("permod", permod),
+            ]);
+            card(&extra)
+        };
+        let isolated = point(&perimeter(1.0), &edge);
+        for value in [0.0, 0.4, -0.4] {
+            let dc = perimeter(value);
+            assert_eq!(
+                dc.evaluate(&edge, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "permod = {value}"
+            );
+            assert_eq!(
+                dc.vth(&edge, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "permod = {value}"
+            );
+            assert_eq!(
+                dc.drain_current(&edge, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "permod = {value}"
+            );
+        }
+        for value in [0.5, 1.4, below_half, 1.5, 2.0, 3.0, -0.6] {
+            assert_eq!(
+                point(&perimeter(value), &edge),
+                isolated,
+                "permod = {value}"
+            );
+        }
+
+        // `geomod` decides the junction of a card whose instance omits the
+        // area and the perimeter: at 0 the core knows the layout and at
+        // every other integer it does not, which the oracle keeps alike.
+        // A card with no junction densities tells the two apart without a
+        // current; with any, the core refuses the junction whichever the
+        // selector, as the layout is not modelled.
+        let layout = |geomod: f64| {
+            let mut extra = external.to_vec();
+            extra.extend([
+                ("jss", 0.0),
+                ("dmcg", 2.0e-7),
+                ("dmci", 2.0e-7),
+                ("geomod", geomod),
+            ]);
+            card(&extra)
+        };
+        let saturation = |dc: &Dc| match dc.junction_saturation(&inst, Junction::Drain) {
+            JunctionSaturation::Known(current) => Ok(current),
+            JunctionSaturation::LayoutDependent { fixed, geometric } => Err((fixed, geometric)),
+            JunctionSaturation::Unbounded => panic!("no junction density is written"),
+        };
+        assert_eq!(saturation(&layout(0.0)), Ok(0.0));
+        assert_eq!(saturation(&layout(0.4)), Ok(0.0));
+        let unresolved = Err((1.0e-14, 0.0));
+        for value in [1.0, 2.0, 3.0, -1.0, 0.5, 1.4, 1.5, 2.5, -0.6, below_half] {
+            assert_eq!(saturation(&layout(value)), unresolved, "geomod = {value}");
         }
     }
 }
