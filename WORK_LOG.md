@@ -12,6 +12,10 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-24
 
+- **PR #423**: Read the .save card in the netlist parser
+- **PR #418**: feat(solver): read corpus decks in the benchmark and re-measure the solver comparison
+- **Issue #419** (closed): Read the .save card in the netlist parser
+- **Issue #15** (closed): [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
 - **PR #417**: fix(solver): reject mismatched batch lengths and out-of-range triplets
 - **PR #415**: test: pin refactor_block's pivot-growth span, and correct the Gilbert citation
 - **PR #413**: fix(modelcard): keep temper the circuit temperature under a parameter of that name
