@@ -279,7 +279,14 @@ numbers with engineering suffixes or expressions in braces or quotes,
 with the arithmetic, relational and logical operators, `?:`, and the
 usual functions; the expression of a series resistor may also read
 `temper` and `v(a, b)`, the voltage between two ports of the instance
-(`series`, above). Statistical functions take their nominal value and
+(`series`, above). `temper` is the circuit temperature, 27 °C where the
+resolver evaluates and the temperature asked of
+[`SeriesResistance::ohms_at`] for a series resistor: a parameter of that
+name, in the subcircuit, at the root, a default on the header or an
+argument of the call, does not replace it, as in ngspice. The other
+built-ins, `pi`, `e`, `time` and `hertz`, a parameter of the scope does
+replace, as ngspice reads a `.param` of that name on a MOSFET line
+(`tests/temper_oracle.rs`). Statistical functions take their nominal value and
 `ResolvedInstance::statistical` says whether the value depended on the
 draw, written where it is evaluated or reached through a parameter of
 the subcircuit or of a call on the way: gf180mcu's `fets_mm` draws
@@ -391,6 +398,27 @@ oracle built, these tests print why and pass.
   `elsewhere.sp` records what the reader cannot see, a call
   with `m` in another instance of the deck. They need the oracle and no
   PDK; without the oracle they print why and pass.
+- **The circuit temperature** (`tests/temper_oracle.rs`): decks with no
+  PDK under `tests/fixtures/`, run as committed under the pinned oracle.
+  ngspice-47 reads `temper` as the circuit temperature, whatever
+  parameter bears that name. With `w = {temper*1u}` on the MOSFET, a
+  `.param temper = 7` in its subcircuit (`temper_local.sp`, the deck of
+  #411), one at the root (`temper_global.sp`), a default `temper = 7`
+  on the header and a default of 5 that its call overrides with 7
+  (`temper_header.sp`) each print `2.700000e-05`, and under
+  `.temp 125`, `1.250000e-04`: the reader, which resolves at 27 °C,
+  gives the same width. `temper` alone: with a local `.param` named
+  `pi`, `e`, `time` or `hertz` set to 7, `w = {name*1u}` prints
+  `7.000000e-06` for each (`builtin_names.sp`), and the reader lets the
+  parameter replace the built-in too. `temper_resistor.sp` measures a
+  series resistor whose expression reads `temper` under a local
+  parameter of that name, from the drop it leaves at the current it
+  carries: 10 Ω, and 10.98 Ω under `.temp 125`, which are what
+  [`SeriesResistance::ohms_at`] gives at those two temperatures. A call
+  that passes `temper = 7` to a subcircuit that declares none is
+  refused, `Mismatch: 0 formal but 1 actual params`; the message is
+  not held to the oracle. They need the oracle and no PDK; without the
+  oracle they print why and pass.
 - **Expanded model names** (`tests/mini_library.rs`,
   `expanded_model_names_are_what_ngspice_resolves`): the spelling
   `ngspice_model_name` gives, not only that two devices differ. ngspice-47
