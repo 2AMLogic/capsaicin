@@ -80,7 +80,7 @@ minimum in parentheses, on one thread, and carries the eight fields of
 1. **Matrices.** Two groups, listed below with their size and entries: the
    public circuit-simulation matrices of the SuiteSparse Matrix Collection,
    and the matrices that the decks of this project's corpus assemble to.
-   Every deck under `corpus/decks/generic/` was tried. The seven that the
+   Every deck under `corpus/decks/generic/` was tried. The eight that the
    parser, the expander, the assembly and the solver accept are measured;
    the others are named under [The corpus decks](#the-corpus-decks) with
    the reason each was left out.
@@ -159,16 +159,13 @@ to the corpus.
 | `opamp-macro-tran` | 10 | 5 | `.tran 5u 3m` | 7 | 17 |
 | `rc-ladder-ac` | 41 | 21 | `.ac dec 20 10 10meg` | 22 | 63 |
 | `rc-ladder-40-tran` | 81 | 41 | `.tran 5n 500u` | 42 | 123 |
+| `lc-ladder-ac` | 62 | 31 | `.ac lin 2000 100k 30meg` | 61 | 180 |
 
 The decks are under `corpus/decks/generic/`, and the element and node
 counts are those `corpus/manifest.toml` records for them.
 
 The other decks of that directory are not measured:
 
-- `lc-ladder-ac` assembles, but its inductor `L1` connects `n1` to itself
-  (`L1 n1 n1 1u`), so the branch unknown of `L1` has a zero row and a zero
-  column and the matrix is singular: the in-house solver refuses it with
-  `Singular { column: 1 }`.
 - `noise-rc-ac` is refused by the parser, which does not read its `.noise`
   card.
 - `rc-ladder-1000-tran-long`, the largest linear deck of the corpus with
@@ -178,6 +175,13 @@ The other decks of that directory are not measured:
 - The other twelve decks have a semiconductor or a switch element (`d`,
   `q`, `m` or `s`) that the parser refuses as outside the linear subset.
   Nonlinear devices are not covered.
+
+The reader also refuses a deck whose matrix is singular, with the message
+of the solver. A branch from a node to itself gives its unknown a zero row
+and a zero column, and that is a defect in the circuit rather than a case
+for the solver: `lc-ladder-ac` was refused with `Singular { column: 1 }`
+while it held `L1 n1 n1 1u`. With that inductor removed it is the largest
+row of the tables below.
 
 ## Results
 
@@ -226,6 +230,32 @@ the floor of the method.
 | `rc-ladder-ac` | `faer` | 7.15 (6.73) | 4.35 (3.91) | 1.99 (1.88) | 0.43 (0.37) | 2.0e-19 | — |
 | `rc-ladder-40-tran` | left-looking | 27.59 (25.48) | 7.43 (7.19) | 1.29 (1.10) | 0.71 (0.70) | 2.2e-19 | 1.00 |
 | `rc-ladder-40-tran` | `faer` | 12.39 (11.74) | 7.28 (6.42) | 3.78 (3.29) | 0.57 (0.52) | 2.2e-19 | — |
+| `lc-ladder-ac` | left-looking | 18.39 (17.11) | 5.99 (5.74) | 1.36 (1.29) | 0.84 (0.83) | 3.2e-17 | 2.00 |
+| `lc-ladder-ac` | `faer` | 10.29 (9.68) | 6.42 (6.20) | 3.66 (3.56) | 0.73 (0.67) | 3.2e-17 | — |
+
+The last two rows were measured later the same day, after the deck lost
+the inductor that connected `n1` to itself. They come from the decks
+command under [Reproducing](#reproducing), run alone on the same kind of
+host as [Method](#method) with the same toolchain and `faer` version, at
+the capsaicin commit e182f99 with only the deck changed; the solver and
+the benchmark differ from c289af7, the commit of the other rows, only
+by the argument checks added since, one of them a length check at the
+top of `solve` inside its timed region. The one-minute load average was
+5.1 when that invocation started and when it ended, against 12.1 to
+18.2 for the rows above, and in the same invocation every phase of the
+other seven decks came out no slower than there (`rc-ladder-40-tran`,
+left-looking: 16.3 against 27.6 µs for `analyze`, 0.86 against 1.29 µs
+for `refactor`): on `analyze`, `factor` and `refactor` the shared decks
+ran 1.2 to 2.7 times faster, so the two rows read lower than they would
+beside the others. The same command was run five more times: four of
+those invocations gave left-looking medians of 17.5 to 18.8 µs for
+`analyze`, 5.95 to 6.33 for `factor`, 1.25 to 1.30 for `refactor` and
+0.83 to 0.95 for `solve`, and `faer` medians of 8.4 to 10.5, 5.5 to 5.6,
+3.0 to 3.2 and 0.51 to 0.54 µs, with `faer` ahead on `factor` in all four
+and ahead on `solve` by 1.6 to 1.8 times; the fifth fell in a burst of
+load, in which the decks ran up to twice as slow. The in-house solver
+reports a pivot growth of 2.00 on this deck, the one above 1.00 in the
+table, at a relative residual of 3.2e-17.
 
 ### The batch
 
@@ -250,14 +280,16 @@ The decision rests on the columns that repeat inside a Newton loop,
 - `solve`: the in-house solver on `memplus` (30 times), `hcircuit` (7.8
   times), `ASIC_320ks` (9.2 times), `fpga_dcop_06` (1.3 times) and
   `scircuit` (1.2 times); `faer` on `bcircuit` (1.3 times) and the batch
-  (1.5 times). On the corpus decks both solvers take 0.07 to 0.71 µs, close
+  (1.5 times). On the corpus decks both solvers take 0.07 to 0.84 µs, close
   to the floor of the method: the in-house solver is level or ahead on six
-  and `faer` ahead on `rc-ladder-40-tran` (1.25 times).
+  and `faer` ahead on `rc-ladder-40-tran` (1.25 times) and `lc-ladder-ac`
+  (1.15 times in the row of the table, 1.6 to 1.8 in the other four
+  invocations).
 - `factor` (the first factorization with fresh pivots): the in-house solver
   is ahead on `memplus` (67 times), `hcircuit` (6.5 times), `ASIC_320ks`
   (3.0 times), `fpga_dcop_06` (1.6 times) and `rlc-ringdown-tran` (1.2
   times); `faer` on `bcircuit` (4.0 times), `scircuit` (31 times), the batch
-  (1.5 times) and five corpus decks (1.1 to 2.3 times), about level on
+  (1.5 times) and six corpus decks (1.1 to 2.3 times), about level on
   `rc-ladder-40-tran`. The depth-first search that finds each column's
   pattern, done once per `factor`, is where the in-house solver loses
   these.
@@ -281,12 +313,12 @@ same trait as the alternative a caller can pick per pattern and as the
 reference the next changes to the in-house solver are measured against.
 
 The corpus decks do not move that choice, and at their size they could not:
-their matrices have 2 to 42 unknowns, where the smallest public matrix has
+their matrices have 2 to 61 unknowns, where the smallest public matrix has
 1,220, and both solvers finish every phase of every deck in less than
-30 µs. They are the baseline of the project's own circuits, and their largest
-row is waiting on the parser: `rc-ladder-1000-tran-long` has 1,002
-unknowns, and the corpus has no linear deck between that and the forty-two
-of `rc-ladder-40-tran`.
+30 µs. They are the baseline of the project's own circuits, and the next
+larger linear deck is waiting on the parser: `rc-ladder-1000-tran-long` has
+1,002 unknowns, and the corpus has no linear deck between that and the
+sixty-one of `lc-ladder-ac`.
 
 Both solvers pass the same tests against dense LU, on random matrices whose
 magnitudes span fourteen decades, and the counting allocator in
@@ -308,8 +340,9 @@ magnitudes span fourteen decades, and the counting allocator in
   clean again.
 - The deck reader of the benchmark assembles `rc-divider-op` to the system
   written out by hand from the stamp table of
-  [`mna.md`](mna.md), solves it to the hand-solved voltages, and refuses
-  `lc-ladder-ac` as singular (`capsaicin/tests/solver_decks.rs`).
+  [`mna.md`](mna.md), solves it to the hand-solved voltages, loads the
+  eight decks of the table, and refuses a deck whose inductor connects a
+  node to itself as singular (`capsaicin/tests/solver_decks.rs`).
 
 ## Findings observed, not pinned by a test
 
