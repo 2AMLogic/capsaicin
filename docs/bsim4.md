@@ -369,7 +369,7 @@ the increment implements; each line is held to the oracle by
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
 | The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes when the temperature-adjusted `ud` is zero, `epsrox = 3.9` and the stress effect is off (below), with the internal or the external resistances | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below); `external_resistance_46*.sp` hold the external resistances on the line, where the 4.6.5 code prints the 4.5.0 operating point (largest error `5.1e-7`) |
 | The temperature coefficient of the series resistance `prt` (12.4.1 to 12.4.6) at `tempmod` 0: `rdsw` and `rdswmin` of an `rdsmod = 0` card and `rsw`, `rdw`, `rswmin` and `rdwmin` of an `rdsmod = 1` card each gain `prt (T/Tnom - 1)` in its own unit; inert at `tnom`. At `tempmod` 1 (12.4.7 to 12.4.12) each is multiplied by `1 + prt (T - Tnom)` instead | 12.4 | yes, as the oracle applies it: an external resistance the shift makes negative is set to zero; an internal one is set to zero on a checked card at the one geometry of the model the deck sets up, where the comparison confirms the check, and refused elsewhere, as the oracle's clamp covers that geometry alone (below) | `resistance_prt.sp` and its `_temperature` and `_cold` copies hold 36 instances each at `2e-4` (largest error `1.5e-7`): the internal resistance at two drain biases, in moderate inversion, near threshold, at a reverse and a forward body bias, with the gate and the body dependence, with two width exponents, at three widths, on four fingers, with `m = 3`, at three lengths, in reverse operation, with a negative coefficient, on cards whose `tnom` is −40 °C and 125 °C, with a dominant minimum, on an unchecked card, on p-channel cards, with impact ionisation and on the 4.6 line; the external resistances by default, on a short and narrow device, gate and body dependent, in reverse, with `m = 3`, on a p-channel card, on fingers and at a low drain bias, and a card whose four resistances turn negative at −40 °C. `resistance_prt_clamp.sp` and its `_temperature` and `_cold` copies hold the clamp of an internal resistance at the checked geometry on 16 instances each at `2e-4` (largest error `5.7e-8`): the minimum alone, the minimum and `rdsw` together, with a negative `prwg`, on a p-channel card, on a 1 µm by 0.15 µm device and on four fingers with `m = 3`. `pinned_gf180mcu_pfet_06v0_cold.sp` and `pinned_gf180mcu_pfet_06v0_hot.sp` hold the pinned card, which writes `prt = 454`, at −40 °C and 125 °C (below) |
-| Deferred current features: a negative `rdsw` or `rdswmin` on an unchecked card or at a geometry the check did not cover; `mobmod` 3 on the 4.6 line, the high-k model of (5.13) of the 4.6.4 manual, which the oracle computes there and the core refuses: its `ua` term at `tnom` is the manual's with the field in MV/cm over `6 Toxe`, and its `ud` term and its law away from `tnom` are not located ("The high-k mobility model", below); and a negative `a2` on an unchecked card, which the oracle uses as written at −0.5 and fails the operating point on at −0.005, and the core refuses. Held since the earlier increments of this row, as the oracle has them: `rdsmod` other than 0 or 1 and `mobmod` beyond its models, reset to 0 (`selector_reset.sp`), and either selector, or `paramchk`, written as a fraction, read as the nearest integer (`selector_fraction.sp`); an external resistance written negative, set to zero (`external_resistance_negative.sp`); an `a2` below 0.01 on a checked card, set to 0.01 (`nonsaturation_zero.sp`); a non-positive `pclm` and a negative `fprout`, fatal in the oracle (`aborted/`) | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. |
+| Deferred current features: a negative `rdsw` or `rdswmin` on an unchecked card or at a geometry the check did not cover; `mobmod` 3 on the 4.6 line, the high-k model of (5.13) of the 4.6.4 manual, which the oracle computes there and the core refuses: its `ua` term is the manual's with the field in MV/cm over `6 Toxe`, with `ua1` and `uc1` away from `tnom` at `tempmod = 0`, its `ud` term is not located and `tempmod = 1` was not measured ("The high-k mobility model", below); and a negative `a2` on an unchecked card, which the oracle uses as written at −0.5 and fails the operating point on at −0.005, and the core refuses. Held since the earlier increments of this row, as the oracle has them: `rdsmod` other than 0 or 1 and `mobmod` beyond its models, reset to 0 (`selector_reset.sp`), and either selector, or `paramchk`, written as a fraction, read as the nearest integer (`selector_fraction.sp`); an external resistance written negative, set to zero (`external_resistance_negative.sp`); an `a2` below 0.01 on a checked card, set to 0.01 (`nonsaturation_zero.sp`); a non-positive `pclm` and a negative `fprout`, fatal in the oracle (`aborted/`) | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. |
 | Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `drout`, `dsub`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep`, `nsd` and `dsub` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
 | Source-end velocity limit and its small-signal response (`vtl`, `xn`, `lc`) | 5.9.2 | yes | `source_velocity.sp` covers the velocity and backscattering terms, width at bias, fingers, both polarities, reverse operation, and impact ionisation. |
 | Velocity overshoot (5.9.1 to 5.9.3): `lambda` with its length, width and product terms | 5.9.1 | yes, as the oracle forms it and not as (5.9.2) has it (below): `Vdsat` and `Vdseff` are those of the plain `Esat`, and the factor of (5.9.3) then scales `Esat Leff` in the channel conductance, the `pvag` factor and `VAsat`, and in the CLM length on the 4.6 line; the card's own `lambda` switches the term and the geometry-scaled value acts with either sign. A bias at which a negative scaled coefficient takes the factor to zero or below is refused | `velocity_overshoot.sp` and its `_temperature` and `_cold` copies hold 194 instances (1555 values) each at `2e-4` against ngspice-47 at 27, 125 and −40 °C: the coefficient from `1e-11` to `1e-7`, the drain bias from 0.01 V to 5 V, the gate and the body bias, lengths from 0.05 µm to 10 µm and widths from 0.5 µm to 100 µm, `xj`, `toxe`, `u0`, `vsat` and the pocket factor, the default mobility and `mobmod` 1 and 2, `pclm`, `pvag`, `fprout`, DITS, DIBL, SCBE and impact ionisation, the internal and the external resistance, the source-end velocity limit, the diffusion resistance and the substrate network, fingers, `m`, `delvto`, `mulu0` and the stress effect, a checked and an unchecked card, the geometry terms at `binunit` 1 and 2 with the sign cases, cards of the 4.6 line, p-channel cards at mirrored biases and reverse operation. The largest relative error is `9.3e-6`, a `gmbs` of `1.7e-4 S`; every other value is within `2.4e-6`. `refused/velocity_overshoot_reversed_field.sp` and `aborted/velocity_overshoot_reversed_field.sp` record the oracle below a zero factor. Reproduce: `CAPSAICIN_BSIM4_DECK=velocity_overshoot cargo test -p capsaicin --test bsim4_oracle` |
@@ -4610,7 +4610,10 @@ Toxe)`. Each number below is the drain current of a 100 µm by 10 µm
 n-channel device at `Vds = 50 mV`, where the current is proportional to
 the mobility, written as `D = id0 / id − 1`, the degradation the oracle
 formed, with `id0` that of `mobmod=0 ua=0 ub=0 uc=0 ud=0` at the same
-bias. `X` is its `ua` term over `ua` at `eu = 1`.
+bias. `X` is its `ua` term over `ua` at `eu = 1`. Away from `tnom` the
+temperature coefficients `ua1`, `ub1` and `uc1` have non-zero defaults,
+which writing `ua = ub = uc = 0` does not remove: there the control has
+to write `ua1=0 ub1=0 uc1=0` as well.
 
 ```spice
 * EXTRA, VG, VB and TEMP are substituted for each run; .temp leads the deck when TEMP is not 27
@@ -4639,7 +4642,7 @@ At 27 °C, `Vgs = 1.5 V`, `Vbs = 0` (`Vgsteff = 1.2 V`), the row
   at `3.2 V`, each to six digits. The `2.4` is `6 Toxe` in units of
   10 nm, and a card with `toxe = toxm = toxp = 2e-9` gives `1.415290` at
   `1.2 V`: the field is `(Vgsteff + A) / (6 Toxe)` in V/m, counted in
-  MV/cm. The `0.498347 V` is `2 K1 √Φs` with `Φs = 0.820993 V`, which
+  MV/cm. The `0.498347 V` is `2 K1 √Φs` with `Φs = 0.820996 V`, which
   is `C0 (VTH0 − VFB − Φs)` for the `VFB` that follows `VTH0` (2.2.9)
   at `K2 = 0`, with `C0 = 2`. An omitted `ua` is `1e-9` (`mobmod=3
   ub=0 uc=0 ud=0` gives the `D` of `ua = 1e-9` and `eu` omitted) and an
@@ -4656,9 +4659,9 @@ At 27 °C, `Vgs = 1.5 V`, `Vbs = 0` (`Vgsteff = 1.2 V`), the row
 - **A written `vfb` enters as the manual prints it.** Between two cards
   that both write the same `vfb`, at `mobmod` 0 and at `mobmod` 3, the
   difference is the `ua` term with `A = 2 (VTH0 − VFB − Φs)`, floored at
-  zero: `A = -2 VFB − 1.041984 V` at `vth0 = 0.3 V`, which is
-  `0.958008 V` at `vfb = -1 V`, `1.358008 V` at `-1.2 V` and `-1.3 V`
-  `1.558008 V`, and `0` from `vfb = -0.52 V` up. Against the card that
+  zero: `A = -2 VFB − 1.041992 V` at `vth0 = 0.3 V`, which is
+  `0.958008 V` at `vfb = -1 V`, `1.358008 V` at `-1.2 V` and `1.558008 V`
+  at `-1.3 V`, and `0` from `vfb = -0.52 V` up. Against the card that
   omits `vfb`, a card that writes it moves its current through the
   charge thickness (3.1.5), whose flat-band term a written `vfb`
   changes, at `mobmod` 0 as at `mobmod` 3: at `mobmod = 0`, with `ua =
@@ -4672,8 +4675,8 @@ At 27 °C, `Vgs = 1.5 V`, `Vbs = 0` (`Vgsteff = 1.2 V`), the row
 - **The `ud` term is `ud X2^ucs`**, at `ua = 0`: with `ud = 1e16`, `ucs
   = 1` gives `D / ud = 3.326767319716e-2`, `ucs = 0` gives
   `9.999993996930e-1` and `ucs = 0.5` gives `1.823942247615e-1`, the
-  square root of the first to four digits; `ucs` omitted gives
-  `3.402339342092e-3`, within `1.3e-3` of its `1.67`-th power. So `X2
+  square root of the first to `3.1e-7`; `ucs` omitted gives
+  `3.402339342092e-3`, within `4.1e-7` of its `1.67`-th power. So `X2
   = 0.033268` at `Vgsteff = 1.2 V`, `toxe = 4 nm`. It is not `0.5 / (1
   + Vgsteff / Vgsteff,Vth)` for any constant `Vgsteff,Vth`: over the
   gate bias (`ucs = 1`, against the `mobmod = 0` control at each bias)
@@ -4685,22 +4688,38 @@ At 27 °C, `Vgs = 1.5 V`, `Vbs = 0` (`Vgsteff = 1.2 V`), the row
   the overdrive at the threshold: `0.038642` at `Vbs = -1.5 V`, `0.035101`
   at `nfactor = 0.5`, `0.000158` at `voff = 0.1`, `0.060226` at `vth0 =
   0.6`, `0.033151` at `k1 = 0.5`, `0.032688` at `vfb = -1.5`, `0.013209`
-  at `toxe = 2 nm`, `0.027086` at 125 °C and `0.038182` at −40 °C. Its
-  form is not located.
-- **Away from `tnom` a term in `ua` appears that no model holds.** At
-  `ua = 1e-9`, `eu = 1`, `Vbs = 0`: `D = -8.238766167847e-4` at 28 °C,
-  `-7.449404284854e-2` at 125 °C and `5.862220334088e-2` at −40 °C,
-  against `7e-10` at 27 °C, the card's `tnom`. It is proportional to
-  `ua` (`ua = 1e-15` gives the same `D / ua` to four digits) and changes
-  sign at `tnom`; `D / ua` is `-8.24e5` at 28 °C, `-2.47e6` at 30 °C,
-  `8.25e5` at 26 °C, `5.81e6` at 20 °C and `2.28e7` at 0 °C, not linear
-  in the difference from `tnom`. Its form is not located.
+  at `toxe = 2 nm`, `0.029224` at 125 °C and `0.036111` at −40 °C (the
+  control writing `ua1=0 ub1=0 uc1=0`). Its form is not located.
+- **Away from `tnom`, with `tempmod = 0`, `ua1` and `uc1` enter and
+  `ub1` is inert.** With `dT = T / Tnom − 1` (kelvin) the term is `[(ua +
+  ua1 dT) + (uc + uc1 dT) Vbseff] X` at `eu = 1`. Against the control
+  with `ua1=0 ub1=0 uc1=0`, the `mobmod = 3` card with `ua = uc = 0` and
+  `ua1` omitted gives `D = -1.556731e-10` at −40 °C and `2.359302e-10` at
+  125 °C, the `1e-9 dT X` of a default `ua1 = 1e-9`. A written `ua1 =
+  1e-6` gives `D / (ua1 dT X) = 1` within `7e-6` at −40, 0, 28 and
+  125 °C. `uc1 = 1e-6` at `Vbs = -1.5 V` gives `D / (uc1 dT X) = -1.4993`,
+  the `Vbseff`. `ub1 = -1e-15` with `ua1 = uc1 = 0` gives `D = 0`, and
+  with all three written zero `D = 0` at every temperature tried. With
+  `uc1` omitted (`-5.6e-11`), `ua = 1e-9` and `uc = -1e-10`, the printed
+  `D` matches the law within `1.4e-5` at −40 °C and 125 °C, at `Vbs` of 0
+  and −1.5 V.
+- **The flat-band term does not move with temperature.** `X` at `ua =
+  1e-9` is `0.6974139` at −40 °C and `0.7226051` at 125 °C, and `2.4 X −
+  Vgsteff` stays within `1.2e-5 V` of its 27 °C value, on the card that
+  omits `vfb` and on those that write `-1`, `-1.2` and `-1.3 V`. The
+  p-channel card with `C0 = 2.5` gives the same, and the same `1e-9 dT X`
+  for the default `ua1`.
+- **A control that keeps its default temperature coefficients is not a
+  zero.** The `mobmod = 0` card applies `ua1` and `ub1` under its own
+  field, so against `mobmod=0 ua=0 ub=0 uc=0 ud=0` the `mobmod = 3` card
+  with `ua = 0` reads `D = -8.24e-4` at 28 °C and `-7.45e-2` at 125 °C.
+  That is the control's own degradation, not a term of the high-k model.
 
-What an increment can hold, then, is the `ua` term at `tnom` with `ud =
-0`, on cards of either polarity and with `vfb` written or omitted, in a
-core that already forms the flat-band term and its floor; a nonzero `ud`
-and a temperature away from `tnom` stay refused until their terms are
-located.
+What an increment can hold, then, is the `ua` and `uc` terms with `ud =
+0` at `tempmod = 0`, at `tnom` and away from it, on cards of either
+polarity and with `vfb` written or omitted, in a core that already forms
+the flat-band term and its floor; a nonzero `ud` stays refused until its
+term is located, and `tempmod = 1` was not measured.
 
 ### The external source/drain resistance (ngspice-47, 2026-12-17)
 
@@ -5797,13 +5816,14 @@ parameters the cards use can reach.
     `nfet_01v8_lvt` and `pfet_g5v0d10v5` hold the bins left ("Other pinned
     sky130 devices").
 10. **`mobmod = 3` on the 4.6 line.** Located in part by the probes of
-    2026-12-24 ("The high-k mobility model"): at `tnom` and with `ud = 0`
-    the `ua` term is the manual's (5.13) with the field
+    2026-12-24 ("The high-k mobility model"): with `ud = 0` and `tempmod
+    = 0` the `ua` term is the manual's (5.13) with the field
     `(Vgsteff + C0 (VTH0 − VFB − Φs)) / (6 Toxe)` in MV/cm, `C0` 2 and
-    2.5, the flat-band term floored at zero, `VFB` written or following
-    `VTH0`. Not located: the `ud` term, `ud X2^ucs`, whose `X2` is not
-    the manual's `0.5 / (1 + Vgsteff / Vgsteff,Vth)` for any constant
-    `Vgsteff,Vth`; and a term in `ua`, proportional to it and changing
-    sign at `tnom`, that dominates a degree away from it. The core
-    refuses the model until an increment holds the first with decks and
-    refuses the other two by name.
+    2.5, the flat-band term floored at zero and not moving with
+    temperature, `VFB` written or following `VTH0`; away from `tnom`
+    `ua1` and `uc1` add to `ua` and `uc` and `ub1` is inert. Not located:
+    the `ud` term, `ud X2^ucs`, whose `X2` is not the manual's `0.5 / (1
+    + Vgsteff / Vgsteff,Vth)` for any constant `Vgsteff,Vth`. Not
+    measured: `tempmod = 1` and `ud1`. The core refuses the model until
+    an increment holds the first with decks and refuses the rest by
+    name.
