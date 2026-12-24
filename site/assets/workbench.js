@@ -7,6 +7,22 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+const PALETTE = {
+  night950: "#0b0e13",
+  night900: "#10141b",
+  night800: "#161b24",
+  night700: "#232a36",
+  fog400: "#8d97a5",
+  fog200: "#c6cdd6",
+  orange: "#ffa028",
+  orangeDim: "#cc7d1a",
+  cyan: "#3ee0e8",
+  cyanDim: "#2aa8b0",
+  red: "#ff4d4d"
+};
+
+const MONO_FONT = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+
 const BSIM4_PRESETS = {
   nmos_180nm: {
     label: "nch_1v8",
@@ -29,7 +45,7 @@ const BSIM4_PRESETS = {
     eta0: 0.065,
     nfactor: 1.15,
     vsat: 105000,
-    card: `* 180 nm 1.8 V logic nMOS — BSIM4.5.0 card for capsaicin::bsim4
+    card: `* 180 nm 1.8 V logic nMOS: BSIM4.5.0 card for capsaicin::bsim4
 .model nch_1v8 nmos (
 + level=54 version=4.5 mobmod=0 rdsmod=0
 + vth0=0.42 k1=0.52 k2=-0.015 toxe=3.2n
@@ -66,7 +82,7 @@ const BSIM4_PRESETS = {
     eta0: 0.035,
     nfactor: 1.08,
     vsat: 95000,
-    card: `* 3.3 V thick-oxide analog I/O nMOS — BSIM4.62 universal mobility + rdsmod=1
+    card: `* 3.3 V thick-oxide analog I/O nMOS: BSIM4.62 universal mobility + rdsmod=1
 .model nch_io_3v3 nmos (
 + level=54 version=4.62 mobmod=2 rdsmod=1
 + vth0=0.62 k1=0.68 k2=-0.022 toxe=6.8n
@@ -103,7 +119,7 @@ const BSIM4_PRESETS = {
     eta0: 0.075,
     nfactor: 1.18,
     vsat: 115000,
-    card: `* Multi-finger RF nMOS — BSIM4.5 5-resistor substrate network (rbodymod=1, tempmod=1)
+    card: `* Multi-finger RF nMOS: BSIM4.5 5-resistor substrate network (rbodymod=1, tempmod=1)
 .model nch_rf_4f nmos (
 + level=54 version=4.5 mobmod=0 rdsmod=0
 + rbodymod=1 rbpb=45 rbps=55 rbpd=55 rbsb=90 rbdb=90 gbmin=1e-12
@@ -140,7 +156,7 @@ const BSIM4_PRESETS = {
     eta0: 0.07,
     nfactor: 1.18,
     vsat: 85000,
-    card: `* 180 nm 1.8 V logic pMOS — BSIM4.5.0 p-channel card (mirrored negative biases)
+    card: `* 180 nm 1.8 V logic pMOS: BSIM4.5.0 p-channel card (mirrored negative biases)
 .model pch_1v8 pmos (
 + level=54 version=4.5 mobmod=0 rdsmod=0
 + vth0=-0.44 k1=0.55 k2=0.012 toxe=3.4n
@@ -191,7 +207,7 @@ Rbleed n3 0 {r_bleed}
     mc_target: "v(drain)",
     deck: `4-terminal FET stage with co-limited dual bulk junctions and CCVS current monitor
 * Exercises capsaicin-netlist .subckt expansion + structurally asymmetric 10x10 CSC MNA matrix.
-* Toggle Device Limiting OFF above to watch Direct Newton stall (100 iters) and GminStepping rescue it!
+* Toggle Limit OFF in toolbar to watch Direct Newton stall (100 iters) and GminStepping rescue it.
 .subckt bias_divider vhi tap vlo params: r_top=1k r_bot=100k
 Rtop vhi tap {r_top}
 Rbot tap vlo {r_bot}
@@ -217,7 +233,7 @@ Rmon v_mon 0 10k
     mc_samples: 256,
     mc_target: "v(a)",
     deck: `Negative-differential-resistance cubic Newton limit cycle (i = v^3 - 2v)
-* From v(a) = 0 V, slope -2 S jumps to +1 V, whose tangent jumps back to 0 V: an exact period-2 cycle!
+* From v(a) = 0 V, slope -2 S jumps to +1 V, whose tangent jumps back to 0 V: an exact period-2 cycle.
 * Both Direct Newton and gmin Stepping oscillate for 100 solves; Source Stepping crosses the 0.544x fold to -1.769 V.
 .param i_drive=2.0
 
@@ -272,6 +288,7 @@ const state = {
 
   bsim4: {
     presetKey: "nmos_180nm",
+    activeTab: "bias",
     polarity: "nmos",
     vdd: 1.8,
     w_um: 2.0,
@@ -297,6 +314,7 @@ const state = {
 
   newton: {
     presetKey: "hard_diode_ladder",
+    activeTab: "tables",
     limiting: true,
     supply_scale: 1.0,
     reltol: 1e-9,
@@ -371,13 +389,26 @@ function bindDom() {
   dom.viewBsim4 = el("view-bsim4");
   dom.viewNewton = el("view-newton");
 
-  // BSIM4 controls
+  dom.bTabBtns = Array.from(document.querySelectorAll("[data-btab]"));
+  dom.bTabPanes = {
+    bias: el("btab-pane-bias"),
+    params: el("btab-pane-params"),
+    card: el("btab-pane-card")
+  };
+
+  dom.nTabBtns = Array.from(document.querySelectorAll("[data-ntab]"));
+  dom.nTabPanes = {
+    tables: el("ntab-pane-tables"),
+    deck: el("ntab-pane-deck")
+  };
+
   dom.bCardBadge = el("bsim4-card-badge");
   dom.bPresetBtns = Array.from(document.querySelectorAll("[data-bpreset]"));
   dom.bResetBtn = el("bsim4-reset-btn");
   dom.bCardEditor = el("bsim4-card-editor");
   dom.bEvalBtn = el("bsim4-eval-btn");
   dom.bCopyJsonBtn = el("bsim4-copy-json-btn");
+  dom.bCopyJsonTop = el("bsim4-copy-json-top");
   dom.bMobmodBtns = Array.from(document.querySelectorAll("[data-mobmod]"));
   dom.bVerBtns = Array.from(document.querySelectorAll("[data-bver]"));
 
@@ -399,7 +430,6 @@ function bindDom() {
   };
   dom.bNfNum = el("b-nf-num");
 
-  // BSIM4 KPIs & SVGs
   dom.bkpiRegionCard = el("bkpi-region-card");
   dom.bkpiId = el("bkpi-id");
   dom.bkpiRegion = el("bkpi-region");
@@ -423,7 +453,6 @@ function bindDom() {
   dom.inspConductance = el("insp-conductance");
   dom.inspGmid = el("insp-gmid");
 
-  // Newton controls
   dom.nCircuitBadge = el("newton-circuit-badge");
   dom.nPresetBtns = Array.from(document.querySelectorAll("[data-npreset]"));
   dom.nResetBtn = el("newton-reset-btn");
@@ -443,7 +472,6 @@ function bindDom() {
   dom.nCopyJsonBtn = el("newton-copy-json-btn");
   dom.nTestM1Btn = el("newton-test-m1-btn");
 
-  // Newton KPIs, SVGs & tables
   dom.nkpiStatusCard = el("nkpi-status-card");
   dom.nkpiStatus = el("nkpi-status");
   dom.nkpiPath = el("nkpi-path");
@@ -472,11 +500,37 @@ function bindDom() {
   dom.unknownsTbody = el("unknowns-tbody");
 }
 
+function switchBsim4Tab(tabId) {
+  if (!dom.bTabPanes[tabId]) return;
+  state.bsim4.activeTab = tabId;
+  for (const btn of dom.bTabBtns) {
+    const active = btn.dataset.btab === tabId;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
+  for (const [k, pane] of Object.entries(dom.bTabPanes)) {
+    pane.hidden = k !== tabId;
+  }
+}
+
+function switchNewtonTab(tabId) {
+  if (!dom.nTabPanes[tabId]) return;
+  state.newton.activeTab = tabId;
+  for (const btn of dom.nTabBtns) {
+    const active = btn.dataset.ntab === tabId;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
+  for (const [k, pane] of Object.entries(dom.nTabPanes)) {
+    pane.hidden = k !== tabId;
+  }
+}
+
 function setStatus(stateKind, text, metaText) {
   dom.engineStatus.setAttribute("data-state", stateKind);
   dom.statusText.textContent = text;
   if (metaText !== undefined) {
-    dom.statusMeta.textContent = metaText;
+    dom.statusMeta.textContent = metaText ? ` (${metaText})` : "";
   }
 }
 
@@ -662,10 +716,10 @@ function dispatchJob(targetMode, payload) {
 }
 
 function updateWasmFooter(wallMs) {
-  const kb = state.wasmBytes > 0 ? `${(state.wasmBytes / 1024).toFixed(1)} KB` : "";
+  const kb = state.wasmBytes > 0 ? `${Math.round(state.wasmBytes / 1024)} KB` : "";
   const timeStr = Number.isFinite(wallMs) ? `${wallMs.toFixed(1)} ms` : "";
   const meta = [kb, timeStr].filter(Boolean).join(" \u00b7 ");
-  setStatus("ready", "WASM READY", meta);
+  setStatus("ready", "WASM \u00b7 READY", meta);
   for (const node of dom.wasmReadouts) {
     node.textContent = meta ? `capsaicin_wasm.wasm (${meta})` : "capsaicin_wasm.wasm";
   }
@@ -688,20 +742,19 @@ function renderBsim4Response(res) {
 
   dom.bCardBadge.textContent = `${res.model_name} (${res.release} \u00b7 ${res.polarity} \u00b7 mobmod=${mp.mobmod})`;
 
+  dom.bkpiRegion.textContent = op.region;
   dom.bkpiId.textContent = fmtEng(op.id_a, "A", 3);
-  dom.bkpiRegion.textContent = `${op.region} \u00b7 Isub ${fmtEng(op.isub_a, "A", 2)}`;
   dom.bkpiVth.textContent = `${op.signed_vth_v.toFixed(3)} V`;
-  dom.bkpiVgsteff.textContent = `Vgsteff: ${fmtEng(op.vgsteff_v, "V", 2)}`;
+  dom.bkpiVgsteff.textContent = `(Vgsteff ${fmtEng(op.vgsteff_v, "V", 2)})`;
   dom.bkpiGm.textContent = fmtEng(op.gm_s, "S", 3);
-  dom.bkpiGmb.textContent = `gmb: ${fmtEng(op.gmb_s, "S", 2)}`;
+  dom.bkpiGmb.textContent = `(gmb ${fmtEng(op.gmb_s, "S", 2)})`;
   dom.bkpiGds.textContent = fmtEng(op.gds_s, "S", 3);
-  dom.bkpiRo.textContent = `ro: ${op.ro_ohm !== null ? fmtEng(op.ro_ohm, "\u03a9", 2) : "--"}`;
+  dom.bkpiRo.textContent = op.ro_ohm !== null ? `(ro ${fmtEng(op.ro_ohm, "\u03a9", 2)})` : "";
   dom.bkpiGmid.textContent = op.gm_over_id_per_v !== null ? `${op.gm_over_id_per_v.toFixed(2)} V\u207b\u00b9` : "--";
-  dom.bkpiGain.textContent = `Av0 = gm/gds: ${op.intrinsic_gain !== null ? op.intrinsic_gain.toFixed(1) : "--"} V/V`;
+  dom.bkpiGain.textContent = op.intrinsic_gain !== null ? `(Av0 ${op.intrinsic_gain.toFixed(1)})` : "";
   dom.bkpiVdsat.textContent = `${op.signed_vdsat_v.toFixed(3)} V`;
   const ssStr = op.subthreshold_swing_mv_dec !== null ? `${op.subthreshold_swing_mv_dec.toFixed(1)} mV/dec` : "--";
-  const diblStr = op.dibl_mv_per_v !== null ? `${op.dibl_mv_per_v.toFixed(1)} mV/V` : "--";
-  dom.bkpiSs.textContent = `SS: ${ssStr} \u00b7 DIBL: ${diblStr}`;
+  dom.bkpiSs.textContent = `(SS ${ssStr})`;
 
   renderOutputFamilySvg(res, isPmos);
   renderTransferSvg(res, isPmos);
@@ -720,8 +773,8 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
       y: pad.t,
       width: plotW,
       height: plotH,
-      fill: "rgba(11, 14, 19, 0.55)",
-      stroke: "#232a36",
+      fill: PALETTE.night950,
+      stroke: PALETTE.night700,
       "stroke-width": 1
     })
   );
@@ -734,7 +787,7 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
         y1: pad.t,
         x2: x.toFixed(1),
         y2: pad.t + plotH,
-        stroke: "#232a36",
+        stroke: PALETTE.night700,
         "stroke-width": 1,
         "stroke-dasharray": "2,3"
       })
@@ -744,9 +797,9 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
         "text",
         {
           x: x.toFixed(1),
-          y: pad.t + plotH + 15,
-          fill: "#8d97a5",
-          "font-family": "ui-monospace, Menlo, monospace",
+          y: pad.t + plotH + 14,
+          fill: PALETTE.fog400,
+          "font-family": MONO_FONT,
           "font-size": 10,
           "text-anchor": "middle"
         },
@@ -763,7 +816,7 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
         y1: y.toFixed(1),
         x2: pad.l + plotW,
         y2: y.toFixed(1),
-        stroke: "#232a36",
+        stroke: PALETTE.night700,
         "stroke-width": 1,
         "stroke-dasharray": "2,3"
       })
@@ -772,10 +825,10 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
       svgEl(
         "text",
         {
-          x: pad.l - 7,
+          x: pad.l - 6,
           y: (y + 3.5).toFixed(1),
-          fill: "#8d97a5",
-          "font-family": "ui-monospace, Menlo, monospace",
+          fill: PALETTE.fog400,
+          "font-family": MONO_FONT,
           "font-size": 10,
           "text-anchor": "end"
         },
@@ -791,10 +844,10 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
         svgEl(
           "text",
           {
-            x: pad.l + plotW + 7,
+            x: pad.l + plotW + 6,
             y: (y + 3.5).toFixed(1),
-            fill: "#3ee0e8",
-            "font-family": "ui-monospace, Menlo, monospace",
+            fill: PALETTE.cyan,
+            "font-family": MONO_FONT,
             "font-size": 10,
             "text-anchor": "start"
           },
@@ -809,10 +862,10 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
       "text",
       {
         x: pad.l + plotW / 2,
-        y: H - 5,
-        fill: "#8d97a5",
-        "font-family": "ui-monospace, Menlo, monospace",
-        "font-size": 10.5,
+        y: H - 4,
+        fill: PALETTE.fog400,
+        "font-family": MONO_FONT,
+        "font-size": 10,
         "text-anchor": "middle"
       },
       xTitle
@@ -825,9 +878,9 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
       {
         x: pad.l,
         y: 13,
-        fill: "#ffa028",
-        "font-family": "ui-monospace, Menlo, monospace",
-        "font-size": 10.5,
+        fill: PALETTE.orange,
+        "font-family": MONO_FONT,
+        "font-size": 10,
         "text-anchor": "start"
       },
       yLeftTitle
@@ -841,9 +894,9 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
         {
           x: pad.l + plotW,
           y: 13,
-          fill: "#3ee0e8",
-          "font-family": "ui-monospace, Menlo, monospace",
-          "font-size": 10.5,
+          fill: PALETTE.cyan,
+          "font-family": MONO_FONT,
+          "font-size": 10,
           "text-anchor": "end"
         },
         yRightTitle
@@ -855,8 +908,8 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
 function renderOutputFamilySvg(res, isPmos) {
   const svg = dom.svgOutputFamily;
   const W = 600;
-  const H = 300;
-  const pad = { l: 64, r: 22, t: 22, b: 34 };
+  const H = 245;
+  const pad = { l: 62, r: 20, t: 20, b: 30 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
   const sign = isPmos ? -1 : 1;
@@ -888,7 +941,7 @@ function renderOutputFamilySvg(res, isPmos) {
     xTicks,
     yTicks,
     null,
-    isPmos ? "Vds (V, negative drain frame)" : "Vds (V)",
+    isPmos ? "Vds (V, pMOS)" : "Vds (V)",
     "Ids (A)",
     null
   );
@@ -906,9 +959,9 @@ function renderOutputFamilySvg(res, isPmos) {
       svgEl("path", {
         d,
         fill: "none",
-        stroke: "#6f7a8a",
-        "stroke-width": 1.35,
-        opacity: "0.75"
+        stroke: PALETTE.fog400,
+        "stroke-width": 1.3,
+        opacity: "0.55"
       })
     );
     const last = curve.points[curve.points.length - 1];
@@ -918,9 +971,9 @@ function renderOutputFamilySvg(res, isPmos) {
         {
           x: (xOf(last.vds) - 4).toFixed(1),
           y: (yOf(last.id) - 4).toFixed(1),
-          fill: "#8d97a5",
-          "font-family": "ui-monospace, Menlo, monospace",
-          "font-size": 9.5,
+          fill: PALETTE.fog400,
+          "font-family": MONO_FONT,
+          "font-size": 9,
           "text-anchor": "end"
         },
         `Vgs=${curve.vgs.toFixed(2)}V`
@@ -931,7 +984,6 @@ function renderOutputFamilySvg(res, isPmos) {
     }
   }
 
-  // Vdsat saturation locus across the curve family
   if (locusPts.length >= 2) {
     const ld = locusPts
       .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.vds).toFixed(1)},${yOf(p.id).toFixed(1)}`)
@@ -940,8 +992,8 @@ function renderOutputFamilySvg(res, isPmos) {
       svgEl("path", {
         d: ld,
         fill: "none",
-        stroke: "#3ee0e8",
-        "stroke-width": 1.6,
+        stroke: PALETTE.cyan,
+        "stroke-width": 1.5,
         "stroke-dasharray": "4,3"
       })
     );
@@ -950,14 +1002,13 @@ function renderOutputFamilySvg(res, isPmos) {
         svgEl("circle", {
           cx: xOf(p.vds).toFixed(1),
           cy: yOf(p.id).toFixed(1),
-          r: 2.6,
-          fill: "#3ee0e8"
+          r: 2.5,
+          fill: PALETTE.cyan
         })
       );
     }
   }
 
-  // Active Vgs curve highlighted in neon-orange
   if (res.active_output_curve.points.length) {
     const ad = res.active_output_curve.points
       .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.vds).toFixed(1)},${yOf(p.id).toFixed(1)}`)
@@ -966,13 +1017,12 @@ function renderOutputFamilySvg(res, isPmos) {
       svgEl("path", {
         d: ad,
         fill: "none",
-        stroke: "#ffa028",
-        "stroke-width": 2.4
+        stroke: PALETTE.orange,
+        "stroke-width": 2.3
       })
     );
   }
 
-  // Active operating point reticle
   const opX = xOf(res.bias.vds);
   const opY = yOf(res.operating_point.id_a);
   svg.appendChild(
@@ -981,7 +1031,7 @@ function renderOutputFamilySvg(res, isPmos) {
       y1: pad.t,
       x2: opX.toFixed(1),
       y2: pad.t + plotH,
-      stroke: "rgba(255, 160, 40, 0.35)",
+      stroke: PALETTE.orangeDim,
       "stroke-width": 1,
       "stroke-dasharray": "3,3"
     })
@@ -990,14 +1040,13 @@ function renderOutputFamilySvg(res, isPmos) {
     svgEl("circle", {
       cx: opX.toFixed(1),
       cy: opY.toFixed(1),
-      r: 5,
-      fill: "#0b0e13",
-      stroke: "#ffa028",
-      "stroke-width": 2.2
+      r: 4.6,
+      fill: PALETTE.night950,
+      stroke: PALETTE.orange,
+      "stroke-width": 2.1
     })
   );
 
-  // Interactive hover/click inspection on Ids-Vds
   svg.onmousemove = (ev) => {
     const rect = svg.getBoundingClientRect();
     const sx = ((ev.clientX - rect.left) / rect.width) * W;
@@ -1006,7 +1055,7 @@ function renderOutputFamilySvg(res, isPmos) {
     if (!pts.length) return;
     const idx = Math.min(pts.length - 1, Math.round(norm * (pts.length - 1)));
     const pt = pts[idx];
-    dom.inspOutput.textContent = `Active Vgs=${res.bias.vgs.toFixed(2)} V | Vds=${pt.vds.toFixed(3)} V -> Ids=${fmtEng(pt.id, "A", 3)}, gds=${pt.gds !== null ? fmtEng(pt.gds, "S", 3) : "--"}, Vdsat=${(sign * pt.vdsat).toFixed(3)} V (click to set Vds)`;
+    dom.inspOutput.textContent = `Vgs=${res.bias.vgs.toFixed(2)}V | Vds=${pt.vds.toFixed(3)}V -> Ids=${fmtEng(pt.id, "A", 3)}, gds=${pt.gds !== null ? fmtEng(pt.gds, "S", 3) : "--"}, Vdsat=${(sign * pt.vdsat).toFixed(3)}V`;
   };
   svg.onclick = (ev) => {
     const rect = svg.getBoundingClientRect();
@@ -1023,8 +1072,8 @@ function renderOutputFamilySvg(res, isPmos) {
 function renderTransferSvg(res, isPmos) {
   const svg = dom.svgTransfer;
   const W = 600;
-  const H = 300;
-  const pad = { l: 62, r: 58, t: 22, b: 34 };
+  const H = 245;
+  const pad = { l: 60, r: 56, t: 20, b: 30 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
   const sign = isPmos ? -1 : 1;
@@ -1068,9 +1117,9 @@ function renderTransferSvg(res, isPmos) {
     xTicks,
     yLeftTicks,
     yRightTicks,
-    isPmos ? "Vgs (V, negative gate frame)" : "Vgs (V)",
-    "Linear Ids (A)",
-    "log10 |Ids| (A)"
+    isPmos ? "Vgs (V, pMOS)" : "Vgs (V)",
+    "Ids (A)",
+    "log10 |Ids|"
   );
 
   const xOf = (vgs) => pad.l + (Math.min(Math.abs(vgs), vMax) / vMax) * plotW;
@@ -1080,7 +1129,6 @@ function renderTransferSvg(res, isPmos) {
     return pad.t + (1 - (clamped - minLog) / (maxLog - minLog)) * plotH;
   };
 
-  // Vertical operating Vth marker
   const vthX = xOf(res.operating_point.signed_vth_v);
   svg.appendChild(
     svgEl("line", {
@@ -1088,7 +1136,7 @@ function renderTransferSvg(res, isPmos) {
       y1: pad.t,
       x2: vthX.toFixed(1),
       y2: pad.t + plotH,
-      stroke: "#3ee0e8",
+      stroke: PALETTE.cyan,
       "stroke-width": 1.1,
       "stroke-dasharray": "4,3",
       opacity: "0.7"
@@ -1100,15 +1148,14 @@ function renderTransferSvg(res, isPmos) {
       {
         x: (vthX + 4).toFixed(1),
         y: pad.t + 12,
-        fill: "#3ee0e8",
-        "font-family": "ui-monospace, Menlo, monospace",
-        "font-size": 9.5
+        fill: PALETTE.cyan,
+        "font-family": MONO_FONT,
+        "font-size": 9
       },
       `Vth=${res.operating_point.signed_vth_v.toFixed(2)}V`
     )
   );
 
-  // Low-Vds (50 mV) linear & log10 reference for DIBL shift
   if (lowPts.length) {
     const dLowLog = lowPts
       .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.vgs).toFixed(1)},${yLog(p.log10_abs_id).toFixed(1)}`)
@@ -1117,8 +1164,8 @@ function renderTransferSvg(res, isPmos) {
       svgEl("path", {
         d: dLowLog,
         fill: "none",
-        stroke: "#2aa8b0",
-        "stroke-width": 1.3,
+        stroke: PALETTE.cyanDim,
+        "stroke-width": 1.25,
         "stroke-dasharray": "3,3"
       })
     );
@@ -1129,14 +1176,13 @@ function renderTransferSvg(res, isPmos) {
       svgEl("path", {
         d: dLowLin,
         fill: "none",
-        stroke: "#cc7d1a",
-        "stroke-width": 1.4,
+        stroke: PALETTE.orangeDim,
+        "stroke-width": 1.35,
         "stroke-dasharray": "4,3"
       })
     );
   }
 
-  // Active Vds log10 |Ids| subthreshold curve (neon-cyan)
   const dLog = pts
     .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.vgs).toFixed(1)},${yLog(p.log10_abs_id).toFixed(1)}`)
     .join(" ");
@@ -1144,12 +1190,11 @@ function renderTransferSvg(res, isPmos) {
     svgEl("path", {
       d: dLog,
       fill: "none",
-      stroke: "#3ee0e8",
-      "stroke-width": 2.0
+      stroke: PALETTE.cyan,
+      "stroke-width": 1.9
     })
   );
 
-  // Active Vds linear Ids curve (neon-orange)
   const dLin = pts
     .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.vgs).toFixed(1)},${yLin(p.id).toFixed(1)}`)
     .join(" ");
@@ -1157,21 +1202,20 @@ function renderTransferSvg(res, isPmos) {
     svgEl("path", {
       d: dLin,
       fill: "none",
-      stroke: "#ffa028",
-      "stroke-width": 2.3
+      stroke: PALETTE.orange,
+      "stroke-width": 2.2
     })
   );
 
-  // Beacons on both curves at active Vgs
   const gx = xOf(res.bias.vgs);
   const opAbsLog = Math.log10(Math.max(Math.abs(res.operating_point.id_a), 1e-18));
   svg.appendChild(
     svgEl("circle", {
       cx: gx.toFixed(1),
       cy: yLin(res.operating_point.id_a).toFixed(1),
-      r: 4.5,
-      fill: "#0b0e13",
-      stroke: "#ffa028",
+      r: 4.3,
+      fill: PALETTE.night950,
+      stroke: PALETTE.orange,
       "stroke-width": 2
     })
   );
@@ -1179,9 +1223,9 @@ function renderTransferSvg(res, isPmos) {
     svgEl("circle", {
       cx: gx.toFixed(1),
       cy: yLog(opAbsLog).toFixed(1),
-      r: 4.2,
-      fill: "#0b0e13",
-      stroke: "#3ee0e8",
+      r: 4.0,
+      fill: PALETTE.night950,
+      stroke: PALETTE.cyan,
       "stroke-width": 2
     })
   );
@@ -1192,7 +1236,7 @@ function renderTransferSvg(res, isPmos) {
     const norm = Math.max(0, Math.min(1, (sx - pad.l) / plotW));
     const idx = Math.min(pts.length - 1, Math.round(norm * (pts.length - 1)));
     const pt = pts[idx];
-    dom.inspTransfer.textContent = `Vgs=${pt.vgs.toFixed(3)} V | Ids=${fmtEng(pt.id, "A", 3)} (log10=${pt.log10_abs_id.toFixed(2)}) | Vth=${(sign * pt.vth).toFixed(3)} V (click to set Vgs)`;
+    dom.inspTransfer.textContent = `Vgs=${pt.vgs.toFixed(3)}V | Ids=${fmtEng(pt.id, "A", 3)} (log10=${pt.log10_abs_id.toFixed(2)}) | Vth=${(sign * pt.vth).toFixed(3)}V`;
   };
   svg.onclick = (ev) => {
     const rect = svg.getBoundingClientRect();
@@ -1209,8 +1253,8 @@ function renderTransferSvg(res, isPmos) {
 function renderConductanceSvg(res, isPmos) {
   const svg = dom.svgConductance;
   const W = 600;
-  const H = 280;
-  const pad = { l: 62, r: 62, t: 22, b: 34 };
+  const H = 235;
+  const pad = { l: 60, r: 60, t: 20, b: 30 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
   const sign = isPmos ? -1 : 1;
@@ -1249,21 +1293,21 @@ function renderConductanceSvg(res, isPmos) {
   const dGds = pts
     .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.vgs).toFixed(1)},${yGds(p.gds).toFixed(1)}`)
     .join(" ");
-  svg.appendChild(svgEl("path", { d: dGds, fill: "none", stroke: "#3ee0e8", "stroke-width": 1.9 }));
+  svg.appendChild(svgEl("path", { d: dGds, fill: "none", stroke: PALETTE.cyan, "stroke-width": 1.85 }));
 
   const dGm = pts
     .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.vgs).toFixed(1)},${yGm(p.gm).toFixed(1)}`)
     .join(" ");
-  svg.appendChild(svgEl("path", { d: dGm, fill: "none", stroke: "#ffa028", "stroke-width": 2.2 }));
+  svg.appendChild(svgEl("path", { d: dGm, fill: "none", stroke: PALETTE.orange, "stroke-width": 2.15 }));
 
   const gx = xOf(res.bias.vgs);
   svg.appendChild(
     svgEl("circle", {
       cx: gx.toFixed(1),
       cy: yGm(res.operating_point.gm_s).toFixed(1),
-      r: 4.5,
-      fill: "#0b0e13",
-      stroke: "#ffa028",
+      r: 4.3,
+      fill: PALETTE.night950,
+      stroke: PALETTE.orange,
       "stroke-width": 2
     })
   );
@@ -1271,9 +1315,9 @@ function renderConductanceSvg(res, isPmos) {
     svgEl("circle", {
       cx: gx.toFixed(1),
       cy: yGds(res.operating_point.gds_s).toFixed(1),
-      r: 4.2,
-      fill: "#0b0e13",
-      stroke: "#3ee0e8",
+      r: 4.0,
+      fill: PALETTE.night950,
+      stroke: PALETTE.cyan,
       "stroke-width": 2
     })
   );
@@ -1284,15 +1328,15 @@ function renderConductanceSvg(res, isPmos) {
     const norm = Math.max(0, Math.min(1, (sx - pad.l) / plotW));
     const idx = Math.min(pts.length - 1, Math.round(norm * (pts.length - 1)));
     const pt = pts[idx];
-    dom.inspConductance.textContent = `Vgs=${pt.vgs.toFixed(3)} V -> gm=${fmtEng(pt.gm, "S", 3)}, gds=${fmtEng(pt.gds, "S", 3)}, gmb=${fmtEng(pt.gmb, "S", 2)}`;
+    dom.inspConductance.textContent = `Vgs=${pt.vgs.toFixed(3)}V -> gm=${fmtEng(pt.gm, "S", 3)}, gds=${fmtEng(pt.gds, "S", 3)}, gmb=${fmtEng(pt.gmb, "S", 2)}`;
   };
 }
 
 function renderGmidSvg(res, isPmos) {
   const svg = dom.svgGmid;
   const W = 600;
-  const H = 280;
-  const pad = { l: 56, r: 56, t: 22, b: 34 };
+  const H = 235;
+  const pad = { l: 54, r: 54, t: 20, b: 30 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
   const sign = isPmos ? -1 : 1;
@@ -1332,7 +1376,7 @@ function renderGmidSvg(res, isPmos) {
     yRightTicks,
     "Vgs (V)",
     "gm / Id (V\u207b\u00b9)",
-    "Av0 = gm / gds (V/V)"
+    "Av0 = gm/gds"
   );
 
   const xOf = (vgs) => pad.l + (Math.min(Math.abs(vgs), vMax) / vMax) * plotW;
@@ -1344,22 +1388,22 @@ function renderGmidSvg(res, isPmos) {
     const dGain = gainPts
       .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.vgs).toFixed(1)},${yGain(p.intrinsic_gain).toFixed(1)}`)
       .join(" ");
-    svg.appendChild(svgEl("path", { d: dGain, fill: "none", stroke: "#3ee0e8", "stroke-width": 1.85 }));
+    svg.appendChild(svgEl("path", { d: dGain, fill: "none", stroke: PALETTE.cyan, "stroke-width": 1.8 }));
   }
 
   const dGmid = pts
     .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.vgs).toFixed(1)},${yGmid(p.gm_over_id).toFixed(1)}`)
     .join(" ");
-  svg.appendChild(svgEl("path", { d: dGmid, fill: "none", stroke: "#ffa028", "stroke-width": 2.2 }));
+  svg.appendChild(svgEl("path", { d: dGmid, fill: "none", stroke: PALETTE.orange, "stroke-width": 2.15 }));
 
   if (res.operating_point.gm_over_id_per_v !== null) {
     svg.appendChild(
       svgEl("circle", {
         cx: xOf(res.bias.vgs).toFixed(1),
         cy: yGmid(res.operating_point.gm_over_id_per_v).toFixed(1),
-        r: 4.5,
-        fill: "#0b0e13",
-        stroke: "#ffa028",
+        r: 4.3,
+        fill: PALETTE.night950,
+        stroke: PALETTE.orange,
         "stroke-width": 2
       })
     );
@@ -1372,7 +1416,7 @@ function renderGmidSvg(res, isPmos) {
     const idx = Math.min(pts.length - 1, Math.round(norm * (pts.length - 1)));
     const pt = pts[idx];
     const gStr = pt.intrinsic_gain !== null ? `${pt.intrinsic_gain.toFixed(1)} V/V` : "--";
-    dom.inspGmid.textContent = `Vgs=${pt.vgs.toFixed(3)} V -> gm/Id=${pt.gm_over_id.toFixed(2)} V\u207b\u00b9, gm/gds=${gStr}, Vgsteff=${fmtEng(pt.vgsteff, "V", 2)}`;
+    dom.inspGmid.textContent = `Vgs=${pt.vgs.toFixed(3)}V -> gm/Id=${pt.gm_over_id.toFixed(2)} V\u207b\u00b9, Av0=${gStr}, Vgsteff=${fmtEng(pt.vgsteff, "V", 2)}`;
   };
 }
 
@@ -1386,7 +1430,6 @@ function renderNewtonResponse(res) {
   const mna = res.mna;
   const mc = res.monte_carlo;
 
-  // Sync MC target dropdown options with current circuit unknowns
   const prevTarget = mc.target_unknown;
   state.newton.mc_target = prevTarget;
   dom.nMcTargetSelect.replaceChildren();
@@ -1398,47 +1441,43 @@ function renderNewtonResponse(res) {
     dom.nMcTargetSelect.appendChild(opt);
   }
 
-  // KPIs
   const ok = p.status === "CONVERGED";
   dom.nkpiStatusCard.setAttribute("data-alert", ok ? "ok" : "err");
   dom.nkpiStatus.textContent = p.status;
-  dom.nkpiStatus.className = `kpi-value ${ok ? "val-cyan" : "val-red"}`;
+  dom.nkpiStatus.className = `tele-val ${ok ? "val-cyan" : "val-red"}`;
   dom.nkpiPath.textContent = ok
-    ? `path: ${p.path}${p.continuation_steps > 0 ? ` (${p.continuation_steps} steps)` : ""}`
-    : (p.error || "no convergence");
+    ? `(${p.path}${p.continuation_steps > 0 ? `, ${p.continuation_steps}st` : ""})`
+    : `(${p.error || "failed"})`;
 
-  dom.nkpiIters.textContent = ok ? `${p.iterations} solves` : "--";
-  dom.nkpiRes.textContent = `||F(x*)||\u2082: ${fmtSci(p.final_residual_l2, 2)}`;
+  dom.nkpiIters.textContent = ok ? String(p.iterations) : "--";
+  dom.nkpiRes.textContent = `(||F|| ${fmtSci(p.final_residual_l2, 1)})`;
 
-  dom.nkpiDim.textContent = `${mna.dimension} \u00d7 ${mna.dimension}`;
-  const symStr = mna.is_structurally_symmetric ? "symmetric" : "asymmetric";
-  dom.nkpiNnz.textContent = `${mna.nonzeros} nnz (${(mna.density * 100).toFixed(0)}%) \u00b7 ${symStr}`;
+  dom.nkpiDim.textContent = `${mna.dimension}\u00d7${mna.dimension}`;
+  const symStr = mna.is_structurally_symmetric ? "sym" : "asym";
+  dom.nkpiNnz.textContent = `(${mna.nonzeros} nnz, ${symStr})`;
 
   const passCount = res.strategies.filter((s) => s.converged).length;
-  dom.nkpiStrat.textContent = `${passCount} / 4 pass`;
-  dom.nkpiStratSub.textContent = res.strategies
-    .map((s) => (s.converged ? "\u2713" : "\u2717"))
-    .join(" / ") + " (plain/lim/gmin/src)";
+  dom.nkpiStrat.textContent = `${passCount}/4 pass`;
 
   const targetUnit = prevTarget.startsWith("i(") ? "A" : "V";
   if (mc.mean !== null && mc.std_dev !== null) {
     dom.nkpiMcMean.textContent = fmtEng(mc.mean, targetUnit, 3);
-    dom.nkpiMcStd.textContent = `\u03c3 = ${fmtEng(mc.std_dev, targetUnit, 2)} (${mc.target_unknown})`;
+    dom.nkpiMcStd.textContent = `(\u00b1${fmtEng(mc.std_dev, targetUnit, 2)})`;
   } else {
     dom.nkpiMcMean.textContent = "--";
-    dom.nkpiMcStd.textContent = `${mc.converged_samples} samples`;
+    dom.nkpiMcStd.textContent = `(${mc.converged_samples}N)`;
   }
 
   if (mc.acceptance) {
     const accOk = mc.acceptance.passes;
     dom.nkpiAccCard.setAttribute("data-alert", accOk ? "ok" : "err");
     dom.nkpiAcc.textContent = accOk ? "AGREES" : "DRIFT";
-    dom.nkpiAcc.className = `kpi-value ${accOk ? "val-cyan" : "val-red"}`;
-    dom.nkpiAccSub.textContent = `KS=${mc.acceptance.shape_stat.toFixed(2)} \u00b7 t=${mc.acceptance.mean_stat.toFixed(2)} (\u22641)`;
+    dom.nkpiAcc.className = `tele-val ${accOk ? "val-cyan" : "val-red"}`;
+    dom.nkpiAccSub.textContent = `(${mc.acceptance.shape_stat.toFixed(2)})`;
   } else {
     dom.nkpiAccCard.removeAttribute("data-alert");
-    dom.nkpiAcc.textContent = "N/A";
-    dom.nkpiAccSub.textContent = mc.reordered_bit_identical ? "counter bit-exact" : "--";
+    dom.nkpiAcc.textContent = "BIT-EXACT";
+    dom.nkpiAccSub.textContent = "";
   }
 
   renderNewtonTraceSvg(res);
@@ -1450,9 +1489,9 @@ function renderNewtonResponse(res) {
 
 function renderNewtonTraceSvg(res) {
   const svg = dom.svgNewtonTrace;
-  const W = 680;
-  const H = 300;
-  const pad = { l: 58, r: 22, t: 22, b: 34 };
+  const W = 600;
+  const H = 240;
+  const pad = { l: 52, r: 20, t: 20, b: 30 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
 
@@ -1493,8 +1532,8 @@ function renderNewtonTraceSvg(res) {
     xTicks,
     yTicks,
     null,
-    "Cumulative Newton Linear Solves",
-    "log10 ||F(x\u0303)||\u2082",
+    "Linear Solves",
+    "log10 ||F(x)||\u2082",
     null
   );
 
@@ -1505,13 +1544,12 @@ function renderNewtonTraceSvg(res) {
   };
 
   const styles = {
-    plain_direct: { color: "#ff4d4d", width: 1.8, dash: "4,3" },
-    gmin_stepping: { color: "#3ee0e8", width: 1.8, dash: null },
-    source_stepping: { color: "#c6cdd6", width: 1.6, dash: "2,2" },
-    limited_direct: { color: "#ffa028", width: 2.5, dash: null }
+    plain_direct: { color: PALETTE.red, width: 1.8, dash: "4,3" },
+    gmin_stepping: { color: PALETTE.cyan, width: 1.8, dash: null },
+    source_stepping: { color: PALETTE.fog200, width: 1.5, dash: "2,2" },
+    limited_direct: { color: PALETTE.orange, width: 2.3, dash: null }
   };
 
-  // Draw background continuation traces first, then plain & limited direct on top
   const drawOrder = ["source_stepping", "gmin_stepping", "plain_direct", "limited_direct"];
   for (const id of drawOrder) {
     const st = res.strategies.find((s) => s.id === id);
@@ -1536,16 +1574,15 @@ function renderNewtonTraceSvg(res) {
           svgEl("circle", {
             cx: xOf(pt.iter).toFixed(1),
             cy: yOf(pt.log10_residual).toFixed(1),
-            r: pt.limited ? 3.2 : 2.3,
-            fill: pt.limited ? "#0b0e13" : "#ffa028",
-            stroke: "#ffa028",
-            "stroke-width": 1.6
+            r: pt.limited ? 3.0 : 2.2,
+            fill: pt.limited ? PALETTE.night950 : PALETTE.orange,
+            stroke: PALETTE.orange,
+            "stroke-width": 1.5
           })
         );
       }
     }
 
-    // If NonFinite overflow happened right after last solve, draw sharp spike to top + red X!
     if (!st.converged && st.failure_kind === "NonFinite") {
       const last = st.trace[st.trace.length - 1];
       const failX = xOf(last.iter + 1);
@@ -1556,7 +1593,7 @@ function renderNewtonTraceSvg(res) {
           y1: yOf(last.log10_residual).toFixed(1),
           x2: failX.toFixed(1),
           y2: failY.toFixed(1),
-          stroke: "#ff4d4d",
+          stroke: PALETTE.red,
           "stroke-width": 1.8,
           "stroke-dasharray": "3,2"
         })
@@ -1565,11 +1602,11 @@ function renderNewtonTraceSvg(res) {
         svgEl(
           "text",
           {
-            x: (failX + 6).toFixed(1),
+            x: (failX + 5).toFixed(1),
             y: (failY + 4).toFixed(1),
-            fill: "#ff4d4d",
-            "font-family": "ui-monospace, Menlo, monospace",
-            "font-size": 10,
+            fill: PALETTE.red,
+            "font-family": MONO_FONT,
+            "font-size": 9.5,
             "font-weight": "700"
           },
           "\u2717 OVERFLOW (NonFinite)"
@@ -1604,7 +1641,7 @@ function renderStrategyTable(res) {
     if (st.converged && st.trace.length) {
       const last = st.trace[st.trace.length - 1];
       const limCount = st.trace.filter((p) => p.limited).length;
-      tdFinal.textContent = `${fmtSci(last.residual_l2, 2)}${limCount > 0 ? ` (${limCount} damped steps)` : ""}`;
+      tdFinal.textContent = `${fmtSci(last.residual_l2, 2)}${limCount > 0 ? ` (${limCount} damped)` : ""}`;
       tdFinal.style.color = "var(--neon-cyan)";
     } else {
       tdFinal.textContent = st.failure_reason || "did not converge";
@@ -1619,33 +1656,31 @@ function renderStrategyTable(res) {
 function renderMnaSparsitySvg(res) {
   const svg = dom.svgMnaMatrix;
   svg.replaceChildren();
-  const W = 500;
+  const W = 460;
   const mna = res.mna;
   const dim = mna.dimension;
   if (dim === 0) return;
 
-  const padT = 66;
-  const maxGrid = 336;
-  const cell = Math.max(18, Math.min(52, Math.floor(maxGrid / dim)));
+  const padT = 56;
+  const maxGrid = 230;
+  const cell = Math.max(14, Math.min(40, Math.floor(maxGrid / dim)));
   const gridPx = cell * dim;
-  const padL = Math.max(88, Math.floor((W - gridPx) / 2) + 22);
-  const H = padT + gridPx + 22;
+  const padL = Math.max(78, Math.floor((W - gridPx) / 2) + 18);
+  const H = padT + gridPx + 14;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-  // Grid background
   svg.appendChild(
     svgEl("rect", {
       x: padL,
       y: padT,
       width: gridPx,
       height: gridPx,
-      fill: "#0b0e13",
-      stroke: "#232a36",
+      fill: PALETTE.night950,
+      stroke: PALETTE.night700,
       "stroke-width": 1
     })
   );
 
-  // Node vs branch partition lines
   if (mna.branch_count > 0 && mna.node_count > 0) {
     const splitX = padL + mna.node_count * cell;
     const splitY = padT + mna.node_count * cell;
@@ -1655,7 +1690,7 @@ function renderMnaSparsitySvg(res) {
         y1: padT,
         x2: splitX,
         y2: padT + gridPx,
-        stroke: "#3ee0e8",
+        stroke: PALETTE.cyan,
         "stroke-width": 1,
         "stroke-dasharray": "3,3",
         opacity: "0.45"
@@ -1667,7 +1702,7 @@ function renderMnaSparsitySvg(res) {
         y1: splitY,
         x2: padL + gridPx,
         y2: splitY,
-        stroke: "#3ee0e8",
+        stroke: PALETTE.cyan,
         "stroke-width": 1,
         "stroke-dasharray": "3,3",
         opacity: "0.45"
@@ -1675,21 +1710,20 @@ function renderMnaSparsitySvg(res) {
     );
   }
 
-  // Row and column unknown labels + empty cell hairlines
   for (let i = 0; i < dim; i++) {
     const uname = res.unknowns[i] ? res.unknowns[i].name : `x[${i}]`;
     const isBranch = i >= mna.node_count;
-    const labelColor = isBranch ? "#3ee0e8" : "#8d97a5";
+    const labelColor = isBranch ? PALETTE.cyan : PALETTE.fog400;
 
     svg.appendChild(
       svgEl(
         "text",
         {
-          x: padL - 6,
+          x: padL - 5,
           y: padT + i * cell + cell * 0.66,
           fill: labelColor,
-          "font-family": "ui-monospace, Menlo, monospace",
-          "font-size": cell >= 20 ? 10 : 8.5,
+          "font-family": MONO_FONT,
+          "font-size": cell >= 18 ? 9.5 : 8,
           "text-anchor": "end"
         },
         uname
@@ -1697,7 +1731,7 @@ function renderMnaSparsitySvg(res) {
     );
 
     const cx = padL + i * cell + cell * 0.5;
-    const cy = padT - 6;
+    const cy = padT - 5;
     svg.appendChild(
       svgEl(
         "text",
@@ -1705,8 +1739,8 @@ function renderMnaSparsitySvg(res) {
           x: cx,
           y: cy,
           fill: labelColor,
-          "font-family": "ui-monospace, Menlo, monospace",
-          "font-size": cell >= 20 ? 9.5 : 8,
+          "font-family": MONO_FONT,
+          "font-size": cell >= 18 ? 9 : 7.5,
           "text-anchor": "start",
           transform: `rotate(-45 ${cx} ${cy})`
         },
@@ -1721,7 +1755,7 @@ function renderMnaSparsitySvg(res) {
           y1: padT + i * cell,
           x2: padL + gridPx,
           y2: padT + i * cell,
-          stroke: "#161b24",
+          stroke: PALETTE.night800,
           "stroke-width": 1
         })
       );
@@ -1731,50 +1765,53 @@ function renderMnaSparsitySvg(res) {
           y1: padT,
           x2: padL + i * cell,
           y2: padT + gridPx,
-          stroke: "#161b24",
+          stroke: PALETTE.night800,
           "stroke-width": 1
         })
       );
     }
   }
 
-  // Nonzero CSC slots
   for (const entry of mna.entries) {
-    let fill = "#4e5a6e";
-    let stroke = "#6e7d94";
+    let fill = PALETTE.night700;
+    let stroke = PALETTE.fog400;
+    let textFill = PALETTE.fog200;
     if (entry.origin === "nonlinear") {
-      fill = "rgba(255, 160, 40, 0.85)";
-      stroke = "#ffa028";
+      fill = PALETTE.orange;
+      stroke = PALETTE.orange;
+      textFill = PALETTE.night950;
     } else if (entry.origin === "passive+nonlinear") {
-      fill = "rgba(255, 160, 40, 0.72)";
-      stroke = "#3ee0e8";
+      fill = PALETTE.orangeDim;
+      stroke = PALETTE.cyan;
+      textFill = PALETTE.night950;
     } else if (entry.origin === "branch" || entry.origin === "controlled") {
-      fill = "rgba(62, 224, 232, 0.78)";
-      stroke = "#3ee0e8";
+      fill = PALETTE.cyan;
+      stroke = PALETTE.cyan;
+      textFill = PALETTE.night950;
     }
 
     const g = svgEl("g", { style: "cursor: pointer;" });
     const rect = svgEl("rect", {
-      x: padL + entry.col * cell + 2,
-      y: padT + entry.row * cell + 2,
-      width: Math.max(4, cell - 4),
-      height: Math.max(4, cell - 4),
+      x: padL + entry.col * cell + 1.5,
+      y: padT + entry.row * cell + 1.5,
+      width: Math.max(4, cell - 3),
+      height: Math.max(4, cell - 3),
       fill,
       stroke,
-      "stroke-width": state.newton.selectedMnaSlot === entry.slot ? 2.2 : 1
+      "stroke-width": state.newton.selectedMnaSlot === entry.slot ? 2 : 1
     });
     g.appendChild(rect);
 
-    if (cell >= 22) {
+    if (cell >= 20) {
       g.appendChild(
         svgEl(
           "text",
           {
             x: padL + entry.col * cell + cell / 2,
-            y: padT + entry.row * cell + cell * 0.65,
-            fill: "#0b0e13",
-            "font-family": "ui-monospace, Menlo, monospace",
-            "font-size": 8.5,
+            y: padT + entry.row * cell + cell * 0.66,
+            fill: textFill,
+            "font-family": MONO_FONT,
+            "font-size": 8,
             "font-weight": "700",
             "text-anchor": "middle"
           },
@@ -1786,7 +1823,7 @@ function renderMnaSparsitySvg(res) {
     const inspect = () => {
       const rName = res.unknowns[entry.row]?.name || String(entry.row);
       const cName = res.unknowns[entry.col]?.name || String(entry.col);
-      dom.inspMna.textContent = `CSC slot #${entry.slot} | A[${entry.row}, ${entry.col}] (${rName} <- ${cName}) | ${entry.origin} | lin=${fmtSci(entry.linear_value, 2)} + nl=${fmtSci(entry.nonlinear_value, 2)} => J=${fmtSci(entry.jacobian_value, 3)}`;
+      dom.inspMna.textContent = `slot #${entry.slot} | A[${entry.row},${entry.col}] (${rName} <- ${cName}) | ${entry.origin} | J=${fmtSci(entry.jacobian_value, 3)}`;
     };
     g.addEventListener("mouseenter", inspect);
     g.addEventListener("click", () => {
@@ -1800,12 +1837,12 @@ function renderMnaSparsitySvg(res) {
 function renderMonteCarloSvg(res, unit) {
   const svg = dom.svgMcHist;
   const mc = res.monte_carlo;
-  dom.mcHeaderBadge.textContent = `${mc.converged_samples}/${mc.requested_samples} variants \u00b7 1 shared CSC pattern \u00b7 target ${mc.target_unknown}`;
+  dom.mcHeaderBadge.textContent = `${mc.converged_samples}/${mc.requested_samples} variants \u00b7 target ${mc.target_unknown}`;
   dom.mcAuditCol.textContent = mc.target_unknown;
 
   const W = 600;
-  const H = 250;
-  const pad = { l: 50, r: 20, t: 22, b: 34 };
+  const H = 185;
+  const pad = { l: 48, r: 20, t: 18, b: 28 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
 
@@ -1817,9 +1854,9 @@ function renderMonteCarloSvg(res, unit) {
         {
           x: W / 2,
           y: H / 2,
-          fill: "#8d97a5",
-          "font-family": "ui-monospace, Menlo, monospace",
-          "font-size": 12,
+          fill: PALETTE.fog400,
+          "font-family": MONO_FONT,
+          "font-size": 11.5,
           "text-anchor": "middle"
         },
         "No statistical variation on selected unknown (select a non-rail node)."
@@ -1853,7 +1890,7 @@ function renderMonteCarloSvg(res, unit) {
     xTicks,
     yTicks,
     null,
-    `${mc.target_unknown} across ${mc.converged_samples} Philox draws`,
+    `${mc.target_unknown} (${mc.converged_samples} Philox draws)`,
     "Count",
     null
   );
@@ -1861,7 +1898,6 @@ function renderMonteCarloSvg(res, unit) {
   const xOf = (v) => pad.l + (Math.max(0, Math.min(span, v - minV)) / span) * plotW;
   const yOf = (c) => pad.t + (1 - Math.min(c, maxCount) / maxCount) * plotH;
 
-  // Histogram bars
   const barW = plotW / mc.bins.length;
   for (let i = 0; i < mc.bins.length; i++) {
     const b = mc.bins[i];
@@ -1874,14 +1910,14 @@ function renderMonteCarloSvg(res, unit) {
         y: by.toFixed(1),
         width: Math.max(2, barW - 2).toFixed(1),
         height: (pad.t + plotH - by).toFixed(1),
-        fill: "rgba(255, 160, 40, 0.42)",
-        stroke: "#ffa028",
+        fill: PALETTE.orange,
+        "fill-opacity": "0.38",
+        stroke: PALETTE.orange,
         "stroke-width": 1
       })
     );
   }
 
-  // Gaussian bell overlay from sample (mean, std_dev)
   if (mc.mean !== null && mc.std_dev !== null && mc.std_dev > 1e-15) {
     const binWidth = span / mc.bins.length;
     const normFactor = (mc.converged_samples * binWidth) / (mc.std_dev * Math.sqrt(2 * Math.PI));
@@ -1896,13 +1932,12 @@ function renderMonteCarloSvg(res, unit) {
       svgEl("path", {
         d: curvePts.join(" "),
         fill: "none",
-        stroke: "#3ee0e8",
-        "stroke-width": 1.9
+        stroke: PALETTE.cyan,
+        "stroke-width": 1.85
       })
     );
   }
 
-  // Nominal vertical line
   if (mc.nominal !== null && mc.nominal >= minV && mc.nominal <= maxV) {
     const nx = xOf(mc.nominal);
     svg.appendChild(
@@ -1911,18 +1946,17 @@ function renderMonteCarloSvg(res, unit) {
         y1: pad.t,
         x2: nx.toFixed(1),
         y2: pad.t + plotH,
-        stroke: "#3ee0e8",
-        "stroke-width": 1.5,
+        stroke: PALETTE.cyan,
+        "stroke-width": 1.4,
         "stroke-dasharray": "4,3"
       })
     );
   }
 
   if (mc.p05 !== null && mc.p95 !== null) {
-    dom.inspMc.textContent = `P05=${fmtEng(mc.p05, unit, 3)} | Median=${fmtEng(mc.p50, unit, 3)} | P95=${fmtEng(mc.p95, unit, 3)} | Out-of-order counter bit-identical: ${mc.reordered_bit_identical ? "VERIFIED" : "NO"}`;
+    dom.inspMc.textContent = `P05=${fmtEng(mc.p05, unit, 3)} | P50=${fmtEng(mc.p50, unit, 3)} | P95=${fmtEng(mc.p95, unit, 3)} | Out-of-order counter bit-identical: ${mc.reordered_bit_identical ? "VERIFIED" : "NO"}`;
   }
 
-  // Audit table
   dom.mcAuditTbody.replaceChildren();
   for (const row of mc.audit_samples) {
     const tr = document.createElement("tr");
@@ -2001,11 +2035,29 @@ function switchMode(newMode) {
   scheduleRun(newMode);
 }
 
+async function copyBsim4Json(btn) {
+  if (!state.bsim4.lastResponse) return;
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(state.bsim4.lastResponse, null, 2));
+    const orig = btn.textContent;
+    btn.textContent = "Copied";
+    setTimeout(() => {
+      btn.textContent = orig;
+    }, 1100);
+  } catch (_) {}
+}
+
 function wireEvents() {
   dom.modeTabBsim4.addEventListener("click", () => switchMode("bsim4"));
   dom.modeTabNewton.addEventListener("click", () => switchMode("newton"));
 
-  // BSIM4 preset buttons & reset
+  for (const btn of dom.bTabBtns) {
+    btn.addEventListener("click", () => switchBsim4Tab(btn.dataset.btab));
+  }
+  for (const btn of dom.nTabBtns) {
+    btn.addEventListener("click", () => switchNewtonTab(btn.dataset.ntab));
+  }
+
   for (const btn of dom.bPresetBtns) {
     btn.addEventListener("click", () => {
       loadBsim4Preset(btn.dataset.bpreset);
@@ -2019,7 +2071,6 @@ function wireEvents() {
     scheduleRun("bsim4");
   });
 
-  // BSIM4 paired sliders & number inputs
   const modelOverrideFields = new Set([
     "vth0",
     "toxe_nm",
@@ -2073,8 +2124,6 @@ function wireEvents() {
     });
   }
 
-  // Evaluating manual .model card edits directly disables slider overrides so
-  // every parameter written in the buffer takes exact effect!
   dom.bEvalBtn.addEventListener("click", () => {
     state.bsim4.useOverrides = false;
     scheduleRun("bsim4");
@@ -2086,17 +2135,9 @@ function wireEvents() {
       scheduleRun("bsim4");
     }
   });
-  dom.bCopyJsonBtn.addEventListener("click", async () => {
-    if (!state.bsim4.lastResponse) return;
-    await navigator.clipboard.writeText(JSON.stringify(state.bsim4.lastResponse, null, 2));
-    const orig = dom.bCopyJsonBtn.textContent;
-    dom.bCopyJsonBtn.textContent = "Copied JSON";
-    setTimeout(() => {
-      dom.bCopyJsonBtn.textContent = orig;
-    }, 1100);
-  });
+  dom.bCopyJsonBtn.addEventListener("click", () => copyBsim4Json(dom.bCopyJsonBtn));
+  dom.bCopyJsonTop.addEventListener("click", () => copyBsim4Json(dom.bCopyJsonTop));
 
-  // Newton preset buttons & controls
   for (const btn of dom.nPresetBtns) {
     btn.addEventListener("click", () => {
       loadNewtonPreset(btn.dataset.npreset);
@@ -2192,12 +2233,14 @@ function wireEvents() {
   });
   dom.nCopyJsonBtn.addEventListener("click", async () => {
     if (!state.newton.lastResponse) return;
-    await navigator.clipboard.writeText(JSON.stringify(state.newton.lastResponse, null, 2));
-    const orig = dom.nCopyJsonBtn.textContent;
-    dom.nCopyJsonBtn.textContent = "Copied JSON";
-    setTimeout(() => {
-      dom.nCopyJsonBtn.textContent = orig;
-    }, 1100);
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(state.newton.lastResponse, null, 2));
+      const orig = dom.nCopyJsonBtn.textContent;
+      dom.nCopyJsonBtn.textContent = "Copied";
+      setTimeout(() => {
+        dom.nCopyJsonBtn.textContent = orig;
+      }, 1100);
+    } catch (_) {}
   });
 }
 
@@ -2232,7 +2275,7 @@ function initWorker() {
         renderNewtonResponse(msg.response);
       }
     } else if (msg.type === "error") {
-      setStatus("error", "ENGINE REFUSED", "");
+      setStatus("error", "WASM \u00b7 REFUSED", "");
       showError(msg.error || "Unknown capsaicin WASM error");
     }
 
@@ -2245,7 +2288,7 @@ function initWorker() {
 
   worker.onerror = (err) => {
     state.inFlightId = null;
-    setStatus("error", "WORKER ERROR", "");
+    setStatus("error", "WASM \u00b7 ERROR", "");
     showError(err && err.message ? err.message : "Failed to load workbench-worker.js");
   };
 
@@ -2254,8 +2297,12 @@ function initWorker() {
 
 document.addEventListener("DOMContentLoaded", () => {
   bindDom();
+  const params = new URLSearchParams(window.location.search);
   loadBsim4Preset("nmos_180nm");
   loadNewtonPreset("hard_diode_ladder");
   wireEvents();
+  if (params.get("mode") === "newton") {
+    switchMode("newton");
+  }
   initWorker();
 });
