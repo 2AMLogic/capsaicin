@@ -342,8 +342,13 @@
 //! are inert, and each `hk_` card prints the `mobmod = 2` card beside it
 //! whose `ua` and `uc` are scaled by `(1e-8 / 6)^eu`. The copies away from
 //! 27 C hold the temperature coefficients at `tempmod` 0 and at `tempmod` 1
-//! the same way. The `ud` term is not located: `refused/mobility_high_k_ud.sp`
-//! records what the oracle prints for a nonzero `ud`, which the core refuses.
+//! the same way. The `mobility_high_k_ud` decks hold the `ud` term of the
+//! same model, `ud [2 / (1 + Vgsteff / Vgsteff,Vth)]^ucs` over the overdrive
+//! at the threshold with the body bias at zero, at 27 C and on cards whose
+//! own `tnom` is 125 C and -40 C: the term is held at `tnom` alone and on
+//! channels of 1 um and above. `refused/mobility_high_k_ud.sp` and
+//! `refused/mobility_high_k_ud_short.sp` record what the oracle prints
+//! away from `tnom` and on a 0.15 um channel, where the core refuses it.
 //!
 //! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
 //! fragments, only the decks whose file name contains one of them are
@@ -2967,6 +2972,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "mobility_high_k.sp",
         "mobility_high_k_temperature.sp",
         "mobility_high_k_cold.sp",
+        "mobility_high_k_ud.sp",
+        "mobility_high_k_ud_temperature.sp",
+        "mobility_high_k_ud_cold.sp",
         "velocity_overshoot.sp",
         "velocity_overshoot_boundary.sp",
         "velocity_overshoot_temperature.sp",
@@ -4195,19 +4203,22 @@ fn degenerate_threshold_cards_are_refused() {
 }
 
 /// The cards of `refused/mobility_high_k_ud.sp`: the high-k model of
-/// `mobmod = 3` with a nonzero `ud`. The oracle solves them on a term
-/// that is not located (`docs/bsim4.md`, "The high-k mobility model"), so
-/// the DC core refuses each at both current entry points and gives the
-/// threshold. The control of the deck, the same card with `ud = 0`, is
-/// held to the oracle's current.
+/// `mobmod = 3` with a nonzero `ud`, at 125 °C against a card whose `tnom`
+/// is 27 °C. The term is held at `tnom` alone: away from it the oracle
+/// departs from it on a form that is not located (`docs/bsim4.md`, "The
+/// high-k mobility model"), so the DC core refuses each at both current
+/// entry points and gives the threshold. The control of the deck, the same
+/// card with `ud = 0`, is held to the oracle's current.
 #[test]
 fn a_nonzero_ud_at_mobmod_3_is_refused() {
     let deck = "mobility_high_k_ud.sp";
     let circuit = parse(&decks_dir().join("refused").join(deck));
     assert_eq!(circuit.devices.len(), 4);
-    let reason = Unsupported("a nonzero ud at mobmod 3, the high-k model of the 4.6 line");
+    let reason =
+        Unsupported("a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom");
     for device in &circuit.devices {
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        assert_eq!(inst.temp, 125.0, "{}", device.name);
         let [d, g, s, b] = &device.nodes;
         assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
@@ -4215,7 +4226,7 @@ fn a_nonzero_ud_at_mobmod_3_is_refused() {
         let dc = Dc::new(params, polarity, inst.temp);
         let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
         assert!(
-            (vth - 2.999999999999579e-1).abs() <= 1.0e-6 * 3.0e-1,
+            (vth - 2.640846243544473e-1).abs() <= 1.0e-6 * 2.640846243544473e-1,
             "{}: vth {vth:e}",
             device.name
         );
@@ -4226,7 +4237,57 @@ fn a_nonzero_ud_at_mobmod_3_is_refused() {
                 "m4",
                 "id",
                 point.id,
-                1.907064720638448e-4,
+                1.287805315205723e-4,
+                1e-12,
+                2e-4,
+            );
+            continue;
+        }
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+        }
+    }
+}
+
+/// The cards of `refused/mobility_high_k_ud_short.sp`: the high-k model of
+/// `mobmod = 3` with a nonzero `ud` at `tnom`, on a 0.15 µm channel. The
+/// term is held on channels of 1 µm and above: below the oracle departs
+/// from it on a form that is not located, so the DC core refuses each at
+/// both current entry points and gives the threshold. The control of the
+/// deck, the same card with `ud = 0`, is held to the oracle's current.
+#[test]
+fn a_nonzero_ud_at_mobmod_3_on_a_short_channel_is_refused() {
+    let deck = "mobility_high_k_ud_short.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 3);
+    let reason = Unsupported(
+        "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
+    );
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        assert_eq!(inst.l, 0.15e-6, "{}", device.name);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (0.05, 1.5));
+        let dc = Dc::new(params, polarity, inst.temp);
+        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
+        assert!(
+            (vth - 2.999997505667659e-1).abs() <= 1.0e-6 * 2.999997505667659e-1,
+            "{}: vth {vth:e}",
+            device.name
+        );
+        if device.name == "m3" {
+            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            check(
+                deck,
+                "m3",
+                "id",
+                point.id,
+                1.273232972486323e-3,
                 1e-12,
                 2e-4,
             );

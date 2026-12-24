@@ -570,13 +570,27 @@ impl Dc {
             ));
         }
         if p.mobmod == 3 && self.mobility_coefficients_at_temperature()[3] != 0.0 {
-            // The `ud` term of the high-k model, (5.13) of the 4.6.4 manual,
-            // is not what the oracle computes and is not located
-            // (`docs/bsim4.md`, "The high-k mobility model"): only `ud = 0`
-            // is held (`refused/mobility_high_k_ud.sp`).
-            return Err(Unsupported(
-                "a nonzero ud at mobmod 3, the high-k model of the 4.6 line",
-            ));
+            // The `ud` term of the high-k model is `ud [2 / (1 + Vgsteff /
+            // Vgsteff,Vth)]^ucs`, with `Vgsteff,Vth` the overdrive of
+            // (3.1.6) at the threshold, the body bias at zero
+            // (`docs/bsim4.md`, "The high-k mobility model"). Away from
+            // `tnom` the oracle moves the slope of `1 / X2` by `4e-3` at
+            // 100 K from it and by `1e-2` at `voff = 0.1 V`, and by `2.3e-3`
+            // on a 0.15 µm channel, on forms that are not located
+            // (`refused/mobility_high_k_ud.sp`), so it is held at `tnom`
+            // alone, on a channel of 1 µm or more.
+            if self.temp_k != p.tnom + KELVIN {
+                return Err(Unsupported(
+                    "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom",
+                ));
+            }
+            if let Ok((leff, _, _)) = self.dimensions(inst) {
+                if leff < 1.0e-6 {
+                    return Err(Unsupported(
+                        "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
+                    ));
+                }
+            }
         }
         // `rdsmod` is 0 or 1 and `mobmod` the model of the card's line: the
         // card boundary has applied the oracle's reset of any other value
@@ -657,8 +671,9 @@ impl Dc {
             // The oracle's 4.6.5 code departs from its 4.5.0 code here
             // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
             // with a `ud` term, the CLM and SCBE length away from
-            // `epsrox = 3.9`, and the conductances under stress.
-            if at_temperature(p.ud, p.ud1, p.tempmod, t) != 0.0 {
+            // `epsrox = 3.9`, and the conductances under stress. The `ud`
+            // term at `mobmod` 3 is the high-k model's own, held above.
+            if p.mobmod != 3 && at_temperature(p.ud, p.ud1, p.tempmod, t) != 0.0 {
                 return Err(Unsupported("the ud mobility term on a 4.6 card"));
             }
             if p.epsrox != 3.9 {
@@ -2438,8 +2453,8 @@ impl Dc {
     /// The current model requires `mobmod` 0, 1, 2 or 3, `tempmod` 0 or 1, `rdsmod`
     /// 0 or 1, finite `a1`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
     /// positive `a2` and positive `pclm`. At `mobmod = 3`, the high-k model of
-    /// the 4.6 line, `ud` is zero at the temperature of evaluation. At
-    /// `tempmod = 0` a nonzero `prt`
+    /// the 4.6 line, a nonzero `ud` is held at `tnom` alone, on a channel of
+    /// 1 µm or more. At `tempmod = 0` a nonzero `prt`
     /// adds `prt (T/Tnom - 1)` to each series resistance the card gives; at
     /// `tempmod = 1` it multiplies each by `1 + prt (T - Tnom)`; it changes
     /// nothing at the nominal temperature. A card of the
@@ -2829,7 +2844,8 @@ impl Dc {
         // the high-k model of the 4.6 line, the same with `Eeff` in MV/cm
         // over `6 Toxe`: each is the universal card's whose `ua` and `uc`
         // are scaled by `(1e-8 / 6)^eu` (`mobility_high_k.sp`). BSIM4.5
-        // ignores `ud` here. On BSIM4.6 check_current requires zero adjusted `ud`.
+        // ignores `ud` here. At `mobmod = 3` the high-k model adds its own
+        // `ud` term, which `check_current` holds at `tnom` alone.
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
         // In the small-signal model the numerator of the UD term retains
         // the operating-point threshold (see the body-bias probe in docs/bsim4.md).
@@ -2838,7 +2854,12 @@ impl Dc {
         let degradation = if p.mobmod == 2 {
             (uat + uct * b.vbs_eff) * universal_field.powf(p.eu)
         } else if p.mobmod == 3 {
-            (uat + uct * b.vbs_eff) * high_k_field.powf(p.eu)
+            // The `ud` term is the overdrive factor of the manual's (5.13)
+            // with its prefactor at 2, not 0.5, over the overdrive of
+            // (3.1.6) at the threshold with the body bias at zero
+            // (`mobility_high_k_ud.sp`).
+            let factor = 2.0 / (1.0 + vgsteff / self.high_k_threshold_overdrive(&s));
+            (uat + uct * b.vbs_eff) * high_k_field.powf(p.eu) + udt * factor.powf(p.ucs)
         } else if p.mobmod == 1 {
             (uat * field_arg + ubt * field_arg * field_arg) * (1.0 + uct * b.vbs_eff) + ud_term
         } else {
@@ -3100,6 +3121,26 @@ impl Dc {
 /// The `a2` limits of a checked card apply where `Dc::for_current` has
 /// confirmed the parameter check at the evaluated geometry; elsewhere the
 /// out-of-range value is refused before the current is formed.
+impl Dc {
+    /// The overdrive of (3.1.6) at the threshold with the body bias at
+    /// zero: the numerator at `Vgs = Vth`, `n Vt ln 2`, over the
+    /// denominator there, with the swing factor of (3.2.3) at zero body
+    /// and drain bias, after the limit below 0.5. The `ud` term of the
+    /// high-k model divides the overdrive by it
+    /// (`docs/bsim4.md`, "The high-k mobility model").
+    fn high_k_threshold_overdrive(&self, s: &Sized) -> f64 {
+        let p = &self.params;
+        let coxe = self.coxe();
+        let factor = short_channel_factor(Tangent::<false>::from(p.dvt1 * s.leff / s.lt0)).value;
+        let raw_n = 1.0 + p.nfactor * s.cdep0 / coxe + (p.cdsc * factor + p.cit) / coxe;
+        let n = limited_below_half(raw_n).0;
+        let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
+        let nvt = n * self.vt();
+        let voff = p.voff * (1.0 + p.tvoff * (self.temp_k - (p.tnom + KELVIN))) + p.voffl / s.leff;
+        nvt * std::f64::consts::LN_2 / (m_star + n * coxe / s.cdep0 * (voff / nvt).exp())
+    }
+}
+
 fn nonsaturation_coefficient<const TRACK: bool>(
     p: &Params,
     vgsteff: Tangent<TRACK>,
@@ -5469,26 +5510,48 @@ mod tests {
             // The threshold does not need the mobility.
             assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
         }
-        // The `ud` term is not located: a nonzero `ud` at the temperature
-        // of evaluation is refused at both current entry points, written on
-        // the card or left to the default of the 4.5 line.
-        let reason = Unsupported("a nonzero ud at mobmod 3, the high-k model of the 4.6 line");
+        // The `ud` term is held at `tnom` on a channel of 1 µm or more
+        // (`the_ud_term_of_mobmod_3_holds_the_oracle_digits_at_tnom`), and
+        // refused away from `tnom` and below 1 µm, written on the card or
+        // left to the default of the 4.5 line.
+        let away = Unsupported(
+            "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom",
+        );
+        let short = Unsupported(
+            "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
+        );
         for ud in [1.0e14, -5.0] {
-            let refused = high_k_card(&[("ud", ud)]);
+            let mut refused = high_k_card(&[("ud", ud)]);
+            assert!(refused.evaluate(&inst, 0.05, 1.5, 0.0).is_ok(), "ud = {ud}");
+            refused.temp_k = 125.0 + KELVIN;
             assert_eq!(
                 refused.evaluate(&inst, 0.05, 1.5, 0.0),
-                Err(reason.clone()),
+                Err(away.clone()),
                 "ud = {ud}"
             );
             assert_eq!(
                 refused.drain_current(&inst, 0.05, 1.5, 0.0),
-                Err(reason.clone()),
+                Err(away.clone()),
                 "ud = {ud}"
             );
-            assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
+            let refused = high_k_card(&[("ud", ud)]);
+            let short_inst = wide(0.15e-6);
+            assert_eq!(
+                refused.evaluate(&short_inst, 0.05, 1.5, 0.0),
+                Err(short.clone()),
+                "ud = {ud}"
+            );
+            assert_eq!(
+                refused.drain_current(&short_inst, 0.05, 1.5, 0.0),
+                Err(short.clone()),
+                "ud = {ud}"
+            );
+            // The threshold does not need the mobility.
+            assert!(refused.vth(&short_inst, 0.05, 1.5, 0.0).is_ok());
             // The same `ud` is the `mobmod = 0` term on the 4.5 line, where
             // the oracle resets the selector.
             let mut reset = refused.clone();
+            reset.temp_k = 125.0 + KELVIN;
             assert!(reset.params.set("version", 4.5) && reset.params.set("mobmod", 0.0));
             assert!(reset.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
         }
@@ -5497,12 +5560,203 @@ mod tests {
         assert!(default.params.set("version", 4.6) && default.params.set("mobmod", 3.0));
         assert_eq!(default.params.ud, 0.0);
         assert!(default.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
-        // A `ud1` moves nothing at `tnom` and is refused away from it, where
-        // the adjusted `ud` leaves zero.
+        default.temp_k = 125.0 + KELVIN;
+        assert!(default.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
+        // A `ud1` moves nothing at `tnom`; away from it the adjusted `ud`
+        // leaves zero and the card is refused like a written one.
         let mut graded = high_k_card(&[("ud1", 1.0e13)]);
         assert!(graded.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
         graded.temp_k = 125.0 + KELVIN;
-        assert_eq!(graded.evaluate(&inst, 0.05, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(graded.evaluate(&inst, 0.05, 1.5, 0.0), Err(away.clone()));
+    }
+
+    /// The `ud` term of the high-k model at `mobmod = 3` is
+    /// `ud [2 / (1 + Vgsteff / Vgsteff,Vth)]^ucs` over the overdrive of
+    /// (3.1.6) at the threshold with the body bias at zero. The record of
+    /// the term is `1 / X2 = 1 / 2 + Vgsteff / (2 Vgsteff,Vth)`, read off
+    /// the oracle as `ud / (id(ud = 0) / id - 1)` at `ud = 1e16` and
+    /// `ucs = 1` on 10 µm by 100 µm devices at `tnom`
+    /// (`docs/bsim4.md`, "The high-k mobility model").
+    #[test]
+    fn the_ud_term_of_mobmod_3_holds_the_oracle_digits_at_tnom() {
+        let pair = |extra: &[(&str, f64)], polarity| {
+            let card = |mobmod: f64, ud: f64| {
+                let mut dc = Dc::new(intrinsic_card().params, polarity, 27.0);
+                for (name, value) in [
+                    ("version", 4.6),
+                    ("mobmod", mobmod),
+                    ("ua", 0.0),
+                    ("uc", 0.0),
+                    ("ud", ud),
+                    ("ucs", 1.0),
+                ] {
+                    assert!(dc.params.set(name, value), "{name}");
+                }
+                for (name, value) in extra {
+                    assert!(dc.params.set(name, *value), "{name}");
+                }
+                dc
+            };
+            (card(0.0, 0.0), card(3.0, 1.0e16))
+        };
+        // ngspice-47: the card, the gate bias, the body bias, the drain
+        // bias, the length and the polarity of each record, and `1 / X2`.
+        for (extra, vgs, vbs, vds, l, pmos, oracle) in [
+            (&[][..], 1.5, 0.0, 0.05, 100e-6, false, 3.0059210756e1),
+            (&[][..], 0.0, 0.0, 0.05, 100e-6, false, 5.0005970563e-1),
+            (&[][..], 0.3, 0.0, 0.05, 100e-6, false, 1.0000005357e0),
+            (&[][..], 0.5, 0.0, 0.05, 100e-6, false, 5.3035997839e0),
+            (&[][..], 1.0, 0.0, 0.05, 100e-6, false, 1.7742743716e1),
+            (&[][..], 3.0, 0.0, 0.05, 100e-6, false, 6.7008223914e1),
+            (&[][..], 6.0, 0.0, 0.05, 100e-6, false, 1.4090625014e2),
+            (
+                &[("vth0", 0.6)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                2.2669402275e1,
+            ),
+            (
+                &[("nfactor", 0.0)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                2.7231812107e1,
+            ),
+            (
+                &[("nfactor", 2.0)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                3.3886753688e1,
+            ),
+            (
+                &[("voff", 0.1)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                6.3390044181e3,
+            ),
+            (
+                &[("voff", -0.15)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                1.6461891134e1,
+            ),
+            (
+                &[("minv", 0.1)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                3.0981018865e1,
+            ),
+            (
+                &[("cit", 1.0e-4)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                3.0321867837e1,
+            ),
+            (
+                &[("toxe", 2.0e-9), ("toxm", 2.0e-9), ("toxp", 2.0e-9)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                4.0926254137e1,
+            ),
+            (
+                &[("toxe", 8.0e-9)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                1.8812294672e1,
+            ),
+            (
+                &[("toxm", 2.0e-9)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                2.3921380789e1,
+            ),
+            (&[][..], 1.5, -1.5, 0.05, 100e-6, false, 2.5878576357e1),
+            (
+                &[("ngate", 5.0e18)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                1.9733560450e1,
+            ),
+            (
+                &[("lucs", 100.0)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                9.0355560887e2,
+            ),
+            (
+                &[("vth0", -0.3)][..],
+                -1.5,
+                0.0,
+                -0.05,
+                100e-6,
+                true,
+                3.0059210756e1,
+            ),
+        ] {
+            let polarity = if pmos { Polarity::Pmos } else { Polarity::Nmos };
+            let (control, graded) = pair(extra, polarity);
+            let inst = wide(l);
+            let here = |dc: &Dc| dc.evaluate(&inst, vds, vgs, vbs).unwrap().id;
+            let record = 1.0e16 / (here(&control) / here(&graded) - 1.0);
+            assert!(
+                (record - oracle).abs() <= 3.0e-6 * oracle,
+                "{extra:?}: 1 / X2 {record:e}, oracle {oracle:e}"
+            );
+        }
+        // The exponent: `ucs` of 0.5 and 2 are the powers of the record.
+        let (_, graded) = pair(&[], Polarity::Nmos);
+        let mut half = graded.clone();
+        assert!(half.params.set("ucs", 0.5));
+        let mut square = graded.clone();
+        assert!(square.params.set("ucs", 2.0));
+        let inst = wide(100e-6);
+        let x2: f64 = 1.0 / 3.0059210756e1;
+        let control = pair(&[], Polarity::Nmos).0;
+        let id0 = control.evaluate(&inst, 0.05, 1.5, 0.0).unwrap().id;
+        for (dc, power, oracle) in [(&half, 0.5, 5.4826297341e0), (&square, 2.0, 9.0355560887e2)] {
+            let here = dc.evaluate(&inst, 0.05, 1.5, 0.0).unwrap().id;
+            let record = 1.0e16 / (id0 / here - 1.0);
+            assert!(
+                (record - oracle).abs() <= 3.0e-6 * oracle,
+                "ucs = {power}: 1 / X2^ucs {record:e}, oracle {oracle:e}"
+            );
+            assert!((x2.powf(power) - 1.0 / oracle).abs() <= 1.0e-6 / oracle);
+        }
     }
 
     /// The intrinsic card at `mobmod` with the mobility coefficients of the

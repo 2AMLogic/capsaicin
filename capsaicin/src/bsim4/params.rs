@@ -119,8 +119,9 @@ macro_rules! parameters {
 
             /// The default parameters of one polarity. An n-channel card
             /// takes the table as it stands; a p-channel card takes the same
-            /// table with `vth0 = -0.7`, `u0 = 0.025` and `eu = 1.0`, the
-            /// three defaults the manual gives per polarity.
+            /// table with `vth0 = -0.7`, `u0 = 0.025`, `eu = 1.0` and
+            /// `ucs = 1.0`, the defaults the manual and the oracle give
+            /// per polarity.
             pub fn with_polarity(p: Polarity) -> Self {
                 match p {
                     Polarity::Nmos => Self::default(),
@@ -128,6 +129,7 @@ macro_rules! parameters {
                         vth0: -0.7,
                         u0: 0.025,
                         eu: 1.0,
+                        ucs: 1.0,
                         ..Self::default()
                     },
                 }
@@ -407,7 +409,7 @@ geometry_scaled! {
     minv, voff, tvoff, nfactor, cdsc, cdscd, cdscb, cit,
     // Bulk charge, mobility and source/drain resistance (Chapter 5).
     a0, ags, b0, b1, keta,
-    u0, ua, ub, uc, ud, ud1, eu, up, lp, ute, ua1, ub1, uc1,
+    u0, ua, ub, uc, ud, ud1, ucs, eu, up, lp, ute, ua1, ub1, uc1,
     prwg, prwb, rdsw, wr, prt,
     // Saturation (5.6), velocity overshoot (5.9.1) and source-end
     // velocity limit (5.9.2).
@@ -586,8 +588,9 @@ parameters! {
     pub uc: f64 = -4.65e-11,
     /// `ud`: mobility degradation due to vertical field at `mobmod` 0 and 1.
     /// At `mobmod` 2, BSIM4.5 ignores it. On BSIM4.6 only zero
-    /// temperature-adjusted `ud` is supported, and at `mobmod` 3 the core
-    /// refuses a nonzero one: its term there is not located.
+    /// temperature-adjusted `ud` is supported, except at `mobmod` 3, where
+    /// the high-k model's own term (`ucs`) is held at `tnom` on a channel
+    /// of 1 µm or more and refused elsewhere.
     pub ud: f64 = 1.0e14,
     /// `eu`: exponent of the effective field in the universal mobility model
     /// of `mobmod` 2 (5.2.6) and in the high-k model of `mobmod` 3. The
@@ -600,6 +603,12 @@ parameters! {
     /// `tempmod` 1 `ud` is multiplied by `1 + ud1 (T - Tnom)` (12.2.10), so
     /// `ud1` is in 1/K.
     pub ud1: f64 = 0.0,
+    /// `ucs`: exponent of the overdrive factor of the `ud` term in the
+    /// high-k mobility model of `mobmod` 3, held at `tnom` alone
+    /// (`docs/bsim4.md`, "The high-k mobility model"). The p-channel
+    /// default is 1.0. Geometry scales the exponent through `lucs`, `wucs`
+    /// and `pucs`.
+    pub ucs: f64 = 1.67,
     /// `up`: pocket-implant mobility degradation coefficient.
     pub up: f64 = 0.0,
     /// `lp`: its channel-length reference, in metres.
@@ -1481,6 +1490,7 @@ mod tests {
                 vth0: -0.7,
                 u0: 0.025,
                 eu: 1.0,
+                ucs: 1.0,
                 ..Params::default()
             }
         );
@@ -1490,6 +1500,7 @@ mod tests {
         // The manual gives `eu` 1.67 on an n-channel card and 1.0 on a
         // p-channel one, the exponent of `mobmod` 2.
         assert_eq!((n.eu, p.eu), (1.67, 1.0));
+        assert_eq!((n.ucs, p.ucs), (1.67, 1.0));
         // The oracle gives both polarities the same `vsat` and `uc` (#179 review).
         assert_eq!((p.vsat, p.uc), (8.0e4, -4.65e-11));
         assert_eq!((n.vsat, n.uc), (8.0e4, -4.65e-11));
