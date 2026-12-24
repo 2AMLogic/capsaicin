@@ -619,17 +619,14 @@ impl Dc {
                 "a negative DITS channel-length coefficient (pditsl)",
             ));
         }
-        if p.rdsw < 0.0 {
-            // The oracle sets a negative resistance to zero only on a checked
-            // card; the unchecked card is not held to it.
+        if p.rdsw < 0.0 && p.paramchk != 1 {
+            // The oracle's parameter check sets a negative resistance to zero
+            // only on a checked card, at the geometry it checks, where the
+            // current clamps it or refuses it for want of that geometry
+            // (`temperature_scaled_resistances`); an unchecked card keeps it,
+            // and there its printed conductances are not the slopes of its
+            // own current (`docs/bsim4.md`), so it is refused.
             return Err(Unsupported("a negative source/drain resistance (rdsw)"));
-        }
-        if p.rdswmin < 0.0 {
-            // The oracle subtracts a negative minimum on an unchecked card and
-            // fails the operating point once the resistance turns negative.
-            return Err(Unsupported(
-                "a negative minimum source/drain resistance (rdswmin)",
-            ));
         }
         let a2_clamped =
             p.paramchk == 1 && self.checked_geometry == Some([inst.w, inst.l, inst.nf]);
@@ -943,13 +940,15 @@ impl Dc {
     /// width. The checks of the card's own values run before this. The
     /// oracle sets an external resistance that is negative at the
     /// temperature of evaluation, written so or made so by the shift, to
-    /// zero, on a checked and an unchecked card alike. An internal one it
-    /// sets to zero on a checked card at one geometry of the model, the
-    /// instance it sets up last, and keeps at the others. A model the deck
-    /// sets up at one geometry alone is that one: where the check is
-    /// confirmed at the geometry of `inst`, the clamp is the oracle's;
-    /// elsewhere, and on an unchecked card, the card is refused
-    /// (`docs/bsim4.md`).
+    /// zero, on a checked and an unchecked card alike. An internal one,
+    /// written negative or made so by the shift, it sets to zero on a
+    /// checked card at one geometry of the model, the instance it sets up
+    /// last, and keeps at the others. A model the deck sets up at one
+    /// geometry alone is that one: where the check is confirmed at the
+    /// geometry of `inst`, the clamp is the oracle's; elsewhere, and on an
+    /// unchecked card, the shifted value stands, and an unchecked card
+    /// with a negative `rdsw`, or a negative minimum under a nonzero
+    /// `rdsw`, is refused (`docs/bsim4.md`).
     fn temperature_scaled_resistances(&mut self, inst: &Instance) -> Result<(), Unsupported> {
         let (t, tempmod, prt) = (self.temperature(), self.params.tempmod, self.params.prt);
         let shifted = |value: f64| at_temperature(value, prt, tempmod, t);
@@ -965,22 +964,37 @@ impl Dc {
             }
             return Ok(());
         }
-        if prt == 0.0 {
+        if prt == 0.0 && p.rdsw >= 0.0 && p.rdswmin >= 0.0 {
             return Ok(());
         }
         let rdsw = shifted(p.rdsw);
         let rdswmin = shifted(p.rdswmin);
-        if rdsw < 0.0 || rdswmin < 0.0 {
-            let confirmed =
-                p.paramchk == 1 && self.checked_geometry == Some([inst.w, inst.l, inst.nf]);
-            if !confirmed {
+        if (rdsw < 0.0 || rdswmin < 0.0) && p.paramchk == 1 {
+            if self.checked_geometry != Some([inst.w, inst.l, inst.nf]) {
                 return Err(Unsupported(
-                    "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
+                    "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
                 ));
             }
+            p.rdsw = rdsw.max(0.0);
+            p.rdswmin = rdswmin.max(0.0);
+            return Ok(());
         }
-        p.rdsw = rdsw.max(0.0);
-        p.rdswmin = rdswmin.max(0.0);
+        if rdsw < 0.0 {
+            return Err(Unsupported("a negative source/drain resistance (rdsw)"));
+        }
+        // An unchecked card keeps a negative minimum as written. Under a
+        // nonzero `rdsw` the oracle's printed `gm` can depart from the slope
+        // of its own current, from an onset that moves with the bias and
+        // with `prwg` (`docs/bsim4.md`), so no bound on the card's values
+        // separates the two and the card is refused. At `rdsw = 0` there is
+        // no gated term to depart by (`resistance_negative.sp`).
+        if rdsw > 0.0 && rdswmin < 0.0 {
+            return Err(Unsupported(
+                "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)",
+            ));
+        }
+        p.rdsw = rdsw;
+        p.rdswmin = rdswmin;
         Ok(())
     }
 
@@ -2961,6 +2975,14 @@ impl Dc {
         let qch0 = coxeff * vgsteff;
         let gch = weff / s.leff * ueff * qch0 * (1.0 - vdseff / (2.0 * vbsat))
             / (1.0 + vdseff / esatl_ov);
+        // From a negative resistance of half the channel resistance on, the CLM
+        // factor `1 + Rds gch / (1 + Rds gch)` of (5.7.5) is not positive and
+        // leaves no current to report; the oracle prints `nan` there.
+        if rds.value < 0.0 && 1.0 + 2.0 * rds.value * gch.value <= 0.0 {
+            return Err(Unsupported(
+                "a negative source/drain resistance of half the channel resistance or more",
+            ));
+        }
         // The series resistance and the CLM factor see one finger.
         let finger_conductance = gch / (1.0 + rds * gch);
         let idso = inst.nf.max(1.0) * finger_conductance * vdseff;
@@ -4695,7 +4717,7 @@ mod tests {
             (
                 "rdswmin",
                 -100.0,
-                "a negative minimum source/drain resistance (rdswmin)",
+                "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
             ),
             (
                 "pclm",
@@ -6496,10 +6518,108 @@ mod tests {
         let inst = wide(1e-6);
         for rdsw in [-1.0, -10.0, -100.0] {
             let mut c = intrinsic_card();
+            assert!(c.params.set("paramchk", 0.0));
             c.params.set("rdsw", rdsw);
             let reason = Err(Unsupported("a negative source/drain resistance (rdsw)"));
             assert_eq!(c.drain_current(&inst, 0.5, 1.5, 0.0), reason);
             assert_eq!(c.evaluate(&inst, 0.5, 1.5, 0.0).map(|op| op.id), reason);
+            // A checked card is clamped where the geometry is confirmed
+            // (`a_negative_internal_resistance_is_clamped_at_the_checked_geometry`)
+            // and refused elsewhere.
+            let mut checked = intrinsic_card();
+            checked.params.set("rdsw", rdsw);
+            let unconfirmed = Err(Unsupported(
+                "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
+            ));
+            assert_eq!(
+                checked.drain_current(&inst, 0.5, 1.5, 0.0),
+                unconfirmed.clone()
+            );
+            assert_eq!(
+                checked.evaluate(&inst, 0.5, 1.5, 0.0).map(|op| op.id),
+                unconfirmed
+            );
+        }
+    }
+
+    /// ngspice-47 keeps a negative internal minimum on an unchecked card. At
+    /// `rdsw = 0` it prints the slopes of its current
+    /// (`resistance_negative.sp`, which holds the values). Under a nonzero
+    /// `rdsw` its printed `gm` departs from them from an onset that moves
+    /// with the bias and with `prwg`, so the core refuses the pair.
+    #[test]
+    fn a_negative_minimum_resistance_is_kept_on_an_unchecked_card_without_rdsw() {
+        let inst = wide(1e-6);
+        let mut dc = intrinsic_card();
+        for (name, value) in [
+            ("vth0", 0.3),
+            ("toxe", 4e-9),
+            ("k1", 0.275),
+            ("k2", 0.0),
+            ("vsat", 8e4),
+            ("paramchk", 0.0),
+            ("rdsw", 0.0),
+            ("rdswmin", -50.0),
+        ] {
+            assert!(dc.params.set(name, value));
+        }
+        assert!(dc.evaluate(&inst, 3.0, 1.5, 0.0).is_ok());
+
+        let under = Unsupported(
+            "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)",
+        );
+        for (rdsw, rdswmin, held) in [
+            (0.0, -50.0, true),
+            (0.0, -1000.0, true),
+            (200.0, -50.0, false),
+            (200.0, -60.0, false),
+            (200.0, -300.0, false),
+            (2000.0, -800.0, false),
+            (50.0, -50.0, false),
+        ] {
+            let mut c = intrinsic_card();
+            for (name, value) in [
+                ("vth0", 0.3),
+                ("toxe", 4e-9),
+                ("k1", 0.275),
+                ("k2", 0.0),
+                ("vsat", 8e4),
+                ("paramchk", 0.0),
+                ("rdsw", rdsw),
+                ("rdswmin", rdswmin),
+            ] {
+                assert!(c.params.set(name, value));
+            }
+            let result = c.drain_current(&inst, 3.0, 1.5, 0.0).map(|_| ());
+            if held {
+                assert!(result.is_ok(), "rdsw = {rdsw}, rdswmin = {rdswmin}");
+            } else {
+                assert_eq!(
+                    result,
+                    Err(under.clone()),
+                    "rdsw = {rdsw}, rdswmin = {rdswmin}"
+                );
+                assert_eq!(
+                    c.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
+                    Err(under.clone())
+                );
+            }
+            assert!(c.vth(&inst, 3.0, 1.5, 0.0).is_ok());
+        }
+
+        // -100 ohm on this device passes half the channel resistance at a high
+        // gate bias, where ngspice-47 prints `nan`.
+        assert!(dc.params.set("rdswmin", -1000.0));
+        assert!(dc.evaluate(&inst, 3.0, 1.5, 0.0).is_ok());
+        for vds in [0.5, 3.0] {
+            let cancelled = Unsupported(
+                "a negative source/drain resistance of half the channel resistance or more",
+            );
+            assert_eq!(
+                dc.evaluate(&inst, vds, 3.0, 0.0).map(|_| ()),
+                Err(cancelled.clone())
+            );
+            assert_eq!(dc.drain_current(&inst, vds, 3.0, 0.0), Err(cancelled));
         }
     }
 
@@ -6827,10 +6947,12 @@ mod tests {
             // the others (ngspice-47 prints 2.310340775374993e-03 A, the
             // current of the card without any resistance, for a card whose
             // `rdsw` and `rdswmin` both turn negative, at that instance), so
-            // the card is refused, checked or not.
-            let cold = internal(-40.0, 25.0, paramchk, 454.0, 200.0, 50.0);
+            // the card is refused where the geometry is not confirmed. An
+            // unchecked card keeps the negative minimum, which here sits
+            // under a nonzero `rdsw` and is refused.
+            let cold = internal(-40.0, 25.0, 1, 454.0, 200.0, 50.0);
             let reason = Unsupported(
-                "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
+                "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
             );
             assert_eq!(
                 cold.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
@@ -6846,12 +6968,20 @@ mod tests {
                 kept.evaluate(&inst, 3.0, 1.5, 0.0),
                 without.evaluate(&inst, 3.0, 1.5, 0.0)
             );
-            // The card's own negative values are still refused before the shift.
+            // The card's own negative minimum, written so, is clamped or
+            // refused as the shifted one is.
             let negative = internal(-40.0, 25.0, 1, 454.0, 200.0, -1.0);
             assert_eq!(
                 negative.drain_current(&inst, 3.0, 1.5, 0.0),
                 Err(Unsupported(
-                    "a negative minimum source/drain resistance (rdswmin)"
+                    "a source/drain resistance that is negative without a confirmed parameter check at this geometry"
+                ))
+            );
+            let unchecked = internal(-40.0, 25.0, 0, 454.0, 200.0, 50.0);
+            assert_eq!(
+                unchecked.drain_current(&inst, 3.0, 1.5, 0.0),
+                Err(Unsupported(
+                    "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)"
                 ))
             );
 
@@ -10129,7 +10259,7 @@ mod tests {
         };
         let shift = 454.0 * ((-40.0 + KELVIN) / (25.0 + KELVIN) - 1.0);
         let reason = Unsupported(
-            "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
+            "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
         );
         for (with, without) in [
             (
@@ -10170,13 +10300,20 @@ mod tests {
                 confirmed.evaluate(&other, 3.0, 1.5, 0.0).map(|_| ()),
                 Err(reason.clone())
             );
-            // The parameter check off, the oracle keeps the negative value.
+            // The parameter check off, the oracle keeps the negative value:
+            // a gated term below zero is refused by `rdsw`, and a negative
+            // minimum under a nonzero `rdsw` by `rdswmin`.
             let mut unchecked = with.clone();
             assert!(unchecked.params.set("paramchk", 0.0));
             let unchecked = unchecked.with_checked_geometry(&inst);
+            let kept = Unsupported(if with.params.rdsw == 50.0 {
+                "a negative source/drain resistance (rdsw)"
+            } else {
+                "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)"
+            });
             assert_eq!(
                 unchecked.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
-                Err(reason.clone())
+                Err(kept)
             );
         }
     }
