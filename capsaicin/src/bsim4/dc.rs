@@ -23,14 +23,6 @@
 use super::params::{given, Instance, Params, Polarity, Release};
 use super::tangent::Tangent;
 
-/// Elementary charge, in coulomb (SI 2019).
-pub const Q: f64 = 1.602176634e-19;
-/// Boltzmann constant, in joule per kelvin.
-pub const K_B: f64 = 1.380649e-23;
-/// Vacuum permittivity, in farad per metre.
-pub const EPS0: f64 = 8.8541878128e-12;
-/// Permittivity of silicon, in farad per metre.
-pub const EPS_SI: f64 = 11.7 * EPS0;
 /// Celsius to kelvin.
 pub const KELVIN: f64 = 273.15;
 
