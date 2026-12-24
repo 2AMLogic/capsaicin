@@ -335,6 +335,16 @@
 //! in `aborted/` record what the oracle does where a negative scaled
 //! `lambda` takes the factor below zero.
 //!
+//! The `mobility_high_k` decks hold `mobmod = 3`, the high-k mobility model
+//! of the 4.6 line ((5.13) of the 4.6 manual), at 27, 125 and -40 C, as the
+//! oracle computes it and not as the page prints it: the `ua` and `uc`
+//! terms are those of `mobmod = 2` over a field in MV/cm, `ub` and `ub1`
+//! are inert, and each `hk_` card prints the `mobmod = 2` card beside it
+//! whose `ua` and `uc` are scaled by `(1e-8 / 6)^eu`. The copies away from
+//! 27 C hold the temperature coefficients at `tempmod` 0 and at `tempmod` 1
+//! the same way. The `ud` term is not located: `refused/mobility_high_k_ud.sp`
+//! records what the oracle prints for a nonzero `ud`, which the core refuses.
+//!
 //! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
 //! fragments, only the decks whose file name contains one of them are
 //! compared, so that one deck or one family can be compared on its own. A
@@ -2954,6 +2964,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "mobility_body_factor_temperature.sp",
         "mobility_body_factor_cold.sp",
         "mobility_exponent_geometry.sp",
+        "mobility_high_k.sp",
+        "mobility_high_k_temperature.sp",
+        "mobility_high_k_cold.sp",
         "velocity_overshoot.sp",
         "velocity_overshoot_boundary.sp",
         "velocity_overshoot_temperature.sp",
@@ -4178,6 +4191,53 @@ fn degenerate_threshold_cards_are_refused() {
             "{}",
             device.name
         );
+    }
+}
+
+/// The cards of `refused/mobility_high_k_ud.sp`: the high-k model of
+/// `mobmod = 3` with a nonzero `ud`. The oracle solves them on a term
+/// that is not located (`docs/bsim4.md`, "The high-k mobility model"), so
+/// the DC core refuses each at both current entry points and gives the
+/// threshold. The control of the deck, the same card with `ud = 0`, is
+/// held to the oracle's current.
+#[test]
+fn a_nonzero_ud_at_mobmod_3_is_refused() {
+    let deck = "mobility_high_k_ud.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 4);
+    let reason = Unsupported("a nonzero ud at mobmod 3, the high-k model of the 4.6 line");
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (0.05, 1.5));
+        let dc = Dc::new(params, polarity, inst.temp);
+        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
+        assert!(
+            (vth - 2.999999999999579e-1).abs() <= 1.0e-6 * 3.0e-1,
+            "{}: vth {vth:e}",
+            device.name
+        );
+        if device.name == "m4" {
+            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            check(
+                deck,
+                "m4",
+                "id",
+                point.id,
+                1.907064720638448e-4,
+                1e-12,
+                2e-4,
+            );
+            continue;
+        }
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+        }
     }
 }
 
