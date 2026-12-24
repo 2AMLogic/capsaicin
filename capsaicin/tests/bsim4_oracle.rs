@@ -3753,6 +3753,8 @@ const JUNCTION_TERMINAL_REASON: &str =
     "a body junction current across the resistance of its terminal, which is not modelled";
 const JUNCTION_NETWORK_REASON: &str =
     "a body junction behind the substrate-resistance network, whose current is not modelled";
+const GATE_EDGE_JUNCTION_REASON: &str =
+    "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance";
 
 /// Each DC entry point, called once at the bias `[vds, vgs, vbs]`, refuses the
 /// device with exactly `reason`.
@@ -3903,6 +3905,205 @@ fn unequal_sidewall_junction_currents_are_guarded() {
                 check(deck, oracle, parameter, point.id.abs(), *want, 1e-12, rtol);
             }
         }
+    }
+}
+
+/// `refused/selector_fraction_junction.sp` holds `diomod`, `permod` and
+/// `geomod`, and the `tempmod` of 2 and of 3, written as fractions beside
+/// the controls that write the integers ngspice-47 reads: the nearest
+/// integer, a half taken upward, and a reset to the selector's default
+/// where the oracle has no model for it. The three junction selectors move
+/// the bulk current alone, which the DC core does not model: each card is
+/// refused as its control is, wherever the current would cross the
+/// resistance of its terminal, and held to the oracle's `id` where it would
+/// not. The `tempmod` of 2 and of 3 is refused by name. Where the dropped
+/// fraction would read as another model, the control of that model gives
+/// the other answer, so the reading decides it: `diomod = 0.5` is
+/// evaluated as 1 and not refused as 0, `diomod = 1.5` is refused as 2 and
+/// not evaluated as 1, `permod = 0.5` is evaluated as 1 and not refused as
+/// 0, and `tempmod = 1.5` is refused as 2 and not evaluated as 1. A
+/// `geomod` fraction moves no answer of the core, which refuses every card
+/// whose junction the layout decides; its reading is held in the card
+/// (`the_other_integer_selectors_are_read_as_the_oracle_reads_them` in
+/// `dc.rs`).
+#[test]
+fn junction_selector_fractions_take_the_model_the_oracle_reads() {
+    let deck = "selector_fraction_junction.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let reference = directory.join("selector_fraction_junction.expected");
+    let rtol = tolerance(&reference);
+    let oracle = expected(&reference);
+    // Each fraction card beside the control that writes the integer the
+    // oracle reads it as, with the selector and the value the card writes.
+    let pairs = [
+        ("fda", "fd0", "diomod", 0.4),
+        ("fdb", "fd1", "diomod", 0.5),
+        ("fdc", "fd1", "diomod", 1.4),
+        ("fdd", "fd2", "diomod", 1.5),
+        ("fde", "fd1", "diomod", 3.0),
+        ("fdf", "fd1", "diomod", -0.6),
+        ("fpa", "fp0", "permod", 0.4),
+        ("fpb", "fp1", "permod", 0.5),
+        ("fpc", "fp1", "permod", 1.4),
+        ("fpd", "fp1", "permod", 1.5),
+        ("fpe", "fp1", "permod", 3.0),
+        ("fpf", "fp1", "permod", -0.6),
+        ("fga", "fg0", "geomod", 0.4),
+        ("fgb", "fg1", "geomod", 0.5),
+        ("fgc", "fg1", "geomod", 1.4),
+        ("fgd", "fg2", "geomod", 1.5),
+        ("fgi", "fg3", "geomod", 2.5),
+        ("fgn", "fgm", "geomod", -0.6),
+        ("fth", "ft2", "tempmod", 1.5),
+        ("gtg", "gtd", "tempmod", 2.5),
+    ];
+    // What the core answers for the model a card is read as: refused with
+    // the given reason, or evaluated.
+    let answer = |selector: &str, read: i32| -> Option<&'static str> {
+        match (selector, read) {
+            ("diomod", 0 | 2) | ("permod", 0) => Some(JUNCTION_TERMINAL_REASON),
+            ("geomod", _) => Some(GATE_EDGE_JUNCTION_REASON),
+            ("tempmod", 2 | 3) => Some("tempmod other than 0 or 1"),
+            _ => None,
+        }
+    };
+    let read = |params: &Params, selector: &str| match selector {
+        "diomod" => params.diomod,
+        "permod" => params.permod,
+        "geomod" => params.geomod,
+        "tempmod" => params.temperature_model(),
+        _ => panic!("{selector}"),
+    };
+    // One card of the deck at the biases of its instance, with what the
+    // oracle prints for it.
+    let card = |model: &str| {
+        let device = circuit
+            .devices
+            .iter()
+            .find(|device| device.model == model)
+            .unwrap_or_else(|| panic!("{deck}: no instance of {model}"));
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0", "{deck}: {model}");
+        let biases = [circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]];
+        let printed: Vec<(String, f64)> = oracle
+            .iter()
+            .filter(|(instance, _, _)| instance == &device.name)
+            .map(|(_, parameter, value)| (parameter.clone(), *value))
+            .collect();
+        assert_eq!(
+            printed.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            ["id", "ibs", "ibd"],
+            "{deck}: {model}"
+        );
+        (params, polarity, inst, biases, printed)
+    };
+    let evaluate = |params: &Params, polarity: &Polarity, inst: &Instance, biases: [f64; 3]| {
+        Dc::new(params.clone(), *polarity, inst.temp)
+            .evaluate(inst, biases[0], biases[1], biases[2])
+    };
+    let floor = |parameter: &str| match parameter {
+        "id" => 1e-12,
+        _ => 1e-15,
+    };
+    // The oracle prints the two cards alike.
+    let printed_alike =
+        |a: &str, b: &str, printed: &[(String, f64)], printed_b: &[(String, f64)]| {
+            for ((parameter, want), (_, want_b)) in printed.iter().zip(printed_b) {
+                let (want, want_b) = (*want, *want_b);
+                let at_floor = want.abs() <= floor(parameter) && want_b.abs() <= floor(parameter);
+                assert!(
+                    at_floor || (want - want_b).abs() <= rtol * want_b.abs().max(floor(parameter)),
+                    "{deck}: the oracle prints {a} as {b}: {parameter} {want:e} against {want_b:e}"
+                );
+            }
+        };
+    for (fraction, control, selector, written) in pairs {
+        let (a, polarity, inst, biases, printed) = card(fraction);
+        let (b, polarity_b, inst_b, biases_b, printed_b) = card(control);
+        assert_eq!(
+            (polarity_b, &inst_b, biases_b),
+            (polarity, &inst, biases),
+            "{deck}: {fraction} beside {control}"
+        );
+        printed_alike(fraction, control, &printed, &printed_b);
+        // The card is read as the control's integer, and the core answers
+        // for the fraction as for the control.
+        assert_eq!(
+            read(&a, selector),
+            read(&b, selector),
+            "{deck}: {fraction} ({selector} = {written}) is read as {control}"
+        );
+        let got = evaluate(&a, &polarity, &inst, biases);
+        assert_eq!(
+            got,
+            evaluate(&b, &polarity_b, &inst_b, biases_b),
+            "{deck}: the core does not answer for {fraction} as for {control}"
+        );
+        match (answer(selector, read(&a, selector)), &got) {
+            (Some(reason), Err(e)) => assert_eq!(e.0, reason, "{deck}: {fraction}"),
+            (None, Ok(point)) => {
+                let (_, want) = printed.iter().find(|(p, _)| p == "id").unwrap();
+                check(deck, fraction, "id", point.id, *want, 1e-12, rtol);
+            }
+            (Some(reason), Ok(_)) => {
+                panic!("{deck}: {fraction} is evaluated, not refused as {reason}")
+            }
+            (None, Err(e)) => panic!("{deck}: {fraction} is refused: {}", e.0),
+        }
+    }
+    // The `tempmod` of 2, and of 3 on the 4.6 line, is a model the oracle
+    // keeps and prints as `tempmod = 1` here; the core refuses it by name,
+    // the fraction and the integer alike.
+    for (model, selector, written, kept, control) in [
+        ("ft2", "tempmod", 2.0, 2, "ft1"),
+        ("fth", "tempmod", 1.5, 2, "ft1"),
+        ("gt2", "tempmod", 2.0, 2, "gt1"),
+        ("gtd", "tempmod", 3.0, 3, "gt1"),
+        ("gtg", "tempmod", 2.5, 3, "gt1"),
+    ] {
+        let (a, polarity, inst, biases, printed) = card(model);
+        let (b, polarity_b, inst_b, biases_b, printed_b) = card(control);
+        assert_eq!((polarity_b, &inst_b, biases_b), (polarity, &inst, biases));
+        assert_eq!(read(&b, selector), 1, "{deck}: {control}");
+        assert_eq!(
+            read(&a, selector),
+            kept,
+            "{deck}: {model} (tempmod = {written})"
+        );
+        printed_alike(model, control, &printed, &printed_b);
+        assert_eq!(
+            evaluate(&a, &polarity, &inst, biases),
+            Err(Unsupported("tempmod other than 0 or 1")),
+            "{deck}: {model}"
+        );
+        assert!(
+            evaluate(&b, &polarity_b, &inst_b, biases_b).is_ok(),
+            "{deck}: {control}"
+        );
+    }
+    // Where the dropped fraction reads as another model, the card that
+    // writes that model is the control the core answers for instead.
+    let telltale: [(&str, &str, f64, &str); 4] = [
+        ("fdb", "diomod", 0.5, "fd0"),
+        ("fdd", "diomod", 1.5, "fd1"),
+        ("fpb", "permod", 0.5, "fp0"),
+        ("fth", "tempmod", 1.5, "ft1"),
+    ];
+    for (fraction, selector, written, other) in telltale {
+        let (a, polarity, inst, biases, _) = card(fraction);
+        let (c, polarity_o, inst_o, biases_o, _) = card(other);
+        let got = evaluate(&a, &polarity, &inst, biases);
+        let other_answer = evaluate(&c, &polarity_o, &inst_o, biases_o);
+        assert_ne!(other_answer, got, "{deck}: {fraction} against {other}");
+        let mut truncated = a;
+        assert!(truncated.set(selector, written.trunc()));
+        assert_eq!(
+            evaluate(&truncated, &polarity, &inst, biases),
+            other_answer,
+            "{deck}: {fraction} ({selector} = {written}) with the fraction dropped"
+        );
     }
 }
 
