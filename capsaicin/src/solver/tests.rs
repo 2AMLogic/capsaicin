@@ -235,6 +235,128 @@ fn faer_singular_is_rejected() {
     check_singular_is_rejected::<FaerLu>("faer");
 }
 
+/// The entries of a lower bidiagonal 4 x 4 matrix.
+fn small_matrix() -> Vec<(u32, u32, f64)> {
+    vec![
+        (0, 0, 2.0),
+        (1, 1, 3.0),
+        (2, 2, 5.0),
+        (3, 3, 7.0),
+        (1, 0, 1.0),
+        (2, 1, 1.0),
+        (3, 2, 1.0),
+    ]
+}
+
+fn small_symbolic<S: SparseLu>() -> (S::Symbolic, Vec<f64>) {
+    let (pattern, values) = Pattern::from_triplets(4, &small_matrix());
+    (S::analyze(&pattern).unwrap(), values)
+}
+
+/// The message of the panic that `f` raises.
+fn panic_message(f: impl FnOnce()) -> String {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(()) => panic!("no panic"),
+        Err(payload) => payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap(),
+    }
+}
+
+fn check_solve_rejects_wrong_lengths<S: SparseLu>(name: &str) {
+    let (symbolic, values) = small_symbolic::<S>();
+    let mut numeric = S::factor(&symbolic, &values).unwrap();
+    for (rhs, out, what) in [
+        (3, 4, "right-hand side"),
+        (5, 4, "right-hand side"),
+        (4, 3, "output"),
+        (4, 5, "output"),
+    ] {
+        let message =
+            panic_message(|| S::solve(&mut numeric, &vec![1.0; rhs], &mut vec![0.0; out]));
+        assert!(
+            message.contains(&format!("{what} length differs from the dimension")),
+            "{name}: rhs {rhs}, out {out}: {message}"
+        );
+    }
+}
+
+fn check_batch_rejects_wrong_counts<S: SparseLu>(name: &str) {
+    let (symbolic, values) = small_symbolic::<S>();
+    for (rhs, out, what) in [
+        (2, 3, "right-hand sides"),
+        (4, 3, "right-hand sides"),
+        (3, 2, "output vectors"),
+        (3, 4, "output vectors"),
+    ] {
+        let mut numerics =
+            S::factor_batch(&symbolic, std::iter::repeat_n(values.as_slice(), 3)).unwrap();
+        let rhss = vec![vec![1.0; 4]; rhs];
+        let mut outs = vec![vec![9.0; 4]; out];
+        let message = panic_message(|| {
+            S::solve_batch(&mut numerics, rhss.iter().map(|r| r.as_slice()), &mut outs)
+        });
+        assert!(
+            message.contains(&format!("{what} for numeric factors")),
+            "{name}: {rhs} right-hand sides, {out} outputs: {message}"
+        );
+        assert!(
+            outs.iter().all(|o| o == &[9.0; 4]),
+            "{name}: {rhs} right-hand sides, {out} outputs: an output was written"
+        );
+    }
+}
+
+fn check_batch_rejects_wrong_rhs_length<S: SparseLu>(name: &str) {
+    let (symbolic, values) = small_symbolic::<S>();
+    let mut numerics =
+        S::factor_batch(&symbolic, std::iter::repeat_n(values.as_slice(), 3)).unwrap();
+    let good = [1.0; 4];
+    for len in [3, 5] {
+        let bad = vec![1.0; len];
+        let mut outs = vec![Vec::new(); 3];
+        let message = panic_message(|| {
+            S::solve_batch(&mut numerics, [&good[..], &bad[..], &good[..]], &mut outs)
+        });
+        assert!(
+            message.contains("right-hand side length differs from the dimension"),
+            "{name}: a right-hand side of {len} entries: {message}"
+        );
+    }
+}
+
+#[test]
+fn left_looking_solve_rejects_wrong_lengths() {
+    check_solve_rejects_wrong_lengths::<LeftLooking>("left-looking");
+}
+
+#[test]
+fn faer_solve_rejects_wrong_lengths() {
+    check_solve_rejects_wrong_lengths::<FaerLu>("faer");
+}
+
+#[test]
+fn left_looking_solve_batch_rejects_wrong_counts() {
+    check_batch_rejects_wrong_counts::<LeftLooking>("left-looking");
+}
+
+#[test]
+fn faer_solve_batch_rejects_wrong_counts() {
+    check_batch_rejects_wrong_counts::<FaerLu>("faer");
+}
+
+#[test]
+fn left_looking_solve_batch_rejects_wrong_rhs_length() {
+    check_batch_rejects_wrong_rhs_length::<LeftLooking>("left-looking");
+}
+
+#[test]
+fn faer_solve_batch_rejects_wrong_rhs_length() {
+    check_batch_rejects_wrong_rhs_length::<FaerLu>("faer");
+}
+
 #[test]
 fn refactor_with_the_same_values_reproduces_the_factor() {
     let n = 60;
@@ -510,6 +632,29 @@ fn pattern_validation_rejects_duplicates_and_bad_points() {
     assert_eq!(pattern.row_idx, vec![0, 1, 1]);
     assert_eq!(pattern.col_ptr, vec![0, 2, 3]);
     assert_eq!(values, vec![2.0, 4.0, 4.0]);
+    assert_eq!(
+        Pattern::new(pattern.n, pattern.col_ptr.clone(), pattern.row_idx.clone()),
+        Ok(pattern.clone()),
+        "from_triplets built a pattern Pattern::new rejects"
+    );
+}
+
+#[test]
+#[should_panic(expected = "entry (2, 0) is outside a 2 x 2 matrix")]
+fn from_triplets_rejects_a_row_out_of_range() {
+    Pattern::from_triplets(2, &[(0, 0, 1.0), (2, 0, 1.0)]);
+}
+
+#[test]
+#[should_panic(expected = "entry (0, 2) is outside a 2 x 2 matrix")]
+fn from_triplets_rejects_a_column_equal_to_n() {
+    Pattern::from_triplets(2, &[(0, 0, 1.0), (0, 2, 1.0)]);
+}
+
+#[test]
+#[should_panic(expected = "entry (0, 5) is outside a 2 x 2 matrix")]
+fn from_triplets_rejects_a_column_beyond_n() {
+    Pattern::from_triplets(2, &[(0, 0, 1.0), (0, 5, 1.0)]);
 }
 
 /// A singular matrix that `faer` factors without an error: its solution is

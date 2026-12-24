@@ -20,7 +20,7 @@
 
 use super::btf::BlockTriangular;
 use super::min_degree::minimum_degree;
-use super::{AnalyzeError, FactorizeError, Pattern, SparseLu};
+use super::{check_solve_lengths, AnalyzeError, FactorizeError, Pattern, SparseLu};
 use std::sync::Arc;
 
 /// The pivot threshold: the diagonal entry is taken when it is at least this
@@ -374,6 +374,7 @@ impl SparseLu for LeftLooking {
 
     fn solve(numeric: &mut Numeric, rhs: &[f64], out: &mut [f64]) {
         let symbolic = numeric.symbolic.as_ref();
+        check_solve_lengths(symbolic.n, rhs, out);
         let perm_x = &mut numeric.perm_x[..];
         for (i, (block, numeric)) in symbolic
             .blocks
