@@ -206,11 +206,40 @@ macro_rules! parameters {
                 if self.set_geometry(&lower, value) {
                     return true;
                 }
+                if self.set_selector(&lower, value) {
+                    return true;
+                }
                 let value = Self::at_card_boundary(&lower, value);
                 match lower.as_str() {
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
                 }
+            }
+
+            /// Sets the integer selector the card spells `name` as the
+            /// oracle reads it: the nearest integer, a half taken upward
+            /// (`integer_selector`). The oracle keeps `binunit` and `geomod`
+            /// as it reads them, and its parameter check resets one it has
+            /// no model for to the selector's default with a warning
+            /// (`reset_selector`): `diomod` to 1 outside 0 to 2, `permod` to
+            /// 1 outside 0 and 1, `rbodymod` to 0 outside 0 to 2, and
+            /// `tempmod` to 0 outside 0 to 3. A `tempmod` the card writes of
+            /// 2 or 3 is a model the core refuses by name (`Dc::check`); on
+            /// the 4.5 line the 3 is the reset, decided with the line the
+            /// card declares (`Params::temperature_model`). Returns `false`
+            /// for any other name.
+            fn set_selector(&mut self, name: &str, value: f64) -> bool {
+                let selector = Self::integer_selector(value);
+                match name {
+                    "binunit" => self.binunit = selector,
+                    "geomod" => self.geomod = selector,
+                    "tempmod" => self.tempmod = Self::reset_selector(selector, 0..=3, 0),
+                    "diomod" => self.diomod = Self::reset_selector(selector, 0..=2, 1),
+                    "permod" => self.permod = Self::reset_selector(selector, 0..=1, 1),
+                    "rbodymod" => self.rbodymod = Self::reset_selector(selector, 0..=2, 0),
+                    _ => return false,
+                }
+                true
             }
         }
     };
@@ -441,11 +470,24 @@ parameters! {
     /// other value is the 0 the oracle resets it to, on a card
     /// (`Params::set`) and in this field alike.
     pub rdsmod: i32 = 0,
-    /// `tempmod`: temperature model; 0 or 1.
+    /// `tempmod`: temperature model; 0 or 1. The oracle reads a card's
+    /// value as the nearest integer, a half taken upward, and keeps 2, and
+    /// 3 on the 4.6 line, which the core refuses by name. Any other value
+    /// is reset to its default of 0 with a warning: `tempmod = 1.5` is 2
+    /// and `tempmod = 3` is 0 on the 4.5 line, whichever of `tempmod` and
+    /// `version` the card writes first (`Params::temperature_model`). A
+    /// value written to this field is taken as the one a card writes last:
+    /// the reset holds for it where the card is scaled for an instance
+    /// (`Params::scaled`).
     pub tempmod: i32 = 0,
-    /// `diomod`: junction diode model; 0, 1 and 2.
+    /// `diomod`: junction diode model; 0, 1 and 2. A card's value is read
+    /// as the oracle reads it, and any other integer is reset to 1, on a
+    /// card (`Params::set`) and in this field alike.
     pub diomod: i32 = 1,
-    /// `binunit`: geometry coefficients use micrometres at 1, metres otherwise.
+    /// `binunit`: geometry coefficients use micrometres at 1, metres
+    /// otherwise. A card's value is read as the oracle reads it, the
+    /// nearest integer with a half taken upward, and the oracle keeps
+    /// whatever integer results: `binunit = 1.5` is 2, metres.
     pub binunit: i32 = 1,
     /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1)
     /// and zeroes a negative `prwg` at the geometry reached by the check.
@@ -453,12 +495,20 @@ parameters! {
     /// reads it, the nearest integer with a half taken upward
     /// (`Params::integer_selector`).
     pub paramchk: i32 = 1,
-    /// `geomod`: geometry of the end diffusions (Chapter 11).
+    /// `geomod`: geometry of the end diffusions (Chapter 11). A card's value
+    /// is read as the oracle reads it, the nearest integer with a half taken
+    /// upward, and the oracle keeps whatever integer results, -1 included,
+    /// which it warns about.
     pub geomod: i32 = 0,
-    /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter.
+    /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter; 0 or
+    /// 1. A card's value is read as the oracle reads it, and any other
+    /// integer, 2 and -1 included, is reset to 1, on a card (`Params::set`)
+    /// and in this field alike.
     pub permod: i32 = 1,
     /// `rbodymod`: the substrate-resistance network (8.3.2); 0, 1 (the
-    /// five resistances of the card) or 2 (the scalable network).
+    /// five resistances of the card) or 2 (the scalable network). A card's
+    /// value is read as the oracle reads it, and any other integer is reset
+    /// to 0, on a card (`Params::set`) and in this field alike.
     pub rbodymod: i32 = 0,
 
     // Process parameters (Appendix A.3).
@@ -1062,20 +1112,34 @@ parameters! {
 }
 
 impl Params {
-    /// The integer the oracle reads the card value of `mobmod`, `rdsmod`
-    /// or `paramchk` as, before its parameter check sees the selector: the
-    /// nearest integer, a half taken upward. ngspice-47 prints
-    /// `mobmod = 2.4` as model 2, `1.5` as 2, `0.5` as 1 and, on the 4.6
-    /// line, `2.5` as the high-k model 3; `rdsmod = 1.1` and `0.5` as 1 and
-    /// `0.4` as 0; `paramchk = 0.5` and `1.4` as the checked card of 1 and
-    /// `0.4` and `1.5` as the unchecked ones of 0 and 2; and the decimal
+    /// The integer the oracle reads the card value of an integer selector
+    /// as, before its parameter check sees it: the nearest integer, a half
+    /// taken upward. ngspice-47 prints `mobmod = 2.4` as model 2, `1.5` as
+    /// 2, `0.5` as 1 and, on the 4.6 line, `2.5` as the high-k model 3;
+    /// `rdsmod = 1.1` and `0.5` as 1 and `0.4` as 0; `paramchk = 0.5` and
+    /// `1.4` as the checked card of 1 and `0.4` and `1.5` as the unchecked
+    /// ones of 0 and 2; `binunit = 0.5` as 1 and `1.5` as 2; `tempmod`,
+    /// `diomod`, `rbodymod` of `0.5` as 1 and of `1.5` as 2; `permod = 0.5`
+    /// as 1 and of `1.5`, read as 2, reset to 1; and the decimal
     /// `0.49999999999999994`, the double next below a half, as 1, which is
     /// what adding a half in double precision before taking the floor
-    /// gives (`selector_fraction.sp`, `docs/bsim4.md`). A value beyond the
-    /// range of an `i32` saturates, and is reset like any other integer
-    /// without a model; a NaN is 0.
+    /// gives (`selector_fraction.sp`, `selector_fraction_unit.sp`,
+    /// `selector_fraction_tempmod.sp`, `selector_fraction_body.sp`,
+    /// `docs/bsim4.md`). A value beyond the range of an `i32` saturates,
+    /// and is reset like any other integer without a model; a NaN is 0.
     fn integer_selector(value: f64) -> i32 {
         (value + 0.5).floor() as i32
+    }
+
+    /// The selector the oracle's parameter check leaves: the integer it
+    /// read, `selector`, where it has a model for it, one of `held`, and
+    /// the selector's `default` where it has none, with a warning.
+    fn reset_selector(selector: i32, held: std::ops::RangeInclusive<i32>, default: i32) -> i32 {
+        if held.contains(&selector) {
+            selector
+        } else {
+            default
+        }
     }
 
     /// The mobility model the card is left with on the line it declares:
@@ -1089,6 +1153,23 @@ impl Params {
     /// either line, as the oracle resets a card that writes it.
     pub fn mobility_model(&self) -> i32 {
         match self.mobmod {
+            model @ 0..=2 => model,
+            3 if self.release == Release::Bsim46 => 3,
+            _ => 0,
+        }
+    }
+
+    /// The temperature model the card is left with on the line it declares:
+    /// its `tempmod`, except that the oracle's parameter check resets
+    /// `tempmod = 3`, which the 4.6 line alone has a model for, to 0 with
+    /// a warning on the 4.5 line. Like `mobility_model`, the reset is taken
+    /// when the card is scaled and not when it is read, so that it holds
+    /// whichever of `tempmod` and `version` the card writes first. The 2 of
+    /// either line and the 3 of the 4.6 line are models the core refuses by
+    /// name. Any other value, which `set` never leaves on a card and a write
+    /// to the field can, is 0, as the oracle resets a card that writes it.
+    pub fn temperature_model(&self) -> i32 {
+        match self.tempmod {
             model @ 0..=2 => model,
             3 if self.release == Release::Bsim46 => 3,
             _ => 0,
@@ -1118,14 +1199,17 @@ impl Params {
     /// model for, on the copy of the card that is scaled for an instance:
     /// `mobmod` is the model of the card's line (`mobility_model`), with
     /// the defaults of `mobmod = 0` for an omitted `ua`, `uc` and `uc1`
-    /// where the check resets it, and `rdsmod` is 0 unless it is 1. A card
-    /// read through `set` carries all of this already, except the `mobmod`
-    /// of 3 it keeps for its line to decide. A selector written to the
-    /// public field does not, and the values of the model selected before
-    /// it stay on the card: the field is taken as the value a card writes
-    /// last, so that `mobmod = 2` and then a field of 3 is the card that
-    /// writes `mobmod = 2 mobmod = 3` (`mmt` of `selector_reset.sp`), with
-    /// the `ua` of `mobmod = 0`. A `mobmod` the check does not reset is left
+    /// where the check resets it; `tempmod` is the model of the card's line
+    /// (`temperature_model`); `rdsmod` is 0 unless it is 1; and `diomod`
+    /// is 1 outside 0 to 2, `permod` 1 outside 0 and 1 and `rbodymod` 0
+    /// outside 0 to 2 (`set_selector`). A card read through `set` carries
+    /// all of this already, except the `mobmod` of 3 and the `tempmod` of 3
+    /// it keeps for its line to decide. A selector written to the public
+    /// field does not, and the values of the model selected before it stay
+    /// on the card: the field is taken as the value a card writes last, so
+    /// that `mobmod = 2` and then a field of 3 is the card that writes
+    /// `mobmod = 2 mobmod = 3` (`mmt` of `selector_reset.sp`), with the
+    /// `ua` of `mobmod = 0`. A `mobmod` the check does not reset is left
     /// with the values the card holds.
     fn reset_selectors(&mut self) {
         let model = self.mobility_model();
@@ -1136,6 +1220,10 @@ impl Params {
         if self.rdsmod != 1 {
             self.rdsmod = 0;
         }
+        self.tempmod = self.temperature_model();
+        self.diomod = Self::reset_selector(self.diomod, 0..=2, 1);
+        self.permod = Self::reset_selector(self.permod, 0..=1, 1);
+        self.rbodymod = Self::reset_selector(self.rbodymod, 0..=2, 0);
     }
 
     /// The 4.5 oracle uses the drain coefficients for source leakage and
