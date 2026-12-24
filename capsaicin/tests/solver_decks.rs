@@ -50,6 +50,7 @@ fn every_deck_that_assembles_is_one_the_document_measures() {
             ("lc-ladder-ac", 61, 180),
             ("opamp-macro-tran", 7, 17),
             ("rc-divider-op", 4, 9),
+            ("rc-ladder-1000-tran-long", 1002, 3003),
             ("rc-ladder-40-tran", 42, 123),
             ("rc-ladder-ac", 22, 63),
             ("rc-step-tran", 3, 6),
@@ -74,14 +75,9 @@ fn every_deck_left_out_is_refused_at_the_stage_the_document_names() {
         "the `.noise` card"
     );
     assert_eq!(
-        stage("rc-ladder-1000-tran-long").as_deref(),
-        Some("parser"),
-        "the `.save` card"
-    );
-    assert_eq!(
         excluded.len(),
-        14,
-        "the document names two decks and counts the rest"
+        13,
+        "the document names one deck and counts the rest"
     );
     let devices = excluded
         .iter()

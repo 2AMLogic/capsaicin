@@ -54,6 +54,17 @@ pub fn write_statement(statement: &Statement, out: &mut String) {
             out.push('\n');
         }
         Statement::Analysis(card) => write_analysis(&card.analysis, out),
+        Statement::Save(card) => {
+            out.push_str(".save");
+            for vector in &card.vectors {
+                match vector {
+                    SaveVector::All => out.push_str(" all"),
+                    SaveVector::Voltage(name) => out.push_str(&format!(" v({name})")),
+                    SaveVector::Current(name) => out.push_str(&format!(" i({name})")),
+                }
+            }
+            out.push('\n');
+        }
         Statement::End(_) => out.push_str(".end\n"),
     }
 }

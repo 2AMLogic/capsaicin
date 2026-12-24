@@ -5,7 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use capsaicin_netlist::{expand, parse_str, Deck, FlatElement, Parser};
+use capsaicin_netlist::{
+    expand, parse_str, Deck, FlatElement, Parser, SaveCard, SaveVector, Statement,
+};
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/decks")
@@ -197,4 +199,87 @@ fn a_signed_power_base_round_trips_at_the_depth_limit() {
     assert_eq!(source_volts(&deck), [260.0]);
     let reparsed = parse_str(&deck.to_string()).unwrap();
     assert_eq!(source_volts(&reparsed), [260.0]);
+}
+
+fn voltage(name: &str) -> SaveVector {
+    SaveVector::Voltage(name.to_string())
+}
+
+/// The `.save` lines of the corpus decks, as written there, parse. Three
+/// of the four decks are refused before their `.save` card (a PDK
+/// library, or MOSFETs), so each line is read on its own in a linear
+/// deck; the fourth is linear and is parsed whole.
+#[test]
+fn the_save_lines_of_the_corpus_decks_parse() {
+    let decks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/decks");
+    let cases: [(&str, Vec<SaveVector>); 4] = [
+        (
+            "generic/rc-ladder-1000-tran-long.spice",
+            vec![voltage("in"), voltage("n500"), voltage("n1000")],
+        ),
+        (
+            "generic/ring-osc-1001-tran-long.spice",
+            vec![
+                voltage("x0"),
+                voltage("x500"),
+                voltage("x1000"),
+                voltage("vdd#branch"),
+            ],
+        ),
+        (
+            "sky130/ring-osc-201-tran.spice",
+            vec![
+                voltage("x0"),
+                voltage("x100"),
+                voltage("x200"),
+                voltage("vdd#branch"),
+            ],
+        ),
+        (
+            "gf180mcu/ring-osc-201-tran.spice",
+            vec![
+                voltage("x0"),
+                voltage("x100"),
+                voltage("x200"),
+                voltage("vdd#branch"),
+            ],
+        ),
+    ];
+    for (relative, vectors) in cases {
+        let path = decks.join(relative);
+        let text = fs::read_to_string(&path).unwrap();
+        let mut saves = text
+            .lines()
+            .filter(|line| line.trim_start().to_ascii_lowercase().starts_with(".save"));
+        let save = saves.next().expect("a .save line");
+        assert!(saves.next().is_none(), "{relative}: one .save line");
+        let deck = parse_str(&format!(
+            "t\nV1 in 0 1\nR1 in 0 1k\nX1 in 0 s\n.subckt s a\nR2 a 0 1k\nV2 vdd 0 0\n.ends s\n{save}\n.tran 1u 2u\n"
+        ))
+        .unwrap_or_else(|e| panic!("{relative}: {e}"));
+        let Statement::Save(card) = &deck.statements[4] else {
+            panic!("{relative}: .save is not read")
+        };
+        assert_eq!(card.vectors, vectors, "{relative}");
+        assert_eq!(parse_str(&deck.to_string()).unwrap(), deck, "{relative}");
+    }
+
+    let deck = Parser::new()
+        .parse_file(decks.join("generic/rc-ladder-1000-tran-long.spice"))
+        .unwrap();
+    let saves: Vec<&SaveCard> = deck
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::Save(card) => Some(card),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saves.len(), 1);
+    assert_eq!(
+        saves[0].vectors,
+        [voltage("in"), voltage("n500"), voltage("n1000")]
+    );
+    assert_eq!(expand(&deck).unwrap().elements.len(), 2001);
+    assert_eq!(parse_str(&deck.to_string()).unwrap(), deck);
 }

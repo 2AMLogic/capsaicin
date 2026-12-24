@@ -21,6 +21,7 @@ const SEEDS: &[&str] = &[
     "V1 1 0 DC 5 AC 1 90 SIN(0 1 1k 1m 10 45)\nI1 0 2 PWL(0 0 1m 1)\nK1 l1 l2 0.9\nE1 1 0 poly(2)\n",
     "{1+2*3^2-max(1,limit(2,0,3))-((min(3,4)))} é \"unterminated\n\t} ] = ,\n",
     ".tran 1u 1m 0 1u uic\n.dc v1 -5 5 0.5\n.ac dec 10 1 1meg\n.global g\n.temp 27\n.option a b=2\n.nodeset v(1)=1\n.op\n.end\n",
+    "Saved\nV1 in 0 1\nR1 in out 1k\n.save all\n.save v(out), i(v1) v(v1#branch) v(x1.m)\n+ v(nothere)\n.tran 1u 2u\n.end\n",
 ];
 
 #[test]
