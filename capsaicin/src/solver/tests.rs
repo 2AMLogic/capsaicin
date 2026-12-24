@@ -1,5 +1,6 @@
 use super::btf::BlockTriangular;
 use super::dense::lu_solve;
+#[cfg(feature = "faer")]
 use super::faer_lu::FaerLu;
 use super::left_looking::{LeftLooking, PIVOT_THRESHOLD};
 use super::{AnalyzeError, FactorizeError, Pattern, Residual, SparseLu};
@@ -210,6 +211,7 @@ fn left_looking_matches_dense_lu() {
     check_matches_dense::<LeftLooking>("left-looking");
 }
 
+#[cfg(feature = "faer")]
 #[test]
 fn faer_matches_dense_lu() {
     check_matches_dense::<FaerLu>("faer");
@@ -220,6 +222,7 @@ fn left_looking_batch_matches_scalar() {
     check_batch_matches_scalar::<LeftLooking>("left-looking");
 }
 
+#[cfg(feature = "faer")]
 #[test]
 fn faer_batch_matches_scalar() {
     check_batch_matches_scalar::<FaerLu>("faer");
@@ -230,6 +233,7 @@ fn left_looking_singular_is_rejected() {
     check_singular_is_rejected::<LeftLooking>("left-looking");
 }
 
+#[cfg(feature = "faer")]
 #[test]
 fn faer_singular_is_rejected() {
     check_singular_is_rejected::<FaerLu>("faer");
@@ -332,6 +336,7 @@ fn left_looking_solve_rejects_wrong_lengths() {
     check_solve_rejects_wrong_lengths::<LeftLooking>("left-looking");
 }
 
+#[cfg(feature = "faer")]
 #[test]
 fn faer_solve_rejects_wrong_lengths() {
     check_solve_rejects_wrong_lengths::<FaerLu>("faer");
@@ -342,6 +347,7 @@ fn left_looking_solve_batch_rejects_wrong_counts() {
     check_batch_rejects_wrong_counts::<LeftLooking>("left-looking");
 }
 
+#[cfg(feature = "faer")]
 #[test]
 fn faer_solve_batch_rejects_wrong_counts() {
     check_batch_rejects_wrong_counts::<FaerLu>("faer");
@@ -352,6 +358,7 @@ fn left_looking_solve_batch_rejects_wrong_rhs_length() {
     check_batch_rejects_wrong_rhs_length::<LeftLooking>("left-looking");
 }
 
+#[cfg(feature = "faer")]
 #[test]
 fn faer_solve_batch_rejects_wrong_rhs_length() {
     check_batch_rejects_wrong_rhs_length::<FaerLu>("faer");
@@ -676,27 +683,30 @@ fn non_finite_solution_fails_the_residual_check() {
         "NaN solution accepted: {residual:?}"
     );
 
-    // `faer` 0.24.4 factors this matrix and returns a NaN solution (see
-    // `docs/solver.md`); the residual of that solution must not pass.
-    let symbolic = FaerLu::analyze(&pattern).unwrap();
-    let mut numeric = FaerLu::factor(&symbolic, &values).unwrap();
-    let mut x = [0.0; 2];
-    FaerLu::solve(&mut numeric, &rhs, &mut x);
-    assert!(
-        x.iter().any(|v| !v.is_finite()),
-        "faer solved exactly: {x:?}"
-    );
-    let residual = Residual::new(&pattern, &values, &x, &rhs);
-    assert!(residual.relative == f64::INFINITY, "x {x:?}: {residual:?}");
+    #[cfg(feature = "faer")]
+    {
+        // `faer` 0.24.4 factors this matrix and returns a NaN solution (see
+        // `docs/solver.md`); the residual of that solution must not pass.
+        let symbolic = FaerLu::analyze(&pattern).unwrap();
+        let mut numeric = FaerLu::factor(&symbolic, &values).unwrap();
+        let mut x = [0.0; 2];
+        FaerLu::solve(&mut numeric, &rhs, &mut x);
+        assert!(
+            x.iter().any(|v| !v.is_finite()),
+            "faer solved exactly: {x:?}"
+        );
+        let residual = Residual::new(&pattern, &values, &x, &rhs);
+        assert!(residual.relative == f64::INFINITY, "x {x:?}: {residual:?}");
 
-    let mut numerics = FaerLu::factor_batch(&symbolic, [&values[..], &values[..]]).unwrap();
-    let mut outs = vec![Vec::new(); 2];
-    FaerLu::solve_batch(&mut numerics, [&rhs[..], &rhs[..]], &mut outs);
-    let worst = Residual::worst_relative(
-        outs.iter()
-            .map(|out| Residual::new(&pattern, &values, out, &rhs)),
-    );
-    assert!(worst == f64::INFINITY, "batch worst {worst}");
+        let mut numerics = FaerLu::factor_batch(&symbolic, [&values[..], &values[..]]).unwrap();
+        let mut outs = vec![Vec::new(); 2];
+        FaerLu::solve_batch(&mut numerics, [&rhs[..], &rhs[..]], &mut outs);
+        let worst = Residual::worst_relative(
+            outs.iter()
+                .map(|out| Residual::new(&pattern, &values, out, &rhs)),
+        );
+        assert!(worst == f64::INFINITY, "batch worst {worst}");
+    }
 
     let good = Residual::new(&pattern, &values, &[1.0, 1.0], &rhs);
     assert_eq!(good.relative, 0.0);

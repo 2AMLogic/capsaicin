@@ -58,7 +58,13 @@ variants are not implemented.
 **`faer`'s sparse LU** (`solver::faer_lu::FaerLu`) is the permissively
 licensed candidate, taken as `faier` 0.25 from crates.io (a fork of `faer`
 0.24.4; imported under the name `faer`) with only its `std` and
-`sparse-linalg` features, so it runs single-threaded. It analyses the
+`sparse-linalg` features, so it runs single-threaded. It sits behind the
+`faer` cargo feature of `capsaicin`, which is off by default: `FaerLu` is
+the only user of `faier` and `dyn-stack` and no analysis calls it, so a
+default build compiles no third-party crate. Its tests, the `faer` half of
+`capsaicin/tests/solver_alloc.rs` and the benchmark below need the feature
+(`--features faer`, or `--features capsaicin/faer` in a `--workspace`
+command), and CI enables it. It analyses the
 pattern once (a COLAMD column ordering and a symbolic factorization that
 predicts the fill for any row permutation) and then chooses simplicial or
 supernodal factorization per pattern. Its numeric phase picks pivots afresh
@@ -201,7 +207,9 @@ against.
 Both solvers pass the same tests against dense LU, on random matrices whose
 magnitudes span fourteen decades, and the counting allocator in
 `capsaicin/tests/solver_alloc.rs` sees no allocation in either solver's
-`refactor` or `solve`.
+`refactor` or `solve`. The `faer` side of both runs with the `faer` feature
+(`cargo test -p capsaicin --features faer`); without the flag, the same
+command runs the in-house side alone.
 
 ## Findings the tests pin
 
@@ -280,14 +288,16 @@ for i in $(seq -w 1 53); do
   curl -sSL "$base/Sandia/$n.tar.gz" | tar xz --strip-components=1 "$n/$n.mtx"
 done
 cd ../..
-cargo bench --bench solver -- \
+cargo bench --features capsaicin/faer --bench solver -- \
   --dir matrices --batch matrices/oscil --repeats 7
-cargo bench --bench solver -- \
+cargo bench --features capsaicin/faer --bench solver -- \
   --dir matrices-large --repeats 3 --only left-looking
-cargo bench --bench solver -- \
+cargo bench --features capsaicin/faer --bench solver -- \
   --dir matrices-large --repeats 3 --only faer
 ```
 
+`--features capsaicin/faer` enables the comparison solver, which the
+`solver` benchmark requires: `cargo bench` skips it in a default build.
 `matrices-large` holds the last two matrices (`scircuit` and `ASIC_320ks`);
 the first command times the other four and the batch (`load_dir` reads every
 `.mtx` in the directory it is given, non-recursively, so `oscil` is not

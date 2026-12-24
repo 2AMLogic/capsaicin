@@ -9,6 +9,11 @@
 # members, so the cargo commands below never read them.
 # capsaicin/tests/ci_workflow.rs pins this contract and holds those trees to
 # no Rust source and no Cargo manifest.
+#
+# clippy and test enable the `faer` feature of capsaicin, which is off by
+# default: a target that needs a feature is skipped, not failed, without it,
+# so the faer tests, the faer half of solver_alloc.rs and the solver benchmark
+# would leave CI without a red run.
 
 name: CI
 
@@ -56,7 +61,7 @@ jobs:
       - name: Install the toolchain named by rust-toolchain.toml
         run: rustup toolchain install
       - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --features capsaicin/faer -- -D warnings
 
   test:
     name: cargo test (${{ matrix.os }})
@@ -71,4 +76,4 @@ jobs:
       - name: Install the toolchain named by rust-toolchain.toml
         run: rustup toolchain install
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --features capsaicin/faer

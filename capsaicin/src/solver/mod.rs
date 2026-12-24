@@ -11,14 +11,16 @@
 //!
 //! Two solvers implement the trait: [`left_looking::LeftLooking`], the
 //! in-house left-looking LU with minimum-degree ordering and block triangular
-//! form, and [`faer_lu::FaerLu`], the sparse LU of the `faier` crate (a fork
-//! of `faer` 0.24.4). The
+//! form, and, behind the `faer` feature, `faer_lu::FaerLu`, the sparse LU of
+//! the `faier` crate (a fork of `faer` 0.24.4) and the only user of a
+//! third-party crate. The
 //! measurement that chooses between them is in `docs/solver.md`.
 //!
 //! Real values only; complex values for AC share the pattern later.
 
 pub mod btf;
 pub mod dense;
+#[cfg(feature = "faer")]
 pub mod faer_lu;
 pub mod left_looking;
 pub mod min_degree;
@@ -286,9 +288,9 @@ pub trait SparseLu {
     /// symbolic phase and the stored workspace.
     ///
     /// The in-house [`left_looking::LeftLooking`] does not allocate here.
-    /// [`faer_lu::FaerLu`] does not allocate while the pivot sequence is
-    /// unchanged, and may allocate when the new values alter it, until a
-    /// `faier` release fixes that
+    /// `faer_lu::FaerLu` (behind the `faer` feature) does not allocate while
+    /// the pivot sequence is unchanged, and may allocate when the new values
+    /// alter it, until a `faier` release fixes that
     /// ([faier#53](https://github.com/2AMLogic/faier/issues/53)).
     ///
     /// The pivots are those of the last [`SparseLu::factor`]; the in-house

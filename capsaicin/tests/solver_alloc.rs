@@ -3,10 +3,12 @@
 //! test refactors the same values it factored, so it covers an unchanged
 //! pivot sequence only; `solver_alloc_changed_values.rs` covers changed
 //! values for the in-house solver, and `FaerLu` may allocate on those
-//! (faier#53). The
+//! (faier#53). `FaerLu` is behind the `faer` feature, so without it the
+//! `faer` half of this test is not compiled. The
 //! counting allocator below sees every allocation in the process, so this is
 //! the only test in this binary and it runs alone.
 
+#[cfg(feature = "faer")]
 use capsaicin::solver::faer_lu::FaerLu;
 use capsaicin::solver::left_looking::LeftLooking;
 use capsaicin::solver::{Pattern, SparseLu};
@@ -73,17 +75,20 @@ fn refactor_and_solve_allocate_nothing() {
     });
     assert_eq!(bytes, 0, "left-looking refactor and solve allocated");
 
-    let symbolic = FaerLu::analyze(&pattern).unwrap();
-    let mut numeric = FaerLu::factor(&symbolic, &values).unwrap();
-    FaerLu::refactor(&symbolic, &mut numeric, &values).unwrap();
-    let mut y = vec![0.0; 400];
-    FaerLu::solve(&mut numeric, &rhs, &mut y);
-    let ((), bytes) = allocated_during(|| {
+    #[cfg(feature = "faer")]
+    {
+        let symbolic = FaerLu::analyze(&pattern).unwrap();
+        let mut numeric = FaerLu::factor(&symbolic, &values).unwrap();
         FaerLu::refactor(&symbolic, &mut numeric, &values).unwrap();
+        let mut y = vec![0.0; 400];
         FaerLu::solve(&mut numeric, &rhs, &mut y);
-    });
-    assert_eq!(bytes, 0, "faer refactor and solve allocated");
-    for (a, b) in x.iter().zip(&y) {
-        assert!((a - b).abs() < 1e-9 * a.abs().max(1.0));
+        let ((), bytes) = allocated_during(|| {
+            FaerLu::refactor(&symbolic, &mut numeric, &values).unwrap();
+            FaerLu::solve(&mut numeric, &rhs, &mut y);
+        });
+        assert_eq!(bytes, 0, "faer refactor and solve allocated");
+        for (a, b) in x.iter().zip(&y) {
+            assert!((a - b).abs() < 1e-9 * a.abs().max(1.0));
+        }
     }
 }
