@@ -74,8 +74,8 @@ project's working practice, not as legal advice.
 `main`, on Linux x86-64 (`ubuntu-24.04`) and arm64 (`ubuntu-24.04-arm`):
 
 - `cargo fmt --all --check`
-- `cargo clippy --workspace --all-targets -- -D warnings` with
-  `--features capsaicin/faer`, on both architectures
+- `cargo clippy --workspace --all-targets --features capsaicin/faer -- -D warnings`,
+  on both architectures
 - `cargo test --workspace --features capsaicin/faer`, on both architectures
 
 Run the same three commands before pushing. A new push to a pull request

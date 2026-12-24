@@ -1,12 +1,12 @@
 //! The comparison in `docs/solver.md`: the in-house left-looking LU and
 //! `faer`'s sparse LU behind [`SparseLu`], on matrices in Matrix Market
-//! coordinate format.
+//! coordinate format and on matrices assembled from the decks of the corpus.
 //!
 //! It needs the `faer` feature (`required-features` in `capsaicin/Cargo.toml`),
 //! so `cargo bench` skips it in a default build.
 //!
 //! ```sh
-//! cargo bench --features faer --bench solver -- --dir <matrices> [--repeats 9] [--batch <dir>]
+//! cargo bench --features faer --bench solver -- --dir <matrices> [--decks <dir>] [--repeats 9] [--batch <dir>]
 //! ```
 //!
 //! Each `.mtx` directly under `--dir` is one row of the table. The `.mtx`
@@ -14,19 +14,23 @@
 //! as a batch as well. The matrices are not in the tree; `docs/solver.md`
 //! lists where each one comes from. The reader accepts real coordinate
 //! matrices with general or symmetric storage.
+//!
+//! Each `.spice` directly under `--decks` is one row of the deck table: the
+//! DC operating-point matrix the deck assembles to, in microseconds. A deck
+//! that the parser, the expander, the assembly or the solver refuses is
+//! reported with the message of that refusal. [`deck`] reads them; the
+//! benchmark's root is `solver.rs`, so the module is included by path.
+
+#[path = "solver/deck.rs"]
+mod deck;
 
 use capsaicin::solver::faer_lu::FaerLu;
 use capsaicin::solver::left_looking::LeftLooking;
 use capsaicin::solver::{Pattern, Residual, SparseLu};
+use deck::{load_decks, Matrix};
 use std::hint::black_box;
 use std::path::Path;
 use std::time::{Duration, Instant};
-
-struct Matrix {
-    name: String,
-    pattern: Pattern,
-    values: Vec<f64>,
-}
 
 struct Timing {
     median: Duration,
@@ -46,6 +50,14 @@ fn ms(timing: Timing) -> String {
         "{:.3} ({:.3})",
         timing.median.as_secs_f64() * 1e3,
         timing.min.as_secs_f64() * 1e3
+    )
+}
+
+fn us(timing: Timing) -> String {
+    format!(
+        "{:.2} ({:.2})",
+        timing.median.as_secs_f64() * 1e6,
+        timing.min.as_secs_f64() * 1e6
     )
 }
 
@@ -118,6 +130,7 @@ fn run<S: SparseLu>(
     matrix: &Matrix,
     repeats: usize,
     label: &str,
+    time: fn(Timing) -> String,
     growth: impl Fn(&S::Numeric) -> String,
 ) {
     let n = matrix.pattern.n;
@@ -164,10 +177,10 @@ fn run<S: SparseLu>(
         n,
         matrix.pattern.nnz(),
         label,
-        ms(median_of(analyze)),
-        ms(median_of(factor)),
-        ms(median_of(refactor)),
-        ms(median_of(solve)),
+        time(median_of(analyze)),
+        time(median_of(factor)),
+        time(median_of(refactor)),
+        time(median_of(solve)),
         residual.relative,
         growth(&numeric),
     );
@@ -239,8 +252,32 @@ fn run_batch<S: SparseLu>(batch: &[Matrix], repeats: usize, label: &str) {
     );
 }
 
+/// Times every matrix with the solvers that `only` selects, one row each,
+/// with `time` printing a timing in the unit of its table.
+fn run_all(matrices: &[Matrix], repeats: usize, only: &str, time: fn(Timing) -> String) {
+    if only != "faer" {
+        for matrix in matrices {
+            run::<LeftLooking>(
+                matrix,
+                repeats,
+                "left-looking",
+                time,
+                |numeric: &capsaicin::solver::left_looking::Numeric| {
+                    format!("{:.2}", numeric.quality().pivot_growth())
+                },
+            );
+        }
+    }
+    if only != "left-looking" {
+        for matrix in matrices {
+            run::<FaerLu>(matrix, repeats, "faer", time, |_| "n/a".to_string());
+        }
+    }
+}
+
 fn main() {
     let mut dir = None;
+    let mut decks = None;
     let mut batch = None;
     let mut repeats = 9usize;
     let mut only = String::from("all");
@@ -248,6 +285,7 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dir" => dir = Some(std::path::PathBuf::from(args.next().expect("--dir path"))),
+            "--decks" => decks = Some(std::path::PathBuf::from(args.next().expect("--decks path"))),
             "--batch" => batch = Some(std::path::PathBuf::from(args.next().expect("--batch path"))),
             "--repeats" => repeats = args.next().expect("--repeats n").parse().expect("repeats"),
             "--only" => {
@@ -261,41 +299,60 @@ fn main() {
             other => panic!("unknown argument {other}"),
         }
     }
-    let dir = dir.expect("--dir <matrices>");
-    let matrices = load_dir(&dir);
-
-    println!(
-        "solver comparison: {} matrices, single thread, median (minimum) of {repeats} runs, in ms",
-        matrices.len()
+    assert!(
+        dir.is_some() || decks.is_some() || batch.is_some(),
+        "--dir <matrices>, --decks <dir> or --batch <dir>"
     );
-    println!("| matrix | n | nnz | solver | analyze | factor | refactor | solve | relative residual | pivot growth |");
-    println!("|---|---:|---:|---|---:|---:|---:|---:|---:|---:|");
-    if only != "faer" {
-        for matrix in &matrices {
-            run::<LeftLooking>(
-                matrix,
-                repeats,
-                "left-looking",
-                |numeric: &capsaicin::solver::left_looking::Numeric| {
-                    format!("{:.2}", numeric.quality().pivot_growth())
-                },
-            );
-        }
+    let mut first = true;
+
+    if let Some(dir) = dir {
+        let matrices = load_dir(&dir);
+        println!(
+            "solver comparison: {} matrices, single thread, median (minimum) of {repeats} runs, in ms",
+            matrices.len()
+        );
+        println!(
+            "| matrix | n | nnz | solver | analyze | factor | refactor | solve | relative residual | pivot growth |"
+        );
+        println!("|---|---:|---:|---|---:|---:|---:|---:|---:|---:|");
+        run_all(&matrices, repeats, &only, ms);
+        first = false;
     }
-    if only != "left-looking" {
-        for matrix in &matrices {
-            run::<FaerLu>(matrix, repeats, "faer", |_| "n/a".to_string());
+
+    if let Some(dir) = decks {
+        let (matrices, excluded) = load_decks(&dir);
+        if !first {
+            println!();
         }
+        println!(
+            "corpus decks from {}: {} assembled, {} excluded, single thread, median (minimum) of {repeats} runs, in µs",
+            dir.display(),
+            matrices.len(),
+            excluded.len()
+        );
+        for e in &excluded {
+            println!("excluded: {}: {}", e.name, e.reason);
+        }
+        println!(
+            "| deck | n | nnz | solver | analyze | factor | refactor | solve | relative residual | pivot growth |"
+        );
+        println!("|---|---:|---:|---|---:|---:|---:|---:|---:|---:|");
+        run_all(&matrices, repeats, &only, us);
+        first = false;
     }
 
     if let Some(batch_dir) = batch {
         let group = load_dir(&batch_dir);
-        println!();
+        if !first {
+            println!();
+        }
         println!(
             "batch: {} value sets sharing one pattern, median (minimum) of {repeats} runs, in ms",
             group.len()
         );
-        println!("| batch | solver | factor_batch | refactor_batch | solve_batch | worst relative residual |");
+        println!(
+            "| batch | solver | factor_batch | refactor_batch | solve_batch | worst relative residual |"
+        );
         println!("|---|---|---:|---:|---:|---:|");
         run_batch::<LeftLooking>(&group, repeats, "left-looking");
         run_batch::<FaerLu>(&group, repeats, "faer");
