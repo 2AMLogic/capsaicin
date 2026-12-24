@@ -175,7 +175,7 @@ The other decks of that directory are not measured:
   1,002 unknowns, is refused by the parser, which does not read its `.save`
   card. It becomes a row of the tables when the parser reads that card;
   the benchmark needs no change for it.
-- The other fourteen decks have a semiconductor or a switch element (`d`,
+- The other twelve decks have a semiconductor or a switch element (`d`,
   `q`, `m` or `s`) that the parser refuses as outside the linear subset.
   Nonlinear devices are not covered.
 

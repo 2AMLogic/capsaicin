@@ -82,6 +82,16 @@ fn every_deck_left_out_is_refused_at_the_stage_the_document_names() {
         Some("parser"),
         "the `.save` card"
     );
+    assert_eq!(
+        excluded.len(),
+        15,
+        "the document names three decks and counts the rest"
+    );
+    let devices = excluded
+        .iter()
+        .filter(|e| e.reason.contains("outside the linear subset"))
+        .count();
+    assert_eq!(devices, 12, "the document's count of d/q/m/s decks");
     for e in &excluded {
         if e.name != "lc-ladder-ac" {
             assert!(e.reason.starts_with("parser:"), "{}: {}", e.name, e.reason);
