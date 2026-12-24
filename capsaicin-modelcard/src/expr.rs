@@ -10,7 +10,9 @@
 //!   0 while no analysis runs. ngspice's `.param` evaluator defines none of
 //!   them (measured on ngspice 47: `pi` is an `Undefined parameter`), so
 //!   they are extensions here. A parameter of the library with such a name
-//!   wins over the constant.
+//!   wins over the constant. While such a parameter is declared but still
+//!   pending, the expression waits for it, except for `temper`: ngspice-47
+//!   reads the circuit temperature there.
 //! * the draw flag. A statistical function (`agauss`, `aunif`, `gauss`,
 //!   `unif`, `limit(nom, avar)`) evaluates to its nominal value: the mean
 //!   of a Gaussian or the centre of a uniform distribution. A draw belongs
@@ -25,7 +27,11 @@
 //!   reads them, as those of gf180mcu's 10 V devices do. A scope that knows
 //!   node voltages answers through [`Scope::voltage`]; for any other scope
 //!   the expression does not evaluate, and [`Expr::node_voltages`] lets a
-//!   caller tell beforehand which nodes it asks for.
+//!   caller tell beforehand which nodes it asks for. Each reference is
+//!   answered from its position in that list, not by the names it was
+//!   written with: a scope that carried the nodes on to other names, as the
+//!   model-card reader does through a subcircuit call, may have swapped two
+//!   of them.
 
 use std::collections::BTreeMap;
 
@@ -39,10 +45,19 @@ use crate::error::Error;
 pub trait Scope {
     fn lookup(&self, name: &str) -> Option<f64>;
 
-    /// The voltage of node `a` relative to node `b`, which a `v(a, b)` in
-    /// an expression reads; `None` where the caller knows no node voltages.
-    fn voltage(&self, _a: &str, _b: &str) -> Option<f64> {
+    /// The voltage that the `v(a, b)` at `position` reads, where `position`
+    /// is its index in [`Expr::node_voltages`] and `a` and `b` are the
+    /// names it was written with; `None` where the caller knows no node
+    /// voltages.
+    fn voltage(&self, _position: usize, _a: &str, _b: &str) -> Option<f64> {
         None
+    }
+
+    /// Whether `name` is declared but has no value yet. No built-in
+    /// constant but `temper` answers for such a name, so the expression
+    /// does not evaluate until the declaration has.
+    fn is_pending(&self, _name: &str) -> bool {
+        false
     }
 
     /// The value `name` takes when every draw it depends on is shifted, or
@@ -122,15 +137,17 @@ impl Expr {
     }
 
     /// The nodes of every `v(a, b)` in the expression, in the order met:
-    /// `(a, b)`, and `(a, "0")` for `v(a)`. An argument that is no name is
-    /// no node.
+    /// `(a, b)`, and `(a, "0")` for `v(a)`. The `i`-th is what the `v` at
+    /// position `i` reads, whichever branch of the expression it is in.
     pub fn node_voltages(&self) -> Vec<(&str, &str)> {
         let mut nodes = Vec::new();
         self.0.walk(&mut |node| {
             if let ExprKind::Call(name, args) = &node.kind {
                 if name == "v" {
-                    if let Some(a) = args.first().and_then(node_name) {
-                        nodes.push((a, args.get(1).and_then(node_name).unwrap_or("0")));
+                    match args.as_slice() {
+                        [a] => nodes.extend(node_name(a).map(|a| (a, "0"))),
+                        [a, b] => nodes.extend(node_name(a).zip(node_name(b))),
+                        _ => {}
                     }
                 }
             }
@@ -140,9 +157,17 @@ impl Expr {
 
     /// Whether the expression reads the circuit temperature, `temper`.
     pub fn reads_temper(&self) -> bool {
+        self.reads_variable(|name| name == "temper")
+    }
+
+    pub(crate) fn reads_time_or_hertz(&self) -> bool {
+        self.reads_variable(|name| matches!(name, "time" | "hertz"))
+    }
+
+    fn reads_variable(&self, matches: fn(&str) -> bool) -> bool {
         let mut reads = false;
         self.0.walk(&mut |node| {
-            reads |= matches!(&node.kind, ExprKind::Ident(name) if name == "temper");
+            reads |= matches!(&node.kind, ExprKind::Ident(name) if matches(name));
         });
         reads
     }
@@ -172,6 +197,7 @@ impl Expr {
             .eval_shifted(&Constants {
                 scope,
                 temper: celsius,
+                nodes: self.node_voltages(),
             })
             .map_err(|e| Error::new(e.message))
     }
@@ -190,13 +216,17 @@ fn node_name(arg: &spice::Expr) -> Option<&str> {
 struct Constants<'a> {
     scope: &'a dyn Scope,
     temper: f64,
+    /// [`Expr::node_voltages`] of the expression being evaluated.
+    nodes: Vec<(&'a str, &'a str)>,
 }
 
 impl ParamScope for Constants<'_> {
     fn lookup(&self, name: &str) -> Option<f64> {
-        self.scope
-            .lookup(name)
-            .or_else(|| constant(name, self.temper))
+        self.scope.lookup(name).or_else(|| {
+            // ngspice-47 reads the circuit temperature as `temper` even
+            // ahead of a declaration of that name.
+            constant(name, self.temper).filter(|_| name == "temper" || !self.scope.is_pending(name))
+        })
     }
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
@@ -204,7 +234,14 @@ impl ParamScope for Constants<'_> {
     }
 
     fn voltage(&self, a: &str, b: &str) -> Option<f64> {
-        self.scope.voltage(a, b)
+        // The evaluator passes each name as it stands in the parsed
+        // expression, so its address tells one reference from another that
+        // is written the same.
+        let position = self
+            .nodes
+            .iter()
+            .position(|(node, _)| std::ptr::eq(node.as_ptr(), a.as_ptr()))?;
+        self.scope.voltage(position, a, b)
     }
 }
 
@@ -436,13 +473,32 @@ mod tests {
             self.parameters.get(name).copied()
         }
 
-        fn voltage(&self, a: &str, b: &str) -> Option<f64> {
+        fn voltage(&self, _: usize, a: &str, b: &str) -> Option<f64> {
             let node = |name: &str| match name {
                 "d" => Some(self.d),
                 "s" | "0" => Some(0.0),
                 _ => None,
             };
             Some(node(a)? - node(b)?)
+        }
+    }
+
+    /// A scope that answers each `v(a, b)` from the pair of ports at its
+    /// position, as the resolver does: `pairs` holds the ports each
+    /// reference reads, whatever names it was written with.
+    struct Positioned {
+        pairs: Vec<(&'static str, &'static str)>,
+        potential: fn(&str) -> Option<f64>,
+    }
+
+    impl Scope for Positioned {
+        fn lookup(&self, _name: &str) -> Option<f64> {
+            None
+        }
+
+        fn voltage(&self, position: usize, _a: &str, _b: &str) -> Option<f64> {
+            let (a, b) = self.pairs[position];
+            Some((self.potential)(a)? - (self.potential)(b)?)
         }
     }
 
@@ -490,9 +546,55 @@ mod tests {
         assert_eq!(err.message(), "`v` takes 1 or 2 argument(s), not 3");
         let err = Expr::parse("v(d+1,s)").unwrap().eval(&scope).unwrap_err();
         assert_eq!(err.message(), "`v` takes node names, not expressions");
-        // A number is no node name either.
-        let err = Expr::parse("v(2)").unwrap().eval(&scope).unwrap_err();
+        // A number is no node name either; digits alone are one.
+        let err = Expr::parse("v(2.5)").unwrap().eval(&scope).unwrap_err();
         assert_eq!(err.message(), "`v` takes node names, not expressions");
+        let err = Expr::parse("v(2)").unwrap().eval(&scope).unwrap_err();
+        assert_eq!(
+            err.message(),
+            "`v(2, 0)` reads a node voltage, which is not known here"
+        );
+    }
+
+    /// Three references written over four names, `a`, `b`, `x` and `y`,
+    /// answered from the ports `p` over `q`, `q` over `p` and `r` over
+    /// `q`, which stand at 3, 1 and 10 V: 2, -2 and 9 V. The second sits
+    /// where an evaluation may skip it, and the third keeps its own
+    /// position when it does.
+    #[test]
+    fn a_voltage_reference_keeps_its_position_past_one_an_evaluation_skips() {
+        let scope = Positioned {
+            pairs: vec![("p", "q"), ("q", "p"), ("r", "q")],
+            potential: |port| match port {
+                "p" => Some(3.0),
+                "q" => Some(1.0),
+                "r" => Some(10.0),
+                _ => None,
+            },
+        };
+        assert_eq!(
+            Expr::parse("v(a,b) + (c ? v(a,b) : v(x,y))")
+                .unwrap()
+                .node_voltages(),
+            [("a", "b"), ("a", "b"), ("x", "y")]
+        );
+        for (text, expected) in [
+            // The branch not taken leaves the reference after it at its
+            // position.
+            ("v(a,b) + (1 ? v(a,b) : v(x,y))", 0.0),
+            ("v(a,b) + (0 ? v(a,b) : v(x,y))", 11.0),
+            ("(v(b,a) ? v(x,y) : 0) + v(a,b)", 7.0),
+            ("(!v(b,a) ? v(x,y) : 0) + v(a,b)", 9.0),
+            ("max(v(a,b), 0 ? v(a,b) : v(x,y))", 9.0),
+            // The same past an operand that `&&` and `||` skip, and one
+            // they do not.
+            ("v(a,b) + (0 && v(a,b)) + v(x,y)", 11.0),
+            ("v(a,b) + (1 || v(a,b)) + v(x,y)", 12.0),
+            ("v(a,b) + (0 || v(a,b)) + v(x,y)", 12.0),
+        ] {
+            let value = Expr::parse(text).unwrap().eval(&scope).unwrap();
+            assert_eq!(value.number, expected, "{text}");
+        }
     }
 
     #[test]
@@ -509,12 +611,19 @@ mod tests {
         assert_eq!(expression.parameters(), ["a", "b", "tem"]);
         assert_eq!(expression.node_voltages(), [("d", "0"), ("s", "d")]);
         assert!(!expression.reads_temper());
-        let expression = Expr::parse("1 ? v(x,y) : v(1)").unwrap();
+        let expression = Expr::parse("1 ? v(x,y) : v(1.5)").unwrap();
         assert_eq!(
             expression.node_voltages(),
             [("x", "y")],
             "an argument that is no name is no node"
         );
+        // A node named by digits alone is a name: `1` and `2` are the ports
+        // of gf180mcu's `nplus_u_m1`.
+        let expression = Expr::parse("v(1,2)").unwrap();
+        assert_eq!(expression.parameters(), Vec::<&str>::new());
+        assert_eq!(expression.node_voltages(), [("1", "2")]);
+        // A number with a fraction is no node name.
+        assert!(Expr::parse("v(1.5,2)").unwrap().node_voltages().is_empty());
         assert_eq!(
             Expr::parse("e+hertz+time+1").unwrap().parameters(),
             Vec::<&str>::new()

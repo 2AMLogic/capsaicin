@@ -60,6 +60,13 @@ rd2 d2 d1 'max(1e-2,(rd*drift*(1+tr1*(temper+dtemp-25)))/(w/nf-wa)*tanh(ra*(v(d,
 xcore d g s b dev_n_drift
 .ends dev_n_drift_cell
 
+* Behind a call that swaps the drain and the source: the drain resistor
+* reads `v(d, s)` of the wrapper, the voltage of the cell's port `s` over
+* its port `d`.
+.subckt dev_n_drift_swapped d g s b
+xcore s g d b dev_n_drift
+.ends dev_n_drift_swapped
+
 * With a source resistor outside: the inner source port, whose voltage the
 * drain resistor reads, sits behind a resistor, so the drain has no path.
 .subckt dev_n_drift_source d g s b
@@ -74,6 +81,64 @@ xcore d1 g s b dev_n l = 0.6 w = {w} nf = {nf}
 rdrift d d2 2 m = {nf}
 rd2 d2 d1 'max(1e-2, 100/(w/nf-wa)*tanh(0.05*(v(d2,s)-1)))' m = {nf}
 .ends dev_n_drift_internal
+
+* The shape of the sky130 20 V devices: the MOSFET with its family in the
+* wrapper, a drift resistor on its drain whose expression reads the
+* voltage at the ports and at the drain node next to the MOSFET, with the
+* fingers as its multiplier, and parasitic diodes from the bulk to the
+* drain and to that node. Its `rdrift` and `hvvsat` follow the circuit
+* temperature, the first in its own text and over a global parameter, the
+* second through a parameter it reads. The wrapper's parameter
+* `dev_n_hv_base` shadows the global one and does not reach into the
+* global parameter that reads it. Sizes are in micrometres.
+.param dev_n_hv_base = 50
+.param dev_n_hv_scale = '1+0.001*(temper-30)*dev_n_hv_base/50'
+.subckt dev_n_hv d g s b
+.param m = 1 w = 3 r0 = 100 dev_n_hv_base = 200 tc1 = 0.01 vg = 0.7 vth = 0.7 vth2 = 0.1 hs0 = 2 ths = 0.005
++ avsat = 0.9
+.param rdrift = 'r0*(1+tc1*(temper-30))*dev_n_hv_scale'
+.param hscale = '1+ths*(temper-30)'
+.param hvvsat = 'hs0*hscale'
+m1 d1 g s b dev_n_hv__base w = {w} l = 0.6 m = {m}
+rldd d d1 'abs((1/w)*rdrift*(1+vg*(v(g,s)-vth))*(1+pwr((v(d,s)+vth2-min(v(d1,s),60))/hvvsat,avsat)))' tc1 = 0 tc2 = 0 m = {m}
+dnd1 b d dev_n_hv__diode area = 1
+dnd2 b d1 dev_n_hv__diode area = 1
+.model dev_n_hv__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_hv
+.model dev_n_hv__diode d
+
+* Resistor parameters bind in the scope where their expressions were defined.
+.param root_value = 10 global_alias = 'root_value+1'
+.subckt dev_n_laws d g s b
+.param root_value = 100 rlaw = '100+temper'
+xcore di g si b dev_n
+rd di d r = 'global_alias+v(g,s)'
+rs si s r = 'rlaw'
+.ends dev_n_laws
+
+* A conducting diode shunts the resistor at the MOSFET drain.
+.subckt dev_n_shunt d g s b
+xcore di g s b dev_n
+rd d di 1k
+dload di 0 shunt_model
+.ends dev_n_shunt
+.model shunt_model d is = 1e-14
+
+* The same behind a cell that swaps the drain and the source: the ports the
+* expression reads are the cell's, and the node next to the MOSFET stays.
+.subckt dev_n_hv_cell d g s b
+xcore s g d b dev_n_hv
+.ends dev_n_hv_cell
+
+* Another resistor between the one that reads the node and the MOSFET:
+* the node it reads is no terminal, and the drain has no path.
+.subckt dev_n_hv_twice d g s b
+.param m = 1
+m1 d2 g s b dev_n_hv_twice__base w = 3 l = 0.6 m = {m}
+rfirst d2 d1 5 m = {m}
+rldd d d1 'abs((1/3)*100*(1+0.7*(v(g,s)-0.7))*(1+pwr((v(d,s)+0.1-min(v(d1,s),60))/2,0.9)))' tc1 = 0 tc2 = 0 m = {m}
+.model dev_n_hv_twice__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_hv_twice
 
 * A resistor whose expression reads the temperature alone.
 .subckt dev_n_temper d g s b
@@ -183,3 +248,171 @@ xsecond d g s b missing_subckt_child
 .subckt missing_subckt_child d g s b
 xinner d g s b absent_subckt
 .ends missing_subckt_child
+
+* The shape of the gf180mcu `_dss` FETs: the MOSFET behind a call to a
+* resistor subcircuit on the drain and on the source, as `nplus_u_m1` is.
+* The callee holds one resistor between two of its ports, whose expression
+* reads the circuit temperature, the call's parameters, a global sheet
+* resistance and the voltage across itself, and a junction diode from its
+* third port to the port side. The call passes the width and the length of
+* the salicide-blocked diffusion, and the ports of the callee are named
+* by digits alone, which its `v(1,2)` reads. Sizes are in micrometres.
+.param sab_sheet = 60
+.subckt dev_n_sab_res 1 2 3 lr=lr wr=wr dtemp=0
+.param r_l='lr' r_w='wr' r_n='r_l/r_w'
+.param r_temp='1+0.001*(temper+dtemp-25)'
+.model sab_junction d
+d1 3 1 sab_junction area='r_w*r_l'
+rb 1 2 r='r_temp*r_n*(sab_sheet+0*abs(v(1,2))/r_n)'
+.ends dev_n_sab_res
+
+.subckt dev_n_sab d g s b w=10 l=1 m=1 s_sab=0.5 d_sab=2
+.param sab_l='(d_sab==0)?1e-15:d_sab'
+xr1 d d1 b dev_n_sab_res wr='w' lr='(d_sab==0)?1e-15:d_sab'
+xr2 s s1 b dev_n_sab_res wr='w' lr='s_sab'
+m0 d1 g s1 b dev_n_sab__base l = {l} w = {w} m = {m}
+.model dev_n_sab__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_sab
+
+* The same behind a cell.
+.subckt dev_n_sab_cell d g s b
+xcore d g s b dev_n_sab
+.ends dev_n_sab_cell
+
+* The junction diode on the MOSFET's side of the resistor: its current
+* would cross the resistor, and the drain has no path.
+.subckt dev_n_sab_shunt d g s b
+.param w = 10
+xr1 d d1 b dev_n_sab_shunt_res wr='w' lr='2'
+xcore d1 g s b dev_n l = 1 w = {w}
+.ends dev_n_sab_shunt
+.subckt dev_n_sab_shunt_res p_in p_out bulk wr=wr lr=lr
+rb p_in p_out r='lr/wr*sab_sheet'
+d1 bulk p_out sab_junction area='wr*lr'
+.ends dev_n_sab_shunt_res
+
+* A call that carries a multiplier of its own: the resistors are not followed.
+.subckt dev_n_sab_m d g s b
+.param w = 10
+xr1 d d1 b dev_n_sab_res wr='w' lr='2' m=2
+xcore d1 g s b dev_n l = 1 w = {w}
+.ends dev_n_sab_m
+
+* The cards in the outer wrapper, the MOSFET in a subcircuit defined
+* inside it: the scope declaring the card is the outer call, so the call
+* below it stays out of the card's expanded name.
+.subckt dev_n_scoped d g s b
+.param w = 1
+.subckt leaf d g s b
+.param l = 1 w = 1
+m0 d g s b dev_n_scoped__model l = {l} w = {w}
+.ends leaf
+.model dev_n_scoped__model.0 nmos level = 54 lmin = 1e-7 lmax = 1e-6 wmin = 1e-7 wmax = 1e-5
++ vth0 = 0.33
+xcore d g s b leaf l = 0.15 w = {w}
+.ends dev_n_scoped
+
+* Series links that ngspice reads differently from one resistor on the way.
+.global vlink
+* A diode on the far node: its current crosses the resistor behind it.
+.subckt link_far a b c
+rb a b 100
+d1 a c sab_junction
+.ends link_far
+.subckt dev_n_link_loaded d g s b
+xl tap d1 b link_far
+rout d tap 1k
+xcore d1 g s b dev_n
+.ends dev_n_link_loaded
+* The same diode with the far node the port itself: shared, still followed.
+.subckt dev_n_link_port d g s b
+xl d d1 b link_far
+xcore d1 g s b dev_n
+.ends dev_n_link_port
+* Two ports of the callee on the MOSFET's node.
+.subckt link_alias near far aux bulk
+rb near far 100
+d1 aux bulk sab_junction
+.ends link_alias
+.subckt dev_n_link_alias d g s b
+xl d1 d d1 b link_alias
+xcore d1 g s b dev_n
+.ends dev_n_link_alias
+* A resistor end on a global node of the callee.
+.subckt link_global a vlink
+rb a vlink 100
+.ends link_global
+.subckt dev_n_link_global d g s b
+xl d1 d link_global
+xcore d1 g s b dev_n
+.ends dev_n_link_global
+* A port written in the other case by the caller, the resistor reading v(a,b).
+.subckt link_volt a b
+rb a b r='100+0*abs(v(a,b))'
+.ends link_volt
+.subckt dev_n_link_case d g s b
+xl D d1 link_volt
+m0 d1 g s b dev_n_case__base l = 1 w = 1
+.model dev_n_case__base.0 nmos level = 54 lmin = 1e-7 lmax = 1e-5 wmin = 1e-7 wmax = 1e-5
+.ends dev_n_link_case
+* The multiplier: a declared `m` is a parameter and multiplies nothing, a
+* callee without one takes the multiplier above only when some call
+* gives it a multiplier.
+.subckt link_m4 a b m=4
+rb a b 100
+.ends link_m4
+.subckt dev_n_link_declared d g s b
+xl d d1 link_m4
+xcore d1 g s b dev_n
+.ends dev_n_link_declared
+.subckt link_plain a b x=0
+rb a b 100
+.ends link_plain
+.subckt link_given a b x=0
+rb a b 100
+.ends link_given
+.subckt dev_n_link_dropped d g s b
+xl d d1 link_plain
+xcore d1 g s b dev_n
+.ends dev_n_link_dropped
+.subckt dev_n_link_taken d g s b
+xl d d1 link_given
+xs s s1 link_given m=2
+xcore d1 g s1 b dev_n
+.ends dev_n_link_taken
+
+* Free parameters in a resistor link come from the enclosing call.
+.param sheet = 100
+.subckt link_sheet a b
+rb a b r={sheet}
+.ends link_sheet
+.subckt link_local a b
+rb a b r={local_sheet}
+.ends link_local
+.subckt dev_n_link_scope d g s b
+.param sheet=50 local_sheet=50
+xd d di link_sheet
+xinner di g s b link_source_wrapper
+.ends dev_n_link_scope
+.subckt link_source_wrapper d g s b
+xs s si link_local
+xcore d g si b dev_n
+.ends link_source_wrapper
+
+* A model name in resistor value position, and an explicit expression
+* using the same spelling as a model in the library.
+.model rm r (rsh=100 defw=1u)
+.subckt link_model a b
+rb a b RM
+.ends link_model
+.subckt link_expr a b
+rb a b {rm}
+.ends link_expr
+.subckt dev_n_link_model d g s b
+.param rm=75
+.model gate_model r (rsh=100 defw=1u)
+xd d di link_model
+rg g gi gate_model
+xs s si link_expr
+xcore di gi si b dev_n
+.ends dev_n_link_model

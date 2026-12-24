@@ -1,13 +1,17 @@
 //! The reader on a small hand-written library, in the shape of the two
 //! PDKs: a sky130-style wrapper with its family inside and sizes in
 //! micrometres, and a gf180mcu-style wrapper over a top-level family with
-//! sizes in metres. Runs without the PDKs.
+//! sizes in metres. Runs without the PDKs; the expanded model names are
+//! held to ngspice as well when it is installed.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 
+use capsaicin_modelcard::expr::Expr;
 use capsaicin_modelcard::{
-    oracle, BinRule, Error, Instance, Library, LibraryBuilder, Resistance, ResolvedInstance,
-    SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
+    oracle, BinRule, Binding, Error, Instance, Library, LibraryBuilder, Resistance,
+    ResolvedInstance, SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
 };
 
 fn fixture(path: &str) -> PathBuf {
@@ -120,6 +124,12 @@ fn a_sky130_style_instance_resolves_to_its_bin_and_parameters() {
     assert!(fet.calls.is_empty());
     assert_eq!(&*fet.mos, "mdev_n");
     assert_eq!(fet.ngspice_name("x1"), "m.x1.mdev_n");
+    assert_eq!(fet.model_scope, Some(1), "the wrapper declares the cards");
+    assert_eq!(
+        fet.ngspice_model_name("x1").as_deref(),
+        Some("x1:dev_n__model.0"),
+        "the instance, a colon, the bin"
+    );
     assert_eq!(
         fet.instance_param("nf"),
         Some(1.0),
@@ -130,6 +140,11 @@ fn a_sky130_style_instance_resolves_to_its_bin_and_parameters() {
     let fet = resolve(&tt, &Instance::subckt("dev_n").w(0.42).l(0.15));
     assert_eq!(&*fet.bin, "dev_n__model.1");
     assert_eq!(fet.param("vth0"), Some(0.30));
+    assert_eq!(
+        fet.ngspice_model_name("x1").as_deref(),
+        Some("x1:dev_n__model.1"),
+        "the bin selected, with its suffix"
+    );
 
     let ff = load("ff");
     let fet = resolve(&ff, &Instance::subckt("dev_n").w(1.0).l(0.15));
@@ -191,6 +206,12 @@ fn a_gf180mcu_style_instance_resolves_through_its_wrapper() {
     assert_eq!(fet.instance_param("m"), Some(1.0));
     assert!(!fet.statistical);
     assert_eq!(fet.ngspice_name("x1"), "m.x1.m0");
+    assert_eq!(fet.model_scope, Some(0), "the cards are at the top level");
+    assert_eq!(
+        fet.ngspice_model_name("x1").as_deref(),
+        Some("dev_p.0"),
+        "a global card takes no instance path"
+    );
 
     // The same family from an M line, which sets the parameters itself.
     let direct = resolve(
@@ -205,6 +226,11 @@ fn a_gf180mcu_style_instance_resolves_through_its_wrapper() {
     assert!(direct.path.is_empty());
     assert!(direct.calls.is_empty() && direct.mos.is_empty());
     assert_eq!(direct.ngspice_name("m1"), "m1");
+    assert_eq!(
+        direct.ngspice_model_name("m1").as_deref(),
+        Some("dev_p.0"),
+        "an M line names a global card"
+    );
     assert_eq!(direct.instance_param("m"), Some(3.0));
     assert_eq!(direct.instance_param("delvto"), Some(0.01));
     // Auto picks the subcircuit when there is one.
@@ -353,6 +379,12 @@ fn wrappers_are_followed_and_reported() {
     assert_eq!(fet.calls, ["xinner"]);
     assert_eq!(&*fet.mos, "mdev_n");
     assert_eq!(fet.ngspice_name("x1"), "m.x1.xinner.mdev_n");
+    assert_eq!(fet.model_scope, Some(2), "dev_n declares the cards");
+    assert_eq!(
+        fet.ngspice_model_name("x1").as_deref(),
+        Some("x1.xinner:dev_n__model.1"),
+        "the calls into the scope declaring the card: xinner, not the top"
+    );
     assert_eq!(fet.w, 4e-7, "0.2 µm, doubled");
     assert_eq!(&*fet.bin, "dev_n__model.1");
     assert_eq!(
@@ -376,6 +408,306 @@ fn wrappers_are_followed_and_reported() {
     assert_eq!(fet.instance_param("m"), Some(1.0));
     let pair = resolve(&hsa, &Instance::subckt("dev_n_pair").w(1.0).l(0.15).m(4.0));
     assert_eq!(pair.instance_param("m"), Some(1.0));
+}
+
+#[test]
+fn the_model_name_stops_at_the_scope_that_declares_the_card() {
+    let series = load("series");
+    // dev_n_scoped declares its card around a call into a subcircuit
+    // defined inside it: the call below the declaring scope stays out.
+    let scoped = resolve(&series, &Instance::subckt("dev_n_scoped"));
+    assert_eq!(scoped.path, ["dev_n_scoped", "leaf"]);
+    assert_eq!(scoped.calls, ["xcore"]);
+    assert_eq!(scoped.model_scope, Some(1));
+    assert_eq!(&*scoped.bin, "dev_n_scoped__model.0");
+    assert_eq!(
+        scoped.ngspice_model_name("x1").as_deref(),
+        Some("x1:dev_n_scoped__model.0"),
+        "xcore is below the scope that declares the card"
+    );
+
+    // No name without the declaring scope on the path. The walk enters
+    // each scope through one on the path, so no library resolves to
+    // this; the state is set by hand.
+    let mut fet = resolve(&series, &Instance::subckt("dev_n"));
+    assert_eq!(fet.model_scope, Some(1));
+    fet.model_scope = None;
+    assert_eq!(fet.ngspice_model_name("x1"), None);
+}
+
+#[test]
+fn the_instance_name_prefixes_a_call_into_a_subcircuit_defined_inside_its_caller() {
+    let series = load("series");
+    // dev_n_scoped defines leaf inside itself and calls it: ngspice
+    // writes the MOSFET's type letter before that call's name
+    // (`tests/instance_name_oracle.rs`, ngspice-47).
+    let scoped = resolve(&series, &Instance::subckt("dev_n_scoped"));
+    assert_eq!(scoped.calls, ["xcore"]);
+    assert_eq!(scoped.local_calls, [true]);
+    assert_eq!(scoped.ngspice_name("x1"), "m.x1.m.xcore.m0");
+
+    // A call into a subcircuit defined at the top level: no prefix, and
+    // the card's name keeps its scope either way.
+    let wide = resolve(&series, &Instance::subckt("dev_n_wide").w(0.5).l(0.15));
+    assert_eq!(wide.calls, ["xinner"]);
+    assert_eq!(wide.local_calls, [false]);
+    assert_eq!(wide.ngspice_name("x2"), "m.x2.xinner.mdev_n");
+    assert_eq!(
+        scoped.ngspice_model_name("x1").as_deref(),
+        Some("x1:dev_n_scoped__model.0")
+    );
+}
+
+/// One MOSFET of a measurement deck: the line ngspice is given for the
+/// top-level instance `top`, and the reader's instance for it.
+struct Probe {
+    top: &'static str,
+    line: &'static str,
+    instance: Instance,
+}
+
+fn probe(top: &'static str, line: &'static str, instance: Instance) -> Probe {
+    assert!(line.starts_with(top), "{line} is not the line of {top}");
+    Probe {
+        top,
+        line,
+        instance,
+    }
+}
+
+/// A deck of the mini fixtures for the pinned oracle: the lines that load
+/// the library, the MOSFETs in it, and the expanded model names besides
+/// the reader's that ngspice must refuse.
+struct Measurement {
+    name: &'static str,
+    setup: Vec<String>,
+    probes: Vec<Probe>,
+    refused: &'static [&'static str],
+}
+
+/// An `.include` of a mini fixture, as a deck writes it.
+fn include(path: &str) -> String {
+    format!(".include \"{}\"\n", fixture(path).display())
+}
+
+/// What ngspice printed for `@name[vth0]`.
+fn printed_vth0(out: &str, name: &str) -> Option<f64> {
+    let prefix = format!("@{name}[vth0] =");
+    out.lines()
+        .find_map(|line| line.strip_prefix(&prefix))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Whether ngspice refused `name` as a model.
+fn refused(out: &str, name: &str) -> bool {
+    out.lines()
+        .any(|line| line == format!("Error: no such device or model name {name}"))
+}
+
+impl Measurement {
+    /// The deck: the setup, the sources, the MOSFETs, then a control
+    /// block that asks for the `vth0` of every expanded name, the
+    /// reader's and the misspelled ones alike.
+    fn text(&self, names: &[String]) -> String {
+        let mut text = String::from("* capsaicin-modelcard oracle deck: expanded model names\n");
+        for line in &self.setup {
+            text.push_str(line);
+        }
+        text.push_str("vd d 0 1.2\nvg g 0 1.2\n");
+        for probe in &self.probes {
+            text.push_str(probe.line);
+            text.push('\n');
+        }
+        text.push_str(".op\n.control\nrun\n");
+        for name in names
+            .iter()
+            .map(String::as_str)
+            .chain(self.refused.iter().copied())
+        {
+            text.push_str(&format!("print @{name}[vth0]\n"));
+        }
+        text.push_str("quit\n.endc\n.end\n");
+        text
+    }
+
+    /// Runs the deck and checks that ngspice resolves `vth0` through each
+    /// expanded name the reader gives, and refuses every name in
+    /// `refused`.
+    fn check(&self, lib: &Library, oracle: &common::Oracle) {
+        let fets: Vec<ResolvedInstance> = self
+            .probes
+            .iter()
+            .map(|probe| resolve(lib, &probe.instance))
+            .collect();
+        let names: Vec<String> = fets
+            .iter()
+            .zip(&self.probes)
+            .map(|(fet, probe)| {
+                fet.ngspice_model_name(probe.top)
+                    .unwrap_or_else(|| panic!("{}: no model name", probe.top))
+            })
+            .collect();
+        let out = common::run_deck(self.name, &self.text(&names), "", oracle).expect("ngspice run");
+        for ((fet, probe), name) in fets.iter().zip(&self.probes).zip(&names) {
+            let top = probe.top;
+            let mine = fet.param("vth0").expect("the card has a vth0");
+            let reference = printed_vth0(&out, name)
+                .unwrap_or_else(|| panic!("ngspice does not resolve `{name}`:\n{out}"));
+            assert!(
+                common::close(mine, reference),
+                "{}, {name}: mine {mine}, ngspice {reference}",
+                self.name
+            );
+            assert!(
+                !refused(&out, name),
+                "{name} is a model: it is {top}'s card"
+            );
+        }
+        for name in self.refused {
+            assert!(
+                refused(&out, name),
+                "`{name}` is not a model; it should be refused:\n{out}"
+            );
+            assert_eq!(printed_vth0(&out, name), None, "`{name}` printed a value");
+        }
+    }
+}
+
+/// The expanded model names against the pinned oracle (#331): the
+/// spelling itself, not only that two devices differ. ngspice resolves
+/// `@<model>[vth0]` only through the expanded name of a MOSFET's selected
+/// bin: the sibling bin is refused too. So every name the reader gives
+/// must resolve to the card's `vth0`, and each misspelling must be
+/// refused with `no such device or model name`.
+///
+/// Measured on ngspice-47 on 2026-12-21, `ngspice -b -o deck.out
+/// deck.spice` on these decks: `@x1:dev_n__model.0[vth0] =
+/// 3.200000e-01`, `@x3.xinner:dev_n__model.1[vth0] = 3.000000e-01` and
+/// `@dev_p.0[vth0] = -4.00000e-01` resolve; `x3.xinner.dev_n__model.1`,
+/// `x3:dev_n__model.1`, `x3.xinner:dev_n__model`, `x1:dev_p.0` and
+/// `x5.xcore:dev_n_scoped__model.0` are refused. `showmod` cannot stand
+/// in for it: it cuts a long name to `x3.xinner:dev_n__mode`, and
+/// `listing e` prints each card's scope and family but not the bin a
+/// MOSFET took.
+///
+/// Without the oracle this test prints why and passes.
+#[test]
+fn expanded_model_names_are_what_ngspice_resolves() {
+    let Some(oracle) = common::ngspice() else {
+        eprintln!("skipping: no ngspice oracle; see CAPSAICIN_NGSPICE");
+        return;
+    };
+    // The `series` section: the corner's scale, the nMOS wrappers and
+    // the cards inside them, at depths one to three.
+    let local = Measurement {
+        name: "model-names-local",
+        setup: vec![
+            ".param mc_switch = 0\n".to_owned(),
+            include("corners/tt.spice"),
+            include("devices/nmos.lib"),
+            include("devices/series.lib"),
+        ],
+        probes: vec![
+            probe(
+                "x1",
+                "x1 d g 0 0 dev_n w = 1 l = 0.15",
+                Instance::subckt("dev_n").w(1.0).l(0.15),
+            ),
+            probe(
+                "x2",
+                "x2 d g 0 0 dev_n w = 0.42 l = 0.15",
+                Instance::subckt("dev_n").w(0.42).l(0.15),
+            ),
+            probe(
+                "x3",
+                "x3 d g 0 0 dev_n_wide w = 0.2 l = 0.15",
+                Instance::subckt("dev_n_wide").w(0.2).l(0.15),
+            ),
+            probe(
+                "x4",
+                "x4 d g 0 0 dev_n_drift_cell",
+                Instance::subckt("dev_n_drift_cell"),
+            ),
+            probe(
+                "x5",
+                "x5 d g 0 0 dev_n_scoped",
+                Instance::subckt("dev_n_scoped"),
+            ),
+        ],
+        refused: &[
+            "x3.xinner.dev_n__model.1",
+            "x3:dev_n__model.1",
+            "x3.xinner:dev_n__model",
+            "x5.xcore:dev_n_scoped__model.0",
+        ],
+    };
+    local.check(&load("series"), &oracle);
+    // The gf180mcu shape: the cards at the top level, through a wrapper
+    // and on an `M` line.
+    let global = Measurement {
+        name: "model-names-global",
+        setup: vec![
+            include("design.spice"),
+            include("corners_m/typical.spice"),
+            include("devices/pmos.lib"),
+        ],
+        probes: vec![
+            probe("x1", "x1 d g 0 0 dev_p", Instance::subckt("dev_p")),
+            probe(
+                "m2",
+                "m2 d g 0 0 dev_p l=5e-7 w=1e-6",
+                Instance::mos("dev_p").w(1e-6).l(5e-7),
+            ),
+        ],
+        refused: &["x1:dev_p.0"],
+    };
+    global.check(&load_m("typical"), &oracle);
+}
+
+#[test]
+fn model_parameters_and_bin_bounds_use_the_declaring_call() {
+    let path = "devices/model_scope.lib";
+    let lib = Library::load(fixture(path)).unwrap();
+    let measurement = Measurement {
+        name: "model-parameter-scope",
+        setup: vec![include(path)],
+        probes: vec![
+            probe(
+                "x1",
+                "x1 d g 0 0 global_wrapper",
+                Instance::subckt("global_wrapper"),
+            ),
+            probe(
+                "x2",
+                "x2 d g 0 0 local_wrapper",
+                Instance::subckt("local_wrapper"),
+            ),
+            probe(
+                "x3",
+                "x3 d g 0 0 local_wrapper vtset=0.3",
+                Instance::subckt("local_wrapper").with("vtset", 0.3),
+            ),
+        ],
+        refused: &[],
+    };
+    // ngspice-47: the model uses its declaring call's vtset, while the
+    // width uses the value visible at the MOSFET line.
+    let expected = [
+        ("core", 0.4, 8e-6),
+        ("inner.0", 0.6, 9e-6),
+        ("inner.1", 0.2, 9e-6),
+    ];
+    for (probe, (bin, vth0, width)) in measurement.probes.iter().zip(expected) {
+        let fet = resolve(&lib, &probe.instance);
+        assert_eq!(fet.param("vth0"), Some(vth0), "{}", probe.line);
+        assert_eq!(fet.bin, bin, "{}", probe.line);
+        assert!(common::close(fet.w, width), "{}", probe.line);
+    }
+    if let Some(oracle) = common::ngspice() {
+        measurement.check(&lib, &oracle);
+    }
 }
 
 /// The port a terminal is wired to, the resistors on the way from it and
@@ -479,13 +811,199 @@ fn series_resistances_of_the_wrappers_are_resolved() {
     }
 
     // An `M` line has no wrapper, and the gf180mcu DSS shape puts its
-    // resistors in a subcircuit of their own.
+    // resistors in a subcircuit of their own, each followed as one step.
     let tm = load_m("typical");
     let line = resolve(&tm, &Instance::mos("dev_p").w(1e-6).l(5e-7));
     assert_eq!(line.series, [None, None, None, None]);
     let dss = resolve(&tm, &Instance::subckt("dev_p_dss").w(1e-6).l(5e-7));
-    assert_eq!(port(&dss.series[0]), None);
+    assert_eq!(port(&dss.series[0]), wired("d", "xr1.r1", 1000.0));
     assert_eq!(port(&dss.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&dss.series[2]), wired("s", "xr2.r1", 1000.0));
+}
+
+/// The shape of the gf180mcu `_dss` FETs: the drain and the source reach
+/// their MOSFET through a call to a resistor subcircuit, whose resistor
+/// reads the circuit temperature, the call's parameters and the voltage
+/// across itself. The reader follows the call as one resistor on the way.
+#[test]
+fn a_resistor_in_a_called_subcircuit_is_followed() {
+    let tt = load("series");
+    let close = |got: f64, expected: f64| {
+        assert!(
+            (got - expected).abs() <= 1e-12 * expected.abs(),
+            "{got:e} here, {expected:e} expected"
+        );
+    };
+    let at = |terminal: f64, port: f64| {
+        move |node: &str| {
+            if node == SeriesResistance::TERMINAL {
+                terminal
+            } else {
+                port
+            }
+        }
+    };
+    let sab = resolve(&tt, &Instance::subckt("dev_n_sab").w(10.0).l(1.0));
+    assert_eq!(sab.path, ["dev_n_sab"]);
+    assert_eq!(sab.wrapper, ["x:xr1", "x:xr2"]);
+    assert_eq!(sab.ngspice_name("x1"), "m.x1.m0");
+    let drain = sab.series[0].as_ref().unwrap();
+    assert_eq!(drain.port, "d");
+    assert_eq!(drain.names().collect::<Vec<_>>(), ["xr1.rb"]);
+    // The voltage it reads is between the port and the MOSFET's terminal.
+    assert!(drain.reads_terminal());
+    let Resistance::Expression { nodes, .. } = &drain.resistors[0].value else {
+        panic!("the resistor follows the temperature");
+    };
+    assert_eq!(
+        nodes.as_slice(),
+        [("d".to_owned(), SeriesResistance::TERMINAL.to_owned())]
+    );
+    // 60 Ω per square over two squares, `1 + 0.001 (T - 25)` on them, and
+    // the voltage across the resistor at its zero coefficient.
+    close(drain.ohms_at(27.0, &at(1.0, 0.0)).unwrap(), 12.0 * 1.002);
+    close(drain.ohms_at(27.0, &at(-7.0, 3.0)).unwrap(), 12.0 * 1.002);
+    close(drain.ohms_at(125.0, &at(0.0, 0.0)).unwrap(), 12.0 * 1.1);
+    let source = sab.series[2].as_ref().unwrap();
+    assert_eq!(source.port, "s");
+    assert_eq!(source.names().collect::<Vec<_>>(), ["xr2.rb"]);
+    close(source.ohms_at(27.0, &at(0.0, 0.0)).unwrap(), 3.0 * 1.002);
+    assert_eq!(port(&sab.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&sab.series[3]), wired("b", "", 0.0));
+
+    // The wrapper's multiplier reaches the MOSFET and not the call, whose
+    // line carries none (`tests/multiplier_oracle.rs`): the sheet
+    // resistance stays per device.
+    let doubled = resolve(&tt, &Instance::subckt("dev_n_sab").w(10.0).l(1.0).m(2.0));
+    assert_eq!(doubled.instance_param("m"), Some(2.0));
+    close(
+        doubled.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &at(0.0, 0.0))
+            .unwrap(),
+        12.0 * 1.002,
+    );
+    // A salicide block of no length: the call's expression takes 1e-15.
+    let none = resolve(
+        &tt,
+        &Instance::subckt("dev_n_sab")
+            .w(10.0)
+            .l(1.0)
+            .with("d_sab", 0.0),
+    );
+    close(
+        none.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &at(0.0, 0.0))
+            .unwrap(),
+        60.0 * 1e-15 / 10.0 * 1.002,
+    );
+    // Behind a cell: the port read is the cell's, the terminal the MOSFET's.
+    let cell = resolve(&tt, &Instance::subckt("dev_n_sab_cell"));
+    assert_eq!(cell.path, ["dev_n_sab_cell", "dev_n_sab"]);
+    assert_eq!(cell.calls, ["xcore"]);
+    assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.m0");
+    let drain = cell.series[0].as_ref().unwrap();
+    assert_eq!((drain.port.as_str(), drain.reads_terminal()), ("d", true));
+
+    // A junction on the MOSFET's side would draw its current through the
+    // resistor, and a call with a multiplier of its own is not followed.
+    let shunt = resolve(&tt, &Instance::subckt("dev_n_sab_shunt"));
+    assert_eq!(port(&shunt.series[0]), None);
+    assert_eq!(port(&shunt.series[2]), wired("s", "", 0.0));
+    let multiplied = resolve(&tt, &Instance::subckt("dev_n_sab_m"));
+    assert_eq!(port(&multiplied.series[0]), None);
+}
+
+/// Where replacing a call with one resistor would change the circuit.
+#[test]
+fn a_series_link_that_is_more_than_a_resistor_is_not_followed() {
+    let tt = load("series");
+    let drain = |name: &str, m: Option<f64>| {
+        let mut instance = Instance::subckt(name);
+        if let Some(m) = m {
+            instance = instance.m(m);
+        }
+        port(&resolve(&tt, &instance).series[0])
+    };
+    // A diode on the far node loads the resistor that continues from it,
+    // and on the port itself the port is shared.
+    assert_eq!(drain("dev_n_link_loaded", None), None);
+    let at_port = resolve(&tt, &Instance::subckt("dev_n_link_port"));
+    assert_eq!(port(&at_port.series[0]), wired("d", "xl.rb", 100.0));
+    // Ports of the callee on one node of the call.
+    assert_eq!(drain("dev_n_link_alias", None), None);
+    // A global node inside the callee is not the call's.
+    assert_eq!(drain("dev_n_link_global", None), None);
+    // The caller's spelling of a port reaches the resistor's voltage.
+    let case = resolve(&tt, &Instance::subckt("dev_n_link_case"));
+    let link = case.series[0].as_ref().unwrap();
+    assert_eq!(link.port, "d");
+    let Resistance::Expression { nodes, .. } = &link.resistors[0].value else {
+        panic!("the resistor reads a voltage");
+    };
+    assert_eq!(
+        nodes.as_slice(),
+        [("d".to_owned(), SeriesResistance::TERMINAL.to_owned())]
+    );
+    // A declared `m` multiplies no device; a callee without it takes the
+    // multiplier above only when a call gives it a multiplier.
+    assert_eq!(
+        drain("dev_n_link_declared", None),
+        wired("d", "xl.rb", 100.0)
+    );
+    assert_eq!(
+        drain("dev_n_link_declared", Some(4.0)),
+        wired("d", "xl.rb", 100.0)
+    );
+    assert_eq!(
+        drain("dev_n_link_dropped", Some(4.0)),
+        wired("d", "xl.rb", 100.0)
+    );
+    assert_eq!(
+        drain("dev_n_link_taken", Some(4.0)),
+        wired("d", "xl.rb", 25.0)
+    );
+}
+
+#[test]
+fn series_link_parameters_follow_the_call_scope() {
+    let fet = resolve(&load("series"), &Instance::subckt("dev_n_link_scope"));
+    // The drain shadows a global. The source inherits a parameter through
+    // another wrapper, and there is no global by that name.
+    assert_eq!(port(&fet.series[0]), wired("d", "xd.rb", 50.0));
+    assert_eq!(port(&fet.series[2]), wired("s", "xs.rb", 50.0));
+}
+
+#[test]
+fn a_modeled_series_resistor_leaves_the_mosfet_resolved() {
+    let fet = resolve(&load("series"), &Instance::subckt("dev_n_link_model"));
+    assert_eq!(fet.path, ["dev_n_link_model", "dev_n"]);
+    assert!(fet.series[0].is_none()); // called link, global model
+    assert!(fet.series[1].is_none()); // direct resistor, local model
+    assert_eq!(port(&fet.series[2]), wired("s", "xs.rb", 75.0));
+}
+
+#[test]
+fn opening_a_selected_diode_inside_a_link_unloads_only_that_branch() {
+    let lib = load("series");
+    for (device, scope, names, ohms) in [
+        ("dev_n_link_loaded", "link_far", "rout+xl.rb", 1100.0),
+        ("dev_n_sab_shunt", "dev_n_sab_shunt_res", "xr1.rb", 12.0),
+    ] {
+        let call = Instance::subckt(device);
+        assert!(lib.resolve_each(&call).unwrap()[0].series[0].is_none());
+        for other in [(device, "d1"), (scope, "d2")] {
+            let fets = lib.resolve_each_with_open_diodes(&call, &[other]).unwrap();
+            assert!(fets[0].series[0].is_none());
+        }
+        let fets = lib
+            .resolve_each_with_open_diodes(&call, &[(scope, "D1")])
+            .unwrap();
+        assert_eq!(port(&fets[0].series[0]), wired("d", names, ohms));
+    }
 }
 
 /// The resistors of a wrapper that read the temperature and the voltage
@@ -548,7 +1066,10 @@ fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
     assert_eq!(*multiplier, 1.0);
     let bound: Vec<(&str, f64)> = parameters
         .iter()
-        .map(|(name, value)| (name.as_str(), *value))
+        .map(|(name, binding)| match binding {
+            Binding::Number(value) => (name.as_str(), *value),
+            other => panic!("`{name}` follows the temperature: {other:?}"),
+        })
         .collect();
     assert_eq!(
         bound,
@@ -599,6 +1120,11 @@ fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
     let cell = resolve(&tt, &Instance::subckt("dev_n_drift_cell"));
     assert_eq!(cell.path, ["dev_n_drift_cell", "dev_n_drift", "dev_n"]);
     assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.xcore.mdev_n");
+    assert_eq!(cell.model_scope, Some(3));
+    assert_eq!(
+        cell.ngspice_model_name("x1").as_deref(),
+        Some("x1.xcore.xcore:dev_n__model.0")
+    );
     let [_, SeriesResistor {
         name: _,
         value: Resistance::Expression { nodes, .. },
@@ -632,6 +1158,341 @@ fn resistors_that_read_the_temperature_and_port_voltages_are_followed() {
             .unwrap(),
         11.0
     ));
+}
+
+#[test]
+fn resistor_parameters_use_their_defining_scope_and_operating_temperature() {
+    let fet = resolve(&load("series"), &Instance::subckt("dev_n_laws"));
+    let drain = fet.series[0].as_ref().unwrap();
+    let source = fet.series[2].as_ref().unwrap();
+    assert_eq!(drain.ohms_at(27.0, &|_| 0.0).unwrap(), 11.0);
+    for (temperature, ohms) in [(27.0, 127.0), (125.0, 225.0)] {
+        assert_eq!(
+            source.ohms_at(temperature, &|_| unreachable!()).unwrap(),
+            ohms
+        );
+    }
+}
+
+#[test]
+fn a_diode_shunting_the_internal_drain_breaks_the_series_path() {
+    let tt = load("series");
+    let call = Instance::subckt("dev_n_shunt");
+    assert!(resolve(&tt, &call).series[0].is_none());
+    assert!(tt.resolve_each(&call).unwrap()[0].series[0].is_none());
+    for other in [("another_cell", "dload"), ("dev_n_shunt", "another_diode")] {
+        let fets = tt.resolve_each_with_open_diodes(&call, &[other]).unwrap();
+        assert!(fets[0].series[0].is_none());
+    }
+}
+
+#[test]
+fn open_diode_requires_an_unambiguous_subcircuit_definition() {
+    let lib = Library::load(fixture("devices/scoped_diodes.lib")).unwrap();
+    let pair = Instance::subckt("pair");
+    let fets = lib.resolve_each(&pair).unwrap();
+    assert_eq!(fets.len(), 2);
+    assert!(fets.iter().all(|fet| fet.series[0].is_none()));
+
+    let err = lib
+        .resolve_each_with_open_diodes(&pair, &[("Branch", "Dload")])
+        .expect_err("the two parents define different subcircuits named branch");
+    assert!(err.message().contains("ambiguous"), "{err}");
+    assert!(err.message().contains("Branch"), "{err}");
+}
+
+/// The resistor next to the MOSFET may read the voltage at the MOSFET's
+/// terminal, as the drift resistor of sky130's 20 V devices does, and the
+/// caller can declare the internal drain diode open. The reader
+/// follows the resistor, names the node [`SeriesResistance::TERMINAL`] and
+/// leaves its potential to the caller, who is asked for it under that
+/// name. A parameter of the resistor that follows the circuit temperature,
+/// in its own text or through a parameter it reads, is bound as the
+/// expression it is defined by and evaluated at the temperature the caller
+/// asks for; a parameter passed on the instance is the number it was given.
+#[test]
+fn the_resistor_on_the_mosfet_may_read_its_terminal() {
+    let tt = load("series");
+    let close = |got: f64, expected: f64| {
+        let close = (got - expected).abs() <= 1e-12 * expected.abs();
+        assert!(close, "{got:e} here, {expected:e} expected");
+        close
+    };
+    // The potential of each port of the instance and of the MOSFET's drain.
+    let potentials = |drain: f64, gate: f64, terminal: f64| {
+        move |node: &str| match node {
+            "d" => drain,
+            "g" => gate,
+            "s" | "b" => 0.0,
+            SeriesResistance::TERMINAL => terminal,
+            other => panic!("the resistor reads no port {other}"),
+        }
+    };
+    let number = |number: f64| Binding::Number(number);
+    let at_temperature = |text: &str, parameters: &[(&str, Binding)]| Binding::Temperature {
+        expression: Expr::parse(text).unwrap(),
+        parameters: parameters
+            .iter()
+            .map(|(name, binding)| ((*name).to_owned(), binding.clone()))
+            .collect(),
+    };
+    let resolve_hv = |call: &Instance| {
+        tt.resolve_each_with_open_diodes(call, &[("dev_n_hv", "dnd2")])
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    assert!(resolve(&tt, &Instance::subckt("dev_n_hv")).series[0].is_none());
+    let hv = resolve_hv(&Instance::subckt("dev_n_hv"));
+    assert_eq!(hv.ngspice_name("x1"), "m.x1.m1");
+    for (index, name) in [(1, "g"), (2, "s"), (3, "b")] {
+        assert_eq!(port(&hv.series[index]), wired(name, "", 0.0));
+    }
+    let drain = hv.series[0].as_ref().unwrap();
+    assert_eq!(drain.port, "d");
+    assert_eq!(drain.names().collect::<Vec<_>>(), ["rldd"]);
+    assert!(drain.reads_terminal());
+    assert!(drain.reads_port_voltages());
+    let [SeriesResistor {
+        value: Resistance::Expression {
+            parameters, nodes, ..
+        },
+        ..
+    }] = drain.resistors.as_slice()
+    else {
+        panic!("`rldd` reads the ports and the MOSFET's drain");
+    };
+    assert_eq!(
+        nodes,
+        &[
+            ("g".to_owned(), "s".to_owned()),
+            ("d".to_owned(), "s".to_owned()),
+            (SeriesResistance::TERMINAL.to_owned(), "s".to_owned()),
+        ],
+        "the ports as the wrapper spells them, and the node next to the MOSFET"
+    );
+    let bound: Vec<(&str, &Binding)> = parameters
+        .iter()
+        .map(|(name, binding)| (name.as_str(), binding))
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            ("avsat", &number(0.9)),
+            (
+                "hvvsat",
+                &at_temperature(
+                    "hs0*hscale",
+                    &[
+                        ("hs0", number(2.0)),
+                        (
+                            "hscale",
+                            at_temperature("1+ths*(temper-30)", &[("ths", number(0.005))]),
+                        ),
+                    ],
+                ),
+            ),
+            (
+                "rdrift",
+                &at_temperature(
+                    "r0*(1+tc1*(temper-30))*dev_n_hv_scale",
+                    &[
+                        (
+                            "dev_n_hv_scale",
+                            at_temperature(
+                                "1+0.001*(temper-30)*dev_n_hv_base/50",
+                                &[("dev_n_hv_base", number(50.0))],
+                            ),
+                        ),
+                        ("r0", number(100.0)),
+                        ("tc1", number(0.01)),
+                    ],
+                ),
+            ),
+            ("vg", &number(0.7)),
+            ("vth", &number(0.7)),
+            ("vth2", &number(0.1)),
+            ("w", &number(3.0)),
+        ],
+        "`rdrift` follows `temper` in its own text and over a global parameter, `hvvsat` through `hscale`; inside the global parameter, `dev_n_hv_base` is the global one and not the wrapper's"
+    );
+    assert!(close(
+        drain.ohms_at(27.0, &potentials(10.0, 5.0, 0.5)).unwrap(),
+        666.9361015199207
+    ));
+    // Near the drain port the saturation term falls away.
+    assert!(close(
+        drain.ohms_at(27.0, &potentials(10.0, 0.0, 9.9)).unwrap(),
+        18.538615616745243
+    ));
+    // The parameters follow the circuit temperature.
+    assert!(close(
+        drain.ohms_at(127.0, &potentials(10.0, 5.0, 0.5)).unwrap(),
+        1119.2120390842347
+    ));
+    assert!(close(
+        drain.ohms_at(-40.0, &potentials(10.0, 5.0, 0.5)).unwrap(),
+        262.7804700213398
+    ));
+    // The fingers divide the resistor, as they multiply the MOSFET.
+    let fingers = resolve_hv(&Instance::subckt("dev_n_hv").m(3.0));
+    assert_eq!(fingers.instance_param("m"), Some(3.0));
+    assert!(close(
+        fingers.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &potentials(10.0, 5.0, 0.5))
+            .unwrap(),
+        222.31203383997357
+    ));
+    // A parameter passed on the instance is the number it was given.
+    let doubled = resolve_hv(&Instance::subckt("dev_n_hv").with("r0", 200.0));
+    let [SeriesResistor {
+        value: Resistance::Expression { parameters, .. },
+        ..
+    }] = doubled.series[0].as_ref().unwrap().resistors.as_slice()
+    else {
+        panic!("the drain keeps its resistor");
+    };
+    let Binding::Temperature {
+        parameters: within, ..
+    } = &parameters["rdrift"]
+    else {
+        panic!("`rdrift` follows the temperature");
+    };
+    assert_eq!(within["r0"], number(200.0));
+    assert!(close(
+        doubled.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(27.0, &potentials(10.0, 5.0, 0.5))
+            .unwrap(),
+        1333.8722030398415
+    ));
+    let flat = resolve_hv(&Instance::subckt("dev_n_hv").with("tc1", 0.0));
+    assert!(close(
+        flat.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(127.0, &potentials(10.0, 5.0, 0.5))
+            .unwrap(),
+        568.127938621439
+    ));
+    // Through a cell that swaps the drain and the source: the ports the
+    // expression reads are the cell's, the drain is at the port `s`, and
+    // the node next to the MOSFET stays. With the cell's `s` at the drain
+    // bias and its `d` at ground, the resistance is the wrapper's, at
+    // every temperature.
+    let cell = resolve_hv(&Instance::subckt("dev_n_hv_cell"));
+    assert_eq!(cell.path, ["dev_n_hv_cell", "dev_n_hv"]);
+    assert_eq!(cell.ngspice_name("x1"), "m.x1.xcore.m1");
+    assert_eq!(port(&cell.series[2]), wired("d", "", 0.0));
+    let swapped = cell.series[0].as_ref().unwrap();
+    assert_eq!(swapped.port, "s");
+    assert!(swapped.reads_terminal());
+    let [SeriesResistor {
+        value: Resistance::Expression { nodes, .. },
+        ..
+    }] = swapped.resistors.as_slice()
+    else {
+        panic!("the cell keeps the resistor that reads the drain");
+    };
+    assert_eq!(
+        nodes,
+        &[
+            ("g".to_owned(), "d".to_owned()),
+            ("s".to_owned(), "d".to_owned()),
+            (SeriesResistance::TERMINAL.to_owned(), "d".to_owned()),
+        ]
+    );
+    let biased = |node: &str| match node {
+        "s" => 10.0,
+        "g" => 5.0,
+        "d" | "b" => 0.0,
+        SeriesResistance::TERMINAL => 0.5,
+        other => panic!("the resistor reads no port {other}"),
+    };
+    assert!(close(
+        swapped.ohms_at(27.0, &biased).unwrap(),
+        666.9361015199207
+    ));
+    assert!(close(
+        swapped.ohms_at(127.0, &biased).unwrap(),
+        1119.2120390842347
+    ));
+    // Another resistor between the one that reads the node and the MOSFET:
+    // the node is no terminal, and the drain has no path.
+    let twice = resolve(&tt, &Instance::subckt("dev_n_hv_twice"));
+    assert_eq!(port(&twice.series[0]), None);
+    assert_eq!(port(&twice.series[2]), wired("s", "", 0.0));
+}
+
+/// A cell that wires the drain of the wrapper it calls to its port `s` and
+/// its source to its port `d`: the resistor below still reads the wrapper's
+/// `v(d, s)`, from the pair of ports at its own position whatever their
+/// names, and has the resistance it has in the unswapped cell at the same
+/// biases.
+#[test]
+fn a_resistor_keeps_its_ports_through_a_cell_that_swaps_them() {
+    let tt = load("series");
+    let swapped = resolve(&tt, &Instance::subckt("dev_n_drift_swapped"));
+    assert_eq!(
+        swapped.path,
+        ["dev_n_drift_swapped", "dev_n_drift", "dev_n"]
+    );
+    assert_eq!(
+        port(&swapped.series[0]),
+        wired("s", "rdrift+rd2", 8.987556109725686),
+        "the drain, at the port `s`"
+    );
+    assert_eq!(port(&swapped.series[1]), wired("g", "", 0.0));
+    assert_eq!(port(&swapped.series[2]), wired("d", "", 0.0));
+    assert_eq!(port(&swapped.series[3]), wired("b", "", 0.0));
+    let Some(SeriesResistor {
+        value: Resistance::Expression { nodes, .. },
+        ..
+    }) = swapped.series[0].as_ref().and_then(|s| s.resistors.last())
+    else {
+        panic!("the drain keeps the resistor that reads the ports");
+    };
+    assert_eq!(
+        nodes,
+        &[("s".to_owned(), "d".to_owned())],
+        "the wrapper's `d` is the cell's port `s`"
+    );
+    // The potentials of the cell's ports, with the inner drain at 10 V at
+    // the port `drain` and the inner source at ground.
+    let biased = |drain: &'static str| {
+        move |node: &str| match node {
+            "d" | "s" if node == drain => 10.0,
+            "d" | "s" => 0.0,
+            other => panic!("the resistors read no port {other}"),
+        }
+    };
+    let close = |got: f64, expected: f64| {
+        let close = (got - expected).abs() <= 1e-12 * expected.abs();
+        assert!(close, "{got:e} here, {expected:e} expected");
+        close
+    };
+    let plain = resolve(&tt, &Instance::subckt("dev_n_drift_cell"));
+    assert_eq!(plain.path, ["dev_n_drift_cell", "dev_n_drift", "dev_n"]);
+    for (celsius, expected) in [(27.0, 373.30328375319726), (125.0, 396.3324892708017)] {
+        let swapped_ohms = swapped.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(celsius, &biased("s"))
+            .unwrap();
+        let plain_ohms = plain.series[0]
+            .as_ref()
+            .unwrap()
+            .ohms_at(celsius, &biased("d"))
+            .unwrap();
+        assert!(
+            close(swapped_ohms, plain_ohms),
+            "the swapped cell at {celsius} °C: {swapped_ohms:e} here, {plain_ohms:e} in the unswapped cell"
+        );
+        assert!(close(plain_ohms, expected));
+    }
 }
 
 #[test]

@@ -1,0 +1,17 @@
+[package]
+name = "capsaicin-wasm"
+description = "Zero-dependency WASI WebAssembly runner for the capsaicin BSIM4 DC, MNA, Newton, and Monte Carlo browser workbench."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "capsaicin_wasm"
+path = "src/main.rs"
+
+[dependencies]
+capsaicin = { path = "../capsaicin" }
+capsaicin-netlist = { path = "../capsaicin-netlist" }

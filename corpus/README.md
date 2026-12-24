@@ -164,9 +164,14 @@ no network is touched.
 `$CAPSAICIN_NGSPICE`, the pinned script
 [`tools/oracle/ngspice`](../tools/oracle/README.md) at the workspace root,
 then `ngspice` on `PATH`. The report records which one ran and the release it
-printed; `pinned` is true only for the workspace script. The CI workflow
-passes the pinned script and builds it from the same cache `oracle.yml`
-uses.
+printed; `pinned` is true only for the workspace script. The oracle is
+identified as `capsaicin-bench` and `capsaicin-profile` identify it
+(`capsaicin_device_oracle::identify`): a script whose `--version` names a
+release and the binary providing it, as the pinned script does, is accepted
+only when that binary's banner reports the same release, and that is the
+release recorded; any other script is a launcher and is the oracle itself.
+The CI workflow passes the pinned script and builds it from the same cache
+`oracle.yml` uses.
 
 Each deck runs as `<oracle> -n -b -r out.raw -o ngspice.log <deck>` in its
 own run directory under `home/run/<id>`. `-n` skips every `.spiceinit`, so a

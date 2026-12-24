@@ -198,7 +198,7 @@ fn the_recorded_refusals_match_a_live_ngspice() {
             ),
         )
         .unwrap();
-        let output = std::process::Command::new(&oracle.binary)
+        let output = std::process::Command::new(&oracle.identified.path)
             .args(["-n", "-b", "-o"])
             .arg(&printed)
             .arg(&run)

@@ -31,7 +31,7 @@ commands
 options
   --manifest PATH   corpus/manifest.toml by default, found upwards from here
   --home DIR        $CAPSAICIN_CORPUS_HOME, else $XDG_CACHE_HOME/capsaicin/corpus
-  --ngspice PATH    the oracle; default tools/oracle/ngspice, then $CAPSAICIN_NGSPICE, then PATH
+  --ngspice PATH    the oracle; else $CAPSAICIN_NGSPICE, else tools/oracle/ngspice, else PATH
   --only ID         this deck only (repeatable)
   --pdk ID          decks of this PDK only (list, run, size)
   --source ID       this source only (fetch, verify)
@@ -110,6 +110,17 @@ fn parse_args() -> Result<(String, Options), ExitCode> {
             _ if arg.starts_with("--") => return Err(usage(&format!("unknown option {arg}"))),
             _ => return Err(usage(&format!("unexpected argument {arg}"))),
         }
+    }
+    // Only run and size pass paths to an oracle in a per-deck directory.
+    if matches!(command.as_str(), "run" | "size")
+        && (opts.manifest.is_relative() || opts.home.is_relative())
+    {
+        let cwd = std::env::current_dir().map_err(|e| {
+            eprintln!("capsaicin-corpus: cannot resolve the invocation directory: {e}");
+            ExitCode::FAILURE
+        })?;
+        opts.manifest = cwd.join(opts.manifest);
+        opts.home = cwd.join(opts.home);
     }
     Ok((command, opts))
 }
@@ -286,14 +297,13 @@ fn env_cmd(m: &Manifest, opts: &Options) -> ExitCode {
 
 fn resolve(opts: &Options, corpus: &Path) -> Result<Oracle, ExitCode> {
     let workspace = corpus.parent().unwrap_or(Path::new("")).to_path_buf();
-    let mut oracle = match run::resolve_oracle(opts.ngspice.as_deref(), &workspace, true) {
+    let oracle = match run::resolve_oracle(opts.ngspice.as_deref(), &workspace, true) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("capsaicin-corpus: {e}");
             return Err(ExitCode::from(1));
         }
     };
-    oracle.version = run::oracle_version(&oracle.path);
     println!(
         "oracle: {} ({}, pinned: {}, ngspice {})",
         oracle.path.display(),

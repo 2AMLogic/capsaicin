@@ -128,7 +128,11 @@ fn resolved_parameters_match_ngspice() {
     let Some(oracle) = common::ngspice() else {
         return;
     };
-    eprintln!("oracle: {} ({})", common::version(&oracle), oracle.source);
+    eprintln!(
+        "oracle: {} ({})",
+        oracle.identified.version(),
+        oracle.source
+    );
     let mut compared = 0;
     for pdk in Pdk::ALL {
         for corner in pdk.corners() {

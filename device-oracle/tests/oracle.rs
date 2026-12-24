@@ -1,9 +1,11 @@
 //! Integration tests that run the real oracle. They need ngspice and an
 //! installed PDK root, so they are skipped unless `CAPSAICIN_ORACLE_IT=1`;
 //! `CAPSAICIN_NGSPICE` and `CAPSAICIN_PDK_ROOT` (or `PDK_ROOT`, `~/pdks`)
-//! say which.
+//! say which. The repository's wrapper, `tools/oracle/ngspice`, is exercised
+//! as the harness finds it by default, next to the binary CI names.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use capsaicin_device_oracle::compare::{compare, Tolerances};
 use capsaicin_device_oracle::harness::{default_pdk_root, Harness};
@@ -16,6 +18,41 @@ fn enabled() -> bool {
     std::env::var("CAPSAICIN_ORACLE_IT")
         .map(|v| v == "1")
         .unwrap_or(false)
+}
+
+fn repo() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crate sits inside the repository")
+}
+
+/// The binary the repository's wrapper provides. The tests that use it select
+/// the wrapper themselves, so the ambient `CAPSAICIN_NGSPICE` spelling does not
+/// matter.
+fn pinned_binary(wrapper: &Path) -> PathBuf {
+    let provided = Command::new(wrapper)
+        .arg("--path")
+        .output()
+        .expect("run the pinned oracle wrapper");
+    assert!(
+        provided.status.success(),
+        "the pinned oracle is unavailable ({})\n{}{}",
+        provided.status,
+        String::from_utf8_lossy(&provided.stdout),
+        String::from_utf8_lossy(&provided.stderr)
+    );
+    let binary = PathBuf::from(String::from_utf8_lossy(&provided.stdout).trim());
+    binary
+}
+
+/// The `** ` lines of a `--version` output on stdout, as the harness records
+/// the banner: the text after `** ` on each line, joined with " | ".
+fn banner(output: &[u8]) -> String {
+    String::from_utf8_lossy(output)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("** "))
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 fn harness() -> Harness {
@@ -205,4 +242,86 @@ fn a_device_that_does_not_exist_fails_loudly() {
         leftovers.is_empty(),
         "scratch directories left behind: {leftovers:?}"
     );
+}
+
+#[test]
+fn the_pinned_wrapper_is_resolved_to_its_binary() {
+    if !enabled() {
+        eprintln!("skipped: CAPSAICIN_ORACLE_IT is not 1");
+        return;
+    }
+    let wrapper = repo().join("tools/oracle/ngspice");
+    let binary = pinned_binary(&wrapper);
+    let through = Oracle::with_version(wrapper.clone()).unwrap();
+    assert_eq!(through.path, binary);
+    assert!(through.path.is_absolute());
+    assert_eq!(
+        through.banner,
+        Oracle::with_version(binary.clone()).unwrap().banner
+    );
+
+    let answer = Command::new(&wrapper).arg("--version").output().unwrap();
+    let claimed = String::from_utf8_lossy(&answer.stdout);
+    let release = claimed
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("ngspice "))
+        .expect("the wrapper names its release");
+    assert!(
+        through.banner.starts_with(&format!(
+            "ngspice-{release} : Circuit level simulation program | "
+        )),
+        "{}",
+        through.banner
+    );
+
+    let short = Command::new(&binary).arg("--version").output().unwrap();
+    let full = Command::new(&binary)
+        .arg("--version-full")
+        .output()
+        .unwrap();
+    assert_eq!(through.banner, banner(&short.stdout));
+    assert!(
+        banner(&full.stdout).len() > banner(&short.stdout).len(),
+        "the full banner is the longer one: the tables keep the short one"
+    );
+}
+
+#[test]
+fn the_wrapper_and_the_binary_find_the_same_cached_table() {
+    if !enabled() {
+        eprintln!("skipped: CAPSAICIN_ORACLE_IT is not 1");
+        return;
+    }
+    let wrapper = repo().join("tools/oracle/ngspice");
+    let binary = pinned_binary(&wrapper);
+    let request = spec(PdkId::Sky130, "sky130_fd_pr__nfet_01v8", 1.8)
+        .resolve()
+        .unwrap();
+    let cache =
+        std::env::temp_dir().join(format!("capsaicin-it-wrapper-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let pdk_root = default_pdk_root(None);
+    let generated = Harness::new(
+        Oracle::with_version(wrapper).unwrap(),
+        pdk_root.clone(),
+        cache.clone(),
+    )
+    .generate(&request, true)
+    .unwrap();
+    assert!(!generated.from_cache);
+    let cached = Harness::new(
+        Oracle::with_version(binary).unwrap(),
+        pdk_root,
+        cache.clone(),
+    )
+    .generate(&request, false)
+    .unwrap();
+    assert!(
+        cached.from_cache,
+        "the binary did not find the wrapper's table: their keys differ"
+    );
+    assert_eq!(cached.table, generated.table);
+    assert_eq!(cached.table.get("key"), generated.table.get("key"));
+    let _ = std::fs::remove_dir_all(&cache);
 }

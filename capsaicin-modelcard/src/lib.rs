@@ -71,6 +71,6 @@ pub use error::{Error, Location};
 pub use library::{Bin, Library, LibraryBuilder, LoadStats, MosDevice, Subckt, Warning};
 pub use pdk::{Pdk, Pdks};
 pub use resolve::{
-    BinRule, Instance, Resistance, ResolveKind, ResolvedInstance, SeriesResistance, SeriesResistor,
-    BIN_EDGE_TOLERANCE,
+    BinRule, Binding, Instance, Resistance, ResolveKind, ResolvedInstance, SeriesResistance,
+    SeriesResistor, BIN_EDGE_TOLERANCE,
 };

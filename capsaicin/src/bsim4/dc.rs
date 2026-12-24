@@ -23,14 +23,6 @@
 use super::params::{given, Instance, Params, Polarity, Release};
 use super::tangent::Tangent;
 
-/// Elementary charge, in coulomb (SI 2019).
-pub const Q: f64 = 1.602176634e-19;
-/// Boltzmann constant, in joule per kelvin.
-pub const K_B: f64 = 1.380649e-23;
-/// Vacuum permittivity, in farad per metre.
-pub const EPS0: f64 = 8.8541878128e-12;
-/// Permittivity of silicon, in farad per metre.
-pub const EPS_SI: f64 = 11.7 * EPS0;
 /// Celsius to kelvin.
 pub const KELVIN: f64 = 273.15;
 
@@ -50,6 +42,9 @@ const ORACLE_EPS_SI: f64 = 1.03594e-10; // F/m
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported(pub &'static str);
 
+const REVERSED_OVERSHOOT_FIELD: Unsupported =
+    Unsupported("a saturation field that velocity overshoot (lambda) leaves at or below zero");
+
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "BSIM4 DC core: {} is not supported yet", self.0)
@@ -65,6 +60,10 @@ pub struct Dc {
     pub polarity: Polarity,
     /// The temperature of evaluation, in kelvin.
     pub temp_k: f64,
+    /// Drawn width, length and finger count at which setup confirmed the
+    /// oracle's check of this model. Other sizes have no such confirmation.
+    /// [`Dc::with_checked_geometry`] says what it permits.
+    checked_geometry: Option<[f64; 3]>,
 }
 
 /// The operating point of one instance: the drain current into the drain
@@ -127,6 +126,15 @@ struct Sized {
     /// The flat-band voltage of the equivalent n-channel device: `vfb`
     /// when the card gives it, else from `vth0` (2.1.4).
     vfb: f64,
+    /// The body-effect coefficients as the oracle holds them for this
+    /// card: written, or the default of the one the card omits while it
+    /// writes the other, or the pair (2.2.8) to (2.2.12) derive when it
+    /// writes neither (`Dc::body_coefficients`).
+    k1: f64,
+    /// The card's `k2` and `eta0` with the shifts the stress effect gives
+    /// them for this instance.
+    k2: f64,
+    eta0: f64,
 }
 
 /// The quantities of the threshold model that the current needs too.
@@ -136,12 +144,32 @@ struct Body<const TRACK: bool> {
     lt: Tangent<TRACK>,
 }
 
-/// The smallest threshold stress factor `1 + wkvth0 / Wf^wlodvth` the
-/// shift is evaluated at; a smaller one is refused (13.1.6).
 /// The estimated gate-induced leakage current, in amperes, above which a
 /// terminal resistance is refused.
 const GIDL_REFUSAL_CURRENT: f64 = 1.0e-9;
-const MIN_STRESS_VTH_FACTOR: f64 = 0.01;
+/// The largest direct leakage drop allowed by the terminal guard. Smaller
+/// drops still require the displaced-observable comparison.
+const GIDL_REFUSAL_DROP: f64 = 1.0e-6;
+/// What the oracle adds to the square of a threshold stress factor before
+/// it takes the root that every stress shift of the threshold divides by:
+/// the base is even in the factor and never below `sqrt(1e-9)`
+/// (`docs/bsim4.md`, the stress probes).
+const STRESS_BASE_FLOOR: f64 = 1.0e-9;
+/// The defaults of a card that writes one body-effect coefficient alone:
+/// `k1` at 0.53 V^½ where `k2` is written, `k2` at -0.0186 V where `k1` is
+/// (`Dc::body_coefficients`).
+const DEFAULT_K1: f64 = 0.53;
+const DEFAULT_K2: f64 = -0.0186;
+/// The flat-band voltage the oracle gives a card that omits `vfb` together
+/// with `vth0`, on either release line; its geometry terms do not move it.
+const OMITTED_FLAT_BAND: f64 = -1.0;
+/// What the oracle multiplies the body-bias coefficients `γ1` and `γ2` of
+/// (2.2.10) and (2.2.11) by, and the depletion term of (2.2.12), when it
+/// derives `k1` and `k2`: measured on ngspice-47 to `1e-14` over the doping,
+/// the profile depth, `vbm`, `epsrox`, `toxe` and the nominal temperature,
+/// and shown by no constant of the rest of the model (`docs/bsim4.md`).
+const DERIVED_GAMMA: f64 = 0.99851608796026;
+const DERIVED_VBX_DEPLETION: f64 = 1.00022952483786;
 /// The floor the oracle gives each resistance of the substrate network, in
 /// ohms; a zero or negative value takes it too.
 const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
@@ -151,12 +179,110 @@ const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
 /// coefficient `njs` or `njd` (`docs/bsim4.md`, the substrate-resistance
 /// network). The DC core does not model it.
 const ZERO_AREA_JUNCTION_CURRENT: f64 = 1.0e-14;
+/// Junction shunt conductance in siemens with the oracle's default gmin.
+const JUNCTION_GMIN: f64 = 1.0e-12;
 /// Upper limit in volts for treating a body-junction drop as a small
-/// perturbation of the intrinsic body bias.
+/// perturbation of the intrinsic body bias, or of the intrinsic source or
+/// drain behind a terminal resistance.
 const JUNCTION_DISPLACEMENT: f64 = 1.0e-4;
 
+/// The voltages at the internal ends of the source and drain resistances,
+/// relative to the external source of the equivalent n-channel device, and
+/// those resistances there, in ohms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TerminalNodes {
+    source: f64,
+    drain: f64,
+    /// Intrinsic body voltage relative to the solved source.
+    vbs: f64,
+    source_ohms: f64,
+    drain_ohms: f64,
+}
+
+impl TerminalNodes {
+    fn intrinsic_biases(&self, gate: f64) -> (f64, f64, f64) {
+        (self.drain - self.source, gate - self.source, self.vbs)
+    }
+
+    /// Unloaded forward biases at the two side junctions, each referred to
+    /// its own intrinsic terminal. The body network divides the external
+    /// bulk and intrinsic body voltages at each side node.
+    fn junction_biases(&self, vbulk: f64, network: Option<SubstrateNetwork>) -> [f64; 2] {
+        let vds = self.drain - self.source;
+        let bulk = vbulk - self.source;
+        let Some(network) = network else {
+            return [bulk, bulk - vds];
+        };
+        let node = |(to_bulk, to_body)| (to_bulk * bulk + to_body * self.vbs) / (to_bulk + to_body);
+        [node(network.source), node(network.drain) - vds]
+    }
+
+    fn junction_drops(&self, [source, drain]: [f64; 2]) -> [f64; 2] {
+        [self.source_ohms * source, self.drain_ohms * drain]
+    }
+}
+
+/// Trial currents for the direct drops and the coupled solve. Independent
+/// bounds span a rectangle. For matched shunts of the same sign, a bound
+/// on |Is - Id| cuts off its single-terminal corners. Test the endpoints
+/// of each remaining edge, retaining the common load even at zero Vds.
+fn terminal_current_trials(bounds: [f64; 2], exact: [bool; 2], difference: f64) -> Vec<[f64; 2]> {
+    let mut trials = Vec::new();
+    let mut add = |pair: [f64; 2]| {
+        if pair != [0.0; 2] && !trials.contains(&pair) {
+            trials.push(pair);
+        }
+    };
+    let [source, drain] = bounds;
+    add(bounds);
+    if difference.is_finite()
+        && (source - drain).abs() <= difference
+        && source.signum() == drain.signum()
+        && exact == [false; 2]
+    {
+        // Clip each single-terminal corner to the two edges that meet it.
+        let residual = |current: f64| difference.min(current.abs()).copysign(current);
+        add([residual(source), 0.0]);
+        add([source, source - residual(source)]);
+        add([0.0, residual(drain)]);
+        add([drain - residual(drain), drain]);
+    } else {
+        // Known shunts stay applied even when the opposite bound is zeroed.
+        let base = std::array::from_fn(|i| if exact[i] { bounds[i] } else { 0.0 });
+        add(base);
+        add([source, base[1]]);
+        add([base[0], drain]);
+    }
+    trials
+}
+
+#[derive(Clone, Copy)]
+enum Junction {
+    Source,
+    Drain,
+}
+
+/// The ordinary diode selected by the effective junction geometry. Where
+/// the layout is unresolved, the current bound covers both possible diodes.
+#[derive(Clone, Copy, PartialEq)]
+enum JunctionSaturation {
+    Known(f64),
+    LayoutDependent { fixed: f64, geometric: f64 },
+    Unbounded,
+}
+
+impl JunctionSaturation {
+    fn upper(self) -> f64 {
+        match self {
+            Self::Known(current) => current,
+            Self::LayoutDependent { fixed, geometric } => fixed.max(geometric),
+            Self::Unbounded => f64::INFINITY,
+        }
+    }
+}
+
 /// The geometry the stress effect of one instance depends on, shared by
-/// the threshold shift and the velocity factor: the distance sums of
+/// the threshold shifts and the velocity factor: the distance sums of
 /// (13.1.3) and (13.1.8) and the length and one-finger width of the stress
 /// factors.
 struct StressGeometry {
@@ -164,6 +290,24 @@ struct StressGeometry {
     inv_ref: f64,
     length: f64,
     width: f64,
+}
+
+/// The shifts the stress effect (chapter 13) gives the card's `vth0`, `k2`
+/// and `eta0` for one instance, each in the unit of its parameter and
+/// added to the card's value as the oracle adds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StressShifts {
+    vth0: f64,
+    k2: f64,
+    eta0: f64,
+}
+
+impl StressShifts {
+    const NONE: Self = Self {
+        vth0: 0.0,
+        k2: 0.0,
+        eta0: 0.0,
+    };
 }
 
 /// The conductances of the substrate-resistance network between the
@@ -197,6 +341,47 @@ impl SubstrateNetwork {
     fn resistance(self) -> f64 {
         1.0 / self.conductance()
     }
+
+    /// The drop of the intrinsic body per ampere leaving a junction node.
+    fn junction_response(self) -> [f64; 2] {
+        let resistance = self.resistance();
+        [self.source, self.drain]
+            .map(|(to_bulk, to_body)| resistance * to_body / (to_bulk + to_body))
+    }
+}
+
+/// The temperature of evaluation against the card's `tnom`: the ratio the
+/// laws of `tempmod = 0` take, and the difference in kelvin those of
+/// `tempmod = 1` take.
+#[derive(Clone, Copy)]
+struct Temperature {
+    ratio: f64,
+    delta: f64,
+}
+
+/// A card value at the temperature of evaluation, from its value after the
+/// geometry scaling and its temperature coefficient, by the law the card's
+/// `tempmod` selects: at `tempmod = 0` the value gains the coefficient
+/// times `T/Tnom - 1`, in its own unit; at `tempmod = 1` it is multiplied
+/// by `1 + coefficient (T - Tnom)`. The manual writes the law for three
+/// sets of values, and each is this one:
+///
+/// - the mobility coefficients `ua`, `ub`, `uc` and `ud`, with `ua1`,
+///   `ub1`, `uc1` and `ud1`: (12.2.2) to (12.2.5) at `tempmod = 0` and
+///   (12.2.7) to (12.2.10) at `tempmod = 1`;
+/// - the saturation velocity, with `-at` because the manual subtracts:
+///   (12.3.1) and (12.3.2);
+/// - the series resistances, with `prt`: (12.4.1) to (12.4.6) and (12.4.7)
+///   to (12.4.12).
+///
+/// `check` refuses every other `tempmod`, so the second branch is
+/// `tempmod = 0` alone.
+fn at_temperature(value: f64, coefficient: f64, tempmod: i32, t: Temperature) -> f64 {
+    if tempmod == 1 {
+        value * (1.0 + coefficient * t.delta)
+    } else {
+        value + coefficient * (t.ratio - 1.0)
+    }
 }
 
 impl Params {
@@ -227,12 +412,58 @@ impl Dc {
             params,
             polarity,
             temp_k: temp_c + KELVIN,
+            checked_geometry: None,
         }
+    }
+
+    /// Record the geometry that model setup established receives the parameter
+    /// check. At that size the core can clamp a negative `prwg`, apply the
+    /// `a2` limits, and clamp an internal resistance that turns negative
+    /// with temperature. Without confirmation, current calculations that
+    /// need one of these adjustments return [`Unsupported`].
+    pub fn with_checked_geometry(mut self, inst: &Instance) -> Self {
+        self.checked_geometry = Some([inst.w, inst.l, inst.nf]);
+        self
     }
 
     /// Thermal voltage at the temperature of evaluation.
     pub fn vt(&self) -> f64 {
         THERMAL_VOLTAGE_PER_KELVIN * self.temp_k
+    }
+
+    /// The temperature of evaluation against the card's `tnom`.
+    fn temperature(&self) -> Temperature {
+        let tnom = self.params.tnom + KELVIN;
+        Temperature {
+            ratio: self.temp_k / tnom,
+            delta: self.temp_k - tnom,
+        }
+    }
+
+    /// The saturation velocity before the stress factor, at the temperature
+    /// of evaluation: (12.3.1) at `tempmod = 0`, (12.3.2) at `tempmod = 1`.
+    /// The manual's default `at` is a gradient for the first law; on a
+    /// `tempmod = 1` card that omits it the factor turns negative as soon
+    /// as the temperature rises above `tnom`, and the oracle's parameter
+    /// check is fatal there.
+    fn saturation_velocity_at_temperature(&self) -> f64 {
+        let p = &self.params;
+        at_temperature(p.vsat, -p.at_, p.tempmod, self.temperature())
+    }
+
+    /// The mobility coefficients `ua`, `ub`, `uc` and `ud` at the
+    /// temperature of evaluation: (12.2.2) to (12.2.5) at `tempmod = 0`,
+    /// each gaining its coefficient times `T/Tnom - 1`; (12.2.7) to
+    /// (12.2.10) at `tempmod = 1`, each multiplied by `1 + x1 (T - Tnom)`.
+    fn mobility_coefficients_at_temperature(&self) -> [f64; 4] {
+        let p = &self.params;
+        let t = self.temperature();
+        [
+            at_temperature(p.ua, p.ua1, p.tempmod, t),
+            at_temperature(p.ub, p.ub1, p.tempmod, t),
+            at_temperature(p.uc, p.uc1, p.tempmod, t),
+            at_temperature(p.ud, p.ud1, p.tempmod, t),
+        ]
     }
 
     /// The gate capacitance per unit area the DC core uses (section 1.1).
@@ -248,15 +479,27 @@ impl Dc {
         }
     }
 
+    /// The constant `C0` of the effective field of `mobmod` 2 (5.2.6): 2
+    /// for an n-channel card and 2.5 for a p-channel one.
+    fn universal_c0(&self) -> f64 {
+        match self.polarity {
+            Polarity::Nmos => 2.0,
+            Polarity::Pmos => 2.5,
+        }
+    }
+
     /// What the oracle decks do not reach is refused, not approximated.
     fn check(&self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &self.params;
-        if p.tempmod != 0 {
-            return Err(Unsupported("tempmod other than 0"));
+        // The card boundary has read every integer selector as the oracle
+        // does and reset the ones it has no model for (`Params::set`,
+        // `Params::reset_selectors` for a value written to the field), so
+        // the models of 2 and of 3 that the 4.6 line keeps are the ones
+        // that reach here without a model held.
+        if p.tempmod != 0 && p.tempmod != 1 {
+            return Err(Unsupported("tempmod other than 0 or 1"));
         }
-        if p.rbodymod != 0 && p.rbodymod != 1 && p.rbodymod != 2 {
-            return Err(Unsupported("rbodymod other than 0, 1 or 2"));
-        }
+        // `rbodymod` is 0, 1 or 2 here: the reset of any other integer.
         if p.rbodymod != 0 && !(p.gbmin >= 0.0 && p.gbmin.is_finite()) {
             return Err(Unsupported(
                 "a negative or non-finite body conductance (gbmin)",
@@ -272,15 +515,21 @@ impl Dc {
                 "a non-finite substrate resistance (rbpb, rbps, rbpd, rbsb, rbdb)",
             ));
         }
-        if !p.k1_given || !p.k2_given {
-            return Err(Unsupported("a card that omits k1 or k2"));
+        // A card that writes neither `k1` nor `k2` takes the pair (2.2.8)
+        // to (2.2.12) derive, over `vbm`. Its denominator is the negative
+        // square of the overdrive of `vbm` below the surface potential:
+        // zero at `vbm = 0`, where the oracle fails the operating point,
+        // and not a real number above it.
+        if !p.k1_given && !p.k2_given && !(p.vbm.is_finite() && p.vbm < 0.0) {
+            return Err(Unsupported(
+                "vbm at or above zero on a card that omits k1 and k2",
+            ));
         }
-        if !p.vth0_given {
-            // `vth0` then follows from `vfb` (2.1.4), given or defaulted.
-            return Err(Unsupported("a card that omits vth0"));
+        if p.dvt1w < 0.0 {
+            return Err(Unsupported("a negative dvt1w"));
         }
-        if p.dvt0 < 0.0 {
-            return Err(Unsupported("a negative dvt0"));
+        if p.nsub <= 0.0 {
+            return Err(Unsupported("non-positive substrate doping nsub"));
         }
         if !p.toxe_given && (p.toxp_given || p.dtox != 0.0) {
             return Err(Unsupported("a card that gives toxp or dtox but omits toxe"));
@@ -302,34 +551,11 @@ impl Dc {
                 "dsub (or drout, when dsub is omitted) at or below 0",
             ));
         }
-        if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
-            "dvt0w" => Some("the geometry scaling of dvt0w"),
-            "dvt1w" => Some("the geometry scaling of dvt1w"),
-            "dvt2w" => Some("the geometry scaling of dvt2w"),
-            "vbm" => Some("the geometry scaling of vbm"),
-            "nsub" => Some("the geometry scaling of nsub"),
-            "xt" => Some("the geometry scaling of xt"),
-            _ => None,
-        }) {
-            return Err(Unsupported(feature));
-        }
-        if p.k2 < 0.0 && p.vbm != -3.0 {
-            return Err(Unsupported("a negative k2 with vbm other than -3"));
-        }
-        if (p.dvt0 != 0.0 && p.dvt1 == 0.0) || (p.dvt0w != 0.0 && p.dvt1w == 0.0) {
-            // The shift is infinite; the oracle's value there is not held.
-            return Err(Unsupported(
-                "a nonzero dvt0 or dvt0w with dvt1 or dvt1w at 0",
-            ));
-        }
-        if self.stress_active(inst) {
-            if p.stk2 != 0.0 || p.steta0 != 0.0 {
-                return Err(Unsupported(
-                    "the stress shift of k2 and eta0 (stk2, steta0)",
-                ));
-            }
-            self.stress_vth0_shift(inst)?;
-        }
+        // A `dvt1` or `dvt1w` at exactly zero with its coefficient active
+        // puts the length factor of (2.4.5) at the exponential floor the
+        // oracle prints too (`threshold_length_floor.sp`).
+        // The stress shifts are finite wherever they are held.
+        self.stress_shifts(inst)?;
         Ok(())
     }
 
@@ -349,45 +575,60 @@ impl Dc {
                 "physical oxide thickness toxp outside the positive finite range",
             ));
         }
-        let ratio = self.temp_k / (p.tnom + KELVIN);
-        let vsat = p.vsat - p.at_ * (ratio - 1.0);
+        let t = self.temperature();
+        let vsat = self.saturation_velocity_at_temperature();
         if !vsat.is_finite() || vsat <= 0.0 {
             return Err(Unsupported(
                 "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
             ));
         }
-        if let Some(feature) = p.geometry.unheld_terms().find_map(|name| match name {
-            "ud" => Some("the geometry scaling of ud"),
-            "ud1" => Some("the geometry scaling of ud1"),
-            "prt" => Some("the geometry scaling of prt"),
-            _ => None,
-        }) {
-            return Err(Unsupported(feature));
+        // On the 4.5 line the oracle's parameter check resets `mobmod` 3,
+        // the high-k model of the 4.6 line, to 0 with a warning
+        // (`Params::mobility_model`): an omitted `ua`, `uc` or `uc1` has the
+        // defaults of `mobmod` 0, and the current takes its `mobmod` 0 path
+        // (`selector_reset.sp`).
+        if matches!(p.mobmod, 2 | 3) && (!p.eu.is_finite() || p.eu < 0.0) {
+            // The oracle's parameter check resets a negative `eu` to zero
+            // with a warning (`mobility_universal.sp` and `mobility_high_k.sp`
+            // hold `eu = 0`).
+            return Err(Unsupported(
+                "a negative or non-finite mobility exponent (eu)",
+            ));
         }
-        if p.mobmod != 0 && p.mobmod != 1 {
-            return Err(Unsupported("mobmod other than 0 or 1"));
-        }
-        if p.rdsmod != 0 && p.rdsmod != 1 {
-            return Err(Unsupported("rdsmod other than 0 or 1"));
-        }
-        if p.rdsmod == 1 {
-            if p.release == Release::Bsim46 {
-                // The external resistances are held on 4.5 cards only.
-                return Err(Unsupported("rdsmod 1 on a 4.6 card"));
-            }
-            if p.rsw < 0.0 || p.rdw < 0.0 || p.rswmin < 0.0 || p.rdwmin < 0.0 {
+        if p.mobmod == 3 && self.mobility_coefficients_at_temperature()[3] != 0.0 {
+            // The `ud` term of the high-k model is `ud [2 / (1 + Vgsteff /
+            // Vgsteff,Vth)]^ucs`, with `Vgsteff,Vth` the overdrive of
+            // (3.1.6) at the threshold, the body bias at zero
+            // (`docs/bsim4.md`, "The high-k mobility model"). Away from
+            // `tnom` the oracle moves the slope of `1 / X2` by `4e-3` at
+            // 100 K from it and by `1e-2` at `voff = 0.1 V`, and by `2.3e-3`
+            // on a 0.15 µm channel, on forms that are not located
+            // (`refused/mobility_high_k_ud.sp`), so it is held at `tnom`
+            // alone, on a channel of 1 µm or more.
+            if self.temp_k != p.tnom + KELVIN {
                 return Err(Unsupported(
-                    "a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)",
+                    "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom",
                 ));
             }
+            if let Ok((leff, _, _)) = self.dimensions(inst) {
+                if leff < 1.0e-6 {
+                    return Err(Unsupported(
+                        "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
+                    ));
+                }
+            }
         }
+        // `rdsmod` is 0 or 1 and `mobmod` the model of the card's line: the
+        // card boundary has applied the oracle's reset of any other value
+        // to 0, and the scaling of the card for this instance the reset of
+        // a value written to the field past it (`Params::reset_selectors`).
+        // The external resistances the card writes negative are set to zero
+        // at the temperature of evaluation
+        // (`temperature_scaled_resistances`).
         if self.has_terminal_resistance(inst) && !(inst.m.is_finite() && inst.m > 0.0) {
             return Err(Unsupported(
                 "a non-positive or non-finite multiplier m with terminal resistances",
             ));
-        }
-        if p.lambda_ != 0.0 {
-            return Err(Unsupported("velocity overshoot (lambda)"));
         }
         if p.pdits < 0.0 {
             // The oracle stops on a negative value on a checked and an
@@ -401,20 +642,29 @@ impl Dc {
                 "a negative DITS channel-length coefficient (pditsl)",
             ));
         }
-        if p.rdsw < 0.0 {
-            // The oracle sets a negative resistance to zero only on a checked
-            // card; the unchecked card is not held to it.
+        if p.rdsw < 0.0 && p.paramchk != 1 {
+            // The oracle's parameter check sets a negative resistance to zero
+            // only on a checked card, at the geometry it checks, where the
+            // current clamps it or refuses it for want of that geometry
+            // (`temperature_scaled_resistances`); an unchecked card keeps it,
+            // and there its printed conductances are not the slopes of its
+            // own current (`docs/bsim4.md`), so it is refused.
             return Err(Unsupported("a negative source/drain resistance (rdsw)"));
         }
-        if p.rdswmin < 0.0 {
-            // The oracle subtracts a negative minimum on an unchecked card and
-            // fails the operating point once the resistance turns negative.
-            return Err(Unsupported(
-                "a negative minimum source/drain resistance (rdswmin)",
-            ));
-        }
-        if p.a2 <= 0.0 {
-            // Lambda of (5.6.2e) leaves (5.6.2) without a positive root.
+        let a2_clamped =
+            p.paramchk == 1 && self.checked_geometry == Some([inst.w, inst.l, inst.nf]);
+        if p.a2 <= 0.0 && !a2_clamped {
+            // On an unchecked card the oracle fails the operating point at
+            // zero (`aborted/a2_zero.sp`) and uses a negative value as
+            // written (`refused/nonsaturation_negative_unchecked.sp`), where
+            // the saturation Early voltage the core forms from it is not
+            // held: a confirmed geometry does not make the card a checked
+            // one, and neither does a `paramchk` the oracle reads as an
+            // integer other than 1 (`aborted/a2_zero_paramchk_fraction.sp`
+            // writes 1.5, read as 2). On a checked card the parameter check
+            // sets both to 0.01 at the geometry it confirms
+            // (`nonsaturation_coefficient`); `for_current` refuses it at
+            // any other.
             return Err(Unsupported(
                 "a non-positive non-saturation coefficient (a2)",
             ));
@@ -444,8 +694,9 @@ impl Dc {
             // The oracle's 4.6.5 code departs from its 4.5.0 code here
             // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
             // with a `ud` term, the CLM and SCBE length away from
-            // `epsrox = 3.9`, and the conductances under stress.
-            if p.ud != 0.0 {
+            // `epsrox = 3.9`, and the conductances under stress. The `ud`
+            // term at `mobmod` 3 is the high-k model's own, held above.
+            if p.mobmod != 3 && at_temperature(p.ud, p.ud1, p.tempmod, t) != 0.0 {
                 return Err(Unsupported("the ud mobility term on a 4.6 card"));
             }
             if p.epsrox != 3.9 {
@@ -509,67 +760,64 @@ impl Dc {
     }
 
     /// One stress factor (13.1.3) from its width, length and product
-    /// coefficients and exponents.
+    /// coefficients and exponents, as the oracle forms it
+    /// (`docs/bsim4.md`, the stress probes): `1 + lk / Le^llod +
+    /// wk / Wf^wlod + pk / (Le^llod Wf^wlod)`, with `Le = L + XL` and `Wf`
+    /// the adjusted width of one finger, both in metres. An exponent the
+    /// card omits is zero and leaves its coefficient undivided; a zero or
+    /// a negative exponent is carried as written.
     fn stress_factor(
         g: &StressGeometry,
         (lk, llod): (f64, f64),
         (wk, wlod): (f64, f64),
         pk: f64,
-    ) -> Result<f64, Unsupported> {
+    ) -> f64 {
         let mut k = 1.0;
         if wk != 0.0 {
             k += wk / g.width.powf(wlod);
         }
         if lk != 0.0 {
-            if llod != 1.0 {
-                return Err(Unsupported(
-                    "a stress length reference (llod*) other than 1",
-                ));
-            }
-            k += lk / g.length;
+            k += lk / g.length.powf(llod);
         }
         if pk != 0.0 {
-            if llod != 1.0 || wlod != 1.0 {
-                return Err(Unsupported(
-                    "a stress reference (llod*, wlod*) other than 1",
-                ));
-            }
-            k += pk / (g.length * g.width);
+            k += pk / (g.length.powf(llod) * g.width.powf(wlod));
         }
-        Ok(k)
+        k
     }
 
-    /// The stress shift (13.1.6) of the card's `vth0` for an instance the
-    /// stress effect applies to, in volts, taken with the sign of that
-    /// `vth0`: it raises the magnitude of an n-channel threshold and lowers
-    /// that of a p-channel one. Zero when the effect is off. Only what the
+    /// The shifts the stress effect gives the card's threshold parameters
+    /// for an instance it applies to ([`Dc::stress_active`]): of `vth0`
+    /// (13.1.6), which `size` takes with the sign of that `vth0`; of `k2`
+    /// (`stk2`); and of `eta0` (`steta0`). As the oracle forms them
+    /// (`docs/bsim4.md`, the stress probes), each is its coefficient times
+    /// `Inv − Invref` over the root of `Kstress_vth0² + 1e-9` (13.1.3)
+    /// raised to 1, to `lodk2` and to `lodeta0`; an omitted `lodk2` or
+    /// `lodeta0` is 1. All are zero when the effect is off. Only what the
     /// threshold needs is checked, so the velocity-only terms (`ku0`,
     /// `tku0`, `vsat`) do not reach the threshold entry points.
-    fn stress_vth0_shift(&self, inst: &Instance) -> Result<f64, Unsupported> {
+    fn stress_shifts(&self, inst: &Instance) -> Result<StressShifts, Unsupported> {
         if !self.stress_active(inst) {
-            return Ok(0.0);
+            return Ok(StressShifts::NONE);
         }
         let p = &self.params;
         let g = self.stress_geometry(inst)?;
         let kstress_vth0 =
-            Self::stress_factor(&g, (p.lkvth0, p.llodvth), (p.wkvth0, p.wlodvth), p.pkvth0)?;
-        if kstress_vth0 <= 0.0 {
-            return Err(Unsupported("a non-positive stress factor"));
+            Self::stress_factor(&g, (p.lkvth0, p.llodvth), (p.wkvth0, p.wlodvth), p.pkvth0);
+        // The root keeps the base away from zero however small the stress
+        // factor, and makes it even in the factor: the oracle shifts by as
+        // much at a negative factor as at its opposite.
+        let root = (kstress_vth0 * kstress_vth0 + STRESS_BASE_FLOOR).sqrt();
+        let distance = g.inv - g.inv_ref;
+        let shifts = StressShifts {
+            vth0: p.kvth0 * distance / root,
+            k2: p.stk2 * distance / root.powf(p.lodk2),
+            eta0: p.steta0 * distance / root.powf(p.lodeta0),
+        };
+        if shifts.vth0.is_finite() && shifts.k2.is_finite() && shifts.eta0.is_finite() {
+            Ok(shifts)
+        } else {
+            Err(Unsupported("a non-finite stress shift"))
         }
-        // The shift divides by this factor, so a near-cancellation (`1 +
-        // wkvth0 / Wf^wlodvth` close to zero) magnifies a tiny difference
-        // in the width into the threshold. At 1e-4 the oracle differs by
-        // 0.95%; below this bound the quotient is not held to it.
-        if kstress_vth0 < MIN_STRESS_VTH_FACTOR {
-            return Err(Unsupported(
-                "a stress factor too close to zero to hold to the oracle",
-            ));
-        }
-        let shift = p.kvth0 / kstress_vth0 * (g.inv - g.inv_ref);
-        if !shift.is_finite() {
-            return Err(Unsupported("a non-positive or non-finite stress factor"));
-        }
-        Ok(shift)
     }
 
     /// The factor of (13.1.5) on the saturation velocity for an instance
@@ -582,7 +830,7 @@ impl Dc {
         let p = &self.params;
         let g = self.stress_geometry(inst)?;
         let ku0 = self.stress_ku0()?;
-        let kstress_u0 = Self::stress_factor(&g, (p.lku0, p.llodku0), (p.wku0, p.wlodku0), p.pku0)?;
+        let kstress_u0 = Self::stress_factor(&g, (p.lku0, p.llodku0), (p.wku0, p.wlodku0), p.pku0);
         if kstress_u0 <= 0.0 || p.vsat <= 0.0 {
             return Err(Unsupported(
                 "a non-positive stress factor or saturation velocity",
@@ -659,13 +907,14 @@ impl Dc {
     /// check that the resulting threshold parameters are supported.
     fn for_instance(&self, inst: &Instance) -> Result<Dc, Unsupported> {
         let (leff, weffp, _) = self.dimensions(inst)?;
-        let params = self.params.scaled(leff, weffp).ok_or(Unsupported(
+        let params = self.params.scaled_for_dc(leff, weffp).ok_or(Unsupported(
             "a geometry-scaled parameter outside the finite range",
         ))?;
         let dc = Dc {
             params,
             polarity: self.polarity,
             temp_k: self.temp_k,
+            checked_geometry: self.checked_geometry,
         };
         dc.check(inst)?;
         Ok(dc)
@@ -673,42 +922,98 @@ impl Dc {
 
     fn for_current(&self, inst: &Instance) -> Result<Dc, Unsupported> {
         let mut dc = self.for_instance(inst)?;
+        // The oracle may skip the model or check another geometry of it.
+        // Only setup can establish whether the scaled prwg was clamped.
+        if dc.params.paramchk == 1 && dc.params.prwg < 0.0 {
+            if self.checked_geometry != Some([inst.w, inst.l, inst.nf]) {
+                return Err(Unsupported(
+                    "negative scaled prwg without a confirmed parameter check at this geometry",
+                ));
+            }
+            dc.params.prwg = 0.0;
+        }
+        // The same check limits a2 to 0.01 through 1, a negative value
+        // included, at that size alone, and only `nonsaturation_coefficient`
+        // clamps it. A non-positive a2 is refused by name below, wherever
+        // the check is not confirmed.
+        let a2_out_of_range = !(0.01..=1.0).contains(&dc.params.a2);
+        if dc.params.paramchk == 1
+            && a2_out_of_range
+            && self.checked_geometry != Some([inst.w, inst.l, inst.nf])
+        {
+            return Err(Unsupported(
+                "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+            ));
+        }
         // The oracle's current limit is singular if geometry cancels an
         // explicitly enabled vtl. An omitted or nonpositive base disables it.
         if self.params.vtl_given && self.params.vtl > 0.0 && dc.params.vtl == 0.0 {
             return Err(Unsupported("source-end velocity vtl scaled to zero"));
         }
         dc.check_current(inst)?;
-        dc.temperature_scaled_resistances()?;
+        dc.temperature_scaled_resistances(inst)?;
         Ok(dc)
     }
 
-    /// (12.4.1) to (12.4.6) at `tempmod = 0`: each series resistance the
-    /// card gives, `rdsw` and `rdswmin` of an `rdsmod = 0` card and `rsw`,
-    /// `rdw`, `rswmin` and `rdwmin` of an `rdsmod = 1` card, gains `prt
-    /// (T/Tnom - 1)` in its own unit, the same at every width. The checks
-    /// of the card's own values run before this. The oracle sets an
-    /// external resistance the shift makes negative to zero. An internal
-    /// one it sets to zero at one geometry of the model only, the instance
-    /// it sets up first, and keeps at the others, so that card is refused
-    /// (`docs/bsim4.md`).
-    fn temperature_scaled_resistances(&mut self) -> Result<(), Unsupported> {
+    /// (12.4.1) to (12.4.6) at `tempmod = 0` and (12.4.7) to (12.4.12) at
+    /// `tempmod = 1`: each series resistance the card gives, `rdsw` and
+    /// `rdswmin` of an `rdsmod = 0` card and `rsw`, `rdw`, `rswmin` and
+    /// `rdwmin` of an `rdsmod = 1` card, gains `prt (T/Tnom - 1)` in its
+    /// own unit or is multiplied by `1 + prt (T - Tnom)`, the same at every
+    /// width. The checks of the card's own values run before this. The
+    /// oracle sets an external resistance that is negative at the
+    /// temperature of evaluation, written so or made so by the shift, to
+    /// zero, on a checked and an unchecked card alike. An internal one,
+    /// written negative or made so by the shift, it sets to zero on a
+    /// checked card at one geometry of the model, the instance it sets up
+    /// last, and keeps at the others. A model the deck sets up at one
+    /// geometry alone is that one: where the check is confirmed at the
+    /// geometry of `inst`, the clamp is the oracle's; elsewhere, and on an
+    /// unchecked card, the shifted value stands, and an unchecked card
+    /// with a negative `rdsw`, or a negative minimum under a nonzero
+    /// `rdsw`, is refused (`docs/bsim4.md`).
+    fn temperature_scaled_resistances(&mut self, inst: &Instance) -> Result<(), Unsupported> {
+        let (t, tempmod, prt) = (self.temperature(), self.params.tempmod, self.params.prt);
+        let shifted = |value: f64| at_temperature(value, prt, tempmod, t);
         let p = &mut self.params;
-        if p.prt == 0.0 {
-            return Ok(());
-        }
-        let shift = p.prt * (self.temp_k / (p.tnom + KELVIN) - 1.0);
         if p.rdsmod == 1 {
+            if prt != 0.0 {
+                for value in [&mut p.rsw, &mut p.rdw, &mut p.rswmin, &mut p.rdwmin] {
+                    *value = shifted(*value);
+                }
+            }
             for value in [&mut p.rsw, &mut p.rdw, &mut p.rswmin, &mut p.rdwmin] {
-                *value = (*value + shift).max(0.0);
+                *value = value.max(0.0);
             }
             return Ok(());
         }
-        let rdsw = p.rdsw + shift;
-        let rdswmin = p.rdswmin + shift;
-        if rdsw < 0.0 || rdswmin < 0.0 {
+        if prt == 0.0 && p.rdsw >= 0.0 && p.rdswmin >= 0.0 {
+            return Ok(());
+        }
+        let rdsw = shifted(p.rdsw);
+        let rdswmin = shifted(p.rdswmin);
+        if (rdsw < 0.0 || rdswmin < 0.0) && p.paramchk == 1 {
+            if self.checked_geometry != Some([inst.w, inst.l, inst.nf]) {
+                return Err(Unsupported(
+                    "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
+                ));
+            }
+            p.rdsw = rdsw.max(0.0);
+            p.rdswmin = rdswmin.max(0.0);
+            return Ok(());
+        }
+        if rdsw < 0.0 {
+            return Err(Unsupported("a negative source/drain resistance (rdsw)"));
+        }
+        // An unchecked card keeps a negative minimum as written. Under a
+        // nonzero `rdsw` the oracle's printed `gm` can depart from the slope
+        // of its own current, from an onset that moves with the bias and
+        // with `prwg` (`docs/bsim4.md`), so no bound on the card's values
+        // separates the two and the card is refused. At `rdsw = 0` there is
+        // no gated term to depart by (`resistance_negative.sp`).
+        if rdsw > 0.0 && rdswmin < 0.0 {
             return Err(Unsupported(
-                "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
+                "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)",
             ));
         }
         p.rdsw = rdsw;
@@ -754,23 +1059,42 @@ impl Dc {
         let xdep0 = (2.0 * ORACLE_EPS_SI * phis / (ORACLE_CHARGE * ndep)).sqrt();
         let lt0 = (ORACLE_EPS_SI * xdep0 / self.coxe()).sqrt();
 
-        // The stress shift (13.1.6) moves the card's `vth0`, so it lowers
-        // the magnitude of a p-channel threshold. The instance's `delvto`
+        // The stress shifts (chapter 13) move the card's `vth0`, so they
+        // lower the magnitude of a p-channel threshold, and its `k2` and
+        // `eta0`, which the threshold and the bulk charge factor read from
+        // `Sized`. The instance's `delvto`
         // adds to the signed `vth0`. In the equivalent NMOS convention,
         // both effective voltages shift by the same amount: `+delvto` for
         // NMOS and `-delvto` for PMOS. The shifts cancel in the difference
         // used by charge thickness. Poly-gate depletion uses the shifted `vfb`.
+        let stress = self.stress_shifts(inst)?;
         let delvto = self.sign() * inst.delvto;
-        let vth0 = self.sign() * (p.vth0 + self.stress_vth0_shift(inst)?) + delvto;
+        // A card that omits `vth0` takes it from the flat-band voltage:
+        // `vfb + Φs + k1 √Φs` for the equivalent n-channel device, over the
+        // `k1` the card holds, with `vfb` as written or at the -1 V the
+        // oracle gives it when the card omits that too (`Dc::size`,
+        // `docs/bsim4.md`).
+        let (k1, k2) = self.body_coefficients(ndep, phis)?;
+        let flat_band = if p.vfb_given || p.vth0_given {
+            p.vfb
+        } else {
+            OMITTED_FLAT_BAND
+        };
+        let vth0_card = if p.vth0_given {
+            self.sign() * p.vth0
+        } else {
+            flat_band + phis + k1 * phis.sqrt()
+        };
+        let vth0 = vth0_card + self.sign() * stress.vth0 + delvto;
         // `vfb` on the card is a value of the equivalent n-channel device
         // for either polarity: the oracle prints the same digits for a
         // `pmos` card and an `nmos` one that give the same `vfb`. An omitted
         // `vfb` follows from the `vth0` of the card, before the stress shift
         // (`docs/bsim4.md`, the stress probes) and after `delvto`.
-        let vfb = if p.vfb_given {
-            p.vfb + delvto
+        let vfb = if p.vfb_given || !p.vth0_given {
+            flat_band + delvto
         } else {
-            self.sign() * p.vth0 + delvto - phis - p.k1 * phis.sqrt()
+            self.sign() * p.vth0 + delvto - phis - k1 * phis.sqrt()
         };
         Ok(Sized {
             leff,
@@ -783,7 +1107,57 @@ impl Dc {
             vbi,
             vth0,
             vfb,
+            k1,
+            k2: k2 + stress.k2,
+            eta0: p.eta0 + stress.eta0,
         })
+    }
+
+    /// The body-effect coefficients the oracle holds for this card. A card
+    /// that writes `k1` alone has `k2` at the default of -0.0186 V, with
+    /// `Warning: k1 should be specified with k2.`, and one that writes `k2`
+    /// alone has `k1` at 0.53 V^½: the default is not scaled by the
+    /// geometry terms the card writes for it, where a written value is. A
+    /// card that writes neither takes the pair (2.2.8) to (2.2.12) derive,
+    /// from the doping, the profile depth and the body bias at which the
+    /// depletion width reaches it:
+    ///
+    /// `γ1 = sqrt(2 q εsi NDEP) / Cox`, `γ2 = sqrt(2 q εsi NSUB) / Cox`,
+    /// `Φs - Vbx = q NDEP XT² / (2 εsi)`,
+    /// `k2 = (γ1 - γ2)(sqrt(Φs - Vbx) - sqrt(Φs)) / (2 sqrt(Φs)
+    /// (sqrt(Φs - Vbm) - sqrt(Φs)) + Vbm)` and `k1 = γ2 - 2 k2
+    /// sqrt(Φs - Vbm)`, as the oracle forms it (`docs/bsim4.md`).
+    fn body_coefficients(&self, ndep: f64, phis: f64) -> Result<(f64, f64), Unsupported> {
+        let p = &self.params;
+        if p.k1_given && p.k2_given {
+            return Ok((p.k1, p.k2));
+        }
+        if p.k1_given {
+            return Ok((p.k1, DEFAULT_K2));
+        }
+        if p.k2_given {
+            return Ok((DEFAULT_K1, p.k2));
+        }
+        let nsub = p.nsub * 1.0e6;
+        let sqrt_phis = phis.sqrt();
+        let sqrt_vbm = (phis - p.vbm).sqrt();
+        let sqrt_vbx = (DERIVED_VBX_DEPLETION * ORACLE_CHARGE * ndep * p.xt * p.xt
+            / (2.0 * ORACLE_EPS_SI))
+            .sqrt();
+        let gamma = |doping: f64| {
+            DERIVED_GAMMA * (2.0 * ORACLE_CHARGE * ORACLE_EPS_SI * doping).sqrt() / self.coxe()
+        };
+        let gamma1 = gamma(ndep);
+        let gamma2 = gamma(nsub);
+        let k2 = (gamma1 - gamma2) * (sqrt_vbx - sqrt_phis)
+            / (2.0 * sqrt_phis * (sqrt_vbm - sqrt_phis) + p.vbm);
+        let k1 = gamma2 - 2.0 * k2 * sqrt_vbm;
+        if !k1.is_finite() || !k2.is_finite() {
+            return Err(Unsupported(
+                "a derived k1 or k2 outside the finite range on a card that omits both",
+            ));
+        }
+        Ok((k1, k2))
     }
 
     /// The threshold voltage (2.5.5) of the instance at the terminal
@@ -794,8 +1168,12 @@ impl Dc {
     /// `rbodymod` 1 or 2 card, solving the internal biases also requires a
     /// supported current model.
     pub fn vth(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
-        let dc = self.for_instance(inst)?;
-        let (vds, vgs, vbs) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let dc = if self.has_terminal_resistance(inst) || self.has_body_network() {
+            self.for_current(inst)?
+        } else {
+            self.for_instance(inst)?
+        };
+        let (vds, vgs, vbs) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         let (vds, _, vbs) = forward_biases(vds, vgs, vbs);
         let sized = dc.size(inst)?;
         let body = dc.body::<false>(&sized, vbs);
@@ -971,40 +1349,112 @@ impl Dc {
     /// depends on the bias it moves, so the drop is solved for; without the
     /// network the bias is `vbs` as given.
     fn body_node(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
+        self.loaded_body_node(inst, vds, vgs, vbs, 0.0)
+    }
+
+    /// As in `body_node`, with the voltage contributed by the junction
+    /// currents to the intrinsic body before substrate-current feedback.
+    fn loaded_body_node(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+        junction_shift: f64,
+    ) -> Result<f64, Unsupported> {
         let Some(resistance) = self.body_resistance(inst)? else {
             return Ok(vbs);
         };
         let (d, g, b) = forward_biases(vds, vgs, vbs);
+        let shifted = b + junction_shift;
         let residual = |body: f64| -> Result<f64, Unsupported> {
             let core = self.core_n::<false>(inst, d, g, body, None)?;
-            Ok(body - b - resistance * core.isub)
+            Ok(body - shifted - resistance * core.isub)
         };
-        let mut body = b;
-        for _ in 0..50 {
-            let r = residual(body)?;
-            if r.abs() <= 1.0e-13 * (1.0 + body.abs()) {
-                return Ok(vbs + body - b);
+        let settled = |body: f64, r: f64| r.abs() <= 1.0e-13 * (1.0 + body.abs());
+        let (low, r_low) = (shifted, residual(shifted)?);
+        if settled(low, r_low) {
+            return Ok(vbs + low - b);
+        }
+        // The substrate current enters the body node, so the root lies at or
+        // beyond the unloaded bias, where the residual is `-R Isub`. That
+        // current need not fall as the body rises: with a large `alpha0` the
+        // impact ionisation grows with the reverse body bias up to a peak
+        // and decreases beyond it, and the residual then has a stationary
+        // point on the way to a root that a Newton step from the unloaded
+        // bias runs into (`body_resistance_peak.sp`). Bracket the root
+        // first: probe from the drop the unloaded current would give,
+        // doubling the distance until the residual changes sign.
+        let toward_root = if r_low < 0.0 { 1.0 } else { -1.0 };
+        let reach = 1.0e3 * (1.0 + shifted.abs());
+        let mut span = r_low.abs().max(1.0e-9 * (1.0 + shifted.abs()));
+        let (high, r_high) = loop {
+            let high = shifted + toward_root * span;
+            let r_high = residual(high)?;
+            if r_high * r_low <= 0.0 {
+                break (high, r_high);
             }
-            // The slope of the residual is 1 - R dIsub/dVbs, near 1.
-            let step = 1.0e-7 * (1.0 + body.abs());
-            let slope = (residual(body + step)? - r) / step;
-            let newton = if slope.is_finite() && slope != 0.0 {
-                r / slope
-            } else {
-                r
+            if span >= reach {
+                return Err(Unsupported(
+                    "the substrate-resistance network without a converged intrinsic body potential",
+                ));
             }
-            .clamp(-0.5, 0.5);
-            // Damped Newton: halve the step until the residual shrinks.
-            let mut damping = 1.0;
-            let trial = loop {
-                let trial = body - damping * newton;
-                match residual(trial) {
-                    Ok(r_trial) if r_trial.abs() < r.abs() => break trial,
-                    _ if damping > 1.0e-4 => damping *= 0.5,
-                    _ => break trial,
+            span *= 2.0;
+        };
+        if settled(high, r_high) {
+            return Ok(vbs + high - b);
+        }
+        // Regula falsi inside the bracket, halving the residual kept at the
+        // end that stays when the other end moves twice in a row.
+        let (mut lo, mut r_lo, mut hi, mut r_hi) = if r_low < 0.0 {
+            (low, r_low, high, r_high)
+        } else {
+            (high, r_high, low, r_low)
+        };
+        // The ends of the bracket as evaluated, for a residual too steep
+        // to meet the tolerance between two adjacent floating-point biases.
+        let (mut at_low, mut at_high) = (r_low.abs(), r_high.abs());
+        let mut side = 0;
+        for _ in 0..200 {
+            // Interpolate; where that gives no point strictly inside the
+            // bracket, bisect, so the search stops only once the ends are
+            // adjacent floating-point biases.
+            let mut mid = (lo * r_hi - hi * r_lo) / (r_hi - r_lo);
+            if !(lo < mid && mid < hi) {
+                mid = lo + 0.5 * (hi - lo);
+                if !(lo < mid && mid < hi) {
+                    break;
                 }
-            };
-            body = trial;
+            }
+            let r_mid = residual(mid)?;
+            if settled(mid, r_mid) {
+                return Ok(vbs + mid - b);
+            }
+            if r_mid < 0.0 {
+                lo = mid;
+                r_lo = r_mid;
+                at_low = r_mid.abs();
+                if side < 0 {
+                    r_hi *= 0.5;
+                }
+                side = -1;
+            } else {
+                hi = mid;
+                r_hi = r_mid;
+                at_high = r_mid.abs();
+                if side > 0 {
+                    r_lo *= 0.5;
+                }
+                side = 1;
+            }
+        }
+        // A residual that crosses zero between two adjacent biases, with a
+        // slope of thousands, leaves the closer of the two within a
+        // nanovolt of the equation: that bias is the root to the precision
+        // of the arithmetic. A larger residual is a jump the model makes
+        // without a root.
+        if (at_low.min(at_high) <= 1.0e-9 * (1.0 + hi.abs())) && hi.next_down() <= lo {
+            return Ok(vbs + if at_low < at_high { lo } else { hi } - b);
         }
         Err(Unsupported(
             "the substrate-resistance network without a converged intrinsic body potential",
@@ -1055,41 +1505,20 @@ impl Dc {
         vbs: f64,
         vbulk: f64,
     ) -> [f64; 2] {
-        let p = &self.params;
         let Ok(Some(network)) = self.substrate_network(inst) else {
             return [f64::NEG_INFINITY, f64::INFINITY];
         };
         // To the external bulk node, and to the intrinsic body, on a side.
         let source = network.source;
         let drain = network.drain;
-        let direct = network.direct;
         let total = |side: (f64, f64)| side.0 + side.1;
         // The node of a side divides the bulk and body potentials.
         let node = |side: (f64, f64)| (side.0 * vbulk + side.1 * vbs) / total(side);
-        // The voltage a current injected at the node of a side leaves on
-        // the intrinsic body, per ampere.
-        let response = |side: (f64, f64), other: (f64, f64)| {
-            let parallel = other.0 * other.1 / total(other);
-            side.1 / (total(side) * (direct + side.1 + parallel) - side.1 * side.1)
-        };
-        let source_current = self.body_junction_current(
-            inst,
-            node(source),
-            [inst.as_, inst.ps],
-            [p.jss, p.jsws, p.jswgs],
-            p.njs,
-            p.xtis,
-        );
-        let drain_current = self.body_junction_current(
-            inst,
-            node(drain) - vds,
-            [inst.ad, inst.pd],
-            p.drain_current_densities(),
-            p.drain_emission_coefficient(),
-            p.drain_temperature_exponent(),
-        );
-        let source_drop = response(source, drain) * source_current;
-        let drain_drop = response(drain, source) * drain_current;
+        let source_current = self.junction_current_bound(inst, node(source), Junction::Source);
+        let drain_current = self.junction_current_bound(inst, node(drain) - vds, Junction::Drain);
+        let [source_response, drain_response] = network.junction_response();
+        let source_drop = source_response * source_current;
+        let drain_drop = drain_response * drain_current;
         if !source_drop.is_finite() || !drain_drop.is_finite() {
             return [f64::NEG_INFINITY, f64::INFINITY];
         }
@@ -1102,33 +1531,61 @@ impl Dc {
         ]
     }
 
-    /// Bound the junction current omitted from the body-network solve,
-    /// signed positive for forward bias and negative for reverse leakage. The
-    /// bottom, isolation-sidewall and gate-sidewall saturation currents
-    /// share the junction emission coefficient (BSIM4.5 manual, chapters
-    /// 10–12). Zero effective area and perimeter can select the oracle's
-    /// fixed saturation current in the 4.5 path.
-    fn body_junction_current(
-        &self,
-        inst: &Instance,
-        forward: f64,
-        [area, perimeter]: [f64; 2],
-        [bottom, sidewall, gate_edge]: [f64; 3],
-        emission: f64,
-        xti: f64,
-    ) -> f64 {
+    /// Upper bound on the saturation current at the device temperature. An
+    /// explicit area and perimeter determine it exactly. An omitted layout
+    /// dimension can leave a choice between the fixed and geometric diode.
+    fn junction_saturation(&self, inst: &Instance, side: Junction) -> JunctionSaturation {
         let p = &self.params;
+        let (
+            area,
+            perimeter,
+            [bottom, sidewall, gate_edge],
+            [jt_bottom, jt_side, jt_gate],
+            emission,
+            xti,
+        ) = match side {
+            Junction::Source => (
+                inst.as_,
+                inst.ps,
+                [p.jss, p.jsws, p.jswgs],
+                [p.jtss, p.jtssws, p.jtsswgs],
+                p.njs,
+                p.xtis,
+            ),
+            Junction::Drain => (
+                inst.ad,
+                inst.pd,
+                p.drain_current_densities(),
+                [
+                    given(p.jtsd).unwrap_or(p.jtss),
+                    given(p.jtsswd).unwrap_or(p.jtssws),
+                    given(p.jtsswgd).unwrap_or(p.jtsswgs),
+                ],
+                p.drain_emission_coefficient(),
+                p.drain_temperature_exponent(),
+            ),
+        };
+        let area = given(area);
         let perimeter = given(perimeter);
-        if area < 0.0 || perimeter.is_some_and(|length| length < 0.0) {
-            return f64::INFINITY;
+        let unknown_area = area.is_none() && [p.dmcg, p.dmci, p.dmdg, p.dmcgt] != [0.0; 4];
+        if area.is_some_and(|area| !area.is_finite() || area < 0.0)
+            || perimeter.is_some_and(|length| !length.is_finite() || length < 0.0)
+            || (unknown_area && (bottom > 0.0 || gate_edge > 0.0))
+            || (perimeter.is_none() && sidewall > 0.0)
+        {
+            return JunctionSaturation::Unbounded;
         }
-        if forward == 0.0 {
-            return 0.0;
-        }
-        if perimeter.is_none() && sidewall > 0.0 {
-            // The layout supplies the isolation perimeter. Without its length
-            // a nonzero sidewall density cannot bound the current.
-            return f64::INFINITY;
+        let area = area.unwrap_or(0.0);
+        // On the 4.5 path with permod = 1, the oracle subtracts the
+        // gate width from even a written zero isolation perimeter for
+        // the tunnelling current.
+        let sidewall_possible =
+            perimeter != Some(0.0) || (p.release == Release::Bsim45 && p.permod == 1);
+        if ((unknown_area || area != 0.0) && jt_bottom != 0.0)
+            || (sidewall_possible && jt_side != 0.0)
+            || jt_gate != 0.0
+        {
+            return JunctionSaturation::Unbounded;
         }
         let fixed = match p.release {
             Release::Bsim45 => ZERO_AREA_JUNCTION_CURRENT,
@@ -1136,23 +1593,41 @@ impl Dc {
         };
         let vt = self.vt();
         let Ok((_, _, width)) = self.dimensions(inst) else {
-            return f64::INFINITY;
+            return JunctionSaturation::Unbounded;
         };
         let gate_width = width * inst.nf.max(1.0);
         let isolation = perimeter.map(|length| {
             if p.permod == 1 {
-                (length - gate_width).max(0.0)
+                length - gate_width
             } else {
                 length
             }
         });
-        let saturation = if area == 0.0 && isolation == Some(0.0) {
+        if area == 0.0 && isolation.is_some_and(|length| length <= 0.0) {
             // Zero effective geometry selects the release-specific current,
             // even when the model supplies a gate-edge density.
-            fixed
+            if unknown_area && fixed != 0.0 {
+                // A nonzero layout area selects the geometric diode, whose
+                // active densities here are all zero.
+                JunctionSaturation::LayoutDependent {
+                    fixed,
+                    geometric: 0.0,
+                }
+            } else {
+                JunctionSaturation::Known(fixed)
+            }
         } else {
+            // With nonzero geometry the 4.5 oracle uses the signed
+            // perimeter after subtracting the gate width. The sidewall
+            // term can offset the bottom current. The 4.6 path clips
+            // the perimeter before forming the sum.
+            let isolation_length = isolation.unwrap_or(0.0);
+            let isolation_length = match p.release {
+                Release::Bsim45 => isolation_length,
+                Release::Bsim46 => isolation_length.max(0.0),
+            };
             let nominal = area * bottom.max(0.0)
-                + isolation.unwrap_or(0.0) * sidewall.max(0.0)
+                + isolation_length * sidewall.max(0.0)
                 + gate_width * gate_edge.max(0.0);
             let tnom = p.tnom + KELVIN;
             let vtnom = THERMAL_VOLTAGE_PER_KELVIN * tnom;
@@ -1161,19 +1636,72 @@ impl Dc {
                 / emission;
             let scaled = nominal * log_scale.exp();
             if !scaled.is_finite() {
-                return f64::INFINITY;
+                return JunctionSaturation::Unbounded;
             }
-            if area == 0.0 && isolation.is_none() {
-                // The layout may select either the fixed or the gate-edge current.
-                fixed.max(scaled)
+            let scaled = scaled.max(0.0);
+            // With the default layout an odd finger count leaves an outer
+            // diffusion on each side. With even fingers both ends are source.
+            // An outer diffusion contributes at least one junction width to
+            // its perimeter when the layout lengths are nonnegative.
+            let outer_perimeter = p.geomod == 0
+                && inst.nf >= 1.0
+                && inst.nf.fract() == 0.0
+                && (inst.nf % 2.0 == 1.0 || matches!(side, Junction::Source))
+                && p.dmcg >= 0.0
+                && p.dmci >= 0.0
+                && p.dmcgt == 0.0;
+            if area == 0.0 && isolation.is_none() && !outer_perimeter && fixed != scaled {
+                // An omitted perimeter can be zero on a shared diffusion.
+                JunctionSaturation::LayoutDependent {
+                    fixed,
+                    geometric: scaled,
+                }
             } else {
-                scaled
+                JunctionSaturation::Known(scaled)
             }
-        };
-        if saturation == 0.0 {
+        }
+    }
+
+    fn breakdown_parameters(&self, side: Junction) -> (f64, f64) {
+        let p = &self.params;
+        match side {
+            Junction::Source => (p.bvs, p.xjbvs),
+            Junction::Drain => (
+                given(p.bvd).unwrap_or(p.bvs),
+                given(p.xjbvd).unwrap_or(p.xjbvs),
+            ),
+        }
+    }
+
+    /// Bound the omitted junction current at its unloaded bias. The bottom,
+    /// isolation-sidewall and gate-sidewall currents share the junction's
+    /// emission coefficient (BSIM4.5 manual, chapters 10–12). The oracle's
+    /// gmin shunts the junction even when its diode is absent. An infinite
+    /// estimate signals a current that the guard cannot bound.
+    fn junction_current_bound(&self, inst: &Instance, forward: f64, side: Junction) -> f64 {
+        // At zero bias the ordinary diode, tunnelling and gmin currents
+        // vanish on diomod 1. On diomod 0 and 2 the clamped breakdown
+        // contribution still needs a bound, even at zero bias.
+        let zero = forward == 0.0;
+        let p = &self.params;
+        if zero && p.diomod == 1 {
             return 0.0;
         }
-        if emission <= 0.0 {
+        let saturation = self.junction_saturation(inst, side).upper();
+        if !saturation.is_finite() {
+            return f64::INFINITY;
+        }
+        let shunt = JUNCTION_GMIN * forward;
+        let emission = match side {
+            Junction::Source => p.njs,
+            Junction::Drain => p.drain_emission_coefficient(),
+        };
+        let vt = self.vt();
+        if saturation == 0.0 {
+            return shunt;
+        }
+        // Ordinary saturation current cannot bound reverse breakdown.
+        if emission <= 0.0 || (forward < 0.0 && p.diomod != 1) {
             return f64::INFINITY;
         }
         let exponent = forward / (emission * vt);
@@ -1181,11 +1709,32 @@ impl Dc {
             return f64::INFINITY;
         }
         if forward < 0.0 {
-            // A reverse-biased junction leaks up to its saturation current
-            // toward the terminal, which moves the node the other way.
-            return -saturation * (1.0 - exponent.exp());
+            return saturation * exponent.exp_m1() + shunt;
         }
-        saturation * exponent.exp()
+        // The breakdown prefactor contributes at positive bias too on
+        // diomod 0 and 2 (manual, chapter 10.1). Bound it by its full
+        // magnitude, omitting the subtractive exponential. On diomod 0
+        // ngspice-47 floors exp(-BV/NVt) at exp(-34); a 1e15 fitting
+        // coefficient makes this visible even at BV = 10 V.
+        let breakdown = if p.diomod == 1 {
+            0.0
+        } else {
+            let (voltage, factor) = self.breakdown_parameters(side);
+            if !matches!(p.diomod, 0 | 2)
+                || !voltage.is_finite()
+                || voltage <= 0.0
+                || !factor.is_finite()
+                || factor < 0.0
+                || (p.diomod == 2 && factor == 0.0)
+            {
+                return f64::INFINITY;
+            }
+            factor * (-voltage / (emission * vt)).max(-34.0).exp()
+        };
+        if zero {
+            return saturation * breakdown;
+        }
+        saturation * (exponent.exp() + breakdown) + shunt
     }
 
     /// Refuse junction currents whose bounded displacement leaves the range
@@ -1208,7 +1757,7 @@ impl Dc {
             return Ok(());
         }
         let reason = Unsupported(
-            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+            "a body junction behind the substrate-resistance network, whose current is not modelled",
         );
         let gain = self.body_loop_gain(inst, vds, vgs, vbs)?;
         // The displacement estimate applies on the stable side of the fold.
@@ -1227,39 +1776,327 @@ impl Dc {
             return Ok(());
         }
         let nominal = self.biased(inst, d, g, b)?;
-        // Allow half the docs/models.md tolerance for this omitted current.
-        // Use the displaced point as the reference, with the oracle floors.
+        for body in shifted {
+            if body == b {
+                continue;
+            }
+            let displaced = self.biased(inst, d, g, body)?;
+            if Self::junction_moves_an_observable(vds, &nominal, &displaced) {
+                return Err(reason);
+            }
+        }
+        Ok(())
+    }
+
+    /// Allow half the docs/models.md tolerance for an omitted junction
+    /// current: whether the operating point at the displaced bias differs
+    /// from `nominal` in a reported observable, the displaced point as the
+    /// reference and with the oracle floors. `vds` is the drain bias of the
+    /// applied frame: in reverse operation the applied-terminal drain
+    /// conductance also includes the response to moving the operating
+    /// source, and the small intrinsic gds is judged there too.
+    fn junction_moves_an_observable(
+        vds: f64,
+        nominal: &OperatingPoint,
+        displaced: &OperatingPoint,
+    ) -> bool {
         let close = |a: f64, b: f64, floor: f64| {
             a.is_finite()
                 && b.is_finite()
                 && ((a.abs() <= floor && b.abs() <= floor)
                     || (a - b).abs() <= 5e-4 * b.abs().max(floor))
         };
-        // In reverse operation the applied-terminal drain conductance also
-        // includes the response to moving the operating source.
         let reverse_gds = |op: &OperatingPoint| op.gds + op.gm + op.gmb;
-        for body in shifted {
-            if body == b {
+        [
+            (nominal.vth, displaced.vth, 0.0),
+            (nominal.vgsteff, displaced.vgsteff, 0.0),
+            (nominal.vdsat, displaced.vdsat, 0.0),
+            (nominal.vdseff, displaced.vdseff, 0.0),
+            (nominal.id, displaced.id, 1e-12),
+            (nominal.isub, displaced.isub, 1e-12),
+            (nominal.gm, displaced.gm, 1e-14),
+            (nominal.gds, displaced.gds, 1e-14),
+            (nominal.gmb, displaced.gmb, 1e-14),
+        ]
+        .into_iter()
+        .any(|(a, b, floor)| !close(a, b, floor))
+            || (vds < 0.0 && !close(reverse_gds(nominal), reverse_gds(displaced), 1e-14))
+    }
+
+    /// Equal, bias-independent resistances, including the contact,
+    /// minimum and diffusion terms of either resistance mode.
+    fn equal_fixed_resistances(&self, nodes: &TerminalNodes) -> bool {
+        let p = &self.params;
+        nodes.source_ohms == nodes.drain_ohms
+            && (p.rdsmod == 0 || (p.rsw == 0.0 && p.rdw == 0.0) || (p.prwg == 0.0 && p.prwb == 0.0))
+    }
+
+    /// Identical monotone shunts behind equal fixed resistances oppose the
+    /// intrinsic drain-to-source voltage. With identical body-network arms
+    /// each diode sees the same divider and local series resistance, so a
+    /// difference of at most |Vds| drives the differential current.
+    fn junction_current_difference(
+        &self,
+        inst: &Instance,
+        span: f64,
+        biases: [f64; 2],
+        network: Option<SubstrateNetwork>,
+    ) -> f64 {
+        let p = &self.params;
+        if network.is_some_and(|net| net.source != net.drain) {
+            return f64::INFINITY;
+        }
+        let saturation = self.junction_saturation(inst, Junction::Source);
+        if saturation != self.junction_saturation(inst, Junction::Drain)
+            || saturation == JunctionSaturation::Unbounded
+            || (matches!(saturation, JunctionSaturation::LayoutDependent { .. })
+                && !(p.geomod == 0
+                    && inst.nf % 2.0 == 1.0
+                    && inst.as_ == inst.ad
+                    && inst.ps == inst.pd))
+            || p.drain_emission_coefficient() != p.njs
+            || (p.diomod != 0 && p.ijthdfwd != p.ijthsfwd)
+            || (p.diomod != 1
+                && self.breakdown_parameters(Junction::Source)
+                    != self.breakdown_parameters(Junction::Drain))
+            || (p.diomod == 2 && p.ijthsrev != p.ijthdrev)
+        {
+            return f64::INFINITY;
+        }
+        if span == 0.0 {
+            return 0.0;
+        }
+
+        // Allow the checked motion of the terminal and of the common
+        // body. A local series resistance pulls a reverse bias toward zero
+        // and reduces the slope of a forward-biased diode.
+        let margin = if network.is_some() {
+            2.0 * JUNCTION_DISPLACEMENT
+        } else {
+            JUNCTION_DISPLACEMENT
+        };
+        let high = (biases[0].max(biases[1]) + margin).next_up();
+        let high = if network.is_some() {
+            high.max(0.0)
+        } else {
+            high
+        };
+        let nvt = p.njs * self.vt();
+        if nvt <= 0.0 || high / nvt > 40.0 {
+            return f64::INFINITY;
+        }
+        let breakdown = if p.diomod == 1 {
+            0.0
+        } else {
+            // On the forward branch the breakdown exponential decays,
+            // so its slope is at most the full prefactor divided by nVt.
+            // Keep independent trials if a junction could reach reverse
+            // breakdown, including the drop across its local resistance.
+            let at_zero = self.junction_current_bound(inst, 0.0, Junction::Source);
+            let local_drop = network.map_or(0.0, |net| at_zero / (net.source.0 + net.source.1));
+            if biases[0].min(biases[1]) - margin <= local_drop {
+                return f64::INFINITY;
+            }
+            at_zero * (span / nvt)
+        };
+        // Maximum exponential increment across the span, evaluated
+        // without subtracting two nearly equal forward currents.
+        let ordinary = saturation.upper() * (high / nvt).exp() * -(-span / nvt).exp_m1();
+        (ordinary + breakdown + JUNCTION_GMIN * span).next_up()
+    }
+
+    /// Refuse a body junction whose current, crossing the resistance of
+    /// its terminal, would move the intrinsic source or drain by more than
+    /// [`JUNCTION_DISPLACEMENT`], a current the DC core does not model,
+    /// or whose smaller move appreciably changes a reported observable.
+    fn check_terminal_junctions(
+        &self,
+        inst: &Instance,
+        ports: [f64; 3],
+        nodes: &TerminalNodes,
+    ) -> Result<(), Unsupported> {
+        let network = self.substrate_network(inst)?;
+        let biases = nodes.junction_biases(ports[2], network);
+        let current = |ohms, bias, side| {
+            if ohms == 0.0 && network.is_none() {
+                0.0
+            } else {
+                self.junction_current_bound(inst, bias, side)
+            }
+        };
+        let currents = [
+            current(nodes.source_ohms, biases[0], Junction::Source),
+            current(nodes.drain_ohms, biases[1], Junction::Drain),
+        ];
+        let exact = std::array::from_fn(|i| currents[i] == JUNCTION_GMIN * biases[i]);
+        let response = network.map_or([0.0; 2], SubstrateNetwork::junction_response);
+        let difference = if self.equal_fixed_resistances(nodes) && exact == [false; 2] {
+            self.junction_current_difference(inst, ports[0].abs(), biases, network)
+        } else {
+            f64::INFINITY
+        };
+        let trials = terminal_current_trials(currents, exact, difference);
+        self.check_terminal_loads(
+            inst, ports, nodes, trials, response.map(|ohms| -ohms),
+            Unsupported("a body junction current across the resistance of its terminal, which is not modelled"),
+        )
+    }
+
+    /// Bound the omitted gate-induced leakage at each physical terminal.
+    /// Use both the applied and solved node biases, since the resistance
+    /// can move either node, and the greater reverse body bias.
+    fn check_terminal_leakage(
+        &self,
+        inst: &Instance,
+        ports @ [vds, vgs, vbulk]: [f64; 3],
+        nodes: &TerminalNodes,
+    ) -> Result<(), Unsupported> {
+        let p = &self.params;
+        if p.agidl == 0.0 && p.agisl == 0.0 {
+            return Ok(());
+        }
+        let bulk = vbulk.min(nodes.vbs + nodes.source);
+        let sized = self.size(inst)?;
+        let width = sized.weffcj * inst.nf.max(1.0);
+        // The drain field uses Vgs after poly depletion, and the source
+        // field uses Vgd after depletion. Use the smaller of the applied
+        // and solved opposite-terminal potentials to bound each drop.
+        let leak = |[a, b, c, e]: [f64; 4], node: f64, opposite: f64| {
+            let depletion = self.poly_gate_drop(&sized, vgs - opposite);
+            let field = (node - vgs + depletion - e) / (3.0 * p.toxe);
+            let reverse = node - bulk;
+            if a <= 0.0 || b <= 0.0 || c <= 0.0 || field <= 0.0 || reverse <= 0.0 {
+                return 0.0;
+            }
+            // A zero body-bias coefficient disables the leakage in both
+            // releases (ngspice-47 reports exactly zero), not a unit factor.
+            let cube = reverse.powi(3);
+            // ngspice-47 clamps the exponent at -100 (a large-BGIDL
+            // probe gives the same nonzero leakage at 2.3e9 and 1e12).
+            width * a * field * (-b / field).max(-100.0).exp() * cube / (c + cube)
+        };
+        let source_coeffs = [p.agisl, p.bgisl, p.cgisl, p.egisl];
+        let drain_coeffs = [p.agidl, p.bgidl, p.cgidl, p.egidl];
+        let source = leak(source_coeffs, nodes.source.max(0.0), nodes.drain.min(vds));
+        let drain = leak(drain_coeffs, nodes.drain.max(vds), nodes.source.min(0.0));
+        let source_reason = if p.release == Release::Bsim45 {
+            Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance")
+        } else {
+            Unsupported("gate-induced source leakage (agisl) behind a terminal resistance")
+        };
+        let drain_reason =
+            Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance");
+        if !drain.is_finite()
+            || drain > GIDL_REFUSAL_CURRENT
+            || drain * nodes.drain_ohms > GIDL_REFUSAL_DROP
+        {
+            return Err(drain_reason);
+        }
+        if !source.is_finite()
+            || source > GIDL_REFUSAL_CURRENT
+            || source * nodes.source_ohms > GIDL_REFUSAL_DROP
+        {
+            return Err(source_reason);
+        }
+        // Reverse leakage extracts current from the terminal, just as a
+        // reverse-biased junction does. The observable comparison checks
+        // even sub-microvolt drops and the coupled response of both nodes.
+        let reason = if drain * nodes.drain_ohms > source * nodes.source_ohms {
+            drain_reason
+        } else {
+            source_reason
+        };
+        // Leakage flows into the intrinsic body, unlike the side junctions.
+        // Its current therefore crosses the entire equivalent body resistance.
+        let body_ohms = self.body_resistance(inst)?.unwrap_or(0.0);
+        let difference = if self.equal_fixed_resistances(nodes)
+            && source_coeffs == drain_coeffs
+            && source > 0.0
+            && drain > 0.0
+        {
+            // Across the two fields, the terminal potential and poly drop
+            // each change by at most |Vds|. The slope of F exp(-B/F) is at
+            // most one, and that of r³/(C+r³) is at most 1/cbrt(C).
+            let low = nodes.source.min(nodes.drain) - JUNCTION_DISPLACEMENT;
+            let high = nodes.source.max(nodes.drain) + JUNCTION_DISPLACEMENT;
+            let oxide = 3.0 * p.toxe;
+            let field = (high - vgs + self.poly_gate_drop(&sized, vgs - low) - p.egidl) / oxide;
+            width * p.agidl * (2.0 / oxide + field.max(0.0) / p.cgidl.cbrt()) * vds.abs()
+        } else {
+            f64::INFINITY
+        };
+        let trials = terminal_current_trials([-source, -drain], [false; 2], difference);
+        self.check_terminal_loads(inst, ports, nodes, trials, [-body_ohms; 2], reason)
+    }
+
+    /// Check the trial currents at the physical source and drain,
+    /// both at their direct voltage drops and after solving the coupled nodes.
+    /// The body response converts each injected current to the intrinsic
+    /// body shift before substrate-current feedback.
+    fn check_terminal_loads(
+        &self,
+        inst: &Instance,
+        ports @ [_, gate, bulk]: [f64; 3],
+        nodes: &TerminalNodes,
+        trials: Vec<[f64; 2]>,
+        body_response: [f64; 2],
+        reason: Unsupported,
+    ) -> Result<(), Unsupported> {
+        if trials.is_empty() {
+            return Ok(());
+        }
+        let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
+        let (d, g, b) = nodes.intrinsic_biases(gate);
+        let nominal = self.biased(inst, d, g, b)?;
+        let nominal_body = b + nodes.source;
+        let check = |source, drain, b| {
+            if self.has_body_network() && !range.contains(&(b + source - nominal_body)) {
+                return Err(reason.clone());
+            }
+            let displaced = self.biased(inst, drain - source, gate - source, b)?;
+            if Self::junction_moves_an_observable(nodes.drain - nodes.source, &nominal, &displaced)
+            {
+                return Err(reason.clone());
+            }
+            Ok(())
+        };
+        for currents in trials {
+            let drops = nodes.junction_drops(currents);
+            if drops.iter().any(|drop| !range.contains(drop)) {
+                return Err(reason);
+            }
+            let body_shift = body_response[0] * currents[0] + body_response[1] * currents[1];
+            if !range.contains(&body_shift) {
+                return Err(reason);
+            }
+            let moved =
+                |source, drain| source != nodes.source || drain != nodes.drain || body_shift != 0.0;
+            let source = nodes.source + drops[0];
+            let drain = nodes.drain + drops[1];
+            if moved(source, drain) {
+                let body = self.loaded_body_node(
+                    inst,
+                    drain - source,
+                    gate - source,
+                    bulk - source,
+                    body_shift,
+                )?;
+                check(source, drain, body)?;
+            }
+            if ports[0] == 0.0 && currents[0] == currents[1] && self.equal_fixed_resistances(nodes)
+            {
+                // The direct common shift is the coupled solution: Vds
+                // stays zero, so neither channel nor substrate current flows.
                 continue;
             }
-            let displaced = self.biased(inst, d, g, body)?;
-            for (a, b, floor) in [
-                (nominal.vth, displaced.vth, 0.0),
-                (nominal.vgsteff, displaced.vgsteff, 0.0),
-                (nominal.vdsat, displaced.vdsat, 0.0),
-                (nominal.vdseff, displaced.vdseff, 0.0),
-                (nominal.id, displaced.id, 1e-12),
-                (nominal.isub, displaced.isub, 1e-12),
-                (nominal.gm, displaced.gm, 1e-14),
-                (nominal.gds, displaced.gds, 1e-14),
-                (nominal.gmb, displaced.gmb, 1e-14),
-            ] {
-                if !close(a, b, floor) {
-                    return Err(reason);
-                }
-            }
-            if vds < 0.0 && !close(reverse_gds(&nominal), reverse_gds(&displaced), 1e-14) {
+            let loaded = self.external_nodes(inst, ports, Some((nodes, currents, body_shift)))?;
+            if !range.contains(&(loaded.source - nodes.source))
+                || !range.contains(&(loaded.drain - nodes.drain))
+            {
                 return Err(reason);
+            }
+            if moved(loaded.source, loaded.drain) {
+                check(loaded.source, loaded.drain, loaded.vbs)?;
             }
         }
         Ok(())
@@ -1269,7 +2106,8 @@ impl Dc {
     /// equivalent n-channel card referred to the external source, and with
     /// terminal resistances the voltages at their internal ends, which the
     /// oracle reports; with the substrate-resistance network, the body bias
-    /// at the intrinsic body node.
+    /// at the intrinsic body node. The card is already scaled to the
+    /// instance and prepared for current if either network needs a solve.
     fn intrinsic_biases(
         &self,
         inst: &Instance,
@@ -1279,81 +2117,52 @@ impl Dc {
     ) -> Result<(f64, f64, f64), Unsupported> {
         let sign = self.sign();
         let (d, g, b) = (sign * vds, sign * vgs, sign * vbs);
-        if !self.has_terminal_resistance(inst) && !self.has_body_network() {
-            return Ok((d, g, b));
-        }
-        let dc = self.for_current(inst)?;
-        let (source, drain) = if self.has_terminal_resistance(inst) {
-            dc.external_nodes(inst, d, g, b)?
+        if self.has_terminal_resistance(inst) {
+            let nodes = self.external_nodes(inst, [d, g, b], None)?;
+            let (vds, vgs, body) = nodes.intrinsic_biases(g);
+            self.check_body_junctions(inst, vds, vgs, body, b - nodes.source)?;
+            self.check_terminal_leakage(inst, [d, g, b], &nodes)?;
+            self.check_terminal_junctions(inst, [d, g, b], &nodes)?;
+            Ok((vds, vgs, body))
+        } else if self.has_body_network() {
+            let body = self.body_node(inst, d, g, b)?;
+            self.check_body_junctions(inst, d, g, body, b)?;
+            Ok((d, g, body))
         } else {
-            (0.0, d)
-        };
-        let body = dc.body_node(inst, drain - source, g - source, b - source)?;
-        dc.check_body_junctions(inst, drain - source, g - source, body, b - source)?;
-        Ok((drain - source, g - source, body))
+            Ok((d, g, b))
+        }
     }
 
     /// The voltages at the internal ends of the source and drain
     /// resistances, relative to the external source, at the terminal
-    /// biases `vds`, `vgs`, `vbs` of the equivalent n-channel device: the
-    /// diffusion resistances, in series with the external resistances of a
-    /// `rdsmod = 1` card. The oracle forms each external resistance from
-    /// the gate and body voltages relative to its own internal node, and
-    /// adds a fixed contact resistance where there is no diffusion one
-    /// (`docs/bsim4.md`). The channel current crosses both resistances,
-    /// and the impact-ionisation current the one at the operating drain.
+    /// biases `vds`, `vgs`, `vbs` of the equivalent n-channel device, and
+    /// the resistances there: the diffusion resistances, in series with
+    /// the external resistances of a `rdsmod = 1` card. The oracle forms
+    /// each external resistance from the gate and body voltages relative
+    /// to its own internal node, and adds a fixed contact resistance where
+    /// there is no diffusion one (`docs/bsim4.md`). The channel current
+    /// crosses both resistances, and the impact-ionisation current the one
+    /// at the operating drain. The junction current of a terminal crosses
+    /// its terminal resistance too. For the guard's loaded solve, inject
+    /// the estimated currents at the two nodes and re-solve both balances.
     fn external_nodes(
         &self,
         inst: &Instance,
-        vds: f64,
-        vgs: f64,
-        vbs: f64,
-    ) -> Result<(f64, f64), Unsupported> {
+        [vds, vgs, vbs]: [f64; 3],
+        load: Option<(&TerminalNodes, [f64; 2], f64)>,
+    ) -> Result<TerminalNodes, Unsupported> {
+        let (currents, body_shift) =
+            load.map_or(([0.0; 2], 0.0), |(_, currents, shift)| (currents, shift));
         let p = &self.params;
         let external = p.rdsmod == 1;
         let source_diffusion = Self::diffusion_resistance(p.rsh, inst.nrs);
         let drain_diffusion = Self::diffusion_resistance(p.rsh, inst.nrd);
-        // Junction current also crosses the resistor at its terminal. An
-        // explicit area or perimeter can make that drop appreciable.
-        if ((external || source_diffusion > 0.0)
-            && (inst.as_ != 0.0 || given(inst.ps).unwrap_or(0.0) != 0.0))
-            || ((external || drain_diffusion > 0.0)
-                && (inst.ad != 0.0 || given(inst.pd).unwrap_or(0.0) != 0.0))
-        {
-            return Err(Unsupported(
-                "junction area or perimeter behind a terminal resistance",
-            ));
-        }
         // The gate-edge sidewall current flows with no explicit geometry.
         if ((external || source_diffusion > 0.0) && p.jswgs != 0.0)
             || ((external || drain_diffusion > 0.0) && p.drain_current_densities()[2] != 0.0)
         {
             return Err(Unsupported(
                 "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance",
-            ));
-        }
-        // Gate-induced drain/source leakage crosses the resistances, and the
-        // DC core does not model it. Refuse when its magnitude, estimated
-        // from the manual's expression, could move the terminal drops.
-        let weff_nf = self.size(inst)?.weffcj * inst.nf.max(1.0);
-        let leak = |a: f64, b: f64, c: f64, e: f64, vdg: f64, vdb: f64| {
-            let t0 = (vdg - e) / (3.0 * p.toxe);
-            if a == 0.0 || t0 <= 0.0 || vdb <= 0.0 {
-                return 0.0;
-            }
-            let t2 = vdb.powi(3) / (c + vdb.powi(3));
-            weff_nf * a * t0 * (-b / t0).exp() * t2
-        };
-        // Either parameter set may apply to the terminal at the higher
-        // potential, which the operating drain swaps with the source.
-        let high = vds.max(0.0);
-        let (drain, source) = (
-            leak(p.agidl, p.bgidl, p.cgidl, p.egidl, high - vgs, high - vbs),
-            leak(p.agisl, p.bgisl, p.cgisl, p.egisl, high - vgs, high - vbs),
-        );
-        if drain.max(source) > GIDL_REFUSAL_CURRENT {
-            return Err(Unsupported(
-                "gate-induced drain or source leakage (agidl, agisl) behind a terminal resistance",
             ));
         }
         let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
@@ -1382,10 +2191,14 @@ impl Dc {
             let contact = if diffusion > 0.0 { 0.0 } else { 1.0e-3 };
             contact + (variable + minimum) / width + diffusion
         };
-        let residual = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
+        let terminal_drops = |x: [f64; 2],
+                              shift: f64,
+                              [source_junction, drain_junction]: [f64; 2]|
+         -> Result<[f64; 2], Unsupported> {
             let (intrinsic_vds, intrinsic_vgs, external_vbs) =
                 (x[1] - x[0], vgs - x[0], vbs - x[0]);
-            let intrinsic_vbs = self.body_node(inst, intrinsic_vds, intrinsic_vgs, external_vbs)?;
+            let intrinsic_vbs =
+                self.loaded_body_node(inst, intrinsic_vds, intrinsic_vgs, external_vbs, shift)?;
             let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
             let core = self.core_n::<false>(inst, d, g, b, None)?;
             let (at_source, at_drain) = if intrinsic_vds < 0.0 {
@@ -1395,46 +2208,128 @@ impl Dc {
             };
             let body = x[0] + intrinsic_vbs;
             Ok([
-                x[0] - resistance(x[0], body, p.rsw, p.rswmin, source_diffusion) * at_source,
-                x[1] - vds + resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion) * at_drain,
+                resistance(x[0], body, p.rsw, p.rswmin, source_diffusion)
+                    * (at_source + source_junction),
+                -resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion)
+                    * (at_drain - drain_junction),
             ])
+        };
+        let residual = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
+            let [source, drain] = terminal_drops(x, body_shift, currents)?;
+            Ok([x[0] - source, x[1] - vds - drain])
         };
         let norm = |r: [f64; 2]| r[0].abs() + r[1].abs();
         let scale = 1.0 + vds.abs() + vgs.abs() + vbs.abs();
         let step = 1.0e-7 * scale;
-        let mut x = [0.0, vds];
-        for _ in 0..50 {
-            let r = residual(x)?;
-            if norm(r) <= 1.0e-14 * scale {
-                return Ok((x[0], x[1]));
+        let tolerance = 1.0e-14 * scale;
+        let mut x = load.map_or([0.0, vds], |(nodes, _, _)| [nodes.source, nodes.drain]);
+        // Take the first loaded Newton step even below the stopping
+        // tolerance: coupling to a much larger resistance can amplify a
+        // tiny local drop. With a body shift the channel and external
+        // resistances contribute to that first residual too.
+        let mut added_residual = if let Some((nodes, currents, shift)) = load {
+            let mut change = nodes.junction_drops(currents).map(|drop| -drop);
+            if shift != 0.0 {
+                let unloaded = terminal_drops(x, 0.0, [0.0; 2])?;
+                let shifted = terminal_drops(x, shift, [0.0; 2])?;
+                for i in 0..2 {
+                    change[i] += unloaded[i] - shifted[i];
+                }
             }
-            let (r_source, r_drain) = (
-                residual([x[0] + step, x[1]])?,
-                residual([x[0], x[1] + step])?,
-            );
-            let j = [
-                [(r_source[0] - r[0]) / step, (r_drain[0] - r[0]) / step],
-                [(r_source[1] - r[1]) / step, (r_drain[1] - r[1]) / step],
-            ];
+            Some(change)
+        } else {
+            None
+        };
+        let mut initial = residual(x);
+        // Restart a resistive drain at the external source (zero intrinsic
+        // Vds). With a fixed drain, move the source toward it only until the
+        // field admits a Newton step. Keep the loaded solve at its own seed.
+        while load.is_none() && matches!(initial, Err(REVERSED_OVERSHOOT_FIELD)) {
+            let next = if external || drain_diffusion > 0.0 {
+                [0.0; 2]
+            } else {
+                [0.5 * x[0] + 0.5 * vds, vds]
+            };
+            if x == next {
+                break;
+            }
+            x = next;
+            initial = residual(x);
+        }
+        let mut r = initial?;
+        for _ in 0..50 {
+            if added_residual.is_none() && norm(r) <= tolerance {
+                let [source, drain] = x;
+                let intrinsic_vbs = self.loaded_body_node(
+                    inst,
+                    drain - source,
+                    vgs - source,
+                    vbs - source,
+                    body_shift,
+                )?;
+                // A body-dependent contact at a body lifted forward of the
+                // source by more than a volt (the held decks lift it by at
+                // most a tenth of a volt, the unheld case by volts) has a
+                // second, collapsed root that the coupled Newton can reach
+                // instead of the oracle's (`docs/bsim4.md`, the
+                // substrate-resistance network): the point is not held, so
+                // refuse it.
+                if external
+                    && p.prwb != 0.0
+                    && (p.rsw != 0.0 || p.rdw != 0.0)
+                    && self.has_body_network()
+                    && intrinsic_vbs > 1.0
+                {
+                    return Err(Unsupported(
+                        "a body-dependent external contact at a body lifted forward of the source",
+                    ));
+                }
+                let body = source + intrinsic_vbs;
+                let source_ohms = resistance(source, body, p.rsw, p.rswmin, source_diffusion);
+                let drain_ohms = resistance(drain, body, p.rdw, p.rdwmin, drain_diffusion);
+                return Ok(TerminalNodes {
+                    source,
+                    drain,
+                    vbs: intrinsic_vbs,
+                    source_ohms,
+                    drain_ohms,
+                });
+            }
+            let column = |node: usize| -> Result<[f64; 2], Unsupported> {
+                let mut trial = x;
+                trial[node] += step;
+                let (sample, h) = match residual(trial) {
+                    Err(REVERSED_OVERSHOOT_FIELD) => {
+                        trial[node] = x[node] - step;
+                        (residual(trial)?, -step)
+                    }
+                    result => (result?, step),
+                };
+                Ok([(sample[0] - r[0]) / h, (sample[1] - r[1]) / h])
+            };
+            let [source, drain] = [column(0)?, column(1)?];
+            let j = [[source[0], drain[0]], [source[1], drain[1]]];
             let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
             if !det.is_finite() || det == 0.0 {
                 return Err(Unsupported("a singular source/drain resistance"));
             }
+            let [rs, rd] = added_residual.take().unwrap_or(r);
             let newton = [
-                (j[1][1] * r[0] - j[0][1] * r[1]) / det,
-                (j[0][0] * r[1] - j[1][0] * r[0]) / det,
+                (j[1][1] * rs - j[0][1] * rd) / det,
+                (j[0][0] * rd - j[1][0] * rs) / det,
             ];
             // Damped Newton: halve the step until the residual shrinks.
             let mut damping = 1.0;
-            let trial = loop {
+            (x, r) = loop {
                 let trial = [x[0] - damping * newton[0], x[1] - damping * newton[1]];
                 match residual(trial) {
-                    Ok(r_trial) if norm(r_trial) < norm(r) => break trial,
+                    Ok(r_trial) if norm(r_trial) < norm(r) || norm(r_trial) <= tolerance => {
+                        break (trial, r_trial)
+                    }
                     _ if damping > 1.0e-4 => damping *= 0.5,
-                    _ => break trial,
+                    result => break (trial, result?),
                 }
             };
-            x = trial;
         }
         Err(Unsupported(
             "source/drain resistances without a converged operating point",
@@ -1448,18 +2343,39 @@ impl Dc {
         let vbs = Tangent::new(vbs, 1.0);
         let p = &self.params;
         let delta1 = 0.001;
-        // `Vbc` is limited to -3..-30 V for a negative `k2`, and is -30 V
-        // for a non-negative one.
-        let vbc = if p.k2 < 0.0 {
-            let t = 0.5 * p.k1 / p.k2;
-            (0.9 * (s.phis - t * t)).clamp(-30.0, -3.0)
+        const DEFAULT_MIN_VBC: f64 = -30.0;
+        // `Vbc` is limited to -3..-30 V for a negative `k2`, the card's
+        // with its stress shift, and is -30 V for a non-negative one. A
+        // `vbm` below that limit takes its place, as the oracle applies
+        // it (`docs/bsim4.md`).
+        let vbc = if s.k2 < 0.0 {
+            let t = 0.5 * s.k1 / s.k2;
+            (0.9 * (s.phis - t * t)).clamp(DEFAULT_MIN_VBC, -3.0)
         } else {
-            -30.0
-        };
+            DEFAULT_MIN_VBC
+        }
+        .min(p.vbm);
         // Smooth the lower limit first, then the upper limit. Both steps
         // contribute at either sign of the applied body bias.
-        let lower = vbs - vbc - delta1;
-        let vbs_limited = vbc + 0.5 * (lower + (lower * lower - 4.0 * delta1 * vbc).sqrt());
+        let vbs_limited = if vbc >= DEFAULT_MIN_VBC {
+            // Keep the rounding of the original form in the default range,
+            // where it affects the residual of the loaded body solve.
+            let lower = vbs - vbc - delta1;
+            vbc + 0.5 * (lower + (lower * lower - 4.0 * delta1 * vbc).sqrt())
+        } else {
+            // Rationalize the square-root difference. Above the limit, start
+            // from Vbs so a distant Vbc cannot round away the bias steps
+            // used for the body conductance.
+            let half_gap = 0.5 * vbs - 0.5 * vbc - 0.5 * delta1;
+            let smoothing = -delta1 * vbc;
+            let root = half_gap.hypot(Tangent::from(smoothing.sqrt()));
+            if half_gap.value >= 0.0 {
+                let correction = (0.5 * smoothing) / (0.5 * root + 0.5 * half_gap);
+                vbs + (correction - delta1)
+            } else {
+                vbc + (0.5 * smoothing) / (0.5 * root - 0.5 * half_gap)
+            }
+        };
         let upper_limit = 0.95 * s.phis;
         let upper = upper_limit - vbs_limited - delta1;
         let vbs_eff =
@@ -1517,37 +2433,30 @@ impl Dc {
         swing: &Swing<TRACK>,
     ) -> Result<Threshold<TRACK>, Unsupported> {
         let p = &self.params;
-        let k1ox = p.k1 * p.toxe / p.toxm();
-        let k2ox = p.k2 * p.toxe / p.toxm();
+        let k1ox = s.k1 * p.toxe / p.toxm();
+        let k2ox = s.k2 * p.toxe / p.toxm();
         let vbs_eff = b.vbs_eff;
         let phis_m_vbs = s.phis - vbs_eff;
-        let lt = b.lt * body_scale(p.dvt2 * vbs_eff);
-        let ltw = b.lt * body_scale(p.dvt2w * vbs_eff);
 
         let lpeb = (1.0 + p.lpeb / s.leff).sqrt();
         let lpe0 = (1.0 + p.lpe0 / s.leff).sqrt();
-        let mut vth = s.vth0 + (k1ox * phis_m_vbs.sqrt() - p.k1 * s.sqrt_phis) * lpeb
+        let mut vth = s.vth0 + (k1ox * phis_m_vbs.sqrt() - s.k1 * s.sqrt_phis) * lpeb
             - k2ox * vbs_eff
             + k1ox * (lpe0 - 1.0) * s.sqrt_phis
             + (p.k3 + p.k3b * vbs_eff) * (p.toxe / (s.weffp + p.w0)) * s.phis;
         // (2.4.7), (2.4.8), (2.5.3): short-channel and narrow-width effects.
-        // The narrow-width term is skipped only at a zero coefficient, as
-        // the oracle does: a card with `dvt0w = 0` and `dvt1w = 0` (most of
-        // gf180mcu's `nfet_03v3` bins) would otherwise divide 0 by 0. A
-        // negative coefficient, as on every sky130 card, raises the threshold.
+        // Geometry scaling can leave a tiny positive length argument. Both
+        // shifts use the finite length factor measured in threshold_length_limits.sp.
         let theta_scw = if p.dvt0w != 0.0 {
-            0.5 * p.dvt0w / (cosh_bounded(p.dvt1w * s.weffp * s.leff / ltw) - 1.0)
+            let ltw = b.lt * body_scale(p.dvt2w * vbs_eff);
+            p.dvt0w * short_channel_factor(p.dvt1w * s.weffp * s.leff / ltw)
         } else {
             Tangent::from(0.0)
         };
-        let theta_sce = if p.dvt0 > 0.0 {
-            0.5 * p.dvt0 / (cosh_bounded(p.dvt1 * s.leff / lt) - 1.0)
-        } else {
-            Tangent::from(0.0)
-        };
+        let theta_sce = p.dvt0 * swing.factor;
         vth -= (theta_scw + theta_sce) * (s.vbi - s.phis);
-        // (2.4.10), (2.4.11): DIBL.
-        let eta = p.eta0 + p.etab * vbs_eff;
+        // (2.4.10), (2.4.11): DIBL, at the `eta0` the stress effect shifts.
+        let eta = s.eta0 + p.etab * vbs_eff;
         // The oracle smooths small coefficients toward a positive floor,
         // including at zero and for negative coefficients.
         let eta = if eta.value < 1.0e-4 {
@@ -1556,7 +2465,7 @@ impl Dc {
             eta
         };
         let theta_dibl =
-            0.5 / (cosh_bounded(Tangent::<false>::from(p.dsub * s.leff / s.lt0)).value - 1.0);
+            short_channel_factor(Tangent::<false>::from(p.dsub * s.leff / s.lt0)).value;
         let dibl_slope = -eta * theta_dibl;
         vth += dibl_slope * vds;
         // (2.3.3): the drain-induced threshold shift a pocket implant leaves
@@ -1588,22 +2497,17 @@ impl Dc {
         })
     }
 
-    /// The gate overdrive of (3.1.6a), `Vgs - Vth`, less the poly-gate
-    /// depletion of 1.2 when the card dopes the gate above `1e18 cm⁻³`.
+    /// The poly-gate depletion of 1.2 when the card dopes the gate above
+    /// `1e18 cm⁻³`, at the gate bias relative to one intrinsic terminal.
     ///
     /// (1.2.4) to (1.2.6) give `Vpoly = a (Vgvo - Vpoly)²` with `Vgvo =
     /// Vgs - Vfb - Φs` and `a = εox² / (2 q NGATE εsi Toxe²)`, for a
     /// positive `Vgvo`. The bandgap limit measured in `docs/bsim4.md`
     /// applies to this depletion before it is subtracted from the overdrive.
-    fn gate_overdrive<const TRACK: bool>(
-        &self,
-        s: &Sized,
-        vgs: f64,
-        vth: Tangent<TRACK>,
-    ) -> Tangent<TRACK> {
+    fn poly_gate_drop(&self, s: &Sized, vgs: f64) -> f64 {
         let vgvo = vgs - s.vfb - s.phis;
         if self.params.ngate <= 1.0e18 || vgvo <= 0.0 {
-            return vgs - vth;
+            return 0.0;
         }
 
         let ngate = self.params.ngate * 1.0e6;
@@ -1616,8 +2520,17 @@ impl Dc {
         let bandgap = 1.12;
         let width = 0.05;
         let root = ((depletion - bandgap + width).powi(2) + 4.0 * width * bandgap).sqrt();
-        let drop = 2.0 * bandgap * depletion / (depletion + bandgap + width + root);
-        vgs - vth - drop
+        2.0 * bandgap * depletion / (depletion + bandgap + width + root)
+    }
+
+    /// The gate overdrive of (3.1.6a), Vgs - Vth, less poly-gate depletion.
+    fn gate_overdrive<const TRACK: bool>(
+        &self,
+        s: &Sized,
+        vgs: f64,
+        vth: Tangent<TRACK>,
+    ) -> Tangent<TRACK> {
+        vgs - vth - self.poly_gate_drop(s, vgs)
     }
 
     /// The operating point at the applied terminal voltages `vds`, `vgs`
@@ -1641,12 +2554,15 @@ impl Dc {
     /// magnitude: the signed external drain current of a forward p-channel
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
-    /// The current model requires `mobmod` 0 or 1, `tempmod = 0`, `rdsmod`
+    /// The current model requires `mobmod` 0, 1, 2 or 3, `tempmod` 0 or 1, `rdsmod`
     /// 0 or 1, finite `a1`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
-    /// positive `a2` and positive `pclm`. A nonzero `prt` adds `prt (T/Tnom -
-    /// 1)` to each series resistance the card gives; it changes nothing at
-    /// the nominal temperature. A card of the
-    /// 4.6 line is held to the oracle's 4.6.5 code with `ud = 0`,
+    /// positive `a2` and positive `pclm`. At `mobmod = 3`, the high-k model of
+    /// the 4.6 line, a nonzero `ud` is held at `tnom` alone, on a channel of
+    /// 1 µm or more. At `tempmod = 0` a nonzero `prt`
+    /// adds `prt (T/Tnom - 1)` to each series resistance the card gives; at
+    /// `tempmod = 1` it multiplies each by `1 + prt (T - Tnom)`; it changes
+    /// nothing at the nominal temperature. A card of the
+    /// 4.6 line is held to the oracle's 4.6.5 code with zero temperature-adjusted `ud`,
     /// `epsrox = 3.9` and the stress effect off.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
@@ -1662,8 +2578,11 @@ impl Dc {
     /// `id` as the current through them; this evaluates that device at the
     /// voltages its resistances leave it. The channel current crosses both
     /// resistances and the substrate current the one at the operating
-    /// drain. A terminal with a resistance requires zero junction area and
-    /// perimeter. The internal-node solve requires a positive finite `m`.
+    /// drain. The junction current of a terminal crosses the resistance of
+    /// that terminal too; it is not modelled, and a current that would move
+    /// the intrinsic terminal appreciably is refused
+    /// ([`Dc::check_terminal_junctions`]). The internal-node solve requires
+    /// a positive finite `m`.
     ///
     /// With the substrate-resistance network (`rbodymod` 1 or 2, 8.3.2)
     /// the substrate current of one device lifts the intrinsic body by its
@@ -1672,13 +2591,14 @@ impl Dc {
     /// that of the intrinsic device at the lifted body bias; the lift is
     /// solved for with the terminal resistances. On `rbodymod = 2`
     /// [`Dc::scalable_network`] forms the five resistances from the
-    /// effective dimensions of the instance. The network needs `rbodymod`
-    /// 0, 1 or 2, a finite resistance and a non-negative `gbmin`.
-    /// The junction current of a forward-biased body junction crosses the
-    /// network too and is not modelled: a junction whose current, as the
-    /// oracle's zero-area diode forms it, would move the body by more than
-    /// `1e-4 V` is refused. Smaller estimated drops are refused if they
-    /// change an oracle observable by more than half its relative tolerance.
+    /// effective dimensions of the instance. A `rbodymod` the oracle has no
+    /// network for is its 0, no network, as on a card; the network needs a
+    /// finite resistance and a non-negative `gbmin`.
+    /// Junction current crosses the body network and the resistance of its
+    /// terminal. The DC core omits that current from the solve and returns
+    /// `Unsupported` if it cannot bound the current, if the estimated drop
+    /// exceeds `1e-4 V`, or if a smaller drop changes an observable more
+    /// than half its relative tolerance.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -1687,7 +2607,7 @@ impl Dc {
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
         let dc = self.for_current(inst)?;
-        let (d, g, b) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (d, g, b) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         dc.biased(inst, d, g, b)
     }
 
@@ -1716,18 +2636,46 @@ impl Dc {
         // as a slope. So the narrow step, which stays on the local branch, is
         // taken whenever the two disagree beyond what its roundoff allows.
         const WIDE_STEP: f64 = 1.0e-5;
+        const NARROW_STEP: f64 = 1.0e-8;
         let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
         let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
-            let central = |h: f64| -> Result<f64, Unsupported> { Ok((f(h)? - f(-h)?) / (2.0 * h)) };
-            let (wide, narrow) = (central(WIDE_STEP)?, central(1.0e-8)?);
-            let noise = current_roundoff(i0) / 1.0e-8;
+            // A positive field at the operating point can end inside either
+            // stencil. Use the narrow difference there, one-sided if needed.
+            let sample = |h| match f(h) {
+                Err(REVERSED_OVERSHOOT_FIELD) => Ok(None),
+                result => result.map(Some),
+            };
+            let (i_plus, i_minus) = match (sample(NARROW_STEP)?, sample(-NARROW_STEP)?) {
+                (Some(plus), Some(minus)) => (plus, minus),
+                (Some(plus), None) => return Ok((plus - i0) / NARROW_STEP),
+                (None, Some(minus)) => return Ok((i0 - minus) / NARROW_STEP),
+                (None, None) => return Err(REVERSED_OVERSHOOT_FIELD),
+            };
+            let narrow = (i_plus - i_minus) / (2.0 * NARROW_STEP);
+            let (Some(up), Some(down)) = (sample(WIDE_STEP)?, sample(-WIDE_STEP)?) else {
+                return Ok(narrow);
+            };
+            let wide = (up - down) / (2.0 * WIDE_STEP);
+            let noise = current_roundoff(i0) / NARROW_STEP;
             if (wide - narrow).abs() <= 1.0e-3 * wide.abs() + noise {
                 return Ok(wide);
             }
             // The narrow stencil must itself sit on one branch: its
             // one-sided slopes agree beyond the roundoff of the current.
-            let (fwd, bwd) = ((f(1.0e-8)? - i0) / 1.0e-8, (i0 - f(-1.0e-8)?) / 1.0e-8);
+            let fwd = (i_plus - i0) / NARROW_STEP;
+            let bwd = (i0 - i_minus) / NARROW_STEP;
             if (fwd - bwd).abs() > 1.0e-3 * narrow.abs() + 4.0 * noise {
+                // Where they do not, the response of the current may be a
+                // part in 1e12 of it, as the body response of a device off
+                // by the body effect, which the narrow stencil cannot
+                // resolve. The wide stencil stands when it is uniform across
+                // its own step: a branch inside it would leave its one-sided
+                // slopes apart by the jump in the conductance.
+                let wide_noise = current_roundoff(i0) / WIDE_STEP;
+                let jump = ((up - i0) - (i0 - down)) / WIDE_STEP;
+                if jump.abs() <= 1.0e-3 * wide.abs() + wide_noise {
+                    return Ok(wide);
+                }
                 return Err(Unsupported(
                     "a conductance across a discontinuity of the current",
                 ));
@@ -1807,7 +2755,7 @@ impl Dc {
         vbs: f64,
     ) -> Result<f64, Unsupported> {
         let dc = self.for_current(inst)?;
-        let (d, g, b) = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (d, g, b) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         Ok(inst.m * dc.signed_biased(inst, d, g, b, None)?)
     }
 
@@ -1915,11 +2863,14 @@ impl Dc {
         let s = self.size(inst)?;
         let b = self.body::<TRACK>(&s, vbs);
         let vt = self.vt();
-        let ratio = self.temp_k / (p.tnom + KELVIN);
-        // Low-field mobility including temperature (12.2.1) and the
-        // length-dependent pocket-implant factor (5.2.7). The instance's
-        // `mulu0` scales the `u0` of the card after its geometry scaling.
-        let u0 = p.u0 * inst.mulu0 * ratio.powf(p.ute) * (1.0 - p.up * (-s.leff / p.lp).exp());
+        // Low-field mobility including temperature (12.2.1), the same at
+        // both `tempmod` values, and the length-dependent pocket-implant
+        // factor (5.2.7). The instance's `mulu0` scales the `u0` of the
+        // card after its geometry scaling.
+        let u0 = p.u0
+            * inst.mulu0
+            * self.temperature().ratio.powf(p.ute)
+            * (1.0 - p.up * (-s.leff / p.lp).exp());
         if !u0.is_finite() || u0 <= 0.0 {
             return Err(Unsupported(
                 "low-field mobility u0 at the temperature of evaluation outside the positive finite range",
@@ -1927,14 +2878,10 @@ impl Dc {
         }
         let phis_m_vbs = s.phis - b.vbs_eff;
 
-        // (12.2.1) to (12.2.5), (12.3.1): the temperature mapping.
-        let (uat, ubt, uct, udt) = (
-            p.ua + p.ua1 * (ratio - 1.0),
-            p.ub + p.ub1 * (ratio - 1.0),
-            p.uc + p.uc1 * (ratio - 1.0),
-            p.ud + p.ud1 * (ratio - 1.0),
-        );
-        let vsat = (p.vsat - p.at_ * (ratio - 1.0)) * self.stress_velocity(inst)?;
+        // (12.2.2) to (12.2.5) and (12.3.1) at `tempmod = 0`, (12.2.7) to
+        // (12.2.10) and (12.3.2) at `tempmod = 1`: the temperature mapping.
+        let [uat, ubt, uct, udt] = self.mobility_coefficients_at_temperature();
+        let vsat = self.saturation_velocity_at_temperature() * self.stress_velocity(inst)?;
 
         let overdrive = self.threshold_and_overdrive(&s, &b, vds, vgs, op)?;
         let vth = overdrive.vth;
@@ -1946,13 +2893,23 @@ impl Dc {
         // The oracle's thickness is `1.9 nm / (1 + T^0.7)`, with `T` the
         // field of (3.1.5) in MV/cm; `docs/bsim4.md` records the probes.
         let toxm = p.toxm();
-        let k1ox = p.k1 * p.toxe / toxm;
-        let k2ox = p.k2 * p.toxe / toxm;
-        let offset = 4.0 * (s.vth0 - s.vfb - s.phis).max(0.0);
+        let k1ox = s.k1 * p.toxe / toxm;
+        let k2ox = s.k2 * p.toxe / toxm;
+        // The flat-band term of the charge thickness (3.1.5) and of the
+        // effective field of `mobmod` 2 (5.2.6) and of the high-k model of
+        // `mobmod` 3 ((5.13) of the 4.6 manual), floored at zero as the
+        // oracle forms it: four units in the first, `C0` in the other two.
+        let flat_band = (s.vth0 - s.vfb - s.phis).max(0.0);
+        let offset = 4.0 * flat_band;
         let toxp = p.toxp();
         let field = (vgsteff + offset) / (2.0 * toxp) * 1.0e-8;
         let xdc = 1.9e-9 / (1.0 + field.powf(0.7));
         let coxeff = 1.0 / (toxp / epsox + xdc / ORACLE_EPS_SI);
+        let overdrive_field = vgsteff + self.universal_c0() * flat_band;
+        let universal_field = overdrive_field / p.toxe;
+        // The field of the high-k model is the same overdrive over `6 Toxe`
+        // in V/m, counted in MV/cm (`mobility_high_k.sp`).
+        let high_k_field = overdrive_field / (6.0e8 * p.toxe);
 
         // (1.3.2a): the width of one finger at this bias.
         let weff = s.weffp - 2.0 * (p.dwg * vgsteff + p.dwb * (phis_m_vbs.sqrt() - s.sqrt_phis));
@@ -1986,13 +2943,29 @@ impl Dc {
         // (5.2.4), (5.2.7): the mobility. With `mobmod = 1` the oracle
         // scales the two vertical-field terms by `1 + uc Vbseff`, `uc` in
         // 1/V, and leaves the `ud` term outside the factor; the manual's
-        // (5.2.5) is not what it computes (`docs/bsim4.md`).
+        // (5.2.5) is not what it computes (`docs/bsim4.md`). With
+        // `mobmod = 2` the degradation is `(ua + uc Vbseff) Eeff^eu`
+        // (5.2.6), with `Eeff` in V/m and no `ub` term, and on `mobmod = 3`,
+        // the high-k model of the 4.6 line, the same with `Eeff` in MV/cm
+        // over `6 Toxe`: each is the universal card's whose `ua` and `uc`
+        // are scaled by `(1e-8 / 6)^eu` (`mobility_high_k.sp`). BSIM4.5
+        // ignores `ud` here. At `mobmod = 3` the high-k model adds its own
+        // `ud` term, which `check_current` holds at `tnom` alone.
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
         // In the small-signal model the numerator of the UD term retains
         // the operating-point threshold (see the body-bias probe in docs/bsim4.md).
         let ud_vth = op.map_or(vth.value, |op| op.vth);
         let ud_term = udt * (ud_vth * p.toxe / (vgsteff + 2.0 * vth)).powi(2);
-        let degradation = if p.mobmod == 1 {
+        let degradation = if p.mobmod == 2 {
+            (uat + uct * b.vbs_eff) * universal_field.powf(p.eu)
+        } else if p.mobmod == 3 {
+            // The `ud` term is the overdrive factor of the manual's (5.13)
+            // with its prefactor at 2, not 0.5, over the overdrive of
+            // (3.1.6) at the threshold with the body bias at zero
+            // (`mobility_high_k_ud.sp`).
+            let factor = 2.0 / (1.0 + vgsteff / self.high_k_threshold_overdrive(&s));
+            (uat + uct * b.vbs_eff) * high_k_field.powf(p.eu) + udt * factor.powf(p.ucs)
+        } else if p.mobmod == 1 {
             (uat * field_arg + ubt * field_arg * field_arg) * (1.0 + uct * b.vbs_eff) + ud_term
         } else {
             (uat + uct * b.vbs_eff) * field_arg + ubt * field_arg * field_arg + ud_term
@@ -2051,28 +3024,71 @@ impl Dc {
         let root = (t0 * t0 + 4.0 * p.delta * vdsat).sqrt();
         let vdseff = 2.0 * vdsat * vds / (vdsat + vds + p.delta + root);
 
+        // (5.9.1) to (5.9.3): velocity overshoot, as the oracle forms it
+        // (`docs/bsim4.md`). Vdsat and Vdseff above are those of the plain
+        // field. `Esat Leff` is then scaled by `1 + lambda / (Leff ueff)
+        // (T² - 1) / (T² + 1)`, `T = (Vds - Vdseff) / (Esat litl) + 1`, and
+        // the channel conductance (5.4.4), the `pvag` factor and the Early
+        // voltage at saturation (5.8.4) take the scaled field. The CLM
+        // length `Leff + Vdsat / Esat` (5.7.5) takes it on the 4.6 line; on
+        // the 4.5 line it keeps the plain field, and the oracle's
+        // small-signal slopes of it are those of the scaled one. The card's
+        // own `lambda` switches the term (`Params::scaled_for_dc`), and the
+        // scaled coefficient acts with either sign.
+        let litl = (3.0 * p.toxe * p.xj).sqrt();
+        let overshoot = if p.lambda_ != 0.0 {
+            let t = (vds - vdseff) / (esat * litl) + 1.0;
+            let t2 = t * t;
+            let factor = 1.0 + p.lambda_ / (s.leff * ueff) * (t2 - 1.0) / (t2 + 1.0);
+            if !factor.value.is_finite() || factor.value <= 0.0 {
+                return Err(REVERSED_OVERSHOOT_FIELD);
+            }
+            factor
+        } else {
+            Tangent::from(1.0)
+        };
+        let esat_ov = esat * overshoot;
+        let esatl_ov = esatl * overshoot;
+        let overshoot_field = esat_ov - esat;
+        let esat_clm = if p.release == Release::Bsim46 {
+            esat_ov
+        } else if let Some(op) = op {
+            esat_ov - op.overshoot_field
+        } else {
+            esat
+        };
+
         // (5.4.4), (5.4.5): retain the per-finger conductance at zero bias.
         let qch0 = coxeff * vgsteff;
-        let gch =
-            weff / s.leff * ueff * qch0 * (1.0 - vdseff / (2.0 * vbsat)) / (1.0 + vdseff / esatl);
+        let gch = weff / s.leff * ueff * qch0 * (1.0 - vdseff / (2.0 * vbsat))
+            / (1.0 + vdseff / esatl_ov);
+        // From a negative resistance of half the channel resistance on, the CLM
+        // factor `1 + Rds gch / (1 + Rds gch)` of (5.7.5) is not positive and
+        // leaves no current to report; the oracle prints `nan` there.
+        if rds.value < 0.0 && 1.0 + 2.0 * rds.value * gch.value <= 0.0 {
+            return Err(Unsupported(
+                "a negative source/drain resistance of half the channel resistance or more",
+            ));
+        }
         // The series resistance and the CLM factor see one finger.
         let finger_conductance = gch / (1.0 + rds * gch);
         let idso = inst.nf.max(1.0) * finger_conductance * vdseff;
 
         // (5.7.5) to (5.7.7): channel-length modulation.
         // The CLM and SCBE length uses the fixed Si/SiO2 permittivity ratio (11.7/3.9).
-        let litl = (3.0 * p.toxe * p.xj).sqrt();
-        let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl);
+        let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl_ov);
         // (5.7.6): the pocket-implant factor, as the oracle forms it with the
         // square root of `Leff` in metres (`docs/bsim4.md`).
         let pocket = 1.0 / (1.0 + p.fprout * s.leff.sqrt() / (vgsteff + 2.0 * vt));
-        let cclm = pocket * pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat)
-            / (p.pclm * litl);
+        let cclm =
+            pocket * pvag_term * (1.0 + rds * finger_conductance) * (s.leff + vdsat / esat_clm)
+                / (p.pclm * litl);
         // (5.8.4): the Early voltage at saturation uses the same lambda
         // and includes the drop across the series resistance of one finger.
         let rds_vsat_coxw = rds * vsat * coxe * weff;
-        let vasat = (esatl + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
-            / (2.0 / lambda - 1.0 + rds_vsat_coxw * abulk);
+        let vasat =
+            (esatl_ov + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
+                / (2.0 / lambda - 1.0 + rds_vsat_coxw * abulk);
         if !vasat.value.is_finite() || vasat.value <= 0.0 {
             return Err(Unsupported(
                 "a saturation Early voltage outside the positive finite range",
@@ -2204,6 +3220,7 @@ impl Dc {
             isub: isub.value,
             leff: s.leff,
             weff: weff.value,
+            overshoot_field: overshoot_field.value,
         })
     }
 
@@ -2214,6 +3231,29 @@ impl Dc {
 
 /// Gate-dependent λ in (5.6.2) and (5.8.4). The two quadratics and their
 /// smoothing constant are measured on `nonsaturation_gate.sp` (docs/bsim4.md).
+/// The `a2` limits of a checked card apply where `Dc::for_current` has
+/// confirmed the parameter check at the evaluated geometry; elsewhere the
+/// out-of-range value is refused before the current is formed.
+impl Dc {
+    /// The overdrive of (3.1.6) at the threshold with the body bias at
+    /// zero: the numerator at `Vgs = Vth`, `n Vt ln 2`, over the
+    /// denominator there, with the swing factor of (3.2.3) at zero body
+    /// and drain bias, after the limit below 0.5. The `ud` term of the
+    /// high-k model divides the overdrive by it
+    /// (`docs/bsim4.md`, "The high-k mobility model").
+    fn high_k_threshold_overdrive(&self, s: &Sized) -> f64 {
+        let p = &self.params;
+        let coxe = self.coxe();
+        let factor = short_channel_factor(Tangent::<false>::from(p.dvt1 * s.leff / s.lt0)).value;
+        let raw_n = 1.0 + p.nfactor * s.cdep0 / coxe + (p.cdsc * factor + p.cit) / coxe;
+        let n = limited_below_half(raw_n).0;
+        let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
+        let nvt = n * self.vt();
+        let voff = p.voff * (1.0 + p.tvoff * (self.temp_k - (p.tnom + KELVIN))) + p.voffl / s.leff;
+        nvt * std::f64::consts::LN_2 / (m_star + n * coxe / s.cdep0 * (voff / nvt).exp())
+    }
+}
+
 fn nonsaturation_coefficient<const TRACK: bool>(
     p: &Params,
     vgsteff: Tangent<TRACK>,
@@ -2319,6 +3359,10 @@ struct Core {
     isub: f64,
     leff: f64,
     weff: f64,
+    /// What velocity overshoot adds to `Esat` at this point, in V/m; zero
+    /// without it. The small-signal CLM length of the 4.5 line is taken
+    /// about it.
+    overshoot_field: f64,
 }
 
 struct GateOverdrive<const TRACK: bool> {
@@ -2415,15 +3459,6 @@ fn dibl_body_scale<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
     }
 }
 
-/// `cosh(x)` that stays finite for the large arguments a long device gives.
-fn cosh_bounded<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
-    if x.value > 300.0 {
-        Tangent::from(1.0e300)
-    } else {
-        x.cosh()
-    }
-}
-
 /// Silicon bandgap in eV at `t` kelvin (12.7.4).
 fn silicon_bandgap(t: f64) -> f64 {
     1.16 - 7.02e-4 * t.powi(2) / (t + 1108.0)
@@ -2467,12 +3502,183 @@ mod tests {
         // dvt1 = dvt1w = 0 with dvt0 = dvt0w = 0 is a number, not a NaN.
         let z = card(&[("dvt0", 0.0), ("dvt1", 0.0), ("dvt0w", 0.0), ("dvt1w", 0.0)]);
         assert!(z.vth(&inst, 1.0, 1.0, 0.0).unwrap().is_finite());
-        let mut derived = Params::with_polarity(Polarity::Nmos);
-        derived.set("vth0", 0.3);
-        derived.set("k2", 0.0);
-        assert!(Dc::new(derived, Polarity::Nmos, 27.0)
-            .vth(&inst, 1.0, 1.0, 0.0)
-            .is_err());
+    }
+
+    /// A card that omits `k1`, `k2` or `vth0` takes the value the oracle
+    /// gives it, and the geometry terms of an omitted coefficient move
+    /// nothing (`threshold_omitted.sp`). ngspice-47 on 10 µm by 10 µm
+    /// devices at `Vds = 1 mV` and `Vgs = 1.5 V`, from `Vbs = 0` to
+    /// `-8 V` and at `+0.5 V`, on the base card of that deck.
+    #[test]
+    fn omitted_k1_k2_and_vth0_follow_the_oracle() {
+        let wide = Instance {
+            l: 1.0e-5,
+            ..Instance::default()
+        };
+        let base = [
+            ("toxe", 4e-9),
+            ("lpe0", 0.0),
+            ("k3", 0.0),
+            ("dvt0", 0.0),
+            ("eta0", 0.0),
+        ];
+        let card = |polarity: Polarity, extra: &[(&str, f64)]| {
+            let mut p = Params::with_polarity(polarity);
+            for (n, v) in base {
+                p.set(n, v);
+            }
+            for (n, v) in extra {
+                assert!(p.set(n, *v), "{n}");
+            }
+            Dc::new(p, polarity, 27.0)
+        };
+        let held = |dc: &Dc, want: [f64; 5]| {
+            for (vbs, want) in [0.0, -0.25, -1.0, -8.0, 0.5].into_iter().zip(want) {
+                let got = dc.vth(&wide, 1.0e-3, 1.5, vbs).unwrap();
+                assert!(
+                    (got / want - 1.0).abs() < 1e-12,
+                    "{vbs} V: {got} against {want}"
+                );
+            }
+        };
+        // `vth0` from the flat-band voltage: `vfb + Φs + k1 sqrt(Φs)`.
+        held(
+            &card(Polarity::Nmos, &[("vfb", -0.9), ("k1", 0.275), ("k2", 0.3)]),
+            [
+                0.1701697143992152,
+                0.2804813888002863,
+                0.5918526468922513,
+                3.137308480016902,
+                -0.0722312165068392,
+            ],
+        );
+        // `k1` omitted: 0.53 V^½, and `lk1` does not move the default.
+        held(
+            &card(Polarity::Nmos, &[("vth0", 0.3), ("k2", 0.3)]),
+            [
+                0.3,
+                0.4431250366868732,
+                0.8346820351483331,
+                3.793385692914583,
+                -0.0285782939285446,
+            ],
+        );
+        held(
+            &card(Polarity::Nmos, &[("vth0", 0.3), ("k2", 0.3), ("lk1", 0.1)]),
+            [
+                0.3,
+                0.4431250366868732,
+                0.8346820351483331,
+                3.793385692914583,
+                -0.0285782939285446,
+            ],
+        );
+        // `k2` omitted: -0.0186 V, and `lk2` does not move the default.
+        held(
+            &card(Polarity::Nmos, &[("vth0", 0.3), ("k1", 0.275)]),
+            [
+                0.3,
+                0.3307416269932846,
+                0.4032728657559396,
+                0.7187449067946795,
+                0.2163304307721823,
+            ],
+        );
+        held(
+            &card(
+                Polarity::Nmos,
+                &[("vth0", 0.3), ("k1", 0.275), ("lk2", 0.01)],
+            ),
+            [
+                0.3,
+                0.3307416269932846,
+                0.4032728657559396,
+                0.7187449067946795,
+                0.2163304307721823,
+            ],
+        );
+        // Both omitted: the pair (2.2.8) to (2.2.12) derive, which
+        // saturates the body effect at the default `vbm` of -3 V.
+        held(
+            &card(Polarity::Nmos, &[("vth0", 0.3)]),
+            [
+                0.3,
+                0.3433863310191259,
+                0.4370976364501065,
+                0.6421543897569607,
+                0.1721256201871743,
+            ],
+        );
+        // The derivation reads the geometry terms of its inputs: at 1 µm,
+        // `lvbm = -37` is the `vbm = -40 V` of the explicit card.
+        let short = Instance::default();
+        let moved = card(
+            Polarity::Nmos,
+            &[("vth0", 0.3), ("vbm", -3.0), ("lvbm", -37.0)],
+        );
+        for (vbs, want) in [
+            (-0.25, 0.325513132411585),
+            (-1.0, 0.387408895475474),
+            (-8.0, 0.6962612898025666),
+            (0.5, 0.2324852351776181),
+        ] {
+            let got = moved.vth(&short, 1.0e-3, 1.5, vbs).unwrap();
+            assert!(
+                (got / want - 1.0).abs() < 1e-12,
+                "{vbs} V: {got} against {want}"
+            );
+        }
+        // A card that omits `vfb` together with `vth0` has the flat-band
+        // voltage at -1 V, on either release line.
+        for extra in [
+            &[("k1", 0.275), ("k2", 0.3)][..],
+            &[("version", 4.6), ("k1", 0.275), ("k2", 0.3)][..],
+        ] {
+            held(
+                &card(Polarity::Nmos, extra),
+                [
+                    0.0701697143992152,
+                    0.1804813888002863,
+                    0.4918526468922513,
+                    3.037308480016902,
+                    -0.1722312165068392,
+                ],
+            );
+        }
+        // A p-channel card omits `vth0` to the negated value: at the
+        // mirrored biases the oracle prints the digits of the n-channel
+        // card for it and for the card that writes `vth0 = -0.170169714399215`.
+        let omitted = card(Polarity::Pmos, &[("vfb", -0.9), ("k1", 0.275), ("k2", 0.3)]);
+        let written = card(
+            Polarity::Pmos,
+            &[
+                ("vth0", -0.170169714399215),
+                ("vfb", -0.9),
+                ("k1", 0.275),
+                ("k2", 0.3),
+            ],
+        );
+        for (vbs, want) in [(0.0, 0.1701697143992152), (-1.0, 0.5918526468922513)].into_iter() {
+            let got = omitted.vth(&wide, -1.0e-3, -1.5, -vbs).unwrap();
+            assert!(
+                (got / want - 1.0).abs() < 1e-12,
+                "{vbs} V: {got} against {want}"
+            );
+            let twin = written.vth(&wide, -1.0e-3, -1.5, -vbs).unwrap();
+            assert!(
+                (twin / want - 1.0).abs() < 1e-12,
+                "{vbs} V: {twin} against {want}"
+            );
+        }
+        // The oracle fails the operating point where the derivation
+        // divides by zero; the core names the card.
+        let reason = Unsupported("vbm at or above zero on a card that omits k1 and k2");
+        for vbm in [0.0, 0.4] {
+            let dc = card(Polarity::Nmos, &[("vth0", 0.3), ("vbm", vbm)]);
+            assert_eq!(dc.vth(&wide, 1.0, 1.5, 0.0), Err(reason.clone()));
+            assert_eq!(dc.evaluate(&wide, 1.0, 1.5, 0.0), Err(reason.clone()));
+            assert_eq!(dc.drain_current(&wide, 1.0, 1.5, 0.0), Err(reason.clone()));
+        }
     }
 
     /// `delvto` adds to the signed `vth0` (2.5.5). A given `vfb` shifts
@@ -2677,22 +3883,11 @@ mod tests {
     /// from the equations of 2.5.5 as written is refused, never a number.
     #[test]
     fn inputs_whose_oracle_value_is_not_held_are_refused() {
-        // No vth0, with or without vfb: vth0 then follows from vfb (2.1.4).
-        let mut p = Params::with_polarity(Polarity::Nmos);
-        p.set("k1", 0.275);
-        p.set("k2", 0.0);
-        assert!(Dc::new(p.clone(), Polarity::Nmos, 27.0)
-            .vth(&Instance::default(), 1.0, 1.0, 0.0)
-            .is_err());
-        p.set("vfb", -0.9);
-        assert!(Dc::new(p, Polarity::Nmos, 27.0)
-            .vth(&Instance::default(), 1.0, 1.0, 0.0)
-            .is_err());
         // dsub = 0 divided by zero at Vds = 0.
         assert!(vth(&card(&[("dsub", 0.0)]), 1e-6, 0.0, 0.0).is_err());
-        // A negative short-channel coefficient; a negative narrow-width one
-        // is held to the oracle (`pinned_sky130_nfet_01v8.sp`).
-        assert!(vth(&card(&[("dvt0", -1.0)]), 0.15e-6, 1.5, 0.0).is_err());
+        // A negative narrow-width coefficient and a negative short-channel
+        // one are held to the oracle (`pinned_sky130_nfet_01v8.sp` and
+        // `threshold_negative_dvt0.sp`).
         assert!(vth(&card(&[("dvt0w", -1.0)]), 0.15e-6, 1.5, 0.0).is_ok());
         // toxp without toxe: the electrical thickness is not the default.
         let mut p = Params::with_polarity(Polarity::Nmos);
@@ -2702,19 +3897,93 @@ mod tests {
         assert!(Dc::new(p, Polarity::Nmos, 27.0)
             .vth(&Instance::default(), 1.0, 1.0, 0.0)
             .is_err());
-        // A negative k2 moves its limiter with vbm.
-        assert!(vth(&card(&[("k2", -0.1), ("vbm", -8.0)]), 1e-6, 1.5, -6.0).is_err());
+        // A negative k2 moves its limiter with vbm (`body_limit_vbm.sp`).
+        assert!(vth(&card(&[("k2", -0.1), ("vbm", -8.0)]), 1e-6, 1.5, -6.0).is_ok());
         assert!(vth(&card(&[("k2", -0.1)]), 1e-6, 1.5, -6.0).is_ok());
+    }
+
+    /// A `vbm` below the limit of (2.5.9) takes its place at every entry
+    /// point. ngspice-47 at `Vds = 1 V`, `Vgs = 1.5 V`, `Vbs = -6 V` on
+    /// the base card with `k2 = -0.1`: `vth = 0.3302489727640176 V` and
+    /// `id = 2.066943410323035e-3 A` at the default `vbm`, and
+    /// `vth = 0.2109719160398507 V` and `id = 2.491100127635636e-3 A`
+    /// at `vbm = -8 V`.
+    #[test]
+    fn a_lower_vbm_takes_the_place_of_the_body_limit() {
+        let inst = Instance::default();
+        let default = card(&[("k2", -0.1)])
+            .evaluate(&inst, 1.0, 1.5, -6.0)
+            .unwrap();
+        assert!(
+            (default.vth - 0.3302489727640176).abs() < 1e-15,
+            "{}",
+            default.vth
+        );
+        assert!(
+            (default.id / 2.066943410323035e-3 - 1.0).abs() < 1e-12,
+            "{}",
+            default.id
+        );
+        let moved = card(&[("k2", -0.1), ("vbm", -8.0)]);
+        let op = moved.evaluate(&inst, 1.0, 1.5, -6.0).unwrap();
+        assert!((op.vth - 0.2109719160398507).abs() < 1e-15, "{}", op.vth);
+        assert!(
+            (op.id / 2.491100127635636e-3 - 1.0).abs() < 1e-12,
+            "{}",
+            op.id
+        );
+        assert_eq!(moved.vth(&inst, 1.0, 1.5, -6.0), Ok(op.vth));
+        assert_eq!(moved.drain_current(&inst, 1.0, 1.5, -6.0), Ok(op.id));
+    }
+
+    /// A negative short-channel coefficient is (2.4.3) and (2.4.7) as
+    /// written, which raises the threshold at a short length, and a `dvt1`
+    /// at exactly zero with `dvt0` active puts the length factor of (2.4.5)
+    /// at its exponential floor. ngspice-47 prints both
+    /// (`threshold_negative_dvt0.sp` and `threshold_length_floor.sp`).
+    #[test]
+    fn a_negative_dvt0_and_a_zero_dvt1_hold_the_oracle_digits() {
+        // The cards of the decks: the pocket, narrow-width and DIBL terms off.
+        let off = [("lpe0", 0.0), ("k3", 0.0), ("eta0", 0.0), ("keta", 0.0)];
+        let mut zero = vec![("dvt0", -2.2), ("dvt2", 0.0)];
+        zero.extend(off);
+        assert_eq!(
+            vth(&card(&zero), 0.15e-6, 1.5, 0.0).unwrap(),
+            3.362112349806456e-01
+        );
+        assert_eq!(
+            vth(&card(&zero), 0.3e-6, 1.5, 0.0).unwrap(),
+            3.023677249512319e-01
+        );
+        assert!(vth(&card(&zero), 0.15e-6, 1.5, -2.0).is_ok());
+        let mut flat = vec![("dvt0", 2.2), ("dvt1", 0.0), ("dvt2", 0.0)];
+        flat.extend(off);
+        let floor = card(&flat)
+            .vth(
+                &Instance {
+                    l: 0.15e-6,
+                    ..Instance::default()
+                },
+                1.5,
+                1.5,
+                0.0,
+            )
+            .unwrap();
+        let want = -1.19334369780996e+14;
+        assert!(
+            (floor - want).abs() <= 1e-9 * want.abs(),
+            "{floor} vs {want}"
+        );
     }
 
     #[test]
     fn every_entry_point_checks_the_effective_threshold_parameters() {
         let inst = Instance::default();
         for (terms, parameter) in [
-            (&[("dvt0w", 1.0), ("ldvt0w", -2.0)][..], "dvt0w"),
             (&[("dsub", 0.5), ("ldsub", -0.5)], "dsub"),
-            (&[("dvt0", 0.0), ("ldvt0", 1.0), ("dvt1", 0.0)], "dvt1"),
-            (&[("lk2", -0.1), ("vbm", -8.0)], "vbm"),
+            (&[("dvt1w", 5.3e6), ("ldvt1w", -6.0e6)], "dvt1w"),
+            (&[("nsub", 6.0e16), ("lnsub", -6.0e16)], "nsub"),
+            (&[("nsub", 6.0e16), ("lnsub", -1.0e17)], "nsub"),
         ] {
             let dc = card(terms);
             let errors = [
@@ -2754,20 +4023,116 @@ mod tests {
         assert!(dc.vth(&long, 0.1, 1.5, 0.0).unwrap().is_finite());
     }
 
+    /// The geometry terms of `ud`, `ud1` and `prt` reach the current and
+    /// those of `dvt0w`, `dvt1w` and `dvt2w` the threshold as for every
+    /// other parameter: the card with the term is the card that writes the
+    /// sum (`geometry_scaling_residual.sp`). `nsub` and `xt` move nothing on
+    /// a card that gives `k1`, `k2` and `vth0`.
     #[test]
-    fn current_only_geometry_terms_leave_threshold_available() {
+    fn residual_geometry_terms_scale_like_every_other_parameter() {
         let inst = Instance::default();
-        let want = card(&[]).vth(&inst, 0.1, 1.5, 0.0).unwrap();
-        for (name, value) in [("ud", 1.0e15), ("ud1", 1.0e15), ("prt", 1.0)] {
-            for prefix in ['l', 'w', 'p'] {
-                let dc = card(&[(&format!("{prefix}{name}"), value)]);
-                assert_eq!(dc.vth(&inst, 0.1, 1.5, 0.0).unwrap(), want);
-                let errors = [
-                    dc.drain_current(&inst, 0.1, 1.5, 0.0).unwrap_err(),
-                    dc.evaluate(&inst, 0.1, 1.5, 0.0).unwrap_err(),
-                ];
-                assert!(errors.iter().all(|e| e.0.contains(name)), "{errors:?}");
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-300);
+        let at = |temp: f64, terms: &[(&str, f64)]| {
+            let mut p = Params::with_polarity(Polarity::Nmos);
+            for (n, v) in [("vth0", 0.3), ("k1", 0.275), ("k2", 0.0), ("toxe", 4e-9)] {
+                p.set(n, v);
             }
+            for (n, v) in terms {
+                assert!(p.set(n, *v), "{n}");
+            }
+            Dc::new(p, Polarity::Nmos, temp)
+        };
+        let dibl = [("eta0", 0.08), ("dsub", 0.1)];
+        let bias = (0.1, 1.5, -1.0);
+        let plain = at(27.0, &dibl).vth(&inst, 0.1, 1.5, 0.0).unwrap();
+        for (term, value) in [("lud", 3.0e16), ("wud", 3.0e17), ("pud", 3.0e17)] {
+            let mut terms = dibl.to_vec();
+            terms.extend([("ud", 3.0e15), (term, value)]);
+            let with = at(27.0, &terms);
+            let mut sum = dibl.to_vec();
+            sum.extend([("ud", 3.3e16)]);
+            let written = at(27.0, &sum);
+            let a = with.evaluate(&inst, bias.0, bias.1, bias.2).unwrap();
+            let b = written.evaluate(&inst, bias.0, bias.1, bias.2).unwrap();
+            assert!(near(a.id, b.id) && near(a.gmb, b.gmb), "{term}");
+            assert_eq!(with.vth(&inst, 0.1, 1.5, 0.0).unwrap(), plain);
+        }
+        let resistance = [
+            ("eta0", 0.08),
+            ("dsub", 0.1),
+            ("rdsw", 200.0),
+            ("rdswmin", 100.0),
+            ("vsat", 8.0e4),
+            ("tnom", 25.0),
+        ];
+        for temp in [125.0, -40.0] {
+            let mut terms = dibl.to_vec();
+            terms.extend([("ud", 3.0e16), ("ud1", 1.0e15), ("lud1", 1.0e16)]);
+            let mut sum = dibl.to_vec();
+            sum.extend([("ud", 3.0e16), ("ud1", 1.1e16)]);
+            let a = at(temp, &terms).evaluate(&inst, 0.1, 1.5, -1.0).unwrap();
+            let b = at(temp, &sum).evaluate(&inst, 0.1, 1.5, -1.0).unwrap();
+            assert!(near(a.id, b.id), "ud1 at {temp}");
+
+            let mut terms = resistance.to_vec();
+            terms.extend([
+                ("prt", 0.0),
+                ("lprt", 20.0),
+                ("wprt", 200.0),
+                ("pprt", 400.0),
+            ]);
+            let mut sum = resistance.to_vec();
+            sum.extend([("prt", 80.0)]);
+            let a = at(temp, &terms).evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+            let b = at(temp, &sum).evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+            assert!(near(a.id, b.id) && near(a.vdsat, b.vdsat), "prt at {temp}");
+        }
+        let narrow = Instance {
+            w: 0.15e-6,
+            l: 0.1e-6,
+            ..Instance::default()
+        };
+        let short_narrow = [
+            ("k3", 80.0),
+            ("dvt0", 2.2),
+            ("dvt0w", 1.0),
+            ("dvt1w", 5.3e6),
+            ("dvt2w", -0.032),
+        ];
+        let base = at(27.0, &short_narrow)
+            .vth(&narrow, 0.05, 1.5, -1.0)
+            .unwrap();
+        for (term, value, parameter, sum) in [
+            ("ldvt0w", 2.0, "dvt0w", 21.0),
+            ("ldvt1w", 1.0e7, "dvt1w", 1.053e8),
+            ("ldvt2w", 0.05, "dvt2w", 0.468),
+            ("wdvt0w", 0.8, "dvt0w", 6.33333333333),
+            ("pdvt0w", 0.6, "dvt0w", 41.0),
+        ] {
+            let mut terms = short_narrow.to_vec();
+            terms.extend([(term, value)]);
+            let mut sum_terms = short_narrow.to_vec();
+            sum_terms.extend([(parameter, sum)]);
+            let a = at(27.0, &terms).vth(&narrow, 0.05, 1.5, -1.0).unwrap();
+            let b = at(27.0, &sum_terms).vth(&narrow, 0.05, 1.5, -1.0).unwrap();
+            assert!(near(a, b), "{term}: {a} {b}");
+            assert!((a - base).abs() > 1e-3 * base.abs(), "{term} is inert");
+        }
+        for (term, value) in [
+            ("lnsub", 1.0e17),
+            ("wnsub", 1.0e18),
+            ("pnsub", 1.0e18),
+            ("lxt", 1.0e-7),
+            ("wxt", 1.0e-7),
+            ("pxt", 1.0e-7),
+        ] {
+            let mut terms = short_narrow.to_vec();
+            terms.extend([(term, value)]);
+            assert_eq!(
+                at(27.0, &terms).vth(&narrow, 0.05, 1.5, -1.0).unwrap(),
+                base,
+                "{term}"
+            );
         }
     }
 
@@ -2879,6 +4244,46 @@ mod tests {
                 errors.iter().all(|e| e.0.contains("source-end velocity")),
                 "{errors:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_loaded_threshold_reports_the_geometry_cancelled_velocity() {
+        let inst = Instance {
+            nrs: 1.0,
+            ..Instance::default()
+        };
+        for load in [("rsh", 10.0), ("rdsmod", 1.0), ("rbodymod", 1.0)] {
+            let dc = card(&[("vtl", 2.0e4), ("lvtl", -2.0e4), load]);
+            assert_eq!(
+                dc.vth(&inst, 2.0, 1.5, 0.0),
+                Err(Unsupported("source-end velocity vtl scaled to zero")),
+                "{load:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn substrate_doping_at_geometry_cancellation_matches_the_oracle() {
+        // Values printed by ngspice-47 for the length, width and product
+        // terms separately. The product probe keeps the other side at 1 µm.
+        for (binunit, size, side_term, area_term, expected) in [
+            (1, 1.37e-6, -8.22e16, -8.22e16, [0.0, 0.0, 0.0]),
+            (1, 0.13e-6, -7.8e15, -7.8e15, [8.0, 8.0, 0.0]),
+            (2, 1.37e-6, -8.22e10, -8.22e4, [8.0, 8.0, 8.0]),
+            (2, 0.13e-6, -7.8e9, -7.8e3, [0.0, 0.0, 0.0]),
+        ] {
+            let mut p = Params::with_polarity(Polarity::Nmos);
+            p.binunit = binunit;
+            p.nsub = 6e16;
+            for (terms, l, w, want) in [
+                ([side_term, 0.0, 0.0], size, 1e-6, expected[0]),
+                ([0.0, side_term, 0.0], 1e-6, size, expected[1]),
+                ([0.0, 0.0, area_term], size, 1e-6, expected[2]),
+            ] {
+                p.geometry.nsub = terms;
+                assert_eq!(p.scaled(l, w).unwrap().nsub, want, "{binunit} {terms:?}");
+            }
         }
     }
 
@@ -3128,25 +4533,451 @@ mod tests {
         assert!((c - a).abs() / a > 0.9);
     }
 
+    /// The oracle's parameter check resets a selector it has no model for
+    /// to its default of 0 with a warning: `rdsmod` other than 0 or 1, and
+    /// `mobmod` other than 0, 1, 2 and 3; `mobmod` 3, the high-k model of
+    /// the 4.6 line, on the 4.5 line. An omitted `ua`, `uc` and `uc1` then
+    /// take the defaults of `mobmod` 0 (`selector_reset.sp`). The check
+    /// sees the integer the oracle reads the card value as: `2.5` is 3 and
+    /// `1.5` is 2 (`a_fractional_selector_is_the_nearest_integer`).
+    #[test]
+    fn a_selector_the_oracle_resets_takes_its_default() {
+        // The selector each reset leaves the card with.
+        type Selector = fn(&Params) -> i32;
+        let inst = wide(1e-6);
+        let evaluate = |card: &Dc| card.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
+        let mut control = intrinsic_card();
+        assert!(control.params.set("ua", 1.0e-9));
+        let plain = evaluate(&control);
+        assert!(control.params.set("mobmod", 2.0) && control.params.set("ua", 1.0e-15));
+        let universal = evaluate(&control);
+        assert_ne!(plain, universal);
+        assert!(
+            control.params.set("mobmod", 0.0)
+                && control.params.set("ua", 1.0e-9)
+                && control.params.set("rdsmod", 1.0)
+        );
+        let external = evaluate(&control);
+        assert_ne!(plain, external);
+        let selectors: [(&str, [f64; 4], Selector); 2] = [
+            ("rdsmod", [2.0, 3.0, -1.0, 1.5], |p| p.rdsmod),
+            ("mobmod", [3.0, 4.0, -1.0, 2.5], Params::mobility_model),
+        ];
+        for (name, values, selector) in selectors {
+            for value in values {
+                let mut card = intrinsic_card();
+                assert!(card.params.set("ua", 1.0e-9) && card.params.set(name, value));
+                let reset = Dc::new(card.params.clone(), Polarity::Nmos, 27.0);
+                assert_eq!(selector(&reset.params), 0, "{name} = {value}");
+                assert_eq!(evaluate(&reset), plain, "{name} = {value}");
+            }
+        }
+        // The card keeps a `mobmod` of 3, written so or as the `2.5` the
+        // oracle reads as 3: the one value whose reset depends on the line.
+        // It keeps no other value it resets.
+        for (value, written) in [(3.0, 3), (4.0, 0), (-1.0, 0), (2.5, 3)] {
+            let mut card = intrinsic_card().params;
+            assert!(card.set("mobmod", value));
+            assert_eq!(card.mobmod, written, "mobmod = {value}");
+        }
+        // A card that writes `rdsmod` after the value it resets carries
+        // the resistance the oracle has a model for.
+        let mut kept = intrinsic_card();
+        assert!(kept.params.set("ua", 1.0e-9) && kept.params.set("rdsmod", 2.0));
+        assert!(kept.params.set("rdsmod", 1.0));
+        assert_eq!(kept.params.rdsmod, 1);
+        assert_eq!(evaluate(&kept), external);
+        // An omitted `ua` is the default of the model the reset selects, by
+        // every spelling of the reset: a card that writes `mobmod = 2` and
+        // then a value the oracle resets is the card that writes 0
+        // (`mmt` beside `mmu` in `selector_reset.sp`).
+        let omitted = || {
+            let mut card = intrinsic_card();
+            card.params.ua_given = false;
+            card.params.uc_given = false;
+            card.params.uc1_given = false;
+            card
+        };
+        let mut default = omitted();
+        assert!(default.params.set("mobmod", 0.0));
+        assert_eq!(default.params.ua, 1.0e-9);
+        for value in [3.0, 4.0, -1.0, 2.5] {
+            let mut card = omitted();
+            assert!(card.params.set("mobmod", 2.0));
+            assert_eq!(card.params.ua, 1.0e-15);
+            assert!(card.params.set("mobmod", value));
+            assert_eq!(
+                (card.params.ua, card.params.uc, card.params.uc1),
+                (1.0e-9, -4.65e-11, -5.6e-11),
+                "mobmod = {value}"
+            );
+            assert_eq!(evaluate(&card), evaluate(&default), "mobmod = {value}");
+        }
+        // A selector written to the public field, past `Params::set`, is
+        // the selector of the card that writes that value last: the reset
+        // and the defaults of an omitted `ua`, `uc` and `uc1` are taken
+        // where the card is scaled for an instance, at every entry point.
+        // `ub` and a reverse body bias carry `uc` into the comparison.
+        let body = |card: &Dc| {
+            (
+                card.evaluate(&inst, 1.0, 1.5, -0.3).unwrap(),
+                card.drain_current(&inst, 1.0, 1.5, -0.3).unwrap(),
+                card.vth(&inst, 1.0, 1.5, -0.3).unwrap(),
+            )
+        };
+        let with_ub = |mut card: Dc| {
+            assert!(card.params.set("ub", 1.0e-18));
+            card
+        };
+        let mut reset = with_ub(omitted());
+        assert!(reset.params.set("mobmod", 0.0));
+        for previous in [1.0, 2.0] {
+            let mut selected = with_ub(omitted());
+            assert!(selected.params.set("mobmod", previous));
+            assert_ne!(body(&selected), body(&reset), "mobmod = {previous}");
+            for value in [3, 4, -1, i32::MAX, i32::MIN] {
+                let mut card = selected.clone();
+                card.params.mobmod = value;
+                // The field write leaves the card's own values as they
+                // stand: the defaults of the model written before it.
+                assert_eq!(card.params.ua, selected.params.ua);
+                assert_eq!(card.params.uc, selected.params.uc);
+                assert_eq!(
+                    body(&card),
+                    body(&reset),
+                    "mobmod = {previous}, then {value} in the field"
+                );
+                let scaled = card.params.scaled(1.0e-6, 1.0e-5).unwrap();
+                assert_eq!(
+                    (scaled.mobmod, scaled.ua, scaled.uc, scaled.uc1),
+                    (0, 1.0e-9, -4.65e-11, -5.6e-11),
+                    "mobmod = {previous}, then {value} in the field"
+                );
+            }
+        }
+        // A value the card wrote is kept through the reset of a field, as
+        // through the reset of a card.
+        let mut written = with_ub(omitted());
+        assert!(written.params.set("mobmod", 2.0) && written.params.set("ua", 2.0e-9));
+        let mut by_card = written.clone();
+        assert!(by_card.params.set("mobmod", 3.0));
+        written.params.mobmod = 3;
+        assert_eq!(body(&written), body(&by_card));
+        assert_ne!(body(&written), body(&reset));
+        // On the 4.6 line a field of 3 is the high-k model itself, which
+        // evaluates with the `ua` the card holds, here the `mobmod = 2`
+        // default the earlier write left, and is neither the universal card
+        // nor the reset; any other value without a model is reset.
+        let mut line = with_ub(omitted());
+        assert!(line.params.set("version", 4.6) && line.params.set("mobmod", 2.0));
+        let mut line_reset = line.clone();
+        assert!(line_reset.params.set("mobmod", 0.0));
+        let mut high_k = line.clone();
+        high_k.params.mobmod = 3;
+        let scaled = high_k.params.scaled(1.0e-6, 1.0e-5).unwrap();
+        assert_eq!((scaled.mobmod, scaled.ua), (3, 1.0e-15));
+        assert_ne!(body(&high_k), body(&line_reset));
+        assert_ne!(body(&high_k), body(&line));
+        for value in [4, -1] {
+            let mut card = line.clone();
+            card.params.mobmod = value;
+            assert_eq!(body(&card), body(&line_reset), "4.6, mobmod field {value}");
+        }
+        // An `rdsmod` field without a model is the internal resistance of
+        // the reset, whatever external resistances the card writes.
+        let mut internal = intrinsic_card();
+        assert!(
+            internal.params.set("ua", 1.0e-9)
+                && internal.params.set("rdsw", 200.0)
+                && internal.params.set("rsw", 50.0)
+                && internal.params.set("rdw", 50.0)
+        );
+        let mut selected = internal.clone();
+        assert!(selected.params.set("rdsmod", 1.0));
+        assert_ne!(body(&selected), body(&internal));
+        for value in [2, 3, -1, i32::MAX, i32::MIN] {
+            let mut card = selected.clone();
+            card.params.rdsmod = value;
+            assert_eq!(body(&card), body(&internal), "rdsmod field {value}");
+            assert_eq!(card.params.scaled(1.0e-6, 1.0e-5).unwrap().rdsmod, 0);
+        }
+        // The line decides what a `mobmod` of 3 is, whichever of the two
+        // the card writes first: the high-k model on the 4.6 line and the
+        // reset on the 4.5 line.
+        for order in [["version", "mobmod"], ["mobmod", "version"]] {
+            for (version, model) in [(4.6, 3), (4.5, 0)] {
+                let mut card = intrinsic_card().params;
+                for name in order {
+                    let value = if name == "version" { version } else { 3.0 };
+                    assert!(card.set(name, value), "{name}");
+                }
+                assert_eq!(card.mobility_model(), model, "{order:?} at {version}");
+            }
+        }
+    }
+
+    /// The oracle reads `mobmod` and `rdsmod` as the nearest integer, a
+    /// half taken upward, before its parameter check resets a selector it
+    /// has no model for: `mobmod = 2.4` is the universal model and
+    /// `rdsmod = 1.1` the external resistance, not the reset, and a 4.6
+    /// card that writes `mobmod = 2.5` is the high-k model, the card that
+    /// writes `mobmod = 3`. It
+    /// reads `paramchk` the same way, and a card is a checked one at 1
+    /// alone: `paramchk = 0.5` is a checked card and `1.5`, read as 2, is
+    /// not (`selector_fraction.sp`, `docs/bsim4.md`).
+    #[test]
+    fn a_fractional_selector_is_the_nearest_integer() {
+        let inst = wide(1e-6);
+        // `ua`, `uc` and `uc1` are omitted, so that each card takes the
+        // defaults of the model it is read as; `ub` and a reverse body bias
+        // tell `mobmod` 1 from 0.
+        let mobility = |version: f64, writes: &[f64]| {
+            let mut card = intrinsic_card();
+            card.params.ua_given = false;
+            card.params.uc_given = false;
+            card.params.uc1_given = false;
+            assert!(card.params.set("version", version) && card.params.set("ub", 1.0e-18));
+            for &value in writes {
+                assert!(card.params.set("mobmod", value), "mobmod = {value}");
+            }
+            card
+        };
+        let point = |card: &Dc| card.evaluate(&inst, 1.0, 1.5, -0.3).unwrap();
+        // The double next below a half: a half added to it rounds to one.
+        let below_half = 0.499_999_999_999_999_94;
+        assert!(below_half < 0.5);
+        for version in [4.5, 4.6] {
+            let models = [0.0, 1.0, 2.0].map(|model| mobility(version, &[model]));
+            assert_ne!(point(&models[0]), point(&models[1]), "{version}");
+            assert_ne!(point(&models[1]), point(&models[2]), "{version}");
+            for (value, model) in [
+                (0.4, 0),
+                (0.49, 0),
+                (-0.4, 0),
+                (-0.5, 0),
+                (0.5, 1),
+                (0.6, 1),
+                (1.4, 1),
+                (1.49, 1),
+                (below_half, 1),
+                (1.5, 2),
+                (2.4, 2),
+                (2.49, 2),
+            ] {
+                let card = mobility(version, &[value]);
+                let whole = &models[model];
+                assert_eq!(card.params, whole.params, "mobmod = {value} at {version}");
+                assert_eq!(point(&card), point(whole), "mobmod = {value} at {version}");
+            }
+            // Read as 4 or more, or below 0: reset on either line.
+            for value in [3.5, 3.6, 4.4, -0.6, -1.4, 1.0e10, -1.0e10] {
+                let card = mobility(version, &[value]);
+                assert_eq!(
+                    card.params, models[0].params,
+                    "mobmod = {value} at {version}"
+                );
+            }
+            // A second write is read the same way and takes the defaults of
+            // the model it selects.
+            assert_eq!(mobility(version, &[2.0, 0.5]).params, models[1].params);
+            assert_eq!(mobility(version, &[1.0, 2.4]).params, models[2].params);
+        }
+        // Read as 3: the reset on the 4.5 line, where the oracle prints the
+        // card as `mobmod = 0`, and the high-k model on the 4.6 line, the
+        // card that writes `mobmod = 3` exactly, whichever of `version` and
+        // `mobmod` the card writes first.
+        let high_k = mobility(4.6, &[3.0]);
+        assert_ne!(point(&high_k), point(&mobility(4.6, &[0.0])));
+        for value in [2.5, 2.6, 3.4, 3.49] {
+            let reset = mobility(4.5, &[value]);
+            assert_eq!(reset.params.mobmod, 3, "mobmod = {value}");
+            assert_eq!(reset.params.mobility_model(), 0, "mobmod = {value}");
+            assert_eq!(
+                point(&reset),
+                point(&mobility(4.5, &[0.0])),
+                "mobmod = {value}"
+            );
+            for order in [["version", "mobmod"], ["mobmod", "version"]] {
+                let mut card = intrinsic_card();
+                card.params.ua_given = false;
+                card.params.uc_given = false;
+                card.params.uc1_given = false;
+                for name in order {
+                    let written = if name == "version" { 4.6 } else { value };
+                    assert!(card.params.set(name, written), "{name}");
+                }
+                assert!(card.params.set("ub", 1.0e-18));
+                assert_eq!(card.params, high_k.params, "{order:?} at {value}");
+                assert_eq!(point(&card), point(&high_k), "{order:?} at {value}");
+            }
+        }
+        // `rdsmod`: 1 is the external resistance; 0, and any other integer
+        // through the reset, the internal one.
+        let resistance = |value: f64| {
+            let mut card = intrinsic_card();
+            assert!(card.params.set("ua", 1.0e-9) && card.params.set("rdsmod", value));
+            card
+        };
+        let models = [resistance(0.0), resistance(1.0)];
+        assert_ne!(point(&models[0]), point(&models[1]));
+        for (value, model) in [
+            (0.4, 0),
+            (0.49, 0),
+            (-0.4, 0),
+            (-0.5, 0),
+            (-0.6, 0),
+            (1.5, 0),
+            (1.6, 0),
+            (2.4, 0),
+            (0.5, 1),
+            (0.6, 1),
+            (1.1, 1),
+            (1.4, 1),
+            (1.49, 1),
+            (below_half, 1),
+        ] {
+            let card = resistance(value);
+            assert_eq!(card.params.rdsmod, model as i32, "rdsmod = {value}");
+            assert_eq!(card.params, models[model].params, "rdsmod = {value}");
+            assert_eq!(point(&card), point(&models[model]), "rdsmod = {value}");
+        }
+        // `paramchk`: the cards write `a2 = 0.005`, which the parameter
+        // check of a checked card sets to 0.01 at the geometry it confirms
+        // and an unchecked card uses as written. The card keeps the integer
+        // the oracle reads; 1 alone is a check.
+        let checked_card = |value: f64| {
+            let mut card = intrinsic_card();
+            assert!(card.params.set("a2", 0.005) && card.params.set("paramchk", value));
+            card.with_checked_geometry(&inst)
+        };
+        let controls = [checked_card(0.0), checked_card(1.0), checked_card(2.0)];
+        assert_ne!(point(&controls[0]), point(&controls[1]));
+        assert_eq!(point(&controls[0]), point(&controls[2]));
+        for (value, read) in [
+            (0.4, 0),
+            (0.49, 0),
+            (-0.4, 0),
+            (-0.5, 0),
+            (-0.6, -1),
+            (0.5, 1),
+            (0.6, 1),
+            (1.4, 1),
+            (1.49, 1),
+            (below_half, 1),
+            (1.5, 2),
+            (1.6, 2),
+            (2.4, 2),
+            (2.5, 3),
+            (1.0e10, i32::MAX),
+            (-1.0e10, i32::MIN),
+        ] {
+            let card = checked_card(value);
+            assert_eq!(card.params.paramchk, read, "paramchk = {value}");
+            let control = &controls[usize::from(read == 1)];
+            assert_eq!(point(&card), point(control), "paramchk = {value}");
+        }
+    }
+
+    /// The parameter check of a checked card sets an `a2` below 0.01, a
+    /// negative one included, to 0.01 at the geometry it confirms
+    /// (`nonsaturation_zero.sp`). On an unchecked card the oracle fails the
+    /// operating point at zero and just below it and uses `a2 = -0.5` as
+    /// written, which the core refuses, at a geometry the comparison
+    /// confirms as at any other
+    /// (`refused/nonsaturation_negative_unchecked.sp`).
+    #[test]
+    fn a_non_positive_a2_is_clamped_on_a_checked_card_alone() {
+        let inst = wide(1e-6);
+        let at = |paramchk: f64, a2: f64, checked: bool| {
+            let mut dc = intrinsic_card();
+            assert!(dc.params.set("paramchk", paramchk) && dc.params.set("a2", a2));
+            let dc = if checked {
+                dc.with_checked_geometry(&inst)
+            } else {
+                dc
+            };
+            dc.evaluate(&inst, 1.0, 1.5, 0.0)
+        };
+        let floor = at(1.0, 0.01, true).unwrap();
+        let unconfirmed = Unsupported(
+            "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+        );
+        // The oracle reads `paramchk` as the nearest integer, a half taken
+        // upward: 0.5, 0.6, 1.4 and 1.49 are the checked card.
+        for paramchk in [1.0, 0.5, 0.6, 1.4, 1.49] {
+            for a2 in [0.0, -0.005, -0.5, 0.005] {
+                assert_eq!(
+                    at(paramchk, a2, true).unwrap(),
+                    floor,
+                    "paramchk = {paramchk}, a2 = {a2}"
+                );
+                assert_eq!(
+                    at(paramchk, a2, false),
+                    Err(unconfirmed.clone()),
+                    "paramchk = {paramchk}, a2 = {a2}"
+                );
+            }
+        }
+        // A geometry the comparison confirms does not make an unchecked
+        // card a checked one: with `paramchk` at 0, or at 2, which is no
+        // check either, both current entry points refuse the card by name
+        // whether or not the geometry is confirmed. 1.5 and 1.6 are read
+        // as 2, where the fraction dropped would make the card a checked
+        // one (`aborted/a2_zero_paramchk_fraction.sp`), 0.4 as 0 and 2.4
+        // as 2.
+        let refused = Unsupported("a non-positive non-saturation coefficient (a2)");
+        for paramchk in [0.0, 2.0, 1.5, 1.6, 0.4, 2.4, -0.6] {
+            for a2 in [-0.5, -0.005, 0.0] {
+                for checked in [false, true] {
+                    let mut dc = intrinsic_card();
+                    assert!(dc.params.set("paramchk", paramchk) && dc.params.set("a2", a2));
+                    let dc = if checked {
+                        dc.with_checked_geometry(&inst)
+                    } else {
+                        dc
+                    };
+                    for result in [
+                        dc.drain_current(&inst, 1.0, 1.5, 0.0).map(|_| ()),
+                        dc.evaluate(&inst, 1.0, 1.5, 0.0).map(|_| ()),
+                    ] {
+                        assert_eq!(
+                            result,
+                            Err(refused.clone()),
+                            "paramchk = {paramchk}, a2 = {a2}, confirmed: {checked}"
+                        );
+                    }
+                    assert!(dc.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+                }
+            }
+        }
+        // Below the limit and above zero the unchecked card uses the value,
+        // at a confirmed geometry as at any other.
+        let below = at(0.0, 0.005, false).unwrap();
+        assert!(below.vdsat < floor.vdsat && below.vdsat > 0.0);
+        assert_eq!(at(0.0, 0.005, true).unwrap(), below);
+    }
+
     #[test]
     fn what_is_not_held_to_the_oracle_is_refused() {
         let inst = wide(1e-6);
         for (parameter, value, reason) in [
-            ("rdsmod", 2.0, "rdsmod other than 0 or 1"),
-            ("mobmod", 2.0, "mobmod other than 0 or 1"),
-            ("lambda", 0.1, "velocity overshoot (lambda)"),
             (
                 "rdswmin",
                 -100.0,
-                "a negative minimum source/drain resistance (rdswmin)",
+                "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
             ),
             (
                 "pclm",
                 0.0,
                 "non-positive channel-length modulation coefficient (pclm)",
             ),
-            ("a2", 0.0, "a non-positive non-saturation coefficient (a2)"),
-            ("a2", -0.5, "a non-positive non-saturation coefficient (a2)"),
+            // A checked card clamps a2 below 0.01 at the confirmed geometry
+            // alone (`a_non_positive_a2_is_clamped_on_a_checked_card_alone`).
+            (
+                "a2",
+                0.0,
+                "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+            ),
             (
                 "pdits",
                 -1.0,
@@ -3216,8 +5047,7 @@ mod tests {
         // rsh without positive diffusion squares adds nothing.
         let mut c = intrinsic_card();
         c.params.set("rsh", 10.0);
-        // The external resistances refuse a negative value and a card of
-        // the 4.6 line, each before any solve.
+        // The external resistances of a 4.6 card are refused before any solve.
         let mut external = intrinsic_card();
         external.params.set("rdsmod", 1.0);
         external.params.set("rswmin", 50.0);
@@ -3226,17 +5056,6 @@ mod tests {
             (external.params.rswmin, external.params.rdwmin),
             (50.0, 150.0)
         );
-        let reason =
-            Unsupported("a negative external source/drain resistance (rsw, rdw, rswmin, rdwmin)");
-        let mut negative = intrinsic_card();
-        negative.params.set("rdsmod", 1.0);
-        negative.params.set("rsw", -100.0);
-        assert_eq!(negative.evaluate(&inst, 1.0, 1.5, 0.0), Err(reason.clone()));
-        assert_eq!(
-            negative.drain_current(&inst, 1.0, 1.5, 0.0),
-            Err(reason.clone())
-        );
-        assert_eq!(negative.vth(&inst, 1.0, 1.5, 0.0), Err(reason));
         // The fixed contacts remain with zero rsw and rdw. The default
         // external resistances lower the current further, independently
         // of rdsw and rdswmin.
@@ -3247,6 +5066,26 @@ mod tests {
         none.params.set("rdw", 0.0);
         let contact_only = none.evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id;
         assert!(contact_only < plain);
+        // The oracle's parameter check sets an external resistance the card
+        // writes negative to zero, so a negative `rsw` is the card without
+        // it at every entry point (`external_resistance_negative.sp`).
+        let mut source_zero = intrinsic_card();
+        source_zero.params.set("rdsmod", 1.0);
+        source_zero.params.set("rsw", 0.0);
+        let mut negative = source_zero.clone();
+        negative.params.set("rsw", -100.0);
+        assert_eq!(
+            negative.evaluate(&inst, 1.0, 1.5, 0.0),
+            source_zero.evaluate(&inst, 1.0, 1.5, 0.0)
+        );
+        assert_eq!(
+            negative.drain_current(&inst, 1.0, 1.5, 0.0),
+            source_zero.drain_current(&inst, 1.0, 1.5, 0.0)
+        );
+        assert_eq!(
+            negative.vth(&inst, 1.0, 1.5, 0.0),
+            source_zero.vth(&inst, 1.0, 1.5, 0.0)
+        );
         none.params.set("rdsw", 5000.0);
         none.params.set("rdswmin", 5000.0);
         assert_eq!(
@@ -3265,6 +5104,932 @@ mod tests {
             a,
             intrinsic_card().evaluate(&inst, 1.0, 1.5, 0.0).unwrap().id
         );
+    }
+
+    /// The `ctl` card of `velocity_overshoot.sp` with `extra`, as that deck
+    /// and its 125 °C and -40 °C copies write their cards.
+    fn overshoot_card(extra: &[(&str, f64)]) -> Dc {
+        let mut dc = card(&[
+            ("u0", 0.04),
+            ("lpe0", 0.0),
+            ("dvt0", 0.0),
+            ("k3", 0.0),
+            ("eta0", 0.0),
+            ("ud", 0.0),
+            ("rdsw", 0.0),
+            ("ua", 0.0),
+            ("ub", 0.0),
+            ("uc", 0.0),
+            ("pscbe2", 0.0),
+        ]);
+        for (name, value) in extra {
+            assert!(dc.params.set(name, *value), "{name}");
+        }
+        dc
+    }
+
+    #[test]
+    fn velocity_overshoot_holds_the_oracle_digits_on_both_lines() {
+        // ngspice-47, `velocity_overshoot.sp` and its 125 °C and -40 °C
+        // copies, 10 µm by 0.1 µm at (1.5, 1.2, 0) V: `m1`, the card without
+        // the coefficient; `m5`, `lambda = 1e-9`; `m160`, the same on the 4.6
+        // line, where the CLM length takes the scaled field too; and `m148`,
+        // whose `llambda` scales the coefficient to `-1e-9`. Each row is id,
+        // gm, gds and gmbs.
+        let inst = wide(1e-7);
+        let cards = [
+            overshoot_card(&[]),
+            overshoot_card(&[("lambda", 1e-9)]),
+            overshoot_card(&[("lambda", 1e-9), ("version", 4.6)]),
+            overshoot_card(&[("lambda", 1e-9), ("llambda", -2e-10)]),
+        ];
+        for (celsius, vth, vdsat, oracle) in [
+            (
+                27.0,
+                2.999768777233502e-1,
+                2.777103835391405e-1,
+                [
+                    [
+                        7.654807486334058e-3,
+                        9.16789435102882e-3,
+                        1.976936346495445e-3,
+                        1.227687897880802e-3,
+                    ],
+                    [
+                        8.128704791540613e-3,
+                        9.905214714065674e-3,
+                        2.126815922429493e-3,
+                        1.315363825688772e-3,
+                    ],
+                    [
+                        8.261577317643654e-3,
+                        1.007854132603955e-2,
+                        2.221341141863977e-3,
+                        1.337649757079333e-3,
+                    ],
+                    [
+                        6.951153921893418e-3,
+                        8.135920877827487e-3,
+                        1.744676660310103e-3,
+                        1.101823816576398e-3,
+                    ],
+                ],
+            ),
+            (
+                125.0,
+                2.640615020778396e-1,
+                3.570302623837023e-1,
+                [
+                    [
+                        5.821259563656605e-3,
+                        6.982268757012278e-3,
+                        1.58179462083080e-3,
+                        8.972010255660311e-4,
+                    ],
+                    [
+                        6.28125064622875e-3,
+                        7.760721855418778e-3,
+                        1.739129069125883e-3,
+                        9.775590409269275e-4,
+                    ],
+                    [
+                        6.385450315055587e-3,
+                        7.892408426245945e-3,
+                        1.82842197404514e-3,
+                        9.971343812456197e-4,
+                    ],
+                    [
+                        4.916036406599105e-3,
+                        5.611146667536485e-3,
+                        1.209848084093171e-3,
+                        7.530054965058141e-4,
+                    ],
+                ],
+            ),
+            (
+                -40.0,
+                3.245312671952809e-1,
+                2.139532337993501e-1,
+                [
+                    [
+                        9.374628392556074e-3,
+                        1.107317583019484e-2,
+                        2.295823757012069e-3,
+                        1.537815891657471e-3,
+                    ],
+                    [
+                        9.82010357856085e-3,
+                        1.170954555055306e-2,
+                        2.424309624387891e-3,
+                        1.624132925900975e-3,
+                    ],
+                    [
+                        9.964021150644093e-3,
+                        1.189591497814113e-2,
+                        2.510271833084058e-3,
+                        1.646704119750939e-3,
+                    ],
+                    [
+                        8.80561317568288e-3,
+                        1.028645780481639e-2,
+                        2.131138286240803e-3,
+                        1.429042749326127e-3,
+                    ],
+                ],
+            ),
+        ] {
+            for (index, (card, want)) in cards.iter().zip(oracle).enumerate() {
+                let dc = Dc {
+                    temp_k: celsius + KELVIN,
+                    ..card.clone()
+                };
+                let op = dc.evaluate(&inst, 1.5, 1.2, 0.0).unwrap();
+                // The coefficient moves neither the threshold nor the
+                // saturation voltage: both are those of the plain field.
+                for (what, got, want) in [
+                    ("vth", op.vth, vth),
+                    ("vdsat", op.vdsat, vdsat),
+                    ("id", op.id, want[0]),
+                    ("gm", op.gm, want[1]),
+                    ("gds", op.gds, want[2]),
+                    ("gmbs", op.gmb, want[3]),
+                ] {
+                    assert!(
+                        (got - want).abs() <= 1.0e-6 * want.abs(),
+                        "{celsius} °C card {index} {what}: {got:e} against the oracle's {want:e}"
+                    );
+                }
+                let id = dc.drain_current(&inst, 1.5, 1.2, 0.0).unwrap();
+                assert_eq!(id, op.id, "{celsius} °C card {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_card_s_own_lambda_switches_velocity_overshoot() {
+        // ngspice-47, `velocity_overshoot.sp`, 10 µm by 0.1 µm at
+        // (1.5, 1.2, 0) V.
+        let inst = wide(1e-7);
+        let at = |inst: &Instance, extra: &[(&str, f64)]| {
+            overshoot_card(extra).evaluate(inst, 1.5, 1.2, 0.0).unwrap()
+        };
+        let control = at(&inst, &[]);
+        // Omitted, zero or negative on the card, the term is off though the
+        // length term scales it above zero (`m158`, `m159`, `m157`).
+        for extra in [
+            &[("llambda", 1e-10)][..],
+            &[("lambda", 0.0), ("llambda", 1e-10)],
+            &[("lambda", -1e-9), ("llambda", 4e-10)],
+        ] {
+            assert_eq!(at(&inst, extra), control, "{extra:?}");
+        }
+        // Above zero on the card, the scaled value acts with either sign:
+        // it raises the current above zero and lowers it below, through the
+        // length term (`m148`) and the width term (`m156`) alike.
+        let on = at(&inst, &[("lambda", 1e-9)]);
+        let by_length = at(&inst, &[("lambda", 1e-9), ("llambda", -2e-10)]);
+        let by_width = at(&inst, &[("lambda", 1e-9), ("wlambda", -2e-8)]);
+        assert!(on.id > control.id && by_length.id < control.id);
+        assert!((by_width.id - by_length.id).abs() <= 1e-12 * by_length.id);
+        // Neither moves the overdrive, the saturation voltage or the
+        // effective drain voltage, which the oracle forms before the term.
+        for op in [&on, &by_length] {
+            assert_eq!(
+                (op.vth, op.vgsteff, op.vdsat, op.vdseff),
+                (control.vth, control.vgsteff, control.vdsat, control.vdseff)
+            );
+        }
+        // A coefficient the geometry scales to zero leaves the current of
+        // the control (`m150`, at 0.2 µm).
+        let long = wide(2e-7);
+        let zero = at(&long, &[("lambda", 1e-9), ("llambda", -2e-10)]);
+        let long_control = at(&long, &[]);
+        assert!((zero.id - long_control.id).abs() <= 1e-9 * long_control.id);
+        assert!((zero.id - 4.20912402916949e-3).abs() <= 1e-6 * zero.id);
+        // The CLM length keeps the plain field on the 4.5 line and takes the
+        // scaled one on the 4.6 line, which differs in nothing else here.
+        let four_six = at(&inst, &[("lambda", 1e-9), ("version", 4.6)]);
+        assert!(four_six.id > on.id);
+        assert_eq!(at(&inst, &[("version", 4.6)]).id, control.id);
+    }
+
+    #[test]
+    fn the_4_5_line_prints_the_slopes_of_the_clm_length_at_the_scaled_field() {
+        // ngspice-47, `velocity_overshoot.sp`, 10 µm by 0.1 µm at
+        // (1.5, 1.2, 0) V. On the 4.5 line the CLM length `Leff + Vdsat /
+        // Esat` keeps the plain field in value, and the conductances the
+        // oracle prints carry the slopes of the scaled one: its `gds` is
+        // 0.31 % above the slope of the current at `lambda = 1e-9` and 1.9 %
+        // at `1e-8`, which the deck holds at `2e-4`. Without the coefficient,
+        // and on the 4.6 line, the printed conductance is the slope.
+        let inst = wide(1e-7);
+        let printed_over_slope = |extra: &[(&str, f64)]| {
+            let dc = overshoot_card(extra);
+            let h = 1e-5;
+            let id = |vds: f64| dc.drain_current(&inst, vds, 1.2, 0.0).unwrap();
+            let slope = (id(1.5 + h) - id(1.5 - h)) / (2.0 * h);
+            dc.evaluate(&inst, 1.5, 1.2, 0.0).unwrap().gds / slope
+        };
+        assert!((printed_over_slope(&[]) - 1.0).abs() < 1e-6);
+        assert!((printed_over_slope(&[("lambda", 1e-9)]) - 1.003137).abs() < 1e-5);
+        assert!((printed_over_slope(&[("lambda", 1e-8)]) - 1.019207).abs() < 1e-5);
+        for lambda in [1e-9, 1e-8] {
+            let ratio = printed_over_slope(&[("lambda", lambda), ("version", 4.6)]);
+            assert!((ratio - 1.0).abs() < 1e-6, "{lambda:e}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_velocity_overshoot_that_reverses_the_saturation_field_is_refused() {
+        // 10 µm by 0.1 µm at (1.5, 1.2, 0) V with `lambda` scaled to -5e-9
+        // and -6e-9: the factor on `Esat Leff` is -0.21 and -0.46. On the
+        // 4.5 line ngspice-47 prints a negative drain current
+        // (`tests/bsim4_decks/refused/velocity_overshoot_reversed_field.sp`),
+        // on the 4.6 line it cannot solve the operating point
+        // (`tests/bsim4_decks/aborted/velocity_overshoot_reversed_field.sp`).
+        let inst = wide(1e-7);
+        let reason = Unsupported(
+            "a saturation field that velocity overshoot (lambda) leaves at or below zero",
+        );
+        for (version, llambda) in [(4.5, -6e-10), (4.5, -7e-10), (4.6, -6e-10)] {
+            let dc =
+                overshoot_card(&[("version", version), ("lambda", 1e-9), ("llambda", llambda)]);
+            assert_eq!(dc.evaluate(&inst, 1.5, 1.2, 0.0), Err(reason.clone()));
+            assert_eq!(dc.drain_current(&inst, 1.5, 1.2, 0.0), Err(reason.clone()));
+            // The coefficient does not reach the threshold.
+            assert_eq!(
+                dc.vth(&inst, 1.5, 1.2, 0.0),
+                overshoot_card(&[("version", version)]).vth(&inst, 1.5, 1.2, 0.0)
+            );
+        }
+        // The refusal is of the bias, not of the card: at Vds = 0.05 V the
+        // bracket of (5.9.3) is small, the factor is above zero and the
+        // oracle's point is held (`m155` of `velocity_overshoot.sp`).
+        let dc = overshoot_card(&[("lambda", 1e-9), ("llambda", -6e-10)]);
+        let low = dc.evaluate(&inst, 0.05, 1.2, 0.0).unwrap();
+        for (what, got, want) in [
+            ("id", low.id, 1.228237474449122e-3),
+            ("gm", low.gm, 1.430546323335061e-3),
+            ("gds", low.gds, 2.110237802623268e-2),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs(),
+                "{what}: {got:e} against the oracle's {want:e}"
+            );
+        }
+    }
+
+    /// The `base` card of `mobility_universal.sp`: the intrinsic card at
+    /// `mobmod = 2` with `ua = 1e-15` and no temperature coefficients of the
+    /// mobility, as the deck's copies away from 27 °C write it.
+    fn universal_card(extra: &[(&str, f64)]) -> Dc {
+        let mut dc = intrinsic_card();
+        for (name, value) in [("mobmod", 2.0), ("ua", 1.0e-15), ("ua1", 0.0), ("uc1", 0.0)] {
+            assert!(dc.params.set(name, value), "{name}");
+        }
+        for (name, value) in extra {
+            assert!(dc.params.set(name, *value), "{name}");
+        }
+        dc
+    }
+
+    #[test]
+    fn the_universal_mobility_of_mobmod_2_holds_the_oracle_digits() {
+        // ngspice-47, `mobility_universal.sp` and its 125 °C and -40 °C
+        // copies, 10 µm by 1 µm at (0.05, 1.5, 0) V: `m1`, the `base` card,
+        // at the three temperatures.
+        let inst = wide(1e-6);
+        let base = universal_card(&[]);
+        // An omitted `ua` takes `1e-15` on a `mobmod = 2` card, and `ub` and
+        // `ud` leave the BSIM4.5 drain current unchanged on `m2` to `m4`.
+        let mut omitted_params = intrinsic_card().params;
+        omitted_params.ua_given = false;
+        assert!(
+            omitted_params.set("mobmod", 2.0)
+                && omitted_params.set("ua1", 0.0)
+                && omitted_params.set("uc1", 0.0)
+        );
+        assert_eq!(omitted_params.ua, 1.0e-15);
+        let omitted = Dc::new(omitted_params, Polarity::Nmos, 27.0);
+        let written = universal_card(&[("ub", 1.0e-18), ("ud", 1.0e14)]);
+        for (celsius, oracle) in [
+            (
+                27.0,
+                [
+                    1.518051073041309e-4, // id
+                    2.99999999999958e-1,  // vth
+                    1.112042165751153e+0, // vdsat
+                    1.015800266652435e-4, // gm
+                    2.965597114984017e-3, // gds
+                    1.503484441282513e-5, // gmbs
+                ],
+            ),
+            (
+                125.0,
+                [
+                    1.017723825689875e-4, // id
+                    2.640846243544473e-1, // vth
+                    1.159284785462628e+0, // vdsat
+                    6.526522445265242e-5, // gm
+                    1.990176601893361e-3, // gds
+                    9.191634495144478e-6, // gmbs
+                ],
+            ),
+            (
+                -40.0,
+                [
+                    2.17999700030329e-4,  // id
+                    3.245543894718885e-1, // vth
+                    1.079563442198047e+0, // vdsat
+                    1.502564193312187e-4, // gm
+                    4.255563974816572e-3, // gds
+                    2.297611648504185e-5, // gmbs
+                ],
+            ),
+        ] {
+            let at = |dc: &Dc| Dc {
+                temp_k: celsius + KELVIN,
+                ..dc.clone()
+            };
+            let op = at(&base).evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+            assert_eq!(
+                op,
+                at(&omitted).evaluate(&inst, 0.05, 1.5, 0.0).unwrap(),
+                "{celsius} °C: the omitted ua"
+            );
+            assert_eq!(
+                op,
+                at(&written).evaluate(&inst, 0.05, 1.5, 0.0).unwrap(),
+                "{celsius} °C: ub and ud written"
+            );
+            for (what, got, want) in [
+                ("id", op.id, oracle[0]),
+                ("vth", op.vth, oracle[1]),
+                ("vdsat", op.vdsat, oracle[2]),
+                ("gm", op.gm, oracle[3]),
+                ("gds", op.gds, oracle[4]),
+                ("gmbs", op.gmb, oracle[5]),
+            ] {
+                assert!(
+                    (got - want).abs() <= 1.0e-6 * want.abs(),
+                    "{celsius} °C {what}: {got:e} against the oracle's {want:e}"
+                );
+            }
+        }
+        // `m15`: a written `vfb = 0` puts the flat-band term below zero, where
+        // the oracle floors it, so the field is `Vgsteff / Toxe` alone.
+        let floored = universal_card(&[("vfb", 0.0)])
+            .evaluate(&inst, 0.05, 1.5, 0.0)
+            .unwrap();
+        for (what, got, want) in [
+            ("id", floored.id, 1.643240299356161e-4),
+            ("gm", floored.gm, 1.159635673736193e-4),
+            ("gds", floored.gds, 3.210148262626639e-3),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs(),
+                "the floored flat-band term, {what}: {got:e} against the oracle's {want:e}"
+            );
+        }
+        // `m18` beside `m19`: the threshold the stress shifts is the `VTH0`
+        // of the field. The stressed card prints the control that writes the
+        // shifted `vth0`, to the oracle's digits.
+        let mut stressed = universal_card(&[("vfb", -0.5)]);
+        for (name, value) in [("kvth0", 5.0e-8), ("saref", 3.0e-6), ("sbref", 3.0e-6)] {
+            assert!(stressed.params.set(name, value), "{name}");
+        }
+        let control = universal_card(&[("vfb", -0.5), ("vth0", 0.3714285713928572)]);
+        let stressed_inst = Instance {
+            sa: 0.5e-6,
+            sb: 0.5e-6,
+            ..inst
+        };
+        let op = stressed.evaluate(&stressed_inst, 0.05, 1.5, 0.0).unwrap();
+        // The control's `vth0` is the oracle's printed shift, fifteen digits
+        // of it; the current and the conductances agree to a part in 1e9.
+        let control_op = control.evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+        for (got, want) in [
+            (op.id, control_op.id),
+            (op.gm, control_op.gm),
+            (op.gds, control_op.gds),
+            (op.gmb, control_op.gmb),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-9 * want.abs(),
+                "{got:e} against {want:e}"
+            );
+        }
+        for (what, got, want) in [
+            ("id", op.id, 1.538468403062474e-4),
+            ("vth", op.vth, 3.71428571392815e-1),
+            ("gm", op.gm, 1.165417371094738e-4),
+            ("gmbs", op.gmb, 1.72748007298508e-5),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs(),
+                "the stressed card, {what}: {got:e} against the oracle's {want:e}"
+            );
+        }
+        // `m39`: a negative `ua` below the limit of the mobility denominator.
+        let limited = universal_card(&[("ua", -4.0e-15)])
+            .evaluate(&inst, 0.05, 1.5, 0.0)
+            .unwrap();
+        for (what, got, want) in [
+            ("id", limited.id, 1.45786229538518e-3),
+            ("gm", limited.gm, 2.330796154358346e-3),
+            ("gds", limited.gds, 2.84701180084612e-2),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs(),
+                "below the denominator limit, {what}: {got:e} against the oracle's {want:e}"
+            );
+        }
+        // A negative `eu` is reset to zero by the oracle's parameter check,
+        // on a card of `mobmod` 2 as on one of `mobmod` 3
+        // (`selector_reset.sp` holds the oracle's reset of `mobmod = 3` to 0
+        // on the 4.5 line, and the high-k model of the 4.6 line is
+        // `the_high_k_mobility_of_mobmod_3_holds_the_oracle_digits`).
+        let invalid_eu = "a negative or non-finite mobility exponent (eu)";
+        for (name, value, reason) in [
+            ("eu", -1.0, invalid_eu),
+            // At L = 1 µm this term takes the default 1.67 below zero.
+            ("leu", -2.0, invalid_eu),
+            ("weu", f64::INFINITY, invalid_eu),
+        ] {
+            let mut refused = universal_card(&[]);
+            assert!(refused.params.set(name, value));
+            assert_eq!(
+                refused.evaluate(&inst, 0.05, 1.5, 0.0),
+                Err(Unsupported(reason)),
+                "{name} = {value}"
+            );
+            assert_eq!(
+                refused.drain_current(&inst, 0.05, 1.5, 0.0),
+                Err(Unsupported(reason))
+            );
+            // The threshold does not need the mobility.
+            assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
+        }
+        // `m7`: `eu = 0` is held; the degradation is then `ua + uc Vbseff`.
+        let unit_field = universal_card(&[("eu", 0.0)])
+            .evaluate(&inst, 0.05, 1.5, 0.0)
+            .unwrap();
+        assert!((unit_field.id - 1.907064721708812e-4).abs() <= 1.0e-6 * 1.907064721708812e-4);
+        // The same effective exponent from a negative base and a length term.
+        let cancelled = universal_card(&[("eu", -1.0), ("leu", 1.0)]);
+        assert_eq!(
+            cancelled.evaluate(&inst, 0.05, 1.5, 0.0).unwrap(),
+            unit_field
+        );
+    }
+
+    /// The `base` card of `mobility_high_k.sp`: the intrinsic card on the
+    /// 4.6 line at `mobmod = 3`, the high-k model, with `ua = 1e-9`,
+    /// `uc = -4.65e-11` and no temperature coefficients of the mobility,
+    /// `ud = 0`, as the deck's copies away from 27 °C write it.
+    fn high_k_card(extra: &[(&str, f64)]) -> Dc {
+        let mut dc = intrinsic_card();
+        for (name, value) in [
+            ("version", 4.6),
+            ("mobmod", 3.0),
+            ("ua", 1.0e-9),
+            ("uc", -4.65e-11),
+            ("ud", 0.0),
+            ("ua1", 0.0),
+            ("ub1", 0.0),
+            ("uc1", 0.0),
+        ] {
+            assert!(dc.params.set(name, value), "{name}");
+        }
+        for (name, value) in extra {
+            assert!(dc.params.set(name, *value), "{name}");
+        }
+        dc
+    }
+
+    /// The high-k mobility of `mobmod = 3` is the `ua` and `uc` terms of
+    /// the universal model over a field in MV/cm: the card prints the
+    /// `mobmod = 2` card beside it in `mobility_high_k.sp`, whose `ua` and
+    /// `uc` are scaled by `(1e-8 / 6)^eu`.
+    #[test]
+    fn the_high_k_mobility_of_mobmod_3_holds_the_oracle_digits() {
+        // ngspice-47, `mobility_high_k.sp` and its 125 °C and -40 °C
+        // copies, 10 µm by 1 µm at (0.05, 1.5, 0) V: `m1`, the `base` card,
+        // at the three temperatures, and `m2`, the same card at
+        // `Vbs = -1.5 V`, where `uc` enters.
+        let inst = wide(1e-6);
+        let base = high_k_card(&[]);
+        for (celsius, oracle) in [
+            (
+                27.0,
+                [
+                    1.907064720638448e-4, // id
+                    2.999999999999579e-1, // vth
+                    1.199999997881798e+0, // vgsteff
+                    1.111789954660988e+0, // vdsat
+                    4.953369355988979e-2, // vdseff
+                    1.658628206201853e-4, // gm
+                    3.725517807818716e-3, // gds
+                    2.468482087641895e-5, // gmbs
+                ],
+            ),
+            (
+                125.0,
+                [
+                    1.287805315205723e-4, // id
+                    2.640846243544473e-1, // vth
+                    1.235914987813859e+0, // vgsteff
+                    1.159100224134977e+0, // vdsat
+                    4.955339072464104e-2, // vdseff
+                    1.085926562920947e-4, // gm
+                    2.518307877082122e-3, // gds
+                    1.538579090847505e-5, // gmbs
+                ],
+            ),
+            (
+                -40.0,
+                [
+                    2.725202157964567e-4, // id
+                    3.245543894718885e-1, // vth
+                    1.175445610523294e+0, // vgsteff
+                    1.079223076663327e+0, // vdsat
+                    4.951909388798792e-2, // vdseff
+                    2.422316583074983e-4, // gm
+                    5.319776929785123e-3, // gds
+                    3.723306022956067e-5, // gmbs
+                ],
+            ),
+        ] {
+            let at = |dc: &Dc| Dc {
+                temp_k: celsius + KELVIN,
+                ..dc.clone()
+            };
+            let op = at(&base).evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+            for (what, got, want) in [
+                ("id", op.id, oracle[0]),
+                ("vth", op.vth, oracle[1]),
+                ("vgsteff", op.vgsteff, oracle[2]),
+                ("vdsat", op.vdsat, oracle[3]),
+                ("vdseff", op.vdseff, oracle[4]),
+                ("gm", op.gm, oracle[5]),
+                ("gds", op.gds, oracle[6]),
+                ("gmbs", op.gmb, oracle[7]),
+            ] {
+                assert!(
+                    (got - want).abs() <= 1.0e-6 * want.abs(),
+                    "{celsius} °C {what}: {got:e} against the oracle's {want:e}"
+                );
+            }
+            // `m9`, the `mobmod = 2` twin of the base card: the same
+            // degradation through the field in V/m and `ua` and `uc` in
+            // its units.
+            let scale = (1.0e-8_f64 / 6.0).powf(1.67);
+            let twin = at(&universal_card(&[
+                ("version", 4.6),
+                ("ua", 1.0e-9 * scale),
+                ("uc", -4.65e-11 * scale),
+                ("ub", 0.0),
+                ("ud", 0.0),
+            ]))
+            .evaluate(&inst, 0.05, 1.5, 0.0)
+            .unwrap();
+            for (what, got, want) in [
+                ("id", op.id, twin.id),
+                ("gm", op.gm, twin.gm),
+                ("gds", op.gds, twin.gds),
+                ("gmbs", op.gmb, twin.gmb),
+            ] {
+                assert!(
+                    (got - want).abs() <= 1.0e-9 * want.abs(),
+                    "{celsius} °C {what}: {got:e} against the twin's {want:e}"
+                );
+            }
+        }
+        // `m2`: `uc` enters as `ua + uc Vbseff`.
+        let body = base.evaluate(&inst, 0.05, 1.5, -1.5).unwrap();
+        for (what, got, want) in [
+            ("id", body.id, 1.628922760586819e-4),
+            ("gm", body.gm, 1.653733402554028e-4),
+            ("gds", body.gds, 3.174256628470043e-3),
+        ] {
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs(),
+                "at Vbs = -1.5 V, {what}: {got:e} against the oracle's {want:e}"
+            );
+        }
+        // `m21`, the `dflt` card that omits `ua`, `uc` and `ud`: on the 4.6
+        // line they default to `1e-9`, `-4.65e-11` and 0, the values of the
+        // base card, and `ub` and `ub1` do not enter (`m84`, the `all` card).
+        let mut omitted = intrinsic_card();
+        omitted.params.ua_given = false;
+        omitted.params.uc_given = false;
+        omitted.params.uc1_given = false;
+        omitted.params.ud_given = false;
+        assert!(
+            omitted.params.set("version", 4.6)
+                && omitted.params.set("mobmod", 3.0)
+                && omitted.params.set("ua1", 0.0)
+        );
+        assert_eq!(
+            (omitted.params.ua, omitted.params.uc, omitted.params.ud),
+            (1.0e-9, -4.65e-11, 0.0)
+        );
+        let written = high_k_card(&[("ub", 1.0e-19), ("ub1", -1.0e-15)]);
+        for dc in [&omitted, &written] {
+            let op = dc.evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+            assert!((op.id - 1.907064720638448e-4).abs() <= 1.0e-6 * 1.907064720638448e-4);
+        }
+        // The model holds whichever of `version` and `mobmod` the card
+        // writes first.
+        for order in [["version", "mobmod"], ["mobmod", "version"]] {
+            let mut card = intrinsic_card();
+            for name in order {
+                let value = if name == "version" { 4.6 } else { 3.0 };
+                assert!(card.params.set(name, value), "{name}");
+            }
+            for (name, value) in [
+                ("ua", 1.0e-9),
+                ("uc", -4.65e-11),
+                ("ud", 0.0),
+                ("ua1", 0.0),
+                ("ub1", 0.0),
+                ("uc1", 0.0),
+            ] {
+                assert!(card.params.set(name, value), "{name}");
+            }
+            assert_eq!(card.params, base.params, "{order:?}");
+            assert_eq!(
+                card.evaluate(&inst, 0.05, 1.5, 0.0).unwrap(),
+                base.evaluate(&inst, 0.05, 1.5, 0.0).unwrap(),
+                "{order:?}"
+            );
+        }
+        // A negative `eu` is reset to zero by the oracle's parameter check
+        // on a `mobmod = 3` card as on a `mobmod = 2` one, and is refused.
+        let invalid_eu = Unsupported("a negative or non-finite mobility exponent (eu)");
+        for (name, value) in [("eu", -1.0), ("leu", -2.0)] {
+            let mut refused = high_k_card(&[]);
+            assert!(refused.params.set(name, value));
+            assert_eq!(
+                refused.evaluate(&inst, 0.05, 1.5, 0.0),
+                Err(invalid_eu.clone()),
+                "{name} = {value}"
+            );
+            assert_eq!(
+                refused.drain_current(&inst, 0.05, 1.5, 0.0),
+                Err(invalid_eu.clone()),
+                "{name} = {value}"
+            );
+            // The threshold does not need the mobility.
+            assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
+        }
+        // The `ud` term is held at `tnom` on a channel of 1 µm or more
+        // (`the_ud_term_of_mobmod_3_holds_the_oracle_digits_at_tnom`), and
+        // refused away from `tnom` and below 1 µm, written on the card or
+        // left to the default of the 4.5 line.
+        let away = Unsupported(
+            "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom",
+        );
+        let short = Unsupported(
+            "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
+        );
+        for ud in [1.0e14, -5.0] {
+            let mut refused = high_k_card(&[("ud", ud)]);
+            assert!(refused.evaluate(&inst, 0.05, 1.5, 0.0).is_ok(), "ud = {ud}");
+            refused.temp_k = 125.0 + KELVIN;
+            assert_eq!(
+                refused.evaluate(&inst, 0.05, 1.5, 0.0),
+                Err(away.clone()),
+                "ud = {ud}"
+            );
+            assert_eq!(
+                refused.drain_current(&inst, 0.05, 1.5, 0.0),
+                Err(away.clone()),
+                "ud = {ud}"
+            );
+            let refused = high_k_card(&[("ud", ud)]);
+            let short_inst = wide(0.15e-6);
+            assert_eq!(
+                refused.evaluate(&short_inst, 0.05, 1.5, 0.0),
+                Err(short.clone()),
+                "ud = {ud}"
+            );
+            assert_eq!(
+                refused.drain_current(&short_inst, 0.05, 1.5, 0.0),
+                Err(short.clone()),
+                "ud = {ud}"
+            );
+            // The threshold does not need the mobility.
+            assert!(refused.vth(&short_inst, 0.05, 1.5, 0.0).is_ok());
+            // The same `ud` is the `mobmod = 0` term on the 4.5 line, where
+            // the oracle resets the selector.
+            let mut reset = refused.clone();
+            reset.temp_k = 125.0 + KELVIN;
+            assert!(reset.params.set("version", 4.5) && reset.params.set("mobmod", 0.0));
+            assert!(reset.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
+        }
+        let mut default = intrinsic_card();
+        default.params.ud_given = false;
+        assert!(default.params.set("version", 4.6) && default.params.set("mobmod", 3.0));
+        assert_eq!(default.params.ud, 0.0);
+        assert!(default.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
+        default.temp_k = 125.0 + KELVIN;
+        assert!(default.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
+        // A `ud1` moves nothing at `tnom`; away from it the adjusted `ud`
+        // leaves zero and the card is refused like a written one.
+        let mut graded = high_k_card(&[("ud1", 1.0e13)]);
+        assert!(graded.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
+        graded.temp_k = 125.0 + KELVIN;
+        assert_eq!(graded.evaluate(&inst, 0.05, 1.5, 0.0), Err(away.clone()));
+    }
+
+    /// The `ud` term of the high-k model at `mobmod = 3` is
+    /// `ud [2 / (1 + Vgsteff / Vgsteff,Vth)]^ucs` over the overdrive of
+    /// (3.1.6) at the threshold with the body bias at zero. The record of
+    /// the term is `1 / X2 = 1 / 2 + Vgsteff / (2 Vgsteff,Vth)`, read off
+    /// the oracle as `ud / (id(ud = 0) / id - 1)` at `ud = 1e16` and
+    /// `ucs = 1` on 10 µm by 100 µm devices at `tnom`
+    /// (`docs/bsim4.md`, "The high-k mobility model").
+    #[test]
+    fn the_ud_term_of_mobmod_3_holds_the_oracle_digits_at_tnom() {
+        let pair = |extra: &[(&str, f64)], polarity| {
+            let card = |mobmod: f64, ud: f64| {
+                let mut dc = Dc::new(intrinsic_card().params, polarity, 27.0);
+                for (name, value) in [
+                    ("version", 4.6),
+                    ("mobmod", mobmod),
+                    ("ua", 0.0),
+                    ("uc", 0.0),
+                    ("ud", ud),
+                    ("ucs", 1.0),
+                ] {
+                    assert!(dc.params.set(name, value), "{name}");
+                }
+                for (name, value) in extra {
+                    assert!(dc.params.set(name, *value), "{name}");
+                }
+                dc
+            };
+            (card(0.0, 0.0), card(3.0, 1.0e16))
+        };
+        // ngspice-47: the card, the gate bias, the body bias, the drain
+        // bias, the length and the polarity of each record, and `1 / X2`.
+        for (extra, vgs, vbs, vds, l, pmos, oracle) in [
+            (&[][..], 1.5, 0.0, 0.05, 100e-6, false, 3.0059210756e1),
+            (&[][..], 0.0, 0.0, 0.05, 100e-6, false, 5.0005970563e-1),
+            (&[][..], 0.3, 0.0, 0.05, 100e-6, false, 1.0000005357e0),
+            (&[][..], 0.5, 0.0, 0.05, 100e-6, false, 5.3035997839e0),
+            (&[][..], 1.0, 0.0, 0.05, 100e-6, false, 1.7742743716e1),
+            (&[][..], 3.0, 0.0, 0.05, 100e-6, false, 6.7008223914e1),
+            (&[][..], 6.0, 0.0, 0.05, 100e-6, false, 1.4090625014e2),
+            (
+                &[("vth0", 0.6)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                2.2669402275e1,
+            ),
+            (
+                &[("nfactor", 0.0)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                2.7231812107e1,
+            ),
+            (
+                &[("nfactor", 2.0)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                3.3886753688e1,
+            ),
+            (
+                &[("voff", 0.1)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                6.3390044181e3,
+            ),
+            (
+                &[("voff", -0.15)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                1.6461891134e1,
+            ),
+            (
+                &[("minv", 0.1)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                3.0981018865e1,
+            ),
+            (
+                &[("cit", 1.0e-4)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                3.0321867837e1,
+            ),
+            (
+                &[("toxe", 2.0e-9), ("toxm", 2.0e-9), ("toxp", 2.0e-9)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                4.0926254137e1,
+            ),
+            (
+                &[("toxe", 8.0e-9)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                1.8812294672e1,
+            ),
+            (
+                &[("toxm", 2.0e-9)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                2.3921380789e1,
+            ),
+            (&[][..], 1.5, -1.5, 0.05, 100e-6, false, 2.5878576357e1),
+            (
+                &[("ngate", 5.0e18)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                1.9733560450e1,
+            ),
+            (
+                &[("lucs", 100.0)][..],
+                1.5,
+                0.0,
+                0.05,
+                100e-6,
+                false,
+                9.0355560887e2,
+            ),
+            (
+                &[("vth0", -0.3)][..],
+                -1.5,
+                0.0,
+                -0.05,
+                100e-6,
+                true,
+                3.0059210756e1,
+            ),
+        ] {
+            let polarity = if pmos { Polarity::Pmos } else { Polarity::Nmos };
+            let (control, graded) = pair(extra, polarity);
+            let inst = wide(l);
+            let here = |dc: &Dc| dc.evaluate(&inst, vds, vgs, vbs).unwrap().id;
+            let record = 1.0e16 / (here(&control) / here(&graded) - 1.0);
+            assert!(
+                (record - oracle).abs() <= 3.0e-6 * oracle,
+                "{extra:?}: 1 / X2 {record:e}, oracle {oracle:e}"
+            );
+        }
+        // The exponent: `ucs` of 0.5 and 2 are the powers of the record.
+        let (_, graded) = pair(&[], Polarity::Nmos);
+        let mut half = graded.clone();
+        assert!(half.params.set("ucs", 0.5));
+        let mut square = graded.clone();
+        assert!(square.params.set("ucs", 2.0));
+        let inst = wide(100e-6);
+        let x2: f64 = 1.0 / 3.0059210756e1;
+        let control = pair(&[], Polarity::Nmos).0;
+        let id0 = control.evaluate(&inst, 0.05, 1.5, 0.0).unwrap().id;
+        for (dc, power, oracle) in [(&half, 0.5, 5.4826297341e0), (&square, 2.0, 9.0355560887e2)] {
+            let here = dc.evaluate(&inst, 0.05, 1.5, 0.0).unwrap().id;
+            let record = 1.0e16 / (id0 / here - 1.0);
+            assert!(
+                (record - oracle).abs() <= 3.0e-6 * oracle,
+                "ucs = {power}: 1 / X2^ucs {record:e}, oracle {oracle:e}"
+            );
+            assert!((x2.powf(power) - 1.0 / oracle).abs() <= 1.0e-6 / oracle);
+        }
     }
 
     /// The intrinsic card at `mobmod` with the mobility coefficients of the
@@ -3594,11 +6359,16 @@ mod tests {
         );
     }
 
+    /// The m10 device of `diffusion_resistance_temperature.sp` at Vbs = 0.5 V
+    /// with as = ad = 10 um² on the intrinsic card with `rsh = 10`. In
+    /// ngspice-47 the source junction carries `3.221959135e-4 A` at 125 C,
+    /// and its drop across the 10 ohm of the source diffusion resistance
+    /// moves the intrinsic source: `id` falls from `9.861282967370481e-4 A`
+    /// to `9.780667195038171e-4 A` and `vth` rises from `1.770032708937488e-1 V`
+    /// to `1.777214311659651e-1 V`. A current the core does not model, at
+    /// that size, is refused at every entry point.
     #[test]
-    fn junction_geometry_behind_resistance_is_refused() {
-        // The m10 device of diffusion_resistance_temperature.sp at Vbs = 0.5 V
-        // with as = ad = 10 um². In ngspice-47 the source junction carries
-        // 322.196 uA, changing the voltage drop across the source resistance.
+    fn a_junction_current_that_moves_a_terminal_is_refused() {
         let inst = Instance {
             nrs: 1.0,
             nrd: 1.0,
@@ -3610,13 +6380,213 @@ mod tests {
         let mut dc = intrinsic_card();
         dc.params.set("rsh", 10.0);
         dc.temp_k = inst.temp + KELVIN;
-        let reason = Unsupported("junction area or perimeter behind a terminal resistance");
+        let reason = Unsupported(
+            "a body junction current across the resistance of its terminal, which is not modelled",
+        );
         for rdsmod in [0.0, 1.0] {
             dc.params.set("rdsmod", rdsmod);
             assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
             assert_eq!(dc.drain_current(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
             assert_eq!(dc.vth(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
         }
+        // In the cold the oracle's `1e-14 A` diode of the written zeros
+        // conducts more at the same forward bias, the thermal voltage being
+        // the smaller: 2.7e-4 A at 0.485 V at -40 C, a move of 2.7e-3 V.
+        let cold = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            ps: 0.0,
+            pd: 0.0,
+            temp: -40.0,
+            ..Instance::default()
+        };
+        dc.temp_k = cold.temp + KELVIN;
+        assert_eq!(dc.evaluate(&cold, 0.5, 1.5, 0.5), Err(reason));
+    }
+
+    /// With equal 10 ohm resistances the direct source drop closely tracks
+    /// the oracle's change in the observables at these three biases. The
+    /// rise of the intrinsic source reduces the junction's forward bias. The probes are the intrinsic card
+    /// with `rsh = 10`, at 125 C with 10 um² on each junction and at 27 C
+    /// with the areas and perimeters written as zero, which select the
+    /// oracle's `1e-14 A` diode in its 4.5.0 path; without the geometry the
+    /// oracle prints the digits the core gives.
+    #[test]
+    fn the_terminal_junction_estimate_is_the_oracle_s_displacement() {
+        let geometry = [
+            (
+                125.0,
+                10.0e-12,
+                (0.5, 1.5, 0.5),
+                [
+                    9.78066719503817e-4,
+                    1.777214311659651e-1,
+                    1.309275307226978e+00,
+                ],
+            ),
+            (
+                125.0,
+                10.0e-12,
+                (0.5, 0.5, 0.5),
+                [
+                    9.491819261099134e-5,
+                    1.758889399845528e-1,
+                    3.03281325856024e-1,
+                ],
+            ),
+            (
+                27.0,
+                0.0,
+                (0.5, 1.5, 0.5),
+                [
+                    1.528132369961439e-3,
+                    2.106889501909887e-1,
+                    1.274015955175862e+00,
+                ],
+            ),
+        ];
+        for (temp, area, bias @ (vds, vgs, vbs), [oracle_id, oracle_vth, oracle_vgsteff]) in
+            geometry
+        {
+            let inst = Instance {
+                nrs: 1.0,
+                nrd: 1.0,
+                as_: area,
+                ad: area,
+                ps: 0.0,
+                pd: 0.0,
+                temp,
+                ..Instance::default()
+            };
+            let mut card = intrinsic_card();
+            card.params.set("rsh", 10.0);
+            card.temp_k = temp + KELVIN;
+            let dc = card.for_current(&inst).unwrap();
+            let nodes = dc.external_nodes(&inst, [vds, vgs, vbs], None).unwrap();
+            let biases = nodes.junction_biases(vbs, None);
+            let currents = [
+                dc.junction_current_bound(&inst, biases[0], Junction::Source),
+                dc.junction_current_bound(&inst, biases[1], Junction::Drain),
+            ];
+            let [source, drain] = nodes.junction_drops(currents);
+            assert!(
+                source > 0.0 && drain.abs() <= 1.0e-3 * source,
+                "the source moves by {source:e} V and the drain by {drain:e} V"
+            );
+            let intrinsic = |source: f64, drain: f64| -> Result<(f64, f64, f64), Unsupported> {
+                let body = dc.body_node(&inst, drain - source, vgs - source, vbs - source)?;
+                Ok((drain - source, vgs - source, body))
+            };
+            let (d, g, b) = intrinsic(nodes.source, nodes.drain).unwrap();
+            let nominal = dc.biased(&inst, d, g, b).unwrap();
+            let (d, g, b) = intrinsic(nodes.source + source, nodes.drain + drain).unwrap();
+            let moved = dc.biased(&inst, d, g, b).unwrap();
+            for (what, got, without, oracle) in [
+                ("id", moved.id, nominal.id, oracle_id),
+                ("vth", moved.vth, nominal.vth, oracle_vth),
+                ("vgsteff", moved.vgsteff, nominal.vgsteff, oracle_vgsteff),
+            ] {
+                let estimate = (got - without) / without;
+                let measured = (oracle - without) / without;
+                assert!(
+                    estimate * measured > 0.0
+                        && estimate.abs() >= 0.95 * measured.abs()
+                        && (estimate / measured - 1.0).abs() <= 0.25,
+                    "{what} at {temp} C, {bias:?}: the estimate moves it by {estimate:e}, the oracle by {measured:e}"
+                );
+            }
+        }
+    }
+
+    /// A junction current whose drop across the resistance of its terminal
+    /// moves no observable by more than half the tolerance leaves the card
+    /// evaluated. On the same card at 27 C, with 10 um² on each junction,
+    /// ngspice-47 prints `id = 1.528180695826215e-3 A` and
+    /// `vth = 2.106861586782921e-1 V` at (0.5, 1.5, 0.5) V against
+    /// `1.528186068141541e-3 A` and `2.106858483486918e-1 V` without the
+    /// areas, and at (0.5, 1.5, 0.3) V `1.482928024176948e-3 A` and
+    /// `vth = 2.522355963298407e-1 V` against `1.482928026528539e-3 A` and
+    /// `2.522355962192794e-1 V`: moves of `3.5e-6` and `1.6e-9`. The core,
+    /// which leaves the junction current out, is held to both within
+    /// `1e-5`; with the areas and perimeters written as zero at the first
+    /// bias, `id = 1.528132369961439e-3 A` and `vth = 2.106889501909887e-1 V`,
+    /// within `1e-4`; and at zero and reverse bias the written zeros leave
+    /// the digits where they were (`1.421649459962197e-3 A` against
+    /// `1.421649459962245e-3 A`).
+    #[test]
+    fn a_junction_current_that_barely_moves_a_terminal_is_held() {
+        let areas = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            as_: 10.0e-12,
+            ad: 10.0e-12,
+            ..Instance::default()
+        };
+        let written = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            ps: 0.0,
+            pd: 0.0,
+            ..Instance::default()
+        };
+        let omitted = Instance {
+            nrs: 1.0,
+            nrd: 1.0,
+            ..Instance::default()
+        };
+        for rdsmod in [0.0, 1.0] {
+            let mut dc = intrinsic_card();
+            dc.params.set("rsh", 10.0);
+            dc.params.set("rdsmod", rdsmod);
+            for inst in [&areas, &written] {
+                for bias in [(0.5, 1.5, 0.0), (0.5, 1.5, 0.5), (0.5, 1.5, 0.3)] {
+                    assert_eq!(
+                        dc.evaluate(inst, bias.0, bias.1, bias.2),
+                        dc.evaluate(&omitted, bias.0, bias.1, bias.2),
+                        "rdsmod={rdsmod}, {bias:?}"
+                    );
+                    assert_eq!(
+                        dc.vth(inst, bias.0, bias.1, bias.2),
+                        dc.vth(&omitted, bias.0, bias.1, bias.2)
+                    );
+                }
+            }
+            if rdsmod == 0.0 {
+                let held = dc.evaluate(&areas, 0.5, 1.5, 0.5).unwrap();
+                assert!((held.id / 1.528180695826215e-3 - 1.0).abs() < 1e-5);
+                assert!((held.vth / 2.106861586782921e-1 - 1.0).abs() < 1e-5);
+                let held = dc.evaluate(&areas, 0.5, 1.5, 0.3).unwrap();
+                assert!((held.id / 1.482928024176948e-3 - 1.0).abs() < 1e-5);
+                assert!((held.vth / 2.522355963298407e-1 - 1.0).abs() < 1e-5);
+                // The written zeros select the oracle's `1e-14 A` diode in
+                // its 4.5.0 path: `ibs = 1.376726018799477e-6 A` there, a
+                // move of `3.5e-5`.
+                let held = dc.evaluate(&written, 0.5, 1.5, 0.5).unwrap();
+                assert!((held.id / 1.528132369961439e-3 - 1.0).abs() < 1e-4);
+                assert!((held.vth / 2.106889501909887e-1 - 1.0).abs() < 1e-4);
+            }
+        }
+        // A terminal without a resistance is not moved by its junction,
+        // however large its current; the same junction behind the 10 ohm of
+        // its diffusion resistance, at a forward body bias of 0.7 V, is.
+        let bare = intrinsic_card();
+        assert!(bare.evaluate(&areas, 0.5, 1.5, 0.7).is_ok());
+        let mut source_only = intrinsic_card();
+        source_only.params.set("rsh", 10.0);
+        let unmoved = Instance {
+            nrs: 0.0,
+            ad: 0.0,
+            ..areas.clone()
+        };
+        let moved = Instance {
+            ad: 0.0,
+            ..areas.clone()
+        };
+        assert!(source_only.evaluate(&unmoved, 0.5, 1.5, 0.7).is_ok());
+        let reason = Unsupported(
+            "a body junction current across the resistance of its terminal, which is not modelled",
+        );
+        assert_eq!(source_only.evaluate(&moved, 0.5, 1.5, 0.7), Err(reason));
     }
 
     #[test]
@@ -3631,9 +6601,8 @@ mod tests {
         };
         let junction =
             Unsupported("a gate-edge junction current (jswgs, jswgd) behind a terminal resistance");
-        let leakage = Unsupported(
-            "gate-induced drain or source leakage (agidl, agisl) behind a terminal resistance",
-        );
+        let leakage =
+            Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance");
         for rdsmod in [0.0, 1.0] {
             for name in ["jswgs", "jswgd"] {
                 let mut dc = intrinsic_card();
@@ -3642,22 +6611,153 @@ mod tests {
                 dc.params.set(name, 1.0e-9);
                 assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.5), Err(junction.clone()));
             }
-            // Drain side forward, and the mirrored source side in reverse.
-            for (name, bias) in [("agidl", (2.5, 0.5, -0.5)), ("agisl", (-2.5, -2.0, -0.5))] {
+            // Drain side forward, and the mirrored source side in reverse,
+            // where the external source is the operating drain.
+            for bias in [(2.5, 0.5, -0.5), (-2.5, -2.0, -0.5)] {
                 let mut dc = intrinsic_card();
                 dc.params.set("rsh", 10.0);
                 dc.params.set("rdsmod", rdsmod);
-                dc.params.set(name, 1.0e-5);
-                dc.params.set(&name.replace("agi", "bgi"), 1.0e8);
+                dc.params.set("agidl", 1.0e-5);
+                dc.params.set("bgidl", 1.0e8);
                 let got = dc.evaluate(&inst, bias.0, bias.1, bias.2);
-                assert_eq!(got, Err(leakage.clone()), "{name} rdsmod={rdsmod}");
+                assert_eq!(got, Err(leakage.clone()), "{bias:?} rdsmod={rdsmod}");
             }
+            // Negligible leakage at a bias below the band-bending threshold.
+            let mut dc = intrinsic_card();
+            dc.params.set("rsh", 10.0);
+            dc.params.set("rdsmod", rdsmod);
+            dc.params.set("agidl", 1.0e-5);
+            assert!(dc.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
+            // The 4.5 oracle does not read the gate-induced source leakage
+            // parameters: a 4.5 card that writes them alone evaluates as the
+            // card without them. The 4.6 line reads them (ngspice-47,
+            // `version=4.62`, `agisl=1e-7 bgisl=1e6 cgisl=0.1 egisl=0`,
+            // `(-0.1, -0.1, -0.5) V`: `igisl = 3.88651 uA`), so the same
+            // card there is refused, and its control without `agisl` is not.
+            let mut plain = intrinsic_card();
+            plain.params.set("rsh", 10.0);
+            plain.params.set("rdsmod", rdsmod);
+            let mut source = plain.clone();
+            for name in ["agisl", "bgisl", "cgisl", "egisl"] {
+                source.params.set(name, 1.0e-5);
+            }
+            source.params.release = Release::Bsim45;
+            plain.params.release = Release::Bsim45;
+            assert_eq!(
+                source.evaluate(&inst, 2.5, 0.5, -0.5),
+                plain.evaluate(&inst, 2.5, 0.5, -0.5),
+                "rdsmod={rdsmod}"
+            );
+            let mut active = plain.clone();
+            active.params.release = Release::Bsim46;
+            for (name, value) in [
+                ("agisl", 1.0e-7),
+                ("bgisl", 1.0e6),
+                ("cgisl", 0.1),
+                ("egisl", 0.0),
+            ] {
+                active.params.set(name, value);
+            }
+            let source_leakage =
+                Unsupported("gate-induced source leakage (agisl) behind a terminal resistance");
+            for vds in [-0.1, 0.1] {
+                assert_eq!(
+                    active.evaluate(&inst, vds, -0.1, -0.5),
+                    Err(source_leakage.clone()),
+                    "vds={vds} rdsmod={rdsmod}"
+                );
+            }
+            // A gate above the physical source switches GISL off in
+            // either direction, even with a reverse-biased body.
+            assert!(active.evaluate(&inst, 0.5, 0.3, -0.5).is_ok());
+            assert!(active.evaluate(&inst, -0.3, 0.1, -0.5).is_ok());
+            active.params.set("agisl", 0.0);
+            assert!(
+                active.evaluate(&inst, -0.1, -0.1, -0.5).is_ok(),
+                "rdsmod={rdsmod}"
+            );
+            // At 10 megohms the source drop matters even below 1 nA:
+            // ngspice-47 gives 0.3874 nA for the reverse probe.
+            active.params.set("rsh", 1e7);
+            let source_resistance = Instance { nrd: 0.0, ..inst };
+            assert!(active
+                .evaluate(&source_resistance, -0.1, -0.1, -0.5)
+                .is_ok());
+            active.params.set("agisl", 1e-11);
+            assert_eq!(
+                active.evaluate(&source_resistance, -0.1, -0.1, -0.5),
+                Err(source_leakage),
+                "rdsmod={rdsmod}"
+            );
         }
-        // Negligible leakage at a bias below the band-bending threshold.
+    }
+
+    #[test]
+    fn sub_nanoamp_gidl_across_a_large_resistance_is_refused() {
+        // ngspice-47, `rsh=1e7 agidl=1e-11 bgidl=1e6 cgidl=0.1 egidl=0`,
+        // `nrd=1`, `(0.1, 0, -0.4) V`: `igidl = 0.387 nA` shifts the intrinsic
+        // drain by 3.87 mV and `gds` by 13.6 %.
+        let inst = Instance {
+            nrd: 1.0,
+            ..Instance::default()
+        };
         let mut dc = intrinsic_card();
-        dc.params.set("rsh", 10.0);
-        dc.params.set("agidl", 1.0e-5);
-        assert!(dc.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
+        dc.params.set("rsh", 1.0e7);
+        assert!(dc.evaluate(&inst, 0.1, 0.0, -0.4).is_ok());
+        for (name, value) in [
+            ("agidl", 1.0e-11),
+            ("bgidl", 1.0e6),
+            ("cgidl", 0.1),
+            ("egidl", 0.0),
+        ] {
+            dc.params.set(name, value);
+        }
+        assert_eq!(
+            dc.evaluate(&inst, 0.1, 0.0, -0.4),
+            Err(Unsupported(
+                "gate-induced drain leakage (agidl) behind a terminal resistance"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_zero_body_bias_coefficient_switches_terminal_leakage_off() {
+        // ngspice-47, `rsh=1e7`, `w=10u l=1u`, no junction geometry: with
+        // `cgidl = 0` (4.5, drain, `nrd=1 nrs=0`, `(0.1, 0, -0.4) V`) and
+        // `cgisl = 0` (4.62, source, `nrd=0 nrs=1`, `(-0.1, -0.1, -0.5) V`)
+        // the leakage is exactly zero and `gds = 12.726583 pS`, as with the
+        // prefactor at zero. Only a nonzero C turns on 0.387409 nA.
+        let probes = [
+            (Release::Bsim45, "gidl", (1.0, 0.0), (0.1, 0.0, -0.4)),
+            (Release::Bsim46, "gisl", (0.0, 1.0), (-0.1, -0.1, -0.5)),
+        ];
+        for (release, kind, (nrd, nrs), (vds, vgs, vbs)) in probes {
+            let inst = Instance {
+                nrd,
+                nrs,
+                ..Instance::default()
+            };
+            let name = |prefix: &str| format!("{prefix}{kind}");
+            let mut dc = intrinsic_card();
+            dc.params.release = release;
+            dc.params.set("rsh", 1.0e7);
+            if kind == "gisl" {
+                dc.params.set("agidl", 0.0);
+            }
+            for (prefix, value) in [("a", 1.0e-11), ("b", 1.0e6), ("c", 0.0), ("e", 0.0)] {
+                dc.params.set(&name(prefix), value);
+            }
+            assert!(dc.evaluate(&inst, vds, vgs, vbs).is_ok(), "{kind} c=0");
+            let mut off = dc.clone();
+            off.params.set(&name("a"), 0.0);
+            assert_eq!(
+                dc.evaluate(&inst, vds, vgs, vbs),
+                off.evaluate(&inst, vds, vgs, vbs),
+                "{kind}"
+            );
+            dc.params.set(&name("c"), 0.1);
+            assert!(dc.evaluate(&inst, vds, vgs, vbs).is_err(), "{kind} c=0.1");
+        }
     }
 
     #[test]
@@ -3665,10 +6765,108 @@ mod tests {
         let inst = wide(1e-6);
         for rdsw in [-1.0, -10.0, -100.0] {
             let mut c = intrinsic_card();
+            assert!(c.params.set("paramchk", 0.0));
             c.params.set("rdsw", rdsw);
             let reason = Err(Unsupported("a negative source/drain resistance (rdsw)"));
             assert_eq!(c.drain_current(&inst, 0.5, 1.5, 0.0), reason);
             assert_eq!(c.evaluate(&inst, 0.5, 1.5, 0.0).map(|op| op.id), reason);
+            // A checked card is clamped where the geometry is confirmed
+            // (`a_negative_internal_resistance_is_clamped_at_the_checked_geometry`)
+            // and refused elsewhere.
+            let mut checked = intrinsic_card();
+            checked.params.set("rdsw", rdsw);
+            let unconfirmed = Err(Unsupported(
+                "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
+            ));
+            assert_eq!(
+                checked.drain_current(&inst, 0.5, 1.5, 0.0),
+                unconfirmed.clone()
+            );
+            assert_eq!(
+                checked.evaluate(&inst, 0.5, 1.5, 0.0).map(|op| op.id),
+                unconfirmed
+            );
+        }
+    }
+
+    /// ngspice-47 keeps a negative internal minimum on an unchecked card. At
+    /// `rdsw = 0` it prints the slopes of its current
+    /// (`resistance_negative.sp`, which holds the values). Under a nonzero
+    /// `rdsw` its printed `gm` departs from them from an onset that moves
+    /// with the bias and with `prwg`, so the core refuses the pair.
+    #[test]
+    fn a_negative_minimum_resistance_is_kept_on_an_unchecked_card_without_rdsw() {
+        let inst = wide(1e-6);
+        let mut dc = intrinsic_card();
+        for (name, value) in [
+            ("vth0", 0.3),
+            ("toxe", 4e-9),
+            ("k1", 0.275),
+            ("k2", 0.0),
+            ("vsat", 8e4),
+            ("paramchk", 0.0),
+            ("rdsw", 0.0),
+            ("rdswmin", -50.0),
+        ] {
+            assert!(dc.params.set(name, value));
+        }
+        assert!(dc.evaluate(&inst, 3.0, 1.5, 0.0).is_ok());
+
+        let under = Unsupported(
+            "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)",
+        );
+        for (rdsw, rdswmin, held) in [
+            (0.0, -50.0, true),
+            (0.0, -1000.0, true),
+            (200.0, -50.0, false),
+            (200.0, -60.0, false),
+            (200.0, -300.0, false),
+            (2000.0, -800.0, false),
+            (50.0, -50.0, false),
+        ] {
+            let mut c = intrinsic_card();
+            for (name, value) in [
+                ("vth0", 0.3),
+                ("toxe", 4e-9),
+                ("k1", 0.275),
+                ("k2", 0.0),
+                ("vsat", 8e4),
+                ("paramchk", 0.0),
+                ("rdsw", rdsw),
+                ("rdswmin", rdswmin),
+            ] {
+                assert!(c.params.set(name, value));
+            }
+            let result = c.drain_current(&inst, 3.0, 1.5, 0.0).map(|_| ());
+            if held {
+                assert!(result.is_ok(), "rdsw = {rdsw}, rdswmin = {rdswmin}");
+            } else {
+                assert_eq!(
+                    result,
+                    Err(under.clone()),
+                    "rdsw = {rdsw}, rdswmin = {rdswmin}"
+                );
+                assert_eq!(
+                    c.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
+                    Err(under.clone())
+                );
+            }
+            assert!(c.vth(&inst, 3.0, 1.5, 0.0).is_ok());
+        }
+
+        // -100 ohm on this device passes half the channel resistance at a high
+        // gate bias, where ngspice-47 prints `nan`.
+        assert!(dc.params.set("rdswmin", -1000.0));
+        assert!(dc.evaluate(&inst, 3.0, 1.5, 0.0).is_ok());
+        for vds in [0.5, 3.0] {
+            let cancelled = Unsupported(
+                "a negative source/drain resistance of half the channel resistance or more",
+            );
+            assert_eq!(
+                dc.evaluate(&inst, vds, 3.0, 0.0).map(|_| ()),
+                Err(cancelled.clone())
+            );
+            assert_eq!(dc.drain_current(&inst, vds, 3.0, 0.0), Err(cancelled));
         }
     }
 
@@ -3727,17 +6925,26 @@ mod tests {
     #[test]
     fn the_conductances_stay_on_the_branch_of_the_gate_resistance_pole() {
         // With prwg = -1 the factor 1/(1 + prwg Vgsteff) has a pole near
-        // Vgsteff = 1; the oracle's gm there is -0.0459676 S.
+        // Vgsteff = 1; the oracle's gm there is -0.0459676 S, on the
+        // unchecked card of `derivative_branches.sp`.
         let mut c = intrinsic_card();
         c.params.set("rdsw", 200.0);
         c.params.set("prwg", -1.0);
         c.params.set("vsat", 8.0e4);
+        c.params.set("paramchk", 0.0);
         let inst = wide(1e-6);
         let op = c.evaluate(&inst, 1.5, 1.3, 0.0).unwrap();
         assert!(
             (op.gm - -0.0459676).abs() < 1e-3 * 0.0459676,
             "gm = {}",
             op.gm
+        );
+        // Put the pole 5 nV above the operating overdrive so the 10 nV
+        // stencil straddles it and the one-sided slopes disagree.
+        c.params.set("prwg", -1.0 / (op.vgsteff + 5.0e-9));
+        assert_eq!(
+            c.evaluate(&inst, 1.5, 1.3, 0.0).unwrap_err(),
+            Unsupported("a conductance across a discontinuity of the current")
         );
     }
 
@@ -3782,6 +6989,80 @@ mod tests {
         );
     }
 
+    #[test]
+    fn negative_scaled_prwg_requires_the_checked_geometry_for_current() {
+        let inst = wide(1e-6);
+        let mut card = intrinsic_card();
+        card.params.set("prwg", 0.5);
+        card.params.set("lprwg", -1.0);
+        card.params.set("rdsw", 200.0);
+        let reason = Unsupported(
+            "negative scaled prwg without a confirmed parameter check at this geometry",
+        );
+        assert_eq!(card.evaluate(&inst, 0.5, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(
+            card.drain_current(&inst, 0.5, 1.5, 0.0),
+            Err(reason.clone())
+        );
+        // At intrinsic terminal biases the threshold does not use prwg.
+        assert!(card.vth(&inst, 0.5, 1.5, 0.0).is_ok());
+        let mut external = card.clone();
+        external.params.set("rdsmod", 1.0);
+        assert_eq!(external.vth(&inst, 0.5, 1.5, 0.0), Err(reason.clone()));
+        let confirmed = card.with_checked_geometry(&inst);
+        assert!(confirmed.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
+        for (dimension, value) in [("w", 1e-6), ("l", 0.5e-6), ("nf", 2.0)] {
+            let mut other = inst.clone();
+            assert!(other.set(dimension, value));
+            assert_eq!(
+                confirmed.evaluate(&other, 0.5, 1.5, 0.0),
+                Err(reason.clone()),
+                "{dimension}"
+            );
+        }
+    }
+
+    /// The oracle's parameter check sets a negative `prwg` to zero on a
+    /// confirmed geometry and keeps it on an unchecked card. On the 10 µm × 1 µm
+    /// device with `rdsw = 200` and `vsat = 8e4 m/s` at `Vds = 0.5 V`,
+    /// `Vgs = 1.5 V`, `Vbs = 0`, ngspice-47 prints `vdsat = 0.8802783166 V`
+    /// for `prwg = -0.26` and for `prwg = -1` at `paramchk = 1`, the digits
+    /// of `prwg = 0`, and `0.8843060199 V` for `prwg = -0.26` at
+    /// `paramchk = 0` (`resistance_gate_check.sp`).
+    #[test]
+    fn a_negative_gate_dependence_of_the_resistance_is_zero_on_a_checked_card() {
+        let inst = wide(1e-6);
+        let evaluate = |paramchk: i32, prwg: f64| {
+            let mut card = intrinsic_card();
+            for (name, value) in [("rdsw", 200.0), ("vsat", 8.0e4), ("prwg", prwg)] {
+                assert!(card.params.set(name, value));
+            }
+            assert!(card.params.set("paramchk", f64::from(paramchk)));
+            card.with_checked_geometry(&inst)
+                .evaluate(&inst, 0.5, 1.5, 0.0)
+                .unwrap()
+        };
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-30);
+        let plain = evaluate(1, 0.0);
+        assert!((plain.vdsat - 0.8802783166487365).abs() < 1e-12);
+        for prwg in [-0.26, -1.0, -0.5] {
+            let checked = evaluate(1, prwg);
+            assert!(
+                same(checked.vdsat, plain.vdsat)
+                    && same(checked.id, plain.id)
+                    && same(checked.gm, plain.gm)
+                    && same(checked.gds, plain.gds)
+                    && same(checked.gmb, plain.gmb),
+                "prwg = {prwg} on a checked card: vdsat {} against {}",
+                checked.vdsat,
+                plain.vdsat
+            );
+        }
+        let kept = evaluate(0, -0.26);
+        assert!((kept.vdsat - 0.8843060199178472).abs() < 1e-12);
+        assert!(kept.id < plain.id);
+    }
+
     /// (5.3.1): the oracle adds `rdswmin / (1e6 Weffcj)^wr` to the gated and
     /// floored `rdsw` term, outside the gate and body factors. The operating
     /// point with a minimum is so the one of the card without it whose
@@ -3796,6 +7077,7 @@ mod tests {
                 ("rdswmin", rdswmin),
                 ("vsat", 8.0e4),
                 ("prwg", prwg),
+                ("paramchk", 0.0),
             ] {
                 assert!(c.params.set(name, value));
             }
@@ -3906,16 +7188,18 @@ mod tests {
                     }
                 }
             }
-            // At -40 C the shift is -98.98 ohm m, and a minimum of 50 ohm m
+            // At -40 C the shift is -98.98 ohm·µm, and a minimum of 50 ohm·µm
             // turns negative. The oracle sets it to zero at one geometry of
             // the model only, the instance it sets up first, and keeps it at
             // the others (ngspice-47 prints 2.310340775374993e-03 A, the
             // current of the card without any resistance, for a card whose
             // `rdsw` and `rdswmin` both turn negative, at that instance), so
-            // the card is refused, checked or not.
-            let cold = internal(-40.0, 25.0, paramchk, 454.0, 200.0, 50.0);
+            // the card is refused where the geometry is not confirmed. An
+            // unchecked card keeps the negative minimum, which here sits
+            // under a nonzero `rdsw` and is refused.
+            let cold = internal(-40.0, 25.0, 1, 454.0, 200.0, 50.0);
             let reason = Unsupported(
-                "a source/drain resistance that turns negative at the temperature of evaluation (prt)",
+                "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
             );
             assert_eq!(
                 cold.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
@@ -3923,7 +7207,7 @@ mod tests {
             );
             assert_eq!(cold.drain_current(&inst, 3.0, 1.5, 0.0), Err(reason));
             assert!(cold.vth(&inst, 3.0, 1.5, 0.0).is_ok());
-            // A minimum of 100 ohm m stays positive and carries the shift.
+            // A minimum of 100 ohm·µm stays positive and carries the shift.
             let delta = shift(-40.0, 25.0);
             let kept = internal(-40.0, 25.0, paramchk, 454.0, 200.0, 100.0);
             let without = internal(-40.0, 25.0, paramchk, 0.0, 200.0 + delta, 100.0 + delta);
@@ -3931,12 +7215,20 @@ mod tests {
                 kept.evaluate(&inst, 3.0, 1.5, 0.0),
                 without.evaluate(&inst, 3.0, 1.5, 0.0)
             );
-            // The card's own negative values are still refused before the shift.
+            // The card's own negative minimum, written so, is clamped or
+            // refused as the shifted one is.
             let negative = internal(-40.0, 25.0, 1, 454.0, 200.0, -1.0);
             assert_eq!(
                 negative.drain_current(&inst, 3.0, 1.5, 0.0),
                 Err(Unsupported(
-                    "a negative minimum source/drain resistance (rdswmin)"
+                    "a source/drain resistance that is negative without a confirmed parameter check at this geometry"
+                ))
+            );
+            let unchecked = internal(-40.0, 25.0, 0, 454.0, 200.0, 50.0);
+            assert_eq!(
+                unchecked.drain_current(&inst, 3.0, 1.5, 0.0),
+                Err(Unsupported(
+                    "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)"
                 ))
             );
 
@@ -3946,12 +7238,13 @@ mod tests {
                 // whatever the card's parameter check.
                 let expected = [100.0, 300.0, 50.0, 150.0].map(|value| (value + delta).max(0.0));
                 for (vds, vgs, vbs) in [(3.0, 1.5, 0.0), (0.5, 1.5, -0.6)] {
-                    let with = external(temp_c, tnom, paramchk, 454.0, [100.0, 300.0, 50.0, 150.0])
-                        .evaluate(&inst, vds, vgs, vbs)
-                        .unwrap();
+                    let card = external(temp_c, tnom, paramchk, 454.0, [100.0, 300.0, 50.0, 150.0]);
+                    let with = card.evaluate(&inst, vds, vgs, vbs).unwrap();
                     let without = external(temp_c, tnom, paramchk, 0.0, expected)
                         .evaluate(&inst, vds, vgs, vbs)
                         .unwrap();
+                    assert_eq!(card.vth(&inst, vds, vgs, vbs), Ok(without.vth));
+                    assert_eq!(card.drain_current(&inst, vds, vgs, vbs), Ok(without.id));
                     assert!(
                         close(with.vdsat, without.vdsat) && close(with.id, without.id),
                         "external, paramchk = {paramchk}, T = {temp_c}: vdsat {} against {}, id {} against {}",
@@ -3985,13 +7278,459 @@ mod tests {
             internal(-40.0, 25.0, 1, 454.0, 200.0, 50.0).vth(&inst, 3.0, 1.5, 0.0),
             internal(-40.0, 25.0, 1, 0.0, 200.0, 50.0).vth(&inst, 3.0, 1.5, 0.0)
         );
-        // The multiplicative law of `tempmod = 1` is not held.
-        let mut other = internal(125.0, 25.0, 1, 454.0, 200.0, 50.0);
-        assert!(other.params.set("tempmod", 1.0));
-        assert_eq!(
-            other.drain_current(&inst, 3.0, 1.5, 0.0),
-            Err(Unsupported("tempmod other than 0"))
+        // The multiplicative law of `tempmod = 1` is held in
+        // `the_temperature_model_of_tempmod_1_holds_the_oracle`.
+    }
+
+    /// `tempmod = 1` (12.2.6 to 12.2.10, 12.3.2, 12.4.7 to 12.4.12): each
+    /// law the selector changes is a factor on the card's value, with the
+    /// difference from `tnom` in kelvin: `1 + x1 ΔT` for the mobility
+    /// coefficients and the resistances, `1 - at ΔT` for the velocity. At
+    /// `tempmod = 0` each coefficient is added instead, times `T/Tnom - 1`.
+    /// A card at `tempmod = 1` is so the card at `tempmod = 0` whose
+    /// values carry the factor, and ngspice-47 prints the two alike to the
+    /// last digit (`temperature_model*.sp`). Everything else is as at
+    /// `tempmod = 0`: the threshold (12.1.1), `tvoff` (12.1.3), `ute`, the
+    /// stress effect and the thermal voltage. The manual's default `at` is
+    /// a gradient for the additive law; under the factor it takes the
+    /// velocity below zero above `tnom`, where the oracle's parameter check
+    /// is fatal (`aborted/vsat_at_tempmod.sp`).
+    #[test]
+    fn the_temperature_model_of_tempmod_1_holds_the_oracle() {
+        const MOBILITY: [(&str, &str); 4] =
+            [("ua", "ua1"), ("ub", "ub1"), ("uc", "uc1"), ("ud", "ud1")];
+        const RESISTANCES: [&str; 6] = ["rdsw", "rdswmin", "rsw", "rdw", "rswmin", "rdwmin"];
+        // The card at `tempmod = 0` that the laws predict for a card at
+        // `tempmod = 1` with `terms`: each value carries its factor and each
+        // coefficient is zero.
+        fn scaled<'a>(terms: &[(&'a str, f64)], delta: f64) -> Vec<(&'a str, f64)> {
+            let get = |name: &str| {
+                terms
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| *n == name)
+                    .map_or(0.0, |(_, v)| *v)
+            };
+            let governed = |name: &str| {
+                MOBILITY.iter().any(|pair| pair.0 == name || pair.1 == name)
+                    || ["vsat", "at", "prt"].contains(&name)
+                    || RESISTANCES.contains(&name)
+            };
+            let mut out: Vec<(&str, f64)> = terms
+                .iter()
+                .copied()
+                .filter(|(name, _)| !governed(name))
+                .collect();
+            let prt = get("prt");
+            for (name, slope) in MOBILITY {
+                out.push((name, get(name) * (1.0 + get(slope) * delta)));
+                out.push((slope, 0.0));
+            }
+            out.push(("vsat", get("vsat") * (1.0 - get("at") * delta)));
+            out.push(("at", 0.0));
+            for name in RESISTANCES {
+                out.push((name, get(name) * (1.0 + prt * delta)));
+            }
+            out.push(("prt", 0.0));
+            out
+        }
+        fn with<'a>(base: &[(&'a str, f64)], extra: &[(&'a str, f64)]) -> Vec<(&'a str, f64)> {
+            let mut all = base.to_vec();
+            all.extend_from_slice(extra);
+            all
+        }
+        let card = |polarity: Polarity, tempmod: i32, terms: &[(&str, f64)]| {
+            let mut c = intrinsic_card();
+            for (name, value) in terms {
+                assert!(c.params.set(name, *value), "{name}");
+            }
+            assert!(c.params.set("tempmod", f64::from(tempmod)));
+            Dc::new(c.params, polarity, 27.0)
+        };
+        let compare = |polarity: Polarity,
+                       inst: &Instance,
+                       tnom: f64,
+                       biases: &[(f64, f64, f64)],
+                       terms: &[(&str, f64)]| {
+            for temp_c in [200.0, 125.0, 60.0, 27.0, -40.0] {
+                let temp_k = temp_c + KELVIN;
+                let one = Dc {
+                    temp_k,
+                    ..card(polarity, 1, terms)
+                };
+                let control = Dc {
+                    temp_k,
+                    ..card(polarity, 0, &scaled(terms, temp_k - (tnom + KELVIN)))
+                };
+                for &(vds, vgs, vbs) in biases {
+                    let a = one.evaluate(inst, vds, vgs, vbs).unwrap();
+                    let b = control.evaluate(inst, vds, vgs, vbs).unwrap();
+                    let near = |x: f64, y: f64| ((x - y) / y.abs().max(1e-300)).abs() < 1e-12;
+                    assert!(
+                        near(a.id, b.id) && near(a.vdsat, b.vdsat) && near(a.vdseff, b.vdseff),
+                        "T = {temp_c}, tnom = {tnom}, {terms:?} at ({vds}, {vgs}, {vbs}): id {} against {}, vdsat {} against {}",
+                        a.id,
+                        b.id,
+                        a.vdsat,
+                        b.vdsat
+                    );
+                    assert!(
+                        near(a.gm, b.gm) && near(a.gds, b.gds) && near(a.gmb, b.gmb),
+                        "T = {temp_c}, tnom = {tnom}, {terms:?}: the conductances at ({vds}, {vgs}, {vbs})"
+                    );
+                    assert!(
+                        near(a.isub, b.isub),
+                        "T = {temp_c}, tnom = {tnom}, {terms:?}: isub at ({vds}, {vgs}, {vbs})"
+                    );
+                    assert_eq!(a.vth, b.vth);
+                    assert_eq!(one.drain_current(inst, vds, vgs, vbs), Ok(a.id));
+                    assert_eq!(one.vth(inst, vds, vgs, vbs), Ok(a.vth));
+                }
+            }
+        };
+
+        let common: &[(&str, f64)] = &[
+            ("vsat", 8.0e4),
+            ("at", 1.0e-3),
+            ("ua", 1.0e-10),
+            ("ua1", 1.0e-12),
+            ("ub", 5.0e-19),
+            ("ub1", 1.0e-20),
+            ("uc", -2.0e-11),
+            ("uc1", 1.0e-12),
+            ("ud", 2.0e-15),
+            ("ud1", 3.0e-16),
+            ("rdsw", 200.0),
+            ("rdswmin", 100.0),
+            ("prt", 2.0e-3),
+        ];
+        let device = wide(1e-6);
+        let n_channel = [
+            (3.0, 1.5, 0.0),
+            (0.5, 1.5, 0.0),
+            (0.5, 1.5, -1.0),
+            (0.5, 0.9, 0.5),
+            (3.0, 2.5, -1.5),
+            (-1.0, 1.5, 0.0),
+        ];
+        let p_channel = n_channel
+            .iter()
+            .map(|&(d, g, b)| (-d, -g, -b))
+            .collect::<Vec<_>>();
+        let n = &n_channel[..];
+        // The internal resistances, on a checked and an unchecked card, at
+        // three nominal temperatures, with `mobmod = 1`, with the gate,
+        // body and width dependence of the resistance, with impact
+        // ionisation, on fingers with `m = 3`, and on a short and narrow
+        // device.
+        compare(Polarity::Nmos, &device, 27.0, n, common);
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("paramchk", 0.0)]),
         );
+        compare(
+            Polarity::Nmos,
+            &device,
+            25.0,
+            n,
+            &with(common, &[("tnom", 25.0)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &device,
+            125.0,
+            n,
+            &with(common, &[("tnom", 125.0)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("mobmod", 1.0)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("prwg", 0.5), ("prwb", 0.2), ("wr", 1.2)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("alpha0", 1.0e-6), ("beta0", 10.0)]),
+        );
+        compare(
+            Polarity::Nmos,
+            &Instance {
+                nf: 2.0,
+                m: 3.0,
+                w: 20e-6,
+                ..wide(1e-6)
+            },
+            27.0,
+            n,
+            common,
+        );
+        compare(
+            Polarity::Nmos,
+            &Instance {
+                w: 0.5e-6,
+                ..wide(0.15e-6)
+            },
+            27.0,
+            n,
+            common,
+        );
+        // The external resistances.
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(
+                common,
+                &[
+                    ("rdsmod", 1.0),
+                    ("rdsw", 0.0),
+                    ("rdswmin", 0.0),
+                    ("prwg", 0.5),
+                    ("prwb", 0.2),
+                    ("rsw", 100.0),
+                    ("rdw", 300.0),
+                    ("rswmin", 100.0),
+                    ("rdwmin", 150.0),
+                ],
+            ),
+        );
+        // A negative coefficient on each law.
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(
+                common,
+                &[("ua1", -1.0e-12), ("at", -1.0e-3), ("prt", -2.0e-3)],
+            ),
+        );
+        // The 4.6 line, where the multiplicative law holds too.
+        compare(
+            Polarity::Nmos,
+            &device,
+            27.0,
+            n,
+            &with(common, &[("version", 4.6), ("ud", 0.0), ("ud1", 0.0)]),
+        );
+        // A p-channel card at the mirrored biases, with and without the
+        // stress effect, which keeps its own laws.
+        compare(Polarity::Pmos, &device, 27.0, &p_channel, common);
+        let stress = [
+            ("ku0", 1.0e-7),
+            ("kvsat", 0.8),
+            ("kvth0", 2.0e-8),
+            ("tku0", 0.01),
+            ("saref", 1.04e-6),
+            ("sbref", 1.04e-6),
+        ];
+        let stressed = Instance {
+            w: 2e-6,
+            sa: 0.3e-6,
+            sb: 0.9e-6,
+            ..wide(0.5e-6)
+        };
+        compare(Polarity::Nmos, &stressed, 27.0, n, &with(common, &stress));
+        compare(
+            Polarity::Pmos,
+            &stressed,
+            27.0,
+            &p_channel,
+            &with(common, &stress),
+        );
+        // Every coefficient at zero: the selector then moves nothing, and
+        // the threshold (12.1.1), `tvoff` (12.1.3), `ute` and the users of
+        // the thermal voltage are as at `tempmod = 0`.
+        compare(
+            Polarity::Nmos,
+            &Instance {
+                w: 3e-6,
+                ..wide(0.3e-6)
+            },
+            27.0,
+            n,
+            &with(
+                common,
+                &[
+                    ("ua1", 0.0),
+                    ("ub1", 0.0),
+                    ("uc1", 0.0),
+                    ("ud1", 0.0),
+                    ("at", 0.0),
+                    ("prt", 0.0),
+                    ("kt1", -0.11),
+                    ("kt1l", 2.0e-8),
+                    ("kt2", 0.022),
+                    ("ute", -1.5),
+                    ("tvoff", 0.01),
+                    ("voff", -0.12),
+                    ("nfactor", 1.5),
+                    ("minv", 0.3),
+                    ("cit", 2.0e-4),
+                    ("cdsc", 5.0e-4),
+                    ("cdscd", 2.0e-4),
+                    ("cdscb", 1.0e-4),
+                    ("dvtp0", 5.0e-8),
+                    ("dvtp1", 0.5),
+                    ("ngate", 3.0e20),
+                ],
+            ),
+        );
+
+        // The manual's default `at` is a gradient for the additive law. As
+        // a factor on a card that omits it, it turns the velocity negative
+        // above `tnom`; the oracle's parameter check is fatal there. The
+        // threshold does not need the velocity.
+        let omitted = card(Polarity::Nmos, 1, &[("vsat", 8.0e4)]);
+        assert_eq!(omitted.params.at_, 3.3e4);
+        let plain = card(Polarity::Nmos, 0, &[("vsat", 8.0e4)]);
+        assert!(omitted.evaluate(&device, 3.0, 1.5, 0.0).is_ok());
+        assert_eq!(
+            omitted.vth(&device, 3.0, 1.5, 0.0),
+            plain.vth(&device, 3.0, 1.5, 0.0)
+        );
+        let cold = Dc {
+            temp_k: -40.0 + KELVIN,
+            ..omitted.clone()
+        };
+        assert!(cold.evaluate(&device, 3.0, 1.5, 0.0).is_ok());
+        assert_eq!(
+            cold.vth(&device, 3.0, 1.5, 0.0),
+            Dc {
+                temp_k: -40.0 + KELVIN,
+                ..plain.clone()
+            }
+            .vth(&device, 3.0, 1.5, 0.0)
+        );
+        let reason = Unsupported(
+            "saturation velocity vsat at the temperature of evaluation outside the positive finite range",
+        );
+        for temp_c in [30.0, 125.0] {
+            let hot = Dc {
+                temp_k: temp_c + KELVIN,
+                ..omitted.clone()
+            };
+            assert_eq!(
+                hot.evaluate(&device, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(reason.clone()),
+                "T = {temp_c}"
+            );
+            assert_eq!(
+                hot.drain_current(&device, 3.0, 1.5, 0.0),
+                Err(reason.clone())
+            );
+            assert!(hot.vth(&device, 3.0, 1.5, 0.0).is_ok());
+        }
+        // The oracle keeps a `tempmod` of 2, which the later manuals give
+        // another meaning and the core refuses by name, and resets any
+        // other integer to its default of 0 on the 4.5 line: 3 and -1 are
+        // the card at 0 (`the_other_integer_selectors_are_read_as_the_oracle_reads_them`).
+        let other = card(Polarity::Nmos, 2, common);
+        assert_eq!(other.params.tempmod, 2);
+        let why = Unsupported("tempmod other than 0 or 1");
+        assert_eq!(other.vth(&device, 3.0, 1.5, 0.0), Err(why.clone()));
+        assert_eq!(
+            other.evaluate(&device, 3.0, 1.5, 0.0).map(|_| ()),
+            Err(why.clone())
+        );
+        assert_eq!(
+            other.drain_current(&device, 3.0, 1.5, 0.0),
+            Err(why.clone())
+        );
+        let hot = |tempmod: i32| Dc {
+            temp_k: 125.0 + KELVIN,
+            ..card(Polarity::Nmos, tempmod, common)
+        };
+        let zero = hot(0);
+        assert_ne!(
+            zero.evaluate(&device, 3.0, 1.5, 0.0),
+            hot(1).evaluate(&device, 3.0, 1.5, 0.0)
+        );
+        for tempmod in [3, -1] {
+            let reset = hot(tempmod);
+            assert_eq!(
+                reset.evaluate(&device, 3.0, 1.5, 0.0),
+                zero.evaluate(&device, 3.0, 1.5, 0.0),
+                "tempmod = {tempmod}"
+            );
+            assert_eq!(
+                reset.vth(&device, 3.0, 1.5, 0.0),
+                zero.vth(&device, 3.0, 1.5, 0.0),
+                "tempmod = {tempmod}"
+            );
+            assert_eq!(
+                reset.drain_current(&device, 3.0, 1.5, 0.0),
+                zero.drain_current(&device, 3.0, 1.5, 0.0),
+                "tempmod = {tempmod}"
+            );
+        }
+    }
+
+    /// (12.3.1) and (12.3.2) subtract where the laws of the mobility
+    /// coefficients and of the resistances add, so the velocity takes the
+    /// law the three share with `-at`. Negating a factor negates the
+    /// product exactly, and a subtraction is the addition of the negated
+    /// operand: the velocity is the subtraction the manual writes to the
+    /// last bit, at both selectors, above and below `tnom`, with the
+    /// gradient of either law and of either sign.
+    #[test]
+    fn the_saturation_velocity_is_the_subtraction_the_manual_writes_to_the_last_bit() {
+        for (vsat, at) in [
+            (8.0e4, 3.3e4),
+            (1.1e5, 5.0e4),
+            (7.3e4, -2.1e4),
+            (9.0e4, 1.0e-3),
+            (1.3e5, -7.0e-4),
+            (8.0e4, 0.0),
+        ] {
+            for tnom in [27.0, 25.0, -10.0] {
+                for temp_c in [-55.0, -40.0, 0.0, 26.9, 27.0, 85.0, 125.0, 200.0] {
+                    let velocity = |tempmod: i32| {
+                        let mut dc = intrinsic_card();
+                        for (name, value) in [
+                            ("vsat", vsat),
+                            ("at", at),
+                            ("tnom", tnom),
+                            ("tempmod", f64::from(tempmod)),
+                        ] {
+                            assert!(dc.params.set(name, value), "{name}");
+                        }
+                        Dc {
+                            temp_k: temp_c + KELVIN,
+                            ..dc
+                        }
+                        .saturation_velocity_at_temperature()
+                    };
+                    let (t, t_nominal) = (temp_c + KELVIN, tnom + KELVIN);
+                    let written = [
+                        vsat - at * (t / t_nominal - 1.0),
+                        vsat * (1.0 - at * (t - t_nominal)),
+                    ];
+                    for (tempmod, expected) in [0, 1].into_iter().zip(written) {
+                        assert_eq!(
+                            velocity(tempmod).to_bits(),
+                            expected.to_bits(),
+                            "tempmod = {tempmod}, vsat = {vsat}, at = {at}, tnom = {tnom}, T = {temp_c}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The oracle limits a swing factor below 0.5 with the function that
@@ -4342,8 +8081,8 @@ mod tests {
     }
 
     /// ngspice-47: a checked card (`paramchk = 1`) holds `a2` to 0.01
-    /// through 1; the unchecked card keeps the value as written
-    /// (`a2_clm_limits.sp`).
+    /// through 1 at its checked geometry; the unchecked card keeps the value
+    /// as written (`a2_clm_limits.sp`).
     #[test]
     fn a_checked_card_limits_a2_and_an_unchecked_card_does_not() {
         let short = Instance {
@@ -4358,7 +8097,10 @@ mod tests {
             dc.params.set("prwg", 0.0);
             dc.params.set("paramchk", paramchk);
             dc.params.set("a2", a2);
-            dc.evaluate(&short, 3.0, 1.5, 0.0).unwrap().vdsat
+            dc.with_checked_geometry(&short)
+                .evaluate(&short, 3.0, 1.5, 0.0)
+                .unwrap()
+                .vdsat
         };
         assert!((vdsat(1.0, 1.0) - 0.501523540).abs() < 2e-6);
         assert_eq!(vdsat(1.0, 1.1), vdsat(1.0, 1.0));
@@ -4366,6 +8108,88 @@ mod tests {
         assert!((vdsat(0.0, 1.1) - 0.543296075).abs() < 2e-6);
         assert!((vdsat(0.0, 0.005) - 0.002369310).abs() < 2e-6);
     }
+
+    /// The oracle's parameter check reaches one geometry of a model, the one
+    /// set up last, and can skip a model altogether. A geometry-scaled `a2`
+    /// outside 0.01 through 1 on a checked card is refused without the
+    /// confirmation of that geometry, from both current entry points, while
+    /// an in-range value and the other selectors need none
+    /// (`refused/a2_gate_setup.sp`, `refused/a2_gate_prefix.sp`).
+    #[test]
+    fn out_of_range_scaled_a2_requires_the_checked_geometry_for_current() {
+        let checked = wide(0.15e-6);
+        let mut card = intrinsic_card();
+        for (name, value) in [
+            ("rdsw", 200.0),
+            ("vsat", 8e4),
+            ("prwg", 0.0),
+            ("a2", 0.9),
+            ("la2", 0.06),
+        ] {
+            assert!(card.params.set(name, value));
+        }
+        // 0.9 + 0.06 / 0.15 = 1.3 and 0.9 + 0.06 / 0.2 = 1.2 leave the range;
+        // 0.9 + 0.06 / 1 = 0.96 stays in it.
+        let reason = Unsupported(
+            "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
+        );
+        assert_eq!(card.evaluate(&checked, 3.0, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(
+            card.drain_current(&checked, 3.0, 1.5, 0.0),
+            Err(reason.clone())
+        );
+        // At intrinsic terminal biases the threshold does not use a2.
+        assert!(card.vth(&checked, 3.0, 1.5, 0.0).is_ok());
+        let mut external = card.clone();
+        external.params.set("rdsmod", 1.0);
+        assert_eq!(external.vth(&checked, 3.0, 1.5, 0.0), Err(reason.clone()));
+        assert!(card.evaluate(&wide(1e-6), 3.0, 1.5, 0.0).is_ok());
+        for paramchk in [0.0, 2.0] {
+            let mut other_selector = card.clone();
+            other_selector.params.set("paramchk", paramchk);
+            assert!(other_selector.evaluate(&checked, 3.0, 1.5, 0.0).is_ok());
+        }
+
+        // The confirmed geometry takes the clamp to 1; another size of the
+        // same card, and another width or finger count, is still refused.
+        let confirmed = card.with_checked_geometry(&checked);
+        let point = confirmed.evaluate(&checked, 3.0, 1.5, 0.0).unwrap();
+        assert!((point.vdsat - 0.501523540).abs() < 2e-6);
+        for (dimension, value) in [("w", 1e-6), ("l", 0.2e-6), ("nf", 2.0)] {
+            let mut other = checked.clone();
+            assert!(other.set(dimension, value));
+            assert_eq!(
+                confirmed.evaluate(&other, 3.0, 1.5, 0.0),
+                Err(reason.clone()),
+                "{dimension}"
+            );
+        }
+    }
+
+    /// On the confirmed geometry the oracle's check clamps a positive `a2`
+    /// to 0.01 through 1: from above it also clears `a1`, from below it
+    /// keeps `a1` (`nonsaturation_gate.sp`, `a2_clm_limits.sp`).
+    #[test]
+    fn a_confirmed_parameter_check_clamps_a2_and_clears_a1_from_above_only() {
+        let inst = wide(0.15e-6);
+        let vdsat = |a1: f64, a2: f64| {
+            let mut dc = intrinsic_card();
+            assert!(dc.params.set("a1", a1));
+            assert!(dc.params.set("a2", a2));
+            dc.with_checked_geometry(&inst)
+                .evaluate(&inst, 3.0, 1.5, 0.0)
+                .unwrap()
+                .vdsat
+        };
+        // A negative `a1` still moves the coefficient at `a2` of exactly 1,
+        // so the cleared `a1` is seen.
+        assert_eq!(vdsat(-0.5, 1.1), vdsat(0.0, 1.0));
+        assert!((vdsat(-0.5, 1.0) - vdsat(0.0, 1.0)).abs() > 1e-3);
+        // A retained `a1` moves the coefficient from the lower limit.
+        assert_eq!(vdsat(0.5, 0.005), vdsat(0.5, 0.01));
+        assert!((vdsat(0.5, 0.01) - vdsat(0.0, 0.01)).abs() > 1e-3);
+    }
+
     /// The `lod` card of `stress_effect.sp`: the intrinsic card with the
     /// stress coefficients of the pinned sky130 `nfet_01v8` card.
     fn stress_card(polarity: Polarity, extra: &[(&str, f64)]) -> Dc {
@@ -4489,7 +8313,9 @@ mod tests {
         let vfb = 0.3 - phis - 0.275 * phis.sqrt();
         let dc = stress_card(Polarity::Nmos, &[("kvsat", 0.0), ("vfb", vfb)]);
         let mut moved = stress_card(Polarity::Nmos, &[("kvsat", 0.0), ("vfb", vfb)]);
-        let shift = 9.8e-9 / (1.0 + 2.0e-7 / 1.0e-5) * (2.0 / 1.5 - 2.0 / 3.5) * 1.0e6;
+        let factor = 1.0 + 2.0e-7 / 1.0e-5;
+        let shift =
+            9.8e-9 * (2.0 / 1.5 - 2.0 / 3.5) * 1.0e6 / (factor * factor + STRESS_BASE_FLOOR).sqrt();
         assert!(moved.params.set("vth0", 0.3 + shift));
         let a = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
         let b = moved
@@ -4606,38 +8432,178 @@ mod tests {
         );
     }
 
+    /// ngspice-47: `stk2` and `steta0` shift the card's `k2` and `eta0`, as
+    /// the oracle shifts them: by their value times `Inv − Invref` over the
+    /// base of the threshold shift raised to `lodk2` and to `lodeta0`. The
+    /// stressed card is the card with `k2` and `eta0` moved, at the body
+    /// limit and in the bulk charge factor included.
+    #[test]
+    fn the_stress_shifts_of_k2_and_eta0_match_the_oracle() {
+        let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
+        let (vds, vgs, vbs) = (1.0, 1.5, -1.0);
+        for (terms, expected) in [
+            (vec![("stk2", 1.0e-9)], 0.4299285589562384),
+            (vec![("stk2", 1.0e-9), ("lodk2", 0.0)], 0.429943489359591),
+            (vec![("stk2", 1.0e-9), ("lodk2", 10.0)], 0.4298066934702381),
+        ] {
+            let dc = stress_card(Polarity::Nmos, &terms);
+            let op = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            assert!((op.vth - expected).abs() < 1e-12, "{terms:?}: {}", op.vth);
+            let mut control = stress_card(Polarity::Nmos, &[]);
+            assert!(control
+                .params
+                .set("k2", dc.stress_shifts(&inst).unwrap().k2));
+            assert_eq!(control.evaluate(&inst, vds, vgs, vbs), Ok(op));
+            // Off the stress effect the card is its own control.
+            let bare = Instance {
+                w: 10e-6,
+                l: 1e-6,
+                ..Instance::default()
+            };
+            assert_eq!(
+                dc.evaluate(&bare, vds, vgs, vbs),
+                stress_card(Polarity::Nmos, &[]).evaluate(&bare, vds, vgs, vbs)
+            );
+        }
+        // `steta0` moves `eta0` alone: `etab` stays, and the smooth floor
+        // of the DIBL coefficient sees the shifted sum. A short channel
+        // gives the coefficient its DIBL.
+        let short = Instance {
+            w: 10e-6,
+            l: 0.15e-6,
+            sa: 1e-6,
+            sb: 1e-6,
+            ..Instance::default()
+        };
+        let (vds, vgs, vbs) = (0.05, 1.5, -1.0);
+        for (eta0, steta0, etab) in [
+            (0.08, 1.0e-9, 0.05),
+            (0.0, 1.0e-11, 0.0),
+            (0.0, -1.0e-9, 0.0),
+            (0.02, 1.0e-8, 0.0),
+        ] {
+            let dc = stress_card(
+                Polarity::Nmos,
+                &[
+                    ("dsub", 0.56),
+                    ("eta0", eta0),
+                    ("steta0", steta0),
+                    ("etab", etab),
+                ],
+            );
+            let mut control = stress_card(
+                Polarity::Nmos,
+                &[("dsub", 0.56), ("eta0", eta0), ("etab", etab)],
+            );
+            assert!(control
+                .params
+                .set("eta0", eta0 + dc.stress_shifts(&short).unwrap().eta0));
+            assert_eq!(
+                dc.evaluate(&short, vds, vgs, vbs),
+                control.evaluate(&short, vds, vgs, vbs),
+                "eta0 = {eta0}, steta0 = {steta0}, etab = {etab}"
+            );
+        }
+        // ngspice-47 at `Vds = 0.05 V`, `Vgs = 1.5 V`, `Vbs = 0 V`.
+        let dc = stress_card(
+            Polarity::Nmos,
+            &[
+                ("wkvth0", -1.1e-5),
+                ("stk2", 1.0e-9),
+                ("steta0", 1.0e-9),
+                ("eta0", 0.08),
+                ("dsub", 0.56),
+            ],
+        );
+        let op = dc.evaluate(&short, 0.05, 1.5, 0.0).unwrap();
+        assert!((op.vth - 0.4182411438639905).abs() < 1e-12, "{}", op.vth);
+        assert!(
+            (op.vdsat / 0.4379765720166234 - 1.0).abs() < 1e-10,
+            "{}",
+            op.vdsat
+        );
+        assert!(
+            (op.id / 1.06152995571451e-3 - 1.0).abs() < 1e-10,
+            "{}",
+            op.id
+        );
+        // A `k2` the stress makes negative is held at `vbm = -3` and where a
+        // lower `vbm` takes the body limit's place (`stress_k2_vbm.sp`).
+        let far = stressed(10e-6, 1.0, 1e-5, 1e-5, 0.0);
+        assert!(stress_card(Polarity::Nmos, &[("stk2", 1.0e-6)])
+            .vth(&far, 1.0, 1.5, -5.0)
+            .is_ok());
+        let moved = stress_card(Polarity::Nmos, &[("stk2", 1.0e-6), ("vbm", -5.0)]);
+        let op = moved.evaluate(&far, 1.0, 1.5, -5.0).unwrap();
+        assert_eq!(moved.vth(&far, 1.0, 1.5, -5.0), Ok(op.vth));
+        // Without both distances, and on fingers without a gap, nothing
+        // shifts.
+        for bare in [
+            Instance {
+                w: 10e-6,
+                l: 1e-6,
+                ..Instance::default()
+            },
+            stressed(10e-6, 2.0, 1e-6, 1e-6, 0.0),
+        ] {
+            let dc = stress_card(Polarity::Nmos, &[("stk2", 1.0e-6), ("steta0", 1.0e-6)]);
+            assert_eq!(
+                dc.evaluate(&bare, vds, vgs, vbs),
+                stress_card(Polarity::Nmos, &[]).evaluate(&bare, vds, vgs, vbs)
+            );
+        }
+    }
+
+    /// ngspice-47: every shift of the threshold divides by the root of
+    /// `Kstress_vth0² + 1e-9`, so a stress factor at zero or below it is
+    /// held, and the base is even in the factor.
+    #[test]
+    fn a_stress_factor_at_zero_or_below_it_is_held() {
+        let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
+        for (wkvth0, kvth0, expected) in [
+            (-0.9999e-5, 1.0e-11, 0.3726447687036628),
+            (-1.0e-5, 1.0e-11, 0.5409354407738898),
+            (-1.1e-5, 9.8e-9, 0.3746666629324897),
+        ] {
+            let dc = stress_card(Polarity::Nmos, &[("wkvth0", wkvth0), ("kvth0", kvth0)]);
+            let vth = dc.vth(&inst, 1.0, 1.5, 0.0).unwrap();
+            assert!((vth - expected).abs() < 1e-12, "wkvth0 = {wkvth0}: {vth}");
+            assert!(dc.evaluate(&inst, 1.0, 1.5, 0.0).is_ok());
+        }
+        // A factor of -1 shifts as one of 1.
+        let negative = stress_card(Polarity::Nmos, &[("wkvth0", -2.0e-5), ("kvth0", 1.0e-11)]);
+        let positive = stress_card(Polarity::Nmos, &[("wkvth0", 0.0), ("kvth0", 1.0e-11)]);
+        assert_eq!(
+            negative.evaluate(&inst, 1.0, 1.5, 0.0),
+            positive.evaluate(&inst, 1.0, 1.5, 0.0)
+        );
+        let op = positive.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
+        assert!((op.vth - 0.3000076190467714).abs() < 1e-12, "{}", op.vth);
+        assert!(
+            (op.id / 1.76831699166041e-3 - 1.0).abs() < 1e-10,
+            "{}",
+            op.id
+        );
+    }
+
     #[test]
     fn stress_terms_not_held_to_the_oracle_are_refused() {
         let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
-        // The last column marks a term of the threshold: the others reach
-        // only the saturation velocity, so `Dc::vth` still returns.
-        for (parameter, value, reason, in_threshold) in [
-            ("stk2", 1e-3, "stk2", true),
-            ("steta0", 1e-3, "steta0", true),
-            ("lkvth0", 1e-7, "llod", true),
-            ("pku0", 1e-13, "llod", false),
-            ("wkvth0", -1.1e-5, "non-positive stress factor", true),
-            ("wku0", -1.1e-5, "non-positive stress factor", false),
+        // A width term that takes the factor of the saturation velocity to
+        // zero or below it reaches no term of the threshold, so `Dc::vth`
+        // still returns.
+        let dc = stress_card(Polarity::Nmos, &[("wku0", -1.1e-5)]);
+        for error in [
+            dc.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
+            dc.evaluate(&inst, 1.0, 1.5, 0.0).unwrap_err(),
         ] {
-            let dc = stress_card(Polarity::Nmos, &[(parameter, value)]);
-            let mut errors = vec![
-                dc.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
-                dc.evaluate(&inst, 1.0, 1.5, 0.0).unwrap_err(),
-            ];
-            if in_threshold {
-                errors.push(dc.vth(&inst, 1.0, 1.5, 0.0).unwrap_err());
-            } else {
-                assert!(dc.vth(&inst, 1.0, 1.5, 0.0).is_ok(), "{parameter}");
-            }
-            assert!(
-                errors.iter().all(|e| e.0.contains(reason)),
-                "{parameter}: {errors:?}"
-            );
-            // Off the stress effect the card evaluates.
-            assert!(dc
-                .evaluate(&stressed(10e-6, 1.0, 0.0, 0.0, 0.0), 1.0, 1.5, 0.0)
-                .is_ok());
+            assert!(error.0.contains("non-positive stress factor"), "{error:?}");
         }
+        assert!(dc.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+        // Off the stress effect the card evaluates.
+        assert!(dc
+            .evaluate(&stressed(10e-6, 1.0, 0.0, 0.0, 0.0), 1.0, 1.5, 0.0)
+            .is_ok());
         // A `tku0` that zeroes the factor of the stress effect, and a
         // fractional finger count.
         let dc = stress_card(Polarity::Nmos, &[("tku0", -1.0 / (400.15 / 300.15 - 1.0))]);
@@ -4662,15 +8628,325 @@ mod tests {
             assert!(bad.vth(&inst, 1.0, 1.5, 0.0).is_err(), "{parameter}");
             assert!(bad.evaluate(&inst, 1.0, 1.5, 0.0).is_err(), "{parameter}");
         }
-        // A threshold factor of 1e-4 is not held to the oracle.
-        let near = stress_card(Polarity::Nmos, &[("wkvth0", -0.9999e-5), ("kvth0", 1e-11)]);
-        assert!(near.vth(&inst, 1.0, 1.5, 0.0).is_err());
+        // A fractional finger count.
         let half = stressed(10e-6, 2.5, 1e-6, 1e-6, 1e-6);
         assert_eq!(
             dc.vth(&half, 1.0, 1.5, 0.0),
             Err(Unsupported(
                 "a fractional finger count with the stress effect"
             ))
+        );
+    }
+
+    /// The intrinsic card of `stress_effect_references.sp`: the velocity
+    /// coefficients of the pinned sky130 card taken off, so that only the
+    /// coefficients `extra` gives act.
+    fn reference_card(polarity: Polarity, extra: &[(&str, f64)]) -> Dc {
+        let mut dc = stress_card(polarity, &[("wkvth0", 0.0), ("ku0", 0.0), ("kvsat", 0.0)]);
+        for (n, v) in extra {
+            assert!(dc.params.set(n, *v));
+        }
+        dc
+    }
+
+    /// ngspice-47 on `stress_effect_references.sp`: each stress factor is
+    /// `1 + lk / Le^llod + wk / Wf^wlod + pk / (Le^llod Wf^wlod)`, with `Le`
+    /// the drawn length and `Wf` the adjusted width of one finger, both in
+    /// metres; an exponent the card omits is zero, and a negative one is
+    /// carried as written. Every card below has a factor of 1.3 at `L = 1 µm`
+    /// and `W = 1 µm`, where they print alike, and parts at the other sizes.
+    #[test]
+    fn stress_references_away_from_one_follow_the_oracle() {
+        let at = |l: f64, w: f64| Instance {
+            w,
+            l,
+            nf: 1.0,
+            sa: 1e-6,
+            sb: 1e-6,
+            sd: 0.0,
+            ..Instance::default()
+        };
+        let (vds, vgs, vbs) = (1.0, 1.5, 0.0);
+        let at_one_um = 0.3057435897410466_f64;
+        // The length reference of the threshold factor at 2, 3, 0 and -1.
+        for (lkvth0, llodvth, l, want) in [
+            (3e-13, 2.0, 0.15e-6, 0.3008223537352938),
+            (3e-13, 2.0, 0.5e-6, 0.3043860064831745),
+            (3e-13, 2.0, 1e-6, at_one_um),
+            (3e-13, 2.0, 5e-6, 0.3020122170309975),
+            (3e-19, 3.0, 0.5e-6, 0.3028380015472646),
+            (3e-19, 3.0, 1e-6, at_one_um),
+            (3e-19, 3.0, 2e-6, 0.3047228915640713),
+            (0.3, 0.0, 0.15e-6, 0.3091169916400777),
+            (0.3, 0.0, 1e-6, at_one_um),
+            (0.3, 0.0, 5e-6, 0.3015664335659702),
+            (3e5, -1.0, 0.15e-6, 0.311342929415956),
+            (3e5, -1.0, 0.5e-6, 0.3083906279459463),
+            (3e5, -1.0, 1e-6, at_one_um),
+            (3e5, -1.0, 5e-6, 0.3008145454544803),
+        ] {
+            let dc = reference_card(Polarity::Nmos, &[("lkvth0", lkvth0), ("llodvth", llodvth)]);
+            let vth = dc.vth(&at(l, 10e-6), vds, vgs, vbs).unwrap();
+            assert!(
+                (vth - want).abs() < 1e-9,
+                "lkvth0 = {lkvth0}, llodvth = {llodvth}, L = {l}: {vth}"
+            );
+        }
+        // `xl` enters the reference; on fingers the distance is the mean over
+        // the fingers and the length is the drawn one.
+        let with_xl = reference_card(
+            Polarity::Nmos,
+            &[("lkvth0", 3e-13), ("llodvth", 2.0), ("xl", 0.1e-6)],
+        );
+        let vth = with_xl.vth(&at(1e-6, 10e-6), vds, vgs, vbs).unwrap();
+        assert!((vth - 0.3059832229559995).abs() < 1e-9, "{vth}");
+        let fingers = reference_card(Polarity::Nmos, &[("lkvth0", 3e-13), ("llodvth", 2.0)]);
+        for (nf, sd, want) in [
+            (2.0, 1e-6, 0.3028717948701014),
+            (4.0, 0.5e-6, 0.3009273504262323),
+        ] {
+            let inst = Instance {
+                nf,
+                sd,
+                ..at(1e-6, 10e-6)
+            };
+            let vth = fingers.vth(&inst, vds, vgs, vbs).unwrap();
+            assert!((vth - want).abs() < 1e-9, "nf = {nf}: {vth}");
+        }
+        // The product term takes both exponents and the width of one finger.
+        for (pkvth0, llodvth, wlodvth, l, w, want) in [
+            (1e-24, 2.0, 2.0, 0.5e-6, 1e-6, 0.3019298386514211),
+            (1e-24, 2.0, 2.0, 1e-6, 1e-6, 0.3037333333320228),
+            (1e-24, 2.0, 2.0, 2e-6, 5e-6, 0.304851485146137),
+            (1e-6, 0.5, 0.5, 0.15e-6, 1e-6, 0.3033056230481578),
+            (1e-6, 0.5, 0.5, 1e-6, 1e-6, 0.3037333333320228),
+            (1e-6, 0.5, 0.5, 5e-6, 10e-6, 0.3017840595188223),
+            (1e-12, 0.0, 2.0, 0.5e-6, 1e-6, 0.3048246078816259),
+            (1e-12, 0.0, 2.0, 1e-6, 1e-6, 0.3037333333320228),
+            (1.0, -1.0, 1.0, 0.5e-6, 1e-6, 0.3064328130090046),
+            (1.0, -1.0, 1.0, 1e-6, 1e-6, 0.3037333333320228),
+            (1.0, -1.0, 1.0, 2e-6, 5e-6, 0.3034999999991072),
+            (1.0, 1.0, -1.0, 0.5e-6, 1e-6, 0.3032164027538452),
+            (1.0, 1.0, -1.0, 1e-6, 1e-6, 0.3037333333320228),
+            (1.0, 1.0, -1.0, 2e-6, 5e-6, 0.3013999999999429),
+        ] {
+            let dc = reference_card(
+                Polarity::Nmos,
+                &[
+                    ("pkvth0", pkvth0),
+                    ("llodvth", llodvth),
+                    ("wlodvth", wlodvth),
+                ],
+            );
+            let vth = dc.vth(&at(l, w), vds, vgs, vbs).unwrap();
+            assert!(
+                (vth - want).abs() < 1e-9,
+                "pkvth0 = {pkvth0}, llodvth = {llodvth}, wlodvth = {wlodvth}, {l} x {w}: {vth}"
+            );
+        }
+        // The velocity factor has the same form with its own references, and
+        // is seen through `vdsat` and the current; these cards shift no
+        // threshold.
+        let at_one_um = 0.9192774837112927_f64;
+        for (extra, l, w, want) in [
+            (
+                vec![("lku0", 3e-13), ("llodku0", 2.0)],
+                0.15e-6,
+                10e-6,
+                0.4607225708206986,
+            ),
+            (
+                vec![("lku0", 3e-13), ("llodku0", 2.0)],
+                0.5e-6,
+                10e-6,
+                0.7894881131890112,
+            ),
+            (
+                vec![("lku0", 3e-13), ("llodku0", 2.0)],
+                1e-6,
+                10e-6,
+                at_one_um,
+            ),
+            (
+                vec![("lku0", 3e-13), ("llodku0", 2.0)],
+                5e-6,
+                10e-6,
+                1.047899289901453,
+            ),
+            (
+                vec![("lku0", 3e-4), ("llodku0", 0.5)],
+                0.5e-6,
+                10e-6,
+                0.7946141714850665,
+            ),
+            (
+                vec![("lku0", 3e-4), ("llodku0", 0.5)],
+                1e-6,
+                10e-6,
+                at_one_um,
+            ),
+            (
+                vec![("lku0", 3e-4), ("llodku0", 0.5)],
+                5e-6,
+                10e-6,
+                1.047811759912072,
+            ),
+            (
+                vec![("lku0", 0.3), ("llodku0", 0.0)],
+                0.15e-6,
+                10e-6,
+                0.4823811880930383,
+            ),
+            (
+                vec![("lku0", 0.3), ("llodku0", 0.0)],
+                1e-6,
+                10e-6,
+                at_one_um,
+            ),
+            (
+                vec![("lku0", 0.3), ("llodku0", 0.0)],
+                5e-6,
+                10e-6,
+                1.047718170425824,
+            ),
+            (
+                vec![("lku0", 3e5), ("llodku0", -1.0)],
+                1e-6,
+                10e-6,
+                at_one_um,
+            ),
+            (
+                vec![("lku0", 3e5), ("llodku0", -1.0)],
+                5e-6,
+                10e-6,
+                1.04740279428055,
+            ),
+            (
+                vec![("pku0", 1e-18), ("llodku0", 2.0), ("wlodku0", 1.0)],
+                0.5e-6,
+                1e-6,
+                0.7838840751975586,
+            ),
+            (
+                vec![("pku0", 1e-18), ("llodku0", 2.0), ("wlodku0", 1.0)],
+                1e-6,
+                1e-6,
+                0.9163391146036736,
+            ),
+            (
+                vec![("pku0", 1e-18), ("llodku0", 2.0), ("wlodku0", 1.0)],
+                2e-6,
+                5e-6,
+                0.996141659284774,
+            ),
+            (
+                vec![("pku0", 1e-24), ("llodku0", 2.0), ("wlodku0", 2.0)],
+                0.5e-6,
+                1e-6,
+                0.7838840751975586,
+            ),
+            (
+                vec![("pku0", 1e-24), ("llodku0", 2.0), ("wlodku0", 2.0)],
+                1e-6,
+                1e-6,
+                0.9163391146036736,
+            ),
+            (
+                vec![("pku0", 1e-24), ("llodku0", 2.0), ("wlodku0", 2.0)],
+                2e-6,
+                5e-6,
+                0.9962971483542107,
+            ),
+        ] {
+            let mut terms: Vec<(&str, f64)> = vec![("kvth0", 0.0), ("ku0", 1e-7), ("kvsat", 1.0)];
+            terms.extend_from_slice(&extra);
+            let dc = reference_card(Polarity::Nmos, &terms);
+            let op = dc.evaluate(&at(l, w), vds, vgs, vbs).unwrap();
+            assert!(
+                (op.vdsat / want - 1.0).abs() < 1e-8,
+                "{terms:?}, {l} x {w}: vdsat = {}",
+                op.vdsat
+            );
+        }
+        let dc = reference_card(
+            Polarity::Nmos,
+            &[
+                ("kvth0", 0.0),
+                ("ku0", 1e-7),
+                ("kvsat", 1.0),
+                ("lku0", 3e-13),
+                ("llodku0", 2.0),
+            ],
+        );
+        let op = dc.evaluate(&at(1e-6, 10e-6), vds, vgs, vbs).unwrap();
+        assert!(
+            (op.id / 1.786405300799754e-3 - 1.0).abs() < 1e-8,
+            "id = {}",
+            op.id
+        );
+        // The shifts of `k2` and `eta0` divide by the root of that factor,
+        // raised to `lodk2` and to `lodeta0`.
+        let shifts = reference_card(
+            Polarity::Nmos,
+            &[
+                ("lkvth0", 3e-13),
+                ("llodvth", 2.0),
+                ("wkvth0", 2e-7),
+                ("wlodvth", 1.0),
+                ("stk2", 1e-9),
+                ("lodk2", 0.5),
+                ("steta0", 1e-9),
+                ("lodeta0", 2.0),
+                ("eta0", 0.08),
+                ("etab", 0.05),
+                ("ku0", -2.7e-8),
+                ("kvsat", 0.2),
+                ("wlodku0", 1.0),
+            ],
+        );
+        let op = shifts.evaluate(&at(1e-6, 10e-6), vds, vgs, vbs).unwrap();
+        assert!((op.vth - 0.3056565646367186).abs() < 1e-9, "{}", op.vth);
+        assert!(
+            (op.id / 1.753607180179097e-3 - 1.0).abs() < 1e-8,
+            "id = {}",
+            op.id
+        );
+        let on_fingers = Instance {
+            nf: 2.0,
+            sd: 1e-6,
+            ..at(1e-6, 10e-6)
+        };
+        let vth = shifts.vth(&on_fingers, vds, vgs, -1.0).unwrap();
+        assert!((vth - 0.424976743186511).abs() < 1e-9, "{vth}");
+        // A p-channel card at the mirrored biases takes both factors with
+        // its own `vth0`.
+        let pmos = reference_card(
+            Polarity::Pmos,
+            &[
+                ("vfb", -0.7701697147159039),
+                ("lkvth0", 3e-13),
+                ("llodvth", 2.0),
+                ("pkvth0", 1e-24),
+                ("wlodvth", 2.0),
+                ("ku0", 1e-7),
+                ("kvsat", 1.0),
+                ("wlodku0", 2.0),
+                ("lku0", 3e-13),
+                ("llodku0", 2.0),
+                ("pku0", 1e-24),
+            ],
+        );
+        let op = pmos.evaluate(&at(1e-6, 1e-6), -vds, -vgs, 0.0).unwrap();
+        assert!((op.vth - 0.2967536231878688).abs() < 1e-9, "{}", op.vth);
+        assert!(
+            (op.vdsat / 0.9175526895666531 - 1.0).abs() < 1e-8,
+            "vdsat = {}",
+            op.vdsat
+        );
+        assert!(
+            (op.id.abs() / 1.787633604611736e-4 - 1.0).abs() < 1e-8,
+            "id = {}",
+            op.id
         );
     }
 
@@ -4740,12 +9016,135 @@ mod tests {
             assert!(c.vth(&inst, 1.0, 1.5, 0.0).is_ok(), "{parameter}");
             c.params.set(parameter, restored);
         }
+
+        // A zero `ud` with a nonzero `ud1`: the guard sees the coefficient
+        // at the temperature of evaluation by the law of the card's
+        // `tempmod`, as the current does. At `tnom` both laws leave it at
+        // zero. Away from `tnom` the multiplicative law of `tempmod = 1`
+        // keeps it at zero and the card is the one with `ud1 = 0`; the
+        // additive law of `tempmod = 0` makes it nonzero, and the current
+        // is refused where the threshold is not.
+        let why = Unsupported("the ud mobility term on a 4.6 card");
+        const TNOM: f64 = 27.0;
+        for tempmod in [0, 1] {
+            let version_4_6 = |ud1: f64| {
+                let mut dc = intrinsic_card();
+                assert!(dc.params.set("version", 4.6));
+                assert!(dc.params.set("tempmod", f64::from(tempmod)));
+                // The velocity keeps a positive factor away from `tnom`.
+                assert!(dc.params.set("at", 1.0e-3));
+                assert!(dc.params.set("ud1", ud1));
+                assert_eq!(dc.params.ud, 0.0);
+                dc
+            };
+            for temp_c in [TNOM, 125.0, -40.0] {
+                let one = Dc {
+                    temp_k: temp_c + KELVIN,
+                    ..version_4_6(3.0e-16)
+                };
+                let control = Dc {
+                    temp_k: temp_c + KELVIN,
+                    ..version_4_6(0.0)
+                };
+                let plain = control.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
+                let expected = if tempmod == 0 && temp_c != TNOM {
+                    Err(why.clone())
+                } else {
+                    Ok(plain)
+                };
+                assert_eq!(
+                    one.evaluate(&inst, 1.0, 1.5, 0.0),
+                    expected,
+                    "tempmod = {tempmod}, T = {temp_c}"
+                );
+                assert_eq!(
+                    one.drain_current(&inst, 1.0, 1.5, 0.0),
+                    expected.map(|op| op.id),
+                    "tempmod = {tempmod}, T = {temp_c}"
+                );
+                assert!(one.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+            }
+        }
         let stressed = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
         assert_eq!(
             c.evaluate(&stressed, 1.0, 1.5, 0.0).map(|_| ()),
             Err(Unsupported("the stress effect on a 4.6 card"))
         );
         assert!(c.vth(&stressed, 1.0, 1.5, 0.0).is_ok());
+    }
+
+    #[test]
+    fn an_external_resistance_on_a_4_6_card_holds_the_oracle_digits() {
+        // ngspice-47, the `gated` card of `external_resistance.sp` written on
+        // the 4.6 line, 10 µm by 1 µm at (0.5, 1.5, 0) V and at 27, 125 and
+        // -40 °C (`external_resistance_46*.sp`): the 4.6.5 code prints the
+        // operating point of the 4.5.0 one.
+        let inst = wide(1e-6);
+        let mut four_five = intrinsic_card();
+        for (name, value) in [("rdsmod", 1.0), ("prwg", 0.5), ("prwb", 0.2)] {
+            assert!(four_five.params.set(name, value), "{name}");
+        }
+        let mut four_six = four_five.clone();
+        assert!(four_six.params.set("version", 4.6));
+        for (celsius, oracle) in [
+            (
+                27.0,
+                [
+                    1.45134223991749e-3,  // id
+                    3.01270093209231e-1,  // vth
+                    1.10388373668036e+00, // vdsat
+                    1.57580927742225e-3,  // gm
+                    2.17130913633406e-3,  // gds
+                    2.06970346829776e-4,  // gmbs
+                ],
+            ),
+            (
+                125.0,
+                [
+                    9.30134882429302e-4,  // id
+                    2.64859248431546e-1,  // vth
+                    1.15415860358723e+00, // vdsat
+                    9.58762609399899e-4,  // gm
+                    1.39198011466654e-3,  // gds
+                    1.28308086298923e-4,  // gmbs
+                ],
+            ),
+            (
+                -40.0,
+                [
+                    2.13688916658044e-3,  // id
+                    3.26487664262558e-1,  // vth
+                    1.06737858390903e+00, // vdsat
+                    2.40429804137507e-3,  // gm
+                    3.23518801497107e-3,  // gds
+                    3.11355374317772e-4,  // gmbs
+                ],
+            ),
+        ] {
+            let at = |dc: &Dc| Dc {
+                temp_k: celsius + KELVIN,
+                ..dc.clone()
+            };
+            let op = at(&four_six).evaluate(&inst, 0.5, 1.5, 0.0).unwrap();
+            assert_eq!(
+                op,
+                at(&four_five).evaluate(&inst, 0.5, 1.5, 0.0).unwrap(),
+                "{celsius} °C"
+            );
+            for (what, got, want) in [
+                ("id", op.id, oracle[0]),
+                ("vth", op.vth, oracle[1]),
+                ("vdsat", op.vdsat, oracle[2]),
+                ("gm", op.gm, oracle[3]),
+                ("gds", op.gds, oracle[4]),
+                ("gmbs", op.gmb, oracle[5]),
+            ] {
+                assert!(
+                    (got - want).abs() <= 1.0e-6 * want.abs(),
+                    "{celsius} °C {what}: {got:e} against the oracle's {want:e}"
+                );
+            }
+        }
     }
 
     /// The intrinsic card with impact ionisation and the substrate-resistance
@@ -5054,6 +9453,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_coupled_trial_returns_its_shifted_source_relative_body_bias() {
+        let inst = wide(1e-6);
+        let dc = network(&[("rdsmod", 1.0), ("rsw", 100.0), ("rdw", 200.0)])
+            .for_current(&inst)
+            .unwrap();
+        let ports = [3.0, 1.5, -0.2];
+        let nominal = dc.external_nodes(&inst, ports, None).unwrap();
+        let shift = 2.0e-5;
+        let trial = dc
+            .external_nodes(&inst, ports, Some((&nominal, [1.0e-9, -2.0e-9], shift)))
+            .unwrap();
+        let body = dc
+            .loaded_body_node(
+                &inst,
+                trial.drain - trial.source,
+                ports[1] - trial.source,
+                ports[2] - trial.source,
+                shift,
+            )
+            .unwrap();
+        assert_ne!(trial.source, nominal.source);
+        assert_ne!(body, nominal.vbs);
+        assert_eq!(trial.vbs, body);
+    }
+
     /// The scalable network of `rbodymod = 2` (8.3.2) as the oracle forms
     /// it: the resistance the substrate current crosses is `@m[vbs]` over
     /// `@m[isub]` of ngspice-47 (`docs/bsim4.md`), at `Vds = 3 V`,
@@ -5238,28 +9663,38 @@ mod tests {
         }
     }
 
-    /// What is not held to the oracle is refused: a third value of
-    /// `rbodymod`, a negative resistance of the scalable network, and
-    /// a forward-biased body junction whose current, which the DC core does
-    /// not model, would move the intrinsic body through the network. That
-    /// current is the oracle's zero-area diode, a decade per 60 mV and
-    /// larger at a colder temperature; a card of the 4.6 line has none.
+    /// What is not held to the oracle is refused: a negative resistance of
+    /// the scalable network, and a forward-biased body junction whose
+    /// current, which the DC core does not model, would move the intrinsic
+    /// body through the network. That current is the oracle's zero-area
+    /// diode, a decade per 60 mV and larger at a colder temperature; a card
+    /// of the 4.6 line has none. A third value of `rbodymod` is not refused
+    /// but reset to 0, as the oracle resets it: the card without a network.
     #[test]
     fn the_substrate_network_refuses_what_is_not_held_to_the_oracle() {
-        let inst = wide(1e-6);
+        let inst = Instance {
+            as_: 0.0,
+            ad: 0.0,
+            ps: 0.0,
+            pd: 0.0,
+            ..wide(1e-6)
+        };
         let outside = network(&[("rbodymod", 3.0)]);
-        let reason = Unsupported("rbodymod other than 0, 1 or 2");
-        assert_eq!(outside.vth(&inst, 1.0, 1.5, 0.0).unwrap_err(), reason);
+        assert_eq!(outside.params.rbodymod, 0);
+        assert!(!outside.has_body_network());
+        let mut bare = intrinsic_card();
+        assert!(bare.params.set("alpha0", 1.0e-6) && bare.params.set("beta0", 10.0));
         assert_eq!(
-            outside.drain_current(&inst, 1.0, 1.5, 0.0).unwrap_err(),
-            reason
+            outside.evaluate(&inst, 1.0, 1.5, 0.0),
+            bare.evaluate(&inst, 1.0, 1.5, 0.0)
         );
         assert_eq!(
-            outside
-                .evaluate(&inst, 1.0, 1.5, 0.0)
-                .map(|_| ())
-                .unwrap_err(),
-            reason
+            outside.vth(&inst, 1.0, 1.5, 0.0),
+            bare.vth(&inst, 1.0, 1.5, 0.0)
+        );
+        assert_eq!(
+            outside.drain_current(&inst, 1.0, 1.5, 0.0),
+            bare.drain_current(&inst, 1.0, 1.5, 0.0)
         );
         // The oracle finds no operating point for a negative one, or for
         // both paths of `rbpb` at zero.
@@ -5288,7 +9723,7 @@ mod tests {
 
         let net = network(&[]);
         let reason = Unsupported(
-            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+            "a body junction behind the substrate-resistance network, whose current is not modelled",
         );
         // The source junction at 0.7 V, and the drain junction of the same
         // bias in reverse operation.
@@ -5359,7 +9794,13 @@ mod tests {
     /// (`docs/bsim4.md`, the substrate-resistance network).
     #[test]
     fn the_junction_estimate_is_the_oracle_s_body_displacement() {
-        let inst = wide(1e-6);
+        let inst = Instance {
+            as_: 0.0,
+            ad: 0.0,
+            ps: 0.0,
+            pd: 0.0,
+            ..wide(1e-6)
+        };
         for (extra, oracle_body) in [
             (&[][..], 4.99968355735207e-1),
             (&[("rbsb", 10.0)][..], 4.99990567866156e-1),
@@ -5416,6 +9857,8 @@ mod tests {
         for release in [Release::Bsim45, Release::Bsim46] {
             dc.params.release = release;
             let zero = Instance {
+                as_: 0.0,
+                ad: 0.0,
                 pd: 0.0,
                 ps: 0.0,
                 ..wide(1e-6)
@@ -5446,17 +9889,20 @@ mod tests {
     /// to measure @m3[ibd] at the applied 0.5 V junction bias.
     #[test]
     fn the_drain_area_current_tracks_the_oracle_over_temperature() {
-        let inst = wide(1e-6);
-        let mut dc = network(&[]);
+        let inst = Instance {
+            ad: 1e-11,
+            pd: 0.0,
+            ..wide(1e-6)
+        };
+        let mut dc = network(&[("jsd", 0.1), ("njd", 1.3632)]);
         for (temp, oracle) in [
             (-40.0, 3.014594556285146e-9),
             (27.0, 1.441442023804651e-6),
             (125.0, 3.653583875850231e-4),
         ] {
             dc.temp_k = temp + KELVIN;
-            let current =
-                dc.body_junction_current(&inst, 0.5, [1e-11, 0.0], [0.1, 0.0, 0.0], 1.3632, 3.0);
-            // The oracle includes the -1 of the diode equation and gmin.
+            let current = dc.junction_current_bound(&inst, 0.5, Junction::Drain);
+            // The oracle includes the -1 of the diode equation.
             assert!(
                 (current / oracle - 1.0).abs() < 2e-4,
                 "{temp} °C: {current:e}"
@@ -5477,7 +9923,13 @@ mod tests {
     /// are the oracle's `@m[ibd]` at 0.5 V and 27 °C.
     #[test]
     fn an_unwritten_njd_takes_the_emission_coefficient_of_the_source_junction() {
-        let inst = wide(1e-6);
+        let inst = Instance {
+            as_: 0.0,
+            ad: 0.0,
+            ps: 0.0,
+            pd: 0.0,
+            ..wide(1e-6)
+        };
         let resistances = [
             ("rbpb", 500.0),
             ("rbps", 500.0),
@@ -5506,7 +9958,7 @@ mod tests {
         // which conducts in reverse and is the operating source.
         assert!(unwritten.evaluate(&inst, -0.5, -1.5, 0.0).is_ok());
         let reason = Unsupported(
-            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+            "a body junction behind the substrate-resistance network, whose current is not modelled",
         );
         // At the m2 bias, ngspice-47 gives 0.2085355516 V with njd = 0.9.
         // The zero-area estimate using njs would accept 0.2070636281 V.
@@ -5535,7 +9987,13 @@ mod tests {
     /// oracle and its body sits `0.085 V` lower: refused.
     #[test]
     fn the_junction_of_a_lifted_body_is_judged_at_its_side_node() {
-        let inst = wide(1e-6);
+        let inst = Instance {
+            as_: 0.0,
+            ad: 0.0,
+            ps: 0.0,
+            pd: 0.0,
+            ..wide(1e-6)
+        };
         let near = |what: &str, got: f64, oracle: f64, tolerance: f64| {
             assert!(
                 (got - oracle).abs() / oracle.abs().max(1e-30) < tolerance,
@@ -5660,7 +10118,7 @@ mod tests {
 
         let fifty = equal_network(50.0);
         let reason = Unsupported(
-            "a forward-biased body junction behind the substrate-resistance network, whose current is not modelled",
+            "a body junction behind the substrate-resistance network, whose current is not modelled",
         );
         assert_eq!(fifty.vth(&inst, 12.0, 5.0, 0.0).unwrap_err(), reason);
         assert_eq!(
@@ -5685,5 +10143,916 @@ mod tests {
                 .unwrap_err(),
             reason
         );
+    }
+
+    /// A card whose substrate current lifts the intrinsic body by volts
+    /// through the substrate-resistance network: impact ionisation under a
+    /// strong body effect, as `body_resistance_peak.sp` writes it.
+    fn peak_card(temp_c: f64) -> Dc {
+        let mut p = Params::with_polarity(Polarity::Nmos);
+        for (name, value) in [
+            ("toxe", 1.0e-8),
+            ("toxm", 1.0e-8),
+            ("toxp", 1.0e-8),
+            ("u0", 0.07),
+            ("vth0", 0.8),
+            ("k1", 1.0),
+            ("k2", -0.05),
+            ("k3", 0.0),
+            ("k3b", 0.4),
+            ("lpe0", 0.0),
+            ("lpeb", -2.0e-7),
+            ("eta0", 0.04),
+            ("etab", 0.0),
+            ("dvt0", 0.0),
+            ("dvt0w", 0.0),
+            ("dvt1", 0.5),
+            ("dvt2", -0.2),
+            ("dsub", 0.4),
+            ("ua", -1.0e-10),
+            ("ub", 4.0e-18),
+            ("uc", 7.0e-11),
+            ("ud", 0.0),
+            ("up", 0.0),
+            ("a0", 0.97),
+            ("ags", 0.6),
+            ("b0", 0.0),
+            ("b1", 0.0),
+            ("keta", 0.08),
+            ("rdsw", 5000.0),
+            ("prwg", 0.0),
+            ("prwb", 0.6),
+            ("rdswmin", 0.0),
+            ("wr", 1.0),
+            ("a1", 0.4),
+            ("a2", 0.55),
+            ("vsat", 1.0e5),
+            ("alpha0", 4.0e-5),
+            ("beta0", 37.0),
+            ("pclm", 0.2),
+            ("pdiblc1", 0.2),
+            ("pdiblc2", 0.0002),
+            ("pdiblcb", -0.27),
+            ("drout", 0.36),
+            ("pvag", 2.0),
+            ("pscbe1", 4.0e9),
+            ("pscbe2", 1.7e-6),
+            ("delta", 0.15),
+            ("nfactor", 0.28),
+            ("voff", -0.2),
+            ("cit", -0.001),
+            ("nsub", 6.0e16),
+            ("ndep", 1.7e17),
+            ("nsd", 1.0e20),
+            ("xj", 1.5e-7),
+            ("tnom", 30.0),
+            ("rsh", 0.0),
+            ("rbodymod", 1.0),
+            ("rbpb", 50.0),
+            ("rbps", 50.0),
+            ("rbpd", 50.0),
+            ("rbsb", 50.0),
+            ("rbdb", 50.0),
+            ("gbmin", 1.0e-12),
+        ] {
+            assert!(p.set(name, value), "{name}");
+        }
+        Dc::new(p, Polarity::Nmos, temp_c)
+    }
+
+    /// The residual of the body equation at `body`, relative to the
+    /// unloaded body bias `vbs`: the bias less the drop the substrate
+    /// current leaves across the network.
+    fn body_residual(dc: &Dc, inst: &Instance, vds: f64, vgs: f64, vbs: f64, body: f64) -> f64 {
+        let resistance = dc
+            .body_resistance(inst)
+            .unwrap()
+            .expect("the card has the network");
+        let core = dc
+            .core_n::<false>(inst, vds, vgs, body, None)
+            .expect("the intrinsic point");
+        body - vbs - resistance * core.isub
+    }
+
+    /// The damped Newton the solve of the body used before it bracketed its
+    /// root: from the unloaded bias, along the finite-difference slope of the
+    /// residual, halving each step until the residual shrinks. Returns the
+    /// bias it ends at.
+    fn unbracketed_newton(dc: &Dc, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> f64 {
+        let mut body = vbs;
+        for _ in 0..50 {
+            let r = body_residual(dc, inst, vds, vgs, vbs, body);
+            if r.abs() <= 1.0e-13 * (1.0 + body.abs()) {
+                return body;
+            }
+            let step = 1.0e-7 * (1.0 + body.abs());
+            let slope = (body_residual(dc, inst, vds, vgs, vbs, body + step) - r) / step;
+            let newton = if slope.is_finite() && slope != 0.0 {
+                r / slope
+            } else {
+                r
+            }
+            .clamp(-0.5, 0.5);
+            let mut damping = 1.0;
+            let trial = loop {
+                let trial = body - damping * newton;
+                let r_trial = body_residual(dc, inst, vds, vgs, vbs, trial);
+                if r_trial.abs() < r.abs() || damping <= 1.0e-4 {
+                    break trial;
+                }
+                damping *= 0.5;
+            };
+            body = trial;
+        }
+        body
+    }
+
+    /// The substrate current first rises and then falls as the body rises
+    /// from a reverse bias, while the threshold falls and the drain bias
+    /// left over shrinks, so the residual of the body equation has a
+    /// stationary point of its own between the unloaded bias and its root.
+    /// From the unloaded bias the damped Newton runs into that point and
+    /// stays there, volts short of the root, wherever the unloaded drop is
+    /// deep enough. The solve brackets the root first, from the drop the
+    /// unloaded current would give, and finds it where ngspice-47 leaves its
+    /// intrinsic body (`body_resistance_peak.sp` and its 125 C and -40 C
+    /// copies: `m2#body`, `m4#body` and `m6#body`), on the points that trap
+    /// the damped Newton and on those that do not.
+    #[test]
+    fn the_body_solve_brackets_its_root_beyond_the_stationary_point() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        for (temp_c, vds, vgs, vbs, traps, oracle_body, oracle_isub) in [
+            (
+                27.0,
+                20.0,
+                10.0,
+                -10.0,
+                true,
+                -4.141403985,
+                2.343438405969864e-1,
+            ),
+            (
+                27.0,
+                20.0,
+                5.0,
+                0.0,
+                true,
+                5.523497252e-1,
+                2.209398900075025e-2,
+            ),
+            (
+                27.0,
+                20.0,
+                5.0,
+                -5.0,
+                true,
+                4.768306998e-1,
+                2.190732279940081e-1,
+            ),
+            (
+                125.0,
+                20.0,
+                10.0,
+                -10.0,
+                false,
+                -4.972696496,
+                2.010921401639619e-1,
+            ),
+            (
+                125.0,
+                20.0,
+                5.0,
+                0.0,
+                false,
+                5.331886887e-1,
+                2.132754753823991e-2,
+            ),
+            (
+                125.0,
+                20.0,
+                5.0,
+                -5.0,
+                true,
+                4.133451582e-1,
+                2.165338063265409e-1,
+            ),
+            (
+                -40.0,
+                20.0,
+                10.0,
+                -10.0,
+                true,
+                -3.595532614,
+                2.561786954553981e-1,
+            ),
+            (
+                -40.0,
+                20.0,
+                5.0,
+                0.0,
+                true,
+                5.701679328e-1,
+                2.28067173067676e-2,
+            ),
+            (
+                -40.0,
+                20.0,
+                5.0,
+                -5.0,
+                true,
+                5.089892485e-1,
+                2.203595699395277e-1,
+            ),
+        ] {
+            let dc = peak_card(temp_c);
+            let unloaded = body_residual(&dc, &inst, vds, vgs, vbs, vbs);
+            assert!(unloaded < -1.0, "{temp_c} C {vbs} V: {unloaded}");
+            let stalled = unbracketed_newton(&dc, &inst, vds, vgs, vbs);
+            let residual = body_residual(&dc, &inst, vds, vgs, vbs, stalled);
+            if traps {
+                assert!(
+                    residual < -1.0 && (stalled - oracle_body).abs() > 1.0,
+                    "{temp_c} C {vbs} V: the damped Newton reaches {stalled} with {residual}"
+                );
+            } else {
+                assert!(
+                    residual.abs() <= 1.0e-13 * (1.0 + stalled.abs()),
+                    "{temp_c} C {vbs} V: the damped Newton reaches {stalled} with {residual}"
+                );
+            }
+            let solved = dc.body_node(&inst, vds, vgs, vbs).unwrap();
+            assert!(
+                (solved - oracle_body).abs() <= 2e-9,
+                "{temp_c} C {vbs} V: the body {solved}, the oracle's {oracle_body}"
+            );
+            assert!(solved > vbs);
+            let residual = body_residual(&dc, &inst, vds, vgs, vbs, solved);
+            assert!(
+                residual.abs() <= 1.0e-13 * (1.0 + solved.abs()),
+                "{temp_c} C {vbs} V: the residual {residual}"
+            );
+            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            assert!(
+                ((point.isub - oracle_isub) / oracle_isub).abs() <= 2e-9,
+                "{temp_c} C {vbs} V: isub {}, the oracle's {oracle_isub}",
+                point.isub
+            );
+        }
+    }
+
+    /// Where the residual crosses zero between two adjacent floating-point
+    /// biases, with a slope in the thousands, the root is the closer of the
+    /// two to the precision of the arithmetic: the solve returns it, within a
+    /// nanovolt of the equation, where ngspice-47 leaves the body of `m5` of
+    /// `body_resistance_peak_cold.sp`.
+    #[test]
+    fn the_body_solve_ends_on_the_closer_of_two_adjacent_biases() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        let (vds, vgs, vbs) = (20.0, 5.0, -2.0);
+        let dc = peak_card(-40.0);
+        let solved = dc.body_node(&inst, vds, vgs, vbs).unwrap();
+        assert!((solved - 5.4208610253e-1).abs() <= 1e-9);
+        let residual = body_residual(&dc, &inst, vds, vgs, vbs, solved);
+        assert!(residual.abs() <= 1.0e-9 * (1.0 + solved.abs()));
+        // Neither adjacent bias meets the ordinary tolerance of the solve.
+        let tolerance = 1.0e-13 * (1.0 + solved.abs());
+        let above = body_residual(&dc, &inst, vds, vgs, vbs, solved.next_up());
+        assert!(
+            above.abs() > tolerance && above.signum() != residual.signum(),
+            "the residual moves {above} {residual} between adjacent biases"
+        );
+        let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+        assert!(((point.isub - 1.0168344409545e-1) / 1.0168344409545e-1).abs() <= 1e-8);
+    }
+
+    /// The bracket of the body solve ends only on adjacent floating-point
+    /// biases: `m5` of `body_resistance_peak_cold.sp` at `Vbs = -0.57 V`
+    /// leaves a bracket three steps wide where interpolation makes no
+    /// progress, and the oracle's values are `isub = 0.04510649270 A`
+    /// and `id = 0.03611682772 A`.
+    #[test]
+    fn the_body_solve_bisects_where_interpolation_stalls() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        let point = peak_card(-40.0)
+            .evaluate(&inst, 20.0, 5.0, -0.57)
+            .expect("a root the oracle solves");
+        assert!(((point.isub - 0.04510649270) / 0.04510649270).abs() <= 1e-8);
+        assert!(((point.id - 0.03611682772) / 0.03611682772).abs() <= 1e-8);
+    }
+
+    /// `m15` of `body_resistance_peak_cold.sp` with a body term on the
+    /// contacts (`prwb = 0.6`): the oracle's `isub` is `0.1491005680880785 A`,
+    /// and the core's coupled Newton reaches a second root of its own
+    /// equations at `1.38 A`. The point is refused, never returned wrong.
+    #[test]
+    fn a_body_dependent_contact_at_a_lifted_body_is_not_answered_wrongly() {
+        let inst = Instance {
+            w: 30e-6,
+            l: 1.5e-6,
+            ..Instance::default()
+        };
+        let mut p = peak_card(-40.0).params;
+        for (name, value) in [
+            ("rdsmod", 1.0),
+            ("rsw", 100.0),
+            ("rdw", 100.0),
+            ("rswmin", 0.0),
+            ("rdwmin", 0.0),
+            ("prwb", 0.6),
+        ] {
+            assert!(p.set(name, value), "{name}");
+        }
+        let dc = Dc::new(p, Polarity::Nmos, -40.0);
+        if let Ok(point) = dc.evaluate(&inst, 20.0, 5.0, -2.0) {
+            assert!(((point.isub - 0.1491005680880785) / 0.1491005680880785).abs() <= 1e-6);
+        }
+    }
+
+    /// Where the deck confirms that the oracle checked the one geometry it
+    /// sets the model up at, the clamp of an internal resistance the
+    /// temperature makes negative is the oracle's (`resistance_prt_clamp.sp`
+    /// and its 125 C and -40 C copies): the minimum at zero and `rdsw`
+    /// shifted, and the card without any resistance when both turn negative.
+    /// An unchecked card, and a size the check did not cover, stay refused.
+    #[test]
+    fn a_negative_internal_resistance_is_clamped_at_the_checked_geometry() {
+        let inst = wide(1e-6);
+        let close = |a: f64, b: f64| ((a - b) / b).abs() < 1e-12;
+        let internal = |temp_c: f64, prt: f64, rdsw: f64, rdswmin: f64| {
+            let mut c = intrinsic_card();
+            for (name, value) in [
+                ("vsat", 8.0e4),
+                ("tnom", 25.0),
+                ("prt", prt),
+                ("rdsw", rdsw),
+                ("rdswmin", rdswmin),
+                ("paramchk", 1.0),
+            ] {
+                assert!(c.params.set(name, value));
+            }
+            Dc::new(c.params, Polarity::Nmos, temp_c)
+        };
+        let shift = 454.0 * ((-40.0 + KELVIN) / (25.0 + KELVIN) - 1.0);
+        let reason = Unsupported(
+            "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
+        );
+        for (with, without) in [
+            (
+                internal(-40.0, 454.0, 200.0, 50.0),
+                internal(-40.0, 0.0, 200.0 + shift, 0.0),
+            ),
+            (
+                internal(-40.0, 454.0, 50.0, 50.0),
+                internal(-40.0, 0.0, 0.0, 0.0),
+            ),
+        ] {
+            // Without the geometry the check covered, the card is refused.
+            assert_eq!(
+                with.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(reason.clone())
+            );
+            let confirmed = with.clone().with_checked_geometry(&inst);
+            for (vds, vgs, vbs) in [(3.0, 1.5, 0.0), (0.5, 1.5, -0.6)] {
+                let got = confirmed.evaluate(&inst, vds, vgs, vbs).unwrap();
+                let want = without.evaluate(&inst, vds, vgs, vbs).unwrap();
+                assert!(
+                    close(got.vdsat, want.vdsat) && close(got.id, want.id),
+                    "vdsat {} against {}, id {} against {}",
+                    got.vdsat,
+                    want.vdsat,
+                    got.id,
+                    want.id
+                );
+                assert!(
+                    close(got.gm, want.gm) && close(got.gds, want.gds) && close(got.gmb, want.gmb),
+                    "the conductances"
+                );
+                assert_eq!(got.vth, want.vth);
+            }
+            // Another size of the model was not the one the oracle checked.
+            let other = wide(0.15e-6);
+            assert_eq!(
+                confirmed.evaluate(&other, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(reason.clone())
+            );
+            // The parameter check off, the oracle keeps the negative value:
+            // a gated term below zero is refused by `rdsw`, and a negative
+            // minimum under a nonzero `rdsw` by `rdswmin`.
+            let mut unchecked = with.clone();
+            assert!(unchecked.params.set("paramchk", 0.0));
+            let unchecked = unchecked.with_checked_geometry(&inst);
+            let kept = Unsupported(if with.params.rdsw == 50.0 {
+                "a negative source/drain resistance (rdsw)"
+            } else {
+                "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)"
+            });
+            assert_eq!(
+                unchecked.evaluate(&inst, 3.0, 1.5, 0.0).map(|_| ()),
+                Err(kept)
+            );
+        }
+    }
+
+    /// The oracle reads `binunit`, `tempmod`, `diomod`, `geomod`, `permod`
+    /// and `rbodymod` as it reads `mobmod` and `rdsmod`, the nearest
+    /// integer with a half taken upward, and its parameter check resets an
+    /// integer it has no model for to the selector's default with a
+    /// warning: `diomod` to 1 outside 0 to 2, `permod` to 1 outside 0 and 1,
+    /// `rbodymod` to 0 outside 0 to 2, and `tempmod` to 0 above 3 and, on
+    /// the 4.5 line alone, at 3, which the 4.6 line keeps as `mobmod` keeps
+    /// its 3. `binunit` and `geomod` it keeps as it reads them. A card
+    /// carries the reading (`Params::set`), and a value written to the
+    /// public field is the value a card writes last: the reset holds where
+    /// the card is scaled (`Params::reset_selectors`). Where the dropped
+    /// fraction would read as another model, the core's answer for that
+    /// model is the other one: for the geometry units, the temperature
+    /// model, the substrate network, and for the junction diode and the
+    /// perimeter, which move the bulk current alone and are refused behind
+    /// a terminal resistance rather than evaluated as another model. A
+    /// `geomod` fraction moves no answer of the core beyond the junction
+    /// bound it takes from a layout the instance leaves open.
+    /// `selector_fraction_unit.sp`, `selector_fraction_tempmod.sp`,
+    /// `selector_fraction_body.sp` and `refused/selector_fraction_junction.sp`
+    /// hold each fraction beside its control to the oracle's digits.
+    #[test]
+    fn the_other_integer_selectors_are_read_as_the_oracle_reads_them() {
+        type Selector = fn(&Params) -> i32;
+        type Reading = (&'static str, Selector, &'static [(f64, i32)]);
+        fn field(params: &mut Params, name: &str, value: i32) {
+            match name {
+                "binunit" => params.binunit = value,
+                "geomod" => params.geomod = value,
+                "tempmod" => params.tempmod = value,
+                "diomod" => params.diomod = value,
+                "permod" => params.permod = value,
+                "rbodymod" => params.rbodymod = value,
+                _ => unreachable!(),
+            }
+        }
+        fn selector(params: &Params, name: &str) -> i32 {
+            match name {
+                "binunit" => params.binunit,
+                "geomod" => params.geomod,
+                "tempmod" => params.temperature_model(),
+                "diomod" => params.diomod,
+                "permod" => params.permod,
+                "rbodymod" => params.rbodymod,
+                _ => unreachable!(),
+            }
+        }
+        const BELOW_HALF: f64 = 0.499_999_999_999_999_94;
+        let below_half = BELOW_HALF;
+        // The integer the oracle leaves on a card of the 4.5 line, by the
+        // value the card writes. A `tempmod` of 2 or 3 the card keeps; the
+        // 3 is the reset on this line (`temperature_model`).
+        let read: [Reading; 6] = [
+            (
+                "binunit",
+                |p| p.binunit,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (3.0, 3),
+                    (-0.6, -1),
+                ],
+            ),
+            (
+                "geomod",
+                |p| p.geomod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (3.0, 3),
+                    (-0.6, -1),
+                ],
+            ),
+            (
+                "tempmod",
+                |p| p.tempmod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (-0.6, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (2.0, 2),
+                    (2.5, 3),
+                    (3.0, 3),
+                    (3.4, 3),
+                    (3.5, 0),
+                    (4.0, 0),
+                    (1.0e10, 0),
+                ],
+            ),
+            (
+                "diomod",
+                |p| p.diomod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (2.0, 2),
+                    (3.0, 1),
+                    (-0.6, 1),
+                    (1.0e10, 1),
+                ],
+            ),
+            (
+                "permod",
+                |p| p.permod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 1),
+                    (2.0, 1),
+                    (3.0, 1),
+                    (-0.6, 1),
+                    (1.0e10, 1),
+                ],
+            ),
+            (
+                "rbodymod",
+                |p| p.rbodymod,
+                &[
+                    (0.4, 0),
+                    (-0.4, 0),
+                    (0.5, 1),
+                    (1.4, 1),
+                    (BELOW_HALF, 1),
+                    (1.5, 2),
+                    (2.0, 2),
+                    (3.0, 0),
+                    (-0.6, 0),
+                    (1.0e10, 0),
+                ],
+            ),
+        ];
+        for (name, selector, table) in read {
+            for &(value, integer) in table {
+                let mut params = Params::with_polarity(Polarity::Nmos);
+                assert!(params.set(name, value), "{name} = {value}");
+                assert_eq!(selector(&params), integer, "{name} = {value}");
+            }
+        }
+        // The card keeps the last value it writes, as for any parameter.
+        let mut last = Params::with_polarity(Polarity::Nmos);
+        assert!(
+            last.set("permod", 2.0)
+                && last.set("permod", 0.5)
+                && last.set("diomod", 3.0)
+                && last.set("diomod", 1.5)
+        );
+        assert_eq!((last.permod, last.diomod), (1, 2));
+        // `tempmod = 3` is the one value whose reset depends on the line:
+        // the card keeps it, and the model is 0 on the 4.5 line and 3 on the
+        // 4.6 line, whichever of `tempmod` and `version` is written first.
+        for order in [["tempmod", "version"], ["version", "tempmod"]] {
+            for (version, model) in [(4.5, 0), (4.6, 3)] {
+                let mut params = Params::with_polarity(Polarity::Nmos);
+                for name in order {
+                    let value = if name == "version" { version } else { 2.5 };
+                    assert!(params.set(name, value), "{name}");
+                }
+                assert_eq!(
+                    (params.tempmod, params.temperature_model()),
+                    (3, model),
+                    "{order:?} at {version}"
+                );
+            }
+        }
+        // A value written to the public field is the value a card writes
+        // last: the reset holds where the card is scaled for an instance.
+        let scaled = |version: f64, name: &str, value: i32| {
+            let mut params = Params::with_polarity(Polarity::Nmos);
+            assert!(params.set("version", version));
+            field(&mut params, name, value);
+            selector(&params.scaled(1.0e-6, 1.0e-5).unwrap(), name)
+        };
+        // (selector, value in the field, what the oracle leaves on the 4.5
+        // line, what on the 4.6 line)
+        for (name, value, on_45, on_46) in [
+            ("binunit", 2, 2, 2),
+            ("binunit", -1, -1, -1),
+            ("binunit", i32::MAX, i32::MAX, i32::MAX),
+            ("geomod", 3, 3, 3),
+            ("geomod", -1, -1, -1),
+            ("geomod", i32::MIN, i32::MIN, i32::MIN),
+            ("tempmod", 2, 2, 2),
+            ("tempmod", 3, 0, 3),
+            ("tempmod", 4, 0, 0),
+            ("tempmod", -1, 0, 0),
+            ("tempmod", i32::MAX, 0, 0),
+            ("diomod", 0, 0, 0),
+            ("diomod", 2, 2, 2),
+            ("diomod", 3, 1, 1),
+            ("diomod", -1, 1, 1),
+            ("diomod", i32::MIN, 1, 1),
+            ("permod", 0, 0, 0),
+            ("permod", 1, 1, 1),
+            ("permod", 2, 1, 1),
+            ("permod", 3, 1, 1),
+            ("permod", -1, 1, 1),
+            ("permod", i32::MAX, 1, 1),
+            ("rbodymod", 0, 0, 0),
+            ("rbodymod", 1, 1, 1),
+            ("rbodymod", 2, 2, 2),
+            ("rbodymod", 3, 0, 0),
+            ("rbodymod", -1, 0, 0),
+            ("rbodymod", i32::MAX, 0, 0),
+        ] {
+            assert_eq!(
+                scaled(4.5, name, value),
+                on_45,
+                "{name} field {value} at 4.5"
+            );
+            assert_eq!(
+                scaled(4.6, name, value),
+                on_46,
+                "{name} field {value} at 4.6"
+            );
+        }
+
+        let inst = wide(1e-6);
+        let point = |dc: &Dc, inst: &Instance| {
+            (
+                dc.evaluate(inst, 3.0, 1.5, -0.3).unwrap(),
+                dc.drain_current(inst, 3.0, 1.5, -0.3).unwrap(),
+                dc.vth(inst, 3.0, 1.5, -0.3).unwrap(),
+            )
+        };
+        // `binunit`: the geometry coefficients are micrometres at 1 and
+        // metres at every other integer; `lvth0 = 1e-8` tells them apart.
+        let unit = |binunit: f64| card(&[("lvth0", 1.0e-8), ("binunit", binunit)]);
+        let micro = point(&unit(1.0), &inst);
+        let metre = point(&unit(0.0), &inst);
+        assert_ne!(micro, metre);
+        assert_eq!(point(&unit(2.0), &inst), metre);
+        assert_eq!(point(&unit(-1.0), &inst), metre);
+        for value in [0.4, -0.4] {
+            assert_eq!(point(&unit(value), &inst), metre, "binunit = {value}");
+        }
+        for value in [0.5, 1.4, below_half] {
+            assert_eq!(point(&unit(value), &inst), micro, "binunit = {value}");
+        }
+        assert_eq!(point(&unit(1.5), &inst), metre, "binunit = 1.5");
+        assert_ne!(point(&unit(0.5), &inst), metre, "the fraction dropped");
+        assert_ne!(point(&unit(1.5), &inst), micro, "the fraction dropped");
+
+        // `tempmod`: at 125 C the velocity of 1, `vsat (1 - at (T - Tnom))`,
+        // is not the velocity of 0, `vsat - at (T/Tnom - 1)`; 2, and 3 on
+        // the 4.6 line, are refused by name, and 3 on the 4.5 line is the
+        // reset to 0.
+        let hot = |extra: &[(&str, f64)]| Dc {
+            temp_k: 125.0 + KELVIN,
+            ..card(extra)
+        };
+        let temperature = |version: f64, tempmod: f64| {
+            hot(&[
+                ("vsat", 8.0e4),
+                ("at", 1.0e-3),
+                ("prt", 2.0e-3),
+                ("rdswmin", 100.0),
+                ("version", version),
+                ("tempmod", tempmod),
+            ])
+        };
+        let zero = point(&temperature(4.5, 0.0), &inst);
+        let one = point(&temperature(4.5, 1.0), &inst);
+        assert_ne!(zero, one);
+        for value in [0.4, -0.4, -0.6, 3.0, 2.5, 3.4, 4.0] {
+            assert_eq!(
+                point(&temperature(4.5, value), &inst),
+                zero,
+                "tempmod = {value}"
+            );
+        }
+        for value in [0.5, 1.4, below_half] {
+            assert_eq!(
+                point(&temperature(4.5, value), &inst),
+                one,
+                "tempmod = {value}"
+            );
+        }
+        let why = Unsupported("tempmod other than 0 or 1");
+        for (version, value) in [
+            (4.5, 1.5),
+            (4.5, 2.0),
+            (4.6, 2.0),
+            (4.6, 2.5),
+            (4.6, 3.0),
+            (4.6, 3.4),
+        ] {
+            let dc = temperature(version, value);
+            assert_eq!(
+                dc.vth(&inst, 3.0, 1.5, -0.3),
+                Err(why.clone()),
+                "tempmod = {value} at {version}"
+            );
+            assert_eq!(
+                dc.evaluate(&inst, 3.0, 1.5, -0.3).map(|_| ()),
+                Err(why.clone()),
+                "tempmod = {value} at {version}"
+            );
+            assert_eq!(
+                dc.drain_current(&inst, 3.0, 1.5, -0.3),
+                Err(why.clone()),
+                "tempmod = {value} at {version}"
+            );
+        }
+        // A field of 3 is the reset on the 4.5 line and the refused model
+        // on the 4.6 line.
+        let mut field_card = temperature(4.5, 1.0);
+        field_card.params.tempmod = 3;
+        assert_eq!(point(&field_card, &inst), zero);
+        let mut line = temperature(4.6, 1.0);
+        line.params.tempmod = 3;
+        assert_eq!(line.vth(&inst, 3.0, 1.5, -0.3), Err(why.clone()));
+
+        // `rbodymod`: the five resistances beside impact ionisation lift
+        // the intrinsic body at 1; the scalable network of 2, of which the
+        // card writes no prefactor, moves the point by little.
+        let body = |rbodymod: f64| {
+            card(&[
+                ("alpha0", 1.0e-6),
+                ("beta0", 20.0),
+                ("rbpb", 5.0e5),
+                ("rbpd", 5.0e5),
+                ("rbps", 5.0e5),
+                ("rbdb", 5.0e5),
+                ("rbsb", 5.0e5),
+                ("rbodymod", rbodymod),
+            ])
+        };
+        let plain = point(&body(0.0), &inst);
+        let network = point(&body(1.0), &inst);
+        let scalable = point(&body(2.0), &inst);
+        assert_ne!(plain, network);
+        assert_ne!(network, scalable);
+        for value in [0.4, -0.4, 3.0, -0.6, 2.5] {
+            assert_eq!(point(&body(value), &inst), plain, "rbodymod = {value}");
+        }
+        for value in [0.5, 1.4, below_half] {
+            assert_eq!(point(&body(value), &inst), network, "rbodymod = {value}");
+        }
+        assert_eq!(point(&body(1.5), &inst), scalable, "rbodymod = 1.5");
+
+        // `diomod` and `permod` move the bulk current alone: behind the
+        // terminal resistances the core refuses the breakdown of 0 and 2,
+        // and the isolation sidewall of `permod = 0`, and evaluates 1.
+        let external: &[(&str, f64)] = &[
+            ("rdsmod", 1.0),
+            ("rsw", 50.0),
+            ("rdw", 50.0),
+            ("prwg", 0.0),
+            ("paramchk", 0.0),
+        ];
+        let refused = Unsupported(
+            "a body junction current across the resistance of its terminal, which is not modelled",
+        );
+        let diode = |diomod: f64| {
+            let mut extra = external.to_vec();
+            extra.extend([
+                ("jss", 1.0e-2),
+                ("jsws", 1.0e-9),
+                ("jswgs", 0.0),
+                ("bvs", 3.0),
+                ("xjbvs", 1.0),
+                ("ijthsfwd", 0.01),
+                ("diomod", diomod),
+            ]);
+            card(&extra)
+        };
+        let junction = Instance {
+            as_: 5.0e-12,
+            ad: 5.0e-12,
+            ps: 20.0e-6,
+            pd: 20.0e-6,
+            ..wide(1e-6)
+        };
+        let ordinary = point(&diode(1.0), &junction);
+        for value in [0.0, 2.0, 0.4, -0.4, 1.5] {
+            let dc = diode(value);
+            assert_eq!(
+                dc.evaluate(&junction, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "diomod = {value}"
+            );
+            assert_eq!(
+                dc.vth(&junction, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "diomod = {value}"
+            );
+            assert_eq!(
+                dc.drain_current(&junction, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "diomod = {value}"
+            );
+        }
+        for value in [0.5, 1.4, below_half, 3.0, -0.6] {
+            assert_eq!(
+                point(&diode(value), &junction),
+                ordinary,
+                "diomod = {value}"
+            );
+        }
+        let edge = Instance {
+            as_: 5.0e-12,
+            ad: 5.0e-12,
+            ps: 10.0e-6,
+            pd: 10.0e-6,
+            ..wide(1e-6)
+        };
+        let perimeter = |permod: f64| {
+            let mut extra = external.to_vec();
+            extra.extend([
+                ("jss", 0.0),
+                ("jsws", 10.0),
+                ("jswgs", 0.0),
+                ("permod", permod),
+            ]);
+            card(&extra)
+        };
+        let isolated = point(&perimeter(1.0), &edge);
+        for value in [0.0, 0.4, -0.4] {
+            let dc = perimeter(value);
+            assert_eq!(
+                dc.evaluate(&edge, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "permod = {value}"
+            );
+            assert_eq!(
+                dc.vth(&edge, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "permod = {value}"
+            );
+            assert_eq!(
+                dc.drain_current(&edge, 3.0, 1.5, -0.3),
+                Err(refused.clone()),
+                "permod = {value}"
+            );
+        }
+        for value in [0.5, 1.4, below_half, 1.5, 2.0, 3.0, -0.6] {
+            assert_eq!(
+                point(&perimeter(value), &edge),
+                isolated,
+                "permod = {value}"
+            );
+        }
+
+        // `geomod` decides the junction of a card whose instance omits the
+        // area and the perimeter: at 0 the core knows the layout and at
+        // every other integer it does not, which the oracle keeps alike.
+        // A card with no junction densities tells the two apart without a
+        // current; with any, the core refuses the junction whichever the
+        // selector, as the layout is not modelled.
+        let layout = |geomod: f64| {
+            let mut extra = external.to_vec();
+            extra.extend([
+                ("jss", 0.0),
+                ("dmcg", 2.0e-7),
+                ("dmci", 2.0e-7),
+                ("geomod", geomod),
+            ]);
+            card(&extra)
+        };
+        let saturation = |dc: &Dc| match dc.junction_saturation(&inst, Junction::Drain) {
+            JunctionSaturation::Known(current) => Ok(current),
+            JunctionSaturation::LayoutDependent { fixed, geometric } => Err((fixed, geometric)),
+            JunctionSaturation::Unbounded => panic!("no junction density is written"),
+        };
+        assert_eq!(saturation(&layout(0.0)), Ok(0.0));
+        assert_eq!(saturation(&layout(0.4)), Ok(0.0));
+        let unresolved = Err((1.0e-14, 0.0));
+        for value in [1.0, 2.0, 3.0, -1.0, 0.5, 1.4, 1.5, 2.5, -0.6, below_half] {
+            assert_eq!(saturation(&layout(value)), unresolved, "geomod = {value}");
+        }
     }
 }

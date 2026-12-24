@@ -1,6 +1,9 @@
 * BSIM4.5.0 a2 with active channel-length modulation (pclm = 1.3) and the paramchk limits on a2
 * (0.01 to 1 on a checked card), on the base card of nonsaturation_effect.sp; both unchecked and checked cards.
 * Only paramchk=1 clamps a2. The two paramchk=2 cards exercise the upper and lower limits.
+* Each checked card is instantiated at one geometry, and no model name is a prefix of another: the
+* oracle's check reaches one geometry of a model, the one set up last, and can leave a model out of
+* the check altogether (docs/bsim4.md, the non-saturation coefficient).
 .model c96 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 a2=0.96
 .model c50 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 a2=0.5
 .model c110 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 a2=1.1
@@ -12,8 +15,8 @@
 .model kr110 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=1 rdsw=200 vsat=8e4 a2=1.1
 .model kr005 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=1 rdsw=200 vsat=8e4 a2=0.005
 .model k100 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=1 a2=1
-.model kr110_sel2 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=2 rdsw=200 vsat=8e4 a2=1.1
-.model kr005_sel2 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=2 rdsw=200 vsat=8e4 a2=0.005
+.model r110_sel2 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=2 rdsw=200 vsat=8e4 a2=1.1
+.model r005_sel2 nmos level=54 version=4.5 vth0=0.3 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1.3 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=2 rdsw=200 vsat=8e4 a2=0.005
 m1 d1 g1 0 b1 c96 l=0.15u w=10u
 vd1 d1 0 3.0
 vg1 g1 0 1.5
@@ -102,11 +105,11 @@ m22 d22 g22 0 b22 k100 l=0.15u w=10u
 vd22 d22 0 0.05
 vg22 g22 0 1.5
 vb22 b22 0 0
-m23 d23 g23 0 b23 kr110_sel2 l=0.15u w=10u
+m23 d23 g23 0 b23 r110_sel2 l=0.15u w=10u
 vd23 d23 0 3.0
 vg23 g23 0 1.5
 vb23 b23 0 0
-m24 d24 g24 0 b24 kr005_sel2 l=0.15u w=10u
+m24 d24 g24 0 b24 r005_sel2 l=0.15u w=10u
 vd24 d24 0 3.0
 vg24 g24 0 1.5
 vb24 b24 0 0

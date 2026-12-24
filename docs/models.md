@@ -184,7 +184,12 @@ is kept next to a committed comparison.
 
 The oracle is found from `--ngspice`, then `CAPSAICIN_NGSPICE`, then the
 repository's pinned wrapper `tools/oracle/ngspice` in the current
-directory, then `ngspice` on `PATH`. The PDK root is found from
+directory, then `ngspice` on `PATH`. Whichever is found is identified as
+`capsaicin-bench` and `capsaicin-profile` identify theirs
+([`tools/oracle/README.md`](../tools/oracle/README.md)): a path that is the
+wrapper is asked for the binary it provides, and that binary is run, because
+the wrapper would add `-n` and silence the `.spiceinit` a sky130 run writes
+beside its deck. The PDK root is found from
 `--pdk-root`, then `CAPSAICIN_PDK_ROOT`, then `PDK_ROOT` (which
 `2AMLogic/pdks` exports), then `~/pdks`; it must be an install made by that
 repository's `bootstrap.sh`. No PDK file is vendored here.

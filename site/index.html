@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>capsaicin · BSIM4 Curve Tracer, Sparse MNA &amp; Newton Workbench · 2AM Logic</title>
+  <meta name="description" content="Interactive Rust-to-WebAssembly circuit-simulation workbench for capsaicin: BSIM4 DC curve tracer, CSC MNA sparsity assembler, damped Newton-Raphson DC solver, and Philox counter-based Monte Carlo engine." />
+  <meta property="og:title" content="capsaicin · BSIM4 DC, MNA &amp; Newton Workbench · 2AM Logic" />
+  <meta property="og:description" content="Trace BSIM4.5/4.6 Ids-Vds, log10 subthreshold transfer, gm/Id, sparse MNA matrices, damped Newton stepping, and Philox Monte Carlo live in WebAssembly." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://capsaicin.2amlogic.com/" />
+  <meta name="theme-color" content="#0b0e13" />
+  <link rel="icon" type="image/webp" href="./assets/brand/2am.webp" />
+  <link rel="stylesheet" href="./assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-cluster">
+      <a class="owl-sign" href="https://2amlogic.com" aria-label="2AM Logic">
+        <span class="owl-stack" aria-hidden="true">
+          <img src="./assets/brand/owl-hero.webp" alt="" class="owl-layer" />
+          <img src="./assets/brand/owl-hero-blink.webp" alt="" class="owl-layer owl-off" />
+        </span>
+      </a>
+      <a class="brand-wordmark" href="https://2amlogic.com">2AM LOGIC</a>
+      <span class="brand-sep">//</span>
+      <span class="instrument-id">capsaicin</span>
+      <span class="instrument-tag">CIRCUIT SIMULATOR</span>
+    </div>
+
+    <nav class="topbar-modes" role="tablist" aria-label="Workbench instrument mode">
+      <button id="mode-tab-bsim4" type="button" class="mode-tab active" role="tab" aria-selected="true" data-mode="bsim4">
+        01 BSIM4 Curve Tracer
+      </button>
+      <button id="mode-tab-newton" type="button" class="mode-tab" role="tab" aria-selected="false" data-mode="newton">
+        02 Newton &amp; MNA
+      </button>
+    </nav>
+
+    <div class="topbar-right">
+      <span id="engine-status" class="status-pill" data-state="loading" aria-live="polite">
+        <span id="status-text">WASM · LOADING</span><span id="status-meta"></span>
+      </span>
+      <a class="gh-link" href="https://github.com/2AMLogic/capsaicin" target="_blank" rel="noreferrer">GitHub ↗</a>
+    </div>
+  </header>
+
+  <div class="bench-shell">
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+    <!-- =================================================================== -->
+    <!-- MODE 01: BSIM4 DC DEVICE & CONDUCTANCE CURVE TRACER                 -->
+    <!-- =================================================================== -->
+    <main id="view-bsim4" class="mode-view" aria-label="BSIM4 DC Device and Conductance Curve Tracer">
+      <section class="toolbar" aria-label="BSIM4 model presets">
+        <div id="bsim4-preset-grid" class="preset-strip" role="group" aria-label="BSIM4 model presets">
+          <button type="button" class="preset-pill active" data-bpreset="nmos_180nm" title="180 nm 1.8 V Logic nMOS: BSIM4.5, mobmod=0, DIBL, CLM, SCBE, Isub">
+            <span class="preset-num">01</span><span>nch_1v8 (180nm nMOS)</span>
+          </button>
+          <button type="button" class="preset-pill" data-bpreset="nmos_hv_46" title="3.3 V Analog I/O nMOS: BSIM4.62, mobmod=2 universal, rdsmod=1 ext R">
+            <span class="preset-num">02</span><span>nch_io_3v3 (3.3V I/O)</span>
+          </button>
+          <button type="button" class="preset-pill" data-bpreset="nmos_rf_body" title="Multi-Finger RF nMOS: BSIM4.5, nf=4, rbodymod=1 5-R network, tempmod=1">
+            <span class="preset-num">03</span><span>nch_rf_4f (RF 4-Finger)</span>
+          </button>
+          <button type="button" class="preset-pill" data-bpreset="pmos_180nm" title="180 nm 1.8 V Logic pMOS: BSIM4.5, p-channel mirrored bias frame (-1.8 V)">
+            <span class="preset-num">04</span><span>pch_1v8 (180nm pMOS)</span>
+          </button>
+        </div>
+        <div class="toolbar-spacer"></div>
+        <span id="bsim4-card-badge" class="card-badge mono">nch_1v8 (BSIM4.5.0)</span>
+        <button id="bsim4-reset-btn" type="button" class="btn">Reset Preset</button>
+        <button id="bsim4-copy-json-top" type="button" class="btn">Copy JSON</button>
+      </section>
+
+      <section id="bkpi-region-card" class="telemetry-bar" data-alert="ok" aria-label="BSIM4 operating-point telemetry">
+        <span class="tele-item"><span class="tele-key">REGION/IDS</span> <span id="bkpi-region" class="tele-sub">--</span> <span id="bkpi-id" class="tele-val val-orange">--</span></span>
+        <span class="tele-dot">·</span>
+        <span class="tele-item"><span class="tele-key">VTH</span> <span id="bkpi-vth" class="tele-val val-cyan">--</span> <span id="bkpi-vgsteff" class="tele-sub"></span></span>
+        <span class="tele-dot">·</span>
+        <span class="tele-item"><span class="tele-key">GM</span> <span id="bkpi-gm" class="tele-val">--</span> <span id="bkpi-gmb" class="tele-sub"></span></span>
+        <span class="tele-dot">·</span>
+        <span class="tele-item"><span class="tele-key">GDS</span> <span id="bkpi-gds" class="tele-val">--</span> <span id="bkpi-ro" class="tele-sub"></span></span>
+        <span class="tele-dot">·</span>
+        <span class="tele-item"><span class="tele-key">GM/ID</span> <span id="bkpi-gmid" class="tele-val val-orange">--</span> <span id="bkpi-gain" class="tele-sub"></span></span>
+        <span class="tele-dot">·</span>
+        <span class="tele-item"><span class="tele-key">VDSAT/SS</span> <span id="bkpi-vdsat" class="tele-val">--</span> <span id="bkpi-ss" class="tele-sub"></span></span>
+      </section>
+
+      <div class="bsim4-bench">
+        <!-- Left (~340px sidebar): Tabbed Control Deck -->
+        <aside class="panel sidebar-deck" aria-label="BSIM4 controls and model card">
+          <div class="tab-bar" role="tablist" aria-label="BSIM4 parameter tabs">
+            <button type="button" role="tab" class="tab-btn active" aria-selected="true" data-btab="bias">Bias &amp; Geometry</button>
+            <button type="button" role="tab" class="tab-btn" aria-selected="false" data-btab="params">Model Params</button>
+            <button type="button" role="tab" class="tab-btn" aria-selected="false" data-btab="card">.model Card</button>
+          </div>
+
+          <div id="btab-pane-bias" class="tab-pane">
+            <div class="slider-stack">
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">W (drawn width)</span><span class="param-hint">total width</span></div>
+                <div class="param-control-line">
+                  <input id="b-w-slider" class="range-slider" type="range" min="0.25" max="32" step="0.05" value="2.0" aria-label="Drawn width W in micrometres" />
+                  <label class="num-wrap"><input id="b-w-num" class="num-input" type="number" min="0.1" max="200" step="0.05" value="2.0" aria-label="W numeric" /><span class="num-unit">&mu;m</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">L (drawn length)</span><span class="param-hint">gate length</span></div>
+                <div class="param-control-line">
+                  <input id="b-l-slider" class="range-slider" type="range" min="0.13" max="2.5" step="0.01" value="0.18" aria-label="Drawn length L in micrometres" />
+                  <label class="num-wrap"><input id="b-l-num" class="num-input" type="number" min="0.05" max="20" step="0.01" value="0.18" aria-label="L numeric" /><span class="num-unit">&mu;m</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">Vgs (gate-source)</span><span class="param-hint">gate bias</span></div>
+                <div class="param-control-line">
+                  <input id="b-vgs-slider" class="range-slider" type="range" min="0" max="1.8" step="0.01" value="1.1" aria-label="Gate-source voltage Vgs" />
+                  <label class="num-wrap"><input id="b-vgs-num" class="num-input" type="number" min="-10" max="10" step="0.01" value="1.1" aria-label="Vgs numeric" /><span class="num-unit">V</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">Vds (drain-source)</span><span class="param-hint">drain bias</span></div>
+                <div class="param-control-line">
+                  <input id="b-vds-slider" class="range-slider" type="range" min="0" max="1.8" step="0.01" value="1.2" aria-label="Drain-source voltage Vds" />
+                  <label class="num-wrap"><input id="b-vds-num" class="num-input" type="number" min="-10" max="10" step="0.01" value="1.2" aria-label="Vds numeric" /><span class="num-unit">V</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">Vbs (body-source)</span><span class="param-hint">back-gate</span></div>
+                <div class="param-control-line">
+                  <input id="b-vbs-slider" class="range-slider" type="range" min="-1.8" max="0.3" step="0.01" value="0.0" aria-label="Body-source voltage Vbs" />
+                  <label class="num-wrap"><input id="b-vbs-num" class="num-input" type="number" min="-10" max="0.6" step="0.01" value="0.0" aria-label="Vbs numeric" /><span class="num-unit">V</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">T &amp; nf</span><span class="param-hint">temp / fingers</span></div>
+                <div class="param-control-line">
+                  <input id="b-temp-slider" class="range-slider" type="range" min="-40" max="150" step="1" value="27" aria-label="Temperature in Celsius" />
+                  <label class="num-wrap"><input id="b-temp-num" class="num-input num-narrow" type="number" min="-55" max="200" step="1" value="27" aria-label="Temperature numeric" /><span class="num-unit">&deg;C</span></label>
+                  <label class="num-wrap" title="Number of fingers nf"><input id="b-nf-num" class="num-input num-tiny" type="number" min="1" max="32" step="1" value="1" aria-label="Fingers nf" /><span class="num-unit">nf</span></label>
+                </div>
+              </div>
+            </div>
+            <div class="sidebar-hint">
+              Click any point on Ids-Vds or Ids-Vgs to snap Vds / Vgs directly to the cursor.
+            </div>
+          </div>
+
+          <div id="btab-pane-params" class="tab-pane" hidden>
+            <div class="slider-stack">
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">vth0</span><span class="param-hint">long-ch Vth</span></div>
+                <div class="param-control-line">
+                  <input id="b-vth0-slider" class="range-slider" type="range" min="0.1" max="1.0" step="0.01" value="0.42" aria-label="Model parameter vth0" />
+                  <label class="num-wrap"><input id="b-vth0-num" class="num-input" type="number" min="-2.5" max="2.5" step="0.01" value="0.42" aria-label="vth0 numeric" /><span class="num-unit">V</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">toxe</span><span class="param-hint">gate oxide</span></div>
+                <div class="param-control-line">
+                  <input id="b-toxe-slider" class="range-slider" type="range" min="1.5" max="10.0" step="0.1" value="3.2" aria-label="Gate oxide thickness toxe in nm" />
+                  <label class="num-wrap"><input id="b-toxe-num" class="num-input" type="number" min="0.5" max="30" step="0.1" value="3.2" aria-label="toxe numeric" /><span class="num-unit">nm</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">u0</span><span class="param-hint">mobility</span></div>
+                <div class="param-control-line">
+                  <input id="b-u0-slider" class="range-slider" type="range" min="0.010" max="0.085" step="0.001" value="0.042" aria-label="Low-field mobility u0" />
+                  <label class="num-wrap"><input id="b-u0-num" class="num-input" type="number" min="0.002" max="0.5" step="0.001" value="0.042" aria-label="u0 numeric" /><span class="num-unit">m&sup2;/Vs</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">rdsw</span><span class="param-hint">S/D series R</span></div>
+                <div class="param-control-line">
+                  <input id="b-rdsw-slider" class="range-slider" type="range" min="0" max="800" step="10" value="180" aria-label="Series resistance rdsw" />
+                  <label class="num-wrap"><input id="b-rdsw-num" class="num-input" type="number" min="0" max="5000" step="10" value="180" aria-label="rdsw numeric" /><span class="num-unit">&Omega;&mu;m</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">pclm</span><span class="param-hint">CLM factor</span></div>
+                <div class="param-control-line">
+                  <input id="b-pclm-slider" class="range-slider" type="range" min="0.05" max="3.0" step="0.05" value="1.15" aria-label="Channel length modulation pclm" />
+                  <label class="num-wrap"><input id="b-pclm-num" class="num-input" type="number" min="0.01" max="10" step="0.05" value="1.15" aria-label="pclm numeric" /><span class="num-unit">-</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">eta0</span><span class="param-hint">DIBL coeff</span></div>
+                <div class="param-control-line">
+                  <input id="b-eta0-slider" class="range-slider" type="range" min="0.0" max="0.30" step="0.005" value="0.065" aria-label="DIBL coefficient eta0" />
+                  <label class="num-wrap"><input id="b-eta0-num" class="num-input" type="number" min="0" max="2" step="0.005" value="0.065" aria-label="eta0 numeric" /><span class="num-unit">-</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">nfactor</span><span class="param-hint">subthresh</span></div>
+                <div class="param-control-line">
+                  <input id="b-nfactor-slider" class="range-slider" type="range" min="0.6" max="3.0" step="0.05" value="1.15" aria-label="Subthreshold swing factor nfactor" />
+                  <label class="num-wrap"><input id="b-nfactor-num" class="num-input" type="number" min="0.2" max="8" step="0.05" value="1.15" aria-label="nfactor numeric" /><span class="num-unit">-</span></label>
+                </div>
+              </div>
+              <div class="param-row">
+                <div class="param-label-line"><span class="param-key">vsat</span><span class="param-hint">sat velocity</span></div>
+                <div class="param-control-line">
+                  <input id="b-vsat-slider" class="range-slider" type="range" min="40000" max="250000" step="5000" value="105000" aria-label="Saturation velocity vsat" />
+                  <label class="num-wrap"><input id="b-vsat-num" class="num-input" type="number" min="10000" max="1000000" step="5000" value="105000" aria-label="vsat numeric" /><span class="num-unit">m/s</span></label>
+                </div>
+              </div>
+            </div>
+
+            <div class="selector-stack">
+              <div class="seg-group" role="group" aria-label="BSIM4 mobmod selector">
+                <span class="seg-label">mobmod</span>
+                <button type="button" class="seg-btn active" data-mobmod="0">0</button>
+                <button type="button" class="seg-btn" data-mobmod="1">1</button>
+                <button type="button" class="seg-btn" data-mobmod="2">2</button>
+                <button type="button" class="seg-btn" data-mobmod="3">3</button>
+              </div>
+              <div class="seg-group" role="group" aria-label="BSIM4 version release line">
+                <span class="seg-label">version</span>
+                <button type="button" class="seg-btn active" data-bver="4.5">4.5</button>
+                <button type="button" class="seg-btn" data-bver="4.62">4.62</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="btab-pane-card" class="tab-pane card-tab-pane" hidden>
+            <div class="card-actions">
+              <button id="bsim4-eval-btn" type="button" class="btn btn-primary">Evaluate</button>
+              <button id="bsim4-copy-json-btn" type="button" class="btn">Copy JSON</button>
+            </div>
+            <textarea id="bsim4-card-editor" class="source-editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="BSIM4 SPICE model card"></textarea>
+            <div class="sidebar-hint">
+              Cmd/Ctrl+Enter evaluates the raw SPICE <code>.model</code> card in <span class="wasm-readout">capsaicin_wasm.wasm</span>.
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right (1fr): 2x2 BSIM4 Curve Tracer SVGs -->
+        <section class="plot-grid-2x2" aria-label="BSIM4 DC characteristic plots">
+          <div class="panel plot-card">
+            <div class="panel-header">
+              <span class="panel-title">Ids-Vds Output Family &amp; Vdsat</span>
+              <div class="plot-legend">
+                <span class="legend-item"><span class="swatch-line swatch-orange"></span>Active Vgs</span>
+                <span class="legend-item"><span class="swatch-line swatch-fog"></span>5-Step</span>
+                <span class="legend-item"><span class="swatch-line swatch-cyan"></span>Vdsat</span>
+              </div>
+            </div>
+            <div class="svg-surface">
+              <svg id="svg-output-family" class="plot-svg" viewBox="0 0 600 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="BSIM4 Ids versus Vds output curve family"></svg>
+            </div>
+            <div class="inspector-bar">
+              <span id="insp-output">Click or hover plot to inspect (Vds, Ids, gds) or snap Vds bias.</span>
+            </div>
+          </div>
+
+          <div class="panel plot-card">
+            <div class="panel-header">
+              <span class="panel-title">Ids-Vgs Transfer (Lin + log10)</span>
+              <div class="plot-legend">
+                <span class="legend-item"><span class="swatch-line swatch-orange"></span>Ids</span>
+                <span class="legend-item"><span class="swatch-line swatch-orange-dim"></span>50mV Vds</span>
+                <span class="legend-item"><span class="swatch-line swatch-cyan"></span>log10 |Ids|</span>
+              </div>
+            </div>
+            <div class="svg-surface">
+              <svg id="svg-transfer" class="plot-svg" viewBox="0 0 600 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="BSIM4 Ids versus Vgs linear and log10 subthreshold transfer curves"></svg>
+            </div>
+            <div class="inspector-bar">
+              <span id="insp-transfer">Cyan log10 axis shows subthreshold slope; dashed orange shows low-Vds DIBL shift.</span>
+            </div>
+          </div>
+
+          <div class="panel plot-card">
+            <div class="panel-header">
+              <span class="panel-title">Conductances (gm &amp; gds vs Vgs)</span>
+              <div class="plot-legend">
+                <span class="legend-item"><span class="swatch-line swatch-orange"></span>gm (L)</span>
+                <span class="legend-item"><span class="swatch-line swatch-cyan"></span>gds (R)</span>
+              </div>
+            </div>
+            <div class="svg-surface">
+              <svg id="svg-conductance" class="plot-svg" viewBox="0 0 600 235" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="BSIM4 gm and gds versus Vgs"></svg>
+            </div>
+            <div class="inspector-bar">
+              <span id="insp-conductance">Small-signal derivatives from capsaicin::bsim4::Dc::evaluate.</span>
+            </div>
+          </div>
+
+          <div class="panel plot-card">
+            <div class="panel-header">
+              <span class="panel-title">gm / Id &amp; Intrinsic Gain Av0</span>
+              <div class="plot-legend">
+                <span class="legend-item"><span class="swatch-line swatch-orange"></span>gm/Id</span>
+                <span class="legend-item"><span class="swatch-line swatch-cyan"></span>Av0 = gm/gds</span>
+              </div>
+            </div>
+            <div class="svg-surface">
+              <svg id="svg-gmid" class="plot-svg" viewBox="0 0 600 235" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="BSIM4 gm over Id and intrinsic gain gm over gds versus Vgs"></svg>
+            </div>
+            <div class="inspector-bar">
+              <span id="insp-gmid">Transconductance efficiency paired with self-gain Av0 = gm / gds.</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- =================================================================== -->
+    <!-- MODE 02: NEWTON DC, MNA SPARSITY & MONTE CARLO BENCH                -->
+    <!-- =================================================================== -->
+    <main id="view-newton" class="mode-view" aria-label="Newton DC, MNA Sparsity and Monte Carlo Bench" hidden>
+      <section class="toolbar" aria-label="Nonlinear test-block presets and controls">
+        <div id="newton-preset-grid" class="preset-strip" role="group" aria-label="Nonlinear test-block circuit presets">
+          <button type="button" class="preset-pill active" data-npreset="hard_diode_ladder" title="30 V Shockley Diode Ladder: Plain Newton overflows exp(1160); pnjlim converges in 11 steps">
+            <span class="preset-num">01</span><span>hard_diode_ladder</span>
+          </button>
+          <button type="button" class="preset-pill" data-npreset="fet_bulk_stage" title="4-Term FET + CCVS Sense: Asymmetric 10x10 MNA + .subckt; co-limited dual bulk junctions">
+            <span class="preset-num">02</span><span>fet_bulk_stage</span>
+          </button>
+          <button type="button" class="preset-pill" data-npreset="tunnel_cubic_cycle" title="NDR Newton Limit Cycle: i = v^3 - 2v traps Direct & gmin in a 2-cycle; Source Stepping wins">
+            <span class="preset-num">03</span><span>tunnel_cubic_cycle</span>
+          </button>
+          <button type="button" class="preset-pill" data-npreset="diff_pair_mismatch" title="15x15 FET Diff Pair: 2-lane SoA FET pair + VCVS/CCVS bridge & Pelgrom offset MC">
+            <span class="preset-num">04</span><span>diff_pair_mismatch</span>
+          </button>
+        </div>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <div class="inline-ctrl">
+          <span class="seg-label">Scale</span>
+          <input id="n-scale-slider" class="range-slider mini-slider" type="range" min="0.2" max="2.5" step="0.05" value="1.0" aria-label="Independent source scale" />
+          <label class="num-wrap"><input id="n-scale-num" class="num-input num-tiny" type="number" min="0" max="5" step="0.05" value="1.0" aria-label="Supply scale numeric" /><span class="num-unit">&times;</span></label>
+        </div>
+
+        <div class="seg-group" role="group" aria-label="Device voltage limiting toggle">
+          <span class="seg-label">Limit</span>
+          <button id="n-limit-on" type="button" class="seg-btn active" data-limit="true">ON</button>
+          <button id="n-limit-off" type="button" class="seg-btn" data-limit="false">OFF</button>
+        </div>
+
+        <div class="seg-group">
+          <span class="seg-label">reltol</span>
+          <select id="n-reltol-select" class="select-input" aria-label="Newton relative tolerance">
+            <option value="0.001">1e-3</option>
+            <option value="0.000001">1e-6</option>
+            <option value="1e-9" selected>1e-9</option>
+            <option value="1e-12">1e-12</option>
+          </select>
+        </div>
+
+        <div class="inline-ctrl">
+          <span class="seg-label">MC &sigma;</span>
+          <input id="n-sigma-slider" class="range-slider mini-slider" type="range" min="0.5" max="20.0" step="0.5" value="6.0" aria-label="Monte Carlo variation sigma percent" />
+          <label class="num-wrap"><input id="n-sigma-num" class="num-input num-tiny" type="number" min="0.1" max="35" step="0.5" value="6.0" aria-label="MC sigma numeric" /><span class="num-unit">%</span></label>
+        </div>
+
+        <div class="seg-group">
+          <span class="seg-label">N</span>
+          <select id="n-mcsamples-select" class="select-input" aria-label="Monte Carlo sample count">
+            <option value="64">64</option>
+            <option value="128">128</option>
+            <option value="256" selected>256</option>
+            <option value="512">512</option>
+          </select>
+        </div>
+
+        <div class="seg-group">
+          <select id="n-mctarget-select" class="select-input" aria-label="Monte Carlo target unknown"></select>
+        </div>
+
+        <div class="seg-group">
+          <label class="num-wrap" title="Philox seed"><input id="n-seed-num" class="num-input num-seed" type="number" min="1" max="999999999" step="1" value="20260204" aria-label="Philox seed" /></label>
+          <button id="n-reseed-btn" type="button" class="btn">Seed+</button>
+        </div>
+
+        <div class="toolbar-spacer"></div>
+        <span id="newton-circuit-badge" hidden>hard_diode_ladder</span>
+        <button id="newton-reset-btn" type="button" class="btn">Reset</button>
+      </section>
+
+      <section class="telemetry-bar" aria-label="Newton, MNA and Monte Carlo telemetry">
+        <div class="telemetry-left">
+          <span id="nkpi-status-card" class="tele-item" data-alert="ok">
+            <span class="tele-key">SOLVE</span>
+            <span id="nkpi-status" class="tele-val val-cyan">--</span>
+            <span id="nkpi-path" class="tele-sub"></span>
+          </span>
+          <span class="tele-dot">·</span>
+          <span class="tele-item"><span class="tele-key">SOLVES</span> <span id="nkpi-iters" class="tele-val val-orange">--</span> <span id="nkpi-res" class="tele-sub"></span></span>
+          <span class="tele-dot">·</span>
+          <span class="tele-item"><span class="tele-key">CSC MNA</span> <span id="nkpi-dim" class="tele-val">--</span> <span id="nkpi-nnz" class="tele-sub"></span></span>
+          <span class="tele-dot">·</span>
+          <span class="tele-item"><span class="tele-key">4-PATH</span> <span id="nkpi-strat" class="tele-val">--</span> <span id="nkpi-strat-sub" class="tele-sub" hidden></span></span>
+          <span class="tele-dot">·</span>
+          <span class="tele-item"><span class="tele-key">PHILOX MC</span> <span id="nkpi-mc-mean" class="tele-val val-orange">--</span> <span id="nkpi-mc-std" class="tele-sub"></span></span>
+          <span class="tele-dot">·</span>
+          <span id="nkpi-acc-card" class="tele-item"><span class="tele-key">KS</span> <span id="nkpi-acc" class="tele-val val-cyan">--</span> <span id="nkpi-acc-sub" class="tele-sub"></span></span>
+        </div>
+        <span class="scope-note mono">Linear SPICE + @block nonlinear devices</span>
+      </section>
+
+      <div class="newton-bench">
+        <!-- Left: Visual Plots (Newton Residual, CSC MNA Sparsity, Philox Monte Carlo) -->
+        <section class="newton-plots" aria-label="Newton residual, MNA sparsity, and Philox Monte Carlo plots">
+          <div class="newton-plots-top">
+            <div class="panel plot-card">
+              <div class="panel-header">
+                <span class="panel-title">Newton Residual log10(||F(x)||&#8322;)</span>
+                <div class="plot-legend">
+                  <span class="legend-item"><span class="swatch-line swatch-red"></span>Plain</span>
+                  <span class="legend-item"><span class="swatch-line swatch-orange"></span>Limited</span>
+                  <span class="legend-item"><span class="swatch-line swatch-cyan"></span>gmin</span>
+                  <span class="legend-item"><span class="swatch-line swatch-fog200"></span>Src</span>
+                </div>
+              </div>
+              <div class="svg-surface">
+                <svg id="svg-newton-trace" class="plot-svg" viewBox="0 0 600 240" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Newton residual norm convergence trace"></svg>
+              </div>
+            </div>
+
+            <div class="panel plot-card">
+              <div class="panel-header">
+                <span class="panel-title">CSC MNA Sparsity</span>
+                <div class="plot-legend">
+                  <span class="legend-item"><span class="swatch-box swatch-box-nl"></span>NL</span>
+                  <span class="legend-item"><span class="swatch-box swatch-box-br"></span>Branch</span>
+                  <span class="legend-item"><span class="swatch-box swatch-box-g"></span>Passive G</span>
+                </div>
+              </div>
+              <div class="svg-surface">
+                <svg id="svg-mna-matrix" class="matrix-svg" viewBox="0 0 460 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Compressed sparse column MNA matrix sparsity pattern"></svg>
+              </div>
+              <div class="inspector-bar">
+                <span id="insp-mna">Hover or click any nonzero slot to inspect CSC index and Jacobian value.</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel plot-card">
+            <div class="panel-header">
+              <span class="panel-title">Philox 4&times;64 Counter-Based Monte Carlo</span>
+              <span id="mc-header-badge" class="card-badge mono">256 variants · 1 shared MNA pattern</span>
+            </div>
+            <div class="svg-surface">
+              <svg id="svg-mc-hist" class="plot-svg" viewBox="0 0 600 185" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Counter-based Monte Carlo operating-point histogram"></svg>
+            </div>
+            <div class="inspector-bar">
+              <span id="insp-mc">Every draw is addressed purely by (seed, sample, stream); out-of-order evaluation is bit-identical.</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: Tabbed Tables | Deck Editor -->
+        <section class="panel newton-inspector" aria-label="Newton tables and SPICE deck editor">
+          <div class="tab-bar" role="tablist" aria-label="Newton tables and deck editor">
+            <button type="button" role="tab" class="tab-btn active" aria-selected="true" data-ntab="tables">Tables</button>
+            <button type="button" role="tab" class="tab-btn" aria-selected="false" data-ntab="deck">Deck Editor</button>
+          </div>
+
+          <div id="ntab-pane-tables" class="tab-pane">
+            <div class="table-block">
+              <div class="subhead-line"><span>4-PATH SOLVER COMPARISON</span></div>
+              <div class="table-scroll">
+                <table class="data-table" aria-label="Newton strategy comparison table">
+                  <thead>
+                    <tr>
+                      <th>Strategy</th>
+                      <th>Verdict</th>
+                      <th class="num">Solves</th>
+                      <th class="num">Steps</th>
+                      <th>Final ||F(x*)||&#8322; / Diagnostic</th>
+                    </tr>
+                  </thead>
+                  <tbody id="strategy-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="table-block">
+              <div class="subhead-line">
+                <span>DC SOLUTION VECTOR (CLICK ROW FOR MC)</span>
+                <span id="solution-count-badge" class="tele-sub"></span>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table" aria-label="Solved MNA unknowns">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Unknown</th>
+                      <th>Kind</th>
+                      <th class="num">Solved DC Value</th>
+                    </tr>
+                  </thead>
+                  <tbody id="unknowns-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="table-block">
+              <div class="subhead-line"><span>PHILOX COUNTER SAMPLE AUDIT</span></div>
+              <div class="table-scroll">
+                <table class="data-table" aria-label="Philox counter sample audit">
+                  <thead>
+                    <tr>
+                      <th>k</th>
+                      <th>Philox[0]</th>
+                      <th class="num">z_proc</th>
+                      <th class="num">z_mm0</th>
+                      <th class="num" id="mc-audit-col">Value</th>
+                    </tr>
+                  </thead>
+                  <tbody id="mc-audit-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div id="ntab-pane-deck" class="tab-pane card-tab-pane" hidden>
+            <div class="card-actions">
+              <button id="newton-eval-btn" type="button" class="btn btn-primary">Re-solve</button>
+              <button id="newton-test-m1-btn" type="button" class="btn" title="Insert raw SPICE M1 card to inspect linear-subset parser diagnostic">Test Raw M1</button>
+              <button id="newton-copy-json-btn" type="button" class="btn">Copy JSON</button>
+            </div>
+            <textarea id="newton-deck-editor" class="source-editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="SPICE linear subset and block annotations"></textarea>
+            <div class="sidebar-hint">
+              Expands <code>.param</code>, <code>.subckt</code>, R/L/C/V/I/E/F/G/H/X + <code>* @block</code> devices in <span class="wasm-readout">capsaicin_wasm.wasm</span>.
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <footer class="footer">
+    <div class="footer-left"><span class="mono">capsaicin</span> · MIT · 2AM Logic</div>
+    <div class="footer-right">
+      <a href="https://github.com/2AMLogic/capsaicin">GitHub</a> · <a href="https://2amlogic.com">2amlogic.com</a>
+    </div>
+  </footer>
+
+  <script src="./assets/workbench.js" defer></script>
+</body>
+</html>

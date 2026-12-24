@@ -694,11 +694,41 @@ pub fn parse(text: &str, file: &SourceFile, offset: usize) -> Result<Expr> {
     parse_at(text, file.id, offset).map_err(|e| e.at(file))
 }
 
+/// An argument of `v(...)` written as digits alone, as the ports of
+/// gf180mcu's resistor subcircuits are (`v(1,2)`), is a node name and not a
+/// number.
+fn name_digit_nodes(tokens: &mut [STok], text: &str) {
+    for call in 0..tokens.len() {
+        if !matches!(&tokens[call].tok, ETok::Ident(name) if name == "v")
+            || !matches!(tokens.get(call + 1), Some(t) if matches!(t.tok, ETok::LParen))
+        {
+            continue;
+        }
+        // Each argument of the call that is one token, up to the first that
+        // is not: no node name is longer.
+        let mut i = call + 2;
+        while let Some([argument, after]) = tokens.get_mut(i..i + 2) {
+            if !matches!(after.tok, ETok::RParen | ETok::Comma) {
+                break;
+            }
+            let written = &text[argument.start..argument.end];
+            if matches!(argument.tok, ETok::Num(_)) && written.bytes().all(|b| b.is_ascii_digit()) {
+                argument.tok = ETok::Ident(written.to_owned());
+            }
+            if matches!(after.tok, ETok::RParen) {
+                break;
+            }
+            i += 2;
+        }
+    }
+}
+
 /// Parses the expression in `text`, which starts at byte `offset` of the
 /// file numbered `file`, without resolving an error's span to a line and a
 /// column: the caller that holds no source file locates it itself.
 pub fn parse_at(text: &str, file: FileId, offset: usize) -> std::result::Result<Expr, ExprError> {
-    let tokens = lex_expression(text, file, offset)?;
+    let mut tokens = lex_expression(text, file, offset)?;
+    name_digit_nodes(&mut tokens, text);
     let mut parser = ExprParser {
         tokens,
         pos: 0,
@@ -1261,7 +1291,16 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min_prec: u8, leading: bo
             write_expr(operand, f, 8, false)?;
         }
         ExprKind::Binary(op, left, right) => {
-            write_expr(left, f, op.precedence(), leading)?;
+            // A grouped left operand starts a separate chain in the parser.
+            // Flattening it can exhaust the depth limit even when precedence
+            // alone would allow the parentheses to be dropped. A binary
+            // node's span extends past its right operand only when a closing
+            // delimiter was consumed by `primary`.
+            if matches!(&left.kind, ExprKind::Binary(_, _, last) if left.span.end > last.span.end) {
+                write!(f, "({left})")?;
+            } else {
+                write_expr(left, f, op.precedence(), leading)?;
+            }
             write!(f, " {} ", op.symbol())?;
             // An exponent accepts signs before `!`, then requires a primary.
             // Use that spelling to avoid adding a group at the depth limit.
@@ -1930,6 +1969,22 @@ mod tests {
             assert_round_trip(&expr, text, &file);
             assert_eq!(expr.to_string(), printed, "{text}");
         }
+    }
+
+    #[test]
+    fn grouped_left_chain_round_trips_when_the_flat_chain_is_too_deep() {
+        let file = SourceFile::new(0, "e.sp", String::new());
+        // The enclosing expression and the final primary each use one level.
+        let tail = "-a".repeat(MAX_DEPTH as usize - 2);
+        let grouped = format!("{{a-b}}{tail}");
+        let flat = format!("a-b{tail}");
+
+        let expr = parse(&grouped, &file, 0).unwrap();
+        assert_eq!(
+            parse(&flat, &file, 0).unwrap_err().kind,
+            ErrorKind::ExpressionTooDeep
+        );
+        assert_round_trip(&expr, &grouped, &file);
     }
 
     /// Each family nests one or more levels deeper per step. Every member

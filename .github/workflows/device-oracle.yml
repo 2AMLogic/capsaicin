@@ -7,6 +7,9 @@ name: device-oracle
 # the same one the Oracle workflow builds); the PDKs come from 2AMLogic/pdks at
 # the commit that same pin names. Nothing is vendored. No ngspice version and
 # no pdks commit are written here: both are read from the pin.
+#
+# The device-oracle/** filter includes the identification code shared with
+# capsaicin-bench and capsaicin-profile.
 
 on:
   push:
