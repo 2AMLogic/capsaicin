@@ -1,5 +1,7 @@
-//! SHA-256 for cache keys and PDK fingerprints, over the `sha2` crate the
-//! other workspace crates (`capsaicin-corpus`, `capsaicin-profile`) already use.
+//! SHA-256 for cache keys and PDK fingerprints, over the `sha2` crate. This
+//! crate is the workspace's only direct `sha2` dependency: `capsaicin-corpus`
+//! hashes through this module, and `capsaicin-profile` through
+//! `capsaicin_corpus::digest`.
 
 use sha2::Digest;
 

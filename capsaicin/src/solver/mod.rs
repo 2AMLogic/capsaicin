@@ -19,7 +19,8 @@
 //! Real values only; complex values for AC share the pattern later.
 
 pub mod btf;
-pub mod dense;
+#[cfg(test)]
+mod dense;
 #[cfg(feature = "faer")]
 pub mod faer_lu;
 pub mod left_looking;

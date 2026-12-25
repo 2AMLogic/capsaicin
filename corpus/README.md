@@ -211,7 +211,10 @@ materialized trees carry the upstream `LICENSE` files.
 The corpus-wide profile of the oracle is in
 [`docs/profile.md`](../docs/profile.md#the-corpus-profile), measured with
 `capsaicin-profile corpus` over these decks; its raw outputs are committed
-under `docs/profile/corpus/`. Three things seen while calibrating the
+under `docs/profile/corpus/`. Every committed file is of the deck the
+manifest pins, so a deck that changes leaves the profile until the
+campaign is run again: `generic-lc-ladder-ac` has, and the profile holds
+55 decks. Three things seen while calibrating the
 corpus, before that profile existed:
 
 - On the 1001-stage ring the default SPARSE 1.3 solver needs about 127 ms per

@@ -906,6 +906,56 @@ impl Parser {
                     span,
                 }))
             }
+            ".save" => {
+                let mut vectors = Vec::new();
+                while !cur.at_end() {
+                    if cur.peek().kind == TokenKind::Comma {
+                        cur.bump();
+                        continue;
+                    }
+                    let head = self.expect_word(cur, "'all', v(name) or i(name)")?;
+                    let form = head.kind_word();
+                    match form.as_str() {
+                        "all" => vectors.push(SaveVector::All),
+                        "v" | "i" => {
+                            self.expect(cur, &TokenKind::LParen, &format!("'(' after '{form}'"))?;
+                            let name = self.expect_word(cur, "a node or source name")?.kind_word();
+                            self.expect(cur, &TokenKind::RParen, "')' after the name")?;
+                            vectors.push(if form == "v" {
+                                SaveVector::Voltage(name)
+                            } else {
+                                SaveVector::Current(name)
+                            });
+                        }
+                        other if cur.peek().kind == TokenKind::LParen => {
+                            return Err(self.err(
+                                ErrorKind::UnsupportedSyntax,
+                                head.span,
+                                format!(
+                                    "only v(name) and i(name) are supported in .save, not '{other}(...)'"
+                                ),
+                            ));
+                        }
+                        other => {
+                            return Err(self.err(
+                                ErrorKind::UnexpectedToken,
+                                head.span,
+                                format!(
+                                    "expected 'all', v(name) or i(name) in .save, found '{other}'"
+                                ),
+                            ));
+                        }
+                    }
+                }
+                if vectors.is_empty() {
+                    return Err(self.err(
+                        ErrorKind::UnexpectedToken,
+                        span,
+                        ".save needs at least one vector: all, v(name) or i(name)",
+                    ));
+                }
+                Some(Statement::Save(SaveCard { vectors, span }))
+            }
             other => {
                 return Err(self.err(
                     ErrorKind::UnsupportedCard,
@@ -1610,6 +1660,39 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::UnsupportedWaveform);
         let err = parse("t\nE1 1 0 poly(2) 1 0 2 0 1 2\n").unwrap_err();
         assert_eq!(err.kind, ErrorKind::UnsupportedSyntax);
+    }
+
+    #[test]
+    fn save_keeps_its_vectors_in_their_written_forms() {
+        let deck = parse(
+            "t\nV1 in 0 1\nR1 in out 1k\n.SAVE All V(Out), i(v1) v(x1.m) v(vdd#branch) all\n.tran 1u 2u\n",
+        )
+        .unwrap();
+        assert_eq!(deck.statements.len(), 4);
+        let Statement::Save(card) = &deck.statements[2] else {
+            panic!()
+        };
+        assert_eq!(
+            card.vectors,
+            [
+                SaveVector::All,
+                SaveVector::Voltage("out".into()),
+                SaveVector::Current("v1".into()),
+                SaveVector::Voltage("x1.m".into()),
+                SaveVector::Voltage("vdd#branch".into()),
+                SaveVector::All,
+            ]
+        );
+        assert_eq!(
+            (card.span.file, card.span.start, card.span.end),
+            (0, 25, 30)
+        );
+        let printed = deck.to_string();
+        assert!(
+            printed.contains(".save all v(out) i(v1) v(x1.m) v(vdd#branch) all\n"),
+            "{printed}"
+        );
+        assert_eq!(parse(&printed).unwrap(), deck);
     }
 
     #[test]

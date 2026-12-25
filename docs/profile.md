@@ -341,10 +341,11 @@ five-run table above used the release build.
 ## The corpus profile
 
 Where ngspice's time goes over the whole deck corpus, measured with the
-harness above. The decks are the 56 of
-[`corpus/manifest.toml`](../corpus/README.md): four PDKs and every analysis
+harness above. The decks are 55 of the 56 of
+[`corpus/manifest.toml`](../corpus/README.md), four PDKs and every analysis
 the corpus has, from a 2-device diode sweep to a 3004-device ring
-oscillator. The raw outputs are committed under
+oscillator; `generic-lc-ladder-ac` is the one left out, and
+[Every deck](#every-deck) says why. The raw outputs are committed under
 [`profile/corpus/`](profile/corpus/), and every table in this section is
 printed by `capsaicin-profile summarize` from them.
 
@@ -399,14 +400,15 @@ error, an invalid manifest or a missing corpus home.
 Every number in this section carries the eight fields that
 [`docs/benchmarks.md`](benchmarks.md) requires:
 
-* **Circuit**: the 56 decks of `corpus/manifest.toml`, SHA-256
+* **Circuit**: 55 of the 56 decks of `corpus/manifest.toml` as the campaign
+  read it, SHA-256
   `ece5bd160324f5fdcdece256b40636c0e9039e3be35f741693e9e0abf150c931`, each
-  pinned by the digest of its file: 22 on ngspice's built-in models
+  pinned by the digest of its file: 21 on ngspice's built-in models
   (`generic`), 13 on sky130 and 12 on gf180mcu (BSIM4), 9 on IHP SG13G2
   (VBIC, diodes, MIM capacitors). Size classes are the manifest's, by the
   devices and nodes of the expanded netlist: `micro` up to 10 devices and
   12 nodes (38 decks), `small` up to 50 and 60 (9), `medium` up to 500 and
-  600 (7), `large` above them (2: the 1001-stage ring oscillator, 3004
+  600 (6), `large` above them (2: the 1001-stage ring oscillator, 3004
   devices and 1004 equations, and the 1000-section RC ladder, 2001 devices
   and 1003 equations). The deck table below names the analysis, devices and
   equations of each.
@@ -417,7 +419,7 @@ Every number in this section carries the eight fields that
   RC ladder's five runs took 95.8 s against 87.6 s for the fastest while
   its oracle was on a CPU for 97.6% of its transient.
 * **Threads**: one. The pinned oracle is built with `--disable-openmp`, and
-  `run.peak_threads` was 1 in all 280 runs.
+  `run.peak_threads` was 1 in all 275 runs.
 * **Versions**: ngspice 47 (banner `ngspice-47`, created 2026-12-15, binary
   SHA-256 `6837fca93ffbd825ac0a39620db4ba72838483ef0e1adc2a4f83cb49fe7bbbcb`),
   built by `tools/oracle/ngspice` from the pin, the `2AMLogic/pdks` commit
@@ -434,7 +436,7 @@ Every number in this section carries the eight fields that
 * **Timed region**: spawning the oracle binary to reaping it, as for one
   deck; start-up, library parse and output are inside. The plain batch run
   that the harness reruns is not in any phase.
-* **Repetitions**: five runs per deck, 280 in all. A deck's phases are the
+* **Repetitions**: five runs per deck, 275 in all. A deck's phases are the
   medians of its five runs and its wall time the median with minimum and
   maximum; a class or PDK row adds its decks' medians.
 * **Date**: 2026-12-15, 21:53 to 22:28 UTC.
@@ -442,7 +444,7 @@ Every number in this section carries the eight fields that
 ### How the corpus decks ran
 
 * **Every deck but one runs in the harness's fallback mode.** No corpus deck
-  has a `.print` line. Plain batch mode refused 42 of them (`no simulations
+  has a `.print` line. Plain batch mode refused 41 of them (`no simulations
   run!`) and ran the other 13, each with a `.dc` or `.ac` sweep beside `.op`,
   through the operating point alone, printing an accounting block and
   exiting 1 (`fallback.reason: nonzero-exit`, a rerun the harness makes
@@ -454,8 +456,8 @@ Every number in this section carries the eight fields that
   `output` is its packing and the exit, at most 23 ms in any run and at most
   0.29% of any run at least 0.1 s long (0.27% at the median of
   `gf180mcu-ring-osc-31-tran`, the largest share of any such deck).
-* **34 decks have no transient**, so no transient marker: 30 of the 38
-  micro decks, 3 small, 1 medium (`generic-lc-ladder-ac`). For them
+* **33 decks have no transient**, so no transient marker: 30 of the 38
+  micro decks and 3 small. For them
   `output` is `null` and `other` holds start-up *and* the time after the
   analysis together. Their raw file is written in blocks as the analysis
   runs and at its end, so that time is small and is not separated.
@@ -485,14 +487,14 @@ columns are sums and medians of the decks' median wall times.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | micro | 38 | 43.1 | 99.4 | 0.0 | 0.1 | 0.0 | 0.0 | 0.0 | 0.0 | 0.1 | 0.3 | 0.1 | 0.0 |
 | small | 9 | 9.68 | 98.1 | 0.0 | 1.0 | 0.1 | 0.1 | 0.1 | 0.0 | 0.3 | 0.4 | 1.1 | 0.1 |
-| medium | 7 | 91.7 | 12.9 | 0.0 | 74.5 | 3.3 | 3.2 | 2.1 | 0.0 | 3.9 | 0.1 | 77.7 | 5.3 |
+| medium | 6 | 91.7 | 12.9 | 0.0 | 74.5 | 3.3 | 3.2 | 2.1 | 0.0 | 3.9 | 0.1 | 77.7 | 5.3 |
 | large | 2 | 205 | 0.0 | 0.0 | 45.1 | 15.9 | 14.8 | 11.6 | 0.0 | 12.8 | 0.0 | 61.0 | 26.4 |
 
 | Class | Decks | Wall s, sum | Wall s, median deck | Wall s, min–max deck | parse | setup | load | truncation | factor | solve | reorder | analysis_other | output | other | Coverage |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | micro | 38 | 43.1 | 0.0204 | 0.00267–4.85 | 99.4 | 0.0 | 0.1 | 0.0 | 0.0 | 0.0 | 0.0 | 0.1 | 0.0 | 0.3 | 99.7 |
 | small | 9 | 9.68 | 0.0163 | 0.00306–4.80 | 98.1 | 0.0 | 1.0 | 0.1 | 0.1 | 0.1 | 0.0 | 0.3 | 0.1 | 0.2 | 99.8 |
-| medium | 7 | 91.7 | 1.50 | 0.0102–45.1 | 12.9 | 0.0 | 74.5 | 3.3 | 3.2 | 2.1 | 0.0 | 3.9 | 0.0 | 0.0 | 100.0 |
+| medium | 6 | 91.7 | 3.30 | 0.339–45.1 | 12.9 | 0.0 | 74.5 | 3.3 | 3.2 | 2.1 | 0.0 | 3.9 | 0.0 | 0.0 | 100.0 |
 | large | 2 | 205 | 103 | 88.0–117 | 0.0 | 0.0 | 45.1 | 15.9 | 14.8 | 11.6 | 0.0 | 12.8 | 0.0 | 0.0 | 100.0 |
 
 **Size classes inside the analysis.** Shares of the oracle's `Total
@@ -502,7 +504,7 @@ analysis time`; the remainder of a row is its `setup`.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | micro | 0.109 | 30 | 9.8 | 38.8 | 7.3 | 5.6 | 5.0 | 0.2 | 33.3 |
 | small | 0.149 | 3 | 0.7 | 63.5 | 8.6 | 4.9 | 4.0 | 0.1 | 18.2 |
-| medium | 79.8 | 1 | 0.0 | 85.6 | 3.8 | 3.7 | 2.4 | 0.0 | 4.5 |
+| medium | 79.8 | 0 | 0.0 | 85.6 | 3.8 | 3.7 | 2.4 | 0.0 | 4.5 |
 | large | 206 | 0 | 0.0 | 45.0 | 15.9 | 14.8 | 11.6 | 0.0 | 12.8 |
 
 **Process design kits.** The same two views by PDK. The `generic` row is
@@ -512,14 +514,14 @@ decks of 4 to 10 ms, where start-up is 38% of the time.
 
 | PDK | Decks | Wall s, sum | Wall s, median deck | Wall s, min–max deck | parse | setup | load | truncation | factor | solve | reorder | analysis_other | output | other | Coverage |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| generic | 22 | 207 | 0.00523 | 0.00267–117 | 0.0 | 0.0 | 45.1 | 15.9 | 14.7 | 11.6 | 0.0 | 12.8 | 0.0 | 0.0 | 100.0 |
+| generic | 21 | 207 | 0.00426 | 0.00267–117 | 0.0 | 0.0 | 45.2 | 15.9 | 14.7 | 11.6 | 0.0 | 12.8 | 0.0 | 0.0 | 100.0 |
 | gf180mcu | 12 | 45.7 | 0.0239 | 0.0198–45.1 | 0.7 | 0.0 | 90.7 | 3.1 | 1.4 | 0.9 | 0.0 | 3.0 | 0.0 | 0.1 | 99.9 |
 | sg13g2 | 9 | 0.0597 | 0.00673 | 0.00396–0.00978 | 41.5 | 3.6 | 11.2 | 0.3 | 2.1 | 1.0 | 0.2 | 1.2 | 1.0 | 38.1 | 62.6 |
 | sky130 | 13 | 96.5 | 4.77 | 4.64–39.2 | 66.1 | 0.0 | 26.8 | 1.3 | 2.2 | 1.4 | 0.0 | 2.1 | 0.0 | 0.1 | 99.9 |
 
 | PDK | Analysis s, sum | Decks without a marker | setup | load | truncation | factor | solve | reorder | analysis_other |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| generic | 208 | 10 | 0.0 | 45.1 | 15.9 | 14.7 | 11.6 | 0.0 | 12.7 |
+| generic | 208 | 9 | 0.0 | 45.1 | 15.9 | 14.7 | 11.6 | 0.0 | 12.7 |
 | gf180mcu | 45.3 | 8 | 0.0 | 91.4 | 3.2 | 1.4 | 0.9 | 0.0 | 3.1 |
 | sg13g2 | 0.0117 | 7 | 18.4 | 57.2 | 1.5 | 10.7 | 5.1 | 1.0 | 6.1 |
 | sky130 | 32.6 | 9 | 0.0 | 79.3 | 3.9 | 6.5 | 4.1 | 0.0 | 6.2 |
@@ -535,7 +537,6 @@ decks of 4 to 10 ms, where start-up is 38% of the time.
 | generic-diode-iv-dc | micro | generic | dc | 2 | 4 | rawfile-fallback | 0.00309 (0.00290–0.00321) | 0.000205 | 0.000245 | 0.000117 | 0 | 0.0000223 | 0.0000240 | 0.00000168 | 0 | – | 0.00249 | 20.4 |
 | generic-diode-rectifier-tran | micro | generic | tran | 4 | 5 | rawfile-fallback | 0.0104 (0.0102–0.0108) | 0.000225 | 0.0000540 | 0.00217 | 0.000756 | 0.000448 | 0.000450 | 0.00000216 | 0.00368 | 0.000389 | 0.00228 | 78.3 |
 | generic-inverter-level1-dc | micro | generic | dc, op | 4 | 6 | rawfile-fallback | 0.00328 (0.00317–0.00385) | 0.000229 | 0.000434 | 0.000248 | 0 | 0.0000450 | 0.0000518 | 0.00000236 | 0 | – | 0.00225 | 31.3 |
-| generic-lc-ladder-ac | medium | generic | ac | 63 | 63 | rawfile-fallback | 0.0102 (0.00975–0.0105) | 0.000347 | 0.000335 | 0.00134 | 0.000115 | 0.00277 | 0.00102 | 0.0000333 | 0.00160 | – | 0.00268 | 74.5 |
 | generic-mos-level1-iv-dc | micro | generic | dc | 3 | 5 | rawfile-fallback | 0.00426 (0.00414–0.00449) | 0.000210 | 0.000862 | 0.000475 | 0 | 0.0000961 | 0.0000925 | 0.00000274 | 0 | – | 0.00254 | 40.4 |
 | generic-noise-rc-ac | micro | generic | noise, ac | 5 | 6 | rawfile-fallback | 0.00287 (0.00268–0.00314) | 0.000203 | 0.000140 | 0.0000332 | 0 | 0.0000155 | 0.0000132 | 0.00000398 | 0.0000358 | – | 0.00240 | 15.9 |
 | generic-opamp-macro-tran | micro | generic | tran | 10 | 8 | rawfile-fallback | 0.00394 (0.00372–0.00401) | 0.000225 | 0.0000533 | 0.000271 | 0.000114 | 0.0000823 | 0.0000763 | 0.00000410 | 0.000539 | 0.000186 | 0.00217 | 42.5 |
@@ -588,9 +589,27 @@ decks of 4 to 10 ms, where start-up is 38% of the time.
 
 Medians of five runs, in seconds with three significant digits. `sync` was
 0 in every run and is not shown. `reorder` is the symbolic ordering pass,
-once per circuit. The plain batch runs that 55 decks were refused by are
+once per circuit. The plain batch runs that 54 decks were refused by are
 not in the table: they are 0.3 ms longer than the rerun's `parse` plus
 `other` at the median (below).
+
+`generic-lc-ladder-ac` is not in the profile. The campaign ran it as it
+was then, with `L1` connecting `n1` to itself: the oracle printed
+`Warning: singular matrix: check node l1#branch` six times in each of the
+five runs and reached the operating point by its `Transient op`
+fallback. Its AC answer was that of the ladder without `L1`: `@l1[i]`
+printed `0` after `op` and after `ac`, and the saved `v(n1)` and `v(n30)`
+of the deck with and without `L1` differed by at most 8.3e-16 over the
+sweep (ngspice 47 through `tools/oracle/ngspice -n -b`, a `.control`
+section with `numdgt = 15`). The deck has since been corrected by
+removing `L1`, and the corrected deck has not been run for this profile.
+The earlier file was removed rather than left behind, because
+`capsaicin-profile/tests/corpus.rs` holds every committed file to the
+deck the manifest pins and to the campaign's one oracle binary, and the
+wrapper's binary on the host that corrected the deck is another build of
+the same release, with another SHA-256: a new file of this deck alone
+would have failed that check. The deck returns with the next campaign
+(`capsaicin-profile corpus --replace`).
 
 ### What is measured and what is estimated
 
@@ -630,8 +649,8 @@ whose two boundaries are known from outside the oracle.
 3. **`parse` plus `other` reproduce an independent run's wall time.** Each
    fallback deck was first run in plain batch mode, which parses the deck
    and the library and then stops. Its wall time minus the rerun's `parse`
-   plus `other` was 0.23 ms at the median over the 165 plain runs at
-   most 1 s long that the oracle refused with `no simulations run!` (33
+   plus `other` was 0.25 ms at the median over the 160 plain runs at
+   most 1 s long that the oracle refused with `no simulations run!` (32
    decks, none on sky130; the refusal message and the exit), −11.5 ms to
    +5.5 ms; the extremes are reruns that met the host's load. The 45 runs
    of nine decks whose plain run went on to the operating point (`nonzero-exit`:
@@ -803,7 +822,7 @@ themselves.
   a CPU for 97.6% of its transient. The shares stayed within 1.3 points of
   their medians on the long decks (the RC ladder's `load` 33.2 to 33.6%,
   its remainder 4.9 to 6.1%); absolute times carry the spread.
-* **55 of the 56 corpus decks ran with the raw file on `/dev/null`.**
+* **54 of the 55 profiled decks ran with the raw file on `/dev/null`.**
   `output` measures nothing a user sees there. A deck that prints its
   results is another matter: the 98 013-row table of the method section
   was 12% of its deck.
