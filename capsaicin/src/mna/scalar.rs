@@ -4,7 +4,7 @@
 //! one sparsity pattern and one set of stamps; a stamp is written once,
 //! generic over [`Scalar`].
 
-use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
+use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 /// A number a matrix entry can hold.
 pub trait Scalar:
@@ -76,8 +76,7 @@ impl Complex {
 
     /// The multiplicative inverse, `1 / self`.
     pub fn recip(self) -> Self {
-        let denominator = self.re * self.re + self.im * self.im;
-        Self::new(self.re / denominator, -self.im / denominator)
+        Self::ONE / self
     }
 
     /// The complex conjugate.
@@ -128,6 +127,32 @@ impl Mul<f64> for Complex {
 
     fn mul(self, rhs: f64) -> Self {
         Self::new(self.re * rhs, self.im * rhs)
+    }
+}
+
+/// Division by the method of R. L. Smith, Algorithm 116: Complex division,
+/// Communications of the ACM 5(8), 1962: the parts of the divisor are
+/// scaled by the larger of the two, so `re² + im²` is never formed and a
+/// divisor near the ends of the `f64` range does not overflow or vanish.
+impl Div for Complex {
+    type Output = Self;
+
+    fn div(self, rhs: Self) -> Self {
+        if rhs.re.abs() >= rhs.im.abs() {
+            let ratio = rhs.im / rhs.re;
+            let denominator = rhs.re + rhs.im * ratio;
+            Self::new(
+                (self.re + self.im * ratio) / denominator,
+                (self.im - self.re * ratio) / denominator,
+            )
+        } else {
+            let ratio = rhs.re / rhs.im;
+            let denominator = rhs.re * ratio + rhs.im;
+            Self::new(
+                (self.re * ratio + self.im) / denominator,
+                (self.im * ratio - self.re) / denominator,
+            )
+        }
     }
 }
 
@@ -191,6 +216,19 @@ mod tests {
         assert_close(a.conj(), Complex::new(1.0, -2.0));
         assert_eq!(Complex::from_f64(3.0), Complex::new(3.0, 0.0));
         assert_eq!(3.0f64.imag(), 0.0);
+    }
+
+    #[test]
+    fn division_survives_the_ends_of_the_range() {
+        let a = Complex::new(1.0, 2.0);
+        assert_close(a / Complex::new(3.0, 4.0), Complex::new(0.44, 0.08));
+        assert_close(a / Complex::new(0.0, 2.0), Complex::new(1.0, -0.5));
+        // `re² + im²` would overflow or underflow at these.
+        for scale in [1e200, 1e-200] {
+            let z = Complex::new(3.0 * scale, 4.0 * scale);
+            assert_close(z / z, Complex::ONE);
+            assert_close(z.recip() * z, Complex::ONE);
+        }
     }
 
     #[test]

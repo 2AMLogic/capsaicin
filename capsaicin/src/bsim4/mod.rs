@@ -5,8 +5,8 @@
 //! of chapter 3, the bulk charge factor, mobility, series resistance,
 //! `Vdsat`, `Vdseff` and drain current of chapter 5, the output
 //! conductance of 5.7, the substrate current of chapter 6, the
-//! temperature mapping of chapter 12 (`tempmod` 0), the stress effect
-//! of chapter 13 and the substrate-resistance network of 8.3.2
+//! temperature mapping of chapter 12 (`tempmod` 0 and 1), the stress
+//! effect of chapter 13 and the substrate-resistance network of 8.3.2
 //! (`rbodymod` 1 and 2), with `gm`, `gds` and `gmb` as differences of the
 //! current. `capsaicin/tests/
 //! bsim4_oracle.rs` holds each to the oracle on the decks of

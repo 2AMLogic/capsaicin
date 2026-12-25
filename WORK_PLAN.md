@@ -7,12 +7,12 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T10:23:32Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T09:49:33Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#86**: feat: add the criterion benchmark harness and its CI run *(held: champion critical-file hold)*
 
 ## Very Important
 
@@ -24,45 +24,44 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
-- **#56**: A base-caused CI red cannot be cleared by a rerun: stranded PRs need a branch update, and no role is told to do it
-- **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain
+- **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice
+- **#435**: Add transient analysis of linear circuits: trapezoidal and Gear-2 with error-controlled steps and breakpoints
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain
+- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
+- **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice
+- **#435**: Add transient analysis of linear circuits: trapezoidal and Gear-2 with error-controlled steps and breakpoints
 
 ## Issues with Open PRs (Not Dispatchable)
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-- **#15**: [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface — open PR #82 (approved)
+- **#80**: [Epic #3] Benchmark harness (criterion) wired to docs/benchmarks.md — open PR #86 (held)
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
-- **#80**: [Epic #3] Benchmark harness (criterion) wired to docs/benchmarks.md
 - **#81**: [Epic #3] Release workflow and changelog for the first functional crate version
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
-- **#126**: Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
 - **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser
+- **#436**: Add AC analysis with a complex-valued sparse LU on the shared pattern
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#369**: feat: hold the BSIM4 body-bias limit to a vbm below the default
+_None._
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#82**: feat: add the solver trait with in-house and faer sparse LU
 - **#85**: feat: add the tag-triggered release workflow and the changelog — closes #81
+- **#86**: feat: add the criterion benchmark harness and its CI run — closes #80 *(held: champion critical-file hold)*
 
 ## Proposed
 
@@ -70,8 +69,11 @@ Issues carrying `loom:curated`.
 
 - **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle *(curated)*
 - **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
-- **#272**: Netlist expression round trip exceeds the nesting limit on a long binary-operator chain *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
+- **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice *(curated)*
+- **#435**: Add transient analysis of linear circuits: trapezoidal and Gear-2 with error-controlled steps and breakpoints *(curated)*
+- **#436**: Add AC analysis with a complex-valued sparse LU on the shared pattern *(curated)*
+- **#437**: Add the capsaicin command: run a deck and write an ngspice-readable raw file *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
@@ -79,6 +81,7 @@ Issues carrying `loom:curated`.
 - **#250**: [Epic #24] Phase 2: SG13G2 compiled device coverage *(architect)* *(held)*
 - **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)* *(held)*
 - **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser *(hermit)*
+- **#443**: Resolve bare ngspice names in Oracle::with_version with on_path instead of an execvp emulation *(hermit)* *(held)*
 
 ## Epics
 
@@ -92,15 +95,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
-| Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 6 |
-| Held, no other bucket | 17 |
-| PRs awaiting review | 1 |
+| Important | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
+| In Progress (`loom:building`) | 4 |
+| Held, no other bucket | 14 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 2 |
-| Curated | 4 |
-| Architect / Hermit proposals | 4 |
+| Curated | 7 |
+| Architect / Hermit proposals | 5 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->

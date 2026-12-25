@@ -9,6 +9,8 @@
 //! the pinned oracle, PDKs and models before the tests that consume them.
 //! The corpus filters include the shared oracle resolver used by its
 //! `run` and `size` commands.
+//! `ci.yml` enables the `faer` feature, or Cargo would skip its tests and bench
+//! target without a failure. Benchmarks run in `bench.yml`, never in that job.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -29,6 +31,9 @@ const WORKFLOW: &str = ".github/workflows/ci.yml";
 const LICENCE_WORKFLOW: &str = ".github/workflows/licence.yml";
 const ORACLE_WORKFLOW: &str = ".github/workflows/oracle.yml";
 const DEVICE_ORACLE_WORKFLOW: &str = ".github/workflows/device-oracle.yml";
+const BENCH_WORKFLOW: &str = ".github/workflows/bench.yml";
+const BENCHMARKS_DOC: &str = "docs/benchmarks.md";
+const REPLAY_TEST: &str = "cargo test -p capsaicin-criterion --test replay -- --ignored";
 const NETLIST_WORKFLOW: &str = ".github/workflows/netlist.yml";
 const CORPUS_WORKFLOW: &str = ".github/workflows/corpus.yml";
 const WORKFLOWS: &str = ".github/workflows";
@@ -73,6 +78,7 @@ const CORPUS_BSIM4_PATHS: [&str; 5] = [
 /// reference tables come from and what those commands report.
 const DEVICE_ORACLE_IDENTIFICATION: [&str; 1] = ["device-oracle/**"];
 const TOOLCHAIN: &str = "rust-toolchain.toml";
+const WORKSPACE: &str = "Cargo.toml";
 
 const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 3] =
     [WORKFLOW, LICENCE_WORKFLOW, ORACLE_WORKFLOW];
@@ -98,8 +104,9 @@ const MATRIX_RUNNER: &str = "${{ matrix.os }}";
 const CHECKOUT_MAJOR: &str = "v7";
 
 const FMT: &str = "cargo fmt --all --check";
-const CLIPPY: &str = "cargo clippy --workspace --all-targets -- -D warnings";
-const TEST: &str = "cargo test --workspace";
+const CLIPPY: &str =
+    "cargo clippy --workspace --all-targets --features capsaicin/faer -- -D warnings";
+const TEST: &str = "cargo test --workspace --features capsaicin/faer";
 
 const INSTALL_TOOLCHAIN: &str = "rustup toolchain install";
 
@@ -1666,5 +1673,96 @@ fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
     ] {
         let drift = check(&commands).expect_err(expected);
         assert!(drift.contains(expected), "{drift}");
+    }
+}
+
+/// The lines of every `run` script of some steps.
+fn run_lines(steps: Vec<&Yaml>) -> impl Iterator<Item = &str> {
+    let scripts = steps.into_iter().filter_map(|step| text(step.get("run")));
+    scripts.flat_map(str::lines).map(str::trim)
+}
+
+#[test]
+fn benchmarks_run_in_their_own_workflow_never_in_the_test_job() {
+    let (Some(workflow), Some(bench)) = (repo_workflow(WORKFLOW), repo_workflow(BENCH_WORKFLOW))
+    else {
+        return;
+    };
+    let test = field(workflow, &["jobs", "test"]).expect("no test job");
+    // The debug form holds every parsed string, at any depth.
+    assert!(
+        !format!("{test:?}").contains("cargo bench"),
+        "the test job runs a benchmark"
+    );
+    let job = field(bench, &["jobs", "bench"]).expect("no bench job");
+    assert!(
+        runs(job, INSTALL_TOOLCHAIN),
+        "bench does not use the pinned toolchain"
+    );
+    assert!(
+        run_lines(job_steps(job)).any(|line| line.starts_with("cargo bench ")),
+        "bench does not run `cargo bench`"
+    );
+    assert!(runs(job, REPLAY_TEST), "bench does not replay a record");
+    let parsed = format!("{workflow:?}");
+    assert!(
+        !parsed.contains("--ignored") && !parsed.contains("--include-ignored"),
+        "the test job runs ignored tests, which launch a bench target"
+    );
+}
+
+#[test]
+fn the_benchmark_workflow_runs_the_documented_command() {
+    let (Some(bench), Some(doc)) = (repo_workflow(BENCH_WORKFLOW), repo_file(BENCHMARKS_DOC))
+    else {
+        return;
+    };
+    let documented: Vec<&str> = doc.lines().map(str::trim).collect();
+    let commands: Vec<&str> = run_lines(steps(bench))
+        .filter(|line| line.starts_with("cargo bench "))
+        .collect();
+    assert!(
+        !commands.is_empty(),
+        "no `cargo bench` step in {BENCH_WORKFLOW}"
+    );
+    for command in commands {
+        assert!(
+            documented.contains(&command),
+            "{BENCH_WORKFLOW} runs `{command}`, which {BENCHMARKS_DOC} does not give"
+        );
+    }
+}
+
+#[test]
+fn no_bench_target_runs_as_a_test() {
+    let Some(workspace) = repo_file(WORKSPACE) else {
+        return;
+    };
+    let members = workspace
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("members = ["))
+        .unwrap_or_else(|| panic!("no members list in {WORKSPACE}"));
+    let members: Vec<&str> = members
+        .trim_end_matches(']')
+        .split(',')
+        .map(str::trim)
+        .filter(|member| !member.is_empty())
+        .collect();
+    assert!(!members.is_empty(), "no workspace members in {WORKSPACE}");
+    for member in members {
+        let member = member.trim_matches('"');
+        let manifest = repo_file(&format!("{member}/Cargo.toml"))
+            .unwrap_or_else(|| panic!("no manifest for workspace member {member}"));
+        for table in manifest.split("[[bench]]").skip(1) {
+            let mut lines = table.lines().skip(1).map(str::trim);
+            let tests = lines
+                .by_ref()
+                .take_while(|line| !line.starts_with('['))
+                .any(|line| line == "test = true");
+            assert!(
+                !tests,
+                "{member}/Cargo.toml runs a bench target under `cargo test`"
+            );
+        }
     }
 }

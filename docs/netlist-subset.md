@@ -4,8 +4,10 @@
 evaluates its parameters the way ngspice does, and refuses everything else
 with an error that names file, line and column. This page records what the
 subset contains and which behaviours were measured against ngspice-47 on
-2026-12-15 and 2026-12-16 (the oracle). Where this crate is deliberately
-different, the difference is listed under
+2026-12-15 and 2026-12-16 (the oracle). Its parameter-expression evaluator
+is the workspace's one: `capsaicin-modelcard` reads a library's expressions
+with it, so every rule below holds in both crates. Where this crate is
+deliberately different, the difference is listed under
 [Divergences](#divergences-from-ngspice).
 
 ## Elements
@@ -50,9 +52,10 @@ sources are outside the subset and are reported as errors.
 | `.dc` | `.dc src start stop step [src2 start2 stop2 step2]` |
 | `.ac` | `.ac dec\|oct\|lin points fstart fstop` |
 | `.tran` | `.tran tstep tstop [tstart [tmax]] [uic]` |
+| `.save` | `.save all v(name) i(name) ...`, see [Saved vectors](#saved-vectors) |
 | `.end` | stops the deck |
 
-Every other card (`.model`, `.print`, `.save`, `.meas`, `.control`, ...)
+Every other card (`.model`, `.print`, `.meas`, `.control`, ...)
 is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 `.param`, `.include`, `.lib` and nested `.subckt` are allowed.
 
@@ -66,10 +69,15 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 * A line starting with `+` continues the previous statement. Blank lines
   and comment-only lines between a statement and its continuation are
   transparent.
-* Names are case-insensitive: every word and every expression is
-  lowercased, except the file name of an `.include`, `.inc` or
-  `.lib file section` card, which keeps its case because a path is read
-  as it is spelled. The title keeps its case.
+* ASCII letters in names are case-insensitive. Parameter declarations and
+  references follow ngspice-47 for UTF-8 names. The micro sign `µ` becomes
+  `u`, and each byte of any other non-ASCII character becomes `_`. Thus
+  `gain_µ` and `gain_u` refer to one parameter, as do `gain_é` and
+  `gain___`. The Kelvin sign `K` becomes `___` and remains distinct
+  from `k`. Both readers check bare and braced references in
+  `tests/probes/parameter_names.sp` and `tests/probes/kelvin_sign.sp`.
+  The parser reads numbers, expressions and file names in `.include`,
+  `.inc` and `.lib file section` cards as written. The title keeps its case.
 * Commas are whitespace. `{...}` is one token holding an expression;
   the braces may nest.
 * Numbers: `[digits][.digits][e[+-]digits][letters]`. The letters are a
@@ -78,7 +86,7 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 
 | Suffix | Factor | Suffix | Factor |
 |---|---|---|---|
-| `t` | 1e12 | `u` | 1e-6 |
+| `t` | 1e12 | `u`, `µ` | 1e-6 |
 | `g` | 1e9 | `n` | 1e-9 |
 | `meg` | 1e6 | `p` | 1e-12 |
 | `k` | 1e3 | `f` | 1e-15 |
@@ -86,7 +94,11 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 
 The value is `mantissa * factor`, as in ngspice, so `5u` is the double
 below 5e-6 that `5.0 * 1e-6` yields. `1e3k` is 1e6: an exponent may be
-followed by a suffix.
+followed by a suffix. The micro sign `µ` (U+00B5) reads as `u`, as in
+ngspice; any other character outside ASCII after the digits is unit text,
+so `1kΩ` is 1e3 and both `1μ` (Greek mu) and `1K` (Kelvin sign) give 1.
+A digit after the letters ends the number: `1k3` is `1k` then `3`, and an
+error, as it is in ngspice.
 
 ## Expressions
 
@@ -116,22 +128,47 @@ on ngspice-47:
 
 Precedence, loosest first: `?:`, `||`, `&&`, `== != < <= > >=`, `+ -`,
 `* / %`, unary `- + !`, `^`. The condition of `?:` is true for any
-non-zero value and only the taken branch is evaluated. Comparisons and
-boolean operators yield 1 or 0. Arithmetic follows IEEE 754 as ngspice
-does; a value that reaches an element as infinity or not-a-number is
-`error[non_finite_value]`, and a literal too large for a double
-(`1e400`) is `error[number_out_of_range]`.
+non-zero value. Nothing is short-circuited: both operands of `&&` and
+`||` and both branches of `?:` are evaluated, and every identifier of an
+expression must be defined, because ngspice refuses `1 ? 2 : nosuch` as it
+refuses `0 && nosuch` (measured). Comparisons and boolean operators yield
+1 or 0. Arithmetic follows IEEE 754 as ngspice does; a value that reaches
+an element as infinity or not-a-number is `error[non_finite_value]`. A
+literal too large for a double (`1e400`), bare or inside an expression, is
+infinity, so `{1/1e400}` and `q=1e400` with `{1/q}` are 0 (ngspice-47 prints
+0 V for both); the model-card reader does the same, and `R1 1 2 1e400` is
+`error[non_finite_value]`. A run of minus signs
+after `^` is one negation only before a number (`2^--1` is 0.5); before
+anything else (`2^--(2)`) it is `error[unexpected_token]`. ngspice-47
+refuses `2^--(2)` too (`wrongly determined negation!`), so the refusal
+matches the oracle.
 
-Functions: `abs acos acosh asin asinh atan atanh ceil cos cosh exp floor
-int limit ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan tanh`.
-`log` is the natural logarithm, `int` truncates toward zero, `pwr(x, y)`
-is `|x|^y`, `max` and `min` take exactly two arguments. `limit(x, lo,
-hi)` clamps.
+Functions ngspice defines: `abs acos acosh asin asinh atan atanh ceil cos
+cosh exp floor int ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan
+tanh ternary_fcn`. `log` is the natural logarithm, `int` truncates toward
+zero, `pwr(x, y)` is `|x|^y`, and `ternary_fcn(c, a, b)` is `a` when
+`c` is not zero and `b` otherwise. `max` and `min` take two arguments
+and keep the first when either is NaN, as measured on ngspice-47
+in `tests/probes/minmax_nan.sp`.
+Extensions, which ngspice's `.param` evaluator does not define (it answers
+`Undefined parameter`, measured in the default mode and under
+`ngbehavior=hsa`): `atan2(y, x)`, `hypot(x, y)`, `inv(x)`, `pwrs(x, y)`,
+which keeps the sign of its base, `stp(x)` and `uramp(x)`.
+Three-argument `limit(x, lo, hi)` clamps here; ngspice accepts that form
+too but treats it as a statistical draw (`limit(5, 0, 3)` printed 8 and 2
+on two runs), so it is a divergence, not an undefined parameter.
 
-An expression may refer to parameters defined later: `.param` cards are
-evaluated in order and an assignment whose parameters are not yet known
-is retried until nothing left resolves (measured: `f1={f2+1}` before
-`.param f2=10` gives 11).
+Statistical functions `agauss(nom, rvar, sigma)`, `aunif(nom, avar)`,
+`gauss(rvar)`, `gauss(nom, rvar, sigma)`, `unif(rvar)`, `unif(nom, rvar)`
+and `limit(nom, avar)` take their nominal value: `nom`, or 1.0 for the
+one-argument `gauss` and `unif`. A draw belongs to a Monte Carlo run, and
+[`capsaicin-modelcard`](modelcard.md) is what reports whether a value
+depended on one.
+
+The last `.param` assignment to a name in a scope supplies its value.
+This applies to aliases as well, even when a reference appears between
+the two assignments. Evaluation retries assignments whose dependencies
+are still unresolved, so `f1={f2+1}` before `.param f2=10` gives 11.
 
 ## Subcircuits and parameters
 
@@ -144,9 +181,13 @@ into a flat circuit:
 3. An `X` instance evaluates its `name=value` arguments in the caller's
    scope and binds them to the subcircuit's parameters. A name that is
    not a parameter of the subcircuit is `error[unknown_parameter]`.
-4. Defaults that were not overridden are evaluated in the new scope, in
-   whatever order resolves; `.param` cards inside the body are then
-   evaluated in order in that scope.
+4. Defaults that were not overridden are evaluated in the new scope.
+   The body then evaluates its `.param` cards in that scope, using the
+   last assignment from those cards for each name. A reference from
+   another body assignment waits for that local value even when a
+   global parameter has the same name. The
+   `tests/probes/subckt_parameter_shadowing.sp` deck checks this against
+   ngspice.
 5. The instance's formal nodes map to the nodes it connects to. Node `0`
    and `.global` nodes keep their names; every other node of the body is
    prefixed with the instance path, as is every element name: `x1.r1`,
@@ -284,6 +325,79 @@ section is being read is `error[misplaced_endl]`; for one at the top
 level or in a file reached by `.include`, ngspice stops with an error as
 well.
 
+## Saved vectors
+
+`.save` names the vectors an analysis keeps. The card is read, kept in
+the tree as the vectors it was written with, and printed back. Nothing
+more happens to it here: no analysis runs, nothing is filtered by it, a
+name is checked by nothing, and it changes no matrix. `v(nothere)` parses
+like `v(out)`.
+
+Three forms are read, separated by spaces or commas:
+
+| Form | In the tree |
+|---|---|
+| `all` | every vector of the analysis |
+| `v(name)` | the voltage at node `name`; `v(x1.m)` is a node inside an instance, and `v(vdd#branch)` is the current through the voltage source `vdd` |
+| `i(name)` | the current through the voltage source `name` |
+
+A name is lowercased like every word. A vector may repeat, `all` may
+stand beside the others, and each `.save` card is a statement of its own,
+wherever a card is allowed: at the top level, in a file reached by
+`.include` or in a library section. Inside a `.subckt` body it is
+`error[card_not_allowed_in_subckt]`, like every card there but `.param`.
+
+Every other form on the card is an error at the token that is not
+accepted. A word in place of a vector (`out`, `time`, `allv`, `alli`,
+`v1#branch`, `@r1[i]`, `2+2`), a `{...}` expression, a card with no
+vector, a `v` or `i` without its `(`, an empty name, a comma or a
+second `(` inside the parentheses, a token after a closed vector (`)`,
+`(`, `*2`, `=1`) and `all(out)` are `error[unexpected_token]`. Another
+prefix before the parentheses (`vm(out)`, `p(out)`, `vi(out)`) is
+`error[unsupported_syntax]`.
+
+The oracle was measured on ngspice-47 (2026-12-24), in its default mode
+with `-b -r` and the raw file's variables other than `time` as the
+observable. The deck is `V1 in 0 1`, `R1 in out 1k`, `R2 out 0 1k`,
+the card, `.tran 1u 2u`; with `.op` the results are the same.
+
+| Card | ngspice-47 |
+|---|---|
+| no card, `.save`, `.save all`, `.save allv`, `.save all v(out)`, `.save allv alli` | `v(in) v(out) i(v1)` |
+| `.save v(out)`, `.SAVE V(OUT)`, `.save out`, `.save time v(out)`, `.save v(out) v(out)` | `v(out)` |
+| `.save v1#branch`, `.save V1#BRANCH`, `.save v(v1#branch)`, `.save i(v1)`, `.save I(V1)` | `i(v1)` |
+| `.save alli i(v1)` | `i(v1)` |
+| `.save @r1[i]` | `i(@r1[i])` |
+| `.save v(out),v(in)`, `.save v(out) , v(in)`, `.save v(out),,v(in)`, `.save , v(out)`, `.save v(out) ,` | `v(out) v(in)`, or `v(out)` where `v(in)` is not named: a comma is whitespace |
+| `.save v(in,out)` | `v(in) v(out)` |
+| two `.save` cards; `.save v(out)` and `+ v(in)` on a continuation line; a `$` or `;` comment after the card; a `*` comment line before it | the union of the cards |
+| `.save vm(out)`, `.save p(out)`, `.save vv(out)`, `.save v(out)*2`, `.save v(out`, `.save v(out))`, `.save v((out)`, `.save all(out)`, `.save v(out)=1` | `v(out)`, accepted silently |
+| `.save v(out) v(nothere)` | `v(out)`: the unknown name is dropped silently |
+| only `v(nothere)`, `i(r1)`, `alli`, `2+2`, `v()`, `i()`, `v(0)`, `v`, `i`, `v.ou`, `vi(out)`, `v(out)(`, or `v(vdd#branch)` with no source `vdd`, or `v(x1.m)` with no `x1` | exit 1, `no data saved for Transient analysis; analysis not run` |
+| `.save v ( out )` | exit 1: the spaces end the vector |
+| `.save {v(out)}` | exit 1: `Undefined parameter [v]`, then `fatal error in ngspice` |
+
+So the oracle refuses almost nothing while it reads the card: most of its
+refusals are "nothing matched" and come when the analysis starts. The
+card is case-insensitive there, as it is here.
+
+Inside a `.subckt` body the oracle honours the card per instance. The
+deck is the same with `X1 out sub`, the body `R4 a m 1k`, `R5 m 0 1k`,
+and the card inside it:
+
+| Card in the body of `sub` | ngspice-47 |
+|---|---|
+| `.save v(m)`, `X1` the only instance | `v(x1.m)`, and nothing else |
+| `.save v(m)`, instantiated as `X1` and `X2` | `v(x1.m) v(x2.m)` |
+| `.save v(m)`, never instantiated | `v(in) v(out) i(v1)`: the card has no effect |
+| `.save v(a)`, the formal node, connected to `out` | `v(out)` |
+| `.save v(out)`, a node of the level above | exit 1, `no data saved` |
+| `.save v(b)` in the body of a subcircuit nested one level deeper, its formal node `b` connected to `m` | `v(x1.m)` |
+| `.save all` | `v(in) v(out) v(x1.m) i(v1)` |
+
+At the top level, `.save v(x1.m)` with `X1` an instance saves `v(x1.m)`,
+wherever the card stands among the elements and the definitions.
+
 ## Errors
 
 Every error prints as `path:line:column: error[kind]: message` with a
@@ -306,10 +420,26 @@ where the oracle is inconsistent.
 * Unparenthesized `?:` inside the taken branch: `1 ? 0 ? 1 : 2 : 3` is 1
   in ngspice and 2 here (C semantics, the same value ngspice gives for
   `1 ? (0 ? 1 : 2) : 3`).
-* `limit(5, 0, 3)` returned 2 in one ngspice run and 8 in another; here
-  it is 3. It is excluded from the probe decks.
+* `limit(5, 0, 3)` returned 2 in one ngspice run and 8 in another:
+  ngspice's `limit` is statistical at any argument count. Here three
+  arguments clamp, to 3, and `limit(nom, avar)` with two is the statistical
+  function. Neither is in the probe decks.
 * `min` and `max` with three arguments give `min(3, -2, 1) = 1` in
   ngspice; here they are an arity error.
+* `atan2`, `hypot`, `inv`, `stp`, `uramp` and `pwrs` are extensions:
+  ngspice's `.param` evaluator answers `Undefined parameter` to each, and
+  so does its behavioural source to all but `uramp`. `gauss(2, 0.1)`,
+  `agauss(2, 0.1)` and `aunif(2, 0.1, 3)` are accepted there and are
+  errors here: only the documented argument counts are.
+* A bare value on an element line is read by another scanner in ngspice:
+  `1mil` is 25.4e-6 there, and 1e-3 here as in ngspice's `.param`
+  evaluator; `1k3` and `1da` are 1e3 and 1e-18 there. Here a bare `1k3` is
+  an error and a bare `1da` is 1, where ngspice prints 1e-18. In a
+  `.param` expression ngspice refuses `1k3` too.
+* `!-1` is an error in ngspice and `!(-1)`, 0, here. After `^` a run of
+  minus signs is one negation in both (`2^- -1`, `2^--1` and `2^- - -1`
+  are all 0.5, probe deck `unary.sp`); `sgn` of a not-a-number is -1 in
+  both.
 * A `;`-comment line between a statement and its `+` continuation ends
   the statement in ngspice; here it is transparent, like a `$` line.
 * Nested braces `{2*{3+1}}` are a syntax error in ngspice and group here.
@@ -317,8 +447,7 @@ where the oracle is inconsistent.
   rejects it with `Misplaced operator`.
 * `param:` (singular) is accepted beside `params:`.
 * `R1 1 2 1k 2k` is an error here; ngspice reads `1k` as a model name.
-* Unknown dot cards and `1e400` are errors here; ngspice warns on the
-  former and propagates infinity from the latter until an element fails.
+* Unknown dot cards are errors here; ngspice warns on them.
 * Include cycles and deep nesting are errors here; ngspice would loop.
 * A `.lib file` with no section is an error here, as it is in ngspice's
   default mode; that includes a one-word `.lib` inside the library
@@ -327,6 +456,19 @@ where the oracle is inconsistent.
   ngbehavior=lt`) read the file as `.inc`, and a library's `.lib file
   section` the same way, so a library has no sections for them; this
   parser has no compatibility modes.
+* `.save` refuses forms ngspice-47 accepts: a bare `.save` and `allv`,
+  which save everything there; a bare name in place of a vector (`out` and
+  `time v(out)` for `v(out)`, `v1#branch` for `i(v1)`, `@r1[i]` for a
+  device current); `v(in,out)`; and the malformed `vm(out)`, `p(out)`,
+  `vv(out)`, `v(out`, `v(out))`, `v((out)`, `v(out)*2`, `all(out)` and
+  `v(out)=1`, each read there as `v(out)` without a word. `.save` inside
+  a `.subckt` body is honoured there, once per instance, and is
+  `error[card_not_allowed_in_subckt]` here.
+* `.save v(nothere)`, `v(0)`, `i(r1)`, `v(vdd#branch)` with no source
+  `vdd` and `v(x1.m)` with no `x1` parse here, because the card is read
+  and not applied; ngspice-47 stops with `no data saved` when the
+  analysis starts. `v ( out )` is `v(out)` here, as the lexer drops the
+  blanks inside every card, and stops the oracle.
 
 ## The oracle
 
@@ -341,6 +483,14 @@ prints the nodes with 15 digits and writes the result to `<deck>.expected`
 next to the deck, under a first line naming the ngspice version that printed
 them. `tests/probes.rs` compares the DC values this crate evaluates against
 those files at a relative tolerance of 1e-12.
+
+`atto.sp`, `mil.sp` and `micro.sp` each probe one input on which the
+evaluator of `capsaicin-modelcard` disagreed with this one before the two
+became one (`1a`, `1mil`, `1µ`). `capsaicin-modelcard` reads every deck of
+the `v(o<id>)` convention as a library and compares each parameter with
+the same expected files (`tests/expr_probes.rs` there). `atan2` and
+`hypot` were the other two: ngspice has no value for them, so their decks
+are beside that test, with what the oracle printed instead.
 
 With `CAPSAICIN_NGSPICE` set, the same test re-derives the files from a
 live ngspice and holds them to the committed ones, version line included,
@@ -366,11 +516,12 @@ moved:
 
 `fuzz/fuzz_targets` holds three libFuzzer targets, `lexer`, `parser` and
 `expression`, which call the invariant checks in
-`capsaicin-netlist/src/fuzz_check.rs`. CI builds them and runs each for
-60 seconds on nightly. On stable, `tests/fuzz_smoke.rs` runs the same
-checks over mutated and vocabulary-generated decks with a fixed seed, and
-the deep-nesting inputs that would otherwise overflow the stack are
-asserted to be errors.
+`capsaicin-netlist/tests/fuzz_check/mod.rs`, a module outside the library
+that each target includes by path. CI builds them and runs each for
+60 seconds on nightly. On stable, `tests/fuzz_smoke.rs` declares the same
+module and runs every check over mutated and vocabulary-generated decks
+with a fixed seed, and the deep-nesting inputs that would otherwise
+overflow the stack are asserted to be errors.
 
 The parser checks build their parsers with
 `fuzz_check::in_memory_parser()`, which resolves `.include` and `.lib`

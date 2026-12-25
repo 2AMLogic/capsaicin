@@ -1,7 +1,7 @@
 * The pinned gf180mcu `pfet_06v0` card at the `typical` corner and -40 C: the 25 instances of
 * `pinned_gf180mcu_pfet_06v0.sp`, which holds the card at its `tnom` of 25 C, at another temperature,
 * 65 C below the `tnom` of the card. The card writes `prt = 454` with `tnom = 25`: away from `tnom` each of
-* `rdsw` and `rdswmin` gains `prt (T/Tnom - 1)` (12.4.1, 12.4.2), -98.98 ohm m here, where the pinned
+* `rdsw` and `rdswmin` gains `prt (T/Tnom - 1)` (12.4.1, 12.4.2), -98.98 ohm um here at the card's `wr` of 1, where the pinned
 * deck at `tnom` sees nothing of it. It is a `version = 4.6` card, which the oracle runs as BSIM4.6.5
 * (docs/bsim4.md, the pinned `pfet_06v0` section), the only card of either PDK that writes `pdits`, and
 * it omits `ud`, so it takes the 4.6 default of 0 where a 4.5 card takes 1e14. The instances are those of

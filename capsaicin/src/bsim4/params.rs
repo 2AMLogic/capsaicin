@@ -2,40 +2,29 @@
 //!
 //! The set is the one the two PDKs' cards can reach, as recorded in
 //! `docs/bsim4.md`: the process, threshold-voltage, channel-charge,
-//! bulk-charge, mobility (`mobmod` 0 and 1), source/drain resistance (`rdsmod` 0
-//! and 1), drain-current, output-conductance, impact-ionisation, GIDL,
-//! junction-diode (`diomod` 0 to 2), layout, stress (chapter 13) and
+//! bulk-charge, mobility (`mobmod` 0, 1 and 2, and the high-k model of
+//! `mobmod` 3 on the 4.6 line), source/drain resistance
+//! (`rdsmod` 0 and 1), drain-current, output-conductance, impact-ionisation,
+//! GIDL, junction-diode (`diomod` 0 to 2), layout, stress (chapter 13) and
 //! substrate-resistance network (chapter 8.3) parameters, with the
-//! temperature coefficients of `tempmod` 0. Every
+//! temperature coefficients of `tempmod` 0, 1, 2 and 3. Every
 //! default is the one Appendix A of the BSIM4.5.0 manual gives (BSIM Group,
 //! UC Berkeley, *BSIM4.5.0 MOSFET Model — User's Manual*, 2005; see row
 //! "BSIM4.5.0 manual" of `docs/sources.md`); a card that omits a parameter
 //! gets the default, as it does in the oracle. A card that declares the
 //! 4.6 line with `version` ([`Release`]) gets that line's default for `ud`
 //! and `vfb`, the two that differ, and a card that selects `mobmod = 1`
-//! gets that model's defaults for `uc` and `uc1`.
+//! gets that model's defaults for `uc` and `uc1`; one that selects
+//! `mobmod = 2` gets that model's default for `ua`.
 //!
-//! Parameters of the capacitance, gate-tunnelling, non-quasi-static, noise,
-//! well-proximity and 4.6 models are not here: no card of either PDK
-//! reaches them from the DC core.
+//! Parameters of the capacitance, gate-tunnelling, non-quasi-static, noise
+//! and well-proximity models are not here: no card of either PDK reaches
+//! them from the DC core.
 
 /// A finite card or public-field override can be zero. Keep omission distinct
 /// until the source parameters and instance geometry are available.
 pub(super) fn given(value: f64) -> Option<f64> {
     (value != f64::NEG_INFINITY).then_some(value)
-}
-
-/// How the source and drain resistances enter the drain-current equation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RdsMod {
-    /// `rdsmod = 0`: the bias-dependent resistance is inside `Vdsat` and
-    /// `Ids` (the "internal" case of the manual, section 5.4.2).
-    #[default]
-    Internal,
-    /// `rdsmod = 1`: the oracle puts `rsw` and `rdw` outside the drain-current
-    /// equation and leaves `rdsw` out; each takes the gate and body voltages
-    /// relative to its own internal node.
-    External,
 }
 
 /// The channel polarity.
@@ -130,14 +119,17 @@ macro_rules! parameters {
 
             /// The default parameters of one polarity. An n-channel card
             /// takes the table as it stands; a p-channel card takes the same
-            /// table with `vth0 = -0.7` and `u0 = 0.025`, the two defaults
-            /// the manual gives per polarity.
+            /// table with `vth0 = -0.7`, `u0 = 0.025`, `eu = 1.0` and
+            /// `ucs = 1.0`, the defaults the manual and the oracle give
+            /// per polarity.
             pub fn with_polarity(p: Polarity) -> Self {
                 match p {
                     Polarity::Nmos => Self::default(),
                     Polarity::Pmos => Self {
                         vth0: -0.7,
                         u0: 0.025,
+                        eu: 1.0,
+                        ucs: 1.0,
                         ..Self::default()
                     },
                 }
@@ -163,16 +155,40 @@ macro_rules! parameters {
                     return true;
                 }
                 if name.eq_ignore_ascii_case("mobmod") {
-                    // An omitted `uc` or `uc1` takes the default of the
-                    // mobility model the card selects.
-                    if let Some((uc, uc1)) = Self::uc_defaults(value as i32) {
-                        if !self.uc_given {
-                            self.uc = uc;
-                        }
-                        if !self.uc1_given {
-                            self.uc1 = uc1;
-                        }
-                    }
+                    // The oracle reads the selector as an integer first
+                    // (`integer_selector`): `2.4` is 2 and `2.5` is 3. Its
+                    // parameter check then resets a selector it has no
+                    // mobility model for to its default of 0 with a
+                    // warning: on either line, any integer but 0 to 3.
+                    // `mobmod = 3` it resets on the 4.5 line alone, and a
+                    // card may declare its `version` after the selector:
+                    // the card keeps the 3 it wrote, and `mobility_model`
+                    // gives the model its line leaves it with. An omitted
+                    // `ua`, `uc` or `uc1` takes the default of that model,
+                    // for 3 those of the reset (`ua_default`).
+                    let selector = Self::integer_selector(value);
+                    let model = if (0..=3).contains(&selector) { selector } else { 0 };
+                    self.take_mobility_defaults(model);
+                    self.mobmod = model;
+                    return true;
+                }
+                if name.eq_ignore_ascii_case("rdsmod") {
+                    // The same reading and the same reset: the oracle has
+                    // resistance models for 0 and 1 alone, so `1.1` is 1
+                    // and `1.5`, read as 2, is reset.
+                    let selector = Self::integer_selector(value);
+                    self.rdsmod = if selector == 1 { 1 } else { 0 };
+                    return true;
+                }
+                if name.eq_ignore_ascii_case("paramchk") {
+                    // The same reading, and no reset: the card keeps the
+                    // integer, and it is a checked card at 1 alone. `0.5`
+                    // is 1; `1.5` is 2, no check, where the fraction
+                    // dropped would make it a checked card
+                    // (`selector_fraction.sp`,
+                    // `aborted/a2_zero_paramchk_fraction.sp`).
+                    self.paramchk = Self::integer_selector(value);
+                    return true;
                 }
                 let lower = name.to_ascii_lowercase();
                 match lower.as_str() {
@@ -190,11 +206,41 @@ macro_rules! parameters {
                 if self.set_geometry(&lower, value) {
                     return true;
                 }
+                if self.set_selector(&lower, value) {
+                    return true;
+                }
                 let value = Self::at_card_boundary(&lower, value);
                 match lower.as_str() {
                     $( stringify!($name) => { self.$name = value as $ty; true } )*
                     _ => false,
                 }
+            }
+
+            /// Sets the integer selector the card spells `name` as the
+            /// oracle reads it: the nearest integer, a half taken upward
+            /// (`integer_selector`). The oracle keeps `binunit` and `geomod`
+            /// as it reads them, and its parameter check resets one it has
+            /// no model for to the selector's default with a warning
+            /// (`reset_selector`): `diomod` to 1 outside 0 to 2, `permod` to
+            /// 1 outside 0 and 1, `rbodymod` to 0 outside 0 to 2, and
+            /// `tempmod` to 0 outside 0 to 3. A `tempmod` the card writes of
+            /// 2 or 3 is a model the later manuals define and the core
+            /// holds (`Dc::check`); on the 4.5 line the 3 is the reset,
+            /// decided with the line the card declares
+            /// (`Params::temperature_model`). Returns `false` for any other
+            /// name.
+            fn set_selector(&mut self, name: &str, value: f64) -> bool {
+                let selector = Self::integer_selector(value);
+                match name {
+                    "binunit" => self.binunit = selector,
+                    "geomod" => self.geomod = selector,
+                    "tempmod" => self.tempmod = Self::reset_selector(selector, 0..=3, 0),
+                    "diomod" => self.diomod = Self::reset_selector(selector, 0..=2, 1),
+                    "permod" => self.permod = Self::reset_selector(selector, 0..=1, 1),
+                    "rbodymod" => self.rbodymod = Self::reset_selector(selector, 0..=2, 0),
+                    _ => return false,
+                }
+                true
             }
         }
     };
@@ -233,13 +279,11 @@ macro_rules! geometry_scaled {
         }
 
         impl Geometry {
-            /// The parameters whose scaling no committed deck holds yet
-            /// (`docs/bsim4.md`); a nonzero term of theirs is refused.
-            /// `vbm` moves the oracle's body limit, which is not held.
-            pub const UNHELD: [&'static str; 1] = ["vbm"];
+            /// The parameters whose geometry scaling is not supported.
+            pub const UNHELD: [&'static str; 0] = [];
 
             /// The `[l, w, p]` terms of the parameter the card spells
-            /// `name`.
+            /// `name`, matched case-insensitively.
             pub fn term(&self, name: &str) -> Option<[f64; 3]> {
                 $(
                     if name.eq_ignore_ascii_case(stringify!($name).trim_end_matches('_')) {
@@ -252,14 +296,9 @@ macro_rules! geometry_scaled {
             /// The first unheld parameter with a nonzero term, as the card
             /// spells it.
             pub fn unheld(&self) -> Option<&'static str> {
-                self.unheld_terms().next()
-            }
-
-            pub(super) fn unheld_terms(&self) -> impl Iterator<Item = &'static str> + '_ {
                 Self::UNHELD
-                    .iter()
-                    .copied()
-                    .filter(|name| self.term(name).is_some_and(|t| t != [0.0; 3]))
+                    .into_iter()
+                    .find(|name| self.term(name).is_some_and(|terms| terms != [0.0; 3]))
             }
         }
 
@@ -295,13 +334,30 @@ macro_rules! geometry_scaled {
                 }
             }
 
-            /// The defaults of an omitted `uc` and `uc1` under the mobility
-            /// model `mobmod`: in m/V² at `mobmod` 0 and in 1/V at `mobmod` 1,
-            /// where they scale the vertical-field degradation
-            /// (`docs/bsim4.md`). `None` for any other selector.
+            /// An omitted `ua` defaults to `1e-9` m/V for `mobmod` 0 and 1
+            /// and to `1e-15` in `(m/V)^eu` for `mobmod` 2. `mobmod` 3
+            /// takes the default of 0: it is the model the oracle's reset
+            /// leaves a card of the 4.5 line with (`selector_reset.sp`),
+            /// and on the 4.6 line the high-k model's own default, in
+            /// `(MV/cm)^eu` (`mobility_high_k.sp`). `None` for any other
+            /// selector.
+            fn ua_default(mobmod: i32) -> Option<f64> {
+                match mobmod {
+                    0 | 1 | 3 => Some(1.0e-9),
+                    2 => Some(1.0e-15),
+                    _ => None,
+                }
+            }
+
+            /// Defaults for omitted `uc` and `uc1`. `uc` is in m/V² for
+            /// `mobmod` 0, in 1/V for `mobmod` 1, and in `(m/V)^eu/V` for
+            /// `mobmod` 2 (`docs/bsim4.md`). `uc1` shares those units at
+            /// `tempmod` 0; at `tempmod` 1 the same number is in 1/K.
+            /// `mobmod` 3 takes the defaults of 0 on either line, as in
+            /// `ua_default`. `None` for any other selector.
             fn uc_defaults(mobmod: i32) -> Option<(f64, f64)> {
                 match mobmod {
-                    0 => Some((-4.65e-11, -5.6e-11)),
+                    0 | 2 | 3 => Some((-4.65e-11, -5.6e-11)),
                     1 => Some((-0.0465, -0.056)),
                     _ => None,
                 }
@@ -323,7 +379,17 @@ macro_rules! geometry_scaled {
             /// pp/(Leff Weff')`. `None` when a scaled value leaves the
             /// finite range.
             pub fn scaled(&self, leff: f64, weff: f64) -> Option<Params> {
+                self.scaled_for_dc(leff, weff).filter(|p| p.eu.is_finite())
+            }
+
+            /// DC checks the scaled exponent only for currents at `mobmod` 2
+            /// and 3. The threshold and the other mobility models do not use it.
+            pub(super) fn scaled_for_dc(&self, leff: f64, weff: f64) -> Option<Params> {
                 let mut p = self.clone();
+                // Before the scaling: the reset gives an omitted `ua`,
+                // `uc` and `uc1` their defaults, which the geometry terms
+                // then add to.
+                p.reset_selectors();
                 if !p.dsub_given {
                     p.dsub = p.drout;
                 }
@@ -339,7 +405,7 @@ macro_rules! geometry_scaled {
                     p.$name = p.$name + lt * inv_l + wt * inv_w + pt * inv_area;
                 )*
                 $(
-                    if !p.$name.is_finite() {
+                    if stringify!($name) != "eu" && !p.$name.is_finite() {
                         return None;
                     }
                 )*
@@ -348,6 +414,13 @@ macro_rules! geometry_scaled {
                 }
                 if !self.vtl_given || self.vtl <= 0.0 {
                     p.vtl = 0.0;
+                }
+                // The card's own `lambda` switches velocity overshoot
+                // (5.9.1): omitted or at or below zero, the term is off
+                // whatever the scaling makes of it; above zero, the
+                // scaled value acts with either sign.
+                if self.lambda_ <= 0.0 {
+                    p.lambda_ = 0.0;
                 }
                 Some(p)
             }
@@ -366,10 +439,11 @@ geometry_scaled! {
     minv, voff, tvoff, nfactor, cdsc, cdscd, cdscb, cit,
     // Bulk charge, mobility and source/drain resistance (Chapter 5).
     a0, ags, b0, b1, keta,
-    u0, ua, ub, uc, ud, ud1, up, lp, ute, ua1, ub1, uc1,
+    u0, ua, ub, uc, ud, ud1, ucs, eu, up, lp, ute, ua1, ub1, uc1,
     prwg, prwb, rdsw, wr, prt,
-    // Saturation (5.6) and source-end velocity limit (5.9.2).
-    a1, a2, vsat, at_, delta, vtl, xn,
+    // Saturation (5.6), velocity overshoot (5.9.1) and source-end
+    // velocity limit (5.9.2).
+    a1, a2, vsat, at_, delta, lambda_, vtl, xn,
     // Output conductance (5.7) and impact ionisation (6.1).
     pclm, pdiblc1, pdiblc2, pdiblcb, drout, pvag, fprout, pdits, pditsd, pscbe1, pscbe2,
     alpha0, alpha1, beta0,
@@ -381,26 +455,64 @@ geometry_scaled! {
 
 parameters! {
     // Model selectors reached by the cards (Appendix A.1).
-    /// `mobmod`: mobility model selector; 0 or 1. At 1 the oracle scales the
-    /// vertical-field degradation by `1 + uc Vbseff` (`docs/bsim4.md`).
+    /// `mobmod`: mobility model selector; 0, 1, 2 or 3. At 1 the oracle scales
+    /// the vertical-field degradation by `1 + uc Vbseff`; at 2 the degradation
+    /// is `(ua + uc Vbseff) Eeff^eu`, the universal mobility model (5.2.6),
+    /// and at 3, on the 4.6 line, the same over a field in MV/cm, the
+    /// high-k model ((5.13) of the 4.6 manual) (`docs/bsim4.md`). A card that writes any other value is left with
+    /// 0, as in the oracle, except 3, which it keeps: the oracle resets
+    /// that one on the 4.5 line alone (`Params::mobility_model`). A value
+    /// written to this field is taken as the one a card writes last: the
+    /// reset, and the defaults it gives an omitted `ua`, `uc` and `uc1`
+    /// (`ua_given`, `uc_given`, `uc1_given`), hold for it where the card is
+    /// scaled for an instance (`Params::scaled`).
     pub mobmod: i32 = 0,
-    /// `rdsmod`: where the source/drain resistance lives; 0 or 1.
+    /// `rdsmod`: where the source/drain resistance lives; 0 or 1. Any
+    /// other value is the 0 the oracle resets it to, on a card
+    /// (`Params::set`) and in this field alike.
     pub rdsmod: i32 = 0,
-    /// `tempmod`: temperature model; 0 only.
+    /// `tempmod`: temperature model; 0, 1, 2 and, on the 4.6 line, 3. The
+    /// oracle reads a card's value as the nearest integer, a half taken
+    /// upward, and keeps 2, and 3 on the 4.6 line, which the later manuals
+    /// define: at 2 the laws of 1 with the pocket-implant DITS shift of the
+    /// threshold at the thermal voltage of `tnom`, at 3 those with the
+    /// mobility coefficients under a power law. Any other value is reset
+    /// to its default of 0 with a warning: `tempmod = 1.5` is 2 and
+    /// `tempmod = 3` is 0 on the 4.5 line, whichever of `tempmod` and
+    /// `version` the card writes first (`Params::temperature_model`). A
+    /// value written to this field is taken as the one a card writes last:
+    /// the reset holds for it where the card is scaled for an instance
+    /// (`Params::scaled`).
     pub tempmod: i32 = 0,
-    /// `diomod`: junction diode model; 0, 1 and 2.
+    /// `diomod`: junction diode model; 0, 1 and 2. A card's value is read
+    /// as the oracle reads it, and any other integer is reset to 1, on a
+    /// card (`Params::set`) and in this field alike.
     pub diomod: i32 = 1,
-    /// `binunit`: geometry coefficients use micrometres at 1, metres otherwise.
+    /// `binunit`: geometry coefficients use micrometres at 1, metres
+    /// otherwise. A card's value is read as the oracle reads it, the
+    /// nearest integer with a half taken upward, and the oracle keeps
+    /// whatever integer results: `binunit = 1.5` is 2, metres.
     pub binunit: i32 = 1,
     /// `paramchk`: a selector of 1 applies the limits of `a2` (0.01 to 1)
     /// and zeroes a negative `prwg` at the geometry reached by the check.
+    /// Any other integer is no check. A card's value is read as the oracle
+    /// reads it, the nearest integer with a half taken upward
+    /// (`Params::integer_selector`).
     pub paramchk: i32 = 1,
-    /// `geomod`: geometry of the end diffusions (Chapter 11).
+    /// `geomod`: geometry of the end diffusions (Chapter 11). A card's value
+    /// is read as the oracle reads it, the nearest integer with a half taken
+    /// upward, and the oracle keeps whatever integer results, -1 included,
+    /// which it warns about.
     pub geomod: i32 = 0,
-    /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter.
+    /// `permod`: a given `ps`/`pd` includes the gate-edge perimeter; 0 or
+    /// 1. A card's value is read as the oracle reads it, and any other
+    /// integer, 2 and -1 included, is reset to 1, on a card (`Params::set`)
+    /// and in this field alike.
     pub permod: i32 = 1,
     /// `rbodymod`: the substrate-resistance network (8.3.2); 0, 1 (the
-    /// five resistances of the card) or 2 (the scalable network).
+    /// five resistances of the card) or 2 (the scalable network). A card's
+    /// value is read as the oracle reads it, and any other integer is reset
+    /// to 0, on a card (`Params::set`) and in this field alike.
     pub rbodymod: i32 = 0,
 
     // Process parameters (Appendix A.3).
@@ -422,7 +534,8 @@ parameters! {
     pub ngate: f64 = 0.0,
     /// `nsub`: substrate doping for the derived `k1` and `k2`, in cm⁻³.
     pub nsub: f64 = 6.0e16,
-    /// `vbm`: the body bias at which the depletion width equals the doping profile depth, in volts.
+    /// `vbm`: the body bias at which the depletion width equals the doping profile depth, in
+    /// volts; below the body-bias limit of (2.5.9) it takes that limit's place.
     pub vbm: f64 = -3.0,
     /// `xt`: the doping profile depth for the derived `k1` and `k2`, in metres.
     pub xt: f64 = 1.55e-7,
@@ -515,17 +628,41 @@ parameters! {
     /// `u0`: low-field mobility in card units, converted to m²/(V·s) by `scaled`.
     pub u0: f64 = 0.067,
     /// `ua`: first mobility degradation coefficient, in m/V for `mobmod` 0 and 1.
+    /// For `mobmod` 2 it multiplies `Eeff^eu`, so its units are `(m/V)^eu`
+    /// and its default is `1e-15` (`ua_default`); for `mobmod` 3 they are
+    /// `(MV/cm)^eu`, with the default of `mobmod` 0.
     pub ua: f64 = 1.0e-9,
     /// `ub`: second mobility degradation coefficient, in (m/V)² for `mobmod` 0 and 1.
+    /// Inert at `mobmod` 2 and 3.
     pub ub: f64 = 1.0e-19,
     /// `uc`: body bias dependence of the mobility degradation, in m/V² for
-    /// `mobmod` 0 and in 1/V for `mobmod` 1, where it scales the
-    /// vertical-field degradation; the default is `-0.0465` there.
+    /// `mobmod` 0 and in 1/V for `mobmod` 1 (default `-0.0465`). For
+    /// `mobmod` 2, `uc · Vbseff` has the units of `ua`, so `uc` is in `(m/V)^eu/V`,
+    /// and at `mobmod` 3 in `(MV/cm)^eu/V`.
     pub uc: f64 = -4.65e-11,
-    /// `ud`: mobility degradation due to vertical field, for `mobmod` 0 and 1.
+    /// `ud`: mobility degradation due to vertical field at `mobmod` 0 and 1.
+    /// At `mobmod` 2, BSIM4.5 ignores it. On BSIM4.6 only zero
+    /// temperature-adjusted `ud` is supported, except at `mobmod` 3, where
+    /// the high-k model's own term (`ucs`) is held at `tnom` on a channel
+    /// of 1 µm or more and refused elsewhere.
     pub ud: f64 = 1.0e14,
-    /// `ud1`: temperature coefficient of `ud` (12.2.5).
+    /// `eu`: exponent of the effective field in the universal mobility model
+    /// of `mobmod` 2 (5.2.6) and in the high-k model of `mobmod` 3. The
+    /// p-channel default is 1.0. Geometry scales
+    /// the exponent through `leu`, `weu` and `peu`. The oracle resets a
+    /// negative scaled exponent to zero with a warning. The core refuses it.
+    pub eu: f64 = 1.67,
+    /// `ud1`: temperature coefficient of `ud`. At `tempmod` 0 `ud` gains
+    /// `ud1 (T/Tnom - 1)` (12.2.5), so `ud1` has the units of `ud`. At
+    /// `tempmod` 1 and 2 `ud` is multiplied by `1 + ud1 (T - Tnom)`
+    /// (12.2.10), so `ud1` is in 1/K; at `tempmod` 3 by `(T/Tnom)^ud1`.
     pub ud1: f64 = 0.0,
+    /// `ucs`: exponent of the overdrive factor of the `ud` term in the
+    /// high-k mobility model of `mobmod` 3, held at `tnom` alone
+    /// (`docs/bsim4.md`, "The high-k mobility model"). The p-channel
+    /// default is 1.0. Geometry scales the exponent through `lucs`, `wucs`
+    /// and `pucs`.
+    pub ucs: f64 = 1.67,
     /// `up`: pocket-implant mobility degradation coefficient.
     pub up: f64 = 0.0,
     /// `lp`: its channel-length reference, in metres.
@@ -537,23 +674,43 @@ parameters! {
     /// `prwb`: body bias dependence of the resistance; it multiplies
     /// `√(Φs − Vbseff) − √Φs`, in 1/√V.
     pub prwb: f64 = 0.0,
-    /// `rdswmin`: minimum source/drain resistance, in ohms.
+    /// `rdswmin`: minimum source/drain resistance per unit width, in
+    /// ohm·µm^`wr` (ohm·µm at `wr` 1). The junction width of one finger in
+    /// micrometres, raised to `wr`, divides it to give ohms (see `wr`).
     pub rdswmin: f64 = 0.0,
-    /// `rdsw`: source/drain resistance per unit width, in ohm·metres.
+    /// `rdsw`: source/drain resistance per unit width, in ohm·µm^`wr`,
+    /// divided as `rdswmin` is.
     pub rdsw: f64 = 200.0,
-    /// `rdwmin`: minimum drain resistance for `rdsmod` 1, in ohms.
+    /// `rdwmin`: minimum drain resistance per unit width for `rdsmod` 1, in
+    /// ohm·µm^`wr` (ohm·µm at `wr` 1). The junction width of one finger in
+    /// micrometres, raised to `wr`, and the number of fingers divide it to
+    /// give ohms (see `wr`).
     pub rdwmin: f64 = 0.0,
-    /// `rswmin`: minimum source resistance for `rdsmod` 1, in ohms.
+    /// `rswmin`: minimum source resistance per unit width for `rdsmod` 1,
+    /// in ohm·µm^`wr`, divided as `rdwmin` is.
     pub rswmin: f64 = 0.0,
-    /// `rdw`: drain resistance per unit width for `rdsmod` 1, in ohm·metres.
+    /// `rdw`: drain resistance per unit width for `rdsmod` 1, in
+    /// ohm·µm^`wr`, divided as `rdwmin` is.
     pub rdw: f64 = 100.0,
-    /// `rsw`: source resistance per unit width for `rdsmod` 1, in ohm·metres.
+    /// `rsw`: source resistance per unit width for `rdsmod` 1, in
+    /// ohm·µm^`wr`, divided as `rdwmin` is.
     pub rsw: f64 = 100.0,
-    /// `prt`: temperature coefficient of the series resistances: each one
-    /// the card gives gains `prt (T/Tnom - 1)` in its own unit, so the
-    /// coefficient is in ohm·metres (12.4.1 to 12.4.6).
+    /// `prt`: temperature coefficient of the series resistances. At
+    /// `tempmod` 0 each one the card gives gains `prt (T/Tnom - 1)` in its
+    /// own unit, so the coefficient is in ohm·µm^`wr` (12.4.1 to 12.4.6). At
+    /// `tempmod` 1, 2 and 3 each is multiplied by `1 + prt (T - Tnom)`
+    /// instead, so `prt` is in 1/K (12.4.7 to 12.4.12).
     pub prt: f64 = 0.0,
     /// `wr`: exponent of the width in the source/drain resistance (5.3.1).
+    /// The width it raises is the junction width of one finger in
+    /// micrometres, `1e6 · Weffcj` with `Weffcj` in metres. `rdsw` and
+    /// `rdswmin` are divided by `(1e6 · Weffcj)^wr` to give the ohms in
+    /// series with the channel of one finger. `rsw`, `rdw`, `rswmin` and
+    /// `rdwmin` are divided by that and by the number of fingers to give
+    /// the ohms at their terminal. So `wr` also sets the unit of those six
+    /// values, and of `prt` at `tempmod` 0: ohm·µm^`wr`, which is ohm·µm at
+    /// the default of 1. At that default a minimum of 100 is 50 Ω on one
+    /// finger with a junction width of 2 µm, and 10 Ω at 10 µm.
     pub wr: f64 = 1.0,
 
     // Substrate resistance network (Chapter 8.3).
@@ -636,7 +793,8 @@ parameters! {
     pub vsat: f64 = 8.0e4,
     /// `delta`: `Vdseff` smoothing parameter, in volts.
     pub delta: f64 = 0.01,
-    /// `lambda`: velocity overshoot coefficient.
+    /// `lambda`: velocity overshoot coefficient (5.9.3), in m³/(V s); the
+    /// term is off at or below zero.
     pub lambda_: f64 = 0.0,
     /// `vtl`: source-end thermal velocity, in m/s (5.9.5).
     pub vtl: f64 = 2.0e5,
@@ -854,17 +1012,34 @@ parameters! {
     pub lodk2: f64 = 1.0,
     pub lodeta0: f64 = 1.0,
 
-    // Temperature (Chapter 12, `tempmod` 0).
+    // Temperature (Chapter 12, `tempmod` 0 and 1).
     /// `ute`: temperature exponent of mobility.
     pub ute: f64 = -1.5,
-    /// `ua1`: temperature coefficient of `ua`, in m/V.
+    /// `ua1`: temperature coefficient of `ua`. At `tempmod` 0 `ua` gains
+    /// `ua1 (T/Tnom - 1)`, so `ua1` has the units of `ua`: m/V for `mobmod` 0
+    /// and 1, `(m/V)^eu` for `mobmod` 2 and `(MV/cm)^eu` for `mobmod` 3. At `tempmod` 1 and 2 `ua` is multiplied
+    /// by `1 + ua1 (T - Tnom)`, so `ua1` is in 1/K for every `mobmod`; at
+    /// `tempmod` 3 by `(T/Tnom)^ua1`, an exponent without a unit.
     pub ua1: f64 = 1.0e-9,
-    /// `ub1`: temperature coefficient of `ub`, in (m/V)².
+    /// `ub1`: temperature coefficient of `ub`. At `tempmod` 0 `ub` gains
+    /// `ub1 (T/Tnom - 1)`, so `ub1` has the units of `ub`: (m/V)² for `mobmod`
+    /// 0 and 1. At `tempmod` 1 and 2 `ub` is multiplied by
+    /// `1 + ub1 (T - Tnom)`, so `ub1` is in 1/K; at `tempmod` 3 by
+    /// `(T/Tnom)^ub1`. `mobmod` 2 and 3 have no `ub` term, so `ub1` has no
+    /// effect there.
     pub ub1: f64 = -1.0e-18,
-    /// `uc1`: temperature coefficient of `uc`, in m/(V²·K) for `mobmod` 0 and
-    /// in 1/(V·K) for `mobmod` 1; the default is `-0.056` there.
+    /// `uc1`: temperature coefficient of `uc`. At `tempmod` 0 `uc` gains
+    /// `uc1 (T/Tnom - 1)`, so `uc1` has the units of `uc`: m/V² for `mobmod` 0,
+    /// 1/V for `mobmod` 1 (default `-0.056`), `(m/V)^eu/V` for `mobmod` 2
+    /// and `(MV/cm)^eu/V` for `mobmod` 3.
+    /// At `tempmod` 1 and 2 `uc` is multiplied by `1 + uc1 (T - Tnom)`, so
+    /// `uc1` is in 1/K for every `mobmod`; at `tempmod` 3 by `(T/Tnom)^uc1`.
     pub uc1: f64 = -5.6e-11,
-    /// `at`: temperature coefficient of the saturation velocity, in m/s per kelvin.
+    /// `at`: temperature coefficient of the saturation velocity. At `tempmod`
+    /// 0 `vsat` loses `at (T/Tnom - 1)`, so `at` is in m/s. At `tempmod` 1,
+    /// 2 and 3 `vsat` is multiplied by `1 - at (T - Tnom)`, so `at` is in
+    /// 1/K. The default is a `tempmod` 0 value: at `tempmod` 1 it turns
+    /// that factor negative above `tnom`.
     pub at_: f64 = 3.3e4,
     /// `tvoff`: temperature coefficient of `voff` in inverse kelvin. The
     /// oracle scales `voff` by `1 + tvoff (T - Tnom)` using temperatures in kelvin.
@@ -895,12 +1070,15 @@ parameters! {
         /// An explicit positive `vtl` enables the source-end velocity limit.
         "vtl" => vtl_given,
         /// Whether the card wrote `vfb`: without it the flat-band
-        /// voltage follows from `vth0` (2.1.4).
+        /// voltage follows from `vth0` (2.1.4), or is `-1 V` where the card
+        /// omits `vth0` too (`Dc::size`).
         "vfb" => vfb_given,
         /// Whether the card wrote `vth0`; with both given `vth0` wins.
         "vth0" => vth0_given,
-        /// Whether the card wrote `k1` and `k2`: without them the two
-        /// follow from `ndep`, `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12).
+        /// Whether the card wrote `k1` and `k2`: without one the default
+        /// of the manual stands, without both the pair follows from `ndep`,
+        /// `nsub`, `xt` and `vbm` (2.2.8 to 2.2.12), unscaled by the
+        /// geometry terms of the coefficient (`Dc::body_coefficients`).
         "k1" => k1_given,
         "k2" => k2_given,
         /// Whether the card wrote `dsub`: without it `dsub` takes the
@@ -922,6 +1100,9 @@ parameters! {
         /// Whether the card wrote `ud`: an omitted value takes the
         /// default of its [`Release`].
         "ud" => ud_given,
+        /// Whether the card wrote `ua`: an omitted value takes the default
+        /// of the card's `mobmod` (`ua_default`).
+        "ua" => ua_given,
         /// Whether the card wrote `uc` or `uc1`: an omitted value takes
         /// the default of the card's `mobmod`.
         "uc" => uc_given,
@@ -940,6 +1121,121 @@ parameters! {
 }
 
 impl Params {
+    /// The integer the oracle reads the card value of an integer selector
+    /// as, before its parameter check sees it: the nearest integer, a half
+    /// taken upward. ngspice-47 prints `mobmod = 2.4` as model 2, `1.5` as
+    /// 2, `0.5` as 1 and, on the 4.6 line, `2.5` as the high-k model 3;
+    /// `rdsmod = 1.1` and `0.5` as 1 and `0.4` as 0; `paramchk = 0.5` and
+    /// `1.4` as the checked card of 1 and `0.4` and `1.5` as the unchecked
+    /// ones of 0 and 2; `binunit = 0.5` as 1 and `1.5` as 2; `tempmod`,
+    /// `diomod`, `rbodymod` of `0.5` as 1 and of `1.5` as 2; `permod = 0.5`
+    /// as 1 and of `1.5`, read as 2, reset to 1; and the decimal
+    /// `0.49999999999999994`, the double next below a half, as 1, which is
+    /// what adding a half in double precision before taking the floor
+    /// gives (`selector_fraction.sp`, `selector_fraction_unit.sp`,
+    /// `selector_fraction_tempmod.sp`, `selector_fraction_body.sp`,
+    /// `docs/bsim4.md`). A value beyond the range of an `i32` saturates,
+    /// and is reset like any other integer without a model; a NaN is 0.
+    fn integer_selector(value: f64) -> i32 {
+        (value + 0.5).floor() as i32
+    }
+
+    /// The selector the oracle's parameter check leaves: the integer it
+    /// read, `selector`, where it has a model for it, one of `held`, and
+    /// the selector's `default` where it has none, with a warning.
+    fn reset_selector(selector: i32, held: std::ops::RangeInclusive<i32>, default: i32) -> i32 {
+        if held.contains(&selector) {
+            selector
+        } else {
+            default
+        }
+    }
+
+    /// The mobility model the card is left with on the line it declares:
+    /// its `mobmod`, except that the oracle's parameter check resets
+    /// `mobmod = 3`, the high-k model of the 4.6 line, to 0 with a warning
+    /// on the 4.5 line (`selector_reset.sp`). The reset is taken here and
+    /// not when the card is read, so that it holds whichever of `mobmod`
+    /// and `version` the card writes first. 3 is the high-k model itself,
+    /// on the 4.6 line alone. Any other value without a model, which `set`
+    /// never leaves on a card and a write to the field can, is 0 on
+    /// either line, as the oracle resets a card that writes it.
+    pub fn mobility_model(&self) -> i32 {
+        match self.mobmod {
+            model @ 0..=2 => model,
+            3 if self.release == Release::Bsim46 => 3,
+            _ => 0,
+        }
+    }
+
+    /// The temperature model the card is left with on the line it declares:
+    /// its `tempmod`, except that the oracle's parameter check resets
+    /// `tempmod = 3`, which the 4.6 line alone has a model for, to 0 with
+    /// a warning on the 4.5 line. Like `mobility_model`, the reset is taken
+    /// when the card is scaled and not when it is read, so that it holds
+    /// whichever of `tempmod` and `version` the card writes first. The 2 of
+    /// either line and the 3 of the 4.6 line are the models the later
+    /// manuals define, which the core holds. Any other value, which `set`
+    /// never leaves on a card and a write to the field can, is 0, as the
+    /// oracle resets a card that writes it.
+    pub fn temperature_model(&self) -> i32 {
+        match self.tempmod {
+            model @ 0..=2 => model,
+            3 if self.release == Release::Bsim46 => 3,
+            _ => 0,
+        }
+    }
+
+    /// Gives an omitted `ua`, `uc` and `uc1` the defaults of the mobility
+    /// model `model` (`ua_default`, `uc_defaults`); a value the card wrote
+    /// is kept.
+    fn take_mobility_defaults(&mut self, model: i32) {
+        if let Some(ua) = Self::ua_default(model) {
+            if !self.ua_given {
+                self.ua = ua;
+            }
+        }
+        if let Some((uc, uc1)) = Self::uc_defaults(model) {
+            if !self.uc_given {
+                self.uc = uc;
+            }
+            if !self.uc1_given {
+                self.uc1 = uc1;
+            }
+        }
+    }
+
+    /// What the oracle's parameter check leaves of a selector it has no
+    /// model for, on the copy of the card that is scaled for an instance:
+    /// `mobmod` is the model of the card's line (`mobility_model`), with
+    /// the defaults of `mobmod = 0` for an omitted `ua`, `uc` and `uc1`
+    /// where the check resets it; `tempmod` is the model of the card's line
+    /// (`temperature_model`); `rdsmod` is 0 unless it is 1; and `diomod`
+    /// is 1 outside 0 to 2, `permod` 1 outside 0 and 1 and `rbodymod` 0
+    /// outside 0 to 2 (`set_selector`). A card read through `set` carries
+    /// all of this already, except the `mobmod` of 3 and the `tempmod` of 3
+    /// it keeps for its line to decide. A selector written to the public
+    /// field does not, and the values of the model selected before it stay
+    /// on the card: the field is taken as the value a card writes last, so
+    /// that `mobmod = 2` and then a field of 3 is the card that writes
+    /// `mobmod = 2 mobmod = 3` (`mmt` of `selector_reset.sp`), with the
+    /// `ua` of `mobmod = 0`. A `mobmod` the check does not reset is left
+    /// with the values the card holds.
+    fn reset_selectors(&mut self) {
+        let model = self.mobility_model();
+        if model != self.mobmod {
+            self.take_mobility_defaults(model);
+            self.mobmod = model;
+        }
+        if self.rdsmod != 1 {
+            self.rdsmod = 0;
+        }
+        self.tempmod = self.temperature_model();
+        self.diomod = Self::reset_selector(self.diomod, 0..=2, 1);
+        self.permod = Self::reset_selector(self.permod, 0..=1, 1);
+        self.rbodymod = Self::reset_selector(self.rbodymod, 0..=2, 0);
+    }
+
     /// The 4.5 oracle uses the drain coefficients for source leakage and
     /// ignores the source parameters. On 4.6 each omitted coefficient,
     /// including each geometry term, inherits its drain counterpart.
@@ -1121,6 +1417,63 @@ mod tests {
     }
 
     #[test]
+    fn geometry_terms_are_available_by_card_name() {
+        let mut p = Params::default();
+        assert!(p.set("lK1", 1.0) && p.set("wvbm", -2.0) && p.set("pat", 3.0));
+        assert_eq!(p.geometry.term("K1"), Some([1.0, 0.0, 0.0]));
+        assert_eq!(p.geometry.term("vbm"), Some([0.0, -2.0, 0.0]));
+        assert_eq!(p.geometry.term("AT"), Some([0.0, 0.0, 3.0]));
+        assert_eq!(p.geometry.term("at_"), None);
+        assert_eq!(p.geometry.term("toxe"), None);
+        let no_unheld_terms: &[&str] = &[];
+        assert_eq!(Geometry::UNHELD.as_slice(), no_unheld_terms);
+        assert_eq!(p.geometry.unheld(), None);
+    }
+
+    #[test]
+    fn the_card_s_own_lambda_switches_the_scaled_coefficient() {
+        // ngspice-47 (`tests/bsim4_decks/velocity_overshoot.sp`): the
+        // geometry terms scale `lambda` like any other parameter, and the
+        // card's own value decides whether velocity overshoot is on.
+        let scaled = |extra: &[(&str, f64)]| {
+            let mut p = Params::default();
+            for (name, value) in extra {
+                assert!(p.set(name, *value), "{name}");
+            }
+            p.scaled(1e-7, 1e-5).unwrap().lambda_
+        };
+        let near = |got: f64, want: f64| (got - want).abs() <= 1e-21;
+        assert_eq!(scaled(&[]), 0.0);
+        assert_eq!(scaled(&[("lambda", 1e-9)]), 1e-9);
+        // 1e-9 + 1e-10 / 0.1 + 2e-8 / 10 + 1e-9 / (0.1 * 10), in µm.
+        assert!(near(
+            scaled(&[
+                ("lambda", 1e-9),
+                ("llambda", 1e-10),
+                ("wlambda", 2e-8),
+                ("plambda", 1e-9),
+            ]),
+            5e-9
+        ));
+        // In metres at `binunit = 2`.
+        assert!(near(
+            scaled(&[("binunit", 2.0), ("lambda", 1e-9), ("llambda", 1e-16)]),
+            2e-9
+        ));
+        // Above zero on the card, the scaled value keeps its sign.
+        assert!(near(
+            scaled(&[("lambda", 1e-9), ("llambda", -2e-10)]),
+            -1e-9
+        ));
+        // Omitted, zero or negative on the card, the term is off whatever
+        // the geometry makes of it.
+        assert_eq!(scaled(&[("llambda", 1e-10)]), 0.0);
+        assert_eq!(scaled(&[("lambda", 0.0), ("llambda", 1e-10)]), 0.0);
+        assert_eq!(scaled(&[("lambda", -1e-9), ("llambda", 4e-10)]), 0.0);
+        assert_eq!(scaled(&[("lambda", -1e-9)]), 0.0);
+    }
+
+    #[test]
     fn source_leakage_terms_inherit_individually_until_overridden() {
         let mut params = Params::default();
         // At 1 um by 10 um the 4.62 oracle inherits the drain length
@@ -1234,12 +1587,18 @@ mod tests {
             Params {
                 vth0: -0.7,
                 u0: 0.025,
+                eu: 1.0,
+                ucs: 1.0,
                 ..Params::default()
             }
         );
         assert_eq!(n.vth0, 0.7);
         assert_eq!(p.vth0, -0.7);
         assert_eq!(p.u0, 0.025);
+        // The manual gives `eu` 1.67 on an n-channel card and 1.0 on a
+        // p-channel one, the exponent of `mobmod` 2.
+        assert_eq!((n.eu, p.eu), (1.67, 1.0));
+        assert_eq!((n.ucs, p.ucs), (1.67, 1.0));
         // The oracle gives both polarities the same `vsat` and `uc` (#179 review).
         assert_eq!((p.vsat, p.uc), (8.0e4, -4.65e-11));
         assert_eq!((n.vsat, n.uc), (8.0e4, -4.65e-11));
@@ -1292,7 +1651,52 @@ mod tests {
         let mut again = Params::with_polarity(Polarity::Nmos);
         assert!(again.set("mobmod", 1.0) && again.set("mobmod", 0.0));
         assert_eq!((again.uc, again.uc1), (-4.65e-11, -5.6e-11));
-        assert!(again.set("mobmod", 2.0));
-        assert_eq!((again.uc, again.uc1), (-4.65e-11, -5.6e-11));
+        let mut refused = Params::with_polarity(Polarity::Nmos);
+        assert!(refused.set("mobmod", 3.0));
+        assert_eq!(
+            (refused.uc, refused.uc1, refused.ua),
+            (-4.65e-11, -5.6e-11, 1.0e-9)
+        );
+    }
+
+    #[test]
+    fn mobmod_2_selects_the_defaults_of_the_universal_mobility_model() {
+        // ngspice-47 prints a `mobmod` 2 card that omits `ua`, `uc` and `uc1`
+        // like one that writes `1e-15`, `-4.65e-11` and `-5.6e-11`
+        // (`mobility_universal*.sp`): the manual's `uc` and `uc1` are those
+        // of `mobmod` 0, and `ua` is three orders below the others, for a
+        // field in V/m raised to `eu`.
+        let mut omitted = Params::with_polarity(Polarity::Nmos);
+        assert!(omitted.set("mobmod", 2.0));
+        assert_eq!(
+            (omitted.ua, omitted.uc, omitted.uc1),
+            (1.0e-15, -4.65e-11, -5.6e-11)
+        );
+        assert_eq!(omitted.eu, 1.67);
+        // A written value is kept, whichever of it and `mobmod` the card
+        // writes first.
+        let mut selector_first = Params::with_polarity(Polarity::Nmos);
+        assert!(selector_first.set("mobmod", 2.0));
+        assert!(selector_first.set("ua", 2.0e-15) && selector_first.set("uc", 0.0));
+        let mut value_first = Params::with_polarity(Polarity::Nmos);
+        assert!(value_first.set("ua", 2.0e-15) && value_first.set("uc", 0.0));
+        assert!(value_first.set("mobmod", 2.0));
+        assert_eq!(value_first, selector_first);
+        // Selecting `mobmod` 0 or 1 again restores the `ua` of those models
+        // where nothing was written.
+        let mut again = Params::with_polarity(Polarity::Nmos);
+        assert!(again.set("mobmod", 2.0) && again.set("mobmod", 1.0));
+        assert_eq!((again.ua, again.uc), (1.0e-9, -0.0465));
+        assert!(again.set("mobmod", 0.0));
+        assert_eq!((again.ua, again.uc), (1.0e-9, -4.65e-11));
+        // `eu` is a card parameter in any case, like the others.
+        let mut p = Params::with_polarity(Polarity::Pmos);
+        assert!(p.set("EU", 1.62));
+        assert_eq!(p.eu, 1.62);
+        assert!(Params::names().any(|n| n == "eu"));
+        assert!(p.set("LEU", 0.25));
+        assert_eq!(p.scaled(1e-6, 10e-6).unwrap().eu, p.eu + 0.25);
+        assert!(p.set("LEU", f64::MAX));
+        assert!(p.scaled(0.5e-6, 10e-6).is_none());
     }
 }

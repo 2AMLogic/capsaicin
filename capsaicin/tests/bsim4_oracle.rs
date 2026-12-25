@@ -38,7 +38,10 @@
 //! temperatures, each card next to the control with its coefficients folded
 //! into exponent 1. The `threshold_pocket_dits` decks hold the drain-induced
 //! threshold shift a pocket implant leaves (2.3.3), `dvtp0` and `dvtp1`, as
-//! the oracle forms it. `resistance_body.sp` and `resistance_body_temperature.sp`
+//! the oracle forms it. The `body_limit_vbm` decks hold the body-bias
+//! limit of (2.5.8) with `vbm` away from its default, and the
+//! `stress_k2_vbm` decks the stress shifts of `k2` and `eta0` across the
+//! sign of `k2` at such a `vbm`. `resistance_body.sp` and `resistance_body_temperature.sp`
 //! hold the body dependence of the source/drain resistance (`prwb`), the
 //! `resistance_minimum` decks its minimum (`rdswmin`), the
 //! `dits_output_conductance` decks the DITS output conductance (5.7.15),
@@ -47,6 +50,12 @@
 //! the `diffusion_resistance` decks the diffusion resistance (`rsh` with
 //! `nrs` and `nrd`, at internal nodes), `version_defaults.sp` the
 //! defaults that separate the 4.5 and 4.6 lines, and the
+//! `external_resistance_46` decks the external resistances of an
+//! `rdsmod = 1` card on the 4.6 line, where the 4.6.5 code prints the 4.5.0
+//! operating point, the `clm_length_46` decks the CLM and SCBE length of
+//! the 4.6 line, which carries the card's `epsrox` as the fix of 4.6.3,
+//! each 4.6 card at another dielectric beside the 4.5 card whose junction
+//! depth the fix scales, which the oracle prints alike, and the
 //! `swing_factor_limit` decks the limit the oracle applies to the swing
 //! factor below 0.5, with the charge of its depletion capacitance, and the
 //! `body_resistance` decks the substrate-resistance network (8.3.2,
@@ -66,7 +75,15 @@
 //! whose values carry the factor, which the oracle prints alike to the
 //! last digit; with every coefficient at zero the selector moves
 //! nothing, and `aborted/vsat_at_tempmod.sp` records the fatal check on
-//! the default `at` under the factor. The `instance_parameters` decks
+//! the default `at` under the factor. The `temperature_model_later` decks
+//! hold the two temperature models the later manuals define, at 27, 125
+//! and -40 C: `tempmod = 2`, the laws of 1 with the pocket-implant shift
+//! of the threshold at the thermal voltage of `tnom`, on either line, and
+//! `tempmod = 3`, on the 4.6 line, `tempmod = 2` with the mobility
+//! coefficients under a power law; each card beside the control the laws
+//! predict, which the oracle prints alike, and the cards at 3 on the 4.5
+//! line and at 4 on both lines beside the `tempmod = 0` card the oracle
+//! resets them to. The `instance_parameters` decks
 //! hold the instance parameters `delvto`, `mulu0` and `dtemp` as the
 //! oracle applies them. Add `delvto` to the card's signed `vth0`, add it
 //! to a given NMOS `vfb`, and subtract it from a given PMOS `vfb`.
@@ -142,8 +159,12 @@
 //! solve across all seven conditions. For each omitted bin,
 //! `fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter`
 //! compares both Rust refusals to single-instance ngspice measurements at
-//! the same condition. Two sky130 HVT bins have a documented disagreement
-//! between the core's `a2` refusal and ngspice's fatal `u0` check.
+//! the same condition. On three sky130 HVT bins the scaled `a2` is not
+//! positive on two fingers: the oracle's parameter check sets it to 0.01
+//! and so does the core, which does what the oracle does at each of their
+//! 21 conditions, and the `pinned_sky130_pfet_01v8_hvt_bins_fingers_a2`
+//! decks hold the 13 operating points the oracle solves there
+//! (`clamped_a2_decks_hold_the_bins_the_oracle_solves`).
 //! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
 //! device (`docs/bsim4.md`).
 //! At −40 °C a forward body bias of 0.5 V is refused on the
@@ -313,7 +334,47 @@
 //! device, which the entry point of the library does not load, the same
 //! way. `body_resistance_junction.sp` holds the emission coefficient of
 //! each body junction behind the network: a card that leaves `njd`
-//! unwritten gives its drain junction `njs`, as the oracle does.
+//! unwritten gives its drain junction `njs`, as the oracle does. The
+//! `velocity_overshoot` decks hold velocity overshoot (5.9.1, `lambda`) at
+//! 27, 125 and -40 C, as the oracle computes it and not as (5.9.2) has it:
+//! `Vdsat` and `Vdseff` are those of the plain `Esat`, and the factor of
+//! (5.9.3) then scales `Esat Leff` in the channel conductance, the `pvag`
+//! factor and the Early voltage at saturation, and in the CLM length on the
+//! 4.6 line; the card's own `lambda` switches the term and the
+//! geometry-scaled value acts with either sign.
+//! `refused/velocity_overshoot_reversed_field.sp` and the deck of that name
+//! in `aborted/` record what the oracle does where a negative scaled
+//! `lambda` takes the factor below zero. The `threshold_omitted` decks hold
+//! a card that omits `k1`, `k2` or `vth0` at 27, 125 and -40 C, each card
+//! beside the control that writes what the oracle gives it; the DC core
+//! refuses, by `vbm`, a card that omits both coefficients at `vbm = 0`
+//! (`aborted/threshold_omitted_vbm_zero.sp`).
+//!
+//! The `mobility_high_k` decks hold `mobmod = 3`, the high-k mobility model
+//! of the 4.6 line ((5.13) of the 4.6 manual), at 27, 125 and -40 C, as the
+//! oracle computes it and not as the page prints it: the `ua` and `uc`
+//! terms are those of `mobmod = 2` over a field in MV/cm, `ub` and `ub1`
+//! are inert, and each `hk_` card prints the `mobmod = 2` card beside it
+//! whose `ua` and `uc` are scaled by `(1e-8 / 6)^eu`. The copies away from
+//! 27 C hold the temperature coefficients at `tempmod` 0 and at `tempmod` 1
+//! the same way.
+//!
+//! The `resistance_negative` decks hold a negative internal minimum
+//! `rdswmin` at `rdsw = 0` on an unchecked card, written so or
+//! made so by `prt`, which the oracle keeps as written, and the clamp of a
+//! negative internal resistance on a checked card at the one geometry of
+//! its model; `refused/resistance_negative.sp` records the negative gated
+//! resistance and the minimum under a nonzero `rdsw`, where the oracle's
+//! printed conductances can depart from the slopes of its own current, and
+//! `refused/resistance_negative_check.sp` a checked card at two geometries.
+//!
+//! The `mobility_high_k_ud` decks hold the `ud` term of the
+//! same model, `ud [2 / (1 + Vgsteff / Vgsteff,Vth)]^ucs` over the overdrive
+//! at the threshold with the body bias at zero, at 27 C and on cards whose
+//! own `tnom` is 125 C and -40 C: the term is held at `tnom` alone and on
+//! channels of 1 um and above. `refused/mobility_high_k_ud.sp` and
+//! `refused/mobility_high_k_ud_short.sp` record what the oracle prints
+//! away from `tnom` and on a 0.15 um channel, where the core refuses it.
 //!
 //! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
 //! fragments, only the decks whose file name contains one of them are
@@ -338,9 +399,9 @@
 //! would be skipped.
 //!
 //! The decks of `bsim4_decks/aborted/` are cards the oracle cannot solve:
-//! the `base` card of `current_terms.sp` with one degenerate value, each in
-//! its own deck because one such card aborts the operating point of the
-//! whole circuit. The `.abort` file beside each holds the diagnostic the
+//! the `base` card of `current_terms.sp` (or the card the deck names) with
+//! one degenerate value, each in its own deck because one such card aborts
+//! the operating point of the whole circuit. The `.abort` file beside each holds the diagnostic the
 //! oracle printed (`aborted/update_abort.sh`), not the values it printed
 //! after the abort; the test requires both DC current entry points to
 //! refuse the card by the parameter the deck names.
@@ -2305,7 +2366,11 @@ fn core_parameter(message: &str) -> Option<&'static str> {
         "saturation velocity vsat at the temperature of evaluation outside the positive finite range" => {
             Some("vsat")
         }
-        "a non-positive non-saturation coefficient (a2)" => Some("a2"),
+        "a zero non-saturation coefficient (a2)" => Some("a2"),
+        "a non-saturation coefficient (a2) whose saturation Early voltage is not finite" => Some("a2"),
+        "a non-saturation coefficient (a2) whose Early voltage leaves the channel-length modulation without a positive operand" => {
+            Some("a2")
+        }
         "a non-positive or non-finite stress factor" => Some("a stress factor"),
         // The ambiguous stress/velocity refusal can occur on instances that
         // ngspice solves.
@@ -2436,10 +2501,18 @@ fn finger_probes<'a>(measurements: &'a str, device: &str) -> Vec<FingerProbe<'a>
         .collect()
 }
 
-/// Measured ngspice outcomes for the three high-Vt bins where the core
-/// encounters `a2` (tt, ff, ss, fs, sf, cold, hot). Both core entry
-/// points name `a2` except where they reach the shared `vsat` check.
-const HVT_A2_CASES: &[(f64, f64, [&str; 7])] = &[
+/// The three high-Vt bins whose geometry-scaled `a2` is not positive on
+/// two fingers, each with the measured ngspice outcome at the seven
+/// conditions (tt, ff, ss, fs, sf, cold, hot). ngspice-47 warns and sets
+/// such an `a2` to 0.01, and so does the core at the geometry the check
+/// confirms (`nonsaturation_zero.sp`). Until that increment of #120 the
+/// core refused the three by `a2` wherever it reached the check, the 13
+/// conditions the oracle solves included. It now does what the oracle
+/// does at all 21: where the oracle solves, both entry points evaluate
+/// and the `_bins_fingers_a2` deck of the condition holds the instance to
+/// the oracle's values; where the oracle stops, both name a parameter it
+/// reports as fatal.
+const HVT_CLAMPED_A2_BINS: &[(f64, f64, [&str; 7])] = &[
     (0.3888, 0.1643, ["ok", "ok", "ok", "u0", "ok", "ok", "ok"]),
     (0.4762, 0.2121, ["u0", "ok", "u0", "ok", "u0", "u0", "u0"]),
     (
@@ -2450,8 +2523,9 @@ const HVT_A2_CASES: &[(f64, f64, [&str; 7])] = &[
 ];
 
 /// Each omitted bin needs a condition where both Rust entry points name a
-/// parameter in the oracle's fatal diagnostics, or the exact measured
-/// `a2`/`u0` disagreement. Solved operating points never justify omission.
+/// parameter in the oracle's fatal diagnostics. Solved operating points
+/// never justify omission. On the bins of [`HVT_CLAMPED_A2_BINS`] the
+/// core also does what the oracle does at every condition.
 #[test]
 fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
     let dir = decks_dir();
@@ -2482,15 +2556,15 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 probes.len()
             ));
         }
-        let a2_cases = if device.0 == "sky130_pfet_01v8_hvt" {
-            HVT_A2_CASES
+        let clamped_a2 = if device.0 == "sky130_pfet_01v8_hvt" {
+            HVT_CLAMPED_A2_BINS
         } else {
             &[]
         };
-        for &(w, l, _) in a2_cases {
+        for &(w, l, _) in clamped_a2 {
             if !left_out.contains(&(w, l)) {
                 mismatched.push(format!(
-                    "{}: missing documented a2 case at w={w} l={l}",
+                    "{}: the bin of a clamped a2 at w={w} l={l} is not left out",
                     device.0
                 ));
             }
@@ -2505,7 +2579,7 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 ));
                 continue;
             };
-            let a2_case = a2_cases.iter().find(|&&(w, l, _)| *size == (w, l));
+            let clamped = clamped_a2.iter().find(|&&(w, l, _)| *size == (w, l));
             let mut parameters = HashSet::new();
             let mut diagnostics = Vec::new();
             let mut qualified = false;
@@ -2526,13 +2600,25 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
                 }
                 let agrees = shared_fatal(core, oracle).is_some();
                 qualified |= agrees;
-                if let Some((_, _, expected)) = a2_case {
-                    let fatal = expected[condition];
-                    let parameter = if fatal == "u0,vsat" { "vsat" } else { "a2" };
-                    if core != [Some(parameter); 2] || oracle != fatal {
-                        mismatched.push(format!("{context}; expected both core refusals to name {parameter} and ngspice to report {fatal}"));
-                    } else if fatal == "u0" {
-                        qualified = true;
+                if let Some((_, _, measured)) = clamped {
+                    // The core does what the oracle does: it evaluates
+                    // where the oracle solves and names a parameter the
+                    // oracle reports as fatal where the oracle stops.
+                    let measured = measured[condition];
+                    let as_the_oracle = if measured == "ok" {
+                        refusals == [None; 2]
+                    } else {
+                        agrees
+                    };
+                    if oracle != measured || !as_the_oracle {
+                        mismatched.push(format!(
+                            "{context}; expected ngspice to report {measured} and both entry points to {}",
+                            if measured == "ok" {
+                                "evaluate the instance"
+                            } else {
+                                "refuse it by a parameter ngspice reports"
+                            }
+                        ));
                     }
                 }
                 if report && !agrees && refusals.iter().any(Option::is_some) {
@@ -2610,6 +2696,88 @@ fn fingers_decks_leave_out_bins_the_core_refuses_by_a_checked_parameter() {
     );
 }
 
+/// The `_bins_fingers_a2` decks hold the solved operating points of
+/// [`HVT_CLAMPED_A2_BINS`]: the deck of each condition takes exactly the
+/// bins the oracle solves there, 13 in all, each as the `_bins_fingers`
+/// deck of the condition takes an instance (two fingers, its stress
+/// distances and its biases), from the same library section at the same
+/// temperature. `operating_point_parameters_match_the_oracle` compares
+/// their values. The names are built from the fixed list of conditions and
+/// never from the directory, so that a deck removed together with its
+/// expected file is still missed.
+#[test]
+fn clamped_a2_decks_hold_the_bins_the_oracle_solves() {
+    let dir = decks_dir();
+    let device = "sky130_pfet_01v8_hvt";
+    // The size of an instance, as its line writes it, and what the line
+    // writes beside it.
+    let size = |fet: &Device| {
+        let value = |name: &str| {
+            fet.call
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(0.0, |(_, v)| *v)
+        };
+        (value("w"), value("l"))
+    };
+    let on_fingers = |fet: &Device| -> Vec<(String, f64)> {
+        fet.call
+            .iter()
+            .filter(|(name, _)| name != "w" && name != "l")
+            .cloned()
+            .collect()
+    };
+    let biases = |deck: &Deck, fet: &Device| {
+        let [d, g, _, b] = &fet.nodes;
+        (deck.nodes[d], deck.nodes[g], deck.nodes[b])
+    };
+    let mut held = 0;
+    for (condition, suffix) in SKY130_DECKS.into_iter().enumerate() {
+        let fingers_name = pinned_deck(device, "bins_fingers", suffix);
+        let name = pinned_deck(device, "bins_fingers_a2", suffix);
+        assert!(dir.join(&name).is_file(), "missing required deck {name}");
+        let fingers = parse(&dir.join(&fingers_name));
+        let deck = parse(&dir.join(&name));
+        let solved: Vec<(f64, f64)> = HVT_CLAMPED_A2_BINS
+            .iter()
+            .filter(|(_, _, measured)| measured[condition] == "ok")
+            .map(|&(w, l, _)| (w, l))
+            .collect();
+        let sizes: Vec<(f64, f64)> = deck.devices.iter().map(size).collect();
+        assert_eq!(sizes, solved, "{name}: the bins the oracle solves");
+        let library = |deck: &Deck, name: &str| {
+            let library = deck
+                .library
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: a pinned deck reads a library"));
+            (
+                library.variable.clone(),
+                library.lib.clone(),
+                library.includes.clone(),
+            )
+        };
+        assert_eq!(
+            (library(&deck, &name), deck.temp),
+            (library(&fingers, &fingers_name), fingers.temp),
+            "{name}: the library section and the temperature of {fingers_name}"
+        );
+        // The first instance of the fingers deck stands for all of them:
+        // `on_two_fingers` puts what it writes on every bin.
+        let pattern = &fingers.devices[0];
+        for fet in &deck.devices {
+            assert_eq!(fet.model, pattern.model, "{name}: {}", fet.name);
+            assert_eq!(
+                (on_fingers(fet), biases(&deck, fet)),
+                (on_fingers(pattern), biases(&fingers, pattern)),
+                "{name}: {}: the fingers, the stress distances and the biases of {fingers_name}",
+                fet.name
+            );
+        }
+        held += sizes.len();
+    }
+    assert_eq!(held, 13);
+}
+
 /// With only gf180mcu configured, the coverage check must reach its decks
 /// even if sky130 is absent. A file in place of the gf180mcu library root
 /// makes attempting to load that library fail, independent of installed PDKs.
@@ -2641,6 +2809,92 @@ fn evaluated_difference(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
     a.iter().copied().filter(|size| !b.contains(size)).collect()
 }
 
+/// The pinned families that come as seven decks: the one without a suffix,
+/// the four process corners `_ss`, `_ff`, `_sf` and `_fs`, and a cold and a
+/// hot one. Each PDK is given with its cold and hot suffix, the sky130
+/// cards taking theirs at `tt`, and with the `<stem>` of each family in
+/// `pinned_<pdk>_<stem><suffix>.sp`. A family that lacks any of the seven
+/// is not listed here, and
+/// `every_deck_has_an_expected_file_that_lists_what_it_observes` names its
+/// decks one by one: the gf180mcu `nfet_06v0` has no cold and no hot deck,
+/// where its `nfet_06v0_current` has all seven.
+const SEVEN_DECK_FAMILIES: [(&str, &str, &str, &[&str]); 2] = [
+    (
+        "gf180mcu",
+        "_cold",
+        "_hot",
+        &[
+            "nfet_03v3",
+            "nfet_03v3_bins",
+            "nfet_03v3_dss",
+            "nfet_05v0",
+            "nfet_06v0_current",
+            "nfet_06v0_dss",
+            "nfet_10v0_asym",
+            "nfet_10v0_asym_bias",
+            "pfet_03v3",
+            "pfet_03v3_bins",
+            "pfet_03v3_dss",
+            "pfet_05v0",
+            "pfet_06v0",
+            "pfet_06v0_dss",
+            "pfet_10v0_asym",
+            "pfet_10v0_asym_bias",
+        ],
+    ),
+    (
+        "sky130",
+        "_tt_cold",
+        "_tt_hot",
+        &[
+            "esd_nfet_01v8",
+            "esd_nfet_05v0_nvt",
+            "esd_nfet_g5v0d10v5",
+            "esd_pfet_g5v0d10v5",
+            "nfet_01v8",
+            "nfet_01v8_bins",
+            "nfet_01v8_lvt",
+            "nfet_01v8_lvt_bins",
+            "nfet_03v3_nvt",
+            "nfet_05v0_nvt",
+            "nfet_g5v0d10v5",
+            "nfet_g5v0d10v5_bins",
+            "nfet_g5v0d16v0",
+            "pfet_01v8",
+            "pfet_01v8_bins",
+            "pfet_01v8_hvt",
+            "pfet_01v8_hvt_bins",
+            "pfet_01v8_lvt",
+            "pfet_01v8_lvt_bins",
+            "pfet_01v8_mvt",
+            "pfet_01v8_mvt_bias",
+            "pfet_g5v0d10v5",
+            "pfet_g5v0d10v5_bins",
+            "pfet_g5v0d16v0",
+            "rf_nfet_01v8",
+            "rf_nfet_01v8_lvt",
+            "rf_nfet_01v8_lvt_af",
+            "rf_nfet_01v8_lvt_af_bias",
+            "rf_nfet_01v8_lvt_back_to_back",
+            "rf_nfet_01v8_lvt_back_to_back_bias",
+            "rf_nfet_01v8_lvt_cm",
+            "rf_nfet_01v8_lvt_cm_bias",
+            "rf_nfet_g5v0d10v5",
+            "rf_pfet_01v8",
+            "rf_pfet_01v8_af",
+            "rf_pfet_01v8_af_bias",
+            "rf_pfet_01v8_back_to_back",
+            "rf_pfet_01v8_back_to_back_bias",
+            "rf_pfet_01v8_lvt",
+            "rf_pfet_01v8_mcm04",
+            "rf_pfet_01v8_mvt",
+            "rf_pfet_01v8_mvt_bias",
+            "special_nfet_pass_lvt",
+            "special_nfet_pass_lvt_bias",
+        ],
+    ),
+];
+
 #[test]
 fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     let decks = all_decks();
@@ -2659,6 +2913,12 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "threshold_potentials.sp",
         "threshold_temperature.sp",
         "threshold_terms.sp",
+        "body_limit_vbm.sp",
+        "body_limit_vbm_temperature.sp",
+        "body_limit_vbm_cold.sp",
+        "stress_k2_vbm.sp",
+        "stress_k2_vbm_temperature.sp",
+        "stress_k2_vbm_cold.sp",
         "threshold_pocket_dits.sp",
         "threshold_pocket_dits_temperature.sp",
         "threshold_pocket_dits_cold.sp",
@@ -2675,6 +2935,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "temperature_model.sp",
         "temperature_model_temperature.sp",
         "temperature_model_cold.sp",
+        "temperature_model_later.sp",
+        "temperature_model_later_temperature.sp",
+        "temperature_model_later_cold.sp",
         "synthetic_cards.sp",
         "p_channel_terms.sp",
         "p_channel_temperature.sp",
@@ -2689,126 +2952,14 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "geometry_units.sp",
         "geometry_ud1_46.sp",
         "source_velocity.sp",
-        "pinned_gf180mcu_nfet_03v3.sp",
-        "pinned_gf180mcu_nfet_03v3_ss.sp",
-        "pinned_gf180mcu_nfet_03v3_ff.sp",
-        "pinned_gf180mcu_nfet_03v3_sf.sp",
-        "pinned_gf180mcu_nfet_03v3_fs.sp",
-        "pinned_gf180mcu_nfet_03v3_cold.sp",
-        "pinned_gf180mcu_nfet_03v3_hot.sp",
-        "pinned_gf180mcu_nfet_03v3_bins.sp",
-        "pinned_gf180mcu_nfet_03v3_bins_ss.sp",
-        "pinned_gf180mcu_nfet_03v3_bins_ff.sp",
-        "pinned_gf180mcu_nfet_03v3_bins_sf.sp",
-        "pinned_gf180mcu_nfet_03v3_bins_fs.sp",
-        "pinned_gf180mcu_nfet_03v3_bins_cold.sp",
-        "pinned_gf180mcu_nfet_03v3_bins_hot.sp",
-        "pinned_gf180mcu_pfet_03v3.sp",
-        "pinned_gf180mcu_pfet_03v3_ss.sp",
-        "pinned_gf180mcu_pfet_03v3_ff.sp",
-        "pinned_gf180mcu_pfet_03v3_sf.sp",
-        "pinned_gf180mcu_pfet_03v3_fs.sp",
-        "pinned_gf180mcu_pfet_03v3_cold.sp",
-        "pinned_gf180mcu_pfet_03v3_hot.sp",
-        "pinned_gf180mcu_pfet_03v3_bins.sp",
-        "pinned_gf180mcu_pfet_03v3_bins_ss.sp",
-        "pinned_gf180mcu_pfet_03v3_bins_ff.sp",
-        "pinned_gf180mcu_pfet_03v3_bins_sf.sp",
-        "pinned_gf180mcu_pfet_03v3_bins_fs.sp",
-        "pinned_gf180mcu_pfet_03v3_bins_cold.sp",
-        "pinned_gf180mcu_pfet_03v3_bins_hot.sp",
         "pinned_gf180mcu_nfet_06v0.sp",
-        "pinned_gf180mcu_nfet_06v0_current.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
-        "pinned_gf180mcu_nfet_06v0_current_ss.sp",
-        "pinned_gf180mcu_nfet_06v0_current_ff.sp",
-        "pinned_gf180mcu_nfet_06v0_current_sf.sp",
-        "pinned_gf180mcu_nfet_06v0_current_fs.sp",
         "pinned_gf180mcu_nfet_06v0_ff.sp",
         "pinned_gf180mcu_nfet_06v0_sf.sp",
         "pinned_gf180mcu_nfet_06v0_fs.sp",
-        "pinned_gf180mcu_nfet_06v0_current_cold.sp",
-        "pinned_gf180mcu_nfet_06v0_current_hot.sp",
         "pinned_gf180mcu_nfet_06v0_nvt.sp",
         "pinned_gf180mcu_nfet_06v0_nvt_cold.sp",
         "pinned_gf180mcu_nfet_06v0_nvt_hot.sp",
-        "pinned_gf180mcu_pfet_06v0.sp",
-        "pinned_gf180mcu_pfet_06v0_ss.sp",
-        "pinned_gf180mcu_pfet_06v0_ff.sp",
-        "pinned_gf180mcu_pfet_06v0_sf.sp",
-        "pinned_gf180mcu_pfet_06v0_fs.sp",
-        "pinned_gf180mcu_pfet_06v0_cold.sp",
-        "pinned_gf180mcu_pfet_06v0_hot.sp",
-        "pinned_gf180mcu_nfet_10v0_asym.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_ss.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_ff.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_sf.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_fs.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_cold.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_hot.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_bias.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_bias_ss.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_bias_ff.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_bias_sf.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_bias_fs.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_bias_cold.sp",
-        "pinned_gf180mcu_nfet_10v0_asym_bias_hot.sp",
-        "pinned_gf180mcu_pfet_10v0_asym.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_ss.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_ff.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_sf.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_fs.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_cold.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_hot.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_bias.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_bias_ss.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_bias_ff.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_bias_sf.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_bias_fs.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_bias_cold.sp",
-        "pinned_gf180mcu_pfet_10v0_asym_bias_hot.sp",
-        "pinned_gf180mcu_nfet_05v0.sp",
-        "pinned_gf180mcu_nfet_05v0_ss.sp",
-        "pinned_gf180mcu_nfet_05v0_ff.sp",
-        "pinned_gf180mcu_nfet_05v0_sf.sp",
-        "pinned_gf180mcu_nfet_05v0_fs.sp",
-        "pinned_gf180mcu_nfet_05v0_cold.sp",
-        "pinned_gf180mcu_nfet_05v0_hot.sp",
-        "pinned_gf180mcu_pfet_05v0.sp",
-        "pinned_gf180mcu_pfet_05v0_ss.sp",
-        "pinned_gf180mcu_pfet_05v0_ff.sp",
-        "pinned_gf180mcu_pfet_05v0_sf.sp",
-        "pinned_gf180mcu_pfet_05v0_fs.sp",
-        "pinned_gf180mcu_pfet_05v0_cold.sp",
-        "pinned_gf180mcu_pfet_05v0_hot.sp",
-        "pinned_gf180mcu_nfet_03v3_dss.sp",
-        "pinned_gf180mcu_nfet_03v3_dss_ss.sp",
-        "pinned_gf180mcu_nfet_03v3_dss_ff.sp",
-        "pinned_gf180mcu_nfet_03v3_dss_sf.sp",
-        "pinned_gf180mcu_nfet_03v3_dss_fs.sp",
-        "pinned_gf180mcu_nfet_03v3_dss_cold.sp",
-        "pinned_gf180mcu_nfet_03v3_dss_hot.sp",
-        "pinned_gf180mcu_pfet_03v3_dss.sp",
-        "pinned_gf180mcu_pfet_03v3_dss_ss.sp",
-        "pinned_gf180mcu_pfet_03v3_dss_ff.sp",
-        "pinned_gf180mcu_pfet_03v3_dss_sf.sp",
-        "pinned_gf180mcu_pfet_03v3_dss_fs.sp",
-        "pinned_gf180mcu_pfet_03v3_dss_cold.sp",
-        "pinned_gf180mcu_pfet_03v3_dss_hot.sp",
-        "pinned_gf180mcu_nfet_06v0_dss.sp",
-        "pinned_gf180mcu_nfet_06v0_dss_ss.sp",
-        "pinned_gf180mcu_nfet_06v0_dss_ff.sp",
-        "pinned_gf180mcu_nfet_06v0_dss_sf.sp",
-        "pinned_gf180mcu_nfet_06v0_dss_fs.sp",
-        "pinned_gf180mcu_nfet_06v0_dss_cold.sp",
-        "pinned_gf180mcu_nfet_06v0_dss_hot.sp",
-        "pinned_gf180mcu_pfet_06v0_dss.sp",
-        "pinned_gf180mcu_pfet_06v0_dss_ss.sp",
-        "pinned_gf180mcu_pfet_06v0_dss_ff.sp",
-        "pinned_gf180mcu_pfet_06v0_dss_sf.sp",
-        "pinned_gf180mcu_pfet_06v0_dss_fs.sp",
-        "pinned_gf180mcu_pfet_06v0_dss_cold.sp",
-        "pinned_gf180mcu_pfet_06v0_dss_hot.sp",
         "version_defaults.sp",
         "stress_effect.sp",
         "stress_effect_temperature.sp",
@@ -2821,314 +2972,6 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "stress_effect_references.sp",
         "stress_effect_references_temperature.sp",
         "stress_effect_references_cold.sp",
-        "pinned_sky130_nfet_01v8.sp",
-        "pinned_sky130_nfet_01v8_ss.sp",
-        "pinned_sky130_nfet_01v8_ff.sp",
-        "pinned_sky130_nfet_01v8_sf.sp",
-        "pinned_sky130_nfet_01v8_fs.sp",
-        "pinned_sky130_nfet_01v8_tt_cold.sp",
-        "pinned_sky130_nfet_01v8_tt_hot.sp",
-        "pinned_sky130_nfet_g5v0d10v5.sp",
-        "pinned_sky130_nfet_g5v0d10v5_ss.sp",
-        "pinned_sky130_nfet_g5v0d10v5_ff.sp",
-        "pinned_sky130_nfet_g5v0d10v5_sf.sp",
-        "pinned_sky130_nfet_g5v0d10v5_fs.sp",
-        "pinned_sky130_nfet_g5v0d10v5_tt_cold.sp",
-        "pinned_sky130_nfet_g5v0d10v5_tt_hot.sp",
-        "pinned_sky130_pfet_g5v0d10v5.sp",
-        "pinned_sky130_pfet_g5v0d10v5_ss.sp",
-        "pinned_sky130_pfet_g5v0d10v5_ff.sp",
-        "pinned_sky130_pfet_g5v0d10v5_sf.sp",
-        "pinned_sky130_pfet_g5v0d10v5_fs.sp",
-        "pinned_sky130_pfet_g5v0d10v5_tt_cold.sp",
-        "pinned_sky130_pfet_g5v0d10v5_tt_hot.sp",
-        "pinned_sky130_pfet_01v8_lvt.sp",
-        "pinned_sky130_pfet_01v8_lvt_ss.sp",
-        "pinned_sky130_pfet_01v8_lvt_ff.sp",
-        "pinned_sky130_pfet_01v8_lvt_sf.sp",
-        "pinned_sky130_pfet_01v8_lvt_fs.sp",
-        "pinned_sky130_pfet_01v8_lvt_tt_cold.sp",
-        "pinned_sky130_pfet_01v8_lvt_tt_hot.sp",
-        "pinned_sky130_nfet_01v8_lvt.sp",
-        "pinned_sky130_nfet_01v8_lvt_ss.sp",
-        "pinned_sky130_nfet_01v8_lvt_ff.sp",
-        "pinned_sky130_nfet_01v8_lvt_sf.sp",
-        "pinned_sky130_nfet_01v8_lvt_fs.sp",
-        "pinned_sky130_nfet_01v8_lvt_tt_cold.sp",
-        "pinned_sky130_nfet_01v8_lvt_tt_hot.sp",
-        "pinned_sky130_pfet_01v8_hvt.sp",
-        "pinned_sky130_pfet_01v8_hvt_ss.sp",
-        "pinned_sky130_pfet_01v8_hvt_ff.sp",
-        "pinned_sky130_pfet_01v8_hvt_sf.sp",
-        "pinned_sky130_pfet_01v8_hvt_fs.sp",
-        "pinned_sky130_pfet_01v8_hvt_tt_cold.sp",
-        "pinned_sky130_pfet_01v8_hvt_tt_hot.sp",
-        "pinned_sky130_nfet_g5v0d16v0.sp",
-        "pinned_sky130_nfet_g5v0d16v0_ss.sp",
-        "pinned_sky130_nfet_g5v0d16v0_ff.sp",
-        "pinned_sky130_nfet_g5v0d16v0_sf.sp",
-        "pinned_sky130_nfet_g5v0d16v0_fs.sp",
-        "pinned_sky130_nfet_g5v0d16v0_tt_cold.sp",
-        "pinned_sky130_nfet_g5v0d16v0_tt_hot.sp",
-        "pinned_sky130_pfet_g5v0d16v0.sp",
-        "pinned_sky130_pfet_g5v0d16v0_ss.sp",
-        "pinned_sky130_pfet_g5v0d16v0_ff.sp",
-        "pinned_sky130_pfet_g5v0d16v0_sf.sp",
-        "pinned_sky130_pfet_g5v0d16v0_fs.sp",
-        "pinned_sky130_pfet_g5v0d16v0_tt_cold.sp",
-        "pinned_sky130_pfet_g5v0d16v0_tt_hot.sp",
-        "pinned_sky130_rf_nfet_01v8.sp",
-        "pinned_sky130_rf_nfet_01v8_ss.sp",
-        "pinned_sky130_rf_nfet_01v8_ff.sp",
-        "pinned_sky130_rf_nfet_01v8_sf.sp",
-        "pinned_sky130_rf_nfet_01v8_fs.sp",
-        "pinned_sky130_rf_nfet_01v8_tt_cold.sp",
-        "pinned_sky130_rf_nfet_01v8_tt_hot.sp",
-        "pinned_sky130_rf_pfet_01v8.sp",
-        "pinned_sky130_rf_pfet_01v8_ss.sp",
-        "pinned_sky130_rf_pfet_01v8_ff.sp",
-        "pinned_sky130_rf_pfet_01v8_sf.sp",
-        "pinned_sky130_rf_pfet_01v8_fs.sp",
-        "pinned_sky130_rf_pfet_01v8_tt_cold.sp",
-        "pinned_sky130_rf_pfet_01v8_tt_hot.sp",
-        "pinned_sky130_rf_nfet_g5v0d10v5.sp",
-        "pinned_sky130_rf_nfet_g5v0d10v5_ss.sp",
-        "pinned_sky130_rf_nfet_g5v0d10v5_ff.sp",
-        "pinned_sky130_rf_nfet_g5v0d10v5_sf.sp",
-        "pinned_sky130_rf_nfet_g5v0d10v5_fs.sp",
-        "pinned_sky130_rf_nfet_g5v0d10v5_tt_cold.sp",
-        "pinned_sky130_rf_nfet_g5v0d10v5_tt_hot.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_ss.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_ff.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_sf.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_fs.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_tt_cold.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_tt_hot.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_ss.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_ff.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_sf.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_fs.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_tt_cold.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_tt_hot.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_bias.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_ss.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_ff.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_sf.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_fs.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_tt_cold.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_af_bias_tt_hot.sp",
-        "pinned_sky130_rf_pfet_01v8_af.sp",
-        "pinned_sky130_rf_pfet_01v8_af_ss.sp",
-        "pinned_sky130_rf_pfet_01v8_af_ff.sp",
-        "pinned_sky130_rf_pfet_01v8_af_sf.sp",
-        "pinned_sky130_rf_pfet_01v8_af_fs.sp",
-        "pinned_sky130_rf_pfet_01v8_af_tt_cold.sp",
-        "pinned_sky130_rf_pfet_01v8_af_tt_hot.sp",
-        "pinned_sky130_rf_pfet_01v8_af_bias.sp",
-        "pinned_sky130_rf_pfet_01v8_af_bias_ss.sp",
-        "pinned_sky130_rf_pfet_01v8_af_bias_ff.sp",
-        "pinned_sky130_rf_pfet_01v8_af_bias_sf.sp",
-        "pinned_sky130_rf_pfet_01v8_af_bias_fs.sp",
-        "pinned_sky130_rf_pfet_01v8_af_bias_tt_cold.sp",
-        "pinned_sky130_rf_pfet_01v8_af_bias_tt_hot.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_ss.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_ff.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_sf.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_fs.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_tt_cold.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_tt_hot.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_bias.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_bias_ss.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_bias_ff.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_bias_sf.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_bias_fs.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_bias_tt_cold.sp",
-        "pinned_sky130_rf_pfet_01v8_mvt_bias_tt_hot.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_ss.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_ff.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_sf.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_fs.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_tt_cold.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias_tt_hot.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_ss.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_ff.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_sf.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_fs.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_tt_cold.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_bias_tt_hot.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_bias.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_ss.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_ff.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_sf.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_fs.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_tt_cold.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_bias_tt_hot.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_ss.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_ff.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_sf.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_fs.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_tt_cold.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_back_to_back_tt_hot.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_ss.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_ff.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_sf.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_fs.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_tt_cold.sp",
-        "pinned_sky130_rf_nfet_01v8_lvt_cm_tt_hot.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_ss.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_ff.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_sf.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_fs.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_tt_cold.sp",
-        "pinned_sky130_rf_pfet_01v8_back_to_back_tt_hot.sp",
-        "pinned_sky130_rf_pfet_01v8_mcm04.sp",
-        "pinned_sky130_rf_pfet_01v8_mcm04_ss.sp",
-        "pinned_sky130_rf_pfet_01v8_mcm04_ff.sp",
-        "pinned_sky130_rf_pfet_01v8_mcm04_sf.sp",
-        "pinned_sky130_rf_pfet_01v8_mcm04_fs.sp",
-        "pinned_sky130_rf_pfet_01v8_mcm04_tt_cold.sp",
-        "pinned_sky130_rf_pfet_01v8_mcm04_tt_hot.sp",
-        "pinned_sky130_rf_pfet_01v8_lvt.sp",
-        "pinned_sky130_rf_pfet_01v8_lvt_ss.sp",
-        "pinned_sky130_rf_pfet_01v8_lvt_ff.sp",
-        "pinned_sky130_rf_pfet_01v8_lvt_sf.sp",
-        "pinned_sky130_rf_pfet_01v8_lvt_fs.sp",
-        "pinned_sky130_rf_pfet_01v8_lvt_tt_cold.sp",
-        "pinned_sky130_rf_pfet_01v8_lvt_tt_hot.sp",
-        "pinned_sky130_nfet_03v3_nvt.sp",
-        "pinned_sky130_nfet_03v3_nvt_ss.sp",
-        "pinned_sky130_nfet_03v3_nvt_ff.sp",
-        "pinned_sky130_nfet_03v3_nvt_sf.sp",
-        "pinned_sky130_nfet_03v3_nvt_fs.sp",
-        "pinned_sky130_nfet_03v3_nvt_tt_cold.sp",
-        "pinned_sky130_nfet_03v3_nvt_tt_hot.sp",
-        "pinned_sky130_nfet_05v0_nvt.sp",
-        "pinned_sky130_nfet_05v0_nvt_ss.sp",
-        "pinned_sky130_nfet_05v0_nvt_ff.sp",
-        "pinned_sky130_nfet_05v0_nvt_sf.sp",
-        "pinned_sky130_nfet_05v0_nvt_fs.sp",
-        "pinned_sky130_nfet_05v0_nvt_tt_cold.sp",
-        "pinned_sky130_nfet_05v0_nvt_tt_hot.sp",
-        "pinned_sky130_esd_nfet_05v0_nvt.sp",
-        "pinned_sky130_esd_nfet_05v0_nvt_ss.sp",
-        "pinned_sky130_esd_nfet_05v0_nvt_ff.sp",
-        "pinned_sky130_esd_nfet_05v0_nvt_sf.sp",
-        "pinned_sky130_esd_nfet_05v0_nvt_fs.sp",
-        "pinned_sky130_esd_nfet_05v0_nvt_tt_cold.sp",
-        "pinned_sky130_esd_nfet_05v0_nvt_tt_hot.sp",
-        "pinned_sky130_esd_nfet_01v8.sp",
-        "pinned_sky130_esd_nfet_01v8_ss.sp",
-        "pinned_sky130_esd_nfet_01v8_ff.sp",
-        "pinned_sky130_esd_nfet_01v8_sf.sp",
-        "pinned_sky130_esd_nfet_01v8_fs.sp",
-        "pinned_sky130_esd_nfet_01v8_tt_cold.sp",
-        "pinned_sky130_esd_nfet_01v8_tt_hot.sp",
-        "pinned_sky130_esd_nfet_g5v0d10v5.sp",
-        "pinned_sky130_esd_nfet_g5v0d10v5_ss.sp",
-        "pinned_sky130_esd_nfet_g5v0d10v5_ff.sp",
-        "pinned_sky130_esd_nfet_g5v0d10v5_sf.sp",
-        "pinned_sky130_esd_nfet_g5v0d10v5_fs.sp",
-        "pinned_sky130_esd_nfet_g5v0d10v5_tt_cold.sp",
-        "pinned_sky130_esd_nfet_g5v0d10v5_tt_hot.sp",
-        "pinned_sky130_esd_pfet_g5v0d10v5.sp",
-        "pinned_sky130_esd_pfet_g5v0d10v5_ss.sp",
-        "pinned_sky130_esd_pfet_g5v0d10v5_ff.sp",
-        "pinned_sky130_esd_pfet_g5v0d10v5_sf.sp",
-        "pinned_sky130_esd_pfet_g5v0d10v5_fs.sp",
-        "pinned_sky130_esd_pfet_g5v0d10v5_tt_cold.sp",
-        "pinned_sky130_esd_pfet_g5v0d10v5_tt_hot.sp",
-        "pinned_sky130_pfet_01v8.sp",
-        "pinned_sky130_pfet_01v8_ss.sp",
-        "pinned_sky130_pfet_01v8_ff.sp",
-        "pinned_sky130_pfet_01v8_sf.sp",
-        "pinned_sky130_pfet_01v8_fs.sp",
-        "pinned_sky130_pfet_01v8_tt_cold.sp",
-        "pinned_sky130_pfet_01v8_tt_hot.sp",
-        "pinned_sky130_pfet_01v8_mvt.sp",
-        "pinned_sky130_pfet_01v8_mvt_ss.sp",
-        "pinned_sky130_pfet_01v8_mvt_ff.sp",
-        "pinned_sky130_pfet_01v8_mvt_sf.sp",
-        "pinned_sky130_pfet_01v8_mvt_fs.sp",
-        "pinned_sky130_pfet_01v8_mvt_tt_cold.sp",
-        "pinned_sky130_pfet_01v8_mvt_tt_hot.sp",
-        "pinned_sky130_special_nfet_pass_lvt.sp",
-        "pinned_sky130_special_nfet_pass_lvt_ss.sp",
-        "pinned_sky130_special_nfet_pass_lvt_ff.sp",
-        "pinned_sky130_special_nfet_pass_lvt_sf.sp",
-        "pinned_sky130_special_nfet_pass_lvt_fs.sp",
-        "pinned_sky130_special_nfet_pass_lvt_tt_cold.sp",
-        "pinned_sky130_special_nfet_pass_lvt_tt_hot.sp",
-        "pinned_sky130_pfet_01v8_mvt_bias.sp",
-        "pinned_sky130_pfet_01v8_mvt_bias_ss.sp",
-        "pinned_sky130_pfet_01v8_mvt_bias_ff.sp",
-        "pinned_sky130_pfet_01v8_mvt_bias_sf.sp",
-        "pinned_sky130_pfet_01v8_mvt_bias_fs.sp",
-        "pinned_sky130_pfet_01v8_mvt_bias_tt_cold.sp",
-        "pinned_sky130_pfet_01v8_mvt_bias_tt_hot.sp",
-        "pinned_sky130_special_nfet_pass_lvt_bias.sp",
-        "pinned_sky130_special_nfet_pass_lvt_bias_ss.sp",
-        "pinned_sky130_special_nfet_pass_lvt_bias_ff.sp",
-        "pinned_sky130_special_nfet_pass_lvt_bias_sf.sp",
-        "pinned_sky130_special_nfet_pass_lvt_bias_fs.sp",
-        "pinned_sky130_special_nfet_pass_lvt_bias_tt_cold.sp",
-        "pinned_sky130_special_nfet_pass_lvt_bias_tt_hot.sp",
-        "pinned_sky130_nfet_01v8_bins.sp",
-        "pinned_sky130_nfet_01v8_bins_ss.sp",
-        "pinned_sky130_nfet_01v8_bins_ff.sp",
-        "pinned_sky130_nfet_01v8_bins_sf.sp",
-        "pinned_sky130_nfet_01v8_bins_fs.sp",
-        "pinned_sky130_nfet_01v8_bins_tt_cold.sp",
-        "pinned_sky130_nfet_01v8_bins_tt_hot.sp",
-        "pinned_sky130_pfet_01v8_bins.sp",
-        "pinned_sky130_pfet_01v8_bins_ss.sp",
-        "pinned_sky130_pfet_01v8_bins_ff.sp",
-        "pinned_sky130_pfet_01v8_bins_sf.sp",
-        "pinned_sky130_pfet_01v8_bins_fs.sp",
-        "pinned_sky130_pfet_01v8_bins_tt_cold.sp",
-        "pinned_sky130_pfet_01v8_bins_tt_hot.sp",
-        "pinned_sky130_nfet_01v8_lvt_bins.sp",
-        "pinned_sky130_nfet_01v8_lvt_bins_ss.sp",
-        "pinned_sky130_nfet_01v8_lvt_bins_ff.sp",
-        "pinned_sky130_nfet_01v8_lvt_bins_sf.sp",
-        "pinned_sky130_nfet_01v8_lvt_bins_fs.sp",
-        "pinned_sky130_nfet_01v8_lvt_bins_tt_cold.sp",
-        "pinned_sky130_nfet_01v8_lvt_bins_tt_hot.sp",
-        "pinned_sky130_pfet_01v8_lvt_bins.sp",
-        "pinned_sky130_pfet_01v8_lvt_bins_ss.sp",
-        "pinned_sky130_pfet_01v8_lvt_bins_ff.sp",
-        "pinned_sky130_pfet_01v8_lvt_bins_sf.sp",
-        "pinned_sky130_pfet_01v8_lvt_bins_fs.sp",
-        "pinned_sky130_pfet_01v8_lvt_bins_tt_cold.sp",
-        "pinned_sky130_pfet_01v8_lvt_bins_tt_hot.sp",
-        "pinned_sky130_pfet_01v8_hvt_bins.sp",
-        "pinned_sky130_pfet_01v8_hvt_bins_ss.sp",
-        "pinned_sky130_pfet_01v8_hvt_bins_ff.sp",
-        "pinned_sky130_pfet_01v8_hvt_bins_sf.sp",
-        "pinned_sky130_pfet_01v8_hvt_bins_fs.sp",
-        "pinned_sky130_pfet_01v8_hvt_bins_tt_cold.sp",
-        "pinned_sky130_pfet_01v8_hvt_bins_tt_hot.sp",
-        "pinned_sky130_nfet_g5v0d10v5_bins.sp",
-        "pinned_sky130_nfet_g5v0d10v5_bins_ss.sp",
-        "pinned_sky130_nfet_g5v0d10v5_bins_ff.sp",
-        "pinned_sky130_nfet_g5v0d10v5_bins_sf.sp",
-        "pinned_sky130_nfet_g5v0d10v5_bins_fs.sp",
-        "pinned_sky130_nfet_g5v0d10v5_bins_tt_cold.sp",
-        "pinned_sky130_nfet_g5v0d10v5_bins_tt_hot.sp",
-        "pinned_sky130_pfet_g5v0d10v5_bins.sp",
-        "pinned_sky130_pfet_g5v0d10v5_bins_ss.sp",
-        "pinned_sky130_pfet_g5v0d10v5_bins_ff.sp",
-        "pinned_sky130_pfet_g5v0d10v5_bins_sf.sp",
-        "pinned_sky130_pfet_g5v0d10v5_bins_fs.sp",
-        "pinned_sky130_pfet_g5v0d10v5_bins_tt_cold.sp",
-        "pinned_sky130_pfet_g5v0d10v5_bins_tt_hot.sp",
         "dits_output_conductance.sp",
         "dits_output_conductance_temperature.sp",
         "dits_output_conductance_cold.sp",
@@ -3145,6 +2988,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "resistance_prt_clamp.sp",
         "resistance_prt_clamp_temperature.sp",
         "resistance_prt_clamp_cold.sp",
+        "resistance_negative.sp",
+        "resistance_negative_temperature.sp",
+        "resistance_negative_cold.sp",
         "external_resistance.sp",
         "external_resistance_cold.sp",
         "external_resistance_limits.sp",
@@ -3158,6 +3004,17 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "mobility_body_factor.sp",
         "mobility_body_factor_temperature.sp",
         "mobility_body_factor_cold.sp",
+        "mobility_exponent_geometry.sp",
+        "mobility_high_k.sp",
+        "mobility_high_k_temperature.sp",
+        "mobility_high_k_cold.sp",
+        "mobility_high_k_ud.sp",
+        "mobility_high_k_ud_temperature.sp",
+        "mobility_high_k_ud_cold.sp",
+        "velocity_overshoot.sp",
+        "velocity_overshoot_boundary.sp",
+        "velocity_overshoot_temperature.sp",
+        "velocity_overshoot_cold.sp",
         "swing_factor_limit.sp",
         "swing_factor_limit_temperature.sp",
         "swing_factor_limit_cold.sp",
@@ -3257,6 +3114,17 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_sky130_pfet_g5v0d16v0_grid.sp",
     ] {
         require(name);
+    }
+    // The pinned families that come as seven decks are named once each, by
+    // their stem. Like the bias families below, their names are built from
+    // fixed test data and never from the directory, so that a deck removed
+    // together with its expected file is still missed.
+    for (pdk, cold, hot, stems) in SEVEN_DECK_FAMILIES {
+        for stem in stems {
+            for suffix in ["", "_ff", "_ss", "_fs", "_sf", cold, hot] {
+                require(&format!("pinned_{pdk}_{stem}{suffix}.sp"));
+            }
+        }
     }
     // The five bias families that repeat every instance of the `_bins` deck
     // of each of the nine binned devices, at its seven corners and
@@ -3923,6 +3791,42 @@ fn out_of_range_a2_requires_model_setup_at_the_evaluated_size() {
     }
 }
 
+/// The DC core's two reasons for refusing a body junction, spelled out here
+/// so that the tests hold the engine's wording independently.
+const JUNCTION_TERMINAL_REASON: &str =
+    "a body junction current across the resistance of its terminal, which is not modelled";
+const JUNCTION_NETWORK_REASON: &str =
+    "a body junction behind the substrate-resistance network, whose current is not modelled";
+const GATE_EDGE_JUNCTION_REASON: &str =
+    "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance";
+
+/// Each DC entry point, called once at the bias `[vds, vgs, vbs]`, refuses the
+/// device with exactly `reason`.
+#[track_caller]
+fn assert_refused_at_every_entry_point(
+    deck: &str,
+    instance: &str,
+    dc: &Dc,
+    inst: &Instance,
+    [vds, vgs, vbs]: [f64; 3],
+    reason: &'static str,
+) {
+    for (entry_point, result) in [
+        ("evaluate", dc.evaluate(inst, vds, vgs, vbs).map(|_| ())),
+        (
+            "drain_current",
+            dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
+        ),
+        ("vth", dc.vth(inst, vds, vgs, vbs).map(|_| ())),
+    ] {
+        assert_eq!(
+            result,
+            Err(Unsupported(reason)),
+            "{deck}: {instance}: {entry_point}"
+        );
+    }
+}
+
 /// Omitting the body-junction current on these ngspice-47 probes moves a
 /// conductance or current outside the tolerance recorded in the deck.
 #[test]
@@ -3950,20 +3854,14 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
         assert_eq!(s, "0");
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
         let dc = Dc::new(params, polarity, inst.temp);
-        let reason = Unsupported(
-            "a body junction behind the substrate-resistance network, whose current is not modelled",
+        assert_refused_at_every_entry_point(
+            deck,
+            &device.name,
+            &dc,
+            &inst,
+            [vds, vgs, vbs],
+            JUNCTION_NETWORK_REASON,
         );
-        assert_eq!(
-            dc.evaluate(&inst, vds, vgs, vbs),
-            Err(reason.clone()),
-            "{deck}"
-        );
-        assert_eq!(
-            dc.drain_current(&inst, vds, vgs, vbs),
-            Err(reason.clone()),
-            "{deck}"
-        );
-        assert_eq!(dc.vth(&inst, vds, vgs, vbs), Err(reason), "{deck}");
     }
 }
 
@@ -3988,26 +3886,13 @@ fn junction_currents_that_move_a_terminal_are_refused() {
             assert_eq!(s, "0");
             let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
             let dc = Dc::new(params, polarity, inst.temp);
-            let reason = Unsupported(
-                "a body junction current across the resistance of its terminal, which is not modelled",
-            );
-            assert_eq!(
-                dc.evaluate(&inst, vds, vgs, vbs),
-                Err(reason.clone()),
-                "{deck}: {}",
-                device.name
-            );
-            assert_eq!(
-                dc.drain_current(&inst, vds, vgs, vbs),
-                Err(reason.clone()),
-                "{deck}: {}",
-                device.name
-            );
-            assert_eq!(
-                dc.vth(&inst, vds, vgs, vbs),
-                Err(reason),
-                "{deck}: {}",
-                device.name
+            assert_refused_at_every_entry_point(
+                deck,
+                &device.name,
+                &dc,
+                &inst,
+                [vds, vgs, vbs],
+                JUNCTION_TERMINAL_REASON,
             );
         }
     }
@@ -4026,9 +3911,6 @@ fn unequal_sidewall_junction_currents_are_guarded() {
     let rows = expected(&reference);
     assert_eq!(circuit.devices.len(), 10);
     assert_eq!(rows.len(), 3 * circuit.devices.len());
-    let reason = Unsupported(
-        "a body junction current across the resistance of its terminal, which is not modelled",
-    );
     let observations = rows.as_chunks::<3>().0.as_chunks::<2>().0;
     for (pair, [active, control]) in circuit.devices.as_chunks::<2>().0.iter().zip(observations) {
         let [(.., active_id), (.., active_ibs), (.., active_ibd)] = active;
@@ -4051,24 +3933,237 @@ fn unequal_sidewall_junction_currents_are_guarded() {
             let vds = if d == "0" { 0.0 } else { circuit.nodes[d] };
             let (vgs, vbs) = (circuit.nodes[g], circuit.nodes[b]);
             let dc = Dc::new(params, polarity, inst.temp);
-            let result = dc.evaluate(&inst, vds, vgs, vbs);
             if refused {
-                assert_eq!(result, Err(reason.clone()), "{oracle}");
-                assert_eq!(
-                    dc.drain_current(&inst, vds, vgs, vbs),
-                    Err(reason.clone()),
-                    "{oracle}"
-                );
-                assert_eq!(
-                    dc.vth(&inst, vds, vgs, vbs),
-                    Err(reason.clone()),
-                    "{oracle}"
+                assert_refused_at_every_entry_point(
+                    deck,
+                    oracle,
+                    &dc,
+                    &inst,
+                    [vds, vgs, vbs],
+                    JUNCTION_TERMINAL_REASON,
                 );
             } else {
-                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                let point = dc
+                    .evaluate(&inst, vds, vgs, vbs)
+                    .unwrap_or_else(|e| panic!("{oracle}: {e}"));
                 check(deck, oracle, parameter, point.id.abs(), *want, 1e-12, rtol);
             }
         }
+    }
+}
+
+/// `refused/selector_fraction_junction.sp` holds `diomod`, `permod` and
+/// `geomod`, and the `tempmod` of 2 and of 3, written as fractions beside
+/// the controls that write the integers ngspice-47 reads: the nearest
+/// integer, a half taken upward, and a reset to the selector's default
+/// where the oracle has no model for it. The three junction selectors move
+/// the bulk current alone, which the DC core does not model: each card is
+/// refused as its control is, wherever the current would cross the
+/// resistance of its terminal, and held to the oracle's `id` where it would
+/// not. The `tempmod` of 2 and of 3 are the models of the later manuals,
+/// which the core holds (`temperature_model_later*.sp`): the card at 2
+/// beside the card at 1, and on the 4.6 line the card at 3, whose mobility
+/// coefficients take a power law that moves this card's default `ua1` by
+/// `3e-10`, beside the card at 1 within the tolerance. Where the dropped
+/// fraction would read as another model, the control of that model gives
+/// the other answer, so the reading decides it: `diomod = 0.5` is
+/// evaluated as 1 and not refused as 0, `diomod = 1.5` is refused as 2 and
+/// not evaluated as 1 and `permod = 0.5` is evaluated as 1 and not refused
+/// as 0. A
+/// `geomod` fraction moves no answer of the core, which refuses every card
+/// whose junction the layout decides; its reading is held in the card
+/// (`the_other_integer_selectors_are_read_as_the_oracle_reads_them` in
+/// `dc.rs`).
+#[test]
+fn junction_selector_fractions_take_the_model_the_oracle_reads() {
+    let deck = "selector_fraction_junction.sp";
+    let directory = decks_dir().join("refused");
+    let circuit = parse(&directory.join(deck));
+    let reference = directory.join("selector_fraction_junction.expected");
+    let rtol = tolerance(&reference);
+    let oracle = expected(&reference);
+    // Each fraction card beside the control that writes the integer the
+    // oracle reads it as, with the selector and the value the card writes.
+    let pairs = [
+        ("fda", "fd0", "diomod", 0.4),
+        ("fdb", "fd1", "diomod", 0.5),
+        ("fdc", "fd1", "diomod", 1.4),
+        ("fdd", "fd2", "diomod", 1.5),
+        ("fde", "fd1", "diomod", 3.0),
+        ("fdf", "fd1", "diomod", -0.6),
+        ("fpa", "fp0", "permod", 0.4),
+        ("fpb", "fp1", "permod", 0.5),
+        ("fpc", "fp1", "permod", 1.4),
+        ("fpd", "fp1", "permod", 1.5),
+        ("fpe", "fp1", "permod", 3.0),
+        ("fpf", "fp1", "permod", -0.6),
+        ("fga", "fg0", "geomod", 0.4),
+        ("fgb", "fg1", "geomod", 0.5),
+        ("fgc", "fg1", "geomod", 1.4),
+        ("fgd", "fg2", "geomod", 1.5),
+        ("fgi", "fg3", "geomod", 2.5),
+        ("fgn", "fgm", "geomod", -0.6),
+        ("fth", "ft2", "tempmod", 1.5),
+        ("gtg", "gtd", "tempmod", 2.5),
+    ];
+    // What the core answers for the model a card is read as: refused with
+    // the given reason, or evaluated.
+    let answer = |selector: &str, read: i32| -> Option<&'static str> {
+        match (selector, read) {
+            ("diomod", 0 | 2) | ("permod", 0) => Some(JUNCTION_TERMINAL_REASON),
+            ("geomod", _) => Some(GATE_EDGE_JUNCTION_REASON),
+            _ => None,
+        }
+    };
+    let read = |params: &Params, selector: &str| match selector {
+        "diomod" => params.diomod,
+        "permod" => params.permod,
+        "geomod" => params.geomod,
+        "tempmod" => params.temperature_model(),
+        _ => panic!("{selector}"),
+    };
+    // One card of the deck at the biases of its instance, with what the
+    // oracle prints for it.
+    let card = |model: &str| {
+        let device = circuit
+            .devices
+            .iter()
+            .find(|device| device.model == model)
+            .unwrap_or_else(|| panic!("{deck}: no instance of {model}"));
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0", "{deck}: {model}");
+        let biases = [circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]];
+        let printed: Vec<(String, f64)> = oracle
+            .iter()
+            .filter(|(instance, _, _)| instance == &device.name)
+            .map(|(_, parameter, value)| (parameter.clone(), *value))
+            .collect();
+        assert_eq!(
+            printed.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            ["id", "ibs", "ibd"],
+            "{deck}: {model}"
+        );
+        (params, polarity, inst, biases, printed)
+    };
+    let evaluate = |params: &Params, polarity: &Polarity, inst: &Instance, biases: [f64; 3]| {
+        Dc::new(params.clone(), *polarity, inst.temp)
+            .evaluate(inst, biases[0], biases[1], biases[2])
+    };
+    let floor = |parameter: &str| match parameter {
+        "id" => 1e-12,
+        _ => 1e-15,
+    };
+    // The oracle prints the two cards alike.
+    let printed_alike =
+        |a: &str, b: &str, printed: &[(String, f64)], printed_b: &[(String, f64)]| {
+            for ((parameter, want), (_, want_b)) in printed.iter().zip(printed_b) {
+                let (want, want_b) = (*want, *want_b);
+                let at_floor = want.abs() <= floor(parameter) && want_b.abs() <= floor(parameter);
+                assert!(
+                    at_floor || (want - want_b).abs() <= rtol * want_b.abs().max(floor(parameter)),
+                    "{deck}: the oracle prints {a} as {b}: {parameter} {want:e} against {want_b:e}"
+                );
+            }
+        };
+    for (fraction, control, selector, written) in pairs {
+        let (a, polarity, inst, biases, printed) = card(fraction);
+        let (b, polarity_b, inst_b, biases_b, printed_b) = card(control);
+        assert_eq!(
+            (polarity_b, &inst_b, biases_b),
+            (polarity, &inst, biases),
+            "{deck}: {fraction} beside {control}"
+        );
+        printed_alike(fraction, control, &printed, &printed_b);
+        // The card is read as the control's integer, and the core answers
+        // for the fraction as for the control.
+        assert_eq!(
+            read(&a, selector),
+            read(&b, selector),
+            "{deck}: {fraction} ({selector} = {written}) is read as {control}"
+        );
+        let got = evaluate(&a, &polarity, &inst, biases);
+        assert_eq!(
+            got,
+            evaluate(&b, &polarity_b, &inst_b, biases_b),
+            "{deck}: the core does not answer for {fraction} as for {control}"
+        );
+        match (answer(selector, read(&a, selector)), &got) {
+            (Some(reason), Err(e)) => assert_eq!(e.0, reason, "{deck}: {fraction}"),
+            (None, Ok(point)) => {
+                let (_, want) = printed.iter().find(|(p, _)| p == "id").unwrap();
+                check(deck, fraction, "id", point.id, *want, 1e-12, rtol);
+            }
+            (Some(reason), Ok(_)) => {
+                panic!("{deck}: {fraction} is evaluated, not refused as {reason}")
+            }
+            (None, Err(e)) => panic!("{deck}: {fraction} is refused: {}", e.0),
+        }
+    }
+    // The `tempmod` of 2, and of 3 on the 4.6 line, is a model the oracle
+    // keeps and prints as `tempmod = 1` here, and the core evaluates it as
+    // the card at 1: alike to the last bit at 2, and within the tolerance
+    // at 3, where the power law on the mobility coefficients moves the
+    // card's default `ua1` by `3e-10`. The integer is read as the fraction
+    // is, and `tempmod = 3` stays the 4.6 line's alone, the reset to 0 on
+    // the 4.5 line (`the_other_integer_selectors_are_read_as_the_oracle_reads_them`
+    // in `dc.rs`).
+    let selector = "tempmod";
+    for (model, written, kept, control, near) in [
+        ("ft2", 2.0, 2, "ft1", false),
+        ("fth", 1.5, 2, "ft1", false),
+        ("gt2", 2.0, 2, "gt1", false),
+        ("gtd", 3.0, 3, "gt1", true),
+        ("gtg", 2.5, 3, "gt1", true),
+    ] {
+        let (a, polarity, inst, biases, _printed) = card(model);
+        let (b, polarity_b, inst_b, biases_b, _printed_b) = card(control);
+        assert_eq!((polarity_b, &inst_b, biases_b), (polarity, &inst, biases));
+        assert_eq!(read(&b, selector), 1, "{deck}: {control}");
+        assert_eq!(
+            read(&a, selector),
+            kept,
+            "{deck}: {model} (tempmod = {written})"
+        );
+        let got = evaluate(&a, &polarity, &inst, biases);
+        let reference = evaluate(&b, &polarity_b, &inst_b, biases_b);
+        if near {
+            let (point, other) = (got.unwrap(), reference.unwrap());
+            let near = |x: f64, y: f64| ((x - y) / y.abs().max(1e-300)).abs() < 1e-8;
+            assert!(
+                near(point.id, other.id)
+                    && near(point.gm, other.gm)
+                    && near(point.gds, other.gds)
+                    && near(point.gmb, other.gmb),
+                "{deck}: the core does not answer for {model} as for {control}"
+            );
+        } else {
+            assert_eq!(
+                got, reference,
+                "{deck}: the core does not answer for {model} as for {control}"
+            );
+        }
+    }
+    // Where the dropped fraction reads as another model, the card that
+    // writes that model is the control the core answers for instead.
+    let telltale: [(&str, &str, f64, &str); 3] = [
+        ("fdb", "diomod", 0.5, "fd0"),
+        ("fdd", "diomod", 1.5, "fd1"),
+        ("fpb", "permod", 0.5, "fp0"),
+    ];
+    for (fraction, selector, written, other) in telltale {
+        let (a, polarity, inst, biases, _) = card(fraction);
+        let (c, polarity_o, inst_o, biases_o, _) = card(other);
+        let got = evaluate(&a, &polarity, &inst, biases);
+        let other_answer = evaluate(&c, &polarity_o, &inst_o, biases_o);
+        assert_ne!(other_answer, got, "{deck}: {fraction} against {other}");
+        let mut truncated = a;
+        assert!(truncated.set(selector, written.trunc()));
+        assert_eq!(
+            evaluate(&truncated, &polarity, &inst, biases),
+            other_answer,
+            "{deck}: {fraction} ({selector} = {written}) with the fraction dropped"
+        );
     }
 }
 
@@ -4086,19 +4181,19 @@ fn junction_currents_through_terminal_and_body_paths_are_refused() {
         let [d, g, s, b] = &device.nodes;
         assert_eq!(s, "0");
         let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
-        let message = match device.name.as_str() {
-            "m3" | "m4" | "m5" | "m6" =>
-                "a body junction behind the substrate-resistance network, whose current is not modelled",
-            _ => "a body junction current across the resistance of its terminal, which is not modelled",
+        let reason = match device.name.as_str() {
+            "m3" | "m4" | "m5" | "m6" => JUNCTION_NETWORK_REASON,
+            _ => JUNCTION_TERMINAL_REASON,
         };
         let dc = Dc::new(params, polarity, inst.temp);
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
-        ] {
-            assert_eq!(result, Err(Unsupported(message)), "{deck}: {}", device.name);
-        }
+        assert_refused_at_every_entry_point(
+            deck,
+            &device.name,
+            &dc,
+            &inst,
+            [vds, vgs, vbs],
+            reason,
+        );
     }
 }
 
@@ -4198,17 +4293,19 @@ fn forward_junction_breakdown_behind_terminal_resistance_is_guarded() {
             assert_eq!(s, "0");
             let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
             let dc = Dc::new(params, polarity, inst.temp);
-            let result = dc.evaluate(&inst, vds, vgs, vbs);
             if refused {
-                for result in [
-                    result.map(|_| ()),
-                    dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-                    dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
-                ] {
-                    assert_eq!(result, Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")), "{oracle}");
-                }
+                assert_refused_at_every_entry_point(
+                    deck,
+                    oracle,
+                    &dc,
+                    &inst,
+                    [vds, vgs, vbs],
+                    JUNCTION_TERMINAL_REASON,
+                );
             } else {
-                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
+                let point = dc
+                    .evaluate(&inst, vds, vgs, vbs)
+                    .unwrap_or_else(|e| panic!("{oracle}: {e}"));
                 check(
                     deck,
                     oracle,
@@ -4257,17 +4354,14 @@ fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
         let dc = Dc::new(params, polarity, inst.temp);
         if index < 16 {
             assert!(*want > 1e-12 && *current > 0.0, "{oracle}");
-            for result in [
-                dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-                dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-                dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
-            ] {
-                assert_eq!(
-                    result,
-                    Err(Unsupported("a body junction current across the resistance of its terminal, which is not modelled")),
-                    "{oracle}"
-                );
-            }
+            assert_refused_at_every_entry_point(
+                deck,
+                oracle,
+                &dc,
+                &inst,
+                [vds, vgs, vbs],
+                JUNCTION_TERMINAL_REASON,
+            );
         } else {
             assert!(want.abs() <= 1e-12 && current.abs() <= 1e-12, "{oracle}");
             let point = dc
@@ -4280,50 +4374,42 @@ fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
     }
 }
 
-/// A non-default vbm affects the oracle's body limit even when stress
-/// moves k2 from negative or zero to positive.
+/// The cards of `refused/velocity_overshoot_reversed_field.sp` scale
+/// `lambda` far enough below zero that the factor velocity overshoot puts on
+/// `Esat Leff` is negative at the deck's bias, where the oracle solves the
+/// operating point and prints a negative drain current. The DC core refuses
+/// the point at both current entry points. It gives the threshold, which the
+/// coefficient does not reach, and the same card at a low drain bias, where
+/// the factor is above zero.
 #[test]
-fn stress_shifts_with_unheld_body_limit_are_refused() {
-    let deck = "stress_k2_vbm.sp";
+fn a_velocity_overshoot_that_reverses_the_saturation_field_is_refused() {
+    let deck = "velocity_overshoot_reversed_field.sp";
     let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 6);
+    assert_eq!(circuit.devices.len(), 2);
+    let reason =
+        Unsupported("a saturation field that velocity overshoot (lambda) leaves at or below zero");
     for device in &circuit.devices {
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
         let [d, g, s, b] = &device.nodes;
-        assert_eq!(s, "0");
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (1.5, 1.2));
         let dc = Dc::new(params, polarity, inst.temp);
-        let threshold = dc.vth(&inst, vds, vgs, vbs);
-        let op = dc.evaluate(&inst, vds, vgs, vbs);
-        let id = dc.drain_current(&inst, vds, vgs, vbs);
-        match device.name.as_str() {
-            "m1" | "m3" => {
-                let want = if device.name == "m1" {
-                    1.732826525040563
-                } else {
-                    2.032756862274354
-                };
-                check(
-                    deck,
-                    &device.name,
-                    "vth",
-                    threshold.unwrap(),
-                    want,
-                    0.0,
-                    2e-4,
-                );
-                let op = op.unwrap();
-                check(deck, &device.name, "vth", op.vth, want, 0.0, 2e-4);
-                assert_eq!(id, Ok(op.id));
-            }
-            "m2" | "m4" | "m5" | "m6" => {
-                let reason = Unsupported("active stk2 or steta0 with vbm other than -3");
-                assert_eq!(threshold, Err(reason.clone()), "{}", device.name);
-                assert_eq!(op, Err(reason.clone()), "{}", device.name);
-                assert_eq!(id, Err(reason), "{}", device.name);
-            }
-            other => panic!("{deck}: unexpected device {other}"),
-        }
+        assert_eq!(
+            dc.evaluate(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{}",
+            device.name
+        );
+        assert_eq!(
+            dc.drain_current(&inst, vds, vgs, vbs),
+            Err(reason.clone()),
+            "{}",
+            device.name
+        );
+        assert!(dc.vth(&inst, vds, vgs, vbs).is_ok(), "{}", device.name);
+        let low = dc.evaluate(&inst, 0.05, vgs, vbs).unwrap();
+        assert!(low.id > 0.0 && low.gds > 0.0, "{}", device.name);
     }
 }
 
@@ -4366,6 +4452,187 @@ fn degenerate_threshold_cards_are_refused() {
             "{}",
             device.name
         );
+    }
+}
+
+/// The cards of `refused/mobility_high_k_ud.sp`: the high-k model of
+/// `mobmod = 3` with a nonzero `ud`, at 125 °C against a card whose `tnom`
+/// is 27 °C. The term is held at `tnom` alone: away from it the oracle
+/// departs from it on a form that is not located (`docs/bsim4.md`, "The
+/// high-k mobility model"), so the DC core refuses each at both current
+/// entry points and gives the threshold. The control of the deck, the same
+/// card with `ud = 0`, is held to the oracle's current.
+#[test]
+fn a_nonzero_ud_at_mobmod_3_is_refused() {
+    let deck = "mobility_high_k_ud.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 4);
+    let reason =
+        Unsupported("a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom");
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        assert_eq!(inst.temp, 125.0, "{}", device.name);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (0.05, 1.5));
+        let dc = Dc::new(params, polarity, inst.temp);
+        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
+        assert!(
+            (vth - 2.640846243544473e-1).abs() <= 1.0e-6 * 2.640846243544473e-1,
+            "{}: vth {vth:e}",
+            device.name
+        );
+        if device.name == "m4" {
+            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            check(
+                deck,
+                "m4",
+                "id",
+                point.id,
+                1.287805315205723e-4,
+                1e-12,
+                2e-4,
+            );
+            continue;
+        }
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+        }
+    }
+}
+
+/// The cards of `refused/mobility_high_k_ud_short.sp`: the high-k model of
+/// `mobmod = 3` with a nonzero `ud` at `tnom`, on a 0.15 µm channel. The
+/// term is held on channels of 1 µm and above: below the oracle departs
+/// from it on a form that is not located, so the DC core refuses each at
+/// both current entry points and gives the threshold. The control of the
+/// deck, the same card with `ud = 0`, is held to the oracle's current.
+#[test]
+fn a_nonzero_ud_at_mobmod_3_on_a_short_channel_is_refused() {
+    let deck = "mobility_high_k_ud_short.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 3);
+    let reason = Unsupported(
+        "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
+    );
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        assert_eq!(inst.l, 0.15e-6, "{}", device.name);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (0.05, 1.5));
+        let dc = Dc::new(params, polarity, inst.temp);
+        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
+        assert!(
+            (vth - 2.999997505667659e-1).abs() <= 1.0e-6 * 2.999997505667659e-1,
+            "{}: vth {vth:e}",
+            device.name
+        );
+        if device.name == "m3" {
+            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            check(
+                deck,
+                "m3",
+                "id",
+                point.id,
+                1.273232972486323e-3,
+                1e-12,
+                2e-4,
+            );
+            continue;
+        }
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+        }
+    }
+}
+
+/// `refused/resistance_negative.sp`: an unchecked card with a negative
+/// gated resistance (`rdsw = -50` and `-1000`) or a negative minimum under a
+/// nonzero one (`rdsw = 2000`, `rdswmin = -800`, `prwg = 2`, and
+/// `rdsw = 200`, `rdswmin = -80`, the latter at `Vgs = 2.5 V`). The oracle
+/// solves each with the value as written, but its printed conductances are
+/// there not the slopes of its own current (`docs/bsim4.md`), so the DC core
+/// refuses all four at both current entry points and gives the threshold.
+#[test]
+fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_is_refused() {
+    let deck = "resistance_negative.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 4);
+    let by_rdsw = Unsupported("a negative source/drain resistance (rdsw)");
+    let by_rdswmin = Unsupported(
+        "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)",
+    );
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        assert!(
+            (inst.w - 10e-6).abs() < 1e-15 && inst.l == 1e-6,
+            "{}",
+            device.name
+        );
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        let gate = if device.name == "m4" { 2.5 } else { 1.5 };
+        assert_eq!((vds, vgs), (3.0, gate));
+        let dc = Dc::new(params, polarity, inst.temp);
+        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
+        assert!(
+            (vth - 3.0e-1).abs() <= 1e-6 * 3.0e-1,
+            "{}: vth {vth:e}",
+            device.name
+        );
+        let reason = match device.name.as_str() {
+            "m1" | "m2" => &by_rdsw,
+            _ => &by_rdswmin,
+        };
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+        }
+    }
+}
+
+/// `refused/resistance_negative_check.sp`: a checked card with `rdsw = -50`
+/// whose model the deck sets up at two geometries. The oracle's parameter
+/// check sets the value to zero at the one geometry of the model it checks
+/// and keeps it at the other, and the comparison cannot tell which is which,
+/// so the DC core refuses both at both current entry points and gives the
+/// threshold. A model the deck sets up at one geometry is held
+/// (`resistance_negative.sp`).
+#[test]
+fn a_negative_resistance_on_a_checked_card_at_an_unconfirmed_geometry_is_refused() {
+    let deck = "resistance_negative_check.sp";
+    let circuit = parse(&decks_dir().join("refused").join(deck));
+    assert_eq!(circuit.devices.len(), 2);
+    assert!(checked_geometries(&circuit, &resolve_deck(&circuit, None, deck)).is_empty());
+    let reason = Unsupported(
+        "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
+    );
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        assert_eq!((vds, vgs), (3.0, 1.5));
+        let dc = Dc::new(params, polarity, inst.temp);
+        assert!(dc.vth(&inst, vds, vgs, vbs).is_ok(), "{}", device.name);
+        for result in [
+            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        ] {
+            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+        }
     }
 }
 
@@ -4412,7 +4679,13 @@ fn aborted_decks() -> Vec<PathBuf> {
 /// DC current entry points refuse the card by the parameter of the deck's
 /// `* refuse:` comment. Where the oracle's parameter check is fatal, it
 /// names the same parameter; otherwise the oracle accepts the card and
-/// fails to solve its operating point.
+/// fails to solve its operating point. The refusal holds as the comparison
+/// sets a deck up, with the geometry of the one device confirmed, and
+/// without the confirmation: a confirmed geometry does not make an unchecked
+/// card a checked one (`a2_zero.sp`, `a2_negative.sp`), and a card is a
+/// checked one at the `paramchk` the oracle reads as 1 alone: not at 2
+/// (`a2_zero_paramchk_2.sp`), and not at 1.5, which it reads as 2
+/// (`a2_zero_paramchk_fraction.sp`).
 #[test]
 fn degenerate_cards_the_oracle_aborts_on_are_refused() {
     let decks = aborted_decks();
@@ -4435,6 +4708,16 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "epsrox_0.sp",
         "pdits_negative.sp",
         "pditsl_negative.sp",
+        "pclm_zero.sp",
+        "pclm_negative.sp",
+        "fprout_negative.sp",
+        "a2_zero.sp",
+        "a2_zero_paramchk_2.sp",
+        "a2_zero_paramchk_fraction.sp",
+        "a2_negative.sp",
+        "a2_negative_operand.sp",
+        "a2_two.sp",
+        "a2_gate_crossing.sp",
         "diffusion_multiplier_zero.sp",
         "diffusion_multiplier_negative.sp",
         "drout_scaled.sp",
@@ -4444,6 +4727,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "nsub_scaled.sp",
         "nsub_scaled_zero.sp",
         "body_resistance_negative.sp",
+        "velocity_overshoot_reversed_field.sp",
+        "threshold_omitted_vbm_zero.sp",
     ] {
         assert!(
             decks
@@ -4502,21 +4787,506 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         let circuit = parse(&deck);
         assert_eq!(circuit.devices.len(), 1, "{deck_name}");
         let device = &circuit.devices[0];
-        let (params, polarity, inst) = single(resolve(&circuit, None, &deck_name, device));
-        let dc = Dc::new(params, polarity, inst.temp);
+        let devices = resolve_deck(&circuit, None, &deck_name);
+        let [fet] = devices.as_slice() else {
+            panic!("{deck_name}: the line holds more than one MOSFET");
+        };
+        let inst = &fet.instance;
+        let checked = checked_geometries(&circuit, &devices);
+        assert_eq!(
+            fet.model.as_ref().and_then(|model| checked.get(model)),
+            Some(&[inst.w, inst.l, inst.nf]),
+            "{deck_name}: the setup confirms the geometry of the one device"
+        );
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         let [d, g, s, b] = &device.nodes;
         let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
-        for result in [
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
+        for (setup, dc) in [
+            ("confirmed", dc_for_device(fet, &checked)),
+            (
+                "unconfirmed",
+                Dc::new(fet.params.clone(), fet.polarity, inst.temp),
+            ),
         ] {
-            let Err(error @ Unsupported(_)) = result else {
-                panic!("{deck_name}: the degenerate card returned a value");
-            };
+            for result in [
+                dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
+                dc.evaluate(inst, vds, vgs, vbs).map(|_| ()),
+            ] {
+                let Err(error @ Unsupported(_)) = result else {
+                    panic!("{deck_name}: the degenerate card returned a value ({setup})");
+                };
+                assert!(
+                    error.0.contains(refuse),
+                    "{deck_name}: {error} does not name {refuse} ({setup})"
+                );
+            }
+        }
+    }
+}
+
+/// `nonsaturation_negative.sp` and its 125 °C and −40 °C copies: unchecked
+/// cards (`paramchk = 0`) with an `a2` outside 0.01 to 1, which the core takes
+/// as the oracle takes it. Each model is at one geometry, which the comparison
+/// confirms, and on an unchecked card the confirmation changes nothing: both
+/// current entry points evaluate the card alike with and without it. The
+/// coefficient turns the saturation Early voltage negative, so the
+/// channel-length modulation lowers the current as the drain rises: `na1`,
+/// at `a2 = -0.5` without a resistance, prints a negative `gds` in
+/// saturation, where `na0`, the same with the resistance, prints a positive
+/// one. Every instance is held to the oracle's values at the tolerance of
+/// the deck, and `Dc::vth` is untouched by the coefficient.
+#[test]
+fn an_a2_outside_the_checked_limits_is_held_on_an_unchecked_card() {
+    for deck in [
+        "nonsaturation_negative.sp",
+        "nonsaturation_negative_temperature.sp",
+        "nonsaturation_negative_cold.sp",
+    ] {
+        let path = decks_dir().join(deck);
+        let circuit = parse(&path);
+        let devices = resolve_deck(&circuit, None, deck);
+        assert_eq!(devices.len(), 114, "{deck}");
+        let checked = checked_geometries(&circuit, &devices);
+        let expected_path = path.with_extension("expected");
+        let rtol = tolerance(&expected_path);
+        let oracle = expected(&expected_path);
+        let want = |instance: &str, parameter: &str| {
+            oracle
+                .iter()
+                .find(|(i, p, _)| i == instance && p == parameter)
+                .map_or_else(
+                    || panic!("{deck}: @{instance}[{parameter}]"),
+                    |(_, _, v)| *v,
+                )
+        };
+        let mut negative = 0;
+        let mut positive = 0;
+        for fet in &devices {
+            let inst = &fet.instance;
+            let model = fet.model.as_ref().expect("a model of the deck");
+            assert_eq!(fet.params.paramchk, 0, "{deck}: {}", fet.oracle);
+            assert_eq!(
+                checked.get(model),
+                Some(&[inst.w, inst.l, inst.nf]),
+                "{deck}: {}: the setup confirms the geometry of each model",
+                fet.oracle
+            );
+            let out_of_range = !(0.01..=1.0).contains(&fet.params.a2);
             assert!(
-                error.0.contains(refuse),
-                "{deck_name}: {error} does not name {refuse}"
+                out_of_range || (fet.params.a2 == 0.0 && fet.params.a1 > 0.0),
+                "{deck}: {}: a2 = {} is inside the checked limits",
+                fet.oracle,
+                fet.params.a2
+            );
+            let [d, g, s, b] = &fet.nodes;
+            assert_eq!(s.as_str(), "0", "{deck}: {}", fet.oracle);
+            let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+            let plain = Dc::new(fet.params.clone(), fet.polarity, inst.temp);
+            let confirmed = dc_for_device(fet, &checked);
+            let point = plain.evaluate(inst, vds, vgs, vbs).unwrap();
+            let same = confirmed.evaluate(inst, vds, vgs, vbs).unwrap();
+            for (a, b) in [
+                (point.id, same.id),
+                (point.vth, same.vth),
+                (point.vdsat, same.vdsat),
+                (point.vdseff, same.vdseff),
+                (point.gm, same.gm),
+                (point.gds, same.gds),
+                (point.gmb, same.gmb),
+            ] {
+                assert_eq!(a.to_bits(), b.to_bits(), "{deck}: {}", fet.oracle);
+            }
+            assert_eq!(confirmed.drain_current(inst, vds, vgs, vbs), Ok(point.id));
+            assert!(confirmed.vth(inst, vds, vgs, vbs).is_ok());
+            // The oracle reports the conductances of the equivalent n-channel
+            // device in voltages relative to the operating source, as the
+            // comparison does.
+            let type_sign = match fet.polarity {
+                Polarity::Nmos => 1.0,
+                Polarity::Pmos => -1.0,
+            };
+            let (id, gm, gds, gmb) = if type_sign * vds < 0.0 {
+                (
+                    -type_sign * point.id,
+                    -point.gm,
+                    point.gds + point.gm + point.gmb,
+                    -point.gmb,
+                )
+            } else {
+                (type_sign * point.id, point.gm, point.gds, point.gmb)
+            };
+            if type_sign * vds > point.vdseff && gds < 0.0 {
+                negative += 1;
+            } else if type_sign * vds > point.vdseff {
+                positive += 1;
+            }
+            for (parameter, got, floor) in [
+                ("id", id, 1e-12),
+                ("vth", point.vth, 0.0),
+                ("vgsteff", point.vgsteff, 0.0),
+                ("vdsat", point.vdsat, 0.0),
+                ("vdseff", point.vdseff, 0.0),
+                ("gm", gm, 1e-14),
+                ("gds", gds, 1e-14),
+                ("gmbs", gmb, 1e-14),
+                ("isub", point.isub, 1e-12),
+            ] {
+                if parameter != "isub"
+                    || oracle
+                        .iter()
+                        .any(|(i, p, _)| i == &fet.oracle && p == "isub")
+                {
+                    check(
+                        deck,
+                        &fet.oracle,
+                        parameter,
+                        got,
+                        want(&fet.oracle, parameter),
+                        floor,
+                        rtol,
+                    );
+                }
+            }
+            match (model.as_str(), fet.oracle.as_str()) {
+                ("na0", "m1") => {
+                    assert!(gds > 0.0, "{deck}: {gds}");
+                }
+                ("na1", "m9") => {
+                    // Without the resistance the Early voltage is the more
+                    // negative and the modulation turns `gds` around.
+                    assert!(gds < 0.0, "{deck}: {gds}");
+                    assert!(id < want("m1", "id"), "{deck}: {id}");
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            negative >= 20 && positive >= 20,
+            "{deck}: {negative} negative, {positive} positive"
+        );
+    }
+}
+
+/// A selector written to the public field of a card, past `Params::set`,
+/// is the selector of the card that writes that value last: the reset of
+/// the oracle's parameter check holds for it, and an omitted `ua`, `uc` and
+/// `uc1` take the defaults of the model the reset leaves. On the `mmu` card
+/// of `selector_reset.sp`, which omits `ua`, `mobmod = 2` and then a field
+/// of 3 is the deck's `mmt` card (`mobmod = 2 mobmod = 3`), which the oracle
+/// prints as `mmu`: `id = 1.5075 mA` at 27 °C, where the `ua` of
+/// `mobmod = 2` left in place gives 2.1706 mA. A field of 4 or -1 is reset
+/// the same way. An `rdsmod` field of 2, 3 or -1 on the `rr0` card is the
+/// deck's `rr2`, and of 2 on `rr1`, which writes the external resistances,
+/// its `rrq`. The field, the setter and the deck's own card agree to the
+/// last digit at both current entry points, and each is held to the
+/// oracle's values of the control at the tolerance of the deck, at the
+/// three temperatures.
+#[test]
+fn a_selector_written_to_the_field_is_reset_as_the_card_that_writes_it() {
+    for deck in [
+        "selector_reset.sp",
+        "selector_reset_temperature.sp",
+        "selector_reset_cold.sp",
+    ] {
+        let path = decks_dir().join(deck);
+        let circuit = parse(&path);
+        let devices = resolve_deck(&circuit, None, deck);
+        let expected_path = path.with_extension("expected");
+        let rtol = tolerance(&expected_path);
+        let oracle = expected(&expected_path);
+        let card = |model: &str| {
+            let (params, polarity) = &circuit.models[model];
+            assert_eq!(*polarity, Polarity::Nmos, "{deck}: {model}");
+            params.clone()
+        };
+        // The instance of a control, with its card and its biases.
+        let control = |instance: &str, model: &str| {
+            let fet = devices
+                .iter()
+                .find(|fet| fet.oracle == instance)
+                .unwrap_or_else(|| panic!("{deck}: no instance {instance}"));
+            assert_eq!(fet.model.as_deref(), Some(model), "{deck}: {instance}");
+            assert_eq!(fet.params, card(model), "{deck}: {instance}");
+            let [d, g, s, b] = &fet.nodes;
+            assert_eq!(s, "0", "{deck}: {instance}");
+            let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+            let biases = (node(d), node(g), node(b));
+            // Forward operation, so the values are the oracle's as printed.
+            assert!(biases.0 > 0.0, "{deck}: {instance}");
+            (fet.instance.clone(), biases)
+        };
+        // One card at the instance of a control, held to the oracle's
+        // values of that control.
+        let held = |what: &str,
+                    instance: &str,
+                    params: Params,
+                    inst: &Instance,
+                    (vds, vgs, vbs): (f64, f64, f64)| {
+            let label = format!("{instance} ({what})");
+            let dc = Dc::new(params, Polarity::Nmos, inst.temp);
+            let point = dc
+                .evaluate(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {label}: {e}"));
+            let current = dc
+                .drain_current(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {label}: {e}"));
+            assert_eq!(current, point.id, "{deck}: {label}");
+            let vth = dc
+                .vth(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {label}: {e}"));
+            let mut compared = 0;
+            for (name, parameter, want) in &oracle {
+                if name != instance {
+                    continue;
+                }
+                let (got, floor) = match parameter.as_str() {
+                    "id" => (point.id, 1e-12),
+                    "vth" => (vth, 0.0),
+                    "vgsteff" => (point.vgsteff, 0.0),
+                    "vdsat" => (point.vdsat, 0.0),
+                    "vdseff" => (point.vdseff, 0.0),
+                    "gm" => (point.gm, 1e-14),
+                    "gds" => (point.gds, 1e-14),
+                    "gmbs" => (point.gmb, 1e-14),
+                    other => panic!("{deck}: {other} is not compared"),
+                };
+                check(deck, &label, parameter, got, *want, floor, rtol);
+                compared += 1;
+            }
+            assert_eq!(compared, 8, "{deck}: {label}");
+            point
+        };
+
+        // `mmt`: `mobmod = 2` and then 3 on the card that omits `ua`.
+        let (inst, biases) = control("m41", "mmt");
+        let own = held("the deck's mmt", "m41", card("mmt"), &inst, biases);
+        for value in [3, 4, -1] {
+            let mut setter = card("mmu");
+            assert!(
+                !setter.ua_given && !setter.uc_given && !setter.uc1_given,
+                "{deck}: mmu omits ua, uc and uc1"
+            );
+            assert!(setter.set("mobmod", 2.0));
+            let mut field = setter.clone();
+            assert!(setter.set("mobmod", f64::from(value)));
+            field.mobmod = value;
+            // The field write leaves the `ua` of `mobmod = 2` on the card;
+            // the setter has taken the default of the reset already.
+            assert_eq!((field.ua, setter.ua), (1.0e-15, 1.0e-9), "{deck}");
+            let by_setter = held(
+                &format!("mobmod = 2, then {value} through the setter"),
+                "m41",
+                setter,
+                &inst,
+                biases,
+            );
+            let by_field = held(
+                &format!("mobmod = 2, then {value} in the field"),
+                "m41",
+                field,
+                &inst,
+                biases,
+            );
+            assert_eq!(by_field, by_setter, "{deck}: mobmod field {value}");
+            assert_eq!(by_field, own, "{deck}: mobmod field {value}");
+        }
+
+        // `rr2`: `rdsmod = 2` on the `rr0` card, the internal resistance.
+        let (inst, biases) = control("m15", "rr2");
+        let own = held("the deck's rr2", "m15", card("rr2"), &inst, biases);
+        for value in [2, 3, -1] {
+            let mut field = card("rr0");
+            assert_eq!(field.rdsmod, 0, "{deck}: rr0");
+            field.rdsmod = value;
+            let by_field = held(
+                &format!("rdsmod = {value} in the field"),
+                "m15",
+                field,
+                &inst,
+                biases,
+            );
+            assert_eq!(by_field, own, "{deck}: rdsmod field {value}");
+        }
+        // `rrq`: the reset of a card that writes the external resistances,
+        // which `rr1` selects.
+        let (inst, biases) = control("m18", "rrq");
+        let own = held("the deck's rrq", "m18", card("rrq"), &inst, biases);
+        let mut field = card("rr1");
+        assert_eq!((field.rdsmod, field.rsw, field.rdw), (1, 50.0, 50.0));
+        let (external_inst, external_biases) = control("m26", "rr1");
+        assert_eq!((&external_inst, external_biases), (&inst, biases));
+        let external = held(
+            "the deck's rr1",
+            "m26",
+            field.clone(),
+            &external_inst,
+            external_biases,
+        );
+        assert_ne!(external, own, "{deck}: rr1 is not the reset");
+        field.rdsmod = 2;
+        let by_field = held(
+            "rdsmod = 2 in the field of rr1",
+            "m18",
+            field,
+            &inst,
+            biases,
+        );
+        assert_eq!(by_field, own, "{deck}: rdsmod field 2 on rr1");
+    }
+}
+
+/// The CLM and SCBE length on the 4.6 line is the 4.5 one with the card's
+/// dielectric in it, the fix of 4.6.3: `sqrt(3 (3.9 / epsrox) TOXE XJ)`.
+/// `clm_length_46.sp` and its copies put the law beside its measurement: on
+/// the `highk` and `lowk` cards of `output_conductance.sp`, where the
+/// junction depth enters the current through this length alone, the oracle
+/// prints a 4.6 card as the 4.5 card whose depth is its own times
+/// `3.9 / epsrox`, to all digits, and the two lines alike at `epsrox = 3.9`.
+/// The core forms the same pairs, and the two lines are two cards at
+/// another dielectric: the oracle's `gds` of the 4.6 card leaves the 4.5
+/// one by `1.5e-2` at 2.5 and `1.1e-2` at 5.2 at 27 °C, by less at 125 °C
+/// and by more at −40 °C, upward below 3.9 and downward above it.
+#[test]
+fn the_clm_length_of_a_4_6_card_is_the_4_5_length_at_a_scaled_depth() {
+    for deck in [
+        "clm_length_46.sp",
+        "clm_length_46_temperature.sp",
+        "clm_length_46_cold.sp",
+    ] {
+        let path = decks_dir().join(deck);
+        let circuit = parse(&path);
+        let devices = resolve_deck(&circuit, None, deck);
+        let oracle = expected(&path.with_extension("expected"));
+        let printed = |instance: &str| -> Vec<f64> {
+            oracle
+                .iter()
+                .filter(|(name, _, _)| name == instance)
+                .map(|(_, _, want)| *want)
+                .collect()
+        };
+        let card = |model: &str| circuit.models[model].0.clone();
+        // The DC core of a model at the instance and the biases of a device
+        // of the deck: the card's and the device's temperature.
+        let device = |instance: &str, model: &str| {
+            let fet = devices
+                .iter()
+                .find(|fet| fet.oracle == instance)
+                .unwrap_or_else(|| panic!("{deck}: no instance {instance}"));
+            assert_eq!(fet.model.as_deref(), Some(model), "{deck}: {instance}");
+            let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+            let [d, g, s, b] = &fet.nodes;
+            assert_eq!(s, "0", "{deck}: {instance}");
+            let polarity = circuit.models[model].1;
+            (
+                Dc::new(card(model), polarity, fet.instance.temp),
+                fet.instance.clone(),
+                (node(d), node(g), node(b)),
+            )
+        };
+        let evaluate = |dc: &Dc, inst: &Instance, (vds, vgs, vbs): (f64, f64, f64)| {
+            dc.evaluate(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {:?}: {e}", dc.params.release))
+        };
+        let point = |instance: &str, model: &str| {
+            let (dc, inst, biases) = device(instance, model);
+            evaluate(&dc, &inst, biases)
+        };
+
+        // The control: the two lines at 3.9 are one card.
+        assert_eq!(
+            (card("p45_39").epsrox, card("p46_39").epsrox),
+            (3.9, 3.9),
+            "{deck}"
+        );
+        assert_ne!(card("p45_39").release, card("p46_39").release, "{deck}");
+        assert_eq!(printed("m1"), printed("m2"), "{deck}: m1 and m2 at 3.9");
+        assert_eq!(point("m1", "p45_39"), point("m2", "p46_39"), "{deck}");
+
+        for (four_six, twin, same, on_4_6, twin_card, same_card, epsrox) in [
+            ("m4", "m45", "m3", "p46_25", "d45_25", "p45_25", 2.5),
+            ("m6", "m46", "m5", "p46_52", "d45_52", "p45_52", 5.2),
+        ] {
+            let (line_4_6, line_4_5, twin_params) =
+                (card(on_4_6), card(same_card), card(twin_card));
+            assert_eq!(
+                (line_4_6.release, line_4_6.epsrox, line_4_6.xj),
+                (card("p46_39").release, epsrox, 1.5e-7),
+                "{deck}: {four_six}"
+            );
+            // The twin writes the 4.5 line, the same dielectric and the
+            // depth the fix scales; the control the same dielectric and the
+            // depth of the 4.6 card.
+            assert_eq!(
+                (twin_params.release, twin_params.epsrox),
+                (line_4_5.release, epsrox),
+                "{deck}: {twin}"
+            );
+            assert!(
+                (twin_params.xj - 1.5e-7 * 3.9 / epsrox).abs() <= 1.0e-12,
+                "{deck}: {twin}: xj = {}",
+                twin_params.xj
+            );
+            assert_eq!(
+                (line_4_5.epsrox, line_4_5.xj),
+                (epsrox, 1.5e-7),
+                "{deck}: {same}"
+            );
+            // What the oracle prints alike, the core forms alike.
+            assert_eq!(
+                printed(four_six),
+                printed(twin),
+                "{deck}: {four_six} and {twin}"
+            );
+            let (_, twin_inst, twin_biases) = device(twin, twin_card);
+            let (_, inst, biases) = device(four_six, on_4_6);
+            assert_eq!((&inst, biases), (&twin_inst, twin_biases), "{deck}");
+            assert_eq!(
+                point(twin, twin_card),
+                point(four_six, on_4_6),
+                "{deck}: {twin}"
+            );
+            // The 4.5 card at the same dielectric is another card on both
+            // sides, and `gds` is where the oracle's two lines differ most.
+            let a = printed(four_six);
+            let b = printed(same);
+            assert_eq!((a.len(), b.len()), (8, 8), "{deck}");
+            let differences: Vec<f64> = a.iter().zip(&b).map(|(x, y)| (x - y) / y).collect();
+            let largest = differences
+                .iter()
+                .enumerate()
+                .max_by(|(_, x), (_, y)| x.abs().total_cmp(&y.abs()))
+                .map(|(index, relative)| (index, *relative))
+                .unwrap();
+            assert_eq!(
+                largest.0, 6,
+                "{deck}: {four_six} against {same}: {differences:?}"
+            );
+            // A dielectric below 3.9 lengthens the length and raises the
+            // conductance; one above 3.9 shortens it and lowers the
+            // conductance.
+            let sign = if epsrox < 3.9 { 1.0 } else { -1.0 };
+            assert!(
+                sign * largest.1 > 5.0e-3 && largest.1.abs() < 3.0e-2,
+                "{deck}: {four_six} against {same}: gds differs by {}",
+                largest.1
+            );
+            assert_ne!(
+                point(same, same_card),
+                point(four_six, on_4_6),
+                "{deck}: {four_six} and {same} are two cards"
+            );
+            // The fix is the dielectric under the radical and nothing
+            // else: at 3.9 the two lines are one card at the twin's depth.
+            let (mut at_3_9_on_4_6, mut at_3_9_on_4_5) = (line_4_6, twin_params.clone());
+            assert!(at_3_9_on_4_6.set("epsrox", 3.9));
+            assert!(at_3_9_on_4_5.set("epsrox", 3.9));
+            assert!(at_3_9_on_4_6.set("xj", twin_params.xj));
+            let polarity = circuit.models[on_4_6].1;
+            let dc = |params: Params| Dc::new(params, polarity, twin_inst.temp);
+            assert_eq!(
+                evaluate(&dc(at_3_9_on_4_6), &twin_inst, twin_biases),
+                evaluate(&dc(at_3_9_on_4_5), &twin_inst, twin_biases),
+                "{deck}: the lines at 3.9 and the twin's depth"
             );
         }
     }

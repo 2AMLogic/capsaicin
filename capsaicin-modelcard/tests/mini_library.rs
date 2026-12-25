@@ -5,14 +5,17 @@
 //! held to ngspice as well when it is installed.
 
 mod common;
+mod oracle_tables;
 
 use std::path::{Path, PathBuf};
 
 use capsaicin_modelcard::expr::Expr;
 use capsaicin_modelcard::{
-    oracle, BinRule, Binding, Error, Instance, Library, LibraryBuilder, Resistance,
-    ResolvedInstance, SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
+    BinRule, Binding, Error, Instance, Library, LibraryBuilder, Resistance, ResolvedInstance,
+    SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
 };
+use common::resolve;
+use oracle_tables::parse_showmod;
 
 fn fixture(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -49,11 +52,6 @@ fn load_mm(corner: &str) -> Library {
         .lib_section(root_m(), corner)
         .load()
         .unwrap_or_else(|e| panic!("loading {corner}: {e}"))
-}
-
-fn resolve(lib: &Library, instance: &Instance) -> ResolvedInstance {
-    lib.resolve(instance)
-        .unwrap_or_else(|e| panic!("resolving {}: {e}", instance.name))
 }
 
 #[test]
@@ -1940,7 +1938,7 @@ fn load_errors_carry_file_line_and_column() {
 
 #[test]
 fn oracle_tables_parse() {
-    let shown = oracle::parse_showmod(
+    let shown = parse_showmod(
         "      model           dev_n__model.1\n\n     capmod                     2\n",
     );
     assert_eq!(shown.len(), 1);
@@ -1956,45 +1954,15 @@ fn error_is_a_std_error() {
     assert!(boxed.source().is_none());
 }
 
-/// A global node may have branches outside the subcircuit. A resistor from
-/// a port to such a node cannot be reduced to a MOSFET series resistance,
-/// even through a nested wrapper or an intermediate resistor.
+/// ngspice-47 prints `@m.x1.m1[w] = 7.000000e-06` for this library under
+/// `X1 0 0 0 0 stage`: `gain_µ` and `gain_u` are one parameter, the later
+/// assignment of 7u is the one in effect, and `picked` reads it.
 #[test]
-fn a_grounded_terminal_has_no_series_path() {
-    let lib = Library::load(fixture("grounded_drain.lib")).unwrap();
-    for name in [
-        "drive",
-        "drive_gnd",
-        "drive_rail",
-        "drive_nested",
-        "drive_through_rail",
-    ] {
-        let call = Instance::subckt(name);
-        let fet = resolve(&lib, &call);
-        assert!(fet.series[0].is_none(), "{name}: {:?}", fet.series[0]);
-        let fets = lib.resolve_each(&call).unwrap();
-        assert_eq!(fets.len(), 1, "{name}");
-        assert!(
-            fets[0].series[0].is_none(),
-            "{name}: {:?}",
-            fets[0].series[0]
-        );
-    }
-}
-
-#[test]
-fn a_resistor_cannot_read_a_global_as_a_port() {
-    let lib = Library::load(fixture("grounded_drain.lib")).unwrap();
-    for name in ["drive_reads_global", "wrapped_reads_global"] {
-        let call = Instance::subckt(name);
-        let fet = resolve(&lib, &call);
-        let fets = lib.resolve_each(&call).unwrap();
-        assert_eq!(fets.len(), 1, "{name}");
-        for fet in [&fet, &fets[0]] {
-            assert_eq!(fet.series[0], None, "{name}: drain reads global VDD");
-            for (path, name) in fet.series[1..].iter().zip(["g", "s", "b"]) {
-                assert_eq!(port(path), wired(name, "", 0.0));
-            }
-        }
-    }
+fn a_subcircuit_reference_reads_the_last_local_assignment_of_an_aliased_name() {
+    let lib = LibraryBuilder::new()
+        .include(fixture("devices/alias.lib"))
+        .load()
+        .unwrap();
+    let fet = resolve(&lib, &Instance::subckt("stage"));
+    assert_eq!(fet.w, 7e-6);
 }

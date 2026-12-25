@@ -1,18 +1,21 @@
 //! The fuzz invariants on stable Rust, without cargo-fuzz: every check in
-//! [`capsaicin_netlist::fuzz_check`] runs over mutations of the test decks
-//! and over vocabulary-generated decks with a fixed seed, so a failure is
-//! reproducible. Under nightly the same checks run as libFuzzer targets in
-//! `fuzz/fuzz_targets`.
+//! [`fuzz_check`] runs over mutations of the test decks and over
+//! vocabulary-generated decks with a fixed seed, so a failure is
+//! reproducible. The module sits beside this test, outside the library;
+//! under nightly the libFuzzer targets in `fuzz/fuzz_targets` include the
+//! same file by path.
 //!
 //! Every parser the checks build resolves `.include` and `.lib` against the
 //! in-memory tree in `fuzz_check`, never the file system, so a run reads
 //! the same files wherever it runs.
 
+mod fuzz_check;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use capsaicin_netlist::source::SourceFile;
-use capsaicin_netlist::{expr, fuzz_check, Deck, ErrorKind, Statement};
+use capsaicin_netlist::{expr, Deck, ErrorKind, Statement};
 
 const SEEDS: &[&str] = &[
     "RC low-pass\nV1 in 0 PULSE(0 5 0 1n 1n 5u 10u)\nR1 in out 1k\nC1 out 0 1n\n.tran 10n 20u uic\n.end\n",
@@ -21,6 +24,7 @@ const SEEDS: &[&str] = &[
     "V1 1 0 DC 5 AC 1 90 SIN(0 1 1k 1m 10 45)\nI1 0 2 PWL(0 0 1m 1)\nK1 l1 l2 0.9\nE1 1 0 poly(2)\n",
     "{1+2*3^2-max(1,limit(2,0,3))-((min(3,4)))} é \"unterminated\n\t} ] = ,\n",
     ".tran 1u 1m 0 1u uic\n.dc v1 -5 5 0.5\n.ac dec 10 1 1meg\n.global g\n.temp 27\n.option a b=2\n.nodeset v(1)=1\n.op\n.end\n",
+    "Saved\nV1 in 0 1\nR1 in out 1k\n.save all\n.save v(out), i(v1) v(v1#branch) v(x1.m)\n+ v(nothere)\n.tran 1u 2u\n.end\n",
 ];
 
 #[test]
@@ -278,6 +282,9 @@ fn fuzz_regressions_dir() -> PathBuf {
 /// is the crash of 2026-12-16: 2,528 bytes, SHA-1
 /// `e10cce73db6268def2b699d8bf37072c19f44641`, from
 /// https://github.com/2AMLogic/capsaicin/actions/runs/49720609224/job/153162994679.
+/// The grouped subtraction chain is 1,587 bytes, SHA-1
+/// `0efe025ffa5c2233a38dc7a9e76a0de4db04c5e7`, from
+/// https://github.com/2AMLogic/capsaicin/actions/runs/50491554868/job/155795079527.
 #[test]
 fn recorded_fuzz_crashes_keep_their_invariants() {
     let mut inputs: Vec<PathBuf> = fs::read_dir(fuzz_regressions_dir())

@@ -11,7 +11,7 @@
     "path": "corpus/manifest.toml",
     "sha256": "ece5bd160324f5fdcdece256b40636c0e9039e3be35f741693e9e0abf150c931"
   },
-  "decks_total": 56,
+  "decks_total": 55,
   "oracle": {
     "path": "/home/ubuntu/.loom/opt/opencode-1.19.6/xdg/cache/capsaicin/oracle/ngspice-47/bin/ngspice",
     "version": "ngspice-47",
@@ -52,7 +52,6 @@
     "generic-diode-iv-dc": 5,
     "generic-diode-rectifier-tran": 5,
     "generic-inverter-level1-dc": 5,
-    "generic-lc-ladder-ac": 5,
     "generic-mos-level1-iv-dc": 5,
     "generic-noise-rc-ac": 5,
     "generic-opamp-macro-tran": 5,
@@ -105,7 +104,7 @@
   },
   "modes": {
     "batch": 5,
-    "rawfile-fallback": 275
+    "rawfile-fallback": 270
   },
   "command": [
     "capsaicin-profile",
@@ -848,126 +847,6 @@
         "load_ns_per_device": 60.641634050880626
       },
       "fallback_reason": "nonzero-exit",
-      "unsplit": true
-    },
-    {
-      "id": "generic-lc-ladder-ac",
-      "title": "Thirty-section LC ladder with 2000 AC points to 30 MHz",
-      "pdk": "generic",
-      "size_class": "medium",
-      "analyses": [
-        "ac"
-      ],
-      "devices": 63,
-      "nodes": 31,
-      "runtime": "short",
-      "ci": true,
-      "licence": "MIT",
-      "mode": "rawfile-fallback",
-      "status": "ok",
-      "runs": 5,
-      "ok_runs": 5,
-      "equations": 63,
-      "iterations": 277,
-      "accepted_timepoints": 0,
-      "deck_lines": 69,
-      "wall_s": {
-        "median": 0.01024051,
-        "min": 0.00975352,
-        "max": 0.010521703
-      },
-      "phases_s": {
-        "analysis_other": {
-          "median": 0.0015982200000000009,
-          "min": 0.0015820699999999997,
-          "max": 0.0016397540000000002
-        },
-        "factor": {
-          "median": 0.00276708,
-          "min": 0.00274934,
-          "max": 0.00280452
-        },
-        "load": {
-          "median": 0.00133892,
-          "min": 0.00132074,
-          "max": 0.00154596
-        },
-        "other": {
-          "median": 0.0026829189999999998,
-          "min": 0.0022374509999999997,
-          "max": 0.0027869619999999987
-        },
-        "parse": {
-          "median": 0.000347457,
-          "min": 0.00031543399999999996,
-          "max": 0.00037513900000000003
-        },
-        "reorder": {
-          "median": 0.000033333,
-          "min": 0.0000327496,
-          "max": 0.0000368579
-        },
-        "setup": {
-          "median": 0.0003352753999999997,
-          "min": 0.0003289812000000002,
-          "max": 0.00034137909999999933
-        },
-        "solve": {
-          "median": 0.00102067,
-          "min": 0.000997842,
-          "max": 0.00105302
-        },
-        "sync": {
-          "median": 0.0,
-          "min": 0.0,
-          "max": 0.0
-        },
-        "truncation": {
-          "median": 0.000115318,
-          "min": 0.000114456,
-          "max": 0.00011584
-        }
-      },
-      "shares": {
-        "analysis_other": 0.1560683989371624,
-        "factor": 0.27020919856530584,
-        "load": 0.13074739441687963,
-        "other": 0.261990760225809,
-        "parse": 0.03392965780024628,
-        "reorder": 0.0032550136663115413,
-        "setup": 0.03274010767041873,
-        "solve": 0.09966984066223265,
-        "sync": 0.0,
-        "truncation": 0.011260962588777316
-      },
-      "coverage": {
-        "median": 0.7450109549756347,
-        "min": 0.7313988777196717,
-        "max": 0.7706006651957449
-      },
-      "cpu_utilization": {
-        "median": 0.9828326973520682,
-        "min": 0.9716107744155104,
-        "max": 0.9907632529764582
-      },
-      "on_cpu_fraction": {
-        "median": 1.0,
-        "min": 1.0,
-        "max": 1.0
-      },
-      "peak_threads": 1,
-      "loaded_runs": 0,
-      "transient_interval": null,
-      "per_iteration": {
-        "iterations": 277,
-        "load_us": 4.8336462093862815,
-        "truncation_us": 0.4163104693140794,
-        "factor_us": 9.989458483754513,
-        "solve_us": 3.6847292418772564,
-        "analysis_other_us": 5.769747292418776,
-        "load_ns_per_device": 76.72454300613146
-      },
-      "fallback_reason": "no-simulations",
       "unsplit": true
     },
     {
@@ -7164,50 +7043,50 @@
     },
     {
       "name": "medium",
-      "decks": 7,
-      "unsplit_decks": 1,
-      "wall_s_sum": 91.693470608,
-      "wall_s_median_deck": 1.500379666,
-      "wall_s_min_deck": 0.01024051,
+      "decks": 6,
+      "unsplit_decks": 0,
+      "wall_s_sum": 91.68323009800001,
+      "wall_s_median_deck": 3.2962726449999997,
+      "wall_s_min_deck": 0.339287889,
       "wall_s_max_deck": 45.077976571,
-      "analysis_s_sum": 79.79286001908001,
+      "analysis_s_sum": 79.78565120268,
       "shares_weighted": {
-        "analysis_other": 0.03945359605228393,
-        "factor": 0.032370159623350964,
-        "load": 0.7445658067832309,
-        "other": 0.00019329712227569124,
-        "output": 0.0003465979397362656,
-        "parse": 0.129423339015424,
-        "reorder": 0.00010432106840948206,
-        "setup": 0.00010211828822608913,
-        "solve": 0.02086440580026518,
+        "analysis_other": 0.03944057082341912,
+        "factor": 0.03234359431741582,
+        "load": 0.7446343669068577,
+        "other": 0.00016405579279787162,
+        "output": 0.00034663665281022747,
+        "parse": 0.12943400513175055,
+        "reorder": 0.00010396915346253641,
+        "setup": 0.00009847280522673383,
+        "solve": 0.02085560366880781,
         "sync": 0.0,
-        "truncation": 0.03275270014414721
+        "truncation": 0.0327551006524312
       },
       "shares_median_deck": {
-        "analysis_other": 0.05118009454130918,
-        "factor": 0.053510766417515246,
-        "load": 0.6176696612202688,
-        "other": 0.0015445017368023737,
+        "analysis_other": 0.0408632150650343,
+        "factor": 0.033772211917311966,
+        "load": 0.6364534866908909,
+        "other": 0.0010224378407171337,
         "output": 0.0008362126632192656,
-        "parse": 0.03392965780024628,
-        "reorder": 0.00004913850609032496,
-        "setup": 0.0001777084941466535,
-        "solve": 0.03400044977531482,
+        "parse": 0.050023694401640756,
+        "reorder": 0.000047499968308951786,
+        "setup": 0.00017662948867741394,
+        "solve": 0.021572568539226677,
         "sync": 0.0,
-        "truncation": 0.031492318599616945
+        "truncation": 0.03185757945587503
       },
       "shares_within_analysis": {
-        "analysis_other": 0.045337855406297686,
-        "factor": 0.037197968330628356,
-        "load": 0.855613182729318,
-        "reorder": 0.00011987990927650283,
-        "setup": 0.00011734859807956706,
-        "solve": 0.02397620262693346,
+        "analysis_other": 0.045321920364028295,
+        "factor": 0.037166647828280094,
+        "load": 0.8556737078772729,
+        "reorder": 0.00011947295881292266,
+        "setup": 0.00011315699908325014,
+        "solve": 0.0239655762806605,
         "sync": 0.0,
-        "truncation": 0.03763756239946625
+        "truncation": 0.03763951769186194
       },
-      "coverage_weighted": 0.999808846330618,
+      "coverage_weighted": 0.9998373058466232,
       "on_cpu_fraction_min": 0.9992625368731564,
       "cpu_utilization_min": 0.9961746119798575
     },
@@ -7264,50 +7143,50 @@
   "pdks": [
     {
       "name": "generic",
-      "decks": 22,
-      "unsplit_decks": 10,
-      "wall_s_sum": 207.38271468399998,
-      "wall_s_median_deck": 0.0052321665,
+      "decks": 21,
+      "unsplit_decks": 9,
+      "wall_s_sum": 207.372474174,
+      "wall_s_median_deck": 0.004257806,
       "wall_s_min_deck": 0.002673425,
       "wall_s_max_deck": 117.185779722,
-      "analysis_s_sum": 207.72079626804398,
+      "analysis_s_sum": 207.713587451644,
       "shares_weighted": {
-        "analysis_other": 0.1277019574947402,
-        "factor": 0.14735753056768972,
-        "load": 0.451488648417639,
-        "other": 0.00024918431017133144,
-        "output": 0.00002712907875936982,
-        "parse": 0.00013342162697677692,
-        "reorder": 4.756729274680037e-6,
-        "setup": 0.00010148948900619214,
-        "solve": 0.1160341552076835,
+        "analysis_other": 0.12770055669731803,
+        "factor": 0.1473514638814544,
+        "load": 0.45150448732794807,
+        "other": 0.00023625893405159224,
+        "output": 0.000027130418453094515,
+        "parse": 0.00013175269431889514,
+        "reorder": 4.596224420798765e-6,
+        "setup": 0.00009987772207712279,
+        "solve": 0.1160349633136166,
         "sync": 0.0,
-        "truncation": 0.1589416923885174
+        "truncation": 0.15894898518856884
       },
       "shares_median_deck": {
-        "analysis_other": 0.09950216639860313,
-        "factor": 0.027130795869838915,
-        "load": 0.12111625569983187,
-        "other": 0.4531850475154351,
+        "analysis_other": 0.07092598121094505,
+        "factor": 0.022560609853995228,
+        "load": 0.11148511698278409,
+        "other": 0.5512022209525008,
         "output": 0.012352090069997778,
-        "parse": 0.04511561427977425,
-        "reorder": 0.0005211763327755295,
-        "setup": 0.013570460455139474,
-        "solve": 0.025492890783930182,
+        "parse": 0.04927208989794274,
+        "reorder": 0.0005003378563573492,
+        "setup": 0.01351763802046598,
+        "solve": 0.021714822140792695,
         "sync": 0.0,
-        "truncation": 0.026851697900842773
+        "truncation": 0.02904267853935127
       },
       "shares_within_analysis": {
-        "analysis_other": 0.12749411272979125,
-        "factor": 0.14711769484468945,
-        "load": 0.45075381589158825,
-        "reorder": 4.748987331663521e-6,
-        "setup": 0.00010132430705126281,
-        "solve": 0.11584530068901894,
+        "analysis_other": 0.12749084313940198,
+        "factor": 0.14710947903382401,
+        "load": 0.4507630135638436,
+        "reorder": 4.588676367750328e-6,
+        "setup": 0.00009971369998516755,
+        "solve": 0.11584440733149326,
         "sync": 0.0,
-        "truncation": 0.15868300255052928
+        "truncation": 0.15868795455508422
       },
-      "coverage_weighted": 0.9997512228624573,
+      "coverage_weighted": 0.9997638024985497,
       "on_cpu_fraction_min": 0.9868421052631579,
       "cpu_utilization_min": 0.9757578610090785
     },
@@ -7460,8 +7339,8 @@
     }
   ],
   "cross_checks": {
-    "runs": 280,
-    "ok_runs": 280,
+    "runs": 275,
+    "ok_runs": 275,
     "peak_threads": 1,
     "judged_runs": 100,
     "loaded_runs": 0,
@@ -7481,11 +7360,11 @@
       "tick_runs": 0
     },
     "plain_runs": {
-      "median": 0.00023400699999999094,
+      "median": 0.0002483669999999319,
       "min": -0.011485309999999992,
       "max": 0.005464617000000005
     },
-    "plain_runs_counted": 165
+    "plain_runs_counted": 160
   },
   "notes": []
 }

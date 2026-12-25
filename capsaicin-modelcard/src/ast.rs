@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use capsaicin_netlist::expr::normalize_param_name;
+
 use crate::error::{Error, Location};
 use crate::expr;
 
@@ -410,8 +412,8 @@ impl WordsView<'_> {
         for (first, next) in self.assignments() {
             let head = &self.words[first].text;
             let (name, mut value) = match assignment(head) {
-                Some(eq) => (head[..eq].to_ascii_lowercase(), head[eq + 1..].to_owned()),
-                None => (head.to_ascii_lowercase(), String::new()),
+                Some(eq) => (&head[..eq], head[eq + 1..].to_owned()),
+                None => (head.as_str(), String::new()),
             };
             for word in &self.words[first + 1..next] {
                 let text = word.text.strip_prefix('=').unwrap_or(&word.text);
@@ -421,8 +423,8 @@ impl WordsView<'_> {
                 value.push_str(text);
             }
             pairs.push(Param {
-                name: name.into_boxed_str(),
-                value: ParamValue::from_text(value.trim()),
+                name: normalize_param_name(name).into_boxed_str(),
+                value: ParamValue::from_text(value.trim_ascii()),
                 location: at(self.words[first].column),
             });
         }

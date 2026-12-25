@@ -60,7 +60,6 @@
 pub mod error;
 pub mod expr;
 pub mod library;
-pub mod oracle;
 pub mod pdk;
 pub mod resolve;
 

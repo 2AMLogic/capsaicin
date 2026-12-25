@@ -52,7 +52,11 @@ The two scripts' tests are `scripts/tests/test-notice-scan.sh` and
    the rule in `CONTRIBUTING.md` changes first, in which case the new licence
    is added to `deny.toml` and `about.toml` together, each with a comment
    saying why it is allowed.
-2. Run `scripts/third-party-licences.sh --write` and commit the result with
+2. An optional dependency counts the same as a required one, and a dependency
+   that only a cargo feature enables is listed with the rest: `deny.toml`
+   checks the graph with every feature enabled, and the generator runs
+   `--all-features`.
+3. Run `scripts/third-party-licences.sh --write` and commit the result with
    the dependency. CI fails while the file is stale.
 
 ## The notice scan

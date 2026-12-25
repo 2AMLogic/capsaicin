@@ -6,11 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use sha2::{Digest, Sha256};
+use capsaicin_device_oracle::hash::{self, Sha256};
 
 /// SHA-256 of `bytes`, lowercase hex.
 pub fn sha256_bytes(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
+    hash::hex_digest(bytes)
 }
 
 /// SHA-256 of the file at `path`, lowercase hex.
@@ -25,7 +25,7 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex(&hasher.finalize()))
+    Ok(hash::to_hex(&hasher.finish()))
 }
 
 /// Whether `s` is 64 lowercase hex digits (a SHA-256 in the manifest's form).
@@ -50,7 +50,7 @@ pub fn tree_digest(dir: &Path) -> io::Result<String> {
         hasher.update(digest.as_bytes());
         hasher.update(b"\n");
     }
-    Ok(hex(&hasher.finalize()))
+    Ok(hash::to_hex(&hasher.finish()))
 }
 
 fn collect(root: &Path, rel: &Path, out: &mut Vec<(String, String)>) -> io::Result<()> {
@@ -88,12 +88,4 @@ fn collect(root: &Path, rel: &Path, out: &mut Vec<(String, String)>) -> io::Resu
         ));
     }
     Ok(())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
 }
