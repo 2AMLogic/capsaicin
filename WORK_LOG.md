@@ -10,8 +10,20 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #432**: feat(bsim4): hold the temperature models of tempmod 2 and 3 to the oracle
+
 ### 2026-12-24
 
+- **PR #431**: refactor(corpus): hash through capsaicin-device-oracle and drop the second hex encoder
+- **PR #429**: refactor(netlist, diff): remove two uncalled public functions
+- **PR #427**: refactor(solver): make the dense reference LU a test-only module
+- **PR #424**: fix(corpus): remove the inductor from n1 to itself in lc-ladder-ac
+- **Issue #430** (closed): refactor(corpus): hash through capsaicin-device-oracle and drop the second hex encoder
+- **Issue #428** (closed): Remove two uncalled public functions: printer::write_statements and Data::n_variables
+- **Issue #425** (closed): Make capsaicin's solver::dense reference LU a test-only module
+- **Issue #420** (closed): lc-ladder-ac has an inductor from a node to itself, which MNA cannot factor
 - **PR #423**: Read the .save card in the netlist parser
 - **PR #418**: feat(solver): read corpus decks in the benchmark and re-measure the solver comparison
 - **Issue #419** (closed): Read the .save card in the netlist parser

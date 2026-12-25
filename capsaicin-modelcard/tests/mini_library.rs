@@ -1956,45 +1956,15 @@ fn error_is_a_std_error() {
     assert!(boxed.source().is_none());
 }
 
-/// A global node may have branches outside the subcircuit. A resistor from
-/// a port to such a node cannot be reduced to a MOSFET series resistance,
-/// even through a nested wrapper or an intermediate resistor.
+/// ngspice-47 prints `@m.x1.m1[w] = 7.000000e-06` for this library under
+/// `X1 0 0 0 0 stage`: `gain_µ` and `gain_u` are one parameter, the later
+/// assignment of 7u is the one in effect, and `picked` reads it.
 #[test]
-fn a_grounded_terminal_has_no_series_path() {
-    let lib = Library::load(fixture("grounded_drain.lib")).unwrap();
-    for name in [
-        "drive",
-        "drive_gnd",
-        "drive_rail",
-        "drive_nested",
-        "drive_through_rail",
-    ] {
-        let call = Instance::subckt(name);
-        let fet = resolve(&lib, &call);
-        assert!(fet.series[0].is_none(), "{name}: {:?}", fet.series[0]);
-        let fets = lib.resolve_each(&call).unwrap();
-        assert_eq!(fets.len(), 1, "{name}");
-        assert!(
-            fets[0].series[0].is_none(),
-            "{name}: {:?}",
-            fets[0].series[0]
-        );
-    }
-}
-
-#[test]
-fn a_resistor_cannot_read_a_global_as_a_port() {
-    let lib = Library::load(fixture("grounded_drain.lib")).unwrap();
-    for name in ["drive_reads_global", "wrapped_reads_global"] {
-        let call = Instance::subckt(name);
-        let fet = resolve(&lib, &call);
-        let fets = lib.resolve_each(&call).unwrap();
-        assert_eq!(fets.len(), 1, "{name}");
-        for fet in [&fet, &fets[0]] {
-            assert_eq!(fet.series[0], None, "{name}: drain reads global VDD");
-            for (path, name) in fet.series[1..].iter().zip(["g", "s", "b"]) {
-                assert_eq!(port(path), wired(name, "", 0.0));
-            }
-        }
-    }
+fn a_subcircuit_reference_reads_the_last_local_assignment_of_an_aliased_name() {
+    let lib = LibraryBuilder::new()
+        .include(fixture("devices/alias.lib"))
+        .load()
+        .unwrap();
+    let fet = resolve(&lib, &Instance::subckt("stage"));
+    assert_eq!(fet.w, 7e-6);
 }

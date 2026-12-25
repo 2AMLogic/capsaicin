@@ -1,0 +1,11 @@
+* A subcircuit whose local declarations alias and shadow one another.
+* ngspice-47 resolves M1's width to 7e-6: `gain_µ` is `gain_u`, the last
+* assignment to it is 7u, and `picked` reads that one.
+.param gain_u=7u
+.model mn nmos level=1
+.subckt stage d g s b
+.param gain_µ=5u
+.param picked={gain_u}
+.param gain_u=7u
+M1 d g s b mn l=1u w={picked}
+.ends stage
