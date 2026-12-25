@@ -408,7 +408,7 @@ oracle built, these tests print why and pass.
 - **Expressions** (`tests/expr_probes.rs`, without the PDKs): the
   expression probe decks of `capsaicin-netlist`, each read as a library
   and every parameter compared with the value ngspice printed for the
-  deck: 182 values from eight decks, among them the inputs the two
+  deck: 184 values from nine decks, among them the inputs the two
   evaluators disagreed on before they became one (`1a`, `1mil`, `1µ`).
   `atan2` and `hypot` are the other two: ngspice's `.param` has no value
   for them, so both crates' values are held to the mathematical one and
