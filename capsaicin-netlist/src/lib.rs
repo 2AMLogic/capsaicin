@@ -45,7 +45,6 @@ pub mod ast;
 pub mod error;
 pub mod expand;
 pub mod expr;
-pub mod fuzz_check;
 pub mod lexer;
 pub mod parser;
 pub mod printer;

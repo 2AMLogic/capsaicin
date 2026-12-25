@@ -453,11 +453,12 @@ moved:
 
 `fuzz/fuzz_targets` holds three libFuzzer targets, `lexer`, `parser` and
 `expression`, which call the invariant checks in
-`capsaicin-netlist/src/fuzz_check.rs`. CI builds them and runs each for
-60 seconds on nightly. On stable, `tests/fuzz_smoke.rs` runs the same
-checks over mutated and vocabulary-generated decks with a fixed seed, and
-the deep-nesting inputs that would otherwise overflow the stack are
-asserted to be errors.
+`capsaicin-netlist/tests/fuzz_check/mod.rs`, a module outside the library
+that each target includes by path. CI builds them and runs each for
+60 seconds on nightly. On stable, `tests/fuzz_smoke.rs` declares the same
+module and runs every check over mutated and vocabulary-generated decks
+with a fixed seed, and the deep-nesting inputs that would otherwise
+overflow the stack are asserted to be errors.
 
 The parser checks build their parsers with
 `fuzz_check::in_memory_parser()`, which resolves `.include` and `.lib`

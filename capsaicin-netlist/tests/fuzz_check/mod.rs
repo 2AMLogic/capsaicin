@@ -6,6 +6,10 @@
 //! the test decks under `cargo test`. A violation is a panic, which is
 //! exactly what a fuzz target reports.
 //!
+//! The module is not part of the `capsaicin-netlist` library:
+//! `tests/fuzz_smoke.rs` declares it as a module, and each target in
+//! `fuzz/fuzz_targets/` includes this file by path.
+//!
 //! The invariants:
 //!
 //! * lexing any byte string never panics; when it succeeds, every token
@@ -24,11 +28,11 @@
 //! tree and reads nothing from the host. A finding therefore reproduces on
 //! any machine, and the checks can reach a successful include.
 
-use crate::expand::expand;
-use crate::expr::{self, NoParams};
-use crate::lexer::{self, TokenKind};
-use crate::parser::{MemResolver, Parser};
-use crate::source::SourceFile;
+use capsaicin_netlist::expand::expand;
+use capsaicin_netlist::expr::{self, NoParams};
+use capsaicin_netlist::lexer::{self, TokenKind};
+use capsaicin_netlist::parser::{MemResolver, Parser};
+use capsaicin_netlist::source::SourceFile;
 
 /// The files the fuzz parsers resolve against, in place of the file system.
 /// `a` includes `b`, which includes `c`; the `fast` section of `lib.sp`
