@@ -1,18 +1,21 @@
 //! The fuzz invariants on stable Rust, without cargo-fuzz: every check in
-//! [`capsaicin_netlist::fuzz_check`] runs over mutations of the test decks
-//! and over vocabulary-generated decks with a fixed seed, so a failure is
-//! reproducible. Under nightly the same checks run as libFuzzer targets in
-//! `fuzz/fuzz_targets`.
+//! [`fuzz_check`] runs over mutations of the test decks and over
+//! vocabulary-generated decks with a fixed seed, so a failure is
+//! reproducible. The module sits beside this test, outside the library;
+//! under nightly the libFuzzer targets in `fuzz/fuzz_targets` include the
+//! same file by path.
 //!
 //! Every parser the checks build resolves `.include` and `.lib` against the
 //! in-memory tree in `fuzz_check`, never the file system, so a run reads
 //! the same files wherever it runs.
 
+mod fuzz_check;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use capsaicin_netlist::source::SourceFile;
-use capsaicin_netlist::{expr, fuzz_check, Deck, ErrorKind, Statement};
+use capsaicin_netlist::{expr, Deck, ErrorKind, Statement};
 
 const SEEDS: &[&str] = &[
     "RC low-pass\nV1 in 0 PULSE(0 5 0 1n 1n 5u 10u)\nR1 in out 1k\nC1 out 0 1n\n.tran 10n 20u uic\n.end\n",
