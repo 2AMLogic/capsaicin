@@ -54,10 +54,9 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use capsaicin_modelcard::{Instance, Library, ResolvedInstance};
-use common::{close, ngspice, run_deck, Oracle};
+use common::{close, definitions, load_text, oracle, printed, resolve, run_deck};
 
 /// One nesting of subcircuit definitions: the definitions, the calls the
 /// reader meets on the way to the MOSFET and which of them ngspice
@@ -545,10 +544,6 @@ xm d g s b lc
     },
 ];
 
-/// Numbers the scratch directories, so tests that run in parallel do not
-/// share one.
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 impl Shape {
     /// The deck: the definitions, the model, the instance, and a control
     /// block that lists the expanded circuit.
@@ -565,56 +560,11 @@ impl Shape {
     }
 }
 
-/// What the reader needs from a deck: its model and subcircuits, which
-/// are everything before the control block.
-fn definitions(deck: &str) -> String {
-    format!("{}\n.end\n", deck.split(".control").next().unwrap())
-}
-
-/// The pinned oracle, or `None` with the reason printed.
-fn oracle() -> Option<Oracle> {
-    let oracle = ngspice();
-    if oracle.is_none() {
-        eprintln!("skipping: no ngspice oracle; see CAPSAICIN_NGSPICE");
-    }
-    oracle
-}
-
-/// A value ngspice printed for a MOSFET parameter, `@<name>[<param>]`.
-fn printed(out: &str, name: &str, param: &str) -> Option<f64> {
-    let prefix = format!("@{name}[{param}] =");
-    out.lines()
-        .find_map(|line| line.strip_prefix(&prefix))?
-        .trim()
-        .parse()
-        .ok()
-}
-
 /// Whether `listing expand` wrote `line`.
 fn listed(out: &str, line: &str) -> bool {
     out.lines()
         .filter_map(|text| text.split_once(" : "))
         .any(|(_, text)| text == line)
-}
-
-/// The reader on `definitions`, written to a file of their own.
-fn reader(definitions: &str) -> Library {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "capsaicin-modelcard-names-{}-{n}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("names.spice");
-    std::fs::write(&file, definitions).unwrap();
-    let lib = Library::load(&file).unwrap_or_else(|e| panic!("loading the deck: {e}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    lib
-}
-
-fn resolve(lib: &Library, instance: &Instance) -> ResolvedInstance {
-    lib.resolve(instance)
-        .unwrap_or_else(|e| panic!("resolving {}: {e}", instance.name))
 }
 
 /// The mini fixtures, as a deck includes them.
@@ -713,7 +663,10 @@ fn the_fixture_names_resolve_in_ngspice() {
 /// prefixes, and the spelling.
 fn resolved_as_printed(shape: &Shape) {
     let deck = shape.deck();
-    let fet = resolve(&reader(&definitions(&deck)), &Instance::subckt("ga"));
+    let fet = resolve(
+        &load_text("names", &definitions(&deck)),
+        &Instance::subckt("ga"),
+    );
     assert_eq!(fet.calls, shape.calls, "{}", shape.name);
     assert_eq!(fet.local_calls, shape.local, "{}", shape.name);
     assert_eq!(fet.ngspice_name("x1"), shape.printed, "{}", shape.name);
@@ -766,7 +719,7 @@ fn wrapped_names_resolve_in_ngspice() {
     );
     for shape in STEADY.iter().filter(|s| s.name.starts_with("wrapped-")) {
         let fet = resolve(
-            &reader(&definitions(&shape.deck())),
+            &load_text("names", &definitions(&shape.deck())),
             &Instance::subckt("ga"),
         );
         let name = fet.ngspice_name("x1");

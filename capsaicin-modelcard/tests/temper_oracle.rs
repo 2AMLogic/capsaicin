@@ -30,8 +30,8 @@
 
 mod common;
 
-use capsaicin_modelcard::{Instance, Library, ResolvedInstance, SeriesResistance};
-use common::{close, ngspice, run_deck, scratch_dir, Oracle};
+use capsaicin_modelcard::{Instance, ResolvedInstance, SeriesResistance};
+use common::{changed, close, definitions, load_text, oracle, printed, resolve, run_deck, scalar};
 
 const TEMPER_LOCAL: &str = include_str!("fixtures/temper_local.sp");
 const TEMPER_GLOBAL: &str = include_str!("fixtures/temper_global.sp");
@@ -43,64 +43,10 @@ const BUILTIN_NAMES: &str = include_str!("fixtures/builtin_names.sp");
 /// temperature and the one the reader resolves at.
 const AT_27: f64 = 27e-6;
 
-/// The pinned oracle, or `None` with the reason printed.
-fn oracle() -> Option<Oracle> {
-    let oracle = ngspice();
-    if oracle.is_none() {
-        eprintln!("skipping: no ngspice oracle; see CAPSAICIN_NGSPICE");
-    }
-    oracle
-}
-
-/// `deck` with its first `from` changed to `to`, which it must hold.
-fn changed(deck: &str, from: &str, to: &str) -> String {
-    let changed = deck.replacen(from, to, 1);
-    assert_ne!(changed, deck, "the deck has no {from}");
-    changed
-}
-
 /// `deck` with its circuit at 125 °C: `.temp 125` after the line `top`,
 /// the deck's last line before the control block.
 fn at_125(deck: &str, top: &str) -> String {
     changed(deck, top, &format!("{top}\n.temp 125"))
-}
-
-/// What the reader needs from a deck: its model, parameters and
-/// subcircuits, which are everything before the control block.
-fn definitions(deck: &str) -> String {
-    let before = deck.split(".control").next().unwrap();
-    format!("{before}.end\n")
-}
-
-/// The reader on the definitions of `deck`, in ngspice's default mode.
-fn reader(deck: &str) -> Library {
-    let dir = scratch_dir("temper");
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("deck.spice");
-    std::fs::write(&file, definitions(deck)).unwrap();
-    let lib = Library::load(&file).unwrap_or_else(|e| panic!("loading the deck: {e}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    lib
-}
-
-fn resolve(lib: &Library, instance: &Instance) -> ResolvedInstance {
-    lib.resolve(instance)
-        .unwrap_or_else(|e| panic!("resolving {}: {e}", instance.name))
-}
-
-/// A scalar from a control-block print command.
-fn scalar(out: &str, name: &str) -> Option<f64> {
-    let prefix = format!("{name} =");
-    out.lines()
-        .find_map(|line| line.strip_prefix(&prefix))?
-        .trim()
-        .parse()
-        .ok()
-}
-
-/// The value ngspice printed for a MOSFET parameter.
-fn printed(out: &str, mos: &str, param: &str) -> Option<f64> {
-    scalar(out, &format!("@{mos}[{param}]"))
 }
 
 /// Each way a parameter named `temper` can be bound: the deck, the
@@ -159,7 +105,7 @@ fn ohms_at(drain: &SeriesResistance, celsius: f64) -> f64 {
 #[test]
 fn temper_is_the_circuit_temperature_whatever_parameter_bears_its_name() {
     for (name, deck, instance, _) in bound() {
-        let fet = resolve(&reader(deck), &instance);
+        let fet = resolve(&load_text("temper", &definitions(deck)), &instance);
         assert!(
             close(fet.w, AT_27),
             "{name}: w = {:e} m, expected {AT_27:e} m",
@@ -170,7 +116,7 @@ fn temper_is_the_circuit_temperature_whatever_parameter_bears_its_name() {
 
 #[test]
 fn a_parameter_named_pi_e_time_or_hertz_replaces_the_built_in() {
-    let fets = reader(BUILTIN_NAMES)
+    let fets = load_text("temper", &definitions(BUILTIN_NAMES))
         .resolve_each(&Instance::subckt("stage"))
         .unwrap();
     assert_eq!(fets.len(), 4);
@@ -181,7 +127,10 @@ fn a_parameter_named_pi_e_time_or_hertz_replaces_the_built_in() {
 
 #[test]
 fn a_series_resistor_under_a_parameter_named_temper_follows_the_temperature() {
-    let fet = resolve(&reader(TEMPER_RESISTOR), &Instance::subckt("stage"));
+    let fet = resolve(
+        &load_text("temper", &definitions(TEMPER_RESISTOR)),
+        &Instance::subckt("stage"),
+    );
     let drain = resistor(&fet);
     // 10 * (1 + 0.001 * (temper - 27)).
     for (celsius, ohms) in [(27.0, 10.0), (125.0, 10.98)] {
@@ -205,7 +154,7 @@ fn temper_is_the_circuit_temperature_as_ngspice_reads_it() {
     );
     for (name, deck, instance, top) in bound() {
         let out = run_deck(name, deck, "", &oracle).expect("ngspice run");
-        let fet = resolve(&reader(deck), &instance);
+        let fet = resolve(&load_text("temper", &definitions(deck)), &instance);
         let mos = fet.ngspice_name(top);
         let reference =
             printed(&out, &mos, "w").unwrap_or_else(|| panic!("no `{mos}[w]` in:\n{out}"));
@@ -233,7 +182,7 @@ fn builtin_names_match_ngspice() {
         return;
     };
     let out = run_deck("builtin-names", BUILTIN_NAMES, "", &oracle).expect("ngspice run");
-    let fets = reader(BUILTIN_NAMES)
+    let fets = load_text("temper", &definitions(BUILTIN_NAMES))
         .resolve_each(&Instance::subckt("stage"))
         .unwrap();
     for fet in &fets {
@@ -264,7 +213,10 @@ fn a_series_resistor_under_temper_is_what_ngspice_measures() {
     for (celsius, deck) in decks {
         let out = run_deck("temper-resistor", &deck, "", &oracle).expect("ngspice run");
         let measured = scalar(&out, "ohms").expect("drain drop divided by current");
-        let fet = resolve(&reader(&deck), &Instance::subckt("stage"));
+        let fet = resolve(
+            &load_text("temper", &definitions(&deck)),
+            &Instance::subckt("stage"),
+        );
         let mine = ohms_at(resistor(&fet), celsius);
         assert!(
             close(mine, measured),
