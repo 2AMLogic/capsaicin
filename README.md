@@ -130,6 +130,10 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/models.md`](docs/models.md): the single-device reference tables,
   how the oracle harness produces them, and the metric and tolerances a
   device model must meet.
+- [`docs/solver.md`](docs/solver.md): the sparse LU behind the solver trait:
+  the in-house left-looking LU and `faer`'s, measured on public
+  circuit-simulation matrices and on the matrices of the corpus's linear
+  decks, with the batched entry points.
 - [`docs/verilog-a.md`](docs/verilog-a.md): the Verilog-A route study, with
   the measurement behind its recommendation.
 - [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI

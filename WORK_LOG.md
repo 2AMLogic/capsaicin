@@ -12,6 +12,23 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-24
 
+- **PR #423**: Read the .save card in the netlist parser
+- **PR #418**: feat(solver): read corpus decks in the benchmark and re-measure the solver comparison
+- **Issue #419** (closed): Read the .save card in the netlist parser
+- **Issue #15** (closed): [Epic #12] Sparse LU: measured choice, reusable symbolic phase and a batched interface
+- **PR #417**: fix(solver): reject mismatched batch lengths and out-of-range triplets
+- **PR #415**: test: pin refactor_block's pivot-growth span, and correct the Gilbert citation
+- **PR #413**: fix(modelcard): keep temper the circuit temperature under a parameter of that name
+- **Issue #83** (closed): solver: solve_batch truncates silently and from_triplets skips validation
+- **Issue #104** (closed): test: pin refactor_block's pivot-growth span, and correct the Gilbert citation
+- **Issue #411** (closed): model-card reader: a parameter named temper replaces the circuit temperature, unlike ngspice
+- **PR #410**: feat(bsim4): hold the litl fix of 4.6.3 on a 4.6 card
+- **PR #82**: feat: add the solver trait with in-house and faer sparse LU
+- **PR #409**: feat(bsim4): hold a card that omits k1, k2 or vth0
+- **PR #408**: feat(bsim4): hold a negative internal source/drain resistance on an unchecked card
+- **PR #406**: fix(bsim4): read binunit, tempmod, diomod, geomod, permod and rbodymod as the oracle does
+- **PR #405**: feat(bsim4): hold the ud term of mobmod = 3 at tnom
+- **Issue #394** (closed): BSIM4: binunit, tempmod, diomod, geomod, permod and rbodymod drop a card fraction that ngspice rounds (and reset out-of-range values)
 - **PR #403**: feat(bsim4): hold the high-k mobility of mobmod = 3 at ud = 0
 - **PR #402**: chore(loom): resync installed Loom to v0.20.176
 - **PR #401**: refactor: move the Verilog-A route-study harness out of the library

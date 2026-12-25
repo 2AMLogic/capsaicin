@@ -3,7 +3,8 @@
 Netlist lexer, parser and parameter evaluator for the linear SPICE subset
 of [capsaicin](https://github.com/2AMLogic/capsaicin): `R L C V I K E F G
 H X`, the four source waveforms, `.subckt` with parameters, `.param`
-expressions, `.include`/`.lib`, and the `.op`/`.dc`/`.ac`/`.tran` cards.
+expressions, `.include`/`.lib`, the `.op`/`.dc`/`.ac`/`.tran` cards and
+the `.save` card.
 It has no dependencies.
 
 ```rust

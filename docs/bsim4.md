@@ -11,9 +11,12 @@ versions and the selectors.
 
 **Open:**
 
-- The BSIM4 manuals: 4.5.0, and for the 4.6 line 4.6.0, 4.6.1, 4.6.2 and 4.6.4,
-  with the release notes of every release from 4.5.0 to 4.6.5. They ship inside
-  the archives linked from `bsim.berkeley.edu/models/bsim4/`.
+- The BSIM4 manuals: 4.5.0, for the 4.6 line 4.6.0, 4.6.1, 4.6.2 and 4.6.4,
+  with the release notes of every release from 4.5.0 to 4.6.5, and the two
+  later manuals, 4.7.0 and 4.8.0, which define `tempmod` 2 and 3 (the two
+  enhancement documents of those releases quote the reference code and are
+  not opened). They ship inside the archives linked from
+  `bsim.berkeley.edu/models/bsim4/`.
 - The ngspice-47 user manual, for what the oracle does with each `version`.
 - The model cards of both PDKs, at the commits in the next section.
 
@@ -292,7 +295,7 @@ above bound the implementation to.
 | `trnqsmod`, `acnqsmod` | 0 everywhere | Transient and AC charge-deficit non-quasi-static models; 0 turns them off. Chapters 8 and 9. | No NQS |
 | `fnoimod` | 1 everywhere | 1 (the default) is the unified flicker-noise model, 0 a simpler one. Chapter 9. | 1 only |
 | `tnoimod` | 1 on every sky130 card, 0 on every gf180mcu card | 0 is the charge-based thermal-noise model, 1 the holistic one. Chapter 9. | 0 and 1 |
-| `tempmod` | 0 where written; unwritten on the sky130 `pfet_g5v0d16v0` cards (`sky130-4`) and the gf180mcu 3.3 V FETs (`gf180mcu-1`) | 0 (the default) is the original temperature model; 1, 2 and 3 change parts of it. Chapter 12. | 0 only; the DC core also holds 1 (below) |
+| `tempmod` | 0 where written; unwritten on the sky130 `pfet_g5v0d16v0` cards (`sky130-4`) and the gf180mcu 3.3 V FETs (`gf180mcu-1`) | 0 (the default) is the original temperature model; 1, 2 and 3 change parts of it. Chapter 12; 2 and 3 the 4.7.0 and 4.8.0 manuals. | 0 only; the DC core also holds 1, 2 and, on the 4.6 line, 3 (below) |
 | `paramchk` | unwritten on every sky130 card, 1 on every gf180mcu card | 1 (the default) checks parameter values. | See the oracle notes; only the `a2` limits (0.01 to 1) are applied |
 | `binunit` | 2 on every sky130 card; 1 or 2 on gf180mcu | Binning unit selector, default 1. The geometry coefficients use micrometres at 1 and metres otherwise. | See the oracle notes |
 | `mtrlmod`, `cvchargemod` | unwritten everywhere | Added in 4.6.1: a new-material model and an alternative threshold definition for C-V; 0 keeps the earlier model. Both are listed by the oracle only at `version` 4.6.x. | Off (0) |
@@ -365,9 +368,9 @@ the increment implements; each line is held to the oracle by
 | Channel-length modulation (5.7.5) with the pocket-implant factor (5.7.6), the DIBL output conductance (5.7.9) and SCBE (5.7.7): `pclm`, `fprout`, `pdiblc1`, `pdiblc2`, `pdiblcb`, `pvag`, `pscbe1`, `pscbe2` | 5.7 | yes, as the oracle forms it | `output_conductance.sp` checks CLM with and without series resistance, including four fingers, lengths from 0.15 to 10 µm and both signs of `pvag`. It also checks `id` and `gds` at `epsrox = 2.5` and `5.2` at 3 V and 5 V. At `pclm = 1e-6` the oracle gives `gds = 6.98233e-8 S` at 3 V and `8.97293e-9 S` at 5 V. Both pass at `2e-4`. The 3 V probes in `synthetic_cards.sp` give the same channel slope with impact ionisation enabled or disabled. `dc_edge_cases.sp` checks all three conductances on 0.15 µm DIBL devices at two body biases. `pocket_output_resistance.sp` holds `fprout` on 16 instances at `2e-4` (below), and `pocket_output_resistance_temperature.sp` and `pocket_output_resistance_cold.sp` repeat them at 125 °C and −40 °C. `output_conductance_scbe.sp` holds an active SCBE term from `1e-5` to `1e-2` on 27 instances at `2e-4`, and `output_conductance_scbe_temperature.sp` repeats them at 125 °C. A non-positive `pclm` and a negative `fprout` are fatal in the oracle's parameter check on a checked and an unchecked card alike (`aborted/pclm_zero.sp`, `aborted/pclm_negative.sp`, `aborted/fprout_negative.sp`) |
 | Drain-induced threshold shift by pocket implant (5.7.4, 5.7.15): `pdits`, `pditsd`, `pditsl`, with the pocket factor of (5.7.6) | 5.7.4, 5.7.15, 5.8.1 | yes, as the oracle forms it (below) | `dits_output_conductance.sp` holds the term at `2e-4` on 39 instances: `pdits` alone (`Vadits = 2 V`), a positive, a negative and a fast `pditsd` (the output conductance turns negative), `pditsl` at three lengths, `fprout`, the gate-dependent series resistance, `pvag`, DIBL, impact ionisation, SCBE, the geometry terms of `pdits` and `pditsd`, a checked card, the source-end velocity limit, reverse body bias, reverse operation, four fingers, a narrow width, parallel multiplicity and p-channel cards at mirrored biases; `dits_output_conductance_temperature.sp` and `dits_output_conductance_cold.sp` repeat them at 125 °C and −40 °C. The two fatal negative values are `aborted/pdits_negative.sp` and `aborted/pditsl_negative.sp` |
 | Impact ionisation (6.1.1): `alpha0`, `alpha1`, `beta0` | 6.1 | yes | `impact_ionisation.sp`: `isub` and the channel `id` at `Vds = 3 V` and `5 V`, two lengths. `dc_edge_cases.sp` checks both currents at −3 V and `m = 1, 2` |
-| Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 and `tempmod` 1, whose laws are factors on the card's values with the difference from `tnom` in kelvin (below); `tempmod` 2 and 3, which the later manuals define, are refused | 12 | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw`; `temperature_model.sp` and its `_temperature` and `_cold` copies hold `tempmod = 1` at 27, 125 and −40 °C on 70 instances each, every card beside the `tempmod = 0` card the laws predict, within `3.7e-7` at `2e-4` |
+| Temperature mapping of the current (12.1.3, 12.2, 12.3, 12.4): `ute`, `ua1`, `ub1`, `uc1`, `at`; `tempmod` 0 and `tempmod` 1, whose laws are factors on the card's values with the difference from `tnom` in kelvin (below); `tempmod` 2 and 3, which the 4.7.0 and 4.8.0 manuals define: at 2 the laws of 1 with the pocket-implant shift of the threshold at the thermal voltage of `tnom`, on either line; at 3, on the 4.6 line alone, the same with the mobility coefficients under a power law; at 3 the 4.5 line is the reset to 0 (below) | 12; (2.21) and 13.2 of the 4.8.0 manual | yes | `operating_temperature.sp` and `operating_temperature_high.sp`: `-40 °C` and `125 °C`, with and without `rdsw`; `temperature_model.sp` and its `_temperature` and `_cold` copies hold `tempmod = 1` at 27, 125 and −40 °C on 70 instances each, every card beside the `tempmod = 0` card the laws predict, within `3.7e-7` at `2e-4`. `temperature_model_later.sp` and its `_temperature` and `_cold` copies hold `tempmod = 2` on either line, `tempmod = 3` on the 4.6 line and the reset of 3 on the 4.5 line and of 4 on both, at 27, 125 and −40 °C on 229 instances each: every card at 2 beside the card at 1, every card at 3 beside the card at 2 whose mobility coefficients carry the power law, and the pocket-implant shift at 2 and 3 against its value at 1, 1832 values each within `2.8e-7` at `2e-4` |
 | Limits and card units of the current: `keta`, `ua`-`uc` mobility denominator, `prwg` and the width at bias (`dwg`) below their floors; `u0` above 1 in cm²/(V s), `ndep` above `1e20` and `nsd` above `1e23` in m⁻³; `dwc`, `dwj` defaulting from `wint`; `beta0` omitted or non-positive with `alpha0` set | 1.3, 3.2, 5.1, 5.2, 5.3, 6.1 | yes, as the oracle forms it | `synthetic_cards.sp`: each row of the review of #177 as one change to the `base` card, `2e-4` relative |
-| The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, on a card of either polarity | — | yes when the temperature-adjusted `ud` is zero, `epsrox = 3.9` and the stress effect is off (below), with the internal or the external resistances | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below); `external_resistance_46*.sp` hold the external resistances on the line, where the 4.6.5 code prints the 4.5.0 operating point (largest error `5.1e-7`) |
+| The 4.6 line of the model (`version = 4.6` to `4.65`; the oracle runs its 4.6.5 code): the defaults of an omitted `ud` and `vfb`, the two that differ from 4.5.0, and the CLM and SCBE length with the card's `epsrox`, the fix of 4.6.3, on a card of either polarity | — | yes when the temperature-adjusted `ud` is zero and the stress effect is off (below), with the internal or the external resistances, and at any `epsrox`: `litl = sqrt(3 (3.9 / epsrox) TOXE XJ)` on the line, where the 4.5 line keeps `sqrt(3 TOXE XJ)` (below) | `version_defaults.sp` holds ten cards of both lines, at `ud` omitted, `1e14` and `0`, at `2e-4` on `id`, `vdsat`, `gm` and `gmbs` (largest error `4.1e-6`); `pinned_gf180mcu_pfet_06v0*.sp` hold the pinned 4.6 card (below); `external_resistance_46*.sp` hold the external resistances on the line, where the 4.6.5 code prints the 4.5.0 operating point (largest error `5.1e-7`); `clm_length_46.sp` and its `_temperature` and `_cold` copies hold the length at another `epsrox` at 27, 125 and −40 °C: 48 instances each, 384 values each, all above the floors, within `1.1e-7` at `2e-4` (below) |
 | The temperature coefficient of the series resistance `prt` (12.4.1 to 12.4.6) at `tempmod` 0: `rdsw` and `rdswmin` of an `rdsmod = 0` card and `rsw`, `rdw`, `rswmin` and `rdwmin` of an `rdsmod = 1` card each gain `prt (T/Tnom - 1)` in its own unit; inert at `tnom`. At `tempmod` 1 (12.4.7 to 12.4.12) each is multiplied by `1 + prt (T - Tnom)` instead | 12.4 | yes, as the oracle applies it: an external resistance the shift makes negative is set to zero; an internal one is set to zero on a checked card at the one geometry of the model the deck sets up, where the comparison confirms the check, refused elsewhere, as the oracle's clamp covers that geometry alone, and kept as written on an unchecked card, where the core refuses a negative `rdsw` and a negative minimum under a nonzero `rdsw` (below) | `resistance_prt.sp` and its `_temperature` and `_cold` copies hold 36 instances each at `2e-4` (largest error `1.5e-7`): the internal resistance at two drain biases, in moderate inversion, near threshold, at a reverse and a forward body bias, with the gate and the body dependence, with two width exponents, at three widths, on four fingers, with `m = 3`, at three lengths, in reverse operation, with a negative coefficient, on cards whose `tnom` is −40 °C and 125 °C, with a dominant minimum, on an unchecked card, on p-channel cards, with impact ionisation and on the 4.6 line; the external resistances by default, on a short and narrow device, gate and body dependent, in reverse, with `m = 3`, on a p-channel card, on fingers and at a low drain bias, and a card whose four resistances turn negative at −40 °C. `resistance_prt_clamp.sp` and its `_temperature` and `_cold` copies hold the clamp of an internal resistance at the checked geometry on 16 instances each at `2e-4` (largest error `5.7e-8`): the minimum alone, the minimum and `rdsw` together, with a negative `prwg`, on a p-channel card, on a 1 µm by 0.15 µm device and on four fingers with `m = 3`. `pinned_gf180mcu_pfet_06v0_cold.sp` and `pinned_gf180mcu_pfet_06v0_hot.sp` hold the pinned card, which writes `prt = 454`, at −40 °C and 125 °C (below) |
 | Deferred current features: a negative `rdsw`, and a negative `rdswmin` under a nonzero `rdsw`, on an unchecked card, where the oracle solves with the value as written but its printed conductances need not be the slopes of its own current; a negative internal resistance of half the channel resistance or more, where the oracle prints `nan` ("A negative internal source/drain resistance", below), and a negative internal resistance on a checked card at a geometry the check did not cover, which the oracle clamps at one geometry of its model alone; the `ud` term of `mobmod` 3, the high-k model of (5.13) of the 4.6.4 manual, away from `tnom` and on a channel shorter than 1 µm, where the oracle departs from the form held at `tnom` ("The high-k mobility model", below), so the core refuses it there (`refused/mobility_high_k_ud.sp`, `refused/mobility_high_k_ud_short.sp`); and a negative `a2` on an unchecked card, which the oracle uses as written at −0.5 and fails the operating point on at −0.005, and the core refuses. Held since the earlier increments of this row, as the oracle has them: a negative `rdswmin` at `rdsw = 0` on an unchecked card, and the clamp of a written negative value on a checked card at the confirmed geometry (`resistance_negative.sp`); `rdsmod` other than 0 or 1 and `mobmod` beyond its models, reset to 0 (`selector_reset.sp`), and either selector, or `paramchk`, written as a fraction, read as the nearest integer (`selector_fraction.sp`); an external resistance written negative, set to zero (`external_resistance_negative.sp`); an `a2` below 0.01 on a checked card, set to 0.01 (`nonsaturation_zero.sp`); a non-positive `pclm` and a negative `fprout`, fatal in the oracle (`aborted/`); `mobmod` 3 on the 4.6 line at `ud = 0` (`mobility_high_k.sp`) and with its `ud` term at `tnom` (`mobility_high_k_ud.sp`) | 5.2, 5.3, 5.6, 5.7, 13 | `Dc::evaluate` and `Dc::drain_current` return a feature-specific `Unsupported` | Unit tests exercise the relevant entry points. `dc_edge_cases.sp` checks `Dc::vth` with `mobmod = 1`. |
 | Degenerate card values of `xj`, `toxp`, `toxe`, `epsrox`, `vsat`, `u0`, `drout`, `dsub`, `ndep` and `nsd` in the probes below | 1.1, 2.2, 2.4, 3.1, 5.2, 5.6, 5.7, 12.2, 12.3 | On each aborted deck, `Dc::evaluate` and `Dc::drain_current` return an `Unsupported` naming the parameter. `toxe`, `epsrox`, `ndep`, `nsd` and `dsub` also enter the threshold | The `aborted/` decks record ngspice-47's operating-point diagnostics. Devices `m8` and `m9` in `current_terms.sp` check the solved junction-depth and pocket-mobility controls |
@@ -616,12 +619,13 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `tnom`, and the oracle's parameter check is fatal there
   (`Fatal: Vsat at current temperature = -2.5872e+11 is not positive` for
   `vsat = 8e4 m/s` at 125 °C; `aborted/vsat_at_tempmod.sp`); the core
-  refuses the card at both current entry points. On a probe card with the
-  same coefficients the oracle prints the `tempmod = 1` current at
-  `tempmod = 2` on the 4.5 line, and at `tempmod = 2` and `3` on the 4.6
-  line, at 125 °C and −40 °C; the later manuals give the two other
-  meanings, and neither is held. A card that writes the 2 as `1.5` is read
-  as that model and refused alike (`refused/selector_fraction_junction.sp`).
+  refuses the card at both current entry points. `tempmod = 2` and `3`
+  are the models the 4.7.0 and 4.8.0 manuals define ("The temperature
+  models of the later manuals" below): the probe card prints the
+  `tempmod = 1` current at `tempmod = 2` because its pocket implant is off,
+  and at `tempmod = 3` to `3e-12` because its `ua1` is `1e-12`. A card that
+  writes the 2 as `1.5` is read as that model and evaluated alike
+  (`refused/selector_fraction_junction.sp`).
 - **The charge thickness (3.1.5).** `XDC = 1.9e-9 / (1 + T^0.7)` metres
   in series with `eps_si`, where `T` is the field of the manual in
   MV/cm, `(vgsteff + 4 max(0, vth0 - vfb - phis)) / (2 toxp)` with the
@@ -860,7 +864,9 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   The same deck gives `gds = 3.31556e-7 S` at `rdsw = 200`,
   `pclm = 1e-3` and 3 V, and four times that for four equal fingers.
   The oracle uses the Si/SiO₂ permittivity ratio of 3 in
-  `litl = sqrt(3 TOXE XJ)` for both CLM and SCBE. The gate capacitance
+  `litl = sqrt(3 TOXE XJ)` for both CLM and SCBE on the 4.5 line; on the
+  4.6 line the fix of 4.6.3 carries the card's `epsrox` in it ("The CLM
+  and SCBE length on the 4.6 line", below). The gate capacitance
   still depends on the card’s `epsrox`. In `output_conductance.sp`,
   setting `a0 = b0 = 0` isolates `XJ` in this length. At 3 V the oracle
   gives `gds = 1.54021e-6 S` for `epsrox = 2.5` and `3.09522e-6 S`
@@ -2217,14 +2223,15 @@ committed 4.5.0 digits. The others differ by the `ud` default on the two
 cards that omit it (`p_channel_defaults.sp`, `1.3e-4` on `gmbs`;
 `geometry_units.sp`, `6e-5` on `id`), by `1.6e-8` (`mobility_terms.sp`)
 and `4.4e-7` (`mobility_ud_low_overdrive.sp`) on `id`, far below the
-tolerance, and by three features the core refuses on a 4.6 card:
+tolerance, and by three features, of which the core refused two on a 4.6
+card until the increments below held them:
 
-- `epsrox` other than 3.9, which fits the `litl` fix of 4.6.3: `gds` by
+- `epsrox` other than 3.9, the `litl` fix of 4.6.3: `gds` by
   `1.5e-2` to `3.1e-2` on `output_conductance.sp` (`lowk3`, `lowk5`,
   `highk5`) and `4.8e-2` on `source_velocity.sp` (`m5`, the `wide`
-  card). The CLM and SCBE length keeps the Si/SiO₂ ratio `11.7 / 3.9` on
-  a 4.5 card and not on a 4.6 one; the form on the 4.6 path is not
-  measured. No pinned card has another `epsrox`.
+  card). Held since "The CLM and SCBE length on the 4.6 line", below:
+  the 4.6 path carries the card's dielectric in the length. No pinned
+  card has another `epsrox`.
 - a nonzero `ud`: `gmbs` by `5.3e-3` and `gm` by `6.1e-4` on
   `source_velocity.sp` (`m8`, the `mob` card, `ud = 3e15` at
   `Vbs = -1 V`), with `id` equal to `6e-8`. The small-signal convention
@@ -2244,6 +2251,55 @@ tolerance, and by three features the core refuses on a 4.6 card:
   `vdsat`, `vdseff` and `id` keeping their digits. Not located. The
   gf180mcu 4.6 cards carry no stress parameters; the sky130
   `pfet_20v0` card (`version = 4.62`) does.
+
+**The CLM and SCBE length on the 4.6 line (ngspice-47, 2026-12-24).** The
+4.5.0 code forms `litl = sqrt(3 TOXE XJ)`, the Si/SiO₂ permittivity ratio
+`11.7 / 3.9` under the radical, for the CLM coefficient (5.7.5), the SCBE
+exponent (5.7.14) and the velocity overshoot (5.9.3) alike. The release
+note of 4.6.3 names the change, "the addition of a missing term
+(3.9/epsrox)": `litl = sqrt(3 (3.9 / epsrox) TOXE XJ)` on the 4.6 line,
+which at `epsrox = 3.9` is the 4.5 length. Measured as the note has it,
+as a depth: on the `highk` and `lowk` cards of `output_conductance.sp`
+(`a0 = b0 = 0`, `pdiblc1 = pdiblc2 = 0`, `xj = 1.5e-7`, `pclm = 0.5`,
+10 µm by 1 µm at (3, 1.5, 0) V), where the junction depth enters the
+current through this length alone, the oracle prints a 4.6 card at
+`epsrox` as the 4.5 card whose `xj` is its own times `3.9 / epsrox`, to
+all fifteen digits: at 2.5 (`xj = 2.34e-7` on the twin) `id =
+1.609194008809502e-3 A` and `gds = 1.563060712427353e-6 S` on both, at
+5.2 (`xj = 1.125e-7`) `id = 3.233779490132042e-3 A` and `gds =
+3.060533566040872e-6 S`, and alike at 27, 125 and −40 °C. At 3.9 the two
+lines print the same eight values. Against the 4.5 card at the same
+dielectric the 4.6 `gds` moves by `+1.48e-2` at 2.5 and `−1.12e-2` at
+5.2 at 27 °C, by `+8.7e-3` and `−6.6e-3` at 125 °C and by `+2.3e-2` and
+`−1.7e-2` at −40 °C, and by `+3.8e-2` at 1 and `−8.5e-2` at 20, while
+`vth`, `vgsteff`, `vdsat` and `vdseff` keep their digits: the conductance
+rises below 3.9, where the length grows and `Cclm` falls, and falls
+above it. Where the length enters an exponential the lines separate
+further: with the SCBE term active (`pscbe1 = 6.6469e8`, `pscbe2 = 1e-3`)
+the 4.6 `gds` is `63 %` below the 4.5 one at 2.5, and behind the internal
+resistance (`rdsw = 200`, `prwg = 0.5`) it is `12 %` above it.
+`clm_length_46.sp` and its `_temperature` and `_cold` copies hold the
+length at `2e-4` on 48 instances each, 384 values each, all above the
+floors, within `1.1e-7`, `3.6e-8` and `7.9e-8` (each a `gds`: in reverse
+operation at 27 °C and near threshold at −40 °C): the control at 3.9 on
+both lines; `epsrox` of 2.5, 5.2, 1 and 20 on both lines
+at 3 V, and 2.5 and 5.2 at 5 V; in the linear region, near threshold, at a
+reverse body bias, on a 0.15 µm and a 10 µm channel, on four fingers, with
+`m = 3` and in reverse operation; with an active SCBE term at 3 V and 5 V;
+with velocity overshoot (`lambda = 1e-9`) on a short and a long channel;
+with the internal and the external resistance; on a checked card; with
+another physical oxide (`toxp = 7e-9`: the length takes `toxe`) and
+another junction depth (`xj = 3e-7`); on a p-channel card at the mirrored
+biases; on the releases 4.62 and 4.65; with the bulk charge factor
+(`a0 = 1`); as `m5` of `source_velocity.sp` (`m43` and `m44`), whose
+`gds` the two lines separated by `4.8e-2` before; and beside the two
+twins the law names, `m45` and `m46`.
+`the_clm_length_of_a_4_6_card_is_the_4_5_length_at_a_scaled_depth` holds
+the three pairs on the three decks to the oracle's own digits. With it the
+core refuses two features on a 4.6 card, a nonzero temperature-adjusted
+`ud` and the stress effect. No pinned card has another `epsrox`.
+Reproduce: `CAPSAICIN_BSIM4_DECK=clm_length_46 cargo test -p capsaicin
+--test bsim4_oracle`.
 
 **The external resistance on the 4.6 line (ngspice-47, 2026-12-22).** The
 core refused `rdsmod = 1` on a 4.6 card without a probe behind it. The 27
@@ -4592,9 +4648,12 @@ of `a2`, which is the checked card's alone.
   evaluates the cards at 1, which it holds to the oracle's `id`. The
   `tempmod` of 2, and of 3 on the 4.6 line, the oracle keeps and prints
   here as `tempmod = 1`, `id = 1.125737928080607e-03 A` for each, and the
-  core refuses by name. With the fraction dropped, `diomod = 0.5` would be
-  refused as 0 and `diomod = 1.5` evaluated as 1, `permod = 0.5` refused
-  as 0 and `tempmod = 1.5` evaluated as 1, none a model the oracle runs
+  core evaluates as the card at 1, alike to the last bit at 2 and within
+  `3e-10` at 3, the power law on the card's default `ua1` ("The temperature
+  models of the later manuals" below). With the fraction dropped,
+  `diomod = 0.5` would be refused as 0 and `diomod = 1.5` evaluated as 1,
+  and `permod = 0.5` refused as 0; `tempmod = 1.5` is 2 and its control,
+  the model of 1, is what the core evaluates it as
   (`junction_selector_fractions_take_the_model_the_oracle_reads` in
   `bsim4_oracle.rs`,
   `the_other_integer_selectors_are_read_as_the_oracle_reads_them` in
@@ -4638,7 +4697,7 @@ of `a2`, which is the checked card's alone.
   (`a_selector_the_oracle_resets_takes_its_default` in `dc.rs`). A
   `tempmod`, `diomod`, `permod` or `rbodymod` in the field is reset the
   same way where the card is scaled (`Params::reset_selectors`): the
-  `tempmod` of 3 to 0 on the 4.5 line and to the refused 3 on the 4.6
+  `tempmod` of 3 to 0 on the 4.5 line and to the model of 3 on the 4.6
   line, `diomod` and `permod` outside their models to 1 and `rbodymod` to
   0; a `binunit` or `geomod` in the field is the integer written.
 - An external resistance of an `rdsmod = 1` card that is negative at the
@@ -4940,6 +4999,79 @@ minimum under `rdsw = 200`, `rdsw` alone, both, the shifted minimum,
 four fingers with `m = 3` and impact ionisation.
 `refused/resistance_negative_check.sp` records a checked card at two
 geometries, which the comparison cannot confirm.
+
+### The temperature models of the later manuals, `tempmod = 2` and `3` (ngspice-47, 2026-12-24)
+
+The 4.7.0 and 4.8.0 manuals give `tempmod` 2 and 3 their meanings; no card
+of either PDK writes them. The oracle runs `tempmod = 2` on the 4.5.0 and
+the 4.6.5 code alike and `tempmod = 3` on the 4.6.5 code alone, resetting
+the 3 to 0 with a warning on the 4.5 line and any integer from 4 up on both
+lines.
+
+- **`tempmod = 2` is `tempmod = 1` with one change.** The velocity, the
+  resistances and the four mobility coefficients keep the factors of
+  `tempmod = 1` ((13.13) to (13.17) of the 4.8.0 manual print the two
+  alike), and the pocket-implant DITS shift of the threshold (2.3.3) has no
+  temperature dependence: it sits at the thermal voltage of `tnom`, `n
+  v_t,nom ln(1 + dvtp0 (1 + exp(-dvtp1 Vds)) / Leff)`, its (2.21) in place
+  of its (2.20). Every `t` card of `temperature_model.sp` is held at
+  `tempmod = 2` as the `u` card beside it, at 27, 125 and −40 °C: the oracle
+  prints the two alike to the last digit, the pocket implant being off,
+  through `mobmod = 1`, the external resistances, a p-channel card, the
+  4.6 line, a card whose `tnom` is 25 °C, negative coefficients and each
+  coefficient alone. On the `tu` card, which writes the pocket implant, the
+  two differ by the term alone: on `za`, `zb` and `zc`, the `ta` card with
+  `dvtp0 = 5e-8`, `dvtp1 = 0.5` and `nfactor = 1.5` at `tempmod` 1, 2 and
+  3, from subthreshold to strong inversion, at drain biases of 0.05, 0.5
+  and 3 V, at body biases of 0, −1 and +0.5 V and on a 0.15 µm channel,
+  `(vth(zb) - vth(za)) / (vth(za) - vth(ta))` is `Tnom/T - 1`, to
+  `6e-14` on every bias of the block and on both lines:
+  `-0.246138390054` at 125 °C and `+0.287368646794` at
+  −40 °C, so the shift at `tempmod = 2` sits a quarter below the one at the
+  temperature of evaluation at 125 °C and `29 %` above it at −40 °C. The
+  thermal voltage of `Vgsteff` stays that of the evaluation: in
+  subthreshold, at `Vgs = -0.2 V` and `Vgsteff` of `2.5e-8 V` at 125 °C,
+  the cards at 1 and 2 print alike to the last digit, as the manuals
+  replace `Vt` by `Vtnom` in the gate tunnelling currents alone.
+- **`tempmod = 3`, on the 4.6 line, is `tempmod = 2` with the mobility
+  coefficients under a power law.** `ua`, `ub`, `uc` and `ud` are
+  multiplied by `(T/Tnom)^x1` ((13.20) to (13.23) of the 4.8.0 manual, the
+  exponent `UA1` and not its reciprocal), and nothing else moves: the
+  velocity and the resistances keep the factor `1 + x1 (T - Tnom)` of
+  `tempmod = 1`, the threshold coefficients, `ute`, `tvoff` and the
+  thermal voltage are as at `tempmod = 1`, and the DITS shift is at the
+  thermal voltage of `tnom` as at `tempmod = 2`: `zc` prints `zb` to
+  `6e-12`. Located on the probe card with each coefficient alone and large
+  (`ua1 = 1e-3`, `ub1`, `uc1` and `ud1` of `1e-2`) at −40, 60, 125 and
+  200 °C, from the linear region to saturation and at a reverse body bias:
+  the card at `tempmod = 3` is the card at `tempmod = 1` whose coefficient
+  carries the power, to the last digit at `mobmod` 0, 1 and 3 and to
+  `6e-11` at `mobmod` 2, where the exponent of the field is `1.67`; with `at = 2e-3`, `prt = 0.02`, `kt1`,
+  `kt2`, `ute` and `tvoff` written large, the cards at 2 and 3 print the
+  card at 1 to the last digit. On the 4.5 line, where the additive law
+  would not match, the reset to 0 is what prints. Fifteen `t` cards are
+  held on the 4.6 line as the `v` cards beside the `q` controls, the cards
+  at `tempmod = 2` whose `ua`, `ub` and `uc` carry the power at the
+  temperature of the deck (`ud` is zero on a 4.6 card): alike to the last
+  digit at 27 °C and to `8.1e-12` at 125 °C and −40 °C, the pocket implant
+  included (`vu` and `qu`).
+- **The resets.** A `tempmod` of 3 on the 4.5 line prints the card at 0
+  to the last digit on the `w` cards, the eighteen `tempmod = 0` cards of
+  `temperature_model.sp` with the 3 written, and a `tempmod` of 4 on both
+  lines (`xa`, `xv`) the same. A card that writes the 2 as `1.5` is read as
+  2 and evaluated as the card at 1 (`refused/selector_fraction_junction.sp`,
+  whose junction cards stay refused).
+
+The core: `at_temperature` takes the factor at `tempmod` 1, 2 and 3,
+`mobility_at_temperature` the power at 3 alone, and
+`Dc::pocket_dits_thermal_voltage` the thermal voltage of `tnom` at 2 and 3.
+`temperature_model_later.sp` and its `_temperature` and `_cold` copies hold
+the three blocks at 27, 125 and −40 °C: 229 instances and 1832 values each,
+the largest relative error `2.8e-7` at `2e-4`, a `gm` and a `gds` of the
+`tu` card, the error of `temperature_model.sp` itself.
+`the_temperature_models_of_tempmod_2_and_3_hold_the_oracle` in `dc.rs`
+holds the laws as the core forms them. Reproduce:
+`CAPSAICIN_BSIM4_DECK=temperature_model_later cargo test -p capsaicin --test bsim4_oracle`.
 
 ### The external source/drain resistance (ngspice-47, 2026-12-17)
 
@@ -6049,7 +6181,7 @@ parameters the cards use can reach.
 | 4.6.0 | Gate-induced drain and source leakage get separate parameter sets; the trap-assisted tunnelling currents of the source and drain junctions are separated; the overlap gate currents `igs` and `igd` are separated. Fix: `vfb` now defaults to −1.0 V. |
 | 4.6.1 | `mtrlmod`, `cvchargemod` and their parameters (off on every card); a derivative fix for `capmod` 1 and 2; the warning limits for `noff` and `voffcv` removed from the parameter check. |
 | 4.6.2 | `jtweff` (zero by default); fixes to the output-conductance term `vascbe`, to `tnoimod` 0 and 1, to a discontinuity in the source/drain junction capacitance, to `rend`, and to the drain-to-body breakdown reset. |
-| 4.6.3 | A missing factor in `litl`. |
+| 4.6.3 | A missing factor in `litl`: `sqrt(3 (3.9 / epsrox) TOXE XJ)` on the line, held by `clm_length_46*.sp`. |
 | 4.6.4 | Fixes to `tnoimod = 1` and to `esat` with velocity overshoot. |
 | 4.6.5 | The source and drain junction diode currents are zero when the effective area and perimeter are zero. In the oracle this separates the two code paths; see the oracle notes. |
 
@@ -6093,9 +6225,13 @@ parameters the cards use can reach.
    `litl` fix of 4.6.3 moves `gds` by up to `5e-2`; the body conductance
    with a `ud` term, `5e-3`; and the conductances under stress, `5e-4`
    (all measured on the synthetic decks rerun as 4.6 cards, in the
-   `pfet_06v0` section). The three are refused on a 4.6 card and not
-   implemented; the `4e-6` seen earlier at `epsrox = 7` is consistent
-   with the first.
+   `pfet_06v0` section). Resolved for the first by the increment of #120
+   that committed `clm_length_46.sp`: the release note of 4.6.3 names the
+   fix, a missing `3.9 / epsrox` in `litl`, and the oracle prints the 4.6
+   card as the 4.5 one whose junction depth carries that factor ("The CLM
+   and SCBE length on the 4.6 line", above); the `4e-6` seen earlier at
+   `epsrox = 7` is consistent with it. The other two are refused on a 4.6
+   card and not implemented.
 8.  **The temperature coefficient of the offset voltage, `tvoff` (12.1.3).**
     Resolved by the offset-scaling increment of #120: the oracle scales
     `voff` by `1 + tvoff (T - Tnom)` instead of adding `tvoff (T/Tnom - 1)`,

@@ -3,7 +3,8 @@
 //! No deck is simulated yet. The crate holds the modified nodal analysis
 //! assembly of a circuit, [`mna`]: the flattened circuit, its unknowns, the
 //! fixed sparsity pattern of the system matrix and the stamps that write
-//! element values into it. It holds the Newton iteration that finds the DC
+//! element values into it; the sparse LU behind one trait, [`solver`]. It
+//! holds the Newton iteration that finds the DC
 //! operating point of a circuit whose nonlinear devices are blocks, with
 //! device limiting, gmin stepping and source stepping ([`newton`],
 //! `docs/newton.md`); and the BSIM4 DC core, whose threshold, drain
@@ -17,3 +18,4 @@ pub mod bsim4;
 pub mod mna;
 pub mod monte_carlo;
 pub mod newton;
+pub mod solver;
