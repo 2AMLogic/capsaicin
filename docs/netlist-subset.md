@@ -139,8 +139,9 @@ infinity, so `{1/1e400}` and `q=1e400` with `{1/q}` are 0 (ngspice-47 prints
 0 V for both); the model-card reader does the same, and `R1 1 2 1e400` is
 `error[non_finite_value]`. A run of minus signs
 after `^` is one negation only before a number (`2^--1` is 0.5); before
-anything else (`2^--(2)`) it is `error[unexpected_token]`, because ngspice
-answers it inconsistently.
+anything else (`2^--(2)`) it is `error[unexpected_token]`. ngspice-47
+refuses `2^--(2)` too (`wrongly determined negation!`), so the refusal
+matches the oracle.
 
 Functions ngspice defines: `abs acos acosh asin asinh atan atanh ceil cos
 cosh exp floor int ln log log10 max min pow pwr sgn sin sinh sqr sqrt tan
