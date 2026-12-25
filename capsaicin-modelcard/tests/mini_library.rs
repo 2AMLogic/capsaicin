@@ -13,6 +13,7 @@ use capsaicin_modelcard::{
     oracle, BinRule, Binding, Error, Instance, Library, LibraryBuilder, Resistance,
     ResolvedInstance, SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
 };
+use common::resolve;
 
 fn fixture(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -49,11 +50,6 @@ fn load_mm(corner: &str) -> Library {
         .lib_section(root_m(), corner)
         .load()
         .unwrap_or_else(|e| panic!("loading {corner}: {e}"))
-}
-
-fn resolve(lib: &Library, instance: &Instance) -> ResolvedInstance {
-    lib.resolve(instance)
-        .unwrap_or_else(|e| panic!("resolving {}: {e}", instance.name))
 }
 
 #[test]
