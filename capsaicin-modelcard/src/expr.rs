@@ -10,9 +10,10 @@
 //!   0 while no analysis runs. ngspice's `.param` evaluator defines none of
 //!   them (measured on ngspice 47: `pi` is an `Undefined parameter`), so
 //!   they are extensions here. A parameter of the library with such a name
-//!   wins over the constant. While such a parameter is declared but still
-//!   pending, the expression waits for it, except for `temper`: ngspice-47
-//!   reads the circuit temperature there.
+//!   wins over the constant, and while it is declared but still pending,
+//!   the expression waits for it. `temper` is the exception: it is the
+//!   circuit temperature whatever parameter bears that name, as ngspice-47
+//!   reads it.
 //! * the draw flag. A statistical function (`agauss`, `aunif`, `gauss`,
 //!   `unif`, `limit(nom, avar)`) evaluates to its nominal value: the mean
 //!   of a Gaussian or the centre of a uniform distribution. A draw belongs
@@ -41,7 +42,9 @@ use crate::error::Error;
 
 /// A binding of parameter names to values for one evaluation. Parsed
 /// expressions pass names in the form returned by
-/// [`capsaicin_netlist::expr::normalize_param_name`].
+/// [`capsaicin_netlist::expr::normalize_param_name`]. A binding named
+/// `temper` is not read: the circuit temperature is the one
+/// [`Expr::eval_at_temperature`] is asked for, as it is in ngspice.
 pub trait Scope {
     fn lookup(&self, name: &str) -> Option<f64>;
 
@@ -177,7 +180,11 @@ impl Expr {
         self.eval_at_temperature(scope, 27.0)
     }
 
-    /// Evaluates the expression with `temper` set to `celsius`.
+    /// Evaluates the expression with `temper` set to `celsius`. A
+    /// parameter of `scope` named `temper` is not read: ngspice keeps
+    /// `temper` the circuit temperature whatever parameter bears that
+    /// name (`tests/temper_oracle.rs`). A parameter named `pi`, `e`,
+    /// `time` or `hertz` does replace its built-in.
     pub fn eval_at_temperature(&self, scope: &dyn Scope, celsius: f64) -> Result<Value, Error> {
         let (number, shifted) = self.eval_pair(scope, celsius)?;
         Ok(Value {
@@ -222,14 +229,24 @@ struct Constants<'a> {
 
 impl ParamScope for Constants<'_> {
     fn lookup(&self, name: &str) -> Option<f64> {
-        self.scope.lookup(name).or_else(|| {
-            // ngspice-47 reads the circuit temperature as `temper` even
-            // ahead of a declaration of that name.
-            constant(name, self.temper).filter(|_| name == "temper" || !self.scope.is_pending(name))
-        })
+        // The circuit temperature before the scope: a parameter named
+        // `temper`, local or global, a subcircuit default or a call's
+        // argument, does not replace it in ngspice-47
+        // (`tests/temper_oracle.rs`). The other built-ins a parameter of
+        // the scope does replace.
+        if name == "temper" {
+            return Some(self.temper);
+        }
+        self.scope
+            .lookup(name)
+            .or_else(|| constant(name, self.temper).filter(|_| !self.scope.is_pending(name)))
     }
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
+        // No draw reaches `temper`: the scope's binding of it is not read.
+        if name == "temper" {
+            return None;
+        }
         self.scope.lookup_shifted(name)
     }
 
@@ -421,7 +438,9 @@ mod tests {
         assert_eq!(eval("Pi").to_string(), "3.141592653589793");
     }
 
-    /// The constants a library may use, and the scope winning over them.
+    /// ngspice-47 keeps `temper` the circuit temperature whatever parameter
+    /// bears that name (`tests/temper_oracle.rs`): a scope cannot supply
+    /// it, and the other built-ins it can.
     #[test]
     fn the_library_supplies_constants_unless_a_parameter_has_the_name() {
         let empty = BTreeMap::<String, f64>::new();
@@ -429,26 +448,39 @@ mod tests {
         assert_eq!(eval("e").to_string(), "2.718281828459045");
         assert_eq!(eval("time"), 0.0);
         assert_eq!(eval("hertz"), 0.0);
+        let err = Expr::parse("nosuch").unwrap().eval(&empty).unwrap_err();
+        assert_eq!(err.message(), "undefined parameter 'nosuch'");
 
         let scope = BTreeMap::from([("temper".to_owned(), 125.0)]);
         let value = Expr::parse("temper").unwrap().eval(&scope).unwrap();
-        assert_eq!(value.number, 125.0);
-        let value = Expr::parse("temper")
+        assert_eq!(value.number, 27.0, "the temperature `eval` asks for");
+        let value = Expr::parse("temper*1u")
             .unwrap()
-            .eval_at_temperature(&empty, -40.0)
+            .eval_at_temperature(&scope, -40.0)
             .unwrap();
-        assert_eq!(value.number, -40.0);
-        let err = Expr::parse("nosuch").unwrap().eval(&empty).unwrap_err();
-        assert_eq!(err.message(), "undefined parameter 'nosuch'");
+        assert_eq!(value.number, -40.0 * 1e-6);
+        for (name, builtin) in [
+            ("pi", std::f64::consts::PI),
+            ("e", std::f64::consts::E),
+            ("time", 0.0),
+            ("hertz", 0.0),
+        ] {
+            let scope = BTreeMap::from([(name.to_owned(), 7.0)]);
+            let value = Expr::parse(name).unwrap().eval(&scope).unwrap();
+            assert_eq!(value.number, 7.0, "{name} replaces its built-in");
+            assert_eq!(eval(name), builtin, "{name} alone");
+        }
     }
 
     /// A scope with the parameters of the drift resistor and the voltages
     /// of two nodes, as a caller that knows the biases of an instance
     /// supplies them: the drain at `d` volts, the source at ground and
-    /// the circuit at `celsius`.
+    /// the circuit at `celsius`, the temperature the expression is
+    /// evaluated at.
     struct Nodes {
         parameters: BTreeMap<String, f64>,
         d: f64,
+        celsius: f64,
     }
 
     impl Nodes {
@@ -459,12 +491,19 @@ mod tests {
                     ("nf".to_owned(), 1.0),
                     ("wb".to_owned(), -2.8512e-7),
                     ("dtemp".to_owned(), dtemp),
-                    ("temper".to_owned(), celsius),
                     ("l".to_owned(), 0.6e-6),
                     ("lb".to_owned(), -1.0648e-6),
                 ]),
                 d,
+                celsius,
             }
+        }
+
+        fn eval(&self, text: &str) -> Value {
+            Expr::parse(text)
+                .unwrap()
+                .eval_at_temperature(self, self.celsius)
+                .unwrap()
         }
     }
 
@@ -515,22 +554,22 @@ mod tests {
         let nodes = Nodes::new(10.0, 125.0, 0.0);
         // 356.535318... ohms: what ngspice-47 gave the resistor at these
         // biases, from the drop it left at the current it carried.
-        let value = Expr::parse(DRIFT).unwrap().eval(&nodes).unwrap();
+        let value = nodes.eval(DRIFT);
         let expected = 356.53531847505707;
         assert!((value.number - expected).abs() < 1e-9, "{}", value.number);
         // With `dtemp` 20: 360.252748... ohms, the same value times
         // 1.066 / 1.055.
         let nodes = Nodes::new(10.0, 125.0, 20.0);
-        let value = Expr::parse(DRIFT).unwrap().eval(&nodes).unwrap();
+        let value = nodes.eval(DRIFT);
         assert!(
             (value.number - 360.2527483359345).abs() < 1e-9,
             "{}",
             value.number
         );
         // `v(a)` is node `a` to ground.
-        let value = Expr::parse("v(d)").unwrap().eval(&nodes).unwrap();
+        let value = nodes.eval("v(d)");
         assert_eq!(value.number, 10.0);
-        let value = Expr::parse("v(s,d)").unwrap().eval(&nodes).unwrap();
+        let value = nodes.eval("v(s,d)");
         assert_eq!(value.number, -10.0);
     }
 

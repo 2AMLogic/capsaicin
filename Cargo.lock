@@ -75,7 +75,6 @@ dependencies = [
  "capsaicin-device-oracle",
  "serde",
  "serde_json",
- "sha2",
  "toml",
 ]
 

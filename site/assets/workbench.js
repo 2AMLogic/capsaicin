@@ -801,7 +801,10 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
           fill: PALETTE.fog400,
           "font-family": MONO_FONT,
           "font-size": 10,
-          "text-anchor": "middle"
+          "text-anchor":
+            t.norm >= 0.99 && pad.r < 32 && String(t.label).length > 5
+              ? "end"
+              : "middle"
         },
         t.label
       )
@@ -872,16 +875,22 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
     )
   );
 
+  const titleY = Math.max(11, pad.t - 10);
+
   svg.appendChild(
     svgEl(
       "text",
       {
         x: pad.l,
-        y: 13,
+        y: titleY,
         fill: PALETTE.orange,
         "font-family": MONO_FONT,
         "font-size": 10,
-        "text-anchor": "start"
+        "text-anchor": "start",
+        "paint-order": "stroke",
+        stroke: PALETTE.night950,
+        "stroke-width": "3px",
+        "stroke-linejoin": "round"
       },
       yLeftTitle
     )
@@ -893,11 +902,15 @@ function drawPlotFrame(svg, W, H, pad, xTicks, yLeftTicks, yRightTicks, xTitle, 
         "text",
         {
           x: pad.l + plotW,
-          y: 13,
+          y: titleY,
           fill: PALETTE.cyan,
           "font-family": MONO_FONT,
           "font-size": 10,
-          "text-anchor": "end"
+          "text-anchor": "end",
+          "paint-order": "stroke",
+          stroke: PALETTE.night950,
+          "stroke-width": "3px",
+          "stroke-linejoin": "round"
         },
         yRightTitle
       )
@@ -1491,26 +1504,29 @@ function renderNewtonTraceSvg(res) {
   const svg = dom.svgNewtonTrace;
   const W = 600;
   const H = 240;
-  const pad = { l: 52, r: 20, t: 20, b: 30 };
+  const pad = { l: 52, r: 20, t: 24, b: 30 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
 
   let maxIter = 8;
   let minLog = -15;
-  let maxLog = 2;
+  let maxFiniteLog = 2;
+  let hasNonFinite = false;
   for (const st of res.strategies) {
     for (const pt of st.trace) {
       maxIter = Math.max(maxIter, pt.iter);
       minLog = Math.min(minLog, pt.log10_residual);
-      maxLog = Math.max(maxLog, pt.log10_residual);
+      maxFiniteLog = Math.max(maxFiniteLog, pt.log10_residual);
     }
     if (!st.converged && st.failure_kind === "NonFinite") {
+      hasNonFinite = true;
       maxIter = Math.max(maxIter, st.trace.length + 1);
-      maxLog = Math.max(maxLog, 3.5);
     }
   }
   minLog = Math.max(-18, Math.floor(minLog) - 1);
-  maxLog = Math.min(12, Math.ceil(maxLog) + 1);
+  let maxLog = hasNonFinite
+    ? Math.ceil(Math.min(24, maxFiniteLog)) + 4
+    : Math.min(12, Math.ceil(maxFiniteLog) + 1);
   if (maxLog - minLog < 6) maxLog = minLog + 6;
 
   const xStepCount = Math.min(6, maxIter);
@@ -1550,11 +1566,21 @@ function renderNewtonTraceSvg(res) {
     limited_direct: { color: PALETTE.orange, width: 2.3, dash: null }
   };
 
+  const overflowMarks = [];
+  const traceSegs = [];
   const drawOrder = ["source_stepping", "gmin_stepping", "plain_direct", "limited_direct"];
   for (const id of drawOrder) {
     const st = res.strategies.find((s) => s.id === id);
     if (!st || !st.trace.length) continue;
     const sty = styles[id];
+    for (let i = 0; i + 1 < st.trace.length; i++) {
+      traceSegs.push([
+        xOf(st.trace[i].iter),
+        yOf(st.trace[i].log10_residual),
+        xOf(st.trace[i + 1].iter),
+        yOf(st.trace[i + 1].log10_residual)
+      ]);
+    }
     const d = st.trace
       .map((pt, i) => `${i === 0 ? "M" : "L"}${xOf(pt.iter).toFixed(1)},${yOf(pt.log10_residual).toFixed(1)}`)
       .join(" ");
@@ -1585,34 +1611,124 @@ function renderNewtonTraceSvg(res) {
 
     if (!st.converged && st.failure_kind === "NonFinite") {
       const last = st.trace[st.trace.length - 1];
-      const failX = xOf(last.iter + 1);
-      const failY = pad.t + 10;
+      overflowMarks.push({
+        x0: xOf(last.iter),
+        y0: yOf(last.log10_residual),
+        failX: xOf(last.iter + 1),
+        failY: pad.t + 9
+      });
+    }
+  }
+
+  const placedLabelXs = [];
+  for (const mk of overflowMarks) {
+    svg.appendChild(
+      svgEl("line", {
+        x1: mk.x0.toFixed(1),
+        y1: mk.y0.toFixed(1),
+        x2: mk.failX.toFixed(1),
+        y2: mk.failY.toFixed(1),
+        stroke: PALETTE.red,
+        "stroke-width": 1.8,
+        "stroke-dasharray": "3,2"
+      })
+    );
+
+    const arm = 3.6;
+    for (const [dx, dy] of [
+      [-arm, -arm],
+      [-arm, arm]
+    ]) {
       svg.appendChild(
         svgEl("line", {
-          x1: xOf(last.iter).toFixed(1),
-          y1: yOf(last.log10_residual).toFixed(1),
-          x2: failX.toFixed(1),
-          y2: failY.toFixed(1),
-          stroke: PALETTE.red,
-          "stroke-width": 1.8,
-          "stroke-dasharray": "3,2"
+          x1: (mk.failX + dx).toFixed(1),
+          y1: (mk.failY + dy).toFixed(1),
+          x2: (mk.failX - dx).toFixed(1),
+          y2: (mk.failY - dy).toFixed(1),
+          stroke: PALETTE.night950,
+          "stroke-width": 3.8,
+          "stroke-linecap": "round"
         })
       );
       svg.appendChild(
-        svgEl(
-          "text",
-          {
-            x: (failX + 5).toFixed(1),
-            y: (failY + 4).toFixed(1),
-            fill: PALETTE.red,
-            "font-family": MONO_FONT,
-            "font-size": 9.5,
-            "font-weight": "700"
-          },
-          "\u2717 OVERFLOW (NonFinite)"
-        )
+        svgEl("line", {
+          x1: (mk.failX + dx).toFixed(1),
+          y1: (mk.failY + dy).toFixed(1),
+          x2: (mk.failX - dx).toFixed(1),
+          y2: (mk.failY - dy).toFixed(1),
+          stroke: PALETTE.red,
+          "stroke-width": 1.9,
+          "stroke-linecap": "round"
+        })
       );
     }
+
+    const labelW = 118;
+    const segRectClearance = (rx0, ry0, rx1, ry1) => {
+      let best = 80;
+      for (const [ax, ay, bx, by] of traceSegs) {
+        for (let k = 0; k <= 6; k++) {
+          const u = k / 6;
+          const px = ax + (bx - ax) * u;
+          const py = ay + (by - ay) * u;
+          const dx = px < rx0 ? rx0 - px : px > rx1 ? px - rx1 : 0;
+          const dy = py < ry0 ? ry0 - py : py > ry1 ? py - ry1 : 0;
+          const d = Math.hypot(dx, dy);
+          if (d < best) best = d;
+        }
+      }
+      return best;
+    };
+
+    const ly = mk.failY + 3.5;
+    let bestLx = Math.max(pad.l + 6, Math.min(W - pad.r - labelW - 4, mk.failX + 10));
+    let bestScore = -Infinity;
+    for (let candX = pad.l + 6; candX <= W - pad.r - labelW - 4; candX += 8) {
+      if (candX + labelW >= mk.failX - 5 && candX <= mk.failX + 7) continue;
+      const clr = segRectClearance(candX - 4, ly - 9.5, candX + labelW + 4, ly + 3.5);
+      const distPen = Math.abs(candX - (mk.failX + 12)) * 0.06;
+      const score = Math.min(clr, 18) - distPen;
+      if (score > bestScore) {
+        bestScore = score;
+        bestLx = candX;
+      }
+    }
+
+    if (placedLabelXs.some((px) => Math.abs(px - bestLx) < labelW + 6)) continue;
+    placedLabelXs.push(bestLx);
+
+    if (bestLx > mk.failX + 13) {
+      svg.appendChild(
+        svgEl("line", {
+          x1: (mk.failX + 5.5).toFixed(1),
+          y1: mk.failY.toFixed(1),
+          x2: (bestLx - 3.5).toFixed(1),
+          y2: mk.failY.toFixed(1),
+          stroke: PALETTE.red,
+          "stroke-width": 1.1,
+          opacity: "0.75"
+        })
+      );
+    }
+
+    svg.appendChild(
+      svgEl(
+        "text",
+        {
+          x: bestLx.toFixed(1),
+          y: ly.toFixed(1),
+          fill: PALETTE.red,
+          "font-family": MONO_FONT,
+          "font-size": 9.5,
+          "font-weight": "700",
+          "paint-order": "stroke",
+          stroke: PALETTE.night950,
+          "stroke-width": "3.5px",
+          "stroke-linejoin": "round"
+        },
+        "OVERFLOW (NonFinite)"
+      )
+    );
   }
 }
 

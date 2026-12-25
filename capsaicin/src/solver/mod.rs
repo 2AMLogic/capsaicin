@@ -18,7 +18,8 @@
 //! Real values only; complex values for AC share the pattern later.
 
 pub mod btf;
-pub mod dense;
+#[cfg(test)]
+mod dense;
 pub mod faer_lu;
 pub mod left_looking;
 pub mod min_degree;
@@ -95,9 +96,21 @@ impl Pattern {
         })
     }
 
-    /// Builds a pattern from triplets, sorting them into columns and summing
-    /// the values of repeated positions. Returns the pattern and its values.
+    /// Builds a pattern from triplets `(row, column, value)`, sorting them
+    /// into columns and summing the values of repeated positions. Returns
+    /// the pattern and its values.
+    ///
+    /// # Panics
+    ///
+    /// When a row or column is not below `n`. Every pattern it returns is
+    /// one [`Pattern::new`] accepts.
     pub fn from_triplets(n: usize, entries: &[(u32, u32, f64)]) -> (Self, Vec<f64>) {
+        for &(r, c, _) in entries {
+            assert!(
+                (r as usize) < n && (c as usize) < n,
+                "entry ({r}, {c}) is outside a {n} x {n} matrix"
+            );
+        }
         let mut sorted = entries.to_vec();
         sorted.sort_by_key(|&(r, c, _)| (c, r));
         let mut col_ptr = Vec::with_capacity(n + 1);
@@ -293,6 +306,13 @@ pub trait SparseLu {
     ) -> Result<(), FactorizeError>;
 
     /// Solves `A x = rhs` with the last factorization of `numeric`.
+    ///
+    /// `rhs` and `out` hold one entry per row of `A`.
+    ///
+    /// # Panics
+    ///
+    /// When the length of `rhs` or of `out` differs from the dimension of
+    /// the matrix.
     fn solve(numeric: &mut Self::Numeric, rhs: &[f64], out: &mut [f64]);
 
     /// Factors a batch of value sets that share one pattern.
@@ -349,16 +369,44 @@ pub trait SparseLu {
 
     /// Solves one right-hand side per numeric factor: `A_i x_i = rhs_i`.
     /// `out[i]` receives `x_i` and is resized to the dimension.
-    fn solve_batch<'a>(
-        numerics: &mut [Self::Numeric],
-        rhs: impl IntoIterator<Item = &'a [f64]>,
-        out: &mut [Vec<f64>],
-    ) {
-        for (numeric, (rhs, out)) in numerics.iter_mut().zip(rhs.into_iter().zip(out.iter_mut())) {
+    ///
+    /// # Panics
+    ///
+    /// Before anything is solved, when `rhs` or `out` does not hold exactly
+    /// one entry per numeric factor. Also as [`SparseLu::solve`] panics, on
+    /// a right-hand side whose length differs from the dimension.
+    fn solve_batch<'a, I>(numerics: &mut [Self::Numeric], rhs: I, out: &mut [Vec<f64>])
+    where
+        I: IntoIterator<Item = &'a [f64]>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let rhs = rhs.into_iter();
+        assert_eq!(
+            rhs.len(),
+            numerics.len(),
+            "right-hand sides for numeric factors"
+        );
+        assert_eq!(
+            out.len(),
+            numerics.len(),
+            "output vectors for numeric factors"
+        );
+        for (numeric, (rhs, out)) in numerics.iter_mut().zip(rhs.zip(out.iter_mut())) {
             let n = rhs.len();
             out.clear();
             out.resize(n, 0.0);
             Self::solve(numeric, rhs, out);
         }
     }
+}
+
+/// Checks that a right-hand side and its output have the dimension of the
+/// matrix, as [`SparseLu::solve`] requires.
+pub(crate) fn check_solve_lengths(n: usize, rhs: &[f64], out: &[f64]) {
+    assert_eq!(
+        rhs.len(),
+        n,
+        "right-hand side length differs from the dimension"
+    );
+    assert_eq!(out.len(), n, "output length differs from the dimension");
 }

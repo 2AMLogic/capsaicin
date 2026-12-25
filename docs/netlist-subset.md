@@ -52,9 +52,10 @@ sources are outside the subset and are reported as errors.
 | `.dc` | `.dc src start stop step [src2 start2 stop2 step2]` |
 | `.ac` | `.ac dec\|oct\|lin points fstart fstop` |
 | `.tran` | `.tran tstep tstop [tstart [tmax]] [uic]` |
+| `.save` | `.save all v(name) i(name) ...`, see [Saved vectors](#saved-vectors) |
 | `.end` | stops the deck |
 
-Every other card (`.model`, `.print`, `.save`, `.meas`, `.control`, ...)
+Every other card (`.model`, `.print`, `.meas`, `.control`, ...)
 is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 `.param`, `.include`, `.lib` and nested `.subckt` are allowed.
 
@@ -323,6 +324,79 @@ section is being read is `error[misplaced_endl]`; for one at the top
 level or in a file reached by `.include`, ngspice stops with an error as
 well.
 
+## Saved vectors
+
+`.save` names the vectors an analysis keeps. The card is read, kept in
+the tree as the vectors it was written with, and printed back. Nothing
+more happens to it here: no analysis runs, nothing is filtered by it, a
+name is checked by nothing, and it changes no matrix. `v(nothere)` parses
+like `v(out)`.
+
+Three forms are read, separated by spaces or commas:
+
+| Form | In the tree |
+|---|---|
+| `all` | every vector of the analysis |
+| `v(name)` | the voltage at node `name`; `v(x1.m)` is a node inside an instance, and `v(vdd#branch)` is the current through the voltage source `vdd` |
+| `i(name)` | the current through the voltage source `name` |
+
+A name is lowercased like every word. A vector may repeat, `all` may
+stand beside the others, and each `.save` card is a statement of its own,
+wherever a card is allowed: at the top level, in a file reached by
+`.include` or in a library section. Inside a `.subckt` body it is
+`error[card_not_allowed_in_subckt]`, like every card there but `.param`.
+
+Every other form on the card is an error at the token that is not
+accepted. A word in place of a vector (`out`, `time`, `allv`, `alli`,
+`v1#branch`, `@r1[i]`, `2+2`), a `{...}` expression, a card with no
+vector, a `v` or `i` without its `(`, an empty name, a comma or a
+second `(` inside the parentheses, a token after a closed vector (`)`,
+`(`, `*2`, `=1`) and `all(out)` are `error[unexpected_token]`. Another
+prefix before the parentheses (`vm(out)`, `p(out)`, `vi(out)`) is
+`error[unsupported_syntax]`.
+
+The oracle was measured on ngspice-47 (2026-12-24), in its default mode
+with `-b -r` and the raw file's variables other than `time` as the
+observable. The deck is `V1 in 0 1`, `R1 in out 1k`, `R2 out 0 1k`,
+the card, `.tran 1u 2u`; with `.op` the results are the same.
+
+| Card | ngspice-47 |
+|---|---|
+| no card, `.save`, `.save all`, `.save allv`, `.save all v(out)`, `.save allv alli` | `v(in) v(out) i(v1)` |
+| `.save v(out)`, `.SAVE V(OUT)`, `.save out`, `.save time v(out)`, `.save v(out) v(out)` | `v(out)` |
+| `.save v1#branch`, `.save V1#BRANCH`, `.save v(v1#branch)`, `.save i(v1)`, `.save I(V1)` | `i(v1)` |
+| `.save alli i(v1)` | `i(v1)` |
+| `.save @r1[i]` | `i(@r1[i])` |
+| `.save v(out),v(in)`, `.save v(out) , v(in)`, `.save v(out),,v(in)`, `.save , v(out)`, `.save v(out) ,` | `v(out) v(in)`, or `v(out)` where `v(in)` is not named: a comma is whitespace |
+| `.save v(in,out)` | `v(in) v(out)` |
+| two `.save` cards; `.save v(out)` and `+ v(in)` on a continuation line; a `$` or `;` comment after the card; a `*` comment line before it | the union of the cards |
+| `.save vm(out)`, `.save p(out)`, `.save vv(out)`, `.save v(out)*2`, `.save v(out`, `.save v(out))`, `.save v((out)`, `.save all(out)`, `.save v(out)=1` | `v(out)`, accepted silently |
+| `.save v(out) v(nothere)` | `v(out)`: the unknown name is dropped silently |
+| only `v(nothere)`, `i(r1)`, `alli`, `2+2`, `v()`, `i()`, `v(0)`, `v`, `i`, `v.ou`, `vi(out)`, `v(out)(`, or `v(vdd#branch)` with no source `vdd`, or `v(x1.m)` with no `x1` | exit 1, `no data saved for Transient analysis; analysis not run` |
+| `.save v ( out )` | exit 1: the spaces end the vector |
+| `.save {v(out)}` | exit 1: `Undefined parameter [v]`, then `fatal error in ngspice` |
+
+So the oracle refuses almost nothing while it reads the card: most of its
+refusals are "nothing matched" and come when the analysis starts. The
+card is case-insensitive there, as it is here.
+
+Inside a `.subckt` body the oracle honours the card per instance. The
+deck is the same with `X1 out sub`, the body `R4 a m 1k`, `R5 m 0 1k`,
+and the card inside it:
+
+| Card in the body of `sub` | ngspice-47 |
+|---|---|
+| `.save v(m)`, `X1` the only instance | `v(x1.m)`, and nothing else |
+| `.save v(m)`, instantiated as `X1` and `X2` | `v(x1.m) v(x2.m)` |
+| `.save v(m)`, never instantiated | `v(in) v(out) i(v1)`: the card has no effect |
+| `.save v(a)`, the formal node, connected to `out` | `v(out)` |
+| `.save v(out)`, a node of the level above | exit 1, `no data saved` |
+| `.save v(b)` in the body of a subcircuit nested one level deeper, its formal node `b` connected to `m` | `v(x1.m)` |
+| `.save all` | `v(in) v(out) v(x1.m) i(v1)` |
+
+At the top level, `.save v(x1.m)` with `X1` an instance saves `v(x1.m)`,
+wherever the card stands among the elements and the definitions.
+
 ## Errors
 
 Every error prints as `path:line:column: error[kind]: message` with a
@@ -381,6 +455,19 @@ where the oracle is inconsistent.
   ngbehavior=lt`) read the file as `.inc`, and a library's `.lib file
   section` the same way, so a library has no sections for them; this
   parser has no compatibility modes.
+* `.save` refuses forms ngspice-47 accepts: a bare `.save` and `allv`,
+  which save everything there; a bare name in place of a vector (`out` and
+  `time v(out)` for `v(out)`, `v1#branch` for `i(v1)`, `@r1[i]` for a
+  device current); `v(in,out)`; and the malformed `vm(out)`, `p(out)`,
+  `vv(out)`, `v(out`, `v(out))`, `v((out)`, `v(out)*2`, `all(out)` and
+  `v(out)=1`, each read there as `v(out)` without a word. `.save` inside
+  a `.subckt` body is honoured there, once per instance, and is
+  `error[card_not_allowed_in_subckt]` here.
+* `.save v(nothere)`, `v(0)`, `i(r1)`, `v(vdd#branch)` with no source
+  `vdd` and `v(x1.m)` with no `x1` parse here, because the card is read
+  and not applied; ngspice-47 stops with `no data saved` when the
+  analysis starts. `v ( out )` is `v(out)` here, as the lexer drops the
+  blanks inside every card, and stops the oracle.
 
 ## The oracle
 

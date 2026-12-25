@@ -132,7 +132,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   device model must meet.
 - [`docs/solver.md`](docs/solver.md): the sparse LU behind the solver trait:
   the in-house left-looking LU and `faer`'s, measured on public
-  circuit-simulation matrices, with the batched entry points.
+  circuit-simulation matrices and on the matrices of the corpus's linear
+  decks, with the batched entry points.
 - [`docs/verilog-a.md`](docs/verilog-a.md): the Verilog-A route study, with
   the measurement behind its recommendation.
 - [`docs/osdi.md`](docs/osdi.md): the licence status of the OSDI

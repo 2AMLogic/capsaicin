@@ -52,7 +52,10 @@
 //! defaults that separate the 4.5 and 4.6 lines, and the
 //! `external_resistance_46` decks the external resistances of an
 //! `rdsmod = 1` card on the 4.6 line, where the 4.6.5 code prints the 4.5.0
-//! operating point, and the
+//! operating point, the `clm_length_46` decks the CLM and SCBE length of
+//! the 4.6 line, which carries the card's `epsrox` as the fix of 4.6.3,
+//! each 4.6 card at another dielectric beside the 4.5 card whose junction
+//! depth the fix scales, which the oracle prints alike, and the
 //! `swing_factor_limit` decks the limit the oracle applies to the swing
 //! factor below 0.5, with the charge of its depletion capacitance, and the
 //! `body_resistance` decks the substrate-resistance network (8.3.2,
@@ -72,7 +75,15 @@
 //! whose values carry the factor, which the oracle prints alike to the
 //! last digit; with every coefficient at zero the selector moves
 //! nothing, and `aborted/vsat_at_tempmod.sp` records the fatal check on
-//! the default `at` under the factor. The `instance_parameters` decks
+//! the default `at` under the factor. The `temperature_model_later` decks
+//! hold the two temperature models the later manuals define, at 27, 125
+//! and -40 C: `tempmod = 2`, the laws of 1 with the pocket-implant shift
+//! of the threshold at the thermal voltage of `tnom`, on either line, and
+//! `tempmod = 3`, on the 4.6 line, `tempmod = 2` with the mobility
+//! coefficients under a power law; each card beside the control the laws
+//! predict, which the oracle prints alike, and the cards at 3 on the 4.5
+//! line and at 4 on both lines beside the `tempmod = 0` card the oracle
+//! resets them to. The `instance_parameters` decks
 //! hold the instance parameters `delvto`, `mulu0` and `dtemp` as the
 //! oracle applies them. Add `delvto` to the card's signed `vth0`, add it
 //! to a given NMOS `vfb`, and subtract it from a given PMOS `vfb`.
@@ -2920,6 +2931,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "temperature_model.sp",
         "temperature_model_temperature.sp",
         "temperature_model_cold.sp",
+        "temperature_model_later.sp",
+        "temperature_model_later_temperature.sp",
+        "temperature_model_later_cold.sp",
         "synthetic_cards.sp",
         "p_channel_terms.sp",
         "p_channel_temperature.sp",
@@ -3942,12 +3956,16 @@ fn unequal_sidewall_junction_currents_are_guarded() {
 /// the bulk current alone, which the DC core does not model: each card is
 /// refused as its control is, wherever the current would cross the
 /// resistance of its terminal, and held to the oracle's `id` where it would
-/// not. The `tempmod` of 2 and of 3 is refused by name. Where the dropped
+/// not. The `tempmod` of 2 and of 3 are the models of the later manuals,
+/// which the core holds (`temperature_model_later*.sp`): the card at 2
+/// beside the card at 1, and on the 4.6 line the card at 3, whose mobility
+/// coefficients take a power law that moves this card's default `ua1` by
+/// `3e-10`, beside the card at 1 within the tolerance. Where the dropped
 /// fraction would read as another model, the control of that model gives
 /// the other answer, so the reading decides it: `diomod = 0.5` is
 /// evaluated as 1 and not refused as 0, `diomod = 1.5` is refused as 2 and
-/// not evaluated as 1, `permod = 0.5` is evaluated as 1 and not refused as
-/// 0, and `tempmod = 1.5` is refused as 2 and not evaluated as 1. A
+/// not evaluated as 1 and `permod = 0.5` is evaluated as 1 and not refused
+/// as 0. A
 /// `geomod` fraction moves no answer of the core, which refuses every card
 /// whose junction the layout decides; its reading is held in the card
 /// (`the_other_integer_selectors_are_read_as_the_oracle_reads_them` in
@@ -3990,7 +4008,6 @@ fn junction_selector_fractions_take_the_model_the_oracle_reads() {
         match (selector, read) {
             ("diomod", 0 | 2) | ("permod", 0) => Some(JUNCTION_TERMINAL_REASON),
             ("geomod", _) => Some(GATE_EDGE_JUNCTION_REASON),
-            ("tempmod", 2 | 3) => Some("tempmod other than 0 or 1"),
             _ => None,
         }
     };
@@ -4080,17 +4097,23 @@ fn junction_selector_fractions_take_the_model_the_oracle_reads() {
         }
     }
     // The `tempmod` of 2, and of 3 on the 4.6 line, is a model the oracle
-    // keeps and prints as `tempmod = 1` here; the core refuses it by name,
-    // the fraction and the integer alike.
-    for (model, selector, written, kept, control) in [
-        ("ft2", "tempmod", 2.0, 2, "ft1"),
-        ("fth", "tempmod", 1.5, 2, "ft1"),
-        ("gt2", "tempmod", 2.0, 2, "gt1"),
-        ("gtd", "tempmod", 3.0, 3, "gt1"),
-        ("gtg", "tempmod", 2.5, 3, "gt1"),
+    // keeps and prints as `tempmod = 1` here, and the core evaluates it as
+    // the card at 1: alike to the last bit at 2, and within the tolerance
+    // at 3, where the power law on the mobility coefficients moves the
+    // card's default `ua1` by `3e-10`. The integer is read as the fraction
+    // is, and `tempmod = 3` stays the 4.6 line's alone, the reset to 0 on
+    // the 4.5 line (`the_other_integer_selectors_are_read_as_the_oracle_reads_them`
+    // in `dc.rs`).
+    let selector = "tempmod";
+    for (model, written, kept, control, near) in [
+        ("ft2", 2.0, 2, "ft1", false),
+        ("fth", 1.5, 2, "ft1", false),
+        ("gt2", 2.0, 2, "gt1", false),
+        ("gtd", 3.0, 3, "gt1", true),
+        ("gtg", 2.5, 3, "gt1", true),
     ] {
-        let (a, polarity, inst, biases, printed) = card(model);
-        let (b, polarity_b, inst_b, biases_b, printed_b) = card(control);
+        let (a, polarity, inst, biases, _printed) = card(model);
+        let (b, polarity_b, inst_b, biases_b, _printed_b) = card(control);
         assert_eq!((polarity_b, &inst_b, biases_b), (polarity, &inst, biases));
         assert_eq!(read(&b, selector), 1, "{deck}: {control}");
         assert_eq!(
@@ -4098,24 +4121,31 @@ fn junction_selector_fractions_take_the_model_the_oracle_reads() {
             kept,
             "{deck}: {model} (tempmod = {written})"
         );
-        printed_alike(model, control, &printed, &printed_b);
-        assert_eq!(
-            evaluate(&a, &polarity, &inst, biases),
-            Err(Unsupported("tempmod other than 0 or 1")),
-            "{deck}: {model}"
-        );
-        assert!(
-            evaluate(&b, &polarity_b, &inst_b, biases_b).is_ok(),
-            "{deck}: {control}"
-        );
+        let got = evaluate(&a, &polarity, &inst, biases);
+        let reference = evaluate(&b, &polarity_b, &inst_b, biases_b);
+        if near {
+            let (point, other) = (got.unwrap(), reference.unwrap());
+            let near = |x: f64, y: f64| ((x - y) / y.abs().max(1e-300)).abs() < 1e-8;
+            assert!(
+                near(point.id, other.id)
+                    && near(point.gm, other.gm)
+                    && near(point.gds, other.gds)
+                    && near(point.gmb, other.gmb),
+                "{deck}: the core does not answer for {model} as for {control}"
+            );
+        } else {
+            assert_eq!(
+                got, reference,
+                "{deck}: the core does not answer for {model} as for {control}"
+            );
+        }
     }
     // Where the dropped fraction reads as another model, the card that
     // writes that model is the control the core answers for instead.
-    let telltale: [(&str, &str, f64, &str); 4] = [
+    let telltale: [(&str, &str, f64, &str); 3] = [
         ("fdb", "diomod", 0.5, "fd0"),
         ("fdd", "diomod", 1.5, "fd1"),
         ("fpb", "permod", 0.5, "fp0"),
-        ("fth", "tempmod", 1.5, "ft1"),
     ];
     for (fraction, selector, written, other) in telltale {
         let (a, polarity, inst, biases, _) = card(fraction);
@@ -5016,6 +5046,163 @@ fn a_selector_written_to_the_field_is_reset_as_the_card_that_writes_it() {
             biases,
         );
         assert_eq!(by_field, own, "{deck}: rdsmod field 2 on rr1");
+    }
+}
+
+/// The CLM and SCBE length on the 4.6 line is the 4.5 one with the card's
+/// dielectric in it, the fix of 4.6.3: `sqrt(3 (3.9 / epsrox) TOXE XJ)`.
+/// `clm_length_46.sp` and its copies put the law beside its measurement: on
+/// the `highk` and `lowk` cards of `output_conductance.sp`, where the
+/// junction depth enters the current through this length alone, the oracle
+/// prints a 4.6 card as the 4.5 card whose depth is its own times
+/// `3.9 / epsrox`, to all digits, and the two lines alike at `epsrox = 3.9`.
+/// The core forms the same pairs, and the two lines are two cards at
+/// another dielectric: the oracle's `gds` of the 4.6 card leaves the 4.5
+/// one by `1.5e-2` at 2.5 and `1.1e-2` at 5.2 at 27 °C, by less at 125 °C
+/// and by more at −40 °C, upward below 3.9 and downward above it.
+#[test]
+fn the_clm_length_of_a_4_6_card_is_the_4_5_length_at_a_scaled_depth() {
+    for deck in [
+        "clm_length_46.sp",
+        "clm_length_46_temperature.sp",
+        "clm_length_46_cold.sp",
+    ] {
+        let path = decks_dir().join(deck);
+        let circuit = parse(&path);
+        let devices = resolve_deck(&circuit, None, deck);
+        let oracle = expected(&path.with_extension("expected"));
+        let printed = |instance: &str| -> Vec<f64> {
+            oracle
+                .iter()
+                .filter(|(name, _, _)| name == instance)
+                .map(|(_, _, want)| *want)
+                .collect()
+        };
+        let card = |model: &str| circuit.models[model].0.clone();
+        // The DC core of a model at the instance and the biases of a device
+        // of the deck: the card's and the device's temperature.
+        let device = |instance: &str, model: &str| {
+            let fet = devices
+                .iter()
+                .find(|fet| fet.oracle == instance)
+                .unwrap_or_else(|| panic!("{deck}: no instance {instance}"));
+            assert_eq!(fet.model.as_deref(), Some(model), "{deck}: {instance}");
+            let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
+            let [d, g, s, b] = &fet.nodes;
+            assert_eq!(s, "0", "{deck}: {instance}");
+            let polarity = circuit.models[model].1;
+            (
+                Dc::new(card(model), polarity, fet.instance.temp),
+                fet.instance.clone(),
+                (node(d), node(g), node(b)),
+            )
+        };
+        let evaluate = |dc: &Dc, inst: &Instance, (vds, vgs, vbs): (f64, f64, f64)| {
+            dc.evaluate(inst, vds, vgs, vbs)
+                .unwrap_or_else(|e| panic!("{deck}: {:?}: {e}", dc.params.release))
+        };
+        let point = |instance: &str, model: &str| {
+            let (dc, inst, biases) = device(instance, model);
+            evaluate(&dc, &inst, biases)
+        };
+
+        // The control: the two lines at 3.9 are one card.
+        assert_eq!(
+            (card("p45_39").epsrox, card("p46_39").epsrox),
+            (3.9, 3.9),
+            "{deck}"
+        );
+        assert_ne!(card("p45_39").release, card("p46_39").release, "{deck}");
+        assert_eq!(printed("m1"), printed("m2"), "{deck}: m1 and m2 at 3.9");
+        assert_eq!(point("m1", "p45_39"), point("m2", "p46_39"), "{deck}");
+
+        for (four_six, twin, same, on_4_6, twin_card, same_card, epsrox) in [
+            ("m4", "m45", "m3", "p46_25", "d45_25", "p45_25", 2.5),
+            ("m6", "m46", "m5", "p46_52", "d45_52", "p45_52", 5.2),
+        ] {
+            let (line_4_6, line_4_5, twin_params) =
+                (card(on_4_6), card(same_card), card(twin_card));
+            assert_eq!(
+                (line_4_6.release, line_4_6.epsrox, line_4_6.xj),
+                (card("p46_39").release, epsrox, 1.5e-7),
+                "{deck}: {four_six}"
+            );
+            // The twin writes the 4.5 line, the same dielectric and the
+            // depth the fix scales; the control the same dielectric and the
+            // depth of the 4.6 card.
+            assert_eq!(
+                (twin_params.release, twin_params.epsrox),
+                (line_4_5.release, epsrox),
+                "{deck}: {twin}"
+            );
+            assert!(
+                (twin_params.xj - 1.5e-7 * 3.9 / epsrox).abs() <= 1.0e-12,
+                "{deck}: {twin}: xj = {}",
+                twin_params.xj
+            );
+            assert_eq!(
+                (line_4_5.epsrox, line_4_5.xj),
+                (epsrox, 1.5e-7),
+                "{deck}: {same}"
+            );
+            // What the oracle prints alike, the core forms alike.
+            assert_eq!(
+                printed(four_six),
+                printed(twin),
+                "{deck}: {four_six} and {twin}"
+            );
+            let (_, twin_inst, twin_biases) = device(twin, twin_card);
+            let (_, inst, biases) = device(four_six, on_4_6);
+            assert_eq!((&inst, biases), (&twin_inst, twin_biases), "{deck}");
+            assert_eq!(
+                point(twin, twin_card),
+                point(four_six, on_4_6),
+                "{deck}: {twin}"
+            );
+            // The 4.5 card at the same dielectric is another card on both
+            // sides, and `gds` is where the oracle's two lines differ most.
+            let a = printed(four_six);
+            let b = printed(same);
+            assert_eq!((a.len(), b.len()), (8, 8), "{deck}");
+            let differences: Vec<f64> = a.iter().zip(&b).map(|(x, y)| (x - y) / y).collect();
+            let largest = differences
+                .iter()
+                .enumerate()
+                .max_by(|(_, x), (_, y)| x.abs().total_cmp(&y.abs()))
+                .map(|(index, relative)| (index, *relative))
+                .unwrap();
+            assert_eq!(
+                largest.0, 6,
+                "{deck}: {four_six} against {same}: {differences:?}"
+            );
+            // A dielectric below 3.9 lengthens the length and raises the
+            // conductance; one above 3.9 shortens it and lowers the
+            // conductance.
+            let sign = if epsrox < 3.9 { 1.0 } else { -1.0 };
+            assert!(
+                sign * largest.1 > 5.0e-3 && largest.1.abs() < 3.0e-2,
+                "{deck}: {four_six} against {same}: gds differs by {}",
+                largest.1
+            );
+            assert_ne!(
+                point(same, same_card),
+                point(four_six, on_4_6),
+                "{deck}: {four_six} and {same} are two cards"
+            );
+            // The fix is the dielectric under the radical and nothing
+            // else: at 3.9 the two lines are one card at the twin's depth.
+            let (mut at_3_9_on_4_6, mut at_3_9_on_4_5) = (line_4_6, twin_params.clone());
+            assert!(at_3_9_on_4_6.set("epsrox", 3.9));
+            assert!(at_3_9_on_4_5.set("epsrox", 3.9));
+            assert!(at_3_9_on_4_6.set("xj", twin_params.xj));
+            let polarity = circuit.models[on_4_6].1;
+            let dc = |params: Params| Dc::new(params, polarity, twin_inst.temp);
+            assert_eq!(
+                evaluate(&dc(at_3_9_on_4_6), &twin_inst, twin_biases),
+                evaluate(&dc(at_3_9_on_4_5), &twin_inst, twin_biases),
+                "{deck}: the lines at 3.9 and the twin's depth"
+            );
+        }
     }
 }
 
