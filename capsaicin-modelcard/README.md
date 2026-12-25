@@ -22,7 +22,9 @@ Sizes go in as the PDK's own decks write them, micrometres for sky130
 and metres for gf180mcu, and come out in metres. Bin selection follows
 the two ways ngspice picks a bin, measured against ngspice-47 on both
 PDKs; the reader is checked against it value by value in the tests that
-need the installed PDKs, and on a hand-written library otherwise.
+need the installed PDKs, and on a hand-written library otherwise. Its
+expressions are parsed and evaluated by `capsaicin-netlist`'s expression
+evaluator, the workspace's one.
 
 The guide, the measured rules and the timings are in
 [`docs/modelcard.md`](../docs/modelcard.md).

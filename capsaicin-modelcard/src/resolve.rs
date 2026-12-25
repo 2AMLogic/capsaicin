@@ -59,7 +59,9 @@
 //! instance, so it looks below that instance alone.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use capsaicin_netlist::expr::normalize_param_name;
 
 use crate::ast::{Element, Param, ParamValue};
 use crate::error::{Error, Location};
@@ -157,8 +159,8 @@ impl Instance {
 
     /// Sets `name` to `value`, replacing an earlier setting.
     pub fn with(mut self, name: &str, value: f64) -> Self {
-        let name = name.to_ascii_lowercase();
-        self.params.retain(|(n, _)| *n != name);
+        let name = normalize_param_name(name);
+        self.params.retain(|(n, _)| normalize_param_name(n) != name);
         self.params.push((name, value));
         self
     }
@@ -180,10 +182,10 @@ impl Instance {
     }
 
     pub fn get(&self, name: &str) -> Option<f64> {
-        let lower = name.to_ascii_lowercase();
+        let name = normalize_param_name(name);
         self.params
             .iter()
-            .find(|(n, _)| **n == lower)
+            .find(|(n, _)| normalize_param_name(n) == name)
             .map(|(_, v)| *v)
     }
 }
@@ -540,7 +542,7 @@ fn resolve_instances(
         .params
         .iter()
         .map(|(n, v)| Passed {
-            name: n.to_ascii_lowercase().into_boxed_str(),
+            name: normalize_param_name(n).into_boxed_str(),
             value: (*v, None),
             literal: true,
         })
@@ -1413,6 +1415,12 @@ struct Bindings<'a> {
     locals: Vec<LocalParameter<'a>>,
     /// Index of the latest binding for ordinary numerical lookups.
     by_name: BTreeMap<&'a str, usize>,
+    /// Declarations of the scope being entered not yet evaluated: other
+    /// declarations cannot read their names until they are.
+    pending: BTreeSet<&'a str>,
+    /// The declaration being evaluated, which may still read an outer
+    /// binding of its own name.
+    current: Option<&'a str>,
 }
 
 impl<'a> Bindings<'a> {
@@ -1421,13 +1429,23 @@ impl<'a> Bindings<'a> {
             lib,
             locals: Vec::new(),
             by_name: BTreeMap::new(),
+            pending: BTreeSet::new(),
+            current: None,
         }
     }
 
+    /// Whether `name` is a declaration still waiting for its value, as seen
+    /// from the one being evaluated.
+    fn waits_on(&self, name: &str) -> bool {
+        self.current != Some(name) && self.pending.contains(name)
+    }
+
     /// The parameters of `scope` bound for a call that passes `passed`:
-    /// each formal parameter to its argument or, in order, to its default
-    /// evaluated before the next came into scope. `multiplier` is the
-    /// effective `m` of the call when `scope` declares one.
+    /// each formal parameter to its argument or to its default. The last
+    /// declaration of each name takes effect, and a reference waits for it:
+    /// `.param picked={gain}` above a later `.param gain=7` reads 7, as
+    /// ngspice-47 does. `multiplier` is the effective `m` of the call when
+    /// `scope` declares one.
     fn enter(
         &self,
         scope: &'a ScopeData,
@@ -1435,7 +1453,15 @@ impl<'a> Bindings<'a> {
         multiplier: Option<Resolved>,
     ) -> Result<Self, Error> {
         let mut bindings = self.clone();
-        for param in &scope.params {
+        let mut last: Vec<&'a Param> = Vec::new();
+        for param in scope.params.iter().rev() {
+            if !last.iter().any(|p| p.name == param.name) {
+                last.push(param);
+            }
+        }
+        // Arguments bind first, then the defaults, in declaration order.
+        let mut pending: Vec<&'a Param> = Vec::new();
+        for param in last.into_iter().rev() {
             let argument = passed
                 .iter()
                 .find(|p| p.name == param.name)
@@ -1450,12 +1476,39 @@ impl<'a> Bindings<'a> {
             } else {
                 argument
             };
-            let value = match argument {
-                Some(value) => value,
-                None => param.value.eval_pair(&bindings, &param.location)?,
-            };
-            bindings.bind(&param.name, value, argument.is_none().then_some(param));
+            match argument {
+                Some(value) => bindings.bind(&param.name, value, None),
+                None => pending.push(param),
+            }
         }
+        // A pending declaration shadows any earlier binding of its name, and
+        // any built-in constant, for the others; declarations that wait on
+        // one are retried until none resolves. Each is bound after what it
+        // reads, which is the order [`Bindings::binding`] looks back in.
+        bindings.pending = pending.iter().map(|p| &*p.name).collect();
+        while !pending.is_empty() {
+            let remaining = pending.len();
+            let mut first_error = None;
+            let mut waiting = Vec::new();
+            for param in pending {
+                bindings.current = Some(&param.name);
+                match param.value.eval_pair(&bindings, &param.location) {
+                    Ok(value) => {
+                        bindings.bind(&param.name, value, Some(param));
+                        bindings.pending.remove(&*param.name);
+                    }
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                        waiting.push(param);
+                    }
+                }
+            }
+            pending = waiting;
+            if pending.len() == remaining {
+                return Err(first_error.expect("each pending declaration failed"));
+            }
+        }
+        bindings.current = None;
         Ok(bindings)
     }
 
@@ -1538,7 +1591,7 @@ impl ParamValue {
             ParamValue::Num(n) => (*n, None),
             ParamValue::Expr(text) => Expr::parse(text)
                 .and_then(|e| e.eval_pair(scope, NOMINAL_TEMPERATURE))
-                .map_err(|e| Error::new(format!("{}` `{text}`", e.message())).at(at.clone()))?,
+                .map_err(|e| Error::new(format!("{} (`{text}`)", e.message())).at(at.clone()))?,
         };
         if !out.0.is_finite() {
             return Err(Error::new(format!(
@@ -1556,8 +1609,15 @@ impl ParamValue {
 }
 
 impl ExprScope for Bindings<'_> {
+    fn is_pending(&self, name: &str) -> bool {
+        self.waits_on(&name.to_ascii_lowercase())
+    }
+
     fn lookup(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
+        if self.waits_on(&lower) {
+            return None;
+        }
         if let Some(&index) = self.by_name.get(lower.as_str()) {
             return Some(self.locals[index].value.0);
         }
@@ -1566,6 +1626,9 @@ impl ExprScope for Bindings<'_> {
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
         let lower = name.to_ascii_lowercase();
+        if self.waits_on(&lower) {
+            return None;
+        }
         match self.by_name.get(lower.as_str()) {
             Some(&index) => self.locals[index].value.1,
             None => self.lib.globals().shifted(&lower),

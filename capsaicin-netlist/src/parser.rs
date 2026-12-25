@@ -730,10 +730,8 @@ impl Parser {
             ".param" => {
                 let mut assignments = Vec::new();
                 while !cur.at_end() {
-                    let pname = self.expect_word(cur, "a parameter name")?;
-                    self.expect(cur, &TokenKind::Equal, "'=' after the parameter name")?;
-                    let value = self.value(cur)?;
-                    assignments.push((pname.kind_word(), value));
+                    let (name, value, _) = self.key_value(cur)?;
+                    assignments.push((name, value));
                 }
                 if assignments.is_empty() {
                     return Err(self.err(
@@ -1359,7 +1357,8 @@ impl Parser {
         while let TokenKind::Word(w) | TokenKind::Str(w) = &cur.peek().kind {
             let tok = cur.peek().clone();
             let word = if words.is_empty() {
-                tok.written_word(&self.deck.sources)
+                let file = self.deck.sources.file(tok.span.file);
+                tok.written_text(file).to_owned()
             } else {
                 w.clone()
             };
@@ -1406,7 +1405,12 @@ impl Parser {
         let key = self.expect_word(cur, "a 'name=value' parameter")?;
         self.expect(cur, &TokenKind::Equal, "'=' after the parameter name")?;
         let value = self.value(cur)?;
-        Ok((key.kind_word(), value, key.span))
+        let file = self.deck.sources.file(key.span.file);
+        Ok((
+            expr::normalize_param_name(key.written_text(file)),
+            value,
+            key.span,
+        ))
     }
 
     fn expect(&mut self, cur: &mut Cursor, kind: &TokenKind, what: &str) -> Result<Token> {
@@ -1442,24 +1446,28 @@ impl Parser {
     /// sign and scale factor, or a parameter name.
     fn value(&mut self, cur: &mut Cursor) -> Result<Expr> {
         let tok = cur.bump();
+        let file = self.deck.sources.file(tok.span.file);
+        // Numeric suffixes and parameter names each interpret the original
+        // spelling according to their own rules.
         match &tok.kind {
-            TokenKind::Expr(text) => expr::parse(
-                text,
-                self.deck.sources.file(tok.span.file),
-                tok.span.start as usize + 1,
-            ),
-            TokenKind::Word(w) => {
-                let (negate, body) = match w.as_bytes().first() {
-                    Some(b'-') => (true, &w[1..]),
-                    Some(b'+') => (false, &w[1..]),
-                    _ => (false, w.as_str()),
+            TokenKind::Expr(_) => {
+                expr::parse(tok.written_text(file), file, tok.span.start as usize + 1)
+            }
+            TokenKind::Word(_) => {
+                let written = tok.written_text(file);
+                let (negate, body) = match written.as_bytes().first() {
+                    Some(b'-') => (true, &written[1..]),
+                    Some(b'+') => (false, &written[1..]),
+                    _ => (false, written),
                 };
                 let numeric = body
                     .as_bytes()
                     .first()
                     .is_some_and(|b| b.is_ascii_digit() || *b == b'.');
                 match expr::parse_number(body) {
-                    Some(v) if v.is_finite() => {
+                    // An overflowing literal is infinity, as in ngspice; an
+                    // element that receives it is `non_finite_value`.
+                    Some(v) => {
                         let span = tok.span;
                         if negate {
                             Ok(Expr {
@@ -1479,23 +1487,13 @@ impl Parser {
                             })
                         }
                     }
-                    Some(_) => Err(self.err(
-                        ErrorKind::NumberOutOfRange,
-                        tok.span,
-                        format!("'{w}' is too large for a double"),
-                    )),
-                    None if numeric => Err(self.err(
+                    None if numeric || negate => Err(self.err(
                         ErrorKind::MalformedNumber,
                         tok.span,
-                        format!("'{w}' looks like a number but is not a valid one"),
+                        format!("'{written}' looks like a number but is not a valid one"),
                     )),
-                    None if negate => Err(self.err(
-                        ErrorKind::MalformedNumber,
-                        tok.span,
-                        format!("'{w}' looks like a number but is not a valid one"),
-                    )),
-                    None if is_identifier(w) => Ok(Expr {
-                        kind: ExprKind::Ident(w.clone()),
+                    None if expr::is_identifier(written) => Ok(Expr {
+                        kind: ExprKind::Ident(expr::normalize_param_name(written)),
                         span: tok.span,
                     }),
                     None => Err(self.err(
@@ -1512,16 +1510,6 @@ impl Parser {
             )),
         }
     }
-}
-
-/// A parameter name: a letter or underscore, then letters, digits and
-/// underscores, as in the expression grammar.
-fn is_identifier(word: &str) -> bool {
-    let mut chars = word.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 struct Cursor {
@@ -1589,15 +1577,15 @@ impl Token {
         }
     }
 
-    /// The word as it is written in its file, before the lexer lowercased
-    /// it. A quoted string keeps its case and is given as it is.
-    fn written_word(&self, sources: &SourceMap) -> String {
+    /// The text before case folding, excluding braces or quotes.
+    fn written_text<'a>(&'a self, file: &'a SourceFile) -> &'a str {
+        let start = self.span.start as usize;
+        let end = self.span.end as usize;
         match &self.kind {
-            TokenKind::Word(_) => {
-                let text = &sources.file(self.span.file).text;
-                text[self.span.start as usize..self.span.end as usize].to_string()
-            }
-            _ => self.kind_word(),
+            TokenKind::Word(_) => &file.text[start..end],
+            TokenKind::Expr(_) => &file.text[start + 1..end - 1],
+            TokenKind::Str(s) => s,
+            _ => "",
         }
     }
 }
@@ -1717,8 +1705,7 @@ mod tests {
         assert!(matches!(sweeps[0].step.kind, ExprKind::Num(0.5)));
         let err = parse("t\nR1 1 2 1k5\n").unwrap_err();
         assert_eq!(err.kind, ErrorKind::MalformedNumber);
-        let err = parse("t\nR1 1 2 1e999\n").unwrap_err();
-        assert_eq!(err.kind, ErrorKind::NumberOutOfRange);
+        assert!(parse("t\nR1 1 2 1e999\n").is_ok());
     }
 
     #[test]

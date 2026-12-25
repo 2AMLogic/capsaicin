@@ -5,7 +5,9 @@ of [capsaicin](https://github.com/2AMLogic/capsaicin): `R L C V I K E F G
 H X`, the four source waveforms, `.subckt` with parameters, `.param`
 expressions, `.include`/`.lib`, the `.op`/`.dc`/`.ac`/`.tran` cards and
 the `.save` card.
-It has no dependencies.
+It has no dependencies. Its parameter-expression evaluator is the
+workspace's one: `capsaicin-modelcard` reads a library's expressions with
+it.
 
 ```rust
 use capsaicin_netlist::{Parser, expand};
