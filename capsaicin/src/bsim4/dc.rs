@@ -687,21 +687,21 @@ impl Dc {
         }
         let a2_clamped =
             p.paramchk == 1 && self.checked_geometry == Some([inst.w, inst.l, inst.nf]);
-        if p.a2 <= 0.0 && !a2_clamped {
-            // On an unchecked card the oracle fails the operating point at
-            // zero (`aborted/a2_zero.sp`) and uses a negative value as
-            // written (`refused/nonsaturation_negative_unchecked.sp`), where
-            // the saturation Early voltage the core forms from it is not
-            // held: a confirmed geometry does not make the card a checked
-            // one, and neither does a `paramchk` the oracle reads as an
-            // integer other than 1 (`aborted/a2_zero_paramchk_fraction.sp`
-            // writes 1.5, read as 2). On a checked card the parameter check
-            // sets both to 0.01 at the geometry it confirms
-            // (`nonsaturation_coefficient`); `for_current` refuses it at
-            // any other.
-            return Err(Unsupported(
-                "a non-positive non-saturation coefficient (a2)",
-            ));
+        if p.a2 == 0.0 && p.a1 <= 0.0 && !a2_clamped {
+            // The coefficient λ of (5.6.2) is then zero at every bias: by the
+            // card at `a1 = 0`, and under a negative `a1`, where the
+            // smoothing leaves the root next to zero at zero. The oracle
+            // fails the operating point (`aborted/a2_zero.sp`). A confirmed
+            // geometry does not make the card a checked one, and neither
+            // does a `paramchk` the oracle reads as an integer other than 1
+            // (`aborted/a2_zero_paramchk_fraction.sp` writes 1.5, read as 2).
+            // On a checked card the parameter check sets zero and a negative
+            // value alike to 0.01 at the geometry it confirms
+            // (`nonsaturation_coefficient`); `for_current` refuses it at any
+            // other. A negative `a2`, and one above 1, are held as written
+            // where the oracle solves the point: `Dc::evaluate` takes the
+            // Early voltage with either sign (`nonsaturation_negative.sp`).
+            return Err(Unsupported("a zero non-saturation coefficient (a2)"));
         }
         if p.pclm <= 0.0 {
             return Err(Unsupported(
@@ -3131,13 +3131,20 @@ impl Dc {
                 / (p.pclm * litl);
         // (5.8.4): the Early voltage at saturation uses the same lambda
         // and includes the drop across the series resistance of one finger.
+        // It takes either sign: a negative lambda, or one above 2 without
+        // a resistance, turns its denominator, and the oracle solves the
+        // point with the Early voltage of that sign, lowering the current
+        // as the drain rises, wherever the operand of the channel-length
+        // modulation below is positive (`nonsaturation_negative.sp`). An
+        // infinite one, lambda at 2 exactly without a resistance, leaves
+        // the oracle without an operating point at every bias.
         let rds_vsat_coxw = rds * vsat * coxe * weff;
         let vasat =
             (esatl_ov + vdsat + 2.0 * rds_vsat_coxw * vgsteff * (1.0 - vdsat / (2.0 * vbsat)))
                 / (2.0 / lambda - 1.0 + rds_vsat_coxw * abulk);
-        if !vasat.value.is_finite() || vasat.value <= 0.0 {
+        if !vasat.value.is_finite() {
             return Err(Unsupported(
-                "a saturation Early voltage outside the positive finite range",
+                "a non-saturation coefficient (a2) whose saturation Early voltage is not finite",
             ));
         }
 
@@ -3180,7 +3187,17 @@ impl Dc {
         };
 
         // (5.8.1): the channel current with logarithmic CLM, linear DIBL
-        // and DIBL-like DITS.
+        // and DIBL-like DITS. Under an Early voltage of either sign the
+        // oracle has an operating point as long as the operand of the
+        // logarithm is positive and prints `nan` where it is not: at zero
+        // and just below (`aborted/a2_zero.sp`, `aborted/a2_negative.sp`),
+        // where the Early voltage is small and negative.
+        let clm_operand = 1.0 + (cclm * over / vasat).value;
+        if clm_operand.is_nan() || clm_operand <= 0.0 {
+            return Err(Unsupported(
+                "a non-saturation coefficient (a2) whose Early voltage leaves the channel-length modulation without a positive operand",
+            ));
+        }
         let clm = (cclm * over / vasat).ln_1p() / cclm;
         let ids_before_scbe = idso * (1.0 + clm) * (1.0 + over / vadibl) * (1.0 + over / vadits);
         // (6.1.1): impact ionisation.
@@ -3278,8 +3295,9 @@ impl Dc {
 /// Gate-dependent λ in (5.6.2) and (5.8.4). The two quadratics and their
 /// smoothing constant are measured on `nonsaturation_gate.sp` (docs/bsim4.md).
 /// The `a2` limits of a checked card apply where `Dc::for_current` has
-/// confirmed the parameter check at the evaluated geometry; elsewhere the
-/// out-of-range value is refused before the current is formed.
+/// confirmed the parameter check at the evaluated geometry. Elsewhere the
+/// card's value is taken as the oracle takes it: a negative `a2` makes λ
+/// negative and its Early voltage with it (`nonsaturation_negative.sp`).
 impl Dc {
     /// The overdrive of (3.1.6) at the threshold with the body bias at
     /// zero: the numerator at `Vgs = Vth`, `n Vt ln 2`, over the
@@ -3319,10 +3337,22 @@ fn nonsaturation_coefficient<const TRACK: bool>(
     let shift = p.a1 * vgsteff;
     let raw = a2 + shift;
     if p.a1 < 0.0 {
-        // λ (λ - raw) = smoothing (a2 - λ), positive root.
-        return smooth_positive(raw - SMOOTHING, 2.0 * (SMOOTHING * a2).sqrt());
+        // λ (λ - raw) = smoothing (a2 - λ): the root next to zero of
+        // λ² - x λ = a2 smoothing, x = raw - smoothing, with either sign. At
+        // a positive a2 it is the positive root, which tends to zero beyond
+        // the zero of the linear expression. A negative a2 gives both roots
+        // the sign of x and leaves none real between its two zeros, where
+        // the oracle prints `nan` (`nonsaturation_negative.sp`).
+        let x = raw - SMOOTHING;
+        let magnitude = (x * x + 4.0 * SMOOTHING * a2).sqrt();
+        return if x.value < 0.0 {
+            2.0 * SMOOTHING * a2 / (magnitude - x)
+        } else {
+            0.5 * (magnitude + x)
+        };
     }
-    // (λ - raw) (λ - 1) = smoothing (λ - a2), smaller root.
+    // (λ - raw) (λ - 1) = smoothing (λ - a2), smaller root, of either sign
+    // at a negative a2.
     // Rationalize the root to preserve a small λ near zero overdrive.
     let root = (1.0 - raw + SMOOTHING).hypot(2.0 * (SMOOTHING * shift).sqrt());
     (raw + SMOOTHING * a2) / (0.5 * (1.0 + raw + SMOOTHING + root))
@@ -4926,11 +4956,12 @@ mod tests {
 
     /// The parameter check of a checked card sets an `a2` below 0.01, a
     /// negative one included, to 0.01 at the geometry it confirms
-    /// (`nonsaturation_zero.sp`). On an unchecked card the oracle fails the
-    /// operating point at zero and just below it and uses `a2 = -0.5` as
-    /// written, which the core refuses, at a geometry the comparison
-    /// confirms as at any other
-    /// (`refused/nonsaturation_negative_unchecked.sp`).
+    /// (`nonsaturation_zero.sp`). A geometry the comparison confirms does not
+    /// make an unchecked card a checked one: zero leaves the coefficient at
+    /// every bias and is refused by name, and a negative value is taken as
+    /// the oracle takes it, which on this card has no operating point at
+    /// `Vds = 1 V` (`aborted/a2_negative.sp`), at a confirmed geometry as at
+    /// any other.
     #[test]
     fn a_non_positive_a2_is_clamped_on_a_checked_card_alone() {
         let inst = wide(1e-6);
@@ -4964,16 +4995,21 @@ mod tests {
                 );
             }
         }
-        // A geometry the comparison confirms does not make an unchecked
-        // card a checked one: with `paramchk` at 0, or at 2, which is no
-        // check either, both current entry points refuse the card by name
-        // whether or not the geometry is confirmed. 1.5 and 1.6 are read
-        // as 2, where the fraction dropped would make the card a checked
-        // one (`aborted/a2_zero_paramchk_fraction.sp`), 0.4 as 0 and 2.4
-        // as 2.
-        let refused = Unsupported("a non-positive non-saturation coefficient (a2)");
+        // With `paramchk` at 0, or at 2, which is no check either, both
+        // current entry points refuse the card by the oracle's outcome,
+        // whether or not the geometry is confirmed: zero, which leaves the
+        // coefficient at every bias, by name, and -0.5 and -0.005, which the
+        // oracle takes as written and leaves without an operating point
+        // here, by the operand of the channel-length modulation. 1.5 and 1.6
+        // are read as 2, where the fraction dropped would make the card a
+        // checked one (`aborted/a2_zero_paramchk_fraction.sp`), 0.4 as 0
+        // and 2.4 as 2.
+        let zero = Unsupported("a zero non-saturation coefficient (a2)");
+        let operand = Unsupported(
+            "a non-saturation coefficient (a2) whose Early voltage leaves the channel-length modulation without a positive operand",
+        );
         for paramchk in [0.0, 2.0, 1.5, 1.6, 0.4, 2.4, -0.6] {
-            for a2 in [-0.5, -0.005, 0.0] {
+            for (a2, refused) in [(0.0, &zero), (-0.5, &operand), (-0.005, &operand)] {
                 for checked in [false, true] {
                     let mut dc = intrinsic_card();
                     assert!(dc.params.set("paramchk", paramchk) && dc.params.set("a2", a2));
@@ -5001,6 +5037,49 @@ mod tests {
         let below = at(0.0, 0.005, false).unwrap();
         assert!(below.vdsat < floor.vdsat && below.vdsat > 0.0);
         assert_eq!(at(0.0, 0.005, true).unwrap(), below);
+    }
+
+    /// A zero `a2` under a gate coefficient: with `a1` positive the smoothed
+    /// coefficient of (5.6.2) is positive at every overdrive and ngspice-47
+    /// solves the card (`a1 = 0.1` on the base card of `current_terms.sp` at
+    /// `paramchk = 0`); with `a1` negative the root next to zero is zero,
+    /// the oracle prints NaN, and the core refuses the card by `a2`.
+    #[test]
+    fn a_zero_a2_is_held_under_a_positive_a1_and_refused_under_a_negative_one() {
+        let inst = wide(1e-6);
+        let mut dc = intrinsic_card();
+        assert!(
+            dc.params.set("paramchk", 0.0) && dc.params.set("a1", 0.1) && dc.params.set("a2", 0.0)
+        );
+        let op = dc.evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+        for (got, want) in [
+            (op.id, 2.188610651940653e-3),
+            (op.vdsat, 1.102714908882817),
+            (op.vdseff, 1.096_950_734_750_38),
+            (op.gm, 3.593483767198723e-3),
+            (op.gds, 1.641592907208924e-7),
+            (op.gmb, 3.841404170016981e-4),
+        ] {
+            assert!(
+                (got - want).abs() / want.abs() < 2e-5,
+                "{got:e} against {want:e}"
+            );
+        }
+        let op = dc.evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+        for (got, want) in [
+            (op.id, 1.906915257279179e-4),
+            (op.gds, 3.725205231239541e-3),
+        ] {
+            assert!(
+                (got - want).abs() / want.abs() < 2e-5,
+                "{got:e} against {want:e}"
+            );
+        }
+        assert!(dc.params.set("a1", -0.1));
+        let zero = Unsupported("a zero non-saturation coefficient (a2)");
+        assert_eq!(dc.drain_current(&inst, 3.0, 1.5, 0.0), Err(zero.clone()));
+        assert_eq!(dc.evaluate(&inst, 0.05, 1.5, 0.0), Err(zero.clone()));
+        assert!(dc.vth(&inst, 3.0, 1.5, 0.0).is_ok());
     }
 
     #[test]
@@ -8223,18 +8302,78 @@ mod tests {
         );
     }
 
+    /// ngspice-47 on the `base` card of `current_terms.sp` at `paramchk = 0`
+    /// and `rdsw = 0`, where `Cclm` is large: an `a2` of 2 leaves the
+    /// denominator of the Early voltage (5.8.4) at zero and the oracle prints
+    /// a finite `Vdsat` and NaN for the current at every drain bias
+    /// (`aborted/a2_two.sp`). At 2.1 and at the negative values the Early
+    /// voltage is negative, and the oracle has an operating point only where
+    /// the operand of the channel-length modulation is positive: on this card
+    /// at the lowest drain bias alone (`nonsaturation_negative.sp` holds the
+    /// same laws on cards that solve). At 1.99 the Early voltage is positive.
     #[test]
-    fn an_invalid_saturation_early_voltage_is_refused_at_both_current_entry_points() {
+    fn a_saturation_early_voltage_of_either_sign_follows_the_oracle() {
         let inst = wide(1e-6);
         let mut dc = intrinsic_card();
         dc.params.set("paramchk", 0.0);
-        // At Vds = 3 V ngspice-47 prints a finite Vdsat but NaN current.
-        for a2 in [2.1, 2.0] {
+        let infinite = Unsupported(
+            "a non-saturation coefficient (a2) whose saturation Early voltage is not finite",
+        );
+        dc.params.set("a2", 2.0);
+        for vds in [3.0, 0.5, 0.05] {
+            assert_eq!(
+                dc.drain_current(&inst, vds, 1.5, 0.0),
+                Err(infinite.clone())
+            );
+            assert_eq!(dc.evaluate(&inst, vds, 1.5, 0.0), Err(infinite.clone()));
+        }
+        let operand = Unsupported(
+            "a non-saturation coefficient (a2) whose Early voltage leaves the channel-length modulation without a positive operand",
+        );
+        dc.params.set("a2", 2.1);
+        for vds in [3.0, 0.5] {
+            assert_eq!(dc.drain_current(&inst, vds, 1.5, 0.0), Err(operand.clone()));
+            assert_eq!(dc.evaluate(&inst, vds, 1.5, 0.0), Err(operand.clone()));
+        }
+        let op = dc.evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+        for (got, want) in [
+            (op.id, 1.907075055305327e-4),
+            (op.vdsat, 1.112438143983282),
+            (op.vdseff, 4.953_397_515_404_8e-2),
+            (op.gm, 1.658636843904316e-4),
+            (op.gds, 3.725539106293223e-3),
+            (op.gmb, 2.468_495_256_022_94e-5),
+        ] {
+            assert!(
+                (got - want).abs() / want.abs() < 2e-5,
+                "{got:e} against {want:e}"
+            );
+        }
+        for a2 in [-0.005, -0.02, -0.05, -0.5, -5.0] {
             dc.params.set("a2", a2);
-            let reason =
-                Unsupported("a saturation Early voltage outside the positive finite range");
-            assert_eq!(dc.drain_current(&inst, 3.0, 1.5, 0.0), Err(reason.clone()));
-            assert_eq!(dc.evaluate(&inst, 3.0, 1.5, 0.0), Err(reason));
+            for vds in [3.0, 0.5, 0.05] {
+                assert_eq!(
+                    dc.drain_current(&inst, vds, 1.5, 0.0),
+                    Err(operand.clone()),
+                    "a2 = {a2}, Vds = {vds}"
+                );
+                assert_eq!(
+                    dc.evaluate(&inst, vds, 1.5, 0.0),
+                    Err(operand.clone()),
+                    "a2 = {a2}, Vds = {vds}"
+                );
+            }
+        }
+        dc.params.set("a2", 1.99);
+        let op = dc.evaluate(&inst, 3.0, 1.5, 0.0).unwrap();
+        for (got, want) in [
+            (op.id, 2.188971721157345e-3),
+            (op.gds, 6.330199602162468e-8),
+        ] {
+            assert!(
+                (got - want).abs() / want.abs() < 2e-5,
+                "{got:e} against {want:e}"
+            );
         }
     }
 
