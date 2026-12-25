@@ -793,7 +793,7 @@ impl Parser {
                 value: self.value(cur)?,
                 span,
             })),
-            ".option" | ".opt" => {
+            ".option" | ".options" | ".opt" => {
                 let mut options = Vec::new();
                 while !cur.at_end() {
                     let oname = self.expect_word(cur, "an option name")?;

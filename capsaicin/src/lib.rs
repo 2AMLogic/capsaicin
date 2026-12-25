@@ -1,6 +1,7 @@
 //! capsaicin: a from-scratch circuit simulator in the SPICE problem class.
 //!
-//! No deck is simulated yet. The crate holds the modified nodal analysis
+//! [`dc`] runs operating points and one- or two-source DC sweeps of linear
+//! SPICE decks. The crate holds the modified nodal analysis
 //! assembly of a circuit, [`mna`]: the flattened circuit, its unknowns, the
 //! fixed sparsity pattern of the system matrix and the stamps that write
 //! element values into it; the sparse LU behind one trait, [`solver`], for
@@ -18,6 +19,7 @@
 
 pub mod ac;
 pub mod bsim4;
+pub mod dc;
 pub mod mna;
 pub mod monte_carlo;
 pub mod newton;

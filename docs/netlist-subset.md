@@ -47,7 +47,7 @@ sources are outside the subset and are reported as errors.
 | `.global` | `.global n1 n2 ...` |
 | `.ic`, `.nodeset` | `v(node)=value ...` |
 | `.temp` | `.temp value` |
-| `.option` | `.option a b=c ...`, also `.opt` |
+| `.option` | `.option a b=c ...`, also `.opt` and `.options` |
 | `.op` | |
 | `.dc` | `.dc src start stop step [src2 start2 stop2 step2]` |
 | `.ac` | `.ac dec\|oct\|lin points fstart fstop` |
@@ -329,9 +329,9 @@ well.
 
 `.save` names the vectors an analysis keeps. The card is read, kept in
 the tree as the vectors it was written with, and printed back. Nothing
-more happens to it here: no analysis runs, nothing is filtered by it, a
-name is checked by nothing, and it changes no matrix. `v(nothere)` parses
-like `v(out)`.
+more happens to it during parsing or expansion. `v(nothere)` parses
+like `v(out)`. The [DC driver](newton.md#linear-dc-decks) resolves the
+selection against the assembled circuit.
 
 Three forms are read, separated by spaces or commas:
 
@@ -465,9 +465,9 @@ where the oracle is inconsistent.
   a `.subckt` body is honoured there, once per instance, and is
   `error[card_not_allowed_in_subckt]` here.
 * `.save v(nothere)`, `v(0)`, `i(r1)`, `v(vdd#branch)` with no source
-  `vdd` and `v(x1.m)` with no `x1` parse here, because the card is read
-  and not applied; ngspice-47 stops with `no data saved` when the
-  analysis starts. `v ( out )` is `v(out)` here, as the lexer drops the
+  `vdd` and `v(x1.m)` with no `x1` parse here. When no vector survives,
+  the DC driver reports `NoData` and ngspice-47 stops with `no data saved`
+  when the analysis starts. `v ( out )` is `v(out)` here, as the lexer drops the
   blanks inside every card, and stops the oracle.
 
 ## The oracle

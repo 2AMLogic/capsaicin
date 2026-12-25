@@ -1,0 +1,38 @@
+Title: * dc paths through two coupled windings and all four controlled sources
+Command: ngspice-47
+Plotname: Operating Point
+Flags: real
+No. Variables: 15
+No. Points: 1
+Variables:
+	0	v(in)	voltage
+	1	v(zero)	voltage
+	2	v(out)	voltage
+	3	v(a)	voltage
+	4	v(b)	voltage
+	5	v(e)	voltage
+	6	v(g)	voltage
+	7	v(f)	voltage
+	8	v(h)	voltage
+	9	i(vin)	current
+	10	i(h1)	current
+	11	i(l2)	current
+	12	i(l1)	current
+	13	i(e1)	current
+	14	i(vzero)	current
+Values:
+0		2.000000000000000e+00
+	0.000000000000000e+00
+	2.000000000000000e+00
+	0.000000000000000e+00
+	0.000000000000000e+00
+	4.000000000000000e+00
+	4.000000000000000e+00
+	-6.000000000000000e-01
+	-1.000000000000000e-01
+	-2.000000000000000e-03
+	1.000000000000000e-04
+	1.000000000000000e-03
+	2.000000000000000e-03
+	-2.000000000000000e-03
+	0.000000000000000e+00

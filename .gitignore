@@ -19,6 +19,7 @@ __pycache__/
 *.raw
 # Committed oracle outputs that `tests/ac_oracle.rs` compares with.
 !/capsaicin/tests/ac_decks/*.raw
+!/capsaicin/tests/dc_decks/*.raw
 *.osdi
 
 # Environment

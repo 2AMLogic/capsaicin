@@ -64,7 +64,7 @@
 //! - [`operating_point`]: [`OperatingPoint`], the iteration, the stepping
 //!   aids and what they report.
 //! - [`schedule`]: the gmin and source scales each step solves at.
-//! - [`solver`]: the [`LinearSolver`] the iteration needs, and [`DenseLu`].
+//! - [`solver`]: the [`LinearSolver`] the iteration needs, [`SparseSolver`] and [`DenseLu`].
 //! - [`tolerance`]: the convergence criterion.
 //!
 //! A junction's voltage limiting is SPICE's (Nagel, SPICE2, UCB/ERL M520,
@@ -87,4 +87,4 @@ pub use operating_point::{
     Attempt, Converged, NonConvergence, OperatingPoint, Options, Path, Reason, SetupError,
     SolveError,
 };
-pub use solver::{DenseLu, LinearSolver, Singular};
+pub use solver::{DenseLu, LinearSolver, Singular, SparseSolver};

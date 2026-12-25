@@ -33,6 +33,11 @@ pub struct FlatCircuit {
     pub elements: Vec<FlatElement>,
     /// The nodes named by `.global`, in order.
     pub global_nodes: Vec<String>,
+    /// Top-level parameters, for evaluating expressions on analysis cards.
+    pub global_params: HashMap<String, f64>,
+    /// (Expanded element, keyword) pairs not represented by a flat value.
+    /// A consumer that needs their effect must refuse them.
+    pub extra_params: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +68,8 @@ pub enum FlatElement {
         n_minus: String,
         /// The DC value, `0.0` when the deck gave none.
         dc: f64,
+        /// True for a bare value or an explicit DC value, even zero.
+        dc_given: bool,
         /// AC magnitude and phase in degrees.
         ac: Option<(f64, f64)>,
         waveform: Option<FlatWaveform>,
@@ -72,6 +79,8 @@ pub enum FlatElement {
         n_plus: String,
         n_minus: String,
         dc: f64,
+        /// True for a bare value or an explicit DC value, even zero.
+        dc_given: bool,
         ac: Option<(f64, f64)>,
         waveform: Option<FlatWaveform>,
     },
@@ -229,6 +238,7 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
         globals: Vec::new(),
         global_params: HashMap::new(),
         elements: Vec::new(),
+        extra_params: Vec::new(),
         names: HashSet::new(),
         sensing: Vec::new(),
         couplings: Vec::new(),
@@ -268,6 +278,8 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
     Ok(FlatCircuit {
         elements: expander.elements,
         global_nodes: expander.globals,
+        global_params: expander.global_params,
+        extra_params: expander.extra_params,
     })
 }
 
@@ -309,6 +321,7 @@ struct Expander<'a> {
     globals: Vec<String>,
     global_params: HashMap<String, f64>,
     elements: Vec<FlatElement>,
+    extra_params: Vec<(String, String)>,
     names: HashSet<String>,
     /// Elements whose referenced source or inductor is resolved after the
     /// whole deck is flattened: (element index, instance path, bare name,
@@ -470,6 +483,14 @@ impl<'a> Expander<'a> {
         ports: &HashMap<String, String>,
     ) -> Result<()> {
         let span = element.span();
+        if let Element::Resistor(e) | Element::Inductor(e) | Element::Capacitor(e) = element {
+            for (key, _) in &e.params {
+                if key != "ic" {
+                    self.extra_params
+                        .push((format!("{path}{}", e.name), key.clone()));
+                }
+            }
+        }
         match element {
             Element::SubcktInstance(inst) => {
                 self.instantiate(inst, path, scope, context, stack, ports)
@@ -545,34 +566,26 @@ impl<'a> Expander<'a> {
                 let name = self.register_name(format!("{path}{}", s.name), span)?;
                 let n_plus = self.map_node(&s.n_plus, path, ports);
                 let n_minus = self.map_node(&s.n_minus, path, ports);
-                let flat = FlatElement::VoltageSource {
-                    name,
-                    n_plus,
-                    n_minus,
-                    dc,
-                    ac,
-                    waveform,
-                };
+                let dc_given = s.dc.is_some();
                 let flat = if matches!(element, Element::VoltageSource(_)) {
-                    flat
+                    FlatElement::VoltageSource {
+                        name,
+                        n_plus,
+                        n_minus,
+                        dc,
+                        dc_given,
+                        ac,
+                        waveform,
+                    }
                 } else {
-                    match flat {
-                        FlatElement::VoltageSource {
-                            name,
-                            n_plus,
-                            n_minus,
-                            dc,
-                            ac,
-                            waveform,
-                        } => FlatElement::CurrentSource {
-                            name,
-                            n_plus,
-                            n_minus,
-                            dc,
-                            ac,
-                            waveform,
-                        },
-                        other => other,
+                    FlatElement::CurrentSource {
+                        name,
+                        n_plus,
+                        n_minus,
+                        dc,
+                        dc_given,
+                        ac,
+                        waveform,
                     }
                 };
                 self.elements.push(flat);

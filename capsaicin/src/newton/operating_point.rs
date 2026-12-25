@@ -379,6 +379,10 @@ pub struct OperatingPoint<'a, S = DenseLu> {
     groups: Vec<Group<'a>>,
     /// The group of every nonlinear instance, `None` while unplaced.
     placed: Vec<Option<usize>>,
+    // The current bias, in assembly order. A DC sweep updates these
+    // between calls to iterate without changing the assembly or solution.
+    pub(crate) voltage_dc: Vec<f64>,
+    pub(crate) current_dc: Vec<f64>,
     initial: Vec<f64>,
     matrix: Matrix<f64>,
     x: Vec<f64>,
@@ -417,6 +421,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             solver,
             groups: Vec::new(),
             placed: vec![None; assembly.nonlinear.len()],
+            voltage_dc: assembly.voltage_sources.dc.clone(),
+            current_dc: assembly.current_sources.dc.clone(),
             initial: vec![0.0; n],
             matrix: assembly.matrix(),
             x: vec![0.0; n],
@@ -620,7 +626,12 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         matrix.clear();
         assembly.stamp_dc_passives(matrix);
         assembly.stamp_controlled(matrix);
-        assembly.stamp_dc_independent_with(|dc| source_scale * dc, matrix);
+        assembly
+            .voltage_sources
+            .stamp_dc_with(&self.voltage_dc, source_scale, matrix);
+        assembly
+            .current_sources
+            .stamp_dc_with(&self.current_dc, source_scale, matrix);
 
         let mut converged = check_currents;
         for group in &mut self.groups {

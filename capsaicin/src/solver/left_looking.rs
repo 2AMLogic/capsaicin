@@ -193,12 +193,19 @@ impl<T: Copy> Numeric<T> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ANALYSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SparseLu for LeftLooking {
     type Value = f64;
     type Symbolic = Arc<Symbolic>;
     type Numeric = Numeric<f64>;
 
     fn analyze(pattern: &Pattern) -> Result<Arc<Symbolic>, AnalyzeError> {
+        #[cfg(test)]
+        ANALYSES.set(ANALYSES.get() + 1);
         analyze(pattern)
     }
 

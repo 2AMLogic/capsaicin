@@ -73,6 +73,17 @@ pub struct Pattern {
     pub row_idx: Vec<u32>,
 }
 
+impl From<&crate::mna::Pattern> for Pattern {
+    fn from(mna: &crate::mna::Pattern) -> Self {
+        Self::new(
+            mna.dimension(),
+            mna.column_ptr().to_vec(),
+            mna.rows().to_vec(),
+        )
+        .expect("the pattern of an assembly is a valid pattern")
+    }
+}
+
 impl Pattern {
     /// Validates the column form and returns it as a pattern.
     ///

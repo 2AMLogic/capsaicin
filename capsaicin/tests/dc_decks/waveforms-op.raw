@@ -1,0 +1,20 @@
+Title: * bias from waveforms, including a source inside a subcircuit
+Command: ngspice-47
+Plotname: Operating Point
+Flags: real
+No. Variables: 6
+No. Points: 1
+Variables:
+	0	v(out)	voltage
+	1	v(x1.mid)	voltage
+	2	v(lin)	voltage
+	3	v(expout)	voltage
+	4	i(vexp)	current
+	5	i(v.x1.vstart)	current
+Values:
+0		2.000000000000000e+00
+	-1.000000000000000e+00
+	2.000000000000000e+00
+	2.000000000000000e+00
+	0.000000000000000e+00
+	-1.000000000000000e-03

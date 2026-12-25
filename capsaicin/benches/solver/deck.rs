@@ -5,10 +5,9 @@
 //! includes it by path for the measurement, and `tests/solver_decks.rs`
 //! includes it by path for the tests.
 
-use capsaicin::mna::{Ac, Assembly, Circuit};
+use capsaicin::mna::{Assembly, Circuit};
 use capsaicin::solver::left_looking::LeftLooking;
 use capsaicin::solver::{Pattern, SparseLu};
-use capsaicin_netlist::FlatElement;
 use std::path::Path;
 
 /// A matrix in the form the solvers take: the pattern and one real value
@@ -37,125 +36,7 @@ pub struct Excluded {
 pub fn assemble(text: &str) -> Result<Assembly, String> {
     let deck = capsaicin_netlist::parse_str(text).map_err(|e| format!("parser: {e}"))?;
     let flat = capsaicin_netlist::expand(&deck).map_err(|e| format!("expander: {e}"))?;
-    let mut circuit = Circuit::new();
-    for element in &flat.elements {
-        match element {
-            FlatElement::Resistor {
-                name,
-                n_plus,
-                n_minus,
-                ohms,
-            } => {
-                circuit.resistor(name, n_plus, n_minus, *ohms);
-            }
-            FlatElement::Capacitor {
-                name,
-                n_plus,
-                n_minus,
-                farads,
-                ..
-            } => {
-                circuit.capacitor(name, n_plus, n_minus, *farads);
-            }
-            FlatElement::Inductor {
-                name,
-                n_plus,
-                n_minus,
-                henries,
-                ..
-            } => {
-                circuit.inductor(name, n_plus, n_minus, *henries);
-            }
-            FlatElement::VoltageSource {
-                name,
-                n_plus,
-                n_minus,
-                dc,
-                ac,
-                ..
-            } => match ac {
-                Some((magnitude, phase_deg)) => {
-                    circuit.voltage_source_ac(
-                        name,
-                        n_plus,
-                        n_minus,
-                        *dc,
-                        Ac::new(*magnitude, *phase_deg),
-                    );
-                }
-                None => {
-                    circuit.voltage_source(name, n_plus, n_minus, *dc);
-                }
-            },
-            FlatElement::CurrentSource {
-                name,
-                n_plus,
-                n_minus,
-                dc,
-                ac,
-                ..
-            } => match ac {
-                Some((magnitude, phase_deg)) => {
-                    circuit.current_source_ac(
-                        name,
-                        n_plus,
-                        n_minus,
-                        *dc,
-                        Ac::new(*magnitude, *phase_deg),
-                    );
-                }
-                None => {
-                    circuit.current_source(name, n_plus, n_minus, *dc);
-                }
-            },
-            FlatElement::Vcvs {
-                name,
-                n_plus,
-                n_minus,
-                control_plus,
-                control_minus,
-                gain,
-            } => {
-                circuit.vcvs(name, n_plus, n_minus, control_plus, control_minus, *gain);
-            }
-            FlatElement::Vccs {
-                name,
-                n_plus,
-                n_minus,
-                control_plus,
-                control_minus,
-                gain,
-            } => {
-                circuit.vccs(name, n_plus, n_minus, control_plus, control_minus, *gain);
-            }
-            FlatElement::Ccvs {
-                name,
-                n_plus,
-                n_minus,
-                sensing,
-                gain,
-            } => {
-                circuit.ccvs(name, n_plus, n_minus, sensing, *gain);
-            }
-            FlatElement::Cccs {
-                name,
-                n_plus,
-                n_minus,
-                sensing,
-                gain,
-            } => {
-                circuit.cccs(name, n_plus, n_minus, sensing, *gain);
-            }
-            FlatElement::Coupling {
-                name,
-                inductor1,
-                inductor2,
-                k,
-            } => {
-                circuit.coupling(name, inductor1, inductor2, *k);
-            }
-        }
-    }
+    let circuit = Circuit::from_flat(&flat, 1.0).map_err(|e| format!("circuit: {e}"))?;
     circuit.assemble().map_err(|e| format!("assembly: {e}"))
 }
 
@@ -169,13 +50,7 @@ pub fn read_deck(path: &Path) -> Result<Matrix, String> {
     let assembly = assemble(&text)?;
     let mut stamped = assembly.matrix::<f64>();
     assembly.stamp_dc(&mut stamped);
-    let mna = assembly.pattern();
-    let pattern = Pattern::new(
-        mna.dimension(),
-        mna.column_ptr().to_vec(),
-        mna.rows().to_vec(),
-    )
-    .expect("the pattern of an assembly is a valid pattern");
+    let pattern = Pattern::from(assembly.pattern());
     let values = stamped.values().to_vec();
     let symbolic = LeftLooking::analyze(&pattern).map_err(|e| format!("analysis: {e}"))?;
     LeftLooking::factor(&symbolic, &values).map_err(|e| format!("factorization: {e}"))?;

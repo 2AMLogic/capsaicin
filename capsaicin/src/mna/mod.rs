@@ -57,6 +57,7 @@
 
 pub mod assembly;
 pub mod circuit;
+mod deck;
 pub mod pattern;
 pub mod scalar;
 pub mod stamp;

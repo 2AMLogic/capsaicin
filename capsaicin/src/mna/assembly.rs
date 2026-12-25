@@ -196,14 +196,14 @@ impl VoltageSources {
 
     /// Stamps every source with its DC value. Allocates nothing.
     pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
-        self.stamp_dc_with(|dc| dc, m);
+        self.stamp_dc_with(&self.dc, 1.0, m);
     }
 
-    /// Stamps every source with its DC value mapped by `value`. Allocates
-    /// nothing.
-    pub(crate) fn stamp_dc_with<T: Scalar>(&self, value: impl Fn(f64) -> f64, m: &mut Matrix<T>) {
-        for (slots, &dc) in self.slots.iter().zip(&self.dc) {
-            stamp::voltage_sources(std::slice::from_ref(slots), &[T::from_f64(value(dc))], m);
+    /// Stamps the current sweep point at the source-stepping scale.
+    pub(crate) fn stamp_dc_with<T: Scalar>(&self, values: &[f64], scale: f64, m: &mut Matrix<T>) {
+        debug_assert_eq!(values.len(), self.len());
+        for (slots, &dc) in self.slots.iter().zip(values) {
+            stamp::voltage_sources(std::slice::from_ref(slots), &[T::from_f64(scale * dc)], m);
         }
     }
 
@@ -247,14 +247,14 @@ impl CurrentSources {
 
     /// Stamps every source with its DC value. Allocates nothing.
     pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
-        self.stamp_dc_with(|dc| dc, m);
+        self.stamp_dc_with(&self.dc, 1.0, m);
     }
 
-    /// Stamps every source with its DC value mapped by `value`. Allocates
-    /// nothing.
-    pub(crate) fn stamp_dc_with<T: Scalar>(&self, value: impl Fn(f64) -> f64, m: &mut Matrix<T>) {
-        for (slots, &dc) in self.slots.iter().zip(&self.dc) {
-            stamp::currents(std::slice::from_ref(slots), &[T::from_f64(value(dc))], m);
+    /// Stamps the current sweep point at the source-stepping scale.
+    pub(crate) fn stamp_dc_with<T: Scalar>(&self, values: &[f64], scale: f64, m: &mut Matrix<T>) {
+        debug_assert_eq!(values.len(), self.len());
+        for (slots, &dc) in self.slots.iter().zip(values) {
+            stamp::currents(std::slice::from_ref(slots), &[T::from_f64(scale * dc)], m);
         }
     }
 
@@ -871,18 +871,6 @@ impl Assembly {
         self.inductors.stamp_dc(m);
     }
 
-    /// The independent sources, each with its DC value mapped by `value`:
-    /// the circuit as it is takes the identity, source stepping a scale.
-    /// Allocates nothing.
-    pub(crate) fn stamp_dc_independent_with<T: Scalar>(
-        &self,
-        value: impl Fn(f64) -> f64,
-        m: &mut Matrix<T>,
-    ) {
-        self.voltage_sources.stamp_dc_with(&value, m);
-        self.current_sources.stamp_dc_with(&value, m);
-    }
-
     /// The controlled sources at their gains. Allocates nothing.
     pub(crate) fn stamp_controlled<T: Scalar>(&self, m: &mut Matrix<T>) {
         self.vcvss.stamp(m);
@@ -903,7 +891,8 @@ impl Assembly {
     /// writes the same groups in its own order.
     pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
         self.stamp_dc_passives(m);
-        self.stamp_dc_independent_with(|dc| dc, m);
+        self.voltage_sources.stamp_dc(m);
+        self.current_sources.stamp_dc(m);
         self.stamp_controlled(m);
     }
 
