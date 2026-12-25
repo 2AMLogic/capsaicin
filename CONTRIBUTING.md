@@ -135,6 +135,10 @@ not covered until it is added there. Change a workflow and that test together.
   hardware, the thread count, the reference version and the command that
   reproduces it. The full rules are in
   [`docs/benchmarks.md`](docs/benchmarks.md).
+- A benchmark runs through `capsaicin-criterion`, which prints those fields as
+  the record of the run ([`docs/benchmarks.md`](docs/benchmarks.md#the-harness)).
+  Benchmarks are not tests: `cargo test --workspace` runs none of them, and
+  CI runs them in [`.github/workflows/bench.yml`](.github/workflows/bench.yml).
 - A device model or analysis lands with its differential test against the
   reference.
 - The licence gate enforces the dependency rule in CI, with the exact
