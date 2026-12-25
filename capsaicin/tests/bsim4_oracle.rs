@@ -2366,7 +2366,11 @@ fn core_parameter(message: &str) -> Option<&'static str> {
         "saturation velocity vsat at the temperature of evaluation outside the positive finite range" => {
             Some("vsat")
         }
-        "a non-positive non-saturation coefficient (a2)" => Some("a2"),
+        "a zero non-saturation coefficient (a2)" => Some("a2"),
+        "a non-saturation coefficient (a2) whose saturation Early voltage is not finite" => Some("a2"),
+        "a non-saturation coefficient (a2) whose Early voltage leaves the channel-length modulation without a positive operand" => {
+            Some("a2")
+        }
         "a non-positive or non-finite stress factor" => Some("a stress factor"),
         // The ambiguous stress/velocity refusal can occur on instances that
         // ngspice solves.
@@ -4711,6 +4715,9 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "a2_zero_paramchk_2.sp",
         "a2_zero_paramchk_fraction.sp",
         "a2_negative.sp",
+        "a2_negative_operand.sp",
+        "a2_two.sp",
+        "a2_gate_crossing.sp",
         "diffusion_multiplier_zero.sp",
         "diffusion_multiplier_negative.sp",
         "drout_scaled.sp",
@@ -4817,67 +4824,146 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
     }
 }
 
-/// `refused/nonsaturation_negative_unchecked.sp`: an unchecked card
-/// (`paramchk = 0`) with `a2 = -0.5`, which the oracle solves with the value
-/// as written, at a saturation voltage the core's saturation Early voltage
-/// does not hold. The DC core refuses the card by `a2` at both current
-/// entry points, set up as the comparison sets a deck up: the geometry of
-/// each model is confirmed there, and the confirmation does not stand in
-/// for the parameter check the card switches off. The card with `a2 = 1`
-/// beside it is held to the values the deck records.
+/// `nonsaturation_negative.sp` and its 125 °C and −40 °C copies: unchecked
+/// cards (`paramchk = 0`) with an `a2` outside 0.01 to 1, which the core takes
+/// as the oracle takes it. Each model is at one geometry, which the comparison
+/// confirms, and on an unchecked card the confirmation changes nothing: both
+/// current entry points evaluate the card alike with and without it. The
+/// coefficient turns the saturation Early voltage negative, so the
+/// channel-length modulation lowers the current as the drain rises: `na1`,
+/// at `a2 = -0.5` without a resistance, prints a negative `gds` in
+/// saturation, where `na0`, the same with the resistance, prints a positive
+/// one. Every instance is held to the oracle's values at the tolerance of
+/// the deck, and `Dc::vth` is untouched by the coefficient.
 #[test]
-fn a_negative_a2_on_an_unchecked_card_is_refused_at_a_confirmed_geometry() {
-    let deck = "nonsaturation_negative_unchecked.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    let devices = resolve_deck(&circuit, None, deck);
-    assert_eq!(devices.len(), 2);
-    let checked = checked_geometries(&circuit, &devices);
-    let reason = Unsupported("a non-positive non-saturation coefficient (a2)");
-    for fet in &devices {
-        let inst = &fet.instance;
-        assert_eq!(fet.params.paramchk, 0, "{}", fet.oracle);
-        assert_eq!(
-            fet.model.as_ref().and_then(|model| checked.get(model)),
-            Some(&[inst.w, inst.l, inst.nf]),
-            "{}: the setup confirms the geometry of each model",
-            fet.oracle
-        );
-        let [d, g, s, b] = &fet.nodes;
-        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
-        assert_eq!((vds, vgs), (3.0, 1.5));
-        for (setup, dc) in [
-            ("confirmed", dc_for_device(fet, &checked)),
-            (
-                "unconfirmed",
-                Dc::new(fet.params.clone(), fet.polarity, inst.temp),
-            ),
-        ] {
-            match fet.oracle.as_str() {
-                "m1" => {
-                    assert_eq!(fet.params.a2, -0.5);
-                    for result in [
-                        dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
-                        dc.evaluate(inst, vds, vgs, vbs).map(|_| ()),
-                    ] {
-                        assert_eq!(result, Err(reason.clone()), "{deck}: m1 ({setup})");
-                    }
-                    assert!(dc.vth(inst, vds, vgs, vbs).is_ok(), "{deck}: m1 ({setup})");
+fn an_a2_outside_the_checked_limits_is_held_on_an_unchecked_card() {
+    for deck in [
+        "nonsaturation_negative.sp",
+        "nonsaturation_negative_temperature.sp",
+        "nonsaturation_negative_cold.sp",
+    ] {
+        let path = decks_dir().join(deck);
+        let circuit = parse(&path);
+        let devices = resolve_deck(&circuit, None, deck);
+        assert_eq!(devices.len(), 114, "{deck}");
+        let checked = checked_geometries(&circuit, &devices);
+        let expected_path = path.with_extension("expected");
+        let rtol = tolerance(&expected_path);
+        let oracle = expected(&expected_path);
+        let want = |instance: &str, parameter: &str| {
+            oracle
+                .iter()
+                .find(|(i, p, _)| i == instance && p == parameter)
+                .map_or_else(
+                    || panic!("{deck}: @{instance}[{parameter}]"),
+                    |(_, _, v)| *v,
+                )
+        };
+        let mut negative = 0;
+        let mut positive = 0;
+        for fet in &devices {
+            let inst = &fet.instance;
+            let model = fet.model.as_ref().expect("a model of the deck");
+            assert_eq!(fet.params.paramchk, 0, "{deck}: {}", fet.oracle);
+            assert_eq!(
+                checked.get(model),
+                Some(&[inst.w, inst.l, inst.nf]),
+                "{deck}: {}: the setup confirms the geometry of each model",
+                fet.oracle
+            );
+            let out_of_range = !(0.01..=1.0).contains(&fet.params.a2);
+            assert!(
+                out_of_range || (fet.params.a2 == 0.0 && fet.params.a1 > 0.0),
+                "{deck}: {}: a2 = {} is inside the checked limits",
+                fet.oracle,
+                fet.params.a2
+            );
+            let [d, g, s, b] = &fet.nodes;
+            assert_eq!(s.as_str(), "0", "{deck}: {}", fet.oracle);
+            let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+            let plain = Dc::new(fet.params.clone(), fet.polarity, inst.temp);
+            let confirmed = dc_for_device(fet, &checked);
+            let point = plain.evaluate(inst, vds, vgs, vbs).unwrap();
+            let same = confirmed.evaluate(inst, vds, vgs, vbs).unwrap();
+            for (a, b) in [
+                (point.id, same.id),
+                (point.vth, same.vth),
+                (point.vdsat, same.vdsat),
+                (point.vdseff, same.vdseff),
+                (point.gm, same.gm),
+                (point.gds, same.gds),
+                (point.gmb, same.gmb),
+            ] {
+                assert_eq!(a.to_bits(), b.to_bits(), "{deck}: {}", fet.oracle);
+            }
+            assert_eq!(confirmed.drain_current(inst, vds, vgs, vbs), Ok(point.id));
+            assert!(confirmed.vth(inst, vds, vgs, vbs).is_ok());
+            // The oracle reports the conductances of the equivalent n-channel
+            // device in voltages relative to the operating source, as the
+            // comparison does.
+            let type_sign = match fet.polarity {
+                Polarity::Nmos => 1.0,
+                Polarity::Pmos => -1.0,
+            };
+            let (id, gm, gds, gmb) = if type_sign * vds < 0.0 {
+                (
+                    -type_sign * point.id,
+                    -point.gm,
+                    point.gds + point.gm + point.gmb,
+                    -point.gmb,
+                )
+            } else {
+                (type_sign * point.id, point.gm, point.gds, point.gmb)
+            };
+            if type_sign * vds > point.vdseff && gds < 0.0 {
+                negative += 1;
+            } else if type_sign * vds > point.vdseff {
+                positive += 1;
+            }
+            for (parameter, got, floor) in [
+                ("id", id, 1e-12),
+                ("vth", point.vth, 0.0),
+                ("vgsteff", point.vgsteff, 0.0),
+                ("vdsat", point.vdsat, 0.0),
+                ("vdseff", point.vdseff, 0.0),
+                ("gm", gm, 1e-14),
+                ("gds", gds, 1e-14),
+                ("gmbs", gmb, 1e-14),
+                ("isub", point.isub, 1e-12),
+            ] {
+                if parameter != "isub"
+                    || oracle
+                        .iter()
+                        .any(|(i, p, _)| i == &fet.oracle && p == "isub")
+                {
+                    check(
+                        deck,
+                        &fet.oracle,
+                        parameter,
+                        got,
+                        want(&fet.oracle, parameter),
+                        floor,
+                        rtol,
+                    );
                 }
-                "m2" => {
-                    assert_eq!(fet.params.a2, 1.0);
-                    let point = dc.evaluate(inst, vds, vgs, vbs).unwrap();
-                    for (parameter, got, want, floor) in [
-                        ("id", point.id, 1.507536807537699e-03, 1e-12),
-                        ("vdsat", point.vdsat, 1.112198468471841e+00, 0.0),
-                        ("gds", point.gds, 1.15087979718037e-05, 1e-14),
-                    ] {
-                        check(deck, "m2", parameter, got, want, floor, 2e-4);
-                    }
+            }
+            match (model.as_str(), fet.oracle.as_str()) {
+                ("na0", "m1") => {
+                    assert!(gds > 0.0, "{deck}: {gds}");
                 }
-                other => panic!("{deck}: unexpected device {other}"),
+                ("na1", "m9") => {
+                    // Without the resistance the Early voltage is the more
+                    // negative and the modulation turns `gds` around.
+                    assert!(gds < 0.0, "{deck}: {gds}");
+                    assert!(id < want("m1", "id"), "{deck}: {id}");
+                }
+                _ => {}
             }
         }
+        assert!(
+            negative >= 20 && positive >= 20,
+            "{deck}: {negative} negative, {positive} positive"
+        );
     }
 }
 
