@@ -1,6 +1,8 @@
 //! The sparse LU of the `faier` crate, a fork of `faer` 0.24.4 (MIT, version
 //! in `capsaicin/Cargo.toml`, imported under the name `faer`), behind
-//! [`SparseLu`].
+//! [`SparseLu`]. Built only with the `faer` cargo feature, which is off by
+//! default: it is the comparison solver of `docs/solver.md`, and no analysis
+//! calls it.
 //!
 //! `faer` analyses the pattern once: a COLAMD column ordering and the
 //! symbolic factorization, which predicts the fill of `L` and `U` for any

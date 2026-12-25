@@ -2,8 +2,11 @@
 //! `faer`'s sparse LU behind [`SparseLu`], on matrices in Matrix Market
 //! coordinate format and on matrices assembled from the decks of the corpus.
 //!
+//! It needs the `faer` feature (`required-features` in `capsaicin/Cargo.toml`),
+//! so `cargo bench` skips it in a default build.
+//!
 //! ```sh
-//! cargo bench --bench solver -- --dir <matrices> [--decks <dir>] [--repeats 9] [--batch <dir>]
+//! cargo bench --features faer --bench solver -- --dir <matrices> [--decks <dir>] [--repeats 9] [--batch <dir>]
 //! ```
 //!
 //! Each `.mtx` directly under `--dir` is one row of the table. The `.mtx`

@@ -74,13 +74,21 @@ project's working practice, not as legal advice.
 `main`, on Linux x86-64 (`ubuntu-24.04`) and arm64 (`ubuntu-24.04-arm`):
 
 - `cargo fmt --all --check`
-- `cargo clippy --workspace --all-targets -- -D warnings`, on both
-  architectures
-- `cargo test --workspace`, on both architectures
+- `cargo clippy --workspace --all-targets --features capsaicin/faer -- -D warnings`,
+  on both architectures
+- `cargo test --workspace --features capsaicin/faer`, on both architectures
 
 Run the same three commands before pushing. A new push to a pull request
 cancels the run of the push it supersedes. A push to `main` is never
 cancelled, so every commit on `main` keeps its own result.
+
+The `faer` feature of `capsaicin` is off by default: it builds the comparison
+solver, `solver::faer_lu::FaerLu`, the only user of a third-party crate in
+the library. Nothing fails without it, because cargo skips a target whose
+`required-features` are unmet and compiles a feature-gated test away. So
+clippy and test enable it: without the flag the `faer` tests, the `faer` half
+of `capsaicin/tests/solver_alloc.rs` and the `solver` benchmark would leave
+CI without a red run.
 
 `rust-toolchain.toml` names the compiler for CI and for a local checkout: the
 stable channel, with `rustfmt` and `clippy`. rustup installs it on the first

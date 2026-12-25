@@ -4,14 +4,21 @@
 //! with it.
 //!
 //! The workflow is the gate every change passes through, so its contract is
-//! pinned here and checked by the `cargo test --workspace` step it defines, on
-//! every architecture in its matrix. The licence gate and the oracle run on the
-//! same events, so the trigger test holds all three workflows to them. A run on
-//! main is never cancelled, so the cancellation test holds `ci.yml` and the
-//! oracle to that. Every workflow under `.github/workflows/` also pins the same
-//! runner image and `actions/checkout` major. These files belong to the
-//! repository, not to the crate: a packaged crate carries this test without
-//! them, and the tests then skip.
+//! pinned here and checked by the test step it defines, on every architecture
+//! in its matrix. The licence gate and the oracle run on the same events, so
+//! the trigger test holds all three workflows to them. A run on main is never
+//! cancelled, so the cancellation test holds `ci.yml` and the oracle to that.
+//! Every workflow under `.github/workflows/` also pins the same runner image
+//! and `actions/checkout` major. These files belong to the repository, not to
+//! the crate: a packaged crate carries this test without them, and the tests
+//! then skip.
+//!
+//! The clippy and test commands enable the `faer` feature of `capsaicin`,
+//! which is off by default (`capsaicin/Cargo.toml`). Cargo skips a target
+//! whose `required-features` are not met, and compiles a `cfg`-gated test
+//! away, without a failure either way, so without the flag the `faer` tests,
+//! the `faer` half of `solver_alloc.rs` and the `solver` benchmark would
+//! leave CI silently. The two commands are pinned with their flag.
 //!
 //! The device-oracle workflow installs the PDK model files from the commit of
 //! the pdks repository that the oracle pin, `tools/oracle/ngspice.lock`, names
@@ -132,8 +139,9 @@ const RUNNER_IMAGES: [&str; 2] = ["ubuntu-24.04", "ubuntu-24.04-arm"];
 const CHECKOUT_MAJOR: &str = "v7";
 
 const FMT: &str = "cargo fmt --all --check";
-const CLIPPY: &str = "cargo clippy --workspace --all-targets -- -D warnings";
-const TEST: &str = "cargo test --workspace";
+const CLIPPY: &str =
+    "cargo clippy --workspace --all-targets --features capsaicin/faer -- -D warnings";
+const TEST: &str = "cargo test --workspace --features capsaicin/faer";
 
 const INSTALL_TOOLCHAIN: &str = "run: rustup toolchain install";
 

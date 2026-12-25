@@ -17,10 +17,14 @@ harness = false
 [[bench]]
 name = "solver"
 harness = false
+required-features = ["faer"]
+
+[features]
+faer = ["dep:faer", "dep:dyn-stack"]
 
 [dependencies]
-faer = { package = "faier", version = "0.25", default-features = false, features = ["std", "sparse-linalg"] }
-dyn-stack = { version = "=0.13.2" }
+faer = { package = "faier", version = "0.25", default-features = false, features = ["std", "sparse-linalg"], optional = true }
+dyn-stack = { version = "=0.13.2", optional = true }
 
 [dev-dependencies]
 capsaicin-modelcard = { path = "../capsaicin-modelcard" }
