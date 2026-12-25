@@ -3,7 +3,9 @@
 //! No deck is simulated yet. The crate holds the modified nodal analysis
 //! assembly of a circuit, [`mna`]: the flattened circuit, its unknowns, the
 //! fixed sparsity pattern of the system matrix and the stamps that write
-//! element values into it; the sparse LU behind one trait, [`solver`]. It
+//! element values into it; the sparse LU behind one trait, [`solver`], for
+//! real and complex values; and the AC small-signal analysis of a linear
+//! circuit over a frequency grid, [`ac`]. It
 //! holds the Newton iteration that finds the DC
 //! operating point of a circuit whose nonlinear devices are blocks, with
 //! device limiting, gmin stepping and source stepping ([`newton`],
@@ -14,6 +16,7 @@
 //! `docs/monte-carlo.md` ([`monte_carlo`]). See
 //! <https://github.com/2AMLogic/capsaicin> for the plan and status.
 
+pub mod ac;
 pub mod bsim4;
 pub mod mna;
 pub mod monte_carlo;

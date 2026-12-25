@@ -1,9 +1,10 @@
 # Architecture
 
-**Status: the library finds an operating point, no deck is simulated yet.**
-The `capsaicin` library crate holds two stages of the engine: the assembly
-of a circuit's system ([`mna.md`](mna.md)) and the Newton iteration that
-solves the DC operating point of a circuit whose nonlinear devices are
+**Status: the library finds an operating point and sweeps a linear circuit in
+frequency, no deck is simulated yet.** The `capsaicin` library crate holds
+three stages of the engine: the assembly of a circuit's system
+([`mna.md`](mna.md)), the AC small-signal analysis of a linear circuit
+(`capsaicin::ac`), and the Newton iteration that solves the DC operating point of a circuit whose nonlinear devices are
 blocks ([`newton.md`](newton.md)), with a dense LU until the sparse solver
 lands. No deck is parsed into device blocks and no production device model
 exists. This document describes the layout that exists, the crate layout
@@ -20,7 +21,7 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the sparse LU behind the solver trait (`src/solver/`, [`solver.md`](solver.md)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the first increment of the BSIM4 DC core, held to the oracle on its threshold voltage (`src/bsim4/`, [`bsim4.md`](bsim4.md#the-dc-core-feature-set-and-status)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md), under `benches/` and outside the library. |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the sparse LU behind the solver trait (`src/solver/`, [`solver.md`](solver.md)), for real and complex values; the AC small-signal analysis of a linear circuit over `dec`, `oct` and `lin` frequency grids (`src/ac/`, [below](#ac-analysis)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the first increment of the BSIM4 DC core, held to the oracle on its threshold voltage (`src/bsim4/`, [`bsim4.md`](bsim4.md#the-dc-core-feature-set-and-status)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md), under `benches/` and outside the library. |
 | `capsaicin-bench/` | The reference side of the sweep benchmark (`docs/benchmarks.md`): the job file, the derived decks, the two reference arrangements and the JSON report, with the benchmark decks under `benchmarks/`. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
@@ -39,7 +40,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 
 | Crate or directory | Holds | Issues |
 |---|---|---|
-| `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses; BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
+| `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses (AC of linear circuits has landed, #436); BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
 | undecided | Compiled Verilog-A models, by the route the study selects | #24, #27 |
 
 ## Data-flow: one run
@@ -65,7 +66,7 @@ once per pattern, `factor` runs once per value set to choose the pivots,
 `factor_batch`, `refactor_batch` and `solve_batch` do the same for many
 matrices that share the pattern ([`solver.md`](solver.md)). The pattern is
 shared by real values (DC, transient) and complex values (AC); the solver
-trait takes real values so far, and complex values are still to add.
+is used at both, over the same symbolic analysis.
 The loop that runs stages 5 and 6 for the DC operating point is
 [`newton.md`](newton.md): one `Block` call per model group per iteration,
 then the stamps, the solve and the convergence test, with gmin stepping and
@@ -109,6 +110,34 @@ factor and solve a batch of matrices that share one pattern.
 
 How a job describes its variants, how diverging time steps are handled and
 what memory each variant costs are set out in `docs/sweeps.md` (#21).
+
+## AC analysis
+
+`capsaicin::ac` solves the complex system of `Assembly::stamp_ac` at every
+frequency of a grid. A linear circuit needs no operating point first; one
+with nonlinear instances is refused. `AcAnalysis::new` analyses the pattern
+once, `solve_at` restamps and refactors without allocating, and `sweep`
+returns the node voltages and branch currents by the oracle's names (`v(node)`,
+`i(element)`). Nothing reads an `.ac` card into it yet: a caller passes the
+assembled circuit and a `FrequencyGrid`.
+
+The grids follow the pinned oracle, measured by running it:
+
+| Card | Points |
+|---|---|
+| `dec n start stop` | `floor(n * log10(stop / start))` equal ratios that end on `stop` |
+| `oct n start stop` | The ratio `r = 2^(1/n)`, while a point is at most `stop * (1 + 0.001 r)`: the last can lie below `stop` or slightly above it |
+| `lin n start stop` | `n` equally spaced points from `start` to `stop`; `n = 2` gives `start` alone, as in the oracle |
+
+A range too narrow for one step, or with `stop` equal to `start`, gives one
+point. No points, a stop below the start, and a logarithmic grid from zero are
+typed errors, where the oracle substitutes defaults with a warning.
+
+The three AC decks of the corpus that the parser reads and a deck with
+controlled sources, a coupling and two excitations at nonzero phase are
+compared with the oracle through `capsaicin-diff`
+(`capsaicin/tests/ac_oracle.rs`): `atol = 1e-15` with `rtol = 1e-10`, and
+`1e-9` for `lc-ladder-ac`, at the same frequencies to `1e-12`.
 
 ## Checking it against the oracle
 

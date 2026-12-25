@@ -13,14 +13,20 @@
 //! diagonal, and every block is factored column by column: the reach of the
 //! column in the graph of `L` gives its pattern, and the numeric column is
 //! reduced by the earlier columns in that reach. The pivot is the matched
-//! diagonal entry unless it falls below a threshold times the largest entry
-//! of the reduced column, in which case the largest entry is taken. A
+//! diagonal entry unless its magnitude falls below a threshold times the
+//! largest magnitude in the reduced column, in which case the largest entry
+//! is taken; the magnitude of a complex entry is its modulus. A
 //! refactorization keeps the pivots and the pattern of the first
 //! factorization and redoes only the arithmetic.
+//!
+//! The elimination is written once for real and complex values:
+//! [`LeftLooking`] and [`ComplexLeftLooking`] share the [`Symbolic`] phase,
+//! which looks at the pattern alone.
 
 use super::btf::BlockTriangular;
 use super::min_degree::minimum_degree;
-use super::{check_solve_lengths, AnalyzeError, FactorizeError, Pattern, SparseLu};
+use super::{check_solve_lengths, AnalyzeError, FactorizeError, Field, Pattern, SparseLu};
+use crate::mna::Complex;
 use std::sync::Arc;
 
 /// The pivot threshold: the diagonal entry is taken when it is at least this
@@ -30,6 +36,10 @@ pub const PIVOT_THRESHOLD: f64 = 0.1;
 /// The in-house left-looking sparse LU.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LeftLooking;
+
+/// The in-house left-looking sparse LU for complex values.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ComplexLeftLooking;
 
 /// The ordering and the symbolic analysis of one pattern.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,25 +75,25 @@ struct BlockSymbolic {
 /// first factorization found them, their values, the off-diagonal blocks,
 /// and the workspace that a refactorization and a solve reuse.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Numeric {
+pub struct Numeric<T = f64> {
     symbolic: Arc<Symbolic>,
-    blocks: Vec<BlockNumeric>,
-    perm_x: Vec<f64>,
+    blocks: Vec<BlockNumeric<T>>,
+    perm_x: Vec<T>,
     quality: FactorQuality,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct BlockNumeric {
+struct BlockNumeric<T> {
     col_ptr: Vec<u32>,
     rows: Vec<u32>,
-    vals: Vec<f64>,
+    vals: Vec<T>,
     u_len: Vec<u32>,
     reach_ptr: Vec<u32>,
     reach: Vec<u32>,
     scatter: Vec<u32>,
     pivot_pos: Vec<u32>,
-    off_x: Vec<f64>,
-    x: Vec<f64>,
+    off_x: Vec<T>,
+    x: Vec<T>,
     mark: Vec<u32>,
     max_u: f64,
     min_ratio: f64,
@@ -162,7 +172,7 @@ impl Symbolic {
     }
 }
 
-impl Numeric {
+impl<T: Copy> Numeric<T> {
     /// The sizes and pivots of the last factorization.
     pub fn quality(&self) -> FactorQuality {
         self.quality
@@ -174,7 +184,7 @@ impl Numeric {
     }
 
     /// Copies of the values of `L` and `U`, block by block.
-    pub fn factor_values(&self) -> Vec<f64> {
+    pub fn factor_values(&self) -> Vec<T> {
         let mut all = Vec::new();
         for block in &self.blocks {
             all.extend_from_slice(&block.vals);
@@ -184,237 +194,296 @@ impl Numeric {
 }
 
 impl SparseLu for LeftLooking {
+    type Value = f64;
     type Symbolic = Arc<Symbolic>;
-    type Numeric = Numeric;
+    type Numeric = Numeric<f64>;
 
     fn analyze(pattern: &Pattern) -> Result<Arc<Symbolic>, AnalyzeError> {
-        let n = pattern.n;
-        let btf = BlockTriangular::compute(pattern)?;
-        let mut inv_row = vec![0u32; n];
-        let mut inv_col = vec![0u32; n];
-        for (k, &r) in btf.row_perm.iter().enumerate() {
-            inv_row[r as usize] = k as u32;
-        }
-        for (k, &c) in btf.col_perm.iter().enumerate() {
-            inv_col[c as usize] = k as u32;
-        }
-
-        let nnz = pattern.nnz();
-        let mut b_ptr = vec![0u32; n + 1];
-        for c in 0..n {
-            b_ptr[inv_col[c] as usize + 1] = pattern.col_ptr[c + 1] - pattern.col_ptr[c];
-        }
-        for i in 1..=n {
-            b_ptr[i] += b_ptr[i - 1];
-        }
-        let mut b_row = vec![0u32; nnz];
-        let mut b_val = vec![0u32; nnz];
-        let mut fill = b_ptr[..n].to_vec();
-        for c in 0..n {
-            let pc = inv_col[c] as usize;
-            for t in pattern.col_ptr[c] as usize..pattern.col_ptr[c + 1] as usize {
-                let slot = fill[pc] as usize;
-                b_row[slot] = inv_row[pattern.row_idx[t] as usize];
-                b_val[slot] = t as u32;
-                fill[pc] += 1;
-            }
-        }
-
-        let mut block_of = vec![0u32; n];
-        for (i, w) in btf.block_ptr.windows(2).enumerate() {
-            for b in &mut block_of[w[0] as usize..w[1] as usize] {
-                *b = i as u32;
-            }
-        }
-        let mut off: Vec<Vec<(u32, u32, u32)>> = vec![Vec::new(); btf.block_count()];
-        for pc in 0..n {
-            for t in b_ptr[pc] as usize..b_ptr[pc + 1] as usize {
-                let r = b_row[t] as usize;
-                if block_of[r] < block_of[pc] {
-                    off[block_of[r] as usize].push((r as u32, pc as u32, b_val[t]));
-                }
-            }
-        }
-
-        let mut blocks = Vec::with_capacity(btf.block_count());
-        for i in 0..btf.block_count() {
-            let g0 = btf.block_ptr[i] as usize;
-            let g1 = btf.block_ptr[i + 1] as usize;
-            let nb = g1 - g0;
-            let mut d_ptr = vec![0u32; nb + 1];
-            let mut d_row = Vec::new();
-            let mut d_val = Vec::new();
-            for k in 0..nb {
-                let pc = g0 + k;
-                for t in b_ptr[pc] as usize..b_ptr[pc + 1] as usize {
-                    let r = b_row[t] as usize;
-                    if (g0..g1).contains(&r) {
-                        d_row.push((r - g0) as u32);
-                        d_val.push(b_val[t]);
-                    }
-                }
-                d_ptr[k + 1] = d_row.len() as u32;
-            }
-            let order = minimum_degree(nb, &d_ptr, &d_row);
-            let off = &off[i];
-            let mut inv_order = vec![0u32; nb];
-            for (k, &o) in order.iter().enumerate() {
-                inv_order[o as usize] = k as u32;
-            }
-            let mut s_ptr = vec![0u32; nb + 1];
-            for k in 0..nb {
-                s_ptr[inv_order[k] as usize + 1] = d_ptr[k + 1] - d_ptr[k];
-            }
-            for k in 1..=nb {
-                s_ptr[k] += s_ptr[k - 1];
-            }
-            let mut s_row = vec![0u32; d_row.len()];
-            let mut s_val = vec![0u32; d_row.len()];
-            let mut fill = s_ptr[..nb].to_vec();
-            for k in 0..nb {
-                let pc = inv_order[k] as usize;
-                for t in d_ptr[k] as usize..d_ptr[k + 1] as usize {
-                    let slot = fill[pc] as usize;
-                    s_row[slot] = inv_order[d_row[t] as usize];
-                    s_val[slot] = d_val[t];
-                    fill[pc] += 1;
-                }
-            }
-            let mut off_ptr = vec![0u32; nb + 1];
-            for &(r, _, _) in off.iter() {
-                off_ptr[inv_order[r as usize - g0] as usize + 1] += 1;
-            }
-            for k in 1..=nb {
-                off_ptr[k] += off_ptr[k - 1];
-            }
-            let mut off_col = vec![0u32; off.len()];
-            let mut off_val = vec![0u32; off.len()];
-            let mut fill = off_ptr[..nb].to_vec();
-            for &(r, c, v) in off.iter() {
-                let row = inv_order[r as usize - g0] as usize;
-                let slot = fill[row] as usize;
-                off_col[slot] = c;
-                off_val[slot] = v;
-                fill[row] += 1;
-            }
-            let mut by_col: Vec<(u32, u32, u32)> = Vec::with_capacity(off.len());
-            for r in 0..nb {
-                let (lo, hi) = (off_ptr[r] as usize, off_ptr[r + 1] as usize);
-                for (t, &c) in off_col.iter().enumerate().take(hi).skip(lo) {
-                    by_col.push((c, t as u32, r as u32));
-                }
-            }
-            by_col.sort_unstable();
-            let mut grp_ptr = vec![0u32];
-            for (i, e) in by_col.iter().enumerate() {
-                if i > 0 && by_col[i - 1].0 != e.0 {
-                    grp_ptr.push(i as u32);
-                }
-            }
-            if !by_col.is_empty() {
-                grp_ptr.push(by_col.len() as u32);
-            }
-            let grp_slot = by_col.iter().map(|e| e.1).collect();
-            let grp_row = by_col.iter().map(|e| e.2).collect();
-            blocks.push(BlockSymbolic {
-                n: nb,
-                b_ptr: s_ptr,
-                b_row: s_row,
-                b_val: s_val,
-                off_ptr,
-                off_col,
-                off_val,
-                grp_ptr,
-                grp_slot,
-                grp_row,
-                order,
-            });
-        }
-
-        Ok(Arc::new(Symbolic {
-            n,
-            row_perm: btf.row_perm,
-            col_perm: btf.col_perm,
-            block_ptr: btf.block_ptr,
-            blocks,
-        }))
+        analyze(pattern)
     }
 
-    fn factor(symbolic: &Arc<Symbolic>, values: &[f64]) -> Result<Numeric, FactorizeError> {
-        let mut blocks = Vec::with_capacity(symbolic.blocks.len());
-        for (i, block) in symbolic.blocks.iter().enumerate() {
-            blocks.push(first_factor(block, values).map_err(|e| symbolic.global(i, e))?);
-        }
-        let quality = combine_quality(values, &blocks);
-        Ok(Numeric {
-            symbolic: Arc::clone(symbolic),
-            blocks,
-            perm_x: vec![0.0; symbolic.n],
-            quality,
-        })
+    fn factor(symbolic: &Arc<Symbolic>, values: &[f64]) -> Result<Numeric<f64>, FactorizeError> {
+        factor(symbolic, values)
     }
 
     fn refactor(
         symbolic: &Arc<Symbolic>,
-        numeric: &mut Numeric,
+        numeric: &mut Numeric<f64>,
         values: &[f64],
     ) -> Result<(), FactorizeError> {
-        debug_assert!(Arc::ptr_eq(symbolic, &numeric.symbolic));
-        for (i, (block, numeric)) in symbolic
-            .blocks
-            .iter()
-            .zip(numeric.blocks.iter_mut())
-            .enumerate()
-        {
-            refactor_block(block, numeric, values).map_err(|e| symbolic.global(i, e))?;
-        }
-        numeric.quality = combine_quality(values, &numeric.blocks);
-        Ok(())
+        refactor(symbolic, numeric, values)
     }
 
-    fn solve(numeric: &mut Numeric, rhs: &[f64], out: &mut [f64]) {
-        let symbolic = numeric.symbolic.as_ref();
-        check_solve_lengths(symbolic.n, rhs, out);
-        let perm_x = &mut numeric.perm_x[..];
-        for (i, (block, numeric)) in symbolic
-            .blocks
-            .iter()
-            .zip(numeric.blocks.iter_mut())
-            .enumerate()
-            .rev()
-        {
-            let g0 = symbolic.block_ptr[i] as usize;
-            let nb = block.n;
-            {
-                let BlockNumeric {
-                    x,
-                    off_x,
-                    pivot_pos,
-                    ..
-                } = numeric;
-                for r in 0..nb {
-                    let equation = g0 + block.order[r] as usize;
-                    let mut acc = rhs[symbolic.row_perm[equation] as usize];
-                    for t in block.off_ptr[r] as usize..block.off_ptr[r + 1] as usize {
-                        acc -= off_x[t] * perm_x[block.off_col[t] as usize];
-                    }
-                    x[pivot_pos[r] as usize] = acc;
+    fn needs_new_pivots(numeric: &Numeric<f64>) -> bool {
+        numeric.quality.needs_refactor()
+    }
+
+    fn solve(numeric: &mut Numeric<f64>, rhs: &[f64], out: &mut [f64]) {
+        solve(numeric, rhs, out);
+    }
+}
+
+impl SparseLu for ComplexLeftLooking {
+    type Value = Complex;
+    type Symbolic = Arc<Symbolic>;
+    type Numeric = Numeric<Complex>;
+
+    fn analyze(pattern: &Pattern) -> Result<Arc<Symbolic>, AnalyzeError> {
+        analyze(pattern)
+    }
+
+    fn factor(
+        symbolic: &Arc<Symbolic>,
+        values: &[Complex],
+    ) -> Result<Numeric<Complex>, FactorizeError> {
+        factor(symbolic, values)
+    }
+
+    fn refactor(
+        symbolic: &Arc<Symbolic>,
+        numeric: &mut Numeric<Complex>,
+        values: &[Complex],
+    ) -> Result<(), FactorizeError> {
+        refactor(symbolic, numeric, values)
+    }
+
+    fn needs_new_pivots(numeric: &Numeric<Complex>) -> bool {
+        numeric.quality.needs_refactor()
+    }
+
+    fn solve(numeric: &mut Numeric<Complex>, rhs: &[Complex], out: &mut [Complex]) {
+        solve(numeric, rhs, out);
+    }
+}
+
+/// The symbolic phase, which both value types share.
+fn analyze(pattern: &Pattern) -> Result<Arc<Symbolic>, AnalyzeError> {
+    let n = pattern.n;
+    let btf = BlockTriangular::compute(pattern)?;
+    let mut inv_row = vec![0u32; n];
+    let mut inv_col = vec![0u32; n];
+    for (k, &r) in btf.row_perm.iter().enumerate() {
+        inv_row[r as usize] = k as u32;
+    }
+    for (k, &c) in btf.col_perm.iter().enumerate() {
+        inv_col[c as usize] = k as u32;
+    }
+
+    let nnz = pattern.nnz();
+    let mut b_ptr = vec![0u32; n + 1];
+    for c in 0..n {
+        b_ptr[inv_col[c] as usize + 1] = pattern.col_ptr[c + 1] - pattern.col_ptr[c];
+    }
+    for i in 1..=n {
+        b_ptr[i] += b_ptr[i - 1];
+    }
+    let mut b_row = vec![0u32; nnz];
+    let mut b_val = vec![0u32; nnz];
+    let mut fill = b_ptr[..n].to_vec();
+    for c in 0..n {
+        let pc = inv_col[c] as usize;
+        for t in pattern.col_ptr[c] as usize..pattern.col_ptr[c + 1] as usize {
+            let slot = fill[pc] as usize;
+            b_row[slot] = inv_row[pattern.row_idx[t] as usize];
+            b_val[slot] = t as u32;
+            fill[pc] += 1;
+        }
+    }
+
+    let mut block_of = vec![0u32; n];
+    for (i, w) in btf.block_ptr.windows(2).enumerate() {
+        for b in &mut block_of[w[0] as usize..w[1] as usize] {
+            *b = i as u32;
+        }
+    }
+    let mut off: Vec<Vec<(u32, u32, u32)>> = vec![Vec::new(); btf.block_count()];
+    for pc in 0..n {
+        for t in b_ptr[pc] as usize..b_ptr[pc + 1] as usize {
+            let r = b_row[t] as usize;
+            if block_of[r] < block_of[pc] {
+                off[block_of[r] as usize].push((r as u32, pc as u32, b_val[t]));
+            }
+        }
+    }
+
+    let mut blocks = Vec::with_capacity(btf.block_count());
+    for i in 0..btf.block_count() {
+        let g0 = btf.block_ptr[i] as usize;
+        let g1 = btf.block_ptr[i + 1] as usize;
+        let nb = g1 - g0;
+        let mut d_ptr = vec![0u32; nb + 1];
+        let mut d_row = Vec::new();
+        let mut d_val = Vec::new();
+        for k in 0..nb {
+            let pc = g0 + k;
+            for t in b_ptr[pc] as usize..b_ptr[pc + 1] as usize {
+                let r = b_row[t] as usize;
+                if (g0..g1).contains(&r) {
+                    d_row.push((r - g0) as u32);
+                    d_val.push(b_val[t]);
                 }
             }
-            solve_block(numeric);
-            for k in 0..nb {
-                perm_x[g0 + block.order[k] as usize] = numeric.x[k];
+            d_ptr[k + 1] = d_row.len() as u32;
+        }
+        let order = minimum_degree(nb, &d_ptr, &d_row);
+        let off = &off[i];
+        let mut inv_order = vec![0u32; nb];
+        for (k, &o) in order.iter().enumerate() {
+            inv_order[o as usize] = k as u32;
+        }
+        let mut s_ptr = vec![0u32; nb + 1];
+        for k in 0..nb {
+            s_ptr[inv_order[k] as usize + 1] = d_ptr[k + 1] - d_ptr[k];
+        }
+        for k in 1..=nb {
+            s_ptr[k] += s_ptr[k - 1];
+        }
+        let mut s_row = vec![0u32; d_row.len()];
+        let mut s_val = vec![0u32; d_row.len()];
+        let mut fill = s_ptr[..nb].to_vec();
+        for k in 0..nb {
+            let pc = inv_order[k] as usize;
+            for t in d_ptr[k] as usize..d_ptr[k + 1] as usize {
+                let slot = fill[pc] as usize;
+                s_row[slot] = inv_order[d_row[t] as usize];
+                s_val[slot] = d_val[t];
+                fill[pc] += 1;
             }
         }
-        for (p, &c) in symbolic.col_perm.iter().enumerate() {
-            out[c as usize] = perm_x[p];
+        let mut off_ptr = vec![0u32; nb + 1];
+        for &(r, _, _) in off.iter() {
+            off_ptr[inv_order[r as usize - g0] as usize + 1] += 1;
         }
+        for k in 1..=nb {
+            off_ptr[k] += off_ptr[k - 1];
+        }
+        let mut off_col = vec![0u32; off.len()];
+        let mut off_val = vec![0u32; off.len()];
+        let mut fill = off_ptr[..nb].to_vec();
+        for &(r, c, v) in off.iter() {
+            let row = inv_order[r as usize - g0] as usize;
+            let slot = fill[row] as usize;
+            off_col[slot] = c;
+            off_val[slot] = v;
+            fill[row] += 1;
+        }
+        let mut by_col: Vec<(u32, u32, u32)> = Vec::with_capacity(off.len());
+        for r in 0..nb {
+            let (lo, hi) = (off_ptr[r] as usize, off_ptr[r + 1] as usize);
+            for (t, &c) in off_col.iter().enumerate().take(hi).skip(lo) {
+                by_col.push((c, t as u32, r as u32));
+            }
+        }
+        by_col.sort_unstable();
+        let mut grp_ptr = vec![0u32];
+        for (i, e) in by_col.iter().enumerate() {
+            if i > 0 && by_col[i - 1].0 != e.0 {
+                grp_ptr.push(i as u32);
+            }
+        }
+        if !by_col.is_empty() {
+            grp_ptr.push(by_col.len() as u32);
+        }
+        let grp_slot = by_col.iter().map(|e| e.1).collect();
+        let grp_row = by_col.iter().map(|e| e.2).collect();
+        blocks.push(BlockSymbolic {
+            n: nb,
+            b_ptr: s_ptr,
+            b_row: s_row,
+            b_val: s_val,
+            off_ptr,
+            off_col,
+            off_val,
+            grp_ptr,
+            grp_slot,
+            grp_row,
+            order,
+        });
+    }
+
+    Ok(Arc::new(Symbolic {
+        n,
+        row_perm: btf.row_perm,
+        col_perm: btf.col_perm,
+        block_ptr: btf.block_ptr,
+        blocks,
+    }))
+}
+
+fn factor<T: Field>(symbolic: &Arc<Symbolic>, values: &[T]) -> Result<Numeric<T>, FactorizeError> {
+    let mut blocks = Vec::with_capacity(symbolic.blocks.len());
+    for (i, block) in symbolic.blocks.iter().enumerate() {
+        blocks.push(first_factor(block, values).map_err(|e| symbolic.global(i, e))?);
+    }
+    let quality = combine_quality(values, &blocks);
+    Ok(Numeric {
+        symbolic: Arc::clone(symbolic),
+        blocks,
+        perm_x: vec![T::ZERO; symbolic.n],
+        quality,
+    })
+}
+
+fn refactor<T: Field>(
+    symbolic: &Arc<Symbolic>,
+    numeric: &mut Numeric<T>,
+    values: &[T],
+) -> Result<(), FactorizeError> {
+    debug_assert!(Arc::ptr_eq(symbolic, &numeric.symbolic));
+    for (i, (block, numeric)) in symbolic
+        .blocks
+        .iter()
+        .zip(numeric.blocks.iter_mut())
+        .enumerate()
+    {
+        refactor_block(block, numeric, values).map_err(|e| symbolic.global(i, e))?;
+    }
+    numeric.quality = combine_quality(values, &numeric.blocks);
+    Ok(())
+}
+
+fn solve<T: Field>(numeric: &mut Numeric<T>, rhs: &[T], out: &mut [T]) {
+    let symbolic = numeric.symbolic.as_ref();
+    check_solve_lengths(symbolic.n, rhs, out);
+    let perm_x = &mut numeric.perm_x[..];
+    for (i, (block, numeric)) in symbolic
+        .blocks
+        .iter()
+        .zip(numeric.blocks.iter_mut())
+        .enumerate()
+        .rev()
+    {
+        let g0 = symbolic.block_ptr[i] as usize;
+        let nb = block.n;
+        {
+            let BlockNumeric {
+                x,
+                off_x,
+                pivot_pos,
+                ..
+            } = numeric;
+            for r in 0..nb {
+                let equation = g0 + block.order[r] as usize;
+                let mut acc = rhs[symbolic.row_perm[equation] as usize];
+                for t in block.off_ptr[r] as usize..block.off_ptr[r + 1] as usize {
+                    acc -= off_x[t] * perm_x[block.off_col[t] as usize];
+                }
+                x[pivot_pos[r] as usize] = acc;
+            }
+        }
+        solve_block(numeric);
+        for k in 0..nb {
+            perm_x[g0 + block.order[k] as usize] = numeric.x[k];
+        }
+    }
+    for (p, &c) in symbolic.col_perm.iter().enumerate() {
+        out[c as usize] = perm_x[p];
     }
 }
 
 /// Solves one block in place in its workspace, with column sweeps: `L`
 /// forward, then `U` backward.
-fn solve_block(numeric: &mut BlockNumeric) {
+fn solve_block<T: Field>(numeric: &mut BlockNumeric<T>) {
     let n = numeric.u_len.len();
     let BlockNumeric {
         col_ptr,
@@ -440,7 +509,7 @@ fn solve_block(numeric: &mut BlockNumeric) {
     }
 }
 
-fn combine_quality(values: &[f64], blocks: &[BlockNumeric]) -> FactorQuality {
+fn combine_quality<T: Field>(values: &[T], blocks: &[BlockNumeric<T>]) -> FactorQuality {
     FactorQuality {
         max_abs_a: max_abs(values),
         max_abs_u: blocks.iter().map(|b| b.max_u).fold(0.0, f64::max),
@@ -451,23 +520,23 @@ fn combine_quality(values: &[f64], blocks: &[BlockNumeric]) -> FactorQuality {
     }
 }
 
-fn max_abs(values: &[f64]) -> f64 {
-    values.iter().fold(0.0f64, |m, v| f64::max(m, v.abs()))
+fn max_abs<T: Field>(values: &[T]) -> f64 {
+    values.iter().fold(0.0f64, |m, v| f64::max(m, v.modulus()))
 }
 
 /// The largest magnitude among the entries above a block once its rows are
 /// eliminated by `L`: each column of them goes through the forward sweep of
 /// the solve. Uses `x` as scratch and allocates nothing.
 #[allow(clippy::too_many_arguments)]
-fn max_abs_off_u(
+fn max_abs_off_u<T: Field>(
     block: &BlockSymbolic,
     col_ptr: &[u32],
     rows: &[u32],
-    vals: &[f64],
+    vals: &[T],
     u_len: &[u32],
     pivot_pos: &[u32],
-    off_x: &[f64],
-    x: &mut [f64],
+    off_x: &[T],
+    x: &mut [T],
 ) -> f64 {
     let n = block.n;
     let mut max_u: f64 = 0.0;
@@ -477,13 +546,13 @@ fn max_abs_off_u(
         for i in lo..hi {
             first = first.min(pivot_pos[block.grp_row[i] as usize] as usize);
         }
-        x[first..n].fill(0.0);
+        x[first..n].fill(T::ZERO);
         for i in lo..hi {
             x[pivot_pos[block.grp_row[i] as usize] as usize] = off_x[block.grp_slot[i] as usize];
         }
         for k in first..n {
             let xk = x[k];
-            max_u = max_u.max(xk.abs());
+            max_u = max_u.max(xk.modulus());
             for t in (col_ptr[k] + u_len[k] + 1) as usize..col_ptr[k + 1] as usize {
                 x[rows[t] as usize] -= vals[t] * xk;
             }
@@ -494,17 +563,20 @@ fn max_abs_off_u(
 
 /// Factors one block, choosing the pivots and recording the reach of every
 /// column. Allocates the factors and the workspace.
-fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, FactorizeError> {
+fn first_factor<T: Field>(
+    block: &BlockSymbolic,
+    values: &[T],
+) -> Result<BlockNumeric<T>, FactorizeError> {
     let n = block.n;
     let mut pos: Vec<i64> = vec![-1; n];
     let mut pivot: Vec<u32> = vec![0; n];
-    let mut x = vec![0.0; n];
+    let mut x = vec![T::ZERO; n];
     let mut mark = vec![0u32; n];
     let mut visited = vec![0u32; n];
     let mut col_ptr = Vec::with_capacity(n + 1);
     col_ptr.push(0);
     let mut rows: Vec<u32> = Vec::new();
-    let mut vals: Vec<f64> = Vec::new();
+    let mut vals: Vec<T> = Vec::new();
     let mut u_len = Vec::with_capacity(n);
     let mut reach_ptr = Vec::with_capacity(n + 1);
     reach_ptr.push(0);
@@ -562,7 +634,7 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
                 let e = rows[t] as usize;
                 if mark[e] != stamp {
                     mark[e] = stamp;
-                    x[e] = 0.0;
+                    x[e] = T::ZERO;
                     touched.push(e as u32);
                 }
                 x[e] -= vals[t] * xj;
@@ -574,7 +646,7 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
         let mut piv_eq = 0u32;
         for &e in &touched {
             if pos[e as usize] < 0 {
-                let mag = x[e as usize].abs();
+                let mag = x[e as usize].modulus();
                 colmax = colmax.max(mag);
                 if mag > largest {
                     largest = mag;
@@ -585,13 +657,13 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
         if colmax == 0.0 || colmax.is_nan() {
             return Err(FactorizeError::Singular { column: k });
         }
-        if pos[k] < 0 && x[k].abs() >= PIVOT_THRESHOLD * colmax {
+        if pos[k] < 0 && x[k].modulus() >= PIVOT_THRESHOLD * colmax {
             piv_eq = k as u32;
         }
         pos[piv_eq as usize] = k as i64;
         pivot[k] = piv_eq;
         let piv = x[piv_eq as usize];
-        min_ratio = min_ratio.min(piv.abs() / colmax);
+        min_ratio = min_ratio.min(piv.modulus() / colmax);
 
         let ustart = rows.len();
         for &e in &touched {
@@ -624,7 +696,7 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
     // the pivot threshold and are not part of the pivot growth. The entries
     // above the diagonal block are eliminated by `L` of the block, so the `U`
     // entries there are `L^-1` times them, not the raw entries.
-    let off_x: Vec<f64> = block.off_val.iter().map(|&v| values[v as usize]).collect();
+    let off_x: Vec<T> = block.off_val.iter().map(|&v| values[v as usize]).collect();
     let pivot_pos: Vec<u32> = pos.iter().map(|&p| p as u32).collect();
     let mut max_u = max_abs_off_u(
         block, &col_ptr, &rows, &vals, &u_len, &pivot_pos, &off_x, &mut x,
@@ -632,7 +704,7 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
     for k in 0..n {
         let (lo, hi) = (col_ptr[k] as usize, (col_ptr[k] + u_len[k]) as usize);
         for v in &vals[lo..=hi] {
-            max_u = max_u.max(v.abs());
+            max_u = max_u.max(v.modulus());
         }
     }
     let scatter: Vec<u32> = block
@@ -660,10 +732,10 @@ fn first_factor(block: &BlockSymbolic, values: &[f64]) -> Result<BlockNumeric, F
 
 /// Refactors one block with the pivots and the pattern of its first
 /// factorization. Allocates nothing.
-fn refactor_block(
+fn refactor_block<T: Field>(
     block: &BlockSymbolic,
-    numeric: &mut BlockNumeric,
-    values: &[f64],
+    numeric: &mut BlockNumeric<T>,
+    values: &[T],
 ) -> Result<(), FactorizeError> {
     let n = block.n;
     let BlockNumeric {
@@ -702,28 +774,28 @@ fn refactor_block(
                 let p = rows[t] as usize;
                 if mark[p] != stamp {
                     mark[p] = stamp;
-                    x[p] = 0.0;
+                    x[p] = T::ZERO;
                 }
                 x[p] -= vals[t] * xj;
             }
         }
         let diag = (col_ptr[k] + u_len[k]) as usize;
         let piv = x[k];
-        let mut colmax = piv.abs();
+        let mut colmax = piv.modulus();
         for t in diag + 1..col_ptr[k + 1] as usize {
-            colmax = colmax.max(x[rows[t] as usize].abs());
+            colmax = colmax.max(x[rows[t] as usize].modulus());
         }
-        if piv == 0.0 {
+        if piv == T::ZERO {
             return Err(FactorizeError::Singular { column: k });
         }
-        min_ratio = min_ratio.min(piv.abs() / colmax);
+        min_ratio = min_ratio.min(piv.modulus() / colmax);
         for t in col_ptr[k] as usize..diag {
             let v = x[rows[t] as usize];
             vals[t] = v;
-            max_u = max_u.max(v.abs());
+            max_u = max_u.max(v.modulus());
         }
         vals[diag] = piv;
-        max_u = max_u.max(piv.abs());
+        max_u = max_u.max(piv.modulus());
         for t in diag + 1..col_ptr[k + 1] as usize {
             let v = x[rows[t] as usize] / piv;
             vals[t] = v;

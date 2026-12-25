@@ -50,7 +50,7 @@ fn to_dense(n: usize, entries: &[(u32, u32, f64)]) -> Vec<f64> {
     a
 }
 
-fn check_matches_dense<S: SparseLu>(name: &str) {
+fn check_matches_dense<S: SparseLu<Value = f64>>(name: &str) {
     let sizes = [1, 2, 3, 5, 8, 13, 21, 34, 55];
     for (i, &n) in sizes.iter().enumerate() {
         for seed in 0..3 {
@@ -79,7 +79,7 @@ fn check_matches_dense<S: SparseLu>(name: &str) {
     }
 }
 
-fn check_batch_matches_scalar<S: SparseLu>(name: &str) {
+fn check_batch_matches_scalar<S: SparseLu<Value = f64>>(name: &str) {
     let n = 40;
     let mut rng = Rng(0x1234_5678_9abc_def0);
     let entries = random_matrix(&mut rng, n, 4);
@@ -152,7 +152,7 @@ fn check_batch_matches_scalar<S: SparseLu>(name: &str) {
     );
 }
 
-fn check_singular_is_rejected<S: SparseLu>(name: &str) {
+fn check_singular_is_rejected<S: SparseLu<Value = f64>>(name: &str) {
     let n = 4;
     let entries = vec![(0, 0, 1.0), (1, 0, 1.0), (0, 1, 1.0), (2, 1, 1.0)];
     let (pattern, values) = Pattern::from_triplets(n, &entries);
@@ -252,7 +252,7 @@ fn small_matrix() -> Vec<(u32, u32, f64)> {
     ]
 }
 
-fn small_symbolic<S: SparseLu>() -> (S::Symbolic, Vec<f64>) {
+fn small_symbolic<S: SparseLu<Value = f64>>() -> (S::Symbolic, Vec<f64>) {
     let (pattern, values) = Pattern::from_triplets(4, &small_matrix());
     (S::analyze(&pattern).unwrap(), values)
 }
@@ -269,7 +269,7 @@ fn panic_message(f: impl FnOnce()) -> String {
     }
 }
 
-fn check_solve_rejects_wrong_lengths<S: SparseLu>(name: &str) {
+fn check_solve_rejects_wrong_lengths<S: SparseLu<Value = f64>>(name: &str) {
     let (symbolic, values) = small_symbolic::<S>();
     let mut numeric = S::factor(&symbolic, &values).unwrap();
     for (rhs, out, what) in [
@@ -287,7 +287,7 @@ fn check_solve_rejects_wrong_lengths<S: SparseLu>(name: &str) {
     }
 }
 
-fn check_batch_rejects_wrong_counts<S: SparseLu>(name: &str) {
+fn check_batch_rejects_wrong_counts<S: SparseLu<Value = f64>>(name: &str) {
     let (symbolic, values) = small_symbolic::<S>();
     for (rhs, out, what) in [
         (2, 3, "right-hand sides"),
@@ -313,7 +313,7 @@ fn check_batch_rejects_wrong_counts<S: SparseLu>(name: &str) {
     }
 }
 
-fn check_batch_rejects_wrong_rhs_length<S: SparseLu>(name: &str) {
+fn check_batch_rejects_wrong_rhs_length<S: SparseLu<Value = f64>>(name: &str) {
     let (symbolic, values) = small_symbolic::<S>();
     let mut numerics =
         S::factor_batch(&symbolic, std::iter::repeat_n(values.as_slice(), 3)).unwrap();
