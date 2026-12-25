@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use capsaicin_device_oracle::ngspice;
-use capsaicin_modelcard::{Library, Pdk, Pdks};
+use capsaicin_modelcard::{Instance, Library, Pdk, Pdks, ResolvedInstance};
 
 /// The PDKs under `PDK_ROOT`, or `None` with the reason printed.
 pub fn pdks() -> Option<Pdks> {
@@ -63,6 +63,15 @@ pub fn ngspice() -> Option<Oracle> {
             None
         }
     }
+}
+
+/// The pinned oracle, or `None` with the reason printed.
+pub fn oracle() -> Option<Oracle> {
+    let oracle = ngspice();
+    if oracle.is_none() {
+        eprintln!("skipping: no ngspice oracle; see CAPSAICIN_NGSPICE");
+    }
+    oracle
 }
 
 /// The `.spiceinit` written next to a deck, so that ngspice reads the PDK
@@ -219,6 +228,18 @@ pub fn run_deck(
     Ok(text)
 }
 
+/// The reader on `text`, written to a file in a scratch directory of its
+/// own, which is removed afterwards; `tag` names the directory.
+pub fn load_text(tag: &str, text: &str) -> Library {
+    let dir = scratch_dir(tag);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("deck.spice");
+    std::fs::write(&file, text).unwrap();
+    let lib = Library::load(&file).unwrap_or_else(|e| panic!("loading the deck: {e}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    lib
+}
+
 /// Loads a corner, or `None` with the error printed.
 pub fn library(pdk: Pdk, corner: &str) -> Option<Library> {
     let pdks = pdks()?;
@@ -243,4 +264,38 @@ pub fn sections(pdk: Pdk) -> Option<Vec<String>> {
 /// with six significant digits.
 pub fn close(actual: f64, printed: f64) -> bool {
     (actual - printed).abs() <= 1e-5 * actual.abs().max(printed.abs()).max(1e-30)
+}
+
+/// `deck` with its first `from` changed to `to`, which it must hold.
+pub fn changed(deck: &str, from: &str, to: &str) -> String {
+    let changed = deck.replacen(from, to, 1);
+    assert_ne!(changed, deck, "the deck has no {from}");
+    changed
+}
+
+/// What the reader needs from a deck: its model, parameters and
+/// subcircuits, which are everything before the control block.
+pub fn definitions(deck: &str) -> String {
+    let before = deck.split(".control").next().unwrap();
+    format!("{before}.end\n")
+}
+
+pub fn resolve(lib: &Library, instance: &Instance) -> ResolvedInstance {
+    lib.resolve(instance)
+        .unwrap_or_else(|e| panic!("resolving {}: {e}", instance.name))
+}
+
+/// A scalar from a control-block print command.
+pub fn scalar(out: &str, name: &str) -> Option<f64> {
+    let prefix = format!("{name} =");
+    out.lines()
+        .find_map(|line| line.strip_prefix(&prefix))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The value ngspice printed for a MOSFET parameter.
+pub fn printed(out: &str, mos: &str, param: &str) -> Option<f64> {
+    scalar(out, &format!("@{mos}[{param}]"))
 }
