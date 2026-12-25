@@ -12,6 +12,10 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-25
 
+- **PR #446**: docs(netlist-subset): ngspice refuses 2^--(2), matching the parser
+- **PR #444**: refactor(modelcard): move the ngspice show/showmod table parser out of the public API
+- **Issue #247** (closed): docs(netlist-subset): ngspice refuses 2^--(2) consistently, not inconsistently
+- **Issue #416** (closed): Move the ngspice show/showmod table parser out of capsaicin-modelcard's public API
 - **PR #422**: build(solver): make the faer comparison solver an off-by-default cargo feature
 - **PR #442**: feat(bsim4): hold a negative a2 on an unchecked card to the oracle
 - **PR #441**: refactor(netlist): move the fuzz harness out of the public API
