@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use capsaicin_device_oracle::identify::{wrapper_version, Wrapper};
+
 /// The wrapper that provides the oracle, from the root of the checkout.
 const WRAPPER: &str = "tools/oracle/ngspice";
 
@@ -19,22 +21,18 @@ pub enum Reference {
     Unresolved { why: String },
 }
 
-/// Reads the banner `tools/oracle/ngspice --version` prints: the version,
-/// the pin and the build options. Anything else is an error saying which line
-/// is missing.
-pub fn parse(banner: &str) -> Result<Reference, String> {
-    let line = |prefix: &str, missing: &str| {
-        banner
-            .lines()
-            .find_map(|line| line.strip_prefix(prefix))
-            .map(str::trim)
+/// The reference in what the wrapper said of itself. It must have told its
+/// pin and its build options; the error says which line is missing.
+fn reference(wrapper: Wrapper) -> Result<Reference, String> {
+    let told = |value: Option<String>, missing: &str| {
+        value
             .filter(|value| !value.is_empty())
             .ok_or_else(|| missing.to_owned())
     };
     Ok(Reference::Pinned {
-        version: line("ngspice ", "no `ngspice <version>` line")?.to_owned(),
-        pin: line("pin ", "no `pin <url>` line")?.to_owned(),
-        configure: line("configure ", "no `configure <options>` line")?.to_owned(),
+        version: wrapper.version,
+        pin: told(wrapper.pin, "no `pin <url>` line")?,
+        configure: told(wrapper.configure, "no `configure <options>` line")?,
     })
 }
 
@@ -54,19 +52,64 @@ pub fn pinned(root: &Path) -> Reference {
         .stderr(Stdio::inherit())
         .output();
     match output {
-        Ok(output) if output.status.success() => {
-            match parse(&String::from_utf8_lossy(&output.stdout)) {
-                Ok(reference) => reference,
-                Err(why) => Reference::Unresolved {
-                    why: format!("{WRAPPER} --version printed no reference: {why}"),
-                },
-            }
-        }
+        Ok(output) if output.status.success() => wrapper_version(&wrapper, &output)
+            .ok_or_else(|| {
+                "no `ngspice <release>` first line with a `binary <path>` line".to_owned()
+            })
+            .and_then(|(_, wrapper)| reference(wrapper))
+            .unwrap_or_else(|why| Reference::Unresolved {
+                why: format!("{WRAPPER} --version printed no reference: {why}"),
+            }),
         Ok(output) => Reference::Unresolved {
             why: format!("{WRAPPER} --version failed with {}", output.status),
         },
         Err(error) => Reference::Unresolved {
             why: format!("{WRAPPER} --version did not run: {error}"),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrapper(configure: Option<&str>, pin: Option<&str>) -> Wrapper {
+        Wrapper {
+            path: WRAPPER.into(),
+            version: "0.0.0".to_owned(),
+            configure: configure.map(str::to_owned),
+            pin: pin.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_reference_is_what_the_wrapper_told() {
+        assert_eq!(
+            reference(wrapper(
+                Some("--with-x=no"),
+                Some("https://example.invalid/lock")
+            )),
+            Ok(Reference::Pinned {
+                version: "0.0.0".to_owned(),
+                configure: "--with-x=no".to_owned(),
+                pin: "https://example.invalid/lock".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_wrapper_that_told_no_pin_or_no_configure_is_unresolved() {
+        for pin in [None, Some("")] {
+            assert_eq!(
+                reference(wrapper(Some("--with-x=no"), pin)),
+                Err("no `pin <url>` line".to_owned())
+            );
+        }
+        for configure in [None, Some("")] {
+            assert_eq!(
+                reference(wrapper(configure, Some("https://example.invalid/lock"))),
+                Err("no `configure <options>` line".to_owned())
+            );
+        }
     }
 }

@@ -4,9 +4,10 @@
 //! anything else is the oracle itself.
 //!
 //! `capsaicin-profile` re-exports this as `capsaicin_profile::oracle`, which
-//! `capsaicin-bench` and `capsaicin-profile` identify the oracle with. It lives
-//! here, in a crate with no workspace dependency, so that this crate keeps its
-//! packaging.
+//! `capsaicin-bench` and `capsaicin-profile` identify the oracle with;
+//! `capsaicin-criterion` reads the wrapper's answer with [`wrapper_version`].
+//! It lives here, in a crate with no workspace dependency, so that this crate
+//! keeps its packaging.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -206,7 +207,11 @@ pub fn version_output(path: &Path) -> io::Result<Output> {
     Command::new(path).arg("--version").output()
 }
 
-pub(crate) fn wrapper_version(path: &Path, output: &Output) -> Option<(PathBuf, Wrapper)> {
+/// The wrapper `path` as `output`, its answer to `--version`, describes it,
+/// with the binary it names. `None` when the command failed or the answer is
+/// not the wrapper's. For a caller that runs the command itself; [`recognize`]
+/// runs it and captures stderr.
+pub fn wrapper_version(path: &Path, output: &Output) -> Option<(PathBuf, Wrapper)> {
     if !output.status.success() {
         return None;
     }
