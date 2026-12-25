@@ -92,6 +92,7 @@ fn map_error(error: LuError) -> FactorizeError {
 }
 
 impl SparseLu for FaerLu {
+    type Value = f64;
     type Symbolic = Arc<Symbolic>;
     type Numeric = Numeric;
 

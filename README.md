@@ -8,7 +8,9 @@ many cores.
 
 **Status: no deck is simulated yet.** The `capsaicin` library assembles a
 circuit's system and finds the DC operating point of a circuit whose
-nonlinear devices are blocks, checked against ngspice; the first
+nonlinear devices are blocks, checked against ngspice; it sweeps a linear
+circuit's small-signal response over frequency (`capsaicin::ac`), also checked
+against ngspice; the first
 increments of the BSIM4 DC core (`capsaicin::bsim4`) hold its
 threshold voltage and the n-channel drain current and conductances to the
 oracle on the committed decks, and refuse what they do not hold, so

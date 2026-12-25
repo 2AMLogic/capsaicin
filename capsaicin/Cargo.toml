@@ -1,6 +1,6 @@
 [package]
 name = "capsaicin"
-description = "A from-scratch circuit simulator in the SPICE problem class. Early: MNA assembly, a sparse LU solver, and the Newton iteration of the DC operating point, driven by device blocks; no production device model yet."
+description = "A from-scratch circuit simulator in the SPICE problem class. Early: MNA assembly, a sparse LU solver for real and complex values, AC analysis of linear circuits, and the Newton iteration of the DC operating point, driven by device blocks; no production device model yet."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -27,5 +27,6 @@ faer = { package = "faier", version = "0.25", default-features = false, features
 dyn-stack = { version = "=0.13.2", optional = true }
 
 [dev-dependencies]
+capsaicin-diff = { path = "../capsaicin-diff" }
 capsaicin-modelcard = { path = "../capsaicin-modelcard" }
 capsaicin-netlist = { path = "../capsaicin-netlist" }

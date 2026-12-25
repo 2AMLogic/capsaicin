@@ -16,7 +16,9 @@
 //! third-party crate. The
 //! measurement that chooses between them is in `docs/solver.md`.
 //!
-//! Real values only; complex values for AC share the pattern later.
+//! [`left_looking::LeftLooking`] solves real values (DC, transient) and
+//! [`left_looking::ComplexLeftLooking`] complex values (AC), over the same
+//! pattern and the same symbolic analysis. `FaerLu` is real only.
 
 pub mod btf;
 #[cfg(test)]
@@ -29,7 +31,29 @@ mod residual;
 
 pub use residual::Residual;
 
+use crate::mna::{Complex, Scalar};
 use std::fmt;
+use std::ops::Div;
+
+/// What the in-house elimination needs of a value beyond [`Scalar`]: a
+/// quotient, and a magnitude that the pivot rule compares.
+pub(crate) trait Field: Scalar + Div<Output = Self> {
+    /// `|x|`; for a complex number the modulus `sqrt(re² + im²)`, formed
+    /// without spurious overflow or underflow.
+    fn modulus(self) -> f64;
+}
+
+impl Field for f64 {
+    fn modulus(self) -> f64 {
+        self.abs()
+    }
+}
+
+impl Field for Complex {
+    fn modulus(self) -> f64 {
+        self.magnitude()
+    }
+}
 
 #[cfg(test)]
 mod tests;
@@ -260,9 +284,11 @@ impl std::error::Error for FactorizeError {}
 /// Sparse LU of one pattern, with a symbolic phase computed once and numeric
 /// refactorizations that reuse it.
 ///
-/// The values of a matrix with this pattern are one `f64` per entry of
-/// [`Pattern`], in the order of its `row_idx`.
+/// The values of a matrix with this pattern are one [`SparseLu::Value`] per
+/// entry of [`Pattern`], in the order of its `row_idx`.
 pub trait SparseLu {
+    /// The number the matrix holds: `f64`, or [`Complex`] for AC.
+    type Value: Scalar;
     /// The ordering and the symbolic factorization, computed once per pattern.
     type Symbolic;
     /// The numeric factors of one value set, with the workspace that a later
@@ -283,7 +309,10 @@ pub trait SparseLu {
     /// # Errors
     ///
     /// [`FactorizeError::Singular`] when a column has no acceptable pivot.
-    fn factor(symbolic: &Self::Symbolic, values: &[f64]) -> Result<Self::Numeric, FactorizeError>;
+    fn factor(
+        symbolic: &Self::Symbolic,
+        values: &[Self::Value],
+    ) -> Result<Self::Numeric, FactorizeError>;
 
     /// Factors a value set into existing numeric factors, reusing the
     /// symbolic phase and the stored workspace.
@@ -304,8 +333,17 @@ pub trait SparseLu {
     fn refactor(
         symbolic: &Self::Symbolic,
         numeric: &mut Self::Numeric,
-        values: &[f64],
+        values: &[Self::Value],
     ) -> Result<(), FactorizeError>;
+
+    /// Whether the pivots of `numeric` have become unacceptable for the
+    /// values it last refactored, so that a new [`SparseLu::factor`] is due.
+    /// A solver that chooses pivots on every call, as `FaerLu` does, never
+    /// reports it.
+    fn needs_new_pivots(numeric: &Self::Numeric) -> bool {
+        let _ = numeric;
+        false
+    }
 
     /// Solves `A x = rhs` with the last factorization of `numeric`.
     ///
@@ -315,7 +353,7 @@ pub trait SparseLu {
     ///
     /// When the length of `rhs` or of `out` differs from the dimension of
     /// the matrix.
-    fn solve(numeric: &mut Self::Numeric, rhs: &[f64], out: &mut [f64]);
+    fn solve(numeric: &mut Self::Numeric, rhs: &[Self::Value], out: &mut [Self::Value]);
 
     /// Factors a batch of value sets that share one pattern.
     ///
@@ -324,8 +362,11 @@ pub trait SparseLu {
     /// The error of [`SparseLu::factor`] on the first set that fails.
     fn factor_batch<'a>(
         symbolic: &Self::Symbolic,
-        values: impl IntoIterator<Item = &'a [f64]>,
-    ) -> Result<Vec<Self::Numeric>, FactorizeError> {
+        values: impl IntoIterator<Item = &'a [Self::Value]>,
+    ) -> Result<Vec<Self::Numeric>, FactorizeError>
+    where
+        Self::Value: 'a,
+    {
         values
             .into_iter()
             .map(|v| Self::factor(symbolic, v))
@@ -341,8 +382,11 @@ pub trait SparseLu {
     fn refactor_batch<'a>(
         symbolic: &Self::Symbolic,
         numerics: &mut [Self::Numeric],
-        values: impl IntoIterator<Item = &'a [f64]>,
-    ) -> Result<(), FactorizeError> {
+        values: impl IntoIterator<Item = &'a [Self::Value]>,
+    ) -> Result<(), FactorizeError>
+    where
+        Self::Value: 'a,
+    {
         let mut iter = values.into_iter();
         let mut count = 0;
         for numeric in numerics.iter_mut() {
@@ -377,9 +421,10 @@ pub trait SparseLu {
     /// Before anything is solved, when `rhs` or `out` does not hold exactly
     /// one entry per numeric factor. Also as [`SparseLu::solve`] panics, on
     /// a right-hand side whose length differs from the dimension.
-    fn solve_batch<'a, I>(numerics: &mut [Self::Numeric], rhs: I, out: &mut [Vec<f64>])
+    fn solve_batch<'a, I>(numerics: &mut [Self::Numeric], rhs: I, out: &mut [Vec<Self::Value>])
     where
-        I: IntoIterator<Item = &'a [f64]>,
+        Self::Value: 'a,
+        I: IntoIterator<Item = &'a [Self::Value]>,
         I::IntoIter: ExactSizeIterator,
     {
         let rhs = rhs.into_iter();
@@ -396,7 +441,7 @@ pub trait SparseLu {
         for (numeric, (rhs, out)) in numerics.iter_mut().zip(rhs.zip(out.iter_mut())) {
             let n = rhs.len();
             out.clear();
-            out.resize(n, 0.0);
+            out.resize(n, Self::Value::ZERO);
             Self::solve(numeric, rhs, out);
         }
     }
@@ -404,7 +449,7 @@ pub trait SparseLu {
 
 /// Checks that a right-hand side and its output have the dimension of the
 /// matrix, as [`SparseLu::solve`] requires.
-pub(crate) fn check_solve_lengths(n: usize, rhs: &[f64], out: &[f64]) {
+pub(crate) fn check_solve_lengths<T>(n: usize, rhs: &[T], out: &[T]) {
     assert_eq!(
         rhs.len(),
         n,

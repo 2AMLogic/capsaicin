@@ -22,10 +22,34 @@ implemented once per solver:
 | `solve(numeric, rhs, out)` | After every refactorization and for every right-hand side | No |
 | `factor_batch`, `refactor_batch`, `solve_batch` | The same for many value sets that share the pattern; a loop over the scalar methods today, the place a parallel backend goes later | As the scalar methods |
 
-The values are one `f64` per entry of the pattern, in the order of its
-`row_idx`; an entry may be an explicit zero, as an MNA slot is when nothing
-stamps into it. Real values only: complex values for AC share the pattern
-and are not implemented yet.
+The values are one `SparseLu::Value` per entry of the pattern, in the order
+of its `row_idx`; an entry may be an explicit zero, as an MNA slot is when
+nothing stamps into it. `needs_new_pivots(numeric)` says whether a
+refactorization has made the kept pivots unacceptable.
+
+## Real and complex values
+
+The in-house solver comes in two value types over one elimination:
+`LeftLooking` (`f64`: DC, transient) and `ComplexLeftLooking`
+(`mna::Complex`: AC). Both use the same symbolic analysis, which looks at the
+pattern alone, and both keep their pivots and allocate nothing in `refactor`
+and `solve`. `faer` stays real only here: `FaerLu` implements the trait for
+`f64`, and no AC analysis can select it.
+
+The pivot rule compares magnitudes. The magnitude of a complex entry is its
+modulus `sqrt(re² + im²)`, formed with `hypot` so that it neither overflows
+nor underflows: the matched diagonal is kept while its modulus is at least
+`0.1` times the largest modulus of the reduced column. Pivot growth and
+`needs_refactor()` use the same modulus. Complex division is R. L. Smith's
+scaled method (Algorithm 116, CACM 5(8), 1962).
+
+The AC analysis (`capsaicin::ac`) analyses the pattern once, and at each
+frequency restamps and refactors. It calls `factor` again, for new pivots,
+when `needs_new_pivots` says so or a kept pivot is exactly zero. A matrix that
+a fresh factorization also finds singular, and a value or a solution that is
+not finite, end the sweep in a typed error (`ac::AcError`). A matrix that is
+singular only to round-off is not detected: its large solution is returned, as
+a finite number.
 
 A refactorization with the pivots of an earlier `factor` is only valid while
 those pivots stay acceptable. The in-house solver reports this through
@@ -361,6 +385,28 @@ magnitudes span fourteen decades, and the counting allocator in
 (`cargo test -p capsaicin --features faer`); without the flag, the same
 command runs the in-house side alone.
 
+## The real path before and after complex values
+
+Adding the complex value type (#436) made the elimination generic over the
+value, so the real path was measured again on both sides of the change. The
+full benchmark of [Reproducing](#reproducing) gave no `factor`, `refactor` or
+`solve` row of the in-house solver a consistent slowdown, except these two,
+which were then rerun alternately, pinned to one core:
+
+| Measurement | Runs | Before | After |
+|---|---|---:|---:|
+| `refactor_batch`, the 53 `oscil_dcop` value sets | 6 invocations each, 101 repeats, medians in ms | 1.42 to 1.44 | 1.47 to 1.49 |
+| `solve`, `ASIC_320ks` | 2 invocations each, 3 repeats, medians in ms | 23.2 to 25.7 | 24.8 to 26.5 |
+
+The batch refactorization is about 3% slower; the ranges of the `solve` row
+overlap. Intel Core Ultra 7 155H, one thread, `taskset -c 0`, a shared host
+at a one-minute load of about 4; rustc 1.100.1, no `RUSTFLAGS`, 2026-12-25;
+before is commit f2ce73d, after is that commit with the change of #436. The
+reference is the earlier commit, not another simulator. The command is
+`solver --bench --dir <dir> --only left-looking`, with `--batch <oscil>
+--repeats 101` for the first row, where `<dir>` holds `fpga_dcop_06.mtx`, and
+`--repeats 3` for the second, where it holds `ASIC_320ks.mtx`.
+
 ## Findings the tests pin
 
 - A refactorization with the same values reproduces the first factorization
@@ -379,6 +425,15 @@ command runs the in-house side alone.
   [`mna.md`](mna.md), solves it to the hand-solved voltages, loads the
   nine decks of the table, and refuses a deck whose inductor connects a
   node to itself as singular (`capsaicin/tests/solver_decks.rs`).
+
+- The complex solver solves hand-computed systems, among them one with a
+  purely imaginary diagonal and one that needs a row exchange, reports an
+  exactly singular one, and agrees with a dense complex elimination on 200
+  random sparse systems of 2 to 60 unknowns with a relative residual below
+  `1e-13` (`capsaicin/tests/solver_complex.rs`).
+- A sweep does one symbolic analysis, and one whose pivots become
+  unacceptable chooses new ones and stays below a relative residual of `1e-13`
+  (`capsaicin/tests/ac_analysis.rs`).
 
 ## Findings observed, not pinned by a test
 
@@ -401,11 +456,12 @@ an observation.
   measured at its DC operating point only (see
   [The corpus decks](#the-corpus-decks)): the companion-model matrix of a
   time step has the same pattern and other values, and the matrix of an AC
-  analysis is complex.
+  analysis is complex and is not measured.
 - **The decks left out of the table**, named under
   [The corpus decks](#the-corpus-decks), and the PDK decks under
   `corpus/decks/`, which read a model library and have nonlinear devices.
-- **Complex values** for AC analyses, which share the real pattern.
+- **The time of the complex solver.** No benchmark of `ComplexLeftLooking`
+  is reported here.
 - **A threaded or GPU batch.** `factor_batch`, `refactor_batch` and
   `solve_batch` are sequential loops; the measurement that justifies a
   parallel backend is #23's.

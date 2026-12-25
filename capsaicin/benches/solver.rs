@@ -126,7 +126,7 @@ fn rhs_of(n: usize) -> Vec<f64> {
         .collect()
 }
 
-fn run<S: SparseLu>(
+fn run<S: SparseLu<Value = f64>>(
     matrix: &Matrix,
     repeats: usize,
     label: &str,
@@ -186,7 +186,7 @@ fn run<S: SparseLu>(
     );
 }
 
-fn run_batch<S: SparseLu>(batch: &[Matrix], repeats: usize, label: &str) {
+fn run_batch<S: SparseLu<Value = f64>>(batch: &[Matrix], repeats: usize, label: &str) {
     let n = batch[0].pattern.n;
     let symbolic = S::analyze(&batch[0].pattern).unwrap();
     let rejected: Vec<&str> = batch

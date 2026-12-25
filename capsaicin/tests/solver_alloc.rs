@@ -8,9 +8,11 @@
 //! counting allocator below sees every allocation in the process, so this is
 //! the only test in this binary and it runs alone.
 
+use capsaicin::ac::AcAnalysis;
+use capsaicin::mna::{Ac, Circuit, Complex};
 #[cfg(feature = "faer")]
 use capsaicin::solver::faer_lu::FaerLu;
-use capsaicin::solver::left_looking::LeftLooking;
+use capsaicin::solver::left_looking::{ComplexLeftLooking, LeftLooking};
 use capsaicin::solver::{Pattern, SparseLu};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,6 +76,36 @@ fn refactor_and_solve_allocate_nothing() {
         LeftLooking::solve(&mut numeric, &rhs, &mut x);
     });
     assert_eq!(bytes, 0, "left-looking refactor and solve allocated");
+
+    // Complex values, refactorized at other values than the factored ones,
+    // as an AC sweep does.
+    let complex = |shift: f64| -> Vec<Complex> {
+        values.iter().map(|&v| Complex::new(v, shift * v)).collect()
+    };
+    let (first, second) = (complex(0.5), complex(2.0));
+    let rhs_c = vec![Complex::ONE; 400];
+    let symbolic = ComplexLeftLooking::analyze(&pattern).unwrap();
+    let mut numeric = ComplexLeftLooking::factor(&symbolic, &first).unwrap();
+    let mut z = vec![Complex::ZERO; 400];
+    let ((), bytes) = allocated_during(|| {
+        ComplexLeftLooking::refactor(&symbolic, &mut numeric, &second).unwrap();
+        ComplexLeftLooking::solve(&mut numeric, &rhs_c, &mut z);
+    });
+    assert_eq!(bytes, 0, "complex refactor and solve allocated");
+
+    // A whole frequency point of the AC analysis after the first.
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source_ac("v1", "in", "0", 0.0, Ac::ONE)
+        .resistor("r1", "in", "a", 1e3)
+        .inductor("l1", "a", "out", 1e-6)
+        .capacitor("c1", "out", "0", 1e-9);
+    let assembly = circuit.assemble().unwrap();
+    let mut analysis = AcAnalysis::new(&assembly).unwrap();
+    let mut out = vec![Complex::ZERO; assembly.dimension()];
+    analysis.solve_at(1e3, &mut out).unwrap();
+    let ((), bytes) = allocated_during(|| analysis.solve_at(2e3, &mut out).unwrap());
+    assert_eq!(bytes, 0, "a further frequency point allocated");
 
     #[cfg(feature = "faer")]
     {

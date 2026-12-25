@@ -1,13 +1,14 @@
 # Modified nodal analysis
 
-**Status: assembled, not solved.** `capsaicin::mna` numbers a linear
+**Status: assembled.** `capsaicin::mna` numbers a linear
 circuit's unknowns, fixes the sparsity pattern of its system matrix and
 writes every element's stamp into that matrix, for real and complex
 values. A nonlinear instance adds its terminals to the pattern and no
 stamp; the Newton iteration computes its companion model
-([`newton.md`](newton.md)). Nothing solves the linear circuit as a deck
-describes it yet: that is the solver issue (#15), and the analyses that
-drive it are phase 2 of epic #12.
+([`newton.md`](newton.md)). The AC analysis of a linear circuit
+(`capsaicin::ac`, [`architecture.md`](architecture.md#ac-analysis)) solves the
+complex system; no analysis reads a deck yet, and the others are phase 2 of
+epic #12.
 
 This document is the reference for what the module does: the formulation
 and its sign conventions, the stamp table the tests are checked against,
