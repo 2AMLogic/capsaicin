@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T09:49:33Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T11:31:06Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -48,7 +48,6 @@ Issues currently being built (`loom:building`).
 - **#81**: [Epic #3] Release workflow and changelog for the first functional crate version
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
 - **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser
-- **#436**: Add AC analysis with a complex-valued sparse LU on the shared pattern
 
 ## PRs Awaiting Review
 
@@ -72,7 +71,6 @@ Issues carrying `loom:curated`.
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice *(curated)*
 - **#435**: Add transient analysis of linear circuits: trapezoidal and Gear-2 with error-controlled steps and breakpoints *(curated)*
-- **#436**: Add AC analysis with a complex-valued sparse LU on the shared pattern *(curated)*
 - **#437**: Add the capsaicin command: run a deck and write an ngspice-readable raw file *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
@@ -99,11 +97,11 @@ Issues carrying `loom:curated`.
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
-| In Progress (`loom:building`) | 4 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 14 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 2 |
-| Curated | 7 |
+| Curated | 6 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
