@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-25
 
+- **PR #450**: feat(ac): AC analysis with a complex-valued sparse LU on the shared pattern
+- **Issue #436** (closed): Add AC analysis with a complex-valued sparse LU on the shared pattern
 - **PR #447**: test(modelcard): compare overflow.sp and name the decks left out
 - **Issue #252** (closed): test(modelcard): overflow.sp is outside the cross-crate expression comparison, and docs/modelcard.md understates it
 - **PR #446**: docs(netlist-subset): ngspice refuses 2^--(2), matching the parser
