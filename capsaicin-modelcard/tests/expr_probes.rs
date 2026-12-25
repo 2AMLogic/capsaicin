@@ -7,6 +7,21 @@
 //! deck. This crate reads every deck of the `v(o<id>)` convention as a
 //! library and compares each parameter with the oracle's value.
 //!
+//! Four decks of that directory are deliberately not compared here, each
+//! named in `NOT_COMPARED`; any other deck outside the convention fails the
+//! test, so none is skipped silently:
+//!
+//! - `unscaled_c.sp` drives `obare` with a bare literal and `oparam` with the
+//!   parameter `cval`, so neither node is `v(o<id>)` for a parameter `id`;
+//! - `subckt_parameter_shadowing.sp` and `subckt_params.sp` probe the
+//!   parameters of a subcircuit instance, which the expander resolves per
+//!   call, and the latter names its nodes by number;
+//! - `endl_other_name.sp` reads `vslow`, `vfast`, `vtyp` and `vleak` out of
+//!   `.lib` sections into nodes of other names.
+//!
+//! `capsaicin-netlist`'s `tests/probes.rs` compares all four with the
+//! recorded values.
+//!
 //! `atan2` and `hypot` have no oracle value: ngspice's `.param` evaluator
 //! does not define them. Their decks are here, with what the oracle printed
 //! beside them (`*.refused`), and both crates evaluate them to the
@@ -30,6 +45,15 @@ fn repo(relative: &str) -> PathBuf {
 /// The title line of every deck whose `v(o<id>)` nodes each hold the
 /// parameter `id`.
 const CONVENTION: &str = "every value is v(o<id>) at the operating point";
+
+/// The decks of that directory deliberately not compared here; the module
+/// comment says why. Any other deck outside the convention fails the test.
+const NOT_COMPARED: [&str; 4] = [
+    "endl_other_name.sp",
+    "subckt_parameter_shadowing.sp",
+    "subckt_params.sp",
+    "unscaled_c.sp",
+];
 
 /// `(parameter, value)` for each `v(o<id>) = value` line of an `.expected`
 /// file.
@@ -91,6 +115,12 @@ fn the_netlist_probe_decks_evaluate_to_the_oracle_values_through_this_crate() {
             .next()
             .is_some_and(|title| title.contains(CONVENTION))
         {
+            let name = deck.file_name().unwrap().to_string_lossy();
+            assert!(
+                NOT_COMPARED.contains(&name.as_ref()),
+                "{}: outside the convention and not in NOT_COMPARED",
+                deck.display()
+            );
             continue;
         }
         decks += 1;
@@ -107,8 +137,8 @@ fn the_netlist_probe_decks_evaluate_to_the_oracle_values_through_this_crate() {
             compared += 1;
         }
     }
-    assert!(decks >= 8, "only {decks} expression probe decks");
-    assert!(compared >= 182, "only {compared} values compared");
+    assert!(decks >= 9, "only {decks} expression probe decks");
+    assert!(compared >= 184, "only {compared} values compared");
 }
 
 /// The extensions ngspice refuses: its refusal is on record, and both
