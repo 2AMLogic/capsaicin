@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-25
 
+- **PR #447**: test(modelcard): compare overflow.sp and name the decks left out
+- **Issue #252** (closed): test(modelcard): overflow.sp is outside the cross-crate expression comparison, and docs/modelcard.md understates it
 - **PR #446**: docs(netlist-subset): ngspice refuses 2^--(2), matching the parser
 - **PR #444**: refactor(modelcard): move the ngspice show/showmod table parser out of the public API
 - **Issue #247** (closed): docs(netlist-subset): ngspice refuses 2^--(2) consistently, not inconsistently

@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T08:31:05Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T09:49:33Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -34,7 +34,6 @@ Human-approved issues (`loom:issue`) ready for implementation — excluding held
 - **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice
 - **#435**: Add transient analysis of linear circuits: trapezoidal and Gear-2 with error-controlled steps and breakpoints
-- **#436**: Add AC analysis with a complex-valued sparse LU on the shared pattern
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -47,15 +46,15 @@ Human-approved issues (`loom:issue`) ready for implementation — excluding held
 Issues currently being built (`loom:building`).
 
 - **#81**: [Epic #3] Release workflow and changelog for the first functional crate version
-- **#252**: test(modelcard): overflow.sp is outside the cross-crate expression comparison, and docs/modelcard.md understates it
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing
 - **#326**: Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser
+- **#436**: Add AC analysis with a complex-valued sparse LU on the shared pattern
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#447**: test(modelcard): compare overflow.sp and name the decks left out
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -70,7 +69,6 @@ Issues carrying `loom:curated`.
 
 - **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle *(curated)*
 - **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
-- **#252**: test(modelcard): overflow.sp is outside the cross-crate expression comparison, and docs/modelcard.md understates it *(curated)*
 - **#276**: Verilog-A source-aware tokenization and macro preprocessing *(curated)*
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice *(curated)*
 - **#435**: Add transient analysis of linear circuits: trapezoidal and Gear-2 with error-controlled steps and breakpoints *(curated)*
@@ -100,12 +98,12 @@ Issues carrying `loom:curated`.
 | Operator merge-risk holds | 1 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 4 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
 | In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 14 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 2 |
-| Curated | 8 |
+| Curated | 7 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
