@@ -5,15 +5,17 @@
 //! held to ngspice as well when it is installed.
 
 mod common;
+mod oracle_tables;
 
 use std::path::{Path, PathBuf};
 
 use capsaicin_modelcard::expr::Expr;
 use capsaicin_modelcard::{
-    oracle, BinRule, Binding, Error, Instance, Library, LibraryBuilder, Resistance,
-    ResolvedInstance, SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
+    BinRule, Binding, Error, Instance, Library, LibraryBuilder, Resistance, ResolvedInstance,
+    SeriesResistance, SeriesResistor, BIN_EDGE_TOLERANCE,
 };
 use common::resolve;
+use oracle_tables::parse_showmod;
 
 fn fixture(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1936,7 +1938,7 @@ fn load_errors_carry_file_line_and_column() {
 
 #[test]
 fn oracle_tables_parse() {
-    let shown = oracle::parse_showmod(
+    let shown = parse_showmod(
         "      model           dev_n__model.1\n\n     capmod                     2\n",
     );
     assert_eq!(shown.len(), 1);
