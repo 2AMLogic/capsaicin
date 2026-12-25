@@ -12,6 +12,16 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-25
 
+- **PR #422**: build(solver): make the faer comparison solver an off-by-default cargo feature
+- **PR #442**: feat(bsim4): hold a negative a2 on an unchecked card to the oracle
+- **PR #441**: refactor(netlist): move the fuzz harness out of the public API
+- **PR #440**: refactor(modelcard tests): move the helpers the oracle tests repeat into tests/common
+- **PR #160**: refactor: merge the two SPICE expression evaluators into one
+- **Issue #412** (closed): Make the faer comparison solver an optional feature so capsaicin's default build drops faier and dyn-stack
+- **Issue #407** (closed): Replace capsaicin-wasm's hand-written JSON codec with serde_json
+- **Issue #438** (closed): Move the netlist fuzz harness (fuzz_check) out of capsaicin-netlist's public API
+- **Issue #433** (closed): refactor(modelcard tests): move the helpers the oracle tests repeat into tests/common
+- **Issue #126** (closed): Merge the two SPICE expression evaluators in capsaicin-netlist and capsaicin-modelcard
 - **PR #432**: feat(bsim4): hold the temperature models of tempmod 2 and 3 to the oracle
 
 ### 2026-12-24
