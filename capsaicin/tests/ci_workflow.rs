@@ -4,14 +4,25 @@
 //! with it.
 //!
 //! The workflow is the gate every change passes through, so its contract is
-//! pinned here and checked by the `cargo test --workspace` step it defines, on
-//! every architecture in its matrix. The licence gate and the oracle run on the
-//! same events, so the trigger test holds all three workflows to them. A run on
-//! main is never cancelled, so the cancellation test holds `ci.yml` and the
-//! oracle to that. Every workflow under `.github/workflows/` also pins the same
-//! runner image and `actions/checkout` major. These files belong to the
-//! repository, not to the crate: a packaged crate carries this test without
-//! them, and the tests then skip.
+//! pinned here and checked by the test step it defines, on every architecture
+//! in its matrix. The licence gate and the oracle run on the same events, so
+//! the trigger test holds all three workflows to them. A run on main is never
+//! cancelled, so the cancellation test holds `ci.yml` and the oracle to that.
+//! Every workflow under `.github/workflows/` also pins the same runner image
+//! and `actions/checkout` major. These files belong to the repository, not to
+//! the crate: a packaged crate carries this test without them, and the tests
+//! then skip.
+//!
+//! The clippy and test commands enable the `faer` feature of `capsaicin`,
+//! which is off by default (`capsaicin/Cargo.toml`). Cargo skips a target
+//! whose `required-features` are not met, and compiles a `cfg`-gated test
+//! away, without a failure either way, so without the flag the `faer` tests,
+//! the `faer` half of `solver_alloc.rs` and the `solver` benchmark would
+//! leave CI silently. The two commands are pinned with their flag.
+//!
+//! The benchmarks have their own workflow, `bench.yml`, which runs the
+//! command `docs/benchmarks.md` documents, and the one test that launches a
+//! bench target, which the `cargo test` job leaves ignored.
 //!
 //! The device-oracle workflow installs the PDK model files from the commit of
 //! the pdks repository that the oracle pin, `tools/oracle/ngspice.lock`, names
@@ -48,7 +59,8 @@
 //! to the root its manifest entry names, and `CAPSAICIN_BSIM4_REQUIRE_PDK`
 //! makes a skip fail the comparison. The workflow is filtered by paths, so
 //! the same check holds its filters to every path that can move the
-//! comparison.
+//! comparison, and to the oracle identification `capsaicin-corpus` links to
+//! find the oracle its `run` and `size` commands report under.
 //!
 //! The trigger and cancellation contracts name their workflows one at a time
 //! rather than walking `.github/workflows/`. A walk needs a table of expected
@@ -70,6 +82,9 @@ const WORKFLOW: &str = ".github/workflows/ci.yml";
 const LICENCE_WORKFLOW: &str = ".github/workflows/licence.yml";
 const ORACLE_WORKFLOW: &str = ".github/workflows/oracle.yml";
 const DEVICE_ORACLE_WORKFLOW: &str = ".github/workflows/device-oracle.yml";
+const BENCH_WORKFLOW: &str = ".github/workflows/bench.yml";
+const BENCHMARKS_DOC: &str = "docs/benchmarks.md";
+const REPLAY_TEST: &str = "run: cargo test -p capsaicin-criterion --test replay -- --ignored";
 const NETLIST_WORKFLOW: &str = ".github/workflows/netlist.yml";
 const CORPUS_WORKFLOW: &str = ".github/workflows/corpus.yml";
 const WORKFLOWS: &str = ".github/workflows";
@@ -101,11 +116,14 @@ const CORPUS_BSIM4_PATHS: [&str; 5] = [
     "capsaicin-netlist/**",
 ];
 /// The oracle identification the device-oracle harness shares with
-/// `capsaicin-bench` and `capsaicin-profile`. The device-oracle workflow is
-/// filtered by paths, so each filter must name it: a change to it moves which
-/// simulator the reference tables come from.
+/// `capsaicin-bench` and `capsaicin-profile`, and that `capsaicin-corpus`
+/// links to find the oracle its `run` and `size` commands report under. The
+/// device-oracle and corpus workflows are filtered by paths, so each of
+/// their filters must name it: a change to it moves which simulator the
+/// reference tables come from and what those commands report.
 const DEVICE_ORACLE_IDENTIFICATION: [&str; 1] = ["device-oracle/**"];
 const TOOLCHAIN: &str = "rust-toolchain.toml";
+const WORKSPACE: &str = "Cargo.toml";
 
 const ON_PULL_REQUESTS_AND_PUSHES_TO_MAIN: [&str; 3] =
     [WORKFLOW, LICENCE_WORKFLOW, ORACLE_WORKFLOW];
@@ -129,8 +147,9 @@ const RUNNER_IMAGES: [&str; 2] = ["ubuntu-24.04", "ubuntu-24.04-arm"];
 const CHECKOUT_MAJOR: &str = "v7";
 
 const FMT: &str = "cargo fmt --all --check";
-const CLIPPY: &str = "cargo clippy --workspace --all-targets -- -D warnings";
-const TEST: &str = "cargo test --workspace";
+const CLIPPY: &str =
+    "cargo clippy --workspace --all-targets --features capsaicin/faer -- -D warnings";
+const TEST: &str = "cargo test --workspace --features capsaicin/faer";
 
 const INSTALL_TOOLCHAIN: &str = "run: rustup toolchain install";
 
@@ -614,13 +633,19 @@ fn check_paths(name: &str, contents: &str, required: &[&str], runs: &str) -> Res
 }
 
 /// The corpus workflow, on every path that can move the pinned BSIM4
-/// comparison.
+/// comparison and on the oracle identification its crate links.
 fn check_corpus_paths(name: &str, contents: &str) -> Result<(), String> {
     check_paths(
         name,
         contents,
         &CORPUS_BSIM4_PATHS,
         "the pinned BSIM4 comparison",
+    )?;
+    check_paths(
+        name,
+        contents,
+        &DEVICE_ORACLE_IDENTIFICATION,
+        "the CI-gate decks under the oracle",
     )
 }
 
@@ -1207,6 +1232,8 @@ const CORPUS_SOURCES: &str = concat!(
 );
 const CORPUS_COMPARE: &str = concat!(
     "      - name: Compare the pinned BSIM4 decks against the oracle references\n",
+    "        env:\n",
+    "          CARGO_PROFILE_TEST_OPT_LEVEL: \"1\"\n",
     "        run: |\n",
     "          eval \"$(cargo run -q -p capsaicin-corpus -- env --home \"$CAPSAICIN_CORPUS_HOME\")\"\n",
     "          CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle\n",
@@ -1269,7 +1296,7 @@ fn a_comparison_before_the_sources_are_verified_fails() {
             &workflow_with_steps(&[CHECKOUT, CORPUS_COMPARE, CORPUS_SOURCES]),
         ),
         Err(format!(
-            "{CORPUS_WORKFLOW} compares the pinned BSIM4 decks on line 9, before the sources are verified on line 14"
+            "{CORPUS_WORKFLOW} compares the pinned BSIM4 decks on line 11, before the sources are verified on line 16"
         ))
     );
 }
@@ -1315,9 +1342,10 @@ fn workflow_filtered_by(pull_request: &[&str], push: Option<&[&str]>) -> String 
 }
 
 #[test]
-fn a_paths_filter_naming_the_bsim4_sources_passes() {
+fn a_paths_filter_naming_every_corpus_input_passes() {
     let mut paths = vec!["corpus/**", "capsaicin-corpus/**", "tools/oracle/**"];
     paths.extend(CORPUS_BSIM4_PATHS);
+    paths.extend(DEVICE_ORACLE_IDENTIFICATION);
     assert_eq!(
         check_corpus_paths(CORPUS_WORKFLOW, &workflow_filtered_by(&paths, Some(&paths))),
         Ok(())
@@ -1328,6 +1356,7 @@ fn a_paths_filter_naming_the_bsim4_sources_passes() {
 fn an_unfiltered_push_needs_no_entry() {
     let mut paths = vec!["corpus/**"];
     paths.extend(CORPUS_BSIM4_PATHS);
+    paths.extend(DEVICE_ORACLE_IDENTIFICATION);
     assert_eq!(
         check_corpus_paths(CORPUS_WORKFLOW, &workflow_filtered_by(&paths, None)),
         Ok(())
@@ -1338,6 +1367,7 @@ fn an_unfiltered_push_needs_no_entry() {
 fn a_paths_filter_that_omits_the_bsim4_sources_fails() {
     let mut complete = vec!["corpus/**"];
     complete.extend(CORPUS_BSIM4_PATHS);
+    complete.extend(DEVICE_ORACLE_IDENTIFICATION);
     let lacking: Vec<&str> = complete
         .iter()
         .copied()
@@ -1350,6 +1380,37 @@ fn a_paths_filter_that_omits_the_bsim4_sources_fails() {
         ),
         Err(format!(
             "{CORPUS_WORKFLOW} filters push: without `capsaicin/src/bsim4/**`: a change to it would not run the pinned BSIM4 comparison"
+        ))
+    );
+}
+
+#[test]
+fn a_corpus_paths_filter_that_omits_the_identification_fails() {
+    let mut complete = vec!["corpus/**"];
+    complete.extend(CORPUS_BSIM4_PATHS);
+    complete.extend(DEVICE_ORACLE_IDENTIFICATION);
+    let lacking: Vec<&str> = complete
+        .iter()
+        .copied()
+        .filter(|path| *path != "device-oracle/**")
+        .collect();
+    let not_run = "a change to it would not run the CI-gate decks under the oracle";
+    assert_eq!(
+        check_corpus_paths(
+            CORPUS_WORKFLOW,
+            &workflow_filtered_by(&lacking, Some(&complete)),
+        ),
+        Err(format!(
+            "{CORPUS_WORKFLOW} filters pull_request: without `device-oracle/**`: {not_run}"
+        ))
+    );
+    assert_eq!(
+        check_corpus_paths(
+            CORPUS_WORKFLOW,
+            &workflow_filtered_by(&complete, Some(&lacking)),
+        ),
+        Err(format!(
+            "{CORPUS_WORKFLOW} filters push: without `device-oracle/**`: {not_run}"
         ))
     );
 }
@@ -1616,4 +1677,95 @@ fn deck_tests_run_before_the_models_are_provided_fail() {
             "{ORACLE_WORKFLOW} runs the deck tests on line 13, before the models are provided on line 16"
         ))
     );
+}
+
+#[test]
+fn benchmarks_run_in_their_own_workflow_never_in_the_test_job() {
+    let (Some(workflow), Some(bench)) = (repo_file(WORKFLOW), repo_file(BENCH_WORKFLOW)) else {
+        return;
+    };
+    let lines: Vec<&str> = workflow.lines().collect();
+    let test = block(&lines, "test:");
+    assert!(
+        !test.iter().any(|line| line.trim().contains("cargo bench")),
+        "the test job runs a benchmark"
+    );
+    let lines: Vec<&str> = bench.lines().collect();
+    let job = block(&lines, "bench:");
+    assert!(
+        has(&job, INSTALL_TOOLCHAIN),
+        "bench does not use the pinned toolchain"
+    );
+    assert!(
+        job.iter()
+            .any(|line| line.trim().starts_with("run: cargo bench ")),
+        "bench does not run `cargo bench`"
+    );
+    assert!(has(&job, REPLAY_TEST), "bench does not replay a record");
+    assert!(
+        !workflow.contains("--ignored") && !workflow.contains("--include-ignored"),
+        "the test job runs ignored tests, which launch a bench target"
+    );
+}
+
+#[test]
+fn the_benchmark_workflow_runs_the_documented_command() {
+    let (Some(bench), Some(doc)) = (repo_file(BENCH_WORKFLOW), repo_file(BENCHMARKS_DOC)) else {
+        return;
+    };
+    let documented: Vec<&str> = doc.lines().map(str::trim).collect();
+    let commands: Vec<&str> = bench
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix("run: cargo bench "))
+        .collect();
+    assert!(
+        !commands.is_empty(),
+        "no `run: cargo bench` step in {BENCH_WORKFLOW}"
+    );
+    for command in commands {
+        let command = format!("cargo bench {command}");
+        assert!(
+            documented.contains(&command.as_str()),
+            "{BENCH_WORKFLOW} runs `{command}`, which {BENCHMARKS_DOC} does not give"
+        );
+    }
+}
+
+#[test]
+fn no_bench_target_runs_as_a_test() {
+    let Some(workspace) = repo_file(WORKSPACE) else {
+        return;
+    };
+    let members = workspace
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("members = ["))
+        .unwrap_or_else(|| panic!("no members list in {WORKSPACE}"));
+    let members: Vec<&str> = members
+        .trim_end_matches(']')
+        .split(',')
+        .map(str::trim)
+        .filter(|member| !member.is_empty())
+        .collect();
+    assert!(!members.is_empty(), "no workspace members in {WORKSPACE}");
+    for member in members {
+        let member = member.trim_matches('"');
+        let manifest = repo_file(&format!("{member}/Cargo.toml"))
+            .unwrap_or_else(|| panic!("no manifest for workspace member {member}"));
+        let lines: Vec<&str> = manifest.lines().collect();
+        for (start, line) in lines.iter().enumerate() {
+            if line.trim() != "[[bench]]" {
+                continue;
+            }
+            let table: Vec<&str> = lines[start + 1..]
+                .iter()
+                .take_while(|line| !line.trim().starts_with('['))
+                .copied()
+                .collect();
+            assert!(
+                !has(&table, "test = true"),
+                "{member}/Cargo.toml runs a bench target under `cargo test`"
+            );
+        }
+    }
 }

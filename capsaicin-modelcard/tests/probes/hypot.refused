@@ -1,0 +1,2 @@
+# ngspice 47, what the oracle printed for hypot.sp; re-derived by tests/expr_probes.rs with CAPSAICIN_NGSPICE set; do not edit by hand
+Undefined parameter [hypot]

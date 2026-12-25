@@ -252,7 +252,9 @@ struct MacroDef {
     /// `Some` for a function-like macro: its formal arguments. `None` for
     /// an object-like macro.
     params: Option<Vec<String>>,
-    body: Vec<Token>,
+    /// Lexical errors stay with the text, so that the conditional state at
+    /// an expansion decides whether they are reported.
+    body: Vec<InputToken>,
     /// A predefined macro: an `undef of it has no effect (LRM clause 10.4).
     protected: bool,
 }
@@ -286,10 +288,11 @@ struct FileLevel {
 /// The substituted text of one macro expansion being read.
 struct MacroLevel {
     invocation: Arc<Invocation>,
-    tokens: std::vec::IntoIter<Token>,
+    tokens: std::vec::IntoIter<InputToken>,
 }
 
 /// A token or pending lexical error with its original logical line boundary.
+#[derive(Debug, Clone)]
 struct InputToken {
     token: Result<Token, Box<LexError>>,
     starts_line: bool,
@@ -470,7 +473,10 @@ impl Preprocessor {
             let mut tokens = Vec::new();
             while !self.diagnostics_full() {
                 match lexer.next(self.sources.file(id), false) {
-                    Some(Lexeme::Token(raw)) => tokens.push(Token::from(raw)),
+                    Some(Lexeme::Token(raw)) => tokens.push(InputToken {
+                        token: Ok(Token::from(raw)),
+                        starts_line: false,
+                    }),
                     Some(Lexeme::Error { error, .. }) => {
                         self.record(error.into_diagnostic(self.sources.file(id)));
                     }
@@ -790,7 +796,11 @@ impl Preprocessor {
                 Some(Level::Argument(tokens)) => {
                     tokens.as_slice().first().map(|input| input.starts_line)
                 }
-                Some(Level::Macro(level)) => level.tokens.as_slice().first().map(|_| false),
+                Some(Level::Macro(level)) => level
+                    .tokens
+                    .as_slice()
+                    .first()
+                    .map(|input| input.starts_line),
                 None => return false,
             };
             if let Some(starts_line) = starts_line {
@@ -836,7 +846,7 @@ impl Preprocessor {
     fn peek(&self) -> Option<&Token> {
         match self.stack.last()? {
             Level::File(file) => file.next.as_ref()?.token.as_ref().ok(),
-            Level::Macro(level) => level.tokens.as_slice().first(),
+            Level::Macro(level) => level.tokens.as_slice().first()?.token.as_ref().ok(),
             Level::Argument(tokens) => tokens.as_slice().first()?.token.as_ref().ok(),
         }
     }
@@ -844,10 +854,7 @@ impl Preprocessor {
     fn take_input(&mut self) -> Option<InputToken> {
         match self.stack.last_mut()? {
             Level::File(file) => file.next.take(),
-            Level::Macro(level) => Some(InputToken {
-                token: Ok(level.tokens.next()?),
-                starts_line: false,
-            }),
+            Level::Macro(level) => level.tokens.next(),
             Level::Argument(tokens) => tokens.next(),
         }
     }
@@ -1183,7 +1190,7 @@ impl Preprocessor {
             return;
         }
         // A parameter list follows the name with no space or comment between.
-        let adjacent_parenthesis = self.prepare_token(InputBoundary::Line)
+        let adjacent_parenthesis = self.prepare_input(InputBoundary::Line)
             && self.peek().is_some_and(|token| {
                 token.is_punct("(")
                     && token.span.file == name_span.file
@@ -1200,7 +1207,7 @@ impl Preprocessor {
         } else {
             None
         };
-        let body = self.rest_of_line();
+        let body = self.read_body();
         let protected = self.macros.get(&name).is_some_and(|def| def.protected);
         self.macros.insert(
             name,
@@ -1210,6 +1217,27 @@ impl Preprocessor {
                 protected,
             }),
         );
+    }
+
+    /// The text of a `define: the rest of its logical line, with the lexical
+    /// errors in it still pending.
+    fn read_body(&mut self) -> Vec<InputToken> {
+        let mut body = Vec::new();
+        while self.prepare_input(InputBoundary::Line) {
+            let Some(mut input) = self.take_input() else {
+                break;
+            };
+            // Macro text is one logical line, whatever its source lines were.
+            input.starts_line = false;
+            match input.token {
+                // It consumes the rest of the file, expanded or not.
+                Err(error) if error.kind == DiagnosticKind::UnterminatedComment => {
+                    self.record_lex_error(*error);
+                }
+                token => body.push(InputToken { token, ..input }),
+            }
+        }
+        body
     }
 
     /// The formal arguments of a function-like macro, between the `(` the
@@ -1446,6 +1474,22 @@ impl Preprocessor {
 
     /// A macro usage: expands it, or reports why it cannot.
     fn use_macro(&mut self, name: String, call: Token) {
+        // Looked up by the formal's own name, the call would silently reach
+        // an unrelated macro.
+        let formal = call
+            .invocation
+            .as_ref()
+            .and_then(|outer| self.macros.get(&outer.name))
+            .and_then(|outer| outer.params.as_ref())
+            .is_some_and(|params| params.contains(&name));
+        if formal {
+            self.report_token(
+                DiagnosticKind::UnsupportedMacroConstruct,
+                &call,
+                format!("`{name} calls a formal argument: a macro name passed as an argument is not supported"),
+            );
+            return;
+        }
         let Some(def) = self.macros.get(&name).cloned() else {
             self.report_token(
                 DiagnosticKind::UndefinedMacro,
@@ -1497,7 +1541,7 @@ impl Preprocessor {
             site: call.span,
             parent: call.invocation.clone(),
         });
-        let body = substitute(&def, &arguments, &invocation);
+        let body = substitute(&def, &arguments, &invocation, &self.sources);
         self.expanded_tokens += body.len();
         if self.expanded_tokens > limits.max_expanded_tokens {
             self.report_token(
@@ -1719,33 +1763,49 @@ fn substitute(
     def: &MacroDef,
     arguments: &[Vec<Token>],
     invocation: &Arc<Invocation>,
-) -> Vec<Token> {
-    let Some(params) = &def.params else {
-        return def
-            .body
-            .iter()
-            .map(|token| Token {
-                kind: token.kind.clone(),
-                span: token.span,
-                invocation: Some(Arc::clone(invocation)),
-            })
-            .collect();
-    };
+    sources: &SourceMap,
+) -> Vec<InputToken> {
+    let params = def.params.as_deref().unwrap_or_default();
     let mut out = Vec::with_capacity(def.body.len());
-    for token in &def.body {
+    let mut previous: Option<&Token> = None;
+    for input in &def.body {
+        let token = match &input.token {
+            Ok(token) => token,
+            Err(_) => {
+                out.push(input.clone());
+                previous = None;
+                continue;
+            }
+        };
         let word = match &token.kind {
             TokenKind::Ident(name) => Some(name.as_str()),
             TokenKind::Keyword(word) => Some(*word),
             _ => None,
         };
-        if let Some(index) = word.and_then(|word| params.iter().position(|param| param == word)) {
-            out.extend(arguments[index].iter().cloned());
+        // A word touching a number is the rest of that spelling, such as the
+        // scale factor of 1e+3k in hex digits, and not a formal argument.
+        let suffix = previous.is_some_and(|number| {
+            matches!(number.kind, TokenKind::Integer(_) | TokenKind::Real(_))
+                && number.span.file == token.span.file
+                && number.span.end == token.span.start
+                && !sources.text(number.span).ends_with('.')
+        });
+        previous = Some(token);
+        let formal = word.and_then(|word| params.iter().position(|param| param == word));
+        if let Some(index) = formal.filter(|_| !suffix) {
+            out.extend(arguments[index].iter().cloned().map(|token| InputToken {
+                token: Ok(token),
+                starts_line: false,
+            }));
             continue;
         }
-        out.push(Token {
-            kind: token.kind.clone(),
-            span: token.span,
-            invocation: Some(Arc::clone(invocation)),
+        out.push(InputToken {
+            token: Ok(Token {
+                kind: token.kind.clone(),
+                span: token.span,
+                invocation: Some(Arc::clone(invocation)),
+            }),
+            starts_line: false,
         });
     }
     out

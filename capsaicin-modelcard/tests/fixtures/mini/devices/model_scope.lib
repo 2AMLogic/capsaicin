@@ -1,0 +1,21 @@
+* A global card shared across calls.
+.param vtset=0.4
+.model core nmos level=54 vth0={vtset}
+.subckt global_leaf d g s b
+m0 d g s b core l=1u w={vtset*10u}
+.ends global_leaf
+.subckt global_wrapper d g s b
+.param vtset=0.8
+xl d g s b global_leaf
+.ends global_wrapper
+
+* Bins declared in the caller of the MOSFET's subcircuit.
+.subckt local_wrapper d g s b vtset=0.6
+.model inner.0 nmos level=54 lmin=0 lmax=10u wmin=0 wmax={vtset*20u} vth0={vtset}
+.model inner.1 nmos level=54 lmin=0 lmax=10u wmin={vtset*20u} wmax=20u vth0=0.2
+.subckt local_leaf d g s b
+.param vtset=0.9
+m0 d g s b inner l=1u w={vtset*10u}
+.ends local_leaf
+xl d g s b local_leaf
+.ends local_wrapper

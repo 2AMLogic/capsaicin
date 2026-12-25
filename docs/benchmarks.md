@@ -3,7 +3,8 @@
 No capsaicin-against-reference number has been published. This file holds
 the rules every published number follows and the results table; a number
 appears there only when it meets them. A claim in the README is repeated here with its
-full conditions.
+full conditions. The harness that prints a run's fields is
+`capsaicin-criterion` ([below](#the-harness)).
 
 ## What a published number carries
 
@@ -48,6 +49,111 @@ An optimization lands with the same measurement before and after, from the
 same command on the same host. SIMD, threading and GPU work follows a
 committed profile that shows where the time is, never an estimate.
 
+## The harness
+
+Benchmarks run through [criterion] by `capsaicin-criterion`
+([`capsaicin-criterion/README.md`](../capsaicin-criterion/README.md)), a workspace
+crate. Its entry point prints the record of a run before criterion prints a
+number: the eight fields above, one line each, read from the host, the
+checkout and the pinned oracle. After the last benchmark it prints the
+median, minimum and maximum per-iteration time of each benchmark's samples,
+the statistic the protocol reports; criterion's own line is a mean with a
+confidence interval. A field the host cannot answer prints as `unknown`, and
+a reference that cannot be read prints as `unresolved` with the reason. A
+run with either is not published.
+
+The placeholder benchmark takes the dot product of two fixed vectors, with no
+simulator code in the timed region. It is there to run the harness, and its
+numbers go in no table. A run of it prints a record of this shape, with the
+long fields cut here:
+
+```
+capsaicin benchmark record (docs/benchmarks.md)
+  circuit:     none. The placeholder runs no deck: …
+  hardware:    <CPU model>; <N> logical CPUs; <size> GiB memory; x86_64 linux <kernel>
+  threads:     1: a plain iterator loop that starts no threads; …
+  capsaicin:   <commit>
+  rustc:       rustc <version>; target features: none beyond the baseline
+  reference:   ngspice <version>; configure <options>; pin <url>
+  command:     cargo bench -p capsaicin-criterion --bench placeholder
+  timed:       the dot product alone, …
+  repetitions: criterion samples each benchmark; …
+  date:        <YYYY-MM-DD>
+```
+
+[criterion]: https://crates.io/crates/criterion
+
+### Running it
+
+From the root of the workspace:
+
+```sh
+cargo bench -p capsaicin-criterion --bench placeholder
+```
+
+The record's `command:` line is captured, not rebuilt: it is every argument
+of the `cargo bench` process that started the benchmark, on both sides of any
+`--`, behind the variables of that process's environment that change the build
+(`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_TARGET_*`, `CARGO_PROFILE_*`,
+`CARGO_BUILD_*`, `CARGO_UNSTABLE_*`, `CARGO_INCREMENTAL`, the `RUSTC*`
+overrides and `RUSTUP_TOOLCHAIN`, which is where `cargo +toolchain` arrives).
+The line prints `unreproducible`, with the reason, where the parent is not
+`cargo bench` (the binary run by hand, under another runner or through a cargo
+alias), where the host does not let a process read its parent (only Linux
+does), or where a value cannot be written on one line (several flags in
+`CARGO_ENCODED_RUSTFLAGS`). Such a run is not published. The line is for the
+directory the command was typed in and a POSIX shell. Cargo configuration
+files are not part of it: one outside the checkout, such as
+`$CARGO_HOME/config.toml`, has to be absent or the same where it is replayed.
+The reference line asks `tools/oracle/ngspice --version`, which builds the
+oracle on first use. `CRITERION_HOME` moves where criterion keeps its
+samples.
+
+`cargo bench` with no arguments runs every bench target of the workspace. The
+`scalar_call` target predates the harness and keeps the record of its own in
+[`docs/verilog-a.md`](verilog-a.md).
+
+### In CI
+
+[`.github/workflows/bench.yml`](../.github/workflows/bench.yml) runs on every
+pull request and on every push to `main`, on the two architectures of
+`ci.yml`, with the samples cut to what a smoke test needs:
+
+```sh
+cargo bench -p capsaicin-criterion --bench placeholder -- --warm-up-time 1 --measurement-time 2 --sample-size 10
+```
+
+Before it, the job runs the one test that launches a bench target, which
+replays a recorded command and is ignored under a plain `cargo test`:
+
+```sh
+cargo test -p capsaicin-criterion --test replay -- --ignored
+```
+
+The run proves that the harness builds and completes and that the record
+prints. A time from it is not a measurement: a shared runner's hardware is
+in no row of the results table and is not the same from one run to the next,
+so no number from CI is published. On a pull request the run builds the
+merge of the pull request into `main`, and the record names that merge
+commit. The `cargo test` job of `ci.yml` runs no benchmark:
+`cargo test --workspace` builds and runs no bench target, and
+`capsaicin/tests/ci_workflow.rs` holds both that job and the command above to
+this section.
+
+### Adding a benchmark
+
+1. Declare the target in the crate's `Cargo.toml` with `harness = false`, and
+   make `capsaicin-criterion` a dev-dependency of that crate.
+2. In `benches/<name>.rs`, call `capsaicin_criterion::run` once from `main` with
+   a `Subject` whose three fields say what is measured, and the closure that
+   registers the benchmarks on criterion.
+3. Name the target in the command of `bench.yml`, so CI runs it. The test
+   above fails until this document gives the same command.
+
+A number leaves a transcript for the results table only when every field is
+answered and the run meets the sections above: the harness prints the
+record, it does not judge it.
+
 ## Results
 
 No capsaicin-against-reference number has been published. The reference side
@@ -59,6 +165,12 @@ out of scope for this table: they time three in-engine forms of a toy
 model, with no circuit and no reference run, so the `Reference` and `Ratio`
 columns have nothing to hold. They carry the eight fields in that
 document's own Record.
+
+The timings in [`docs/solver.md`](solver.md) are likewise out of scope for
+this table: they time the sparse LU factorizations on the SuiteSparse
+Matrix Collection matrices named there and on the DC operating-point
+matrices of the corpus's linear decks, with no analysis run and no
+reference simulator run. They carry the fields stated in that document.
 
 | Date | Circuit | Hardware | Threads | capsaicin | Reference | Time (s) | Ratio | Command |
 |---|---|---|---|---|---|---|---|---|

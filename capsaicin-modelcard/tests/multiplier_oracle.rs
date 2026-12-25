@@ -43,10 +43,8 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use capsaicin_modelcard::{BinRule, Instance, Library, ResolvedInstance, SeriesResistance};
-use common::{close, ngspice, run_deck, Oracle};
+use common::{changed, close, definitions, load_text, oracle, printed, run_deck, scalar, Oracle};
 
 /// A deck as committed. Its title is its first line, so nothing is
 /// written above it.
@@ -72,48 +70,9 @@ const SETTINGS: [(BinRule, &str); 2] = [
 /// the multiplier of the call above it.
 const MISMATCH: &str = "Mismatch: 0 formal but 1 actual params";
 
-/// The pinned oracle, or `None` with the reason printed.
-fn oracle() -> Option<Oracle> {
-    let oracle = ngspice();
-    if oracle.is_none() {
-        eprintln!("skipping: no ngspice oracle; see CAPSAICIN_NGSPICE");
-    }
-    oracle
-}
-
-/// `deck` with its first `from` changed to `to`, which it must hold.
-fn changed(deck: &str, from: &str, to: &str) -> String {
-    let changed = deck.replacen(from, to, 1);
-    assert_ne!(changed, deck, "the deck has no {from}");
-    changed
-}
-
-/// What the reader needs from a deck: its model and subcircuits, which
-/// are everything before the control block.
-fn definitions(deck: &str) -> String {
-    let before = deck.split(".control").next().unwrap();
-    format!("{before}.end\n")
-}
-
-/// Numbers the scratch directories, so tests that run in parallel do not
-/// share one.
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 /// The reader on the definitions of `deck`, in `rule`'s mode.
 fn reader(deck: &str, rule: BinRule) -> Library {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "capsaicin-modelcard-stacked-{}-{n}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("stacked.spice");
-    std::fs::write(&file, definitions(deck)).unwrap();
-    let lib = Library::load(&file)
-        .unwrap_or_else(|e| panic!("loading the deck: {e}"))
-        .with_bin_rule(rule);
-    let _ = std::fs::remove_dir_all(&dir);
-    lib
+    load_text("stacked", &definitions(deck)).with_bin_rule(rule)
 }
 
 /// The reader on `deck` in `rule`'s mode, asked for `outer`, the
@@ -163,21 +122,6 @@ fn every_m(lib: &Library, instance: &Instance) -> Vec<f64> {
         .iter()
         .map(|fet| fet.instance_param("m").unwrap())
         .collect()
-}
-
-/// The value ngspice printed for a MOSFET parameter.
-fn printed(out: &str, mos: &str, param: &str) -> Option<f64> {
-    scalar(out, &format!("@{mos}[{param}]"))
-}
-
-/// A scalar from a control-block print command.
-fn scalar(out: &str, name: &str) -> Option<f64> {
-    let prefix = format!("{name} =");
-    out.lines()
-        .find_map(|line| line.strip_prefix(&prefix))?
-        .trim()
-        .parse()
-        .ok()
 }
 
 /// The decks ngspice refuses as `parameterless.sp` is: also when a MOSFET
@@ -288,7 +232,11 @@ fn stacked_deck_matches_ngspice() {
     let Some(oracle) = oracle() else {
         return;
     };
-    eprintln!("oracle: {} ({})", common::version(&oracle), oracle.source);
+    eprintln!(
+        "oracle: {} ({})",
+        oracle.identified.version(),
+        oracle.source
+    );
     let mine = check(&oracle, "stacked", DECK, BinRule::Ngspice, Some(3.0));
     assert_eq!(mine, 3.0);
 }

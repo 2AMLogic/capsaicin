@@ -2,8 +2,9 @@
 
 Route study for [epic #24](https://github.com/2AMLogic/capsaicin/issues/24):
 which route takes the Verilog-A device models of SG13G2 and ASAP7 into
-capsaicin. Facts and measurements are as of 2026-12-15. The recommendation
-is for the maintainers to record; nothing here loads a compiled model.
+capsaicin. Facts and measurements are as of 2026-12-15; the one later
+measurement is dated where it stands. The recommendation is for the
+maintainers to record; nothing here loads a compiled model.
 
 ## The question
 
@@ -80,11 +81,11 @@ measurement times the same toy model in three forms:
 - **scalar opaque ABI**: one call per instance through a function pointer
   and raw buffers, read from a descriptor at run time, which is the shape
   of a loaded model. The ABI is a stand-in written for this study in
-  `capsaicin/src/study/modes.rs`; it is not any published interface.
+  `capsaicin/benches/study/modes.rs`; it is not any published interface.
 
 ### Models
 
-Both are written in `capsaicin/src/study/toy.rs` for this study and are
+Both are written in `capsaicin/benches/study/toy.rs` for this study and are
 MIT like the rest of the repository. They are derived from no compact
 model and make no claim against the oracle.
 
@@ -102,11 +103,11 @@ model and make no claim against the oracle.
 | Item | Value |
 |---|---|
 | Circuit | none: the toy resistor and toy n-MOSFET above, no deck and no analysis |
-| Workload | 4096 instances per block, biases and geometry from a fixed linear congruential sequence (`capsaicin/src/study/data.rs`) |
+| Workload | 4096 instances per block, biases and geometry from a fixed linear congruential sequence (`capsaicin/src/study/data.rs` at `2216996`; see [after the move](#after-the-move-out-of-the-library)) |
 | Hardware | Intel Xeon Platinum 8488C, 16 vCPUs (8 cores, 2 threads per core, 1 socket), 61 GiB memory, a shared cloud host with load average 5.0 to 5.4 during the runs; no clock or governor setting was fixed |
 | Threads | one: the harness starts no threads and the process was not pinned to a core |
 | Toolchain | rustc 1.100.0 (0ef1bc386 2026-11-09), LLVM 23.1.5; `-C target-cpu=native` selects AVX-512 (the "AVX-512" column), the default selects the x86-64 baseline, SSE2 only (the "SSE2" column) |
-| capsaicin commit | `2216996` (the code measured; the document commits after it change no code) |
+| capsaicin commit | `2216996` (the code measured; the commits after it change none of it until the move recorded [below](#after-the-move-out-of-the-library), which changes where it is compiled and not what it computes) |
 | Reference version | none applies: the runs compare three in-engine forms of a toy model, and no device behaviour is claimed |
 | Command | `RUSTFLAGS="-C target-cpu=native" cargo bench --bench scalar_call`, then the same without `RUSTFLAGS` |
 | What is timed | one call that evaluates a whole 4096-instance block, already in memory; data generation and the packing into struct-of-arrays are outside the clock |
@@ -172,6 +173,41 @@ Medians of the second run, as in the table.
 - **The measurement is an upper bound for Route B.** The batched form was
   written by hand. A compiler's output has to be checked for the same
   vectorisation, and the measurement repeated, on the first model.
+
+### After the move out of the library
+
+The harness is not part of the `capsaicin` library API. Since 2026-12-24
+(#400) it lives in `capsaicin/benches/study/`, beside its bench; before
+that it was `capsaicin/src/study/`, the path in the record above. The
+move changes the crate the code is compiled in, which can change what
+the compiler inlines, so the measurement was repeated on both sides of
+it. The code that runs is the same: `data.rs`, `driver.rs`, `timing.rs`
+and `toy.rs` are byte-for-byte unchanged, and `modes.rs` loses two
+readers of its output columns that only the tests called.
+
+| Item | Value |
+|---|---|
+| Circuit | none, as above |
+| capsaicin commits | `c8af506` (before the move) and the commit carrying this note (after it) |
+| Hardware | AMD RYZEN AI MAX+ 395, 32 vCPUs (16 cores, 2 threads per core, 1 socket), 124 GiB memory, a shared cloud host with load average 2.2 to 4.3 during the runs; no clock or governor setting was fixed |
+| Threads | one, as above |
+| Toolchain | rustc 1.100.1 (20ddd0171 2026-11-25); the default target, the x86-64 baseline, SSE2 only. `target-cpu=native` was not repeated |
+| Reference version | none applies, as above |
+| Command | `cargo bench --bench scalar_call` |
+| Repetitions | six runs per side, alternated, each run as above; the median of a run's 15 rounds is compared |
+| Date | 2026-12-24 |
+
+These numbers are that host's own and do not replace the table above,
+which was measured on the host it names. Eight of the nine rows keep a
+median within 4% on the two sides: within 1%, except resistor batched
+(+3%, with runs from 0.15 to 0.18 ns on both sides) and toy MOSFET
+arithmetic scalar direct (+1.6%, 8.0 to 8.2 ns). The ninth, resistor
+scalar direct, fell from 1.00 to 0.80 ns, a fifth, outside the spread of
+its runs on either side (0.996 to 1.006 ns before, 0.797 to 0.803 ns
+after). The shift is in one row only. The reading above is not changed on
+this host: the opaque ABI costs 0.4 ns more than the direct call on the
+resistor (0.2 ns before the move), and the batched arithmetic toy MOSFET
+is 2.2 to 2.3 times faster than a scalar call on both sides.
 
 ## Fit with the sweep engine
 
@@ -348,6 +384,14 @@ stays in effect across files.
 | `` `ifdef ``, `` `ifndef `` | Opens a conditional on whether a macro is defined. The branches are read token by token, so a conditional may open and close on one line, and one opened in macro text is closed in the file (crate's rule) |
 | `` `elsif `` | The LRM lists it among the supported directives (clause 10.1), so it is implemented: it takes its branch when no earlier branch was taken and its macro is defined |
 | `` `else ``, `` `endif `` | Close a conditional. Each conditional must close in the file that opened it (crate's rule); the note of that diagnostic names the include that read the file |
+
+Macro text is checked where it is expanded: a lexical error in the text of a
+`` `define `` is reported by each expansion that reaches it in an active
+branch, and not at all if the macro is never expanded (crate's rule). A word
+that touches a number in macro text is part of that spelling and is not
+replaced, even if a formal argument has its name. Passing a macro name as an
+argument and calling the formal (`` `f(x) `` in the text of a macro with a
+formal `f`) is not supported and is a diagnostic.
 
 Text that a conditional skips is not read: it may use undefined macros and
 name missing include files. Lexical errors in skipped text are ignored. An

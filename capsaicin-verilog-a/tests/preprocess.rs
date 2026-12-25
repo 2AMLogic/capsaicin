@@ -1003,3 +1003,44 @@ fn a_token_stream_reports_what_it_read() {
     );
     assert_eq!(stream.tokens()[5].kind, TokenKind::Punct(";"));
 }
+
+#[test]
+fn a_formal_does_not_replace_the_scale_factor_of_a_number() {
+    let inline = ok(&[], "+2 * (8'h 1e+3k)");
+    let text = "`define HEX 8'h\n`define GAIN(k) k * (`HEX 1e+3k)\n`GAIN(+2)";
+    let expanded = ok(&[], text);
+    assert!(expanded
+        .tokens()
+        .iter()
+        .map(|t| &t.kind)
+        .eq(inline.tokens().iter().map(|t| &t.kind)));
+    let scaled = &expanded.tokens()[expanded.tokens().len() - 2];
+    assert_eq!(expanded.text(scaled), "3k");
+    let location = expanded.location(scaled);
+    assert_eq!(
+        (location.line, location.column),
+        common::line_column(text, "3k", 0)
+    );
+}
+
+#[test]
+fn a_call_of_a_formal_argument_is_diagnosed_and_not_looked_up() {
+    let text = "`define f(x) 0\n`define SQR(x) ((x)*(x))\n`define APPLY(f,x) `f(x)\n`APPLY(SQR,3)";
+    let diagnostics = common::run(&[], text).unwrap_err();
+    assert_eq!(diagnostics.len(), 1);
+    let error = diagnostics.first().unwrap();
+    assert_eq!(error.kind, DiagnosticKind::UnsupportedMacroConstruct);
+    assert_eq!(error.location.to_string(), "<string>:3:20");
+}
+
+#[test]
+fn lexical_errors_in_a_macro_body_follow_its_conditional() {
+    let text = "`define ID(x) x\n`define SELECT(flag) `ifdef flag .5 `else 1.0 `endif\nparameter real gain = `ID(`SELECT(VENDOR));";
+    assert_eq!(spelling(&[], text), "parameter real gain = 1.0 ;");
+    let config = Config::default().with_define(Define::flag("VENDOR"));
+    let diagnostics = run_with(config, &[], text).unwrap_err();
+    assert_eq!(diagnostics.len(), 1);
+    let error = diagnostics.first().unwrap();
+    assert_eq!(error.kind, DiagnosticKind::MalformedNumber);
+    assert_eq!(error.location.to_string(), "<string>:2:34");
+}

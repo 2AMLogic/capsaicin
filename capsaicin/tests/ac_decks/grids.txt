@@ -1,0 +1,41 @@
+# Each line is the arguments of one `.ac` card. `update_expected.sh` runs
+# every line under the oracle and writes the frequencies to `grids.expected`;
+# `tests/ac_oracle.rs` lays out the same grids and compares.
+
+# Stop on the grid.
+dec 3 1 100
+oct 2 1 8
+lin 5 1 10
+lin 4 0 3
+dec 7 0.3 300
+oct 3 0.7 5.6
+
+# Stop off the grid.
+dec 3 1 50
+dec 3 1 99.999999
+dec 1 2 1000
+dec 10 2 21
+dec 10 1 999.999999
+dec 1 1 999.9999999999
+dec 1 1 999.9999999999999
+oct 2 1 10
+oct 3 100 850
+oct 1 1 7.9999
+oct 1 1 7.99
+oct 1 1 7.9
+oct 1 1meg 7.999meg
+oct 12 1 1.999
+oct 12 1 1.99
+dec 3 3 2999.999999999
+
+# One point.
+lin 1 1 10
+lin 2 100 200
+lin 2 0 3
+lin 3 100 200
+lin 3 5 5
+dec 3 5 5
+oct 3 5 5
+dec 1 1 5
+oct 1 1 1.5
+dec 10 1k 1.0001k

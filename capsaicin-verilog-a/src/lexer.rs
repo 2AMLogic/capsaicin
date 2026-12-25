@@ -437,6 +437,7 @@ impl Lexeme {
     }
 }
 
+#[derive(Debug, Clone)]
 pub(crate) struct LexError {
     pub(crate) kind: DiagnosticKind,
     pub(crate) span: Span,

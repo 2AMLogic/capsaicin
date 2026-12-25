@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use capsaicin_netlist::expr::normalize_param_name;
+
 use crate::error::{Error, Location};
 use crate::expr;
 
@@ -16,7 +18,7 @@ pub(crate) enum ParamValue {
 }
 
 impl ParamValue {
-    fn from_text(text: &str) -> Self {
+    pub(crate) fn from_text(text: &str) -> Self {
         let inner = unwrap(text);
         match expr::parse_number(inner) {
             Some(n) => Self::Num(n),
@@ -58,6 +60,8 @@ pub(crate) struct Element {
     pub name: Box<str>,
     pub nodes: Vec<Box<str>>,
     /// The model name, subcircuit name or value that follows the nodes.
+    /// A resistor keeps its delimiters to distinguish a braced or quoted
+    /// expression from a bare model name.
     pub target: Option<Box<str>>,
     pub params: Vec<Param>,
     pub location: Location,
@@ -221,7 +225,7 @@ fn element(
     at: impl Fn(usize) -> Location,
 ) -> Result<Statement, Error> {
     let name: Box<str> = first.text.to_ascii_lowercase().into();
-    let mut positionals: Vec<Box<str>> = rest.positionals().map(Into::into).collect();
+    let mut positionals: Vec<_> = rest.positional_words().collect();
     let params = rest.pairs(&at);
     // A resistor, a capacitor or an inductor may carry its value as its own
     // letter's parameter (`r = ...`); then no word after its two nodes is
@@ -232,11 +236,16 @@ fn element(
     let target = if value_parameter {
         None
     } else if positionals.len() > 1 {
-        positionals.pop()
+        positionals
+            .pop()
+            .map(|word| if kind == 'r' { word } else { unwrap(word) }.into())
     } else {
         None
     };
-    let nodes = positionals;
+    let nodes: Vec<_> = positionals
+        .into_iter()
+        .map(|node| unwrap(node).into())
+        .collect();
     if nodes.is_empty() {
         return Err(
             Error::new(format!("element `{name}` has no nodes: `{}`", first.text))
@@ -384,12 +393,16 @@ impl WordsView<'_> {
 
     /// Words that are not part of an assignment, in order, with quotes off.
     fn positionals(&self) -> impl Iterator<Item = &str> {
+        self.positional_words().map(unwrap)
+    }
+
+    fn positional_words(&self) -> impl Iterator<Item = &str> {
         let used = self.used();
         self.words
             .iter()
             .enumerate()
             .filter(move |(i, _)| !used[*i])
-            .map(|(_, w)| unwrap(&w.text))
+            .map(|(_, w)| w.text.as_str())
     }
 
     /// The `name = value` pairs, in order, with quotes and braces removed
@@ -399,8 +412,8 @@ impl WordsView<'_> {
         for (first, next) in self.assignments() {
             let head = &self.words[first].text;
             let (name, mut value) = match assignment(head) {
-                Some(eq) => (head[..eq].to_ascii_lowercase(), head[eq + 1..].to_owned()),
-                None => (head.to_ascii_lowercase(), String::new()),
+                Some(eq) => (&head[..eq], head[eq + 1..].to_owned()),
+                None => (head.as_str(), String::new()),
             };
             for word in &self.words[first + 1..next] {
                 let text = word.text.strip_prefix('=').unwrap_or(&word.text);
@@ -410,8 +423,8 @@ impl WordsView<'_> {
                 value.push_str(text);
             }
             pairs.push(Param {
-                name: name.into_boxed_str(),
-                value: ParamValue::from_text(value.trim()),
+                name: normalize_param_name(name).into_boxed_str(),
+                value: ParamValue::from_text(value.trim_ascii()),
                 location: at(self.words[first].column),
             });
         }

@@ -9,6 +9,7 @@ use std::{
 
 use capsaicin_netlist::{
     expand, parse_str, ErrorKind, FileResolver, FlatElement, MemResolver, Parser, PathKind,
+    SaveCard, SaveVector, Statement,
 };
 
 fn err(text: &str) -> capsaicin_netlist::Error {
@@ -67,8 +68,8 @@ fn errors_report_file_line_and_column() {
             "<string>:2:9: error[unknown_function]: 'nosuch' is not a parameter and not a known function",
         ),
         (
-            "t\nR1 1 0 {1e400}\n",
-            "<string>:2:9: error[number_out_of_range]: number too large for a double",
+            "t\nR1 1 0 {2^--(2)}\n",
+            "<string>:2:16: error[unexpected_token]: expected a number for '-' to negate, found end of expression",
         ),
         (
             "t\nR1 1 0 {1\n",
@@ -101,6 +102,34 @@ fn errors_report_file_line_and_column() {
         (
             "t\n.ic i(v1)=0\n",
             "<string>:2:5: error[unsupported_syntax]: only v(node)=value is supported in .ic and .nodeset",
+        ),
+        (
+            "t\n.save\n",
+            "<string>:2:1: error[unexpected_token]: .save needs at least one vector: all, v(name) or i(name)",
+        ),
+        (
+            "t\n.save out\n",
+            "<string>:2:7: error[unexpected_token]: expected 'all', v(name) or i(name) in .save, found 'out'",
+        ),
+        (
+            "t\n.save vm(out)\n",
+            "<string>:2:7: error[unsupported_syntax]: only v(name) and i(name) are supported in .save, not 'vm(...)'",
+        ),
+        (
+            "t\n.save v(out\n",
+            "<string>:2:12: error[unexpected_token]: expected ')' after the name, found end of line",
+        ),
+        (
+            "t\n.save v()\n",
+            "<string>:2:9: error[unexpected_token]: expected a node or source name, found ')'",
+        ),
+        (
+            "t\n.save v(out)*2\n",
+            "<string>:2:13: error[unexpected_token]: expected 'all', v(name) or i(name) in .save, found '*2'",
+        ),
+        (
+            "t\n.subckt s a\n.save v(m)\n.ends\n",
+            "<string>:3:1: error[card_not_allowed_in_subckt]: .save is not allowed inside a .subckt",
         ),
         (
             "t\n.subckt s a\n.ends other\n",
@@ -152,6 +181,55 @@ fn errors_point_into_the_included_file() {
     assert_eq!(e.kind, ErrorKind::UnsupportedElement);
     assert_eq!(e.to_string(), "lib/parts.sp:2:3: error[unsupported_element]: unsupported element 'j1': element type 'j' is outside the linear subset (r l c v i k e f g h x)");
     assert_eq!((e.path(), e.line(), e.column()), ("lib/parts.sp", 2, 3));
+}
+
+/// A `.save` card is a statement wherever a card is allowed: at the top
+/// level, in an included file and in a library section. An error in it
+/// names that file.
+#[test]
+fn a_save_card_is_read_where_a_card_is_allowed() {
+    let mut resolver = MemResolver::new();
+    resolver
+        .add("lib/parts.sp", "R1 1 0 1k\n.save i(v1)\n")
+        .add(
+            "lib/corners.sp",
+            ".lib fast\n.save v(out)\n.endl fast\n.lib slow\n.save vm(out)\n.endl slow\n",
+        );
+    let mut parser = Parser::with_resolver(Box::new(resolver));
+    let deck = parser
+        .parse_str("t\nV1 1 0\n.include lib/parts.sp\n.lib lib/corners.sp fast\n")
+        .unwrap();
+    let saves: Vec<&SaveCard> = deck
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::Save(card) => Some(card),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        saves.len(),
+        2,
+        "one card from the include, one from the section"
+    );
+    assert_eq!(
+        (saves[0].vectors.clone(), saves[1].vectors.clone()),
+        (
+            vec![SaveVector::Current("v1".into())],
+            vec![SaveVector::Voltage("out".into())]
+        )
+    );
+
+    let mut resolver = MemResolver::new();
+    resolver.add("lib/corners.sp", ".lib slow\n.save vm(out)\n.endl slow\n");
+    let mut parser = Parser::with_resolver(Box::new(resolver));
+    let e = parser
+        .parse_str("t\n.lib lib/corners.sp slow\n")
+        .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "lib/corners.sp:2:7: error[unsupported_syntax]: only v(name) and i(name) are supported in .save, not 'vm(...)'"
+    );
 }
 
 #[test]
@@ -864,6 +942,45 @@ fn expression_errors_report_line_and_column_inside_braces() {
     assert_eq!(e.to_string(), "<string>:2:16: error[unexpected_token]: expected a number, parameter or '(', found end of expression");
 }
 
+/// Every `.save` form this parser does not read is an error at the token
+/// that is not accepted, with the kinds `docs/netlist-subset.md` records.
+#[test]
+fn save_refuses_every_form_it_does_not_read() {
+    let cases: &[(&str, ErrorKind)] = &[
+        ("t\n.save\n", ErrorKind::UnexpectedToken),
+        ("t\n.save ,\n", ErrorKind::UnexpectedToken),
+        ("t\n.save allv\n", ErrorKind::UnexpectedToken),
+        ("t\n.save alli\n", ErrorKind::UnexpectedToken),
+        ("t\n.save out\n", ErrorKind::UnexpectedToken),
+        ("t\n.save time v(out)\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v1#branch\n", ErrorKind::UnexpectedToken),
+        ("t\n.save @r1[i]\n", ErrorKind::UnexpectedToken),
+        ("t\n.save 2+2\n", ErrorKind::UnexpectedToken),
+        ("t\n.save {v(out)}\n", ErrorKind::UnexpectedToken),
+        ("t\n.save \"v(out)\"\n", ErrorKind::UnexpectedToken),
+        ("t\n.save all(out)\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v\n", ErrorKind::UnexpectedToken),
+        ("t\n.save i\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v(out) =1\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v(out) i\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v()\n", ErrorKind::UnexpectedToken),
+        ("t\n.save i()\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v(in,out)\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v((out)\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v(out))\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v(out)(\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v(out\n", ErrorKind::UnexpectedToken),
+        ("t\n.save v(out)*2\n", ErrorKind::UnexpectedToken),
+        ("t\n.save vm(out)\n", ErrorKind::UnsupportedSyntax),
+        ("t\n.save p(out)\n", ErrorKind::UnsupportedSyntax),
+        ("t\n.save vi(out)\n", ErrorKind::UnsupportedSyntax),
+        ("t\n.save v(out) vv(in)\n", ErrorKind::UnsupportedSyntax),
+    ];
+    for (text, kind) in cases {
+        assert_eq!(err(text).kind, *kind, "{text}");
+    }
+}
+
 #[test]
 fn nothing_is_skipped_silently() {
     for (text, kind) in [
@@ -875,16 +992,17 @@ fn nothing_is_skipped_silently() {
         ("t\nS1 1 2 3 4 swmod\n", ErrorKind::UnsupportedElement),
         ("t\nW1 1 0 swmod\n", ErrorKind::UnsupportedElement),
         ("t\n.control\nrun\n.endc\n", ErrorKind::UnsupportedCard),
-        ("t\n.save all\n", ErrorKind::UnsupportedCard),
         ("t\n.meas tran vpp pp v(1)\n", ErrorKind::UnsupportedCard),
         ("t\n.title Something\n", ErrorKind::UnsupportedCard),
+        ("t\n.saves all\n", ErrorKind::UnsupportedCard),
+        ("t\n.saveall\n", ErrorKind::UnsupportedCard),
     ] {
         assert_eq!(err(text).kind, kind, "{text}");
     }
 }
 
 #[test]
-fn expansion_errors_name_the_offending_element() {
+fn expansion_errors_name_the_offending_statement() {
     let cases: &[(&str, &str)] = &[
         (
             "t\nX1 a b s\n",
@@ -899,8 +1017,8 @@ fn expansion_errors_name_the_offending_element() {
             "<string>:2:9: error[undefined_parameter]: undefined parameter 'r'",
         ),
         (
-            "t\n.param r=1k\n.param r={r*2}\nR1 1 0 {nosuch}\n",
-            "<string>:4:9: error[undefined_parameter]: undefined parameter 'nosuch'",
+            "t\n.param r=1k\n.param r={r*2}\nR1 1 0 {r}\n",
+            "<string>:3:11: error[undefined_parameter]: undefined parameter 'r'",
         ),
         (
             "t\nR1 1 0 1k\nR1 2 0 1k\n",

@@ -45,7 +45,6 @@ pub mod ast;
 pub mod error;
 pub mod expand;
 pub mod expr;
-pub mod fuzz_check;
 pub mod lexer;
 pub mod parser;
 pub mod printer;
@@ -53,8 +52,8 @@ pub mod source;
 
 pub use ast::{
     AcSpec, AcSweep, AcSweepKind, Analysis, AnalysisCard, Coupling, DcSweep, Deck, Element,
-    GlobalCard, IcCard, OptionCard, ParamCard, Statement, SubcktDef, SubcktInstance, TempCard,
-    Tran, TwoTerminal, Waveform,
+    GlobalCard, IcCard, OptionCard, ParamCard, SaveCard, SaveVector, Statement, SubcktDef,
+    SubcktInstance, TempCard, Tran, TwoTerminal, Waveform,
 };
 pub use error::{Error, ErrorKind, Result};
 pub use expand::{expand, FlatCircuit, FlatElement, FlatWaveform};

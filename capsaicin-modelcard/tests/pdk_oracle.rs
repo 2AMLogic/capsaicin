@@ -7,15 +7,16 @@
 //! from the same files this crate reads.
 
 mod common;
+mod oracle_tables;
 
 use std::collections::BTreeMap;
 
 use capsaicin_modelcard::{
-    oracle::{parse_show, parse_showmod},
     resolve::{BinRule, ResolveKind},
     Instance, Library, Pdk, ResolvedInstance,
 };
 use common::{close, pdks, Deck};
+use oracle_tables::{parse_show, parse_showmod};
 
 /// One instance to resolve and to ask ngspice about.
 struct Sample {
@@ -128,7 +129,11 @@ fn resolved_parameters_match_ngspice() {
     let Some(oracle) = common::ngspice() else {
         return;
     };
-    eprintln!("oracle: {} ({})", common::version(&oracle), oracle.source);
+    eprintln!(
+        "oracle: {} ({})",
+        oracle.identified.version(),
+        oracle.source
+    );
     let mut compared = 0;
     for pdk in Pdk::ALL {
         for corner in pdk.corners() {

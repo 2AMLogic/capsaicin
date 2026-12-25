@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["capsaicin", "capsaicin-bench", "capsaicin-corpus", "capsaicin-diff", "capsaicin-modelcard", "capsaicin-netlist", "capsaicin-profile", "capsaicin-verilog-a", "device-oracle"]
+members = ["capsaicin", "capsaicin-bench", "capsaicin-corpus", "capsaicin-criterion", "capsaicin-diff", "capsaicin-modelcard", "capsaicin-netlist", "capsaicin-profile", "capsaicin-verilog-a", "capsaicin-wasm", "device-oracle"]
 exclude = ["fuzz"]
 
 [workspace.package]

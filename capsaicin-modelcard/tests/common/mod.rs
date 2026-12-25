@@ -10,8 +10,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use capsaicin_modelcard::{Library, Pdk, Pdks};
+use capsaicin_device_oracle::ngspice;
+use capsaicin_modelcard::{Instance, Library, Pdk, Pdks, ResolvedInstance};
 
 /// The PDKs under `PDK_ROOT`, or `None` with the reason printed.
 pub fn pdks() -> Option<Pdks> {
@@ -24,74 +26,52 @@ pub fn pdks() -> Option<Pdks> {
     }
 }
 
-/// The ngspice binary the comparison runs: the pinned oracle's.
+/// The ngspice the comparison runs, as the shared resolver identifies it,
+/// and where its path came from.
 #[derive(Clone, Debug)]
 pub struct Oracle {
-    pub binary: PathBuf,
-    /// Where it came from, for the record.
+    /// The oracle: the binary to run and the banner it prints.
+    pub identified: ngspice::Oracle,
+    /// Where the path came from, for the record.
     pub source: &'static str,
 }
 
 /// The ngspice to run. `CAPSAICIN_NGSPICE` names a binary; otherwise the
 /// repository's pinned oracle, `tools/oracle/ngspice`, when it is present,
-/// supplies the verified binary it built (`--path`), and the comparison
-/// runs the pin or not at all; without the script, `ngspice` on `PATH`.
+/// supplies the verified binary it built, and the comparison runs the pin
+/// or not at all; without the script, `ngspice` on `PATH`. The shared
+/// resolver identifies the chosen path, so a path that is the wrapper
+/// gives the binary it provides, the one to run for a deck's `.spiceinit`
+/// to apply. The path is chosen here because the resolver looks for the
+/// wrapper in the working directory, which is this crate's, not the
+/// repository's.
 pub fn ngspice() -> Option<Oracle> {
-    if let Some(path) = std::env::var_os("CAPSAICIN_NGSPICE") {
-        let path = PathBuf::from(path);
-        return path.is_file().then_some(Oracle {
-            binary: path,
-            source: "CAPSAICIN_NGSPICE",
-        });
+    let (path, source) = if let Some(path) = std::env::var_os(ngspice::NGSPICE_ENV) {
+        (PathBuf::from(path), "CAPSAICIN_NGSPICE")
+    } else {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/oracle/ngspice");
+        if script.is_file() {
+            (script, "tools/oracle/ngspice")
+        } else {
+            (PathBuf::from("ngspice"), "ngspice on PATH")
+        }
+    };
+    match ngspice::Oracle::with_version(path) {
+        Ok(identified) => Some(Oracle { identified, source }),
+        Err(e) => {
+            eprintln!("skipping: no ngspice oracle from {source}: {e}");
+            None
+        }
     }
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/oracle/ngspice");
-    if script.is_file() {
-        let out = Command::new(&script).arg("--path").output();
-        return match out {
-            Ok(out) if out.status.success() => {
-                let binary = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-                binary.is_file().then_some(Oracle {
-                    binary,
-                    source: "tools/oracle/ngspice",
-                })
-            }
-            other => {
-                let stderr = other
-                    .as_ref()
-                    .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
-                    .unwrap_or_else(|e| e.to_string());
-                eprintln!("skipping: the pinned oracle is not available: {stderr}");
-                None
-            }
-        };
-    }
-    which("ngspice").map(|binary| Oracle {
-        binary,
-        source: "ngspice on PATH",
-    })
 }
 
-/// The first line of ngspice's banner, for the record.
-pub fn version(oracle: &Oracle) -> String {
-    Command::new(&oracle.binary)
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .find(|l| l.contains("ngspice-"))
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| "unknown".to_owned())
-}
-
-fn which(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
+/// The pinned oracle, or `None` with the reason printed.
+pub fn oracle() -> Option<Oracle> {
+    let oracle = ngspice();
+    if oracle.is_none() {
+        eprintln!("skipping: no ngspice oracle; see CAPSAICIN_NGSPICE");
+    }
+    oracle
 }
 
 /// The `.spiceinit` written next to a deck, so that ngspice reads the PDK
@@ -198,20 +178,30 @@ impl Deck {
     }
 }
 
-/// Runs the deck `text` through ngspice and returns what it wrote. The
-/// deck goes into a directory of its own, so the tests that run in
-/// parallel do not share a `.spiceinit`: `spiceinit` is written beside it
-/// unless it is empty.
+static DECKS: AtomicU64 = AtomicU64::new(0);
+
+/// The directory one `run_deck` call writes its deck in: under this
+/// process's own directory, named after the deck and counted per call, so
+/// that two calls on one deck never share it.
+pub fn scratch_dir(name: &str) -> PathBuf {
+    let stem = name.replace(['/', ' '], "_");
+    std::env::temp_dir()
+        .join(format!("capsaicin-modelcard-oracle-{}", std::process::id()))
+        .join(format!("{stem}-{}", DECKS.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Runs the deck `text` through ngspice and returns what it wrote. Each
+/// call writes its deck in a directory of its own, so the tests that run
+/// in parallel, on one deck or many, share neither a `.spiceinit` nor the
+/// files ngspice writes: `spiceinit` is written beside the deck unless it
+/// is empty.
 pub fn run_deck(
     name: &str,
     text: &str,
     spiceinit: &str,
     oracle: &Oracle,
 ) -> Result<String, String> {
-    let stem = name.replace(['/', ' '], "_");
-    let dir = std::env::temp_dir()
-        .join(format!("capsaicin-modelcard-oracle-{}", std::process::id()))
-        .join(&stem);
+    let dir = scratch_dir(name);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let deck = dir.join("deck.spice");
     let output = dir.join("deck.out");
@@ -219,24 +209,35 @@ pub fn run_deck(
     if !spiceinit.is_empty() {
         std::fs::write(dir.join(".spiceinit"), spiceinit).map_err(|e| e.to_string())?;
     }
-    // The pinned binary, run the way the PDK's own decks are run: in a
-    // directory that holds the PDK's settings, without `-n`. The oracle
-    // script itself adds `-n`; `--path` gives its binary so that sky130's
-    // settings can apply.
-    let status = Command::new(&oracle.binary)
+    // The identified binary, never the oracle script, which adds `-n`: run
+    // the way the PDK's own decks are run, in a directory that holds the
+    // PDK's settings, so that sky130's apply.
+    let status = Command::new(&oracle.identified.path)
         .arg("-b")
         .arg("-o")
         .arg(&output)
         .arg(&deck)
         .current_dir(&dir)
         .status()
-        .map_err(|e| format!("cannot run {}: {e}", oracle.binary.display()))?;
+        .map_err(|e| format!("cannot run {}: {e}", oracle.identified.path.display()))?;
     let text = std::fs::read_to_string(&output).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
     if !status.success() || text.contains("Simulation interrupted") || text.contains("aborted") {
         return Err(format!("ngspice failed on {}:\n{text}", deck.display()));
     }
     Ok(text)
+}
+
+/// The reader on `text`, written to a file in a scratch directory of its
+/// own, which is removed afterwards; `tag` names the directory.
+pub fn load_text(tag: &str, text: &str) -> Library {
+    let dir = scratch_dir(tag);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("deck.spice");
+    std::fs::write(&file, text).unwrap();
+    let lib = Library::load(&file).unwrap_or_else(|e| panic!("loading the deck: {e}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    lib
 }
 
 /// Loads a corner, or `None` with the error printed.
@@ -263,4 +264,38 @@ pub fn sections(pdk: Pdk) -> Option<Vec<String>> {
 /// with six significant digits.
 pub fn close(actual: f64, printed: f64) -> bool {
     (actual - printed).abs() <= 1e-5 * actual.abs().max(printed.abs()).max(1e-30)
+}
+
+/// `deck` with its first `from` changed to `to`, which it must hold.
+pub fn changed(deck: &str, from: &str, to: &str) -> String {
+    let changed = deck.replacen(from, to, 1);
+    assert_ne!(changed, deck, "the deck has no {from}");
+    changed
+}
+
+/// What the reader needs from a deck: its model, parameters and
+/// subcircuits, which are everything before the control block.
+pub fn definitions(deck: &str) -> String {
+    let before = deck.split(".control").next().unwrap();
+    format!("{before}.end\n")
+}
+
+pub fn resolve(lib: &Library, instance: &Instance) -> ResolvedInstance {
+    lib.resolve(instance)
+        .unwrap_or_else(|e| panic!("resolving {}: {e}", instance.name))
+}
+
+/// A scalar from a control-block print command.
+pub fn scalar(out: &str, name: &str) -> Option<f64> {
+    let prefix = format!("{name} =");
+    out.lines()
+        .find_map(|line| line.strip_prefix(&prefix))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The value ngspice printed for a MOSFET parameter.
+pub fn printed(out: &str, mos: &str, param: &str) -> Option<f64> {
+    scalar(out, &format!("@{mos}[{param}]"))
 }
