@@ -204,6 +204,6 @@ fn parse_options(args: &[OsString], required: &[&str]) -> Result<Options, String
 /// hyperthread of the same core gains little.
 pub fn default_workers() -> usize {
     crate::host::physical_cores()
-        .or_else(capsaicin_profile::procfs::logical_cpus)
+        .or_else(capsaicin_profile::host::logical_cpus)
         .unwrap_or(1) as usize
 }
