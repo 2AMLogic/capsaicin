@@ -5,7 +5,9 @@
 
 use std::path::Path;
 
-use capsaicin_verilog_a::{Config, Diagnostics, Location, MemProvider, Preprocessor, TokenStream};
+use capsaicin_verilog_a::{
+    Config, Diagnostics, Location, MemProvider, Parser, Preprocessor, SyntaxTree, TokenStream,
+};
 
 pub trait Shifted {
     /// The same position, `columns` further to the right.
@@ -80,4 +82,46 @@ pub fn errors(files: &[(&str, &str)], text: &str) -> Vec<String> {
         .iter()
         .map(ToString::to_string)
         .collect()
+}
+
+/// Preprocesses `text` as the top-level file `<string>`, reading `files`,
+/// then parses the token stream.
+pub fn parse_with(
+    config: Config,
+    files: &[(&str, &str)],
+    text: &str,
+) -> Result<SyntaxTree, Diagnostics> {
+    Parser::new(config.limits).parse(run_with(config, files, text)?)
+}
+
+pub fn parse(files: &[(&str, &str)], text: &str) -> Result<SyntaxTree, Diagnostics> {
+    parse_with(Config::default(), files, text)
+}
+
+/// The tree of `text`, or a panic that prints every diagnostic.
+pub fn parsed(files: &[(&str, &str)], text: &str) -> SyntaxTree {
+    parse(files, text).unwrap_or_else(|diagnostics| panic!("{diagnostics}"))
+}
+
+/// The tree of `text` with no file but the top-level one.
+pub fn tree(text: &str) -> SyntaxTree {
+    parsed(&[], text)
+}
+
+/// Every diagnostic of parsing `text`, as it prints.
+pub fn failures(files: &[(&str, &str)], text: &str) -> Vec<String> {
+    parse(files, text)
+        .expect_err("the input has diagnostics")
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The one module of `text`.
+pub fn module(text: &str) -> capsaicin_verilog_a::Module {
+    let tree = tree(text);
+    let [capsaicin_verilog_a::Description::Module(module)] = tree.descriptions.as_slice() else {
+        panic!("expected exactly one module in {text}");
+    };
+    module.clone()
 }

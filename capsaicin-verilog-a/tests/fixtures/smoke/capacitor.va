@@ -1,0 +1,17 @@
+`include "disciplines.va"
+`define SMOKE_CAPACITOR_CURRENT(c) (c * ddt(V(p, n)))
+
+// A smoke test of the compiler: a linear capacitor. Written for this
+// repository; not a model of any device and not a PDK file.
+module smoke_capacitor(p, n);
+  inout p, n;
+  electrical p, n;
+
+  parameter real c = 1.0p from (0.0:inf);
+  parameter real leak = 0.0 from [0.0:inf);
+
+  analog begin
+    I(p, n) <+ `SMOKE_CAPACITOR_CURRENT(c);
+    I(p, n) <+ leak * V(p, n);
+  end
+endmodule

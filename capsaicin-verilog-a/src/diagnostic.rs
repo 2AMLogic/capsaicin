@@ -2,10 +2,12 @@
 
 use std::fmt;
 
-use crate::source::{Location, Span};
+use crate::preprocess::Invocation;
+use crate::source::{Location, SourceMap, Span};
 
-/// Why the preprocessor could not finish. The [`Display`](fmt::Display)
-/// implementation is the stable snake_case token that appears in `error[...]`.
+/// Why the preprocessor or the parser could not finish. The
+/// [`Display`](fmt::Display) implementation is the stable snake_case token
+/// that appears in `error[...]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DiagnosticKind {
@@ -69,6 +71,20 @@ pub enum DiagnosticKind {
     StrayElsif,
     /// An `endif with no open `ifdef or `ifndef.
     StrayEndif,
+    /// The input ends inside a construct the parser has not finished.
+    UnexpectedEof,
+    /// A token that cannot stand where it is: one the grammar does not
+    /// allow there, or a closing delimiter that does not match its opener.
+    UnexpectedToken,
+    /// A statement of the language the parser does not accept, such as a
+    /// `case` statement or an event control.
+    UnsupportedStatement,
+    /// A construct of the language the parser does not accept, such as an
+    /// array declaration or a module instantiation.
+    UnsupportedConstruct,
+    /// Parentheses, operators, calls, blocks or statements nested deeper
+    /// than the configured limit (see [`Limits`](crate::Limits)).
+    NestingTooDeep,
 }
 
 impl fmt::Display for DiagnosticKind {
@@ -103,9 +119,39 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::StrayElse => "stray_else",
             DiagnosticKind::StrayElsif => "stray_elsif",
             DiagnosticKind::StrayEndif => "stray_endif",
+            DiagnosticKind::UnexpectedEof => "unexpected_eof",
+            DiagnosticKind::UnexpectedToken => "unexpected_token",
+            DiagnosticKind::UnsupportedStatement => "unsupported_statement",
+            DiagnosticKind::UnsupportedConstruct => "unsupported_construct",
+            DiagnosticKind::NestingTooDeep => "nesting_too_deep",
         };
         f.write_str(token)
     }
+}
+
+/// The notes of a diagnostic at a token the macro expansion `invocation`
+/// brought to the stream: one line per invocation on the way there,
+/// innermost first, each naming the macro and where it was invoked.
+pub(crate) fn invocation_notes(
+    invocation: Option<&Invocation>,
+    sources: &SourceMap,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(invocation) = invocation {
+        for (index, outer) in invocation.chain().enumerate() {
+            let lead = if index == 0 {
+                "while expanding"
+            } else {
+                "expanded from"
+            };
+            notes.push(format!(
+                "{lead} macro `{} invoked at {}",
+                outer.name,
+                sources.location(outer.site)
+            ));
+        }
+    }
+    notes
 }
 
 /// One problem, with its position resolved to file, line and column.
@@ -299,6 +345,11 @@ mod tests {
             DiagnosticKind::StrayElse,
             DiagnosticKind::StrayElsif,
             DiagnosticKind::StrayEndif,
+            DiagnosticKind::UnexpectedEof,
+            DiagnosticKind::UnexpectedToken,
+            DiagnosticKind::UnsupportedStatement,
+            DiagnosticKind::UnsupportedConstruct,
+            DiagnosticKind::NestingTooDeep,
         ];
         for kind in kinds {
             let token = kind.to_string();

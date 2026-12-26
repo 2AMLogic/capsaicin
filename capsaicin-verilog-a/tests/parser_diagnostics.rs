@@ -1,0 +1,615 @@
+//! Every diagnostic the parser issues, with the text it prints: a file, a
+//! line, a column and a message that says what to change, and, for text a
+//! macro brought to the stream, the notes that name the invocations. The
+//! inputs are short and written here; the tree is in memory.
+
+mod common;
+
+use capsaicin_verilog_a::{Config, DiagnosticKind, Parser, TokenKind};
+use common::{noted, parse, parse_with, run};
+
+/// The one diagnostic of `text`, as it prints.
+fn one(text: &str) -> String {
+    let found = common::failures(&[], text);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    found.into_iter().next().unwrap()
+}
+
+fn in_module(statement: &str) -> String {
+    one(&format!(
+        "module m; analog begin {statement} end endmodule\n"
+    ))
+}
+
+#[test]
+fn a_delimiter_that_does_not_match_its_opener_names_the_opener() {
+    assert_eq!(
+        one("module m(a, b];\nendmodule\n"),
+        "<string>:1:14: error[unexpected_token]: expected ')' to close the port list opened at <string>:1:9, found ']'"
+    );
+    assert_eq!(
+        in_module("V(a) <+ (1.0 + 2.0];"),
+        "<string>:1:42: error[unexpected_token]: expected ')' to close the parenthesised expression opened at <string>:1:32, found ']'"
+    );
+    assert_eq!(
+        in_module("x = f(a, b];"),
+        "<string>:1:34: error[unexpected_token]: expected ')' to close the argument list opened at <string>:1:29, found ']'"
+    );
+    assert_eq!(
+        one("module m; branch (a, b] br;\nendmodule\n"),
+        "<string>:1:23: error[unexpected_token]: expected ')' to close the branch terminals opened at <string>:1:18, found ']'"
+    );
+    // Either bracket closes a range, so this is not a mismatch (LRM 3.4.2).
+    assert!(parse(
+        &[],
+        "module m; parameter real r = 1.0 from (0:7];\nendmodule\n"
+    )
+    .is_ok());
+}
+
+#[test]
+fn a_declaration_that_is_not_the_grammar_is_named() {
+    assert_eq!(
+        one("module m; parameter real;\nendmodule\n"),
+        "<string>:1:25: error[unexpected_token]: expected the name of a parameter, found ';'"
+    );
+    assert_eq!(
+        one("module m; parameter real r;\nendmodule\n"),
+        "<string>:1:27: error[unexpected_token]: expected '=' and a default value after the name of a parameter, found ';'"
+    );
+    assert_eq!(
+        one("module m; parameter real from = 1.0;\nendmodule\n"),
+        "<string>:1:26: error[unexpected_token]: expected the name of a parameter, found the keyword 'from'",
+        "a reserved word cannot name a parameter"
+    );
+    assert_eq!(
+        one("module m; electrical;\nendmodule\n"),
+        "<string>:1:21: error[unexpected_token]: expected the name of a net, found ';'"
+    );
+    assert_eq!(
+        one("module m; branch (p, n);\nendmodule\n"),
+        "<string>:1:24: error[unexpected_token]: expected the name of a branch, found ';'"
+    );
+    assert_eq!(
+        one("module m; real a = ;\nendmodule\n"),
+        "<string>:1:20: error[unexpected_token]: expected an expression, found ';'"
+    );
+    assert_eq!(
+        one("module (a);\nendmodule\n"),
+        "<string>:1:8: error[unexpected_token]: expected the name of the module, found '('"
+    );
+    assert_eq!(
+        one("module m; parameter real r = 1.0 from 0:inf;\nendmodule\n"),
+        "<string>:1:39: error[unexpected_token]: expected '(' or '[' after 'from', found the number '0'"
+    );
+    assert_eq!(
+        one("module m; parameter real r = 1.0 from (0 inf);\nendmodule\n"),
+        "<string>:1:42: error[unexpected_token]: expected ':' between the bounds of a range, found the keyword 'inf'"
+    );
+    assert_eq!(
+        one("module m; parameter real r = 1.0 from (0:inf;\nendmodule\n"),
+        "<string>:1:45: error[unexpected_token]: expected ')' or ']' to close the range, found ';'"
+    );
+}
+
+#[test]
+fn a_declaration_that_is_not_the_grammar_is_named_once() {
+    // The cases above that leave a second diagnostic: the vector range and
+    // the net type are each reported where they stand.
+    let found = common::failures(&[], "module m(input [3:0] a);\nendmodule\n");
+    assert_eq!(
+        found,
+        ["<string>:1:16: error[unexpected_token]: expected the name of a port, found '['"],
+        "one diagnostic for the range: the second one would point at the same bracket"
+    );
+    let found = common::failures(&[], "module m; output reg a; endmodule\n");
+    assert_eq!(
+        found,
+        ["<string>:1:18: error[unexpected_token]: expected the name of a port, found the keyword 'reg'"]
+    );
+}
+
+#[test]
+fn the_input_can_end_inside_any_construct() {
+    let eof = |text: &str| one(text);
+    assert_eq!(
+        eof("module m; analog begin v = "),
+        "<string>:1:27: error[unexpected_eof]: expected an expression, found the end of the input"
+    );
+    assert_eq!(
+        eof("module m; analog begin x = (1.0 + 2.0"),
+        "<string>:1:38: error[unexpected_eof]: expected ')' to close the parenthesised expression opened at <string>:1:28, found the end of the input"
+    );
+    assert_eq!(
+        eof("module m; analog f("),
+        "<string>:1:20: error[unexpected_eof]: expected an expression, found the end of the input"
+    );
+    assert_eq!(
+        eof("module m; analog begin if (x"),
+        "<string>:1:29: error[unexpected_eof]: expected ')' after the condition of 'if', found the end of the input"
+    );
+    assert_eq!(
+        eof("module m; analog begin if (x)"),
+        "<string>:1:30: error[unexpected_eof]: expected a statement after the condition of 'if', found the end of the input"
+    );
+    assert_eq!(
+        eof("module m; analog begin if (x) x = 1.0; else"),
+        "<string>:1:44: error[unexpected_eof]: expected a statement after 'else', found the end of the input"
+    );
+    assert_eq!(
+        eof("module m; analog begin x = 1.0;"),
+        "<string>:1:32: error[unexpected_eof]: expected 'end' to close the block opened at <string>:1:18"
+    );
+    assert_eq!(
+        eof("module m;"),
+        "<string>:1:10: error[unexpected_eof]: expected 'endmodule' to close the module opened at <string>:1:1"
+    );
+    assert_eq!(
+        eof("module m(a"),
+        "<string>:1:11: error[unexpected_eof]: expected ')' to close the port list opened at <string>:1:9, found the end of the input"
+    );
+    assert_eq!(
+        eof("module m; (* a = 1"),
+        "<string>:1:19: error[unexpected_eof]: expected '*)' to close the attribute instance opened at <string>:1:11, found the end of the input"
+    );
+    assert_eq!(
+        eof("module m; analog V(a) <+ "),
+        "<string>:1:25: error[unexpected_eof]: expected an expression, found the end of the input"
+    );
+    assert_eq!(
+        eof("module m; parameter real r = 1.0 from (0"),
+        "<string>:1:41: error[unexpected_eof]: expected ':' between the bounds of a range, found the end of the input"
+    );
+}
+
+#[test]
+fn a_statement_the_subset_does_not_read_is_diagnosed_and_skipped() {
+    let unsupported = |statement: &str, column: usize, message: &str| {
+        let found = in_module(statement);
+        assert_eq!(
+            found,
+            format!("<string>:1:{column}: error[unsupported_statement]: {message}"),
+            "{statement}"
+        );
+    };
+    unsupported(
+        "case (x) 1: x = 1; endcase",
+        24,
+        "the 'case' statement is not supported",
+    );
+    unsupported(
+        "case (x) 1: begin case (y) 2: x = 1; endcase end endcase x = 2.0;",
+        24,
+        "the 'case' statement is not supported",
+    );
+    unsupported(
+        "for (i = 0; i < 2; i = i + 1) begin x = x + 1; end",
+        24,
+        "the 'for' statement is not supported",
+    );
+    unsupported(
+        "while (x > 0) x = x - 1;",
+        24,
+        "the 'while' statement is not supported",
+    );
+    unsupported(
+        "@(initial_step) x = 1;",
+        24,
+        "an analog event control statement is not supported",
+    );
+    unsupported(
+        "@clk x = 1;",
+        24,
+        "an analog event control statement is not supported",
+    );
+    unsupported(
+        "#5 x = 1.0;",
+        24,
+        "a delay control statement is not supported",
+    );
+    unsupported(
+        "V(a) : I(a) == 1.0;",
+        29,
+        "an indirect contribution (V(a) : I(a) == ...) is not supported",
+    );
+    // The statement is skipped whole: what follows it is read.
+    let diagnostics = parse(
+        &[],
+        "module m; real x; analog begin case (x) 1: x = 1; endcase x + 1; end endmodule\n",
+    )
+    .expect_err("two problems");
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.kind, diagnostic.column()))
+            .collect::<Vec<_>>(),
+        [
+            (DiagnosticKind::UnsupportedStatement, 32),
+            (DiagnosticKind::UnexpectedToken, 64)
+        ],
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_statement_that_assigns_nothing_is_diagnosed() {
+    assert_eq!(
+        in_module("x + 1;"),
+        "<string>:1:29: error[unexpected_token]: expected '=' or '<+' after the expression, found ';'"
+    );
+    assert_eq!(
+        in_module("x <+ 1.0;"),
+        "<string>:1:24: error[unexpected_token]: the left side of '<+' must be a signal access such as V(a, b)"
+    );
+    assert_eq!(
+        in_module("V(a) = 1.0;"),
+        "<string>:1:27: error[unexpected_token]: the left side of '=' must be a variable"
+    );
+    assert_eq!(
+        in_module("I(<a>) <+ 1.0;"),
+        "<string>:1:29: error[unexpected_token]: a port probe cannot receive a contribution"
+    );
+    assert_eq!(
+        in_module("x = ddt;"),
+        "<string>:1:31: error[unexpected_token]: expected '(' after the name of a function, found ';'"
+    );
+    assert_eq!(
+        in_module("x = begin;"),
+        "<string>:1:28: error[unexpected_token]: expected an expression, found the keyword 'begin'"
+    );
+    assert_eq!(
+        in_module("if x > 0 x = 1.0;"),
+        "<string>:1:27: error[unexpected_token]: expected '(' after 'if', found the identifier 'x'"
+    );
+    assert_eq!(
+        in_module("if (x) else x = 1.0;"),
+        "<string>:1:31: error[unexpected_token]: expected a statement after the condition of 'if', found the keyword 'else'"
+    );
+    assert_eq!(
+        one("module m; analog begin if (x) end endmodule\n"),
+        "<string>:1:31: error[unexpected_token]: expected a statement after the condition of 'if', found the keyword 'end'",
+        "the end closes the block; the if has no statement"
+    );
+    assert_eq!(
+        in_module("else x = 1.0;"),
+        "<string>:1:24: error[unexpected_token]: expected a statement, found the keyword 'else'"
+    );
+    assert_eq!(
+        one("module m; analog endmodule\n"),
+        "<string>:1:18: error[unexpected_token]: expected a statement after 'analog', found the keyword 'endmodule'"
+    );
+    assert_eq!(
+        one("module m; analog\n"),
+        "<string>:1:17: error[unexpected_eof]: expected a statement after 'analog', found the end of the input"
+    );
+}
+
+#[test]
+fn a_construct_the_subset_does_not_read_is_diagnosed() {
+    let construct = |text: &str, message: &str| {
+        let found = one(text);
+        assert!(
+            found.ends_with(&format!("error[unsupported_construct]: {message}")),
+            "{text}: {found}"
+        );
+    };
+    construct(
+        "module m; real a[0:3];\nendmodule\n",
+        "arrays are not supported",
+    );
+    construct(
+        "module m; electrical [3:0] a; endmodule\n",
+        "vector nets are not supported",
+    );
+    construct(
+        "module m; electrical a = 1.0; endmodule\n",
+        "an initial value on a net declaration is not supported",
+    );
+    construct(
+        "module m; generate endgenerate endmodule\n",
+        "the keyword 'generate' is not supported at module level",
+    );
+    construct(
+        "module m; string s; endmodule\n",
+        "the keyword 'string' is not supported at module level",
+    );
+    construct(
+        "module m; analog begin string s; x = 1.0; end endmodule\n",
+        "this declaration is not supported in a block: expected a parameter, an integer or a real",
+    );
+    construct(
+        "module m; analog begin x = a.b; end endmodule\n",
+        "a hierarchical name is not supported",
+    );
+    construct(
+        "module m; analog begin x = a[0]; end endmodule\n",
+        "an array element is not supported",
+    );
+    construct(
+        "module m; analog begin x = b + (* mode = \"cla\" *) c; end endmodule\n",
+        "an attribute inside an expression is not supported",
+    );
+    construct(
+        "module m; analog begin x = {a, b}; end endmodule\n",
+        "a concatenation is not supported",
+    );
+    construct(
+        "module m; analog initial x = 1; endmodule\n",
+        "an analog initial block is not supported",
+    );
+    construct(
+        "module m; analog function real f; input x; real x; f = x; endfunction endmodule\n",
+        "an analog function is not supported",
+    );
+    construct(
+        "module m #(parameter real w = 1.0) (a); endmodule\n",
+        "a parameter port list (#(...)) in a module header is not supported",
+    );
+    construct(
+        "module m; other i1 (a, b); endmodule\n",
+        "a module instantiation is not supported",
+    );
+    construct(
+        "module m; parameter real p[0:1]; endmodule\n",
+        "parameter arrays and signed parameters are not supported",
+    );
+}
+
+#[test]
+fn a_top_level_construct_the_subset_does_not_read_is_diagnosed() {
+    assert_eq!(
+        one("connectrules cr; endconnectrules\n"),
+        "<string>:1:1: error[unsupported_construct]: the keyword 'connectrules' is not supported at the top level: expected a nature, a discipline or a module"
+    );
+    assert_eq!(
+        one("connectmodule cm; endmodule\n"),
+        "<string>:1:1: error[unsupported_construct]: the keyword 'connectmodule' is not supported at the top level: expected a nature, a discipline or a module",
+        "the block is skipped whole, so its endmodule is not reported too"
+    );
+    assert_eq!(
+        one("endmodule module m; endmodule\n"),
+        "<string>:1:1: error[unsupported_construct]: the keyword 'endmodule' is not supported at the top level: expected a nature, a discipline or a module"
+    );
+    assert_eq!(
+        one("endnature\nmodule m; endmodule\n"),
+        "<string>:1:1: error[unsupported_construct]: the keyword 'endnature' is not supported at the top level: expected a nature, a discipline or a module"
+    );
+    assert_eq!(
+        one("generate endgenerate module m; endmodule\n"),
+        "<string>:1:1: error[unsupported_construct]: the keyword 'generate' is not supported at the top level: expected a nature, a discipline or a module"
+    );
+    assert_eq!(
+        one("module m; endmodule +\n"),
+        "<string>:1:21: error[unexpected_token]: expected a nature, a discipline or a module, found '+'"
+    );
+    assert_eq!(
+        one("module m; electrical a + b; endmodule\n"),
+        "<string>:1:24: error[unexpected_token]: expected ';' after the net declaration, found '+'"
+    );
+}
+
+#[test]
+fn one_run_reports_every_problem_in_source_order() {
+    let found = common::failures(
+        &[],
+        "module m; parameter real; real a[0:1]; analog begin case (x) endcase x + 1; end endmodule\n",
+    );
+    assert_eq!(
+        found,
+        [
+            "<string>:1:25: error[unexpected_token]: expected the name of a parameter, found ';'",
+            "<string>:1:33: error[unsupported_construct]: arrays are not supported",
+            "<string>:1:53: error[unsupported_statement]: the 'case' statement is not supported",
+            "<string>:1:75: error[unexpected_token]: expected '=' or '<+' after the expression, found ';'",
+        ]
+    );
+    let found = common::failures(
+        &[],
+        "module m; parameter real a = 1 parameter real b = 2; endmodule\n",
+    );
+    assert_eq!(
+        found,
+        ["<string>:1:32: error[unexpected_token]: expected ';' after the parameter declaration, found the keyword 'parameter'"],
+        "the next declaration is read after the one that lacks its semicolon"
+    );
+    let found = common::failures(
+        &[],
+        "module m;\n  real a;\n  real b\n  analog begin x = 1.0 y = 2.0; end\nendmodule\n",
+    );
+    assert_eq!(found.len(), 2, "{found:#?}");
+}
+
+#[test]
+fn a_diagnostic_in_macro_text_names_the_invocations() {
+    assert_eq!(
+        common::failures(
+            &[],
+            "`define BAD real x[0:1];\nmodule m;\n  `BAD\nendmodule\n",
+        ),
+        vec![noted(&[
+            "<string>:1:19: error[unsupported_construct]: arrays are not supported",
+            "while expanding macro `BAD invoked at <string>:3:3",
+        ])],
+        "the position is in the macro's text, where the bracket is written"
+    );
+    assert_eq!(
+        common::failures(
+            &[],
+            "`define INNER(x) x[0:1];\n`define OUTER `INNER(1)\nmodule m;\n`OUTER\nendmodule\n",
+        ),
+        vec![noted(&[
+            "<string>:2:22: error[unexpected_token]: expected a module item, found the number '1'",
+            "while expanding macro `OUTER invoked at <string>:4:1",
+        ])],
+        "one diagnostic for the one construct, at the first token it brought"
+    );
+    assert_eq!(
+        common::failures(
+            &[("x.va", "module m; real a[0:1];\nendmodule\n")],
+            "`include \"x.va\"\n"
+        ),
+        vec!["x.va:1:17: error[unsupported_construct]: arrays are not supported"],
+        "an include is not a macro expansion: there is no note"
+    );
+}
+
+#[test]
+fn deeply_nested_input_is_one_diagnostic() {
+    let deep = format!("{}1.0{}", "(".repeat(400), ")".repeat(400));
+    let diagnostics = parse_with(
+        Config::default(),
+        &[],
+        &format!("module m; analog begin x = {deep}; end endmodule"),
+    )
+    .expect_err("too deep");
+    // A statement is one level, the expression it assigns a second and the
+    // content of each parenthesis one more: the limit is reached at the
+    // parenthesis whose content would be the 201st level, and nothing after
+    // it is reported.
+    assert_eq!(
+        diagnostics.to_string(),
+        "<string>:1:226: error[nesting_too_deep]: nested deeper than the limit of 200"
+    );
+}
+
+#[test]
+fn every_prefix_of_a_token_stream_parses_without_a_panic() {
+    let text = concat!(
+        "(* desc = \"m\" *) module m(a, b, c);\n",
+        "  input a; inout b, c; electrical a, b, c; branch (a, b) br;\n",
+        "  parameter real r = 1.0k from (0.0:inf), s = r exclude 0;\n",
+        "  integer n = 2 * 3; real v, i;\n",
+        "  analog begin\n",
+        "    v = V(a, b) / (r * (1.0 + exp(-V(br) / $vt)));\n",
+        "    I(a, b) <+ v + 1.0;\n",
+        "    if (v > 0.0) begin i = 1.0; end else i = 2.0;\n",
+        "    $strobe(\"v = %g\", v);\n",
+        "  end\n",
+        "endmodule\n",
+    );
+    let stream = run(&[], text).expect("the text parses");
+    let tokens = stream.tokens();
+    let mut parser = Parser::default();
+    for end in 0..=tokens.len() {
+        let prefix = tokens[..end]
+            .iter()
+            .map(|token| {
+                let text = stream.text(token);
+                match &token.kind {
+                    TokenKind::String(_) => format!("\"{text}\""),
+                    _ => text.to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        // A prefix can end inside a string or a based constant; those are
+        // lexical, and the preprocessor reports them.
+        if let Ok(stream) = run(&[], &prefix) {
+            let _ = parser.parse(stream);
+        }
+    }
+}
+
+#[test]
+fn a_stream_of_arbitrary_tokens_parses_without_a_panic() {
+    let words = [
+        "module",
+        "endmodule",
+        "analog",
+        "begin",
+        "end",
+        "if",
+        "else",
+        "(",
+        ")",
+        "[",
+        "]",
+        "{",
+        "}",
+        ";",
+        ",",
+        "=",
+        "<+",
+        "+",
+        "-",
+        "*",
+        "/",
+        "?",
+        ":",
+        ".",
+        "<",
+        ">",
+        "(*",
+        "*)",
+        "parameter",
+        "real",
+        "integer",
+        "from",
+        "exclude",
+        "inf",
+        "x",
+        "y",
+        "1.0",
+        "$vt",
+        "ddt",
+        "V",
+        "I",
+        "#",
+        "@",
+        "&",
+        "|",
+        "case",
+        "endcase",
+        "for",
+        "branch",
+        "electrical",
+        "inout",
+        "potential",
+        "flow",
+        "localparam",
+        "string",
+        "\"s\"",
+        "4'sb1",
+        "'h",
+        "ff",
+        "nature",
+        "endnature",
+        "discipline",
+        "enddiscipline",
+        "module_keyword_no_such_thing",
+        "!=",
+        "~",
+        "%",
+        "macromodule",
+    ];
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut seed = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut parser = Parser::default();
+    let mut parsed = 0;
+    for round in 0..20_000 {
+        let length = (seed() % 40) as usize + 1;
+        let text: Vec<&str> = (0..length)
+            .map(|_| words[(seed() as usize) % words.len()])
+            .collect();
+        let text = text.join(" ");
+        if let Ok(stream) = run(&[], &text) {
+            let _ = parser.parse(stream);
+            parsed += 1;
+        }
+        if round % 7 == 0 {
+            let preprocessed = common::with_files(Config::default(), &[])
+                .preprocess_str("<string>", &format!("{text} `define X 1\n"))
+                .ok();
+            if let Some(stream) = preprocessed {
+                let _ = parser.parse(stream);
+                parsed += 1;
+            }
+        }
+    }
+    assert!(parsed > 5000, "{parsed} token streams reached the parser");
+}

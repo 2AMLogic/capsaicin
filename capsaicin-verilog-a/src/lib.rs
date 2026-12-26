@@ -1,29 +1,48 @@
-//! capsaicin-verilog-a: the source-aware lexer and macro preprocessor of the
-//! Verilog-A front end.
+//! capsaicin-verilog-a: the source-aware lexer, the macro preprocessor and
+//! the parser of the Verilog-A front end.
 //!
 //! The crate turns Verilog-A source text into a flat stream of
-//! [`Token`]s. Every token carries the [`Span`] of the text it was written
-//! at, so a token that macro expansion copies out of a definition still
-//! points into that definition, and a token that came from an expansion also
-//! carries the [`Invocation`]s that put it there. The crate parses nothing:
-//! that is the next stage, issue #277.
+//! [`Token`]s, then reads the stream into a [`SyntaxTree`] for the subset
+//! of the language the smoke-test models use. Every token carries the
+//! [`Span`] of the text it was written at, so a token that macro expansion
+//! copies out of a definition still points into that definition, and a
+//! token that came from an expansion also carries the [`Invocation`]s that
+//! put it there; every declaration, statement and expression of the tree
+//! carries a [`Site`](ast::Site), its first and last token, so a construct
+//! that an include or a macro expansion split across files is still located.
+//! Name resolution and lowering are the next stage (issue #278).
 //!
 //! ```
-//! use capsaicin_verilog_a::{Config, MemProvider, Preprocessor, TokenKind};
+//! use capsaicin_verilog_a::{
+//!     ast::{Declaration, Description, ExprKind, Item, StatementKind}, Config, MemProvider,
+//!     Parser, Preprocessor,
+//! };
 //!
 //! # fn main() -> Result<(), capsaicin_verilog_a::Diagnostics> {
 //! let mut files = MemProvider::new();
-//! files.add("discipline.h", "`ifndef D\n`else\n`define D\n`endif\n");
-//! let mut preprocessor = Preprocessor::new(
-//!     Config::default().with_include_path("lib"),
-//!     Box::new(files),
-//! );
-//! let stream = preprocessor.preprocess_str(
-//!     "top.va",
-//!     "`include \"discipline.h\"\n`define TWICE(x) ((x) + (x))\nmodule top;\nendmodule\n",
+//! files.add("disciplines.va", "discipline electrical; potential Voltage; flow Current; enddiscipline\n");
+//! let stream = Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
+//!     "resistor.va",
+//!     "`include \"disciplines.va\"\nmodule r(p, n); inout p, n; electrical p, n;\n  parameter real r = 1.0k from (0.0:inf);\n  analog V(p, n) <+ r * I(p, n);\nendmodule\n",
 //! )?;
-//! assert_eq!(stream.spelling(), "module top ; endmodule");
-//! # let _ = TokenKind::Ident(String::new());
+//! let tree = Parser::default().parse(stream)?;
+//! let [Description::Discipline(_), Description::Module(module)] = tree.descriptions.as_slice() else {
+//!     panic!("a discipline and a module")
+//! };
+//! assert_eq!(module.ports.len(), 2);
+//! let [Item::Declaration(declaration), Item::Analog(analog)] = &module.items[2..] else {
+//!     panic!("the parameter and the analog block")
+//! };
+//! let Declaration::Parameter(parameter) = declaration else {
+//!     panic!("a parameter")
+//! };
+//! assert_eq!(parameter.assignments[0].value.to_string(), "1.0k");
+//! let StatementKind::Contribution { target, value } = &analog.body.kind else {
+//!     panic!("a contribution")
+//! };
+//! assert!(matches!(target.kind, ExprKind::Call(_)));
+//! assert_eq!(value.to_string(), "r * I(p, n)");
+//! assert_eq!(tree.position(&analog.site), "resistor.va:4:3");
 //! # Ok(())
 //! # }
 //! ```
@@ -32,7 +51,7 @@
 //! naming its file, line and column:
 //!
 //! ```
-//! use capsaicin_verilog_a::{Config, MemProvider, Preprocessor};
+//! use capsaicin_verilog_a::{Config, MemProvider, Parser, Preprocessor};
 //!
 //! let mut preprocessor = Preprocessor::new(Config::default(), Box::new(MemProvider::new()));
 //! let diagnostics = preprocessor
@@ -42,23 +61,40 @@
 //!     diagnostics.to_string(),
 //!     "t.va:2:1: error[wrong_argument_count]: macro `PAIR takes 2 arguments, 1 given",
 //! );
+//!
+//! let stream = preprocessor
+//!     .preprocess_str("t.va", "module m;\n  analog begin\n    v = ;\n  end\nendmodule\n")?;
+//! let diagnostics = Parser::default().parse(stream).unwrap_err();
+//! assert_eq!(
+//!     diagnostics.to_string(),
+//!     "t.va:3:9: error[unexpected_token]: expected an expression, found ';'",
+//! );
+//! # Ok::<(), capsaicin_verilog_a::Diagnostics>(())
 //! ```
 //!
-//! The token stream, the configuration and the diagnostics are documented in
+//! The token stream, the syntax tree and the diagnostics are documented in
 //! `docs/verilog-a.md`.
 
+pub mod ast;
 pub mod config;
 pub mod diagnostic;
 pub mod files;
 pub mod keywords;
 pub mod lexer;
+pub mod parser;
 pub mod preprocess;
 pub mod source;
 
+pub use ast::{
+    Attribute, BinaryOp, Block, Call, Callee, Declaration, Description, Direction, Expr, ExprKind,
+    IfStatement, Item, Module, Name, Nature, Port, Site, Statement, StatementKind, SyntaxTree,
+    UnaryOp,
+};
 pub use config::{Config, Define, Limits};
 pub use diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 pub use files::{FileProvider, FsProvider, MemProvider};
 pub use lexer::{Base, RawToken, TokenKind};
+pub use parser::Parser;
 pub use preprocess::{
     directive_policy, DirectivePolicy, Invocation, Preprocessor, Token, TokenStream,
 };

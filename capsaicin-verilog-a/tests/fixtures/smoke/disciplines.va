@@ -1,0 +1,37 @@
+// The disciplines of the smoke-test models. Written for this repository:
+// none of it is copied from a standard definition file or a PDK.
+`ifndef SMOKE_DISCIPLINES
+`define SMOKE_DISCIPLINES
+
+nature Charge;
+  units = "C";
+  access = Q;
+  abstol = 1e-15;
+endnature
+
+nature Flux;
+  units = "Wb";
+  access = Phi;
+  abstol = 1e-15;
+endnature
+
+nature Voltage;
+  units = "V";
+  access = V;
+  idt_nature = Flux;
+  abstol = 1e-6;
+endnature
+
+nature Current;
+  units = "A";
+  access = I;
+  idt_nature = Charge;
+  abstol = 1e-12;
+endnature
+
+discipline electrical;
+  potential Voltage;
+  flow Current;
+enddiscipline
+
+`endif

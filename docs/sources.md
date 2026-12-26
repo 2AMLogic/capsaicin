@@ -97,12 +97,13 @@ the columns above.
 
 ## The Verilog-A front end
 
-Read for the token stream of [`verilog-a.md`](verilog-a.md) (#276). Rows use
-the columns above.
+Read for the token stream of [`verilog-a.md`](verilog-a.md) (#276) and for
+its syntax tree (#277). Rows use the columns above.
 
 | Source | What it is | Licence | Date read | Access | Revision read | Spec produced |
 |---|---|---|---|---|---|---|
 | Verilog-AMS Language Reference Manual, version 2.4.0: *Analog and Mixed-signal Extensions to Verilog HDL*, Accellera | The language standard the lexer and the macro preprocessor are written from: the lexical conventions of clause 2, the compiler directives and the predefined macros of clause 10, the reserved words of Annex B | © 2014 Accellera Systems Initiative. All rights reserved. The three standard definition files of its Annex D (`disciplines.vams`, `constants.vams`, `driver_access.vams`) may be copied verbatim; nothing of them is in this repository | 2026-12-19 | Read as documentation, downloaded from the Accellera site; not redistributed, its text not copied. IEEE Std 1364-2005, to which it refers the semantics of `` `define `` and `` `undef ``, was not opened, so those rules are the crate's own and `verilog-a.md` says so | `VAMS-LRM-2-4.pdf`, SHA-256 `621b2a1a3751e7685600f180fe8f362766fe13e952023ded3d7ae48314337c03`, linked from `accellera.org/downloads/standards/v-ams` | `verilog-a.md`, section "The token stream" |
+| Verilog-AMS Language Reference Manual, version 2.4.0: *Analog and Mixed-signal Extensions to Verilog HDL*, Accellera | The language standard the parser is written from: the attributes of 2.9; the integer and real declarations of 3.2, the parameters and their ranges of 3.4, the natures and disciplines of 3.6, the branches of 3.12 and the namespaces of 3.13; the operators and their precedence of 4.2, the mathematical functions of 4.3, the access functions of 4.4, the analog operators of 4.5.3, 4.5.4 and 4.5.6 and the analog functions of 4.7; the analog block and its statements of 5.2 to 5.10; the modules and ports of 6.2 and 6.5; the analog kernel parameter functions of 9.15; and Annex A.1.2 to A.1.7, A.2.1 to A.2.8, A.6.2 to A.6.10, A.8, A.9.1 and A.9.3 | © 2014 Accellera Systems Initiative. All rights reserved; as the row above | 2026-12-26 | Read as documentation; the same file the row above names, fetched again for this reading and not redistributed. Annex C was read for what Verilog-A leaves out of Verilog-AMS | the same `VAMS-LRM-2-4.pdf` and SHA-256 as the row above | `verilog-a.md`, section "The syntax tree" |
 
 ## PDKs and compact models
 

@@ -320,7 +320,9 @@ has no measured bound from another platform.
 
 **Status, 2026-12-19 (#276): the first stage of the compiler exists, as the
 crate `capsaicin-verilog-a`.** It turns Verilog-A text into a stream of
-tokens and parses nothing: that is the next stage (#277). It is written from
+tokens; since 2026-12-26 (#277) it also reads that stream into a syntax
+tree for the smoke-model subset ("The syntax tree" below), and name
+resolution and lowering are the next stage (#278). The crate is written from
 the Verilog-AMS language reference manual, version 2.4.0, the edition whose
 `disciplines.vams` the PDKs copy ([`sources.md`](sources.md)). The LRM
 refers the semantics of `` `define `` and `` `undef `` to IEEE Std 1364-2005,
@@ -517,10 +519,106 @@ order it met them.
 | `unexpected_char`, `invalid_identifier`, `malformed_number`, `invalid_escape`, `unterminated_string`, `unterminated_comment` | a lexical error | says what was needed |
 | `io`, `invalid_utf8` | a file cannot be read, or is not UTF-8 | names the file and the error |
 
+### The syntax tree
+
+**Status, 2026-12-26 (#277): the second stage of the compiler exists, in the
+same crate.** `Parser::default().parse(stream)` takes the token stream a
+`Preprocessor` produced and returns a `SyntaxTree`, or every diagnostic of
+the run. The tree is written from Annex A of the LRM for the shape of each
+construct, clause 4.2 for the operators, clause 3.4 for parameters and
+their ranges, clauses 3.6 and 3.12 for natures, disciplines and branches,
+and clause 5 for the analog block. It records what was written and where;
+it decides nothing about what it means.
+
+The accepted subset, which is what the resistor, the capacitor and the
+diode under `tests/fixtures/smoke/` need:
+
+| Construct | Accepted | From |
+|---|---|---|
+| Top level | `nature`, `discipline` and `module` declarations in any order | A.1.2, A.1.6, A.1.7 |
+| Nature | `nature Name [: Parent] [;]` with `name = value;` attributes; a parent is a nature or `discipline.potential` or `discipline.flow` | 3.6.1 |
+| Discipline | `discipline Name [;]` with `potential N;`, `flow N;`, `domain discrete\|continuous;` and `aspect.attribute = value;` | 3.6.2 |
+| Module header | `module` or `macromodule`, the name, then `(a, b)`, `(inout electrical a, input b)` or `()`, then `;` | A.1.3 |
+| Ports | `inout`, `input`, `output` with an optional discipline and a list of names, in the header or in the body; a discipline followed by its nets (`electrical a, b;`) | A.2.1.2, 3.6.3 |
+| Branches | `branch (p, n) a, b;`, `branch (p) a;` and `branch (<p>) a;` | 3.12 |
+| Parameters | `parameter` and `localparam`, with an optional type (`integer`, `real`, `realtime`, `time`, `string`), defaults, and `from` and `exclude` ranges: `(lo:hi)`, `[lo:hi]` and the mixed forms, `exclude value`, `-inf` and `inf` | 3.4 |
+| Variables | `real` and `integer` declarations with initialisers, at module level and at the head of a block | 3.2 |
+| Attributes | `(* name = value, flag *)` before a module, a module item, a declaration or a statement; a reserved word can be an attribute name, as `units` is one of the standard attributes (crate's rule) | 2.9 |
+| Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if` or a system task | 5.2 |
+| Statements | `x = v;`, `V(a, b) <+ v;`, `begin [: name] ... end` with declarations at its head, `if (...) s else if (...) s else s`, `$strobe("...", x);`, and a `;` that stands for no statement | A.6.4 |
+| Expressions | numbers as written (a size before a based constant is part of it), strings, `inf`, identifiers, every operator of Table 4-1 with the precedence of Table 4-3, parentheses, and `?:` | 4.2 |
+| Calls | a call to an identifier (`V(a, b)`, a user-defined function), to a reserved word (`ddt`, `exp`, `white_noise`, `potential`, `flow`, every name of A.8.2 and Tables 4-14 and 4-15) or to a `$` function (`$temperature`, `$vt(300)`, `$simparam("gmin", 1e-12)`); a port probe `I(<p>)` | A.8.2, 5.4.3 |
+
+Rules a reader of the tree meets:
+
+- A call keeps its callee and its arguments in the order they are written.
+  Whether the callee of `V(a, b)` is an access function or a user-defined
+  function follows from the declarations in scope (3.13.2), which the
+  parser does not resolve; the tree keeps the name as written. A port
+  probe `I(<p>)` is its own node, and cannot receive a contribution.
+- Operators associate to the left, the conditional to the right, and a
+  unary operator binds tighter than `**` (Table 4-3), so `-a ** b` is
+  `(-a) ** b`. Parentheses are nodes of the tree, so what the model wrote
+  is kept. Whether an operator is legal on real operands (Table 4-2) is
+  for a later stage.
+- In an `inout`, `input` or `output` declaration the discipline and the
+  ports are all identifiers, so the first identifier is the discipline when
+  a second one follows it before a comma: `inout electrical a, b` declares
+  the ports `a` and `b` of `electrical`, and `inout a, b` declares the
+  ports `a` and `b` with no discipline (crate's reading of A.2.1.2).
+- A statement of the tree is one `if` for an `if`, `else if`, `else` chain:
+  the arms are listed in order and the `else` is kept apart.
+
+Everything else in the language is a diagnostic (`unsupported_statement`
+or `unsupported_construct`) and is skipped whole, so that one run reports
+every problem it can find: `case`, the loops, event and delay control, the
+indirect contribution `V(a) : I(a) == v;`, `analog initial`, analog
+functions, arrays and vector nets, hierarchical names, concatenations,
+attributes inside an expression, string variables, module instantiations,
+`generate`, `specify`, and the top-level constructs the subset has no use
+for (`connectrules`, `paramset`, `primitive`, `config`, `function`, `task`).
+A string parameter is parsed; the list of strings a `from` or an `exclude`
+of one can name (`'{ "NMOS", "PMOS" }`) does not pass the lexer, which
+reports `malformed_number` for the apostrophe, so the parser never sees an
+assignment pattern or a parameter array.
+
+Every node of the tree carries a `Site`: the span of its first token, the
+span of its last token, and the invocation its first token was expanded
+from. The ends can be in different files when an `` `include `` falls
+inside the construct, and in a macro definition and its caller when a macro
+expansion does, so a site is two tokens and not one `Span`; `Site::span`
+gives the one range that covers it when there is one. `SyntaxTree` owns the
+files the preprocessor read, so `tree.position(&site)` is the
+`path:line:column` of the first token and `tree.notes(&site)` the
+invocations that led to it. A construct that came from a macro body points
+into that body; an argument of the call keeps the position it was written
+at and records no invocation.
+
+The parser is a recursive descent with one token of lookahead. Operators
+are read by precedence climbing, so the recursion grows with the nesting of
+parentheses, calls, unary operators and conditionals, not with the length
+of an expression; blocks and statements nest in the same counter, which has
+a limit, `Limits::max_nesting_depth` (default 200), so that no input can
+exhaust the stack. A run collects at most 100 diagnostics, as the
+preprocessor does.
+
+The diagnostics of the parser:
+
+| Kind | When | Message |
+|---|---|---|
+| `unexpected_token` | a token that cannot stand where it is, or a closing delimiter that does not match its opener | `` expected ')' to close the argument list opened at t.va:3:14, found ']' `` |
+| `unexpected_eof` | the input ends inside a construct the parser has not finished | `` expected an expression, found the end of the input ``; `` expected 'end' to close the block opened at t.va:2:18 `` |
+| `unsupported_statement` | a statement of the language the subset does not accept; the statement is skipped whole | `` the 'case' statement is not supported `` |
+| `unsupported_construct` | a construct of the language the subset does not accept | `` arrays are not supported `` |
+| `nesting_too_deep` | deeper than `max_nesting_depth` | `` nested deeper than the limit of 200 `` |
+
+A diagnostic in text a macro brought to the stream carries the notes of
+the token stream, naming each invocation on the way there.
+
 ### Tests
 
 `cargo test -p capsaicin-verilog-a` runs the unit tests of the lexer and
-three integration suites over this repository's own files. No suite reads a
+the parser and the integration suites over this repository's own files. No suite reads a
 file outside `tests/fixtures/`, and every file there was written for this
 repository: none is copied from a model or a PDK. A fourth suite, ignored
 unless `CAPSAICIN_VA_ROOT` names a checkout, runs the preprocessor over a
@@ -548,6 +646,31 @@ compact model the oracle compiles.
 - `tests/preprocess.rs` and `tests/diagnostics.rs` use an in-memory tree:
   the first what the preprocessor accepts, the second the text of every
   diagnostic.
+- `tests/smoke_models.rs` reads the three smoke-test models on disk,
+  `tests/fixtures/smoke/resistor.va`, `capacitor.va` and `diode.va`, each
+  with the disciplines of the self-authored `disciplines.va` it includes,
+  through the preprocessor and the parser, and asserts the tree: ports in
+  order with their direction and discipline, a named branch with its
+  endpoints in order, parameters with their types, defaults and ranges,
+  attributes, the statements of the analog block in order, and the
+  position and the invocation note of a contribution that a macro wrote.
+  The models are written for this repository and are no one's device.
+- `tests/parser.rs` is the tree of short inputs written in the test:
+  ordered ports, the ANSI header, branches and their endpoints, parameter
+  and variable declarations, every form of range with `inf`, statement
+  order, `if` chains and named blocks, access functions and their argument
+  order, the precedence and associativity of every operator, parentheses,
+  calls to reserved words, identifiers and `$` functions, numbers as
+  written, attributes, string parameters, natures and disciplines, and the
+  sites of declarations, statements and expressions, including a construct
+  that a macro wrote and one that an include split across two files.
+- `tests/parser_diagnostics.rs` is the text of every diagnostic of the
+  parser: a mismatched delimiter, a malformed declaration, the end of the
+  input inside each construct, unsupported statements and constructs, a
+  run with several problems in source order, the notes of a diagnostic in
+  macro text, and the nesting limit. Two of its tests feed the parser
+  every prefix of one token stream and 20,000 pseudo-random streams of
+  tokens, and hold that it returns every time.
 - `tests/pinned_models.rs`, with `--ignored`, preprocesses the four top
   files of PSP 103.8.2 and JUNCAP 200.6.2 from `CAPSAICIN_VA_ROOT`, the
   `libs.tech/verilog-a` directory of `IHP-Open-PDK` at the revision
@@ -600,12 +723,13 @@ its own record.
   described above on 2026-12-15; run as a program only.
 - The Accellera Verilog-AMS language reference manual, for Route B's
   front end. Not read for this study. Read on 2026-12-19, in its version
-  2.4.0, for the token stream of #276 ("The token stream" above):
-  [`sources.md`](sources.md) has the row.
+  2.4.0, for the token stream of #276 ("The token stream" above), and on
+  2026-12-26 for the syntax tree of #277 ("The syntax tree" above):
+  [`sources.md`](sources.md) has the rows.
 - For the 2026-12-18 update: the OpenVAF-Reloaded binary release, run as a
   program; the PSP and BSIM-CMG Verilog-A at the revisions the oracle
   compiles, their headers read; and the pdks lock at the pinned commit. All
   registered in [`sources.md`](sources.md).
 
 No copyleft simulator or compiler source was opened for this study, nor
-for the update. Nor for the token stream.
+for the update. Nor for the token stream. Nor for the syntax tree.
