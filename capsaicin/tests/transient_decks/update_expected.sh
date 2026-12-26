@@ -22,7 +22,17 @@ generic="$root/corpus/decks/generic"
 # the vectors of SAVE when given and every KEEP-th point when given.
 run_deck() {
     local name="$1" deck="$2" save="${3:-}" keep="${4:-}"
-    if [ "$name" = coupled-inductors-tran ] || [ "$name" = narrow-pulse-tran ]; then
+    if [ "$name" = sine-capacitor-startup ]; then
+        # Keep the candidate's wide ceiling. Resolve its 3 ns check point
+        # separately in the oracle so there is no interpolation at that time.
+        sed -e 's/^\.tran .*$/.tran 100n 3n 0 1p/' \
+            -e 's/^\.end$/.save i(v1)\n.options reltol=1e-7 chgtol=1e-18\n.end/' \
+            "$deck" >"$tmp/$name.sp"
+    elif [ "$name" = balanced-capacitor-currents ]; then
+        sed -e 's/^\.tran .*$/.tran 10p 100n 0 1p/' \
+            -e 's/^\.end$/.save i(vsense)\n.options reltol=1e-7 chgtol=1e-18\n.end/' \
+            "$deck" >"$tmp/$name.sp"
+    elif [ "$name" = coupled-inductors-tran ] || [ "$name" = narrow-pulse-tran ]; then
         # Resolve the curvature of the responses during the short edges.
         sed 's/^\.end$/.options reltol=1e-6 chgtol=1e-18\n.end/' "$deck" >"$tmp/$name.sp"
     elif [ -n "$save" ]; then
@@ -61,5 +71,10 @@ run_deck opamp-macro-tran "$generic/opamp-macro-tran.spice"
 sed 's/^\.tran 5u 3m$/.tran 5u 3m 0 100n/' "$generic/opamp-macro-tran.spice" >"$tmp/opamp.sp"
 run_deck opamp-refined "$tmp/opamp.sp" "" 5
 for deck in *.sp; do
-    run_deck "${deck%.sp}" "$deck"
+    case "$deck" in
+        sine-capacitor-startup.sp) keep=10000 ;;
+        balanced-capacitor-currents.sp) keep=20 ;;
+        *) keep=1 ;;
+    esac
+    run_deck "${deck%.sp}" "$deck" "" "$keep"
 done

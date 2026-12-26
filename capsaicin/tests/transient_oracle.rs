@@ -6,7 +6,9 @@
 //! decks beside them: `rc-uic-tran` (`uic`, `ic=` on a capacitor and an
 //! inductor, and `.ic`), `rc-ic-tran` (`.ic` without `uic`), one deck per
 //! waveform, a coupled inductor pair and a pulse much narrower than the
-//! largest step. `update_expected.sh` regenerates them. Each deck is run
+//! largest step. The balanced-capacitor deck checks a load current that
+//! shares a node with two capacitors carrying opposite currents.
+//! `update_expected.sh` regenerates the plots. Each deck is run
 //! here from its own `.tran` card and compared with `capsaicin-diff`,
 //! which interpolates both runs onto the union of their times: the
 //! waveforms are compared, not the step sequences.
@@ -23,7 +25,7 @@ use transient::deck;
 /// The committed tolerance of each deck: a sample passes when
 /// `|ours - oracle| <= atol + rtol * |oracle|`, in volts or amperes.
 /// See docs/transient.md for the error budget of each deck.
-const DECKS: [(&str, Tolerance); 12] = [
+const DECKS: [(&str, Tolerance); 13] = [
     ("rc-step-tran", Tolerance::new(5e-6, 1e-4)),
     ("rc-ladder-40-tran", Tolerance::new(5e-7, 1e-4)),
     ("rlc-ringdown-tran", Tolerance::new(3e-6, 1e-3)),
@@ -36,6 +38,7 @@ const DECKS: [(&str, Tolerance); 12] = [
     ("wave-pwl", Tolerance::new(1e-12, 1e-10)),
     ("wave-exp", Tolerance::new(1e-5, 1e-2)),
     ("coupled-inductors-tran", Tolerance::new(5e-9, 2e-2)),
+    ("balanced-capacitor-currents", Tolerance::new(1e-10, 0.0)),
 ];
 
 /// The signals whose tolerance differs from their deck's.

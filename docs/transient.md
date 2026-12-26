@@ -84,6 +84,20 @@ time gives the Gear row. At equal steps it reduces to $(3/2,-2,1/2)$.
   $a_1,a_2$ terms in both histories. The voltage term already accounts
   for the full flux derivative once per branch.
 
+When the circuit has capacitors, the step solve uses node voltage
+increments from the last accepted voltages. Move the static matrix terms
+for those voltages to the right-hand side, then stamp the capacitor
+companions in increment form. Since $a_0+a_1+a_2=0$, the capacitor current is
+
+$$i_{n+1}=a_0 C (v_{n+1}-v_n)-a_2 C (v_n-v_{n-1})-\kappa i_n.$$
+
+Keep the solved voltage changes for the capacitor currents and Gear-2
+history before adding back the old node voltages. The first step under `uic` solves for
+absolute voltages, since initial node voltages and capacitor voltages can
+be inconsistent. The increment form avoids subtracting large terms proportional to
+the absolute capacitor voltage. It also lets the solver use the ordinary
+error weight for each branch current when capacitor currents cancel.
+
 ## Error estimate and step control
 
 Use the Lagrange predictor of [the integration spec, §3](specs/xyce-transient.md)
@@ -123,6 +137,28 @@ the ngspice manual's circuit tolerances. The largest scaled correction
 identifies the worst unknown. This is a local estimate. Phase and
 growth-rate errors can accumulate over many steps.
 
+A source corner can step a voltage-source branch current. The point
+solved at the corner holds the value before that step. Use the analytical
+one-sided slopes of every independent voltage and current source. The
+left slope is zero at initialization and after a solved value jump,
+where the circuit has no capacitive current from the preceding slope.
+Solve the short-step jump system with the source slope changes times its
+step length and with zero stored state. This gives the change in the
+capacitor currents and in the independent and controlled voltage-source
+currents that balance them. At a finite step length the response also
+holds currents in proportion to that length, such as the current of a
+resistor across a source. Solve the same drive a second time on the
+system of half the length, and subtract the first response from the
+second: the proportional part cancels. In the predictor's history, add
+this change to the current solved at the corner. The published point retains its
+solved value, and the error norm checks every unknown on subsequent
+predicted steps.
+
+With trapezoidal integration, the current of a capacitor directly across a
+source can alternate from step to step. The error estimate then cuts the
+step until a rejection falls back to order one, which damps it. Such a run
+takes more steps than the waveform needs.
+
 1. Start at zero and restart at each source corner. Take two backward
    Euler steps before using order two. The first step has no predictor:
    solve it again as two half steps and take $E$ from twice the
@@ -156,7 +192,10 @@ The bounds and restart fractions are policy choices here, informed by
 the [integration spec, §§5–7](specs/xyce-transient.md). Each attempt
 takes the earliest of its proposed endpoint, the next source corner, a
 caller cut and `tstop`. On a cut the endpoint is assigned the stop time
-directly and the method uses the resulting interval.
+directly and the method uses the resulting interval. A proposal that ends
+within four machine epsilons of the stop lands on it: left just short of a
+corner, the time would pass the corner by as a rounding and the next step
+would cross it.
 
 A source can jump exactly at the time a step lands on, as a `PULSE` does
 at a period boundary that cuts it short. That step integrates the source
@@ -168,11 +207,6 @@ inductors and current sources divide flux. The point is published only
 once this solve succeeds, and the history restarts.
 A `PULSE` time within four machine
 epsilons (relative) of a period boundary is that boundary.
-
-A known limitation: a voltage source directly across capacitors carries a
-current that steps at every corner of its waveform. Gear-2 can stop with
-`TooManyRejections` there, as it does for a source across two capacitors in
-series.
 
 ## Independent sources
 
@@ -210,10 +244,15 @@ bound is `atol + rtol * abs(reference)`, in volts or amperes.
 | `wave-sin` | 2e-6 / 1e-3 | A 50 ps ceiling resolves the 10 MHz sinusoid. Linear interpolation needs an absolute floor near its zeros. |
 | `wave-exp` | 1e-5 / 1e-2 | A separate PWL source marks the delays for the oracle. On the 20 ps grid the curved 1 ns exponential still has interpolation error. |
 | `coupled-inductors-tran` | 5e-9 / 0.02 | A quadratic start on the 1 ns edge has very small third derivative. Limit growth to 1.25 to keep the linear interpolation error below 2%. In the first picoseconds the oracle's unchecked backward Euler start is about twice the analytic value, and interpolating its grid differs from ours by up to 3.4 nV and 0.17 nA. |
+| `balanced-capacitor-currents` | 1e-10 / 0 | Check the ammeter on a sinusoidal RC load through 100 ns while two driven capacitors supply equal and opposite currents. The reference uses a 1 ps ceiling and retains every twentieth point after the first 100, plus the last. |
 | `narrow-pulse-tran` | 1e-5 / 0.01 | A 100 ns pulse under a 1 µs ceiling charges the output to about 10.9 mV. Disabling breakpoints misses the pulse entirely and fails the same comparison. |
 
-On the last two decks the generator uses `reltol=1e-6 chgtol=1e-18` to
-resolve the fast edges in the reference. A separate source test evaluates
+The coupled-inductor and narrow-pulse decks use `reltol=1e-6 chgtol=1e-18`
+to resolve fast edges in the reference. The sine-capacitor startup test
+compares the trapezoidal current at 3 ns with both the closed form and
+ngspice, using an absolute tolerance of 0.1 µA. Its reference ends at
+3 ns with a 1 ps ceiling. The balanced and startup references use
+`reltol=1e-7 chgtol=1e-18`. A separate source test evaluates
 all four functions directly at each oracle time to within 1e-12, removing
 interpolation error from that check.
 
