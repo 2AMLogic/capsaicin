@@ -621,36 +621,8 @@ impl Dc {
         // (`Params::mobility_model`): an omitted `ua`, `uc` or `uc1` has the
         // defaults of `mobmod` 0, and the current takes its `mobmod` 0 path
         // (`selector_reset.sp`).
-        if matches!(p.mobmod, 2 | 3) && (!p.eu.is_finite() || p.eu < 0.0) {
-            // The oracle's parameter check resets a negative `eu` to zero
-            // with a warning (`mobility_universal.sp` and `mobility_high_k.sp`
-            // hold `eu = 0`).
-            return Err(Unsupported(
-                "a negative or non-finite mobility exponent (eu)",
-            ));
-        }
-        if p.mobmod == 3 && self.mobility_coefficients_at_temperature()[3] != 0.0 {
-            // The `ud` term of the high-k model is `ud [2 / (1 + Vgsteff /
-            // Vgsteff,Vth)]^ucs`, with `Vgsteff,Vth` the overdrive of
-            // (3.1.6) at the threshold, the body bias at zero
-            // (`docs/bsim4.md`, "The high-k mobility model"). Away from
-            // `tnom` the oracle moves the slope of `1 / X2` by `4e-3` at
-            // 100 K from it and by `1e-2` at `voff = 0.1 V`, and by `2.3e-3`
-            // on a 0.15 µm channel, on forms that are not located
-            // (`refused/mobility_high_k_ud.sp`), so it is held at `tnom`
-            // alone, on a channel of 1 µm or more.
-            if self.temp_k != p.tnom + KELVIN {
-                return Err(Unsupported(
-                    "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom",
-                ));
-            }
-            if let Ok((leff, _, _)) = self.dimensions(inst) {
-                if leff < 1.0e-6 {
-                    return Err(Unsupported(
-                        "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
-                    ));
-                }
-            }
+        if matches!(p.mobmod, 2 | 3) && !p.eu.is_finite() {
+            return Err(Unsupported("a non-finite mobility exponent (eu)"));
         }
         // `rdsmod` is 0 or 1 and `mobmod` the model of the card's line: the
         // card boundary has applied the oracle's reset of any other value
@@ -723,20 +695,6 @@ impl Dc {
             return Err(Unsupported(
                 "a negative pocket-implant output-conductance coefficient (fprout)",
             ));
-        }
-        if p.release == Release::Bsim46 {
-            // The oracle's 4.6.5 code departs from its 4.5.0 code here
-            // (`docs/bsim4.md`, the 4.6 defaults): the body conductance
-            // with a `ud` term and the conductances under stress. The CLM
-            // and SCBE length takes the card's `epsrox` on the line, the
-            // fix of 4.6.3 (`Dc::evaluate`). The `ud` term at `mobmod` 3
-            // is the high-k model's own, held above.
-            if p.mobmod != 3 && self.mobility_coefficients_at_temperature()[3] != 0.0 {
-                return Err(Unsupported("the ud mobility term on a 4.6 card"));
-            }
-            if self.stress_active(inst) {
-                return Err(Unsupported("the stress effect on a 4.6 card"));
-            }
         }
         Ok(())
     }
@@ -983,6 +941,18 @@ impl Dc {
             return Err(Unsupported("source-end velocity vtl scaled to zero"));
         }
         dc.check_current(inst)?;
+        // The oracle floors both mobility exponents after geometry
+        // scaling, even on unchecked cards (mobility_ud_46.sp).
+        dc.params.eu = dc.params.eu.max(0.0);
+        if dc.params.mobmod == 3 {
+            let ucs = dc.params.ucs.max(0.0) * dc.temperature().ratio.powf(dc.params.ucste);
+            if !ucs.is_finite() {
+                return Err(Unsupported(
+                    "a non-finite temperature-adjusted mobility exponent (ucs)",
+                ));
+            }
+            dc.params.ucs = ucs;
+        }
         dc.temperature_scaled_resistances(inst)?;
         Ok(dc)
     }
@@ -2591,15 +2561,13 @@ impl Dc {
     ///
     /// The current model requires `mobmod` 0, 1, 2 or 3, `tempmod` 0 to 3, `rdsmod`
     /// 0 or 1, finite `a1`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
-    /// positive `a2` and positive `pclm`. At `mobmod = 3`, the high-k model of
-    /// the 4.6 line, a nonzero `ud` is held at `tnom` alone, on a channel of
-    /// 1 µm or more. At `tempmod = 0` a nonzero `prt`
+    /// positive `a2` and positive `pclm`. At `tempmod = 0` a nonzero `prt`
     /// adds `prt (T/Tnom - 1)` to each series resistance the card gives; at
     /// `tempmod = 1`, 2 or 3 it multiplies each by `1 + prt (T - Tnom)`; it
-    /// changes nothing at the nominal temperature. A card of the
-    /// 4.6 line is held to the oracle's 4.6.5 code with zero temperature-adjusted `ud`
-    /// and the stress effect off; its CLM and SCBE length carries the card's
-    /// `epsrox`, the fix of 4.6.3.
+    /// changes nothing at the nominal temperature. On the 4.6 line the
+    /// `ud` term follows the threshold at `mobmod` 0 to 2 and uses the
+    /// high-k model's temperature-dependent exponent at 3. The CLM and
+    /// SCBE length carries the card's `epsrox`, the fix of 4.6.3.
     /// Effective channel dimensions, junction width and depth, oxide
     /// thicknesses and gate permittivity must be positive. Saturation
     /// velocity must be positive at the operating temperature, as must
@@ -2984,28 +2952,38 @@ impl Dc {
         // (5.2.6), with `Eeff` in V/m and no `ub` term, and on `mobmod = 3`,
         // the high-k model of the 4.6 line, the same with `Eeff` in MV/cm
         // over `6 Toxe`: each is the universal card's whose `ua` and `uc`
-        // are scaled by `(1e-8 / 6)^eu` (`mobility_high_k.sp`). BSIM4.5
-        // ignores `ud` here. At `mobmod = 3` the high-k model adds its own
-        // `ud` term, which `check_current` holds at `tnom` alone.
+        // are scaled by `(1e-8 / 6)^eu` (`mobility_high_k.sp`).
         let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
-        // In the small-signal model the numerator of the UD term retains
-        // the operating-point threshold (see the body-bias probe in docs/bsim4.md).
-        let ud_vth = op.map_or(vth.value, |op| op.vth);
-        let ud_term = udt * (ud_vth * p.toxe / (vgsteff + 2.0 * vth)).powi(2);
-        let degradation = if p.mobmod == 2 {
-            (uat + uct * b.vbs_eff) * universal_field.powf(p.eu)
-        } else if p.mobmod == 3 {
-            // The `ud` term is the overdrive factor of the manual's (5.13)
-            // with its prefactor at 2, not 0.5, over the overdrive of
-            // (3.1.6) at the threshold with the body bias at zero
-            // (`mobility_high_k_ud.sp`).
-            let factor = 2.0 / (1.0 + vgsteff / self.high_k_threshold_overdrive(&s));
-            (uat + uct * b.vbs_eff) * high_k_field.powf(p.eu) + udt * factor.powf(p.ucs)
-        } else if p.mobmod == 1 {
-            (uat * field_arg + ubt * field_arg * field_arg) * (1.0 + uct * b.vbs_eff) + ud_term
-        } else {
-            (uat + uct * b.vbs_eff) * field_arg + ubt * field_arg * field_arg + ud_term
+        let vertical = match p.mobmod {
+            1 => (uat * field_arg + ubt * field_arg * field_arg) * (1.0 + uct * b.vbs_eff),
+            2 => (uat + uct * b.vbs_eff) * universal_field.powf(p.eu),
+            3 => (uat + uct * b.vbs_eff) * high_k_field.powf(p.eu),
+            _ => (uat + uct * b.vbs_eff) * field_arg + ubt * field_arg * field_arg,
         };
+        // The ud term is independent of the vertical-field terms. See
+        // docs/bsim4.md and mobility_ud_46.sp for the release differences.
+        let ud_term = match (p.release, p.mobmod) {
+            (Release::Bsim45, 2) => Tangent::from(0.0),
+            (Release::Bsim45, _) => {
+                // Only the numerator retains the operating-point threshold
+                // in the 4.5 small-signal response.
+                let fixed = op.map_or(vth.value, |op| op.vth);
+                udt * (fixed * p.toxe / (vgsteff + 2.0 * vth)).powi(2)
+            }
+            (Release::Bsim46, 3) => {
+                // (5.13) with a prefactor of 2. The exponent follows the
+                // same power law at every tempmod, after geometry scaling.
+                let factor = 2.0 / (1.0 + vgsteff / self.high_k_threshold_overdrive(&s));
+                udt * factor.powf(p.ucs)
+            }
+            (Release::Bsim46, _) => {
+                // Both thresholds follow bias. Only the denominator uses
+                // the magnitude smoothed over 10 mV.
+                let magnitude = (vth * vth + 1.0e-4).sqrt();
+                udt * (vth * p.toxe / (vgsteff + 2.0 * magnitude)).powi(2)
+            }
+        };
+        let degradation = vertical + ud_term;
         // The oracle limits the denominator below `1 + T = 0.2`.
         let denominator = if degradation.value >= -0.8 {
             1.0 + degradation
@@ -5669,32 +5647,13 @@ mod tests {
                 "below the denominator limit, {what}: {got:e} against the oracle's {want:e}"
             );
         }
-        // A negative `eu` is reset to zero by the oracle's parameter check,
-        // on a card of `mobmod` 2 as on one of `mobmod` 3
-        // (`selector_reset.sp` holds the oracle's reset of `mobmod = 3` to 0
-        // on the 4.5 line, and the high-k model of the 4.6 line is
-        // `the_high_k_mobility_of_mobmod_3_holds_the_oracle_digits`).
-        let invalid_eu = "a negative or non-finite mobility exponent (eu)";
-        for (name, value, reason) in [
-            ("eu", -1.0, invalid_eu),
-            // At L = 1 µm this term takes the default 1.67 below zero.
-            ("leu", -2.0, invalid_eu),
-            ("weu", f64::INFINITY, invalid_eu),
-        ] {
-            let mut refused = universal_card(&[]);
-            assert!(refused.params.set(name, value));
-            assert_eq!(
-                refused.evaluate(&inst, 0.05, 1.5, 0.0),
-                Err(Unsupported(reason)),
-                "{name} = {value}"
-            );
-            assert_eq!(
-                refused.drain_current(&inst, 0.05, 1.5, 0.0),
-                Err(Unsupported(reason))
-            );
-            // The threshold does not need the mobility.
-            assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
-        }
+        // A non-finite geometry-scaled exponent still fails both current
+        // entry points. The threshold does not need the mobility.
+        let refused = universal_card(&[("weu", f64::INFINITY)]);
+        let reason = Unsupported("a non-finite mobility exponent (eu)");
+        assert_eq!(refused.evaluate(&inst, 0.05, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(refused.drain_current(&inst, 0.05, 1.5, 0.0), Err(reason));
+        assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
         // `m7`: `eu = 0` is held; the degradation is then `ua + uc Vbseff`.
         let unit_field = universal_card(&[("eu", 0.0)])
             .evaluate(&inst, 0.05, 1.5, 0.0)
@@ -5889,69 +5848,56 @@ mod tests {
                 "{order:?}"
             );
         }
-        // A negative `eu` is reset to zero by the oracle's parameter check
-        // on a `mobmod = 3` card as on a `mobmod = 2` one, and is refused.
-        let invalid_eu = Unsupported("a negative or non-finite mobility exponent (eu)");
-        for (name, value) in [("eu", -1.0), ("leu", -2.0)] {
-            let mut refused = high_k_card(&[]);
-            assert!(refused.params.set(name, value));
-            assert_eq!(
-                refused.evaluate(&inst, 0.05, 1.5, 0.0),
-                Err(invalid_eu.clone()),
-                "{name} = {value}"
-            );
-            assert_eq!(
-                refused.drain_current(&inst, 0.05, 1.5, 0.0),
-                Err(invalid_eu.clone()),
-                "{name} = {value}"
-            );
-            // The threshold does not need the mobility.
-            assert!(refused.vth(&inst, 0.05, 1.5, 0.0).is_ok());
+    }
+
+    #[test]
+    fn the_mobility_exponents_are_floored_after_geometry_scaling() {
+        let inst = wide(1e-6);
+        for (model, exponent, length) in [(2, "eu", "leu"), (3, "eu", "leu"), (3, "ucs", "lucs")] {
+            let card = |extra: &[(&str, f64)]| {
+                let mut dc =
+                    high_k_card(&[("mobmod", f64::from(model)), ("ua", 0.2), ("ud", 30.0)]);
+                for &(name, value) in extra {
+                    assert!(dc.params.set(name, value));
+                }
+                dc
+            };
+            let control = card(&[(exponent, 0.0)])
+                .evaluate(&inst, 0.05, 1.5, 0.0)
+                .unwrap();
+            for (name, value) in [(exponent, -1.0), (length, -2.0)] {
+                let reset = card(&[(name, value)]);
+                assert_eq!(reset.evaluate(&inst, 0.05, 1.5, 0.0).unwrap(), control);
+                assert_eq!(
+                    reset.drain_current(&inst, 0.05, 1.5, 0.0).unwrap(),
+                    control.id
+                );
+                assert_eq!(reset.vth(&inst, 0.05, 1.5, 0.0).unwrap(), control.vth);
+            }
         }
-        // The `ud` term is held at `tnom` on a channel of 1 µm or more
-        // (`the_ud_term_of_mobmod_3_holds_the_oracle_digits_at_tnom`), and
-        // refused away from `tnom` and below 1 µm, written on the card or
-        // left to the default of the 4.5 line.
-        let away = Unsupported(
-            "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom",
-        );
-        let short = Unsupported(
-            "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
-        );
+    }
+
+    #[test]
+    fn the_high_k_exponent_scales_with_temperature_on_short_and_long_channels() {
+        let inst = wide(1e-6);
+        // The high-k model takes its own ud term on short channels and
+        // away from tnom, for either sign of the coefficient.
         for ud in [1.0e14, -5.0] {
-            let mut refused = high_k_card(&[("ud", ud)]);
-            assert!(refused.evaluate(&inst, 0.05, 1.5, 0.0).is_ok(), "ud = {ud}");
-            refused.temp_k = 125.0 + KELVIN;
-            assert_eq!(
-                refused.evaluate(&inst, 0.05, 1.5, 0.0),
-                Err(away.clone()),
-                "ud = {ud}"
-            );
-            assert_eq!(
-                refused.drain_current(&inst, 0.05, 1.5, 0.0),
-                Err(away.clone()),
-                "ud = {ud}"
-            );
-            let refused = high_k_card(&[("ud", ud)]);
-            let short_inst = wide(0.15e-6);
-            assert_eq!(
-                refused.evaluate(&short_inst, 0.05, 1.5, 0.0),
-                Err(short.clone()),
-                "ud = {ud}"
-            );
-            assert_eq!(
-                refused.drain_current(&short_inst, 0.05, 1.5, 0.0),
-                Err(short.clone()),
-                "ud = {ud}"
-            );
-            // The threshold does not need the mobility.
-            assert!(refused.vth(&short_inst, 0.05, 1.5, 0.0).is_ok());
-            // The same `ud` is the `mobmod = 0` term on the 4.5 line, where
-            // the oracle resets the selector.
-            let mut reset = refused.clone();
-            reset.temp_k = 125.0 + KELVIN;
-            assert!(reset.params.set("version", 4.5) && reset.params.set("mobmod", 0.0));
-            assert!(reset.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
+            let mut card = high_k_card(&[("ud", ud)]);
+            for temp in [27.0, 125.0, -40.0] {
+                card.temp_k = temp + KELVIN;
+                for device in [&inst, &wide(0.15e-6)] {
+                    let point = card.evaluate(device, 0.05, 1.5, 0.0).unwrap();
+                    assert_eq!(
+                        card.drain_current(device, 0.05, 1.5, 0.0).unwrap(),
+                        point.id
+                    );
+                    assert_eq!(card.vth(device, 0.05, 1.5, 0.0).unwrap(), point.vth);
+                }
+            }
+            card.temp_k = 125.0 + KELVIN;
+            assert!(card.params.set("version", 4.5) && card.params.set("mobmod", 0.0));
+            assert!(card.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
         }
         let mut default = intrinsic_card();
         default.params.ud_given = false;
@@ -5960,12 +5906,28 @@ mod tests {
         assert!(default.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
         default.temp_k = 125.0 + KELVIN;
         assert!(default.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
-        // A `ud1` moves nothing at `tnom`; away from it the adjusted `ud`
-        // leaves zero and the card is refused like a written one.
-        let mut graded = high_k_card(&[("ud1", 1.0e13)]);
-        assert!(graded.evaluate(&inst, 0.05, 1.5, 0.0).is_ok());
+        // The additive law for ud1 and the power law for ucste act
+        // independently. A card with both coefficients folded into the
+        // nominal parameters has the same current and conductances.
+        let mut graded = high_k_card(&[("ud1", 100.0), ("ucste", 1.0)]);
+        for temp in [27.0, 125.0, -40.0] {
+            graded.temp_k = temp + KELVIN;
+            let ratio = graded.temp_k / (27.0 + KELVIN);
+            let mut control = high_k_card(&[
+                ("ud", 100.0 * (ratio - 1.0)),
+                ("ucs", 1.67 * ratio),
+                ("ucste", 0.0),
+            ]);
+            control.temp_k = graded.temp_k;
+            let point = |card: &Dc| card.evaluate(&inst, 0.05, 1.5, 0.0).unwrap();
+            assert_eq!(point(&graded), point(&control));
+        }
         graded.temp_k = 125.0 + KELVIN;
-        assert_eq!(graded.evaluate(&inst, 0.05, 1.5, 0.0), Err(away.clone()));
+        assert!(graded.params.set("ucste", 1e6));
+        let reason = Unsupported("a non-finite temperature-adjusted mobility exponent (ucs)");
+        assert_eq!(graded.evaluate(&inst, 0.05, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(graded.drain_current(&inst, 0.05, 1.5, 0.0), Err(reason));
+        assert!(graded.vth(&inst, 0.05, 1.5, 0.0).is_ok());
     }
 
     /// The `ud` term of the high-k model at `mobmod = 3` is
@@ -9342,7 +9304,7 @@ mod tests {
     }
 
     #[test]
-    fn a_4_6_card_takes_the_4_6_defaults_and_refuses_where_the_paths_differ() {
+    fn a_4_6_card_takes_the_4_6_defaults_and_temperature_coefficients() {
         let inst = wide(1e-6);
         let reference = intrinsic_card();
         // An omitted `ud` is 0 on a 4.6 card, so the card is the 4.5 card
@@ -9385,28 +9347,9 @@ mod tests {
             hot.vth(&inst, 0.1, 1.5, 0.0),
             shifted.vth(&inst, 0.1, 1.5, 0.0)
         );
-        c.params.set("prt", 0.0);
 
-        // What the 4.6.5 code forms differently from the 4.5.0 code: a `ud`
-        // term, which the core refuses. The CLM and SCBE length, which the
-        // fix of 4.6.3 gives the card's dielectric, is held by
-        // `the_clm_length_of_a_4_6_card_carries_the_cards_dielectric`.
-        let why = Unsupported("the ud mobility term on a 4.6 card");
-        c.params.set("ud", 1.0e14);
-        assert_eq!(c.drain_current(&inst, 1.0, 1.5, 0.0), Err(why.clone()));
-        assert_eq!(c.evaluate(&inst, 1.0, 1.5, 0.0).map(|_| ()), Err(why));
-        // The threshold entry point checks the threshold only.
-        assert!(c.vth(&inst, 1.0, 1.5, 0.0).is_ok());
-        c.params.set("ud", 0.0);
-
-        // A zero `ud` with a nonzero `ud1`: the guard sees the coefficient
-        // at the temperature of evaluation by the law of the card's
-        // `tempmod`, as the current does. At `tnom` both laws leave it at
-        // zero. Away from `tnom` the multiplicative law of `tempmod = 1`
-        // keeps it at zero and the card is the one with `ud1 = 0`; the
-        // additive law of `tempmod = 0` makes it nonzero, and the current
-        // is refused where the threshold is not.
-        let why = Unsupported("the ud mobility term on a 4.6 card");
+        // With ud = 0, the multiplicative law leaves zero at every
+        // temperature. The additive law activates the term away from tnom.
         const TNOM: f64 = 27.0;
         for tempmod in [0, 1] {
             let version_4_6 = |ud1: f64| {
@@ -9422,37 +9365,54 @@ mod tests {
             for temp_c in [TNOM, 125.0, -40.0] {
                 let one = Dc {
                     temp_k: temp_c + KELVIN,
-                    ..version_4_6(3.0e-16)
+                    ..version_4_6(3.0e16)
                 };
                 let control = Dc {
                     temp_k: temp_c + KELVIN,
                     ..version_4_6(0.0)
                 };
                 let plain = control.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
-                let expected = if tempmod == 0 && temp_c != TNOM {
-                    Err(why.clone())
-                } else {
-                    Ok(plain)
-                };
-                assert_eq!(
-                    one.evaluate(&inst, 1.0, 1.5, 0.0),
-                    expected,
-                    "tempmod = {tempmod}, T = {temp_c}"
-                );
-                assert_eq!(
-                    one.drain_current(&inst, 1.0, 1.5, 0.0),
-                    expected.map(|op| op.id),
-                    "tempmod = {tempmod}, T = {temp_c}"
-                );
-                assert!(one.vth(&inst, 1.0, 1.5, 0.0).is_ok());
+                let point = one.evaluate(&inst, 1.0, 1.5, 0.0).unwrap();
+                assert_eq!(point != plain, tempmod == 0 && temp_c != TNOM);
+                assert_eq!(one.drain_current(&inst, 1.0, 1.5, 0.0).unwrap(), point.id);
+                assert_eq!(one.vth(&inst, 1.0, 1.5, 0.0).unwrap(), plain.vth);
             }
         }
-        let stressed = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
-        assert_eq!(
-            c.evaluate(&stressed, 1.0, 1.5, 0.0).map(|_| ()),
-            Err(Unsupported("the stress effect on a 4.6 card"))
-        );
-        assert!(c.vth(&stressed, 1.0, 1.5, 0.0).is_ok());
+    }
+
+    #[test]
+    fn stress_agrees_across_releases_at_zero_ud() {
+        let inst = stressed(10e-6, 1.0, 1e-6, 1e-6, 0.0);
+        let old = stress_card(Polarity::Nmos, &[("ud", 0.0)]);
+        let new = stress_card(Polarity::Nmos, &[("version", 4.62), ("ud", 0.0)]);
+        // The stressed pairs m2/m3 and m6/m7 of mobility_ud_46.sp.
+        for gate in [0.6, 0.18] {
+            let point = new.evaluate(&inst, 0.02, gate, 0.0).unwrap();
+            assert_eq!(point, old.evaluate(&inst, 0.02, gate, 0.0).unwrap());
+            assert_eq!(new.drain_current(&inst, 0.02, gate, 0.0).unwrap(), point.id);
+        }
+    }
+
+    #[test]
+    fn the_4_6_ud_term_follows_the_threshold_in_both_factors() {
+        let inst = wide(0.3e-6);
+        for model in [0, 1, 2] {
+            let mut dc = intrinsic_card();
+            for (name, value) in [
+                ("version", 4.6),
+                ("mobmod", f64::from(model)),
+                ("ud", 3e16),
+                ("dsub", 0.1),
+                ("eta0", 0.08),
+            ] {
+                assert!(dc.params.set(name, value));
+            }
+            let point = dc.evaluate(&inst, 0.1, 1.5, -1.0).unwrap();
+            let current = |body| dc.drain_current(&inst, 0.1, 1.5, body).unwrap();
+            let step = 1e-5;
+            let slope = (current(-1.0 + step) - current(-1.0 - step)) / (2.0 * step);
+            assert!((point.gmb / slope - 1.0).abs() < 1e-6);
+        }
     }
 
     /// The CLM and SCBE length on the 4.6 line carries the card's

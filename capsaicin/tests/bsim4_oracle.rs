@@ -368,13 +368,11 @@
 //! printed conductances can depart from the slopes of its own current, and
 //! `refused/resistance_negative_check.sp` a checked card at two geometries.
 //!
-//! The `mobility_high_k_ud` decks hold the `ud` term of the
-//! same model, `ud [2 / (1 + Vgsteff / Vgsteff,Vth)]^ucs` over the overdrive
-//! at the threshold with the body bias at zero, at 27 C and on cards whose
-//! own `tnom` is 125 C and -40 C: the term is held at `tnom` alone and on
-//! channels of 1 um and above. `refused/mobility_high_k_ud.sp` and
-//! `refused/mobility_high_k_ud_short.sp` record what the oracle prints
-//! away from `tnom` and on a 0.15 um channel, where the core refuses it.
+//! The `mobility_high_k_ud` decks hold the high-k model's `ud` term at
+//! nominal temperature. The `mobility_ud_46` decks vary temperature at a
+//! fixed nominal temperature, length and the exponent's temperature
+//! coefficient `ucste`. They also isolate the 4.6 `ud` term at `mobmod` 0
+//! to 2 and the effect of the changed default on stressed devices.
 //!
 //! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
 //! fragments, only the decks whose file name contains one of them are
@@ -3011,6 +3009,11 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "mobility_high_k_ud.sp",
         "mobility_high_k_ud_temperature.sp",
         "mobility_high_k_ud_cold.sp",
+        "mobility_high_k_ud_extreme.sp",
+        "mobility_high_k_ud_extreme_short.sp",
+        "mobility_ud_46.sp",
+        "mobility_ud_46_temperature.sp",
+        "mobility_ud_46_cold.sp",
         "velocity_overshoot.sp",
         "velocity_overshoot_boundary.sp",
         "velocity_overshoot_temperature.sp",
@@ -4455,102 +4458,48 @@ fn degenerate_threshold_cards_are_refused() {
     }
 }
 
-/// The cards of `refused/mobility_high_k_ud.sp`: the high-k model of
-/// `mobmod = 3` with a nonzero `ud`, at 125 °C against a card whose `tnom`
-/// is 27 °C. The term is held at `tnom` alone: away from it the oracle
-/// departs from it on a form that is not located (`docs/bsim4.md`, "The
-/// high-k mobility model"), so the DC core refuses each at both current
-/// entry points and gives the threshold. The control of the deck, the same
-/// card with `ud = 0`, is held to the oracle's current.
+/// The large `ud` probes have drain currents well below the 1 pA floor of
+/// the general comparison. Check them directly, including the sign and
+/// magnitude returned by both current entry points.
 #[test]
-fn a_nonzero_ud_at_mobmod_3_is_refused() {
-    let deck = "mobility_high_k_ud.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 4);
-    let reason =
-        Unsupported("a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom");
-    for device in &circuit.devices {
-        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
-        assert_eq!(inst.temp, 125.0, "{}", device.name);
-        let [d, g, s, b] = &device.nodes;
-        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
-        assert_eq!((vds, vgs), (0.05, 1.5));
-        let dc = Dc::new(params, polarity, inst.temp);
-        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
-        assert!(
-            (vth - 2.640846243544473e-1).abs() <= 1.0e-6 * 2.640846243544473e-1,
-            "{}: vth {vth:e}",
-            device.name
-        );
-        if device.name == "m4" {
-            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
-            check(
-                deck,
-                "m4",
-                "id",
-                point.id,
-                1.287805315205723e-4,
-                1e-12,
-                2e-4,
-            );
-            continue;
-        }
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-        ] {
-            assert_eq!(result, Err(reason.clone()), "{}", device.name);
-        }
-    }
-}
-
-/// The cards of `refused/mobility_high_k_ud_short.sp`: the high-k model of
-/// `mobmod = 3` with a nonzero `ud` at `tnom`, on a 0.15 µm channel. The
-/// term is held on channels of 1 µm and above: below the oracle departs
-/// from it on a form that is not located, so the DC core refuses each at
-/// both current entry points and gives the threshold. The control of the
-/// deck, the same card with `ud = 0`, is held to the oracle's current.
-#[test]
-fn a_nonzero_ud_at_mobmod_3_on_a_short_channel_is_refused() {
-    let deck = "mobility_high_k_ud_short.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 3);
-    let reason = Unsupported(
-        "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
-    );
-    for device in &circuit.devices {
-        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
-        assert_eq!(inst.l, 0.15e-6, "{}", device.name);
-        let [d, g, s, b] = &device.nodes;
-        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
-        assert_eq!((vds, vgs), (0.05, 1.5));
-        let dc = Dc::new(params, polarity, inst.temp);
-        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
-        assert!(
-            (vth - 2.999997505667659e-1).abs() <= 1.0e-6 * 2.999997505667659e-1,
-            "{}: vth {vth:e}",
-            device.name
-        );
-        if device.name == "m3" {
-            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
-            check(
-                deck,
-                "m3",
-                "id",
-                point.id,
-                1.273232972486323e-3,
-                1e-12,
-                2e-4,
-            );
-            continue;
-        }
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-        ] {
-            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+fn high_k_mobility_at_large_ud_matches_even_below_the_current_floor() {
+    for (name, temp, length, vth, count) in [
+        (
+            "mobility_high_k_ud_extreme.sp",
+            125.0,
+            1e-6,
+            2.640846243544473e-1,
+            4,
+        ),
+        (
+            "mobility_high_k_ud_extreme_short.sp",
+            27.0,
+            0.15e-6,
+            2.999997505667659e-1,
+            3,
+        ),
+    ] {
+        let path = decks_dir().join(name);
+        let circuit = parse(&path);
+        assert_eq!(circuit.devices.len(), count);
+        let values = expected(&path.with_extension("expected"));
+        for device in &circuit.devices {
+            let (params, polarity, inst) = single(resolve(&circuit, None, name, device));
+            assert_eq!((inst.temp, inst.l), (temp, length));
+            let [d, g, s, b] = &device.nodes;
+            assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+            let (vds, vgs) = (circuit.nodes[d], circuit.nodes[g]);
+            assert_eq!((vds, vgs), (0.05, 1.5));
+            let dc = Dc::new(params, polarity, inst.temp);
+            let threshold = dc.vth(&inst, vds, vgs, 0.0).unwrap();
+            check(name, &device.name, "vth", threshold, vth, 0.0, 1e-6);
+            let (_, _, id) = values
+                .iter()
+                .find(|(m, f, _)| *m == device.name && f == "id")
+                .unwrap();
+            let point = dc.evaluate(&inst, vds, vgs, 0.0).unwrap();
+            check(name, &device.name, "id", point.id, *id, 0.0, 2e-4);
+            assert_eq!(dc.drain_current(&inst, vds, vgs, 0.0).unwrap(), point.id);
         }
     }
 }
@@ -4637,9 +4586,9 @@ fn a_negative_resistance_on_a_checked_card_at_an_unconfirmed_geometry_is_refused
 }
 
 /// At 125 °C the geometry terms on m1 of the 4.6 deck activate ud through
-/// ud1. The threshold still agrees with ngspice-47 at that temperature.
+/// ud1. The same card appears at m16 of mobility_ud_46_temperature.sp.
 #[test]
-fn a_4_6_geometry_scaled_ud1_limits_only_current_away_from_tnom() {
+fn a_4_6_geometry_scaled_ud1_activates_away_from_tnom() {
     let name = "geometry_ud1_46.sp";
     let circuit = parse(&decks_dir().join(name));
     let device = circuit.devices.iter().find(|d| d.name == "m1").unwrap();
@@ -4658,9 +4607,9 @@ fn a_4_6_geometry_scaled_ud1_limits_only_current_away_from_tnom() {
         0.0,
         2e-4,
     );
-    let reason = Unsupported("the ud mobility term on a 4.6 card");
-    assert_eq!(dc.evaluate(&inst, vds, vgs, vbs), Err(reason.clone()));
-    assert_eq!(dc.drain_current(&inst, vds, vgs, vbs), Err(reason));
+    let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+    check(name, "m1", "gmbs", point.gmb, 2.081959253e-5, 1e-14, 2e-4);
+    assert_eq!(dc.drain_current(&inst, vds, vgs, vbs).unwrap(), point.id);
 }
 
 /// The decks of `bsim4_decks/aborted/`, sorted. Each has one device at one

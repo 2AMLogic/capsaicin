@@ -1,6 +1,6 @@
 * BSIM4 mobMod = 3 with a nonzero ud, as ../mobility_high_k_ud.sp, at -40 C: every card writes tnom = -40 C, so the
-* term is at its own nominal temperature, with the thermal voltage of -40 C in Vgsteff,Vth. Away from tnom the
-* core refuses the term (../refused/mobility_high_k_ud.sp).
+* term is at its own nominal temperature, with the thermal voltage of -40 C in Vgsteff,Vth.
+* mobility_ud_46_cold.sp holds the temperature law of ucs at tnom = 27 C.
 .temp -40
 .model ud_base nmos level=54 version=4.6 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 vth0=0.3 mobmod=3 ua=0 ub=0 uc=0 ua1=0 ub1=0 uc1=0 ud=30  tnom=-40
 .model c_base nmos level=54 version=4.6 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 up=0 rdsw=0 rdswmin=0 rsh=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 vth0=0.3 mobmod=0 ua=0 ub=0 uc=0 ud=0 ua1=0 ub1=0 uc1=0  tnom=-40
