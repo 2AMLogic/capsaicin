@@ -23,6 +23,10 @@ use super::TranError;
 
 use std::f64::consts::{PI, TAU};
 
+/// The relative difference within which a time is a `PULSE` corner: a
+/// decimal period does not add up exactly to a decimal time.
+pub(super) const ROUNDING: f64 = 4.0 * f64::EPSILON;
+
 /// The transient waveform of an independent source, every parameter
 /// resolved to a number.
 #[derive(Debug, Clone, PartialEq)]
@@ -245,10 +249,20 @@ impl Waveform {
                 if time < td {
                     return v1;
                 }
-                let elapsed = time - td;
+                // The period that holds the time, with the boundaries that
+                // `next_breakpoint` reports.
+                let start = |period: f64| td + period * per;
+                let mut period = ((time - td) / per).floor();
+                if start(period + 1.0) <= time + time.abs() * ROUNDING {
+                    period += 1.0;
+                }
                 // As the oracle does, the end of the first period still
                 // belongs to it; every later boundary starts a period.
-                let within = if elapsed == per { per } else { elapsed % per };
+                let within = if period == 1.0 && time <= start(1.0) {
+                    per
+                } else {
+                    (time - start(period)).max(0.0)
+                };
                 if within < tr {
                     v1 + (v2 - v1) * (within / tr)
                 } else if within < tr + pw {
@@ -316,24 +330,17 @@ impl Waveform {
                 } else {
                     ((after - td) / per).floor()
                 };
-                for _ in 0..2 {
+                let later = after + after.abs() * ROUNDING;
+                for _ in 0..3 {
                     if let Some(found) = corners
                         .into_iter()
                         .take_while(|&t| t < td + per)
                         .map(|t| t + period * per)
-                        .find(|&t| t > after)
+                        .find(|&t| t > later)
                     {
                         return Some(found);
                     }
                     period += 1.0;
-                    // A period that cuts the pulse short ends in a jump.
-                    // The time just before it is a corner too, so that no
-                    // step integrates across the jump.
-                    let before = (td + period * per).next_down();
-                    let jumps = self.value(before) != self.value(td + period * per);
-                    if tr + pw + tf > per && jumps && before > after {
-                        return Some(before);
-                    }
                 }
                 None
             }

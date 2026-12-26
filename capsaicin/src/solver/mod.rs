@@ -339,8 +339,9 @@ pub trait SparseLu {
     /// Chooses the pivots again for a value set, into existing factors.
     ///
     /// The default replaces them with a new [`SparseLu::factor`]. The
-    /// in-house solver reuses their storage and workspace, and allocates only
-    /// when the new fill outgrows what the first factorization reserved.
+    /// in-house solver reuses their storage and workspace. It allocates
+    /// nothing for blocks of up to 1024 unknowns; a larger block allocates
+    /// when the new fill exceeds four times that of the first factorization.
     ///
     /// # Errors
     ///

@@ -604,3 +604,127 @@ fn a_change_of_pivots_allocates_nothing() {
     let ((), count) = counted(|| while analysis.step().unwrap().is_some() {});
     assert_eq!(count, 0, "a step allocated");
 }
+
+#[test]
+fn initial_conditions_on_both_ends_of_an_inductor_do_not_depend_on_their_order() {
+    let mut circuit = Circuit::new();
+    circuit
+        .inductor("l1", "a", "b", 1e-3)
+        .resistor("r1", "a", "0", 1e3)
+        .capacitor("c1", "a", "0", 1e-9)
+        .resistor("r2", "b", "0", 1e3)
+        .capacitor("c2", "b", "0", 1e-9);
+    let assembly = circuit.assemble().unwrap();
+    for order in [[("a", 1.0), ("b", 1.0)], [("b", 1.0), ("a", 1.0)]] {
+        for method in [Method::Trapezoidal, Method::Gear2] {
+            let mut tran = Tran::new(10e-9, 5e-6);
+            tran.method = method;
+            let result = TransientAnalysis::new(
+                &assembly,
+                tran,
+                &Sources::default(),
+                &initial_nodes(&order),
+            )
+            .unwrap()
+            .run()
+            .unwrap();
+            // By symmetry no current flows, and each side discharges alone.
+            for current in result.signal("i(l1)").unwrap() {
+                assert!(current.abs() < 1e-9, "{method:?}: {current:e}");
+            }
+            let last = result.times().len() - 1;
+            for name in ["v(a)", "v(b)"] {
+                let v = result.signal(name).unwrap()[last];
+                assert!((v - (-5.0_f64).exp()).abs() < 1e-4, "{method:?}: {v}");
+            }
+        }
+    }
+}
+
+/// A `PULSE` whose period cuts its high plateau short.
+fn cut_short(tstop: f64) -> Waveform {
+    Waveform::pulse(
+        0.0,
+        1.0,
+        Some(0.0),
+        Some(0.25e-9),
+        Some(0.25e-9),
+        Some(3e-9),
+        Some(1e-9),
+        0.1e-9,
+        tstop,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_nanosecond_period_restarts_at_a_decimal_stop_time() {
+    assert_eq!(driven(cut_short(5e-9), 5e-9, &[5e-9]), [0.0]);
+}
+
+#[test]
+fn a_jump_through_a_series_capacitor_keeps_its_charge() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .resistor("r1", "in", "a", 1e3)
+        .capacitor("c1", "a", "b", 10e-12)
+        .resistor("r2", "b", "0", 1e3);
+    let assembly = circuit.assemble().unwrap();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = Tran::new(0.1e-9, 6e-9);
+        tran.method = method;
+        let result = TransientAnalysis::new(
+            &assembly,
+            tran,
+            &Sources::new([("v1", cut_short(6e-9))]),
+            &InitialConditions::default(),
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        assert_eq!(result.times().last(), Some(&6e-9));
+        let [input, a, b] = ["v(in)", "v(a)", "v(b)"].map(|name| result.signal(name).unwrap());
+        // The two resistors carry one current: v(in) - v(a) = v(b).
+        let mut jumps = 0;
+        for k in 1..input.len() {
+            assert!((input[k] - a[k] - b[k]).abs() < 1e-6, "{method:?}");
+            if (input[k] - input[k - 1]).abs() > 0.5 {
+                // The capacitor hardly moves in the one step to the jump.
+                assert!(((a[k] - b[k]) - (a[k - 1] - b[k - 1])).abs() < 0.05);
+                jumps += 1;
+            }
+        }
+        assert!(jumps >= 4, "{method:?}: {jumps} jumps");
+        // The exact response of the 20 ns time constant after six periods.
+        // ngspice 47 takes coarser steps here and ends at -0.1086 V.
+        let end = *b.last().unwrap();
+        assert!((end + 0.113_728).abs() < 1e-3, "{method:?}: {end}");
+    }
+}
+
+#[test]
+fn a_change_of_pivots_past_four_times_the_first_fill_allocates_nothing() {
+    let mut text = String::from("Repivot allocation regression\n");
+    for i in 0..45 {
+        text += &format!("R{i} n{i} 0 1k\nC{i} n{i} 0 10n\n");
+    }
+    for i in 0..45 {
+        text += &format!("G{i} n{i} 0 n{} 0 1\n", (i + 1) % 45);
+        if i > 0 {
+            text += &format!("Gx{i} n0 0 n{i} 0 0.02\n");
+        }
+    }
+    text += ".tran 100n 400u 0 100u uic\n.end\n";
+    let deck = deck(&text);
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = deck.tran.clone();
+        tran.method = method;
+        let mut analysis =
+            TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial).unwrap();
+        analysis.step().unwrap();
+        analysis.step().unwrap();
+        let ((), count) = counted(|| while analysis.step().unwrap().is_some() {});
+        assert_eq!(count, 0, "{method:?}: a step allocated");
+    }
+}

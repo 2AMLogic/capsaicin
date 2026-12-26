@@ -439,6 +439,9 @@ fn analyze(pattern: &Pattern) -> Result<Arc<Symbolic>, AnalyzeError> {
     }))
 }
 
+/// The largest block whose factors reserve the dense bound.
+const DENSE_RESERVE: usize = 1024;
+
 fn factor<T: Field>(symbolic: &Arc<Symbolic>, values: &[T]) -> Result<Numeric<T>, FactorizeError> {
     let mut blocks = Vec::with_capacity(symbolic.blocks.len());
     for (i, block) in symbolic.blocks.iter().enumerate() {
@@ -642,11 +645,19 @@ impl<T: Field> BlockNumeric<T> {
         }
     }
 
-    /// Room for the fill of other pivot sequences: the dense bound of a
-    /// small block, else four times the fill of this one.
+    /// Room for the fill of other pivot sequences. A block of up to
+    /// [`DENSE_RESERVE`] unknowns gets the dense bound, which no sequence
+    /// exceeds; the pages stay untouched until fill reaches them. A larger
+    /// block gets four times the fill of this sequence.
     fn reserve_fill(&mut self) {
-        let dense = self.u_len.len().saturating_mul(self.u_len.len());
-        let room = |len: usize| dense.min(len.saturating_mul(4).max(1024));
+        let n = self.u_len.len();
+        let room = |len: usize| {
+            if n <= DENSE_RESERVE {
+                n * n
+            } else {
+                len.saturating_mul(4)
+            }
+        };
         let entries = room(self.rows.len());
         self.rows.reserve(entries.saturating_sub(self.rows.len()));
         self.vals.reserve(entries.saturating_sub(self.vals.len()));

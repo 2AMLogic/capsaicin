@@ -16,9 +16,10 @@ predictor, trial solution and histories are reused. The streaming step
 allocates nothing after the first step. A failed refactorization or an
 unacceptable pivot chooses the pivots again in the same storage. The
 in-house solver reserves room for a different fill at its first
-factorization and allocates only if the fill outgrows it: never for a
-block whose dense size is at most 1024 entries. Another `SparseLu` may
-allocate here.
+factorization: the dense bound for a block of up to 1024 unknowns, which
+no pivot sequence exceeds, so those never allocate. A larger block gets
+four times its first fill and allocates if a new one outgrows that.
+Another `SparseLu` may allocate here.
 Collecting output in `run` grows the output vectors separately.
 
 ## Initial state
@@ -30,11 +31,14 @@ constrained node's current balance by its specified voltage in the
 initial solve only. This also works when a charged capacitor has no DC
 path to ground. Release the constraints before the first time step.
 
-A node that voltage sources, inductors or controlled voltage sources
-already tie to ground, or to a node constrained before it, is not
-constrained: those branches decide its voltage and need its current
-balance. A contradicting `.ic` value is then ignored, as ngspice 47 does
-for a source to ground.
+Voltage sources, inductors and controlled voltage sources tie nodes into
+groups. A node tied to ground is not constrained: the branches decide its
+voltage and need its current balance, so a contradicting `.ic` value is
+ignored, as ngspice 47 does for a source to ground. In any other group the
+constrained nodes take equal forcing currents, as if each were held by the
+same very large conductance, and the sum of their voltages equals the sum
+of their values. Consistent values are then met exactly and their order
+does not matter.
 
 With `uic`, skip the solve. Initialize the unknowns to zero, then apply
 `.ic` node voltages and `ic=` inductor currents. A capacitor starts with
@@ -154,6 +158,14 @@ takes the earliest of its proposed endpoint, the next source corner, a
 caller cut and `tstop`. On a cut the endpoint is assigned the stop time
 directly and the method uses the resulting interval.
 
+A source can jump exactly at the time a step lands on, as a `PULSE` does
+at a period boundary that cuts it short. That step integrates the source
+values from before the jump. The point is then solved again with the new
+values: one backward Euler solve over $10^{-6}$ of the step ceiling,
+without advancing time, which keeps the capacitor voltages and inductor
+currents and restarts the history. A `PULSE` time within four machine
+epsilons (relative) of a period boundary is that boundary.
+
 ## Independent sources
 
 The waveform definitions follow the independent-source section of the
@@ -162,7 +174,7 @@ pinned ngspice 47. All times are seconds.
 
 | Waveform | Value and defaults | Breakpoints |
 |---|---|---|
-| `PULSE` | Linear rise, high plateau and linear fall from the specified delay. Delay defaults to zero, both edges to `tstep` and width and period to `tstop`. The end of the first period belongs to it, each later boundary starts a period. | Start and end of each edge in each period, and the time just before a boundary where a cut-short pulse jumps |
+| `PULSE` | Linear rise, high plateau and linear fall from the specified delay. Delay defaults to zero, both edges to `tstep` and width and period to `tstop`. The end of the first period belongs to it, each later boundary starts a period. | Start and end of each edge in each period, and each period boundary |
 | `SIN` | Offset plus $A e^{-\theta u}\sin(2\pi f u+\phi)$ with $u=\max(0,t-td)$ and phase supplied in degrees. Frequency defaults to $1/tstop$, delay, damping and phase to zero. | Delay |
 | `PWL` | Interpolate successive time/value pairs, whose times do not decrease, linearly and hold the end values outside the list. One pair is a constant. A repeated time is a step, with the earlier value at that time. | Every listed time |
 | `EXP` | Add the level change times $1-e^{-u/\tau_1}$ after the rise delay, then subtract the same form with $\tau_2$ after the fall delay. Each $u$ is time since its own delay. The rise delay and both time constants default to `tstep`, the fall delay to the rise delay plus `tstep`. | Both delays |

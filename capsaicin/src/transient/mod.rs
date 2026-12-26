@@ -55,6 +55,10 @@ use crate::solver::{AnalyzeError, FactorizeError, Pattern, SparseLu};
 
 pub use waveform::Waveform;
 
+/// The length of the solve across a jump, as a fraction of the step
+/// ceiling.
+const JUMP_STEP: f64 = 1e-6;
+
 /// Keep some margin for a changing error coefficient on the next step.
 const SAFETY: f64 = 0.9;
 /// The smallest factor a rejected step is scaled by.
@@ -532,6 +536,8 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     voltage_values: Vec<f64>,
     current_values: Vec<f64>,
     predicted: Vec<f64>,
+    /// The end of a step that lands on a jump, while it is solved.
+    before_jump: Option<f64>,
     solved: Vec<f64>,
 }
 
@@ -672,6 +678,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             voltage_values: vec![0.0; assembly.voltage_sources.len()],
             current_values: vec![0.0; assembly.current_sources.len()],
             predicted: vec![0.0; n],
+            before_jump: None,
             solved: vec![0.0; n],
         };
         analysis.initialize(&nodes, &capacitor_initial, &inductor_initial)?;
@@ -792,47 +799,71 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         Ok(())
     }
 
-    /// Replace each constrained node's KCL row by v(node) = value before
-    /// factoring. A floating capacitor may have no DC solution until then.
-    /// The temporary pattern also covers nodes without a diagonal slot.
+    /// Forces the `.ic` nodes, as if each were held by an equal, very large
+    /// conductance to a source of its value. A floating capacitor may have
+    /// no DC solution until then. The temporary pattern also covers nodes
+    /// without a diagonal slot.
     ///
-    /// A node whose voltage the voltage-defined branches already tie to
-    /// ground, or to a node constrained before it, keeps its KCL row: the
-    /// row holds the only equation for the current of those branches, and
-    /// the branches decide the voltage, as the oracle's sources do.
+    /// Nodes that the voltage-defined branches tie to one another form a
+    /// group. A group tied to ground keeps its KCL rows: the branches
+    /// decide the voltages, as the oracle's sources do. In any other group
+    /// each constrained node takes the same forcing current `f`, so the
+    /// rows of the group become the differences of their KCL equations,
+    /// which eliminates `f`, and one equation that sets the sum of the
+    /// constrained voltages to the sum of their values. A group of one node
+    /// is the equation `v(node) = value`.
     fn force(&mut self, nodes: &[(u32, f64)]) -> Result<(), TranError> {
         let m = &mut self.matrix;
-        let mut fixed = vec![false; m.dimension()];
-        let mut ties = voltage_ties(self.assembly);
+        let ties = voltage_ties(self.assembly);
         let ground = self.assembly.node_count();
+        // The first node of each group, by the root of the group, and the
+        // group each constrained node's row belongs to.
+        let mut first = vec![None; ground + 1];
+        let mut group = vec![None; m.dimension()];
+        let mut sums = vec![0.0; m.dimension()];
         for &(node, value) in nodes {
-            if !join(&mut ties, node as usize, ground) {
+            let node = node as usize;
+            let tied = root(&ties, node);
+            if tied == root(&ties, ground) || group[node].is_some() {
                 continue;
             }
-            fixed[node as usize] = true;
-            m.rhs_values_mut()[node as usize] = value;
+            let head = *first[tied].get_or_insert(node);
+            group[node] = Some(head);
+            sums[head] += value;
         }
-        let mut entries = Vec::with_capacity(m.pattern().nonzeros() + nodes.len());
+        let mut entries = Vec::with_capacity(2 * m.pattern().nonzeros() + nodes.len());
+        let mut rhs = m.rhs_values().to_vec();
         for (row, col, slot) in m.pattern().entries() {
-            if !fixed[row as usize] {
-                entries.push((row, col, m.values()[slot as usize]));
+            let value = m.values()[slot as usize];
+            match group[row as usize] {
+                None => entries.push((row, col, value)),
+                // The first node's KCL equation is subtracted from the
+                // others of its group.
+                Some(head) if head == row as usize => {
+                    for (other, _) in group
+                        .iter()
+                        .enumerate()
+                        .filter(|&(other, &g)| g == Some(head) && other != head)
+                    {
+                        entries.push((other as u32, col, -value));
+                    }
+                }
+                Some(_) => entries.push((row, col, value)),
             }
         }
-        for (row, &pinned) in fixed.iter().enumerate() {
-            if pinned {
-                entries.push((row as u32, row as u32, 1.0));
+        for (row, &head) in group.iter().enumerate() {
+            match head {
+                Some(head) if head == row => rhs[row] = sums[head],
+                Some(head) => rhs[row] -= m.rhs_values()[head],
+                None => {}
+            }
+            if let Some(head) = head {
+                entries.push((head as u32, row as u32, 1.0));
             }
         }
         let (pattern, values) = Pattern::from_triplets(m.dimension(), &entries);
         let symbolic = S::analyze(&pattern).map_err(|_| TranError::Singular { time: 0.0 })?;
-        solve::<S>(
-            &symbolic,
-            &mut None,
-            &values,
-            m.rhs_values(),
-            &mut self.solved,
-            0.0,
-        )
+        solve::<S>(&symbolic, &mut None, &values, &rhs, &mut self.solved, 0.0)
     }
 
     /// The next stop time, and whether it is a breakpoint: the first
@@ -890,6 +921,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             t - self.state.time_prev,
             self.state.time_prev - self.state.time_prev2,
         );
+        // A step that ends on a jump integrates the values before it; the
+        // values after it are solved for once the step is accepted.
+        let jumped = landed && self.tran.breakpoints && self.jumps(left_of(t_new), t_new);
+        self.before_jump = jumped.then_some(t_new);
         let predicted = self.state.depth >= 1;
         if predicted {
             self.predict(order, t_new);
@@ -929,8 +964,32 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 return Ok(false);
             }
         }
-        self.commit(t_new, h, landed && breakpoint, ratio);
+        self.before_jump = None;
+        self.commit(t_new, h, (landed && breakpoint) || jumped, ratio);
+        if jumped {
+            self.cross_jump(t_new)?;
+        }
         Ok(true)
+    }
+
+    /// Replaces the accepted point at `t` by the one after the sources have
+    /// jumped there: the capacitor voltages and inductor currents stay and
+    /// the other unknowns follow the new values. It is one backward Euler
+    /// solve over a step short enough not to move the states and long
+    /// enough to keep the matrix solvable; time does not advance.
+    fn cross_jump(&mut self, t: f64) -> Result<(), TranError> {
+        let h = self.max_step * JUMP_STEP;
+        let coefficients = Coefficients::new(self.tran.method, 1, h, 0.0, 0.0);
+        self.load(t, &coefficients);
+        self.solve(t)?;
+        let s = &mut self.state;
+        swap(&mut s.x, &mut self.solved);
+        for (k, slot) in self.assembly.capacitors.current.iter().enumerate() {
+            let v = difference(&s.x, (slot.p, slot.m));
+            s.capacitor_voltage[k] = v;
+            s.capacitor_current[k] = self.admittance[k] * v + self.capacitor_source[k];
+        }
+        Ok(())
     }
 
     /// The error estimate of a step with no history to predict from: the
@@ -1069,18 +1128,19 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 .max(t_new.next_up() - t_new)
                 .max(self.max_step * SHORTEST_RESTART)
                 .min(self.max_step);
-            self.state.jump = self.jumps_after(t_new);
+            self.state.jump = self.jumps(t_new, t_new.next_up());
         } else {
             s.step = (h * ratio).min(self.max_step);
         }
     }
 
-    /// Whether a source takes another value right after `t`.
-    fn jumps_after(&self, t: f64) -> bool {
+    /// Whether a source takes another value at `to` than at `from`, two
+    /// times a rounding apart.
+    fn jumps(&self, from: f64, to: f64) -> bool {
         let jumps = |sources: &[Option<Waveform>], absolute: f64| {
             sources.iter().flatten().any(|waveform| {
-                let (now, next) = (waveform.value(t), waveform.value(t.next_up()));
-                (next - now).abs() > self.tran.reltol * now.abs().max(next.abs()) + absolute
+                let (old, new) = (waveform.value(from), waveform.value(to));
+                (new - old).abs() > self.tran.reltol * old.abs().max(new.abs()) + absolute
             })
         };
         jumps(&self.voltage, self.tran.vntol) || jumps(&self.current, self.tran.abstol)
@@ -1209,6 +1269,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// The value of every independent source at `t`: its waveform's, or
     /// its DC value when it has none.
     fn load_sources(&mut self, t: f64) {
+        let t = if self.before_jump == Some(t) {
+            left_of(t)
+        } else {
+            t
+        };
         let a = self.assembly;
         for k in 0..self.voltage_values.len() {
             self.voltage_values[k] = self.voltage[k]
@@ -1298,17 +1363,24 @@ fn voltage_ties(a: &Assembly) -> Vec<usize> {
     ties
 }
 
-/// Joins the sets of `a` and `b`: `false` when they were one already.
-fn join(ties: &mut [usize], a: usize, b: usize) -> bool {
-    let root = |ties: &[usize], mut k: usize| {
-        while ties[k] != k {
-            k = ties[k];
-        }
-        k
-    };
+/// The root of the set that holds `k`.
+fn root(ties: &[usize], mut k: usize) -> usize {
+    while ties[k] != k {
+        k = ties[k];
+    }
+    k
+}
+
+/// Joins the sets of `a` and `b`.
+fn join(ties: &mut [usize], a: usize, b: usize) {
     let (a, b) = (root(ties, a), root(ties, b));
     ties[a] = b;
-    a != b
+}
+
+/// A time just before `t`, further from it than the rounding within which
+/// a waveform takes a time for a period boundary.
+fn left_of(t: f64) -> f64 {
+    t - t.abs() * (4.0 * waveform::ROUNDING)
 }
 
 /// The index of `name` in `names`.
