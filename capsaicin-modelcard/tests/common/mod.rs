@@ -65,15 +65,6 @@ pub fn ngspice() -> Option<Oracle> {
     }
 }
 
-/// The pinned oracle, or `None` with the reason printed.
-pub fn oracle() -> Option<Oracle> {
-    let oracle = ngspice();
-    if oracle.is_none() {
-        eprintln!("skipping: no ngspice oracle; see CAPSAICIN_NGSPICE");
-    }
-    oracle
-}
-
 /// The `.spiceinit` written next to a deck, so that ngspice reads the PDK
 /// the way its own settings do: sky130's `spinit` selects HSPICE
 /// compatibility (`ngbehavior=hsa`), which bins a MOSFET in a subcircuit on
