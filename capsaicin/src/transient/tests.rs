@@ -1,5 +1,5 @@
 use super::waveform::Waveform;
-use super::{Coefficients, InitialConditions, Method, Sources, Tran, TransientAnalysis};
+use super::{Coefficients, InitialConditions, Method, Sources, StepStart, Tran, TransientAnalysis};
 use crate::mna::Circuit;
 
 const H: f64 = 1e-6;
@@ -295,6 +295,39 @@ fn a_step_that_ends_a_rounding_short_of_a_corner_lands_on_it() {
     let point = analysis.step().unwrap().unwrap();
     assert_eq!(point.time, delay);
     assert_eq!(analysis.integration().restarts(), 1);
+}
+
+#[test]
+fn subdividing_a_predicted_step_preserves_accepted_history() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .resistor("r1", "in", "out", 1e3)
+        .capacitor("c1", "out", "0", 1e-9);
+    let assembly = circuit.assemble().unwrap();
+    let sources = Sources::new([("v1", Waveform::pwl(vec![(0.0, 0.0), (H, 1.0)]).unwrap())]);
+    let mut analysis = TransientAnalysis::new(
+        &assembly,
+        Tran::new(H / 10.0, 10.0 * H),
+        &sources,
+        &InitialConditions::default(),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        analysis.step().unwrap().unwrap();
+    }
+    let accepted = analysis.state.clone();
+    assert_eq!(accepted.depth, 2);
+    assert_ne!(accepted.x, accepted.x_prev);
+    assert_ne!(accepted.capacitor_voltage, accepted.capacitor_voltage_prev);
+
+    let t_new = accepted.time + accepted.step;
+    let c = Coefficients::new(Method::Trapezoidal, 1, t_new - accepted.time, 0.0, 0.0);
+    analysis.load(t_new, &c, StepStart::Accepted);
+    analysis.solve(t_new).unwrap();
+    analysis.update_current_roundoff();
+    analysis.halving_error(t_new, &c, true).unwrap().unwrap();
+    assert_eq!(analysis.state, accepted);
 }
 
 #[test]

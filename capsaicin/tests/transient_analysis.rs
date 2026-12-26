@@ -860,19 +860,23 @@ fn a_jump_across_a_capacitor_loop_divides_the_charge() {
 #[test]
 fn a_charged_capacitor_elsewhere_does_not_relax_a_current() {
     // Caux does not set the current of Vsense: not on a branch that shares
-    // only ground with it, and not on the rail the far side of the ammeter
-    // is held at, whose voltage Vrail fixes. (The current of Vrail does
-    // carry Caux, so on the rail the step sequences may differ.)
-    let apart = ("0", "Vaux aux 0 1\nCaux aux 0");
-    let rail = ("rail", "Vrail rail 0 1\nCaux rail 0");
+    // only ground with it, on the far side of the ammeter at a fixed rail,
+    // or between two rails on the same side of the ammeter.
+    let apart = ("0", "Vaux aux 0 1\nCaux aux 0", "1m");
+    let rail = ("rail", "Vrail rail 0 1\nCaux rail 0", "1m");
+    let split = (
+        "0",
+        "Vplus p sense 0.5\nVminus m sense -0.5\nCaux p m",
+        "1u",
+    );
     // I1 = 10 nA sin(w t) into 1 ohm across 1 nF, from rest.
     let (tau, w) = (1e-9, 2.0 * PI * 1e9);
     let wt = w * tau;
     let exact = |t: f64| {
         10e-9 / (1.0 + wt * wt) * ((w * t).sin() - wt * (w * t).cos() + wt * (-t / tau).exp())
     };
-    for (far, held) in [apart, rail] {
-        for farads in ["1f", "1m"] {
+    for (far, held, large) in [apart, rail, split] {
+        for farads in ["1f", large] {
             let deck = deck(&format!(
                 "RC current with a DC branch\n\
                  I1 0 out SIN(0 10n 1G)\nC1 out 0 1n\nR1 out sense 1\n\
@@ -891,32 +895,40 @@ fn a_charged_capacitor_elsewhere_does_not_relax_a_current() {
 
 #[test]
 fn a_smooth_current_stays_in_the_error_check() {
-    // The first steps are far longer than the 1 ns time constant, so the
-    // predictions miss widely. The current of Vsense is v(out)/R all the
-    // same: continuous, and no reason to leave it unchecked. The longer
-    // ceiling makes the steps that look for a jump 50 ps and 5 ps long, over
-    // which the current moves by more than its tolerance.
-    for tran in [".tran 100n 100n", ".tran 100n 100u 0 50u"] {
+    // tau di/dt = I(t) - i, from the operating point.
+    let (offset, amplitude, phase) = (0.5918011e-3, 1e-3, -168.18234 * PI / 180.0);
+    let (w, tau) = (2.0 * PI * 250e6, 0.1e-3 * 10e-6);
+    let lag = (w * tau).atan();
+    let gain = amplitude / (1.0 + (w * tau).powi(2)).sqrt();
+    let steady = |t: f64| offset + gain * (w * t + phase - lag).sin();
+    let start = offset + amplitude * phase.sin() - steady(0.0);
+    let exact = |t: f64| steady(t) + start * (-t / tau).exp();
+
+    // A large correction from a smooth current near zero must still be
+    // checked. The 4 ms ceiling made the former probe span a full period.
+    // Vaux adds a real corner at startup while the sense current is smooth.
+    for (card, through, other_source) in [
+        (".tran 100n 100n", 100e-9, ""),
+        (".tran 100n 100u 0 50u", 100e-9, ""),
+        (".tran 100n 4m 0 4m", 4e-9, ""),
+        (".tran 100n 4m 0 4m", 4e-9, "Vaux aux 0 PWL(0 0 100n 1)\n"),
+    ] {
         let deck = deck(&format!(
             "Smooth sinusoid and passive RC\n\
              I1 0 out SIN(0.5918011m 1m 250meg 0 0 -168.18234)\n\
-             R1 out sense 0.1m\nVsense sense 0 0\nC1 out 0 10u\n{tran}\n.end\n"
+             R1 out sense 0.1m\nVsense sense 0 0\nC1 out 0 10u\n{other_source}{card}\n.end\n"
         ));
-        let mut tran = deck.tran.clone();
-        tran.tstop = 100e-9;
-        let result = TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
-            .unwrap()
-            .run()
-            .unwrap();
-        // tau di/dt = I(t) - i, from the operating point.
-        let (offset, amplitude, phase) = (0.5918011e-3, 1e-3, -168.18234 * PI / 180.0);
-        let (w, tau) = (2.0 * PI * 250e6, 0.1e-3 * 10e-6);
-        let lag = (w * tau).atan();
-        let gain = amplitude / (1.0 + (w * tau).powi(2)).sqrt();
-        let steady = |t: f64| offset + gain * (w * t + phase - lag).sin();
-        let start = offset + amplitude * phase.sin() - steady(0.0);
-        let exact = |t: f64| steady(t) + start * (-t / tau).exp();
-        let worst = error(&result, "i(vsense)", exact);
-        assert!(worst < 5e-6, "{worst:e}");
+        let sense = deck.assembly.branch_unknown("vsense").unwrap() as usize;
+        let mut analysis =
+            TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+                .unwrap();
+        while let Some(point) = analysis.step().unwrap() {
+            if point.time > through {
+                break;
+            }
+            let error = (point.values[sense] - exact(point.time)).abs();
+            assert!(error < 5e-6, "{card} at {:e}: {error:e}", point.time);
+        }
+        assert!(analysis.integration().time() >= through);
     }
 }

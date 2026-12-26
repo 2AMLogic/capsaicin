@@ -123,33 +123,26 @@ the ngspice manual's circuit tolerances. The largest scaled correction
 identifies the worst unknown. This is a local estimate. Phase and
 growth-rate errors can accumulate over many steps.
 
-The current of a voltage source balances the other currents at the nodes
-of the source, so it is a derivative of the states: the companion current
-of a capacitor is its charge over the step. Two rules keep what is not a
-truncation error of the step from passing for one:
+A voltage-source current balances the other currents in the node equations
+on one side of the source. A capacitor's companion stamp can have large
+voltage and history terms even when its physical current is near zero. For
+a voltage source that splits a voltage-source component in two, raise the
+`abstol` floor to `128 ε` times the magnitudes of those companion terms if
+that is larger. Sum only capacitors that cross the cut. A capacitor with
+both terminals on the same side contributes equal and opposite terms to
+the summed equations. Use the side without ground, or the smaller sum if
+both sides float. The voltage-source forest shares the cuts, and the bound
+sums their contributions with no per-source node lists. A circuit without
+capacitors uses the ordinary current tolerance.
 
-- Its absolute tolerance is `abstol`, or `128 ε Σ (|A x| + |b|)` when that
-  is larger, the round-off of the current. The sum runs over the terms of
-  the node equations that determine the current: cutting the source splits
-  the nodes that voltage sources tie to it in two, the sum is over a part
-  without ground, and the smaller sum is taken when both parts are without
-  it. A capacitor elsewhere in the circuit, or on a rail that another
-  source holds, does not enter it. A capacitor voltage at rest still moves
-  by an ulp, the current that difference makes grows as the step shrinks,
-  and the trapezoidal rule rings at that amplitude. Below the tolerance a
-  correction of the current is noise that no smaller step resolves.
-- A corner of a source can step the current, and a prediction from the
-  corner extrapolates the step. When the estimate exceeds `1e6` in such a
-  current while the last restart is among the points predicted from, two
-  backward Euler steps, of `1e-6` and `1e-7` of the ceiling (at least 40 and
-  4 machine epsilons of the time), are taken from the restart point and
-  discarded. A source current has stepped when the shorter one finds it away
-  from its restart value by more than the step tolerance, and by more than
-  half of what the longer one finds. It is then left out of the norm until
-  the restart leaves the points predicted from. The change of a current that
-  is continuous there shrinks with the step, so it stays in the norm,
-  however far the prediction missed it. A transient much shorter than these
-  steps cannot be told from a step.
+A source corner can step a voltage-source current. If the predictor uses
+the corner point and would reject the step with a voltage-source current
+as the worst unknown, check an alternate estimate by subdivision. Compare
+a whole backward Euler step with two half steps ending at the same time.
+Twice their difference enters the weighted norm over every unknown,
+including each source current. Keep the whole step if this estimate meets
+the tolerance. A step with no representable midpoint retains the predictor
+estimate.
 
 1. Start at zero and restart at each source corner. Take two backward
    Euler steps before using order two. The first step has no predictor:
@@ -199,13 +192,6 @@ inductors and current sources divide flux. The point is published only
 once this solve succeeds, and the history restarts.
 A `PULSE` time within four machine
 epsilons (relative) of a period boundary is that boundary.
-
-A voltage source directly across capacitors carries a current that steps
-at every corner of its waveform. The rule for a stepped current above
-makes each such corner one rejection, with either method. Before it, the
-first prediction after the corner was cut fourteen or fifteen times over,
-a literal a rounding apart decided between the two, and Gear-2 stopped
-with `TooManyRejections` at the first corner.
 
 ## Independent sources
 
