@@ -369,6 +369,33 @@ fn the_parameters_keep_their_types_defaults_and_ranges() {
 }
 
 #[test]
+fn an_exclusion_can_start_with_a_parenthesised_constant_expression() {
+    let m = module(concat!(
+        "module m; parameter real r = 0 exclude (2) exclude (1 + 1) * 2 ",
+        "exclude (a ? b : c) exclude ((a ? b : c) + 1:9] ",
+        "exclude (a ? b : c:9); endmodule",
+    ));
+    let ranges = &parameters(&m)[0].assignments[0].ranges;
+    let [simple, product, conditional, nested_interval, open_interval] = ranges.as_slice() else {
+        panic!("five exclusions")
+    };
+    for (range, expected) in [
+        (simple, "(paren 2)"),
+        (product, "(* (paren (+ 1 1)) 2)"),
+        (conditional, "(paren (?: a b c))"),
+    ] {
+        let RangeBound::Single(value) = &range.bound else {
+            panic!("single value")
+        };
+        assert_eq!(shape(value), expected);
+    }
+    assert!(interval(nested_interval).high_included);
+    assert_eq!(interval(nested_interval).low.to_string(), "(a ? b : c) + 1");
+    assert!(!interval(open_interval).high_included);
+    assert_eq!(interval(open_interval).low.to_string(), "a ? b : c");
+}
+
+#[test]
 fn a_range_on_an_integer_or_a_string_parameter_is_read_the_same_way() {
     let m = module("module m; parameter integer n = 1 exclude 0; endmodule");
     let ValueRange {
@@ -870,6 +897,26 @@ fn numbers_and_the_inf_keyword_are_kept_as_written() {
         }
     });
     assert_eq!(infs, 2, "inf and -inf are the inf keyword");
+}
+
+#[test]
+fn escaped_identifiers_and_strings_keep_their_meaning_when_printed() {
+    let m = module(r"module m; parameter real \$vt = $vt; endmodule");
+    let parameter = &parameters(&m)[0].assignments[0];
+    assert_eq!(parameter.name.text, "$vt");
+    assert_eq!(parameter.value.to_string(), "$vt");
+
+    for expression in [
+        r#""a\"b\\c\n\t\015\000""#,
+        r"\a+b ",
+        r"\exp (\$vt )",
+        r"\flow (<\p+n >)",
+    ] {
+        let source = |expr: &str| format!("module m; analog x = {expr}; endmodule");
+        let formatted = printed(&source(expression));
+        assert_eq!(formatted, expression);
+        assert_eq!(printed(&source(&formatted)), expression);
+    }
 }
 
 #[test]

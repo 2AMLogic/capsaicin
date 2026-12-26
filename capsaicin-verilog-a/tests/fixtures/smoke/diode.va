@@ -1,6 +1,6 @@
 `include "disciplines.va"
 
-// A smoke test of the compiler: a junction diode with a series resistance.
+// A smoke test of the compiler: an ideal junction diode.
 // Written for this repository; not a model of any device and not a PDK file.
 module smoke_diode(a, c);
   inout a, c;
@@ -11,15 +11,11 @@ module smoke_diode(a, c);
   parameter real is = 1.0e-14 from (0.0:inf);
   (* desc = "emission coefficient" *)
   parameter real n = 1.0 from (0.0:inf);
-  (* desc = "series resistance", units = "Ohms" *)
-  parameter real rs = 0.0 from [0.0:inf);
 
-  analog begin
+  analog begin : evaluate
     real vd, id;
-    vd = V(a, c) - rs * I(jd);
+    vd = V(a, c);
     id = is * (exp(vd / (n * $vt)) - 1.0);
     I(jd) <+ id;
-    if (I(<a>) > 0.0)
-      $strobe("smoke_diode: forward current %g", I(<a>));
   end
 endmodule

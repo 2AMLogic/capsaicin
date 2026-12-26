@@ -70,7 +70,7 @@ stage:
 # let mut preprocessor = Preprocessor::new(Config::default(), Box::new(MemProvider::new()));
 let stream = preprocessor.preprocess_str(
     "c.va",
-    "module c(p, n); inout p, n; electrical p, n; parameter real c = 1.0p;\n  analog I(p, n) <+ c * ddt(V(p, n));\nendmodule\n",
+    "module c(p, n); inout p, n; electrical p, n; parameter real c = 1.0p;\n  analog I(p, n) <+ ddt(c * V(p, n));\nendmodule\n",
 )?;
 let tree = Parser::default().parse(stream)?;
 let [Description::Module(module)] = tree.descriptions.as_slice() else {
@@ -85,8 +85,8 @@ let StatementKind::Contribution { target, value } = &analog.body.kind else {
     panic!("a contribution")
 };
 assert_eq!(target.to_string(), "I(p, n)");
-assert_eq!(value.to_string(), "c * ddt(V(p, n))");
-assert_eq!(tree.position(&analog.site), "c.va:3:3");
+assert_eq!(value.to_string(), "ddt(c * V(p, n))");
+assert_eq!(tree.position(&analog.site), "c.va:2:3");
 # Ok(())
 # }
 ```

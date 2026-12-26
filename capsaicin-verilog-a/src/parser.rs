@@ -9,8 +9,8 @@
 //! describes; every other construct of the language is a diagnostic, so
 //! nothing the preprocessor produced is dropped without one.
 //!
-//! It is a recursive-descent parser with one token of lookahead. Operators
-//! are read by precedence climbing, so the depth of the recursion grows
+//! The recursive-descent parser reads operators by precedence climbing.
+//! The depth of the recursion grows
 //! with the nesting of parentheses, calls, unary operators and conditionals
 //! in an expression, not with its length; blocks and statements nest in the
 //! same counter, which
@@ -585,10 +585,11 @@ impl<'a> Run<'a> {
 
     /// `height`, the number of levels of an expression about to be built,
     /// or a diagnostic when it is more than the limit.
-    fn bounded(&mut self, height: usize) -> Option<usize> {
+    fn bounded(&mut self, height: usize, at: usize) -> Option<usize> {
         let limit = self.limits.max_expression_depth;
         if height > limit {
-            self.error_here(
+            self.error_at(
+                at,
                 DiagnosticKind::NestingTooDeep,
                 format!("expression deeper than the limit of {limit}"),
             );
@@ -599,16 +600,20 @@ impl<'a> Run<'a> {
 
     // ---- names and attributes ----
 
-    /// The identifier at the cursor: a simple, an escaped or a `$` name.
+    /// A simple or escaped identifier at the cursor.
     fn name(&mut self) -> Option<Name> {
         let token = self.peek()?;
-        let text = match &token.kind {
-            TokenKind::Ident(text) | TokenKind::EscapedIdent(text) => text.clone(),
-            TokenKind::SystemIdent(text) => text.clone(),
+        let (text, escaped) = match &token.kind {
+            TokenKind::Ident(text) => (text, false),
+            TokenKind::EscapedIdent(text) => (text, true),
             _ => return None,
         };
         self.bump();
-        Some(Name::new(text, self.site_of(token)))
+        Some(Name {
+            text: text.clone(),
+            escaped,
+            site: self.site_of(token),
+        })
     }
 
     /// The identifier at the cursor, or a diagnostic that `what` was
@@ -1014,8 +1019,11 @@ impl<'a> Run<'a> {
             return Some(ports);
         }
         let opened = self.open(")", "the port list");
+        if self.eat_punct(")") {
+            return Some(ports);
+        }
         let declared = self.at_direction();
-        while !self.at_punct(")") && !self.at_eof() {
+        while !self.at_eof() {
             if declared {
                 let (direction, discipline, names) = self.direction_declaration(true);
                 for name in names {
@@ -1042,6 +1050,12 @@ impl<'a> Run<'a> {
                             direction: None,
                             discipline: None,
                         });
+                    }
+                    None if self.at_punct(",") || self.at_punct(")") => {
+                        self.error_here(
+                            DiagnosticKind::UnsupportedConstruct,
+                            "an omitted positional port is not supported",
+                        );
                     }
                     None => {
                         self.error_here(
@@ -1124,14 +1138,13 @@ impl<'a> Run<'a> {
             if first_list && run == 1 && self.at_ident() {
                 continue;
             }
-            // In a module header the comma before the next direction, or
-            // before the closing bracket, ends the declaration.
+            // In a module header the comma before the next direction
+            // ends the declaration.
             if header
                 && self.at_punct(",")
                 && matches!(
                     self.kind_after(1),
                     Some(TokenKind::Keyword("inout" | "input" | "output"))
-                        | Some(TokenKind::Punct(")"))
                 )
             {
                 break;
@@ -1343,7 +1356,7 @@ impl<'a> Run<'a> {
             let port = self.name_or_error("the name of a port");
             self.expect_punct(">", "'>' after the name of the port");
             terminals.push(Terminal::Port(port));
-        } else if !self.at_punct(")") {
+        } else {
             loop {
                 let net = self.name_or_error("the name of a net");
                 if self.at_punct("[") {
@@ -1354,7 +1367,7 @@ impl<'a> Run<'a> {
                     self.skip_group("[", "]");
                 }
                 terminals.push(Terminal::Net(net));
-                if !self.eat_punct(",") {
+                if terminals.len() == 2 || !self.eat_punct(",") {
                     break;
                 }
             }
@@ -1483,7 +1496,9 @@ impl<'a> Run<'a> {
             self.eat_keyword("exclude");
             RangeKeyword::Exclude
         };
-        let bracket = if self.at_punct("(") {
+        let bracket = if self.at_punct("(")
+            && (keyword == RangeKeyword::From || self.has_range_separator())
+        {
             Some(false)
         } else if self.at_punct("[") {
             Some(true)
@@ -1526,6 +1541,30 @@ impl<'a> Run<'a> {
             }),
             site: self.site_from(&first),
         })
+    }
+
+    /// An `exclude (` opens an interval only if its contents have a colon
+    /// outside nested parentheses that does not belong to a conditional.
+    fn has_range_separator(&self) -> bool {
+        let mut parens = 0;
+        let mut conditionals = 0;
+        for token in &self.tokens[self.pos + 1..] {
+            match token.kind {
+                TokenKind::Punct(";") => break,
+                TokenKind::Punct(")" | "]") if parens == 0 => break,
+                TokenKind::Punct("(") => parens += 1,
+                TokenKind::Punct(")") => parens -= 1,
+                TokenKind::Punct("?") if parens == 0 => conditionals += 1,
+                TokenKind::Punct(":") if parens == 0 => {
+                    if conditionals == 0 {
+                        return true;
+                    }
+                    conditionals -= 1;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// One end of a range: `-inf`, `inf` or an expression.
@@ -1626,23 +1665,7 @@ impl<'a> Run<'a> {
                 None
             }
             _ => {
-                let before = self.pos;
-                let body = match self.statement() {
-                    Some(body) => body,
-                    None => {
-                        let site = self.here().unwrap_or_else(|| self.eof_site());
-                        // A statement that was read and found wrong has
-                        // reported its own diagnostic.
-                        if self.pos == before {
-                            self.expected("a statement after 'analog'");
-                        }
-                        Statement {
-                            kind: StatementKind::Empty,
-                            attributes: Vec::new(),
-                            site,
-                        }
-                    }
-                };
+                let body = self.statement("a statement after 'analog'", false)?;
                 Some(Item::Analog(AnalogBlock {
                     attributes,
                     body,
@@ -1654,25 +1677,47 @@ impl<'a> Run<'a> {
 
     // ---- statements ----
 
-    /// One analog statement (LRM Annex A.6.4), or `None` at the end of the
-    /// input, at an `end`, or after a diagnostic.
-    fn statement(&mut self) -> Option<Statement> {
-        self.nested(|this| this.statement_inner())
+    fn at_statement_boundary(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            None | Some(TokenKind::Keyword(
+                "end" | "else" | "endcase" | "endfunction" | "endmodule" | "join"
+            ))
+        )
     }
 
-    fn statement_inner(&mut self) -> Option<Statement> {
-        let first = self.here()?;
+    /// One required analog statement (LRM Annex A.6.4). An enclosing
+    /// `if` can claim an `else` when recovering from a missing `end`.
+    fn statement(&mut self, expected: &str, before_else: bool) -> Option<Statement> {
+        self.nested(|this| this.statement_inner(expected, before_else))
+    }
+
+    fn statement_inner(&mut self, expected: &str, before_else: bool) -> Option<Statement> {
+        let start = self.pos;
         let attributes = self.attributes();
-        let kind = match self.peek_kind() {
-            None => return None,
-            Some(TokenKind::Punct(";")) => {
+        if self.at_statement_boundary() {
+            if self.pos != start {
+                self.error_at(
+                    start,
+                    DiagnosticKind::UnexpectedToken,
+                    "expected a statement after the attributes",
+                );
+            } else {
+                self.expected(expected);
+            }
+            return None;
+        }
+        let first = self.site_of(&self.tokens[start]);
+        let kind = match self.peek_kind()? {
+            TokenKind::Punct(";") => {
                 self.bump();
                 StatementKind::Empty
             }
-            Some(TokenKind::Keyword("begin")) => return Some(self.block(first, attributes)),
-            Some(TokenKind::Keyword("if")) => StatementKind::If(self.if_statement()?),
-            Some(TokenKind::SystemIdent(_)) => {
-                let name = self.name().expect("a system name is a name");
+            TokenKind::Keyword("begin") => return Some(self.block(first, attributes, before_else)),
+            TokenKind::Keyword("if") => StatementKind::If(self.if_statement(before_else)?),
+            TokenKind::SystemIdent(text) => {
+                let token = self.bump()?;
+                let name = Name::new(text.clone(), self.site_of(token));
                 let mut arguments = Vec::new();
                 if self.at_punct("(") {
                     let opened = self.open(")", "the argument list");
@@ -1684,34 +1729,33 @@ impl<'a> Run<'a> {
                 }
                 StatementKind::SystemTask { name, arguments }
             }
-            Some(TokenKind::Ident(_) | TokenKind::EscapedIdent(_)) => {
-                self.expression_statement()?
+            TokenKind::Ident(_) | TokenKind::EscapedIdent(_) => self.expression_statement()?,
+            TokenKind::Keyword("parameter" | "localparam" | "integer" | "real") => {
+                self.error_here(
+                    DiagnosticKind::UnexpectedToken,
+                    "a local declaration must be at the start of a named block",
+                );
+                self.sync_statement();
+                return None;
             }
-            Some(TokenKind::Keyword(word)) => {
+            TokenKind::Keyword(word) => {
                 let word = *word;
                 if KEYWORD_FUNCTIONS.contains(&word) {
                     self.expression_statement()?
                 } else {
-                    // A keyword that closes a construct is not a statement:
-                    // the block or the `if` it closes reports it.
-                    if !matches!(
-                        word,
-                        "end" | "else" | "endcase" | "endfunction" | "endmodule" | "join"
-                    ) {
-                        self.unsupported_statement(word);
-                    }
+                    self.unsupported_statement(word);
                     return None;
                 }
             }
-            Some(TokenKind::Punct("@")) => {
+            TokenKind::Punct("@") => {
                 self.unsupported_control("an analog event control statement is not supported");
                 return None;
             }
-            Some(TokenKind::Punct("#")) => {
+            TokenKind::Punct("#") => {
                 self.unsupported_control("a delay control statement is not supported");
                 return None;
             }
-            Some(_) => {
+            _ => {
                 self.expected("a statement");
                 self.bump();
                 return None;
@@ -1832,14 +1876,8 @@ impl<'a> Run<'a> {
         None
     }
 
-    /// `begin [: name] [declarations] statements end` (LRM 5.3).
-    fn block(&mut self, first: Site, attributes: Vec<Attribute>) -> Statement {
-        let opened = self.bump().expect("the caller checked 'begin'");
-        let name = if self.eat_punct(":") {
-            Some(self.name_or_error("the name of the block"))
-        } else {
-            None
-        };
+    /// The declarations between a block's name and its first statement.
+    fn block_declarations(&mut self) -> Vec<Declaration> {
         let mut declarations = Vec::new();
         loop {
             match self.kind_after_attributes() {
@@ -1866,42 +1904,42 @@ impl<'a> Run<'a> {
                 _ => break,
             }
         }
+        declarations
+    }
+
+    /// A sequential block, with optional declarations after its name (LRM 5.3).
+    fn block(&mut self, first: Site, attributes: Vec<Attribute>, before_else: bool) -> Statement {
+        let opened = self.bump().expect("the caller checked 'begin'");
+        let (name, declarations) = if self.eat_punct(":") {
+            let name = self.name_or_error("the name of the block");
+            (Some(name), self.block_declarations())
+        } else {
+            (None, Vec::new())
+        };
         let mut statements = Vec::new();
-        while !self.at_keyword("end") && !self.full() {
-            if self.at_eof() {
-                self.error_eof(
-                    DiagnosticKind::UnexpectedEof,
-                    format!(
-                        "expected 'end' to close the block opened at {}",
-                        self.position_of(opened)
-                    ),
+        while !self.eat_keyword("end") && !self.full() {
+            if self.at_statement_boundary() && (before_else || !self.at_keyword("else")) {
+                let terminator = format!(
+                    "'end' to close the block opened at {}",
+                    self.position_of(opened)
                 );
+                if self.at_eof() {
+                    self.error_eof(
+                        DiagnosticKind::UnexpectedEof,
+                        format!("expected {terminator}"),
+                    );
+                } else {
+                    self.expected(&terminator);
+                }
                 break;
             }
             let before = self.pos;
-            match self.statement() {
-                Some(statement) => statements.push(statement),
-                // A statement that was read and found wrong has reported
-                // its own diagnostic; a keyword that closes the module or
-                // an `if` ends the block here.
-                None if self.pos != before => {
-                    if matches!(
-                        self.peek_kind(),
-                        Some(TokenKind::Keyword(
-                            "endmodule" | "else" | "endcase" | "endfunction"
-                        ))
-                    ) {
-                        break;
-                    }
-                }
-                None if self.at_keyword("end") || self.at_eof() => {}
-                None => {
-                    self.expected("a statement");
-                    self.bump();
-                }
+            if let Some(statement) = self.statement("a statement", before_else) {
+                statements.push(statement);
+            } else if self.pos == before {
+                self.bump();
             }
         }
-        self.eat_keyword("end");
         Statement {
             kind: StatementKind::Block(Block {
                 name,
@@ -1914,7 +1952,7 @@ impl<'a> Run<'a> {
     }
 
     /// `if (c) s {else if (c) s} [else s]` (LRM 5.8.1).
-    fn if_statement(&mut self) -> Option<IfStatement> {
+    fn if_statement(&mut self, before_else: bool) -> Option<IfStatement> {
         self.bump();
         let mut arms: Vec<(Expr, Box<Statement>)> = Vec::new();
         let mut otherwise = None;
@@ -1934,33 +1972,16 @@ impl<'a> Run<'a> {
                 self.sync_statement();
                 return None;
             }
-            let body = self.statement();
-            let body = match body {
-                Some(body) => body,
-                None => {
-                    let site = self.here().unwrap_or_else(|| self.eof_site());
-                    self.expected("a statement after the condition of 'if'");
-                    Statement {
-                        kind: StatementKind::Empty,
-                        attributes: Vec::new(),
-                        site,
-                    }
-                }
-            };
-            arms.push((condition, Box::new(body)));
+            if let Some(body) = self.statement("a statement after the condition of 'if'", true) {
+                arms.push((condition, Box::new(body)));
+            }
             if !self.eat_keyword("else") {
                 break;
             }
             if !self.eat_keyword("if") {
-                otherwise = self.statement().map(Box::new);
-                if otherwise.is_none() {
-                    self.expected("a statement after 'else'");
-                    otherwise = Some(Box::new(Statement {
-                        kind: StatementKind::Empty,
-                        attributes: Vec::new(),
-                        site: self.here().unwrap_or_else(|| self.eof_site()),
-                    }));
-                }
+                otherwise = self
+                    .statement("a statement after 'else'", before_else)
+                    .map(Box::new);
                 break;
             }
         }
@@ -1987,13 +2008,14 @@ impl<'a> Run<'a> {
         if !self.at_punct("?") {
             return Some((condition, height));
         }
+        let operator = self.pos;
         self.bump();
         let (then, then_height) = self.measured_expression()?;
         if !self.expect_punct(":", "':' in the conditional expression") {
             return None;
         }
         let (otherwise, otherwise_height) = self.measured_expression()?;
-        let height = self.bounded(height.max(then_height).max(otherwise_height) + 1)?;
+        let height = self.bounded(height.max(then_height).max(otherwise_height) + 1, operator)?;
         let expr = Expr {
             site: Site {
                 start: condition.site.start,
@@ -2017,9 +2039,10 @@ impl<'a> Run<'a> {
             let Some(op) = op.filter(|op| op.precedence() >= min) else {
                 break;
             };
+            let operator = self.pos;
             self.bump();
             let (right, right_height) = self.binary(op.precedence() + 1)?;
-            height = self.bounded(height.max(right_height) + 1)?;
+            height = self.bounded(height.max(right_height) + 1, operator)?;
             left = Expr {
                 site: Site {
                     start: left.site.start,
@@ -2043,9 +2066,10 @@ impl<'a> Run<'a> {
         };
         self.nested(|this| {
             let first = this.here()?;
+            let operator = this.pos;
             this.bump();
             let (operand, height) = this.unary()?;
-            let height = this.bounded(height + 1)?;
+            let height = this.bounded(height + 1, operator)?;
             let expr = Expr {
                 site: this.site_from(&first),
                 kind: ExprKind::Unary(op, Box::new(operand)),
@@ -2072,7 +2096,8 @@ impl<'a> Run<'a> {
             return self.primary();
         }
         // A constant or a name is one level; parentheses add one.
-        let mut height = 1;
+        let start = self.pos;
+        let mut height = self.bounded(1, start)?;
         let kind = match self.peek_kind() {
             Some(TokenKind::Integer(text)) => {
                 let size = text.clone();
@@ -2124,12 +2149,11 @@ impl<'a> Run<'a> {
             }
             Some(TokenKind::Punct("(")) => {
                 let opened = self.open(")", "the parenthesised expression");
-                let inner = self.measured_expression();
+                let (inner, inner_height) = self.measured_expression()?;
                 if !self.close(&opened) {
                     return None;
                 }
-                let (inner, inner_height) = inner?;
-                height = self.bounded(inner_height + 1)?;
+                height = self.bounded(inner_height + 1, start)?;
                 ExprKind::Paren(Box::new(inner))
             }
             Some(TokenKind::Punct("{")) => {
@@ -2212,6 +2236,7 @@ impl<'a> Run<'a> {
             self.expected("'(' after the name of a function");
             return None;
         }
+        let callee_pos = self.pos - 1;
         let opened = self.open(")", "the argument list");
         if self.eat_punct("<") {
             let port = self.name_or_error("the name of a port");
@@ -2229,7 +2254,7 @@ impl<'a> Run<'a> {
             return Some((expr, 1));
         }
         let (arguments, tallest) = self.arguments(&opened)?;
-        let height = self.bounded(tallest + 1)?;
+        let height = self.bounded(tallest + 1, callee_pos)?;
         let expr = Expr {
             site: self.site_from(&first),
             kind: ExprKind::Call(Box::new(Call { callee, arguments })),

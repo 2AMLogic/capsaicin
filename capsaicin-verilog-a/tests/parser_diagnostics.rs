@@ -93,6 +93,37 @@ fn a_declaration_that_is_not_the_grammar_is_named() {
 }
 
 #[test]
+fn declarations_require_identifiers_and_complete_port_and_terminal_lists() {
+    for (source, message) in [
+        ("module m(p,); endmodule", "omitted positional port"),
+        ("module m(,p); endmodule", "omitted positional port"),
+        ("module m(p,,n); endmodule", "omitted positional port"),
+        ("module m(input p,); endmodule", "name of a port"),
+        ("module m; branch () br; endmodule", "name of a net"),
+        ("module m; branch (p,n,g) br; endmodule", "branch terminals"),
+        (
+            "module m; parameter real $vt = 1; endmodule",
+            "name of a parameter",
+        ),
+        (
+            "module m; real $temperature; endmodule",
+            "name of a real variable",
+        ),
+    ] {
+        let diagnostic = one(source);
+        assert!(diagnostic.contains(message), "{diagnostic}");
+    }
+}
+
+#[test]
+fn only_a_named_block_can_declare_locals() {
+    for declaration in ["real x;", "(* flag *) integer x;", "parameter real x = 1;"] {
+        let diagnostic = in_module(declaration);
+        assert!(diagnostic.contains("named block"), "{diagnostic}");
+    }
+}
+
+#[test]
 fn a_declaration_that_is_not_the_grammar_is_named_once() {
     // The cases above that leave a second diagnostic: the vector range and
     // the net type are each reported where they stand.
@@ -232,6 +263,31 @@ fn a_statement_the_subset_does_not_read_is_diagnosed_and_skipped() {
 }
 
 #[test]
+fn dangling_attributes_and_missing_block_terminators_are_diagnosed() {
+    for source in [
+        "module m; analog (* flag *) endmodule",
+        "module m; analog begin (* flag *) end endmodule",
+        "module m; analog begin if (x) (* flag *) else x = 1; end endmodule",
+    ] {
+        assert!(one(source).contains("a statement after the attributes"));
+    }
+    let eof = common::failures(&[], "module m; analog (* flag *)");
+    assert_eq!(eof.len(), 2);
+    assert!(eof[0].contains("a statement after the attributes"));
+    assert!(eof[1].contains("expected 'endmodule'"));
+    let messages = common::failures(&[], "module m; analog begin x = 1; (* flag *) endmodule");
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("a statement after the attributes"));
+    assert!(messages[1].contains("expected 'end' to close the block opened at <string>:1:18"));
+    for source in [
+        "module m; analog begin x = 1; endmodule",
+        "module m; analog if (x) begin x = 1; else x = 2; endmodule",
+    ] {
+        assert!(one(source).contains("expected 'end' to close the block"));
+    }
+}
+
+#[test]
 fn a_statement_that_assigns_nothing_is_diagnosed() {
     assert_eq!(
         in_module("x + 1;"),
@@ -314,7 +370,7 @@ fn a_construct_the_subset_does_not_read_is_diagnosed() {
         "the keyword 'string' is not supported at module level",
     );
     construct(
-        "module m; analog begin string s; x = 1.0; end endmodule\n",
+        "module m; analog begin : locals string s; x = 1.0; end endmodule\n",
         "this declaration is not supported in a block: expected a parameter, an integer or a real",
     );
     construct(
@@ -451,6 +507,30 @@ fn a_diagnostic_in_macro_text_names_the_invocations() {
         vec!["x.va:1:17: error[unsupported_construct]: arrays are not supported"],
         "an include is not a macro expansion: there is no note"
     );
+}
+
+#[test]
+fn exceeding_expression_height_points_to_the_construct_in_the_macro() {
+    for (body, column) in [
+        ("1 + 2 + 3", 19),     // second plus
+        ("-(1)", 13),          // unary minus
+        ("(1 + 2)", 13),       // opening parenthesis
+        ("exp(1 + 2)", 13),    // callee
+        ("1 ? 2 + 3 : 0", 15), // question mark
+    ] {
+        let mut config = Config::default();
+        config.limits.max_expression_depth = 2;
+        let source = format!("`define SUM {body}\nmodule m; analog x = `SUM; endmodule");
+        let diagnostics = parse_with(config, &[], &source).expect_err(body);
+        assert_eq!(
+            diagnostics.to_string(),
+            noted(&[
+                &format!("<string>:1:{column}: error[nesting_too_deep]: expression deeper than the limit of 2"),
+                "while expanding macro `SUM invoked at <string>:2:22",
+            ]),
+            "{body}"
+        );
+    }
 }
 
 #[test]

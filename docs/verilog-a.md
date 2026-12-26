@@ -538,14 +538,14 @@ diode under `tests/fixtures/smoke/` need:
 | Top level | `nature`, `discipline` and `module` declarations in any order | A.1.2, A.1.6, A.1.7 |
 | Nature | `nature Name [: Parent] [;]` with `name = value;` attributes; a parent is a nature or `discipline.potential` or `discipline.flow` | 3.6.1 |
 | Discipline | `discipline Name [;]` with `potential N;`, `flow N;`, `domain discrete\|continuous;` and `aspect.attribute = value;` | 3.6.2 |
-| Module header | `module` or `macromodule`, the name, then `(a, b)`, `(inout electrical a, input b)` or `()`, then `;` | A.1.3 |
+| Module header | `module` or `macromodule`, the name, then `(a, b)`, `(inout electrical a, input b)` or `()`, then `;`. An omitted positional port is diagnosed. | A.1.3 |
 | Ports | `inout`, `input`, `output` with an optional discipline and a list of names, in the header or in the body; a discipline followed by its nets (`electrical a, b;`) | A.2.1.2, 3.6.3 |
 | Branches | `branch (p, n) a, b;`, `branch (p) a;` and `branch (<p>) a;` | 3.12 |
 | Parameters | `parameter` and `localparam`, with an optional type (`integer`, `real`, `realtime`, `time`, `string`), defaults, and `from` and `exclude` ranges: `(lo:hi)`, `[lo:hi]` and the mixed forms, `exclude value`, `-inf` and `inf` | 3.4 |
-| Variables | `real` and `integer` declarations with initialisers, at module level and at the head of a block | 3.2 |
+| Variables | `real` and `integer` declarations with initialisers, at module level and at the head of a named block | 3.2, 5.3 |
 | Attributes | `(* name = value, flag *)` before a module, a module item, a declaration or a statement; a reserved word can be an attribute name, as `units` is one of the standard attributes (crate's rule) | 2.9 |
 | Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if` or a system task | 5.2 |
-| Statements | `x = v;`, `V(a, b) <+ v;`, `begin [: name] ... end` with declarations at its head, `if (...) s else if (...) s else s`, `$strobe("...", x);`, and a `;` that stands for no statement | A.6.4 |
+| Statements | `x = v;`, `V(a, b) <+ v;`, `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, and a `;` that stands for no statement | A.6.4 |
 | Expressions | numbers as written (a size before a based constant is part of it), strings, `inf`, identifiers, every operator of Table 4-1 with the precedence of Table 4-3, parentheses, and `?:` | 4.2 |
 | Calls | a call to an identifier (`V(a, b)`, a user-defined function), to a reserved word (`ddt`, `exp`, `white_noise`, `potential`, `flow`, every name of A.8.2 and Tables 4-14 and 4-15) or to a `$` function (`$temperature`, `$vt(300)`, `$simparam("gmin", 1e-12)`); a port probe `I(<p>)` | A.8.2, 5.4.3 |
 
@@ -594,7 +594,9 @@ invocations that led to it. A construct that came from a macro body points
 into that body; an argument of the call keeps the position it was written
 at and records no invocation.
 
-The parser is a recursive descent with one token of lookahead. Operators
+The parser uses recursive descent. After `exclude (` it looks for the
+interval separator, accounting for parentheses and conditionals, so
+`exclude (1 + 1) * 2` keeps the whole expression as one value. Operators
 are read by precedence climbing, so the recursion grows with the nesting of
 parentheses, calls, unary operators and conditionals, not with the length
 of an expression; blocks and statements nest in the same counter, which has

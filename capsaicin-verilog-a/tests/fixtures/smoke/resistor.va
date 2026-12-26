@@ -16,7 +16,7 @@ module smoke_resistor(p, n);
   parameter integer count = 1 from [1:inf) exclude 2;
   parameter string model_name = "smoke_resistor";
 
-  analog begin
+  analog begin : evaluate
     real v;
     v = V(res);
     I(res) <+ count > 1 ? v / (r * (1.0 + tc1 * ($temperature - 273.15))) : v / r;

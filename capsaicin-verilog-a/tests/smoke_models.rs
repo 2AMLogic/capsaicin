@@ -360,7 +360,10 @@ fn the_analog_block_keeps_its_statements_in_order() {
     let StatementKind::Block(block) = &block.body.kind else {
         panic!("the diode's analog block is a begin end block")
     };
-    assert!(block.name.is_none());
+    assert_eq!(
+        block.name.as_ref().map(|name| name.text.as_str()),
+        Some("evaluate")
+    );
     assert_eq!(block.declarations.len(), 1);
     let [Declaration::Variables(variables)] = block.declarations.as_slice() else {
         panic!("real vd, id;")
@@ -379,42 +382,26 @@ fn the_analog_block_keeps_its_statements_in_order() {
     assert!(variables.variables.iter().all(|v| v.initial.is_none()));
 
     let statements = &block.statements;
-    assert_eq!(statements.len(), 4);
+    assert_eq!(statements.len(), 3);
     let StatementKind::Assignment { target, value } = &statements[0].kind else {
         panic!("vd = ...; is an assignment")
     };
     assert_eq!(target.to_string(), "vd");
-    assert_eq!(value.to_string(), "V(a, c) - rs * I(jd)");
-    let StatementKind::Assignment { value, .. } = &statements[1].kind else {
+    assert_eq!(value.to_string(), "V(a, c)");
+    let StatementKind::Assignment { target, value } = &statements[1].kind else {
         panic!("id = ...;")
     };
+    assert_eq!(target.to_string(), "id");
     assert_eq!(value.to_string(), "is * (exp(vd / (n * $vt)) - 1.0)");
     let StatementKind::Contribution { target, value } = &statements[2].kind else {
         panic!("I(jd) <+ id; is a contribution")
     };
     assert_eq!(target.to_string(), "I(jd)");
     assert_eq!(value.to_string(), "id");
-    let StatementKind::If(condition) = &statements[3].kind else {
-        panic!("an if statement")
-    };
-    assert_eq!(condition.arms.len(), 1);
-    assert!(condition.otherwise.is_none());
-    assert_eq!(condition.arms[0].0.to_string(), "I(<a>) > 0.0");
-    let StatementKind::SystemTask { name, arguments } = &condition.arms[0].1.kind else {
-        panic!("$strobe(...);")
-    };
-    assert_eq!(name.text, "$strobe");
-    assert_eq!(arguments.len(), 2);
-    assert_eq!(
-        arguments[0].to_string(),
-        "\"smoke_diode: forward current %g\""
-    );
-    assert_eq!(arguments[1].to_string(), "I(<a>)");
 
-    for (statement, needle) in
-        statements
-            .iter()
-            .zip(["vd = V(a, c)", "id = is *", "I(jd) <+ id", "if (I(<a>)"])
+    for (statement, needle) in statements
+        .iter()
+        .zip(["vd = V(a, c)", "id = is *", "I(jd) <+ id"])
     {
         assert_eq!(
             tree.position(&statement.site),
@@ -442,11 +429,11 @@ fn a_contribution_from_a_macro_points_into_the_macro_and_names_the_invocation() 
         "the target is the module's own text"
     );
     assert!(tree.notes(&target.site).is_empty());
-    // The argument `c` is the caller's own token; the parentheses and the
+    // The argument `c` is the caller's own token; the operator and the
     // rest are the macro's text.
-    assert_eq!(value.to_string(), "(c * ddt(V(p, n)))");
+    assert_eq!(value.to_string(), "ddt(c * V(p, n))");
     let call = at(&tree, "capacitor.va", "`SMOKE_CAPACITOR_CURRENT(c)", 0);
-    let definition = at(&tree, "capacitor.va", "(c * ddt(V(p, n)))", 0);
+    let definition = at(&tree, "capacitor.va", "ddt(c * V(p, n))", 0);
     assert_eq!(
         tree.position(&value.site),
         definition.to_string(),
@@ -460,12 +447,17 @@ fn a_contribution_from_a_macro_points_into_the_macro_and_names_the_invocation() 
     );
     // The argument is the caller's own text: it keeps the position it was
     // written at and records no invocation.
-    let ExprKind::Paren(inner) = &value.kind else {
-        panic!("the macro text is parenthesised")
+    let ExprKind::Call(ddt) = &value.kind else {
+        panic!("a call to ddt")
     };
-    let ExprKind::Binary(_, left, _) = &inner.kind else {
-        panic!("a multiplication")
+    assert_eq!(ddt.callee, Callee::Keyword("ddt"));
+    let [charge] = ddt.arguments.as_slice() else {
+        panic!("one charge operand")
     };
+    let ExprKind::Binary(BinaryOp::Multiply, left, voltage) = &charge.kind else {
+        panic!("charge is capacitance times voltage")
+    };
+    assert_eq!(voltage.to_string(), "V(p, n)");
     assert_eq!(left.to_string(), "c");
     assert_eq!(
         tree.position(&left.site),

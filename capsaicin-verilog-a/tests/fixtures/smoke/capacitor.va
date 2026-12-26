@@ -1,5 +1,5 @@
 `include "disciplines.va"
-`define SMOKE_CAPACITOR_CURRENT(c) (c * ddt(V(p, n)))
+`define SMOKE_CAPACITOR_CURRENT(c) ddt(c * V(p, n))
 
 // A smoke test of the compiler: a linear capacitor. Written for this
 // repository; not a model of any device and not a PDK file.

@@ -11,7 +11,7 @@
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 //! [`docs/verilog-a.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/verilog-a.md
 
-use std::fmt;
+use std::fmt::{self, Write};
 use std::sync::Arc;
 
 use crate::lexer::Base;
@@ -100,6 +100,9 @@ pub enum Description {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Name {
     pub text: String,
+    /// Whether the token was an escaped identifier. Its delimiters are
+    /// omitted from `text` and restored when the name is printed.
+    pub escaped: bool,
     pub site: Site,
 }
 
@@ -108,6 +111,7 @@ impl Name {
     pub(crate) fn new(text: impl Into<String>, site: Site) -> Self {
         Self {
             text: text.into(),
+            escaped: false,
             site,
         }
     }
@@ -851,9 +855,22 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min: u8) -> fmt::Result {
                 digits
             )
         }
-        ExprKind::String(value) => write!(f, "\"{value}\""),
+        ExprKind::String(value) => {
+            f.write_char('"')?;
+            for ch in value.chars() {
+                match ch {
+                    '"' => f.write_str("\\\"")?,
+                    '\\' => f.write_str("\\\\")?,
+                    '\n' => f.write_str("\\n")?,
+                    '\t' => f.write_str("\\t")?,
+                    c if c.is_control() => write!(f, "\\{:03o}", u32::from(c))?,
+                    c => f.write_char(c)?,
+                }
+            }
+            f.write_char('"')
+        }
         ExprKind::Inf => f.write_str("inf"),
-        ExprKind::Ident(name) => f.write_str(&name.text),
+        ExprKind::Ident(name) => write!(f, "{name}"),
         ExprKind::Paren(inner) => write!(f, "({inner})"),
         ExprKind::Unary(op, operand) => {
             f.write_str(op.symbol())?;
@@ -870,7 +887,7 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min: u8) -> fmt::Result {
         }
         ExprKind::Call(call) => write!(f, "{call}"),
         ExprKind::PortProbe(probe) => {
-            write!(f, "{}(<{}>)", probe.function.name(), probe.port.text)
+            write!(f, "{}(<{}>)", probe.function, probe.port)
         }
     }
 }
@@ -879,7 +896,7 @@ impl fmt::Display for Call {
     /// The call as it prints. A system function written without an argument
     /// list, such as `$temperature`, prints without one.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.callee.name())?;
+        write!(f, "{}", self.callee)?;
         if self.arguments.is_empty() && matches!(self.callee, Callee::System(_)) {
             return Ok(());
         }
@@ -896,13 +913,20 @@ impl fmt::Display for Call {
 
 impl fmt::Display for Callee {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
+        match self {
+            Callee::Identifier(name) => write!(f, "{name}"),
+            _ => f.write_str(self.name()),
+        }
     }
 }
 
 impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        if self.escaped {
+            write!(f, "\\{} ", self.text)
+        } else {
+            f.write_str(&self.text)
+        }
     }
 }
 
