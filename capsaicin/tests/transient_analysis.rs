@@ -474,6 +474,28 @@ fn the_first_step_of_a_charged_capacitor_meets_the_tolerance() {
 }
 
 #[test]
+fn an_explicit_capacitor_ic_holds_with_a_conflicting_uic_node_voltage() {
+    let deck = deck(
+        "Explicit capacitor voltage at startup\n\
+         R1 out 0 1k\nC1 out 0 10p ic=1\n.ic v(out)=1e16\n\
+         .tran 10p 10n uic\n.end\n",
+    );
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = deck.tran.clone();
+        tran.method = method;
+        let mut analysis =
+            TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial).unwrap();
+        assert_eq!(analysis.step().unwrap().unwrap().values[0], 1e16);
+        let point = analysis.step().unwrap().unwrap();
+        let v = point.values[0];
+        assert!(
+            (v - (-point.time / 10e-9).exp()).abs() < 1e-3,
+            "{method:?}: {v:e}"
+        );
+    }
+}
+
+#[test]
 fn an_initial_condition_on_a_node_a_branch_already_ties_is_redundant() {
     let mut circuit = Circuit::new();
     circuit
@@ -820,39 +842,55 @@ fn a_jump_across_a_capacitor_loop_divides_the_charge() {
     // The second deck states the rise and fall times as the literals a
     // decimal parser can hand over in place of `.25n`: a rounding apart
     // from the first, the run used to take fifteen rejections at a corner.
-    for text in [
-        "Capacitive divider across a source\n\
+    for (text, fraction) in [
+        (
+            "Capacitive divider across a source\n\
          V1 in 0 PULSE(0 1 0 .25n .25n 3n 1n)\n\
          C1 in out 1u\nC2 out 0 3u\nR1 out 0 1G\n\
          .tran .1n 3n\n.end\n",
-        "Capacitive divider across a source\n\
+            0.25,
+        ),
+        (
+            "Capacitive divider across a source\n\
          V1 in 0 PULSE(0 1 0 2.4999999999999996e-10 2.4999999999999996e-10 3n 1n)\n\
          C1 in out 1u\nC2 out 0 3u\nR1 out 0 1G\n\
          .tran 1e-10 3n\n.end\n",
+            0.25,
+        ),
+        (
+            "Capacitive divider with a larger load capacitor\n\
+         V1 in 0 PULSE(0 1 0 .25n .25n 3n 1n)\n\
+         C1 in out 1u\nC2 out 0 10u\nR1 out 0 1G\n\
+         .tran .1n 3n\n.end\n",
+            1.0 / 11.0,
+        ),
+        (
+            "Capacitive divider across a controlled source\n\
+         Iin 0 ctrl PULSE(0 1 0 .25n .25n 3n 1n)\nRctrl ctrl 0 1\nE1 in 0 ctrl 0 1\n\
+         C1 in out 1u\nC2 out 0 3u\nR1 out 0 1G\n\
+         .tran .1n 3n\n.end\n",
+            0.25,
+        ),
     ] {
         let deck = deck(text);
+        let input = deck.assembly.node_unknown("in").unwrap() as usize;
+        let output = deck.assembly.node_unknown("out").unwrap() as usize;
         for method in [Method::Trapezoidal, Method::Gear2] {
             let mut tran = deck.tran.clone();
             tran.method = method;
-            let result = TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
-                .unwrap()
-                .run()
-                .unwrap();
-            assert_eq!(result.times().last(), Some(&deck.tran.tstop));
-            // The ceiling alone needs fifty points; a corner must not cost
-            // the run a creeping crawl of rejected steps.
-            assert!(
-                result.times().len() < 400,
-                "{method:?}: {}",
-                result.times().len()
-            );
-            let [input, out] = ["v(in)", "v(out)"].map(|name| result.signal(name).unwrap());
-            for (input, out) in input.iter().zip(&out) {
+            let mut analysis =
+                TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial).unwrap();
+            let mut points = 0;
+            while let Some(point) = analysis.step().unwrap() {
+                points += 1;
+                assert!(points < 400, "{method:?} at {:e}: {text}", point.time);
+                let (input, output) = (point.values[input], point.values[output]);
                 assert!(
-                    (out - 0.25 * input).abs() < 1e-6,
-                    "{method:?}: {input} {out}"
+                    (output - fraction * input).abs() < 1e-6,
+                    "{method:?}: {input} {output}"
                 );
             }
+            assert_eq!(analysis.integration().time(), deck.tran.tstop);
         }
     }
 }
@@ -1060,4 +1098,58 @@ fn a_smooth_current_stays_in_the_error_check() {
         }
         assert!(analysis.integration().time() >= through);
     }
+}
+
+#[test]
+fn sine_startup_uses_the_instantaneous_capacitor_current() {
+    let deck = deck(include_str!("transient_decks/sine-capacitor-startup.sp"));
+    let reference = capsaicin_diff::raw::read_file(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/transient_decks/sine-capacitor-startup.raw"),
+    )
+    .unwrap();
+    let mut analysis =
+        TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial).unwrap();
+    let branch = deck.assembly.branch_unknown("v1").unwrap() as usize;
+    let last = reference.n_points - 1;
+    let t = reference.scale().get(last).re;
+    assert!((t - 3e-9).abs() < 1e-23);
+    let pinned = reference.signal("i(v1)").unwrap().get(last).re;
+    let omega = 2.0 * PI * 250e6;
+    let exact = -10e-15 * omega * (omega * t + 63.43494882292201_f64.to_radians()).cos();
+    let mut previous = (0.0, 0.0);
+    while let Some(point) = analysis.step().unwrap() {
+        let i = point.values[branch];
+        if point.time >= t {
+            let fraction = (t - previous.0) / (point.time - previous.0);
+            let current = previous.1 + fraction * (i - previous.1);
+            assert!((current - exact).abs() < 1e-7, "{current:e} vs {exact:e}");
+            assert!((current - pinned).abs() < 1e-7, "{current:e} vs {pinned:e}");
+            return;
+        }
+        previous = (point.time, i);
+    }
+    panic!("run ended before {t:e}");
+}
+
+#[test]
+fn cancelling_capacitor_currents_do_not_relax_the_load_current() {
+    let deck = deck(include_str!(
+        "transient_decks/balanced-capacitor-currents.sp"
+    ));
+    // The two ramps supply equal and opposite currents through Cp and Cm.
+    // Vsense measures only the sinusoid filtered by the 1 ohm, 1 nF load.
+    let (tau, w) = (1e-9, 2.0 * PI * 1e9);
+    let wt = w * tau;
+    let exact = |t: f64| {
+        10e-9 / (1.0 + wt * wt) * ((w * t).sin() - wt * (w * t).cos() + wt * (-t / tau).exp())
+    };
+    let stop = deck.tran.tstop;
+    let result = TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+        .unwrap()
+        .run()
+        .unwrap();
+    assert_eq!(result.times().last(), Some(&stop));
+    let worst = error(&result, "i(vsense)", exact);
+    assert!(worst < 1e-10, "{worst:e}");
 }

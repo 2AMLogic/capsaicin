@@ -212,6 +212,48 @@ fn pwl_interpolates_and_holds_its_ends() {
 }
 
 #[test]
+fn slopes_select_the_segments_on_each_side_of_a_corner() {
+    let pulse = Waveform::pulse(
+        0.0,
+        2.0,
+        Some(0.5),
+        Some(0.25),
+        Some(0.5),
+        Some(0.25),
+        Some(0.75),
+        1.0,
+        2.0,
+    )
+    .unwrap();
+    let slopes = |waveform: &Waveform, t| (waveform.slope(t, false), waveform.slope(t, true));
+    assert_eq!(slopes(&pulse, 0.5), (0.0, 8.0));
+    assert_eq!(slopes(&pulse, 0.75), (8.0, 0.0));
+    assert_eq!(slopes(&pulse, 1.0), (0.0, -4.0));
+    // The period truncates the fall, including at the first boundary.
+    assert_eq!(slopes(&pulse, 1.25), (-4.0, 8.0));
+    assert_eq!(slopes(&pulse, 2.0), (-4.0, 8.0));
+
+    let pwl = Waveform::pwl(vec![(0.0, 0.0), (1.0, 2.0), (1.0, 4.0), (2.0, 3.0)]).unwrap();
+    assert_eq!(slopes(&pwl, 0.0), (0.0, 2.0));
+    assert_eq!(slopes(&pwl, 1.0), (2.0, -1.0));
+    assert_eq!(slopes(&pwl, 2.0), (-1.0, 0.0));
+}
+
+#[test]
+fn analytic_slopes_include_the_sine_damping_and_exponential_delays() {
+    let sine = Waveform::sin(1.0, 2.0, Some(3.0), Some(1.0), Some(5.0), Some(90.0), 2.0).unwrap();
+    assert_eq!(sine.slope(1.0, false), 0.0);
+    assert!((sine.slope(1.0, true) + 10.0).abs() < 1e-12);
+    assert_eq!(sine.slope(1.5, false), sine.slope(1.5, true));
+
+    let exp = Waveform::exp(1.0, 3.0, Some(1.0), Some(0.5), Some(2.0), Some(0.25), 1.0).unwrap();
+    assert_eq!(exp.slope(1.0, false), 0.0);
+    assert_eq!(exp.slope(1.0, true), 4.0);
+    assert!((exp.slope(2.0, false) - 4.0 * (-2.0_f64).exp()).abs() < 1e-15);
+    assert!((exp.slope(2.0, true) - exp.slope(2.0, false) + 8.0).abs() < 1e-15);
+}
+
+#[test]
 fn bad_waveforms_are_refused() {
     let error = Waveform::pwl(vec![(1.0, 0.0), (0.0, 1.0)]).unwrap_err();
     assert_eq!(
@@ -331,9 +373,10 @@ fn a_source_current_at_round_off_does_not_cut_the_step() {
     .unwrap()
     .run()
     .unwrap();
-    // Past the rise the source carries the round-off of its capacitors'
-    // charge over the step, which grows as the step shrinks. None of it is
-    // an error a smaller step would fix: the step is the ceiling.
+    // The divider has essentially no source current on the plateau.
+    // Subtracting absolute-voltage companion terms used to produce
+    // round-off that grew as the step shrank. The run should reach its
+    // step ceiling here.
     let plateau = |t: &f64| (0.4e-9..1e-9).contains(t);
     let times = result
         .times()

@@ -84,6 +84,20 @@ time gives the Gear row. At equal steps it reduces to $(3/2,-2,1/2)$.
   $a_1,a_2$ terms in both histories. The voltage term already accounts
   for the full flux derivative once per branch.
 
+When the circuit has capacitors, the step solve uses node voltage
+increments from the last accepted voltages. Move the static matrix terms
+for those voltages to the right-hand side, then stamp the capacitor
+companions in increment form. Since $a_0+a_1+a_2=0$, the capacitor current is
+
+$$i_{n+1}=a_0 C (v_{n+1}-v_n)-a_2 C (v_n-v_{n-1})-\kappa i_n.$$
+
+Keep the solved voltage changes for the capacitor currents and Gear-2
+history before adding back the old node voltages. The first step under `uic` solves for
+absolute voltages, since initial node voltages and capacitor voltages can
+be inconsistent. The increment form avoids subtracting large terms proportional to
+the absolute capacitor voltage. It also lets the solver use the ordinary
+error weight for each branch current when capacitor currents cancel.
+
 ## Error estimate and step control
 
 Use the Lagrange predictor of [the integration spec, §3](specs/xyce-transient.md)
@@ -123,41 +137,18 @@ the ngspice manual's circuit tolerances. The largest scaled correction
 identifies the worst unknown. This is a local estimate. Phase and
 growth-rate errors can accumulate over many steps.
 
-A voltage-source current balances the other currents in the node equations
-on one side of the source. A capacitor's companion stamp can have large
-voltage and history terms even when its physical current is near zero. For
-a voltage source that splits a voltage-source component in two, the weight
-of its current is `reltol |x| + abstol`, or `128 ε` times the magnitudes of
-those companion terms if that is larger. The round-off is not added to the
-relative tolerance: it grows as the step shrinks, and it would keep
-trapezoidal ringing from being rejected and damped by backward Euler.
-
-The sum is taken within the source's block (biconnected component) of the
-circuit graph, independent current sources left out. A branch that hangs
-from one node draws no net current through it, so its capacitors do not
-count. A capacitor that has held the same voltage for three points and
-carries no current beyond the rounding of its terms does not count either,
-as a bypass capacitor across a DC supply does not. Sum only capacitors that
-cross the cut. A capacitor with
-both terminals on the same side contributes equal and opposite terms to
-the summed equations. A companion's voltage terms count at `128 ε` of the
-voltage across the capacitor and at `ε` of the two terminal voltages, so
-a common voltage does not mask a current. Use the side without ground, or the smaller sum if
-both sides float. The voltage-source forest shares the cuts, and the bound
-sums their contributions with no per-source node lists. A circuit without
-capacitors uses the ordinary current tolerance.
-
-A source corner can step a voltage-source current, and the point solved
-at the corner holds the value before the step. A current steps there only
-where the slope of a voltage source changes. The slopes are read on both
-sides of a restart, `1e-6` of the ceiling away (the left slope is zero at
-time zero and after a jump), and the jump system is solved with each
-source set to its change of slope and no state. The result is the step of
-each source current. For the predictor alone, the value at the corner is
-replaced by the value solved there plus that step. A source that is smooth
-at the restart steps nothing, however fast it varies. The published point
-keeps its own value, and every later step is checked against the predictor
-in every unknown.
+A source corner can step a voltage-source branch current. The point
+solved at the corner holds the value before that step. Use the analytical
+one-sided slopes of every independent voltage and current source. The
+left slope is zero at initialization and after a solved value jump,
+where the circuit has no capacitive current from the preceding slope.
+Solve the short-step jump system with the source slope changes times its
+step length and with zero stored state. This gives the change in the
+capacitor currents and in the independent and controlled voltage-source
+currents that balance them. In the predictor's history, add this change
+to the current solved at the corner. The published point retains its
+solved value, and the error norm checks every unknown on subsequent
+predicted steps.
 
 With trapezoidal integration, the current of a capacitor directly across a
 source can alternate from step to step. The error estimate then cuts the
@@ -249,10 +240,15 @@ bound is `atol + rtol * abs(reference)`, in volts or amperes.
 | `wave-sin` | 2e-6 / 1e-3 | A 50 ps ceiling resolves the 10 MHz sinusoid. Linear interpolation needs an absolute floor near its zeros. |
 | `wave-exp` | 1e-5 / 1e-2 | A separate PWL source marks the delays for the oracle. On the 20 ps grid the curved 1 ns exponential still has interpolation error. |
 | `coupled-inductors-tran` | 5e-9 / 0.02 | A quadratic start on the 1 ns edge has very small third derivative. Limit growth to 1.25 to keep the linear interpolation error below 2%. In the first picoseconds the oracle's unchecked backward Euler start is about twice the analytic value, and interpolating its grid differs from ours by up to 3.4 nV and 0.17 nA. |
+| `balanced-capacitor-currents` | 1e-10 / 0 | Check the ammeter on a sinusoidal RC load through 100 ns while two driven capacitors supply equal and opposite currents. The reference uses a 1 ps ceiling and retains every twentieth point after the first 100, plus the last. |
 | `narrow-pulse-tran` | 1e-5 / 0.01 | A 100 ns pulse under a 1 µs ceiling charges the output to about 10.9 mV. Disabling breakpoints misses the pulse entirely and fails the same comparison. |
 
-On the last two decks the generator uses `reltol=1e-6 chgtol=1e-18` to
-resolve the fast edges in the reference. A separate source test evaluates
+The coupled-inductor and narrow-pulse decks use `reltol=1e-6 chgtol=1e-18`
+to resolve fast edges in the reference. The sine-capacitor startup test
+compares the trapezoidal current at 3 ns with both the closed form and
+ngspice, using an absolute tolerance of 0.1 µA. Its reference ends at
+3 ns with a 1 ps ceiling. The balanced and startup references use
+`reltol=1e-7 chgtol=1e-18`. A separate source test evaluates
 all four functions directly at each oracle time to within 1e-12, removing
 interpolation error from that check.
 
