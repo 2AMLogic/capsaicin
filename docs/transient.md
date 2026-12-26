@@ -130,22 +130,26 @@ truncation error of the step from passing for one:
 
 - Its absolute tolerance is `abstol`, or `128 ε Σ (|A x| + |b|)` when that
   is larger, the round-off of the current. The sum runs over the terms of
-  the node equations at the source's own nodes; nodes that voltage sources
-  tie, other than through ground, are summed together. A capacitor
-  elsewhere in the circuit does not enter it. A capacitor voltage at rest
-  still moves by an ulp, the current that difference makes grows as the
-  step shrinks, and the trapezoidal rule rings at that amplitude. Below
-  the tolerance a correction of the current is noise that no smaller step
-  resolves.
+  the node equations that determine the current: cutting the source splits
+  the nodes that voltage sources tie to it in two, the sum is over a part
+  without ground, and the smaller sum is taken when both parts are without
+  it. A capacitor elsewhere in the circuit, or on a rail that another
+  source holds, does not enter it. A capacitor voltage at rest still moves
+  by an ulp, the current that difference makes grows as the step shrinks,
+  and the trapezoidal rule rings at that amplitude. Below the tolerance a
+  correction of the current is noise that no smaller step resolves.
 - A corner of a source can step the current, and a prediction from the
   corner extrapolates the step. When the estimate exceeds `1e6` in such a
-  current while the last restart is among the points predicted from, a
-  backward Euler step of `1e-6` of the ceiling (at least four machine
-  epsilons of the time) is taken from the restart point and discarded. The
-  source currents it finds away from their restart values, by more than the
-  step tolerance, have stepped: they are left out of the norm until the
-  restart leaves the points predicted from. A current that is continuous
-  there stays in the norm, however far the prediction missed it.
+  current while the last restart is among the points predicted from, two
+  backward Euler steps, of `1e-6` and `1e-7` of the ceiling (at least 40 and
+  4 machine epsilons of the time), are taken from the restart point and
+  discarded. A source current has stepped when the shorter one finds it away
+  from its restart value by more than the step tolerance, and by more than
+  half of what the longer one finds. It is then left out of the norm until
+  the restart leaves the points predicted from. The change of a current that
+  is continuous there shrinks with the step, so it stays in the norm,
+  however far the prediction missed it. A transient much shorter than these
+  steps cannot be told from a step.
 
 1. Start at zero and restart at each source corner. Take two backward
    Euler steps before using order two. The first step has no predictor:

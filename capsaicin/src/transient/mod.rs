@@ -94,10 +94,11 @@ const CURRENT_ROUND_OFF: f64 = 128.0;
 /// most twice the one that met the tolerance has no truncation error that
 /// far above it.
 const STEPPED_CURRENT: f64 = 1e6;
-/// The length of the step that looks for the value of a current just after
-/// a restart, as a fraction of the ceiling: short enough that a continuous
-/// current has not moved.
+/// The longer of the two steps that look for the value of a current just
+/// after a restart, as a fraction of the ceiling.
 const PROBE_STEP: f64 = 1e-6;
+/// The shorter of those steps, as a fraction of the longer.
+const PROBE_RATIO: f64 = 0.1;
 
 /// The time-integration method. Both start at order one, with backward
 /// Euler, at time zero and after every breakpoint, and rise to order two
@@ -557,15 +558,13 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     state: Integration,
     admittance: Vec<f64>,
     capacitor_source: Vec<f64>,
-    /// The current of each voltage source and the group of nodes whose
-    /// equations determine it. An inductor's current is a state and is not
-    /// one.
-    source_currents: Vec<(usize, usize)>,
-    /// The group of each node: nodes that voltage sources tie, other than
-    /// through ground, share one.
-    node_group: Vec<usize>,
-    /// The terms of the node equations of each group, summed in magnitude.
-    group_scale: Vec<f64>,
+    /// The current of each voltage source, in ascending order of unknown.
+    /// An inductor's current is a state and is not one.
+    source_currents: Vec<SourceCurrent>,
+    /// The terms of each node equation, summed in magnitude.
+    node_scale: Vec<f64>,
+    /// The source currents of the longer probe of [`Self::find_stepped`].
+    probe: Vec<f64>,
     inductor_impedance: Vec<f64>,
     inductor_history: Vec<f64>,
     coupling_impedance: Vec<f64>,
@@ -680,7 +679,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             nodes.push((unknown, *value));
         }
 
-        let (source_currents, node_group) = source_groups(assembly);
+        let source_currents = source_currents(assembly);
         let mut analysis = Self {
             assembly,
             max_step: tran.max_step(),
@@ -717,9 +716,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             },
             admittance: vec![0.0; capacitors],
             capacitor_source: vec![0.0; capacitors],
+            probe: vec![0.0; source_currents.len()],
             source_currents,
-            group_scale: vec![0.0; node_group.len()],
-            node_group,
+            node_scale: vec![0.0; assembly.node_count()],
             inductor_impedance: vec![0.0; inductors],
             inductor_history: vec![0.0; inductors],
             coupling_impedance: vec![0.0; assembly.couplings.len()],
@@ -969,7 +968,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         if let Some((estimate, worst)) = checked {
             if estimate.is_finite()
                 && estimate > STEPPED_CURRENT
-                && self.source_currents.iter().any(|&(i, _)| worst == Some(i))
+                && self
+                    .source_currents
+                    .iter()
+                    .any(|s| worst == Some(s.unknown))
                 && self.state.depth <= order
             {
                 // The step is rejected, so the probe may use its buffers.
@@ -1323,11 +1325,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     ///   ([`Self::find_stepped`]) is left out while the restart is among
     ///   the `order + 1` points predicted from.
     /// - Its absolute tolerance is `abstol`, or its own round-off when that
-    ///   is larger ([`Self::scale_groups`]): a capacitor's companion current
-    ///   is its charge over the step, whose round-off grows as the step
-    ///   shrinks.
+    ///   is larger ([`Self::current_tolerance`]): a capacitor's companion
+    ///   current is its charge over the step, whose round-off grows as the
+    ///   step shrinks.
     fn error(&mut self, order: usize, factor: f64) -> (f64, Option<usize>) {
-        self.scale_groups();
+        self.scale_nodes();
         let nodes = self.assembly.node_count();
         let stepped = self.state.depth <= order;
         let mut sum = 0.0;
@@ -1336,14 +1338,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let mut worst = None;
         let mut sources = self.source_currents.iter().peekable();
         for i in 0..self.solved.len() {
-            let source = sources.next_if(|&&(current, _)| current == i);
+            let source = sources.next_if(|s| s.unknown == i);
             let absolute = if i < nodes {
                 self.tran.vntol
-            } else if let Some(&(_, group)) = source {
+            } else if let Some(source) = source {
                 if stepped && self.state.stepped[i] {
                     continue;
                 }
-                self.current_tolerance(group)
+                self.current_tolerance(source)
             } else {
                 self.tran.abstol
             };
@@ -1362,53 +1364,60 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         (factor * (sum / count.max(1) as f64).sqrt(), worst)
     }
 
-    /// The absolute tolerance of the current of a voltage source whose
-    /// nodes are in `group`.
-    fn current_tolerance(&self, group: usize) -> f64 {
-        let round_off = CURRENT_ROUND_OFF * f64::EPSILON * self.group_scale[group];
-        self.tran.abstol.max(round_off)
+    /// The absolute tolerance of the current of a voltage source: `abstol`,
+    /// or the round-off of the node equations that determine it when that is
+    /// larger, on the side of the source where those are smaller.
+    fn current_tolerance(&self, source: &SourceCurrent) -> f64 {
+        let scale = source
+            .sides
+            .iter()
+            .map(|side| side.iter().map(|&node| self.node_scale[node]).sum::<f64>())
+            .reduce(f64::min)
+            .unwrap_or(0.0);
+        self.tran
+            .abstol
+            .max(CURRENT_ROUND_OFF * f64::EPSILON * scale)
     }
 
-    /// Sums, for each group of nodes, the magnitudes of the terms of the
-    /// node equations `A x = b` of the system in `matrix` at `solved`: the
-    /// scale of the round-off in a current those equations determine. A
-    /// capacitor on other nodes does not enter it.
-    fn scale_groups(&mut self) {
+    /// Sums the magnitudes of the terms of each node equation `A x = b` of
+    /// the system in `matrix` at `solved`: the scale of the round-off in a
+    /// current that equation determines.
+    fn scale_nodes(&mut self) {
         if self.source_currents.is_empty() {
             return;
         }
-        let nodes = self.node_group.len();
-        self.group_scale.fill(0.0);
-        for (&group, &b) in self.node_group.iter().zip(self.matrix.rhs_values()) {
-            self.group_scale[group] += b.abs();
+        let nodes = self.node_scale.len();
+        for (scale, &b) in self.node_scale.iter_mut().zip(self.matrix.rhs_values()) {
+            *scale = b.abs();
         }
         let pattern = self.matrix.pattern();
         for (col, &x) in self.solved.iter().enumerate() {
             for slot in pattern.column(col) {
                 let row = pattern.rows()[slot] as usize;
                 if row < nodes {
-                    self.group_scale[self.node_group[row]] +=
-                        (self.matrix.values()[slot] * x).abs();
+                    self.node_scale[row] += (self.matrix.values()[slot] * x).abs();
                 }
             }
         }
     }
 
     /// Marks the currents of voltage sources that stepped at the last
-    /// restart: those whose value a very short backward Euler step from the
-    /// restart point does not find where the restart left it. A current
-    /// that is continuous there is not marked, however far the prediction
-    /// missed it.
+    /// restart. Two very short backward Euler steps are taken from the
+    /// restart point, one [`PROBE_RATIO`] of the other. A current has stepped
+    /// when the shorter one finds it away from its restart value and its
+    /// change did not shrink with the step: more than half of the change of
+    /// the longer one is left. The change of a continuous current shrinks
+    /// with the step, however far the prediction missed it.
     ///
     /// Overwrites `solved` and the stamped system; the history is as it was
     /// on return.
     fn find_stepped(&mut self, stop: f64) {
         let t = self.state.restart_time;
-        let h = (self.max_step * PROBE_STEP)
-            .max(t.abs() * (4.0 * waveform::ROUNDING))
+        let long = (self.max_step * PROBE_STEP)
+            .max(t.abs() * (4.0 * waveform::ROUNDING / PROBE_RATIO))
             .min(0.5 * (stop - t));
-        let t_new = t + h;
-        if t_new <= t {
+        let short = long * PROBE_RATIO;
+        if t + short <= t {
             return;
         }
         // Backward Euler reads the unknowns and capacitor voltages of one
@@ -1416,22 +1425,36 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let s = &mut self.state;
         swap(&mut s.x, &mut s.restart_x);
         swap(&mut s.capacitor_voltage, &mut s.restart_voltage);
-        let euler = Coefficients::new(self.tran.method, 1, t_new - t, 0.0, 0.0);
-        self.load(t_new, &euler);
-        if self.solve(t_new).is_ok() {
-            self.scale_groups();
-            for &(i, group) in &self.source_currents {
-                let (old, new) = (self.state.x[i], self.solved[i]);
-                let allowed =
-                    self.tran.reltol * old.abs().max(new.abs()) + self.current_tolerance(group);
-                if (new - old).abs() > allowed {
-                    self.state.stepped[i] = true;
+        if self.probe_step(t + long) {
+            for (value, source) in self.probe.iter_mut().zip(&self.source_currents) {
+                *value = self.solved[source.unknown];
+            }
+            if self.probe_step(t + short) {
+                self.scale_nodes();
+                for (source, &long) in self.source_currents.iter().zip(&self.probe) {
+                    let i = source.unknown;
+                    let (old, new) = (self.state.x[i], self.solved[i]);
+                    let allowed = self.tran.reltol * old.abs().max(new.abs())
+                        + self.current_tolerance(source);
+                    let change = (new - old).abs();
+                    if change > allowed && change > 0.5 * (long - old).abs() {
+                        self.state.stepped[i] = true;
+                    }
                 }
             }
         }
         let s = &mut self.state;
         swap(&mut s.x, &mut s.restart_x);
         swap(&mut s.capacitor_voltage, &mut s.restart_voltage);
+    }
+
+    /// Solves a backward Euler step to `t_new` from the point in the state,
+    /// into `solved`, and reports whether it could.
+    fn probe_step(&mut self, t_new: f64) -> bool {
+        let h = t_new - self.state.restart_time;
+        let euler = Coefficients::new(self.tran.method, 1, h, 0.0, 0.0);
+        self.load(t_new, &euler);
+        self.solve(t_new).is_ok()
     }
 
     fn worst_name(&self, index: Option<usize>) -> String {
@@ -1530,11 +1553,20 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     }
 }
 
-/// The current unknown of every voltage source, independent or controlled,
-/// in ascending order with the group of nodes it belongs to; and the group of
-/// each node. The nodes of one source share a group, ground apart.
-fn source_groups(assembly: &Assembly) -> (Vec<(usize, usize)>, Vec<usize>) {
+/// The current of a voltage source and the node equations that give it.
+struct SourceCurrent {
+    unknown: usize,
+    /// Cutting the source splits the nodes that voltage sources tie to it in
+    /// two. Each part without ground is here: the sum of its node equations
+    /// determines the current.
+    sides: Vec<Vec<usize>>,
+}
+
+/// The current of every voltage source, independent or controlled, in
+/// ascending order of unknown.
+fn source_currents(assembly: &Assembly) -> Vec<SourceCurrent> {
     let pattern = assembly.pattern();
+    let ground = assembly.node_count();
     let branches: Vec<_> = assembly
         .voltage_sources
         .slots
@@ -1543,27 +1575,52 @@ fn source_groups(assembly: &Assembly) -> (Vec<(usize, usize)>, Vec<usize>) {
         .chain(assembly.vcvss.slots.iter().map(|s| s.branch))
         .chain(assembly.ccvss.slots.iter().map(|s| s.branch))
         .map(|slots| {
-            let node = |slot| (slot != NO_SLOT).then(|| pattern.row_of_slot(slot) as usize);
+            let node = |slot| {
+                if slot == NO_SLOT {
+                    ground
+                } else {
+                    pattern.row_of_slot(slot) as usize
+                }
+            };
             (slots.rhs as usize, node(slots.pb), node(slots.mb))
         })
         .collect();
-    let mut group: Vec<usize> = (0..assembly.node_count()).collect();
-    for &(_, p, m) in &branches {
-        if let (Some(p), Some(m)) = (p, m) {
-            let (from, to) = (group[p], group[m]);
-            for g in &mut group {
-                if *g == from {
-                    *g = to;
-                }
-            }
-        }
+    let mut tied = vec![Vec::new(); ground + 1];
+    for (k, &(_, p, m)) in branches.iter().enumerate() {
+        tied[p].push((m, k));
+        tied[m].push((p, k));
     }
+    // The last walk to visit each node.
+    let mut seen = vec![0; ground + 1];
+    let mut walk = 0;
     let mut currents: Vec<_> = branches
         .iter()
-        .filter_map(|&(i, p, m)| p.or(m).map(|node| (i, group[node])))
+        .enumerate()
+        .map(|(cut, &(unknown, p, m))| {
+            let mut sides = Vec::new();
+            for start in [p, m] {
+                walk += 1;
+                seen[start] = walk;
+                let mut side = vec![start];
+                let mut next = 0;
+                while next < side.len() {
+                    for &(node, k) in &tied[side[next]] {
+                        if k != cut && seen[node] != walk {
+                            seen[node] = walk;
+                            side.push(node);
+                        }
+                    }
+                    next += 1;
+                }
+                if !side.contains(&ground) {
+                    sides.push(side);
+                }
+            }
+            SourceCurrent { unknown, sides }
+        })
         .collect();
-    currents.sort_unstable();
-    (currents, group)
+    currents.sort_unstable_by_key(|s| s.unknown);
+    currents
 }
 
 /// Reuse the sparse factors while their pivots remain acceptable. Check
