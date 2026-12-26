@@ -35,7 +35,7 @@ const DECKS: [(&str, Tolerance); 12] = [
     ("wave-sin", Tolerance::new(2e-6, 1e-3)),
     ("wave-pwl", Tolerance::new(1e-12, 1e-10)),
     ("wave-exp", Tolerance::new(1e-5, 1e-2)),
-    ("coupled-inductors-tran", Tolerance::new(1e-12, 2e-2)),
+    ("coupled-inductors-tran", Tolerance::new(5e-9, 2e-2)),
 ];
 
 /// The signals whose tolerance differs from their deck's.

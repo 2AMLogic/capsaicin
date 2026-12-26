@@ -13,8 +13,12 @@ The method, history, step proposal and pending cut belong to one run
 ([sweeps, §6](sweeps.md#6-diverging-time-steps)). The sparse solver
 analyses the pattern once. The matrix, right-hand side, factor workspace,
 predictor, trial solution and histories are reused. The streaming step
-allocates nothing after the first step with reusable pivots. As in AC,
-a failed refactorization or an unacceptable pivot requires fresh factors.
+allocates nothing after the first step. A failed refactorization or an
+unacceptable pivot chooses the pivots again in the same storage. The
+in-house solver reserves room for a different fill at its first
+factorization and allocates only if the fill outgrows it: never for a
+block whose dense size is at most 1024 entries. Another `SparseLu` may
+allocate here.
 Collecting output in `run` grows the output vectors separately.
 
 ## Initial state
@@ -25,6 +29,12 @@ in the absence of a waveform, its DC value. For `.ic`, replace each
 constrained node's current balance by its specified voltage in the
 initial solve only. This also works when a charged capacitor has no DC
 path to ground. Release the constraints before the first time step.
+
+A node that voltage sources, inductors or controlled voltage sources
+already tie to ground, or to a node constrained before it, is not
+constrained: those branches decide its voltage and need its current
+balance. A contradicting `.ic` value is then ignored, as ngspice 47 does
+for a source to ground.
 
 With `uic`, skip the solve. Initialize the unknowns to zero, then apply
 `.ic` node voltages and `ic=` inductor currents. A capacitor starts with
@@ -110,15 +120,24 @@ identifies the worst unknown. This is a local estimate. Phase and
 growth-rate errors can accumulate over many steps.
 
 1. Start at zero and restart at each source corner. Take two backward
-   Euler steps before using order two. The first step has no predictor
-   and only needs a successful solve. The second has a linear predictor.
+   Euler steps before using order two. The first step has no predictor:
+   solve it again as two half steps and take $E$ from twice the
+   difference of the two results, over the capacitor voltages and
+   inductor currents, each weighted by the larger of its old and new
+   magnitude. The whole step is the one kept. Other unknowns are left out
+   because a jump forced by an inconsistent initial state does not shrink
+   with the step. A step too short to halve is accepted unchecked. The
+   second step has a linear predictor. When a source jumps just after a
+   corner, the second step has no predictor either and is checked like
+   the first, so that no prediction spans the jump.
 2. Use `tmax` if given, otherwise $\min(tstep,(tstop-tstart)/50)$,
    following the ngspice manual's `.tran` rule. Return every accepted
    point from zero. `tstart` only affects this ceiling. The first trial
    uses 1% of the smaller of `tstep` and the distance to the first stop,
    capped at the ceiling. After a corner, use the smaller of 10% of the
-   uncut proposal and 1% of the next gap, allowing one representable time
-   increment even for adjacent corners.
+   uncut proposal and 1% of the next gap, but not below $10^{-9}$ of the
+   ceiling or one representable time increment. The next corner still
+   cuts the step, so adjacent corners are both reached.
 3. Since local error scales as $h^{p+1}$, propose the step ratio
    $0.9 E^{-1/(p+1)}$. The 0.9 leaves a margin for a changing derivative.
    For $E\le1$, accept, rotate the history and limit growth to `max_growth`
@@ -143,9 +162,9 @@ pinned ngspice 47. All times are seconds.
 
 | Waveform | Value and defaults | Breakpoints |
 |---|---|---|
-| `PULSE` | Linear rise, high plateau and linear fall from the specified delay. Delay defaults to zero, both edges to `tstep` and width and period to `tstop`. | Start and end of each edge in each period |
+| `PULSE` | Linear rise, high plateau and linear fall from the specified delay. Delay defaults to zero, both edges to `tstep` and width and period to `tstop`. The end of the first period belongs to it, each later boundary starts a period. | Start and end of each edge in each period, and the time just before a boundary where a cut-short pulse jumps |
 | `SIN` | Offset plus $A e^{-\theta u}\sin(2\pi f u+\phi)$ with $u=\max(0,t-td)$ and phase supplied in degrees. Frequency defaults to $1/tstop$, delay, damping and phase to zero. | Delay |
-| `PWL` | Interpolate successive strictly increasing time/value pairs linearly and hold the end values outside the list. | Every listed time |
+| `PWL` | Interpolate successive time/value pairs, whose times do not decrease, linearly and hold the end values outside the list. One pair is a constant. A repeated time is a step, with the earlier value at that time. | Every listed time |
 | `EXP` | Add the level change times $1-e^{-u/\tau_1}$ after the rise delay, then subtract the same form with $\tau_2$ after the fall delay. Each $u$ is time since its own delay. The rise delay and both time constants default to `tstep`, the fall delay to the rise delay plus `tstep`. | Both delays |
 
 ## Oracle checks
@@ -170,7 +189,7 @@ bound is `atol + rtol * abs(reference)`, in volts or amperes.
 | `wave-pulse` and `wave-pwl` | 1e-12 / 1e-10 | Linear segments with exact corners differ only by round-off. |
 | `wave-sin` | 2e-6 / 1e-3 | A 50 ps ceiling resolves the 10 MHz sinusoid. Linear interpolation needs an absolute floor near its zeros. |
 | `wave-exp` | 1e-5 / 1e-2 | A separate PWL source marks the delays for the oracle. On the 20 ps grid the curved 1 ns exponential still has interpolation error. |
-| `coupled-inductors-tran` | 1e-12 / 0.02 | A quadratic start on the 1 ns edge has very small third derivative. Limit growth to 1.25 to keep the linear interpolation error below 2%. |
+| `coupled-inductors-tran` | 5e-9 / 0.02 | A quadratic start on the 1 ns edge has very small third derivative. Limit growth to 1.25 to keep the linear interpolation error below 2%. In the first picoseconds the oracle's unchecked backward Euler start is about twice the analytic value, and interpolating its grid differs from ours by up to 3.4 nV and 0.17 nA. |
 | `narrow-pulse-tran` | 1e-5 / 0.01 | A 100 ns pulse under a 1 µs ceiling charges the output to about 10.9 mV. Disabling breakpoints misses the pulse entirely and fails the same comparison. |
 
 On the last two decks the generator uses `reltol=1e-6 chgtol=1e-18` to

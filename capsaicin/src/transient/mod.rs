@@ -69,6 +69,9 @@ const FIRST_STEP: f64 = 0.01;
 /// The first step after a breakpoint, as a fraction of the uncut proposal
 /// that was interrupted.
 const RESTART_STEP: f64 = 0.1;
+/// The smallest first step after a restart, as a fraction of the ceiling, so
+/// that two adjacent corners do not leave the run at their spacing.
+const SHORTEST_RESTART: f64 = 1e-9;
 /// The floor of the step, as a multiple of the time: ten machine
 /// epsilons, within round-off of the time itself.
 const FLOOR: f64 = 10.0 * f64::EPSILON;
@@ -325,6 +328,9 @@ pub struct Integration {
     step: f64,
     /// The accepted points since the last restart, up to two.
     depth: usize,
+    /// A source jumps just after the last restart, so the point there is
+    /// on the other side of the jump from the one that follows.
+    jump: bool,
     /// Next time requested by the caller, independent of source corners.
     cut: Option<f64>,
     /// Rejections in a row at the current time.
@@ -643,6 +649,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 time_prev2: 0.0,
                 step: 0.0,
                 depth: 0,
+                jump: false,
                 cut: None,
                 rejections: 0,
                 x: vec![0.0; n],
@@ -788,10 +795,20 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// Replace each constrained node's KCL row by v(node) = value before
     /// factoring. A floating capacitor may have no DC solution until then.
     /// The temporary pattern also covers nodes without a diagonal slot.
+    ///
+    /// A node whose voltage the voltage-defined branches already tie to
+    /// ground, or to a node constrained before it, keeps its KCL row: the
+    /// row holds the only equation for the current of those branches, and
+    /// the branches decide the voltage, as the oracle's sources do.
     fn force(&mut self, nodes: &[(u32, f64)]) -> Result<(), TranError> {
         let m = &mut self.matrix;
         let mut fixed = vec![false; m.dimension()];
+        let mut ties = voltage_ties(self.assembly);
+        let ground = self.assembly.node_count();
         for &(node, value) in nodes {
+            if !join(&mut ties, node as usize, ground) {
+                continue;
+            }
             fixed[node as usize] = true;
             m.rhs_values_mut()[node as usize] = value;
         }
@@ -880,8 +897,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         self.load(t_new, &coefficients);
         self.solve(t_new)?;
         let mut ratio = self.tran.max_growth;
-        if predicted {
-            let (estimate, worst) = self.error(coefficients.error_factor);
+        let checked = if predicted {
+            Some(self.error(coefficients.error_factor))
+        } else {
+            self.halving_error(t_new, &coefficients)?
+        };
+        if let Some((estimate, worst)) = checked {
             ratio = if estimate.is_finite() {
                 (SAFETY * (1.0 / estimate).powf(1.0 / (order + 1) as f64)).min(self.tran.max_growth)
             } else {
@@ -912,6 +933,103 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         Ok(true)
     }
 
+    /// The error estimate of a step with no history to predict from: the
+    /// step again as two half steps of backward Euler. The difference of the
+    /// results is half the local error of the whole step, taken in the
+    /// capacitor voltages and inductor currents. The other unknowns follow
+    /// from those and the sources, and a jump that an inconsistent initial
+    /// state forces on them does not shrink with the step.
+    ///
+    /// Leaves the whole step in `solved` and the history as it was. `None`
+    /// when no time lies between the ends of the step.
+    fn halving_error(
+        &mut self,
+        t_new: f64,
+        whole: &Coefficients,
+    ) -> Result<Option<(f64, Option<usize>)>, TranError> {
+        let t = self.state.time;
+        let middle = t + 0.5 * (t_new - t);
+        if middle <= t || middle >= t_new {
+            return Ok(None);
+        }
+        self.predicted.copy_from_slice(&self.solved);
+        let half = |h| Coefficients::new(self.tran.method, 1, h, 0.0, 0.0);
+        let (first, second) = (half(middle - t), half(t_new - middle));
+
+        self.load(middle, &first);
+        self.solve(middle)?;
+        // Stand the middle point in for the last accepted one. A first
+        // step reads nothing older, so `x_prev` can hold the accepted
+        // point meanwhile; a commit overwrites it.
+        let s = &mut self.state;
+        swap(&mut s.x, &mut s.x_prev);
+        s.x.copy_from_slice(&self.solved);
+        swap(&mut s.capacitor_voltage_prev, &mut s.capacitor_voltage);
+        for (k, slot) in self.assembly.capacitors.current.iter().enumerate() {
+            s.capacitor_voltage[k] = difference(&s.x, (slot.p, slot.m));
+        }
+        self.load(t_new, &second);
+        let halves = self.solve(t_new);
+        let s = &mut self.state;
+        swap(&mut s.x, &mut s.x_prev);
+        swap(&mut s.capacitor_voltage_prev, &mut s.capacitor_voltage);
+        halves?;
+        let estimate = self.state_difference();
+        self.solved.copy_from_slice(&self.predicted);
+        // The companion values of the step that may be committed.
+        self.load(t_new, whole);
+        Ok(Some(estimate))
+    }
+
+    /// The weighted RMS norm of twice the difference between the whole
+    /// step in `predicted` and the two halves in `solved`, over the
+    /// capacitor voltages and inductor currents, and the unknown with the
+    /// largest share.
+    fn state_difference(&self) -> (f64, Option<usize>) {
+        let a = self.assembly;
+        let capacitors = a.capacitors.current.iter().map(|slot| {
+            let pair = (slot.p, slot.m);
+            let unknown = if slot.p == NO_SLOT { slot.m } else { slot.p };
+            let read = |x: &[f64]| difference(x, pair);
+            (
+                read(&self.state.x),
+                read(&self.predicted),
+                read(&self.solved),
+                self.tran.vntol,
+                (unknown != NO_SLOT).then_some(unknown as usize),
+            )
+        });
+        let inductors = a.inductors.slots.iter().map(|slots| {
+            let i = slots.branch.rhs as usize;
+            (
+                self.state.x[i],
+                self.predicted[i],
+                self.solved[i],
+                self.tran.abstol,
+                Some(i),
+            )
+        });
+        let mut sum = 0.0;
+        let mut count = 0;
+        let mut largest = 0.0;
+        let mut worst = None;
+        for (old, whole, halves, absolute, unknown) in capacitors.chain(inductors) {
+            // A state that starts at zero is weighed by where it arrives.
+            let weight = self.tran.reltol * old.abs().max(whole.abs()) + absolute;
+            let scaled = (2.0 * (whole - halves) / weight).abs();
+            if !scaled.is_finite() {
+                return (f64::INFINITY, unknown);
+            }
+            sum += scaled * scaled;
+            count += 1;
+            if scaled > largest {
+                largest = scaled;
+                worst = unknown;
+            }
+        }
+        ((sum / count.max(1) as f64).sqrt(), worst)
+    }
+
     fn commit(&mut self, t_new: f64, h: f64, restart: bool, ratio: f64) {
         let s = &mut self.state;
         swap(&mut s.x_prev2, &mut s.x_prev);
@@ -920,7 +1038,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         s.time_prev2 = s.time_prev;
         s.time_prev = s.time;
         s.time = t_new;
-        s.depth = if restart { 0 } else { (s.depth + 1).min(2) };
+        // No prediction across a jump: the first step after it starts the
+        // history again.
+        s.depth = if restart || s.jump {
+            0
+        } else {
+            (s.depth + 1).min(2)
+        };
+        s.jump = false;
         s.rejections = 0;
         s.accepted += 1;
         swap(&mut s.capacitor_voltage_prev, &mut s.capacitor_voltage);
@@ -942,10 +1067,23 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             self.state.step = (proposal * RESTART_STEP)
                 .min((next - t_new) * FIRST_STEP)
                 .max(t_new.next_up() - t_new)
+                .max(self.max_step * SHORTEST_RESTART)
                 .min(self.max_step);
+            self.state.jump = self.jumps_after(t_new);
         } else {
             s.step = (h * ratio).min(self.max_step);
         }
+    }
+
+    /// Whether a source takes another value right after `t`.
+    fn jumps_after(&self, t: f64) -> bool {
+        let jumps = |sources: &[Option<Waveform>], absolute: f64| {
+            sources.iter().flatten().any(|waveform| {
+                let (now, next) = (waveform.value(t), waveform.value(t.next_up()));
+                (next - now).abs() > self.tran.reltol * now.abs().max(next.abs()) + absolute
+            })
+        };
+        jumps(&self.voltage, self.tran.vntol) || jumps(&self.current, self.tran.abstol)
     }
 
     /// The polynomial of degree `order` through the last accepted
@@ -1113,24 +1251,64 @@ fn solve<S: SparseLu<Value = f64>>(
     if !values.iter().chain(rhs).all(|v| v.is_finite()) {
         return Err(TranError::NotFinite { time });
     }
-    let reused = numeric.as_mut().is_some_and(|factors| {
-        S::refactor(symbolic, factors, values).is_ok() && !S::needs_new_pivots(factors)
-    });
-    if !reused {
-        *numeric = None;
-    }
+    let failed = |error| match error {
+        FactorizeError::OutOfMemory => TranError::OutOfMemory,
+        _ => TranError::Singular { time },
+    };
     let factors = match numeric {
-        Some(factors) => factors,
-        empty => empty.insert(S::factor(symbolic, values).map_err(|error| match error {
-            FactorizeError::OutOfMemory => TranError::OutOfMemory,
-            _ => TranError::Singular { time },
-        })?),
+        Some(factors) => {
+            if S::refactor(symbolic, factors, values).is_err() || S::needs_new_pivots(factors) {
+                if let Err(error) = S::repivot(symbolic, factors, values) {
+                    *numeric = None;
+                    return Err(failed(error));
+                }
+            }
+            factors
+        }
+        empty => empty.insert(S::factor(symbolic, values).map_err(failed)?),
     };
     S::solve(factors, rhs, out);
     if !out.iter().all(|v| v.is_finite()) {
         return Err(TranError::NotFinite { time });
     }
     Ok(())
+}
+
+/// The sets of nodes joined by branches that define a voltage at DC:
+/// voltage sources, inductors and the outputs of controlled voltage
+/// sources. The last element stands for ground.
+fn voltage_ties(a: &Assembly) -> Vec<usize> {
+    let ground = a.node_count();
+    let mut ties: Vec<usize> = (0..=ground).collect();
+    let branches = (a.voltage_sources.slots.iter())
+        .chain(a.inductors.slots.iter().map(|slots| &slots.branch))
+        .chain(a.vcvss.slots.iter().map(|slots| &slots.branch))
+        .chain(a.ccvss.slots.iter().map(|slots| &slots.branch));
+    for branch in branches {
+        // The KCL rows that hold the branch current are those of its ends.
+        let end = |slot: u32| {
+            if slot == NO_SLOT {
+                ground
+            } else {
+                a.pattern().row_of_slot(slot) as usize
+            }
+        };
+        join(&mut ties, end(branch.pb), end(branch.mb));
+    }
+    ties
+}
+
+/// Joins the sets of `a` and `b`: `false` when they were one already.
+fn join(ties: &mut [usize], a: usize, b: usize) -> bool {
+    let root = |ties: &[usize], mut k: usize| {
+        while ties[k] != k {
+            k = ties[k];
+        }
+        k
+    };
+    let (a, b) = (root(ties, a), root(ties, b));
+    ties[a] = b;
+    a != b
 }
 
 /// The index of `name` in `names`.

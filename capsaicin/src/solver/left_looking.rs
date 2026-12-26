@@ -97,6 +97,19 @@ struct BlockNumeric<T> {
     mark: Vec<u32>,
     max_u: f64,
     min_ratio: f64,
+    work: PivotWork,
+}
+
+/// The scratch of a factorization that chooses pivots, kept with the factors
+/// so that choosing them again reuses it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PivotWork {
+    pos: Vec<i64>,
+    pivot: Vec<u32>,
+    visited: Vec<u32>,
+    topo: Vec<u32>,
+    stack: Vec<(u32, u32)>,
+    touched: Vec<u32>,
 }
 
 /// What the factorization saw of the matrix and its factors.
@@ -214,6 +227,14 @@ impl SparseLu for LeftLooking {
         refactor(symbolic, numeric, values)
     }
 
+    fn repivot(
+        symbolic: &Arc<Symbolic>,
+        numeric: &mut Numeric<f64>,
+        values: &[f64],
+    ) -> Result<(), FactorizeError> {
+        repivot(symbolic, numeric, values)
+    }
+
     fn needs_new_pivots(numeric: &Numeric<f64>) -> bool {
         numeric.quality.needs_refactor()
     }
@@ -245,6 +266,14 @@ impl SparseLu for ComplexLeftLooking {
         values: &[Complex],
     ) -> Result<(), FactorizeError> {
         refactor(symbolic, numeric, values)
+    }
+
+    fn repivot(
+        symbolic: &Arc<Symbolic>,
+        numeric: &mut Numeric<Complex>,
+        values: &[Complex],
+    ) -> Result<(), FactorizeError> {
+        repivot(symbolic, numeric, values)
     }
 
     fn needs_new_pivots(numeric: &Numeric<Complex>) -> bool {
@@ -413,7 +442,10 @@ fn analyze(pattern: &Pattern) -> Result<Arc<Symbolic>, AnalyzeError> {
 fn factor<T: Field>(symbolic: &Arc<Symbolic>, values: &[T]) -> Result<Numeric<T>, FactorizeError> {
     let mut blocks = Vec::with_capacity(symbolic.blocks.len());
     for (i, block) in symbolic.blocks.iter().enumerate() {
-        blocks.push(first_factor(block, values).map_err(|e| symbolic.global(i, e))?);
+        let mut numeric = BlockNumeric::new(block);
+        first_factor(block, values, &mut numeric).map_err(|e| symbolic.global(i, e))?;
+        numeric.reserve_fill();
+        blocks.push(numeric);
     }
     let quality = combine_quality(values, &blocks);
     Ok(Numeric {
@@ -422,6 +454,26 @@ fn factor<T: Field>(symbolic: &Arc<Symbolic>, values: &[T]) -> Result<Numeric<T>
         perm_x: vec![T::ZERO; symbolic.n],
         quality,
     })
+}
+
+/// Chooses the pivots again in the storage of `numeric`. On an error the
+/// factors are incomplete and must be discarded.
+fn repivot<T: Field>(
+    symbolic: &Arc<Symbolic>,
+    numeric: &mut Numeric<T>,
+    values: &[T],
+) -> Result<(), FactorizeError> {
+    debug_assert!(Arc::ptr_eq(symbolic, &numeric.symbolic));
+    for (i, (block, numeric)) in symbolic
+        .blocks
+        .iter()
+        .zip(numeric.blocks.iter_mut())
+        .enumerate()
+    {
+        first_factor(block, values, numeric).map_err(|e| symbolic.global(i, e))?;
+    }
+    numeric.quality = combine_quality(values, &numeric.blocks);
+    Ok(())
 }
 
 fn refactor<T: Field>(
@@ -561,30 +613,98 @@ fn max_abs_off_u<T: Field>(
     max_u
 }
 
-/// Factors one block, choosing the pivots and recording the reach of every
-/// column. Allocates the factors and the workspace.
+impl<T: Field> BlockNumeric<T> {
+    /// The storage whose size the block fixes.
+    fn new(block: &BlockSymbolic) -> Self {
+        let n = block.n;
+        Self {
+            col_ptr: Vec::with_capacity(n + 1),
+            rows: Vec::new(),
+            vals: Vec::new(),
+            u_len: Vec::with_capacity(n),
+            reach_ptr: Vec::with_capacity(n + 1),
+            reach: Vec::new(),
+            scatter: Vec::with_capacity(block.b_row.len()),
+            pivot_pos: Vec::with_capacity(n),
+            off_x: Vec::with_capacity(block.off_val.len()),
+            x: vec![T::ZERO; n],
+            mark: vec![0; n],
+            max_u: 0.0,
+            min_ratio: f64::INFINITY,
+            work: PivotWork {
+                pos: Vec::with_capacity(n),
+                pivot: Vec::with_capacity(n),
+                visited: Vec::with_capacity(n),
+                topo: Vec::with_capacity(n),
+                stack: Vec::with_capacity(n),
+                touched: Vec::with_capacity(n),
+            },
+        }
+    }
+
+    /// Room for the fill of other pivot sequences: the dense bound of a
+    /// small block, else four times the fill of this one.
+    fn reserve_fill(&mut self) {
+        let dense = self.u_len.len().saturating_mul(self.u_len.len());
+        let room = |len: usize| dense.min(len.saturating_mul(4).max(1024));
+        let entries = room(self.rows.len());
+        self.rows.reserve(entries.saturating_sub(self.rows.len()));
+        self.vals.reserve(entries.saturating_sub(self.vals.len()));
+        let reach = room(self.reach.len());
+        self.reach.reserve(reach.saturating_sub(self.reach.len()));
+    }
+}
+
+/// Factors one block into `numeric`, choosing the pivots and recording the
+/// reach of every column. Allocates only when the fill outgrows the storage.
 fn first_factor<T: Field>(
     block: &BlockSymbolic,
     values: &[T],
-) -> Result<BlockNumeric<T>, FactorizeError> {
+    numeric: &mut BlockNumeric<T>,
+) -> Result<(), FactorizeError> {
     let n = block.n;
-    let mut pos: Vec<i64> = vec![-1; n];
-    let mut pivot: Vec<u32> = vec![0; n];
-    let mut x = vec![T::ZERO; n];
-    let mut mark = vec![0u32; n];
-    let mut visited = vec![0u32; n];
-    let mut col_ptr = Vec::with_capacity(n + 1);
+    let BlockNumeric {
+        col_ptr,
+        rows,
+        vals,
+        u_len,
+        reach_ptr,
+        reach,
+        scatter,
+        pivot_pos,
+        off_x,
+        x,
+        mark,
+        max_u,
+        min_ratio,
+        work:
+            PivotWork {
+                pos,
+                pivot,
+                visited,
+                topo,
+                stack,
+                touched,
+            },
+    } = numeric;
+    pos.clear();
+    pos.resize(n, -1);
+    pivot.clear();
+    pivot.resize(n, 0);
+    visited.clear();
+    visited.resize(n, 0);
+    x.fill(T::ZERO);
+    mark.fill(0);
+    col_ptr.clear();
     col_ptr.push(0);
-    let mut rows: Vec<u32> = Vec::new();
-    let mut vals: Vec<T> = Vec::new();
-    let mut u_len = Vec::with_capacity(n);
-    let mut reach_ptr = Vec::with_capacity(n + 1);
+    rows.clear();
+    vals.clear();
+    u_len.clear();
+    reach_ptr.clear();
     reach_ptr.push(0);
-    let mut reach: Vec<u32> = Vec::new();
-    let mut topo: Vec<u32> = Vec::new();
-    let mut stack: Vec<(u32, u32)> = Vec::new();
-    let mut touched: Vec<u32> = Vec::new();
-    let mut min_ratio = f64::INFINITY;
+    reach.clear();
+    stack.clear();
+    *min_ratio = f64::INFINITY;
 
     for k in 0..n {
         let stamp = k as u32 + 1;
@@ -598,7 +718,7 @@ fn first_factor<T: Field>(
 
         topo.clear();
         stack.clear();
-        for &e in &touched {
+        for &e in touched.iter() {
             let s = pos[e as usize];
             if s < 0 {
                 continue;
@@ -644,7 +764,7 @@ fn first_factor<T: Field>(
         let mut colmax: f64 = 0.0;
         let mut largest: f64 = 0.0;
         let mut piv_eq = 0u32;
-        for &e in &touched {
+        for &e in touched.iter() {
             if pos[e as usize] < 0 {
                 let mag = x[e as usize].modulus();
                 colmax = colmax.max(mag);
@@ -663,10 +783,10 @@ fn first_factor<T: Field>(
         pos[piv_eq as usize] = k as i64;
         pivot[k] = piv_eq;
         let piv = x[piv_eq as usize];
-        min_ratio = min_ratio.min(piv.modulus() / colmax);
+        *min_ratio = min_ratio.min(piv.modulus() / colmax);
 
         let ustart = rows.len();
-        for &e in &touched {
+        for &e in touched.iter() {
             let p = pos[e as usize];
             if p >= 0 && p < k as i64 {
                 rows.push(p as u32);
@@ -676,14 +796,14 @@ fn first_factor<T: Field>(
         u_len.push((rows.len() - ustart) as u32);
         rows.push(k as u32);
         vals.push(piv);
-        for &e in &touched {
+        for &e in touched.iter() {
             if e != piv_eq && pos[e as usize] < 0 {
                 rows.push(e);
                 vals.push(x[e as usize] / piv);
             }
         }
         col_ptr.push(rows.len() as u32);
-        reach.extend_from_slice(&topo);
+        reach.extend_from_slice(topo);
         reach_ptr.push(reach.len() as u32);
     }
 
@@ -696,38 +816,20 @@ fn first_factor<T: Field>(
     // the pivot threshold and are not part of the pivot growth. The entries
     // above the diagonal block are eliminated by `L` of the block, so the `U`
     // entries there are `L^-1` times them, not the raw entries.
-    let off_x: Vec<T> = block.off_val.iter().map(|&v| values[v as usize]).collect();
-    let pivot_pos: Vec<u32> = pos.iter().map(|&p| p as u32).collect();
-    let mut max_u = max_abs_off_u(
-        block, &col_ptr, &rows, &vals, &u_len, &pivot_pos, &off_x, &mut x,
-    );
+    off_x.clear();
+    off_x.extend(block.off_val.iter().map(|&v| values[v as usize]));
+    pivot_pos.clear();
+    pivot_pos.extend(pos.iter().map(|&p| p as u32));
+    *max_u = max_abs_off_u(block, col_ptr, rows, vals, u_len, pivot_pos, off_x, x);
     for k in 0..n {
         let (lo, hi) = (col_ptr[k] as usize, (col_ptr[k] + u_len[k]) as usize);
         for v in &vals[lo..=hi] {
-            max_u = max_u.max(v.modulus());
+            *max_u = max_u.max(v.modulus());
         }
     }
-    let scatter: Vec<u32> = block
-        .b_row
-        .iter()
-        .map(|&e| pos[e as usize] as u32)
-        .collect();
-
-    Ok(BlockNumeric {
-        col_ptr,
-        rows,
-        vals,
-        u_len,
-        reach_ptr,
-        reach,
-        scatter,
-        pivot_pos,
-        off_x,
-        x,
-        mark,
-        max_u,
-        min_ratio,
-    })
+    scatter.clear();
+    scatter.extend(block.b_row.iter().map(|&e| pos[e as usize] as u32));
+    Ok(())
 }
 
 /// Refactors one block with the pivots and the pattern of its first

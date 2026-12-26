@@ -213,16 +213,16 @@ fn pwl_interpolates_and_holds_its_ends() {
 
 #[test]
 fn bad_waveforms_are_refused() {
-    let error = Waveform::pwl(vec![(0.0, 0.0), (0.0, 1.0)]).unwrap_err();
+    let error = Waveform::pwl(vec![(1.0, 0.0), (0.0, 1.0)]).unwrap_err();
     assert_eq!(
         error,
         super::TranError::BadWaveform {
             waveform: "PWL",
-            reason: "increasing times"
+            reason: "times that do not decrease"
         }
     );
     assert!(Waveform::pulse(0.0, 1.0, None, None, None, None, None, 0.0, 1.0).is_err());
-    assert!(Waveform::pwl(vec![(0.0, 0.0)]).is_err());
+    assert!(Waveform::pwl(Vec::new()).is_err());
     assert!(Waveform::sin(0.0, 1.0, Some(f64::NAN), None, None, None, 1.0).is_err());
     assert!(Waveform::sin(0.0, f64::INFINITY, None, None, None, None, 1.0).is_err());
     assert!(Waveform::pulse(0.0, 1.0, None, Some(-H), None, None, None, H, 1.0).is_err());

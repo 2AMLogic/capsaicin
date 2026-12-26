@@ -428,3 +428,179 @@ fn a_step_allocates_nothing_after_the_first() {
         }
     }
 }
+
+fn initial_nodes(nodes: &[(&str, f64)]) -> InitialConditions {
+    InitialConditions {
+        nodes: nodes
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), value))
+            .collect(),
+        ..InitialConditions::default()
+    }
+}
+
+#[test]
+fn the_first_step_of_a_charged_capacitor_meets_the_tolerance() {
+    let mut circuit = Circuit::new();
+    circuit
+        .resistor("r1", "out", "0", 1e3)
+        .capacitor("c1", "out", "0", 10e-12);
+    let assembly = circuit.assemble().unwrap();
+    let exact = |t: f64| (-t / 10e-9).exp();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut previous = f64::INFINITY;
+        for reltol in [1e-3, 1e-4, 1e-5, 1e-6] {
+            let mut tran = Tran::new(1e-6, 50e-6);
+            tran.method = method;
+            tran.reltol = reltol;
+            tran.vntol = 1e-6 * reltol / 1e-3;
+            let result = TransientAnalysis::new(
+                &assembly,
+                tran,
+                &Sources::default(),
+                &initial_nodes(&[("out", 1.0)]),
+            )
+            .unwrap()
+            .run()
+            .unwrap();
+            let t = result.times()[1];
+            let first = (result.point(1)[0] - exact(t)).abs();
+            assert!(first < reltol, "{method:?} {reltol}: {first:e} at {t:e}");
+            let whole = error(&result, "v(out)", exact);
+            assert!(whole < previous, "{method:?} {reltol}: {whole:e}");
+            previous = whole;
+        }
+    }
+}
+
+#[test]
+fn an_initial_condition_on_a_node_a_branch_already_ties_is_redundant() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 1.0)
+        .voltage_source("v2", "up", "in", 1.0)
+        .resistor("r1", "up", "0", 1e3)
+        .inductor("l1", "a", "0", 1e-3)
+        .resistor("r2", "in", "a", 1e3);
+    let assembly = circuit.assemble().unwrap();
+    // Consistent, contradicting, and tied to one another.
+    let initial = initial_nodes(&[("in", 1.0), ("up", 5.0), ("a", 3.0)]);
+    let result = TransientAnalysis::new(
+        &assembly,
+        Tran::new(1e-9, 10e-9),
+        &Sources::default(),
+        &initial,
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    for (name, value) in [("v(in)", 1.0), ("v(up)", 2.0), ("v(a)", 0.0)] {
+        for x in result.signal(name).unwrap() {
+            assert!((x - value).abs() < 1e-9, "{name}: {x}");
+        }
+    }
+}
+
+/// `v(a)` of a source `waveform` driving 1 kohm, at each of `times`.
+fn driven(waveform: Waveform, tstop: f64, times: &[f64]) -> Vec<f64> {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "a", "0", 0.0)
+        .resistor("r1", "a", "0", 1e3);
+    let assembly = circuit.assemble().unwrap();
+    let mut analysis = TransientAnalysis::new(
+        &assembly,
+        Tran::new(tstop / 50.0, tstop),
+        &Sources::new([("v1", waveform)]),
+        &InitialConditions::default(),
+    )
+    .unwrap();
+    times
+        .iter()
+        .map(|&time| {
+            analysis.cut_at(time);
+            loop {
+                let point = analysis.step().unwrap().expect("a point at the time");
+                if point.time >= time {
+                    assert_eq!(point.time, time);
+                    break point.values[0];
+                }
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_pulse_as_wide_as_its_period_restarts_at_every_later_boundary() {
+    let pulse = || {
+        Waveform::pulse(
+            0.0,
+            1.0,
+            Some(0.0),
+            Some(0.25),
+            Some(0.25),
+            Some(3.0),
+            Some(1.0),
+            0.1,
+            3.5,
+        )
+        .unwrap()
+    };
+    assert_eq!(driven(pulse(), 3.5, &[1.0, 2.0, 3.0]), [1.0, 0.0, 0.0]);
+
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .resistor("r1", "in", "out", 1e3)
+        .capacitor("c1", "out", "0", 1e-4);
+    let assembly = circuit.assemble().unwrap();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = Tran::new(0.1, 3.5);
+        tran.method = method;
+        let result = TransientAnalysis::new(
+            &assembly,
+            tran,
+            &Sources::new([("v1", pulse())]),
+            &InitialConditions::default(),
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        assert_eq!(result.times().last(), Some(&3.5));
+    }
+}
+
+#[test]
+fn a_pwl_takes_one_point_and_a_step_at_a_repeated_time() {
+    let constant = Waveform::pwl(vec![(1e-9, 2.0)]).unwrap();
+    assert_eq!(driven(constant, 2e-9, &[0.5e-9, 1e-9, 2e-9]), [2.0; 3]);
+    let step = Waveform::pwl(vec![(0.0, 0.0), (1e-9, 0.0), (1e-9, 1.0), (2e-9, 1.0)]).unwrap();
+    let times = [0.5e-9, 1e-9, 1e-9_f64.next_up(), 2e-9];
+    assert_eq!(driven(step, 2e-9, &times), [0.0, 0.0, 1.0, 1.0]);
+    assert!(Waveform::pwl(Vec::new()).is_err());
+    assert!(Waveform::pwl(vec![(1.0, 0.0), (0.0, 0.0)]).is_err());
+}
+
+#[test]
+fn a_change_of_pivots_allocates_nothing() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .resistor("r1", "in", "a", 1e3)
+        .inductor("l1", "a", "b", 1e-6)
+        .capacitor("c1", "b", "0", 10e-12);
+    let assembly = circuit.assemble().unwrap();
+    let mut tran = Tran::new(1e-6, 50e-6);
+    tran.uic = true;
+    let mut analysis = TransientAnalysis::new(
+        &assembly,
+        tran,
+        &Sources::default(),
+        &InitialConditions::default(),
+    )
+    .unwrap();
+    analysis.step().unwrap();
+    analysis.step().unwrap();
+    let ((), count) = counted(|| while analysis.step().unwrap().is_some() {});
+    assert_eq!(count, 0, "a step allocated");
+}

@@ -165,16 +165,16 @@ impl Waveform {
         })
     }
 
-    /// A `PWL` through `points`, `(time, value)` pairs with strictly
-    /// increasing times.
+    /// A `PWL` through `points`, `(time, value)` pairs with times that do
+    /// not decrease. One point is a constant. Two points at one time are a
+    /// step: the value at that time is the earlier one.
     ///
     /// # Errors
     ///
-    /// [`TranError::BadWaveform`] for fewer than two points, a time that is
-    /// not finite, a value that is not finite, or a time that does not
-    /// increase.
+    /// [`TranError::BadWaveform`] for no points, a time that is not
+    /// finite, a value that is not finite, or a time that decreases.
     pub fn pwl(points: Vec<(f64, f64)>) -> Result<Self, TranError> {
-        check("PWL", "at least two points", points.len() >= 2)?;
+        check("PWL", "at least one point", !points.is_empty())?;
         check(
             "PWL",
             "finite corners",
@@ -182,8 +182,8 @@ impl Waveform {
         )?;
         check(
             "PWL",
-            "increasing times",
-            points.windows(2).all(|w| w[0].0 < w[1].0),
+            "times that do not decrease",
+            points.windows(2).all(|w| w[0].0 <= w[1].0),
         )?;
         Ok(Self::Pwl { points })
     }
@@ -246,10 +246,9 @@ impl Waveform {
                     return v1;
                 }
                 let elapsed = time - td;
-                let within = match elapsed % per {
-                    0.0 if elapsed > 0.0 => per,
-                    within => within,
-                };
+                // As the oracle does, the end of the first period still
+                // belongs to it; every later boundary starts a period.
+                let within = if elapsed == per { per } else { elapsed % per };
                 if within < tr {
                     v1 + (v2 - v1) * (within / tr)
                 } else if within < tr + pw {
@@ -327,6 +326,14 @@ impl Waveform {
                         return Some(found);
                     }
                     period += 1.0;
+                    // A period that cuts the pulse short ends in a jump.
+                    // The time just before it is a corner too, so that no
+                    // step integrates across the jump.
+                    let before = (td + period * per).next_down();
+                    let jumps = self.value(before) != self.value(td + period * per);
+                    if tr + pw + tf > per && jumps && before > after {
+                        return Some(before);
+                    }
                 }
                 None
             }
@@ -349,10 +356,10 @@ fn pwl(points: &[(f64, f64)], time: f64) -> f64 {
         return first.1;
     }
     let last = points[points.len() - 1];
-    if time >= last.0 {
+    if time > last.0 {
         return last.1;
     }
-    let k = points.partition_point(|&(t, _)| t <= time);
+    let k = points.partition_point(|&(t, _)| t < time);
     let (t0, v0) = points[k - 1];
     let (t1, v1) = points[k];
     v0 + (v1 - v0) * (time - t0) / (t1 - t0)
