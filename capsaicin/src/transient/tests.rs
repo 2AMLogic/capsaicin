@@ -268,6 +268,89 @@ fn the_analysis_visits_every_corner_and_restarts_there() {
     assert_eq!(analysis.integration().restarts(), restarts.len());
 }
 
+#[test]
+fn a_step_that_ends_a_rounding_short_of_a_corner_lands_on_it() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .resistor("r1", "in", "out", 1e3)
+        .capacitor("c1", "out", "0", 1e-9);
+    let assembly = circuit.assemble().unwrap();
+    let delay = 1e-9;
+    let sources = Sources::new([(
+        "v1",
+        Waveform::pulse(0.0, 1.0, Some(delay), None, None, None, None, 1e-12, 10e-9).unwrap(),
+    )]);
+    let mut analysis = TransientAnalysis::new(
+        &assembly,
+        Tran::new(1e-12, 10e-9),
+        &sources,
+        &InitialConditions::default(),
+    )
+    .unwrap();
+    analysis.step().unwrap();
+    // The endpoint rounds to just below the delay, where the next
+    // breakpoint would already be a rounding after the time.
+    analysis.state.step = delay.next_down();
+    let point = analysis.step().unwrap().unwrap();
+    assert_eq!(point.time, delay);
+    assert_eq!(analysis.integration().restarts(), 1);
+}
+
+#[test]
+fn a_source_current_at_round_off_does_not_cut_the_step() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .capacitor("c1", "in", "out", 1e-6)
+        .capacitor("c2", "out", "0", 3e-6)
+        .resistor("r1", "out", "0", 1e9);
+    let assembly = circuit.assemble().unwrap();
+    let tran = Tran::new(1e-10, 3e-9);
+    let sources = Sources::new([(
+        "v1",
+        Waveform::pulse(
+            0.0,
+            1.0,
+            None,
+            Some(0.25e-9),
+            Some(0.25e-9),
+            Some(3e-9),
+            Some(1e-9),
+            tran.tstep,
+            tran.tstop,
+        )
+        .unwrap(),
+    )]);
+    let result = TransientAnalysis::new(
+        &assembly,
+        tran.clone(),
+        &sources,
+        &InitialConditions::default(),
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    // Past the rise the source carries the round-off of its capacitors'
+    // charge over the step, which grows as the step shrinks. None of it is
+    // an error a smaller step would fix: the step is the ceiling.
+    let plateau = |t: &f64| (0.4e-9..1e-9).contains(t);
+    let times = result
+        .times()
+        .iter()
+        .filter(|t| plateau(t))
+        .collect::<Vec<_>>();
+    assert!(times.len() > 8);
+    for pair in times.windows(2) {
+        assert!(
+            (pair[1] - pair[0] - tran.max_step()).abs() < 1e-15,
+            "{:e} {:e}",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
 /// The output of the RC low-pass of the module example: a 1 V step in
 /// 1 ns, one time constant 10 us, seen for 100 ns.
 fn rc_step(method: Method, breakpoints: bool) -> Vec<f64> {

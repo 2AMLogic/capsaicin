@@ -817,29 +817,42 @@ fn a_jump_on_a_long_time_constant_reaches_the_end() {
 
 #[test]
 fn a_jump_across_a_capacitor_loop_divides_the_charge() {
-    let deck = deck(
+    // The second deck states the rise and fall times as the literals a
+    // decimal parser can hand over in place of `.25n`: a rounding apart
+    // from the first, the run used to take fifteen rejections at a corner.
+    for text in [
         "Capacitive divider across a source\n\
          V1 in 0 PULSE(0 1 0 .25n .25n 3n 1n)\n\
          C1 in out 1u\nC2 out 0 3u\nR1 out 0 1G\n\
          .tran .1n 3n\n.end\n",
-    );
-    // Gear-2 is left out: it stops at the first corner of this deck, where
-    // the current of the source steps.
-    {
-        let method = Method::Trapezoidal;
-        let mut tran = deck.tran.clone();
-        tran.method = method;
-        let result = TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
-            .unwrap()
-            .run()
-            .unwrap();
-        assert_eq!(result.times().last(), Some(&deck.tran.tstop));
-        let [input, out] = ["v(in)", "v(out)"].map(|name| result.signal(name).unwrap());
-        for (input, out) in input.iter().zip(&out) {
+        "Capacitive divider across a source\n\
+         V1 in 0 PULSE(0 1 0 2.4999999999999996e-10 2.4999999999999996e-10 3n 1n)\n\
+         C1 in out 1u\nC2 out 0 3u\nR1 out 0 1G\n\
+         .tran 1e-10 3n\n.end\n",
+    ] {
+        let deck = deck(text);
+        for method in [Method::Trapezoidal, Method::Gear2] {
+            let mut tran = deck.tran.clone();
+            tran.method = method;
+            let result = TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
+                .unwrap()
+                .run()
+                .unwrap();
+            assert_eq!(result.times().last(), Some(&deck.tran.tstop));
+            // The ceiling alone needs fifty points; a corner must not cost
+            // the run a creeping crawl of rejected steps.
             assert!(
-                (out - 0.25 * input).abs() < 1e-6,
-                "{method:?}: {input} {out}"
+                result.times().len() < 400,
+                "{method:?}: {}",
+                result.times().len()
             );
+            let [input, out] = ["v(in)", "v(out)"].map(|name| result.signal(name).unwrap());
+            for (input, out) in input.iter().zip(&out) {
+                assert!(
+                    (out - 0.25 * input).abs() < 1e-6,
+                    "{method:?}: {input} {out}"
+                );
+            }
         }
     }
 }

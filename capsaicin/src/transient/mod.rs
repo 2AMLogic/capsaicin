@@ -83,6 +83,17 @@ const SHORTEST_RESTART: f64 = 1e-9;
 /// The floor of the step, as a multiple of the time: ten machine
 /// epsilons, within round-off of the time itself.
 const FLOOR: f64 = 10.0 * f64::EPSILON;
+/// The round-off of a current that the companion currents of capacitors
+/// sum into, as a multiple of machine epsilon and of the charges those
+/// capacitors carry over the step: a few epsilons per term, times the
+/// growth of a predictor over doubling steps.
+const CURRENT_ROUND_OFF: f64 = 128.0;
+/// An error estimate above this in the current of a voltage source, while
+/// the last restart is among the points predicted from, is the step the
+/// current took at the restart and not the error of the step: a step at
+/// most twice the one that met the tolerance has no truncation error that
+/// far above it.
+const STEPPED_CURRENT: f64 = 1e6;
 
 /// The time-integration method. Both start at order one, with backward
 /// Euler, at time zero and after every breakpoint, and rise to order two
@@ -334,11 +345,15 @@ pub struct Integration {
     time_prev: f64,
     time_prev2: f64,
     step: f64,
-    /// The accepted points since the last restart, up to two.
+    /// The accepted points since the last restart, up to three.
     depth: usize,
     /// A source jumps just after the last restart, so the point there is
     /// on the other side of the jump from the one that follows.
     jump: bool,
+    /// The current of a voltage source stepped at the last restart: while
+    /// that restart is among the points predicted from, such currents do
+    /// not enter the error estimate.
+    stepped: bool,
     /// Next time requested by the caller, independent of source corners.
     cut: Option<f64>,
     /// Rejections in a row at the current time.
@@ -534,6 +549,13 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     state: Integration,
     admittance: Vec<f64>,
     capacitor_source: Vec<f64>,
+    /// The capacitors' companion currents `a0 C v` summed in magnitude:
+    /// the scale of the round-off in a current they sum into.
+    companion_current: f64,
+    /// Whether each unknown is the current of a voltage source, which the
+    /// companion currents of other elements sum into. An inductor's
+    /// current is a state and is not one.
+    algebraic: Vec<bool>,
     inductor_impedance: Vec<f64>,
     inductor_history: Vec<f64>,
     coupling_impedance: Vec<f64>,
@@ -648,6 +670,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             nodes.push((unknown, *value));
         }
 
+        let nodes_unknown = assembly.node_count();
+        let mut algebraic = vec![false; n];
+        algebraic[nodes_unknown..].fill(true);
+        for slots in &assembly.inductors.slots {
+            algebraic[slots.branch.rhs as usize] = false;
+        }
         let mut analysis = Self {
             assembly,
             max_step: tran.max_step(),
@@ -664,6 +692,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 step: 0.0,
                 depth: 0,
                 jump: false,
+                stepped: false,
                 cut: None,
                 rejections: 0,
                 x: vec![0.0; n],
@@ -680,6 +709,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             },
             admittance: vec![0.0; capacitors],
             capacitor_source: vec![0.0; capacitors],
+            companion_current: 0.0,
+            algebraic,
             inductor_impedance: vec![0.0; inductors],
             inductor_history: vec![0.0; inductors],
             coupling_impedance: vec![0.0; assembly.couplings.len()],
@@ -876,7 +907,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let t = self.state.time;
         let proposal = self.state.step;
         let distance = stop - t;
-        let landed = proposal >= distance || t + proposal >= stop;
+        // An endpoint within round-off of the stop lands on it: just short
+        // of a breakpoint, that breakpoint lies a rounding after the time,
+        // is passed over, and the step would cross it.
+        let landed = proposal >= distance || t + proposal >= stop - stop.abs() * waveform::ROUNDING;
         let t_new = if landed { stop } else { t + proposal };
         let h = t_new - t;
         if h <= 0.0 {
@@ -910,10 +944,23 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         self.solve(t_new)?;
         let mut ratio = self.tran.max_growth;
         let checked = if predicted {
-            Some(self.error(coefficients.error_factor))
+            Some(self.error(order, coefficients.error_factor))
         } else {
             self.halving_error(t_new, &coefficients)?
         };
+        // A corner steps the current of a voltage source, and a prediction
+        // from the corner extrapolates that step. The estimate is then far
+        // above anything a cut of the step could fix, so the current is
+        // done vetoing the steps from this time.
+        if let Some((estimate, worst)) = checked {
+            if estimate.is_finite()
+                && estimate > STEPPED_CURRENT
+                && worst.is_some_and(|i| self.algebraic[i])
+                && self.state.depth <= order
+            {
+                self.state.stepped = true;
+            }
+        }
         if let Some((estimate, worst)) = checked {
             ratio = if estimate.is_finite() {
                 (SAFETY * (1.0 / estimate).powf(1.0 / (order + 1) as f64)).min(self.tran.max_growth)
@@ -1169,10 +1216,13 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         s.time = t_new;
         // No prediction across a jump: the first step after it starts the
         // history again.
+        if restart {
+            s.stepped = false;
+        }
         s.depth = if restart || s.jump {
             0
         } else {
-            (s.depth + 1).min(2)
+            (s.depth + 1).min(3)
         };
         s.jump = false;
         s.rejections = 0;
@@ -1248,14 +1298,35 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
     /// The error estimate `E`, the weighted RMS norm of the correction
     /// scaled by `factor`, and the unknown with the largest share.
-    fn error(&self, factor: f64) -> (f64, Option<usize>) {
+    ///
+    /// The current of a voltage source is a sum of the companion currents
+    /// at the nodes of the source: a derivative of the states, which a
+    /// corner of a source steps. Two rules keep a correction of it from
+    /// passing for a truncation error:
+    ///
+    /// - After such a step was seen at the last restart
+    ///   ([`STEPPED_CURRENT`]), the current is left out while the restart
+    ///   is among the `order + 1` points predicted from.
+    /// - Its absolute tolerance is `abstol`, or the round-off of the
+    ///   current when that is larger: a capacitor's companion current is
+    ///   its charge over the step, whose round-off grows as the step
+    ///   shrinks.
+    fn error(&self, order: usize, factor: f64) -> (f64, Option<usize>) {
         let nodes = self.assembly.node_count();
+        let round_off = CURRENT_ROUND_OFF * f64::EPSILON * self.companion_current;
+        let stepped = self.state.stepped && self.state.depth <= order;
         let mut sum = 0.0;
+        let mut count = 0;
         let mut largest = 0.0;
         let mut worst = None;
         for i in 0..self.solved.len() {
             let absolute = if i < nodes {
                 self.tran.vntol
+            } else if self.algebraic[i] {
+                if stepped {
+                    continue;
+                }
+                self.tran.abstol.max(round_off)
             } else {
                 self.tran.abstol
             };
@@ -1265,13 +1336,13 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 return (f64::INFINITY, Some(i));
             }
             sum += scaled * scaled;
+            count += 1;
             if scaled > largest {
                 largest = scaled;
                 worst = Some(i);
             }
         }
-        let count = self.solved.len().max(1) as f64;
-        (factor * (sum / count).sqrt(), worst)
+        (factor * (sum / count.max(1) as f64).sqrt(), worst)
     }
 
     fn worst_name(&self, index: Option<usize>) -> String {
@@ -1285,13 +1356,16 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         self.load_sources(t_new);
         let a = self.assembly;
         let s = &self.state;
+        let mut companion_current = 0.0;
         for k in 0..self.admittance.len() {
             let farads = a.capacitors.farads[k];
             self.admittance[k] = c.a0 * farads;
             self.capacitor_source[k] = c.a1 * farads * s.capacitor_voltage[k]
                 + c.a2 * farads * s.capacitor_voltage_prev[k]
                 - c.kappa * s.capacitor_current[k];
+            companion_current += (self.admittance[k] * s.capacitor_voltage[k]).abs();
         }
+        self.companion_current = companion_current;
         for k in 0..self.inductor_impedance.len() {
             let henries = a.inductors.henries[k];
             let branch = a.inductors.slots[k].branch.rhs as usize;

@@ -123,6 +123,23 @@ the ngspice manual's circuit tolerances. The largest scaled correction
 identifies the worst unknown. This is a local estimate. Phase and
 growth-rate errors can accumulate over many steps.
 
+The current of a voltage source is a sum of the companion currents at the
+nodes of the source, so it is a derivative of the states: the companion
+current of a capacitor is its charge over the step. Two rules keep what is
+not a truncation error of the step from passing for one:
+
+- Its absolute tolerance is `abstol`, or `128 ε Σ |a0 C v|` over the
+  capacitors when that is larger, the round-off of the sum. A capacitor
+  voltage at rest still moves by an ulp, the current that
+  difference makes grows as the step shrinks, and the trapezoidal rule
+  rings at that amplitude. Below it a correction of the current is noise
+  that no smaller step resolves.
+- A corner of a source steps the current, and a prediction from the corner
+  extrapolates the step. When the estimate exceeds `1e6` in such a current
+  while the last restart is among the points predicted from, the current
+  is left out of the norm until the restart leaves them. Below that the
+  correction is treated as the step's error and the step is cut as usual.
+
 1. Start at zero and restart at each source corner. Take two backward
    Euler steps before using order two. The first step has no predictor:
    solve it again as two half steps and take $E$ from twice the
@@ -156,7 +173,10 @@ The bounds and restart fractions are policy choices here, informed by
 the [integration spec, §§5–7](specs/xyce-transient.md). Each attempt
 takes the earliest of its proposed endpoint, the next source corner, a
 caller cut and `tstop`. On a cut the endpoint is assigned the stop time
-directly and the method uses the resulting interval.
+directly and the method uses the resulting interval. A proposal that ends
+within four machine epsilons of the stop lands on it: left just short of a
+corner, the time would pass the corner by as a rounding and the next step
+would cross it.
 
 A source can jump exactly at the time a step lands on, as a `PULSE` does
 at a period boundary that cuts it short. That step integrates the source
@@ -169,10 +189,12 @@ once this solve succeeds, and the history restarts.
 A `PULSE` time within four machine
 epsilons (relative) of a period boundary is that boundary.
 
-A known limitation: a voltage source directly across capacitors carries a
-current that steps at every corner of its waveform. Gear-2 can stop with
-`TooManyRejections` there, as it does for a source across two capacitors in
-series.
+A voltage source directly across capacitors carries a current that steps
+at every corner of its waveform. The rule for a stepped current above
+makes each such corner one rejection, with either method. Before it, the
+first prediction after the corner was cut fourteen or fifteen times over,
+a literal a rounding apart decided between the two, and Gear-2 stopped
+with `TooManyRejections` at the first corner.
 
 ## Independent sources
 
