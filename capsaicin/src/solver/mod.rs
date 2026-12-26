@@ -336,6 +336,26 @@ pub trait SparseLu {
         values: &[Self::Value],
     ) -> Result<(), FactorizeError>;
 
+    /// Chooses the pivots again for a value set, into existing factors.
+    ///
+    /// The default replaces them with a new [`SparseLu::factor`]. The
+    /// in-house solver reuses their storage and workspace. It allocates
+    /// nothing while each block's fill bound over all pivot sequences is at
+    /// most 2^28 entries and can be reserved; past that a block reserves four
+    /// times its first fill and allocates if a new one outgrows it.
+    ///
+    /// # Errors
+    ///
+    /// As [`SparseLu::factor`]. The factors are then unusable.
+    fn repivot(
+        symbolic: &Self::Symbolic,
+        numeric: &mut Self::Numeric,
+        values: &[Self::Value],
+    ) -> Result<(), FactorizeError> {
+        *numeric = Self::factor(symbolic, values)?;
+        Ok(())
+    }
+
     /// Whether the pivots of `numeric` have become unacceptable for the
     /// values it last refactored, so that a new [`SparseLu::factor`] is due.
     /// A solver that chooses pivots on every call, as `FaerLu` does, never
