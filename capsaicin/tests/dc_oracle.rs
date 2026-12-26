@@ -97,6 +97,8 @@ fn operating_points_and_sweeps_match_ngspice() {
         "current",
         "nested",
         "endpoint",
+        "ground-alias",
+        "scale-name",
     ] {
         if name == "rc-divider-op"
             && !Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -449,9 +449,14 @@ impl<'a> Expander<'a> {
     }
 
     /// The flat name of `node` as written inside an instance at `path`:
-    /// a formal port takes the actual node it was connected to, ground and
-    /// global nodes keep their names, everything else is prefixed.
+    /// ground (`0`, or its alias `gnd`) is always `0`, a formal port takes
+    /// the actual node it was connected to, global nodes keep their names,
+    /// everything else is prefixed.
     fn map_node(&self, node: &str, path: &str, ports: &HashMap<String, String>) -> String {
+        // As in ngspice-47, the alias wins over a formal port of that name.
+        if node.eq_ignore_ascii_case("gnd") {
+            return "0".to_string();
+        }
         if let Some(actual) = ports.get(node) {
             return actual.clone();
         }

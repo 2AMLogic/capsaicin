@@ -13,7 +13,7 @@ use crate::mna::{Assembly, BuildError, Circuit, Element};
 use crate::newton::{OperatingPoint, Options, Reason, SparseSolver};
 use capsaicin_netlist::{Analysis, DcSweep, Deck, Expr, SaveVector, Statement};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 /// The maximum number of points per analysis, including both dimensions.
@@ -111,10 +111,6 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
         .map(|k| (k, vector_name(&assembly, &circuit, k)))
         .filter(|(_, name)| save.is_empty() || save.contains(name))
         .collect();
-    if saved.is_empty() {
-        return Err(DcError::NoData);
-    }
-
     let mut solver = SparseSolver::new(assembly.pattern()).map_err(|e| DcError::Singular {
         unknown: assembly.unknown_name(e.index),
     })?;
@@ -123,38 +119,44 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
         .into_iter()
         .map(|cards| {
             let sweep = Sweep::new(cards, &circuit, &eval)?;
+            // The scale's name is reserved within its sweep: a saved node
+            // of that name is not a second column.
+            let scale = sweep.scale();
+            let saved: Vec<_> = saved
+                .iter()
+                .filter(|(_, name)| Some(name.as_str()) != scale)
+                .cloned()
+                .collect();
+            if saved.is_empty() && (scale.is_none() || !save.is_empty()) {
+                return Err(DcError::NoData);
+            }
             sweep.solve(&assembly, &options, &mut solver, &saved)
         })
         .collect()
 }
 
-// A component can be shifted by an arbitrary voltage if none of the
-// voltage differences in the DC equations connects it to ground. Check
-// this before elimination: rounding can leave a nonzero final pivot on
-// a floating resistor island. Other rank defects are the solver's job.
+// Rounding can leave a nonzero final pivot on a floating part of a
+// circuit, so look for two structural defects before elimination:
+// KCL rows that sum to zero (no element carries current out of a group of
+// nodes), and voltages that can shift without changing any equation.
+// Other rank defects are the solver's job.
 fn check_dc_reference(circuit: &Circuit, assembly: &Assembly) -> Result<(), DcError> {
-    fn root(parent: &mut [usize], mut node: usize) -> usize {
-        while parent[node] != node {
-            parent[node] = parent[parent[node]];
-            node = parent[node];
-        }
-        node
-    }
-
     let ground = assembly.node_count();
-    let mut parent: Vec<_> = (0..=ground).collect();
     let index = |name: &str| assembly.node_unknown(name).map_or(ground, |k| k as usize);
-    let mut join = |a: &str, b: &str| {
-        let left = root(&mut parent, index(a));
-        let right = root(&mut parent, index(b));
-        parent[left] = right;
-    };
+    let mut current = Groups::new(ground + 1);
+    // Nodes whose voltages can only shift together.
+    let mut voltage = Groups::new(ground + 1);
+    // Each VCVS ties the shifts of two pairs: a - b = gain (c - d).
+    let mut ties = Vec::new();
     for element in circuit.elements() {
         match element {
             Element::Resistor { a, b, .. }
             | Element::Inductor { a, b, .. }
             | Element::VoltageSource { a, b, .. }
-            | Element::Ccvs { a, b, .. } => join(a, b),
+            | Element::Ccvs { a, b, .. } => {
+                current.join(index(a), index(b));
+                voltage.join(index(a), index(b));
+            }
             Element::Vcvs {
                 a,
                 b,
@@ -163,28 +165,132 @@ fn check_dc_reference(circuit: &Circuit, assembly: &Assembly) -> Result<(), DcEr
                 gain,
                 ..
             } => {
-                join(a, b);
-                if *gain != 0.0 {
-                    join(control_a, control_b);
-                }
+                current.join(index(a), index(b));
+                ties.push((
+                    index(a),
+                    index(b),
+                    index(control_a),
+                    index(control_b),
+                    *gain,
+                ));
             }
             Element::Vccs {
+                a,
+                b,
                 control_a,
                 control_b,
                 gain,
                 ..
-            } if *gain != 0.0 => join(control_a, control_b),
-            // Current drives and open capacitors constrain no voltage.
+            } if *gain != 0.0 && a != b => {
+                current.join(index(a), index(b));
+                voltage.join(index(control_a), index(control_b));
+            }
+            Element::Cccs { a, b, gain, .. } if *gain != 0.0 => current.join(index(a), index(b)),
+            // Independent currents and open capacitors are not in the matrix.
             _ => {}
         }
     }
-    let reference = root(&mut parent, ground);
-    if let Some(node) = (0..ground).find(|&k| root(&mut parent, k) != reference) {
-        return Err(DcError::Singular {
+    let singular = |node| {
+        Err(DcError::Singular {
             unknown: assembly.unknown_name(node),
-        });
+        })
+    };
+    let reference = current.root(ground);
+    if let Some(node) = (0..ground).find(|&k| current.root(k) != reference) {
+        return singular(node);
+    }
+
+    // A VCVS ties voltages only in combination with the other constraints,
+    // so eliminate its equations over the groups of nodes that move
+    // together. The ground group cannot move.
+    let reference = voltage.root(ground);
+    let mut shifts = Shifts::default();
+    for (a, b, c, d, gain) in ties {
+        let mut row = BTreeMap::new();
+        for (node, factor) in [(a, 1.0), (b, -1.0), (c, -gain), (d, gain)] {
+            let group = voltage.root(node);
+            if group != reference {
+                *row.entry(group).or_insert(0.0) += factor;
+            }
+        }
+        shifts.add(row);
+    }
+    let mut checked = HashSet::new();
+    for node in 0..ground {
+        let group = voltage.root(node);
+        if group != reference && checked.insert(group) && !shifts.fixes(group) {
+            return singular(node);
+        }
     }
     Ok(())
+}
+
+/// Disjoint sets of nodes.
+struct Groups(Vec<usize>);
+
+impl Groups {
+    fn new(len: usize) -> Self {
+        Self((0..len).collect())
+    }
+
+    fn root(&mut self, mut node: usize) -> usize {
+        while self.0[node] != node {
+            self.0[node] = self.0[self.0[node]];
+            node = self.0[node];
+        }
+        node
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let a = self.root(a);
+        let b = self.root(b);
+        self.0[a] = b;
+    }
+}
+
+/// Homogeneous equations in the voltage shifts of the groups, kept in
+/// echelon form and keyed by the highest group in each row.
+#[derive(Default)]
+struct Shifts(BTreeMap<usize, BTreeMap<usize, f64>>);
+
+impl Shifts {
+    // What is left of `row` after eliminating every known pivot.
+    fn reduce(&self, mut row: BTreeMap<usize, f64>) -> BTreeMap<usize, f64> {
+        // Cancellation of gains such as 3 * (1/3) is exact only to round-off.
+        const ZERO: f64 = 64.0 * f64::EPSILON;
+        let scale = row.values().fold(1.0, |m: f64, v| m.max(v.abs()));
+        let mut rest = BTreeMap::new();
+        while let Some((group, value)) = row.pop_last() {
+            if value.abs() <= ZERO * scale {
+                continue;
+            }
+            match self.0.get(&group) {
+                // Pivot rows are scaled to one at their highest group.
+                Some(pivot) => {
+                    for (&other, &factor) in pivot.range(..group) {
+                        *row.entry(other).or_insert(0.0) -= value * factor;
+                    }
+                }
+                None => {
+                    rest.insert(group, value);
+                }
+            }
+        }
+        rest
+    }
+
+    fn add(&mut self, row: BTreeMap<usize, f64>) {
+        let mut row = self.reduce(row);
+        if let Some((&group, &lead)) = row.last_key_value() {
+            row.values_mut().for_each(|v| *v /= lead);
+            self.0.insert(group, row);
+        }
+    }
+
+    // Whether the equations force the shift of `group` to zero.
+    fn fixes(&self, group: usize) -> bool {
+        self.reduce(BTreeMap::from([(group, 1.0)])).is_empty()
+    }
 }
 
 /// The cards that apply to the whole deck, regardless of their position.
@@ -323,6 +429,14 @@ impl Sweep {
         })
     }
 
+    /// The name of the first column of a sweep.
+    fn scale(&self) -> Option<&'static str> {
+        self.sources.first().map(|inner| match inner {
+            Source::Voltage(_) => "v(v-sweep)",
+            Source::Current(_) => "i(i-sweep)",
+        })
+    }
+
     fn solve(
         self,
         assembly: &Assembly,
@@ -330,6 +444,7 @@ impl Sweep {
         solver: &mut SparseSolver,
         saved: &[(usize, String)],
     ) -> Result<DcResult, DcError> {
+        let scale = self.scale();
         let Self {
             sources,
             sweeps,
@@ -337,11 +452,7 @@ impl Sweep {
         } = self;
         let mut op = OperatingPoint::with_solver(assembly, options, solver);
         let mut vectors = Vec::new();
-        if let Some(inner) = sources.first() {
-            let scale = match inner {
-                Source::Voltage(_) => "v(v-sweep)",
-                Source::Current(_) => "i(i-sweep)",
-            };
+        if let Some(scale) = scale {
             vectors.push(Vector {
                 name: scale.into(),
                 values: sweeps[0]

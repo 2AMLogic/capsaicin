@@ -24,8 +24,10 @@ R2 out 0 1k
 An operating point has one row. For a sweep, `sweeps` holds the grid of
 each independent voltage or current source. The first source steps fastest.
 The `vectors` array starts with `v(v-sweep)` or `i(i-sweep)` for the inner
-source, repeated at each outer point. `signal("v(out)")` looks up one
-column. Without [a save card](netlist-subset.md#saved-vectors), or with
+source, repeated at each outer point. That name is reserved within the
+sweep: a node called `v-sweep` is not saved as a second column, and naming
+only it gives `DcError::NoData`, as in ngspice-47. `signal("v(out)")` looks
+up one column. Without [a save card](netlist-subset.md#saved-vectors), or with
 `.save all`, the result includes every non-ground node voltage and every
 branch current (V, L, E and H). Positive current flows from the positive
 terminal through the element to the negative terminal. Cards combine as a
@@ -56,9 +58,12 @@ once per deck and reuses the numeric factors when only the right-hand
 side changes. For changed matrix entries it refactors and selects fresh
 pivots if necessary. A failed pivot is mapped back to the circuit ordering.
 
-`DcError::Singular` names a voltage or branch current. We check which
-voltage differences enter the DC equations before elimination, since
-round-off can leave a tiny pivot on a floating resistor island. The
+`DcError::Singular` names a voltage or branch current. Round-off can
+leave a tiny pivot on a floating part of a circuit, so before elimination
+we check two things: that some element carries current from every node
+towards ground, and that no voltage can shift without changing an
+equation. Sensing a voltage does not tie it to ground; a VCVS equation
+refers it only in combination with the other constraints. The
 pinned oracle can return a solution after fallbacks for that island or a
 node reached only through a capacitor. We deliberately reject both.
 Two unequal ideal voltage sources in parallel fail in both simulators.

@@ -131,6 +131,47 @@ fn structural_and_numeric_singularities_name_the_unknown() {
 }
 
 #[test]
+fn a_saved_node_does_not_duplicate_the_sweep_scale() {
+    let deck = "V1 in 0 0\nR1 in v-sweep 1k\nR2 v-sweep 0 1k\n.dc V1 0 2 1\n.op";
+    for save in ["", "\n.save v(v-sweep) v(in)"] {
+        let plots = solve(&format!("{deck}{save}")).unwrap();
+        let names: Vec<_> = plots[0].vectors.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names.iter().filter(|&&n| n == "v(v-sweep)").count(), 1);
+        assert_eq!(plots[0].signal("v(v-sweep)").unwrap(), [0., 1., 2.]);
+        // Outside a sweep the name is an ordinary node.
+        assert_eq!(plots[1].signal("v(v-sweep)").unwrap(), [0.]);
+    }
+    assert_eq!(
+        solve(&format!("{deck}\n.save v(v-sweep)")),
+        Err(DcError::NoData)
+    );
+}
+
+#[test]
+fn sensing_a_floating_part_does_not_ground_it() {
+    const ISLAND: &str = "R1 a b 1k\nR2 b c 3k\nR3 c a 7k";
+    for sensor in [
+        "E1 out 0 a 0 1",
+        "G1 out 0 a 0 1m\nRo out 0 1k",
+        // Current reaches the island, but no voltage refers it to ground.
+        "V1 x 0 1\nRx x 0 1k\nG1 a 0 x 0 1m\nE1 out 0 a 0 1",
+        // Two sources that say the same thing are one equation.
+        "G1 a 0 y 0 1m\nVy y 0 1\nE1 o 0 a 0 2\nE2 p o a 0 3\nRp p o 1k",
+    ] {
+        let err = solve(&format!("{ISLAND}\n{sensor}\n.op")).unwrap_err();
+        assert!(matches!(err, DcError::Singular { .. }), "{sensor}: {err}");
+    }
+}
+
+#[test]
+fn a_vcvs_can_supply_the_dc_reference_in_combination() {
+    // Only the E equation refers a to ground: out = 2 a and out = a + 1.
+    let plots = solve("V1 out a 1\nE1 out 0 a 0 2\n.op").unwrap();
+    assert_eq!(plots[0].signal("v(a)").unwrap(), [1.0]);
+    assert_eq!(plots[0].signal("v(out)").unwrap(), [2.0]);
+}
+
+#[test]
 fn a_control_voltage_can_supply_the_dc_reference() {
     let plots = solve("I1 0 a 1m\nG1 a 0 a 0 1m\n.op").unwrap();
     assert_eq!(plots[0].signal("v(a)").unwrap(), [1.0]);
