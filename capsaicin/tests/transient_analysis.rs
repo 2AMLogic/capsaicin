@@ -896,6 +896,35 @@ fn a_jump_across_a_capacitor_loop_divides_the_charge() {
 }
 
 #[test]
+fn a_resistive_current_is_not_taken_for_a_jump_at_a_corner() {
+    // At the end of the fall the 1 pF steps the source current by 10 uA.
+    // The current of the 1 mohm resistor is continuous; in the second deck
+    // the capacitor is apart and the source current has no step at all.
+    for load in ["C1 in 0 1p\n", "C1 x 0 1p\nRx x 0 1k\n"] {
+        let deck = deck(&format!(
+            "Resistive load on a source with a finite falling edge\n\
+             V1 in 0 PULSE(1m 0 1 100p 100p 2 3)\nR1 in 0 1m\n{load}\
+             .tran 10m 1.01\n.end\n"
+        ));
+        let branch = deck.assembly.branch_unknown("v1").unwrap() as usize;
+        for method in [Method::Trapezoidal, Method::Gear2] {
+            let mut tran = deck.tran.clone();
+            tran.method = method;
+            let mut analysis =
+                TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial).unwrap();
+            let (mut points, mut last) = (0, f64::NAN);
+            while let Some(point) = analysis.step().unwrap() {
+                points += 1;
+                assert!(points < 400, "{method:?} at {:e}: {load}", point.time);
+                last = point.values[branch];
+            }
+            assert_eq!(analysis.integration().time(), deck.tran.tstop);
+            assert!(last.abs() < 1e-9, "{method:?}: {last:e}");
+        }
+    }
+}
+
+#[test]
 fn a_charged_capacitor_elsewhere_does_not_relax_a_current() {
     // Caux does not set the current of Vsense: not on a branch that shares
     // only ground with it, on the far side of the ammeter at a fixed rail,

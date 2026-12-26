@@ -556,6 +556,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// clamped to its voltage and each inductor to its current. Built when
     /// a waveform can jump, so that a jump allocates nothing.
     jump: Option<Clamped<S>>,
+    /// The same system for a step half as long, which the restart history
+    /// needs to tell a jump from a current in proportion to the length.
+    half_jump: Option<Clamped<S>>,
 }
 
 impl<'a> TransientAnalysis<'a> {
@@ -701,9 +704,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             before_jump: None,
             solved: vec![0.0; n],
             jump: None,
+            half_jump: None,
         };
         analysis.initialize(&nodes, &capacitor_initial, &inductor_initial)?;
-        analysis.jump = analysis.jump_system();
+        let h = analysis.max_step * JUMP_STEP;
+        analysis.jump = analysis.jump_system(h);
+        if !assembly.capacitors.is_empty() {
+            analysis.half_jump = analysis.jump_system(0.5 * h);
+        }
         Ok(analysis)
     }
 
@@ -975,7 +983,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// Builds the system of the point after a jump: the limit of a step of
     /// no length. A capacitor is a voltage source of its own voltage and an
     /// inductor a current source of its own current, each softened by the
-    /// term of a backward Euler step of [`JUMP_STEP`] of the ceiling. The
+    /// term of a backward Euler step of length `h`, [`JUMP_STEP`] of the
+    /// ceiling or a part of it. The
     /// softening moves no state measurably, and it divides the charge of a
     /// loop of capacitors and sources, or the flux of a cutset of
     /// inductors, as the element values do. The states are branch unknowns,
@@ -983,13 +992,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     ///
     /// `None` when no source has a waveform that could jump, or when the
     /// system cannot be factored: a jump then reports the singularity.
-    fn jump_system(&mut self) -> Option<Clamped<S>> {
+    fn jump_system(&mut self, h: f64) -> Option<Clamped<S>> {
         let mut waveforms = self.voltage.iter().chain(&self.current).flatten();
         if !self.tran.breakpoints || waveforms.next().is_none() {
             return None;
         }
         let a = self.assembly;
-        let h = self.max_step * JUMP_STEP;
         for (z, &henries) in self.inductor_impedance.iter_mut().zip(&a.inductors.henries) {
             *z = henries / h;
         }
@@ -1133,9 +1141,13 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// prediction buffer, for the next step to use as history.
     ///
     /// The short-step system has zero stored state and is driven by the
-    /// change of source slopes times its step length. Its finite response
-    /// as that length goes to zero is the step in the capacitor currents
-    /// and the branch currents that balance them.
+    /// change of source slopes times its step length. Its response as that
+    /// length goes to zero is the step in the capacitor currents and the
+    /// branch currents that balance them. At a finite length it also holds
+    /// currents in proportion to the length, such as that of a resistor
+    /// across a source, which are no step. The system of half the length,
+    /// with the same drive, gives twice the response at half the length,
+    /// so its difference from the whole one drops those currents.
     fn predict_restart_currents(&mut self) -> Result<(), TranError> {
         let a = self.assembly;
         let mut branches = voltage_source_unknowns(a).peekable();
@@ -1145,7 +1157,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         for branch in branches {
             self.predicted[branch] = self.state.x[branch];
         }
-        let Some(jump) = self.jump.as_mut().filter(|_| !a.capacitors.is_empty()) else {
+        let (Some(jump), Some(half)) = (self.jump.as_mut(), self.half_jump.as_mut()) else {
             return Ok(());
         };
         let t = self.state.time;
@@ -1181,9 +1193,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         stamp::currents(&a.current_sources.slots, &self.current_values, m);
         jump.rhs.fill(0.0);
         jump.rhs[..a.dimension()].copy_from_slice(m.rhs_values());
+        half.rhs.copy_from_slice(&jump.rhs);
         jump.solve(t)?;
+        half.solve(t)?;
         for branch in voltage_source_unknowns(a) {
-            self.predicted[branch] += jump.out[branch];
+            self.predicted[branch] += half.out[branch] - jump.out[branch];
         }
         Ok(())
     }

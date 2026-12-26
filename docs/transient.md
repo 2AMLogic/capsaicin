@@ -145,8 +145,12 @@ where the circuit has no capacitive current from the preceding slope.
 Solve the short-step jump system with the source slope changes times its
 step length and with zero stored state. This gives the change in the
 capacitor currents and in the independent and controlled voltage-source
-currents that balance them. In the predictor's history, add this change
-to the current solved at the corner. The published point retains its
+currents that balance them. At a finite step length the response also
+holds currents in proportion to that length, such as the current of a
+resistor across a source. Solve the same drive a second time on the
+system of half the length, and subtract the first response from the
+second: the proportional part cancels. In the predictor's history, add
+this change to the current solved at the corner. The published point retains its
 solved value, and the error norm checks every unknown on subsequent
 predicted steps.
 
