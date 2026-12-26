@@ -1044,7 +1044,7 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   core. A negative `rdswmin` lowers the resistance on an unchecked card.
   The oracle keeps it with or without a gated term (`resistance_negative.sp`
   and `resistance_negative_gated.sp`, below).
-  `resistance_minimum.sp` holds the minimum at `2e-4` on 33
+  `resistance_minimum.sp` holds the minimum at `2e-4` on 35
   instances at `vsat = 8e4 m/s`, and `resistance_minimum_temperature.sp` and
   `resistance_minimum_cold.sp` repeat them at 125 °C and −40 °C; the
   largest relative error is `2.5e-5` (`gmbs`, at −40 °C).
