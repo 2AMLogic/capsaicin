@@ -1,8 +1,5 @@
 //! The machine a run is on, as `/proc` reports it on Linux.
 
-use capsaicin_profile::host::{cpu_model, logical_cpus, memory_kb};
-use std::fs;
-
 /// The hardware of the host, for the second field of the record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hardware {
@@ -16,17 +13,24 @@ pub struct Hardware {
     pub kernel: Option<String>,
 }
 
-/// Reads the hardware of this host; a field the host does not report is
-/// `None`.
+/// Reads the available hardware fields from Linux procfs.
+/// On other targets all fields are unknown.
 pub fn hardware() -> Hardware {
-    Hardware {
-        cpu: cpu_model(),
-        cpus: logical_cpus(),
-        memory_kib: memory_kb(),
-        kernel: read("/proc/sys/kernel/osrelease").map(|release| release.trim().to_owned()),
-    }
-}
+    #[cfg(target_os = "linux")]
+    {
+        use capsaicin_profile::host;
 
-fn read(path: &str) -> Option<String> {
-    fs::read_to_string(path).ok()
+        Hardware {
+            cpu: host::cpu_model(),
+            cpus: host::logical_cpus(),
+            memory_kib: host::memory_kb(),
+            kernel: std::fs::read_to_string("/proc/sys/kernel/osrelease")
+                .ok()
+                .map(|release| release.trim().to_owned()),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Hardware::default()
+    }
 }
