@@ -705,12 +705,18 @@ fn a_jump_through_a_series_capacitor_keeps_its_charge() {
 
 #[test]
 fn a_change_of_pivots_past_four_times_the_first_fill_allocates_nothing() {
+    for nodes in [45, 1025] {
+        repivot_ring(nodes);
+    }
+}
+
+fn repivot_ring(nodes: usize) {
     let mut text = String::from("Repivot allocation regression\n");
-    for i in 0..45 {
+    for i in 0..nodes {
         text += &format!("R{i} n{i} 0 1k\nC{i} n{i} 0 10n\n");
     }
-    for i in 0..45 {
-        text += &format!("G{i} n{i} 0 n{} 0 1\n", (i + 1) % 45);
+    for i in 0..nodes {
+        text += &format!("G{i} n{i} 0 n{} 0 1\n", (i + 1) % nodes);
         if i > 0 {
             text += &format!("Gx{i} n0 0 n{i} 0 0.02\n");
         }
@@ -725,6 +731,115 @@ fn a_change_of_pivots_past_four_times_the_first_fill_allocates_nothing() {
         analysis.step().unwrap();
         analysis.step().unwrap();
         let ((), count) = counted(|| while analysis.step().unwrap().is_some() {});
-        assert_eq!(count, 0, "{method:?}: a step allocated");
+        assert_eq!(count, 0, "{nodes} {method:?}: a step allocated");
+    }
+}
+
+#[test]
+fn a_jump_leaves_a_capacitor_voltage_continuous_at_every_ceiling() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .resistor("r1", "in", "out", 1e3)
+        .capacitor("c1", "out", "0", 1e-12);
+    let assembly = circuit.assemble().unwrap();
+    let pulse = Waveform::pulse(
+        0.0,
+        1.0,
+        Some(0.0),
+        Some(0.25e-3),
+        Some(0.25e-3),
+        Some(3e-3),
+        Some(1e-3),
+        100e-6,
+        2e-3,
+    )
+    .unwrap();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        for ceiling in [1e-3, 100e-6] {
+            let mut tran = Tran::new(100e-6, 2e-3);
+            tran.tmax = Some(ceiling);
+            tran.method = method;
+            let result = TransientAnalysis::new(
+                &assembly,
+                tran,
+                &Sources::new([("v1", pulse.clone())]),
+                &InitialConditions::default(),
+            )
+            .unwrap()
+            .run()
+            .unwrap();
+            let end = *result.signal("v(out)").unwrap().last().unwrap();
+            assert!((end - 1.0).abs() < 1e-3, "{method:?} {ceiling}: {end}");
+        }
+    }
+}
+
+#[test]
+fn an_initial_condition_a_transresistance_does_not_fix_holds() {
+    let deck = deck(
+        "Capacitor with a transresistance load\n\
+         Vs a b 0\nH1 b 0 Vs 1000\nR1 a 0 1k\nC1 a 0 1n\n\
+         .ic v(a)=1\n.tran 1n 1u\n.end\n",
+    );
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = deck.tran.clone();
+        tran.method = method;
+        let result = TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
+            .unwrap()
+            .run()
+            .unwrap();
+        let v = result.signal("v(a)").unwrap();
+        assert!((v[0] - 1.0).abs() < 1e-9, "{method:?}: {}", v[0]);
+        let end = *v.last().unwrap();
+        assert!((end - (-2.0_f64).exp()).abs() < 1e-3, "{method:?}: {end}");
+    }
+}
+
+#[test]
+fn a_jump_on_a_long_time_constant_reaches_the_end() {
+    let deck = deck(
+        "Series capacitor with large resistors\n\
+         V1 in 0 PULSE(0 1 0 .25n .25n 3n 1n)\n\
+         R1 in a 1G\nC1 a b 100n\nR2 b 0 1G\n\
+         .tran .1n 2n 0 .1n\n.end\n",
+    );
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = deck.tran.clone();
+        tran.method = method;
+        let result = TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
+            .unwrap()
+            .run()
+            .unwrap();
+        assert_eq!(result.times().last(), Some(&2e-9));
+    }
+}
+
+#[test]
+fn a_jump_across_a_capacitor_loop_divides_the_charge() {
+    let deck = deck(
+        "Capacitive divider across a source\n\
+         V1 in 0 PULSE(0 1 0 .25n .25n 3n 1n)\n\
+         C1 in out 1u\nC2 out 0 3u\nR1 out 0 1G\n\
+         .tran .1n 3n\n.end\n",
+    );
+    // Gear-2 is left out: it stops at the first corner of this deck, where
+    // the current of the source steps.
+    {
+        let method = Method::Trapezoidal;
+        let mut tran = deck.tran.clone();
+        tran.method = method;
+        let result = TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
+            .unwrap()
+            .run()
+            .unwrap();
+        assert_eq!(result.times().last(), Some(&deck.tran.tstop));
+        let [input, out] = ["v(in)", "v(out)"].map(|name| result.signal(name).unwrap());
+        for (input, out) in input.iter().zip(&out) {
+            assert!(
+                (out - 0.25 * input).abs() < 1e-6,
+                "{method:?}: {input} {out}"
+            );
+        }
     }
 }

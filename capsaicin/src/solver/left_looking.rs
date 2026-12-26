@@ -439,15 +439,68 @@ fn analyze(pattern: &Pattern) -> Result<Arc<Symbolic>, AnalyzeError> {
     }))
 }
 
-/// The largest block whose factors reserve the dense bound.
-const DENSE_RESERVE: usize = 1024;
+/// The most factor entries a block reserves for later pivot sequences.
+const RESERVE_LIMIT: usize = 1 << 28;
+
+/// A bound on the fill of a block under every row pivoting: the symbolic
+/// row merge of A. George and E. Ng (An implementation of Gaussian
+/// elimination with partial pivoting for sparse systems, SIAM J. Sci. Stat.
+/// Comput. 6(2), 1985). Step `k` has as candidate rows those that start at
+/// column `k` and those its children left over; their union bounds row `k`
+/// of `U`, and all but the pivot bound column `k` of `L`. Returns the
+/// entries of `L` and `U` with the diagonal, and those of `U` without it, or
+/// `None` past [`RESERVE_LIMIT`].
+fn fill_bound(block: &BlockSymbolic) -> Option<(usize, usize)> {
+    let n = block.n;
+    // The first column of each row.
+    let mut first = vec![n; n];
+    // The entries of each row, listed under its first column.
+    let mut starting: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut candidates = vec![0usize; n];
+    for k in 0..n {
+        for &row in &block.b_row[block.b_ptr[k] as usize..block.b_ptr[k + 1] as usize] {
+            let row = row as usize;
+            if first[row] == n {
+                first[row] = k;
+                candidates[k] += 1;
+            }
+            starting[first[row]].push(k as u32);
+        }
+    }
+    let mut children: Vec<Vec<Vec<u32>>> = vec![Vec::new(); n];
+    let mut mark = vec![n; n];
+    let (mut entries, mut upper) = (0usize, 0usize);
+    for k in 0..n {
+        let mut merged = Vec::new();
+        let below = std::mem::take(&mut children[k]);
+        let own = std::mem::take(&mut starting[k]);
+        for &column in own.iter().chain(below.iter().flatten()) {
+            let column = column as usize;
+            if column > k && mark[column] != k {
+                mark[column] = k;
+                merged.push(column as u32);
+            }
+        }
+        let rows = candidates[k].max(1);
+        entries = entries.saturating_add(merged.len() + rows);
+        upper = upper.saturating_add(merged.len());
+        if entries > RESERVE_LIMIT {
+            return None;
+        }
+        if let Some(&parent) = merged.iter().min() {
+            candidates[parent as usize] += rows - 1;
+            children[parent as usize].push(merged);
+        }
+    }
+    Some((entries, upper))
+}
 
 fn factor<T: Field>(symbolic: &Arc<Symbolic>, values: &[T]) -> Result<Numeric<T>, FactorizeError> {
     let mut blocks = Vec::with_capacity(symbolic.blocks.len());
     for (i, block) in symbolic.blocks.iter().enumerate() {
         let mut numeric = BlockNumeric::new(block);
         first_factor(block, values, &mut numeric).map_err(|e| symbolic.global(i, e))?;
-        numeric.reserve_fill();
+        numeric.reserve_fill(block);
         blocks.push(numeric);
     }
     let quality = combine_quality(values, &blocks);
@@ -645,24 +698,23 @@ impl<T: Field> BlockNumeric<T> {
         }
     }
 
-    /// Room for the fill of other pivot sequences. A block of up to
-    /// [`DENSE_RESERVE`] unknowns gets the dense bound, which no sequence
-    /// exceeds; the pages stay untouched until fill reaches them. A larger
-    /// block gets four times the fill of this sequence.
-    fn reserve_fill(&mut self) {
-        let n = self.u_len.len();
-        let room = |len: usize| {
-            if n <= DENSE_RESERVE {
-                n * n
-            } else {
-                len.saturating_mul(4)
-            }
-        };
-        let entries = room(self.rows.len());
-        self.rows.reserve(entries.saturating_sub(self.rows.len()));
-        self.vals.reserve(entries.saturating_sub(self.vals.len()));
-        let reach = room(self.reach.len());
-        self.reach.reserve(reach.saturating_sub(self.reach.len()));
+    /// Room for the fill of other pivot sequences: the bound of
+    /// [`fill_bound`], which no sequence exceeds; the pages stay untouched
+    /// until fill reaches them. A block whose bound is past
+    /// [`RESERVE_LIMIT`], or cannot be reserved, gets four times the fill of
+    /// this sequence where that can be had.
+    fn reserve_fill(&mut self, block: &BlockSymbolic) {
+        let (entries, reach) = fill_bound(block).unwrap_or((
+            self.rows.len().saturating_mul(4),
+            self.reach.len().saturating_mul(4),
+        ));
+        // A reservation that fails leaves a later sequence to allocate.
+        let room = entries.saturating_sub(self.rows.len());
+        let _ = self.rows.try_reserve_exact(room);
+        let _ = self.vals.try_reserve_exact(room);
+        let _ = self
+            .reach
+            .try_reserve_exact(reach.saturating_sub(self.reach.len()));
     }
 }
 

@@ -340,8 +340,9 @@ pub trait SparseLu {
     ///
     /// The default replaces them with a new [`SparseLu::factor`]. The
     /// in-house solver reuses their storage and workspace. It allocates
-    /// nothing for blocks of up to 1024 unknowns; a larger block allocates
-    /// when the new fill exceeds four times that of the first factorization.
+    /// nothing while each block's fill bound over all pivot sequences is at
+    /// most 2^28 entries and can be reserved; past that a block reserves four
+    /// times its first fill and allocates if a new one outgrows it.
     ///
     /// # Errors
     ///

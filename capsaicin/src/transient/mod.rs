@@ -55,9 +55,13 @@ use crate::solver::{AnalyzeError, FactorizeError, Pattern, SparseLu};
 
 pub use waveform::Waveform;
 
-/// The length of the solve across a jump, as a fraction of the step
-/// ceiling.
-const JUMP_STEP: f64 = 1e-6;
+/// The length of the step whose limit is the point after a jump, as a
+/// fraction of the step ceiling.
+const JUMP_STEP: f64 = 1e-10;
+/// The resistance of the clamp that holds an `.ic` node. A clamp moves its
+/// node by this times the current it carries, and two clamps that a branch
+/// ties share a rounding of their voltages divided by it as current.
+const FORCE_OHMS: f64 = 1e-7;
 
 /// Keep some margin for a changing error coefficient on the next step.
 const SAFETY: f64 = 0.9;
@@ -539,6 +543,10 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// The end of a step that lands on a jump, while it is solved.
     before_jump: Option<f64>,
     solved: Vec<f64>,
+    /// The system of the point after a source jump, with each capacitor
+    /// clamped to its voltage and each inductor to its current. Built when
+    /// a waveform can jump, so that a jump allocates nothing.
+    jump: Option<Clamped<S>>,
 }
 
 impl<'a> TransientAnalysis<'a> {
@@ -680,8 +688,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             predicted: vec![0.0; n],
             before_jump: None,
             solved: vec![0.0; n],
+            jump: None,
         };
         analysis.initialize(&nodes, &capacitor_initial, &inductor_initial)?;
+        analysis.jump = analysis.jump_system();
         Ok(analysis)
     }
 
@@ -800,70 +810,37 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     }
 
     /// Forces the `.ic` nodes, as if each were held by an equal, very large
-    /// conductance to a source of its value. A floating capacitor may have
-    /// no DC solution until then. The temporary pattern also covers nodes
-    /// without a diagonal slot.
+    /// conductance to a source of its value: a clamp of [`FORCE_OHMS`] on
+    /// the node. The circuit's own equations decide what a clamp can move,
+    /// so a node the sources or controlled sources fix keeps its voltage,
+    /// and a floating capacitor gets the DC solution it lacks without one.
     ///
-    /// Nodes that the voltage-defined branches tie to one another form a
-    /// group. A group tied to ground keeps its KCL rows: the branches
-    /// decide the voltages, as the oracle's sources do. In any other group
-    /// each constrained node takes the same forcing current `f`, so the
-    /// rows of the group become the differences of their KCL equations,
-    /// which eliminates `f`, and one equation that sets the sum of the
-    /// constrained voltages to the sum of their values. A group of one node
-    /// is the equation `v(node) = value`.
+    /// The second solve clamps the nodes to the voltages of the first. The
+    /// clamps then agree with the circuit and carry no current of their own
+    /// beyond what holds the nodes, so no branch current is left with the
+    /// large current of a clamp that contradicts a source.
     fn force(&mut self, nodes: &[(u32, f64)]) -> Result<(), TranError> {
-        let m = &mut self.matrix;
-        let ties = voltage_ties(self.assembly);
-        let ground = self.assembly.node_count();
-        // The first node of each group, by the root of the group, and the
-        // group each constrained node's row belongs to.
-        let mut first = vec![None; ground + 1];
-        let mut group = vec![None; m.dimension()];
-        let mut sums = vec![0.0; m.dimension()];
+        let mut clamps: Vec<((u32, u32), f64)> = Vec::with_capacity(nodes.len());
+        let mut values = Vec::with_capacity(nodes.len());
         for &(node, value) in nodes {
-            let node = node as usize;
-            let tied = root(&ties, node);
-            if tied == root(&ties, ground) || group[node].is_some() {
-                continue;
-            }
-            let head = *first[tied].get_or_insert(node);
-            group[node] = Some(head);
-            sums[head] += value;
-        }
-        let mut entries = Vec::with_capacity(2 * m.pattern().nonzeros() + nodes.len());
-        let mut rhs = m.rhs_values().to_vec();
-        for (row, col, slot) in m.pattern().entries() {
-            let value = m.values()[slot as usize];
-            match group[row as usize] {
-                None => entries.push((row, col, value)),
-                // The first node's KCL equation is subtracted from the
-                // others of its group.
-                Some(head) if head == row as usize => {
-                    for (other, _) in group
-                        .iter()
-                        .enumerate()
-                        .filter(|&(other, &g)| g == Some(head) && other != head)
-                    {
-                        entries.push((other as u32, col, -value));
-                    }
-                }
-                Some(_) => entries.push((row, col, value)),
+            // The first assignment of a node holds.
+            if !clamps.iter().any(|&((other, _), _)| other == node) {
+                clamps.push(((node, NO_SLOT), FORCE_OHMS));
+                values.push(value);
             }
         }
-        for (row, &head) in group.iter().enumerate() {
-            match head {
-                Some(head) if head == row => rhs[row] = sums[head],
-                Some(head) => rhs[row] -= m.rhs_values()[head],
-                None => {}
-            }
-            if let Some(head) = head {
-                entries.push((head as u32, row as u32, 1.0));
-            }
+        let n = self.matrix.dimension();
+        let scale = vec![1.0; n];
+        let mut forced = Clamped::<S>::new(&self.matrix, &scale, &clamps, 0.0)?;
+        forced.rhs[..n].copy_from_slice(self.matrix.rhs_values());
+        forced.rhs[n..].copy_from_slice(&values);
+        forced.solve(0.0)?;
+        for (k, &(pair, _)) in clamps.iter().enumerate() {
+            forced.rhs[n + k] = difference(&forced.out, pair);
         }
-        let (pattern, values) = Pattern::from_triplets(m.dimension(), &entries);
-        let symbolic = S::analyze(&pattern).map_err(|_| TranError::Singular { time: 0.0 })?;
-        solve::<S>(&symbolic, &mut None, &values, &rhs, &mut self.solved, 0.0)
+        forced.solve(0.0)?;
+        self.solved.copy_from_slice(&forced.out[..n]);
+        Ok(())
     }
 
     /// The next stop time, and whether it is a breakpoint: the first
@@ -965,31 +942,124 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             }
         }
         self.before_jump = None;
-        self.commit(t_new, h, (landed && breakpoint) || jumped, ratio);
+        // Nothing of the step is published until the jump is solved too.
         if jumped {
             self.cross_jump(t_new)?;
+        }
+        self.commit(t_new, h, (landed && breakpoint) || jumped, ratio);
+        if jumped {
+            self.apply_jump();
         }
         Ok(true)
     }
 
-    /// Replaces the accepted point at `t` by the one after the sources have
-    /// jumped there: the capacitor voltages and inductor currents stay and
-    /// the other unknowns follow the new values. It is one backward Euler
-    /// solve over a step short enough not to move the states and long
-    /// enough to keep the matrix solvable; time does not advance.
-    fn cross_jump(&mut self, t: f64) -> Result<(), TranError> {
+    /// Builds the system of the point after a jump: the limit of a step of
+    /// no length. A capacitor is a voltage source of its own voltage and an
+    /// inductor a current source of its own current, each softened by the
+    /// term of a backward Euler step of [`JUMP_STEP`] of the ceiling. The
+    /// softening moves no state measurably, and it divides the charge of a
+    /// loop of capacitors and sources, or the flux of a cutset of
+    /// inductors, as the element values do. The states are branch unknowns,
+    /// so a short step does not add a large conductance to a small one.
+    ///
+    /// `None` when no source has a waveform that could jump, or when the
+    /// system cannot be factored: a jump then reports the singularity.
+    fn jump_system(&mut self) -> Option<Clamped<S>> {
+        let mut waveforms = self.voltage.iter().chain(&self.current).flatten();
+        if !self.tran.breakpoints || waveforms.next().is_none() {
+            return None;
+        }
+        let a = self.assembly;
         let h = self.max_step * JUMP_STEP;
-        let coefficients = Coefficients::new(self.tran.method, 1, h, 0.0, 0.0);
-        self.load(t, &coefficients);
-        self.solve(t)?;
-        let s = &mut self.state;
-        swap(&mut s.x, &mut self.solved);
-        for (k, slot) in self.assembly.capacitors.current.iter().enumerate() {
-            let v = difference(&s.x, (slot.p, slot.m));
-            s.capacitor_voltage[k] = v;
-            s.capacitor_current[k] = self.admittance[k] * v + self.capacitor_source[k];
+        for (z, &henries) in self.inductor_impedance.iter_mut().zip(&a.inductors.henries) {
+            *z = henries / h;
+        }
+        for (z, &mutual) in self
+            .coupling_impedance
+            .iter_mut()
+            .zip(&a.couplings.mutual_henries)
+        {
+            *z = mutual / h;
+        }
+        self.inductor_history.fill(0.0);
+        let m = &mut self.matrix;
+        m.clear();
+        a.resistors.stamp_dc(m);
+        stamp::inductors(
+            &a.inductors.slots,
+            &self.inductor_impedance,
+            &self.inductor_history,
+            m,
+        );
+        stamp::couplings(&a.couplings.slots, &self.coupling_impedance, m);
+        a.stamp_controlled(m);
+        stamp::voltage_sources(&a.voltage_sources.slots, &self.voltage_values, m);
+        // An inductor's row, divided by its impedance, states its current.
+        let mut scale = vec![1.0; m.dimension()];
+        for (slots, &henries) in a.inductors.slots.iter().zip(&a.inductors.henries) {
+            scale[slots.branch.rhs as usize] = -h / henries;
+        }
+        let clamps: Vec<_> = a
+            .capacitors
+            .current
+            .iter()
+            .zip(&a.capacitors.farads)
+            .map(|(slot, &farads)| ((slot.p, slot.m), h / farads))
+            .collect();
+        Clamped::new(&self.matrix, &scale, &clamps, 0.0).ok()
+    }
+
+    /// Solves the point at `t` after the sources have jumped there, from the
+    /// states of the step in `solved`, which ends just before the jump. The
+    /// first solve moves the states as far as the jump forces them; the
+    /// second starts from the moved states, so that the branch currents it
+    /// reports hold no impulse.
+    fn cross_jump(&mut self, t: f64) -> Result<(), TranError> {
+        self.load_sources(t);
+        let a = self.assembly;
+        let h = self.max_step * JUMP_STEP;
+        let n = a.dimension();
+        let Some(jump) = self.jump.as_mut() else {
+            return Err(TranError::Singular { time: t });
+        };
+        let m = &mut self.matrix;
+        m.clear();
+        stamp::voltage_sources(&a.voltage_sources.slots, &self.voltage_values, m);
+        stamp::currents(&a.current_sources.slots, &self.current_values, m);
+        jump.rhs[..n].copy_from_slice(m.rhs_values());
+        for pass in 0..2 {
+            let x: &[f64] = if pass == 0 { &self.solved } else { &jump.out };
+            let rhs = &mut jump.rhs;
+            for slots in &a.inductors.slots {
+                let branch = slots.branch.rhs as usize;
+                rhs[branch] = x[branch];
+            }
+            for (&(row_a, row_b), &mutual) in
+                a.couplings.branches.iter().zip(&a.couplings.mutual_henries)
+            {
+                let (row_a, row_b) = (row_a as usize, row_b as usize);
+                rhs[row_a] -= jump.scale[row_a] * mutual / h * x[row_b];
+                rhs[row_b] -= jump.scale[row_b] * mutual / h * x[row_a];
+            }
+            for (k, slot) in a.capacitors.current.iter().enumerate() {
+                rhs[n + k] = difference(x, (slot.p, slot.m));
+            }
+            jump.solve(t)?;
         }
         Ok(())
+    }
+
+    /// Replaces the accepted point by the one [`Self::cross_jump`] solved.
+    /// Time does not advance.
+    fn apply_jump(&mut self) {
+        let Some(jump) = &self.jump else { return };
+        let n = self.assembly.dimension();
+        let s = &mut self.state;
+        s.x.copy_from_slice(&jump.out[..n]);
+        for (k, slot) in self.assembly.capacitors.current.iter().enumerate() {
+            s.capacitor_voltage[k] = difference(&s.x, (slot.p, slot.m));
+            s.capacitor_current[k] = jump.out[n + k];
+        }
     }
 
     /// The error estimate of a step with no history to predict from: the
@@ -1339,42 +1409,75 @@ fn solve<S: SparseLu<Value = f64>>(
     Ok(())
 }
 
-/// The sets of nodes joined by branches that define a voltage at DC:
-/// voltage sources, inductors and the outputs of controlled voltage
-/// sources. The last element stands for ground.
-fn voltage_ties(a: &Assembly) -> Vec<usize> {
-    let ground = a.node_count();
-    let mut ties: Vec<usize> = (0..=ground).collect();
-    let branches = (a.voltage_sources.slots.iter())
-        .chain(a.inductors.slots.iter().map(|slots| &slots.branch))
-        .chain(a.vcvss.slots.iter().map(|slots| &slots.branch))
-        .chain(a.ccvss.slots.iter().map(|slots| &slots.branch));
-    for branch in branches {
-        // The KCL rows that hold the branch current are those of its ends.
-        let end = |slot: u32| {
-            if slot == NO_SLOT {
-                ground
-            } else {
-                a.pattern().row_of_slot(slot) as usize
+/// A system with some branch voltages clamped: for each clamp `(p, m)` of
+/// `r` ohms, an unknown current `i` from `p` to `m` and the equation
+/// `v(p) - v(m) - r i = value`. Its values are fixed when it is built; a
+/// solve changes only the right-hand side and allocates nothing.
+struct Clamped<S: SparseLu<Value = f64>> {
+    symbolic: S::Symbolic,
+    numeric: Option<S::Numeric>,
+    values: Vec<f64>,
+    /// The factor each row of the base system was multiplied by.
+    scale: Vec<f64>,
+    /// The rows of the base system, then one per clamp.
+    rhs: Vec<f64>,
+    /// The unknowns of the base system, then the clamp currents.
+    out: Vec<f64>,
+}
+
+impl<S: SparseLu<Value = f64>> Clamped<S> {
+    /// Adds `clamps` to the rows of `base` scaled by `scale`, and factors
+    /// the result. `time` is the one an error names.
+    fn new(
+        base: &Matrix<f64>,
+        scale: &[f64],
+        clamps: &[((u32, u32), f64)],
+        time: f64,
+    ) -> Result<Self, TranError> {
+        let n = base.dimension();
+        let dimension = n + clamps.len();
+        let mut entries: Vec<(u32, u32, f64)> = base
+            .pattern()
+            .entries()
+            .map(|(row, col, slot)| {
+                let value = base.values()[slot as usize] * scale[row as usize];
+                (row, col, value)
+            })
+            .collect();
+        for (k, &((p, m), ohms)) in clamps.iter().enumerate() {
+            let branch = (n + k) as u32;
+            for (node, sign) in [(p, 1.0), (m, -1.0)] {
+                if node != NO_SLOT {
+                    entries.push((node, branch, sign));
+                    entries.push((branch, node, sign));
+                }
             }
+            entries.push((branch, branch, -ohms));
+        }
+        let (pattern, values) = Pattern::from_triplets(dimension, &entries);
+        let mut clamped = Self {
+            symbolic: S::analyze(&pattern).map_err(|_| TranError::Singular { time })?,
+            numeric: None,
+            values,
+            scale: scale.to_vec(),
+            rhs: vec![0.0; dimension],
+            out: vec![0.0; dimension],
         };
-        join(&mut ties, end(branch.pb), end(branch.mb));
+        clamped.solve(time)?;
+        Ok(clamped)
     }
-    ties
-}
 
-/// The root of the set that holds `k`.
-fn root(ties: &[usize], mut k: usize) -> usize {
-    while ties[k] != k {
-        k = ties[k];
+    /// Solves `rhs` into `out`.
+    fn solve(&mut self, time: f64) -> Result<(), TranError> {
+        solve::<S>(
+            &self.symbolic,
+            &mut self.numeric,
+            &self.values,
+            &self.rhs,
+            &mut self.out,
+            time,
+        )
     }
-    k
-}
-
-/// Joins the sets of `a` and `b`.
-fn join(ties: &mut [usize], a: usize, b: usize) {
-    let (a, b) = (root(ties, a), root(ties, b));
-    ties[a] = b;
 }
 
 /// A time just before `t`, further from it than the rounding within which

@@ -16,9 +16,11 @@ predictor, trial solution and histories are reused. The streaming step
 allocates nothing after the first step. A failed refactorization or an
 unacceptable pivot chooses the pivots again in the same storage. The
 in-house solver reserves room for a different fill at its first
-factorization: the dense bound for a block of up to 1024 unknowns, which
-no pivot sequence exceeds, so those never allocate. A larger block gets
-four times its first fill and allocates if a new one outgrows that.
+factorization: the symbolic row-merge bound of George and Ng, which no
+pivot sequence exceeds, so no change of pivots allocates. Its pages stay
+untouched until fill reaches them. A block whose bound is past $2^{28}$
+entries, or cannot be reserved, gets four times its first fill and
+allocates if a new one outgrows that.
 Another `SparseLu` may allocate here.
 Collecting output in `run` grows the output vectors separately.
 
@@ -26,19 +28,17 @@ Collecting output in `run` grows the output vectors separately.
 
 Without `uic`, solve the linear operating point with capacitors open,
 inductors shorted and each source at its time-zero waveform value or,
-in the absence of a waveform, its DC value. For `.ic`, replace each
-constrained node's current balance by its specified voltage in the
-initial solve only. This also works when a charged capacitor has no DC
-path to ground. Release the constraints before the first time step.
+in the absence of a waveform, its DC value. For `.ic`, clamp each
+constrained node to its value through $10^{-7}$ ohm in the initial solve
+only, then solve again with the clamps at the voltages reached. This also
+works when a charged capacitor has no DC path to ground. Release the
+clamps before the first time step.
 
-Voltage sources, inductors and controlled voltage sources tie nodes into
-groups. A node tied to ground is not constrained: the branches decide its
-voltage and need its current balance, so a contradicting `.ic` value is
-ignored, as ngspice 47 does for a source to ground. In any other group the
-constrained nodes take equal forcing currents, as if each were held by the
-same very large conductance, and the sum of their voltages equals the sum
-of their values. Consistent values are then met exactly and their order
-does not matter.
+The circuit's equations, controlled sources included, decide what a clamp
+can move. A node that sources fix keeps its voltage, so a contradicting
+`.ic` value is ignored, as ngspice 47 does for a source to ground.
+Constraints that a branch ties to one another share the forcing as equal
+very large conductances would, so their order does not matter.
 
 With `uic`, skip the solve. Initialize the unknowns to zero, then apply
 `.ic` node voltages and `ic=` inductor currents. A capacitor starts with
@@ -160,11 +160,19 @@ directly and the method uses the resulting interval.
 
 A source can jump exactly at the time a step lands on, as a `PULSE` does
 at a period boundary that cuts it short. That step integrates the source
-values from before the jump. The point is then solved again with the new
-values: one backward Euler solve over $10^{-6}$ of the step ceiling,
-without advancing time, which keeps the capacitor voltages and inductor
-currents and restarts the history. A `PULSE` time within four machine
+values from before the jump. The point after the jump is then the limit of
+a step of no length, without advancing time: each capacitor is a voltage
+source of its voltage and each inductor a current source of its current.
+Loops of capacitors and voltage sources divide charge, and cutsets of
+inductors and current sources divide flux. The point is published only
+once this solve succeeds, and the history restarts.
+A `PULSE` time within four machine
 epsilons (relative) of a period boundary is that boundary.
+
+A known limitation: a voltage source directly across capacitors carries a
+current that steps at every corner of its waveform. Gear-2 can stop with
+`TooManyRejections` there, as it does for a source across two capacitors in
+series.
 
 ## Independent sources
 
