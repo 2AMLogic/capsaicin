@@ -43,17 +43,155 @@ struct Node {
     size: usize,
 }
 
+/// The block (biconnected component) of each edge of a graph of
+/// `vertices` vertices. An edge from a vertex to itself is a block alone.
+///
+/// Blocks that meet in one vertex exchange no current: the net current
+/// from one into the other is zero whatever their elements carry.
+fn blocks(vertices: usize, edges: &[(usize, usize)]) -> Vec<usize> {
+    let mut adj = vec![Vec::new(); vertices];
+    for (edge, &(p, m)) in edges.iter().enumerate() {
+        if p != m {
+            adj[p].push((m, edge));
+            adj[m].push((p, edge));
+        }
+    }
+    let mut block = vec![NONE; edges.len()];
+    let mut count = 0;
+    let mut order = vec![NONE; vertices];
+    let mut low = vec![0; vertices];
+    let mut seen = 0;
+    let mut open = Vec::new();
+    // The depth-first path: a vertex, the edge it was reached by and the
+    // position in its adjacency list.
+    let mut walk: Vec<(usize, usize, usize)> = Vec::new();
+    for start in 0..vertices {
+        if order[start] != NONE {
+            continue;
+        }
+        order[start] = seen;
+        low[start] = seen;
+        seen += 1;
+        walk.push((start, NONE, 0));
+        while let Some(&(vertex, reached_by, position)) = walk.last() {
+            if let Some(&(next, edge)) = adj[vertex].get(position) {
+                if let Some(top) = walk.last_mut() {
+                    top.2 += 1;
+                }
+                if order[next] == NONE {
+                    open.push(edge);
+                    order[next] = seen;
+                    low[next] = seen;
+                    seen += 1;
+                    walk.push((next, edge, 0));
+                } else if edge != reached_by && order[next] < order[vertex] {
+                    open.push(edge);
+                    low[vertex] = low[vertex].min(order[next]);
+                }
+                continue;
+            }
+            walk.pop();
+            let Some(&(parent, _, _)) = walk.last() else {
+                continue;
+            };
+            low[parent] = low[parent].min(low[vertex]);
+            if low[vertex] >= order[parent] {
+                while let Some(edge) = open.pop() {
+                    block[edge] = count;
+                    if edge == reached_by {
+                        break;
+                    }
+                }
+                count += 1;
+            }
+        }
+    }
+    for b in &mut block {
+        if *b == NONE {
+            *b = count;
+            count += 1;
+        }
+    }
+    block
+}
+
+/// The two ends of every element a change of current can flow through:
+/// the capacitors first, then the voltage-source branches, then the rest.
+/// An independent current source holds its current, so it is none.
+fn conductors(assembly: &Assembly) -> Vec<(usize, usize)> {
+    let ground = assembly.node_count();
+    let node = move |unknown: u32| {
+        if unknown == NO_SLOT {
+            ground
+        } else {
+            unknown as usize
+        }
+    };
+    let row = move |slot: u32| {
+        if slot == NO_SLOT {
+            ground
+        } else {
+            assembly.pattern().row_of_slot(slot) as usize
+        }
+    };
+    let either = move |a: u32, b: u32| row(if a == NO_SLOT { b } else { a });
+    let mut edges: Vec<_> = assembly
+        .capacitors
+        .current
+        .iter()
+        .map(|c| (node(c.p), node(c.m)))
+        .collect();
+    edges.extend(voltage_branches(assembly).map(|(_, p, m)| (p, m)));
+    edges.extend(
+        assembly
+            .resistors
+            .slots
+            .iter()
+            .map(|s| (row(s.pp), row(s.mm))),
+    );
+    edges.extend(
+        assembly
+            .inductors
+            .slots
+            .iter()
+            .map(|s| (row(s.branch.pb), row(s.branch.mb))),
+    );
+    edges.extend(
+        assembly
+            .vccss
+            .slots
+            .iter()
+            .map(|s| (either(s.pcp, s.pcm), either(s.mcp, s.mcm))),
+    );
+    edges.extend(assembly.cccss.slots.iter().map(|s| (row(s.ps), row(s.ms))));
+    for terminals in &assembly.nonlinear.terminals {
+        if let Some((&first, rest)) = terminals.split_first() {
+            edges.extend(rest.iter().map(|&other| (node(first), node(other))));
+        }
+    }
+    edges
+}
+
 /// Splitting a voltage-source tree at a branch gives a cut whose node
 /// equations determine the branch current. Capacitors with both ends on
 /// the same side cancel before magnitudes are taken.
+///
+/// The graph is first split into its blocks ([`blocks`]), with a copy of a
+/// node in each block it belongs to, so that a capacitor in a branch that
+/// hangs from one node does not count for a source outside that branch.
 ///
 /// The forest and the two segment trees use linear storage. A heavy-light
 /// ordering makes each subtree contiguous and each path a sequence of at
 /// most logarithmically many contiguous chain sections. All sums contain
 /// positive terms, so a large cancelled term cannot erase a small one.
 pub(super) struct CurrentRoundoff {
+    /// The number of node unknowns, which the branch unknowns follow.
     ground: usize,
+    /// The number of copies of ground, the first of `nodes`.
+    grounded: usize,
     nodes: Vec<Node>,
+    /// The two copies each capacitor joins.
+    capacitors: Vec<(usize, usize)>,
     /// The child of each source edge whose removal splits a component.
     cuts: Vec<usize>,
     /// Range additions for capacitors with both ends in one component.
@@ -69,8 +207,34 @@ impl CurrentRoundoff {
             return None;
         }
         let ground = assembly.node_count();
-        let mut adj = vec![Vec::new(); ground + 1];
-        for (branch, p, m) in voltage_branches(assembly) {
+        let edges = conductors(assembly);
+        let block = blocks(ground + 1, &edges);
+        // Ground sorts first.
+        let key = |node: usize, block: usize| (node != ground, node, block);
+        let count = assembly.capacitors.len() + voltage_branches(assembly).count();
+        let mut copies: Vec<_> = edges[..count]
+            .iter()
+            .zip(&block)
+            .flat_map(|(&(p, m), &b)| [key(p, b), key(m, b)])
+            .collect();
+        copies.sort_unstable();
+        copies.dedup();
+        let grounded = copies.partition_point(|copy| !copy.0);
+        // Each end of an edge is in the list it was made from.
+        let copy = |node, b| copies.partition_point(|&c| c < key(node, b));
+        let ends: Vec<_> = edges[..count]
+            .iter()
+            .zip(&block)
+            .map(|(&(p, m), &b)| (copy(p, b), copy(m, b)))
+            .collect();
+        let (capacitors, sources) = ends.split_at(assembly.capacitors.len());
+        let branches: Vec<_> = voltage_branches(assembly)
+            .zip(sources)
+            .map(|((branch, _, _), &(p, m))| (branch, p, m))
+            .collect();
+
+        let mut adj = vec![Vec::new(); copies.len()];
+        for &(branch, p, m) in &branches {
             adj[p].push((m, branch - ground));
             adj[m].push((p, branch - ground));
         }
@@ -83,14 +247,15 @@ impl CurrentRoundoff {
                 index: NONE,
                 size: 1,
             };
-            ground + 1
+            copies.len()
         ];
         let mut cuts = vec![NONE; assembly.branch_count()];
         let mut walk = Vec::with_capacity(nodes.len());
         let mut chains = Vec::new();
-        // Root the grounded component at ground, then span any floating
-        // components. Use explicit worklists even for long series chains.
-        for root in std::iter::once(ground).chain(0..ground) {
+        // Root the grounded components at ground, which comes first, then
+        // span any floating ones. Use explicit worklists even for long
+        // series chains.
+        for root in 0..copies.len() {
             if nodes[root].root != NONE {
                 continue;
             }
@@ -142,7 +307,9 @@ impl CurrentRoundoff {
         let base = nodes.len().next_power_of_two();
         let mut bound = Self {
             ground,
+            grounded,
             nodes,
+            capacitors: capacitors.to_vec(),
             cuts,
             internal: vec![0.0; 2 * base],
             external: vec![0.0; 2 * base],
@@ -150,7 +317,7 @@ impl CurrentRoundoff {
         };
         // A non-tree voltage source reconnects every cut on the tree path
         // between its ends. None of those cuts determines one current.
-        for (branch, p, m) in voltage_branches(assembly) {
+        for &(branch, p, m) in &branches {
             if bound.cuts[branch - ground] == NONE {
                 bound.add_path(p, m, 1.0);
             }
@@ -182,6 +349,7 @@ impl CurrentRoundoff {
             // A voltage common to both terminals cancels in the current,
             // so it counts for its rounding only.
             let (v_p, v_m) = (voltage(p), voltage(m));
+            let (p, m) = self.capacitors[k];
             let magnitude = admittance[k].abs()
                 * (ROUND_OFF * (v_p - v_m).abs() + COMMON_MODE * (v_p.abs() + v_m.abs()))
                 + ROUND_OFF * history[k].abs();
@@ -206,7 +374,7 @@ impl CurrentRoundoff {
         let node = self.nodes[child];
         let end = node.index + node.size;
         let inside = self.external_sum(node.index, end);
-        let external = if node.root == self.ground {
+        let external = if node.root < self.grounded {
             inside
         } else {
             let root = self.nodes[node.root];
@@ -302,6 +470,26 @@ mod tests {
             let branch = assembly.branch_unknown(&format!("v{i}")).unwrap() as usize;
             let expected = if i <= count / 2 { 0.0 } else { ROUND_OFF };
             assert_eq!(bound.get(branch), expected, "v{i}");
+        }
+    }
+
+    #[test]
+    fn a_branch_hanging_from_one_node_does_not_count() {
+        let mut circuit = Circuit::new();
+        circuit
+            .voltage_source("vsense", "sense", "0", 0.0)
+            .resistor("r1", "out", "sense", 1.0)
+            .capacitor("c1", "sense", "0", 1.0)
+            .resistor("raux", "aux", "sense", 1e3)
+            .capacitor("caux", "aux", "sense", 1.0)
+            .voltage_source("vaux", "far", "sense", 0.0)
+            .capacitor("cfar", "far", "sense", 1.0);
+        let assembly = circuit.assemble().unwrap();
+        let mut bound = CurrentRoundoff::new(&assembly).unwrap();
+        bound.update(&assembly, &[0.0; 4], &[0.0; 3], &[1.0, 2.0, 8.0]);
+        for (name, expected) in [("vsense", 1.0), ("vaux", 8.0)] {
+            let branch = assembly.branch_unknown(name).unwrap() as usize;
+            assert_eq!(bound.get(branch), expected * ROUND_OFF, "{name}");
         }
     }
 

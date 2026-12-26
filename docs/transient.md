@@ -126,9 +126,16 @@ growth-rate errors can accumulate over many steps.
 A voltage-source current balances the other currents in the node equations
 on one side of the source. A capacitor's companion stamp can have large
 voltage and history terms even when its physical current is near zero. For
-a voltage source that splits a voltage-source component in two, raise the
-`abstol` floor to `128 ε` times the magnitudes of those companion terms if
-that is larger. Sum only capacitors that cross the cut. A capacitor with
+a voltage source that splits a voltage-source component in two, the weight
+of its current is `reltol |x| + abstol`, or `128 ε` times the magnitudes of
+those companion terms if that is larger. The round-off is not added to the
+relative tolerance: it grows as the step shrinks, and it would keep
+trapezoidal ringing from being rejected and damped by backward Euler.
+
+The sum is taken within the source's block (biconnected component) of the
+circuit graph, independent current sources left out. A branch that hangs
+from one node draws no net current through it, so its capacitors do not
+count. Sum only capacitors that cross the cut. A capacitor with
 both terminals on the same side contributes equal and opposite terms to
 the summed equations. A companion's voltage terms count at `128 ε` of the
 voltage across the capacitor and at `ε` of the two terminal voltages, so
@@ -138,16 +145,21 @@ sums their contributions with no per-source node lists. A circuit without
 capacitors uses the ordinary current tolerance.
 
 A source corner can step a voltage-source current, and the point solved
-at the corner holds the value before the step. For the predictor alone,
-replace it by the value after: twice the current of the half step of the
-first step, minus the current of the whole step. The published point keeps
-its own value, and every later step is checked against the predictor in
-every unknown.
+at the corner holds the value before the step. The first step after a
+restart is solved whole and in halves. A current has jumped when its move
+over the first half exceeds `reltol |x| + abstol` and is more than `1000`
+times its move over the second: one that relaxes with a time constant
+$\tau$ moves only $1+h/(2\tau)$ times as much in the first half. For the
+predictor alone, a jumped current's value at the corner is replaced by the
+value after: twice the current of the half step, minus the current of the
+whole step. Any other current keeps its solved value. The published point
+keeps its own value, and every later step is checked against the predictor
+in every unknown.
 
-A known limitation: with trapezoidal integration, the current of a
-capacitor directly across a source can alternate from step to step. The
-error estimate then cuts the step far below what the waveform needs, and
-the run can be very long. Gear-2 does not ring there.
+With trapezoidal integration, the current of a capacitor directly across a
+source can alternate from step to step. The error estimate then cuts the
+step until a rejection falls back to order one, which damps it. Such a run
+takes more steps than the waveform needs.
 
 1. Start at zero and restart at each source corner. Take two backward
    Euler steps before using order two. The first step has no predictor:

@@ -87,6 +87,14 @@ const SHORTEST_RESTART: f64 = 1e-9;
 /// epsilons, within round-off of the time itself.
 const FLOOR: f64 = 10.0 * f64::EPSILON;
 
+/// The current of a voltage source is taken to have jumped at a restart
+/// when it moves over the first half of the first step by more than this
+/// multiple of its move over the second half. A current that relaxes with
+/// a time constant `tau` moves `1 + h / (2 tau)` times as much in the first
+/// half, so this is met only by a change over within a thousandth of the
+/// step.
+const JUMP_RATIO: f64 = 1e3;
+
 /// The time-integration method. Both start at order one, with backward
 /// Euler, at time zero and after every breakpoint, and rise to order two
 /// after two accepted steps.
@@ -1110,10 +1118,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
         self.load(middle, &first);
         self.solve(middle)?;
-        // Extrapolate the currents of the two points of the step back to
-        // its start.
         for (branch, _, _) in voltage_branches(self.assembly) {
-            self.right_limit[branch] = 2.0 * self.solved[branch] - self.predicted[branch];
+            self.right_limit[branch] = self.solved[branch];
         }
         // Stand the middle point in for the last accepted one. A first
         // step reads nothing older, so `x_prev` can hold the accepted
@@ -1131,11 +1137,35 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         swap(&mut s.x, &mut s.x_prev);
         swap(&mut s.capacitor_voltage_prev, &mut s.capacitor_voltage);
         halves?;
+        self.find_right_limits();
         let estimate = self.state_difference();
         self.solved.copy_from_slice(&self.predicted);
         // The companion values of the step that may be committed.
         self.load(t_new, whole);
         Ok(Some(estimate))
+    }
+
+    /// Sets `right_limit` of each source current from the last accepted
+    /// point in `x`, the whole first step in `predicted`, its middle in
+    /// `right_limit` and the end of the two halves in `solved`.
+    ///
+    /// A jump at the start is taken whole by the first half, however short
+    /// the step, while a smooth current moves about as far in each. A
+    /// current seen to jump ([`JUMP_RATIO`]) is extrapolated back from the
+    /// step to its start. Any other keeps the value solved there.
+    fn find_right_limits(&mut self) {
+        for (branch, _, _) in voltage_branches(self.assembly) {
+            let start = self.state.x[branch];
+            let middle = self.right_limit[branch];
+            let first = (middle - start).abs();
+            let second = (self.solved[branch] - middle).abs();
+            let tolerance = self.tran.reltol * start.abs().max(middle.abs()) + self.tran.abstol;
+            self.right_limit[branch] = if first > tolerance && first > JUMP_RATIO * second {
+                2.0 * middle - self.predicted[branch]
+            } else {
+                start
+            };
+        }
     }
 
     /// The weighted RMS norm of twice the difference between the whole
@@ -1291,16 +1321,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let mut largest = 0.0;
         let mut worst = None;
         for i in 0..self.solved.len() {
-            let absolute = if i < nodes {
-                self.tran.vntol
+            let weight = if i < nodes {
+                self.tran.reltol * self.state.x[i].abs() + self.tran.vntol
             } else {
-                self.tran.abstol.max(
-                    self.current_roundoff
-                        .as_ref()
-                        .map_or(0.0, |bound| bound.get(i)),
-                )
+                let relative = self.tran.reltol * self.state.x[i].abs() + self.tran.abstol;
+                self.current_roundoff
+                    .as_ref()
+                    .map_or(relative, |bound| relative.max(bound.get(i)))
             };
-            let weight = self.tran.reltol * self.state.x[i].abs() + absolute;
             let scaled = ((self.solved[i] - self.predicted[i]) / weight).abs();
             if !scaled.is_finite() {
                 return (f64::INFINITY, Some(i));
