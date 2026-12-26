@@ -8,7 +8,7 @@ module smoke_resistor(p, n);
   electrical p, n;
   branch (p, n) res;
 
-  (* desc = "resistance at the nominal temperature", units = "Ohms" *)
+  (* desc = "resistance per resistor at the nominal temperature", units = "Ohms" *)
   parameter real r = 1.0k from (0.0:inf);
   (* desc = "first-order temperature coefficient", units = "1/K" *)
   parameter real tc1 = 0.0 from [-0.1:0.1];
@@ -19,6 +19,6 @@ module smoke_resistor(p, n);
   analog begin : evaluate
     real v;
     v = V(res);
-    I(res) <+ count > 1 ? v / (r * (1.0 + tc1 * ($temperature - 273.15))) : v / r;
+    I(res) <+ v / (count * r * (1.0 + tc1 * ($temperature - 273.15)));
   end
 endmodule

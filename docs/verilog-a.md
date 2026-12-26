@@ -584,6 +584,7 @@ assignment pattern or a parameter array.
 
 The site of a module, an item, a declaration or a statement starts at its own
 first token, not at an attribute before it; each attribute has its own site.
+A dangling attribute instance is diagnosed at its opening `(*`.
 
 Every node of the tree carries a `Site`: the span of its first token, the
 span of its last token, and the invocation its first token was expanded
@@ -625,7 +626,8 @@ The diagnostics of the parser:
 | `nesting_too_deep` | deeper than `max_nesting_depth`, or an expression higher than `max_expression_depth` | `` nested deeper than the limit of 200 ``; `` expression deeper than the limit of 500 `` |
 
 A diagnostic in text a macro brought to the stream carries the notes of
-the token stream, naming each invocation on the way there.
+the token stream, naming each invocation on the way there. A malformed
+contribution target is reported at the offending callee or terminal.
 
 ### Tests
 

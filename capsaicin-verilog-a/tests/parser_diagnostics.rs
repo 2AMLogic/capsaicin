@@ -288,6 +288,30 @@ fn dangling_attributes_and_missing_block_terminators_are_diagnosed() {
 }
 
 #[test]
+fn dangling_module_attributes_are_diagnosed_at_the_opener() {
+    for (source, line) in [("(* keep *)", 1), ("module m; endmodule\n(* keep *)", 2)] {
+        assert_eq!(
+            one(source),
+            format!("<string>:{line}:1: error[unexpected_token]: expected a module after the attributes")
+        );
+    }
+    assert_eq!(
+        common::failures(&[], "module m;\n(* keep *)"),
+        [
+            "<string>:2:1: error[unexpected_token]: expected a module item after the attributes",
+            "<string>:2:11: error[unexpected_eof]: expected 'endmodule' to close the module opened at <string>:1:1",
+        ]
+    );
+    assert_eq!(
+        common::failures(&[], "module m; (* keep *) endmodule\nmodule ; endmodule"),
+        [
+            "<string>:1:11: error[unexpected_token]: expected a module item after the attributes",
+            "<string>:2:8: error[unexpected_token]: expected the name of the module, found ';'",
+        ]
+    );
+}
+
+#[test]
 fn a_statement_that_assigns_nothing_is_diagnosed() {
     assert_eq!(
         in_module("x + 1;"),
@@ -299,11 +323,11 @@ fn a_statement_that_assigns_nothing_is_diagnosed() {
     );
     assert_eq!(
         in_module("V(a) = 1.0;"),
-        "<string>:1:27: error[unexpected_token]: the left side of '=' must be a variable"
+        "<string>:1:24: error[unexpected_token]: the left side of '=' must be a variable"
     );
     assert_eq!(
         in_module("I(<a>) <+ 1.0;"),
-        "<string>:1:29: error[unexpected_token]: a port probe cannot receive a contribution"
+        "<string>:1:24: error[unexpected_token]: a port probe cannot receive a contribution"
     );
     assert_eq!(
         in_module("x = ddt;"),
@@ -713,8 +737,56 @@ fn a_contribution_needs_the_shape_of_a_branch_access() {
     }
     assert_eq!(
         in_module("exp(1) <+ 2;"),
-        "<string>:1:29: error[unexpected_token]: the left side of '<+' must be a signal access such as V(a, b)"
+        "<string>:1:24: error[unexpected_token]: the left side of '<+' must be a signal access such as V(a, b)"
     );
+}
+
+#[test]
+fn invalid_statement_targets_retain_macro_provenance() {
+    for (body, statement, invocation_column, message) in [
+        (
+            "exp",
+            "`ACCESS(p) <+ 2;",
+            9,
+            "the left side of '<+' must be a signal access such as V(a, b)",
+        ),
+        (
+            "p+n",
+            "I(p, `ACCESS) <+ 2;",
+            14,
+            "a signal access terminal must be a branch or net name",
+        ),
+        (
+            "g",
+            "I(p, n, `ACCESS) <+ 2;",
+            17,
+            "a signal access takes one or two terminals",
+        ),
+        (
+            "I",
+            "`ACCESS(<p>) <+ 2;",
+            9,
+            "a port probe cannot receive a contribution",
+        ),
+        (
+            "V",
+            "`ACCESS(p) = 2;",
+            9,
+            "the left side of '=' must be a variable",
+        ),
+    ] {
+        let source = format!(
+            "`define ACCESS {body}\nmodule m(input electrical p);\n analog {statement}\nendmodule\n"
+        );
+        assert_eq!(
+            one(&source),
+            noted(&[
+                &format!("<string>:1:16: error[unexpected_token]: {message}"),
+                &format!("while expanding macro `ACCESS invoked at <string>:3:{invocation_column}"),
+            ]),
+            "{source}"
+        );
+    }
 }
 
 #[test]

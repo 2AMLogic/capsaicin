@@ -912,6 +912,16 @@ fn escaped_identifiers_and_strings_keep_their_meaning_when_printed() {
 }
 
 #[test]
+fn adjacent_unary_operators_keep_their_token_boundaries_when_printed() {
+    for expression in ["& &a", "| |a", "~ &a", "~ |a", "~ ^a", "^ ~a", "~& &a"] {
+        let source = |expr: &str| format!("module m; analog x = {expr}; endmodule");
+        let (_, original) = value_of(&source(expression));
+        let (_, reparsed) = value_of(&source(&original.to_string()));
+        assert_eq!(shape(&reparsed), shape(&original), "{expression}");
+    }
+}
+
+#[test]
 fn attributes_and_string_parameters_are_parsed() {
     let m = module(
         "(* desc = \"a module\", optimize *) module m; \

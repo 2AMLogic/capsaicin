@@ -872,6 +872,9 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min: u8) -> fmt::Result {
         ExprKind::Paren(inner) => write!(f, "({inner})"),
         ExprKind::Unary(op, operand) => {
             f.write_str(op.symbol())?;
+            if matches!(operand.kind, ExprKind::Unary(..)) {
+                f.write_char(' ')?;
+            }
             write_expr(operand, f, UNARY_PRECEDENCE)
         }
         ExprKind::Binary(op, left, right) => {

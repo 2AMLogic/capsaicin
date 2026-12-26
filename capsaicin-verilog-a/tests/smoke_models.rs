@@ -353,6 +353,27 @@ fn the_attributes_are_parsed_with_their_values() {
 }
 
 #[test]
+fn the_resistor_contributes_current_through_the_series_resistance() {
+    let tree = parse("resistor.va");
+    let resistor = module(&tree, "smoke_resistor");
+    let StatementKind::Block(block) = &analog(resistor).body.kind else {
+        panic!("a block")
+    };
+    let [_, Statement {
+        kind: StatementKind::Contribution { target, value },
+        ..
+    }] = block.statements.as_slice()
+    else {
+        panic!("an assignment followed by a contribution")
+    };
+    assert_eq!(target.to_string(), "I(res)");
+    assert_eq!(
+        value.to_string(),
+        "v / (count * r * (1.0 + tc1 * ($temperature - 273.15)))"
+    );
+}
+
+#[test]
 fn the_analog_block_keeps_its_statements_in_order() {
     let tree = parse("diode.va");
     let diode = module(&tree, "smoke_diode");

@@ -317,10 +317,18 @@ impl<'a> Run<'a> {
     }
 
     fn report(&mut self, kind: DiagnosticKind, where_: Where, site: Site, message: String) {
-        if self.full() || self.reported == Some(where_) {
+        if self.reported == Some(where_) {
             return;
         }
         self.reported = Some(where_);
+        self.error_site(kind, &site, message);
+    }
+
+    /// A diagnostic at a construct's own site after it has been read.
+    fn error_site(&mut self, kind: DiagnosticKind, site: &Site, message: impl Into<String>) {
+        if self.full() {
+            return;
+        }
         let location = self.sources.location(site.start);
         let notes = invocation_notes(site.invocation.as_deref(), self.sources);
         self.diagnostics
@@ -956,12 +964,24 @@ impl<'a> Run<'a> {
 
     /// A module declaration (LRM 6.2, Annex A.1.2).
     fn module(&mut self) -> Option<Module> {
+        let start = self.pos;
+        let before = self.diagnostics.len();
         let attributes = self.attributes();
-        let first = self.here()?;
-        if !self.eat_keyword("module") && !self.eat_keyword("macromodule") {
-            self.expected("'module'");
+        if !matches!(
+            self.peek_kind(),
+            Some(TokenKind::Keyword("module" | "macromodule"))
+        ) {
+            if self.diagnostics.len() == before {
+                self.error_at(
+                    start,
+                    DiagnosticKind::UnexpectedToken,
+                    "expected a module after the attributes",
+                );
+            }
             return None;
         }
+        let first = self.here()?;
+        self.bump();
         let name = self.name_or_error("the name of the module");
         if self.at_punct("#") {
             self.error_here(
@@ -1152,9 +1172,21 @@ impl<'a> Run<'a> {
     /// directions, so the body cannot declare a port.
     fn items(&mut self, declared_in_header: bool) -> Vec<Item> {
         let mut items = Vec::new();
-        while !self.at_keyword("endmodule") && !self.at_eof() && !self.full() {
+        while !self.full() {
+            let start = self.pos;
+            let before = self.diagnostics.len();
             let attributes = self.attributes();
             let item = match self.peek_kind() {
+                Some(TokenKind::Keyword("endmodule")) | None => {
+                    if self.pos != start && self.diagnostics.len() == before {
+                        self.error_at(
+                            start,
+                            DiagnosticKind::UnexpectedToken,
+                            "expected a module item after the attributes",
+                        );
+                    }
+                    break;
+                }
                 Some(TokenKind::Keyword("parameter" | "localparam")) => self
                     .parameter_declaration(attributes)
                     .map(|declaration| Item::Declaration(Declaration::Parameter(declaration))),
@@ -1209,7 +1241,6 @@ impl<'a> Run<'a> {
                     self.skip_item();
                     None
                 }
-                None => None,
             };
             if let Some(item) = item {
                 items.push(item);
@@ -1810,20 +1841,9 @@ impl<'a> Run<'a> {
                 return None;
             }
         };
-        let target_end = self.pos.saturating_sub(1);
         if self.eat_punct("<+") {
-            match &target.kind {
-                ExprKind::Call(call) if is_branch_access(call) => {}
-                ExprKind::PortProbe(_) => self.error_at(
-                    target_end,
-                    DiagnosticKind::UnexpectedToken,
-                    "a port probe cannot receive a contribution",
-                ),
-                _ => self.error_at(
-                    target_end,
-                    DiagnosticKind::UnexpectedToken,
-                    "the left side of '<+' must be a signal access such as V(a, b)",
-                ),
+            if let Some((site, message)) = invalid_contribution_target(&target) {
+                self.error_site(DiagnosticKind::UnexpectedToken, site, message);
             }
             let value = match self.expression() {
                 Some(value) => value,
@@ -1838,12 +1858,11 @@ impl<'a> Run<'a> {
             }
             return Some(StatementKind::Contribution { target, value });
         }
-        if self.at_punct("=") {
-            self.bump();
+        if self.eat_punct("=") {
             if !matches!(target.kind, ExprKind::Ident(_)) {
-                self.error_at(
-                    target_end,
+                self.error_site(
                     DiagnosticKind::UnexpectedToken,
+                    &target.site,
                     "the left side of '=' must be a variable",
                 );
             }
@@ -2272,19 +2291,41 @@ impl<'a> Run<'a> {
     }
 }
 
-/// Whether a call has the shape of a branch access (LRM 5.5.1): an access
-/// function, which is a declared name or a generic `potential` or `flow`,
-/// of one branch or net, or of two nets. Which names are declared is left to
-/// name resolution.
-fn is_branch_access(call: &Call) -> bool {
-    matches!(
-        call.callee,
-        Callee::Identifier(_) | Callee::Keyword("potential" | "flow")
-    ) && matches!(call.arguments.len(), 1 | 2)
-        && call
-            .arguments
-            .iter()
-            .all(|argument| matches!(argument.kind, ExprKind::Ident(_)))
+/// A problem with the shape of a contribution target (LRM 5.5.1).
+/// An access function takes one branch or net, or two nets. Name resolution
+/// checks what the callee and terminals refer to.
+fn invalid_contribution_target(target: &Expr) -> Option<(&Site, &'static str)> {
+    match &target.kind {
+        ExprKind::PortProbe(_) => {
+            Some((&target.site, "a port probe cannot receive a contribution"))
+        }
+        ExprKind::Call(call)
+            if matches!(
+                call.callee,
+                Callee::Identifier(_) | Callee::Keyword("potential" | "flow")
+            ) =>
+        {
+            match call.arguments.as_slice() {
+                [] => Some((&target.site, "a signal access takes one or two terminals")),
+                [_, _, extra, ..] => {
+                    Some((&extra.site, "a signal access takes one or two terminals"))
+                }
+                arguments => arguments
+                    .iter()
+                    .find(|argument| !matches!(argument.kind, ExprKind::Ident(_)))
+                    .map(|argument| {
+                        (
+                            &argument.site,
+                            "a signal access terminal must be a branch or net name",
+                        )
+                    }),
+            }
+        }
+        _ => Some((
+            &target.site,
+            "the left side of '<+' must be a signal access such as V(a, b)",
+        )),
+    }
 }
 
 /// The binary operator a punctuation spells, if it spells one (LRM Annex
