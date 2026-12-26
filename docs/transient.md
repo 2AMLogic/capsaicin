@@ -130,19 +130,24 @@ a voltage source that splits a voltage-source component in two, raise the
 `abstol` floor to `128 ε` times the magnitudes of those companion terms if
 that is larger. Sum only capacitors that cross the cut. A capacitor with
 both terminals on the same side contributes equal and opposite terms to
-the summed equations. Use the side without ground, or the smaller sum if
+the summed equations. A companion's voltage terms count at `128 ε` of the
+voltage across the capacitor and at `ε` of the two terminal voltages, so
+a common voltage does not mask a current. Use the side without ground, or the smaller sum if
 both sides float. The voltage-source forest shares the cuts, and the bound
 sums their contributions with no per-source node lists. A circuit without
 capacitors uses the ordinary current tolerance.
 
-A source corner can step a voltage-source current. If the predictor uses
-the corner point and would reject the step with a voltage-source current
-as the worst unknown, check an alternate estimate by subdivision. Compare
-a whole backward Euler step with two half steps ending at the same time.
-Twice their difference enters the weighted norm over every unknown,
-including each source current. Keep the whole step if this estimate meets
-the tolerance. A step with no representable midpoint retains the predictor
-estimate.
+A source corner can step a voltage-source current, and the point solved
+at the corner holds the value before the step. For the predictor alone,
+replace it by the value after: twice the current of the half step of the
+first step, minus the current of the whole step. The published point keeps
+its own value, and every later step is checked against the predictor in
+every unknown.
+
+A known limitation: with trapezoidal integration, the current of a
+capacitor directly across a source can alternate from step to step. The
+error estimate then cuts the step far below what the waveform needs, and
+the run can be very long. Gear-2 does not ring there.
 
 1. Start at zero and restart at each source corner. Take two backward
    Euler steps before using order two. The first step has no predictor:

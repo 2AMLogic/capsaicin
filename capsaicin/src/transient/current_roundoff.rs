@@ -6,6 +6,9 @@ use crate::mna::{Assembly, NO_SLOT};
 
 const NONE: usize = usize::MAX;
 const ROUND_OFF: f64 = 128.0 * f64::EPSILON;
+/// The share of the terminal voltages themselves: the rounding of the two
+/// voltage terms, which otherwise cancel.
+const COMMON_MODE: f64 = f64::EPSILON;
 
 /// A voltage-source branch current and its positive and negative nodes.
 /// Ground has index `assembly.node_count()`.
@@ -172,15 +175,15 @@ impl CurrentRoundoff {
         self.external.fill(0.0);
         let ground = self.ground;
         let voltages = &voltages[..ground];
-        let abs_voltage = |node| voltages.get(node).map_or(0.0, |v: &f64| v.abs());
+        let voltage = |node| voltages.get(node).copied().unwrap_or(0.0);
         let node = |k| if k == NO_SLOT { ground } else { k as usize };
         for (k, terminals) in assembly.capacitors.current.iter().enumerate() {
             let (p, m) = (node(terminals.p), node(terminals.m));
-            // The voltage terms and the history source are the terms of
-            // this capacitor's companion stamp before cancellations.
-            let conductance = ROUND_OFF * admittance[k].abs();
-            let magnitude = conductance * abs_voltage(p)
-                + conductance * abs_voltage(m)
+            // A voltage common to both terminals cancels in the current,
+            // so it counts for its rounding only.
+            let (v_p, v_m) = (voltage(p), voltage(m));
+            let magnitude = admittance[k].abs()
+                * (ROUND_OFF * (v_p - v_m).abs() + COMMON_MODE * (v_p.abs() + v_m.abs()))
                 + ROUND_OFF * history[k].abs();
             if self.nodes[p].root == self.nodes[m].root {
                 self.add_path(p, m, magnitude);

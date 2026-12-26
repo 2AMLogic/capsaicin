@@ -869,13 +869,25 @@ fn a_charged_capacitor_elsewhere_does_not_relax_a_current() {
         "Vplus p sense 0.5\nVminus m sense -0.5\nCaux p m",
         "1u",
     );
+    // Both ends of Caux at 1 V: a shorted capacitor, and a passive branch
+    // hanging at the ammeter. Its voltage is common to both terminals.
+    let shorted = (
+        "rail",
+        "Vrail rail 0 1\nRbias rail 0 1k\nCaux sense rail",
+        "200n",
+    );
+    let hanging = (
+        "rail",
+        "Vrail rail 0 1\nRaux aux sense 1\nCaux aux sense",
+        "100n",
+    );
     // I1 = 10 nA sin(w t) into 1 ohm across 1 nF, from rest.
     let (tau, w) = (1e-9, 2.0 * PI * 1e9);
     let wt = w * tau;
     let exact = |t: f64| {
         10e-9 / (1.0 + wt * wt) * ((w * t).sin() - wt * (w * t).cos() + wt * (-t / tau).exp())
     };
-    for (far, held, large) in [apart, rail, split] {
+    for (far, held, large) in [apart, rail, split, shorted, hanging] {
         for farads in ["1f", large] {
             let deck = deck(&format!(
                 "RC current with a DC branch\n\
@@ -891,6 +903,38 @@ fn a_charged_capacitor_elsewhere_does_not_relax_a_current() {
             assert!(worst < 5e-11, "{far} {farads}: {worst:e}");
         }
     }
+}
+
+#[test]
+fn a_sine_sampled_symmetrically_about_its_minimum_is_still_checked() {
+    // From 1 to 3 ns the source passes 3, 2 and 1 V, so subdividing that
+    // step sees no error in the current of the capacitor.
+    let deck = deck(
+        "Capacitor and resistor on a sinusoidal source\n\
+         Vdrive in 0 SIN(2 1 250meg 0 0 0)\nC1 in 0 1p\nR1 in 0 1k\n\
+         .tran 100n 100n 0 10n\n.end\n",
+    );
+    let w = 2.0 * PI * 250e6;
+    let exact = |t: f64| -(2.0 + (w * t).sin()) / 1e3 - 1e-12 * w * (w * t).cos();
+    let source = deck.assembly.branch_unknown("vdrive").unwrap() as usize;
+    let mut analysis =
+        TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial).unwrap();
+    while let Some(point) = analysis.step().unwrap() {
+        if point.time > 4.5e-9 {
+            break;
+        }
+        // The first step, 1 ns long, has no predictor and no state to
+        // check.
+        if point.time > 1e-9 {
+            let i = point.values[source];
+            assert!(
+                (i - exact(point.time)).abs() < 1e-4,
+                "{:e}: {i:e}",
+                point.time
+            );
+        }
+    }
+    assert!(analysis.integration().time() > 4.5e-9);
 }
 
 #[test]
