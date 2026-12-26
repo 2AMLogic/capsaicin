@@ -3167,22 +3167,11 @@ impl Dc {
         // times `1 + (1 + pditsl Leff) exp(pditsd Vds)`, with the pocket
         // factor of (5.7.6) and the forward drain bias in volts. A zero
         // `pdits` switches the term off, as the oracle does.
-        // The current takes `1 + (Vds - Vdseff) / Vadits`, so form `1 / Vadits`.
-        // For a positive exponent divide through by the exponential: its
-        // overflow would leave the drain derivative as inf / inf, though the
-        // factor and its slope are finite.
+        // The oracle holds the exponential where its argument passes 34 and
+        // drops its slope there.
         let inverse_vadits = if p.pdits > 0.0 {
-            let c = 1.0 + p.pditsl * s.leff;
-            let x = p.pditsd * vds;
-            let ratio = if x.value > 0.0 && c != 0.0 {
-                let decay = (-x).exp();
-                decay / (decay + c)
-            } else if c != 0.0 {
-                1.0 / (1.0 + c * x.exp())
-            } else {
-                Tangent::from(1.0)
-            };
-            p.pdits / pocket * ratio
+            let growth = bounded_exp(p.pditsd * vds);
+            p.pdits / pocket / (1.0 + (1.0 + p.pditsl * s.leff) * growth)
         } else {
             Tangent::from(0.0)
         };
@@ -3475,7 +3464,8 @@ fn overdrive_numerator<const TRACK: bool>(
     (smooth + roundoff, roundoff)
 }
 
-/// The gate-overdrive denominator exponential, which saturates above 34.
+/// The exponential of the gate-overdrive denominator and of DITS, which
+/// saturates above 34.
 fn bounded_exp<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
     if x.value < -700.0 {
         Tangent::from(0.0)
