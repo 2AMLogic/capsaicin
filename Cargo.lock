@@ -124,7 +124,6 @@ dependencies = [
 name = "capsaicin-device-oracle"
 version = "0.0.0"
 dependencies = [
- "libc",
  "sha2",
 ]
 
