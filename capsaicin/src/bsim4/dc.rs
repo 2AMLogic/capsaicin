@@ -448,13 +448,32 @@ impl Dc {
     }
 
     /// Record the geometry that model setup established receives the parameter
-    /// check. At that size the core can clamp a negative `prwg`, apply the
-    /// `a2` limits, and clamp an internal resistance that turns negative
-    /// with temperature. Without confirmation, current calculations that
-    /// need one of these adjustments return [`Unsupported`].
+    /// check, by drawn width, length and finger count. Give every device of
+    /// the model the same record: at that size the core clamps a negative
+    /// `prwg`, applies the `a2` limits, and clamps an internal resistance that
+    /// turns negative with temperature. The oracle checks one geometry of a
+    /// model, the instance it sets up last, and evaluates every other size of
+    /// that model as written, as an unchecked card. Without the record,
+    /// current calculations that need one of these adjustments return
+    /// [`Unsupported`].
+    pub fn with_checked_size(mut self, size: [f64; 3]) -> Self {
+        self.checked_geometry = Some(size);
+        self
+    }
+
+    /// [`Dc::with_checked_size`] at the geometry of `inst`.
     pub fn with_checked_geometry(mut self, inst: &Instance) -> Self {
         self.checked_geometry = Some([inst.w, inst.l, inst.nf]);
         self
+    }
+
+    /// Whether the oracle's parameter check reaches this instance, as
+    /// [`Dc::with_checked_geometry`] recorded it for the model: it does at
+    /// the recorded geometry, it does not at any other size of that model,
+    /// and nothing is known without a record.
+    fn parameter_check_reaches(&self, inst: &Instance) -> Option<bool> {
+        self.checked_geometry
+            .map(|g| g == [inst.w, inst.l, inst.nf])
     }
 
     /// Thermal voltage at the temperature of evaluation.
@@ -665,8 +684,7 @@ impl Dc {
                 "a negative DITS channel-length coefficient (pditsl)",
             ));
         }
-        let a2_clamped =
-            p.paramchk == 1 && self.checked_geometry == Some([inst.w, inst.l, inst.nf]);
+        let a2_clamped = p.paramchk == 1 && self.parameter_check_reaches(inst) == Some(true);
         if p.a2 == 0.0 && p.a1 <= 0.0 && !a2_clamped {
             // The coefficient λ of (5.6.2) is then zero at every bias: by the
             // card at `a1 = 0`, and under a negative `a1`, where the
@@ -923,21 +941,25 @@ impl Dc {
         // The oracle may skip the model or check another geometry of it.
         // Only setup can establish whether the scaled prwg was clamped.
         if dc.params.paramchk == 1 && dc.params.prwg < 0.0 {
-            if self.checked_geometry != Some([inst.w, inst.l, inst.nf]) {
-                return Err(Unsupported(
-                    "negative scaled prwg without a confirmed parameter check at this geometry",
-                ));
+            match self.parameter_check_reaches(inst) {
+                Some(true) => dc.params.prwg = 0.0,
+                Some(false) => {}
+                None => {
+                    return Err(Unsupported(
+                        "negative scaled prwg without a confirmed parameter check at this geometry",
+                    ));
+                }
             }
-            dc.params.prwg = 0.0;
         }
         // The same check limits a2 to 0.01 through 1, a negative value
-        // included, at that size alone, and only `nonsaturation_coefficient`
-        // clamps it. A non-positive a2 is refused by name below, wherever
-        // the check is not confirmed.
-        let a2_out_of_range = !(0.01..=1.0).contains(&dc.params.a2);
+        // included, at the geometry it reaches alone, and only
+        // `nonsaturation_coefficient` clamps it; every other size of the
+        // model takes the card as written. Without the geometry the
+        // adjustment is refused. A non-positive a2 is refused by name
+        // below, wherever the check does not reach.
         if dc.params.paramchk == 1
-            && a2_out_of_range
-            && self.checked_geometry != Some([inst.w, inst.l, inst.nf])
+            && !(0.01..=1.0).contains(&dc.params.a2)
+            && self.parameter_check_reaches(inst).is_none()
         {
             return Err(Unsupported(
                 "a scaled a2 outside 0.01 to 1 without a confirmed parameter check at this geometry",
@@ -976,13 +998,15 @@ impl Dc {
     /// zero, on a checked and an unchecked card alike. An internal one,
     /// written negative or made so by the shift, it sets to zero on a
     /// checked card at one geometry of the model, the instance it sets up
-    /// last, and keeps at the others. A model the deck sets up at one
-    /// geometry alone is that one: where the check is confirmed at the
-    /// geometry of `inst`, the core applies the clamp. Otherwise a checked
-    /// card is refused. An unchecked card keeps the shifted values.
+    /// last, and keeps at the others, as an unchecked card. Where setup
+    /// established that geometry, the core clamps there and keeps the
+    /// shifted values at every other size; a checked card whose model setup
+    /// did not establish is refused. An unchecked card keeps the shifted
+    /// values.
     fn temperature_scaled_resistances(&mut self, inst: &Instance) -> Result<(), Unsupported> {
         let (t, tempmod, prt) = (self.temperature(), self.params.tempmod, self.params.prt);
         let shifted = |value: f64| at_temperature(value, prt, tempmod, t);
+        let reaches = self.parameter_check_reaches(inst);
         let p = &mut self.params;
         if p.rdsmod == 1 {
             if prt != 0.0 {
@@ -1001,14 +1025,19 @@ impl Dc {
         let rdsw = shifted(p.rdsw);
         let rdswmin = shifted(p.rdswmin);
         if (rdsw < 0.0 || rdswmin < 0.0) && p.paramchk == 1 {
-            if self.checked_geometry != Some([inst.w, inst.l, inst.nf]) {
-                return Err(Unsupported(
-                    "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
-                ));
+            match reaches {
+                Some(true) => {
+                    p.rdsw = rdsw.max(0.0);
+                    p.rdswmin = rdswmin.max(0.0);
+                    return Ok(());
+                }
+                Some(false) => {}
+                None => {
+                    return Err(Unsupported(
+                        "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
+                    ));
+                }
             }
-            p.rdsw = rdsw.max(0.0);
-            p.rdswmin = rdswmin.max(0.0);
-            return Ok(());
         }
         p.rdsw = rdsw;
         p.rdswmin = rdswmin;
@@ -3003,7 +3032,11 @@ impl Dc {
 
         // (5.6.2): Vdsat is the smaller root of a V² - linear V + constant.
         // The oracle's coefficients carry Abulk on every term of `a`.
-        let lambda = nonsaturation_coefficient(p, vgsteff);
+        let lambda = nonsaturation_coefficient(
+            p,
+            vgsteff,
+            p.paramchk == 1 && self.parameter_check_reaches(inst) == Some(true),
+        );
         let v2 = vgsteff + 2.0 * vt;
         let vbsat = v2 / abulk;
         // For negative Rds at the operating point, the printed conductances
@@ -3298,17 +3331,19 @@ impl Dc {
 
 /// Gate-dependent λ in (5.6.2) and (5.8.4). The two quadratics and their
 /// smoothing constant are measured on `nonsaturation_gate.sp` (docs/bsim4.md).
-/// The `a2` limits of a checked card apply where `Dc::for_current` has
-/// confirmed the parameter check at the evaluated geometry. Elsewhere the
-/// card's value is taken as the oracle takes it: a negative `a2` makes λ
-/// negative and its Early voltage with it (`nonsaturation_negative.sp`).
+/// The `a2` limits of a checked card apply where `Dc::for_current` has the
+/// parameter check reaching the evaluated geometry. At any other size of the
+/// model the card's value is taken as the oracle takes it, as on an
+/// unchecked card: a negative `a2` makes λ negative and its Early voltage
+/// with it (`nonsaturation_negative.sp`).
 fn nonsaturation_coefficient<const TRACK: bool>(
     p: &Params,
     vgsteff: Tangent<TRACK>,
+    checked: bool,
 ) -> Tangent<TRACK> {
     const SMOOTHING: f64 = 1e-4;
     let mut a2 = p.a2;
-    if p.paramchk == 1 {
+    if checked {
         if a2 > 1.0 {
             // The upper check also clears a1. The lower check retains it.
             return Tangent::from(1.0);
@@ -7140,14 +7175,17 @@ mod tests {
         let mut external = card.clone();
         external.params.set("rdsmod", 1.0);
         assert_eq!(external.vth(&inst, 0.5, 1.5, 0.0), Err(reason.clone()));
-        let confirmed = card.with_checked_geometry(&inst);
+        let confirmed = card.clone().with_checked_geometry(&inst);
         assert!(confirmed.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
+        // Another size of the model is as written, the unchecked card there.
+        let mut unchecked = card;
+        unchecked.params.set("paramchk", 0.0);
         for (dimension, value) in [("w", 1e-6), ("l", 0.5e-6), ("nf", 2.0)] {
             let mut other = inst.clone();
             assert!(other.set(dimension, value));
             assert_eq!(
                 confirmed.evaluate(&other, 0.5, 1.5, 0.0),
-                Err(reason.clone()),
+                unchecked.evaluate(&other, 0.5, 1.5, 0.0),
                 "{dimension}"
             );
         }
@@ -8507,8 +8545,9 @@ mod tests {
     /// The oracle's parameter check reaches one geometry of a model, the one
     /// set up last, and can skip a model altogether. A geometry-scaled `a2`
     /// outside 0.01 through 1 on a checked card is refused without the
-    /// confirmation of that geometry, from both current entry points, while
-    /// an in-range value and the other selectors need none
+    /// geometry, from both current entry points; at every other size of the
+    /// model the card is as written, as an unchecked card, while an
+    /// in-range value and the other selectors need no geometry
     /// (`refused/a2_gate_setup.sp`, `refused/a2_gate_prefix.sp`).
     #[test]
     fn out_of_range_scaled_a2_requires_the_checked_geometry_for_current() {
@@ -8545,20 +8584,27 @@ mod tests {
             assert!(other_selector.evaluate(&checked, 3.0, 1.5, 0.0).is_ok());
         }
 
-        // The confirmed geometry takes the clamp to 1; another size of the
-        // same card, and another width or finger count, is still refused.
-        let confirmed = card.with_checked_geometry(&checked);
+        // The confirmed geometry takes the clamp to 1. Another size of the
+        // same model, and another width or finger count, is as written: the
+        // oracle evaluates it as the unchecked card (`refused/a2_gate_setup.sp`,
+        // where m1 prints the digits of the unchecked m3).
+        let confirmed = card.clone().with_checked_geometry(&checked);
         let point = confirmed.evaluate(&checked, 3.0, 1.5, 0.0).unwrap();
         assert!((point.vdsat - 0.501523540).abs() < 2e-6);
         for (dimension, value) in [("w", 1e-6), ("l", 0.2e-6), ("nf", 2.0)] {
             let mut other = checked.clone();
             assert!(other.set(dimension, value));
+            let mut unchecked = card.clone();
+            unchecked.params.set("paramchk", 0.0);
             assert_eq!(
                 confirmed.evaluate(&other, 3.0, 1.5, 0.0),
-                Err(reason.clone()),
+                unchecked.evaluate(&other, 3.0, 1.5, 0.0),
                 "{dimension}"
             );
         }
+        // The size of 1.2, set up before the confirmed one, keeps it.
+        let earlier = confirmed.evaluate(&wide(0.2e-6), 3.0, 1.5, 0.0).unwrap();
+        assert!((earlier.vdsat - 0.634330566).abs() < 2e-6);
     }
 
     /// On the confirmed geometry the oracle's check clamps a positive `a2`
@@ -11081,7 +11127,8 @@ mod tests {
     /// temperature makes negative is the oracle's (`resistance_prt_clamp.sp`
     /// and its 125 C and -40 C copies): the minimum at zero and `rdsw`
     /// shifted, and the card without any resistance when both turn negative.
-    /// An unchecked card, and a size the check did not cover, stay refused.
+    /// An unchecked card keeps the shifted values, and so does a size of the
+    /// model the check did not cover.
     #[test]
     fn a_negative_internal_resistance_is_clamped_at_the_checked_geometry() {
         let inst = wide(1e-6);
@@ -11137,11 +11184,19 @@ mod tests {
                 );
                 assert_eq!(got.vth, want.vth);
             }
-            // Another size of the model was not the one the oracle checked.
+            // Another size of the model is not the one the oracle checked:
+            // it keeps the shifted values, as the unchecked card does there.
             let other = wide(0.15e-6);
+            let mut kept_other = internal(
+                -40.0,
+                with.params.prt,
+                with.params.rdsw,
+                with.params.rdswmin,
+            );
+            assert!(kept_other.params.set("paramchk", 0.0));
             assert_eq!(
-                confirmed.evaluate(&other, 3.0, 1.5, 0.0).map(|_| ()),
-                Err(reason.clone())
+                confirmed.evaluate(&other, 3.0, 1.5, 0.0),
+                kept_other.evaluate(&other, 3.0, 1.5, 0.0)
             );
             // With the check off the oracle keeps both shifted values,
             // even when the setup geometry is known.

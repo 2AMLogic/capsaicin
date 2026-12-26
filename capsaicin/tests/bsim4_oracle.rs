@@ -366,9 +366,14 @@
 //! made so by `prt`, which the oracle keeps as written, and the clamp of a
 //! negative internal resistance on a checked card at the one geometry of
 //! its model. The `resistance_negative_gated` decks cover a nonzero `rdsw`
-//! and a resistance of either sign at bias. The exceptions are ill-conditioned
-//! saturation voltages (`refused/resistance_cancellation.sp`) and a checked card
-//! at two geometries (`refused/resistance_negative_check.sp`).
+//! and a resistance of either sign at bias. The `resistance_negative_check`
+//! decks hold a checked card the deck sets up at two geometries: the
+//! oracle's parameter check runs once per model, at the geometry set up
+//! last, and evaluates every other size as written, as an unchecked card.
+//! The same rule holds a negative `prwg` and an `a2` outside 0.01 to 1
+//! (`refused/resistance_gate_setup.sp`, `refused/a2_gate_setup.sp` and
+//! their library copies). The exception is ill-conditioned
+//! saturation voltages (`refused/resistance_cancellation.sp`).
 //!
 //! The `mobility_high_k_ud` decks hold the high-k model's `ud` term at
 //! nominal temperature. The `mobility_ud_46` decks vary temperature at a
@@ -854,8 +859,12 @@ struct Resolved {
     rest: Vec<String>,
 }
 
-/// Compute the checked geometries once per deck. Each expanded model must
-/// have a single size, and no other MOSFET model name may extend its name.
+/// Compute the checked geometries once per deck. The oracle's parameter
+/// check runs once per model, at the geometry it sets up last: the last
+/// MOSFET of the expanded circuit on that model, in the order of the deck.
+/// Every other size of the model takes the card as written, which
+/// `dc_for_device` leaves to the core. No other MOSFET model name may
+/// extend the model's own, or the check can skip the model.
 fn checked_geometries(deck: &Deck, devices: &[Resolved]) -> HashMap<String, [f64; 3]> {
     let mut sizes = HashMap::new();
     for fet in devices {
@@ -863,15 +872,14 @@ fn checked_geometries(deck: &Deck, devices: &[Resolved]) -> HashMap<String, [f64
             // An unknown defining scope could share or extend any model name.
             return HashMap::new();
         };
-        let size = [fet.instance.w, fet.instance.l, fet.instance.nf];
-        let shared = sizes.entry(model.clone()).or_insert(Some(size));
-        if *shared != Some(size) {
-            *shared = None;
-        }
+        sizes.insert(
+            model.clone(),
+            [fet.instance.w, fet.instance.l, fet.instance.nf],
+        );
     }
 
     // Flat declarations also participate in a deck that loads a library.
-    // A model with multiple sizes can still extend another model's name.
+    // A model with several sizes can still extend another model's name.
     let names: Vec<_> = deck
         .models
         .keys()
@@ -880,24 +888,22 @@ fn checked_geometries(deck: &Deck, devices: &[Resolved]) -> HashMap<String, [f64
         .collect();
     sizes
         .into_iter()
-        .filter_map(|(model, size)| {
-            let size = size?;
-            let extended = names
+        .filter(|(model, _)| {
+            !names
                 .iter()
-                .any(|other| other.len() > model.len() && other.starts_with(&model));
-            (!extended).then_some((model, size))
+                .any(|other| other.len() > model.len() && other.starts_with(model))
         })
         .collect()
 }
 
-/// Apply the parameter check only at the confirmed geometry of this model.
+/// Give every device of a model the record of the geometry its parameter
+/// check reaches: the core clamps at that size alone and takes the card as
+/// written at any other. A model without a record is left unconfirmed.
 fn dc_for_device(fet: &Resolved, checked: &HashMap<String, [f64; 3]>) -> Dc {
     let dc = Dc::new(fet.params.clone(), fet.polarity, fet.instance.temp);
-    let size = [fet.instance.w, fet.instance.l, fet.instance.nf];
-    if fet.model.as_ref().and_then(|name| checked.get(name)) == Some(&size) {
-        dc.with_checked_geometry(&fet.instance)
-    } else {
-        dc
+    match fet.model.as_ref().and_then(|name| checked.get(name)) {
+        Some(size) => dc.with_checked_size(*size),
+        None => dc,
     }
 }
 
@@ -3517,11 +3523,14 @@ fn a_body_response_at_the_roundoff_of_the_narrow_stencil_is_evaluated() {
     }
 }
 
-/// The wide shared device (m1) and the earlier prefix name (m3) both
-/// retain prwg in ngspice. Their single-size, distinct-name control (m5)
-/// has identical card parameters and biases but clamps prwg to zero.
+/// The oracle's parameter check clamps a negative `prwg` at the geometry it
+/// sets up last for a model. In `refused/resistance_gate_setup.sp` the wide
+/// shared device (m1) keeps `prwg` and prints the digits of the earlier
+/// prefix name (m3), which the check skips; the narrow m2 takes the clamp
+/// and prints the control (m5), the card at `prwg = 0`. Both current entry
+/// points refuse only m3, whose model no record covers.
 #[test]
-fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
+fn a_negative_prwg_is_clamped_at_the_geometry_set_up_last() {
     let deck = "resistance_gate_setup.sp";
     let path = decks_dir().join("refused").join(deck);
     let circuit = parse(&path);
@@ -3537,34 +3546,32 @@ fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
         Unsupported("negative scaled prwg without a confirmed parameter check at this geometry");
     let devices = resolve_deck(&circuit, None, deck);
     let checked = checked_geometries(&circuit, &devices);
+    // The shared model, cz1 and the control; `cz`, which `cz1` extends, is not.
+    assert_eq!(checked.len(), 3);
+    let [(_, _, as_written_id), (_, _, as_written_vdsat)] = observations[2];
     for (fet, [(name, id, want_id), (owner, vdsat, want_vdsat)]) in devices.iter().zip(observations)
     {
         assert_eq!((name, owner), (&fet.oracle, &fet.oracle));
         assert_eq!((id.as_str(), vdsat.as_str()), ("id", "vdsat"));
-        let mut dc = dc_for_device(fet, &checked);
+        let dc = dc_for_device(fet, &checked);
         let inst = &fet.instance;
         let [d, g, s, b] = &fet.nodes;
         assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
         let (vd, vg) = (circuit.nodes[d], circuit.nodes[g]);
-        if matches!(name.as_str(), "m1" | "m2" | "m3") {
-            assert_eq!(
-                dc.evaluate(inst, vd, vg, 0.0),
-                Err(reason.clone()),
-                "{name}"
-            );
-            assert_eq!(
-                dc.drain_current(inst, vd, vg, 0.0),
-                Err(reason.clone()),
-                "{name}"
-            );
-            if name != "m2" {
-                assert!((control_id - want_id).abs() > rtol * want_id);
-                assert!((control_vdsat - want_vdsat).abs() > rtol * want_vdsat);
-                continue;
+        if name == "m3" {
+            for result in [
+                dc.evaluate(inst, vd, vg, 0.0).map(|_| ()),
+                dc.drain_current(inst, vd, vg, 0.0).map(|_| ()),
+            ] {
+                assert_eq!(result, Err(reason.clone()), "{name}");
             }
-            // When setup does identify m2 as the checked size of the shared
-            // card, its current and saturation voltage also match the oracle.
-            dc = dc.with_checked_geometry(inst);
+            continue;
+        }
+        // m1 is as written, m3's digits and not the control's; m2 is the clamp.
+        if name == "m1" {
+            assert_eq!((want_id, want_vdsat), (&as_written_id, &as_written_vdsat));
+            assert!((control_id - want_id).abs() > rtol * want_id);
+            assert!((control_vdsat - want_vdsat).abs() > rtol * want_vdsat);
         }
         let point = dc.evaluate(inst, vd, vg, 0.0).unwrap();
         check(deck, name, id, point.id, *want_id, 1e-12, rtol);
@@ -3572,15 +3579,16 @@ fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
     }
 }
 
-/// A library deck confirms the oracle's parameter check for a model the
-/// expanded circuit sets up at one geometry, as sky130's wrappers do when
-/// they fix the size of their MOSFET: there the negative `prwg` of
+/// A deck confirms the oracle's parameter check for a model at the geometry
+/// the expanded circuit sets up last, as sky130's wrappers do when they fix
+/// the size of their MOSFET: there the negative `prwg` of
 /// `nfet_20v0_reverse_iso` is set to zero (`pinned_sky130_nfet_20v0_reverse_iso.sp`).
-/// A model the deck calls at two sizes has no one geometry the check covers,
-/// and a model whose name another model of the circuit extends can be
-/// skipped by the check; neither is confirmed.
+/// A model the deck calls at two sizes is checked at the second and taken as
+/// written at the first, so both carry the record; a model whose name
+/// another model of the circuit extends can be skipped by the check
+/// altogether, and that one is not confirmed.
 #[test]
-fn a_library_deck_confirms_the_check_at_the_one_geometry_of_its_model() {
+fn a_deck_confirms_the_check_at_the_geometry_its_model_sets_up_last() {
     let library = Deck {
         models: HashMap::new(),
         open_diodes: Vec::new(),
@@ -3623,8 +3631,17 @@ fn a_library_deck_confirms_the_check_at_the_one_geometry_of_its_model() {
             ("card.other".to_string(), [10e-6, 1.5e-6, 1.0]),
         ])
     );
+    // The size set up last is the one checked, whichever order they come in.
     let shared = [resolved("card.base", 30e-6), resolved("card.base", 10e-6)];
-    assert!(checked_geometries(&library, &shared).is_empty());
+    assert_eq!(
+        checked_geometries(&library, &shared),
+        HashMap::from([("card.base".to_string(), [10e-6, 1.5e-6, 1.0])])
+    );
+    let reversed = [resolved("card.base", 10e-6), resolved("card.base", 30e-6)];
+    assert_eq!(
+        checked_geometries(&library, &reversed),
+        HashMap::from([("card.base".to_string(), [30e-6, 1.5e-6, 1.0])])
+    );
     let extended = [resolved("card.base", 30e-6), resolved("card.base.0", 10e-6)];
     assert_eq!(
         checked_geometries(&library, &extended),
@@ -3654,10 +3671,10 @@ fn a_library_deck_confirms_the_check_at_the_one_geometry_of_its_model() {
 /// size does not; m5 and m6 repeat both sizes of the shared card in the
 /// reverse order. In `refused/a2_gate_prefix.sp` m1 is on the skipped name
 /// and m2 on the extension, which takes the clamp. Both current entry points
-/// refuse every unconfirmed device; a confirmed size, the extension and the
-/// unchecked control match the oracle.
+/// refuse only the skipped name; every other device, clamped or as written,
+/// matches the oracle.
 #[test]
-fn out_of_range_a2_requires_model_setup_at_the_evaluated_size() {
+fn an_out_of_range_a2_is_clamped_at_the_geometry_set_up_last() {
     /// One device of a deck, with the biases of its sources and the oracle's
     /// `id` and `vdsat`.
     struct Observed {
@@ -3748,75 +3765,56 @@ fn out_of_range_a2_requires_model_setup_at_the_evaluated_size() {
     };
 
     for deck in ["a2_gate_setup.sp", "a2_gate_mixed.sp"] {
-        let (rtol, mut devices) = load(deck);
-        let [m1, m2, m3, m4, m5, m6] = devices.as_mut_slice() else {
+        let (rtol, devices) = load(deck);
+        let [m1, m2, m3, m4, m5, m6] = devices.as_slice() else {
             panic!("{deck}: six devices")
         };
-        // The check reaches the size set up last on each card, m2 and m6. Every
-        // device of a checked card is refused before its size is confirmed.
-        for unconfirmed in [&*m1, &*m2, &*m5, &*m6] {
-            refuses(deck, unconfirmed);
-        }
-        // The oracle keeps the scaled a2 on m1 and m5, the values of the unchecked
+        // The check reaches the size set up last on each card, m2 and m6. The
+        // oracle keeps the scaled a2 on m1 and m5, the values of the unchecked
         // m3 and m4 at the same sizes, and clamps m2 and m6, where they differ.
         assert!((m1.oracle.1 - m3.oracle.1).abs() <= rtol * m3.oracle.1);
         assert!((m5.oracle.1 - m4.oracle.1).abs() <= rtol * m4.oracle.1);
         assert!((m2.oracle.1 - m4.oracle.1).abs() > rtol * m4.oracle.1);
         assert!((m6.oracle.1 - m3.oracle.1).abs() > rtol * m3.oracle.1);
-        for control in [&*m3, &*m4] {
-            compare(deck, rtol, control);
-        }
-        // When setup identifies the size set up last on each card, its current
-        // and saturation voltage match the oracle.
-        for confirmed in [m2, m6] {
-            confirmed.dc = confirmed.dc.clone().with_checked_geometry(&confirmed.inst);
-            compare(deck, rtol, confirmed);
+        // Every device matches the oracle: the controls, the clamped sizes and
+        // the earlier ones, which the core takes as written.
+        for device in &devices {
+            compare(deck, rtol, device);
         }
     }
 
-    let (rtol, mut devices) = load("a2_gate_prefix.sp");
-    let [m1, m2] = devices.as_mut_slice() else {
+    let (rtol, devices) = load("a2_gate_prefix.sp");
+    let [m1, m2] = devices.as_slice() else {
         panic!("a2_gate_prefix.sp: two devices")
     };
-    // The oracle skips the shorter name: m1 keeps 1.3 where the extension
-    // is clamped, at the same size and bias.
+    // The oracle skips the shorter name, which no record covers: both entry
+    // points refuse m1, where it keeps 1.3 while the extension is clamped, at
+    // the same size and bias.
     refuses("a2_gate_prefix.sp", m1);
     assert!((m1.oracle.1 - m2.oracle.1).abs() > rtol * m2.oracle.1);
     compare("a2_gate_prefix.sp", rtol, m2);
 
     let deck = "a2_gate_library.sp";
-    let (rtol, mut devices) = load(deck);
+    let (rtol, devices) = load(deck);
     let [pair1, pair2, local1, local2, global1, global2, prefix, extension, nested1, nested2, bin1, bin2] =
-        devices.as_mut_slice()
+        devices.as_slice()
     else {
         panic!("{deck}: twelve MOSFETs")
     };
-    // Shared models retain both sizes in the expanded deck, whether the
-    // declaration is local to a call or global across separate calls.
-    for ambiguous in [&*pair1, &*pair2, &*global1, &*global2, &*prefix] {
-        refuses(deck, ambiguous);
+    // Shared models keep both sizes in the expanded deck, whether the
+    // declaration is local to a call or global across separate calls: the
+    // first is as written, the second is checked. The oracle skips the
+    // shorter name, which no record covers.
+    for as_written in [pair1, global1, prefix] {
+        assert!((as_written.oracle.1 - local1.oracle.1).abs() > rtol * local1.oracle.1);
     }
-    for unconfirmed in [&*pair1, &*global1, &*prefix] {
-        assert!((unconfirmed.oracle.1 - local1.oracle.1).abs() > rtol * local1.oracle.1);
-    }
-    // Each one-MOSFET local call owns a distinct model despite x1 and x10
-    // sharing a name prefix. The local extension and each selected bin
-    // of xb also own a distinct model.
-    for confirmed in [
-        &*local1,
-        &*local2,
-        &*extension,
-        &*nested1,
-        &*nested2,
-        &*bin1,
-        &*bin2,
+    assert!((pair1.oracle.1 - prefix.oracle.1).abs() <= rtol * prefix.oracle.1);
+    for device in [
+        pair1, pair2, local1, local2, global1, global2, extension, nested1, nested2, bin1, bin2,
     ] {
-        compare(deck, rtol, confirmed);
+        compare(deck, rtol, device);
     }
-    for checked in [pair2, global2] {
-        checked.dc = checked.dc.clone().with_checked_geometry(&checked.inst);
-        compare(deck, rtol, checked);
-    }
+    refuses(deck, prefix);
 }
 
 /// The DC core's two reasons for refusing a body junction, spelled out here
@@ -4659,35 +4657,64 @@ fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
     }
 }
 
-/// `refused/resistance_negative_check.sp`: a checked card with `rdsw = -50`
-/// whose model the deck sets up at two geometries. The oracle's parameter
-/// check sets the value to zero at the one geometry of the model it checks
-/// and keeps it at the other, and the comparison cannot tell which is which,
-/// so the DC core refuses both at both current entry points and gives the
-/// threshold. A model the deck sets up at one geometry is held
-/// (`resistance_negative.sp`).
+/// `resistance_negative_check.sp` and its 125 °C and −40 °C copies: an
+/// internal resistance written negative, or made so by `prt`, on a checked
+/// card the deck sets up at two geometries. The oracle's parameter check
+/// reaches the geometry set up last and clamps there; the other device
+/// prints the unchecked card at its size to all fifteen digits. The main
+/// comparison holds every value to the core; this holds the relation the
+/// decks are about and the record the comparison gives each model.
 #[test]
-fn a_negative_resistance_on_a_checked_card_at_an_unconfirmed_geometry_is_refused() {
-    let deck = "resistance_negative_check.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 2);
-    assert!(checked_geometries(&circuit, &resolve_deck(&circuit, None, deck)).is_empty());
-    let reason = Unsupported(
-        "a source/drain resistance that is negative without a confirmed parameter check at this geometry",
-    );
-    for device in &circuit.devices {
-        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
-        let [d, g, s, b] = &device.nodes;
-        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
-        assert_eq!((vds, vgs), (3.0, 1.5));
-        let dc = Dc::new(params, polarity, inst.temp);
-        assert!(dc.vth(&inst, vds, vgs, vbs).is_ok(), "{}", device.name);
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-        ] {
-            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+fn a_negative_resistance_on_a_checked_card_is_clamped_at_the_geometry_set_up_last() {
+    for deck in [
+        "resistance_negative_check.sp",
+        "resistance_negative_check_temperature.sp",
+        "resistance_negative_check_cold.sp",
+    ] {
+        let path = decks_dir().join(deck);
+        let circuit = parse(&path);
+        let fets = resolve_deck(&circuit, None, deck);
+        assert_eq!(fets.len(), 8);
+        // Each model is checked at its second device, the one set up last.
+        let size = |index: usize| {
+            [
+                fets[index].instance.w,
+                fets[index].instance.l,
+                fets[index].instance.nf,
+            ]
+        };
+        assert_eq!(
+            checked_geometries(&circuit, &fets),
+            HashMap::from([
+                ("negative".to_string(), size(1)),
+                ("plain".to_string(), size(3)),
+                ("shifted".to_string(), size(5)),
+                ("control".to_string(), size(7)),
+            ]),
+            "{deck}"
+        );
+        let rows = expected(&path.with_extension("expected"));
+        let value = |instance: &str, parameter: &str| {
+            let (_, got, want) = rows
+                .iter()
+                .find(|(owner, name, _)| owner == instance && name == parameter)
+                .unwrap_or_else(|| panic!("{deck}: no @{instance}[{parameter}]"));
+            assert_eq!(got, parameter);
+            want
+        };
+        for parameter in ["vdsat", "id", "gm", "gds", "gmbs"] {
+            // The written negative resistance stays on the first device of
+            // the checked card, and leaves the second.
+            assert_eq!(value("m1", parameter), value("m3", parameter));
+            assert_ne!(value("m2", parameter), value("m4", parameter));
+            // The shifted minimum is positive at 27 °C and −40 °C, and
+            // negative at 125 °C.
+            assert_eq!(value("m5", parameter), value("m7", parameter));
+            if deck.contains("_temperature") {
+                assert_ne!(value("m6", parameter), value("m8", parameter));
+            } else {
+                assert_eq!(value("m6", parameter), value("m8", parameter));
+            }
         }
     }
 }
