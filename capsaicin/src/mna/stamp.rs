@@ -13,7 +13,7 @@
 //! alike. The table of what each stamp writes is in `docs/mna.md`.
 
 use super::pattern::{Matrix, Pattern};
-use super::scalar::Scalar;
+use super::scalar::{Scalar, StampValue};
 
 /// A two-terminal element stamped as an admittance `y` between `p` and `m`:
 /// `A[p][p] += y`, `A[p][m] -= y`, `A[m][p] -= y`, `A[m][m] += y`.
@@ -41,9 +41,13 @@ impl AdmittanceSlots {
 
     /// Stamps one admittance.
     pub fn stamp<T: Scalar>(self, y: T, m: &mut Matrix<T>) {
-        m.add(self.pp, y);
-        m.add(self.pm, -y);
-        m.add(self.mp, -y);
+        self.write_matrix(y, m);
+    }
+
+    pub(crate) fn write_matrix<T: StampValue>(self, y: T, m: &mut Matrix<T>) {
+        m.add(self.pp, y.clone());
+        m.add(self.pm, -y.clone());
+        m.add(self.mp, -y.clone());
         m.add(self.mm, y);
     }
 }
@@ -105,11 +109,15 @@ impl BranchSlots {
 
     /// Stamps the branch of a source that holds `value`.
     pub fn stamp<T: Scalar>(self, value: T, m: &mut Matrix<T>) {
-        m.add(self.pb, T::ONE);
-        m.add(self.mb, -T::ONE);
-        m.add(self.bp, T::ONE);
-        m.add(self.bm, -T::ONE);
+        self.write_matrix(m);
         m.add_rhs(self.rhs, value);
+    }
+
+    pub(crate) fn write_matrix<T: StampValue>(self, m: &mut Matrix<T>) {
+        m.add(self.pb, T::one());
+        m.add(self.mb, -T::one());
+        m.add(self.bp, T::one());
+        m.add(self.bm, -T::one());
     }
 }
 
@@ -179,8 +187,13 @@ impl VcvsSlots {
 
     /// Stamps one source.
     pub fn stamp<T: Scalar>(self, gain: T, m: &mut Matrix<T>) {
-        self.branch.stamp(T::ZERO, m);
-        m.add(self.cp, -gain);
+        self.write_matrix(gain, m);
+        m.add_rhs(self.branch.rhs, T::ZERO);
+    }
+
+    pub(crate) fn write_matrix<T: StampValue>(self, gain: T, m: &mut Matrix<T>) {
+        self.branch.write_matrix(m);
+        m.add(self.cp, -gain.clone());
         m.add(self.cm, gain);
     }
 }
@@ -212,9 +225,13 @@ impl VccsSlots {
 
     /// Stamps one source.
     pub fn stamp<T: Scalar>(self, gain: T, m: &mut Matrix<T>) {
-        m.add(self.pcp, gain);
-        m.add(self.pcm, -gain);
-        m.add(self.mcp, -gain);
+        self.write_matrix(gain, m);
+    }
+
+    pub(crate) fn write_matrix<T: StampValue>(self, gain: T, m: &mut Matrix<T>) {
+        m.add(self.pcp, gain.clone());
+        m.add(self.pcm, -gain.clone());
+        m.add(self.mcp, -gain.clone());
         m.add(self.mcm, gain);
     }
 }
@@ -246,7 +263,12 @@ impl CcvsSlots {
 
     /// Stamps one source.
     pub fn stamp<T: Scalar>(self, gain: T, m: &mut Matrix<T>) {
-        self.branch.stamp(T::ZERO, m);
+        self.write_matrix(gain, m);
+        m.add_rhs(self.branch.rhs, T::ZERO);
+    }
+
+    pub(crate) fn write_matrix<T: StampValue>(self, gain: T, m: &mut Matrix<T>) {
+        self.branch.write_matrix(m);
         m.add(self.sensing, -gain);
     }
 }
@@ -274,7 +296,11 @@ impl CccsSlots {
 
     /// Stamps one source.
     pub fn stamp<T: Scalar>(self, gain: T, m: &mut Matrix<T>) {
-        m.add(self.ps, gain);
+        self.write_matrix(gain, m);
+    }
+
+    pub(crate) fn write_matrix<T: StampValue>(self, gain: T, m: &mut Matrix<T>) {
+        m.add(self.ps, gain.clone());
         m.add(self.ms, -gain);
     }
 }

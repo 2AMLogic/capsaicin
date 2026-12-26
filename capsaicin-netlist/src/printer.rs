@@ -1,7 +1,7 @@
 //! The debug printer: a [`Deck`] rendered back into canonical netlist text.
 //!
 //! The output is itself a valid deck that parses to the same tree: names are
-//! lowercase, every value is a `{...}` expression, and subcircuits keep
+//! lowercase, bare card literals retain their spelling, and subcircuits keep
 //! their position. That makes `parse(print(parse(d))) == parse(d)` the
 //! round-trip property checked by the tests and the fuzz targets. Included
 //! files are printed in place; the `.include` card itself is gone.
@@ -22,7 +22,7 @@ pub fn write_statement(statement: &Statement, out: &mut String) {
         Statement::Param(card) => {
             out.push_str(".param");
             for (name, value) in &card.assignments {
-                out.push_str(&format!(" {name}={{{value}}}"));
+                out.push_str(&format!(" {name}={value:#}"));
             }
             out.push('\n');
         }
@@ -35,12 +35,12 @@ pub fn write_statement(statement: &Statement, out: &mut String) {
         }
         Statement::Ic(card) => write_ic(".ic", card, out),
         Statement::Nodeset(card) => write_ic(".nodeset", card, out),
-        Statement::Temp(card) => out.push_str(&format!(".temp {{{}}}\n", card.value)),
+        Statement::Temp(card) => out.push_str(&format!(".temp {:#}\n", card.value)),
         Statement::Option(card) => {
             out.push_str(".option");
             for (name, value) in &card.options {
                 match value {
-                    Some(v) => out.push_str(&format!(" {name}={{{v}}}")),
+                    Some(v) => out.push_str(&format!(" {name}={v:#}")),
                     None => out.push_str(&format!(" {name}")),
                 }
             }
@@ -65,7 +65,7 @@ pub fn write_statement(statement: &Statement, out: &mut String) {
 fn write_ic(card_name: &str, card: &IcCard, out: &mut String) {
     out.push_str(card_name);
     for (node, value) in &card.items {
-        out.push_str(&format!(" v({node})={{{value}}}"));
+        out.push_str(&format!(" v({node})={value:#}"));
     }
     out.push('\n');
 }
@@ -77,7 +77,7 @@ fn write_analysis(analysis: &Analysis, out: &mut String) {
             out.push_str(".dc");
             for sweep in sweeps {
                 out.push_str(&format!(
-                    " {} {{{}}} {{{}}} {{{}}}",
+                    " {} {:#} {:#} {:#}",
                     sweep.source, sweep.start, sweep.stop, sweep.step
                 ));
             }
@@ -90,16 +90,16 @@ fn write_analysis(analysis: &Analysis, out: &mut String) {
                 AcSweepKind::Lin => "lin",
             };
             out.push_str(&format!(
-                ".ac {kind} {{{}}} {{{}}} {{{}}}\n",
+                ".ac {kind} {:#} {:#} {:#}\n",
                 sweep.points, sweep.fstart, sweep.fstop
             ));
         }
         Analysis::Tran(tran) => {
-            out.push_str(&format!(".tran {{{}}} {{{}}}", tran.tstep, tran.tstop));
+            out.push_str(&format!(".tran {:#} {:#}", tran.tstep, tran.tstop));
             match (&tran.tstart, &tran.tmax) {
-                (Some(tstart), Some(tmax)) => out.push_str(&format!(" {{{tstart}}} {{{tmax}}}")),
-                (Some(tstart), None) => out.push_str(&format!(" {{{tstart}}}")),
-                (None, Some(tmax)) => out.push_str(&format!(" {{0}} {{{tmax}}}")),
+                (Some(tstart), Some(tmax)) => out.push_str(&format!(" {tstart:#} {tmax:#}")),
+                (Some(tstart), None) => out.push_str(&format!(" {tstart:#}")),
+                (None, Some(tmax)) => out.push_str(&format!(" {{0}} {tmax:#}")),
                 (None, None) => {}
             }
             if tran.uic {
@@ -119,7 +119,7 @@ fn write_subckt(def: &SubcktDef, out: &mut String) {
         out.push_str(" params:");
     }
     for (name, value) in &def.params {
-        out.push_str(&format!(" {name}={{{value}}}"));
+        out.push_str(&format!(" {name}={value:#}"));
     }
     out.push('\n');
     for statement in &def.body {
@@ -137,19 +137,19 @@ pub fn write_element(element: &Element, out: &mut String) {
         Element::VoltageSource(s) | Element::CurrentSource(s) => write_source(s, out),
         Element::Vcvs(c) | Element::Vccs(c) => {
             out.push_str(&format!(
-                "{} {} {} {} {} {{{}}}",
+                "{} {} {} {} {} {:#}",
                 c.name, c.n_plus, c.n_minus, c.control_plus, c.control_minus, c.gain
             ));
         }
         Element::Ccvs(s) | Element::Cccs(s) => {
             out.push_str(&format!(
-                "{} {} {} {} {{{}}}",
+                "{} {} {} {} {:#}",
                 s.name, s.n_plus, s.n_minus, s.sensing, s.gain
             ));
         }
         Element::Coupling(k) => {
             out.push_str(&format!(
-                "{} {} {} {{{}}}",
+                "{} {} {} {:#}",
                 k.name, k.inductor1, k.inductor2, k.k
             ));
         }
@@ -166,7 +166,7 @@ pub fn write_element(element: &Element, out: &mut String) {
 
 fn write_two_terminal(e: &TwoTerminal, out: &mut String) {
     out.push_str(&format!(
-        "{} {} {} {{{}}}",
+        "{} {} {} {:#}",
         e.name, e.n_plus, e.n_minus, e.value
     ));
     write_params(&e.params, out);
@@ -174,19 +174,19 @@ fn write_two_terminal(e: &TwoTerminal, out: &mut String) {
 
 fn write_params(params: &[(String, Expr)], out: &mut String) {
     for (name, value) in params {
-        out.push_str(&format!(" {name}={{{value}}}"));
+        out.push_str(&format!(" {name}={value:#}"));
     }
 }
 
 fn write_source(s: &Source, out: &mut String) {
     out.push_str(&format!("{} {} {}", s.name, s.n_plus, s.n_minus));
     if let Some(dc) = &s.dc {
-        out.push_str(&format!(" dc {{{dc}}}"));
+        out.push_str(&format!(" dc {dc:#}"));
     }
     if let Some(ac) = &s.ac {
-        out.push_str(&format!(" ac {{{}}}", ac.magnitude));
+        out.push_str(&format!(" ac {:#}", ac.magnitude));
         if let Some(phase) = &ac.phase {
-            out.push_str(&format!(" {{{phase}}}"));
+            out.push_str(&format!(" {phase:#}"));
         }
     }
     if let Some(waveform) = &s.waveform {
@@ -200,7 +200,7 @@ fn write_optional(values: &[Option<&Expr>], out: &mut String) {
     if let Some(last) = last {
         for value in &values[..=last] {
             match value {
-                Some(v) => out.push_str(&format!(" {{{v}}}")),
+                Some(v) => out.push_str(&format!(" {v:#}")),
                 None => out.push_str(" {0}"),
             }
         }
@@ -218,7 +218,7 @@ fn write_waveform(waveform: &Waveform, out: &mut String) {
             pw,
             per,
         } => {
-            out.push_str(&format!("pulse({{{v1}}} {{{v2}}}"));
+            out.push_str(&format!("pulse({v1:#} {v2:#}"));
             write_optional(
                 &[
                     td.as_ref(),
@@ -239,7 +239,7 @@ fn write_waveform(waveform: &Waveform, out: &mut String) {
             theta,
             phase,
         } => {
-            out.push_str(&format!("sin({{{vo}}} {{{va}}}"));
+            out.push_str(&format!("sin({vo:#} {va:#}"));
             write_optional(
                 &[freq.as_ref(), td.as_ref(), theta.as_ref(), phase.as_ref()],
                 out,
@@ -252,7 +252,7 @@ fn write_waveform(waveform: &Waveform, out: &mut String) {
                 if i > 0 {
                     out.push(' ');
                 }
-                out.push_str(&format!("{{{t}}} {{{v}}}"));
+                out.push_str(&format!("{t:#} {v:#}"));
             }
             out.push(')');
         }
@@ -264,7 +264,7 @@ fn write_waveform(waveform: &Waveform, out: &mut String) {
             td2,
             tau2,
         } => {
-            out.push_str(&format!("exp({{{v1}}} {{{v2}}}"));
+            out.push_str(&format!("exp({v1:#} {v2:#}"));
             write_optional(
                 &[td1.as_ref(), tau1.as_ref(), td2.as_ref(), tau2.as_ref()],
                 out,
@@ -322,15 +322,12 @@ mod tests {
             text.starts_with("Title\n.param a={1000.0} b={a * 2.0}\n"),
             "{text}"
         );
+        assert!(text.contains(".ac dec 10 1 100meg\n"), "{text}");
+        assert!(text.contains(".tran 1u 1m 0 0.5u uic\n"), "{text}");
         assert!(
-            text.contains(".ac dec {10.0} {1.0} {100000000.0}\n"),
+            text.contains("v1 1 0 dc 5 ac 1 90 pulse(0 1 1u 2u 3u 4u 5u)\n"),
             "{text}"
         );
-        assert!(
-            text.contains(".tran {1e-6} {0.001} {0.0} {5e-7} uic\n"),
-            "{text}"
-        );
-        assert!(text.contains("v1 1 0 dc {5.0} ac {1.0} {90.0} pulse({0.0} {1.0} {1e-6} {2e-6} {3e-6} {4e-6} {4.9999999999999996e-6})\n"), "{text}");
         assert!(
             text.contains(".subckt s p n params: r={1000.0} c={r * 1e-6}\n"),
             "{text}"

@@ -1,0 +1,10 @@
+Title: global supply
+Command: ngspice-47
+Plotname: Operating Point
+Flags: real
+No. Variables: 1
+No. Points: 1
+Variables:
+	0	v(out)	voltage
+Values:
+0		1.500000000000000e+00

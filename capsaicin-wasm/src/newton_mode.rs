@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use capsaicin::mna::{Ac, Assembly, Circuit, Matrix, NO_SLOT};
+use capsaicin::mna::{Assembly, Circuit, Matrix, NO_SLOT};
 use capsaicin::monte_carlo::acceptance;
 use capsaicin::monte_carlo::{Sampler, Seed};
 use capsaicin::newton::limiting::{critical_voltage, thermal_voltage};
@@ -387,131 +387,18 @@ fn build_circuit(deck_text: &str, supply_scale: f64) -> Result<BuiltDeck, String
     let flat = capsaicin_netlist::expand(&deck).map_err(|e| format!("[expand] {e}"))?;
     let blocks = parse_block_directives(deck_text)?;
 
-    let mut circuit = Circuit::new();
+    let mut circuit =
+        Circuit::from_flat(&flat, supply_scale).map_err(|e| format!("[circuit] {e}"))?;
     let mut pinned_rail_nodes = HashSet::new();
-
     for elem in &flat.elements {
-        match elem {
-            FlatElement::Resistor {
-                name,
-                n_plus,
-                n_minus,
-                ohms,
-            } => {
-                circuit.resistor(name, n_plus, n_minus, *ohms);
-            }
-            FlatElement::Capacitor {
-                name,
-                n_plus,
-                n_minus,
-                farads,
-                ..
-            } => {
-                circuit.capacitor(name, n_plus, n_minus, *farads);
-            }
-            FlatElement::Inductor {
-                name,
-                n_plus,
-                n_minus,
-                henries,
-                ..
-            } => {
-                circuit.inductor(name, n_plus, n_minus, *henries);
-            }
-            FlatElement::VoltageSource {
-                name,
-                n_plus,
-                n_minus,
-                dc,
-                ac,
-                ..
-            } => {
-                if n_minus == "0" {
-                    pinned_rail_nodes.insert(n_plus.clone());
-                } else if n_plus == "0" {
-                    pinned_rail_nodes.insert(n_minus.clone());
-                }
-                match ac {
-                    Some((mag, phase)) => {
-                        circuit.voltage_source_ac(
-                            name,
-                            n_plus,
-                            n_minus,
-                            dc * supply_scale,
-                            Ac::new(*mag, *phase),
-                        );
-                    }
-                    None => {
-                        circuit.voltage_source(name, n_plus, n_minus, dc * supply_scale);
-                    }
-                }
-            }
-            FlatElement::CurrentSource {
-                name,
-                n_plus,
-                n_minus,
-                dc,
-                ac,
-                ..
-            } => match ac {
-                Some((mag, phase)) => {
-                    circuit.current_source_ac(
-                        name,
-                        n_plus,
-                        n_minus,
-                        dc * supply_scale,
-                        Ac::new(*mag, *phase),
-                    );
-                }
-                None => {
-                    circuit.current_source(name, n_plus, n_minus, dc * supply_scale);
-                }
-            },
-            FlatElement::Vcvs {
-                name,
-                n_plus,
-                n_minus,
-                control_plus,
-                control_minus,
-                gain,
-            } => {
-                circuit.vcvs(name, n_plus, n_minus, control_plus, control_minus, *gain);
-            }
-            FlatElement::Vccs {
-                name,
-                n_plus,
-                n_minus,
-                control_plus,
-                control_minus,
-                gain,
-            } => {
-                circuit.vccs(name, n_plus, n_minus, control_plus, control_minus, *gain);
-            }
-            FlatElement::Ccvs {
-                name,
-                n_plus,
-                n_minus,
-                sensing,
-                gain,
-            } => {
-                circuit.ccvs(name, n_plus, n_minus, sensing, *gain);
-            }
-            FlatElement::Cccs {
-                name,
-                n_plus,
-                n_minus,
-                sensing,
-                gain,
-            } => {
-                circuit.cccs(name, n_plus, n_minus, sensing, *gain);
-            }
-            FlatElement::Coupling {
-                name,
-                inductor1,
-                inductor2,
-                k,
-            } => {
-                circuit.coupling(name, inductor1, inductor2, *k);
+        if let FlatElement::VoltageSource {
+            n_plus, n_minus, ..
+        } = elem
+        {
+            if n_minus == "0" {
+                pinned_rail_nodes.insert(n_plus.clone());
+            } else if n_plus == "0" {
+                pinned_rail_nodes.insert(n_minus.clone());
             }
         }
     }

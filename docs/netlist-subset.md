@@ -47,7 +47,7 @@ sources are outside the subset and are reported as errors.
 | `.global` | `.global n1 n2 ...` |
 | `.ic`, `.nodeset` | `v(node)=value ...` |
 | `.temp` | `.temp value` |
-| `.option` | `.option a b=c ...`, also `.opt` |
+| `.option` | `.option a b=c ...`, also `.opt` and `.options` |
 | `.op` | |
 | `.dc` | `.dc src start stop step [src2 start2 stop2 step2]` |
 | `.ac` | `.ac dec\|oct\|lin points fstart fstop` |
@@ -84,7 +84,7 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
   scale factor decided by the first letter, and any further letters
   (unit names such as `F` or `ohm`) are ignored:
 
-| Suffix | Factor | Suffix | Factor |
+| Suffix | Expression factor | Suffix | Expression factor |
 |---|---|---|---|
 | `t` | 1e12 | `u`, `µ` | 1e-6 |
 | `g` | 1e9 | `n` | 1e-9 |
@@ -92,10 +92,24 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 | `k` | 1e3 | `f` | 1e-15 |
 | `mil`, `m` | 1e-3 | `a` | 1e-18 |
 
-The value is `mantissa * factor`, as in ngspice, so `5u` is the double
-below 5e-6 that `5.0 * 1e-6` yields. `1e3k` is 1e6: an exponent may be
-followed by a suffix. The micro sign `µ` (U+00B5) reads as `u`, as in
-ngspice; any other character outside ASCII after the digits is unit text,
+In parameter expressions the value is `mantissa * factor`, so `5u` is
+the double below 5e-6 that `5.0 * 1e-6` yields. Bare numbers on element
+and analysis cards instead accumulate the digits before multiplying by
+one power of ten that combines the decimal places, exponent and suffix.
+For example, bare `3000.1` gives `30001 * 10^-1`, one binary rounding
+increment above the nearest double. The same literal in a parameter
+expression gives the nearest double. When an expression or a parameter
+supplies a card value, ngspice-47 substitutes its result in scientific
+notation with 16 significant digits, including trailing zeros. The card
+reader then converts that decimal. For example, `{1000/7}` becomes
+`1.428571428571429e+02`. The deck printer keeps bare card literals in
+their original spelling to preserve this distinction. This behaviour is checked
+by the cancellation and sweep endpoint decks in
+[`capsaicin/tests/dc_decks/`](../capsaicin/tests/dc_decks/).
+Bare `mil` gives 25.4e-6 and bare `da` gives 1e-18, while in
+expressions they give 1e-3 and 1 respectively. `1e3k` is 1e6: an
+exponent may be followed by a suffix. The micro sign `µ` (U+00B5)
+reads as `u`, as in ngspice; any other character outside ASCII after the digits is unit text,
 so `1kΩ` is 1e3 and both `1μ` (Greek mu) and `1K` (Kelvin sign) give 1.
 A digit after the letters ends the number: `1k3` is `1k` then `3`, and an
 error, as it is in ngspice.
@@ -191,10 +205,13 @@ into a flat circuit:
 5. The instance's formal nodes map to the nodes it connects to. Node `0`
    and `.global` nodes keep their names; every other node of the body is
    prefixed with the instance path, as is every element name: `x1.r1`,
-   `x1.x2.n`.
+   `x1.x2.n`. `gnd` is an alias for node `0` everywhere. As in ngspice-47,
+   ground and declared globals take precedence over a formal node of the
+   same name.
 6. `F`/`H` find their sensing voltage source, and `K` its inductors, in
    the instance's own scope first, then in each enclosing instance, then
-   at the top level.
+   at the top level. Top-level references can use the SPICE device name
+   of a subcircuit element, such as `v.x1.vs` or `l.x1.l1`.
 
 A subcircuit that instantiates itself is `error[recursive_subcircuit]`.
 Nesting is limited to 100 levels of instances and 100 levels of
@@ -329,9 +346,9 @@ well.
 
 `.save` names the vectors an analysis keeps. The card is read, kept in
 the tree as the vectors it was written with, and printed back. Nothing
-more happens to it here: no analysis runs, nothing is filtered by it, a
-name is checked by nothing, and it changes no matrix. `v(nothere)` parses
-like `v(out)`.
+more happens to it during parsing or expansion. `v(nothere)` parses
+like `v(out)`. The [DC driver](newton.md#linear-dc-decks) resolves the
+selection against the assembled circuit.
 
 Three forms are read, separated by spaces or commas:
 
@@ -431,11 +448,8 @@ where the oracle is inconsistent.
   so does its behavioural source to all but `uramp`. `gauss(2, 0.1)`,
   `agauss(2, 0.1)` and `aunif(2, 0.1, 3)` are accepted there and are
   errors here: only the documented argument counts are.
-* A bare value on an element line is read by another scanner in ngspice:
-  `1mil` is 25.4e-6 there, and 1e-3 here as in ngspice's `.param`
-  evaluator; `1k3` and `1da` are 1e3 and 1e-18 there. Here a bare `1k3` is
-  an error and a bare `1da` is 1, where ngspice prints 1e-18. In a
-  `.param` expression ngspice refuses `1k3` too.
+* A bare `1k3` on an element line is 1e3 in ngspice and an error here.
+  In a `.param` expression ngspice refuses `1k3` too.
 * `!-1` is an error in ngspice and `!(-1)`, 0, here. After `^` a run of
   minus signs is one negation in both (`2^- -1`, `2^--1` and `2^- - -1`
   are all 0.5, probe deck `unary.sp`); `sgn` of a not-a-number is -1 in
@@ -465,9 +479,9 @@ where the oracle is inconsistent.
   a `.subckt` body is honoured there, once per instance, and is
   `error[card_not_allowed_in_subckt]` here.
 * `.save v(nothere)`, `v(0)`, `i(r1)`, `v(vdd#branch)` with no source
-  `vdd` and `v(x1.m)` with no `x1` parse here, because the card is read
-  and not applied; ngspice-47 stops with `no data saved` when the
-  analysis starts. `v ( out )` is `v(out)` here, as the lexer drops the
+  `vdd` and `v(x1.m)` with no `x1` parse here. When no vector survives,
+  the DC driver reports `NoData` and ngspice-47 stops with `no data saved`
+  when the analysis starts. `v ( out )` is `v(out)` here, as the lexer drops the
   blanks inside every card, and stops the oracle.
 
 ## The oracle

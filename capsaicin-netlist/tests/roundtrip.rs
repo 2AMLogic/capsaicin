@@ -169,11 +169,12 @@ fn source_volts(deck: &Deck) -> Vec<f64> {
 /// expanding gives the same source voltage.
 #[test]
 fn printed_negations_keep_their_operands_in_operator_positions() {
+    // Biases after ngspice-47 substitutes the computed result on the card.
     for (text, volts) in [
-        ("2*(-(3+1))+1", -7.0),
-        ("1?(-abs(3)):4", -3.0),
-        ("0?4:(-abs(3))", -3.0),
-        ("1+2*(-(3+1))", -7.0),
+        ("2*(-(3+1))+1", -7.000000000000001),
+        ("1?(-abs(3)):4", -3.0000000000000004),
+        ("0?4:(-abs(3))", -3.0000000000000004),
+        ("1+2*(-(3+1))", -7.000000000000001),
         ("2^(-(3))+1", 1.125),
         ("max(-(3+1), -(2))", -2.0),
         ("-(3+1)*2", -8.0),

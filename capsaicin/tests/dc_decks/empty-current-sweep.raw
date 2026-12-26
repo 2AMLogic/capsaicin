@@ -1,0 +1,12 @@
+Title: current source from ground to ground has only a scale
+Command: ngspice-47
+Plotname: DC transfer characteristic
+Flags: real
+No. Variables: 1
+No. Points: 3
+Variables:
+	0	i(i-sweep)	current
+Values:
+0		0.000000000000000e+00
+1		1.000000000000000e+00
+2		2.000000000000000e+00

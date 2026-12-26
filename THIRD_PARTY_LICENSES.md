@@ -69,7 +69,10 @@ than edit it.
 | `nano-gemm-core` | 0.2.1 | MIT | https://github.com/sarah-ek/nano-gemm/ |
 | `nano-gemm-f32` | 0.2.1 | MIT | https://github.com/sarah-ek/nano-gemm/ |
 | `nano-gemm-f64` | 0.2.1 | MIT | https://github.com/sarah-ek/nano-gemm/ |
+| `num-bigint` | 0.4.8 | MIT | https://github.com/rust-num/num-bigint |
 | `num-complex` | 0.4.6 | MIT | https://github.com/rust-num/num-complex |
+| `num-integer` | 0.1.47 | MIT | https://github.com/rust-num/num-integer |
+| `num-rational` | 0.4.2 | MIT | https://github.com/rust-num/num-rational |
 | `num-traits` | 0.2.19 | MIT | https://github.com/rust-num/num-traits |
 | `num_cpus` | 1.17.0 | MIT | https://github.com/seanmonstar/num_cpus |
 | `once_cell` | 1.21.4 | MIT | https://github.com/matklad/once_cell |
@@ -454,7 +457,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Used by `bitflags` 2.13.2, `num-complex` 0.4.6, `num-traits` 0.2.19, `regex` 1.13.2, `regex-automata` 0.4.19, `regex-syntax` 0.8.12.
+Used by `bitflags` 2.13.2, `num-bigint` 0.4.8, `num-complex` 0.4.6, `num-integer` 0.1.47, `num-rational` 0.4.2, `num-traits` 0.2.19, `regex` 1.13.2, `regex-automata` 0.4.19, `regex-syntax` 0.8.12.
 
 Copyright (c) 2014 The Rust Project Developers
 

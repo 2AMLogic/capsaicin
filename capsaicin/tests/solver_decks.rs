@@ -167,3 +167,13 @@ fn the_reader_refuses_the_inductor_from_a_node_to_itself() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(err, "factorization: singular at column 1");
 }
+
+#[test]
+fn implicit_waveform_bias_and_written_zero_are_distinct() {
+    let assembly = deck::assemble(
+        "bias\nV1 a 0 PULSE(2 3)\nV2 b 0 DC 0 PULSE(2 3)\nI1 0 a PULSE(1m 2m)\n.op\n",
+    )
+    .unwrap();
+    assert_eq!(assembly.voltage_sources.dc, [2.0, 0.0]);
+    assert_eq!(assembly.current_sources.dc, [1e-3]);
+}

@@ -10,6 +10,7 @@
 //! number of matrices, real or complex, can be built over the same one.
 
 use std::fmt;
+use std::ops::AddAssign;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -147,11 +148,7 @@ pub struct Matrix<T> {
 impl<T: Scalar> Matrix<T> {
     /// A zero matrix and a zero right-hand side over `pattern`.
     pub fn zeros(pattern: Arc<Pattern>) -> Self {
-        Self {
-            values: vec![T::ZERO; pattern.nonzeros()],
-            rhs: vec![T::ZERO; pattern.dimension()],
-            pattern,
-        }
+        Self::filled(pattern, T::ZERO)
     }
 
     /// The pattern the values are stored in.
@@ -171,23 +168,6 @@ impl<T: Scalar> Matrix<T> {
         self.rhs.fill(T::ZERO);
     }
 
-    /// Adds `value` to the entry in `slot`. A [`NO_SLOT`] writes nothing.
-    #[inline]
-    pub fn add(&mut self, slot: u32, value: T) {
-        if slot != NO_SLOT {
-            self.values[slot as usize] += value;
-        }
-    }
-
-    /// Adds `value` to the right-hand side of `unknown`. A [`NO_SLOT`]
-    /// writes nothing.
-    #[inline]
-    pub fn add_rhs(&mut self, unknown: u32, value: T) {
-        if unknown != NO_SLOT {
-            self.rhs[unknown as usize] += value;
-        }
-    }
-
     /// The entry `(row, col)`, zero when the pattern does not hold it.
     pub fn get(&self, row: usize, col: usize) -> T {
         match self.pattern.slot(row as u32, col as u32) {
@@ -199,12 +179,6 @@ impl<T: Scalar> Matrix<T> {
     /// The right-hand side of `unknown`.
     pub fn rhs(&self, unknown: usize) -> T {
         self.rhs[unknown]
-    }
-
-    /// Every entry, in slot order: column by column, ascending row within
-    /// a column.
-    pub fn values(&self) -> &[T] {
-        &self.values
     }
 
     /// Every entry, in slot order, for a solver to refactor in place.
@@ -231,6 +205,43 @@ impl<T: Scalar> Matrix<T> {
                     .collect()
             })
             .collect()
+    }
+}
+
+impl<T: Clone> Matrix<T> {
+    pub(crate) fn filled(pattern: Arc<Pattern>, value: T) -> Self {
+        Self {
+            values: vec![value.clone(); pattern.nonzeros()],
+            rhs: vec![value; pattern.dimension()],
+            pattern,
+        }
+    }
+}
+
+impl<T: AddAssign> Matrix<T> {
+    /// Adds `value` to the entry in `slot`. A [`NO_SLOT`] writes nothing.
+    #[inline]
+    pub fn add(&mut self, slot: u32, value: T) {
+        if slot != NO_SLOT {
+            self.values[slot as usize] += value;
+        }
+    }
+
+    /// Adds `value` to the right-hand side of `unknown`. A [`NO_SLOT`]
+    /// writes nothing.
+    #[inline]
+    pub fn add_rhs(&mut self, unknown: u32, value: T) {
+        if unknown != NO_SLOT {
+            self.rhs[unknown as usize] += value;
+        }
+    }
+}
+
+impl<T> Matrix<T> {
+    /// Every entry, in slot order: column by column, ascending row within
+    /// a column.
+    pub fn values(&self) -> &[T] {
+        &self.values
     }
 }
 

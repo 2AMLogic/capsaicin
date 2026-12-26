@@ -1,7 +1,9 @@
 # capsaicin
 
 A from-scratch, MIT-licensed Rust circuit simulator in the SPICE problem
-class. This `0.0.0` release holds the name and the first stages of the engine.
+class. [`dc::run`](../docs/newton.md#linear-dc-decks) runs operating points
+and one- or two-source sweeps on linear decks parsed by `capsaicin-netlist`.
+
 `mna`, the modified nodal analysis assembly of a circuit, numbers a
 circuit's unknowns, fixes the sparsity pattern of the system matrix and
 writes every element's stamp into it, for real and complex values, without

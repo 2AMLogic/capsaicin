@@ -17,6 +17,7 @@
 //! A subcircuit that instantiates itself is an error, as is a value that
 //! evaluates to infinity or not-a-number.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
@@ -33,6 +34,11 @@ pub struct FlatCircuit {
     pub elements: Vec<FlatElement>,
     /// The nodes named by `.global`, in order.
     pub global_nodes: Vec<String>,
+    /// Top-level parameters, for evaluating expressions on analysis cards.
+    pub global_params: HashMap<String, f64>,
+    /// (Expanded element, keyword) pairs not represented by a flat value.
+    /// A consumer that needs their effect must refuse them.
+    pub extra_params: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +69,8 @@ pub enum FlatElement {
         n_minus: String,
         /// The DC value, `0.0` when the deck gave none.
         dc: f64,
+        /// True for a bare value or an explicit DC value, even zero.
+        dc_given: bool,
         /// AC magnitude and phase in degrees.
         ac: Option<(f64, f64)>,
         waveform: Option<FlatWaveform>,
@@ -72,6 +80,8 @@ pub enum FlatElement {
         n_plus: String,
         n_minus: String,
         dc: f64,
+        /// True for a bare value or an explicit DC value, even zero.
+        dc_given: bool,
         ac: Option<(f64, f64)>,
         waveform: Option<FlatWaveform>,
     },
@@ -129,6 +139,34 @@ impl FlatElement {
             | FlatElement::Cccs { name, .. }
             | FlatElement::Coupling { name, .. } => name,
         }
+    }
+
+    /// The SPICE device name exposed in analysis cards and raw vectors.
+    /// A subcircuit device carries its type before the instance path.
+    /// The type comes from the variant because local names may contain dots.
+    pub fn spice_name(&self) -> Cow<'_, str> {
+        let name = self.name();
+        if !name.starts_with('x') {
+            return Cow::Borrowed(name);
+        }
+        let kind = match self {
+            Self::Resistor { .. } => 'r',
+            Self::Inductor { .. } => 'l',
+            Self::Capacitor { .. } => 'c',
+            Self::VoltageSource { .. } => 'v',
+            Self::CurrentSource { .. } => 'i',
+            Self::Vcvs { .. } => 'e',
+            Self::Vccs { .. } => 'g',
+            Self::Ccvs { .. } => 'h',
+            Self::Cccs { .. } => 'f',
+            Self::Coupling { .. } => 'k',
+        };
+        Cow::Owned(format!("{kind}.{name}"))
+    }
+
+    /// Whether a reference uses this element's flat name or its public SPICE name.
+    pub fn matches_name(&self, name: &str) -> bool {
+        self.name() == name || self.spice_name() == name
     }
 
     /// Every node the element connects to, in the order the deck names them.
@@ -229,6 +267,7 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
         globals: Vec::new(),
         global_params: HashMap::new(),
         elements: Vec::new(),
+        extra_params: Vec::new(),
         names: HashSet::new(),
         sensing: Vec::new(),
         couplings: Vec::new(),
@@ -268,6 +307,8 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
     Ok(FlatCircuit {
         elements: expander.elements,
         global_nodes: expander.globals,
+        global_params: expander.global_params,
+        extra_params: expander.extra_params,
     })
 }
 
@@ -309,6 +350,7 @@ struct Expander<'a> {
     globals: Vec<String>,
     global_params: HashMap<String, f64>,
     elements: Vec<FlatElement>,
+    extra_params: Vec<(String, String)>,
     names: HashSet<String>,
     /// Elements whose referenced source or inductor is resolved after the
     /// whole deck is flattened: (element index, instance path, bare name,
@@ -322,8 +364,8 @@ impl<'a> Expander<'a> {
         self.deck.sources.error(kind, span, message)
     }
 
-    fn eval(&self, expr: &Expr, scope: &dyn ParamScope) -> Result<f64> {
-        expr.eval(scope, self.deck.sources.file(expr.span.file))
+    fn eval_card(&self, expr: &Expr, scope: &dyn ParamScope) -> Result<f64> {
+        expr.eval_card(scope, self.deck.sources.file(expr.span.file))
     }
 
     fn finite(&self, value: f64, expr: &Expr, what: &str) -> Result<f64> {
@@ -344,7 +386,7 @@ impl<'a> Expander<'a> {
         scope: &dyn ParamScope,
         what: &str,
     ) -> Result<Option<f64>> {
-        expr.map(|e| self.finite(self.eval(e, scope)?, e, what))
+        expr.map(|e| self.finite(self.eval_card(e, scope)?, e, what))
             .transpose()
     }
 
@@ -378,7 +420,7 @@ impl<'a> Expander<'a> {
                     unresolved: &unresolved,
                     current: name,
                 };
-                match self.eval(expr, &scope) {
+                match expr.eval(&scope, self.deck.sources.file(expr.span.file)) {
                     Ok(value) => {
                         values.insert(name.clone(), value);
                         unresolved.remove(name.as_str());
@@ -435,18 +477,20 @@ impl<'a> Expander<'a> {
         }
     }
 
-    /// The flat name of `node` as written inside an instance at `path`:
-    /// a formal port takes the actual node it was connected to, ground and
-    /// global nodes keep their names, everything else is prefixed.
+    /// Ground and declared globals keep their identity even when used as
+    /// formal ports. Other ports use their actual node, and local nodes
+    /// take the instance path.
     fn map_node(&self, node: &str, path: &str, ports: &HashMap<String, String>) -> String {
-        if let Some(actual) = ports.get(node) {
-            return actual.clone();
+        if node == "0" || node.eq_ignore_ascii_case("gnd") {
+            return "0".to_string();
         }
-        if node == "0" || self.globals.iter().any(|g| g == node) {
-            node.to_string()
-        } else {
-            format!("{path}{node}")
+        if self.globals.iter().any(|g| g == node) {
+            return node.to_string();
         }
+        ports
+            .get(node)
+            .cloned()
+            .unwrap_or_else(|| format!("{path}{node}"))
     }
 
     fn register_name(&mut self, name: String, span: Span) -> Result<String> {
@@ -470,12 +514,21 @@ impl<'a> Expander<'a> {
         ports: &HashMap<String, String>,
     ) -> Result<()> {
         let span = element.span();
+        if let Element::Resistor(e) | Element::Inductor(e) | Element::Capacitor(e) = element {
+            for (key, _) in &e.params {
+                if key != "ic" {
+                    self.extra_params
+                        .push((format!("{path}{}", e.name), key.clone()));
+                }
+            }
+        }
         match element {
             Element::SubcktInstance(inst) => {
                 self.instantiate(inst, path, scope, context, stack, ports)
             }
             Element::Resistor(r) => {
-                let ohms = self.finite(self.eval(&r.value, scope)?, &r.value, "resistor value")?;
+                let ohms =
+                    self.finite(self.eval_card(&r.value, scope)?, &r.value, "resistor value")?;
                 let name = self.register_name(format!("{path}{}", r.name), span)?;
                 self.elements.push(FlatElement::Resistor {
                     name,
@@ -487,7 +540,7 @@ impl<'a> Expander<'a> {
             }
             Element::Inductor(l) => {
                 let henries =
-                    self.finite(self.eval(&l.value, scope)?, &l.value, "inductor value")?;
+                    self.finite(self.eval_card(&l.value, scope)?, &l.value, "inductor value")?;
                 let ic = self.optional(
                     l.params.iter().find(|(k, _)| k == "ic").map(|(_, v)| v),
                     scope,
@@ -504,8 +557,11 @@ impl<'a> Expander<'a> {
                 Ok(())
             }
             Element::Capacitor(c) => {
-                let farads =
-                    self.finite(self.eval(&c.value, scope)?, &c.value, "capacitor value")?;
+                let farads = self.finite(
+                    self.eval_card(&c.value, scope)?,
+                    &c.value,
+                    "capacitor value",
+                )?;
                 let ic = self.optional(
                     c.params.iter().find(|(k, _)| k == "ic").map(|(_, v)| v),
                     scope,
@@ -523,18 +579,18 @@ impl<'a> Expander<'a> {
             }
             Element::VoltageSource(s) | Element::CurrentSource(s) => {
                 let dc = match &s.dc {
-                    Some(expr) => self.finite(self.eval(expr, scope)?, expr, "DC value")?,
+                    Some(expr) => self.finite(self.eval_card(expr, scope)?, expr, "DC value")?,
                     None => 0.0,
                 };
                 let ac = match &s.ac {
                     Some(spec) => {
                         let magnitude = self.finite(
-                            self.eval(&spec.magnitude, scope)?,
+                            self.eval_card(&spec.magnitude, scope)?,
                             &spec.magnitude,
                             "AC magnitude",
                         )?;
                         let phase = match &spec.phase {
-                            Some(p) => self.finite(self.eval(p, scope)?, p, "AC phase")?,
+                            Some(p) => self.finite(self.eval_card(p, scope)?, p, "AC phase")?,
                             None => 0.0,
                         };
                         Some((magnitude, phase))
@@ -545,41 +601,33 @@ impl<'a> Expander<'a> {
                 let name = self.register_name(format!("{path}{}", s.name), span)?;
                 let n_plus = self.map_node(&s.n_plus, path, ports);
                 let n_minus = self.map_node(&s.n_minus, path, ports);
-                let flat = FlatElement::VoltageSource {
-                    name,
-                    n_plus,
-                    n_minus,
-                    dc,
-                    ac,
-                    waveform,
-                };
+                let dc_given = s.dc.is_some();
                 let flat = if matches!(element, Element::VoltageSource(_)) {
-                    flat
+                    FlatElement::VoltageSource {
+                        name,
+                        n_plus,
+                        n_minus,
+                        dc,
+                        dc_given,
+                        ac,
+                        waveform,
+                    }
                 } else {
-                    match flat {
-                        FlatElement::VoltageSource {
-                            name,
-                            n_plus,
-                            n_minus,
-                            dc,
-                            ac,
-                            waveform,
-                        } => FlatElement::CurrentSource {
-                            name,
-                            n_plus,
-                            n_minus,
-                            dc,
-                            ac,
-                            waveform,
-                        },
-                        other => other,
+                    FlatElement::CurrentSource {
+                        name,
+                        n_plus,
+                        n_minus,
+                        dc,
+                        dc_given,
+                        ac,
+                        waveform,
                     }
                 };
                 self.elements.push(flat);
                 Ok(())
             }
             Element::Vcvs(c) | Element::Vccs(c) => {
-                let gain = self.finite(self.eval(&c.gain, scope)?, &c.gain, "gain")?;
+                let gain = self.finite(self.eval_card(&c.gain, scope)?, &c.gain, "gain")?;
                 let name = self.register_name(format!("{path}{}", c.name), span)?;
                 let n_plus = self.map_node(&c.n_plus, path, ports);
                 let n_minus = self.map_node(&c.n_minus, path, ports);
@@ -607,7 +655,7 @@ impl<'a> Expander<'a> {
                 Ok(())
             }
             Element::Ccvs(s) | Element::Cccs(s) => {
-                let gain = self.finite(self.eval(&s.gain, scope)?, &s.gain, "gain")?;
+                let gain = self.finite(self.eval_card(&s.gain, scope)?, &s.gain, "gain")?;
                 let name = self.register_name(format!("{path}{}", s.name), span)?;
                 let n_plus = self.map_node(&s.n_plus, path, ports);
                 let n_minus = self.map_node(&s.n_minus, path, ports);
@@ -634,7 +682,7 @@ impl<'a> Expander<'a> {
                 Ok(())
             }
             Element::Coupling(k) => {
-                let factor = self.finite(self.eval(&k.k, scope)?, &k.k, "coupling factor")?;
+                let factor = self.finite(self.eval_card(&k.k, scope)?, &k.k, "coupling factor")?;
                 let name = self.register_name(format!("{path}{}", k.name), span)?;
                 let index = self.elements.len();
                 self.couplings.push((
@@ -674,8 +722,8 @@ impl<'a> Expander<'a> {
                 pw,
                 per,
             } => FlatWaveform::Pulse {
-                v1: self.finite(self.eval(v1, scope)?, v1, "pulse v1")?,
-                v2: self.finite(self.eval(v2, scope)?, v2, "pulse v2")?,
+                v1: self.finite(self.eval_card(v1, scope)?, v1, "pulse v1")?,
+                v2: self.finite(self.eval_card(v2, scope)?, v2, "pulse v2")?,
                 td: opt(td.as_ref(), "pulse td")?,
                 tr: opt(tr.as_ref(), "pulse tr")?,
                 tf: opt(tf.as_ref(), "pulse tf")?,
@@ -690,8 +738,8 @@ impl<'a> Expander<'a> {
                 theta,
                 phase,
             } => FlatWaveform::Sin {
-                vo: self.finite(self.eval(vo, scope)?, vo, "sin vo")?,
-                va: self.finite(self.eval(va, scope)?, va, "sin va")?,
+                vo: self.finite(self.eval_card(vo, scope)?, vo, "sin vo")?,
+                va: self.finite(self.eval_card(va, scope)?, va, "sin va")?,
                 freq: opt(freq.as_ref(), "sin freq")?,
                 td: opt(td.as_ref(), "sin td")?,
                 theta: opt(theta.as_ref(), "sin theta")?,
@@ -700,8 +748,8 @@ impl<'a> Expander<'a> {
             Waveform::Pwl { points } => {
                 let mut flat = Vec::with_capacity(points.len());
                 for (t, v) in points {
-                    let t = self.finite(self.eval(t, scope)?, t, "pwl time")?;
-                    let v = self.finite(self.eval(v, scope)?, v, "pwl value")?;
+                    let t = self.finite(self.eval_card(t, scope)?, t, "pwl time")?;
+                    let v = self.finite(self.eval_card(v, scope)?, v, "pwl value")?;
                     flat.push((t, v));
                 }
                 FlatWaveform::Pwl { points: flat }
@@ -714,8 +762,8 @@ impl<'a> Expander<'a> {
                 td2,
                 tau2,
             } => FlatWaveform::Exp {
-                v1: self.finite(self.eval(v1, scope)?, v1, "exp v1")?,
-                v2: self.finite(self.eval(v2, scope)?, v2, "exp v2")?,
+                v1: self.finite(self.eval_card(v1, scope)?, v1, "exp v1")?,
+                v2: self.finite(self.eval_card(v2, scope)?, v2, "exp v2")?,
                 td1: opt(td1.as_ref(), "exp td1")?,
                 tau1: opt(tau1.as_ref(), "exp tau1")?,
                 td2: opt(td2.as_ref(), "exp td2")?,
@@ -781,7 +829,10 @@ impl<'a> Expander<'a> {
                     format!("'{key}' is not a parameter of subcircuit '{}'", def.name),
                 ));
             }
-            bound.insert(key.clone(), self.eval(expr, caller)?);
+            bound.insert(
+                key.clone(),
+                expr.eval(caller, self.deck.sources.file(expr.span.file))?,
+            );
         }
         let defaults: Vec<(String, Expr)> = def
             .params
@@ -890,8 +941,8 @@ impl<'a> Expander<'a> {
         let mut prefix = path;
         loop {
             let candidate = format!("{prefix}{bare}");
-            if let Some(element) = self.elements.iter().find(|e| e.name() == candidate) {
-                return accept(element).then_some(candidate);
+            if let Some(element) = self.elements.iter().find(|e| e.matches_name(&candidate)) {
+                return accept(element).then(|| element.name().to_owned());
             }
             if prefix.is_empty() {
                 return None;

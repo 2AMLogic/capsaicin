@@ -273,6 +273,11 @@ fn include_cycles_missing_sections_and_depth_limits_are_errors() {
     assert_eq!(e.kind, ErrorKind::FileTooLarge);
 }
 
+// ngspice-47's card values for the substituted parameters {3} and {7}.
+// The include tests distinguish the selected file by the resulting bias.
+const CARD_THREE: f64 = 3.0000000000000004;
+const CARD_SEVEN: f64 = 7.000000000000001;
+
 fn speed_of(text: &str, library: &str) -> f64 {
     let mut resolver = MemResolver::new();
     resolver.add("lib/corners.sp", library);
@@ -353,7 +358,7 @@ fn section_headers_inside_a_library_are_not_lib_cards() {
     );
     assert_eq!(
         speed_of("t\n.include lib/corners.sp\nR1 1 0 {v}\n", ".param v=3\n"),
-        3.0,
+        CARD_THREE,
         "`.include` reads a whole file"
     );
 }
@@ -427,7 +432,7 @@ fn a_lib_card_inside_a_section_still_reads_the_file_it_names() {
             ".lib slow\n.lib more.sp inner\n.param speed=0.5\n.endl slow\n",
             ".lib inner\n.param v=3\n.endl inner\n",
         ),
-        (3.0, 0.5),
+        (CARD_THREE, 0.5),
         "a `.lib file section` inside a section reads that section"
     );
     assert_eq!(
@@ -435,7 +440,7 @@ fn a_lib_card_inside_a_section_still_reads_the_file_it_names() {
             ".lib slow\n.include more.sp\n.param speed=0.5\n.endl slow\n",
             ".param v=3\n",
         ),
-        (3.0, 0.5),
+        (CARD_THREE, 0.5),
         "an `.include` inside a section reads the file"
     );
 }
@@ -455,14 +460,22 @@ fn a_file_name_keeps_its_case_on_include_inc_and_lib_cards() {
         Parser::with_resolver(Box::new(resolver)).parse_file("Case/Deck.sp")
     };
     let cases = [
-        ("a `.include`", ".include Lib/More.sp", 3.0),
+        ("a `.include`", ".include Lib/More.sp", CARD_THREE),
         (
             "an `.inc` with a `..` component",
             ".inc ./Lib/../Lib/More.sp",
-            3.0,
+            CARD_THREE,
         ),
-        ("a `.lib file section`", ".lib Lib/Corners.sp tt", 3.0),
-        ("a section name in capitals", ".lib Lib/Corners.sp TT", 3.0),
+        (
+            "a `.lib file section`",
+            ".lib Lib/Corners.sp tt",
+            CARD_THREE,
+        ),
+        (
+            "a section name in capitals",
+            ".lib Lib/Corners.sp TT",
+            CARD_THREE,
+        ),
         (
             "another section name in capitals",
             ".lib Lib/Corners.sp Ss",
@@ -471,18 +484,22 @@ fn a_file_name_keeps_its_case_on_include_inc_and_lib_cards() {
         (
             "a quoted section selector matching the header's case",
             ".lib Lib/Corners.sp \"Fast\"",
-            7.0,
+            CARD_SEVEN,
         ),
         (
             "a quoted section selector in a different case",
             ".lib \"Lib/Corners.sp\" \"FAST\"",
-            7.0,
+            CARD_SEVEN,
         ),
-        ("a card name in capitals", ".INCLUDE Lib/More.sp", 3.0),
+        (
+            "a card name in capitals",
+            ".INCLUDE Lib/More.sp",
+            CARD_THREE,
+        ),
         (
             "a `.lib` card name in capitals",
             ".LIB Lib/Corners.sp tt",
-            3.0,
+            CARD_THREE,
         ),
     ];
     for (what, card, expected) in cases {
@@ -580,7 +597,7 @@ fn a_nested_relative_include_is_looked_up_as_ngspice_looks_it_up() {
         let copy = |v: &str| more.replace('V', v);
         assert_eq!(
             voltage(&base.with(&[("top/more.sp", &copy("3"))])),
-            3.0,
+            CARD_THREE,
             "{what}: a copy beside the deck only is found"
         );
         assert_eq!(
@@ -590,7 +607,7 @@ fn a_nested_relative_include_is_looked_up_as_ngspice_looks_it_up() {
         );
         assert_eq!(
             voltage(&base.with(&[("top/more.sp", &copy("3")), ("top/lib/more.sp", &copy("5")),])),
-            3.0,
+            CARD_THREE,
             "{what}: a copy beside the deck wins over one beside the including file"
         );
         assert_eq!(
@@ -630,12 +647,12 @@ fn the_directories_of_the_files_read_so_far_stay_in_the_include_search() {
             ("top/lib/more.sp", ".param v=7\n"),
             ("top/lib/sub/more.sp", ".param v=5\n"),
         ])),
-        3.0,
+        CARD_THREE,
         "two levels down, a copy beside the deck still comes first"
     );
     assert_eq!(
         voltage(&chain.with(&[("top/lib/more.sp", ".param v=7\n")])),
-        7.0,
+        CARD_SEVEN,
         "the directory of a file between the deck and the including file is searched"
     );
     assert_eq!(
@@ -643,7 +660,7 @@ fn the_directories_of_the_files_read_so_far_stay_in_the_include_search() {
             ("top/lib/more.sp", ".param v=7\n"),
             ("top/lib/sub/more.sp", ".param v=5\n"),
         ])),
-        7.0,
+        CARD_SEVEN,
         "the directory reached first is searched first"
     );
 
@@ -657,7 +674,7 @@ fn the_directories_of_the_files_read_so_far_stay_in_the_include_search() {
         .add("top/sub/b.sp", ".include more.sp\n");
     assert_eq!(
         voltage(&sibling.with(&[("top/lib/more.sp", ".param v=7\n")])),
-        7.0,
+        CARD_SEVEN,
         "the directory of an earlier file is still searched once it has been read"
     );
 
@@ -675,7 +692,7 @@ fn the_directories_of_the_files_read_so_far_stay_in_the_include_search() {
             ("top/xa/more.sp", ".param v=3\n"),
             ("top/yb/more.sp", ".param v=5\n"),
         ])),
-        3.0,
+        CARD_THREE,
         "a directory keeps the place of its first read"
     );
     let e = reopened.deck().unwrap_err();
@@ -817,14 +834,14 @@ fn a_reference_that_names_a_directory_ends_the_search() {
     include.mkdir("lib/models");
     assert_eq!(
         v_of(&include, &root).unwrap(),
-        3.0,
+        CARD_THREE,
         "`.include models` with `lib/models/` a directory reads nothing from the card: \
          the later file `lib/other/models` is not reached"
     );
     include.write("lib/models/inside.sp", ".param v=1\n");
     assert_eq!(
         v_of(&include, &root).unwrap(),
-        3.0,
+        CARD_THREE,
         "a directory with a file in it contributes as little as an empty one"
     );
     include.remove("lib/models");
@@ -898,7 +915,7 @@ fn the_directory_include_spelling_selects_the_next_search_directory() {
     scratch.write("lib/sub/more.sp", ".param v=7\n");
     scratch.write("lib/sub/models/more.sp", ".param v=9\n");
     for (target, expected) in [
-        ("sub/models", 7.0),
+        ("sub/models", CARD_SEVEN),
         ("sub/models/", 9.0),
         ("sub/models/.", 9.0),
     ] {
