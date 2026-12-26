@@ -100,13 +100,13 @@ impl std::error::Error for DcError {}
 pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
     let flat = capsaicin_netlist::expand(deck).map_err(DcError::Netlist)?;
     let eval = |e: &Expr| {
-        e.eval(&flat.global_params, deck.sources.file(e.span.file))
+        e.eval_card(&flat.global_params, deck.sources.file(e.span.file))
             .map_err(DcError::Netlist)
     };
     let Cards {
         analyses,
         options,
-        save,
+        mut save,
     } = read_cards(deck, &eval)?;
     let circuit = Circuit::from_flat(&flat, 1.0).map_err(DcError::Build)?;
     let assembly = circuit.assemble().map_err(DcError::Build)?;
@@ -115,9 +115,12 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
             unknown: assembly.unknown_name(k),
         });
     }
+    // A named save takes the first matching raw vector. Nodes precede
+    // branch currents, including when the two have the same raw name.
+    let save_all = save.is_empty();
     let saved: Vec<_> = (0..assembly.dimension())
         .map(|k| (k, vector_name(&assembly, &flat, k)))
-        .filter(|(_, name)| save.is_empty() || save.contains(name))
+        .filter(|(_, name)| save_all || save.remove(name))
         .collect();
     let mut solver = SparseSolver::new(assembly.pattern()).map_err(|e| DcError::Singular {
         unknown: assembly.unknown_name(e.index),
@@ -138,9 +141,7 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
                 .collect();
             // A genuinely empty circuit can have a scale alone, but
             // removing its last circuit vector leaves no data to save.
-            if saved.is_empty()
-                && (scale.is_none() || assembly.dimension() != 0 || !save.is_empty())
-            {
+            if saved.is_empty() && (scale.is_none() || assembly.dimension() != 0 || !save_all) {
                 return Err(DcError::NoData);
             }
             sweep.solve(&assembly, &options, &mut solver, &saved)
@@ -184,10 +185,7 @@ fn read_cards<'a>(
                     match vector {
                         SaveVector::All => all = true,
                         SaveVector::Voltage(node) => {
-                            save.insert(match node.strip_suffix("#branch") {
-                                Some(name) => format!("i({name})"),
-                                None => format!("v({node})"),
-                            });
+                            save.insert(node_vector_name(node));
                         }
                         SaveVector::Current(name) => {
                             save.insert(format!("i({name})"));
@@ -349,9 +347,16 @@ impl Sweep {
     }
 }
 
+fn node_vector_name(node: &str) -> String {
+    match node.strip_suffix("#branch") {
+        Some(name) => format!("i({name})"),
+        None => format!("v({node})"),
+    }
+}
+
 fn vector_name(assembly: &Assembly, flat: &FlatCircuit, k: usize) -> String {
     if k < assembly.node_count() {
-        assembly.unknown_name(k)
+        node_vector_name(assembly.node_name(k as u32))
     } else {
         let branch = &assembly.branches()[k - assembly.node_count()];
         format!("i({})", flat.elements[branch.element].spice_name())
@@ -381,7 +386,7 @@ impl Source {
                 }
                 _ => continue,
             };
-            if element.name() == name || element.spice_name() == name {
+            if element.matches_name(name) {
                 return Some(source);
             }
         }

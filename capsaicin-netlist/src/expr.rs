@@ -295,9 +295,14 @@ pub enum ExprKind {
     Call(String, Vec<Expr>),
 }
 
-/// An expression node with the span of the text it was parsed from.
+/// An expression node with its source span. Display prints expression syntax.
+/// Alternate Display (`{expr:#}`) prints a complete deck value, preserving
+/// the spelling of a bare card literal and enclosing expressions in braces.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expr {
+    /// Spelling of a bare numeric card literal, including its sign and scale.
+    /// Substituting an expression onto a card uses a different conversion.
+    pub card_literal: Option<Box<str>>,
     pub kind: ExprKind,
     pub span: Span,
 }
@@ -382,6 +387,21 @@ impl Expr {
         evaluate(self, scope, false)
             .map(|(value, _)| value)
             .map_err(|e| e.at(file))
+    }
+
+    /// Evaluates a value on an element or analysis card. A bare literal
+    /// already went through the card parser. For a substituted expression,
+    /// ngspice-47's expanded listing writes 16 significant digits (keeping
+    /// the trailing zeros) before the card reader converts the number.
+    pub fn eval_card(&self, scope: &dyn ParamScope, file: &SourceFile) -> Result<f64> {
+        let value = self.eval(scope, file)?;
+        if self.card_literal.is_some() || !value.is_finite() {
+            return Ok(value);
+        }
+        let magnitude = format!("{:.15e}", value.abs());
+        Ok(parse_card_number(&magnitude)
+            .expect("formatted finite magnitude is a card number")
+            .copysign(value))
     }
 
     /// The value of the expression, and the value it takes when every
@@ -1052,6 +1072,7 @@ impl ExprParser {
             }
             let otherwise = self.ternary(offset, true)?;
             return Ok(Expr {
+                card_literal: None,
                 span: cond.span.to(otherwise.span),
                 kind: ExprKind::Ternary(Box::new(cond), Box::new(then), Box::new(otherwise)),
             });
@@ -1080,6 +1101,7 @@ impl ExprParser {
             self.pos += 1;
             let right = self.binary(op.precedence() + 1, offset, true)?;
             left = Expr {
+                card_literal: None,
                 span: left.span.to(right.span),
                 kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
             };
@@ -1120,6 +1142,7 @@ impl ExprParser {
         self.depth -= 1;
         Ok(match unary_op {
             Some(op) => Expr {
+                card_literal: None,
                 span: op_tok.span(offset, self.file).to(operand.span),
                 kind: ExprKind::Unary(op, Box::new(operand)),
             },
@@ -1137,6 +1160,7 @@ impl ExprParser {
             let exponent = self.exponent(offset)?;
             let end = exponent.span;
             base = Expr {
+                card_literal: None,
                 span: base.span.to(end),
                 kind: ExprKind::Binary(BinaryOp::Pow, Box::new(base), Box::new(exponent)),
             };
@@ -1163,6 +1187,7 @@ impl ExprParser {
         let operand = self.primary(offset)?;
         Ok(if not {
             Expr {
+                card_literal: None,
                 span: operand.span,
                 kind: ExprKind::Unary(UnaryOp::Not, Box::new(operand)),
             }
@@ -1180,11 +1205,13 @@ impl ExprParser {
             ETok::Num(v) => {
                 self.pos += 1;
                 let num = Expr {
+                    card_literal: None,
                     span,
                     kind: ExprKind::Num(v),
                 };
                 if std::mem::take(&mut self.negation) {
                     Expr {
+                        card_literal: None,
                         span,
                         kind: ExprKind::Unary(UnaryOp::Neg, Box::new(num)),
                     }
@@ -1232,11 +1259,13 @@ impl ExprParser {
                     }
                     self.negation = waiting;
                     Expr {
+                        card_literal: None,
                         span: span.to(self.tokens[self.pos - 1].span(offset, self.file)),
                         kind: ExprKind::Call(name, args),
                     }
                 } else {
                     Expr {
+                        card_literal: None,
                         span,
                         kind: ExprKind::Ident(name),
                     }
@@ -1246,6 +1275,7 @@ impl ExprParser {
                 self.pos += 1;
                 let inner = self.bracketed(offset, ETok::RParen, "')'")?;
                 Expr {
+                    card_literal: None,
                     span: tok
                         .span(offset, self.file)
                         .to(self.tokens[self.pos - 1].span(offset, self.file)),
@@ -1256,6 +1286,7 @@ impl ExprParser {
                 self.pos += 1;
                 let inner = self.bracketed(offset, ETok::RBrace, "'}'")?;
                 Expr {
+                    card_literal: None,
                     span: tok
                         .span(offset, self.file)
                         .to(self.tokens[self.pos - 1].span(offset, self.file)),
@@ -1314,6 +1345,16 @@ impl ExprParser {
 
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if f.alternate() {
+            // A deck token must retain the distinction between a bare
+            // literal and an expression to reproduce its value on reparse.
+            if let Some(text) = &self.card_literal {
+                return f.write_str(text);
+            }
+            f.write_str("{")?;
+            write_expr(self, f, 0, true)?;
+            return f.write_str("}");
+        }
         write_expr(self, f, 0, true)
     }
 }
@@ -1797,6 +1838,7 @@ mod tests {
         let file = SourceFile::new(0, "e.sp", String::new());
         let span = Span::new(0, 0, 0);
         let call = |name: &str| Expr {
+            card_literal: None,
             span,
             kind: ExprKind::Call(name.to_string(), vec![]),
         };

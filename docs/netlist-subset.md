@@ -98,7 +98,12 @@ and analysis cards instead accumulate the digits before multiplying by
 one power of ten that combines the decimal places, exponent and suffix.
 For example, bare `3000.1` gives `30001 * 10^-1`, one binary rounding
 increment above the nearest double. The same literal in a parameter
-expression gives the nearest double. ngspice-47's behaviour is checked
+expression gives the nearest double. When an expression or a parameter
+supplies a card value, ngspice-47 substitutes its result in scientific
+notation with 16 significant digits, including trailing zeros. The card
+reader then converts that decimal. For example, `{1000/7}` becomes
+`1.428571428571429e+02`. The deck printer keeps bare card literals in
+their original spelling to preserve this distinction. This behaviour is checked
 by the cancellation and sweep endpoint decks in
 [`capsaicin/tests/dc_decks/`](../capsaicin/tests/dc_decks/).
 Bare `mil` gives 25.4e-6 and bare `da` gives 1e-18, while in
@@ -201,10 +206,12 @@ into a flat circuit:
    and `.global` nodes keep their names; every other node of the body is
    prefixed with the instance path, as is every element name: `x1.r1`,
    `x1.x2.n`. `gnd` is an alias for node `0` everywhere. As in ngspice-47,
-   `0` and `gnd` are ground even as the name of a formal node.
+   ground and declared globals take precedence over a formal node of the
+   same name.
 6. `F`/`H` find their sensing voltage source, and `K` its inductors, in
    the instance's own scope first, then in each enclosing instance, then
-   at the top level.
+   at the top level. Top-level references can use the SPICE device name
+   of a subcircuit element, such as `v.x1.vs` or `l.x1.l1`.
 
 A subcircuit that instantiates itself is `error[recursive_subcircuit]`.
 Nesting is limited to 100 levels of instances and 100 levels of

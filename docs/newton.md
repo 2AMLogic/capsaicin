@@ -31,7 +31,9 @@ up one column. Without [a save card](netlist-subset.md#saved-vectors), or with
 `.save all`, the result includes every non-ground node voltage and every
 branch current (V, L, E and H). Positive current flows from the positive
 terminal through the element to the negative terminal. Cards combine as a
-set, including the alias `v(v1#branch)` for `i(v1)`. Unknown names drop
+set. A node named `probe#branch` has the raw vector name `i(probe)`.
+If a node and a branch share a raw name, an explicit save selects the
+node voltage. Unknown names drop
 out. Selecting no existing unknown gives `DcError::NoData`; this
 includes a default or `.save all` selection whose last circuit vector
 is removed by the reserved scale name. A current sweep of a source

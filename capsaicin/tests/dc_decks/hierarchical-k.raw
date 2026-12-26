@@ -1,0 +1,16 @@
+Title: hierarchical coupled inductor
+Command: ngspice-47
+Plotname: Operating Point
+Flags: real
+No. Variables: 4
+No. Points: 1
+Variables:
+	0	v(a)	voltage
+	1	v(b)	voltage
+	2	i(l2)	current
+	3	i(l.x1.l1)	current
+Values:
+0		0.000000000000000e+00
+	0.000000000000000e+00
+	2.000000000000000e-03
+	1.000000000000000e-03

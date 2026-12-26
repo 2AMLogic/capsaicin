@@ -1,0 +1,10 @@
+Title: save a node named like a source branch
+Command: ngspice-47
+Plotname: Operating Point
+Flags: real
+No. Variables: 1
+No. Points: 1
+Variables:
+	0	i(v1)	current
+Values:
+0		2.000000000000000e+00

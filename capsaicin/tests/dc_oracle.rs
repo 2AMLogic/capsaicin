@@ -118,12 +118,45 @@ fn operating_points_and_sweeps_match_ngspice() {
         {
             continue; // The corpus is outside the packaged crate.
         }
-        let (oracle, actual) = plots(name);
-        check_rows(name, &oracle, &actual);
-        if name != "nested" {
-            let diff = comparison(&oracle, &actual);
-            assert!(diff.passed(), "{name}: {diff:#?}");
-        }
+        check_deck(name);
+    }
+}
+
+fn check_deck(name: &str) -> Plot {
+    let (oracle, actual) = plots(name);
+    check_rows(name, &oracle, &actual);
+    if name != "nested" {
+        let diff = comparison(&oracle, &actual);
+        assert!(diff.passed(), "{name}: {diff:#?}");
+    }
+    actual
+}
+
+#[test]
+fn global_supply_takes_precedence_over_formal_port() {
+    check_deck("global-port");
+}
+
+#[test]
+fn substituted_expressions_match_numeric_cards() {
+    let literal = check_deck("literal-step");
+    for name in ["computed-step", "parameter-step"] {
+        assert_eq!(check_deck(name).scale(), literal.scale(), "{name}");
+    }
+    check_deck("computed-bias");
+}
+
+#[test]
+fn controlled_sources_and_couplings_use_spice_device_names() {
+    for name in ["hierarchical-f", "hierarchical-h", "hierarchical-k"] {
+        check_deck(name);
+    }
+}
+
+#[test]
+fn saved_branch_names_select_the_node_when_present() {
+    for name in ["branch-node", "branch-collision"] {
+        check_deck(name);
     }
 }
 
