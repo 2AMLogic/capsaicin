@@ -379,8 +379,9 @@ struct Temperature {
 /// - the series resistances, with `prt`: (12.4.1) to (12.4.6) and (12.4.7)
 ///   to (12.4.12).
 ///
-/// `check` refuses every other `tempmod`, so the first branch is
-/// `tempmod = 0` alone.
+/// The scaling of the card leaves `tempmod` at 0, 1, 2 or the 3 of the
+/// 4.6 line (`Params::reset_selectors`, `Params::temperature_model`), so
+/// the first branch is `tempmod = 0` alone.
 fn at_temperature(value: f64, coefficient: f64, tempmod: i32, t: Temperature) -> f64 {
     if tempmod == 0 {
         value + coefficient * (t.ratio - 1.0)
@@ -538,18 +539,6 @@ impl Dc {
     /// What the oracle decks do not reach is refused, not approximated.
     fn check(&self, inst: &Instance) -> Result<(), Unsupported> {
         let p = &self.params;
-        // The card boundary has read every integer selector as the oracle
-        // does and reset the ones it has no model for (`Params::set`,
-        // `Params::reset_selectors` for a value written to the field), so
-        // the models 2 and 3 of either line are the ones that reach here.
-        // The oracle resets `tempmod = 3`, which the 4.6 line alone has a
-        // model for, to 0 with a warning on the 4.5 line; the scaling of
-        // the card has applied that (`Params::temperature_model`).
-        match p.tempmod {
-            0..=2 => {}
-            3 if p.release == Release::Bsim46 => {}
-            _ => return Err(Unsupported("tempmod other than 0, 1, 2 or 3")),
-        }
         // `rbodymod` is 0, 1 or 2 here: the reset of any other integer.
         if p.rbodymod != 0 && !(p.gbmin >= 0.0 && p.gbmin.is_finite()) {
             return Err(Unsupported(
