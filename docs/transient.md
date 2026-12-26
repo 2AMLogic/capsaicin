@@ -1,0 +1,225 @@
+# Linear transient analysis
+
+`capsaicin::transient` integrates one linear [MNA assembly](mna.md).
+`TransientAnalysis::new` takes the assembly, a `Tran` card, independent
+source waveforms and initial conditions. `step` lends the initial point
+and then one point per accepted step. `run` collects the remaining points
+as `TranResult`, including the accepted and rejected counts for the run.
+A caller can name an impending time with `cut_at`. It survives intervening
+steps and retries and leaves the integration order unchanged unless the
+time is also a source corner.
+
+The method, history, step proposal and pending cut belong to one run
+([sweeps, §6](sweeps.md#6-diverging-time-steps)). The sparse solver
+analyses the pattern once. The matrix, right-hand side, factor workspace,
+predictor, trial solution and histories are reused. The streaming step
+allocates nothing after the first step. A failed refactorization or an
+unacceptable pivot chooses the pivots again in the same storage. The
+in-house solver reserves room for a different fill at its first
+factorization: the symbolic row-merge bound of George and Ng, which no
+pivot sequence exceeds, so no change of pivots allocates. Its pages stay
+untouched until fill reaches them. A block whose bound is past $2^{28}$
+entries, or cannot be reserved, gets four times its first fill and
+allocates if a new one outgrows that.
+Another `SparseLu` may allocate here.
+Collecting output in `run` grows the output vectors separately.
+
+## Initial state
+
+Without `uic`, solve the linear operating point with capacitors open,
+inductors shorted and each source at its time-zero waveform value or,
+in the absence of a waveform, its DC value. For `.ic`, clamp each
+constrained node to its value through $10^{-7}$ ohm in the initial solve
+only, then solve again with the clamps at the voltages reached. This also
+works when a charged capacitor has no DC path to ground. Release the
+clamps before the first time step.
+
+The circuit's equations, controlled sources included, decide what a clamp
+can move. A node that sources fix keeps its voltage, so a contradicting
+`.ic` value is ignored, as ngspice 47 does for a source to ground.
+Constraints that a branch ties to one another share the forcing as equal
+very large conductances would, so their order does not matter.
+
+With `uic`, skip the solve. Initialize the unknowns to zero, then apply
+`.ic` node voltages and `ic=` inductor currents. A capacitor starts with
+the difference of its two node voltages unless its own `ic=` specifies
+a voltage. That voltage initializes the capacitor history directly.
+The initial vector can therefore be inconsistent with the sources or
+the capacitor voltages. The first positive-time solution enforces the
+circuit equations. The pinned oracle starts its `uic` plot at positive
+time, so the differential comparison begins there.
+
+## Companion equations
+
+The circuit formulation follows Nagel, *SPICE2*, UCB/ERL M520 (1975),
+and the [stamp table](mna.md). The charge equations and variable-step
+coefficients follow [the integration spec, §2](specs/xyce-transient.md).
+For backward differentiation see also Gear, *Numerical Initial Value
+Problems in Ordinary Differential Equations* (1971). These references
+are recorded in the [sources register](sources.md).
+
+Let $h$ be the trial step, $h_1,h_2$ the last two accepted steps, newest
+first, and $r=h/h_1$. Write $q$ for charge or flux and $d$ for its time
+derivative. Every method uses
+
+$$d_{n+1}=a_0 q_{n+1}+a_1 q_n+a_2 q_{n-1}-\kappa d_n.$$
+
+| Method | $h a_0$ | $h a_1$ | $h a_2$ | $\kappa$ |
+|---|---:|---:|---:|---:|
+| Backward Euler | 1 | −1 | 0 | 0 |
+| Trapezoidal | 2 | −2 | 0 | 1 |
+| Gear-2 (BDF2) | $(1+2r)/(1+r)$ | $-(1+r)$ | $r^2/(1+r)$ | 0 |
+
+Euler uses the last difference. The trapezoidal rule equates that
+difference to the average of the two endpoint derivatives. Differentiating
+the quadratic through the new point and its two predecessors at the new
+time gives the Gear row. At equal steps it reduces to $(3/2,-2,1/2)$.
+
+- For a capacitor, $q=Cv$ and $d=i$. Stamp $a_0 C$ in parallel with
+  $a_1 C v_n+a_2 C v_{n-1}-\kappa i_n$ flowing from positive to negative.
+- For an inductor, $q=Li$ and $d=v$. Stamp $-a_0 L$ on the branch
+  diagonal and $a_1 L i_n+a_2 L i_{n-1}-\kappa v_n$ on the right.
+- For a pair, add $M i_{\rm other}$ to each flux, $M=k\sqrt{L_1L_2}$.
+  This adds $-a_0 M$ in both cross positions and the corresponding
+  $a_1,a_2$ terms in both histories. The voltage term already accounts
+  for the full flux derivative once per branch.
+
+## Error estimate and step control
+
+Use the Lagrange predictor of [the integration spec, §3](specs/xyce-transient.md)
+for both methods. Extrapolate the last $p+1$ accepted solutions with a
+polynomial of degree $p$, the current order. Its value $P$ at the trial
+time is the sum of each old value $x_j$ times
+$\prod_{k\ne j}(t_{n+1}-t_k)/(t_j-t_k)$ over those points.
+
+We derive the scale of the correction here. With exact history, the
+leading predictor error is $-B h^{p+1} x^{(p+1)}$, by the interpolation
+remainder. The leading local error in the integrated solution is
+$+A h^{p+1} x^{(p+1)}$. The constants are
+
+| Method | $A$ | $B$ |
+|---|---:|---:|
+| Backward Euler | $1/2$ | $(h+h_1)/(2h)$ |
+| Trapezoidal | $1/12$ | $(h+h_1)(h+h_1+h_2)/(6h^2)$ |
+| Gear-2 | $(1+r)^2/(6r(1+2r))$ | same as trapezoidal |
+
+For $B$, multiply the distances to the predictor points and divide by
+$(p+1)!\,h^{p+1}$. For $A$, the endpoint rectangle and trapezoid
+quadrature errors give $h^2 x''/2$ and $h^3 x'''/12$. The derivative of
+the Gear interpolation remainder at the new endpoint is
+$h(h+h_1)x'''/6$. Dividing by $a_0$ gives the third row. Thus the
+corrector error is estimated by $A/(A+B)$ times the correction. At equal
+steps these factors are $1/3$, $1/13$ and $2/11$. They differ from the
+controller constants in the spec.
+
+Use the per-unknown weighted RMS norm of §4.2 of the spec, with separate
+absolute floors for voltages and currents. For $N$ unknowns,
+
+$$ E = \frac{A}{A+B}\sqrt{\frac1N\sum_i
+  \left(\frac{x_{n+1,i}-P_i}{a_i^{\rm abs}+\mathrm{reltol}\,|x_{n,i}|}\right)^2} . $$
+
+The defaults are `reltol = 1e-3`, `vntol = 1e-6` V and `abstol = 1e-12` A,
+the ngspice manual's circuit tolerances. The largest scaled correction
+identifies the worst unknown. This is a local estimate. Phase and
+growth-rate errors can accumulate over many steps.
+
+1. Start at zero and restart at each source corner. Take two backward
+   Euler steps before using order two. The first step has no predictor:
+   solve it again as two half steps and take $E$ from twice the
+   difference of the two results, over the capacitor voltages and
+   inductor currents, each weighted by the larger of its old and new
+   magnitude. The whole step is the one kept. Other unknowns are left out
+   because a jump forced by an inconsistent initial state does not shrink
+   with the step. A step too short to halve is accepted unchecked. The
+   second step has a linear predictor. When a source jumps just after a
+   corner, the second step has no predictor either and is checked like
+   the first, so that no prediction spans the jump.
+2. Use `tmax` if given, otherwise $\min(tstep,(tstop-tstart)/50)$,
+   following the ngspice manual's `.tran` rule. Return every accepted
+   point from zero. `tstart` only affects this ceiling. The first trial
+   uses 1% of the smaller of `tstep` and the distance to the first stop,
+   capped at the ceiling. After a corner, use the smaller of 10% of the
+   uncut proposal and 1% of the next gap, but not below $10^{-9}$ of the
+   ceiling or one representable time increment. The next corner still
+   cuts the step, so adjacent corners are both reached.
+3. Since local error scales as $h^{p+1}$, propose the step ratio
+   $0.9 E^{-1/(p+1)}$. The 0.9 leaves a margin for a changing derivative.
+   For $E\le1$, accept, rotate the history and limit growth to `max_growth`
+   (default 2, range 1 to 2). Zero or unavailable error allows that maximum.
+4. For larger or non-finite error, discard the trial, clamp the ratio
+   to $[0.25,0.9]$ (0.25 for non-finite error), and retry with backward
+   Euler from the same committed state. Try the floor of $10\epsilon t_n$
+   before reporting `StepTooSmall`. Fifteen consecutive rejections give
+   `TooManyRejections`. Both errors identify the time and worst unknown.
+
+The bounds and restart fractions are policy choices here, informed by
+the [integration spec, §§5–7](specs/xyce-transient.md). Each attempt
+takes the earliest of its proposed endpoint, the next source corner, a
+caller cut and `tstop`. On a cut the endpoint is assigned the stop time
+directly and the method uses the resulting interval.
+
+A source can jump exactly at the time a step lands on, as a `PULSE` does
+at a period boundary that cuts it short. That step integrates the source
+values from before the jump. The point after the jump is then the limit of
+a step of no length, without advancing time: each capacitor is a voltage
+source of its voltage and each inductor a current source of its current.
+Loops of capacitors and voltage sources divide charge, and cutsets of
+inductors and current sources divide flux. The point is published only
+once this solve succeeds, and the history restarts.
+A `PULSE` time within four machine
+epsilons (relative) of a period boundary is that boundary.
+
+A known limitation: a voltage source directly across capacitors carries a
+current that steps at every corner of its waveform. Gear-2 can stop with
+`TooManyRejections` there, as it does for a source across two capacitors in
+series.
+
+## Independent sources
+
+The waveform definitions follow the independent-source section of the
+ngspice user manual. The tests measure omitted parameters against the
+pinned ngspice 47. All times are seconds.
+
+| Waveform | Value and defaults | Breakpoints |
+|---|---|---|
+| `PULSE` | Linear rise, high plateau and linear fall from the specified delay. Delay defaults to zero, both edges to `tstep` and width and period to `tstop`. The end of the first period belongs to it, each later boundary starts a period. | Start and end of each edge in each period, and each period boundary |
+| `SIN` | Offset plus $A e^{-\theta u}\sin(2\pi f u+\phi)$ with $u=\max(0,t-td)$ and phase supplied in degrees. Frequency defaults to $1/tstop$, delay, damping and phase to zero. | Delay |
+| `PWL` | Interpolate successive time/value pairs, whose times do not decrease, linearly and hold the end values outside the list. One pair is a constant. A repeated time is a step, with the earlier value at that time. | Every listed time |
+| `EXP` | Add the level change times $1-e^{-u/\tau_1}$ after the rise delay, then subtract the same form with $\tau_2$ after the fall delay. Each $u$ is time since its own delay. The rise delay and both time constants default to `tstep`, the fall delay to the rise delay plus `tstep`. | Both delays |
+
+## Oracle checks
+
+Run `capsaicin/tests/transient_decks/update_expected.sh` to regenerate the
+committed plots with [the pinned oracle](../tools/oracle/README.md).
+Run `cargo test -p capsaicin --test transient_analysis --test transient_oracle`
+to repeat the analytic and differential checks. Both methods are checked
+against the same reference waveform. `capsaicin-diff` interpolates on the
+union of the two grids over their common interval. At each sample the
+bound is `atol + rtol * abs(reference)`, in volts or amperes.
+
+| Deck | `atol` / `rtol` | Reason |
+|---|---|---|
+| `rc-step-tran` | 5e-6 / 1e-4, current 1e-9 / 1e-4 | Interpolation across the 1 ns ramp differs by up to 4.3 µV on the output. The 10 kΩ resistor scales this to 0.43 nA. |
+| `rc-ladder-40-tran` | 5e-7 / 1e-4 | Keep the input, every tenth node and the drive current. After the first 100 points retain every tenth point and the last. The largest interpolation difference is below 0.4 µV at node 10 and 0.23 µA at the source. |
+| `rlc-ringdown-tran` | 3e-6 / 1e-3, current 1e-7 / 1e-3 | Phase drift near repeated zero crossings needs absolute bounds. Gear-2 differs by up to 2.3 µV and 69 nA. |
+| `opamp-macro-tran` | 1e-9 / 0.2, currents 5e-9 / 0.2, input 1e-6 / 1e-3 | Original step ceiling, first 150 µs. The coarse steps give up to 16% output difference on start-up. The current floor covers interpolation near zero. |
+| `opamp-refined` | 2e-7 / 0.003, currents 1e-10 / 0.003 | Full 3 ms at a shared 100 ns ceiling. Allow for sub-microvolt start-up and accumulated growth error. Keep the first 100 points, every fifth thereafter and the last. |
+| `rc-uic-tran` | 1e-9 / 1e-6 | The two initial capacitor voltages and inductor current evolve from given values. The first oracle sample is at 10 ps. The relative term covers sub-ppm differences there. |
+| `rc-ic-tran` | 1e-11 / 1e-7 | Forcing a node for the operating point alone leaves less than 40 nV and 4 pA difference on release. |
+| `wave-pulse` and `wave-pwl` | 1e-12 / 1e-10 | Linear segments with exact corners differ only by round-off. |
+| `wave-sin` | 2e-6 / 1e-3 | A 50 ps ceiling resolves the 10 MHz sinusoid. Linear interpolation needs an absolute floor near its zeros. |
+| `wave-exp` | 1e-5 / 1e-2 | A separate PWL source marks the delays for the oracle. On the 20 ps grid the curved 1 ns exponential still has interpolation error. |
+| `coupled-inductors-tran` | 5e-9 / 0.02 | A quadratic start on the 1 ns edge has very small third derivative. Limit growth to 1.25 to keep the linear interpolation error below 2%. In the first picoseconds the oracle's unchecked backward Euler start is about twice the analytic value, and interpolating its grid differs from ours by up to 3.4 nV and 0.17 nA. |
+| `narrow-pulse-tran` | 1e-5 / 0.01 | A 100 ns pulse under a 1 µs ceiling charges the output to about 10.9 mV. Disabling breakpoints misses the pulse entirely and fails the same comparison. |
+
+On the last two decks the generator uses `reltol=1e-6 chgtol=1e-18` to
+resolve the fast edges in the reference. A separate source test evaluates
+all four functions directly at each oracle time to within 1e-12, removing
+interpolation error from that check.
+
+The op-amp deck has **positive feedback**. `G1 0 n2 n1 0` injects current
+into `n2` for positive `n1`, and the buffer and feedback resistor feed
+the rise back to `n1`. The oracle itself ends at $1.75\times10^{72}$ V
+with the original 5 µs ceiling and $5.57\times10^{71}$ V with the
+100 ns ceiling. This is why the full-duration check uses the finer
+ceiling on both sides. The corpus circuit is unchanged.

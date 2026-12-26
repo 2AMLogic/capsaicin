@@ -10,8 +10,9 @@ many cores.
 circuit's system and finds the DC operating point of a circuit whose
 nonlinear devices are blocks, checked against ngspice; it sweeps a linear
 circuit's small-signal response over frequency (`capsaicin::ac`), also checked
-against ngspice; the first
-increments of the BSIM4 DC core (`capsaicin::bsim4`) hold its
+against ngspice. It integrates linear circuits in time with trapezoidal
+or Gear-2 steps (`capsaicin::transient`), checked against the same oracle.
+The first increments of the BSIM4 DC core (`capsaicin::bsim4`) hold its
 threshold voltage and the n-channel drain current and conductances to the
 oracle on the committed decks, and refuse what they do not hold, so
 nothing reads a deck end to end. This repository
@@ -117,6 +118,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
   and the stamp table every element writes.
+- [`docs/transient.md`](docs/transient.md) covers linear transient analysis,
+  step control, source waveforms, initial conditions and the oracle checks.
 - [`docs/newton.md`](docs/newton.md): the Newton iteration of the DC
   operating point, its convergence criterion, device limiting, gmin
   stepping and source stepping, and how it is held to the oracle.

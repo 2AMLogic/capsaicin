@@ -7,8 +7,9 @@ values. A nonlinear instance adds its terminals to the pattern and no
 stamp; the Newton iteration computes its companion model
 ([`newton.md`](newton.md)). The AC analysis of a linear circuit
 (`capsaicin::ac`, [`architecture.md`](architecture.md#ac-analysis)) solves the
-complex system; no analysis reads a deck yet, and the others are phase 2 of
-epic #12.
+complex system. [Linear transient analysis](transient.md) reuses the
+pattern for its real system at every trial time. Neither analysis reads a
+deck directly.
 
 This document is the reference for what the module does: the formulation
 and its sign conventions, the stamp table the tests are checked against,
@@ -185,11 +186,13 @@ values, so that they allocate nothing either.
 
 - **The solve.** `Pattern::column_ptr`, `Pattern::rows`, `Matrix::values_mut`
   and `Matrix::rhs_values_mut` are what the solver takes (#15).
-- **Transient companion models.** The coefficients and history terms of an
-  inductor, a capacitor and a coupling are the transient analysis's to
-  compute and pass to the kernels.
-- **Source waveforms.** A transient waveform is not a parameter of the
-  matrix; the transient analysis evaluates it into the source slots.
+- [**Transient companion models**](transient.md) use the capacitor's current
+  slots and the inductor's terminal indices to recover voltages. Each
+  coupling records both branch rows for its mutual history terms. The
+  analysis computes the coefficients and history and calls the stamp kernels.
+- **Source waveforms and initial conditions** belong to a run. Assembly
+  retains the source, capacitor and inductor names so the transient
+  analysis can resolve them once, before the first step.
 - **The companion model of a nonlinear device.** The currents and
   conductances at the expansion point, and the expansion point itself, are
   the Newton iteration's ([`newton.md`](newton.md)).
