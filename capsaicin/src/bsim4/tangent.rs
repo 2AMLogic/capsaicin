@@ -1,9 +1,9 @@
-//! First-order differentiation of the DC equations with respect to body bias.
+//! First-order differentiation of the DC equations with respect to a bias.
 
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 /// A value and its derivative. The value-only instantiation uses the same
-/// equations when evaluating current, gate, and drain stencils.
+/// equations when evaluating current and finite differences.
 #[derive(Clone, Copy)]
 pub(super) struct Tangent<const TRACK: bool> {
     pub(super) value: f64,

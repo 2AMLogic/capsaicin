@@ -1,12 +1,11 @@
 # Architecture
 
-**Status: the library finds an operating point and sweeps a linear circuit in
-frequency, no deck is simulated yet.** The `capsaicin` library crate holds
-three stages of the engine: the assembly of a circuit's system
-([`mna.md`](mna.md)), the AC small-signal analysis of a linear circuit
-(`capsaicin::ac`), and the Newton iteration that solves the DC operating point of a circuit whose nonlinear devices are
-blocks ([`newton.md`](newton.md)), with a dense LU until the sparse solver
-lands. No deck is parsed into device blocks and no production device model
+**The library solves linear circuits in time and frequency and finds a DC
+operating point.** The `capsaicin` library assembles the system
+([`mna.md`](mna.md)), solves linear AC (`capsaicin::ac`) and transient
+([`transient.md`](transient.md)) analyses, and runs the Newton iteration
+for a circuit whose nonlinear devices are blocks ([`newton.md`](newton.md)).
+No deck is parsed into device blocks and no production device model
 exists. This document describes the layout that exists, the crate layout
 the filed issues build towards, and the data-flow from netlist to results
 that the engine is designed around. A stage is _planned_ until the issue
@@ -21,7 +20,7 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the sparse LU behind the solver trait (`src/solver/`, [`solver.md`](solver.md)), for real and complex values; the AC small-signal analysis of a linear circuit over `dec`, `oct` and `lin` frequency grids (`src/ac/`, [below](#ac-analysis)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the first increment of the BSIM4 DC core, held to the oracle on its threshold voltage (`src/bsim4/`, [`bsim4.md`](bsim4.md#the-dc-core-feature-set-and-status)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md), under `benches/` and outside the library. |
+| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the sparse LU behind the solver trait (`src/solver/`, [`solver.md`](solver.md)), for real and complex values; the AC small-signal analysis of a linear circuit over `dec`, `oct` and `lin` frequency grids (`src/ac/`, [below](#ac-analysis)), and transient analysis with error-controlled steps (`src/transient/`, [below](#transient-analysis)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the first increment of the BSIM4 DC core, held to the oracle on its threshold voltage (`src/bsim4/`, [`bsim4.md`](bsim4.md#the-dc-core-feature-set-and-status)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md), under `benches/` and outside the library. |
 | `capsaicin-bench/` | The reference side of the sweep benchmark (`docs/benchmarks.md`): the job file, the derived decks, the two reference arrangements and the JSON report, with the benchmark decks under `benchmarks/`. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-criterion/` | The criterion harness (#80): prints the record `docs/benchmarks.md` requires in front of every benchmark run, and the median, minimum and maximum of its samples after it ([`benchmarks.md`](benchmarks.md#the-harness)) |
@@ -42,7 +41,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 
 | Crate or directory | Holds | Issues |
 |---|---|---|
-| `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses (AC of linear circuits has landed, #436); BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
+| `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses (linear AC and transient analyses have landed, #436 and #435); BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
 | `capsaicin-verilog-a/` | The rest of the Verilog-A compiler on the compact-model subset, from the token stream to batched Rust: the parser, name resolution, differentiation and code generation ([`verilog-a.md`](verilog-a.md)). The lexer and preprocessor have landed (#276) | #24, #27, #249, #277 |
 
 ## Data-flow: one run
@@ -141,6 +140,20 @@ compared with the oracle through `capsaicin-diff`
 (`capsaicin/tests/ac_oracle.rs`): `atol = 1e-15` with `rtol = 1e-10`, and
 `1e-9` for `lc-ladder-ac`, at the same frequencies to `1e-12`.
 
+## Transient analysis
+
+`capsaicin::transient::TransientAnalysis` borrows the same linear assembly
+as AC. A caller supplies a `Tran` card, source waveforms and initial
+conditions. The netlist-to-analysis adapter lives in the differential tests.
+Only the tests read these cards from a deck.
+
+Each run owns its integration history, step proposal and reusable sparse
+solver workspace. `step` returns a borrowed point at zero and then at each
+accepted time. `run` collects the remaining points. Both methods start with
+backward Euler and restart at source corners. A caller can request a cut
+without a restart. The equations, error control and comparisons with the
+pinned oracle are in [`transient.md`](transient.md).
+
 ## Checking it against the oracle
 
 Every analysis and every device model is differentially tested against
@@ -157,6 +170,8 @@ per signal against committed tolerances, and the deck comes from the corpus
   the spec route.
 - [`mna.md`](mna.md): the MNA formulation, its sign conventions and the
   stamp table.
+- [`transient.md`](transient.md) gives the trapezoidal and Gear-2
+  coefficients, local error control, breakpoints and oracle tests (#435).
 - [`newton.md`](newton.md): the Newton iteration of the DC operating point,
   its convergence criterion, device limiting, gmin stepping and source
   stepping, and how it is held to the oracle (#123).

@@ -304,8 +304,10 @@ and a block is disbanded when its unit ends, because its lanes then decide
 separately:
 
 - **Accepted**: commit the point, choose the next step, requeue.
-- **Rejected** (error too large): restore the variant to its last committed
-  point, halve the step, requeue.
+- **Rejected** (error too large) keeps the last committed point and
+  requeues the variant with a shorter step. [Linear transient
+  analysis](transient.md) scales it by the estimated error and order,
+  with the retry factor bounded between 0.25 and 0.9.
 - **Finished** (stop time reached) or **failed** (step below the floor,
   iteration limit): leave the queue with that status.
 

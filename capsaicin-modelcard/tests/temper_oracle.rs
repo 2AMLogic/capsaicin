@@ -31,7 +31,7 @@
 mod common;
 
 use capsaicin_modelcard::{Instance, ResolvedInstance, SeriesResistance};
-use common::{changed, close, definitions, load_text, oracle, printed, resolve, run_deck, scalar};
+use common::{changed, close, definitions, load_text, ngspice, printed, resolve, run_deck, scalar};
 
 const TEMPER_LOCAL: &str = include_str!("fixtures/temper_local.sp");
 const TEMPER_GLOBAL: &str = include_str!("fixtures/temper_global.sp");
@@ -144,7 +144,7 @@ fn a_series_resistor_under_a_parameter_named_temper_follows_the_temperature() {
 
 #[test]
 fn temper_is_the_circuit_temperature_as_ngspice_reads_it() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     eprintln!(
@@ -178,7 +178,7 @@ fn temper_is_the_circuit_temperature_as_ngspice_reads_it() {
 
 #[test]
 fn builtin_names_match_ngspice() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     let out = run_deck("builtin-names", BUILTIN_NAMES, "", &oracle).expect("ngspice run");
@@ -203,7 +203,7 @@ fn builtin_names_match_ngspice() {
 
 #[test]
 fn a_series_resistor_under_temper_is_what_ngspice_measures() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     let decks = [
