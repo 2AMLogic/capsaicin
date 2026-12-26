@@ -857,7 +857,7 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min: u8) -> fmt::Result {
         ExprKind::Paren(inner) => write!(f, "({inner})"),
         ExprKind::Unary(op, operand) => {
             f.write_str(op.symbol())?;
-            write!(f, "{operand}")
+            write_expr(operand, f, UNARY_PRECEDENCE)
         }
         ExprKind::Binary(op, left, right) => {
             write_expr(left, f, op.precedence())?;
@@ -982,7 +982,7 @@ mod tests {
                 site: Site::at(Span::new(0, 0, 0)),
             }
             .to_string(),
-            "-a ** b",
+            "-(a ** b)",
             "a unary operator binds tighter than ** in the LRM"
         );
         assert_eq!(

@@ -598,7 +598,14 @@ The parser is a recursive descent with one token of lookahead. Operators
 are read by precedence climbing, so the recursion grows with the nesting of
 parentheses, calls, unary operators and conditionals, not with the length
 of an expression; blocks and statements nest in the same counter, which has
-a limit, `Limits::max_nesting_depth` (default 200), so that no input can
+a limit, `Limits::max_nesting_depth` (default 200).
+
+The tree of an expression can be higher than that recursion is deep: a chain
+such as `a + b + c` is read by a loop and built one level higher at each
+operator, and walking, printing, cloning, comparing or dropping a tree
+recurses once per level. `Limits::max_expression_depth` (default 500) limits
+the levels of one expression, so a chain of 499 operators is accepted and
+one of 500 is `nesting_too_deep`. With the default limits no input can
 exhaust the stack. A run collects at most 100 diagnostics, as the
 preprocessor does.
 
@@ -610,7 +617,7 @@ The diagnostics of the parser:
 | `unexpected_eof` | the input ends inside a construct the parser has not finished | `` expected an expression, found the end of the input ``; `` expected 'end' to close the block opened at t.va:2:18 `` |
 | `unsupported_statement` | a statement of the language the subset does not accept; the statement is skipped whole | `` the 'case' statement is not supported `` |
 | `unsupported_construct` | a construct of the language the subset does not accept | `` arrays are not supported `` |
-| `nesting_too_deep` | deeper than `max_nesting_depth` | `` nested deeper than the limit of 200 `` |
+| `nesting_too_deep` | deeper than `max_nesting_depth`, or an expression higher than `max_expression_depth` | `` nested deeper than the limit of 200 ``; `` expression deeper than the limit of 500 `` |
 
 A diagnostic in text a macro brought to the stream carries the notes of
 the token stream, naming each invocation on the way there.
@@ -618,9 +625,10 @@ the token stream, naming each invocation on the way there.
 ### Tests
 
 `cargo test -p capsaicin-verilog-a` runs the unit tests of the lexer and
-the parser and the integration suites over this repository's own files. No suite reads a
-file outside `tests/fixtures/`, and every file there was written for this
-repository: none is copied from a model or a PDK. A fourth suite, ignored
+the parser and the integration suites over this repository's own files.
+Those suites read no file outside `tests/fixtures/`, and every file there was
+written for this repository: none is copied from a model or a PDK. One more
+suite, ignored
 unless `CAPSAICIN_VA_ROOT` names a checkout, runs the preprocessor over a
 compact model the oracle compiles.
 

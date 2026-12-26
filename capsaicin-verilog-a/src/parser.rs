@@ -13,9 +13,16 @@
 //! are read by precedence climbing, so the depth of the recursion grows
 //! with the nesting of parentheses, calls, unary operators and conditionals
 //! in an expression, not with its length; blocks and statements nest in the
-//! same counter. The counter has a limit,
-//! [`Limits::max_nesting_depth`](crate::Limits::max_nesting_depth), so that
-//! no input can exhaust the stack.
+//! same counter, which
+//! [`Limits::max_nesting_depth`](crate::Limits::max_nesting_depth) limits.
+//!
+//! That bounds the parser's recursion but not the height of the tree: a
+//! chain such as `a + b + c` is read by a loop and built one level higher
+//! at each operator, and code that walks, prints, clones, compares or drops
+//! an expression recurses once per level.
+//! [`Limits::max_expression_depth`](crate::Limits::max_expression_depth)
+//! limits that height, so that with the default limits no input can exhaust
+//! the stack.
 //!
 //! After a diagnostic the parser recovers at the boundary of the construct
 //! it was reading, the end of the statement, the declaration or the module,
@@ -507,32 +514,35 @@ impl<'a> Run<'a> {
     }
 
     /// Skips the statement that follows one the parser does not read: a
-    /// block to its closing keyword, anything else to its `;`.
+    /// block to its closing keyword, anything else to its `;`. Loop headers
+    /// and event or delay controls in front of it are skipped by a loop, so
+    /// any number of them takes no stack.
     fn skip_statement(&mut self) {
-        match self.peek_kind() {
-            Some(TokenKind::Keyword(word)) => {
-                let word = *word;
-                if UNREAD_BLOCKS.iter().any(|(opened, _)| *opened == word) {
-                    return self.skip_block(word);
-                }
-                if matches!(word, "for" | "while" | "repeat" | "forever" | "wait") {
+        loop {
+            match self.peek_kind() {
+                Some(TokenKind::Keyword(word)) => {
+                    let word = *word;
+                    if UNREAD_BLOCKS.iter().any(|(opened, _)| *opened == word) {
+                        return self.skip_block(word);
+                    }
+                    if !matches!(word, "for" | "while" | "repeat" | "forever" | "wait") {
+                        break;
+                    }
                     self.bump();
                     if self.at_punct("(") {
                         self.skip_group("(", ")");
                     }
-                    return self.skip_statement();
                 }
-            }
-            Some(TokenKind::Punct("@")) | Some(TokenKind::Punct("#")) => {
-                self.bump();
-                if self.at_punct("(") {
-                    self.skip_group("(", ")");
-                } else {
+                Some(TokenKind::Punct("@")) | Some(TokenKind::Punct("#")) => {
                     self.bump();
+                    if self.at_punct("(") {
+                        self.skip_group("(", ")");
+                    } else {
+                        self.bump();
+                    }
                 }
-                return self.skip_statement();
+                _ => break,
             }
-            _ => {}
         }
         self.sync_statement();
     }
@@ -571,6 +581,20 @@ impl<'a> Run<'a> {
         let found = read(self);
         self.depth -= 1;
         found
+    }
+
+    /// `height`, the number of levels of an expression about to be built,
+    /// or a diagnostic when it is more than the limit.
+    fn bounded(&mut self, height: usize) -> Option<usize> {
+        let limit = self.limits.max_expression_depth;
+        if height > limit {
+            self.error_here(
+                DiagnosticKind::NestingTooDeep,
+                format!("expression deeper than the limit of {limit}"),
+            );
+            return None;
+        }
+        Some(height)
     }
 
     // ---- names and attributes ----
@@ -1652,7 +1676,7 @@ impl<'a> Run<'a> {
                 let mut arguments = Vec::new();
                 if self.at_punct("(") {
                     let opened = self.open(")", "the argument list");
-                    arguments = self.arguments(&opened)?;
+                    arguments = self.arguments(&opened)?.0;
                 }
                 if !self.expect_punct(";", "';' after the call") {
                     self.sync_statement();
@@ -1718,17 +1742,21 @@ impl<'a> Run<'a> {
 
     /// The comma-separated expressions of a call or of a system task, up to
     /// the closing bracket of `opened`, which is read.
-    fn arguments(&mut self, opened: &Opened) -> Option<Vec<Expr>> {
+    /// Returns the arguments and the height of the tallest, 0 for none.
+    fn arguments(&mut self, opened: &Opened) -> Option<(Vec<Expr>, usize)> {
         let mut arguments = Vec::new();
+        let mut tallest = 0;
         if !self.at_punct(opened.close) {
             loop {
-                arguments.push(self.expression()?);
+                let (argument, height) = self.measured_expression()?;
+                arguments.push(argument);
+                tallest = tallest.max(height);
                 if !self.eat_punct(",") {
                     break;
                 }
             }
         }
-        self.close(opened).then_some(arguments)
+        self.close(opened).then_some((arguments, tallest))
     }
 
     /// `x = v;`, `V(a, b) <+ v;` or the indirect contribution the subset
@@ -1943,36 +1971,44 @@ impl<'a> Run<'a> {
 
     /// An expression (LRM Annex A.8.3), or `None` after a diagnostic.
     fn expression(&mut self) -> Option<Expr> {
+        self.measured_expression().map(|(expr, _)| expr)
+    }
+
+    /// [`expression`](Self::expression) with the number of levels of the
+    /// tree it built, which the functions below it return too.
+    fn measured_expression(&mut self) -> Option<(Expr, usize)> {
         self.nested(|this| this.conditional())
     }
 
     /// `a ? b : c`, which binds loosest of the operators and associates to
     /// the right.
-    fn conditional(&mut self) -> Option<Expr> {
-        let condition = self.binary(0)?;
+    fn conditional(&mut self) -> Option<(Expr, usize)> {
+        let (condition, height) = self.binary(0)?;
         if !self.at_punct("?") {
-            return Some(condition);
+            return Some((condition, height));
         }
         self.bump();
-        let then = self.expression()?;
+        let (then, then_height) = self.measured_expression()?;
         if !self.expect_punct(":", "':' in the conditional expression") {
             return None;
         }
-        let otherwise = self.expression()?;
-        Some(Expr {
+        let (otherwise, otherwise_height) = self.measured_expression()?;
+        let height = self.bounded(height.max(then_height).max(otherwise_height) + 1)?;
+        let expr = Expr {
             site: Site {
                 start: condition.site.start,
                 end: otherwise.site.end,
                 invocation: condition.site.invocation.clone(),
             },
             kind: ExprKind::Conditional(Box::new(condition), Box::new(then), Box::new(otherwise)),
-        })
+        };
+        Some((expr, height))
     }
 
     /// The binary operators of Table 4-3 that bind at least as tightly as
     /// `min`, read from left to right.
-    fn binary(&mut self, min: u8) -> Option<Expr> {
-        let mut left = self.unary()?;
+    fn binary(&mut self, min: u8) -> Option<(Expr, usize)> {
+        let (mut left, mut height) = self.unary()?;
         loop {
             let op = match self.peek_kind() {
                 Some(TokenKind::Punct(spelling)) => binary_op(spelling),
@@ -1982,7 +2018,8 @@ impl<'a> Run<'a> {
                 break;
             };
             self.bump();
-            let right = self.binary(op.precedence() + 1)?;
+            let (right, right_height) = self.binary(op.precedence() + 1)?;
+            height = self.bounded(height.max(right_height) + 1)?;
             left = Expr {
                 site: Site {
                     start: left.site.start,
@@ -1992,11 +2029,11 @@ impl<'a> Run<'a> {
                 kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
             };
         }
-        Some(left)
+        Some((left, height))
     }
 
     /// A unary operator and its operand (LRM Table 4-3, highest).
-    fn unary(&mut self) -> Option<Expr> {
+    fn unary(&mut self) -> Option<(Expr, usize)> {
         let op = match self.peek_kind() {
             Some(TokenKind::Punct(spelling)) => unary_op(spelling),
             _ => None,
@@ -2007,16 +2044,18 @@ impl<'a> Run<'a> {
         self.nested(|this| {
             let first = this.here()?;
             this.bump();
-            let operand = this.unary()?;
-            Some(Expr {
+            let (operand, height) = this.unary()?;
+            let height = this.bounded(height + 1)?;
+            let expr = Expr {
                 site: this.site_from(&first),
                 kind: ExprKind::Unary(op, Box::new(operand)),
-            })
+            };
+            Some((expr, height))
         })
     }
 
     /// A primary (LRM Annex A.8.4).
-    fn primary(&mut self) -> Option<Expr> {
+    fn primary(&mut self) -> Option<(Expr, usize)> {
         let first = match self.here() {
             Some(site) => site,
             None => {
@@ -2032,6 +2071,8 @@ impl<'a> Run<'a> {
             self.attributes();
             return self.primary();
         }
+        // A constant or a name is one level; parentheses add one.
+        let mut height = 1;
         let kind = match self.peek_kind() {
             Some(TokenKind::Integer(text)) => {
                 let size = text.clone();
@@ -2083,11 +2124,13 @@ impl<'a> Run<'a> {
             }
             Some(TokenKind::Punct("(")) => {
                 let opened = self.open(")", "the parenthesised expression");
-                let inner = self.expression();
+                let inner = self.measured_expression();
                 if !self.close(&opened) {
                     return None;
                 }
-                ExprKind::Paren(Box::new(inner?))
+                let (inner, inner_height) = inner?;
+                height = self.bounded(inner_height + 1)?;
+                ExprKind::Paren(Box::new(inner))
             }
             Some(TokenKind::Punct("{")) => {
                 self.error_here(
@@ -2106,10 +2149,11 @@ impl<'a> Run<'a> {
                 return None;
             }
         };
-        Some(Expr {
+        let expr = Expr {
             kind,
             site: self.site_from(&first),
-        })
+        };
+        Some((expr, height))
     }
 
     /// A based constant whose base and digits are at the cursor, with the
@@ -2135,7 +2179,7 @@ impl<'a> Run<'a> {
 
     /// What an identifier names where an expression is expected: a value,
     /// or a call when parentheses follow.
-    fn name_use(&mut self, name: Name) -> Option<Expr> {
+    fn name_use(&mut self, name: Name) -> Option<(Expr, usize)> {
         if self.at_punct("(") {
             let site = name.site.clone();
             return self.call(Callee::Identifier(name), site);
@@ -2154,15 +2198,16 @@ impl<'a> Run<'a> {
             );
             self.skip_group("[", "]");
         }
-        Some(Expr {
+        let expr = Expr {
             site: name.site.clone(),
             kind: ExprKind::Ident(name),
-        })
+        };
+        Some((expr, 1))
     }
 
     /// A call whose `(` is at the cursor, or a port probe `I(<p>)` (LRM
     /// 5.4.3). `first` is the site of the callee.
-    fn call(&mut self, callee: Callee, first: Site) -> Option<Expr> {
+    fn call(&mut self, callee: Callee, first: Site) -> Option<(Expr, usize)> {
         if !self.at_punct("(") {
             self.expected("'(' after the name of a function");
             return None;
@@ -2174,19 +2219,22 @@ impl<'a> Run<'a> {
             if !self.close(&opened) {
                 return None;
             }
-            return Some(Expr {
+            let expr = Expr {
                 site: self.site_from(&first),
                 kind: ExprKind::PortProbe(Box::new(PortProbe {
                     function: callee,
                     port,
                 })),
-            });
+            };
+            return Some((expr, 1));
         }
-        let arguments = self.arguments(&opened)?;
-        Some(Expr {
+        let (arguments, tallest) = self.arguments(&opened)?;
+        let height = self.bounded(tallest + 1)?;
+        let expr = Expr {
             site: self.site_from(&first),
             kind: ExprKind::Call(Box::new(Call { callee, arguments })),
-        })
+        };
+        Some((expr, height))
     }
 }
 

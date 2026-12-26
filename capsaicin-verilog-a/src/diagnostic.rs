@@ -83,7 +83,8 @@ pub enum DiagnosticKind {
     /// array declaration or a module instantiation.
     UnsupportedConstruct,
     /// Parentheses, operators, calls, blocks or statements nested deeper
-    /// than the configured limit (see [`Limits`](crate::Limits)).
+    /// than the configured limit, or an expression tree with more levels
+    /// than its limit (see [`Limits`](crate::Limits)).
     NestingTooDeep,
 }
 

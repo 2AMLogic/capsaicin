@@ -1230,3 +1230,84 @@ fn the_parser_exposes_its_limits() {
     assert_eq!(Parser::new(limits).limits(), &limits);
     assert_eq!(Parser::default().limits(), &Limits::default());
 }
+
+/// `module m; analog x = <expr>; endmodule`
+fn assigning(expr: &str) -> String {
+    format!("module m; analog x = {expr}; endmodule")
+}
+
+/// A chain of `operators` additions, a tree of `operators + 1` levels.
+fn chain(operators: usize) -> String {
+    format!("1{}", " + 1".repeat(operators))
+}
+
+#[test]
+fn an_expression_higher_than_the_limit_is_a_diagnostic() {
+    let limit = Limits::default().max_expression_depth;
+    // The height adds up through parentheses, unary operators, calls and
+    // conditionals, which the nesting counter alone does not see.
+    let mut stacked = "1".to_string();
+    for _ in 0..100 {
+        stacked = format!("({stacked}{})", " + 1".repeat(100));
+    }
+    for expr in [
+        chain(limit),
+        chain(100_000),
+        stacked,
+        format!("-({})", chain(limit - 2)),
+        format!("exp({})", chain(limit - 1)),
+        format!("a ? {} : b", chain(limit - 1)),
+    ] {
+        let diagnostics = parse_with(Config::default(), &[], &assigning(&expr))
+            .expect_err("too high")
+            .to_string();
+        assert!(
+            diagnostics
+                .ends_with("error[nesting_too_deep]: expression deeper than the limit of 500"),
+            "{diagnostics}"
+        );
+    }
+}
+
+#[test]
+fn a_tree_at_the_limit_can_be_walked_printed_cloned_compared_and_dropped() {
+    let limit = Limits::default().max_expression_depth;
+    // The stack a spawned thread has by default.
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    let run = move || {
+        let text = chain(limit - 1);
+        let tree = parse_with(Config::default(), &[], &assigning(&text)).expect("at the limit");
+        let copy = tree.descriptions.clone();
+        assert_eq!(copy, tree.descriptions);
+        assert!(!format!("{copy:?}").is_empty());
+        let Description::Module(module) = &tree.descriptions[0] else {
+            panic!("a module");
+        };
+        let Item::Analog(analog) = &module.items[0] else {
+            panic!("an analog block");
+        };
+        let StatementKind::Assignment { value, .. } = &analog.body.kind else {
+            panic!("an assignment");
+        };
+        assert_eq!(value.to_string(), text);
+        let mut visited = 0;
+        value.walk(&mut |_| visited += 1);
+        assert_eq!(visited, 2 * limit - 1);
+    };
+    thread
+        .spawn(run)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+}
+
+#[test]
+fn any_number_of_controls_before_an_unread_statement_takes_no_stack() {
+    for control in ["for (;;) ", "@(x) ", "#1 ", "forever "] {
+        let text = format!(
+            "module m; analog case (x) endcase analog @(y) {}x = 1; endmodule",
+            control.repeat(100_000)
+        );
+        parse_with(Config::default(), &[], &text).expect_err("unsupported");
+    }
+}
