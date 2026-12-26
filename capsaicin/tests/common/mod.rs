@@ -81,13 +81,8 @@ impl Block for Polynomial {
 #[derive(Debug, Clone)]
 pub struct Diode {
     pub saturation: Vec<f64>,
-    pub emission: Vec<f64>,
-    pub kelvin: f64,
     /// `n k T / q` per instance, so that evaluating allocates nothing.
     vt: Vec<f64>,
-    /// Whether the junction is limited; without it the iteration expands
-    /// wherever the linearised circuit proposes.
-    pub limiting: bool,
     limiters: Vec<Limiter>,
     pub evaluated: RefCell<Vec<f64>>,
 }
@@ -113,10 +108,7 @@ impl Diode {
         };
         Self {
             saturation,
-            emission,
-            kelvin,
             vt,
-            limiting,
             limiters,
             evaluated: RefCell::new(Vec::new()),
         }
@@ -173,7 +165,6 @@ pub fn junction_current(voltage: f64, vt: f64, saturation: f64, gmin: f64) -> (f
 pub struct SquareLawFet {
     pub beta: Vec<f64>,
     pub vth: Vec<f64>,
-    pub limiting: bool,
     limiters: Vec<Limiter>,
     /// Every `(v_gs, v_ds)` the block was evaluated at, per lane.
     pub evaluated: RefCell<Vec<(f64, f64)>>,
@@ -192,7 +183,6 @@ impl SquareLawFet {
         Self {
             beta,
             vth,
-            limiting,
             limiters,
             evaluated: RefCell::new(Vec::new()),
         }
@@ -256,12 +246,8 @@ pub struct SquareLawFetWithBulk {
     pub drain_saturation: Vec<f64>,
     /// The saturation current of the bulk-source junction of each instance.
     pub source_saturation: Vec<f64>,
-    pub emission: Vec<f64>,
-    pub kelvin: f64,
     /// Whether the voltages are limited.
     pub limiting: bool,
-    /// Whether the bulk-source junction is listed before the bulk-drain one.
-    pub source_first: bool,
     vt: Vec<f64>,
     limiters: Vec<Limiter>,
     /// Every `(v_gs, v_ds, v_bd, v_bs)` the block was evaluated at, per lane.
@@ -316,10 +302,7 @@ impl SquareLawFetWithBulk {
             vth,
             drain_saturation,
             source_saturation,
-            emission,
-            kelvin,
             limiting,
-            source_first: false,
             vt,
             limiters,
             evaluated: RefCell::new(Vec::new()),
@@ -332,7 +315,6 @@ impl SquareLawFetWithBulk {
         if self.limiting {
             self.limiters.swap(2, 3);
         }
-        self.source_first = true;
         self
     }
 }
