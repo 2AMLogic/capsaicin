@@ -225,10 +225,10 @@ macro_rules! parameters {
             /// 1 outside 0 and 1, `rbodymod` to 0 outside 0 to 2, and
             /// `tempmod` to 0 outside 0 to 3. A `tempmod` the card writes of
             /// 2 or 3 is a model the later manuals define and the core
-            /// holds (`Dc::check`); on the 4.5 line the 3 is the reset,
-            /// decided with the line the card declares
-            /// (`Params::temperature_model`). Returns `false` for any other
-            /// name.
+            /// holds (`Dc::mobility_coefficients_at_temperature`); on the
+            /// 4.5 line the 3 is the reset, decided with the line the card
+            /// declares (`Params::temperature_model`). Returns `false` for
+            /// any other name.
             fn set_selector(&mut self, name: &str, value: f64) -> bool {
                 let selector = Self::integer_selector(value);
                 match name {
