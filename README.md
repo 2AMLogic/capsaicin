@@ -12,10 +12,11 @@ nonlinear devices are blocks, checked against ngspice; it sweeps a linear
 circuit's small-signal response over frequency (`capsaicin::ac`), also checked
 against ngspice. It integrates linear circuits in time with trapezoidal
 or Gear-2 steps (`capsaicin::transient`), checked against the same oracle.
-The first increments of the BSIM4 DC core (`capsaicin::bsim4`) hold its
-threshold voltage and the n-channel drain current and conductances to the
-oracle on the committed decks, and refuse what they do not hold, so
-nothing reads a deck end to end. This repository
+The BSIM4 DC core (`capsaicin::bsim4`) checks threshold voltage, drain
+current and conductances for supported n- and p-channel configurations
+against ngspice on the committed decks. Its coverage and remaining gaps
+are tracked in [the BSIM4 feature table](docs/bsim4.md#the-dc-core-feature-set-and-status).
+This repository
 holds the plan and the rules, and the tools made so far, among them
 `capsaicin-diff`, the raw-file reader and waveform comparator the tests
 against ngspice are made with, `capsaicin-netlist`, the netlist parser for
