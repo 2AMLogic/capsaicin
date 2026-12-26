@@ -4458,11 +4458,10 @@ fn degenerate_threshold_cards_are_refused() {
     }
 }
 
-/// The large `ud` probes have drain currents well below the 1 pA floor of
-/// the general comparison. Check them directly, including the sign and
-/// magnitude returned by both current entry points.
+/// Large `ud` takes the current and conductances below the usual floors.
+/// The oracle still resolves them on these two decks.
 #[test]
-fn high_k_mobility_at_large_ud_matches_even_below_the_current_floor() {
+fn high_k_mobility_at_large_ud_matches_even_below_the_floors() {
     for (name, temp, length, vth, count) in [
         (
             "mobility_high_k_ud_extreme.sp",
@@ -4493,12 +4492,19 @@ fn high_k_mobility_at_large_ud_matches_even_below_the_current_floor() {
             let dc = Dc::new(params, polarity, inst.temp);
             let threshold = dc.vth(&inst, vds, vgs, 0.0).unwrap();
             check(name, &device.name, "vth", threshold, vth, 0.0, 1e-6);
-            let (_, _, id) = values
-                .iter()
-                .find(|(m, f, _)| *m == device.name && f == "id")
-                .unwrap();
             let point = dc.evaluate(&inst, vds, vgs, 0.0).unwrap();
-            check(name, &device.name, "id", point.id, *id, 0.0, 2e-4);
+            for (field, got) in [
+                ("id", point.id),
+                ("gm", point.gm),
+                ("gds", point.gds),
+                ("gmbs", point.gmb),
+            ] {
+                let (_, _, want) = values
+                    .iter()
+                    .find(|(m, f, _)| *m == device.name && f == field)
+                    .unwrap();
+                check(name, &device.name, field, got, *want, 0.0, 2e-4);
+            }
             assert_eq!(dc.drain_current(&inst, vds, vgs, 0.0).unwrap(), point.id);
         }
     }

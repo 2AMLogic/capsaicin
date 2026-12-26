@@ -2778,6 +2778,36 @@ impl Dc {
         Ok(self.sign() * frame_sign(vds) * self.core_n::<false>(inst, d, g, b, op)?.id)
     }
 
+    /// Both the operating and reference overdrives use (3.1.6). The
+    /// temperature factor scales only the card offset, before the
+    /// length correction (`offset_scaling.sp`).
+    fn overdrive_parameters(&self, s: &Sized) -> (f64, f64) {
+        let p = &self.params;
+        let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
+        let voff = p.voff * (1.0 + p.tvoff * self.temperature().delta) + p.voffl / s.leff;
+        (m_star, voff)
+    }
+
+    /// The overdrive of (3.1.6) at the threshold with the body bias at
+    /// zero: the numerator at `Vgs = Vth`, `n Vt ln 2`, over the
+    /// denominator there, with the swing factor of (3.2.3) at zero body
+    /// and drain bias, after the limit below 0.5. The `ud` term of the
+    /// high-k model divides the overdrive by it
+    /// (`docs/bsim4.md`, "The high-k mobility model").
+    fn high_k_threshold_overdrive(&self, s: &Sized) -> f64 {
+        let p = &self.params;
+        let coxe = self.coxe();
+        let factor = short_channel_factor(Tangent::<false>::from(p.dvt1 * s.leff / s.lt0)).value;
+        let raw_n = 1.0 + p.nfactor * s.cdep0 / coxe + (p.cdsc * factor + p.cit) / coxe;
+        let n = limited_below_half(raw_n).0;
+        let (m_star, voff) = self.overdrive_parameters(s);
+        let nvt = n * self.vt();
+        // This exponential can saturate even in strong inversion at the
+        // applied gate bias (m82 to m86 of mobility_ud_46.sp).
+        let exp = bounded_exp(Tangent::<false>::from(voff / nvt)).value;
+        nvt * std::f64::consts::LN_2 / (m_star + n * coxe / s.cdep0 * exp)
+    }
+
     fn threshold_and_overdrive<const TRACK: bool>(
         &self,
         s: &Sized,
@@ -2792,13 +2822,9 @@ impl Dc {
         let threshold = self.vth_n(s, b, vds, &swing)?;
         let vth = threshold.vth;
         let n = swing.n;
-        // The oracle scales the offset by `1 + tvoff (T - Tnom)`, the
-        // temperature difference in kelvin, instead of adding the
-        // coefficient (`docs/bsim4.md`).
-        let voff = p.voff * (1.0 + p.tvoff * (self.temp_k - (p.tnom + KELVIN))) + p.voffl / s.leff;
 
         // (3.1.6a), (3.1.6b): the effective gate overdrive.
-        let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
+        let (m_star, voff) = self.overdrive_parameters(s);
         let nvt = n * self.vt();
         let overdrive = self.gate_overdrive(s, vgs, vth);
         let numerator_arg = m_star * overdrive / nvt;
@@ -3276,26 +3302,6 @@ impl Dc {
 /// confirmed the parameter check at the evaluated geometry. Elsewhere the
 /// card's value is taken as the oracle takes it: a negative `a2` makes λ
 /// negative and its Early voltage with it (`nonsaturation_negative.sp`).
-impl Dc {
-    /// The overdrive of (3.1.6) at the threshold with the body bias at
-    /// zero: the numerator at `Vgs = Vth`, `n Vt ln 2`, over the
-    /// denominator there, with the swing factor of (3.2.3) at zero body
-    /// and drain bias, after the limit below 0.5. The `ud` term of the
-    /// high-k model divides the overdrive by it
-    /// (`docs/bsim4.md`, "The high-k mobility model").
-    fn high_k_threshold_overdrive(&self, s: &Sized) -> f64 {
-        let p = &self.params;
-        let coxe = self.coxe();
-        let factor = short_channel_factor(Tangent::<false>::from(p.dvt1 * s.leff / s.lt0)).value;
-        let raw_n = 1.0 + p.nfactor * s.cdep0 / coxe + (p.cdsc * factor + p.cit) / coxe;
-        let n = limited_below_half(raw_n).0;
-        let m_star = 0.5 + p.minv.atan() / std::f64::consts::PI;
-        let nvt = n * self.vt();
-        let voff = p.voff * (1.0 + p.tvoff * (self.temp_k - (p.tnom + KELVIN))) + p.voffl / s.leff;
-        nvt * std::f64::consts::LN_2 / (m_star + n * coxe / s.cdep0 * (voff / nvt).exp())
-    }
-}
-
 fn nonsaturation_coefficient<const TRACK: bool>(
     p: &Params,
     vgsteff: Tangent<TRACK>,
