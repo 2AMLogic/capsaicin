@@ -35,9 +35,10 @@ set, including the alias `v(v1#branch)` for `i(v1)`. Unknown names drop
 out. Selecting no existing unknown gives `DcError::NoData`.
 
 The grid starts at the written start and adds the signed step repeatedly.
-The endpoint admits an absolute rounding margin of `1000 * f64::EPSILON`,
-consistent with ngspice-47 probes on 2026-12-25. For example,
-`.dc I1 0 1p 0.3p` includes 1.2 pA and stops there. Zero, wrong-sign and
+The endpoint admits an absolute rounding margin of `1000 * f64::EPSILON`.
+The signed overshoot is compared directly with the margin. For example,
+`.dc I1 0 1p 0.3p` includes 1.2 pA, and `.dc V1 512 513 0.2` ends at the
+fifth point (about 512.8 V), matching ngspice-47. Zero, wrong-sign and
 non-advancing steps, non-finite bounds, repeated or unknown sources and
 more than 10 million points across both dimensions give
 `DcError::InvalidSweep`. The oracle writes no rows for a wrong-sign step.
@@ -59,11 +60,14 @@ side changes. For changed matrix entries it refactors and selects fresh
 pivots if necessary. A failed pivot is mapped back to the circuit ordering.
 
 `DcError::Singular` names a voltage or branch current. Round-off can
-leave a tiny pivot where the matrix is in fact singular, as on a floating
-part of a circuit, so before the solve we eliminate the same stamps
-without rounding, in integers modulo a prime. A matrix that is singular in
-exact arithmetic is always refused, however the circuit is scaled or its
-cards are ordered. A regular but ill-conditioned one is left to the solver.
+leave a tiny pivot in a singular matrix, as on a floating part of a
+circuit. The driver checks the rank once per deck before solving. It uses
+the exact values of the parsed coefficients and takes resistor reciprocals
+in the arithmetic of the check. Full rank modulo a prime proves full
+rank over the rationals. When the modular matrix loses rank, a second
+elimination with arbitrary-precision rationals determines whether the
+circuit is singular. The sparse numerical solver still handles the
+floating-point conditioning of the solve.
 The pinned oracle can return a solution after fallbacks for a floating part
 or a node reached only through a capacitor. We deliberately reject both.
 Two unequal ideal voltage sources in parallel fail in both simulators.

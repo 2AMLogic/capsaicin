@@ -183,6 +183,20 @@ fn coupled_controlled_sources_do_not_ground_a_floating_part() {
 }
 
 #[test]
+fn reciprocal_conductances_preserve_singular_feedback() {
+    // out = 6 * mid, so (mid - out) / 5 + mid vanishes identically.
+    // With no injection the voltage is undetermined. With 1 A it is impossible.
+    let feedback = "R1 out mid 5\nR2 mid 0 1\nE1 out 0 mid 0 6";
+    for source in ["", "\nI1 0 mid 1"] {
+        let err = solve(&format!("{feedback}{source}\n.op")).unwrap_err();
+        let DcError::Singular { unknown } = err else {
+            panic!("{err}");
+        };
+        assert!(["v(mid)", "v(out)", "i(e1)"].contains(&unknown.as_str()));
+    }
+}
+
+#[test]
 fn a_badly_scaled_cascade_solves_in_either_card_order() {
     let mut cards = [
         "E1 out 0 n1 0 1000",

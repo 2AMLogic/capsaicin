@@ -430,7 +430,7 @@ fn grid(
     let mut values = Vec::new();
     let mut value = start;
     let direction = step.signum();
-    while direction * value <= direction * stop + SLACK {
+    while direction * (value - stop) <= SLACK {
         if values.len() == limit {
             return Err(invalid("too many sweep points"));
         }

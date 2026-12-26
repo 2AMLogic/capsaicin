@@ -26,6 +26,7 @@ faer = ["dep:faer", "dep:dyn-stack"]
 capsaicin-netlist = { path = "../capsaicin-netlist", version = "0.0.0" }
 faer = { package = "faier", version = "0.25", default-features = false, features = ["std", "sparse-linalg"], optional = true }
 dyn-stack = { version = "=0.13.2", optional = true }
+num-rational = "0.4"
 
 [dev-dependencies]
 capsaicin-diff = { path = "../capsaicin-diff" }

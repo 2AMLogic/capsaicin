@@ -1,0 +1,12 @@
+Title: * parallel loads whose dc pivots can vanish modulo a prime
+Command: ngspice-47
+Plotname: Operating Point
+Flags: real
+No. Variables: 2
+No. Points: 1
+Variables:
+	0	v(out)	voltage
+	1	v(other)	voltage
+Values:
+0		1.000000000000000e+00
+	2.440810203552214e-04

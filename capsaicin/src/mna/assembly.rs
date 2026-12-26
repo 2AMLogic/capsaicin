@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use super::circuit::{Ac, BuildError, Circuit, Element, GROUND};
 use super::pattern::{Matrix, Pattern, NO_SLOT};
-use super::scalar::{Complex, Scalar};
+use super::scalar::{Complex, Scalar, StampValue};
 use super::stamp::{
     self, AdmittanceSlots, BranchSlots, CccsSlots, CcvsSlots, CouplingSlots, CurrentSlots,
     InductorSlots, VccsSlots, VcvsSlots,
@@ -56,8 +56,12 @@ impl Resistors {
     /// Stamps every resistor with its conductance `1 / R`. Allocates
     /// nothing.
     pub fn stamp_dc<T: Scalar>(&self, m: &mut Matrix<T>) {
+        self.write_matrix(m);
+    }
+
+    fn write_matrix<T: StampValue>(&self, m: &mut Matrix<T>) {
         for (slots, &ohms) in self.slots.iter().zip(&self.ohms) {
-            stamp::admittances(std::slice::from_ref(slots), &[T::from_f64(1.0 / ohms)], m);
+            slots.write_matrix(T::conductance(ohms), m);
         }
     }
 
@@ -274,7 +278,7 @@ impl CurrentSources {
 }
 
 macro_rules! gain_sources {
-    ($(#[$doc:meta])* $name:ident, $slots:ty, $kernel:ident) => {
+    ($(#[$doc:meta])* $name:ident, $slots:ty) => {
         $(#[$doc])*
         #[derive(Debug, Clone, Default, PartialEq)]
         pub struct $name {
@@ -299,8 +303,12 @@ macro_rules! gain_sources {
             /// source is the same at DC and in the small-signal analysis.
             /// Allocates nothing.
             pub fn stamp<T: Scalar>(&self, m: &mut Matrix<T>) {
+                self.write_matrix(m);
+            }
+
+            fn write_matrix<T: StampValue>(&self, m: &mut Matrix<T>) {
                 for (slots, &gain) in self.slots.iter().zip(&self.gain) {
-                    stamp::$kernel(std::slice::from_ref(slots), &[T::from_f64(gain)], m);
+                    slots.write_matrix(T::coefficient(gain), m);
                 }
             }
         }
@@ -310,26 +318,22 @@ macro_rules! gain_sources {
 gain_sources!(
     /// Every voltage-controlled voltage source of the circuit, in circuit order.
     Vcvss,
-    VcvsSlots,
-    vcvs
+    VcvsSlots
 );
 gain_sources!(
     /// Every voltage-controlled current source of the circuit, in circuit order.
     Vccss,
-    VccsSlots,
-    vccs
+    VccsSlots
 );
 gain_sources!(
     /// Every current-controlled voltage source of the circuit, in circuit order.
     Ccvss,
-    CcvsSlots,
-    ccvs
+    CcvsSlots
 );
 gain_sources!(
     /// Every current-controlled current source of the circuit, in circuit order.
     Cccss,
-    CccsSlots,
-    cccs
+    CccsSlots
 );
 
 /// Every nonlinear instance of the circuit, in circuit order: the
@@ -872,11 +876,27 @@ impl Assembly {
     }
 
     /// The controlled sources at their gains. Allocates nothing.
-    pub(crate) fn stamp_controlled<T: Scalar>(&self, m: &mut Matrix<T>) {
-        self.vcvss.stamp(m);
-        self.vccss.stamp(m);
-        self.ccvss.stamp(m);
-        self.cccss.stamp(m);
+    pub(crate) fn stamp_controlled<T: StampValue>(&self, m: &mut Matrix<T>) {
+        self.vcvss.write_matrix(m);
+        self.vccss.write_matrix(m);
+        self.ccvss.write_matrix(m);
+        self.cccss.write_matrix(m);
+    }
+
+    /// The DC coefficients in the arithmetic chosen by the rank test.
+    /// Inductors contribute their branch incidence entries at DC.
+    /// Independent source biases affect only the right-hand side.
+    pub(crate) fn dc_coefficients<T: StampValue>(&self) -> Matrix<T> {
+        let mut m = Matrix::filled(Arc::clone(&self.pattern), T::zero());
+        self.resistors.write_matrix(&mut m);
+        for slots in &self.inductors.slots {
+            slots.branch.write_matrix(&mut m);
+        }
+        for slots in &self.voltage_sources.slots {
+            slots.write_matrix(&mut m);
+        }
+        self.stamp_controlled(&mut m);
+        m
     }
 
     /// Writes every stamp of the linear circuit for a DC operating point:
