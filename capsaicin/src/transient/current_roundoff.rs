@@ -337,6 +337,7 @@ impl CurrentRoundoff {
         voltages: &[f64],
         admittance: &[f64],
         history: &[f64],
+        quiet: impl Fn(usize, f64) -> bool,
     ) {
         self.internal.fill(0.0);
         self.external.fill(0.0);
@@ -353,6 +354,11 @@ impl CurrentRoundoff {
             let magnitude = admittance[k].abs()
                 * (ROUND_OFF * (v_p - v_m).abs() + COMMON_MODE * (v_p.abs() + v_m.abs()))
                 + ROUND_OFF * history[k].abs();
+            // A capacitor that a source holds still carries nothing for
+            // its terms to hide.
+            if quiet(k, v_p - v_m) {
+                continue;
+            }
             if self.nodes[p].root == self.nodes[m].root {
                 self.add_path(p, m, magnitude);
             } else {
@@ -465,7 +471,7 @@ mod tests {
         assert_eq!(bound.nodes.len(), count + 1);
         assert_eq!(bound.cuts.len(), count);
         assert!(bound.internal.len() + bound.external.len() < 8 * (count + 1));
-        bound.update(&assembly, &vec![0.0; count], &[0.0], &[1.0]);
+        bound.update(&assembly, &vec![0.0; count], &[0.0], &[1.0], |_, _| false);
         for i in 1..=count {
             let branch = assembly.branch_unknown(&format!("v{i}")).unwrap() as usize;
             let expected = if i <= count / 2 { 0.0 } else { ROUND_OFF };
@@ -486,7 +492,9 @@ mod tests {
             .capacitor("cfar", "far", "sense", 1.0);
         let assembly = circuit.assemble().unwrap();
         let mut bound = CurrentRoundoff::new(&assembly).unwrap();
-        bound.update(&assembly, &[0.0; 4], &[0.0; 3], &[1.0, 2.0, 8.0]);
+        bound.update(&assembly, &[0.0; 4], &[0.0; 3], &[1.0, 2.0, 8.0], |_, _| {
+            false
+        });
         for (name, expected) in [("vsense", 1.0), ("vaux", 8.0)] {
             let branch = assembly.branch_unknown(name).unwrap() as usize;
             assert_eq!(bound.get(branch), expected * ROUND_OFF, "{name}");
@@ -505,7 +513,9 @@ mod tests {
             .capacitor("right", "c", "0", 1.0);
         let assembly = circuit.assemble().unwrap();
         let mut bound = CurrentRoundoff::new(&assembly).unwrap();
-        bound.update(&assembly, &[0.0; 3], &[0.0; 3], &[1.0, 2.0, 8.0]);
+        bound.update(&assembly, &[0.0; 3], &[0.0; 3], &[1.0, 2.0, 8.0], |_, _| {
+            false
+        });
         for name in ["v1", "v2"] {
             let branch = assembly.branch_unknown(name).unwrap() as usize;
             assert_eq!(bound.get(branch), 3.0 * ROUND_OFF, "{name}");

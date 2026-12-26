@@ -135,7 +135,10 @@ trapezoidal ringing from being rejected and damped by backward Euler.
 The sum is taken within the source's block (biconnected component) of the
 circuit graph, independent current sources left out. A branch that hangs
 from one node draws no net current through it, so its capacitors do not
-count. Sum only capacitors that cross the cut. A capacitor with
+count. A capacitor that has held the same voltage for three points and
+carries no current beyond the rounding of its terms does not count either,
+as a bypass capacitor across a DC supply does not. Sum only capacitors that
+cross the cut. A capacitor with
 both terminals on the same side contributes equal and opposite terms to
 the summed equations. A companion's voltage terms count at `128 ε` of the
 voltage across the capacitor and at `ε` of the two terminal voltages, so
@@ -145,14 +148,14 @@ sums their contributions with no per-source node lists. A circuit without
 capacitors uses the ordinary current tolerance.
 
 A source corner can step a voltage-source current, and the point solved
-at the corner holds the value before the step. The first step after a
-restart is solved whole and in halves. A current has jumped when its move
-over the first half exceeds `reltol |x| + abstol` and is more than `1000`
-times its move over the second: one that relaxes with a time constant
-$\tau$ moves only $1+h/(2\tau)$ times as much in the first half. For the
-predictor alone, a jumped current's value at the corner is replaced by the
-value after: twice the current of the half step, minus the current of the
-whole step. Any other current keeps its solved value. The published point
+at the corner holds the value before the step. A current steps there only
+where the slope of a voltage source changes. The slopes are read on both
+sides of a restart, `1e-6` of the ceiling away (the left slope is zero at
+time zero and after a jump), and the jump system is solved with each
+source set to its change of slope and no state. The result is the step of
+each source current. For the predictor alone, the value at the corner is
+replaced by the value solved there plus that step. A source that is smooth
+at the restart steps nothing, however fast it varies. The published point
 keeps its own value, and every later step is checked against the predictor
 in every unknown.
 

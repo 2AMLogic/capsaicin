@@ -87,13 +87,9 @@ const SHORTEST_RESTART: f64 = 1e-9;
 /// epsilons, within round-off of the time itself.
 const FLOOR: f64 = 10.0 * f64::EPSILON;
 
-/// The current of a voltage source is taken to have jumped at a restart
-/// when it moves over the first half of the first step by more than this
-/// multiple of its move over the second half. A current that relaxes with
-/// a time constant `tau` moves `1 + h / (2 tau)` times as much in the first
-/// half, so this is met only by a change over within a thousandth of the
-/// step.
-const JUMP_RATIO: f64 = 1e3;
+/// The offset from a restart at which source slopes are read, as a
+/// fraction of the step ceiling.
+const SLOPE_STEP: f64 = 1e-6;
 
 /// The time-integration method. Both start at order one, with backward
 /// Euler, at time zero and after every breakpoint, and rise to order two
@@ -549,6 +545,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// The current of each voltage source just after the point a first
     /// step starts from, by unknown; see [`Self::commit`].
     right_limit: Vec<f64>,
+    /// No source slope leads into the current point: it is the start, or
+    /// was solved after a jump.
+    flat_before: bool,
     inductor_impedance: Vec<f64>,
     inductor_history: Vec<f64>,
     coupling_impedance: Vec<f64>,
@@ -697,6 +696,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             capacitor_source: vec![0.0; capacitors],
             current_roundoff: CurrentRoundoff::new(assembly),
             right_limit: vec![0.0; n],
+            flat_before: true,
             inductor_impedance: vec![0.0; inductors],
             inductor_history: vec![0.0; inductors],
             coupling_impedance: vec![0.0; assembly.couplings.len()],
@@ -925,24 +925,33 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let predicted = self.state.depth >= 1;
         if predicted {
             self.predict(order, t_new);
+        } else {
+            self.find_right_limits()?;
         }
         self.load(t_new, &coefficients);
         self.solve(t_new)?;
         let mut ratio = self.tran.max_growth;
         let checked = if predicted {
             if let Some(bound) = &mut self.current_roundoff {
+                let (s, admittance) = (&self.state, &self.admittance);
+                // Held: the same voltage at three points, and no current
+                // beyond the rounding of its terms.
+                let quiet = |k: usize, v: f64| {
+                    v == s.capacitor_voltage[k]
+                        && v == s.capacitor_voltage_prev[k]
+                        && s.capacitor_current[k].abs()
+                            <= 4.0 * f64::EPSILON * (admittance[k] * v).abs()
+                };
                 bound.update(
                     self.assembly,
                     &self.solved,
                     &self.admittance,
                     &self.capacitor_source,
+                    quiet,
                 );
             }
             Some(self.error(coefficients.error_factor))
         } else {
-            for (branch, _, _) in voltage_branches(self.assembly) {
-                self.right_limit[branch] = self.state.x[branch];
-            }
             self.halving_error(t_new, &coefficients)?
         };
         if let Some((estimate, worst)) = checked {
@@ -978,6 +987,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             self.cross_jump(t_new)?;
         }
         self.commit(t_new, h, (landed && breakpoint) || jumped, ratio);
+        self.flat_before = jumped;
         if jumped {
             self.apply_jump();
         }
@@ -1118,9 +1128,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
         self.load(middle, &first);
         self.solve(middle)?;
-        for (branch, _, _) in voltage_branches(self.assembly) {
-            self.right_limit[branch] = self.solved[branch];
-        }
         // Stand the middle point in for the last accepted one. A first
         // step reads nothing older, so `x_prev` can hold the accepted
         // point meanwhile; a commit overwrites it.
@@ -1137,7 +1144,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         swap(&mut s.x, &mut s.x_prev);
         swap(&mut s.capacitor_voltage_prev, &mut s.capacitor_voltage);
         halves?;
-        self.find_right_limits();
         let estimate = self.state_difference();
         self.solved.copy_from_slice(&self.predicted);
         // The companion values of the step that may be committed.
@@ -1145,27 +1151,55 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         Ok(Some(estimate))
     }
 
-    /// Sets `right_limit` of each source current from the last accepted
-    /// point in `x`, the whole first step in `predicted`, its middle in
-    /// `right_limit` and the end of the two halves in `solved`.
+    /// Sets `right_limit` of each source current: its value in `x` plus
+    /// the step it takes where the slopes of the voltage sources change
+    /// at the current time, on the way to `t_new`.
     ///
-    /// A jump at the start is taken whole by the first half, however short
-    /// the step, while a smooth current moves about as far in each. A
-    /// current seen to jump ([`JUMP_RATIO`]) is extrapolated back from the
-    /// step to its start. Any other keeps the value solved there.
-    fn find_right_limits(&mut self) {
+    /// The step is that of the jump system ([`Self::jump_system`]) with no
+    /// state, driven by the change of slope alone: the capacitor currents
+    /// and what balances them. A source whose slope is continuous steps no
+    /// current, however fast it varies.
+    fn find_right_limits(&mut self) -> Result<(), TranError> {
         for (branch, _, _) in voltage_branches(self.assembly) {
-            let start = self.state.x[branch];
-            let middle = self.right_limit[branch];
-            let first = (middle - start).abs();
-            let second = (self.solved[branch] - middle).abs();
-            let tolerance = self.tran.reltol * start.abs().max(middle.abs()) + self.tran.abstol;
-            self.right_limit[branch] = if first > tolerance && first > JUMP_RATIO * second {
-                2.0 * middle - self.predicted[branch]
-            } else {
-                start
-            };
+            self.right_limit[branch] = self.state.x[branch];
         }
+        let t = self.state.time;
+        let delta = self.max_step * SLOPE_STEP;
+        let after = t + delta.min(0.5 * (self.next_stop().0 - t));
+        let before = t - delta.min(0.5 * (t - self.state.time_prev));
+        let flat = self.flat_before || before >= t;
+        if after <= t {
+            return Ok(());
+        }
+        let a = self.assembly;
+        let h = self.max_step * JUMP_STEP;
+        let mut stepped = false;
+        for k in 0..self.voltage_values.len() {
+            self.voltage_values[k] = self.voltage[k].as_ref().map_or(0.0, |waveform| {
+                let here = waveform.value(t);
+                let right = (waveform.value(after) - here) / (after - t);
+                let left = if flat {
+                    0.0
+                } else {
+                    (here - waveform.value(before)) / (t - before)
+                };
+                h * (right - left)
+            });
+            stepped |= self.voltage_values[k] != 0.0;
+        }
+        let Some(jump) = self.jump.as_mut().filter(|_| stepped) else {
+            return Ok(());
+        };
+        let m = &mut self.matrix;
+        m.clear();
+        stamp::voltage_sources(&a.voltage_sources.slots, &self.voltage_values, m);
+        jump.rhs.fill(0.0);
+        jump.rhs[..a.dimension()].copy_from_slice(m.rhs_values());
+        jump.solve(t)?;
+        for (branch, _, _) in voltage_branches(a) {
+            self.right_limit[branch] += jump.out[branch];
+        }
+        Ok(())
     }
 
     /// The weighted RMS norm of twice the difference between the whole

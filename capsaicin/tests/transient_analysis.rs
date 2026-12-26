@@ -893,7 +893,9 @@ fn a_charged_capacitor_elsewhere_does_not_relax_a_current() {
     let exact = |t: f64| {
         10e-9 / (1.0 + wt * wt) * ((w * t).sin() - wt * (w * t).cos() + wt * (-t / tau).exp())
     };
-    for (far, held, large) in [apart, rail, split, shorted, hanging, biased] {
+    // A bypass capacitor directly across the supply behind the ammeter.
+    let bypass = ("rail", "Vrail rail 0 1\nCdec sense 0", "100n");
+    for (far, held, large) in [apart, rail, split, shorted, hanging, biased, bypass] {
         for farads in ["1f", large] {
             let deck = deck(&format!(
                 "RC current with a DC branch\n\
@@ -979,6 +981,42 @@ fn a_smooth_startup_current_keeps_its_value_in_the_history() {
             break;
         }
         assert!((i - exact(t)).abs() < 2e-9, "{t:e}: {i:e} {:e}", exact(t));
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn a_smooth_current_that_outruns_the_first_step_keeps_its_value() {
+    // The first step, 1 ns of a 3.2 ns period, moves the current by the
+    // same amount in its first half and in none of its second.
+    let (amplitude, phase) = (100e-9, -157.31 * PI / 180.0);
+    let (w, tau) = (2.0 * PI * 316.92e6, 0.5e-9);
+    let lag = (w * tau).atan();
+    let gain = amplitude / (1.0 + (w * tau).powi(2)).sqrt();
+    let steady = |t: f64| gain * (w * t + phase - lag).sin();
+    let start = amplitude * phase.sin() - steady(0.0);
+    let exact = |t: f64| steady(t) + start * (-t / tau).exp();
+    let deck = deck(
+        "Smooth RC current\n\
+         I1 0 out SIN(0 100n 316.92meg 0 0 -157.31)\n\
+         R1 out sense 1\nVsense sense 0 0\nC1 out 0 0.5n\n\
+         .tran 100n 100n 0 10n\n.end\n",
+    );
+    let result = TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+        .unwrap()
+        .run()
+        .unwrap();
+    let current = result.signal("i(vsense)").unwrap();
+    let mut checked = 0;
+    for (&t, &i) in result.times().iter().zip(&current).skip(2) {
+        if t > 4e-9 {
+            break;
+        }
+        // Early on, the voltage tolerance allows about 20 nA of error through
+        // the ohm; by 2.7 ns the run has settled onto the current.
+        let bound = if t < 2.7e-9 { 2.5e-8 } else { 2e-9 };
+        assert!((i - exact(t)).abs() < bound, "{t:e}: {i:e} {:e}", exact(t));
         checked += 1;
     }
     assert!(checked > 0);
