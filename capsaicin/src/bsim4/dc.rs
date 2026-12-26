@@ -17,8 +17,8 @@
 //! oracle decks do not yet cover gets [`Unsupported`], not a number.
 //!
 //! The conductances follow the small-signal conventions in `docs/bsim4.md`.
-//! Central differences handle ordinary slopes, and the chain rule resolves
-//! weak body slopes that would lose precision in the current subtraction.
+//! Finite differences handle ordinary slopes. The chain rule resolves the
+//! zero-bias drain slope and weak body slopes.
 
 use super::params::{given, Instance, Params, Polarity, Release};
 use super::tangent::Tangent;
@@ -37,6 +37,8 @@ const ORACLE_CHARGE: f64 = 1.60219e-19; // C
 const ORACLE_EPS0: f64 = 8.85418e-12; // F/m
 const ORACLE_EPS_SI: f64 = 1.03594e-10; // F/m
 
+const NARROW_STEP: f64 = 1.0e-8;
+
 /// A feature of the card or the instance that the DC core is not yet held
 /// to the oracle for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +46,8 @@ pub struct Unsupported(pub &'static str);
 
 const REVERSED_OVERSHOOT_FIELD: Unsupported =
     Unsupported("a saturation field that velocity overshoot (lambda) leaves at or below zero");
+const STEEP_DIBL: Unsupported =
+    Unsupported("a DIBL threshold shift too steep for current evaluation (dsub)");
 
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2486,7 +2490,7 @@ impl Dc {
         }
         Ok(Threshold {
             vth,
-            dibl_factor: theta_dibl,
+            dibl_slope: dibl_slope.value,
             drain_slope: slope,
             pocket_log,
         })
@@ -2549,14 +2553,15 @@ impl Dc {
     /// magnitude: the signed external drain current of a forward p-channel
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
-    /// Where the exponential floor dominates the DIBL length factor
-    /// (including zero `dsub`), only the threshold without a current-dependent
-    /// bias solve is available.
+    /// Where the DIBL shift is too steep for the drain-voltage stencil
+    /// (including at zero `dsub`), the threshold is available without a
+    /// current-dependent bias solve.
     /// The current model requires `mobmod` 0, 1, 2 or 3, `tempmod` 0 to 3, `rdsmod`
     /// 0 or 1, finite `a1`, nonnegative `fprout`, `pdits` and `pditsl`, a
     /// positive `a2` and positive `pclm`. On unchecked cards a negative internal
-    /// resistance is retained unless the two terms nearly cancel or it cancels
-    /// at least half the channel resistance. At `tempmod = 0` a nonzero `prt`
+    /// resistance is retained unless it leaves the saturation voltage
+    /// ill-conditioned or cancels at least half the channel resistance.
+    /// At `tempmod = 0` a nonzero `prt`
     /// adds `prt (T/Tnom - 1)` to each series resistance the card gives; at
     /// `tempmod = 1`, 2 or 3 it multiplies each by `1 + prt (T - Tnom)`; it
     /// changes nothing at the nominal temperature. On the 4.6 line the
@@ -2635,7 +2640,6 @@ impl Dc {
         // as a slope. So the narrow step, which stays on the local branch, is
         // taken whenever the two disagree beyond what its roundoff allows.
         const WIDE_STEP: f64 = 1.0e-5;
-        const NARROW_STEP: f64 = 1.0e-8;
         let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
         let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
             // A positive field at the operating point can end inside either
@@ -2700,8 +2704,19 @@ impl Dc {
         } else {
             gmb
         };
-        let gds = match &core.source_limit {
-            Some(limit) if d > WIDE_STEP => {
+        let gds = match (core.zero_bias_gds, &core.source_limit) {
+            (Some(gds), _) => gds,
+            _ if d <= WIDE_STEP => {
+                // Stay on the operating side of the source/drain swap. For
+                // supported DIBL slopes this step shifts Vth by at most a
+                // thousandth of a thermal voltage.
+                let h = frame_sign(vds) * (1.0e-3 * NARROW_STEP);
+                let sample = |step| self.signed_biased(inst, vds + step, vgs, vbs, Some(&core));
+                let near = sample(h)? - i0;
+                let far = sample(2.0 * h)? - i0;
+                (4.0 * near - far) / (2.0 * polarity * h)
+            }
+            (_, Some(limit)) if d > WIDE_STEP => {
                 // The stencil keeps the same operating source. For the
                 // limiter Iout = (I^-6 + J^-6)^(-1/6), the partial slopes
                 // are (Iout/I)^7 and (Iout/J)^7. This resolves the drain
@@ -2815,14 +2830,11 @@ impl Dc {
         let coxe = self.coxe();
         let swing = self.swing_factor(s, b, vds);
         let threshold = self.vth_n(s, b, vds, &swing)?;
-        // When the floor contributes at least half the denominator in
-        // (2.4.11), Vth can move by 1e13 V per volt of drain bias. Even at
-        // zero drain bias the oracle's conductance can differ from the
-        // analytic slope beyond tolerance (refused/threshold_degenerate.sp).
-        if threshold.dibl_factor * length_factor_floor() >= 0.5 {
-            return Err(Unsupported(
-                "current at the DIBL length-factor floor (dsub)",
-            ));
+        // A small positive dsub can still move Vth by many thermal voltages
+        // across even the narrow drain stencil. At these slopes ngspice
+        // can also lose accuracy in gds at zero bias (threshold_degenerate).
+        if op.is_none() && threshold.dibl_slope.abs() * NARROW_STEP >= self.vt() {
+            return Err(STEEP_DIBL);
         }
         let vth = threshold.vth;
         let n = swing.n;
@@ -3035,8 +3047,8 @@ impl Dc {
         // With `rdsmod = 1` the oracle leaves `rdsw` and `rdswmin` out of
         // the current and puts `rsw` and `rdw` outside the device
         // (`external_resistance.sp`).
-        let rds = if p.rdsmod == 1 {
-            Tangent::from(0.0)
+        let (rds, gated_rds) = if p.rdsmod == 1 {
+            (Tangent::from(0.0), 0.0)
         } else {
             let t = 1.0 / (1.0 + p.prwg * vgsteff) + p.prwb * (phis_m_vbs.sqrt() - s.sqrt_phis);
             let smoothed = 0.5 * (t + (t * t + 0.01).sqrt());
@@ -3047,16 +3059,7 @@ impl Dc {
                 p.rdsw / junction_width * smoothed
             };
             let minimum = p.rdswmin / junction_width;
-            let total = gated + minimum;
-            // Near cancellation the oracle's gm is unstable even on the
-            // positive side (refused/resistance_cancellation.sp). Test the
-            // operating point, not the samples of the derivative stencil.
-            if op.is_none() && minimum != 0.0 && total.value.abs() <= 1e-5 * minimum.abs() {
-                return Err(Unsupported(
-                    "nearly cancelling internal resistances (rdsw, rdswmin)",
-                ));
-            }
-            total
+            (gated + minimum, gated.value)
         };
 
         // (5.6.2): Vdsat is the smaller root of a V² - linear V + constant.
@@ -3076,6 +3079,20 @@ impl Dc {
         let a = abulk * (abulk * k + 1.0 / lambda - 1.0);
         let linear = v2 * (2.0 / lambda - 1.0) + abulk * esatl + 3.0 * abulk * v2 * k;
         let constant = v2 * esatl + 2.0 * v2 * v2 * k;
+        if op.is_none() && (rds.value != 0.0 || gated_rds != 0.0) {
+            // When |a c / b²| is tiny, the quadratic root is sensitive to
+            // subtraction in the reference. A small a relative to its gated
+            // contribution further amplifies the error in the conductances.
+            // The cutoff is held by refused/resistance_cancellation.sp.
+            let a = a.value.abs();
+            let gated_a = abulk.value.powi(2) * gated_rds.abs() * weff.value * coxe * vsat;
+            let root_signal = (a / linear.value) * (constant.value / linear.value);
+            if a == 0.0 || root_signal.abs() * (a / a.max(gated_a)) <= 1.0e-11 {
+                return Err(Unsupported(
+                    "ill-conditioned saturation voltage with internal resistance (rdsw, rdswmin)",
+                ));
+            }
+        }
         // Rationalize the smaller root so it tends to constant / linear as `a` vanishes.
         let discriminant = linear * linear - 4.0 * a * constant;
         let vdsat = 2.0 * constant / (linear + discriminant.sqrt());
@@ -3086,7 +3103,8 @@ impl Dc {
         // (5.6.3): rationalize the subtraction to reach zero at Vds = 0.
         let t0 = vdsat - vds - p.delta;
         let root = (t0 * t0 + 4.0 * p.delta * vdsat).sqrt();
-        let vdseff = 2.0 * vdsat * vds / (vdsat + vds + p.delta + root);
+        let vdseff_denominator = vdsat + vds + p.delta + root;
+        let vdseff = 2.0 * vdsat * vds / vdseff_denominator;
 
         // (5.9.1) to (5.9.3): velocity overshoot, as the oracle forms it
         // (`docs/bsim4.md`). Vdsat and Vdseff above are those of the plain
@@ -3147,6 +3165,13 @@ impl Dc {
         // The series resistance and the CLM factor see one finger.
         let finger_conductance = gch / (1.0 + rds * gch);
         let idso = inst.nf.max(1.0) * finger_conductance * vdseff;
+        // At Vds = 0 only Vdseff has a nonzero contribution to the current
+        // derivative. A stencil would sample shifted thresholds on both sides.
+        let zero_bias_gds = (vds == 0.0).then(|| {
+            inst.nf.max(1.0)
+                * finger_conductance.value
+                * (2.0 * vdsat.value / vdseff_denominator.value)
+        });
 
         // (5.7.5) to (5.7.7): channel-length modulation. The CLM and SCBE
         // length is `litl`, above.
@@ -3309,6 +3334,7 @@ impl Dc {
             vdseff: vdseff.value,
             rds: rds.value,
             id: id.value,
+            zero_bias_gds,
             id_before_velocity_limit: ids.value,
             body_slope: id.slope,
             source_limit,
@@ -3412,11 +3438,6 @@ fn limited_one_plus<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
     }
 }
 
-/// Additive floor in the denominator of (2.4.5) and (2.4.11).
-fn length_factor_floor() -> f64 {
-    2.0 * (-34.0_f64).exp()
-}
-
 /// The length factor 1 / (2 (cosh(x) - 1)) with the oracle's exponential
 /// floor. The expm1 form resolves small arguments without cancellation.
 fn short_channel_factor<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
@@ -3428,7 +3449,7 @@ fn short_channel_factor<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> 
     };
     let exp_neg = exponent.exp();
     let delta = exponent.exp_m1();
-    exp_neg / (delta * delta + length_factor_floor() * exp_neg)
+    exp_neg / (delta * delta + 2.0 * (-34.0_f64).exp() * exp_neg)
 }
 
 /// The result of the n-channel core. Channel and substrate currents include
@@ -3446,6 +3467,7 @@ struct Core {
     vdseff: f64,
     rds: f64,
     id: f64,
+    zero_bias_gds: Option<f64>,
     id_before_velocity_limit: f64,
     /// The channel-current derivative in the forward body voltage, when tracked.
     body_slope: f64,
@@ -3474,12 +3496,12 @@ struct Swing<const TRACK: bool> {
     limited_slope: f64,
 }
 
-/// The threshold of the equivalent n-channel device, its drain slope at
-/// the fixed swing factor, and the logarithm of the pocket-implant DITS
-/// term (2.3.3), zero when the term is off.
+/// The threshold of the equivalent n-channel device, its DIBL slope,
+/// its total drain slope at fixed swing factor, and the logarithm of the
+/// pocket-implant DITS term (2.3.3), zero when the term is off.
 struct Threshold<const TRACK: bool> {
     vth: Tangent<TRACK>,
-    dibl_factor: f64,
+    dibl_slope: f64,
     drain_slope: f64,
     pocket_log: f64,
 }
@@ -4139,7 +4161,7 @@ mod tests {
             dc.vth(&inst, 0.1, 1.5, 0.0).unwrap(),
             direct.vth(&inst, 0.1, 1.5, 0.0).unwrap()
         );
-        let reason = Unsupported("current at the DIBL length-factor floor (dsub)");
+        let reason = STEEP_DIBL;
         assert_eq!(dc.evaluate(&inst, 0.1, 1.5, 0.0), Err(reason.clone()));
         assert_eq!(dc.drain_current(&inst, 0.1, 1.5, 0.0), Err(reason.clone()));
         for selector in ["rbodymod", "rdsmod"] {

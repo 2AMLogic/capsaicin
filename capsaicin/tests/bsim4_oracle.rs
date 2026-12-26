@@ -366,8 +366,8 @@
 //! made so by `prt`, which the oracle keeps as written, and the clamp of a
 //! negative internal resistance on a checked card at the one geometry of
 //! its model. The `resistance_negative_gated` decks cover a nonzero `rdsw`
-//! and a resistance of either sign at bias. The exceptions are near
-//! cancellation (`refused/resistance_cancellation.sp`) and a checked card
+//! and a resistance of either sign at bias. The exceptions are ill-conditioned
+//! saturation voltages (`refused/resistance_cancellation.sp`) and a checked card
 //! at two geometries (`refused/resistance_negative_check.sp`).
 //!
 //! The `mobility_high_k_ud` decks hold the high-k model's `ud` term at
@@ -2370,7 +2370,7 @@ fn core_parameter(message: &str) -> Option<&'static str> {
     match message {
         "non-positive channel-length modulation coefficient (pclm)" => Some("pclm"),
         "negative dsub (or drout, when dsub is omitted)"
-        | "current at the DIBL length-factor floor (dsub)" => Some("dsub"),
+        | "a DIBL threshold shift too steep for current evaluation (dsub)" => Some("dsub"),
         "a negative DIBL output-conductance coefficient (drout)" => Some("drout"),
         "low-field mobility u0 at the temperature of evaluation outside the positive finite range" => {
             Some("u0")
@@ -4440,22 +4440,24 @@ fn a_velocity_overshoot_that_reverses_the_saturation_field_is_refused() {
     }
 }
 
-/// At zero Vds the DIBL shift vanishes. The oracle's thresholds agree,
-/// but gds at zero and near-zero dsub differs from the control beyond the
-/// tolerance. Keep both current entry points guarded on those cards.
+/// At zero Vds the DIBL shift vanishes. The oracle's gds at the floor
+/// can disagree with the control, and a positive dsub outside the floor
+/// can still shift Vth by too much across the drain stencil.
 #[test]
-fn the_dibl_floor_keeps_the_threshold_but_refuses_current() {
+fn steep_dibl_keeps_the_threshold_and_guards_current() {
     let deck = "threshold_degenerate.sp";
     let path = decks_dir().join("refused").join(deck);
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
     let value = oracle_values(&reference);
     let rtol = tolerance(&reference);
-    for probe in ["m3", "m6"] {
+    for probe in ["m3", "m6", "m7", "m8"] {
         assert_eq!(value(probe, "vth"), value("m4", "vth"));
+    }
+    for probe in ["m3", "m6"] {
         assert!((value(probe, "gds") / value("m4", "gds") - 1.0).abs() > rtol);
     }
-    assert_eq!(circuit.devices.len(), 6);
+    assert_eq!(circuit.devices.len(), 12);
     let node = |n: &str| if n == "0" { 0.0 } else { circuit.nodes[n] };
     for device in &circuit.devices {
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
@@ -4466,12 +4468,19 @@ fn the_dibl_floor_keeps_the_threshold_but_refuses_current() {
         let name = &device.name;
         let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
         check(deck, name, "vth", vth, value(name, "vth"), 0.0, rtol);
-        if name == "m4" {
+        if matches!(name.as_str(), "m4" | "m8" | "m10" | "m11" | "m12") {
             let op = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
-            check(deck, name, "gds", op.gds, value(name, "gds"), 1e-14, rtol);
+            let (id, gds) = if vds < 0.0 {
+                (-op.id, op.gds + op.gm + op.gmb)
+            } else {
+                (op.id, op.gds)
+            };
+            check(deck, name, "id", id, value(name, "id"), 1e-12, rtol);
+            check(deck, name, "gds", gds, value(name, "gds"), 1e-14, rtol);
+            assert_eq!(dc.drain_current(&inst, vds, vgs, vbs), Ok(op.id));
             continue;
         }
-        let reason = Unsupported("current at the DIBL length-factor floor (dsub)");
+        let reason = Unsupported("a DIBL threshold shift too steep for current evaluation (dsub)");
         assert_eq!(
             dc.evaluate(&inst, vds, vgs, vbs),
             Err(reason.clone()),
@@ -4590,14 +4599,21 @@ fn a_negative_gated_resistance_matches_the_printed_conductances() {
 }
 
 #[test]
-fn nearly_cancelling_internal_resistances_keep_only_the_threshold() {
+fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
     let deck = "resistance_cancellation.sp";
     let path = decks_dir().join("refused").join(deck);
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
     let value = oracle_values(&reference);
     let rtol = tolerance(&reference);
-    assert_eq!(circuit.devices.len(), 4);
+    assert_eq!(circuit.devices.len(), 10);
+    for probe in ["m1", "m2", "m5"] {
+        assert!((value(probe, "id") / value("m8", "id") - 1.0).abs() < rtol);
+        assert!((value(probe, "gm") / value("m8", "gm") - 1.0).abs() > rtol);
+    }
+    for probe in ["m6", "m7", "m10"] {
+        assert!((value(probe, "id") / value("m8", "id") - 1.0).abs() > rtol);
+    }
     for device in &circuit.devices {
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
         let dc = Dc::new(params, polarity, inst.temp);
@@ -4609,12 +4625,12 @@ fn nearly_cancelling_internal_resistances_keep_only_the_threshold() {
         check(deck, name, "vth", vth, value(name, "vth"), 0.0, rtol);
         let point = dc.evaluate(&inst, vds, vgs, 0.0);
         let id = dc.drain_current(&inst, vds, vgs, 0.0);
-        if matches!(name, "m1" | "m2") {
-            assert!((value(name, "id") / value("m3", "id") - 1.0).abs() < rtol);
-            assert!((value(name, "gm") / value("m3", "gm") - 1.0).abs() > rtol);
-            let reason = Unsupported("nearly cancelling internal resistances (rdsw, rdswmin)");
-            assert_eq!(point, Err(reason.clone()));
-            assert_eq!(id, Err(reason));
+        if matches!(name, "m1" | "m2" | "m5" | "m6" | "m7" | "m10") {
+            let reason = Unsupported(
+                "ill-conditioned saturation voltage with internal resistance (rdsw, rdswmin)",
+            );
+            assert_eq!(point, Err(reason.clone()), "{name}");
+            assert_eq!(id, Err(reason), "{name}");
         } else {
             let op = point.unwrap();
             assert_eq!(id.unwrap(), op.id);
