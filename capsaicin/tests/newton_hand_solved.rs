@@ -18,6 +18,9 @@ use common::{
     fet_bound, Diode, InverterHalf, Polynomial, SquareLawFet, SquareLawFetWithBulk, KELVIN,
 };
 
+mod stamp_order;
+use stamp_order::stamped_controlled_first;
+
 /// Tolerances tight enough that the accepted iterate is at the root to
 /// round-off, so a voltage can be compared with its closed form. The
 /// current tolerance keeps a floor: a branch current that is the small
@@ -1344,35 +1347,6 @@ fn every_linear_kind() -> Assembly {
     circuit.assemble().unwrap()
 }
 
-/// The linear stamps written kind by kind in the order the iteration
-/// loads them: the passives, the controlled sources, then every
-/// independent source with its value scaled.
-fn loaded_kind_by_kind(assembly: &Assembly, source_scale: f64, m: &mut Matrix<f64>) {
-    assembly.resistors.stamp_dc(m);
-    assembly.capacitors.stamp_dc(m);
-    assembly.inductors.stamp_dc(m);
-    assembly.vcvss.stamp(m);
-    assembly.vccss.stamp(m);
-    assembly.ccvss.stamp(m);
-    assembly.cccss.stamp(m);
-    for (slots, &dc) in assembly
-        .voltage_sources
-        .slots
-        .iter()
-        .zip(&assembly.voltage_sources.dc)
-    {
-        slots.stamp(source_scale * dc, m);
-    }
-    for (slots, &dc) in assembly
-        .current_sources
-        .slots
-        .iter()
-        .zip(&assembly.current_sources.dc)
-    {
-        slots.stamp(source_scale * dc, m);
-    }
-}
-
 #[test]
 fn the_iteration_loads_the_controlled_sources_before_the_independent_ones() {
     use std::cell::RefCell;
@@ -1423,7 +1397,7 @@ fn the_iteration_loads_the_controlled_sources_before_the_independent_ones() {
         let (loaded, rhs) = first.borrow().clone().expect("a solve");
 
         let mut expected = assembly.matrix();
-        loaded_kind_by_kind(&assembly, scale, &mut expected);
+        stamped_controlled_first(&assembly, scale, &mut expected);
         assert_eq!(loaded, expected.to_dense(), "scale {scale}");
         assert_eq!(rhs, expected.rhs_values(), "scale {scale}");
 

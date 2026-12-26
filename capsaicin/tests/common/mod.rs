@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 
-use capsaicin::newton::limiting::{critical_voltage, junction, thermal_voltage};
+use capsaicin::newton::limiting::{critical_voltage, thermal_voltage};
 use capsaicin::newton::{Block, Limiter, Linearized};
 
 /// The temperature the oracle runs at: 27 °C.
@@ -446,9 +446,4 @@ pub fn fet_bound(vold: f64, reference: f64, crossing: bool) -> f64 {
     } else {
         2.0 * overdrive + 2.0
     }
-}
-
-/// The junction expansion voltage a step is limited to.
-pub fn junction_step(vnew: f64, vold: f64, vt: f64, vcrit: f64) -> f64 {
-    junction(vnew, vold, vt, vcrit)
 }
