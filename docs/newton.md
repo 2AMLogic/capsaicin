@@ -59,13 +59,13 @@ side changes. For changed matrix entries it refactors and selects fresh
 pivots if necessary. A failed pivot is mapped back to the circuit ordering.
 
 `DcError::Singular` names a voltage or branch current. Round-off can
-leave a tiny pivot on a floating part of a circuit, so before elimination
-we check two things: that some element carries current from every node
-towards ground, and that no voltage can shift without changing an
-equation. Sensing a voltage does not tie it to ground; a VCVS equation
-refers it only in combination with the other constraints. The
-pinned oracle can return a solution after fallbacks for that island or a
-node reached only through a capacitor. We deliberately reject both.
+leave a tiny pivot where the matrix is in fact singular, as on a floating
+part of a circuit, so before the solve we eliminate the same stamps
+without rounding, in integers modulo a prime. A matrix that is singular in
+exact arithmetic is always refused, however the circuit is scaled or its
+cards are ordered. A regular but ill-conditioned one is left to the solver.
+The pinned oracle can return a solution after fallbacks for a floating part
+or a node reached only through a capacitor. We deliberately reject both.
 Two unequal ideal voltage sources in parallel fail in both simulators.
 
 Regenerate the committed ASCII raw files with

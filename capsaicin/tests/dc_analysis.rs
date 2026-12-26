@@ -145,6 +145,15 @@ fn a_saved_node_does_not_duplicate_the_sweep_scale() {
         solve(&format!("{deck}\n.save v(v-sweep)")),
         Err(DcError::NoData)
     );
+
+    let deck = "I1 0 in 0\nR1 in i-sweep 1k\nR2 i-sweep 0 1k\n.dc I1 0 2m 1m";
+    let plots = solve(&format!("{deck}\n.save v(i-sweep) v(in)")).unwrap();
+    let names: Vec<_> = plots[0].vectors.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["i(i-sweep)", "v(in)"]);
+    assert_eq!(
+        solve(&format!("{deck}\n.save v(i-sweep)")),
+        Err(DcError::NoData)
+    );
 }
 
 #[test]
@@ -160,6 +169,34 @@ fn sensing_a_floating_part_does_not_ground_it() {
     ] {
         let err = solve(&format!("{ISLAND}\n{sensor}\n.op")).unwrap_err();
         assert!(matches!(err, DcError::Singular { .. }), "{sensor}: {err}");
+    }
+}
+
+#[test]
+fn coupled_controlled_sources_do_not_ground_a_floating_part() {
+    // The island can shift by d if out shifts by -gm R d, whatever the values.
+    let island = "R1 a b 1k\nR2 b c 1k\nR3 c a 2k\nGdrive a 0 b c 1m\nGsense out 0 a 0 1m";
+    for load in ["1k", "3k"] {
+        let err = solve(&format!("{island}\nRout out 0 {load}\n.op")).unwrap_err();
+        assert!(matches!(err, DcError::Singular { .. }), "{load}: {err}");
+    }
+}
+
+#[test]
+fn a_badly_scaled_cascade_solves_in_either_card_order() {
+    let mut cards = [
+        "E1 out 0 n1 0 1000",
+        "E2 n1 0 n2 0 1000",
+        "E3 n2 0 n3 0 1000",
+        "E4 n3 0 n4 0 1000",
+        "E5 n4 0 n5 0 1000",
+        "E6 n5 0 in 0 1",
+    ];
+    for _ in 0..2 {
+        let plots = solve(&format!("V1 in 0 1f\n{}\n.op", cards.join("\n"))).unwrap();
+        let out = plots[0].signal("v(out)").unwrap()[0];
+        assert!((out - 1.0).abs() < 1e-12, "{out}");
+        cards.reverse();
     }
 }
 

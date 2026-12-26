@@ -2,17 +2,19 @@ Title: ground alias at the top level and in subcircuits
 Command: ngspice-47
 Plotname: Operating Point
 Flags: real
-No. Variables: 5
+No. Variables: 6
 No. Points: 1
 Variables:
 	0	v(a)	voltage
 	1	v(out)	voltage
 	2	v(x1.mid)	voltage
 	3	v(q)	voltage
-	4	i(v1)	current
+	4	v(x2.out)	voltage
+	5	i(v1)	current
 Values:
 0		2.000000000000000e+00
 	1.000000000000000e+00
 	1.000000000000000e+00
 	0.000000000000000e+00
-	-2.000000000000000e-03
+	1.000000000000000e+00
+	-3.000000000000000e-03

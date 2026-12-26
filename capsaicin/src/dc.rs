@@ -13,8 +13,10 @@ use crate::mna::{Assembly, BuildError, Circuit, Element};
 use crate::newton::{OperatingPoint, Options, Reason, SparseSolver};
 use capsaicin_netlist::{Analysis, DcSweep, Deck, Expr, SaveVector, Statement};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
+
+mod rank;
 
 /// The maximum number of points per analysis, including both dimensions.
 pub const MAX_POINTS: usize = 10_000_000;
@@ -59,7 +61,8 @@ pub enum DcError {
     },
     NoAnalysis,
     NoData,
-    /// A floating node or a failed pivot, in the original circuit order.
+    /// A matrix singular in exact arithmetic (a floating node, say) or a
+    /// failed pivot, in the original circuit order.
     Singular {
         unknown: String,
     },
@@ -106,7 +109,11 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
     } = read_cards(deck, &eval)?;
     let circuit = Circuit::from_flat(&flat, 1.0).map_err(DcError::Build)?;
     let assembly = circuit.assemble().map_err(DcError::Build)?;
-    check_dc_reference(&circuit, &assembly)?;
+    if let Some(k) = rank::dependent_unknown(&assembly) {
+        return Err(DcError::Singular {
+            unknown: assembly.unknown_name(k),
+        });
+    }
     let saved: Vec<_> = (0..assembly.dimension())
         .map(|k| (k, vector_name(&assembly, &circuit, k)))
         .filter(|(_, name)| save.is_empty() || save.contains(name))
@@ -119,12 +126,13 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
         .into_iter()
         .map(|cards| {
             let sweep = Sweep::new(cards, &circuit, &eval)?;
-            // The scale's name is reserved within its sweep: a saved node
-            // of that name is not a second column.
+            // The scale's name is reserved within its sweep: a node of
+            // that name is not saved as well.
             let scale = sweep.scale();
+            let reserved = scale.map(|(_, name)| format!("v({name})"));
             let saved: Vec<_> = saved
                 .iter()
-                .filter(|(_, name)| Some(name.as_str()) != scale)
+                .filter(|(_, name)| Some(name) != reserved.as_ref())
                 .cloned()
                 .collect();
             if saved.is_empty() && (scale.is_none() || !save.is_empty()) {
@@ -133,164 +141,6 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
             sweep.solve(&assembly, &options, &mut solver, &saved)
         })
         .collect()
-}
-
-// Rounding can leave a nonzero final pivot on a floating part of a
-// circuit, so look for two structural defects before elimination:
-// KCL rows that sum to zero (no element carries current out of a group of
-// nodes), and voltages that can shift without changing any equation.
-// Other rank defects are the solver's job.
-fn check_dc_reference(circuit: &Circuit, assembly: &Assembly) -> Result<(), DcError> {
-    let ground = assembly.node_count();
-    let index = |name: &str| assembly.node_unknown(name).map_or(ground, |k| k as usize);
-    let mut current = Groups::new(ground + 1);
-    // Nodes whose voltages can only shift together.
-    let mut voltage = Groups::new(ground + 1);
-    // Each VCVS ties the shifts of two pairs: a - b = gain (c - d).
-    let mut ties = Vec::new();
-    for element in circuit.elements() {
-        match element {
-            Element::Resistor { a, b, .. }
-            | Element::Inductor { a, b, .. }
-            | Element::VoltageSource { a, b, .. }
-            | Element::Ccvs { a, b, .. } => {
-                current.join(index(a), index(b));
-                voltage.join(index(a), index(b));
-            }
-            Element::Vcvs {
-                a,
-                b,
-                control_a,
-                control_b,
-                gain,
-                ..
-            } => {
-                current.join(index(a), index(b));
-                ties.push((
-                    index(a),
-                    index(b),
-                    index(control_a),
-                    index(control_b),
-                    *gain,
-                ));
-            }
-            Element::Vccs {
-                a,
-                b,
-                control_a,
-                control_b,
-                gain,
-                ..
-            } if *gain != 0.0 && a != b => {
-                current.join(index(a), index(b));
-                voltage.join(index(control_a), index(control_b));
-            }
-            Element::Cccs { a, b, gain, .. } if *gain != 0.0 => current.join(index(a), index(b)),
-            // Independent currents and open capacitors are not in the matrix.
-            _ => {}
-        }
-    }
-    let singular = |node| {
-        Err(DcError::Singular {
-            unknown: assembly.unknown_name(node),
-        })
-    };
-    let reference = current.root(ground);
-    if let Some(node) = (0..ground).find(|&k| current.root(k) != reference) {
-        return singular(node);
-    }
-
-    // A VCVS ties voltages only in combination with the other constraints,
-    // so eliminate its equations over the groups of nodes that move
-    // together. The ground group cannot move.
-    let reference = voltage.root(ground);
-    let mut shifts = Shifts::default();
-    for (a, b, c, d, gain) in ties {
-        let mut row = BTreeMap::new();
-        for (node, factor) in [(a, 1.0), (b, -1.0), (c, -gain), (d, gain)] {
-            let group = voltage.root(node);
-            if group != reference {
-                *row.entry(group).or_insert(0.0) += factor;
-            }
-        }
-        shifts.add(row);
-    }
-    let mut checked = HashSet::new();
-    for node in 0..ground {
-        let group = voltage.root(node);
-        if group != reference && checked.insert(group) && !shifts.fixes(group) {
-            return singular(node);
-        }
-    }
-    Ok(())
-}
-
-/// Disjoint sets of nodes.
-struct Groups(Vec<usize>);
-
-impl Groups {
-    fn new(len: usize) -> Self {
-        Self((0..len).collect())
-    }
-
-    fn root(&mut self, mut node: usize) -> usize {
-        while self.0[node] != node {
-            self.0[node] = self.0[self.0[node]];
-            node = self.0[node];
-        }
-        node
-    }
-
-    fn join(&mut self, a: usize, b: usize) {
-        let a = self.root(a);
-        let b = self.root(b);
-        self.0[a] = b;
-    }
-}
-
-/// Homogeneous equations in the voltage shifts of the groups, kept in
-/// echelon form and keyed by the highest group in each row.
-#[derive(Default)]
-struct Shifts(BTreeMap<usize, BTreeMap<usize, f64>>);
-
-impl Shifts {
-    // What is left of `row` after eliminating every known pivot.
-    fn reduce(&self, mut row: BTreeMap<usize, f64>) -> BTreeMap<usize, f64> {
-        // Cancellation of gains such as 3 * (1/3) is exact only to round-off.
-        const ZERO: f64 = 64.0 * f64::EPSILON;
-        let scale = row.values().fold(1.0, |m: f64, v| m.max(v.abs()));
-        let mut rest = BTreeMap::new();
-        while let Some((group, value)) = row.pop_last() {
-            if value.abs() <= ZERO * scale {
-                continue;
-            }
-            match self.0.get(&group) {
-                // Pivot rows are scaled to one at their highest group.
-                Some(pivot) => {
-                    for (&other, &factor) in pivot.range(..group) {
-                        *row.entry(other).or_insert(0.0) -= value * factor;
-                    }
-                }
-                None => {
-                    rest.insert(group, value);
-                }
-            }
-        }
-        rest
-    }
-
-    fn add(&mut self, row: BTreeMap<usize, f64>) {
-        let mut row = self.reduce(row);
-        if let Some((&group, &lead)) = row.last_key_value() {
-            row.values_mut().for_each(|v| *v /= lead);
-            self.0.insert(group, row);
-        }
-    }
-
-    // Whether the equations force the shift of `group` to zero.
-    fn fixes(&self, group: usize) -> bool {
-        self.reduce(BTreeMap::from([(group, 1.0)])).is_empty()
-    }
 }
 
 /// The cards that apply to the whole deck, regardless of their position.
@@ -429,11 +279,11 @@ impl Sweep {
         })
     }
 
-    /// The name of the first column of a sweep.
-    fn scale(&self) -> Option<&'static str> {
+    /// The type and name of the first column of a sweep.
+    fn scale(&self) -> Option<(char, &'static str)> {
         self.sources.first().map(|inner| match inner {
-            Source::Voltage(_) => "v(v-sweep)",
-            Source::Current(_) => "i(i-sweep)",
+            Source::Voltage(_) => ('v', "v-sweep"),
+            Source::Current(_) => ('i', "i-sweep"),
         })
     }
 
@@ -452,9 +302,9 @@ impl Sweep {
         } = self;
         let mut op = OperatingPoint::with_solver(assembly, options, solver);
         let mut vectors = Vec::new();
-        if let Some(scale) = scale {
+        if let Some((kind, name)) = scale {
             vectors.push(Vector {
-                name: scale.into(),
+                name: format!("{kind}({name})"),
                 values: sweeps[0]
                     .values
                     .iter()

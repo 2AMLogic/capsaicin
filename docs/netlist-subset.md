@@ -191,8 +191,8 @@ into a flat circuit:
 5. The instance's formal nodes map to the nodes it connects to. Node `0`
    and `.global` nodes keep their names; every other node of the body is
    prefixed with the instance path, as is every element name: `x1.r1`,
-   `x1.x2.n`. `gnd` is an alias for node `0` everywhere, including at the
-   top level and, as in ngspice-47, as the name of a formal node.
+   `x1.x2.n`. `gnd` is an alias for node `0` everywhere. As in ngspice-47,
+   `0` and `gnd` are ground even as the name of a formal node.
 6. `F`/`H` find their sensing voltage source, and `K` its inductors, in
    the instance's own scope first, then in each enclosing instance, then
    at the top level.
