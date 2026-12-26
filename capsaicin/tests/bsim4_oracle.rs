@@ -15,7 +15,9 @@
 //! Each deck isolates one part of the model, so that a disagreement names
 //! the equation. `threshold_terms.sp` holds the threshold-voltage model of
 //! chapter 2 of the BSIM4.5.0 manual, one card per term of equation
-//! (2.5.5); the `current_*`, `gate_overdrive`, `mobility_terms`,
+//! (2.5.5). The `threshold_oxide` decks pair omitted oxide thicknesses
+//! with explicit controls. The `threshold_dibl_floor` decks hold the
+//! threshold at zero and near-zero `dsub`. The `current_*`, `gate_overdrive`, `mobility_terms`,
 //! `resistance_terms`, `output_conductance`, `impact_ionisation` and
 //! `operating_temperature` decks hold the drain current of chapters 3 and 5,
 //! the substrate current of chapter 6 and the temperature mapping of
@@ -2356,7 +2358,8 @@ const CORE_PARAMETERS: [&str; 7] = [
 fn core_parameter(message: &str) -> Option<&'static str> {
     match message {
         "non-positive channel-length modulation coefficient (pclm)" => Some("pclm"),
-        "dsub (or drout, when dsub is omitted) at or below 0" => Some("dsub"),
+        "negative dsub (or drout, when dsub is omitted)"
+        | "current at the DIBL length-factor floor (dsub)" => Some("dsub"),
         "a negative DIBL output-conductance coefficient (drout)" => Some("drout"),
         "low-field mobility u0 at the temperature of evaluation outside the positive finite range" => {
             Some("u0")
@@ -2412,8 +2415,9 @@ fn fingers_core_guards_can_refuse_a_solved_oracle_probe() {
         refusal(dc.vth(&instance, 1.0, 1.5, 0.0)),
         refusal(dc.evaluate(&instance, 1.0, 1.5, 0.0)),
     ]);
-    assert_eq!(core, [Some("dsub"); 2]);
+    assert_eq!(core, [None, Some("dsub")]);
     assert_eq!(shared_fatal(core, "ok"), None);
+    assert_eq!(shared_fatal([Some("dsub"); 2], "ok"), None);
 }
 
 /// What the two DC entry points do with one instance, for a message.
@@ -2908,6 +2912,12 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "nsub_scaled_positive.sp",
         "threshold_length_limits.sp",
         "threshold_limits.sp",
+        "threshold_dibl_floor.sp",
+        "threshold_dibl_floor_cold.sp",
+        "threshold_dibl_floor_temperature.sp",
+        "threshold_oxide.sp",
+        "threshold_oxide_cold.sp",
+        "threshold_oxide_temperature.sp",
         "threshold_potentials.sp",
         "threshold_temperature.sp",
         "threshold_terms.sp",
@@ -4416,33 +4426,44 @@ fn a_velocity_overshoot_that_reverses_the_saturation_field_is_refused() {
     }
 }
 
-/// The degenerate threshold cards of `refused/threshold_degenerate.sp`:
-/// the oracle solves them and prints numbers no model holds. The DC core
-/// refuses each at its three entry points, by the parameter the card
-/// degenerates.
+/// At zero Vds the DIBL shift vanishes. The oracle's thresholds agree,
+/// but gds at zero and near-zero dsub differs from the control beyond the
+/// tolerance. Keep both current entry points guarded on those cards.
 #[test]
-fn degenerate_threshold_cards_are_refused() {
+fn the_dibl_floor_keeps_the_threshold_but_refuses_current() {
     let deck = "threshold_degenerate.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 4);
+    let path = decks_dir().join("refused").join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let rows = expected(&reference);
+    let rtol = tolerance(&reference);
+    let value = |name: &str, key: &str| {
+        rows.iter()
+            .find(|(m, k, _)| m == name && k == key)
+            .unwrap()
+            .2
+    };
+    for probe in ["m3", "m6"] {
+        assert_eq!(value(probe, "vth"), value("m4", "vth"));
+        assert!((value(probe, "gds") / value("m4", "gds") - 1.0).abs() > rtol);
+    }
+    assert_eq!(circuit.devices.len(), 6);
+    let node = |n: &str| if n == "0" { 0.0 } else { circuit.nodes[n] };
     for device in &circuit.devices {
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
         let [d, g, s, b] = &device.nodes;
         assert_eq!(s, "0");
-        assert_eq!(b, "0");
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        let (vds, vgs, vbs) = (node(d), node(g), node(b));
         let dc = Dc::new(params, polarity, inst.temp);
-        let reason = match device.name.as_str() {
-            "m1" | "m2" => Unsupported("dsub (or drout, when dsub is omitted) at or below 0"),
-            "m3" | "m4" => Unsupported("a card that gives toxp or dtox but omits toxe"),
-            other => panic!("{deck}: unexpected device {other}"),
-        };
-        assert_eq!(
-            dc.vth(&inst, vds, vgs, vbs),
-            Err(reason.clone()),
-            "{}",
-            device.name
-        );
+        let name = &device.name;
+        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
+        check(deck, name, "vth", vth, value(name, "vth"), 0.0, rtol);
+        if name == "m4" {
+            let op = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            check(deck, name, "gds", op.gds, value(name, "gds"), 1e-14, rtol);
+            continue;
+        }
+        let reason = Unsupported("current at the DIBL length-factor floor (dsub)");
         assert_eq!(
             dc.evaluate(&inst, vds, vgs, vbs),
             Err(reason.clone()),
@@ -4650,6 +4671,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "toxp_0.sp",
         "toxp_dtox.sp",
         "toxe_0.sp",
+        "toxe_dtox.sp",
+        "toxm_0.sp",
         "vsat_0.sp",
         "vsat_at.sp",
         "vsat_at_tempmod.sp",

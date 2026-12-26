@@ -516,11 +516,12 @@ parameters! {
     pub rbodymod: i32 = 0,
 
     // Process parameters (Appendix A.3).
-    /// `toxe`: electrical gate-oxide thickness, in metres.
+    /// Electrical gate-oxide thickness in metres, before resolving an omitted
+    /// value from `toxp` and `dtox`. See [`Params::toxe()`].
     pub toxe: f64 = 3.0e-9,
-    /// `toxp`: physical gate-oxide thickness, in metres. An omitted value uses `toxe - dtox`.
+    /// Physical gate-oxide thickness in metres. See [`Params::toxp()`].
     pub toxp: f64 = 3.0e-9,
-    /// `toxm`: the oxide thickness `k1` and `k2` were extracted at (2.5.6); zero means `toxe`.
+    /// Oxide thickness at extraction of `k1` and `k2` (2.5.6). See [`Params::toxm()`].
     pub toxm: f64 = 0.0,
     /// `dtox`: the difference between electrical and physical oxide thickness.
     pub dtox: f64 = 0.0,
@@ -1087,6 +1088,8 @@ parameters! {
         /// electrical thickness follows from it and `dtox`.
         "toxe" => toxe_given,
         "toxp" => toxp_given,
+        /// An explicit zero is fatal, unlike an omitted extraction thickness.
+        "toxm" => toxm_given,
         /// Whether the card wrote `wlc`, `wwc` or `wwlc`; each falls back
         /// to its DC counterpart on its own.
         "wlc" => wlc_given,
@@ -1494,7 +1497,7 @@ mod tests {
     #[test]
     fn a_card_entry_sets_its_presence_flag_and_no_other_name_does() {
         type Flag = fn(&Params) -> bool;
-        let flags: [(&str, Flag); 22] = [
+        let flags: [(&str, Flag); 23] = [
             ("vtl", |p| p.vtl_given),
             ("vfb", |p| p.vfb_given),
             ("vth0", |p| p.vth0_given),
@@ -1503,6 +1506,7 @@ mod tests {
             ("dsub", |p| p.dsub_given),
             ("toxe", |p| p.toxe_given),
             ("toxp", |p| p.toxp_given),
+            ("toxm", |p| p.toxm_given),
             ("wlc", |p| p.wlc_given),
             ("wwc", |p| p.wwc_given),
             ("wwlc", |p| p.wwlc_given),

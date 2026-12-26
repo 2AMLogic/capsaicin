@@ -400,23 +400,35 @@ fn mobility_at_temperature(value: f64, coefficient: f64, tempmod: i32, t: Temper
 }
 
 impl Params {
-    /// `toxm`, the oxide thickness `k1` and `k2` were extracted at; a card
-    /// that omits it uses `toxe`.
+    /// Electrical oxide thickness (1.1). The oracle uses the difference
+    /// only when exactly one of the two thicknesses is given
+    /// (`threshold_oxide.sp`).
+    pub fn toxe(&self) -> f64 {
+        if !self.toxe_given && self.toxp_given {
+            self.toxp + self.dtox
+        } else {
+            self.toxe
+        }
+    }
+
+    /// An omitted extraction thickness takes the initial electrical
+    /// thickness, before `toxp` and `dtox` set the final value.
     pub fn toxm(&self) -> f64 {
-        if self.toxm == 0.0 {
+        if !self.toxm_given && self.toxm == 0.0 {
             self.toxe
         } else {
             self.toxm
         }
     }
 
-    /// `toxp`, the physical oxide thickness the charge thickness (3.1.5)
-    /// and the current's `Cox` use; a card that omits it uses `toxe - dtox`.
+    /// Physical oxide thickness for charge thickness (3.1.5) and current.
     pub fn toxp(&self) -> f64 {
         if self.toxp_given {
             self.toxp
-        } else {
+        } else if self.toxe_given {
             self.toxe - self.dtox
+        } else {
+            self.toxe
         }
     }
 }
@@ -500,7 +512,7 @@ impl Dc {
     /// The gate capacitance per unit area the DC core uses (section 1.1).
     pub fn coxe(&self) -> f64 {
         let p = &self.params;
-        (p.epsrox * ORACLE_EPS0) / p.toxe
+        (p.epsrox * ORACLE_EPS0) / p.toxe()
     }
 
     fn sign(&self) -> f64 {
@@ -566,14 +578,18 @@ impl Dc {
         if p.nsub <= 0.0 {
             return Err(Unsupported("non-positive substrate doping nsub"));
         }
-        if !p.toxe_given && (p.toxp_given || p.dtox != 0.0) {
-            return Err(Unsupported("a card that gives toxp or dtox but omits toxe"));
-        }
         // The threshold length lt0 (2.4.10) requires positive oxide
         // thickness and gate permittivity in the supported model.
-        if !p.toxe.is_finite() || p.toxe <= 0.0 {
+        let toxe = p.toxe();
+        if !toxe.is_finite() || toxe <= 0.0 {
             return Err(Unsupported(
                 "electrical oxide thickness toxe outside the positive finite range",
+            ));
+        }
+        let toxm = p.toxm();
+        if !toxm.is_finite() || toxm <= 0.0 {
+            return Err(Unsupported(
+                "extraction oxide thickness toxm outside the positive finite range",
             ));
         }
         if !p.epsrox.is_finite() || p.epsrox <= 0.0 {
@@ -581,14 +597,11 @@ impl Dc {
                 "gate dielectric permittivity epsrox outside the positive finite range",
             ));
         }
-        if p.dsub <= 0.0 {
+        if p.dsub < 0.0 {
             return Err(Unsupported(
-                "dsub (or drout, when dsub is omitted) at or below 0",
+                "negative dsub (or drout, when dsub is omitted)",
             ));
         }
-        // A `dvt1` or `dvt1w` at exactly zero with its coefficient active
-        // puts the length factor of (2.4.5) at the exponential floor the
-        // oracle prints too (`threshold_length_floor.sp`).
         // The stress shifts are finite wherever they are held.
         self.stress_shifts(inst)?;
         Ok(())
@@ -1965,7 +1978,7 @@ impl Dc {
         // and solved opposite-terminal potentials to bound each drop.
         let leak = |[a, b, c, e]: [f64; 4], node: f64, opposite: f64| {
             let depletion = self.poly_gate_drop(&sized, vgs - opposite);
-            let field = (node - vgs + depletion - e) / (3.0 * p.toxe);
+            let field = (node - vgs + depletion - e) / (3.0 * p.toxe());
             let reverse = node - bulk;
             if a <= 0.0 || b <= 0.0 || c <= 0.0 || field <= 0.0 || reverse <= 0.0 {
                 return 0.0;
@@ -2021,7 +2034,7 @@ impl Dc {
             // most one, and that of r³/(C+r³) is at most 1/cbrt(C).
             let low = nodes.source.min(nodes.drain) - JUNCTION_DISPLACEMENT;
             let high = nodes.source.max(nodes.drain) + JUNCTION_DISPLACEMENT;
-            let oxide = 3.0 * p.toxe;
+            let oxide = 3.0 * p.toxe();
             let field = (high - vgs + self.poly_gate_drop(&sized, vgs - low) - p.egidl) / oxide;
             width * p.agidl * (2.0 / oxide + field.max(0.0) / p.cgidl.cbrt()) * vds.abs()
         } else {
@@ -2435,8 +2448,9 @@ impl Dc {
         swing: &Swing<TRACK>,
     ) -> Result<Threshold<TRACK>, Unsupported> {
         let p = &self.params;
-        let k1ox = s.k1 * p.toxe / p.toxm();
-        let k2ox = s.k2 * p.toxe / p.toxm();
+        let toxe = p.toxe();
+        let k1ox = s.k1 * toxe / p.toxm();
+        let k2ox = s.k2 * toxe / p.toxm();
         let vbs_eff = b.vbs_eff;
         let phis_m_vbs = s.phis - vbs_eff;
 
@@ -2445,7 +2459,7 @@ impl Dc {
         let mut vth = s.vth0 + (k1ox * phis_m_vbs.sqrt() - s.k1 * s.sqrt_phis) * lpeb
             - k2ox * vbs_eff
             + k1ox * (lpe0 - 1.0) * s.sqrt_phis
-            + (p.k3 + p.k3b * vbs_eff) * (p.toxe / (s.weffp + p.w0)) * s.phis;
+            + (p.k3 + p.k3b * vbs_eff) * (toxe / (s.weffp + p.w0)) * s.phis;
         // (2.4.7), (2.4.8), (2.5.3): short-channel and narrow-width effects.
         // Geometry scaling can leave a tiny positive length argument. Both
         // shifts use the finite length factor measured in threshold_length_limits.sp.
@@ -2497,6 +2511,7 @@ impl Dc {
         }
         Ok(Threshold {
             vth,
+            dibl_factor: theta_dibl,
             drain_slope: slope,
             pocket_log,
         })
@@ -2559,6 +2574,9 @@ impl Dc {
     /// magnitude: the signed external drain current of a forward p-channel
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
+    /// Where the exponential floor dominates the DIBL length factor
+    /// (including zero `dsub`), only the threshold without a current-dependent
+    /// bias solve is available.
     /// The current model requires `mobmod` 0, 1, 2 or 3, `tempmod` 0 to 3, `rdsmod`
     /// 0 or 1, finite `a1`, nonnegative `rdswmin`, `fprout`, `pdits` and `pditsl`, a
     /// positive `a2` and positive `pclm`. At `tempmod = 0` a nonzero `prt`
@@ -2820,6 +2838,15 @@ impl Dc {
         let coxe = self.coxe();
         let swing = self.swing_factor(s, b, vds);
         let threshold = self.vth_n(s, b, vds, &swing)?;
+        // When the floor contributes at least half the denominator in
+        // (2.4.11), Vth can move by 1e13 V per volt of drain bias. Even at
+        // zero drain bias the oracle's conductance can differ from the
+        // analytic slope beyond tolerance (refused/threshold_degenerate.sp).
+        if threshold.dibl_factor * length_factor_floor() >= 0.5 {
+            return Err(Unsupported(
+                "current at the DIBL length-factor floor (dsub)",
+            ));
+        }
         let vth = threshold.vth;
         let n = swing.n;
 
@@ -2922,9 +2949,10 @@ impl Dc {
         // (3.1.3) to (3.1.5): the channel charge and the charge thickness.
         // The oracle's thickness is `1.9 nm / (1 + T^0.7)`, with `T` the
         // field of (3.1.5) in MV/cm; `docs/bsim4.md` records the probes.
+        let toxe = p.toxe();
         let toxm = p.toxm();
-        let k1ox = s.k1 * p.toxe / toxm;
-        let k2ox = s.k2 * p.toxe / toxm;
+        let k1ox = s.k1 * toxe / toxm;
+        let k2ox = s.k2 * toxe / toxm;
         // The flat-band term of the charge thickness (3.1.5) and of the
         // effective field of `mobmod` 2 (5.2.6) and of the high-k model of
         // `mobmod` 3 ((5.13) of the 4.6 manual), floored at zero as the
@@ -2936,10 +2964,10 @@ impl Dc {
         let xdc = 1.9e-9 / (1.0 + field.powf(0.7));
         let coxeff = 1.0 / (toxp / epsox + xdc / ORACLE_EPS_SI);
         let overdrive_field = vgsteff + self.universal_c0() * flat_band;
-        let universal_field = overdrive_field / p.toxe;
+        let universal_field = overdrive_field / toxe;
         // The field of the high-k model is the same overdrive over `6 Toxe`
         // in V/m, counted in MV/cm (`mobility_high_k.sp`).
-        let high_k_field = overdrive_field / (6.0e8 * p.toxe);
+        let high_k_field = overdrive_field / (6.0e8 * toxe);
 
         // (1.3.2a): the width of one finger at this bias.
         let weff = s.weffp - 2.0 * (p.dwg * vgsteff + p.dwb * (phis_m_vbs.sqrt() - s.sqrt_phis));
@@ -2953,7 +2981,7 @@ impl Dc {
         // (5.1.1), (5.1.2): the bulk charge factor, as the oracle forms it.
         let r = s.leff / (s.leff + 2.0 * (p.xj * b.xdep).sqrt());
         let f_doping = (1.0 + p.lpeb / s.leff).sqrt() * k1ox / (2.0 * phis_m_vbs.sqrt()) + k2ox
-            - p.k3b * s.phis * p.toxe / (s.weffp + p.w0);
+            - p.k3b * s.phis * toxe / (s.weffp + p.w0);
         // The oracle scales the length term by `A0` and adds the width term
         // outside it; `docs/bsim4.md` records the probe.
         let abulk =
@@ -2979,7 +3007,7 @@ impl Dc {
         // the high-k model of the 4.6 line, the same with `Eeff` in MV/cm
         // over `6 Toxe`: each is the universal card's whose `ua` and `uc`
         // are scaled by `(1e-8 / 6)^eu` (`mobility_high_k.sp`).
-        let field_arg = (vgsteff + 2.0 * vth) / p.toxe;
+        let field_arg = (vgsteff + 2.0 * vth) / toxe;
         let vertical = match p.mobmod {
             1 => (uat * field_arg + ubt * field_arg * field_arg) * (1.0 + uct * b.vbs_eff),
             2 => (uat + uct * b.vbs_eff) * universal_field.powf(p.eu),
@@ -2994,7 +3022,7 @@ impl Dc {
                 // Only the numerator retains the operating-point threshold
                 // in the 4.5 small-signal response.
                 let fixed = op.map_or(vth.value, |op| op.vth);
-                udt * (fixed * p.toxe / (vgsteff + 2.0 * vth)).powi(2)
+                udt * (fixed * toxe / (vgsteff + 2.0 * vth)).powi(2)
             }
             (Release::Bsim46, 3) => {
                 // (5.13) with a prefactor of 2. The exponent follows the
@@ -3006,7 +3034,7 @@ impl Dc {
                 // Both thresholds follow bias. Only the denominator uses
                 // the magnitude smoothed over 10 mV.
                 let magnitude = (vth * vth + 1.0e-4).sqrt();
-                udt * (vth * p.toxe / (vgsteff + 2.0 * magnitude)).powi(2)
+                udt * (vth * toxe / (vgsteff + 2.0 * magnitude)).powi(2)
             }
         };
         let degradation = vertical + ud_term;
@@ -3082,9 +3110,9 @@ impl Dc {
         // `epsrox` has another length, in the CLM, in SCBE and in the
         // velocity overshoot alike (`docs/bsim4.md`).
         let litl = if p.release == Release::Bsim46 {
-            (3.0 * 3.9 / p.epsrox * p.toxe * p.xj).sqrt()
+            (3.0 * 3.9 / p.epsrox * toxe * p.xj).sqrt()
         } else {
-            (3.0 * p.toxe * p.xj).sqrt()
+            (3.0 * toxe * p.xj).sqrt()
         };
         let overshoot = if p.lambda_ != 0.0 {
             let t = (vds - vdseff) / (esat * litl) + 1.0;
@@ -3384,6 +3412,11 @@ fn limited_one_plus<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
     }
 }
 
+/// Additive floor in the denominator of (2.4.5) and (2.4.11).
+fn length_factor_floor() -> f64 {
+    2.0 * (-34.0_f64).exp()
+}
+
 /// The length factor 1 / (2 (cosh(x) - 1)) with the oracle's exponential
 /// floor. The expm1 form resolves small arguments without cancellation.
 fn short_channel_factor<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> {
@@ -3395,7 +3428,7 @@ fn short_channel_factor<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> 
     };
     let exp_neg = exponent.exp();
     let delta = exponent.exp_m1();
-    exp_neg / (delta * delta + 2.0 * (-34.0_f64).exp() * exp_neg)
+    exp_neg / (delta * delta + length_factor_floor() * exp_neg)
 }
 
 /// The result of the n-channel core. Channel and substrate currents include
@@ -3445,6 +3478,7 @@ struct Swing<const TRACK: bool> {
 /// term (2.3.3), zero when the term is off.
 struct Threshold<const TRACK: bool> {
     vth: Tangent<TRACK>,
+    dibl_factor: f64,
     drain_slope: f64,
     pocket_log: f64,
 }
@@ -3939,24 +3973,83 @@ mod tests {
         }
     }
 
-    /// Each row of the review of #144 where the oracle's threshold differs
-    /// from the equations of 2.5.5 as written is refused, never a number.
+    /// The card's final electrical thickness sets the gate capacitance,
+    /// while its initial thickness sets the default extraction thickness.
     #[test]
-    fn inputs_whose_oracle_value_is_not_held_are_refused() {
-        // dsub = 0 divided by zero at Vds = 0.
-        assert!(vth(&card(&[("dsub", 0.0)]), 1e-6, 0.0, 0.0).is_err());
+    fn oxide_defaults_are_independent_of_card_order() {
+        let mut p = Params::default();
+        p.set("dtox", 0.5e-9);
+        assert_eq!((p.toxe(), p.toxp(), p.toxm()), (3e-9, 3e-9, 3e-9));
+        p.set("toxp", 4e-9);
+        let mut reversed = Params::default();
+        reversed.set("toxp", 4e-9);
+        reversed.set("dtox", 0.5e-9);
+        assert_eq!(p, reversed);
+        let derived = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+        assert_eq!(p.toxm(), 3e-9);
+        let mut control = Params::default();
+        control.set("toxe", 4e-9 + 0.5e-9);
+        control.set("toxp", 4e-9);
+        assert_eq!(
+            derived.coxe(),
+            Dc::new(control, Polarity::Nmos, 27.0).coxe()
+        );
+        p.set("toxe", 5e-9);
+        assert_eq!((p.toxe(), p.toxp(), p.toxm()), (5e-9, 4e-9, 5e-9));
+        p.set("toxm", 0.0);
+        assert_eq!(p.toxm(), 0.0);
+    }
+
+    #[test]
+    fn invalid_oxide_thicknesses_are_refused_before_evaluating_the_threshold() {
+        for (key, value, parameter) in [
+            ("toxm", 0.0, "toxm"),
+            ("toxm", -1e-9, "toxm"),
+            ("toxm", f64::NAN, "toxm"),
+            ("dtox", -4e-9, "toxe"),
+            ("dtox", -5e-9, "toxe"),
+            ("dtox", f64::INFINITY, "toxe"),
+        ] {
+            let mut p = Params::default();
+            p.set("toxp", 4e-9);
+            p.set(key, value);
+            let dc = Dc::new(p, Polarity::Nmos, 27.0);
+            let inst = Instance::default();
+            for error in [
+                dc.vth(&inst, 1.0, 1.0, 0.0).unwrap_err(),
+                dc.drain_current(&inst, 1.0, 1.0, 0.0).unwrap_err(),
+                dc.evaluate(&inst, 1.0, 1.0, 0.0).unwrap_err(),
+            ] {
+                assert!(error.0.contains(parameter), "{key} = {value}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn finite_thresholds_at_zero_drain_bias_and_with_negative_coefficients() {
+        // The finite length factor multiplies zero at Vds = 0.
+        assert_eq!(
+            vth(&card(&[("dsub", 0.0)]), 1e-6, 0.0, 0.0).unwrap(),
+            vth(&card(&[]), 1e-6, 0.0, 0.0).unwrap()
+        );
         // A negative narrow-width coefficient and a negative short-channel
         // one are held to the oracle (`pinned_sky130_nfet_01v8.sp` and
         // `threshold_negative_dvt0.sp`).
         assert!(vth(&card(&[("dvt0w", -1.0)]), 0.15e-6, 1.5, 0.0).is_ok());
-        // toxp without toxe: the electrical thickness is not the default.
-        let mut p = Params::with_polarity(Polarity::Nmos);
+        // With only toxp given, use the initial 3 nm for extraction.
+        let mut p = Params::default();
         for (n, v) in [("vth0", 0.3), ("k1", 0.275), ("k2", 0.0), ("toxp", 6e-9)] {
             p.set(n, v);
         }
-        assert!(Dc::new(p, Polarity::Nmos, 27.0)
-            .vth(&Instance::default(), 1.0, 1.0, 0.0)
-            .is_err());
+        let derived = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+        p.set("toxe", 6e-9);
+        p.set("toxm", 3e-9);
+        let explicit = Dc::new(p, Polarity::Nmos, 27.0);
+        let inst = Instance::default();
+        assert_eq!(
+            derived.vth(&inst, 1.0, 1.0, 0.0).unwrap(),
+            explicit.vth(&inst, 1.0, 1.0, 0.0).unwrap()
+        );
         // A negative k2 moves its limiter with vbm (`body_limit_vbm.sp`).
         assert!(vth(&card(&[("k2", -0.1), ("vbm", -8.0)]), 1e-6, 1.5, -6.0).is_ok());
         assert!(vth(&card(&[("k2", -0.1)]), 1e-6, 1.5, -6.0).is_ok());
@@ -4037,10 +4130,29 @@ mod tests {
     }
 
     #[test]
+    fn zero_scaled_dsub_is_held_only_without_a_current_solve() {
+        let inst = Instance::default();
+        let dc = card(&[("dsub", 0.5), ("ldsub", -0.5)]);
+        let direct = card(&[("dsub", 0.0)]);
+        assert_eq!(
+            dc.vth(&inst, 0.1, 1.5, 0.0).unwrap(),
+            direct.vth(&inst, 0.1, 1.5, 0.0).unwrap()
+        );
+        let reason = Unsupported("current at the DIBL length-factor floor (dsub)");
+        assert_eq!(dc.evaluate(&inst, 0.1, 1.5, 0.0), Err(reason.clone()));
+        assert_eq!(dc.drain_current(&inst, 0.1, 1.5, 0.0), Err(reason.clone()));
+        for selector in ["rbodymod", "rdsmod"] {
+            let mut network = dc.clone();
+            network.params.set(selector, 1.0);
+            assert_eq!(network.vth(&inst, 0.1, 1.5, 0.0), Err(reason.clone()));
+        }
+    }
+
+    #[test]
     fn every_entry_point_checks_the_effective_threshold_parameters() {
         let inst = Instance::default();
         for (terms, parameter) in [
-            (&[("dsub", 0.5), ("ldsub", -0.5)], "dsub"),
+            (&[("dsub", 0.5), ("ldsub", -0.6)], "dsub"),
             (&[("dvt1w", 5.3e6), ("ldvt1w", -6.0e6)], "dvt1w"),
             (&[("nsub", 6.0e16), ("lnsub", -6.0e16)], "nsub"),
             (&[("nsub", 6.0e16), ("lnsub", -1.0e17)], "nsub"),

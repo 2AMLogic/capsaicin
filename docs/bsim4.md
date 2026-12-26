@@ -353,7 +353,8 @@ the increment implements; each line is held to the oracle by
 | The instance parameters `delvto`, `mulu0` and `dtemp`, as the oracle applies them | 1.2, 2.5, 5.2 | yes. Add `delvto` to the signed `vth0` and to a given NMOS `vfb`. Subtract it from a given PMOS `vfb`. An omitted `vfb` follows from the shifted threshold before stress. Poly-gate depletion uses the shifted `vfb`, and the shifts cancel in the difference used by charge thickness. `mulu0` multiplies the card's `u0` after geometry scaling. The core refuses a multiplier that leaves the mobility at or below zero, which is fatal in the oracle. `dtemp` moves no operating-point quantity | `2e-4` relative. `instance_parameters.sp` and its 125 °C and −40 °C copies hold 60 instances each on 483 observables (largest error `2.5e-5`, a `gds` in subthreshold at a reverse body bias): `delvto` on the base card in the linear region, in saturation and in subthreshold, with `vfb` given and omitted, on a card with a thinner physical oxide, with the poly-gate depletion, with the stress effect on one and two fingers, on the 4.6 line, on p-channel cards, with the internal and the external resistances, in reverse operation, through the substrate-resistance network, with the pocket-implant shift, on a short channel, with two fingers and `m = 3` and on a checked card; `mulu0` in saturation, in the linear region and in subthreshold, after the geometry terms of `u0`, with the stress effect, at `mobmod = 1`, with the pocket-implant factor, with the internal and the external resistances, on the 4.6 line, on p-channel cards, on fingers, in reverse operation and through the substrate-resistance network; `dtemp` from −100 °C to 300 °C on cards of both lines and polarities. `aborted/mobility_multiplier_zero.sp` and `aborted/mobility_multiplier_negative.sp` record the oracle's fatal check |
 | A negative short-channel coefficient `dvt0`, and `dvt1` or `dvt1w` at exactly zero with `dvt0` or `dvt0w` active: the short-channel effect raises the threshold, and the length factor of (2.4.5) takes its exponential floor, as the oracle prints both (below) | 2.4 | yes; the oracle's parameter check only warns on a checked card | `2e-4` relative. `threshold_negative_dvt0.sp` and its 125 °C and −40 °C copies hold 15 instances each on 36 observables (largest error `1.1e-7`, a `gmbs`): `dvt0` of −2.2, −0.5 and −0.1 at three lengths, at a reverse body bias with `dvt2` omitted and given, with `dvt1` given, with the narrow-width term, at another junction depth and oxide thickness, on a p-channel card, on an unchecked card, with the pocket implant, and a length term that crosses zero at 0.2 µm. `threshold_length_floor.sp` and its 125 °C and −40 °C copies hold 11 instances each (largest error `3.2e-10`) |
 | The body-bias limit with `vbm` away from its default of `-3 V` (2.5.8, 2.5.9): the limit `Vbc` stays where the default puts it, `-30 V` for a non-negative `k2` and `0.9 (Φs − (k1 / 2k2)²)` limited to `-3 … -30 V` for a negative one, the card's own or shifted by stress, and a `vbm` below it takes its place; a `vbm` above it changes nothing. The `l`, `w` and `p` terms of `vbm` scale it like every parameter | 2.5 | yes, as the oracle forms it (below) | `2e-4` relative. `body_limit_vbm.sp` and its 125 °C and −40 °C copies hold 35 instances each on 280 observables, 272 above the floors per deck (largest error `1.3e-5`, a `gmbs` below `1e-9 S`): `k2` of 0, −0.01, −0.05, −0.1 and 0.3 with the body bias around, at and beyond the limit; `vbm` of −40, −30.5, −10, −2 and +2 V, which moves the limit only below the default one; the three geometry terms; a short-channel card whose body effect reaches the threshold through `lt`; and p-channel cards at the mirrored biases. `stress_k2_vbm.sp` and its 125 °C and −40 °C copies hold the stress shift of `k2` and of `eta0` across the sign of `k2` at `vbm = -40 V`, beside the controls at `-3 V`: 6 instances each on 48 observables, 40, 47 and 29 above the floors (largest error `1.6e-7`) |
-| Threshold features not yet held to the oracle: `dsub` (or `drout`, when `dsub` is omitted) at zero, and a card that gives `toxp` or `dtox` without `toxe` | 2.3.3 | `Dc::vth` returns `Unsupported`. A `dsub` or `drout` below zero is fatal in the oracle and refused as well (`aborted/dsub_negative.sp`, `aborted/drout_negative.sp`); the zero and the omitted-`toxe` cards leave the oracle printing numbers no model holds (`refused/threshold_degenerate.sp`, below) | — |
+| Oxide thicknesses when the card omits `toxe`, `toxp` or `toxm` | 1.1, 2.5.6, 3.1.5 | Yes. The extraction thickness defaults to the initial electrical thickness. The difference `dtox` applies when exactly one of the electrical and physical thicknesses is given. | `threshold_oxide.sp` and its −40 °C and 125 °C copies compare 14 pairs of devices each, 672 values within `1.04e-7` at `2e-4`. The oracle aborts on a nonpositive derived `toxe` or explicit `toxm` (`aborted/toxe_dtox.sp`, `aborted/toxm_0.sp`). |
+| DIBL with zero `dsub`, given, inherited from `drout` or obtained by geometry scaling | 2.4.10, 2.4.11 | The intrinsic threshold is finite. The current and any threshold requiring an internal bias solve remain unsupported where the exponential floor dominates the length factor. | `threshold_dibl_floor.sp` and its −40 °C and 125 °C copies hold 66 thresholds within `3.17e-10` at `2e-4`. `refused/threshold_degenerate.sp` records the conductance discrepancy. |
 | Poly-gate depletion (1.2.4 to 1.2.6): `ngate` above `1e18 cm⁻³` | 1.2 | yes, with the measured 1.12 V bandgap limit (below) | `poly_gate_depletion.sp` checks drain conductance through saturation, gate bias up to 12 V at `ngate = 5e18`, the doping threshold and units, a separate physical oxide thickness, a given `vfb`, `k1 = 0.6` and mirrored p-channel biases |
 | Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl`, and the temperature coefficient of the offset `tvoff` as the oracle scales it (12.1.3); the swing factor below 0.5 as the oracle limits it | 3.1, 3.2, 12.1.3 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length). `offset_scaling.sp` holds `tvoff` at the nominal temperature, where it changes nothing, and `offset_scaling_temperature.sp` and `offset_scaling_cold.sp` hold it at 125 °C and −40 °C. `swing_factor_limit.sp` and its 125 °C and −40 °C copies hold the limit on 71, 35 and 35 instances (largest relative error below `1.5e-7`) |
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
@@ -635,7 +636,7 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   current with every mobility coefficient zero (`ueff = u0` exactly):
   the current is `0.9332` of `W/L u0 Cox(toxe) Vgsteff Vds` at `Vgs -
   Vth = 0.5 V` and `0.9644` at `3.7 V`, and scales as `1 / toxp`.
-  An omitted `toxp` resolves to `toxe - dtox`.
+  With `toxe` given, an omitted `toxp` resolves to `toxe - dtox`.
 - **`Vdsat` (5.6.1) carries `2 vt` in the numerator.**
   `Vdsat = Esat Leff (Vgsteff + 2 vt) / (Abulk Esat Leff + Vgsteff +
   2 vt)`; the thermal term without the factor 2 misses by `1.5e-6`.
@@ -1658,21 +1659,46 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `1e-4` and `-1.72072371093843e+02 V` at `1e-2`. The core's floor of
   `e^-34` is the same to `3.2e-10`. A `dsub` or `drout` below zero is
   fatal on a checked and an unchecked card alike, whether or not the
-  card gives `drout` (`Fatal: Dsub = -0.1 is negative.`). At zero the
-  oracle prints `@m[vth] = -3.50077045627180e+13 V` and
-  `@m[vdsat] = 3.295263106021767e+13 V` on a 1 µm by 0.15 µm device of
-  the `threshold_terms.sp` cards, and on the `base` card of
-  `current_terms.sp` a current of `2.68e+08 A` at a drain saturation
-  voltage clipped to 1000 V. A tiny positive `dsub` is the same regime,
-  where the core is within `4.4e-4` of the oracle's `Vdsat` and neither
-  refuses nor holds it. A card that omits `toxe` gets an electrical
-  thickness from the oracle's own defaults, which depends on what else
-  the card omits: `toxp = 4e-9` alone gives `@m[vth] =
-  3.830505858943680e-01 V` on the `threshold_terms.sp` cards and
-  `3.000000000000831e+11 V` with `toxm` given as on the `base` card,
-  where `dtox = 5e-10` without `toxp` gives the values of `toxe = 4e-9`.
-  The core refuses the zero and the omitted-`toxe` cards
-  (`refused/threshold_degenerate.sp`).
+  card gives `drout` (`aborted/dsub_negative.sp`, `aborted/drout_negative.sp`).
+- **DIBL at the length-factor floor (ngspice-47, 2026-12-26).** Write
+  `x = dsub Leff / lt0`. The denominator of the length factor in
+  (2.4.11) is `2 (cosh(x) − 1) + 2 exp(−34)` near zero. At zero
+  the shift therefore vanishes at zero drain bias and can be enormous
+  elsewhere. With `eta0 = 0.08` at `Vds = Vgs = 1.5 V` and `Vbs = 0`,
+  ngspice prints `−3.50077045627180e13 V` for the threshold of the
+  1 µm × 0.15 µm device in `threshold_dibl_floor.sp`. The decks check
+  both polarities, reverse operation, a body bias, two fingers under
+  stress, and cancellation of the card's `dsub` by `ldsub`.
+
+  The current comparison stops where the floor supplies at least half
+  the denominator. At zero drain bias, (5.4.4) and (5.6.3) give
+  `gds = G Vdsat / (Vdsat + delta)` with `G` the conductance multiplying
+  `Vdseff`. The drain derivative of the threshold drops out because
+  `Vdseff = 0`. In `refused/threshold_degenerate.sp`, m3, m4 and m6 have
+  identical thresholds at `Vgs = 1.5 V`, `Vbs = −0.5 V` and `Vds = 0`.
+  The oracle prints `1.4022400391e-3 S` with `dsub = 0.56` and
+  `1.4018818007e-3 S` with `dsub = 0` or `1e-15`. The difference of
+  `2.56e-4` exceeds the deck tolerance. A finite difference also steps
+  across a large change of threshold. Both current entry points return
+  `Unsupported` here, as does `Dc::vth` when it needs the current to solve
+  the internal biases.
+- **Oxide defaults (ngspice-47, 2026-12-26).** On both BSIM4 lines,
+  `toxm` defaults to the written `toxe` or 3 nm before the oracle
+  resolves the missing thickness. With only `toxp` given it uses
+  `toxe = toxp + dtox`. With only `toxe` given it uses
+  `toxp = toxe − dtox`. With both given it keeps them, and with neither
+  given both stay at 3 nm even for `dtox = 4 nm`.
+
+  Each odd instance in `threshold_oxide.sp` sits next to a control
+  with all three thicknesses written. At 27 °C on m1, `toxp = 4 nm`
+  alone gives `toxe = 4 nm`, `toxm = 3 nm` and `Vth = 0.3830505859 V`.
+  On m17, the `base` card of `current_terms.sp` with `toxe` omitted and
+  `toxp = toxm = 4 nm`, the threshold is `0.3000000000 V` and the
+  current is `2.188741664 mA`. The earlier report of `3e11 V` for that
+  case was incorrect. The three decks compare threshold, overdrive,
+  saturation and effective drain voltages, current and all three
+  conductances at −40, 27 and 125 °C. Reproduce both families with
+  `CAPSAICIN_BSIM4_DECK=threshold_oxide,threshold_dibl_floor cargo test -p capsaicin --test bsim4_oracle`.
 - **The terms the core refused until 2026-12-20 (ngspice-47).** `ud`,
   `ud1` and `prt` in the current and `dvt0w`, `dvt1w` and `dvt2w` in the
   threshold follow the same form. Each agrees with its explicit control
@@ -1822,8 +1848,8 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   The threshold stays at `0.291020403570 V` for both, as `dsub` is fixed.
   The deck holds both observables to the oracle at `2e-4` relative
   tolerance. With `dsub` omitted, `drout = 0`
-  is a `dsub` of zero too: the oracle accepts the card and prints a
-  threshold of `-4.67e13 V`, which the core refuses as a `dsub` at zero. On
+  sets `dsub` to zero too. The core follows the oracle's threshold
+  of `-4.67e13 V` and refuses current at the DIBL floor. On
   the same scaled card a 10 µm × 10 µm device, where `drout` is `0.55`,
   solves at `id = 3.5937772516e-4 A`.
 
@@ -4072,8 +4098,9 @@ message justifies omission only when the reference records the same fatal
 parameter at that size and condition. For example,
 ngspice solves `m9` of `stress_effect.sp` (two fingers on the `lod` card)
 with `dsub = 0`, and also solves it with its original `dsub` and
-`wkvth0 = −1.1e-5`. The core refuses the first by `dsub` and evaluates
-the second: since the `k2`/`eta0` increment of #120 (2026-12-19) every
+`wkvth0 = −1.1e-5`. The core evaluates the first threshold but refuses
+current at the DIBL floor. It evaluates both on the second card.
+Since the `k2`/`eta0` increment of #120 (2026-12-19) every
 shift of the threshold divides by the root of `Kstress_vth0² + 1e-9`,
 even in the factor, and a threshold stress factor at zero or below is
 held, not refused (`stress_effect_k2_eta0.sp`: 0, −1 and −0.1).
@@ -5889,9 +5916,10 @@ isolate individual terms of (2.5.5) at
   with `Φs` taken at `tnom`; the stress shift applies only when the
   instance gives `sa` and `sb`; and a reversed `Vds` interchanges drain and
   source. The oracle's `@m[vth]` is a magnitude for a p-channel card.
-- **`toxm` is `toxe` when the card omits it**, although `showmod` prints
-  `toxm 3e-09` beside a `toxe` of `4e-09`: a card with `k1 = 0.275`
-  shows the body effect of `k1 = 0.275`, not of `0.275 · 4/3`.
+- **An omitted `toxm` takes the initial `toxe`.** A written `toxe` of
+  4 nm gives the body effect of the card's `k1 = 0.275`. The same
+  electrical thickness derived from `toxp` alone gives the body effect
+  of `0.275 · 4/3` (see the oxide defaults above).
 - **The defaults the oracle resolves** on a bare `version = 4.5` card
   differ from common recollection in `ngate 0`, `vfb 0`, `xw 0`,
   `lpe0 1.74e-7`, `lpeb 0`, `minv 0`, `ua 1e-9`, `ub 1e-19`,
