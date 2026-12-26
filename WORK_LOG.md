@@ -10,8 +10,30 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-26
+
+- **PR #472**: chore(loom): resync installed Loom to v0.20.187
+- **Issue #470** (closed): Remove eight write-only fields from Newton test blocks
+- **PR #471**: refactor(tests): drop write-only fields from the Newton device blocks
+- **Issue #460** (closed): Share the /proc hardware parsers between capsaicin-criterion and capsaicin-profile
+- **PR #469**: refactor(profile, criterion): share the /proc hardware parsers
+- **Issue #465** (closed): Remove the unused junction_step test helper and share the duplicated scaled-stamp helper
+- **PR #468**: refactor(tests): drop dead junction_step helper, share the scaled-stamp reference
+- **PR #464**: feat(bsim4): handle oxide defaults, DIBL and negative resistance
+- **Issue #435** (closed): Add transient analysis of linear circuits: trapezoidal and Gear-2 with error-controlled steps and breakpoints
+- **PR #461**: feat(transient): integrate linear circuits with trapezoidal and Gear-2 steps
+- **PR #463**: feat(bsim4): match ngspice on 4.6 mobility and stress
+- **PR #462**: chore(loom): resync installed Loom to v0.20.186
+- **Issue #458** (closed): Use one ngspice lookup in model-card tests to avoid duplicate skip diagnostics
+- **PR #459**: refactor(modelcard tests): use one ngspice lookup for the oracle skip reason
+
 ### 2026-12-25
 
+- **PR #455**: chore(loom): resync installed Loom to v0.20.184
+- **Issue #453** (closed): Read the oracle wrapper's --version in capsaicin-criterion through device-oracle's parser
+- **PR #454**: refactor(criterion): read the oracle wrapper's --version through device-oracle's parser
+- **Issue #80** (closed): [Epic #3] Benchmark harness (criterion) wired to docs/benchmarks.md
+- **PR #86**: feat: add the criterion benchmark harness and its CI run
 - **PR #450**: feat(ac): AC analysis with a complex-valued sparse LU on the shared pattern
 - **Issue #436** (closed): Add AC analysis with a complex-valued sparse LU on the shared pattern
 - **PR #447**: test(modelcard): compare overflow.sp and name the decks left out

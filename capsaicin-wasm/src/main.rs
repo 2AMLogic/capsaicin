@@ -133,6 +133,19 @@ mod tests {
     }
 
     #[test]
+    fn bsim4_reports_the_electrical_thickness_used_by_the_model() {
+        let out = run_request_json(r#"{
+            "mode": "bsim4",
+            "model_card": ".model nch nmos level=54 version=4.5 vth0=0.3 k1=0.275 k2=0 toxp=4n dtox=0.5n"
+        }"#).unwrap();
+        let parsed = JsonValue::parse(&out).unwrap();
+        let model = parsed.get("model_params").unwrap();
+        for (name, want) in [("toxe_m", 4.5e-9), ("toxe_nm", 4.5), ("toxp_nm", 4.0)] {
+            assert!((model.get_f64(name).unwrap() / want - 1.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
     fn bsim4_rejects_unknown_model_parameter_honestly() {
         let bad_req = r#"{
             "mode": "bsim4",

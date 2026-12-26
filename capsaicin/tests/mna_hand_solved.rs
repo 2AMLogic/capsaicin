@@ -7,6 +7,9 @@
 
 use capsaicin::mna::{stamp, Ac, Assembly, Circuit, Complex, Matrix, Scalar};
 
+mod stamp_order;
+use stamp_order::stamped_controlled_first;
+
 /// A complex number from its parts, for the expected-entry tables.
 fn c(re: f64, im: f64) -> Complex {
     Complex::new(re, im)
@@ -581,34 +584,6 @@ fn stamped_in_the_dc_order<T: Scalar>(assembly: &Assembly, m: &mut Matrix<T>) {
     assembly.vccss.stamp(m);
     assembly.ccvss.stamp(m);
     assembly.cccss.stamp(m);
-}
-
-/// The same stamps in the other order: the controlled sources before the
-/// independent sources, each scaled.
-fn stamped_controlled_first(assembly: &Assembly, source_scale: f64, m: &mut Matrix<f64>) {
-    assembly.resistors.stamp_dc(m);
-    assembly.capacitors.stamp_dc(m);
-    assembly.inductors.stamp_dc(m);
-    assembly.vcvss.stamp(m);
-    assembly.vccss.stamp(m);
-    assembly.ccvss.stamp(m);
-    assembly.cccss.stamp(m);
-    for (slots, &dc) in assembly
-        .voltage_sources
-        .slots
-        .iter()
-        .zip(&assembly.voltage_sources.dc)
-    {
-        slots.stamp(source_scale * dc, m);
-    }
-    for (slots, &dc) in assembly
-        .current_sources
-        .slots
-        .iter()
-        .zip(&assembly.current_sources.dc)
-    {
-        slots.stamp(source_scale * dc, m);
-    }
 }
 
 /// Every linear element kind, with at least one instance on the ground

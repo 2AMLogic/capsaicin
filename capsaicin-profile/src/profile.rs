@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::accounting::{self, Accounting, Log, Marker};
 use crate::cli::Options;
+use crate::host;
 use crate::oracle::{self, Oracle};
 use crate::phases::{self, External, Phases};
 use crate::procfs;
@@ -428,8 +429,8 @@ pub fn profile(options: &Options) -> Result<Profiled, SetupError> {
         control_section: false,
         fallback: None,
         host: Host {
-            cpu: procfs::cpu_model(),
-            logical_cpus: procfs::logical_cpus(),
+            cpu: host::cpu_model(),
+            logical_cpus: host::logical_cpus(),
             kernel: procfs::kernel_release(),
         },
         run: None,

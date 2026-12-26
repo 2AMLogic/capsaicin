@@ -13,11 +13,14 @@ points and one- or two-source sweeps. The sparse solver shares one symbolic
 analysis across all points. Run `cargo test -p capsaicin --test dc_oracle`
 to compare the results with the committed ngspice outputs.
 
-The library also computes the AC response of assembled linear circuits
-(`capsaicin::ac`) and solves nonlinear operating points with test device
-blocks (`capsaicin::newton`). The BSIM4 DC core (`capsaicin::bsim4`) checks
-threshold voltage, n-channel drain current and conductances against the
-oracle. Device models in decks and the simulator CLI are still ahead.
+The library computes the AC response of assembled linear circuits
+(`capsaicin::ac`), integrates them in time with trapezoidal or Gear-2
+steps (`capsaicin::transient`), and solves nonlinear operating points with
+device blocks (`capsaicin::newton`). The BSIM4 DC core checks threshold
+voltage, drain current and conductances for supported n- and p-channel
+configurations against ngspice on the committed decks. Its coverage and
+remaining gaps are tracked in [the BSIM4 feature table](docs/bsim4.md#the-dc-core-feature-set-and-status).
+Device models in decks and the simulator CLI are still ahead.
 
 The tools in this repository include
 `capsaicin-diff`, the raw-file reader and waveform comparator the tests
@@ -123,6 +126,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   and the stamp table every element writes.
 - [`docs/newton.md`](docs/newton.md) covers linear DC decks, sweep grids,
   the Newton iteration and its convergence aids, and the oracle checks.
+- [`docs/transient.md`](docs/transient.md) covers linear transient analysis,
+  step control, source waveforms, initial conditions and the oracle checks.
 - [`docs/netlist-subset.md`](docs/netlist-subset.md): the SPICE subset the
   netlist parser reads, what was measured against the oracle, and where it
   differs.

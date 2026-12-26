@@ -4,10 +4,11 @@
 //! SPICE decks. The crate holds the modified nodal analysis
 //! assembly of a circuit, [`mna`]: the flattened circuit, its unknowns, the
 //! fixed sparsity pattern of the system matrix and the stamps that write
-//! element values into it; the sparse LU behind one trait, [`solver`], for
-//! real and complex values; and the AC small-signal analysis of a linear
-//! circuit over a frequency grid, [`ac`]. It
-//! holds the Newton iteration that finds the DC
+//! element values into it. [`solver`] provides sparse LU for real and
+//! complex values. For linear circuits, [`ac`] sweeps a frequency grid
+//! and [`transient`] uses trapezoidal or Gear-2 integration with
+//! error-controlled steps and breakpoints (`docs/transient.md`).
+//! The crate also holds the Newton iteration that finds the DC
 //! operating point of a circuit whose nonlinear devices are blocks, with
 //! device limiting, gmin stepping and source stepping ([`newton`],
 //! `docs/newton.md`); and the BSIM4 DC core, whose threshold, drain
@@ -24,3 +25,4 @@ pub mod mna;
 pub mod monte_carlo;
 pub mod newton;
 pub mod solver;
+pub mod transient;

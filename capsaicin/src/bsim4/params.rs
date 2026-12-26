@@ -439,7 +439,7 @@ geometry_scaled! {
     minv, voff, tvoff, nfactor, cdsc, cdscd, cdscb, cit,
     // Bulk charge, mobility and source/drain resistance (Chapter 5).
     a0, ags, b0, b1, keta,
-    u0, ua, ub, uc, ud, ud1, ucs, eu, up, lp, ute, ua1, ub1, uc1,
+    u0, ua, ub, uc, ud, ud1, ucs, ucste, eu, up, lp, ute, ua1, ub1, uc1,
     prwg, prwb, rdsw, wr, prt,
     // Saturation (5.6), velocity overshoot (5.9.1) and source-end
     // velocity limit (5.9.2).
@@ -516,11 +516,12 @@ parameters! {
     pub rbodymod: i32 = 0,
 
     // Process parameters (Appendix A.3).
-    /// `toxe`: electrical gate-oxide thickness, in metres.
+    /// Electrical gate-oxide thickness in metres, before resolving an omitted
+    /// value from `toxp` and `dtox`. See [`Params::toxe()`].
     pub toxe: f64 = 3.0e-9,
-    /// `toxp`: physical gate-oxide thickness, in metres. An omitted value uses `toxe - dtox`.
+    /// Physical gate-oxide thickness in metres. See [`Params::toxp()`].
     pub toxp: f64 = 3.0e-9,
-    /// `toxm`: the oxide thickness `k1` and `k2` were extracted at (2.5.6); zero means `toxe`.
+    /// Oxide thickness at extraction of `k1` and `k2` (2.5.6). See [`Params::toxm()`].
     pub toxm: f64 = 0.0,
     /// `dtox`: the difference between electrical and physical oxide thickness.
     pub dtox: f64 = 0.0,
@@ -640,29 +641,28 @@ parameters! {
     /// `mobmod` 2, `uc · Vbseff` has the units of `ua`, so `uc` is in `(m/V)^eu/V`,
     /// and at `mobmod` 3 in `(MV/cm)^eu/V`.
     pub uc: f64 = -4.65e-11,
-    /// `ud`: mobility degradation due to vertical field at `mobmod` 0 and 1.
-    /// At `mobmod` 2, BSIM4.5 ignores it. On BSIM4.6 only zero
-    /// temperature-adjusted `ud` is supported, except at `mobmod` 3, where
-    /// the high-k model's own term (`ucs`) is held at `tnom` on a channel
-    /// of 1 µm or more and refused elsewhere.
+    /// `ud`: mobility degradation at `mobmod` 0 and 1, also at 2 and 3
+    /// on BSIM4.6. Defaults to zero on that line. At 3 the overdrive
+    /// factor has a temperature-dependent exponent (`ucs`, `ucste`).
     pub ud: f64 = 1.0e14,
     /// `eu`: exponent of the effective field in the universal mobility model
     /// of `mobmod` 2 (5.2.6) and in the high-k model of `mobmod` 3. The
     /// p-channel default is 1.0. Geometry scales
     /// the exponent through `leu`, `weu` and `peu`. The oracle resets a
-    /// negative scaled exponent to zero with a warning. The core refuses it.
+    /// negative scaled exponent to zero with a warning.
     pub eu: f64 = 1.67,
     /// `ud1`: temperature coefficient of `ud`. At `tempmod` 0 `ud` gains
     /// `ud1 (T/Tnom - 1)` (12.2.5), so `ud1` has the units of `ud`. At
     /// `tempmod` 1 and 2 `ud` is multiplied by `1 + ud1 (T - Tnom)`
     /// (12.2.10), so `ud1` is in 1/K; at `tempmod` 3 by `(T/Tnom)^ud1`.
     pub ud1: f64 = 0.0,
-    /// `ucs`: exponent of the overdrive factor of the `ud` term in the
-    /// high-k mobility model of `mobmod` 3, held at `tnom` alone
-    /// (`docs/bsim4.md`, "The high-k mobility model"). The p-channel
-    /// default is 1.0. Geometry scales the exponent through `lucs`, `wucs`
-    /// and `pucs`.
+    /// `ucs`: nominal exponent of the overdrive factor of the `ud` term
+    /// in the high-k model of `mobmod` 3. The p-channel default is 1.0.
+    /// As for `eu`, negative values after geometry scaling become zero.
     pub ucs: f64 = 1.67,
+    /// `ucste`: temperature exponent of `ucs` on the 4.6 line, for all
+    /// temperature models (`docs/bsim4.md`, "The high-k mobility model").
+    pub ucste: f64 = -0.004775,
     /// `up`: pocket-implant mobility degradation coefficient.
     pub up: f64 = 0.0,
     /// `lp`: its channel-length reference, in metres.
@@ -1088,6 +1088,8 @@ parameters! {
         /// electrical thickness follows from it and `dtox`.
         "toxe" => toxe_given,
         "toxp" => toxp_given,
+        /// An explicit zero is fatal, unlike an omitted extraction thickness.
+        "toxm" => toxm_given,
         /// Whether the card wrote `wlc`, `wwc` or `wwlc`; each falls back
         /// to its DC counterpart on its own.
         "wlc" => wlc_given,
@@ -1495,7 +1497,7 @@ mod tests {
     #[test]
     fn a_card_entry_sets_its_presence_flag_and_no_other_name_does() {
         type Flag = fn(&Params) -> bool;
-        let flags: [(&str, Flag); 22] = [
+        let flags: [(&str, Flag); 23] = [
             ("vtl", |p| p.vtl_given),
             ("vfb", |p| p.vfb_given),
             ("vth0", |p| p.vth0_given),
@@ -1504,6 +1506,7 @@ mod tests {
             ("dsub", |p| p.dsub_given),
             ("toxe", |p| p.toxe_given),
             ("toxp", |p| p.toxp_given),
+            ("toxm", |p| p.toxm_given),
             ("wlc", |p| p.wlc_given),
             ("wwc", |p| p.wwc_given),
             ("wwlc", |p| p.wwlc_given),
