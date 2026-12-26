@@ -57,29 +57,34 @@ pub const MAX_DEPTH: u32 = 256;
 /// reads as a scale factor. The Greek mu, U+03BC, is unit text like any other.
 const MICRO_SIGN: char = 'µ';
 
-/// The scale factor denoted by the letters after a number, following
-/// ngspice: `meg` is 1e6 and `mil` is 1e-3, every other suffix is decided
+/// The scale factor denoted by the letters after a parameter-expression
+/// literal, following ngspice: `meg` is 1e6 and `mil` is 1e-3, every other suffix is decided
 /// by its first letter (the micro sign `µ` reads as `u`), and the remaining
 /// letters (unit names such as `F` or `ohm`) are ignored.
 pub fn scale_factor(suffix: &str) -> f64 {
+    scale(suffix).0
+}
+
+// The factor for expressions and its decimal exponent for bare card values.
+fn scale(suffix: &str) -> (f64, i32) {
     if suffix.starts_with(MICRO_SIGN) {
-        return 1e-6;
+        return (1e-6, -6);
     }
     let lower = suffix.to_ascii_lowercase();
     match lower.as_str() {
-        s if s.starts_with("meg") => 1e6,
-        s if s.starts_with("mil") => 1e-3,
+        s if s.starts_with("meg") => (1e6, 6),
+        s if s.starts_with("mil") => (1e-3, -3),
         s => match s.chars().next() {
-            Some('t') => 1e12,
-            Some('g') => 1e9,
-            Some('k') => 1e3,
-            Some('m') => 1e-3,
-            Some('u') => 1e-6,
-            Some('n') => 1e-9,
-            Some('p') => 1e-12,
-            Some('f') => 1e-15,
-            Some('a') => 1e-18,
-            _ => 1.0,
+            Some('t') => (1e12, 12),
+            Some('g') => (1e9, 9),
+            Some('k') => (1e3, 3),
+            Some('m') => (1e-3, -3),
+            Some('u') => (1e-6, -6),
+            Some('n') => (1e-9, -9),
+            Some('p') => (1e-12, -12),
+            Some('f') => (1e-15, -15),
+            Some('a') => (1e-18, -18),
+            _ => (1.0, 0),
         },
     }
 }
@@ -100,6 +105,13 @@ fn is_unit_text(byte: u8) -> bool {
 /// `3`. An overflow to infinity is returned as an infinite value; callers
 /// decide whether that is an error.
 pub fn scan_number(text: &str, at: usize) -> Option<(f64, usize)> {
+    let (_, number_end, end) = number_parts(text, at)?;
+    let value: f64 = text[at..number_end].parse().ok()?;
+    Some((value * scale_factor(&text[number_end..end]), end))
+}
+
+/// End offsets of the mantissa, exponent and unit text, respectively.
+fn number_parts(text: &str, at: usize) -> Option<(usize, usize, usize)> {
     let bytes = text.as_bytes();
     let mut i = at;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
@@ -132,14 +144,71 @@ pub fn scan_number(text: &str, at: usize) -> Option<(f64, usize)> {
     while end < bytes.len() && is_unit_text(bytes[end]) {
         end += 1;
     }
-    let value: f64 = text[at..mantissa_end.max(number_end)].parse().ok()?;
-    Some((value * scale_factor(&text[number_end..end]), end))
+    Some((mantissa_end, number_end, end))
 }
 
-/// Parses a whole string as a number with an optional scale factor.
+/// Parses a whole expression literal with an optional scale factor.
 pub fn parse_number(text: &str) -> Option<f64> {
     let (value, end) = scan_number(text, 0)?;
     (end == text.len()).then_some(value)
+}
+
+/// Converts a bare numeric card value. Probes of ngspice-47 distinguish
+/// bare decimals from expression values: 3000.1 gives 30001 * 10^-1,
+/// which is one rounding increment above the nearest decimal conversion.
+/// The decimal places, explicit exponent and suffix contribute to one
+/// power of ten. This distinction changes which sweep endpoints are kept.
+pub(crate) fn parse_card_number(text: &str) -> Option<f64> {
+    let (mantissa_end, number_end, end) = number_parts(text, 0)?;
+    if end != text.len() {
+        return None;
+    }
+    let written = &text[..mantissa_end];
+    let suffix = &text[number_end..end];
+    let lower = suffix.to_ascii_lowercase();
+    let (multiplier, scale_exponent) = if lower.starts_with("mil") {
+        (25.4, -6)
+    } else if lower.starts_with("da") {
+        (1.0, -18)
+    } else {
+        (1.0, scale(suffix).1)
+    };
+    let fallback = || {
+        let value: f64 = text[..number_end].parse().ok()?;
+        Some(value * (multiplier * 10.0_f64.powf(f64::from(scale_exponent))))
+    };
+    let decimal_places = written
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len() as i64);
+    let exponent = if mantissa_end == number_end {
+        0
+    } else if let Ok(value) = text[mantissa_end + 1..number_end].parse::<i64>() {
+        value
+    } else {
+        // Retain the existing overflow/underflow handling of extreme
+        // exponents, even when they do not fit in a machine integer.
+        return fallback();
+    };
+    // Accumulating in the ASCII digit range before subtracting the zero
+    // offset reproduces the rounding observed on long literals as well.
+    let mantissa = written
+        .bytes()
+        .filter(|&byte| byte != b'.')
+        .fold(0.0, |value, byte| {
+            value * 10.0 + f64::from(byte) - f64::from(b'0')
+        })
+        * multiplier;
+    let exponent = exponent
+        .saturating_sub(decimal_places)
+        .saturating_add(i64::from(scale_exponent));
+    let value = mantissa * 10.0_f64.powf(exponent as f64);
+    // Preserve the parser's handling of extreme mantissas when an
+    // intermediate overflow or infinity times zero cannot be represented.
+    if !mantissa.is_finite() || value.is_nan() {
+        fallback()
+    } else {
+        Some(value)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

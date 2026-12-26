@@ -32,9 +32,18 @@ up one column. Without [a save card](netlist-subset.md#saved-vectors), or with
 branch current (V, L, E and H). Positive current flows from the positive
 terminal through the element to the negative terminal. Cards combine as a
 set, including the alias `v(v1#branch)` for `i(v1)`. Unknown names drop
-out. Selecting no existing unknown gives `DcError::NoData`.
+out. Selecting no existing unknown gives `DcError::NoData`; this
+includes a default or `.save all` selection whose last circuit vector
+is removed by the reserved scale name. A current sweep of a source
+connected from ground to ground has no circuit unknowns and can return
+the scale alone. A subcircuit device is named, for example,
+`v.x1.vbias` in the sweep and branch results. Two devices that expand
+to the same SPICE name are refused before assembly.
 
 The grid starts at the written start and adds the signed step repeatedly.
+Bare numeric bounds and steps use the same
+[card-value conversion](netlist-subset.md#lexical-rules) as bare source biases,
+with decimal places, exponent and suffix combined before scaling.
 The endpoint admits an absolute rounding margin of `1000 * f64::EPSILON`.
 The signed overshoot is compared directly with the margin. For example,
 `.dc I1 0 1p 0.3p` includes 1.2 pA, and `.dc V1 512 513 0.2` ends at the

@@ -17,6 +17,7 @@
 //! A subcircuit that instantiates itself is an error, as is a value that
 //! evaluates to infinity or not-a-number.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
@@ -138,6 +139,29 @@ impl FlatElement {
             | FlatElement::Cccs { name, .. }
             | FlatElement::Coupling { name, .. } => name,
         }
+    }
+
+    /// The SPICE device name exposed in analysis cards and raw vectors.
+    /// A subcircuit device carries its type before the instance path.
+    /// The type comes from the variant because local names may contain dots.
+    pub fn spice_name(&self) -> Cow<'_, str> {
+        let name = self.name();
+        if !name.starts_with('x') {
+            return Cow::Borrowed(name);
+        }
+        let kind = match self {
+            Self::Resistor { .. } => 'r',
+            Self::Inductor { .. } => 'l',
+            Self::Capacitor { .. } => 'c',
+            Self::VoltageSource { .. } => 'v',
+            Self::CurrentSource { .. } => 'i',
+            Self::Vcvs { .. } => 'e',
+            Self::Vccs { .. } => 'g',
+            Self::Ccvs { .. } => 'h',
+            Self::Cccs { .. } => 'f',
+            Self::Coupling { .. } => 'k',
+        };
+        Cow::Owned(format!("{kind}.{name}"))
     }
 
     /// Every node the element connects to, in the order the deck names them.

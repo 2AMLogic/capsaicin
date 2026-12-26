@@ -2,7 +2,7 @@
 //! two successful raw files.
 
 use capsaicin::dc::{run, DcError, DcResult};
-use capsaicin::mna::Circuit;
+use capsaicin::mna::{BuildError, Circuit};
 use capsaicin::newton::{LinearSolver, SparseSolver};
 use capsaicin_netlist::parse_str;
 
@@ -67,6 +67,15 @@ fn hierarchical_names_and_top_level_parameters() {
     let results = solve(".param stop={twice} twice=2\n.subckt load a\nVx a b 1\nR1 b 0 1k\n.ends\nX1 in load\nVin in 0 0\n.dc Vin 0 {stop} {stop/2}\n.save v(x1.b) i(v.x1.vx)").unwrap();
     assert_eq!(results[0].signal("v(x1.b)").unwrap(), [-1., 0., 1.]);
     assert_eq!(results[0].signal("i(v.x1.vx)").unwrap(), [-1e-3, 0., 1e-3]);
+}
+
+#[test]
+fn printing_card_values_preserves_the_decimal_grid() {
+    let deck = parse_str("test\nV1 in 0 3000.1\n.dc V1 3000.1 3000.4 0.3\n.op\n.end\n").unwrap();
+    let original = run(&deck).unwrap();
+    let printed = parse_str(&deck.to_string()).unwrap();
+    assert_eq!(run(&printed).unwrap(), original);
+    assert_eq!(original[0].signal("v(v-sweep)").unwrap().len(), 1);
 }
 
 #[test]
@@ -154,6 +163,65 @@ fn a_saved_node_does_not_duplicate_the_sweep_scale() {
         solve(&format!("{deck}\n.save v(i-sweep)")),
         Err(DcError::NoData)
     );
+}
+
+#[test]
+fn a_colliding_device_name_is_rejected_in_either_card_order() {
+    // A hierarchical device receives its type prefix in the oracle name.
+    // The parser's internal names alone are distinct.
+    for (kind, terminals, analysis) in [
+        ('v', "p 0 1", ".dc v.x1.vdev 0 1 1"),
+        ('i', "p 0 1m", ".dc i.x1.idev 0 1m 1m"),
+        ('l', "p 0 1m", ".op"),
+        ('e', "p 0 0 0 1", ".op"),
+        ('h', "p 0 vsense 1", ".op"),
+        ('r', "p 0 1k", ".op"),
+        ('c', "p 0 1n", ".op"),
+        ('g', "p 0 0 0 1m", ".op"),
+        ('f', "p 0 vsense 1", ".op"),
+        ('k', "la lb 0.5", ".op"),
+    ] {
+        let bare = format!("{kind}dev");
+        let public = format!("{kind}.x1.{bare}");
+        let local = format!("{bare} {terminals}");
+        let top = format!("{public} {}", terminals.replace("p ", "a "));
+        let subckt = format!(
+            ".subckt s p\nVsense sense 0 0\nLa ia 0 1m\nLb ib 0 1m\n{local}\n.ends\nX1 b s"
+        );
+        // Bias, sensing and coupling references are otherwise valid.
+        let support = "Vsense sense 0 0\nLa ia 0 1m\nLb ib 0 1m\nRa a 0 1k\nRb b 0 1k";
+        for cards in [format!("{top}\n{subckt}"), format!("{subckt}\n{top}")] {
+            let error = solve(&format!("{support}\n{cards}\n{analysis}")).unwrap_err();
+            assert_eq!(
+                error,
+                DcError::Build(BuildError::DuplicateName(public.clone()))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dotted_hierarchical_source_has_one_public_name() {
+    let deck = ".subckt s p\nVlocal.part p 0 3\n.ends\nX1 b s\nRb b 0 1k";
+    for source in ["v.x1.vlocal.part", "x1.vlocal.part"] {
+        let plots = solve(&format!("{deck}\n.dc {source} 0 1 1")).unwrap();
+        assert_eq!(plots[0].signal("v(b)").unwrap(), [0., 1.]);
+        assert_eq!(plots[0].signal("i(v.x1.vlocal.part)").unwrap(), [0., -1e-3]);
+    }
+}
+
+#[test]
+fn filtering_the_last_circuit_vector_is_not_an_empty_circuit() {
+    let deck = "I1 0 i-sweep 1\nR1 i-sweep 0 1k\n.dc I1 0 2 1";
+    for save in ["", "\n.save all", "\n.save v(i-sweep)"] {
+        assert_eq!(solve(&format!("{deck}{save}")), Err(DcError::NoData));
+    }
+
+    for save in ["", "\n.save all"] {
+        let plots = solve(&format!("I1 0 0 1\n.dc I1 0 2 1{save}")).unwrap();
+        assert_eq!(plots[0].vectors.len(), 1);
+        assert_eq!(plots[0].signal("i(i-sweep)").unwrap(), [0., 1., 2.]);
+    }
 }
 
 #[test]

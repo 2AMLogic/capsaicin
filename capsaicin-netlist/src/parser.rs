@@ -730,7 +730,7 @@ impl Parser {
             ".param" => {
                 let mut assignments = Vec::new();
                 while !cur.at_end() {
-                    let (name, value, _) = self.key_value(cur)?;
+                    let (name, value, _) = self.key_value(cur, expr::parse_number)?;
                     assignments.push((name, value));
                 }
                 if assignments.is_empty() {
@@ -998,7 +998,7 @@ impl Parser {
         let mut params = Vec::new();
         let mut seen = std::collections::HashSet::new();
         while !cur.at_end() {
-            let (key, value, key_span) = self.key_value(cur)?;
+            let (key, value, key_span) = self.key_value(cur, expr::parse_number)?;
             if !seen.insert(key.clone()) {
                 return Err(self.err(
                     ErrorKind::DuplicateName,
@@ -1377,9 +1377,16 @@ impl Parser {
         allowed: Option<&[&str]>,
     ) -> Result<Vec<(String, Expr)>> {
         let mut pairs = Vec::new();
+        // Element keywords take card values. Subcircuit arguments are
+        // parameter expressions, like the defaults on a .subckt card.
+        let number = if allowed.is_some() {
+            expr::parse_card_number
+        } else {
+            expr::parse_number
+        };
         while matches!(&cur.peek().kind, TokenKind::Word(_)) && cur.peek_at(1) == &TokenKind::Equal
         {
-            let (key, value, key_span) = self.key_value(cur)?;
+            let (key, value, key_span) = self.key_value(cur, number)?;
             if let Some(allowed) = allowed {
                 if !allowed.contains(&key.as_str()) {
                     return Err(self.err(
@@ -1401,10 +1408,14 @@ impl Parser {
         Ok(pairs)
     }
 
-    fn key_value(&mut self, cur: &mut Cursor) -> Result<(String, Expr, Span)> {
+    fn key_value(
+        &mut self,
+        cur: &mut Cursor,
+        number: fn(&str) -> Option<f64>,
+    ) -> Result<(String, Expr, Span)> {
         let key = self.expect_word(cur, "a 'name=value' parameter")?;
         self.expect(cur, &TokenKind::Equal, "'=' after the parameter name")?;
-        let value = self.value(cur)?;
+        let value = self.value_with_number(cur, number)?;
         let file = self.deck.sources.file(key.span.file);
         Ok((
             expr::normalize_param_name(key.written_text(file)),
@@ -1445,6 +1456,14 @@ impl Parser {
     /// Reads one value: a `{...}` expression, a number with an optional
     /// sign and scale factor, or a parameter name.
     fn value(&mut self, cur: &mut Cursor) -> Result<Expr> {
+        self.value_with_number(cur, expr::parse_card_number)
+    }
+
+    fn value_with_number(
+        &mut self,
+        cur: &mut Cursor,
+        number: fn(&str) -> Option<f64>,
+    ) -> Result<Expr> {
         let tok = cur.bump();
         let file = self.deck.sources.file(tok.span.file);
         // Numeric suffixes and parameter names each interpret the original
@@ -1464,7 +1483,7 @@ impl Parser {
                     .as_bytes()
                     .first()
                     .is_some_and(|b| b.is_ascii_digit() || *b == b'.');
-                match expr::parse_number(body) {
+                match number(body) {
                     // An overflowing literal is infinity, as in ngspice; an
                     // element that receives it is `non_finite_value`.
                     Some(v) => {

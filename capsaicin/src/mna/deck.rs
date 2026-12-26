@@ -2,16 +2,19 @@
 
 use super::{Ac, BuildError, Circuit, Element};
 use capsaicin_netlist::{FlatCircuit, FlatElement, FlatWaveform};
+use std::collections::HashSet;
 
 impl Circuit {
     /// Builds a circuit from a flattened deck. A scale of one keeps the
     /// independent sources at their specified DC values. AC phasors are
     /// never scaled. Reactive initial conditions belong to transient analysis.
+    /// Circuit element indices preserve the order of the flat elements.
     ///
     /// # Errors
     ///
-    /// Names any element parameter without a corresponding stamp, or a
-    /// waveform whose value at zero would require transient evaluation.
+    /// Names any duplicate SPICE device name, element parameter without a
+    /// corresponding stamp, or waveform whose value at zero would require
+    /// transient evaluation.
     pub fn from_flat(flat: &FlatCircuit, dc_scale: f64) -> Result<Self, BuildError> {
         if let Some((element, parameter)) = flat.extra_params.first() {
             return Err(BuildError::UnsupportedParameter {
@@ -19,8 +22,12 @@ impl Circuit {
                 parameter: parameter.clone(),
             });
         }
+        let mut names = HashSet::new();
         let mut circuit = Circuit::new();
         for element in &flat.elements {
+            if !names.insert(element.spice_name()) {
+                return Err(BuildError::DuplicateName(element.spice_name().into_owned()));
+            }
             match element {
                 FlatElement::Resistor {
                     name,

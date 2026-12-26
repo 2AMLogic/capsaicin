@@ -1,0 +1,17 @@
+Title: sweep a subcircuit device with dots in the local name
+Command: ngspice-47
+Plotname: DC transfer characteristic
+Flags: real
+No. Variables: 3
+No. Points: 2
+Variables:
+	0	v(v-sweep)	voltage
+	1	v(b)	voltage
+	2	i(v.x1.vlocal.part)	current
+Values:
+0		0.000000000000000e+00
+	0.000000000000000e+00
+	0.000000000000000e+00
+1		1.000000000000000e+00
+	1.000000000000000e+00
+	-1.000000000000000e-03

@@ -84,7 +84,7 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
   scale factor decided by the first letter, and any further letters
   (unit names such as `F` or `ohm`) are ignored:
 
-| Suffix | Factor | Suffix | Factor |
+| Suffix | Expression factor | Suffix | Expression factor |
 |---|---|---|---|
 | `t` | 1e12 | `u`, `µ` | 1e-6 |
 | `g` | 1e9 | `n` | 1e-9 |
@@ -92,10 +92,19 @@ is `error[unsupported_card]`. Inside a `.subckt` body only elements,
 | `k` | 1e3 | `f` | 1e-15 |
 | `mil`, `m` | 1e-3 | `a` | 1e-18 |
 
-The value is `mantissa * factor`, as in ngspice, so `5u` is the double
-below 5e-6 that `5.0 * 1e-6` yields. `1e3k` is 1e6: an exponent may be
-followed by a suffix. The micro sign `µ` (U+00B5) reads as `u`, as in
-ngspice; any other character outside ASCII after the digits is unit text,
+In parameter expressions the value is `mantissa * factor`, so `5u` is
+the double below 5e-6 that `5.0 * 1e-6` yields. Bare numbers on element
+and analysis cards instead accumulate the digits before multiplying by
+one power of ten that combines the decimal places, exponent and suffix.
+For example, bare `3000.1` gives `30001 * 10^-1`, one binary rounding
+increment above the nearest double. The same literal in a parameter
+expression gives the nearest double. ngspice-47's behaviour is checked
+by the cancellation and sweep endpoint decks in
+[`capsaicin/tests/dc_decks/`](../capsaicin/tests/dc_decks/).
+Bare `mil` gives 25.4e-6 and bare `da` gives 1e-18, while in
+expressions they give 1e-3 and 1 respectively. `1e3k` is 1e6: an
+exponent may be followed by a suffix. The micro sign `µ` (U+00B5)
+reads as `u`, as in ngspice; any other character outside ASCII after the digits is unit text,
 so `1kΩ` is 1e3 and both `1μ` (Greek mu) and `1K` (Kelvin sign) give 1.
 A digit after the letters ends the number: `1k3` is `1k` then `3`, and an
 error, as it is in ngspice.
@@ -432,11 +441,8 @@ where the oracle is inconsistent.
   so does its behavioural source to all but `uramp`. `gauss(2, 0.1)`,
   `agauss(2, 0.1)` and `aunif(2, 0.1, 3)` are accepted there and are
   errors here: only the documented argument counts are.
-* A bare value on an element line is read by another scanner in ngspice:
-  `1mil` is 25.4e-6 there, and 1e-3 here as in ngspice's `.param`
-  evaluator; `1k3` and `1da` are 1e3 and 1e-18 there. Here a bare `1k3` is
-  an error and a bare `1da` is 1, where ngspice prints 1e-18. In a
-  `.param` expression ngspice refuses `1k3` too.
+* A bare `1k3` on an element line is 1e3 in ngspice and an error here.
+  In a `.param` expression ngspice refuses `1k3` too.
 * `!-1` is an error in ngspice and `!(-1)`, 0, here. After `^` a run of
   minus signs is one negation in both (`2^- -1`, `2^--1` and `2^- - -1`
   are all 0.5, probe deck `unary.sp`); `sgn` of a not-a-number is -1 in

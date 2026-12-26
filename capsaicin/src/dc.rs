@@ -9,10 +9,11 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use crate::mna::{Assembly, BuildError, Circuit, Element};
+use crate::mna::{Assembly, BuildError, Circuit};
 use crate::newton::{OperatingPoint, Options, Reason, SparseSolver};
-use capsaicin_netlist::{Analysis, DcSweep, Deck, Expr, SaveVector, Statement};
-use std::borrow::Cow;
+use capsaicin_netlist::{
+    Analysis, DcSweep, Deck, Expr, FlatCircuit, FlatElement, SaveVector, Statement,
+};
 use std::collections::HashSet;
 use std::fmt;
 
@@ -115,7 +116,7 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
         });
     }
     let saved: Vec<_> = (0..assembly.dimension())
-        .map(|k| (k, vector_name(&assembly, &circuit, k)))
+        .map(|k| (k, vector_name(&assembly, &flat, k)))
         .filter(|(_, name)| save.is_empty() || save.contains(name))
         .collect();
     let mut solver = SparseSolver::new(assembly.pattern()).map_err(|e| DcError::Singular {
@@ -125,7 +126,7 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
     analyses
         .into_iter()
         .map(|cards| {
-            let sweep = Sweep::new(cards, &circuit, &eval)?;
+            let sweep = Sweep::new(cards, &flat, &eval)?;
             // The scale's name is reserved within its sweep: a node of
             // that name is not saved as well.
             let scale = sweep.scale();
@@ -135,7 +136,11 @@ pub fn run(deck: &Deck) -> Result<Vec<DcResult>, DcError> {
                 .filter(|(_, name)| Some(name) != reserved.as_ref())
                 .cloned()
                 .collect();
-            if saved.is_empty() && (scale.is_none() || !save.is_empty()) {
+            // A genuinely empty circuit can have a scale alone, but
+            // removing its last circuit vector leaves no data to save.
+            if saved.is_empty()
+                && (scale.is_none() || assembly.dimension() != 0 || !save.is_empty())
+            {
                 return Err(DcError::NoData);
             }
             sweep.solve(&assembly, &options, &mut solver, &saved)
@@ -244,14 +249,14 @@ struct Sweep {
 impl Sweep {
     fn new(
         cards: &[DcSweep],
-        circuit: &Circuit,
+        flat: &FlatCircuit,
         eval: &impl Fn(&Expr) -> Result<f64, DcError>,
     ) -> Result<Self, DcError> {
         let mut sweeps = Vec::new();
         let mut sources = Vec::new();
         let mut count = 1;
         for card in cards {
-            let source = Source::find(circuit, &card.source).ok_or_else(|| {
+            let source = Source::find(flat, &card.source).ok_or_else(|| {
                 invalid_sweep(card, "expected an independent voltage or current source")
             })?;
             if sources.contains(&source) {
@@ -344,31 +349,12 @@ impl Sweep {
     }
 }
 
-// ngspice prefixes a subcircuit branch with its device type, e.g.
-// x1.vbias in the flattened deck is i(v.x1.vbias) in the raw file.
-// Take the type from the element because a local name may contain dots.
-fn element_name(element: &Element) -> Cow<'_, str> {
-    let name = element.name();
-    if !name.starts_with('x') {
-        return Cow::Borrowed(name);
-    }
-    let kind = match element {
-        Element::VoltageSource { .. } => 'v',
-        Element::CurrentSource { .. } => 'i',
-        Element::Inductor { .. } => 'l',
-        Element::Vcvs { .. } => 'e',
-        Element::Ccvs { .. } => 'h',
-        _ => return Cow::Borrowed(name),
-    };
-    Cow::Owned(format!("{kind}.{name}"))
-}
-
-fn vector_name(assembly: &Assembly, circuit: &Circuit, k: usize) -> String {
+fn vector_name(assembly: &Assembly, flat: &FlatCircuit, k: usize) -> String {
     if k < assembly.node_count() {
         assembly.unknown_name(k)
     } else {
         let branch = &assembly.branches()[k - assembly.node_count()];
-        format!("i({})", element_name(&circuit.elements()[branch.element]))
+        format!("i({})", flat.elements[branch.element].spice_name())
     }
 }
 
@@ -380,22 +366,22 @@ enum Source {
 }
 
 impl Source {
-    fn find(circuit: &Circuit, name: &str) -> Option<Self> {
+    fn find(flat: &FlatCircuit, name: &str) -> Option<Self> {
         let mut voltage = 0;
         let mut current = 0;
-        for element in circuit.elements() {
+        for element in &flat.elements {
             let source = match element {
-                Element::VoltageSource { .. } => {
+                FlatElement::VoltageSource { .. } => {
                     voltage += 1;
                     Self::Voltage(voltage - 1)
                 }
-                Element::CurrentSource { .. } => {
+                FlatElement::CurrentSource { .. } => {
                     current += 1;
                     Self::Current(current - 1)
                 }
                 _ => continue,
             };
-            if element.name() == name || element_name(element) == name {
+            if element.name() == name || element.spice_name() == name {
                 return Some(source);
             }
         }
