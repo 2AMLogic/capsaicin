@@ -21,8 +21,6 @@
 //! pattern and the same symbolic analysis. `FaerLu` is real only.
 
 pub mod btf;
-#[cfg(test)]
-mod dense;
 #[cfg(feature = "faer")]
 pub mod faer_lu;
 pub mod left_looking;
