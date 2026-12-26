@@ -123,22 +123,29 @@ the ngspice manual's circuit tolerances. The largest scaled correction
 identifies the worst unknown. This is a local estimate. Phase and
 growth-rate errors can accumulate over many steps.
 
-The current of a voltage source is a sum of the companion currents at the
-nodes of the source, so it is a derivative of the states: the companion
-current of a capacitor is its charge over the step. Two rules keep what is
-not a truncation error of the step from passing for one:
+The current of a voltage source balances the other currents at the nodes
+of the source, so it is a derivative of the states: the companion current
+of a capacitor is its charge over the step. Two rules keep what is not a
+truncation error of the step from passing for one:
 
-- Its absolute tolerance is `abstol`, or `128 ε Σ |a0 C v|` over the
-  capacitors when that is larger, the round-off of the sum. A capacitor
-  voltage at rest still moves by an ulp, the current that
-  difference makes grows as the step shrinks, and the trapezoidal rule
-  rings at that amplitude. Below it a correction of the current is noise
-  that no smaller step resolves.
-- A corner of a source steps the current, and a prediction from the corner
-  extrapolates the step. When the estimate exceeds `1e6` in such a current
-  while the last restart is among the points predicted from, the current
-  is left out of the norm until the restart leaves them. Below that the
-  correction is treated as the step's error and the step is cut as usual.
+- Its absolute tolerance is `abstol`, or `128 ε Σ (|A x| + |b|)` when that
+  is larger, the round-off of the current. The sum runs over the terms of
+  the node equations at the source's own nodes; nodes that voltage sources
+  tie, other than through ground, are summed together. A capacitor
+  elsewhere in the circuit does not enter it. A capacitor voltage at rest
+  still moves by an ulp, the current that difference makes grows as the
+  step shrinks, and the trapezoidal rule rings at that amplitude. Below
+  the tolerance a correction of the current is noise that no smaller step
+  resolves.
+- A corner of a source can step the current, and a prediction from the
+  corner extrapolates the step. When the estimate exceeds `1e6` in such a
+  current while the last restart is among the points predicted from, a
+  backward Euler step of `1e-6` of the ceiling (at least four machine
+  epsilons of the time) is taken from the restart point and discarded. The
+  source currents it finds away from their restart values, by more than the
+  step tolerance, have stepped: they are left out of the norm until the
+  restart leaves the points predicted from. A current that is continuous
+  there stays in the norm, however far the prediction missed it.
 
 1. Start at zero and restart at each source corner. Take two backward
    Euler steps before using order two. The first step has no predictor:

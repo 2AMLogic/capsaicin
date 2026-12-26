@@ -856,3 +856,53 @@ fn a_jump_across_a_capacitor_loop_divides_the_charge() {
         }
     }
 }
+
+#[test]
+fn a_charged_capacitor_elsewhere_does_not_relax_a_current() {
+    // Vaux and Caux share only ground with the branch measured, so the size
+    // of Caux cannot change its run.
+    let run = |farads: &str| {
+        let deck = deck(&format!(
+            "RC current with a separate DC branch\n\
+             I1 0 out SIN(0 10n 1G)\nC1 out 0 1n\nR1 out sense 1\nVsense sense 0 0\n\
+             Vaux aux 0 1\nCaux aux 0 {farads}\n.tran 10p 100n 0 2n\n.end\n"
+        ));
+        let result =
+            TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+                .unwrap()
+                .run()
+                .unwrap();
+        (result.times().to_vec(), result.signal("i(vsense)").unwrap())
+    };
+    let (small, large) = (run("1f"), run("1m"));
+    assert_eq!(small.0, large.0);
+    for (a, b) in small.1.iter().zip(&large.1) {
+        assert!((a - b).abs() < 1e-15, "{a:e} {b:e}");
+    }
+}
+
+#[test]
+fn a_smooth_current_stays_in_the_error_check() {
+    // The first steps are far longer than the 1 ns time constant, so the
+    // predictions miss widely. The current of Vsense is v(out)/R all the
+    // same: continuous, and no reason to leave it unchecked.
+    let deck = deck(
+        "Smooth sinusoid and passive RC\n\
+         I1 0 out SIN(0.5918011m 1m 250meg 0 0 -168.18234)\n\
+         R1 out sense 0.1m\nVsense sense 0 0\nC1 out 0 10u\n.tran 100n 100n\n.end\n",
+    );
+    let result = TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+        .unwrap()
+        .run()
+        .unwrap();
+    // tau di/dt = I(t) - i, from the operating point.
+    let (offset, amplitude, phase) = (0.5918011e-3, 1e-3, -168.18234 * PI / 180.0);
+    let (w, tau) = (2.0 * PI * 250e6, 0.1e-3 * 10e-6);
+    let lag = (w * tau).atan();
+    let gain = amplitude / (1.0 + (w * tau).powi(2)).sqrt();
+    let steady = |t: f64| offset + gain * (w * t + phase - lag).sin();
+    let start = offset + amplitude * phase.sin() - steady(0.0);
+    let exact = |t: f64| steady(t) + start * (-t / tau).exp();
+    let worst = error(&result, "i(vsense)", exact);
+    assert!(worst < 5e-6, "{worst:e}");
+}
