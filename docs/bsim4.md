@@ -945,8 +945,10 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `aborted/pdits_negative.sp` and `aborted/pditsl_negative.sp` record the
   diagnostics. The drain dependence can turn the output conductance
   negative: `pditsd = 1` at 3 V and `Vgs = 1.5 V` gives
-  `gds = -8.17011e-5 S`. `dits_output_conductance.sp` holds the term on
-  39 instances; the largest relative error is `3.9e-6` (`Vgsteff` near
+  `gds = -8.17011e-5 S`. The exponential overflows near an exponent of
+  710; the core divides through by it, and the deck holds `pditsd` of 200
+  and 240 at 3 V. `dits_output_conductance.sp` holds the term on
+  41 instances; the largest relative error is `3.9e-6` (`Vgsteff` near
   threshold), and the two temperature copies repeat them. The same deck
   on the oracle as a `version = 4.6` card prints the same 351 values.
 - **DIBL output conductance (5.7.9).** The length factor in
@@ -5222,7 +5224,10 @@ root. The guard checks two sources of sensitivity independently.
   the discriminant and refuses when
   `epsilon (Vds − Vdsat) ≥ 4s delta × 2e-4` for `Vds > Vdsat`.
   This estimate uses the root correction directly so the gated term
-  does not count twice.
+  does not count twice. It applies only at `s ≤ 1e-8`: its bound goes to
+  zero with `delta`, which alone does not make the saturation voltage
+  less accurate. `resistance_minimum.sp` holds ordinary resistance at
+  `delta = 0` and `1e-12`.
 
 Both current entry points refuse these cases with either resistance
 term present. The intrinsic threshold remains available. The controls

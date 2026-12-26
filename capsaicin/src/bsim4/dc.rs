@@ -3034,6 +3034,14 @@ impl Dc {
             let root_signal = ((a / linear.value) * (constant.value / linear.value)).abs();
             let gate_signal = root_signal * (a / a.max(gated_a));
 
+            // The excess-voltage test below applies only where the
+            // subtraction has in fact lost digits. Its bound goes to zero
+            // with delta, which alone says nothing about the conditioning
+            // of Vdsat: ordinary resistance has a root signal near 1e-2
+            // (`resistance_minimum.sp` at delta=0), the failing cards of
+            // refused/resistance_cancellation.sp stay below 1e-10.
+            const ROOT_SIGNAL_CEILING: f64 = 1.0e-8;
+
             // In saturation Vdseff approaches Vdsat with a drain slope
             // proportional to delta. The relative error in gds can grow
             // with the excess drain voltage in units of delta. Budget one
@@ -3042,6 +3050,7 @@ impl Dc {
             const CONDUCTANCE_RTOL: f64 = 2.0e-4;
             let excess = vds.value - vdsat.value;
             let drain_sensitive = excess > 0.0
+                && root_signal <= ROOT_SIGNAL_CEILING
                 && 4.0 * root_signal * p.delta * CONDUCTANCE_RTOL <= f64::EPSILON * excess;
             if a == 0.0 || gate_signal <= 1.0e-11 || drain_sensitive {
                 return Err(Unsupported(
@@ -3158,10 +3167,24 @@ impl Dc {
         // times `1 + (1 + pditsl Leff) exp(pditsd Vds)`, with the pocket
         // factor of (5.7.6) and the forward drain bias in volts. A zero
         // `pdits` switches the term off, as the oracle does.
-        let vadits = if p.pdits > 0.0 {
-            pocket / p.pdits * (1.0 + (1.0 + p.pditsl * s.leff) * (p.pditsd * vds).exp())
+        // The current takes `1 + (Vds - Vdseff) / Vadits`, so form `1 / Vadits`.
+        // For a positive exponent divide through by the exponential: its
+        // overflow would leave the drain derivative as inf / inf, though the
+        // factor and its slope are finite.
+        let inverse_vadits = if p.pdits > 0.0 {
+            let c = 1.0 + p.pditsl * s.leff;
+            let x = p.pditsd * vds;
+            let ratio = if x.value > 0.0 && c != 0.0 {
+                let decay = (-x).exp();
+                decay / (decay + c)
+            } else if c != 0.0 {
+                1.0 / (1.0 + c * x.exp())
+            } else {
+                Tangent::from(1.0)
+            };
+            p.pdits / pocket * ratio
         } else {
-            Tangent::from(f64::INFINITY)
+            Tangent::from(0.0)
         };
 
         let over = vds - vdseff;
@@ -3197,7 +3220,8 @@ impl Dc {
             ));
         }
         let clm = (cclm * over / vasat).ln_1p() / cclm;
-        let ids_before_scbe = idso * (1.0 + clm) * (1.0 + over / vadibl) * (1.0 + over / vadits);
+        let ids_before_scbe =
+            idso * (1.0 + clm) * (1.0 + over / vadibl) * (1.0 + over * inverse_vadits);
         // (6.1.1): impact ionisation.
         let alpha = self.impact_ionisation_coefficient(s.leff);
         // The oracle gives no substrate current for a non-positive `alpha`
