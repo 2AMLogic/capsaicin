@@ -17,8 +17,8 @@
 //! oracle decks do not yet cover gets [`Unsupported`], not a number.
 //!
 //! The conductances follow the small-signal conventions in `docs/bsim4.md`.
-//! Finite differences handle ordinary slopes. The chain rule resolves the
-//! zero-bias drain slope and weak body slopes.
+//! The chain rule resolves the drain slope and weak body slopes. Finite
+//! differences handle the gate and ordinary body slopes.
 
 use super::params::{given, Instance, Params, Polarity, Release};
 use super::tangent::Tangent;
@@ -1170,9 +1170,9 @@ impl Dc {
         let (vds, vgs, vbs) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         let (vds, _, vbs) = forward_biases(vds, vgs, vbs);
         let sized = dc.size(inst)?;
-        let body = dc.body::<false>(&sized, vbs);
-        let swing = dc.swing_factor::<false>(&sized, &body, vds);
-        dc.vth_n(&sized, &body, vds, &swing)
+        let body = dc.body::<false>(&sized, vbs.into());
+        let swing = dc.swing_factor::<false>(&sized, &body, vds.into());
+        dc.vth_n(&sized, &body, vds.into(), &swing)
             .map(|threshold| threshold.vth.value)
     }
 
@@ -1362,7 +1362,7 @@ impl Dc {
         let (d, g, b) = forward_biases(vds, vgs, vbs);
         let shifted = b + junction_shift;
         let residual = |body: f64| -> Result<f64, Unsupported> {
-            let core = self.core_n::<false>(inst, d, g, body, None)?;
+            let core = self.core_n::<false>(inst, d.into(), g, body.into(), None)?;
             Ok(body - shifted - resistance * core.isub)
         };
         let settled = |body: f64, r: f64| r.abs() <= 1.0e-13 * (1.0 + body.abs());
@@ -1475,7 +1475,7 @@ impl Dc {
         let (d, g, b) = forward_biases(vds, vgs, vbs);
         let step = 1.0e-7 * (1.0 + b.abs());
         let current = |body: f64| {
-            self.core_n::<false>(inst, d, g, body, None)
+            self.core_n::<false>(inst, d.into(), g, body.into(), None)
                 .map(|core| core.isub)
         };
         Ok(resistance * (current(b + step)? - current(b - step)?) / (2.0 * step))
@@ -2194,7 +2194,7 @@ impl Dc {
             let intrinsic_vbs =
                 self.loaded_body_node(inst, intrinsic_vds, intrinsic_vgs, external_vbs, shift)?;
             let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
-            let core = self.core_n::<false>(inst, d, g, b, None)?;
+            let core = self.core_n::<false>(inst, d.into(), g, b.into(), None)?;
             let (at_source, at_drain) = if intrinsic_vds < 0.0 {
                 (-core.id - core.isub, -core.id)
             } else {
@@ -2333,8 +2333,7 @@ impl Dc {
     /// The body bias seen by the model (2.5.8 to 2.5.10), the depletion
     /// width (2.4.5) and the characteristic length `lt` (2.4.4), for an
     /// n-channel device.
-    fn body<const TRACK: bool>(&self, s: &Sized, vbs: f64) -> Body<TRACK> {
-        let vbs = Tangent::new(vbs, 1.0);
+    fn body<const TRACK: bool>(&self, s: &Sized, vbs: Tangent<TRACK>) -> Body<TRACK> {
         let p = &self.params;
         let delta1 = 0.001;
         const DEFAULT_MIN_VBC: f64 = -30.0;
@@ -2392,12 +2391,12 @@ impl Dc {
 
     /// The subthreshold swing factor (3.2.3) and what else the threshold
     /// and the gate overdrive need of it: the short-channel factor of the
-    /// `cdsc` term and the slope the limit below 0.5 gives the sum.
+    /// `cdsc` term.
     fn swing_factor<const TRACK: bool>(
         &self,
         s: &Sized,
         b: &Body<TRACK>,
-        vds: f64,
+        vds: Tangent<TRACK>,
     ) -> Swing<TRACK> {
         let p = &self.params;
         let coxe = self.coxe();
@@ -2412,7 +2411,6 @@ impl Dc {
         Swing {
             n: raw_n.chain(n, || limited_slope),
             factor,
-            limited_slope,
         }
     }
 
@@ -2423,7 +2421,7 @@ impl Dc {
         &self,
         s: &Sized,
         b: &Body<TRACK>,
-        vds: f64,
+        vds: Tangent<TRACK>,
         swing: &Swing<TRACK>,
     ) -> Result<Threshold<TRACK>, Unsupported> {
         let p = &self.params;
@@ -2466,33 +2464,25 @@ impl Dc {
         // (2.3.3): the drain-induced threshold shift a pocket implant leaves
         // in a long channel, as the oracle forms it: without the square root
         // the page prints, so twice the shift printed there, and off at a
-        // binned `dvtp0` at or below zero. The swing factor is that of
-        // (3.2.3); its own drain dependence reaches the slope of the gate
-        // overdrive, which adds it (`docs/bsim4.md`).
-        let mut slope = dibl_slope.value;
-        let mut pocket_log = 0.0;
+        // binned `dvtp0` at or below zero.
         if p.dvtp0 > 0.0 {
             let exponential = (-p.dvtp1 * vds).exp();
             let pocket = p.dvtp0 * (1.0 + exponential) / s.leff;
-            pocket_log = pocket.ln_1p();
+            let pocket_log = pocket.ln_1p();
             // At `tempmod` 2 and 3 the shift sits at the thermal voltage of
             // `tnom` (`pocket_dits_thermal_voltage`).
             let vt = self.pocket_dits_thermal_voltage();
             vth += swing.n * (vt * pocket_log);
-            slope -=
-                swing.n.value * vt * (p.dvtp0 * p.dvtp1 * exponential / s.leff) / (1.0 + pocket);
         }
         // (12.1): the temperature dependence.
         vth +=
             (p.kt1 + p.kt1l / s.leff + p.kt2 * vbs_eff) * (self.temp_k / (p.tnom + KELVIN) - 1.0);
-        if !vth.value.is_finite() || !slope.is_finite() {
+        if !vth.value.is_finite() || !vth.slope.is_finite() {
             return Err(Unsupported("a non-finite threshold voltage"));
         }
         Ok(Threshold {
             vth,
             dibl_slope: dibl_slope.value,
-            drain_slope: slope,
-            pocket_log,
         })
     }
 
@@ -2553,7 +2543,7 @@ impl Dc {
     /// magnitude: the signed external drain current of a forward p-channel
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
     ///
-    /// Where the DIBL shift is too steep for the drain-voltage stencil
+    /// Where the DIBL shift is too steep for reliable current evaluation
     /// (including at zero `dsub`), the threshold is available without a
     /// current-dependent bias solve.
     /// The current model requires `mobmod` 0, 1, 2 or 3, `tempmod` 0 to 3, `rdsmod`
@@ -2626,7 +2616,7 @@ impl Dc {
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
         let (d, g, b) = forward_biases(vds, vgs, vbs);
-        let core = self.core_n::<false>(inst, d, g, b, None)?;
+        let core = self.core_n::<false>(inst, d.into(), g, b.into(), None)?;
         let forward = frame_sign(vds) > 0.0;
         let sign = if forward { self.sign() } else { -self.sign() };
         // The conductances are taken in the applied terminal voltages, so
@@ -2635,10 +2625,9 @@ impl Dc {
 
         // Central differences about this small-signal operating point. The wide
         // step suppresses roundoff in smooth regions, but the gate resistance
-        // factor has a pole at `1 + prwg Vgsteff = 0` and the source/drain
-        // swap sits at zero drain bias: a wide stencil there reports a jump
-        // as a slope. So the narrow step, which stays on the local branch, is
-        // taken whenever the two disagree beyond what its roundoff allows.
+        // factor has a pole at `1 + prwg Vgsteff = 0`: a wide stencil there
+        // reports a jump as a slope. Take the narrow step on the local
+        // branch when the two disagree beyond its roundoff.
         const WIDE_STEP: f64 = 1.0e-5;
         let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
         let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
@@ -2696,7 +2685,9 @@ impl Dc {
             // A sub-pS body response on mA currents can round away in the
             // stencil. Differentiate the same local equations at the bias.
             // The polarity of the current cancels that of the body voltage.
-            let body_slope = self.core_n::<true>(inst, d, g, b, Some(&core))?.body_slope;
+            let body_slope = self
+                .core_n::<true>(inst, d.into(), g, Tangent::new(b, 1.0), Some(&core))?
+                .id_slope;
             if !body_slope.is_finite() {
                 return Err(Unsupported("a non-finite body conductance"));
             }
@@ -2704,43 +2695,20 @@ impl Dc {
         } else {
             gmb
         };
-        let gds = match (core.zero_bias_gds, &core.source_limit) {
-            (Some(gds), _) => gds,
-            _ if d <= WIDE_STEP => {
-                // Stay on the operating side of the source/drain swap. For
-                // supported DIBL slopes this step shifts Vth by at most a
-                // thousandth of a thermal voltage.
-                let h = frame_sign(vds) * (1.0e-3 * NARROW_STEP);
-                let sample = |step| self.signed_biased(inst, vds + step, vgs, vbs, Some(&core));
-                let near = sample(h)? - i0;
-                let far = sample(2.0 * h)? - i0;
-                (4.0 * near - far) / (2.0 * polarity * h)
-            }
-            (_, Some(limit)) if d > WIDE_STEP => {
-                // The stencil keeps the same operating source. For the
-                // limiter Iout = (I^-6 + J^-6)^(-1/6), the partial slopes
-                // are (Iout/I)^7 and (Iout/J)^7. This resolves the drain
-                // response when nearby limited currents round together.
-                let ids = core.id_before_velocity_limit;
-                let ids_drain_slope = slope(ids, &|h| {
-                    Ok(self
-                        .core_n::<false>(inst, d + h, g, b, Some(&core))?
-                        .id_before_velocity_limit)
-                })?;
-                let operating_gds = (core.id / ids).powi(7) * ids_drain_slope
-                    + (core.id / limit.current).powi(7) * limit.drain_slope;
-                if forward {
-                    operating_gds
-                } else {
-                    // Moving the external drain also shifts the operating
-                    // gate and body biases. gm and gmb already carry the
-                    // reverse current sign in external-terminal coordinates.
-                    operating_gds - (gm + gmb)
-                }
-            }
-            _ => slope(i0, &|h| {
-                self.signed_biased(inst, vds + polarity * h, vgs, vbs, Some(&core))
-            })?,
+        // Differentiate in the operating frame, even at zero bias. The
+        // rationalized Vdseff carries the zero-bias slope and the velocity
+        // limit carries both current derivatives without a subtraction.
+        let operating_gds = self
+            .core_n::<true>(inst, Tangent::new(d, 1.0), g, b.into(), Some(&core))?
+            .id_slope;
+        if !operating_gds.is_finite() {
+            return Err(Unsupported("a non-finite drain conductance"));
+        }
+        let gds = if forward {
+            operating_gds
+        } else {
+            // The external drain also moves the operating gate and body.
+            operating_gds - (gm + gmb)
         };
         Ok(OperatingPoint {
             vth: core.vth,
@@ -2785,7 +2753,9 @@ impl Dc {
         op: Option<&Core>,
     ) -> Result<f64, Unsupported> {
         let (d, g, b) = forward_biases(vds, vgs, vbs);
-        Ok(self.sign() * frame_sign(vds) * self.core_n::<false>(inst, d, g, b, op)?.id)
+        Ok(self.sign()
+            * frame_sign(vds)
+            * self.core_n::<false>(inst, d.into(), g, b.into(), op)?.id)
     }
 
     /// Both the operating and reference overdrives use (3.1.6). The
@@ -2822,18 +2792,18 @@ impl Dc {
         &self,
         s: &Sized,
         b: &Body<TRACK>,
-        vds: f64,
+        vds: Tangent<TRACK>,
         vgs: f64,
         op: Option<&Core>,
     ) -> Result<GateOverdrive<TRACK>, Unsupported> {
-        let p = &self.params;
         let coxe = self.coxe();
         let swing = self.swing_factor(s, b, vds);
         let threshold = self.vth_n(s, b, vds, &swing)?;
-        // A small positive dsub can still move Vth by many thermal voltages
-        // across even the narrow drain stencil. At these slopes ngspice
-        // can also lose accuracy in gds at zero bias (threshold_degenerate).
-        if op.is_none() && threshold.dibl_slope.abs() * NARROW_STEP >= self.vt() {
+        // A small positive dsub can shift Vth by a thermal voltage in
+        // just 10 nV. At these slopes ngspice can lose accuracy in gds
+        // at zero bias (threshold_degenerate.sp).
+        const DIBL_PROBE: f64 = 1.0e-8;
+        if op.is_none() && threshold.dibl_slope.abs() * DIBL_PROBE >= self.vt() {
             return Err(STEEP_DIBL);
         }
         let vth = threshold.vth;
@@ -2852,44 +2822,13 @@ impl Dc {
         let mut numerator_voltage = nvt * numerator;
         if TRACK && numerator_arg.value > 34.0 {
             // In strong inversion the factor n·Vt cancels exactly. Preserve
-            // that cancellation in the derivative even when n has body slope.
+            // that cancellation when n varies with body or drain bias.
             numerator_voltage.slope = m_star * overdrive.slope + numerator_roundoff * nvt.slope;
         }
         let voltage = numerator_voltage / denominator;
-        let mut drain_slope = 0.0;
-        if p.vtl != 0.0 && op.is_none() {
-            // Differentiate at fixed gate and body bias. Poly depletion
-            // then stays fixed, and Vds enters through Vth and the swing factor.
-            let n_drain_relative =
-                p.cdscd * swing.factor.value / coxe * swing.limited_slope / n.value;
-            // The pocket shift follows the drain dependence of the swing
-            // factor too.
-            let vth_drain_slope =
-                threshold.drain_slope + nvt.value * n_drain_relative * threshold.pocket_log;
-            let numerator_drain_slope = match numerator_arg.value {
-                x if x > 34.0 => -m_star * vth_drain_slope,
-                x if x < -34.0 => nvt.value * n_drain_relative * numerator.value,
-                x => {
-                    let arg_drain = -m_star * vth_drain_slope / nvt.value - x * n_drain_relative;
-                    nvt.value
-                        * (n_drain_relative * numerator.value + arg_drain / (1.0 + (-x).exp()))
-                }
-            };
-            let denominator_exp_drain = if (-700.0..=34.0).contains(&denominator_arg.value) {
-                (1.0 - m_star) * vth_drain_slope / nvt.value
-                    - denominator_arg.value * n_drain_relative
-            } else {
-                0.0
-            };
-            let denominator_drain_slope =
-                denominator_term.value * (n_drain_relative + denominator_exp_drain);
-            drain_slope = (numerator_drain_slope - voltage.value * denominator_drain_slope)
-                / denominator.value;
-        }
         Ok(GateOverdrive {
             vth,
             voltage,
-            drain_slope,
             numerator_roundoff,
         })
     }
@@ -2900,9 +2839,9 @@ impl Dc {
     fn core_n<const TRACK: bool>(
         &self,
         inst: &Instance,
-        vds: f64,
+        vds: Tangent<TRACK>,
         vgs: f64,
-        vbs: f64,
+        vbs: Tangent<TRACK>,
         op: Option<&Core>,
     ) -> Result<Core, Unsupported> {
         let p = &self.params;
@@ -3079,25 +3018,36 @@ impl Dc {
         let a = abulk * (abulk * k + 1.0 / lambda - 1.0);
         let linear = v2 * (2.0 / lambda - 1.0) + abulk * esatl + 3.0 * abulk * v2 * k;
         let constant = v2 * esatl + 2.0 * v2 * v2 * k;
-        if op.is_none() && (rds.value != 0.0 || gated_rds != 0.0) {
-            // When |a c / b²| is tiny, the quadratic root is sensitive to
-            // subtraction in the reference. A small a relative to its gated
-            // contribution further amplifies the error in the conductances.
-            // The cutoff is held by refused/resistance_cancellation.sp.
-            let a = a.value.abs();
-            let gated_a = abulk.value.powi(2) * gated_rds.abs() * weff.value * coxe * vsat;
-            let root_signal = (a / linear.value) * (constant.value / linear.value);
-            if a == 0.0 || root_signal.abs() * (a / a.max(gated_a)) <= 1.0e-11 {
-                return Err(Unsupported(
-                    "ill-conditioned saturation voltage with internal resistance (rdsw, rdswmin)",
-                ));
-            }
-        }
         // Rationalize the smaller root so it tends to constant / linear as `a` vanishes.
         let discriminant = linear * linear - 4.0 * a * constant;
         let vdsat = 2.0 * constant / (linear + discriminant.sqrt());
         if discriminant.value < 0.0 || !vdsat.value.is_finite() || vdsat.value <= 0.0 {
             return Err(Unsupported("a saturation voltage without a positive root"));
+        }
+
+        if op.is_none() && (rds.value != 0.0 || gated_rds != 0.0) {
+            // The reference loses digits in b - sqrt(b² - 4ac) when the
+            // correction to b² is small. Cancellation against the gated
+            // contribution to a further amplifies the small-signal error.
+            let a = a.value.abs();
+            let gated_a = abulk.value.powi(2) * gated_rds.abs() * weff.value * coxe * vsat;
+            let root_signal = ((a / linear.value) * (constant.value / linear.value)).abs();
+            let gate_signal = root_signal * (a / a.max(gated_a));
+
+            // In saturation Vdseff approaches Vdsat with a drain slope
+            // proportional to delta. The relative error in gds can grow
+            // with the excess drain voltage in units of delta. Budget one
+            // epsilon in the discriminant against the deck tolerance.
+            // See refused/resistance_cancellation.sp, especially m11–m14.
+            const CONDUCTANCE_RTOL: f64 = 2.0e-4;
+            let excess = vds.value - vdsat.value;
+            let drain_sensitive = excess > 0.0
+                && 4.0 * root_signal * p.delta * CONDUCTANCE_RTOL <= f64::EPSILON * excess;
+            if a == 0.0 || gate_signal <= 1.0e-11 || drain_sensitive {
+                return Err(Unsupported(
+                    "ill-conditioned saturation voltage with internal resistance (rdsw, rdswmin)",
+                ));
+            }
         }
 
         // (5.6.3): rationalize the subtraction to reach zero at Vds = 0.
@@ -3165,14 +3115,6 @@ impl Dc {
         // The series resistance and the CLM factor see one finger.
         let finger_conductance = gch / (1.0 + rds * gch);
         let idso = inst.nf.max(1.0) * finger_conductance * vdseff;
-        // At Vds = 0 only Vdseff has a nonzero contribution to the current
-        // derivative. A stencil would sample shifted thresholds on both sides.
-        let zero_bias_gds = (vds == 0.0).then(|| {
-            inst.nf.max(1.0)
-                * finger_conductance.value
-                * (2.0 * vdsat.value / vdseff_denominator.value)
-        });
-
         // (5.7.5) to (5.7.7): channel-length modulation. The CLM and SCBE
         // length is `litl`, above.
         let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl_ov);
@@ -3284,13 +3226,12 @@ impl Dc {
         } else {
             0.0
         };
-        let (id, source_limit) = if velocity > 0.0 && ids.value > 0.0 {
+        let id = if velocity > 0.0 && ids.value > 0.0 {
             // The reported small-signal limit holds W*Coxeff fixed and uses
             // the derivative of Vgsteff with respect to effective body bias.
             let limit_overdrive = match op {
-                Some(op) if TRACK || vbs != op.vbs => {
-                    let body = self
-                        .at_effective_body_bias(&s, Tangent::new(op.vbs_eff + (vbs - op.vbs), 1.0));
+                Some(op) if vbs.slope != 0.0 || vbs.value != op.vbs => {
+                    let body = self.at_effective_body_bias(&s, op.vbs_eff + (vbs - op.vbs));
                     self.threshold_and_overdrive(&s, &body, vds, vgs, Some(op))?
                         .voltage
                 }
@@ -3311,18 +3252,13 @@ impl Dc {
             } else {
                 (limit, ids)
             };
-            let id = low / (1.0 + (low / high).powi(6)).powf(1.0 / 6.0);
-            let source_limit = SourceLimit {
-                current: limit.value,
-                drain_slope: limit.value * (overdrive.drain_slope / limit_overdrive.value),
-            };
-            (id, Some(source_limit))
+            low / (1.0 + (low / high).powi(6)).powf(1.0 / 6.0)
         } else {
-            (ids, None)
+            ids
         };
 
         Ok(Core {
-            vbs,
+            vbs: vbs.value,
             vbs_eff: b.vbs_eff.value,
             charge_width: charge_width.value,
             numerator_roundoff: overdrive.numerator_roundoff,
@@ -3334,10 +3270,7 @@ impl Dc {
             vdseff: vdseff.value,
             rds: rds.value,
             id: id.value,
-            zero_bias_gds,
-            id_before_velocity_limit: ids.value,
-            body_slope: id.slope,
-            source_limit,
+            id_slope: id.slope,
             isub: isub.value,
             leff: s.leff,
             weff: weff.value,
@@ -3467,11 +3400,8 @@ struct Core {
     vdseff: f64,
     rds: f64,
     id: f64,
-    zero_bias_gds: Option<f64>,
-    id_before_velocity_limit: f64,
-    /// The channel-current derivative in the forward body voltage, when tracked.
-    body_slope: f64,
-    source_limit: Option<SourceLimit>,
+    /// The current derivative along the seeded bias in the operating frame.
+    id_slope: f64,
     isub: f64,
     leff: f64,
     weff: f64,
@@ -3484,7 +3414,6 @@ struct Core {
 struct GateOverdrive<const TRACK: bool> {
     vth: Tangent<TRACK>,
     voltage: Tangent<TRACK>,
-    drain_slope: f64,
     numerator_roundoff: f64,
 }
 
@@ -3493,22 +3422,12 @@ struct GateOverdrive<const TRACK: bool> {
 struct Swing<const TRACK: bool> {
     n: Tangent<TRACK>,
     factor: Tangent<TRACK>,
-    limited_slope: f64,
 }
 
-/// The threshold of the equivalent n-channel device, its DIBL slope,
-/// its total drain slope at fixed swing factor, and the logarithm of the
-/// pocket-implant DITS term (2.3.3), zero when the term is off.
+/// The threshold and the DIBL contribution to its drain slope.
 struct Threshold<const TRACK: bool> {
     vth: Tangent<TRACK>,
     dibl_slope: f64,
-    drain_slope: f64,
-    pocket_log: f64,
-}
-
-struct SourceLimit {
-    current: f64,
-    drain_slope: f64,
 }
 
 /// The normalized gate-overdrive numerator and the rounding of the sum
@@ -6287,7 +6206,7 @@ mod tests {
         let (vds, vgs, vbs) = (0.05, 0.8, -1.5);
         let mobmod_1 = mobility_card(1, 1e-10, 0.0, 0.0, -0.05);
         let vbseff = mobmod_1
-            .body::<false>(&mobmod_1.size(&inst).unwrap(), vbs)
+            .body::<false>(&mobmod_1.size(&inst).unwrap(), vbs.into())
             .vbs_eff
             .value;
         assert!(vbseff < -1.49 && vbseff > -1.5);
@@ -9836,8 +9755,6 @@ mod tests {
     fn the_substrate_network_lifts_the_intrinsic_body_by_its_resistance_times_the_substrate_current(
     ) {
         let inst = wide(1e-6);
-        // `gds` is a difference of currents in the oracle and here, at an
-        // error of about 1e-6.
         let near = |what: &str, got: f64, oracle: f64| {
             assert!(
                 (got - oracle).abs() / oracle.abs().max(1e-30) < 1.0e-5,
@@ -9881,9 +9798,7 @@ mod tests {
             let lifted = bare
                 .evaluate(&inst, vds, vgs, vbs + 25.0 * op.isub)
                 .unwrap();
-            // A conductance is a difference of currents, so it carries the
-            // roundoff of the stencil; the other quantities are exact to
-            // digits.
+            // The gate and body differences carry the roundoff of the stencil.
             let same = |what: &str, a: f64, b: f64, roundoff: f64| {
                 assert!(
                     (a - b).abs() <= roundoff * b.abs().max(1.0e-30),
@@ -10689,7 +10604,6 @@ mod tests {
         ] {
             near(what, got, oracle, 1.0e-6);
         }
-        // `gds` is a difference of currents on 30 mA.
         near("gds", op.gds, 5.103353290907991e-08, 2.0e-5);
         near(
             "vth at the threshold entry point",
@@ -10897,7 +10811,7 @@ mod tests {
             .unwrap()
             .expect("the card has the network");
         let core = dc
-            .core_n::<false>(inst, vds, vgs, body, None)
+            .core_n::<false>(inst, vds.into(), vgs, body.into(), None)
             .expect("the intrinsic point");
         body - vbs - resistance * core.isub
     }

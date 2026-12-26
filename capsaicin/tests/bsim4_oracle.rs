@@ -2971,6 +2971,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "geometry_units.sp",
         "geometry_ud1_46.sp",
         "source_velocity.sp",
+        "near_zero_gds.sp",
         "pinned_gf180mcu_nfet_06v0.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
         "pinned_gf180mcu_nfet_06v0_ff.sp",
@@ -4606,7 +4607,7 @@ fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
     let reference = path.with_extension("expected");
     let value = oracle_values(&reference);
     let rtol = tolerance(&reference);
-    assert_eq!(circuit.devices.len(), 10);
+    assert_eq!(circuit.devices.len(), 16);
     for probe in ["m1", "m2", "m5"] {
         assert!((value(probe, "id") / value("m8", "id") - 1.0).abs() < rtol);
         assert!((value(probe, "gm") / value("m8", "gm") - 1.0).abs() > rtol);
@@ -4614,6 +4615,13 @@ fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
     for probe in ["m6", "m7", "m10"] {
         assert!((value(probe, "id") / value("m8", "id") - 1.0).abs() > rtol);
     }
+    // At high vsat the weak-gate current agrees with its zero-resistance
+    // control, but gds resolves the error in the saturation voltage.
+    for (probe, control) in [("m11", "m12"), ("m15", "m16")] {
+        assert!((value(probe, "id") / value(control, "id") - 1.0).abs() < rtol);
+        assert!((value(probe, "gds") / value(control, "gds") - 1.0).abs() > rtol);
+    }
+    assert!((value("m13", "gds") / value("m14", "gds") - 1.0).abs() < rtol);
     for device in &circuit.devices {
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
         let dc = Dc::new(params, polarity, inst.temp);
@@ -4625,7 +4633,10 @@ fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
         check(deck, name, "vth", vth, value(name, "vth"), 0.0, rtol);
         let point = dc.evaluate(&inst, vds, vgs, 0.0);
         let id = dc.drain_current(&inst, vds, vgs, 0.0);
-        if matches!(name, "m1" | "m2" | "m5" | "m6" | "m7" | "m10") {
+        if matches!(
+            name,
+            "m1" | "m2" | "m5" | "m6" | "m7" | "m10" | "m11" | "m15"
+        ) {
             let reason = Unsupported(
                 "ill-conditioned saturation voltage with internal resistance (rdsw, rdswmin)",
             );

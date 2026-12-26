@@ -354,7 +354,7 @@ the increment implements; each line is held to the oracle by
 | A negative short-channel coefficient `dvt0`, and `dvt1` or `dvt1w` at exactly zero with `dvt0` or `dvt0w` active: the short-channel effect raises the threshold, and the length factor of (2.4.5) takes its exponential floor, as the oracle prints both (below) | 2.4 | yes; the oracle's parameter check only warns on a checked card | `2e-4` relative. `threshold_negative_dvt0.sp` and its 125 °C and −40 °C copies hold 15 instances each on 36 observables (largest error `1.1e-7`, a `gmbs`): `dvt0` of −2.2, −0.5 and −0.1 at three lengths, at a reverse body bias with `dvt2` omitted and given, with `dvt1` given, with the narrow-width term, at another junction depth and oxide thickness, on a p-channel card, on an unchecked card, with the pocket implant, and a length term that crosses zero at 0.2 µm. `threshold_length_floor.sp` and its 125 °C and −40 °C copies hold 11 instances each (largest error `3.2e-10`) |
 | The body-bias limit with `vbm` away from its default of `-3 V` (2.5.8, 2.5.9): the limit `Vbc` stays where the default puts it, `-30 V` for a non-negative `k2` and `0.9 (Φs − (k1 / 2k2)²)` limited to `-3 … -30 V` for a negative one, the card's own or shifted by stress, and a `vbm` below it takes its place; a `vbm` above it changes nothing. The `l`, `w` and `p` terms of `vbm` scale it like every parameter | 2.5 | yes, as the oracle forms it (below) | `2e-4` relative. `body_limit_vbm.sp` and its 125 °C and −40 °C copies hold 35 instances each on 280 observables, 272 above the floors per deck (largest error `1.3e-5`, a `gmbs` below `1e-9 S`): `k2` of 0, −0.01, −0.05, −0.1 and 0.3 with the body bias around, at and beyond the limit; `vbm` of −40, −30.5, −10, −2 and +2 V, which moves the limit only below the default one; the three geometry terms; a short-channel card whose body effect reaches the threshold through `lt`; and p-channel cards at the mirrored biases. `stress_k2_vbm.sp` and its 125 °C and −40 °C copies hold the stress shift of `k2` and of `eta0` across the sign of `k2` at `vbm = -40 V`, beside the controls at `-3 V`: 6 instances each on 48 observables, 40, 47 and 29 above the floors (largest error `1.6e-7`) |
 | Oxide thicknesses when the card omits `toxe`, `toxp` or `toxm` | 1.1, 2.5.6, 3.1.5 | Yes. The extraction thickness defaults to the initial electrical thickness. The difference `dtox` applies when exactly one of the electrical and physical thicknesses is given. | `threshold_oxide.sp` and its −40 °C and 125 °C copies compare 14 pairs of devices each, 672 values within `1.04e-7` at `2e-4`. The oracle aborts on a nonpositive derived `toxe` or explicit `toxm` (`aborted/toxe_dtox.sp`, `aborted/toxm_0.sp`). |
-| DIBL with zero or small positive `dsub`, given, inherited from `drout` or obtained by geometry scaling | 2.4.10, 2.4.11 | The intrinsic threshold is finite. The current and any threshold requiring an internal bias solve are refused when DIBL shifts the threshold by a thermal voltage or more over the narrow drain-voltage step. | `threshold_dibl_floor.sp` and its −40 °C and 125 °C copies hold 66 thresholds within `3.17e-10` at `2e-4`. `refused/threshold_degenerate.sp` checks current refusals and supported controls on either side of zero bias. |
+| DIBL with zero or small positive `dsub`, given, inherited from `drout` or obtained by geometry scaling | 2.4.10, 2.4.11 | The intrinsic threshold is finite. The current and any threshold requiring an internal bias solve are refused when DIBL shifts the threshold by a thermal voltage or more over 10 nV. | `threshold_dibl_floor.sp` and its −40 °C and 125 °C copies hold 66 thresholds within `3.17e-10` at `2e-4`. `refused/threshold_degenerate.sp` checks current refusals and supported controls on either side of zero bias. |
 | Poly-gate depletion (1.2.4 to 1.2.6): `ngate` above `1e18 cm⁻³` | 1.2 | yes, with the measured 1.12 V bandgap limit (below) | `poly_gate_depletion.sp` checks drain conductance through saturation, gate bias up to 12 V at `ngate = 5e18`, the doping threshold and units, a separate physical oxide thickness, a given `vfb`, `k1 = 0.6` and mirrored p-channel biases |
 | Gate overdrive (3.1.6a) with the swing factor `n` (3.2.3): `nfactor`, `minv`, `cit`, `cdsc`, `cdscd`, `cdscb`, `voff`, `voffl`, and the temperature coefficient of the offset `tvoff` as the oracle scales it (12.1.3); the swing factor below 0.5 as the oracle limits it | 3.1, 3.2, 12.1.3 | yes, as the oracle forms it (below) | `2e-4` relative: `gate_overdrive.sp` from 0.4 V below threshold to strong inversion; `current_terms.sp` (`m2`: `nfactor`, `minv`, `cit`), and `dc_edge_cases.sp` (zero `dvt1` with and without coupling, and body-dependent length). `offset_scaling.sp` holds `tvoff` at the nominal temperature, where it changes nothing, and `offset_scaling_temperature.sp` and `offset_scaling_cold.sp` hold it at 125 °C and −40 °C. `swing_factor_limit.sp` and its 125 °C and −40 °C copies hold the limit on 71, 35 and 35 instances (largest relative error below `1.5e-7`) |
 | Channel charge with the charge thickness (3.1.3 to 3.1.5), `toxp`, `toxm`, and `vfb` given with `vth0` | 1.1, 3.1 | yes, as the oracle forms it | `dc_edge_cases.sp` checks omitted `toxp` with zero and nonzero `dtox`; `p_channel_terms.sp` (`m30` to `m32`) checks `vfb` at the active offset and at its clamp, with the same digits on a card of either polarity |
@@ -421,14 +421,16 @@ the increment implements; each line is held to the oracle by
 
 `Dc::evaluate` exposes the threshold, gate overdrive, `Vdsat`, `Vdseff`,
 channel current `id`, substrate current `isub`, and `gm`, `gds` and
-`gmb`, for a card of either polarity. The conductances are central
-differences in the applied voltages relative to the external source, using
-the small-signal conventions for `ud` and `vtl` described below. They
-are taken with a 10 µV step and, where that disagrees
-with a 10 nV step beyond the roundoff of the current (the pole of
-`1 + prwg Vgsteff` and the source/drain swap at zero drain bias, held by
-`derivative_branches.sp`), with the 10 nV step; a stencil that still
-straddles a jump returns `Unsupported`. For a body conductance of a few
+`gmb`, for a card of either polarity. The core differentiates the
+current equations in the operating drain voltage at fixed gate and body
+bias. It applies the small-signal conventions for `ud` and `vtl` below
+and converts the resulting slope to the external terminals in reverse
+operation. The gate and body conductances use central differences in
+the applied voltages with a 10 µV step. Where this disagrees with a
+10 nV step beyond the roundoff of the current, as near the pole of
+`1 + prwg Vgsteff` in `derivative_branches.sp`, the core takes the
+10 nV step. A stencil that still straddles a jump returns `Unsupported`.
+For a body conductance of a few
 pS or less on a drain current of several mA, the 10 µV step can lose
 digits to subtraction. When the estimated roundoff exceeds one part in
 ten thousand of the slope, the body derivative applies the chain rule to
@@ -449,8 +451,8 @@ and the `(5, 0, -10) V` instance of the grid deck of the device passed
 on the roundoff of its own bias alone.
 `a_body_response_at_the_roundoff_of_the_narrow_stencil_is_evaluated`
 holds the point at `(5, 0, -12) V` and at `(5, 0, -20) V`.
-The core also refuses a negative
-`rdsw` and the degenerate card values measured below.
+The core also refuses ill-conditioned internal resistances and the
+degenerate card values measured below.
 With `rbodymod = 1` or `2` the three entry points solve the intrinsic body
 node: the substrate current of one device crosses the network, three
 parallel paths between the intrinsic body and the external bulk node, and
@@ -1672,9 +1674,10 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   At zero drain bias, (5.4.4) and (5.6.3) give
   `gds = G Vdsat / (Vdsat + delta)` with `G` the conductance multiplying
   `Vdseff`. The drain derivative of the threshold drops out because
-  `Vdseff = 0`. The core uses this derivative at zero and a one-sided
-  difference at small nonzero drain biases that stays in the operating
-  source/drain frame. In `refused/threshold_degenerate.sp`, m3, m4 and m6 have
+  `Vdseff = 0`. Differentiating the rationalized expression for
+  `Vdseff` gives this result at zero and stays in the same operating
+  frame at small nonzero drain biases. In `refused/threshold_degenerate.sp`,
+  m3, m4 and m6 have
   identical thresholds at `Vgs = 1.5 V`, `Vbs = −0.5 V` and `Vds = 0`.
   The oracle prints `1.4022400391e-3 S` with `dsub = 0.56` and
   `1.4018818007e-3 S` with `dsub = 0` or `1e-15`. The difference of
@@ -1688,6 +1691,13 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   at zero and at `0.05 V` (m7 and m9). The supported controls compare `id`
   and `gds` at `dsub = 0.01` and `0.001`, at zero drain bias and at
   `Vds = ±1 µV` for `dsub = 0.01`.
+
+  In `near_zero_gds.sp` at 27 °C, m2 uses `dsub = 0.003` with
+  `Vds = 110 µV`, `Vgs = 0.35 V` and `Vbs = −0.5 V`. The 10 µV
+  difference gave `1.425565778e-4 S`, outside the `2e-4` tolerance.
+  The chain rule gives `1.424180183e-4 S`, matching ngspice-47.
+  The same card at 9.99 and 10.01 µV checks both sides of the former
+  change in step size.
 - **Oxide defaults (ngspice-47, 2026-12-26).** On both BSIM4 lines,
   `toxm` defaults to the written `toxe` or 3 nm before the oracle
   resolves the missing thickness. With only `toxp` given it uses
@@ -2160,9 +2170,8 @@ The small-signal conductances of the limit hold
 with respect to effective body bias. The `wide` card exercises all three
 conductances with two fingers at reverse body bias.
 
-When the drain-bias stencil stays on one side of zero, the model
-differentiates the limited current `Iout` relative to the operating
-source. The partial derivatives are `(Iout/I)^7` for the unlimited
+The model differentiates the limited current `Iout` relative to the
+operating source. The partial derivatives are `(Iout/I)^7` for the unlimited
 current and `(Iout/J)^7` for the current limit. This retains
 the drain dependence of `Vgsteff` and resolves slopes on the current
 plateau. With active SCBE, `impact_ionisation_scbe.sp` checks ngspice-47's
@@ -2172,6 +2181,14 @@ disabled. Swapping drain and source on the NMOS devices and their mirrored
 PMOS counterparts gives the same oracle slopes. In reverse operation the
 external drain conductance is this slope minus the sum of the signed
 external `gm` and `gmb`.
+
+In `near_zero_gds.sp` at 27 °C the 10 µm × 1 µm device with
+`vtl = 0.01 m/s`, `Vgs = 1.5 V` and `Vbs = 0` reaches the current
+plateau at `Vds = 4.99 µV`. The former 10 pV one-sided difference lost
+4.3% of the slope to roundoff. The derivative gives `2.647079056e-13 S`
+against `2.647078926e-13 S` from ngspice-47. The deck checks both
+orientations, a 1 nV bias and a second velocity at 10.01 µV. All seven
+devices compare current and all three conductances at `2e-4` relative.
 
 ### The pinned gf180mcu `pfet_06v0` card (ngspice-47, 2026-12-17)
 
@@ -5190,16 +5207,36 @@ million, while `gm` moves from 0.258213 to 0.279858 mS. On m5,
 `5.47e-7 Ω` and a `gm` error of `1.43e-3` before the guard. On m6,
 `rdsw = −1e-12` alone gives an `id` error of `3.59e-3`.
 
-With `a`, `b` and `c` the quadratic coefficients in `a Vdsat² − b Vdsat + c`,
-the guard measures the size of the discriminant correction by `|a c / b²|`.
-It also scales that ratio by `|a| / max(|a|, |a_gated|)`, where `a_gated`
-is the gated resistance's contribution to `a`. This accounts for the
-greater sensitivity of the conductances when the gated term is large
-relative to the coefficient. When the resulting ratio is at most `1e-11`,
-both current entry points refuse the operating point and the intrinsic
-threshold remains available. The guard applies with either resistance
-term present. The controls at −471.01 and −471.03 Ω and at `rdsw = 0`
-and `−1e-6` with zero minimum match at `2e-4`.
+For the quadratic `a Vdsat² − b Vdsat + c`, write `s = |a c / b²|`.
+The discriminant correction is `4s` relative to `b²`. A small correction
+leaves few significant digits in the subtraction that gives the smaller
+root. The guard checks two sources of sensitivity independently.
+
+- A gated term large relative to the coefficient `a` amplifies the
+  conductance error near cancellation. The guard refuses
+  `s |a| / max(|a|, |a_gated|) ≤ 1e-11`, where `a_gated` is the gated
+  resistance's contribution to `a`.
+- In saturation, the drain slope of `Vdseff` gets small as the drain
+  voltage exceeds `Vdsat`. The relative error in `gds` can grow with
+  `(Vds − Vdsat) / delta`. The guard budgets one binary64 epsilon in
+  the discriminant and refuses when
+  `epsilon (Vds − Vdsat) ≥ 4s delta × 2e-4` for `Vds > Vdsat`.
+  This estimate uses the root correction directly so the gated term
+  does not count twice.
+
+Both current entry points refuse these cases with either resistance
+term present. The intrinsic threshold remains available. The controls
+at −471.01 and −471.03 Ω and at `rdsw = 0` and `−1e-6` with zero
+minimum match at `2e-4`.
+
+At `vsat = 2e7 m/s`, `rdsw = −1e-6` and `Vgs = 0.3 V` (m11),
+`s = 1.222e-11`. The current agrees with the zero-resistance control
+m12 within `2e-4`, yet the oracle reports `gds = 1.651808402e-12 S`
+against `1.654750308e-12 S` for m12. The guard refuses m11 and the
+0.6 V case m15, where the difference is still `4.13e-4` relative.
+At 1.5 V the same resistance (m13) gives `s = 9.919e-11` and
+`gds` agrees with the oracle within `4.77e-5`. The test compares
+all three zero-resistance controls and m13 at the deck tolerance.
 
 A negative resistance also has a limit of its own. The CLM factor of
 (5.7.5), `1 + Rds gch / (1 + Rds gch)`, is not positive once `Rds gch`
