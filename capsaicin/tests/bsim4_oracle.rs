@@ -15,7 +15,9 @@
 //! Each deck isolates one part of the model, so that a disagreement names
 //! the equation. `threshold_terms.sp` holds the threshold-voltage model of
 //! chapter 2 of the BSIM4.5.0 manual, one card per term of equation
-//! (2.5.5); the `current_*`, `gate_overdrive`, `mobility_terms`,
+//! (2.5.5). The `threshold_oxide` decks pair omitted oxide thicknesses
+//! with explicit controls. The `threshold_dibl_floor` decks hold the
+//! threshold at zero and near-zero `dsub`. The `current_*`, `gate_overdrive`, `mobility_terms`,
 //! `resistance_terms`, `output_conductance`, `impact_ionisation` and
 //! `operating_temperature` decks hold the drain current of chapters 3 and 5,
 //! the substrate current of chapter 6 and the temperature mapping of
@@ -363,10 +365,10 @@
 //! `rdswmin` at `rdsw = 0` on an unchecked card, written so or
 //! made so by `prt`, which the oracle keeps as written, and the clamp of a
 //! negative internal resistance on a checked card at the one geometry of
-//! its model; `refused/resistance_negative.sp` records the negative gated
-//! resistance and the minimum under a nonzero `rdsw`, where the oracle's
-//! printed conductances can depart from the slopes of its own current, and
-//! `refused/resistance_negative_check.sp` a checked card at two geometries.
+//! its model. The `resistance_negative_gated` decks cover a nonzero `rdsw`
+//! and a resistance of either sign at bias. The exceptions are ill-conditioned
+//! saturation voltages (`refused/resistance_cancellation.sp`) and a checked card
+//! at two geometries (`refused/resistance_negative_check.sp`).
 //!
 //! The `mobility_high_k_ud` decks hold the high-k model's `ud` term at
 //! nominal temperature. The `mobility_ud_46` decks vary temperature at a
@@ -1093,6 +1095,17 @@ fn expected(path: &Path) -> Vec<(String, String, f64)> {
             )
         })
         .collect()
+}
+
+/// Look up individual observations, e.g. to compare adjacent gate biases.
+fn oracle_values(path: &Path) -> impl Fn(&str, &str) -> f64 {
+    let rows = expected(path);
+    move |name, key| {
+        rows.iter()
+            .find(|(m, k, _)| m == name && k == key)
+            .unwrap_or_else(|| panic!("missing @{name}[{key}]"))
+            .2
+    }
 }
 
 /// One observable against the oracle, with the floor of its class.
@@ -2356,7 +2369,8 @@ const CORE_PARAMETERS: [&str; 7] = [
 fn core_parameter(message: &str) -> Option<&'static str> {
     match message {
         "non-positive channel-length modulation coefficient (pclm)" => Some("pclm"),
-        "dsub (or drout, when dsub is omitted) at or below 0" => Some("dsub"),
+        "negative dsub (or drout, when dsub is omitted)"
+        | "a DIBL threshold shift too steep for current evaluation (dsub)" => Some("dsub"),
         "a negative DIBL output-conductance coefficient (drout)" => Some("drout"),
         "low-field mobility u0 at the temperature of evaluation outside the positive finite range" => {
             Some("u0")
@@ -2412,8 +2426,9 @@ fn fingers_core_guards_can_refuse_a_solved_oracle_probe() {
         refusal(dc.vth(&instance, 1.0, 1.5, 0.0)),
         refusal(dc.evaluate(&instance, 1.0, 1.5, 0.0)),
     ]);
-    assert_eq!(core, [Some("dsub"); 2]);
+    assert_eq!(core, [None, Some("dsub")]);
     assert_eq!(shared_fatal(core, "ok"), None);
+    assert_eq!(shared_fatal([Some("dsub"); 2], "ok"), None);
 }
 
 /// What the two DC entry points do with one instance, for a message.
@@ -2908,6 +2923,12 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "nsub_scaled_positive.sp",
         "threshold_length_limits.sp",
         "threshold_limits.sp",
+        "threshold_dibl_floor.sp",
+        "threshold_dibl_floor_cold.sp",
+        "threshold_dibl_floor_temperature.sp",
+        "threshold_oxide.sp",
+        "threshold_oxide_cold.sp",
+        "threshold_oxide_temperature.sp",
         "threshold_potentials.sp",
         "threshold_temperature.sp",
         "threshold_terms.sp",
@@ -2950,6 +2971,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "geometry_units.sp",
         "geometry_ud1_46.sp",
         "source_velocity.sp",
+        "near_zero_gds.sp",
         "pinned_gf180mcu_nfet_06v0.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
         "pinned_gf180mcu_nfet_06v0_ff.sp",
@@ -2989,6 +3011,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "resistance_negative.sp",
         "resistance_negative_temperature.sp",
         "resistance_negative_cold.sp",
+        "resistance_negative_gated.sp",
+        "resistance_negative_gated_temperature.sp",
+        "resistance_negative_gated_cold.sp",
         "external_resistance.sp",
         "external_resistance_cold.sp",
         "external_resistance_limits.sp",
@@ -4416,33 +4441,47 @@ fn a_velocity_overshoot_that_reverses_the_saturation_field_is_refused() {
     }
 }
 
-/// The degenerate threshold cards of `refused/threshold_degenerate.sp`:
-/// the oracle solves them and prints numbers no model holds. The DC core
-/// refuses each at its three entry points, by the parameter the card
-/// degenerates.
+/// At zero Vds the DIBL shift vanishes. The oracle's gds at the floor
+/// can disagree with the control, and a positive dsub outside the floor
+/// can still shift Vth by too much across the drain stencil.
 #[test]
-fn degenerate_threshold_cards_are_refused() {
+fn steep_dibl_keeps_the_threshold_and_guards_current() {
     let deck = "threshold_degenerate.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 4);
+    let path = decks_dir().join("refused").join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let value = oracle_values(&reference);
+    let rtol = tolerance(&reference);
+    for probe in ["m3", "m6", "m7", "m8"] {
+        assert_eq!(value(probe, "vth"), value("m4", "vth"));
+    }
+    for probe in ["m3", "m6"] {
+        assert!((value(probe, "gds") / value("m4", "gds") - 1.0).abs() > rtol);
+    }
+    assert_eq!(circuit.devices.len(), 12);
+    let node = |n: &str| if n == "0" { 0.0 } else { circuit.nodes[n] };
     for device in &circuit.devices {
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
         let [d, g, s, b] = &device.nodes;
         assert_eq!(s, "0");
-        assert_eq!(b, "0");
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        let (vds, vgs, vbs) = (node(d), node(g), node(b));
         let dc = Dc::new(params, polarity, inst.temp);
-        let reason = match device.name.as_str() {
-            "m1" | "m2" => Unsupported("dsub (or drout, when dsub is omitted) at or below 0"),
-            "m3" | "m4" => Unsupported("a card that gives toxp or dtox but omits toxe"),
-            other => panic!("{deck}: unexpected device {other}"),
-        };
-        assert_eq!(
-            dc.vth(&inst, vds, vgs, vbs),
-            Err(reason.clone()),
-            "{}",
-            device.name
-        );
+        let name = &device.name;
+        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
+        check(deck, name, "vth", vth, value(name, "vth"), 0.0, rtol);
+        if matches!(name.as_str(), "m4" | "m8" | "m10" | "m11" | "m12") {
+            let op = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            let (id, gds) = if vds < 0.0 {
+                (-op.id, op.gds + op.gm + op.gmb)
+            } else {
+                (op.id, op.gds)
+            };
+            check(deck, name, "id", id, value(name, "id"), 1e-12, rtol);
+            check(deck, name, "gds", gds, value(name, "gds"), 1e-14, rtol);
+            assert_eq!(dc.drain_current(&inst, vds, vgs, vbs), Ok(op.id));
+            continue;
+        }
+        let reason = Unsupported("a DIBL threshold shift too steep for current evaluation (dsub)");
         assert_eq!(
             dc.evaluate(&inst, vds, vgs, vbs),
             Err(reason.clone()),
@@ -4510,23 +4549,25 @@ fn high_k_mobility_at_large_ud_matches_even_below_the_floors() {
     }
 }
 
-/// `refused/resistance_negative.sp`: an unchecked card with a negative
-/// gated resistance (`rdsw = -50` and `-1000`) or a negative minimum under a
-/// nonzero one (`rdsw = 2000`, `rdswmin = -800`, `prwg = 2`, and
-/// `rdsw = 200`, `rdswmin = -80`, the latter at `Vgs = 2.5 V`). The oracle
-/// solves each with the value as written, but its printed conductances are
-/// there not the slopes of its own current (`docs/bsim4.md`), so the DC core
-/// refuses all four at both current entry points and gives the threshold.
+/// The first four instances were refused at both current entry points.
+/// At m2 and m4 the oracle's gm differs from a centred slope of id.
+/// At m9 (the card of m4 at lower gate bias) the resistance is positive.
 #[test]
-fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_is_refused() {
-    let deck = "resistance_negative.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 4);
-    let by_rdsw = Unsupported("a negative source/drain resistance (rdsw)");
-    let by_rdswmin = Unsupported(
-        "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)",
-    );
-    for device in &circuit.devices {
+fn a_negative_gated_resistance_matches_the_printed_conductances() {
+    let deck = "resistance_negative_gated.sp";
+    let path = decks_dir().join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let value = oracle_values(&reference);
+    let rtol = tolerance(&reference);
+    assert_eq!(circuit.devices.len(), 32);
+    for (name, lo, hi) in [("m2", "m5", "m6"), ("m4", "m7", "m8"), ("m9", "m10", "m11")] {
+        let slope = (value(hi, "id") - value(lo, "id")) / 0.002;
+        let error = (slope / value(name, "gm") - 1.0).abs();
+        assert_eq!(error > rtol, name != "m9", "{name}: {error:e}");
+    }
+    for name in ["m1", "m2", "m3", "m4", "m9"] {
+        let device = circuit.devices.iter().find(|d| d.name == name).unwrap();
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
         assert!(
             (inst.w - 10e-6).abs() < 1e-15 && inst.l == 1e-6,
@@ -4545,15 +4586,75 @@ fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_
             "{}: vth {vth:e}",
             device.name
         );
-        let reason = match device.name.as_str() {
-            "m1" | "m2" => &by_rdsw,
-            _ => &by_rdswmin,
-        };
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+        assert_eq!(dc.drain_current(&inst, vds, vgs, vbs).unwrap(), point.id);
+        for (field, got) in [
+            ("id", point.id),
+            ("gm", point.gm),
+            ("gds", point.gds),
+            ("gmbs", point.gmb),
         ] {
-            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+            check(deck, name, field, got, value(name, field), 0.0, rtol);
+        }
+    }
+}
+
+#[test]
+fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
+    let deck = "resistance_cancellation.sp";
+    let path = decks_dir().join("refused").join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let value = oracle_values(&reference);
+    let rtol = tolerance(&reference);
+    assert_eq!(circuit.devices.len(), 16);
+    for probe in ["m1", "m2", "m5"] {
+        assert!((value(probe, "id") / value("m8", "id") - 1.0).abs() < rtol);
+        assert!((value(probe, "gm") / value("m8", "gm") - 1.0).abs() > rtol);
+    }
+    for probe in ["m6", "m7", "m10"] {
+        assert!((value(probe, "id") / value("m8", "id") - 1.0).abs() > rtol);
+    }
+    // At high vsat the weak-gate current agrees with its zero-resistance
+    // control, but gds resolves the error in the saturation voltage.
+    for (probe, control) in [("m11", "m12"), ("m15", "m16")] {
+        assert!((value(probe, "id") / value(control, "id") - 1.0).abs() < rtol);
+        assert!((value(probe, "gds") / value(control, "gds") - 1.0).abs() > rtol);
+    }
+    assert!((value("m13", "gds") / value("m14", "gds") - 1.0).abs() < rtol);
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let dc = Dc::new(params, polarity, inst.temp);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs) = (circuit.nodes[d], circuit.nodes[g]);
+        let name = device.name.as_str();
+        let vth = dc.vth(&inst, vds, vgs, 0.0).unwrap();
+        check(deck, name, "vth", vth, value(name, "vth"), 0.0, rtol);
+        let point = dc.evaluate(&inst, vds, vgs, 0.0);
+        let id = dc.drain_current(&inst, vds, vgs, 0.0);
+        if matches!(
+            name,
+            "m1" | "m2" | "m5" | "m6" | "m7" | "m10" | "m11" | "m15"
+        ) {
+            let reason = Unsupported(
+                "ill-conditioned saturation voltage with internal resistance (rdsw, rdswmin)",
+            );
+            assert_eq!(point, Err(reason.clone()), "{name}");
+            assert_eq!(id, Err(reason), "{name}");
+        } else {
+            let op = point.unwrap();
+            assert_eq!(id.unwrap(), op.id);
+            for (field, got) in [
+                ("id", op.id),
+                ("gm", op.gm),
+                ("gds", op.gds),
+                ("gmbs", op.gmb),
+                ("vgsteff", op.vgsteff),
+                ("vdsat", op.vdsat),
+            ] {
+                check(deck, name, field, got, value(name, field), 0.0, rtol);
+            }
         }
     }
 }
@@ -4650,6 +4751,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "toxp_0.sp",
         "toxp_dtox.sp",
         "toxe_0.sp",
+        "toxe_dtox.sp",
+        "toxm_0.sp",
         "vsat_0.sp",
         "vsat_at.sp",
         "vsat_at_tempmod.sp",
@@ -4671,6 +4774,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "a2_zero_paramchk_fraction.sp",
         "a2_negative.sp",
         "a2_negative_operand.sp",
+        "resistance_negative_operand.sp",
         "a2_two.sp",
         "a2_gate_crossing.sp",
         "diffusion_multiplier_zero.sp",

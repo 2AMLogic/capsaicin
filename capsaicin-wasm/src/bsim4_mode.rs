@@ -352,8 +352,8 @@ pub fn run_bsim4(req: &JsonValue) -> Result<String, String> {
     j.key("model_params");
     j.begin_obj();
     j.field_f64("vth0", params.vth0);
-    j.field_f64("toxe_m", params.toxe);
-    j.field_f64("toxe_nm", params.toxe * 1.0e9);
+    j.field_f64("toxe_m", params.toxe());
+    j.field_f64("toxe_nm", params.toxe() * 1.0e9);
     j.field_f64("toxp_nm", params.toxp() * 1.0e9);
     j.field_f64("u0", params.u0);
     j.field_i32("mobmod", params.mobmod);
