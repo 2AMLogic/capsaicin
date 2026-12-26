@@ -95,6 +95,15 @@ the columns above.
 | PSP 103.8.2 and JUNCAP 200.6.2 Verilog-A, at `ihp-sg13g2/libs.tech/verilog-a/psp103/` of `IHP-GmbH/IHP-Open-PDK` | The PSP source the oracle compiles, at the revision `tools/oracle/osdi.lock` pins | The CMC in-code statement, which `releasenotesPSP103.8.2.txt` carries and which names CEA, NXP Semiconductors and TU Delft; the code files' headers state ownership and no licence | 2026-12-18 | Compiled by a tool for the oracle; not copied into the repository | `e73adb4045731ddec21634146d536380057f6a26`; header `103.8.2` (PSP) and `200.6.2` (JUNCAP), June 2022 | — |
 | PSP 103.6.0 Verilog-A, at the same path of the same repository | The revision the pdks commit names, read to see which PSP it vendors. The oracle does not compile it | ECL-2.0, by the header of each file of that revision | 2026-12-18 | Headers read only | `5cccb161f7492697cfa52eb14dc03beb00bdca9e`; header `103.6.0` (PSP) and `200.5.0` (JUNCAP), December 2017 | — |
 
+## The Verilog-A front end
+
+Read for the token stream of [`verilog-a.md`](verilog-a.md) (#276). Rows use
+the columns above.
+
+| Source | What it is | Licence | Date read | Access | Revision read | Spec produced |
+|---|---|---|---|---|---|---|
+| Verilog-AMS Language Reference Manual, version 2.4.0: *Analog and Mixed-signal Extensions to Verilog HDL*, Accellera | The language standard the lexer and the macro preprocessor are written from: the lexical conventions of clause 2, the compiler directives and the predefined macros of clause 10, the reserved words of Annex B | © 2014 Accellera Systems Initiative. All rights reserved. The three standard definition files of its Annex D (`disciplines.vams`, `constants.vams`, `driver_access.vams`) may be copied verbatim; nothing of them is in this repository | 2026-12-19 | Read as documentation, downloaded from the Accellera site; not redistributed, its text not copied. IEEE Std 1364-2005, to which it refers the semantics of `` `define `` and `` `undef ``, was not opened, so those rules are the crate's own and `verilog-a.md` says so | `VAMS-LRM-2-4.pdf`, SHA-256 `621b2a1a3751e7685600f180fe8f362766fe13e952023ded3d7ae48314337c03`, linked from `accellera.org/downloads/standards/v-ams` | `verilog-a.md`, section "The token stream" |
+
 ## PDKs and compact models
 
 Read for [`pdk-models.md`](pdk-models.md) (survey of 2026-12-15). Rows use the

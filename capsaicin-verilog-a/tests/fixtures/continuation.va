@@ -1,0 +1,8 @@
+`define SUM3(a, b, c) \
+  ((a) + \
+   (b) + \
+   (c))
+module top (a, b, c);
+  inout a, b, c;
+  analog V(a) <+ `SUM3(V(b), V(c), 0.0);
+endmodule

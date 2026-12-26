@@ -1,0 +1,7 @@
+`include "level2.va"
+module smoke_level1 (a);
+  inout a;
+  electrical a;
+  parameter real c1 = 1.0p;
+  analog I(a) <+ c1 * ddt(V(a));
+endmodule
