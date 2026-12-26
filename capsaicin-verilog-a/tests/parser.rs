@@ -128,7 +128,6 @@ fn shape(expr: &Expr) -> String {
             shape(otherwise)
         ),
         ExprKind::String(value) => format!("\"{value}\""),
-        ExprKind::Inf => "inf".to_string(),
         other => format!("({other:?}"),
     }
 }
@@ -866,10 +865,10 @@ fn calls_keep_their_callee_and_their_arguments() {
 }
 
 #[test]
-fn numbers_and_the_inf_keyword_are_kept_as_written() {
+fn numbers_are_kept_as_written() {
     let m = module(
         "module m; parameter integer b = 4'sb1010 + 'h 3F + 27_195_000 + 659; \
-         parameter real x = 1.2 + 39e8 + 24.7K + 1.3u + inf + (-inf); endmodule",
+         parameter real x = 1.2 + 39e8 + 24.7K + 1.3u; endmodule",
     );
     assert_eq!(
         parameters(&m)[0].assignments[0].value.to_string(),
@@ -888,15 +887,8 @@ fn numbers_and_the_inf_keyword_are_kept_as_written() {
     );
     assert_eq!(
         parameters(&m)[1].assignments[0].value.to_string(),
-        "1.2 + 39e8 + 24.7K + 1.3u + inf + (-inf)"
+        "1.2 + 39e8 + 24.7K + 1.3u"
     );
-    let mut infs = 0;
-    parameters(&m)[1].assignments[0].value.walk(&mut |expr| {
-        if matches!(expr.kind, ExprKind::Inf) {
-            infs += 1;
-        }
-    });
-    assert_eq!(infs, 2, "inf and -inf are the inf keyword");
 }
 
 #[test]
@@ -1357,4 +1349,66 @@ fn any_number_of_controls_before_an_unread_statement_takes_no_stack() {
         );
         parse_with(Config::default(), &[], &text).expect_err("unsupported");
     }
+}
+
+#[test]
+fn an_attribute_from_a_macro_does_not_move_the_start_of_what_it_is_on() {
+    let tree = tree("`define FLAG keep\nmodule m;\n(* `FLAG *) real x;\nendmodule\n");
+    let module = find_module(&tree, "m");
+    let declarations = declarations(module);
+    let [Declaration::Variables(v)] = declarations.as_slice() else {
+        panic!("one declaration")
+    };
+    assert_eq!(tree.position(&v.site), "<string>:3:13");
+    assert!(tree.notes(&v.site).is_empty());
+    let attribute = &v.attributes[0].site;
+    assert_eq!(tree.position(attribute), "<string>:1:14");
+    assert_eq!(tree.notes(attribute).len(), 1);
+}
+
+#[test]
+fn every_attributed_construct_starts_at_its_own_first_token() {
+    let tree = tree(
+        "`define A (* keep *)\n`A module m(p, n);\n`A inout p, n;\n`A electrical p, n;\n\
+         `A branch (p, n) b;\n`A parameter real r = 1;\n`A real x;\n`A analog\n`A x = r;\n\
+         endmodule\n",
+    );
+    let module = find_module(&tree, "m");
+    let block = analog(module);
+    let mut sites = vec![&module.site, &block.site, &block.body.site];
+    sites.extend(module.items.iter().filter_map(|item| match item {
+        Item::Ports(ports) => Some(&ports.site),
+        Item::Nets(nets) => Some(&nets.site),
+        Item::Branch(branch) => Some(&branch.site),
+        Item::Declaration(Declaration::Parameter(parameter)) => Some(&parameter.site),
+        Item::Declaration(Declaration::Variables(variables)) => Some(&variables.site),
+        _ => None,
+    }));
+    assert_eq!(sites.len(), 8);
+    for site in sites {
+        assert!(tree.notes(site).is_empty(), "{}", tree.position(site));
+    }
+}
+
+#[test]
+fn a_range_reads_inf_as_a_bound() {
+    let m = module("module m; parameter real r = 0 from (-inf:inf); endmodule");
+    let range = &parameters(&m)[0].assignments[0].ranges[0];
+    assert_eq!(interval(range).low, Bound::NegInf);
+    assert_eq!(interval(range).high, Bound::Inf);
+}
+
+#[test]
+fn contributions_and_port_probes_accept_access_shapes() {
+    for statement in [
+        "I(p, n) <+ V(p, n);",
+        "V(br) <+ 0;",
+        "potential(p, n) <+ 0;",
+        "flow(br) <+ 0;",
+        "x = I(<p>);",
+        "x = flow(<p>);",
+    ] {
+        tree(&format!("module m; analog begin {statement} end endmodule"));
+    }
+    tree("module m(p); input p; endmodule");
 }

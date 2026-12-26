@@ -276,15 +276,6 @@ impl<'a> Run<'a> {
         self.peek().map(|token| self.site_of(token))
     }
 
-    /// The site of the first token of an item or a statement that carries
-    /// `attributes`: its first attribute when it has one.
-    fn start(&self, attributes: &[Attribute]) -> Option<Site> {
-        attributes
-            .first()
-            .map(|attribute| attribute.site.clone())
-            .or_else(|| self.here())
-    }
-
     /// The site that runs from `first` to the last token read.
     fn site_from(&self, first: &Site) -> Site {
         Site {
@@ -966,10 +957,7 @@ impl<'a> Run<'a> {
     /// A module declaration (LRM 6.2, Annex A.1.2).
     fn module(&mut self) -> Option<Module> {
         let attributes = self.attributes();
-        let first = attributes
-            .first()
-            .map(|attribute| attribute.site.clone())
-            .or_else(|| self.here())?;
+        let first = self.here()?;
         if !self.eat_keyword("module") && !self.eat_keyword("macromodule") {
             self.expected("'module'");
             return None;
@@ -990,7 +978,8 @@ impl<'a> Run<'a> {
             self.sync_declaration();
         }
         let ports = ports.unwrap_or_default();
-        let items = self.items();
+        let declared_in_header = ports.iter().any(|port| port.direction.is_some());
+        let items = self.items(declared_in_header);
         if self.at_eof() {
             self.error_eof(
                 DiagnosticKind::UnexpectedEof,
@@ -1159,7 +1148,9 @@ impl<'a> Run<'a> {
     }
 
     /// The items of a module, up to `endmodule` (LRM Annex A.1.4).
-    fn items(&mut self) -> Vec<Item> {
+    /// `declared_in_header` says that the header gave its ports their
+    /// directions, so the body cannot declare a port.
+    fn items(&mut self, declared_in_header: bool) -> Vec<Item> {
         let mut items = Vec::new();
         while !self.at_keyword("endmodule") && !self.at_eof() && !self.full() {
             let attributes = self.attributes();
@@ -1174,6 +1165,12 @@ impl<'a> Run<'a> {
                     self.branch_declaration(attributes).map(Item::Branch)
                 }
                 Some(TokenKind::Keyword("inout" | "input" | "output")) => {
+                    if declared_in_header {
+                        self.error_here(
+                            DiagnosticKind::UnexpectedToken,
+                            "a port cannot be declared in the body of a module whose header declares its ports",
+                        );
+                    }
                     self.port_declaration(attributes)
                 }
                 Some(TokenKind::Keyword("analog")) => self.analog_block(attributes),
@@ -1235,7 +1232,7 @@ impl<'a> Run<'a> {
 
     /// `inout [discipline] a, b;` in the body of a module (LRM 6.5.2).
     fn port_declaration(&mut self, attributes: Vec<Attribute>) -> Option<Item> {
-        let first = self.start(&attributes)?;
+        let first = self.here()?;
         let (direction, discipline, names) = self.direction_declaration(false);
         self.reject_net_modifiers();
         if !self.expect_punct(";", "';' after the port declaration") {
@@ -1297,7 +1294,7 @@ impl<'a> Run<'a> {
 
     /// `electrical a, b;`: nets of a discipline (LRM 3.6.3).
     fn net_declaration(&mut self, attributes: Vec<Attribute>) -> Option<NetDeclaration> {
-        let first = self.start(&attributes)?;
+        let first = self.here()?;
         let discipline = self.name_or_error("the name of a discipline");
         if self.at_punct("[") {
             self.error_here(
@@ -1343,7 +1340,7 @@ impl<'a> Run<'a> {
 
     /// `branch (p, n) a, b;`: a named branch (LRM 3.12).
     fn branch_declaration(&mut self, attributes: Vec<Attribute>) -> Option<BranchDeclaration> {
-        let first = self.start(&attributes)?;
+        let first = self.here()?;
         self.bump();
         if !self.at_punct("(") {
             self.expected("'(' after 'branch'");
@@ -1408,7 +1405,7 @@ impl<'a> Run<'a> {
         &mut self,
         attributes: Vec<Attribute>,
     ) -> Option<ParameterDeclaration> {
-        let first = self.start(&attributes)?;
+        let first = self.here()?;
         let keyword = if self.at_keyword("localparam") {
             ParameterKeyword::Localparam
         } else {
@@ -1584,7 +1581,7 @@ impl<'a> Run<'a> {
     /// `real a = 1.0, b;` or `integer i;` (LRM 3.2). The semicolon is part
     /// of the declaration.
     fn variable_declaration(&mut self, attributes: Vec<Attribute>) -> Option<VariableDeclaration> {
-        let first = self.start(&attributes)?;
+        let first = self.here()?;
         let r#type = if self.at_keyword("integer") {
             VariableType::Integer
         } else {
@@ -1644,7 +1641,7 @@ impl<'a> Run<'a> {
 
     /// `analog statement` (LRM 5.2).
     fn analog_block(&mut self, attributes: Vec<Attribute>) -> Option<Item> {
-        let first = self.start(&attributes)?;
+        let first = self.here()?;
         self.bump();
         match self.peek_kind() {
             Some(TokenKind::Keyword("initial")) => {
@@ -1707,7 +1704,7 @@ impl<'a> Run<'a> {
             }
             return None;
         }
-        let first = self.site_of(&self.tokens[start]);
+        let first = self.here()?;
         let kind = match self.peek_kind()? {
             TokenKind::Punct(";") => {
                 self.bump();
@@ -1816,7 +1813,7 @@ impl<'a> Run<'a> {
         let target_end = self.pos.saturating_sub(1);
         if self.eat_punct("<+") {
             match &target.kind {
-                ExprKind::Call(_) => {}
+                ExprKind::Call(call) if is_branch_access(call) => {}
                 ExprKind::PortProbe(_) => self.error_at(
                     target_end,
                     DiagnosticKind::UnexpectedToken,
@@ -2119,8 +2116,11 @@ impl<'a> Run<'a> {
                 ExprKind::String(value)
             }
             Some(TokenKind::Keyword("inf")) => {
-                self.bump();
-                ExprKind::Inf
+                self.error_here(
+                    DiagnosticKind::UnexpectedToken,
+                    "'inf' can only be a bound of a range, as 'inf' or '-inf'",
+                );
+                return None;
             }
             Some(TokenKind::Ident(_) | TokenKind::EscapedIdent(_)) => {
                 let name = self.name()?;
@@ -2244,6 +2244,15 @@ impl<'a> Run<'a> {
             if !self.close(&opened) {
                 return None;
             }
+            // The port access function reads a flow (LRM 5.4.3), so of the
+            // reserved words only the generic `flow` can name it.
+            if !matches!(callee, Callee::Identifier(_) | Callee::Keyword("flow")) {
+                self.error_at(
+                    callee_pos,
+                    DiagnosticKind::UnexpectedToken,
+                    "a port probe needs a flow access function, such as I(<p>)",
+                );
+            }
             let expr = Expr {
                 site: self.site_from(&first),
                 kind: ExprKind::PortProbe(Box::new(PortProbe {
@@ -2261,6 +2270,21 @@ impl<'a> Run<'a> {
         };
         Some((expr, height))
     }
+}
+
+/// Whether a call has the shape of a branch access (LRM 5.5.1): an access
+/// function, which is a declared name or a generic `potential` or `flow`,
+/// of one branch or net, or of two nets. Which names are declared is left to
+/// name resolution.
+fn is_branch_access(call: &Call) -> bool {
+    matches!(
+        call.callee,
+        Callee::Identifier(_) | Callee::Keyword("potential" | "flow")
+    ) && matches!(call.arguments.len(), 1 | 2)
+        && call
+            .arguments
+            .iter()
+            .all(|argument| matches!(argument.kind, ExprKind::Ident(_)))
 }
 
 /// The binary operator a punctuation spells, if it spells one (LRM Annex

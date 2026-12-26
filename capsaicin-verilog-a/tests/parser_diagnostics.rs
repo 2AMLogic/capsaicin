@@ -693,3 +693,58 @@ fn a_stream_of_arbitrary_tokens_parses_without_a_panic() {
     }
     assert!(parsed > 5000, "{parsed} token streams reached the parser");
 }
+
+#[test]
+fn a_contribution_needs_the_shape_of_a_branch_access() {
+    for target in [
+        "exp(1)",
+        "$vt(<p>)",
+        "I()",
+        "I(p + n)",
+        "I((p))",
+        "I(p, n, g)",
+        "ddt(p)",
+    ] {
+        let found = common::failures(
+            &[],
+            &format!("module m; analog begin {target} <+ 2; end endmodule\n"),
+        );
+        assert!(!found.is_empty(), "{target}");
+    }
+    assert_eq!(
+        in_module("exp(1) <+ 2;"),
+        "<string>:1:29: error[unexpected_token]: the left side of '<+' must be a signal access such as V(a, b)"
+    );
+}
+
+#[test]
+fn a_port_probe_needs_a_flow_access_function() {
+    for probe in ["exp(<p>)", "$vt(<p>)", "potential(<p>)"] {
+        let found = in_module(&format!("x = {probe};"));
+        assert!(
+            found.ends_with("a port probe needs a flow access function, such as I(<p>)"),
+            "{found}"
+        );
+    }
+}
+
+#[test]
+fn a_header_with_directions_leaves_no_port_declaration_for_the_body() {
+    assert_eq!(
+        one("module m(input p); output q; endmodule\n"),
+        "<string>:1:20: error[unexpected_token]: a port cannot be declared in the body of a module whose header declares its ports"
+    );
+}
+
+#[test]
+fn inf_is_not_an_operand_of_an_expression() {
+    for statement in ["x = inf;", "x = -inf;", "x = 1 + inf;"] {
+        let found = in_module(statement);
+        assert!(
+            found.ends_with("'inf' can only be a bound of a range, as 'inf' or '-inf'"),
+            "{found}"
+        );
+    }
+    let found = one("module m; parameter real r = 1 exclude inf;\nendmodule\n");
+    assert!(found.contains("can only be a bound"), "{found}");
+}

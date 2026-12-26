@@ -425,6 +425,8 @@ pub struct Statement {
     pub kind: StatementKind,
     /// The attributes written before the statement.
     pub attributes: Vec<Attribute>,
+    /// From the first token of the statement itself; each attribute has its
+    /// own site.
     pub site: Site,
 }
 
@@ -605,7 +607,6 @@ impl Expr {
             | ExprKind::Real(_)
             | ExprKind::Based { .. }
             | ExprKind::String(_)
-            | ExprKind::Inf
             | ExprKind::Ident(_) => {}
             ExprKind::Paren(inner) | ExprKind::Unary(_, inner) => inner.walk(visit),
             ExprKind::Binary(_, left, right) => {
@@ -647,8 +648,6 @@ pub enum ExprKind {
     },
     /// A string literal without its quotes.
     String(String),
-    /// The keyword `inf`.
-    Inf,
     /// A named value: a parameter, a variable, a nature or a function
     /// name used as a value.
     Ident(Name),
@@ -869,7 +868,6 @@ fn write_expr(expr: &Expr, f: &mut fmt::Formatter<'_>, min: u8) -> fmt::Result {
             }
             f.write_char('"')
         }
-        ExprKind::Inf => f.write_str("inf"),
         ExprKind::Ident(name) => write!(f, "{name}"),
         ExprKind::Paren(inner) => write!(f, "({inner})"),
         ExprKind::Unary(op, operand) => {

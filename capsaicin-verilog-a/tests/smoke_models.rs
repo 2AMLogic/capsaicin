@@ -309,8 +309,8 @@ fn the_parameters_keep_their_types_defaults_and_ranges() {
     assert!(name.ranges.is_empty());
     assert_eq!(
         tree.position(&declared[0].site),
-        at(&tree, "resistor.va", "desc = \"resistance", 0).to_string(),
-        "the site of a declaration starts at its first attribute"
+        at(&tree, "resistor.va", "parameter real r", 0).to_string(),
+        "the site of a declaration starts at its keyword, not at an attribute"
     );
     assert_eq!(
         tree.position(&r.value.site),
