@@ -11,57 +11,42 @@
 //! which interpolates both runs onto the union of their times: the
 //! waveforms are compared, not the step sequences.
 
-use capsaicin::transient::{Method, TransientAnalysis, Tran, TranResult};
+use capsaicin::transient::{Method, TranResult, TransientAnalysis};
 use capsaicin_diff::compare::{compare, CompareOptions, Comparison, Tolerance};
 use capsaicin_diff::raw::{self, Data, Plot, Variable};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[path = "transient/deck.rs"]
 mod transient;
 use transient::deck;
 
-/// The largest relative difference between two runs of a smooth
-/// waveform: both integrate with `reltol` 1e-3 and different step
-/// controllers, so their truncation errors differ by this much at most.
-const SMOOTH_RTOL: f64 = 1e-2;
-
 /// The committed tolerance of each deck: a sample passes when
 /// `|ours - oracle| <= atol + rtol * |oracle|`, in volts or amperes.
-const DECKS: [(&str, Tolerance); 11] = [
-    (
-        "rc-step-tran",
-        Tolerance::new(1e-5, SMOOTH_RTOL),
-    ),
-    (
-        "rc-ladder-40-tran",
-        Tolerance::new(1e-6, SMOOTH_RTOL),
-    ),
-    (
-        "rlc-ringdown-tran",
-        Tolerance::new(2.5e-5, 2e-2),
-    ),
-    (
-        "opamp-macro-tran",
-        Tolerance::new(1e-9, 0.25),
-    ),
-    ("rc-uic-tran", Tolerance::new(1e-6, SMOOTH_RTOL)),
-    ("rc-ic-tran", Tolerance::new(1e-6, SMOOTH_RTOL)),
-    ("wave-pulse", Tolerance::new(1e-5, SMOOTH_RTOL)),
-    ("wave-sin", Tolerance::new(1e-5, SMOOTH_RTOL)),
-    ("wave-pwl", Tolerance::new(1e-5, SMOOTH_RTOL)),
-    ("wave-exp", Tolerance::new(1e-5, SMOOTH_RTOL)),
-    (
-        "coupled-inductors-tran",
-        Tolerance::new(1e-12, 2e-2),
-    ),
+/// See docs/transient.md for the error budget of each deck.
+const DECKS: [(&str, Tolerance); 12] = [
+    ("rc-step-tran", Tolerance::new(5e-6, 1e-4)),
+    ("rc-ladder-40-tran", Tolerance::new(5e-7, 1e-4)),
+    ("rlc-ringdown-tran", Tolerance::new(3e-6, 1e-3)),
+    ("opamp-macro-tran", Tolerance::new(1e-9, 0.2)),
+    ("opamp-refined", Tolerance::new(2e-7, 0.003)),
+    ("rc-uic-tran", Tolerance::new(1e-9, 1e-6)),
+    ("rc-ic-tran", Tolerance::new(1e-11, 1e-7)),
+    ("wave-pulse", Tolerance::new(1e-12, 1e-10)),
+    ("wave-sin", Tolerance::new(2e-6, 1e-3)),
+    ("wave-pwl", Tolerance::new(1e-12, 1e-10)),
+    ("wave-exp", Tolerance::new(1e-5, 1e-2)),
+    ("coupled-inductors-tran", Tolerance::new(1e-12, 2e-2)),
 ];
 
 /// The signals whose tolerance differs from their deck's.
-const PER_SIGNAL: [(&str, &str, Tolerance); 3] = [
+const PER_SIGNAL: [(&str, &str, Tolerance); 7] = [
+    ("rc-step-tran", "i(v1)", Tolerance::new(1e-9, 1e-4)),
+    ("rlc-ringdown-tran", "i(l1)", Tolerance::new(1e-7, 1e-3)),
     ("opamp-macro-tran", "v(in)", Tolerance::new(1e-6, 1e-3)),
-    ("opamp-macro-tran", "i(e2)", Tolerance::new(1e-12, 8.0)),
-    ("opamp-macro-tran", "i(vin)", Tolerance::new(1e-12, 8.0)),
+    ("opamp-macro-tran", "i(e2)", Tolerance::new(5e-9, 0.2)),
+    ("opamp-macro-tran", "i(vin)", Tolerance::new(5e-9, 0.2)),
+    ("opamp-refined", "i(e2)", Tolerance::new(1e-10, 0.003)),
+    ("opamp-refined", "i(vin)", Tolerance::new(1e-10, 0.003)),
 ];
 
 /// The decks whose voltage sources are the waveform under test, with the
@@ -73,37 +58,21 @@ const WAVEFORMS: [(&str, [(&str, &str); 2]); 4] = [
     ("wave-exp", [("v1", "in"), ("v2", "in2")]),
 ];
 
-fn manifest_dir() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
 fn decks_dir() -> PathBuf {
-    manifest_dir().join("tests/transient_decks")
-}
-
-/// The text of a deck, or `None` when it is not in the checkout, as in a
-/// packaged crate.
-fn load(path: &str) -> Option<String> {
-    let path = manifest_dir().join(path);
-    if !path.exists() && !manifest_dir().join("../.git").exists() {
-        return None;
-    }
-    Some(fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
-}
-
-fn corpus(name: &str) -> Option<String> {
-    load(&format!("../corpus/decks/generic/{name}.spice"))
-}
-
-fn beside(name: &str) -> Option<String> {
-    load(&format!("tests/transient_decks/{name}.sp"))
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/transient_decks")
 }
 
 fn run(text: &str, method: Method, breakpoints: bool) -> TranResult {
     let deck = deck(text);
-    let mut tran: Tran = deck.tran;
+    let mut tran = deck.tran;
     tran.method = method;
     tran.breakpoints = breakpoints;
+    // The secondary response is almost quadratic on the 1 ns ramp.
+    // Its small third derivative allows long steps, yet a line through
+    // their endpoints can miss the curvature. Limit growth for sampling.
+    if !deck.assembly.couplings.is_empty() {
+        tran.max_growth = 1.25;
+    }
     TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
         .unwrap()
         .run()
@@ -139,19 +108,20 @@ fn plot(result: &TranResult) -> Plot {
 
 /// Compares `actual` with the oracle's `name.raw` on every vector the
 /// oracle saved.
-/// The decks compared over a window only: the time both plots are cut at.
-const WINDOW: [(&str, f64); 1] = [("opamp-macro-tran", 150e-6)];
-
-fn against_oracle(name: &str, actual: &Plot, tolerance: Tolerance) -> Comparison {
-    let reference = raw::read_file(decks_dir().join(format!("{name}.raw"))).unwrap();
-    let mut reference = reference;
-    let mut actual = actual.clone();
-    if let Some(&(_, limit)) = WINDOW.iter().find(|&&(deck, _)| deck == name) {
-        truncate(&mut reference, limit);
-        truncate(&mut actual, limit);
+fn against_oracle(name: &str, mut actual: Plot, tolerance: Tolerance) -> Comparison {
+    let mut reference = raw::read_file(decks_dir().join(format!("{name}.raw"))).unwrap();
+    let last = |p: &Plot| p.scale().get(p.n_points - 1).re;
+    assert!(
+        (last(&actual) / last(&reference) - 1.0).abs() < 1e-12,
+        "{name}: missing end of run"
+    );
+    // The unmodified positive-feedback deck is very sensitive to the
+    // integration step. Check start-up on the original grid and the full
+    // 3 ms on both methods with a common 100 ns ceiling (opamp-refined).
+    if name == "opamp-macro-tran" {
+        truncate(&mut reference, 150e-6);
+        truncate(&mut actual, 150e-6);
     }
-    let reference = &reference;
-    let actual = &actual;
     let saved = reference.variables[1..]
         .iter()
         .map(|v| v.name.clone())
@@ -166,28 +136,24 @@ fn against_oracle(name: &str, actual: &Plot, tolerance: Tolerance) -> Comparison
             .collect(),
         ..CompareOptions::default()
     };
-    compare(&reference, actual, &options).unwrap_or_else(|e| panic!("{name}: {e}"))
-}
-
-fn texts(name: &str) -> Option<String> {
-    corpus(name).or_else(|| beside(name))
+    compare(&reference, &actual, &options).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 #[test]
 fn decks_match_the_oracle() {
+    let mut failed = Vec::new();
     for (name, tolerance) in DECKS {
-        let Some(text) = texts(name) else {
+        let Some(text) = transient::text(name) else {
             continue;
         };
         for method in [Method::Trapezoidal, Method::Gear2] {
-            let comparison = against_oracle(name, &plot(&run(&text, method, true)), tolerance);
-            assert!(
-                comparison.passed(),
-                "{name} {method:?}: {}",
-                summary(&comparison)
-            );
+            let comparison = against_oracle(name, plot(&run(&text, method, true)), tolerance);
+            if !comparison.passed() {
+                failed.push(format!("{name} {method:?}: {}", summary(&comparison)));
+            }
         }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// The worst sample of each failing signal.
@@ -210,21 +176,31 @@ fn summary(comparison: &Comparison) -> String {
 
 #[test]
 fn the_negative_control_fails_without_breakpoints() {
-    let Some(text) = beside("narrow-pulse-tran") else {
+    let Some(text) = transient::text("narrow-pulse-tran") else {
         return;
     };
     let tolerance = Tolerance::new(1e-5, 1e-2);
-    let with = against_oracle("narrow-pulse-tran", &plot(&run(&text, Method::Trapezoidal, true)), tolerance);
-    assert!(with.passed(), "{}", summary(&with));
-    let result = run(&text, Method::Trapezoidal, true);
-    let peak = result.signal("v(out)").unwrap().into_iter().fold(0.0, f64::max);
-    assert!(peak > 1.08e-2 && peak < 1.10e-2, "the pulse is seen: {peak:e}");
-    let without = against_oracle(
-        "narrow-pulse-tran",
-        &plot(&run(&text, Method::Trapezoidal, false)),
-        tolerance,
-    );
-    assert!(!without.passed(), "the pulse was not missed without breakpoints");
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let result = run(&text, method, true);
+        let with = against_oracle("narrow-pulse-tran", plot(&result), tolerance);
+        assert!(with.passed(), "{method:?}: {}", summary(&with));
+        let peak = result
+            .signal("v(out)")
+            .unwrap()
+            .into_iter()
+            .fold(0.0, f64::max);
+        assert!(
+            (1.08e-2..1.10e-2).contains(&peak),
+            "{method:?}: peak {peak:e}"
+        );
+        let missed = run(&text, method, false);
+        assert!(missed.signal("v(out)").unwrap().iter().all(|&v| v == 0.0));
+        let without = against_oracle("narrow-pulse-tran", plot(&missed), tolerance);
+        assert!(
+            !without.passed(),
+            "{method:?}: the pulse was not missed without breakpoints"
+        );
+    }
 }
 
 #[test]
@@ -232,9 +208,8 @@ fn every_waveform_matches_the_oracle_point_by_point() {
     /// The oracle's values are the waveform evaluated exactly, as ours:
     /// the difference is the round-off of two maths libraries.
     const ATOL: f64 = 1e-12;
-    const RTOL: f64 = 1e-9;
     for (name, sources) in WAVEFORMS {
-        let Some(text) = beside(name) else {
+        let Some(text) = transient::text(name) else {
             continue;
         };
         let deck = deck(&text);
@@ -249,21 +224,19 @@ fn every_waveform_matches_the_oracle_point_by_point() {
                 .unwrap_or_else(|| panic!("{name}: no waveform for {source}"))
                 .1;
             let oracle = reference.signal(&format!("v({node})")).unwrap();
-            let mut worst = 0.0_f64;
             for k in 0..times.len() {
                 let (t, expected) = (times.get(k).re, oracle.get(k).re);
                 let error = (waveform.value(t) - expected).abs();
                 assert!(
-                    error <= ATOL + RTOL * expected.abs(),
+                    error < ATOL,
                     "{name} {source} at t = {t:e}: {} against {expected:e}",
                     waveform.value(t)
                 );
-                worst = worst.max(error);
             }
-            assert!(worst < ATOL, "{name} {source}: {worst:e}");
         }
     }
 }
+
 /// Keeps the points at or before `limit`.
 fn truncate(plot: &mut Plot, limit: f64) {
     if let Data::Real(columns) = &mut plot.data {

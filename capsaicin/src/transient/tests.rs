@@ -1,8 +1,47 @@
 use super::waveform::Waveform;
-use super::{Coefficients, InitialConditions, Method, Sources, TransientAnalysis, Tran};
+use super::{Coefficients, InitialConditions, Method, Sources, Tran, TransientAnalysis};
 use crate::mna::Circuit;
 
 const H: f64 = 1e-6;
+
+#[test]
+fn an_ic_can_supply_the_only_dc_constraint_on_a_capacitor() {
+    let mut circuit = Circuit::new();
+    circuit.capacitor("c1", "stored", "0", 1e-9);
+    let assembly = circuit.assemble().unwrap();
+    let initial = InitialConditions {
+        nodes: vec![("stored".into(), 2.0)],
+        elements: vec![],
+    };
+    let result = TransientAnalysis::new(
+        &assembly,
+        Tran::new(H, 50.0 * H),
+        &Sources::default(),
+        &initial,
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    assert!(result.values().iter().all(|v| (v - 2.0).abs() < 1e-12));
+}
+
+#[test]
+fn a_restart_can_reach_the_very_next_floating_point_time() {
+    let mut circuit = Circuit::new();
+    circuit.voltage_source("v", "a", "0", 0.0);
+    let assembly = circuit.assemble().unwrap();
+    let sources = Sources::new([("v", Waveform::pwl(vec![(0.0, 0.0), (H, 1.0)]).unwrap())]);
+    let mut analysis = TransientAnalysis::new(
+        &assembly,
+        Tran::new(H, H.next_up()),
+        &sources,
+        &InitialConditions::default(),
+    )
+    .unwrap();
+    let result = analysis.run().unwrap();
+    assert!(result.times().ends_with(&[H, H.next_up()]));
+    assert_eq!(analysis.integration().restarts(), 1);
+}
 
 #[test]
 fn backward_euler_is_the_first_order_step() {
@@ -75,7 +114,12 @@ fn pulse_defaults_come_from_tstep_and_tstop() {
     assert_eq!(step.value(0.5e-9), 0.5);
     assert_eq!(step.value(1e-9), 1.0);
     assert_eq!(step.next_breakpoint(0.0), Some(1e-9));
-    assert!(step.next_breakpoint(1e-9).is_some_and(|t| (t - 101e-9).abs() < 1e-15));
+    // The default width extends past the period. The next period
+    // starts before that nominal falling edge.
+    assert_eq!(step.next_breakpoint(1e-9), Some(100e-9));
+    assert!(step
+        .next_breakpoint(100e-9)
+        .is_some_and(|t| (t - 101e-9).abs() < 1e-15));
     assert_eq!(step.value(100e-9), 1.0);
 }
 
@@ -100,7 +144,9 @@ fn a_periodic_pulse_reports_each_period() {
     let near = |a: f64, b: f64| (a - b).abs() < 1e-15;
     assert!(pulse.next_breakpoint(10e-9).is_some_and(|t| near(t, 11e-9)));
     assert!(pulse.next_breakpoint(31e-9).is_some_and(|t| near(t, 32e-9)));
-    assert!(pulse.next_breakpoint(32e-9).is_some_and(|t| near(t, 110e-9)));
+    assert!(pulse
+        .next_breakpoint(32e-9)
+        .is_some_and(|t| near(t, 110e-9)));
 }
 
 #[test]
@@ -118,7 +164,8 @@ fn sin_holds_its_phase_value_before_the_delay() {
     assert!((sine.value(0.0) - 3.0).abs() < 1e-12);
     assert!((sine.value(20e-9) - 3.0).abs() < 1e-12);
     let phase = std::f64::consts::PI / 2.0;
-    let expected = 1.0 + 2.0 * (-12.5e-9_f64 * 5e6).exp() * (std::f64::consts::TAU * 1e7 * 12.5e-9 + phase).sin();
+    let expected = 1.0
+        + 2.0 * (-12.5e-9_f64 * 5e6).exp() * (std::f64::consts::TAU * 1e7 * 12.5e-9 + phase).sin();
     assert!((sine.value(32.5e-9) - expected).abs() < 1e-12);
     assert_eq!(sine.next_breakpoint(0.0), Some(20e-9));
     assert_eq!(sine.next_breakpoint(20e-9), None);
@@ -133,7 +180,9 @@ fn sin_default_frequency_is_one_over_tstop() {
 #[test]
 fn exp_defaults_and_corners() {
     let exp = Waveform::exp(0.0, 1.0, None, None, None, None, 1e-9).unwrap();
-    assert!(matches!(exp, Waveform::Exp { td1, tau1, td2, tau2, .. } if td1 == 1e-9 && tau1 == 1e-9 && td2 == 2e-9 && tau2 == 1e-9));
+    assert!(
+        matches!(exp, Waveform::Exp { td1, tau1, td2, tau2, .. } if td1 == 1e-9 && tau1 == 1e-9 && td2 == 2e-9 && tau2 == 1e-9)
+    );
     let expected = |t: f64| {
         let rise = 1.0 - (-(t - 1e-9) / 1e-9).exp();
         if t < 2e-9 {
@@ -175,6 +224,48 @@ fn bad_waveforms_are_refused() {
     assert!(Waveform::pulse(0.0, 1.0, None, None, None, None, None, 0.0, 1.0).is_err());
     assert!(Waveform::pwl(vec![(0.0, 0.0)]).is_err());
     assert!(Waveform::sin(0.0, 1.0, Some(f64::NAN), None, None, None, 1.0).is_err());
+    assert!(Waveform::sin(0.0, f64::INFINITY, None, None, None, None, 1.0).is_err());
+    assert!(Waveform::pulse(0.0, 1.0, None, Some(-H), None, None, None, H, 1.0).is_err());
+    assert!(Waveform::exp(0.0, 1.0, None, None, None, Some(-H), H).is_err());
+}
+
+#[test]
+fn the_analysis_visits_every_corner_and_restarts_there() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "a", "0", 0.0)
+        .current_source("i1", "0", "a", 0.0);
+    let assembly = circuit.assemble().unwrap();
+    let pulse = Waveform::pulse(
+        0.0,
+        1.0,
+        Some(1.0),
+        Some(0.25),
+        Some(0.25),
+        Some(0.5),
+        Some(3.0),
+        1.0,
+        6.0,
+    )
+    .unwrap();
+    let pwl = Waveform::pwl(vec![(0.0, 0.0), (1.25, 1.0), (3.0, 0.0)]).unwrap();
+    let sources = Sources::new([("v1", pulse), ("i1", pwl)]);
+    let mut analysis = TransientAnalysis::new(
+        &assembly,
+        Tran::new(1.0, 6.0),
+        &sources,
+        &InitialConditions::default(),
+    )
+    .unwrap();
+    let mut restarts = Vec::new();
+    while let Some(point) = analysis.step().unwrap() {
+        let time = point.time;
+        if time > 0.0 && analysis.integration().depth == 0 {
+            restarts.push(time);
+        }
+    }
+    assert_eq!(restarts, [1.0, 1.25, 1.75, 2.0, 3.0, 4.0, 4.25, 4.75, 5.0]);
+    assert_eq!(analysis.integration().restarts(), restarts.len());
 }
 
 /// The output of the RC low-pass of the module example: a 1 V step in
@@ -191,7 +282,10 @@ fn rc_step(method: Method, breakpoints: bool) -> Vec<f64> {
     tran.breakpoints = breakpoints;
     let sources = Sources::new([(
         "v1",
-        Waveform::pulse(0.0, 1.0, None, None, None, None, None, tran.tstep, tran.tstop).unwrap(),
+        Waveform::pulse(
+            0.0, 1.0, None, None, None, None, None, tran.tstep, tran.tstop,
+        )
+        .unwrap(),
     )]);
     let result = TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default())
         .unwrap()
@@ -226,4 +320,3 @@ fn a_waveform_for_an_unknown_source_is_refused() {
         })
     );
 }
-

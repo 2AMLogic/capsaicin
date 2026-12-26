@@ -591,20 +591,30 @@ impl Assembly {
                         m: node(b),
                         ohms: *ohms,
                     },
-                    Element::Capacitor { name, a, b, farads, .. } => Resolved::Capacitor {
+                    Element::Capacitor {
+                        name, a, b, farads, ..
+                    } => Resolved::Capacitor {
                         name,
                         p: node(a),
                         m: node(b),
                         farads: *farads,
                     },
-                    Element::Inductor { name, a, b, henries, .. } => Resolved::Inductor {
+                    Element::Inductor {
+                        name,
+                        a,
+                        b,
+                        henries,
+                        ..
+                    } => Resolved::Inductor {
                         name,
                         p: node(a),
                         m: node(b),
                         b: own_branch(element),
                         henries: *henries,
                     },
-                    Element::VoltageSource { name, a, b, dc, ac, .. } => Resolved::VoltageSource {
+                    Element::VoltageSource {
+                        name, a, b, dc, ac, ..
+                    } => Resolved::VoltageSource {
                         name,
                         p: node(a),
                         m: node(b),
@@ -612,7 +622,9 @@ impl Assembly {
                         dc: *dc,
                         ac: *ac,
                     },
-                    Element::CurrentSource { name, a, b, dc, ac, .. } => Resolved::CurrentSource {
+                    Element::CurrentSource {
+                        name, a, b, dc, ac, ..
+                    } => Resolved::CurrentSource {
                         name,
                         p: node(a),
                         m: node(b),
@@ -741,12 +753,7 @@ impl Assembly {
                         .push(AdmittanceSlots::new(&pattern, p, m));
                     assembly.resistors.ohms.push(ohms);
                 }
-                Resolved::Capacitor {
-                    name,
-                    p,
-                    m,
-                    farads,
-                } => {
+                Resolved::Capacitor { name, p, m, farads } => {
                     assembly.capacitors.names.push(name.to_owned());
                     assembly
                         .capacitors
@@ -786,13 +793,7 @@ impl Assembly {
                     assembly.voltage_sources.dc.push(dc);
                     assembly.voltage_sources.ac.push(ac);
                 }
-                Resolved::CurrentSource {
-                    name,
-                    p,
-                    m,
-                    dc,
-                    ac,
-                } => {
+                Resolved::CurrentSource { name, p, m, dc, ac } => {
                     assembly.current_sources.names.push(name.to_owned());
                     assembly.current_sources.slots.push(CurrentSlots::new(p, m));
                     assembly.current_sources.dc.push(dc);

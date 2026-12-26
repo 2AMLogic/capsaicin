@@ -41,7 +41,8 @@
 //! ```
 //!
 //! The rules, their constants and the published source of each formula are
-//! in `docs/transient.md`.
+//! in `docs/transient.md`. The charge equations, history and weighted norm
+//! follow `docs/specs/xyce-transient.md`, sections 2–4.
 
 pub mod waveform;
 
@@ -54,8 +55,8 @@ use crate::solver::{AnalyzeError, FactorizeError, Pattern, SparseLu};
 
 pub use waveform::Waveform;
 
-/// Growth of the step per accepted step, at most.
-const GROWTH: f64 = 2.0;
+/// Keep some margin for a changing error coefficient on the next step.
+const SAFETY: f64 = 0.9;
 /// The smallest factor a rejected step is scaled by.
 const SMALLEST_CUT: f64 = 0.25;
 /// The largest factor a rejected step is scaled by.
@@ -97,6 +98,9 @@ pub struct Tran {
     pub tstart: f64,
     /// The step ceiling `tmax`.
     pub tmax: Option<f64>,
+    /// Growth limit between successive steps. A factor closer to one
+    /// gives more samples on fast edges for linear output interpolation.
+    pub max_growth: f64,
     /// `uic`: skip the operating point and start from the initial
     /// conditions.
     pub uic: bool,
@@ -124,6 +128,7 @@ impl Tran {
             tstop,
             tstart: 0.0,
             tmax: None,
+            max_growth: 2.0,
             uic: false,
             method: Method::Trapezoidal,
             reltol: 1e-3,
@@ -156,6 +161,11 @@ impl Tran {
         if self.tmax.is_some_and(|tmax| !positive(tmax)) {
             return Err(TranError::BadTran {
                 reason: "tmax must be finite and positive",
+            });
+        }
+        if !(1.0..=2.0).contains(&self.max_growth) {
+            return Err(TranError::BadTran {
+                reason: "max_growth must lie between one and two",
             });
         }
         if !(positive(self.reltol) && positive(self.vntol) && positive(self.abstol)) {
@@ -315,8 +325,8 @@ pub struct Integration {
     step: f64,
     /// The accepted points since the last restart, up to two.
     depth: usize,
-    /// Whether the next step is taken at order one, after a rejection.
-    after_rejection: bool,
+    /// Next time requested by the caller, independent of source corners.
+    cut: Option<f64>,
     /// Rejections in a row at the current time.
     rejections: usize,
     x: Vec<f64>,
@@ -388,7 +398,7 @@ pub struct TranResult {
 }
 
 impl TranResult {
-    /// The time of every point: zero, then one per accepted step.
+    /// Times returned by this run, starting at zero for a new analysis.
     pub fn times(&self) -> &[f64] {
         &self.times
     }
@@ -507,14 +517,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     voltage: Vec<Option<Waveform>>,
     /// The waveform of each current source, in circuit order.
     current: Vec<Option<Waveform>>,
-    /// A stop time a caller asked the step to be cut to.
-    cut: Option<f64>,
     state: Integration,
-    capacitor_nodes: Vec<(u32, u32)>,
-    inductor_nodes: Vec<(u32, u32)>,
     admittance: Vec<f64>,
     capacitor_source: Vec<f64>,
-    capacitor_trial: Vec<f64>,
     inductor_impedance: Vec<f64>,
     inductor_history: Vec<f64>,
     coupling_impedance: Vec<f64>,
@@ -582,9 +587,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             mna.rows().to_vec(),
         )
         .expect("the pattern of an assembly is a valid pattern");
-        let symbolic = S::analyze(&pattern).map_err(|error: AnalyzeError| TranError::Structure {
-            unknown: assembly.unknown_name(error.index),
-        })?;
+        let symbolic =
+            S::analyze(&pattern).map_err(|error: AnalyzeError| TranError::Structure {
+                unknown: assembly.unknown_name(error.index),
+            })?;
 
         let capacitors = assembly.capacitors.len();
         let inductors = assembly.inductors.len();
@@ -631,14 +637,13 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             matrix: assembly.matrix(),
             voltage,
             current,
-            cut: None,
             state: Integration {
                 time: 0.0,
                 time_prev: 0.0,
                 time_prev2: 0.0,
                 step: 0.0,
                 depth: 0,
-                after_rejection: false,
+                cut: None,
                 rejections: 0,
                 x: vec![0.0; n],
                 x_prev: vec![0.0; n],
@@ -652,11 +657,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 started: false,
                 finished: false,
             },
-            capacitor_nodes: assembly.capacitors.current.iter().map(|s| (s.p, s.m)).collect(),
-            inductor_nodes: assembly.inductors.nodes.clone(),
             admittance: vec![0.0; capacitors],
             capacitor_source: vec![0.0; capacitors],
-            capacitor_trial: vec![0.0; capacitors],
             inductor_impedance: vec![0.0; inductors],
             inductor_history: vec![0.0; inductors],
             coupling_impedance: vec![0.0; assembly.couplings.len()],
@@ -681,7 +683,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// after the current time, or not finite, is ignored.
     pub fn cut_at(&mut self, time: f64) {
         if time.is_finite() && time > self.state.time {
-            self.cut = Some(time);
+            self.state.cut = Some(time);
         }
     }
 
@@ -709,7 +711,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         Ok(Some(self.point()))
     }
 
-    /// Runs to the final time from wherever the run stands.
+    /// Collects all remaining points to the final time. The counters
+    /// include any calls to `step` before this call.
     ///
     /// # Errors
     ///
@@ -749,107 +752,70 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     ) -> Result<(), TranError> {
         let (stop, _) = self.next_stop();
         self.state.step = (stop.min(self.tran.tstep) * FIRST_STEP).min(self.max_step);
+        let a = self.assembly;
         if self.tran.uic {
             for &(unknown, value) in nodes {
                 self.state.x[unknown as usize] = value;
             }
-            for k in 0..self.inductor_nodes.len() {
-                let branch = self.assembly.inductors.slots[k].branch.rhs;
-                self.state.x[branch as usize] = inductor_initial[k];
+            for (slots, &value) in a.inductors.slots.iter().zip(inductor_initial) {
+                self.state.x[slots.branch.rhs as usize] = value;
             }
-            for k in 0..self.capacitor_nodes.len() {
-                self.state.capacitor_voltage[k] = capacitor_initial[k]
-                    .unwrap_or_else(|| node_difference(nodes, self.capacitor_nodes[k]));
+        } else {
+            self.load_sources(0.0);
+            let m = &mut self.matrix;
+            a.stamp_dc_passives(m);
+            a.stamp_controlled(m);
+            stamp::voltage_sources(&a.voltage_sources.slots, &self.voltage_values, m);
+            stamp::currents(&a.current_sources.slots, &self.current_values, m);
+            if nodes.is_empty() {
+                self.solve(0.0)?;
+            } else {
+                self.force(nodes)?;
             }
-            return Ok(());
+            swap(&mut self.state.x, &mut self.solved);
         }
-        self.load_sources(0.0);
-        let a = self.assembly;
-        let m = &mut self.matrix;
-        m.clear();
-        a.resistors.stamp_dc(m);
-        a.capacitors.stamp_dc(m);
-        a.inductors.stamp_dc(m);
-        a.vcvss.stamp(m);
-        a.vccss.stamp(m);
-        a.ccvss.stamp(m);
-        a.cccss.stamp(m);
-        stamp::voltage_sources(&a.voltage_sources.slots, &self.voltage_values, m);
-        stamp::currents(&a.current_sources.slots, &self.current_values, m);
-        self.solve(0.0)?;
-        if !nodes.is_empty() {
-            self.force(nodes)?;
-        }
-        swap(&mut self.state.x, &mut self.solved);
-        for k in 0..self.capacitor_nodes.len() {
-            self.state.capacitor_voltage[k] = difference(&self.state.x, self.capacitor_nodes[k]);
+        for (k, slot) in a.capacitors.current.iter().enumerate() {
+            let voltage = difference(&self.state.x, (slot.p, slot.m));
+            self.state.capacitor_voltage[k] = if self.tran.uic {
+                capacitor_initial[k].unwrap_or(voltage)
+            } else {
+                voltage
+            };
         }
         Ok(())
     }
 
-    /// Forces the `.ic` nodes of the operating point: holds them at their
-    /// values with currents injected there, the rest of the solution
-    /// following the circuit, as the oracle does.
+    /// Replace each constrained node's KCL row by v(node) = value before
+    /// factoring. A floating capacitor may have no DC solution until then.
+    /// The temporary pattern also covers nodes without a diagonal slot.
     fn force(&mut self, nodes: &[(u32, f64)]) -> Result<(), TranError> {
-        let n = self.solved.len();
-        let numeric = self
-            .numeric
-            .as_mut()
-            .expect("the operating point is factored");
-        let mut unit = vec![0.0; n];
-        let mut columns = Vec::with_capacity(nodes.len());
-        for &(unknown, _) in nodes {
-            unit.fill(0.0);
-            unit[unknown as usize] = 1.0;
-            let mut column = vec![0.0; n];
-            S::solve(numeric, &unit, &mut column);
-            columns.push(column);
+        let m = &mut self.matrix;
+        let mut fixed = vec![false; m.dimension()];
+        for &(node, value) in nodes {
+            fixed[node as usize] = true;
+            m.rhs_values_mut()[node as usize] = value;
         }
-        let count = nodes.len();
-        let mut small = vec![0.0; count * count];
-        let mut rhs = vec![0.0; count];
-        for (i, &(unknown, value)) in nodes.iter().enumerate() {
-            for j in 0..count {
-                small[i * count + j] = columns[j][unknown as usize];
-            }
-            rhs[i] = value - self.solved[unknown as usize];
-        }
-        for k in 0..count {
-            let magnitude = |row: usize| small[row * count + k].abs();
-            let pivot = (k..count).max_by(|&a, &b| magnitude(a).total_cmp(&magnitude(b)));
-            let pivot = pivot.expect("k is a candidate");
-            if !magnitude(pivot).is_finite() || magnitude(pivot) == 0.0 {
-                return Err(TranError::Singular { time: 0.0 });
-            }
-            for j in 0..count {
-                small.swap(k * count + j, pivot * count + j);
-            }
-            rhs.swap(k, pivot);
-            for i in k + 1..count {
-                let factor = small[i * count + k] / small[k * count + k];
-                for j in k..count {
-                    small[i * count + j] -= factor * small[k * count + j];
-                }
-                rhs[i] -= factor * rhs[k];
+        let mut entries = Vec::with_capacity(m.pattern().nonzeros() + nodes.len());
+        for (row, col, slot) in m.pattern().entries() {
+            if !fixed[row as usize] {
+                entries.push((row, col, m.values()[slot as usize]));
             }
         }
-        for i in (0..count).rev() {
-            for j in i + 1..count {
-                rhs[i] -= small[i * count + j] * rhs[j];
+        for (row, &pinned) in fixed.iter().enumerate() {
+            if pinned {
+                entries.push((row as u32, row as u32, 1.0));
             }
-            rhs[i] /= small[i * count + i];
         }
-        if !rhs.iter().all(|value| value.is_finite()) {
-            return Err(TranError::NotFinite { time: 0.0 });
-        }
-        for (x, value) in self.solved.iter_mut().enumerate() {
-            let mut sum = 0.0;
-            for (j, column) in columns.iter().enumerate() {
-                sum += rhs[j] * column[x];
-            }
-            *value += sum;
-        }
-        Ok(())
+        let (pattern, values) = Pattern::from_triplets(m.dimension(), &entries);
+        let symbolic = S::analyze(&pattern).map_err(|_| TranError::Singular { time: 0.0 })?;
+        solve::<S>(
+            &symbolic,
+            &mut None,
+            &values,
+            m.rhs_values(),
+            &mut self.solved,
+            0.0,
+        )
     }
 
     /// The next stop time, and whether it is a breakpoint: the first
@@ -869,7 +835,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 }
             }
         }
-        if let Some(cut) = self.cut {
+        if let Some(cut) = self.state.cut {
             if cut > t && cut < stop {
                 stop = cut;
                 breakpoint = false;
@@ -885,17 +851,17 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let t = self.state.time;
         let proposal = self.state.step;
         let distance = stop - t;
-        let h = proposal.min(distance);
-        let landed = h >= distance;
-        let t_new = if landed { stop } else { t + h };
-        if !(t_new > t) {
+        let landed = proposal >= distance || t + proposal >= stop;
+        let t_new = if landed { stop } else { t + proposal };
+        let h = t_new - t;
+        if h <= 0.0 {
             return Err(TranError::StepTooSmall {
                 time: t,
                 step: h,
                 worst: self.worst_name(None),
             });
         }
-        let order = if self.state.depth >= 2 && !self.state.after_rejection {
+        let order = if self.state.depth >= 2 && self.state.rejections == 0 {
             2
         } else {
             1
@@ -913,26 +879,26 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         }
         self.load(t_new, &coefficients);
         self.solve(t_new)?;
-        let mut ratio = GROWTH;
+        let mut ratio = self.tran.max_growth;
         if predicted {
             let (estimate, worst) = self.error(coefficients.error_factor);
-            if !(estimate <= 1.0) {
+            ratio = if estimate.is_finite() {
+                (SAFETY * (1.0 / estimate).powf(1.0 / (order + 1) as f64)).min(self.tran.max_growth)
+            } else {
+                0.0
+            };
+            if !estimate.is_finite() || estimate > 1.0 {
                 self.state.rejected += 1;
                 self.state.rejections += 1;
-                self.state.after_rejection = true;
-                let cut = if estimate.is_finite() {
-                    (1.0 / estimate).powf(1.0 / (order + 1) as f64)
-                } else {
-                    0.0
-                };
-                self.state.step = (h * cut.clamp(SMALLEST_CUT, LARGEST_CUT)).min(proposal);
-                if self.state.step <= FLOOR * t {
+                let floor = FLOOR * t;
+                if proposal <= floor || h <= floor {
                     return Err(TranError::StepTooSmall {
                         time: t,
-                        step: self.state.step,
+                        step: h,
                         worst: self.worst_name(worst),
                     });
                 }
+                self.state.step = (h * ratio.clamp(SMALLEST_CUT, LARGEST_CUT)).max(floor);
                 if self.state.rejections >= REJECTION_LIMIT {
                     return Err(TranError::TooManyRejections {
                         time: t,
@@ -941,23 +907,13 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 }
                 return Ok(false);
             }
-            if estimate > 0.0 {
-                ratio = (1.0 / estimate)
-                    .powf(1.0 / (order + 1) as f64)
-                    .min(GROWTH);
-            }
         }
-        self.commit(t_new, proposal, landed, breakpoint, ratio);
+        self.commit(t_new, h, landed && breakpoint, ratio);
         Ok(true)
     }
 
-    fn commit(&mut self, t_new: f64, proposal: f64, landed: bool, breakpoint: bool, ratio: f64) {
-        for k in 0..self.capacitor_nodes.len() {
-            let voltage = difference(&self.solved, self.capacitor_nodes[k]);
-            self.capacitor_trial[k] = self.admittance[k] * voltage + self.capacitor_source[k];
-        }
+    fn commit(&mut self, t_new: f64, h: f64, restart: bool, ratio: f64) {
         let s = &mut self.state;
-        let restart = landed && breakpoint;
         swap(&mut s.x_prev2, &mut s.x_prev);
         swap(&mut s.x_prev, &mut s.x);
         swap(&mut s.x, &mut self.solved);
@@ -965,34 +921,34 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         s.time_prev = s.time;
         s.time = t_new;
         s.depth = if restart { 0 } else { (s.depth + 1).min(2) };
-        s.after_rejection = false;
         s.rejections = 0;
         s.accepted += 1;
         swap(&mut s.capacitor_voltage_prev, &mut s.capacitor_voltage);
-        for k in 0..self.capacitor_nodes.len() {
-            s.capacitor_voltage[k] = difference(&s.x, self.capacitor_nodes[k]);
+        for (k, slot) in self.assembly.capacitors.current.iter().enumerate() {
+            let v = difference(&s.x, (slot.p, slot.m));
+            s.capacitor_voltage[k] = v;
+            s.capacitor_current[k] = self.admittance[k] * v + self.capacitor_source[k];
         }
-        swap(&mut s.capacitor_current, &mut self.capacitor_trial);
+        s.finished = t_new >= self.tran.tstop;
+        if s.cut == Some(t_new) {
+            s.cut = None;
+        }
         if restart {
             s.restarts += 1;
-        }
-        s.step = if landed { proposal } else { proposal * ratio };
-        if t_new >= self.tran.tstop {
-            s.finished = true;
-        }
-        let (next, _) = self.next_stop();
-        let restart_step = (proposal * RESTART_STEP).min((next - t_new) * FIRST_STEP);
-        self.state.step = if restart {
-            restart_step
+            let proposal = s.step;
+            let (next, _) = self.next_stop();
+            // Two corners can be adjacent floating-point times. Even
+            // then, land on both instead of scaling the gap down to zero.
+            self.state.step = (proposal * RESTART_STEP)
+                .min((next - t_new) * FIRST_STEP)
+                .max(t_new.next_up() - t_new)
+                .min(self.max_step);
         } else {
-            self.state.step.min(self.max_step)
-        };
-        if landed && self.cut.is_some_and(|cut| cut == t_new) {
-            self.cut = None;
+            s.step = (h * ratio).min(self.max_step);
         }
     }
 
-    /// The polynomial of degree `order - 1` through the last accepted
+    /// The polynomial of degree `order` through the last accepted
     /// points, at `t_new`.
     fn predict(&mut self, order: usize, t_new: f64) {
         let s = &self.state;
@@ -1037,6 +993,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             };
             let weight = self.tran.reltol * self.state.x[i].abs() + absolute;
             let scaled = ((self.solved[i] - self.predicted[i]) / weight).abs();
+            if !scaled.is_finite() {
+                return (f64::INFINITY, Some(i));
+            }
             sum += scaled * scaled;
             if scaled > largest {
                 largest = scaled;
@@ -1048,10 +1007,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     }
 
     fn worst_name(&self, index: Option<usize>) -> String {
-        index.map_or_else(
-            || "time".to_owned(),
-            |i| self.assembly.unknown_name(i),
-        )
+        index.map_or_else(|| "time".to_owned(), |i| self.assembly.unknown_name(i))
     }
 
     /// Stamps the system of a step at `t_new` with `c`: the companion
@@ -1074,7 +1030,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             self.inductor_impedance[k] = c.a0 * henries;
             self.inductor_history[k] = c.a1 * henries * s.x[branch]
                 + c.a2 * henries * s.x_prev[branch]
-                - c.kappa * difference(&s.x, self.inductor_nodes[k]);
+                - c.kappa * difference(&s.x, a.inductors.nodes[k]);
         }
         for (impedance, &mutual) in self
             .coupling_impedance
@@ -1098,13 +1054,16 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         for (j, &(row_a, row_b)) in a.couplings.branches.iter().enumerate() {
             let mutual = a.couplings.mutual_henries[j];
             let (i_a, i_b) = (s.x[row_a as usize], s.x[row_b as usize]);
-            m.add_rhs(row_a, c.a1 * mutual * i_b + c.a2 * mutual * s.x_prev[row_b as usize]);
-            m.add_rhs(row_b, c.a1 * mutual * i_a + c.a2 * mutual * s.x_prev[row_a as usize]);
+            m.add_rhs(
+                row_a,
+                c.a1 * mutual * i_b + c.a2 * mutual * s.x_prev[row_b as usize],
+            );
+            m.add_rhs(
+                row_b,
+                c.a1 * mutual * i_a + c.a2 * mutual * s.x_prev[row_a as usize],
+            );
         }
-        a.vcvss.stamp(m);
-        a.vccss.stamp(m);
-        a.ccvss.stamp(m);
-        a.cccss.stamp(m);
+        a.stamp_controlled(m);
         stamp::voltage_sources(&a.voltage_sources.slots, &self.voltage_values, m);
         stamp::currents(&a.current_sources.slots, &self.current_values, m);
     }
@@ -1127,37 +1086,51 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
     /// Factors the stamped system and solves it into `solved`.
     fn solve(&mut self, time: f64) -> Result<(), TranError> {
-        if self.solved.is_empty() {
-            return Ok(());
-        }
-        let matrix = &self.matrix;
-        let symbolic = &self.symbolic;
-        let values = matrix.values();
-        let reused = self.numeric.as_mut().is_some_and(|numeric| {
-            S::refactor(symbolic, numeric, values).is_ok() && !S::needs_new_pivots(numeric)
-        });
-        if !reused {
-            self.numeric = None;
-        }
-        let numeric = match &mut self.numeric {
-            Some(numeric) => numeric,
-            empty => empty.insert(
-                S::factor(symbolic, values).map_err(|error| match error {
-                    FactorizeError::Singular { .. } => TranError::Singular { time },
-                    FactorizeError::OutOfMemory => TranError::OutOfMemory,
-                    other => panic!("a factorization cannot fail otherwise: {other}"),
-                })?,
-            ),
-        };
-        S::solve(numeric, matrix.rhs_values(), &mut self.solved);
-        if !self.solved.iter().all(|value| value.is_finite())
-            || !values.iter().all(|value| value.is_finite())
-            || !matrix.rhs_values().iter().all(|value| value.is_finite())
-        {
-            return Err(TranError::NotFinite { time });
-        }
-        Ok(())
+        solve::<S>(
+            &self.symbolic,
+            &mut self.numeric,
+            self.matrix.values(),
+            self.matrix.rhs_values(),
+            &mut self.solved,
+            time,
+        )
     }
+}
+
+/// Reuse the sparse factors while their pivots remain acceptable. Check
+/// the stamped data before factorization so a NaN cannot look singular.
+fn solve<S: SparseLu<Value = f64>>(
+    symbolic: &S::Symbolic,
+    numeric: &mut Option<S::Numeric>,
+    values: &[f64],
+    rhs: &[f64],
+    out: &mut [f64],
+    time: f64,
+) -> Result<(), TranError> {
+    if out.is_empty() {
+        return Ok(());
+    }
+    if !values.iter().chain(rhs).all(|v| v.is_finite()) {
+        return Err(TranError::NotFinite { time });
+    }
+    let reused = numeric.as_mut().is_some_and(|factors| {
+        S::refactor(symbolic, factors, values).is_ok() && !S::needs_new_pivots(factors)
+    });
+    if !reused {
+        *numeric = None;
+    }
+    let factors = match numeric {
+        Some(factors) => factors,
+        empty => empty.insert(S::factor(symbolic, values).map_err(|error| match error {
+            FactorizeError::OutOfMemory => TranError::OutOfMemory,
+            _ => TranError::Singular { time },
+        })?),
+    };
+    S::solve(factors, rhs, out);
+    if !out.iter().all(|v| v.is_finite()) {
+        return Err(TranError::NotFinite { time });
+    }
+    Ok(())
 }
 
 /// The index of `name` in `names`.
@@ -1173,18 +1146,6 @@ fn difference(x: &[f64], (p, m): (u32, u32)) -> f64 {
         } else {
             x[unknown as usize]
         }
-    };
-    read(p) - read(m)
-}
-
-/// The difference of the `.ic` values of the nodes `(p, m)`, zero for a
-/// node `.ic` does not list.
-fn node_difference(nodes: &[(u32, f64)], (p, m): (u32, u32)) -> f64 {
-    let read = |unknown: u32| {
-        nodes
-            .iter()
-            .find(|&&(listed, _)| listed == unknown)
-            .map_or(0.0, |&(_, value)| value)
     };
     read(p) - read(m)
 }

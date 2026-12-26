@@ -14,6 +14,28 @@ use capsaicin_netlist::{Analysis, Expr, ExprKind, FlatElement, FlatWaveform, Sta
 #[path = "../../benches/solver/deck.rs"]
 mod solver_deck;
 
+/// Load a corpus or local fixture. Only a packaged crate may lack the
+/// corpus. A missing fixture in a checkout is a test failure.
+pub fn text(name: &str) -> Option<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = match name {
+        "opamp-refined" => {
+            let base = text("opamp-macro-tran")?;
+            assert!(base.contains(".tran 5u 3m\n"));
+            return Some(base.replace(".tran 5u 3m\n", ".tran 5u 3m 0 100n\n"));
+        }
+        "rc-step-tran" | "rc-ladder-40-tran" | "rlc-ringdown-tran" | "opamp-macro-tran" => {
+            let path = root.join(format!("../corpus/decks/generic/{name}.spice"));
+            if !path.exists() && !root.join("../.git").exists() {
+                return None;
+            }
+            path
+        }
+        _ => root.join(format!("tests/transient_decks/{name}.sp")),
+    };
+    Some(std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+}
+
 /// A deck ready for the transient analysis.
 #[derive(Debug)]
 pub struct Deck {
@@ -36,12 +58,10 @@ pub fn deck(text: &str) -> Deck {
             Statement::Analysis(card) => {
                 if let Analysis::Tran(card) = &card.analysis {
                     tran = Some(Tran {
-                        tstep: literal(&card.tstep),
-                        tstop: literal(&card.tstop),
                         tstart: card.tstart.as_ref().map_or(0.0, literal),
                         tmax: card.tmax.as_ref().map(literal),
                         uic: card.uic,
-                        ..Tran::new(1.0, 2.0)
+                        ..Tran::new(literal(&card.tstep), literal(&card.tstop))
                     });
                 }
             }
@@ -57,42 +77,44 @@ pub fn deck(text: &str) -> Deck {
     let mut sources = Vec::new();
     let mut elements = Vec::new();
     for element in &flat.elements {
-        let (name, flat_waveform, ic) = match element {
+        match element {
             FlatElement::VoltageSource {
                 name,
-                waveform,
+                waveform: Some(wave),
                 ..
-            } => (name, waveform, None),
-            FlatElement::CurrentSource {
-                name,
-                waveform,
-                ..
-            } => (name, waveform, None),
-            FlatElement::Inductor { name, ic, .. } | FlatElement::Capacitor { name, ic, .. } => {
-                (name, &None, *ic)
             }
-            _ => continue,
-        };
-        if let Some(flat) = flat_waveform {
-            sources.push((name.clone(), waveform(flat, tran.tstep, tran.tstop)));
-        }
-        if let Some(ic) = ic {
-            elements.push((name.clone(), ic));
+            | FlatElement::CurrentSource {
+                name,
+                waveform: Some(wave),
+                ..
+            } => {
+                sources.push((name.clone(), waveform(wave, tran.tstep, tran.tstop)));
+            }
+            FlatElement::Inductor {
+                name,
+                ic: Some(value),
+                ..
+            }
+            | FlatElement::Capacitor {
+                name,
+                ic: Some(value),
+                ..
+            } => {
+                elements.push((name.clone(), *value));
+            }
+            _ => {}
         }
     }
     Deck {
         assembly,
         tran,
         sources: Sources { waveforms: sources },
-        initial: InitialConditions {
-            nodes,
-            elements,
-        },
+        initial: InitialConditions { nodes, elements },
     }
 }
 
 /// A literal number of a deck card.
-pub fn literal(expr: &Expr) -> f64 {
+fn literal(expr: &Expr) -> f64 {
     match &expr.kind {
         ExprKind::Num(value) => *value,
         other => panic!("not a literal number: {other:?}"),

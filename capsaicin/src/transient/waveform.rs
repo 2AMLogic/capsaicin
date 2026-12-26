@@ -5,7 +5,8 @@
 //! constructors apply the oracle's rule for an omitted parameter, measured
 //! on ngspice-47 for [`transient`](super) (see `docs/transient.md`): an
 //! optional parameter that is omitted or zero takes its default, and the
-//! defaults of `PULSE` and `EXP` depend on `tstep` and `tstop`.
+//! defaults of `PULSE` and `EXP` depend on `tstep` and `tstop`. See the
+//! ngspice user manual (independent sources) and `tests/transient_oracle.rs`.
 //!
 //! ```
 //! use capsaicin::transient::Waveform;
@@ -27,6 +28,7 @@ use std::f64::consts::{PI, TAU};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Waveform {
     /// `PULSE(v1 v2 td tr tf pw per)`.
+    #[non_exhaustive]
     Pulse {
         /// The initial value.
         v1: f64,
@@ -44,6 +46,7 @@ pub enum Waveform {
         per: f64,
     },
     /// `SIN(vo va freq td theta phase)`.
+    #[non_exhaustive]
     Sin {
         /// The offset.
         vo: f64,
@@ -59,11 +62,13 @@ pub enum Waveform {
         phase_deg: f64,
     },
     /// `PWL(t1 v1 t2 v2 ...)`.
+    #[non_exhaustive]
     Pwl {
         /// The corners, `(time, value)`, with strictly increasing times.
         points: Vec<(f64, f64)>,
     },
     /// `EXP(v1 v2 td1 tau1 td2 tau2)`.
+    #[non_exhaustive]
     Exp {
         /// The initial value.
         v1: f64,
@@ -88,7 +93,7 @@ impl Waveform {
     /// # Errors
     ///
     /// [`TranError::BadWaveform`] for a value that is not finite or for a
-    /// non-positive `tstep` or `tstop`.
+    /// non-positive `tstep` or `tstop`, or negative pulse durations.
     #[allow(clippy::too_many_arguments)]
     pub fn pulse(
         v1: f64,
@@ -101,20 +106,25 @@ impl Waveform {
         tstep: f64,
         tstop: f64,
     ) -> Result<Self, TranError> {
-        check("PULSE", "tstep and tstop", tstep > 0.0 && tstop > 0.0)?;
-        let or = |value: Option<f64>, default: f64, what: &'static str| {
-            let value = value.unwrap_or(0.0);
-            check("PULSE", what, value.is_finite())?;
-            Ok(if value == 0.0 { default } else { value })
-        };
+        let td = td.unwrap_or_default();
+        check("PULSE", "finite levels and delay", finite(&[v1, v2, td]))?;
+        let tr = or_default(tr, tstep);
+        let tf = or_default(tf, tstep);
+        let pw = or_default(pw, tstop);
+        let per = or_default(per, tstop);
+        check(
+            "PULSE",
+            "positive finite durations",
+            positive(&[tstep, tstop, tr, tf, pw, per]),
+        )?;
         Ok(Self::Pulse {
             v1,
             v2,
-            td: or(td, 0.0, "td")?,
-            tr: or(tr, tstep, "tr")?,
-            tf: or(tf, tstep, "tf")?,
-            pw: or(pw, tstop, "pw")?,
-            per: or(per, tstop, "per")?,
+            td,
+            tr,
+            tf,
+            pw,
+            per,
         })
     }
 
@@ -135,19 +145,23 @@ impl Waveform {
         phase_deg: Option<f64>,
         tstop: f64,
     ) -> Result<Self, TranError> {
-        check("SIN", "tstop", tstop > 0.0 && tstop.is_finite())?;
-        let or = |value: Option<f64>, default: f64, what: &'static str| {
-            let value = value.unwrap_or(0.0);
-            check("SIN", what, value.is_finite())?;
-            Ok(if value == 0.0 { default } else { value })
-        };
+        check("SIN", "positive finite tstop", positive(&[tstop]))?;
+        let freq = or_default(freq, 1.0 / tstop);
+        let td = td.unwrap_or_default();
+        let theta = theta.unwrap_or_default();
+        let phase_deg = phase_deg.unwrap_or_default();
+        check(
+            "SIN",
+            "finite parameters",
+            finite(&[vo, va, freq, td, theta, phase_deg]),
+        )?;
         Ok(Self::Sin {
             vo,
             va,
-            freq: or(freq, 1.0 / tstop, "freq")?,
-            td: or(td, 0.0, "td")?,
-            theta: or(theta, 0.0, "theta")?,
-            phase_deg: or(phase_deg, 0.0, "phase")?,
+            freq,
+            td,
+            theta,
+            phase_deg,
         })
     }
 
@@ -181,7 +195,7 @@ impl Waveform {
     /// # Errors
     ///
     /// [`TranError::BadWaveform`] for a value that is not finite or for a
-    /// non-positive `tstep`.
+    /// non-positive `tstep` or time constant, or a fall before the rise.
     pub fn exp(
         v1: f64,
         v2: f64,
@@ -191,21 +205,28 @@ impl Waveform {
         tau2: Option<f64>,
         tstep: f64,
     ) -> Result<Self, TranError> {
-        check("EXP", "tstep", tstep > 0.0 && tstep.is_finite())?;
-        let or = |value: Option<f64>, default: f64, what: &'static str| {
-            let value = value.unwrap_or(0.0);
-            check("EXP", what, value.is_finite())?;
-            Ok(if value == 0.0 { default } else { value })
-        };
-        let td1 = or(td1, tstep, "td1")?;
-        let td2 = or(td2, td1 + tstep, "td2")?;
+        let td1 = or_default(td1, tstep);
+        let td2 = or_default(td2, td1 + tstep);
+        let tau1 = or_default(tau1, tstep);
+        let tau2 = or_default(tau2, tstep);
+        check(
+            "EXP",
+            "finite levels and delays",
+            finite(&[v1, v2, td1, td2]),
+        )?;
+        check("EXP", "ordered delays", td1 <= td2)?;
+        check(
+            "EXP",
+            "positive finite time constants and tstep",
+            positive(&[tau1, tau2, tstep]),
+        )?;
         Ok(Self::Exp {
             v1,
             v2,
             td1,
-            tau1: or(tau1, tstep, "tau1")?,
+            tau1,
             td2,
-            tau2: or(tau2, tstep, "tau2")?,
+            tau2,
         })
     }
 
@@ -225,22 +246,16 @@ impl Waveform {
                     return v1;
                 }
                 let elapsed = time - td;
-                let within = if per > 0.0 {
-                    match elapsed % per {
-                        0.0 if elapsed > 0.0 => per,
-                        within => within,
-                    }
-                } else {
-                    elapsed
+                let within = match elapsed % per {
+                    0.0 if elapsed > 0.0 => per,
+                    within => within,
                 };
-                let rise = if tr > 0.0 { within / tr } else { 1.0 };
-                let fall = if tf > 0.0 { (within - tr - pw) / tf } else { 1.0 };
                 if within < tr {
-                    v1 + (v2 - v1) * rise
+                    v1 + (v2 - v1) * (within / tr)
                 } else if within < tr + pw {
                     v2
                 } else if within < tr + pw + tf {
-                    v2 - (v2 - v1) * fall
+                    v2 - (v2 - v1) * ((within - tr - pw) / tf)
                 } else {
                     v1
                 }
@@ -297,13 +312,15 @@ impl Waveform {
                 ..
             } => {
                 let corners = [td, td + tr, td + tr + pw, td + tr + pw + tf];
-                if !(per > 0.0) {
-                    return corners.into_iter().find(|&t| t > after);
-                }
-                let mut period = if after < td { 0.0 } else { ((after - td) / per).floor() };
+                let mut period = if after < td {
+                    0.0
+                } else {
+                    ((after - td) / per).floor()
+                };
                 for _ in 0..2 {
                     if let Some(found) = corners
                         .into_iter()
+                        .take_while(|&t| t < td + per)
                         .map(|t| t + period * per)
                         .find(|&t| t > after)
                     {
@@ -314,10 +331,10 @@ impl Waveform {
                 None
             }
             Waveform::Sin { td, .. } => (td > after).then_some(td),
-            Waveform::Pwl { ref points } => points
-                .iter()
-                .map(|&(t, _)| t)
-                .find(|&t| t > after),
+            Waveform::Pwl { ref points } => {
+                let next = points.partition_point(|&(t, _)| t <= after);
+                points.get(next).map(|&(t, _)| t)
+            }
             Waveform::Exp { td1, td2, .. } => [td1, td2].into_iter().find(|&t| t > after),
         }
     }
@@ -335,10 +352,22 @@ fn pwl(points: &[(f64, f64)], time: f64) -> f64 {
     if time >= last.0 {
         return last.1;
     }
-    let k = points.partition_point(|&(t, _)| t < time);
+    let k = points.partition_point(|&(t, _)| t <= time);
     let (t0, v0) = points[k - 1];
     let (t1, v1) = points[k];
     v0 + (v1 - v0) * (time - t0) / (t1 - t0)
+}
+
+fn or_default(value: Option<f64>, default: f64) -> f64 {
+    value.filter(|&v| v != 0.0).unwrap_or(default)
+}
+
+fn finite(values: &[f64]) -> bool {
+    values.iter().all(|v| v.is_finite())
+}
+
+fn positive(values: &[f64]) -> bool {
+    finite(values) && values.iter().all(|&v| v > 0.0)
 }
 
 fn check(waveform: &'static str, what: &'static str, ok: bool) -> Result<(), TranError> {

@@ -6,9 +6,9 @@
 //! the counts and the allocation of a step, a caller's cut, and two runs
 //! giving the same bits.
 
-use capsaicin::mna::Circuit;
+use capsaicin::mna::{Assembly, Circuit};
 use capsaicin::transient::{
-    InitialConditions, Method, Sources, TransientAnalysis, Tran, TranError, TranResult, Waveform,
+    InitialConditions, Method, Sources, Tran, TranError, TranResult, TransientAnalysis, Waveform,
 };
 use std::f64::consts::PI;
 
@@ -45,7 +45,12 @@ fn rc_circuit() -> Circuit {
 
 /// The RC low-pass: `v(out)` of a 1 V step at 10 us, one time constant
 /// 10 us, integrated to 50 us.
-fn rc_run(method: Method, reltol: f64, breakpoints: bool, edge: f64) -> Result<TranResult, TranError> {
+fn rc_run(
+    method: Method,
+    reltol: f64,
+    breakpoints: bool,
+    edge: f64,
+) -> Result<TranResult, TranError> {
     let assembly = rc_circuit().assemble().unwrap();
     let mut tran = Tran::new(0.1e-6, 50e-6);
     tran.method = method;
@@ -55,10 +60,6 @@ fn rc_run(method: Method, reltol: f64, breakpoints: bool, edge: f64) -> Result<T
     tran.breakpoints = breakpoints;
     let sources = Sources::new([("v1", step(1.0, 10e-6, edge))]);
     TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default())?.run()
-}
-
-fn rc(method: Method, reltol: f64, breakpoints: bool) -> TranResult {
-    rc_run(method, reltol, breakpoints, 1e-9).unwrap()
 }
 
 /// The RC low-pass with no step ceiling: the error test alone sizes the
@@ -71,7 +72,7 @@ fn rc_loose(method: Method, reltol: f64) -> TranResult {
     tran.reltol = reltol;
     tran.vntol = 1e-6 * reltol / 1e-3;
     tran.abstol = 1e-12 * reltol / 1e-3;
-    let sources = Sources::new([("v1", step(1.0, 10e-6, 1e-9))]);
+    let sources = Sources::new([("v1", step(1.0, 10e-6, EDGE))]);
     TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default())
         .unwrap()
         .run()
@@ -99,20 +100,25 @@ fn error(result: &TranResult, signal: &str, exact: impl Fn(f64) -> f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
-const TAU: f64 = 10e3 * 1e-9;
+const EDGE: f64 = 1e-9;
+
+/// Average the unit-step response over a linear ramp of duration EDGE.
+fn ramp_response(t: f64, tau: f64) -> f64 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let width = t.min(EDGE);
+    (width + tau * (-(t - width) / tau).exp() * (-width / tau).exp_m1()) / EDGE
+}
 
 fn rc_exact(t: f64) -> f64 {
-    if t < 10e-6 {
-        0.0
-    } else {
-        1.0 - (-(t - 10e-6) / TAU).exp()
-    }
+    ramp_response(t - 10e-6, 10e3 * 1e-9)
 }
 
 #[test]
 fn rc_charge_follows_the_exponential() {
     for method in [Method::Trapezoidal, Method::Gear2] {
-        let result = rc(method, 1e-3, true);
+        let result = rc_run(method, 1e-3, true, EDGE).unwrap();
         let e = error(&result, "v(out)", rc_exact);
         assert!(e < 2e-5, "{method:?}: {e:e}");
         assert_eq!(result.times()[0], 0.0);
@@ -129,8 +135,45 @@ fn halving_the_tolerance_reduces_the_error() {
         let tight = error(&rc_loose(method, 0.5e-2), "v(out)", rc_exact);
         let tighter = error(&rc_loose(method, 0.25e-2), "v(out)", rc_exact);
         assert!(tight < 0.7 * loose, "{method:?}: {loose:e} then {tight:e}");
-        assert!(tighter < 0.7 * tight, "{method:?}: {tight:e} then {tighter:e}");
+        assert!(
+            tighter < 0.7 * tight,
+            "{method:?}: {tight:e} then {tighter:e}"
+        );
     }
+}
+
+/// Check the adaptive controller separately from convergence at a fixed
+/// ceiling. Give the integrator room to choose the step on both runs.
+fn check_refinement(
+    assembly: &Assembly,
+    sources: &Sources,
+    mut tran: Tran,
+    signal: &str,
+    exact: impl Fn(f64) -> f64,
+) {
+    tran.tmax = Some(tran.tstop);
+    let mut measure = |tol| {
+        tran.reltol = tol;
+        tran.vntol = 1e-3 * tol;
+        tran.abstol = 1e-9 * tol;
+        let result = TransientAnalysis::new(
+            assembly,
+            tran.clone(),
+            sources,
+            &InitialConditions::default(),
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        error(&result, signal, &exact)
+    };
+    let loose = measure(1e-4);
+    let tight = measure(5e-5);
+    assert!(
+        tight < loose,
+        "{:?} {signal}: {loose:e} then {tight:e}",
+        tran.method
+    );
 }
 
 #[test]
@@ -142,16 +185,23 @@ fn rl_current_follows_the_exponential() {
         .resistor("r1", "in", "a", r)
         .inductor("l1", "a", "0", l);
     let assembly = circuit.assemble().unwrap();
-    let sources = Sources::new([("v1", step(1.0, 0.0, 1e-9))]);
+    let sources = Sources::new([("v1", step(1.0, 0.0, EDGE))]);
     for method in [Method::Trapezoidal, Method::Gear2] {
         let mut tran = Tran::new(1e-6, 500e-6);
         tran.method = method;
-        let result = TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default())
-            .unwrap()
-            .run()
-            .unwrap();
-        let e = error(&result, "i(l1)", |t| (1.0 - (-t * r / l).exp()) / r);
+        let result = TransientAnalysis::new(
+            &assembly,
+            tran.clone(),
+            &sources,
+            &InitialConditions::default(),
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        let current = |t| ramp_response(t, l / r) / r;
+        let e = error(&result, "i(l1)", current);
         assert!(e < 2e-5, "{method:?}: {e:e}");
+        check_refinement(&assembly, &sources, tran, "i(l1)", current);
     }
 }
 
@@ -166,23 +216,43 @@ fn series_rlc_ring_down_follows_the_closed_form() {
     let current = |t: f64| (-alpha * t).exp() * (damped * t).sin() / (l * damped);
     let mut circuit = Circuit::new();
     circuit
-        .voltage_source("v1", "in", "0", 0.0)
+        .voltage_source("v1", "in", "0", 1.0)
         .resistor("r1", "in", "a", r)
         .inductor("l1", "a", "b", l)
         .capacitor("c1", "b", "0", c);
     let assembly = circuit.assemble().unwrap();
-    let sources = Sources::new([("v1", step(1.0, 0.0, 1e-9))]);
+    // Apply an ideal step to a circuit at rest. Over 300 radians the
+    // phase error accumulates, so check its reduction under refinement.
+    let sources = Sources::default();
     for method in [Method::Trapezoidal, Method::Gear2] {
         let mut tran = Tran::new(10e-9, 300e-6);
         tran.method = method;
-        let result = TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default())
-            .unwrap()
-            .run()
-            .unwrap();
+        tran.uic = true;
+        let run = |h| {
+            let mut tran = tran.clone();
+            tran.tstep = h;
+            TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default())
+                .unwrap()
+                .run()
+                .unwrap()
+        };
+        let coarse = run(10e-9);
+        let result = run(5e-9);
+        check_refinement(&assembly, &sources, tran, "v(b)", voltage);
         let e_v = error(&result, "v(b)", voltage);
         let e_i = error(&result, "i(l1)", current);
-        assert!(e_v < 5e-3, "{method:?}: {e_v:e} at {:?}", worst_at(&result, "v(b)", voltage));
-        assert!(e_i < 3e-6, "{method:?}: {e_i:e} at {:?}", worst_at(&result, "i(l1)", current));
+        let reduction = error(&coarse, "v(b)", voltage) / e_v;
+        assert!((3.5..4.5).contains(&reduction), "{method:?}: {reduction}");
+        assert!(
+            e_v < 5e-3,
+            "{method:?}: {e_v:e} at {:?}",
+            worst_at(&result, "v(b)", voltage)
+        );
+        assert!(
+            e_i < 3e-6,
+            "{method:?}: {e_i:e} at {:?}",
+            worst_at(&result, "i(l1)", current)
+        );
     }
 }
 
@@ -196,38 +266,31 @@ fn coupled_inductor_pair_follows_the_closed_form() {
         .voltage_source("v1", "in", "0", 0.0)
         .resistor("r1", "in", "a", r)
         .inductor("l1", "a", "0", l1)
-        .inductor("l2", "b", "c", l2)
-        .voltage_source("v2", "c", "0", 0.0)
+        .inductor("l2", "b", "0", l2)
+        .voltage_source("v2", "b", "0", 0.0)
         .coupling("k1", "l1", "l2", k);
     let assembly = circuit.assemble().unwrap();
-    let sources = Sources::new([("v1", step(1.0, 0.0, 1e-9))]);
+    let sources = Sources::new([("v1", step(1.0, 0.0, EDGE))]);
     for method in [Method::Trapezoidal, Method::Gear2] {
         let mut tran = Tran::new(10e-9, 200e-6);
         tran.method = method;
-        let result = TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default())
-            .unwrap()
-            .run()
-            .unwrap();
-        let i1 = result.signal("i(l1)").unwrap();
-        let i2 = result.signal("i(l2)").unwrap();
-        let e = result
-            .times()
-            .iter()
-            .zip(&i1)
-            .zip(&i2)
-            .map(|((&t, &a), &b)| {
-                let exact = (1.0 - (-t * r / effective).exp()) / r;
-                (a - exact).abs().max((b + mutual / l2 * exact).abs())
-            })
-            .fold(0.0, f64::max);
-        let worst = result
-            .times()
-            .iter()
-            .zip(&i1)
-            .zip(&i2)
-            .map(|((&t, &a), &b)| ((a - (1.0 - (-t * r / effective).exp()) / r).abs().max((b + mutual / l2 * (1.0 - (-t * r / effective).exp()) / r).abs()), t))
-            .max_by(|a, b| a.0.total_cmp(&b.0));
-        assert!(e < 1e-6, "{method:?}: {e:e} at {worst:?} last i1={} i2={} exact={}", i1[i1.len() - 1], i2[i2.len() - 1], (1.0 - (-result.times()[result.times().len() - 1] * r / effective).exp()) / r);
+        // The shorted secondary conserves flux. Its DC current would
+        // be indeterminate, so set both initial currents to zero.
+        tran.uic = true;
+        let result = TransientAnalysis::new(
+            &assembly,
+            tran.clone(),
+            &sources,
+            &InitialConditions::default(),
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        let primary = |t| ramp_response(t, effective / r) / r;
+        let e1 = error(&result, "i(l1)", primary);
+        let e2 = error(&result, "i(l2)", |t| -mutual / l2 * primary(t));
+        assert!(e1.max(e2) < 1e-6, "{method:?}: {e1:e} {e2:e}");
+        check_refinement(&assembly, &sources, tran, "i(l1)", primary);
     }
 }
 
@@ -238,16 +301,23 @@ fn sine_error(method: Method, h: f64) -> f64 {
     let tau = r * c;
     let omega = 2.0 * PI * 1e4;
     let assembly = rc_circuit().assemble().unwrap();
-    let mut tran = Tran::new(h, 1000.0 * h);
+    // A common interval and a ceiling below even the first proposal.
+    let mut tran = Tran::new(2.0_f64.powi(-13), 2.0_f64.powi(-13));
     tran.tmax = Some(h);
     tran.method = method;
     tran.reltol = 1e3;
-    let sources = Sources::new([("v1", Waveform::sin(0.0, 1.0, Some(1e4), None, None, None, 1.0).unwrap())]);
+    let sources = Sources::new([(
+        "v1",
+        Waveform::sin(0.0, 1.0, Some(1e4), None, None, None, 1.0).unwrap(),
+    )]);
     let result = TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default())
         .unwrap()
         .run()
         .unwrap();
     assert_eq!(result.rejected(), 0, "the loose tolerance never rejects");
+    for pair in result.times().windows(2) {
+        assert_eq!(pair[1] - pair[0], h);
+    }
     error(&result, "v(out)", |t| {
         ((omega * t).sin() - omega * tau * (omega * t).cos() + omega * tau * (-t / tau).exp())
             / (1.0 + (omega * tau) * (omega * tau))
@@ -256,7 +326,7 @@ fn sine_error(method: Method, h: f64) -> f64 {
 
 #[test]
 fn the_order_of_convergence_is_two_at_fixed_steps() {
-    let h = 2e-7;
+    let h = 2.0_f64.powi(-22);
     for method in [Method::Trapezoidal, Method::Gear2] {
         let (coarse, medium, fine) = (
             sine_error(method, 2.0 * h),
@@ -282,9 +352,7 @@ fn a_step_that_cannot_meet_the_tolerance_is_a_typed_error() {
         Ok(_) => panic!("an edge of 1e-18 s without a breakpoint cannot be resolved"),
     };
     let (time, worst) = match &error {
-        TranError::StepTooSmall { time, worst, .. } | TranError::TooManyRejections { time, worst } => {
-            (*time, worst)
-        }
+        TranError::StepTooSmall { time, worst, .. } => (*time, worst),
         other => panic!("{other:?}"),
     };
     assert!((time - 10e-6).abs() < 1e-9, "{error}");
@@ -296,8 +364,9 @@ fn a_step_that_cannot_meet_the_tolerance_is_a_typed_error() {
 fn a_step_lands_on_a_time_the_caller_names() {
     let assembly = rc_circuit().assemble().unwrap();
     let tran = Tran::new(0.1e-6, 50e-6);
-    let sources = Sources::new([("v1", step(1.0, 10e-6, 1e-9))]);
-    let mut analysis = TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default()).unwrap();
+    let sources = Sources::new([("v1", step(1.0, 10e-6, EDGE))]);
+    let mut analysis =
+        TransientAnalysis::new(&assembly, tran, &sources, &InitialConditions::default()).unwrap();
     analysis.step().unwrap();
     analysis.cut_at(33.123e-6);
     let result = analysis.run().unwrap();
@@ -326,25 +395,36 @@ fn two_runs_give_identical_bits() {
 
 #[test]
 fn a_step_allocates_nothing_after_the_first() {
-    for text in [
-        include_str!("../../corpus/decks/generic/rc-step-tran.spice"),
-        include_str!("../../corpus/decks/generic/rlc-ringdown-tran.spice"),
-        include_str!("transient_decks/coupled-inductors-tran.sp"),
-        include_str!("transient_decks/wave-exp.sp"),
+    for name in [
+        "rc-step-tran",
+        "rlc-ringdown-tran",
+        "opamp-macro-tran",
+        "coupled-inductors-tran",
+        "wave-exp",
+        "rc-uic-tran",
+        "rc-ic-tran",
+        "narrow-pulse-tran",
     ] {
-        let deck = deck(text);
-        let mut analysis =
-            TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial).unwrap();
-        analysis.step().unwrap();
-        analysis.step().unwrap();
-        let (points, count) = counted(|| {
-            let mut n = 0;
-            while analysis.step().unwrap().is_some() {
-                n += 1;
-            }
-            n
-        });
-        assert_eq!(count, 0, "{}: a step allocated", text.lines().next().unwrap());
-        assert!(points > 10);
+        let Some(text) = transient::text(name) else {
+            continue;
+        };
+        let deck = deck(&text);
+        for method in [Method::Trapezoidal, Method::Gear2] {
+            let mut tran = deck.tran.clone();
+            tran.method = method;
+            let mut analysis =
+                TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial).unwrap();
+            analysis.step().unwrap();
+            analysis.step().unwrap();
+            let (points, count) = counted(|| {
+                let mut n = 0;
+                while analysis.step().unwrap().is_some() {
+                    n += 1;
+                }
+                n
+            });
+            assert_eq!(count, 0, "{name} {method:?}: a step allocated");
+            assert!(points > 10);
+        }
     }
 }
