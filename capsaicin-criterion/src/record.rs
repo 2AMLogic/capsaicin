@@ -7,7 +7,7 @@ use std::process::{Command as Process, Stdio};
 use crate::format::gib;
 use crate::host::{self, Hardware};
 use crate::reference::{self, Reference};
-use crate::time;
+use capsaicin_device_oracle::date;
 
 /// The target features that, enabled, are named in the record.
 const BEYOND_BASELINE: [&str; 6] = ["avx", "avx2", "fma", "avx512f", "sve", "sve2"];
@@ -106,7 +106,7 @@ pub fn probe() -> Environment {
         target_features: target_features(),
         reference,
         command: invocation(),
-        date: time::today(),
+        date: date::today(),
         hardware,
         commit,
         dirty,

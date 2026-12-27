@@ -26,6 +26,7 @@
 //! ```
 
 pub mod compare;
+pub mod date;
 pub mod deck;
 pub mod harness;
 pub mod hash;
