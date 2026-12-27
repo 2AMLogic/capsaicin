@@ -96,9 +96,19 @@ fn every_generated_file_belongs_to_a_fixture_above() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.ends_with(".rs") && name != "mod.rs")
         .collect();
-    let listed: Vec<String> = DEVICES
+    let mut listed: Vec<String> = DEVICES
         .iter()
         .map(|(_, name)| format!("{name}.rs"))
         .collect();
-    assert_eq!(entries, listed, "a generated file is not checked for drift");
+    listed.sort_unstable();
+
+    // Exercise the order returned by read_dir and its reverse.
+    let reversed = entries.iter().rev().cloned().collect();
+    for mut entries in [entries, reversed] {
+        entries.sort_unstable();
+        assert_eq!(
+            entries, listed,
+            "generated files must match the fixture list"
+        );
+    }
 }
