@@ -1265,7 +1265,8 @@ fn a_branch_uses_shared_aspects_and_compares_inherited_units() {
 
 #[test]
 fn logical_and_conditional_expressions_containing_ddt_evaluate_all_operands() {
-    let with_ddt = "(abs(ddt(V(p,n))) + (1 / 0) > 0.0)";
+    // The `+ 0` keeps the comparison an integer beside the integer arm.
+    let with_ddt = "((abs(ddt(V(p,n))) + (1 / 0) > 0.0) + 0)";
     for expression in [
         format!("0 && {with_ddt}"),
         format!("1 || {with_ddt}"),
@@ -1610,4 +1611,25 @@ fn block_names_may_repeat_at_different_levels() {
          end",
     );
     assert_eq!(flows(&model, &[0.0]), Ok(vec![Some(Value::Real(3.0))]));
+}
+
+#[test]
+fn a_conditional_chooses_between_truth_values_and_converted_ones() {
+    for (expression, expected) in [
+        ("b ? (b < c) : 0", 1.0),
+        ("b ? 1 : (b > c)", 1.0),
+        ("flag ? -1 : flag", -1.0),
+        ("b ? -1 : (b < c) + 0", -1.0),
+        ("b ? -1.5 : (b < c)", -1.5),
+    ] {
+        let model = module(&format!(
+            "parameter integer b=1, c=2; parameter integer flag=b<c;
+             analog I(p,n) <+ {expression};"
+        ));
+        let values = model.parameter_values(300.0, &[]).unwrap();
+        let point = model
+            .operating_point(&Inputs::new(&[1.0], &values, 300.0))
+            .unwrap();
+        assert_eq!(point.flows, [Some(Value::Real(expected))], "{expression}");
+    }
 }

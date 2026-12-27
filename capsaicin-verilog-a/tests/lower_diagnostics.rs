@@ -677,10 +677,15 @@ fn a_construct_the_lowering_does_not_read_is_an_unsupported_operation() {
     let source = format!(
         "{ELECTRICAL}discipline d; domain discrete; enddiscipline\nmodule m(p, n); inout p, n; d p, n; analog I(p, n) <+ V(p, n); endmodule\n"
     );
-    one_at(
-        &source,
-        "I(p, n) <+ V",
-        "error[unsupported_operation]: the net 'p' is of the discrete discipline 'd': an analog signal needs a continuous discipline",
+    let discrete = |net: &str| {
+        format!("error[unsupported_operation]: the net '{net}' is of the discrete discipline 'd': an analog signal needs a continuous discipline")
+    };
+    assert_eq!(
+        failures(&source),
+        [
+            format!("{}: {}", after(&source, "d p, n", 2), discrete("p")),
+            format!("{}: {}", after(&source, "d p, n", 5), discrete("n")),
+        ]
     );
     // A discipline that binds no flow nature has no flow access function.
     let source = format!(
@@ -1368,5 +1373,76 @@ fn related_nature_overrides_must_share_the_inherited_base() {
             "{}: error[invalid_declaration]: '{attribute}' must name a nature with the same base as the inherited '{attribute}' (LRM 3.6.1.2)",
             after(&source, &format!("{attribute} = Current"), attribute.len() + 3)
         ));
+    }
+}
+
+#[test]
+fn a_discrete_port_outside_every_branch_is_diagnosed() {
+    let source = format!(
+        "{ELECTRICAL}discipline sampled; domain discrete; enddiscipline\nmodule m(p, n, clk); inout p, n; input clk; electrical p, n; sampled clk; analog I(p, n) <+ V(p, n); endmodule\n"
+    );
+    one_at(
+        &source,
+        "clk; analog",
+        "error[unsupported_operation]: the net 'clk' is of the discrete discipline 'sampled': an analog signal needs a continuous discipline",
+    );
+}
+
+#[test]
+fn a_conditional_does_not_mix_a_truth_value_with_an_integer() {
+    const MIXED: &str = "error[unsupported_operation]: one arm of '?:' is a comparison or logical result and the other an integer: convert the first through an integer variable or parameter";
+    let declarations = "parameter integer b = 1, c = 2; ";
+    for expression in [
+        "(b < c) ? -1 : (b < c)",
+        "b ? !c : c",
+        "b ? 2 : (b && c)",
+        "b ? (c ? b == c : b > c) : -1",
+    ] {
+        let source = module(
+            &format!("{declarations}parameter real gain = {expression}; "),
+            "I(p, n) <+ gain;",
+        );
+        one_at(&source, expression, MIXED);
+        let source = module(declarations, &format!("I(p, n) <+ {expression};"));
+        one_at(&source, expression, MIXED);
+    }
+}
+
+#[test]
+fn attribute_values_are_constants_and_standard_ones_are_strings() {
+    let parameter = |attribute: &str| {
+        module(
+            &format!("(* {attribute} *) parameter real r = 1.0; "),
+            "I(p, n) <+ V(p, n) / r;",
+        )
+    };
+    for (attribute, needle, name) in [
+        ("desc = V(p, n)", "V(p, n) *)", "desc"),
+        ("units = 7", "7 *)", "units"),
+        ("desc", "desc", "desc"),
+    ] {
+        one_at(
+            &parameter(attribute),
+            needle,
+            &format!("error[invalid_type]: the attribute '{name}' needs a string (LRM 2.9.2)"),
+        );
+    }
+    one_at(
+        &parameter("scale = 1 / 0"),
+        "1 / 0",
+        "error[invalid_declaration]: the value of the attribute 'scale' cannot be evaluated",
+    );
+    assert_eq!(failures(&parameter("scale = V(p, n)")).len(), 1);
+    // The same rule holds wherever a declaration or statement has one.
+    for source in [
+        module("(* units = 7 *) real x; ", ""),
+        module("(* units = 7 *) branch (p, n) res; ", ""),
+        module("", "(* units = 7 *) I(p, n) <+ 1.0;"),
+    ] {
+        one_at(
+            &source,
+            "7 *)",
+            "error[invalid_type]: the attribute 'units' needs a string (LRM 2.9.2)",
+        );
     }
 }

@@ -23,8 +23,8 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::ast::{
-    Aspect, BinaryOp, Block, BranchDeclaration, Callee, Declaration, Description, Direction,
-    DisciplineItem, Expr, ExprKind, IfStatement, Item, Module, Name, NetDeclaration,
+    Aspect, Attribute, BinaryOp, Block, BranchDeclaration, Callee, Declaration, Description,
+    Direction, DisciplineItem, Expr, ExprKind, IfStatement, Item, Module, Name, NetDeclaration,
     ParameterAssignment, ParameterDeclaration, ParameterKeyword, ParameterType, Parent,
     PortDeclaration, RangeKeyword, Site, Statement, StatementKind, SyntaxTree, Terminal, UnaryOp,
     ValueRange, VariableType,
@@ -1146,8 +1146,67 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         );
     }
 
+    /// Every attribute value is a constant expression, and the standard
+    /// `desc` and `units` take a string (LRM 2.9, 2.9.2). The values are
+    /// not part of the model, so the nodes they lower to are discarded.
+    fn check_attributes(&mut self, attributes: &[Attribute]) {
+        for attribute in attributes {
+            let name = attribute.name.text.as_str();
+            let string = attribute
+                .value
+                .as_ref()
+                .is_some_and(|value| match &ungroup(value).kind {
+                    ExprKind::String(_) => true,
+                    ExprKind::Ident(ident) => matches!(
+                        self.lookup(&ident.text),
+                        Some(&Binding::Parameter(index))
+                            if self.model.parameters[index].ty == Type::String
+                    ),
+                    _ => false,
+                });
+            if string {
+                continue;
+            }
+            if matches!(name, "desc" | "units") {
+                let site = attribute
+                    .value
+                    .as_ref()
+                    .map_or(&attribute.site, |value| &value.site);
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    site,
+                    format!("the attribute '{name}' needs a string (LRM 2.9.2)"),
+                );
+                continue;
+            }
+            let Some(value) = &attribute.value else {
+                continue;
+            };
+            let graph = self.model.graph.clone();
+            let node = self.in_constant("an attribute value", |this| this.expression(value));
+            // A value that depends on a parameter has no value yet; any
+            // other failure to evaluate is in the expression itself.
+            let failure = node.and_then(|node| {
+                let inputs = Inputs::new(&[], &[], 0.0);
+                match self.model.graph.evaluation().read(node, &inputs) {
+                    Ok(_) | Err(EvalError::MissingInput(_)) => None,
+                    Err(_) => Some(()),
+                }
+            });
+            self.model.graph = graph;
+            if failure.is_some() {
+                self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &value.site,
+                    format!("the value of the attribute '{name}' cannot be evaluated"),
+                );
+            }
+        }
+    }
+
     fn lower(run: &'b mut Run<'a>, module: &Module) -> Model {
         let mut this = Self::new(run, module.name.text.clone(), module.site.clone());
+        this.check_attributes(&module.attributes);
         // The nets and ports are declared first, then everything else in
         // source order, then the analog blocks: a branch can then stand
         // before the discipline of its nets, and a variable after the
@@ -1188,6 +1247,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         for item in &module.items {
             if let Item::Analog(block) = item {
+                this.check_attributes(&block.attributes);
                 this.statement(&block.body);
             }
         }
@@ -1282,6 +1342,28 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             discipline.text.clone()
         });
+        let declared_before = match self.lookup(&name.text) {
+            Some(&Binding::Net(index)) => self.model.nets[index].discipline.is_some(),
+            _ => false,
+        };
+        if let Some(discipline) = &discipline {
+            let discrete = self
+                .run
+                .discipline(discipline)
+                .is_some_and(|index| self.run.disciplines[index].discrete);
+            // Verilog-A has no discrete domain, whether or not any branch
+            // reaches the net (LRM Annex C.4).
+            if discrete && !declared_before {
+                self.report(
+                    DiagnosticKind::UnsupportedOperation,
+                    &name.site,
+                    format!(
+                        "the net '{}' is of the discrete discipline '{discipline}': an analog signal needs a continuous discipline",
+                        name.text
+                    ),
+                );
+            }
+        }
         if let Some(&Binding::Net(index)) = self.lookup(&name.text) {
             let existing = self.model.nets[index].discipline.clone();
             if let Some(new) = discipline {
@@ -1331,6 +1413,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn port_declaration(&mut self, declaration: &PortDeclaration) {
+        self.check_attributes(&declaration.attributes);
         for name in &declaration.names {
             let in_header = self
                 .model
@@ -1395,6 +1478,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn net_declaration(&mut self, declaration: &NetDeclaration) {
+        self.check_attributes(&declaration.attributes);
         for name in &declaration.names {
             self.declare_net(name, Some(&declaration.discipline), None, &declaration.site);
         }
@@ -1417,6 +1501,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn branch_declaration(&mut self, declaration: &BranchDeclaration) {
+        self.check_attributes(&declaration.attributes);
         let mut terminals = Vec::new();
         let mut port = false;
         for terminal in &declaration.terminals {
@@ -1597,15 +1682,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 return None;
             }
         }
+        // Already diagnosed where the net is declared.
         if a.discrete {
-            self.report(
-                DiagnosticKind::UnsupportedOperation,
-                site,
-                format!(
-                    "the net '{}' is of the discrete discipline '{}': an analog signal needs a continuous discipline",
-                    self.model.nets[plus].name, a.name
-                ),
-            );
             return None;
         }
         if potential.is_none() && flow.is_none() {
@@ -1883,6 +1961,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         match declaration {
             Declaration::Parameter(parameters) => self.parameters(parameters, in_block),
             Declaration::Variables(variables) => {
+                self.check_attributes(&variables.attributes);
                 let ty = match variables.r#type {
                     VariableType::Real => Type::Real,
                     VariableType::Integer => Type::Integer,
@@ -1939,6 +2018,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn parameters(&mut self, declaration: &ParameterDeclaration, local: bool) {
+        self.check_attributes(&declaration.attributes);
         let declared = declaration.r#type.map(|ty| match ty {
             ParameterType::Integer => Type::Integer,
             ParameterType::Real => Type::Real,
@@ -2105,6 +2185,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     // ---- statements ----
 
     fn statement(&mut self, statement: &Statement) {
+        self.check_attributes(&statement.attributes);
         match &statement.kind {
             StatementKind::Assignment { target, value } => self.assignment(target, value),
             StatementKind::Contribution { target, value } => {
@@ -2621,7 +2702,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let right = self.expression(right)?;
                 self.binary(*op, left, right, site)
             }
-            ExprKind::Conditional(condition, then, otherwise) => {
+            ExprKind::Conditional(condition, then_arm, otherwise_arm) => {
                 let condition = self.expression(condition)?;
                 if self.ty(condition) == Type::String {
                     self.report(
@@ -2633,10 +2714,29 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 }
                 let nonconstant = !self.model.graph.get(condition).is_none_or(|n| n.constant);
                 self.conditionals += usize::from(nonconstant);
-                let then = self.expression(then);
-                let otherwise = self.expression(otherwise);
+                let then = self.expression(then_arm);
+                let otherwise = self.expression(otherwise_arm);
                 self.conditionals -= usize::from(nonconstant);
                 let (then, otherwise) = (then?, otherwise?);
+                // The graph types a comparison as an integer. The reference
+                // compiler types it as a boolean, and then reads an integer
+                // in the other arm as true or false: `c ? -1 : (a < b)` is
+                // 1 there, not -1. Refuse the mix rather than pick one.
+                let integers =
+                    self.ty(then) == Type::Integer && self.ty(otherwise) == Type::Integer;
+                if integers
+                    && matches!(
+                        (truth(then_arm), truth(otherwise_arm)),
+                        (Truth::Boolean, Truth::Other) | (Truth::Other, Truth::Boolean)
+                    )
+                {
+                    self.report(
+                        DiagnosticKind::UnsupportedOperation,
+                        site,
+                        "one arm of '?:' is a comparison or logical result and the other an integer: convert the first through an integer variable or parameter",
+                    );
+                    return None;
+                }
                 let (then, otherwise, _) = self.common(then, otherwise, site);
                 let ty = if self.ty(then) == Type::Integer && self.ty(otherwise) == Type::Integer {
                     Type::Integer
@@ -2738,6 +2838,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             None => {
                 let hint = match self.constant {
+                    Some("an attribute value") => {
+                        ": an attribute value is a constant expression (LRM 2.9)"
+                    }
                     Some("abstol") => ": abstol is a constant outside every module (LRM 3.6.1.2)",
                     Some(_) => ": a parameter default can name only the parameters declared before it (LRM 3.4)",
                     None => "",
@@ -3115,6 +3218,41 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
 /// A string, a name or a port probe, which no constant expression outside
 /// a module turns into a number.
+/// How the reference compiler types an integer expression as written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Truth {
+    /// A comparison, a logical operation, or a choice between such values.
+    Boolean,
+    /// The literal 0 or 1, which reads the same either way.
+    Either,
+    Other,
+}
+
+fn truth(expr: &Expr) -> Truth {
+    match &ungroup(expr).kind {
+        ExprKind::Integer(text) if matches!(text.as_str(), "0" | "1") => Truth::Either,
+        ExprKind::Unary(UnaryOp::LogicalNot, _) => Truth::Boolean,
+        ExprKind::Binary(
+            BinaryOp::Less
+            | BinaryOp::LessEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterEqual
+            | BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::LogicalAnd
+            | BinaryOp::LogicalOr,
+            _,
+            _,
+        ) => Truth::Boolean,
+        ExprKind::Conditional(_, then, otherwise) => match (truth(then), truth(otherwise)) {
+            (Truth::Other, _) | (_, Truth::Other) => Truth::Other,
+            (Truth::Either, Truth::Either) => Truth::Either,
+            _ => Truth::Boolean,
+        },
+        _ => Truth::Other,
+    }
+}
+
 fn is_never_a_number(expr: &Expr) -> bool {
     matches!(
         ungroup(expr).kind,
