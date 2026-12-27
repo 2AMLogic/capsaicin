@@ -23,7 +23,6 @@ use capsaicin::newton::{
 };
 use capsaicin_netlist::FlatElement;
 
-use crate::bsim4_mode::parse_spice_number;
 use crate::json::{JsonValue, JsonWriter};
 
 const DEFAULT_KELVIN: f64 = 300.15;
@@ -216,7 +215,7 @@ fn parse_block_directives(deck_text: &str) -> Result<Vec<BlockSpec>, String> {
                         "[block:{line_no}] expected param=value on @block {name}, got {tok:?}"
                     ));
                 };
-                let num = parse_spice_number(v).ok_or_else(|| {
+                let num = capsaicin_netlist::parse_signed_number(v).ok_or_else(|| {
                     format!("[block:{line_no}] invalid numeric value {v:?} for {k:?}")
                 })?;
                 if !num.is_finite() {

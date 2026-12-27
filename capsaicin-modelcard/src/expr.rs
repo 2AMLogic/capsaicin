@@ -96,14 +96,7 @@ pub struct Expr(spice::Expr);
 /// engineering suffix. Anything else is not, a digit after the suffix
 /// included: ngspice refuses `1k3`.
 pub(crate) fn parse_number(text: &str) -> Option<f64> {
-    let text = text.trim_ascii();
-    let (negative, body) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
-    };
-    let value = spice::parse_number(body)?;
-    Some(if negative { -value } else { value })
+    spice::parse_signed_number(text.trim_ascii())
 }
 
 impl Expr {
