@@ -415,7 +415,7 @@ use capsaicin::bsim4::{Dc, Instance, OperatingPoint, Params, Polarity, Unsupport
 use capsaicin_modelcard::{
     BinRule, Instance as Call, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
 };
-use capsaicin_netlist::parse_number;
+use capsaicin_netlist::parse_signed_number;
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsim4_decks")
@@ -520,12 +520,7 @@ fn the_deck_selector_fails_on_a_fragment_that_matches_nothing() {
 /// `meg`, ...), as the netlist parser reads it; trailing letters beyond
 /// the suffix are ignored.
 fn spice_number(text: &str) -> f64 {
-    let (sign, unsigned) = match text.as_bytes().first() {
-        Some(b'-') => (-1.0, &text[1..]),
-        Some(b'+') => (1.0, &text[1..]),
-        _ => (1.0, text),
-    };
-    sign * parse_number(unsigned).unwrap_or_else(|| panic!("a number: {text}"))
+    parse_signed_number(text).unwrap_or_else(|| panic!("a number: {text}"))
 }
 
 /// One MOSFET of a deck: the four nodes it is connected to, and either the
