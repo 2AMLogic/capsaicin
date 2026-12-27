@@ -140,7 +140,7 @@ fn a_discipline_or_a_nature_that_is_not_declared_is_named() {
     );
     one_at(
         &source,
-        "d; potential Nope",
+        "Nope",
         "error[unknown_symbol]: the nature 'Nope' is not declared",
     );
     let source = "nature X : nope.potential; endnature\nmodule m; endmodule\n";
@@ -501,6 +501,65 @@ fn a_name_declared_twice_in_one_scope_is_a_duplicate() {
             .unwrap()
         )
         .is_ok());
+}
+
+#[test]
+fn module_names_are_unique_across_the_tree() {
+    let source = "module m(p); endmodule\nmodule other; endmodule\nmodule m(n); endmodule";
+    one_at(
+        source,
+        "m(n)",
+        "error[duplicate_symbol]: the module 'm' is declared twice",
+    );
+    let models = Lowerer::new()
+        .lower(&parse(&[], "module z; endmodule module a; endmodule").unwrap())
+        .unwrap();
+    assert_eq!(
+        models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+        ["z", "a"]
+    );
+}
+
+#[test]
+fn each_discipline_aspect_binds_one_declared_nature() {
+    // The natures can follow the discipline. An unknown name still has to
+    // be diagnosed, whichever side of the duplicate it appears on.
+    for (aspect, first, second) in [
+        ("potential", "Typo", "Voltage"),
+        ("flow", "Current", "Typo"),
+    ] {
+        let source = format!(
+            "discipline d; {aspect} {first}; {aspect} {second}; enddiscipline\n{ELECTRICAL}"
+        );
+        let errors = failures(&source);
+        assert_eq!(errors.len(), 2, "{errors:#?}");
+        assert!(errors.contains(&format!(
+            "{}: error[unknown_symbol]: the nature 'Typo' is not declared",
+            at(&source, "Typo")
+        )));
+        assert!(errors.contains(&format!(
+            "{}: error[invalid_declaration]: the discipline 'd' binds its {aspect} more than once",
+            at(&source, &format!("{aspect} {second}"))
+        )));
+    }
+    let source = format!("discipline d; flow Current;\nflow Current; enddiscipline\n{ELECTRICAL}");
+    one_at(
+        &source,
+        "flow Current; enddiscipline",
+        "error[invalid_declaration]: the discipline 'd' binds its flow more than once",
+    );
+}
+
+#[test]
+fn a_base_nature_requires_an_access_name_even_for_generic_access() {
+    let source = "nature Amps; units = \"A\"; abstol = 1e-12; endnature
+        discipline d; flow Amps; enddiscipline
+        module m(p); inout p; d p; analog flow(p) <+ 1; endmodule";
+    one_at(
+        source,
+        "Amps;",
+        "error[invalid_declaration]: the base nature 'Amps' must declare an access function (LRM 3.6.1.2)",
+    );
 }
 
 #[test]
@@ -923,6 +982,12 @@ fn integer_expressions_keep_literal_width_and_signedness_or_report_the_literal()
             "sized arithmetic",
         ),
         ("parameter mask = 4'hf;", "4'hf", "unsigned"),
+        (
+            "parameter real wide = 4294967296 + 1;",
+            "4294967296",
+            "32-bit",
+        ),
+        ("parameter wide = 2147483648;", "2147483648", "32-bit"),
     ] {
         let source = module(declaration, "");
         let error = one(&source);
@@ -932,6 +997,13 @@ fn integer_expressions_keep_literal_width_and_signedness_or_report_the_literal()
         );
         assert!(error.contains(reason), "{error}");
     }
+    let too_large = "9".repeat(309);
+    let source = module(&format!("parameter real wide = {too_large};"), "");
+    one_at(
+        &source,
+        &too_large,
+        "error[invalid_type]: decimal integer is outside the finite real range",
+    );
 }
 
 #[test]

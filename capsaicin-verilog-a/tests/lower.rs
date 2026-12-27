@@ -1026,9 +1026,8 @@ fn integer_results_keep_their_type_for_the_next_operator() {
         ("1 << (-1)", 0),
         ("2 ** (-1)", 0),
         ("(-1) ** (-3)", -1),
-        ("(-2147483648) / (-1)", i32::MIN),
-        ("(-2147483648) % (-1)", 0),
-        ("340282366920938463463374607431768211457", 1),
+        ("32'sh80000000 / (-1)", i32::MIN),
+        ("32'sh80000000 % (-1)", 0),
     ] {
         let model = module(&format!("analog I(p,n) <+ {expression};"));
         let nodes = values(&model, &[0.0], 300.0);
@@ -1161,6 +1160,39 @@ fn disciplines_with_the_same_natures_are_compatible() {
         "{ELECTRICAL}discipline other; potential Voltage; flow Current; enddiscipline
 module m(p, n); inout p, n; electrical p; other n; analog I(p,n) <+ V(p,n); endmodule\n"
     )));
+}
+
+#[test]
+fn wide_decimal_and_based_literals_agree_in_real_defaults_and_flows() {
+    let model = module(
+        "parameter real a = 4_294_967_296, b = 64'sh0000000100000000;
+         parameter real rounded = 340282366920938463463374607431768211457;
+         parameter integer low = 340282366920938463463374607431768211457;
+         analog begin
+             I(p,n) <+ a - b;
+             I(p) <+ (4294967296);
+             I(n) <+ 64'sh0000000100000000;
+         end",
+    );
+    let wide = Value::Real(4_294_967_296.0);
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    // 2^128 + 1 rounds to 2^128 as a real and truncates to 1 as an integer.
+    assert_eq!(
+        parameters,
+        [
+            wide.clone(),
+            wide.clone(),
+            Value::Real(2.0_f64.powi(128)),
+            Value::Integer(1)
+        ]
+    );
+    let point = model
+        .operating_point(&Inputs::new(&[], &parameters, 300.0))
+        .unwrap();
+    assert_eq!(
+        point.flows,
+        [Some(Value::Real(0.0)), Some(wide.clone()), Some(wide)]
+    );
 }
 
 #[test]

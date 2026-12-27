@@ -19,6 +19,7 @@
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::ast::{
@@ -58,17 +59,29 @@ impl Lowerer {
             diagnostics: Diagnostics::new(),
         };
         for description in &tree.descriptions {
-            match description {
-                Description::Nature(nature) => run.declare_nature(nature),
-                Description::Discipline(discipline) => run.declare_discipline(discipline),
-                Description::Module(_) => {}
+            if let Description::Nature(nature) = description {
+                run.declare_nature(nature);
+            }
+        }
+        for description in &tree.descriptions {
+            if let Description::Discipline(discipline) = description {
+                run.declare_discipline(discipline);
             }
         }
         run.check_parents();
         let mut models = Vec::new();
+        let mut module_names = HashSet::new();
         for description in &tree.descriptions {
             if let Description::Module(module) = description {
-                models.push(ModelRun::lower(&mut run, module));
+                if module_names.insert(module.name.text.as_str()) {
+                    models.push(ModelRun::lower(&mut run, module));
+                } else {
+                    run.report(
+                        DiagnosticKind::DuplicateSymbol,
+                        &module.name.site,
+                        format!("the module '{}' is declared twice", module.name.text),
+                    );
+                }
             }
         }
         if run.diagnostics.is_empty() {
@@ -101,7 +114,6 @@ struct NatureInfo {
 
 struct DisciplineInfo {
     name: String,
-    site: Site,
     potential: Option<String>,
     flow: Option<String>,
     discrete: bool,
@@ -139,6 +151,7 @@ impl<'a> Run<'a> {
             return;
         }
         let mut access = None;
+        let mut access_declared = false;
         let mut units = None;
         for attribute in &nature.attributes {
             if attribute.name.text == "units" {
@@ -164,6 +177,7 @@ impl<'a> Run<'a> {
             if attribute.name.text != "access" {
                 continue;
             }
+            access_declared = true;
             match attribute.value.as_ref().map(|value| &value.kind) {
                 Some(ExprKind::Ident(name)) => access = Some(name.text.clone()),
                 _ => self.report(
@@ -182,6 +196,16 @@ impl<'a> Run<'a> {
                     ),
                 );
             }
+        }
+        if nature.parent.is_none() && !access_declared {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                &nature.name.site,
+                format!(
+                    "the base nature '{}' must declare an access function (LRM 3.6.1.2)",
+                    nature.name.text
+                ),
+            );
         }
         // An access name selects one nature (LRM 3.13.2).
         if nature.parent.is_none() && access.is_some() {
@@ -221,19 +245,41 @@ impl<'a> Run<'a> {
         }
         let mut info = DisciplineInfo {
             name: discipline.name.text.clone(),
-            site: discipline.name.site.clone(),
             potential: None,
             flow: None,
             discrete: false,
         };
         for item in &discipline.items {
             match item {
-                DisciplineItem::Binding { aspect, nature, .. } => {
+                DisciplineItem::Binding {
+                    aspect,
+                    nature,
+                    site,
+                } => {
+                    if self.nature(&nature.text).is_none() {
+                        self.report(
+                            DiagnosticKind::UnknownSymbol,
+                            &nature.site,
+                            format!("the nature '{}' is not declared", nature.text),
+                        );
+                    }
                     let slot = match aspect {
                         Aspect::Potential => &mut info.potential,
                         Aspect::Flow => &mut info.flow,
                     };
-                    *slot = Some(nature.text.clone());
+                    if slot.is_some() {
+                        self.report(
+                            DiagnosticKind::InvalidDeclaration,
+                            site,
+                            format!(
+                                "the discipline '{}' binds its {} more than once",
+                                discipline.name.text,
+                                aspect.keyword()
+                            ),
+                        );
+                    } else {
+                        *slot = Some(nature.text.clone());
+                    }
                 }
                 DisciplineItem::Domain { discrete, .. } => info.discrete = *discrete,
                 DisciplineItem::Override { .. } => {}
@@ -257,25 +303,6 @@ impl<'a> Run<'a> {
     /// Every nature derives from a declared nature, directly or through
     /// a discipline's binding, and from no cycle (LRM 3.6.1.1, 3.6.2.6).
     fn check_parents(&mut self) {
-        // Every nature a discipline binds is declared (LRM 3.6.2.1).
-        for discipline in 0..self.disciplines.len() {
-            for bound in [
-                self.disciplines[discipline].potential.clone(),
-                self.disciplines[discipline].flow.clone(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if self.nature(&bound).is_none() {
-                    let site = self.disciplines[discipline].site.clone();
-                    self.report(
-                        DiagnosticKind::UnknownSymbol,
-                        &site,
-                        format!("the nature '{bound}' is not declared"),
-                    );
-                }
-            }
-        }
         for index in 0..self.natures.len() {
             let (name, site) = {
                 let nature = &self.natures[index];
@@ -367,7 +394,7 @@ impl<'a> Run<'a> {
     }
 
     /// An unbound aspect has no nature. A bound but unresolved nature has
-    /// already been diagnosed by `check_parents`.
+    /// already been diagnosed during declaration or parent resolution.
     fn terminal_natures(&self, discipline: &DisciplineInfo) -> Option<[Option<usize>; 2]> {
         let base = |binding: &Option<String>| match binding {
             Some(name) => self.base_nature(name).map(Some),
@@ -2016,17 +2043,27 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.expression_for(expr, None)
     }
 
+    fn literal_node(
+        &mut self,
+        literal: Result<(NodeKind, Type), String>,
+        site: &Site,
+    ) -> Option<NodeId> {
+        match literal {
+            Ok((kind, ty)) => Some(self.model.graph.push(kind, ty, site.clone())),
+            Err(problem) => {
+                self.report(DiagnosticKind::InvalidType, site, problem);
+                None
+            }
+        }
+    }
+
     /// A literal assigned directly to a known numeric type can be extended
     /// to that type. Inside an operator its own width and signedness matter.
     fn expression_for(&mut self, expr: &Expr, target: Option<Type>) -> Option<NodeId> {
         let site = &expr.site;
         let before = self.analog_operators;
         let node = match &expr.kind {
-            ExprKind::Integer(text) => Some(
-                self.model
-                    .graph
-                    .integer(integer_literal(text), site.clone()),
-            ),
+            ExprKind::Integer(text) => self.literal_node(decimal_literal(text, target), site),
             ExprKind::Real(text) => match lexer::real_value(text) {
                 Some(value) => Some(self.model.graph.real(value, site.clone())),
                 None => {
@@ -2043,13 +2080,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 base,
                 signed,
                 digits,
-            } => match based_literal(size.as_deref(), *base, *signed, digits, target) {
-                Ok((kind, ty)) => Some(self.model.graph.push(kind, ty, site.clone())),
-                Err(problem) => {
-                    self.report(DiagnosticKind::InvalidType, site, problem);
-                    None
-                }
-            },
+            } => self.literal_node(
+                based_literal(size.as_deref(), *base, *signed, digits, target),
+                site,
+            ),
             ExprKind::String(_) => {
                 self.report(
                     DiagnosticKind::InvalidType,
@@ -2643,16 +2677,32 @@ fn function_of(word: &str) -> Option<Function> {
     })
 }
 
-/// The value of a decimal integer as written, with its underscores
-/// ignored, as a 32-bit two's complement integer (LRM 3.2).
-fn integer_literal(text: &str) -> i32 {
-    // Keep the low bits even when the magnitude exceeds the host's
-    // widest integer. The lexer has already checked the digits.
-    text.bytes()
-        .filter(|&b| b != b'_')
-        .fold(0i32, |value, digit| {
-            value.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
-        })
+/// An unsized decimal carries its magnitude until the assignment conversion.
+/// Only an explicit integer destination discards high bits (LRM 2.6.1, 3.2).
+fn decimal_literal(text: &str, target: Option<Type>) -> Result<(NodeKind, Type), String> {
+    let digits = text.replace('_', "");
+    if let Ok(value) = digits.parse::<i32>() {
+        return Ok((NodeKind::Integer(value), Type::Integer));
+    }
+    match target {
+        Some(Type::Real) => digits
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(|value| (NodeKind::Real(value), Type::Real))
+            .ok_or_else(|| "decimal integer is outside the finite real range".to_string()),
+        Some(Type::Integer) => {
+            // The lexer checked the digits. Accumulate modulo 2^32 even
+            // when the magnitude exceeds the host's widest integer.
+            let low = digits.bytes().fold(0i32, |value, digit| {
+                value.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
+            });
+            Ok((NodeKind::Integer(low), Type::Integer))
+        }
+        _ => Err(
+            "decimal integer in this expression exceeds the signed 32-bit graph type".to_string(),
+        ),
+    }
 }
 
 /// An explicit assignment converts the literal at its own width before

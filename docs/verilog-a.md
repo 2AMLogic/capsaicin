@@ -743,10 +743,12 @@ state is the crate's own and is marked so.
 
 #### What resolves
 
-The natures and disciplines of the tree are read first, wherever they
-stand, as 3.13.1 gives them a global scope. A nature's `access` attribute
-is an identifier (3.6.1.2), and a derived nature inherits it: a derived
-nature that declares its own is a diagnostic. In a module:
+The tree can contain several modules. Each module name must be unique.
+Natures and disciplines have global scope (3.13.1), so a discipline can
+refer to a nature declared later. A base nature must declare an `access`
+identifier, and a derived nature inherits it (3.6.1.2). A discipline can
+bind its potential and its flow once each. The lowerer diagnoses a repeated
+binding at the second aspect keyword and an unknown nature at its name.
 
 | Name | Resolves to | Rule |
 |---|---|---|
@@ -780,10 +782,16 @@ value:
   `ParameterError::TypeChange`.
 - A parameter declared in a named block is private to it and cannot be
   overridden (5.3.2).
+- A plain decimal integer assigned directly to a real or contributed to a
+  flow converts to the nearest representable real. For example, both
+  `4294967296` and `64'sh0000000100000000` convert to 4294967296.
+  A direct integer assignment takes the low 32 bits. A decimal outside
+  the finite real range in a real assignment, or outside the signed
+  32-bit range in a compound expression or inferred default, receives
+  `invalid_type` at the literal.
 - A based literal assigned directly to an explicitly typed parameter or
-  variable is converted at its own width and signedness (2.6.1). For
-  example, `parameter real wide = 64'sh0000000100000000` binds to
-  4294967296. This conversion supports up to 128 bits and applies to a
+  variable is converted at its own width and signedness (2.6.1).
+  This conversion supports up to 128 bits and applies to a
   literal contributed directly to a flow as well. In compound expressions
   and inferred defaults the graph accepts signed 32-bit based literals.
   Other widths and unsigned operands receive `invalid_type` at the literal.
