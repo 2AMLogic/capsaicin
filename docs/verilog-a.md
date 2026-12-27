@@ -1053,10 +1053,16 @@ it cites the LRM.
   and recover the rounding error of one product with a fused multiply-add.
   The quotient uses `(x' * y - y' * x) / y²` so cancellation preserves
   the residual without feeding the rounded quotient back into the slope.
-  The scale stays separate through the final division. `x % y` has the derivative
-  `x' - trunc(x / y) * y'` of a quotient that is locally constant. A flow
-  that is not finite is `EvalError::NonFiniteFlow` before any derivative is
-  taken, as at an operating point.
+  The scale stays separate through the final division.
+- **Real remainder.** For `x % y`, let `q = trunc(x / y)`, using the same
+  division as the value. Between wraps the slope is `x' - q * y'`. At a
+  nonzero integral value of `x / y`, a direction with `x' * y - y' * x ≠ 0`
+  crosses the wrap. The tangent is NaN and the Jacobian reports
+  `EvalError::NonFiniteDerivative`. When the ratio is stationary to first
+  order, the tangent uses the selected `q`. Thus `V % V` has slope zero at
+  1 V. For `V % 1.0` the slope is one at zero (the quotient truncates to
+  zero on both sides) and is undefined at 1 V. A nonfinite flow still gives
+  `EvalError::NonFiniteFlow` at the operating point before differentiation.
 - **Charges.** `ddt` is zero at the operating point, so no flow shows that
   its charge is undefined. `Model::jacobian` therefore reads every selected
   charge of a flow or a net current, and one that is NaN or infinity is
@@ -1071,7 +1077,9 @@ it cites the LRM.
   of the terminal Jacobian sums to zero over the nets; and when no branch
   goes to ground, a common shift of every potential changes no branch
   voltage, so each row sums to zero too. A branch to ground carries the
-  difference to ground instead, and its column sums to that current. On
+  difference to ground instead, and its column sums to that current. Each
+  terminal entry sums its signed voltage slopes before rounding, so a small
+  conductance or capacitance survives cancellation in any probe order. On
   `resistor.va` and `diode.va` the Jacobian is `1 / R` and
   `is / (n * vt) * exp(vd / (n * vt))`, the conductance from `p` to `n` and
   its negation back, with no charge; on `capacitor.va` the capacitance is

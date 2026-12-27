@@ -22,6 +22,9 @@
 //!   tie, it is the negation or the second operand that supplies it.
 //! - `x ** 0` has derivative zero in `x`, and `0 ** y` has none at `y = 0`,
 //!   where it jumps.
+//! - A real remainder follows its truncated quotient. At a nonzero integral
+//!   quotient, a direction that changes the ratio to first order crosses a
+//!   jump and has no finite derivative.
 //! - A term of the chain rule whose operand has derivative zero is left
 //!   out, so a subexpression that reads no voltage input keeps derivative
 //!   zero at a singular point: `sqrt(c)` for a parameter `c` that is zero
@@ -216,15 +219,19 @@ pub(crate) fn slope_node<'a>(
                 .value()
         }
         NodeKind::Binary(BinaryOp::Modulo, a, b) => {
-            let slope_b = slope(*b);
-            if slope_b == 0.0 {
-                slope(*a)
+            let (x, y) = (real(*a), real(*b));
+            let (dx, dy) = (slope(*a), slope(*b));
+            let ratio = x / y;
+            let quotient = ratio.trunc();
+            if ratio != 0.0 && ratio == quotient && product_sum(dx, y, -dy, x).significand != 0.0 {
+                // A nonzero derivative of the ratio crosses the wrap.
+                // Its numerator suffices, even when dividing by y² would
+                // round the rate of change to zero.
+                f64::NAN
+            } else if dy == 0.0 {
+                dx
             } else {
-                // The quotient is the one the value truncates. Fuse the
-                // product with the subtraction so that a small residual
-                // survives it.
-                let quotient = (real(*a) / real(*b)).trunc();
-                (-quotient).mul_add(slope_b, slope(*a))
+                (-quotient).mul_add(dy, dx)
             }
         }
         NodeKind::Binary(BinaryOp::Power, a, b) => {
@@ -1043,18 +1050,74 @@ fn terminal(
     nets: usize,
 ) -> Vec<Vec<f64>> {
     let mut matrix = vec![vec![0.0; nets]; nets];
+    let mut terms = vec![Vec::new(); nets];
     for (row, jacobian) in matrix.iter_mut().zip(currents) {
         let Some(slopes) = jacobian.as_ref().map(part) else {
             continue;
         };
-        for (slope, voltage) in slopes.iter().zip(voltages) {
-            row[voltage.plus] += slope;
-            if let Some(minus) = voltage.minus {
-                row[minus] -= slope;
+        for (&slope, voltage) in slopes.iter().zip(voltages) {
+            if slope == 0.0 {
+                continue;
             }
+            terms[voltage.plus].push(slope);
+            if let Some(minus) = voltage.minus {
+                terms[minus].push(-slope);
+            }
+        }
+        for (entry, slopes) in row.iter_mut().zip(&mut terms) {
+            *entry = terminal_sum(slopes);
+            slopes.clear();
         }
     }
     matrix
+}
+
+/// Sum the finite signed slopes at one terminal, rounding only after all
+/// cancellations. Even an overflowing partial sum can have a finite residual.
+fn terminal_sum(slopes: &[f64]) -> f64 {
+    match slopes {
+        [] => return 0.0,
+        &[slope] => return slope,
+        &[a, b] => return a + b,
+        _ => {}
+    }
+
+    // In units of the least subnormal (2^-1074), every slope is an integer.
+    // A 53-bit significand shifted by at most 2045 bits spans at most two
+    // adjacent words. Each term adds at most a u64 to each signed i128 bin.
+    let mut words = [0_i128; 33];
+    for &slope in slopes {
+        let bits = slope.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as usize;
+        let fraction = bits & ((1 << 52) - 1);
+        let significand = fraction | (u64::from(exponent != 0) << 52);
+        let shift = exponent.saturating_sub(1);
+        let word = shift / 64;
+        let shifted = u128::from(significand) << (shift % 64);
+        let sign = if slope.is_sign_negative() { -1 } else { 1 };
+        words[word] += sign * i128::from(shifted as u64);
+        words[word + 1] += sign * i128::from((shifted >> 64) as u64);
+    }
+
+    // Carry with sign extension. Only the highest word is signed afterwards.
+    for i in 0..words.len() - 1 {
+        words[i + 1] += words[i] >> 64;
+        words[i] &= i128::from(u64::MAX);
+    }
+    let mut i = words.len() - 1;
+    let mut leading = words[i];
+    while i > 0 && leading.unsigned_abs() < (1 << 55) {
+        i -= 1;
+        leading = (leading << 64) + words[i];
+    }
+    // Keep a sticky bit below the rounding bit. The conversion to f64
+    // then rounds ties to even, including for a negative sum.
+    if words[..i].iter().any(|&word| word != 0) {
+        leading |= 1;
+    }
+    let mut total = Scaled::new(leading as f64);
+    total.exponent += 64 * i as i32 - 1074;
+    total.value()
 }
 
 #[cfg(test)]
@@ -1068,6 +1131,22 @@ mod tests {
         discipline electrical; potential Voltage; flow Current; enddiscipline
     ";
     const PARAMETERS: &str = "parameter real c = 1.0; parameter real d = 0.0;";
+
+    #[test]
+    fn terminal_sums_round_once_after_cancellation() {
+        let tiny = f64::from_bits(1);
+        let half_ulp = 2.0_f64.powi(-53);
+        for (terms, expected) in [
+            ([f64::MAX, tiny, -f64::MAX], tiny),
+            ([f64::MAX, f64::MAX, -f64::MAX], f64::MAX),
+            ([f64::MAX, f64::MAX, -1.0], f64::INFINITY),
+            ([1.0, half_ulp, -tiny], 1.0),
+            ([1.0, half_ulp, tiny], 1.0_f64.next_up()),
+        ] {
+            assert_eq!(terminal_sum(&terms), expected);
+            assert_eq!(terminal_sum(&terms.map(|term| -term)), -expected);
+        }
+    }
 
     /// The module `m(p, n)` of electrical nets with the parameters `c` and
     /// `d` and the analog `body`, lowered.

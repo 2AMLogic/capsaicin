@@ -833,6 +833,31 @@ fn the_terminal_jacobian_conserves_current_and_ignores_a_common_shift() {
     }
 }
 
+#[test]
+fn terminal_matrices_retain_the_residual_in_either_voltage_read_order() {
+    for reads in [
+        "x = V(p,a); y = V(n,p); z = V(p,c);",
+        "x = V(p,a); z = V(p,c); y = V(n,p);",
+    ] {
+        // Moving p changes x and z equally and y with the opposite sign.
+        let mut model = four_nets(&format!(
+            "real x,y,z,t; analog begin {reads}
+               t = (x-z) - 1e-17*y;
+               I(p,n) <+ t + ddt(t);
+             end"
+        ));
+        let p = model.net("p").unwrap();
+        let n = model.net("n").unwrap();
+        let voltages = [0.0; 3];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        exact(difference_potential(&model, &voltages, p, p), 1e-17);
+        for matrix in [&jacobian.conductance, &jacobian.capacitance] {
+            assert_eq!(matrix[p][p], 1e-17, "{reads}");
+            assert_eq!(matrix[n][p], -1e-17, "{reads}");
+        }
+    }
+}
+
 /// A model with no analog block has no flow to split: the parts and the
 /// matrices are empty, and splitting is harmless.
 #[test]
@@ -1139,5 +1164,53 @@ fn the_remainder_keeps_its_slope_between_discontinuities() {
         ));
         let jacobian = jacobian_at(&mut model, &[volts], 300.0);
         assert_eq!(jacobian.conductance[0][0], expected, "{expression}");
+    }
+}
+
+#[test]
+fn a_real_remainder_is_singular_where_the_quotient_crosses_a_wrap() {
+    for (expression, volts) in [
+        ("v % 1.0", 1.0),
+        ("v % 1.0", -2.0),
+        ("1.0 % v", -0.5),
+        ("(1e308 + 1e-308*v) % 1e308", 0.0),
+    ] {
+        let mut model = module(&format!(
+            "real v; analog begin v = V(p,n); I(p,n) <+ {expression}; end"
+        ));
+        let inputs = Inputs::new(std::slice::from_ref(&volts), &[], 300.0);
+        let node = model.flows[0].unwrap();
+        assert_eq!(
+            model.operating_point(&inputs).unwrap().flows[0],
+            Some(Value::Real(0.0))
+        );
+        assert_eq!(
+            model.jacobian(&inputs),
+            Err(JacobianError::Evaluation(EvalError::NonFiniteDerivative {
+                node,
+                span: model.graph.node(node).site.start,
+            })),
+            "{expression} at {volts}"
+        );
+    }
+}
+
+#[test]
+fn real_remainders_are_smooth_at_zero_and_at_constant_ratios() {
+    for (expression, volts, expected) in [
+        ("v % 1.0", 0.0, 1.0),
+        ("v % 1.0", 1.0 - 1e-6, 1.0),
+        ("v % 1.0", 1.0 + 1e-6, 1.0),
+        ("v % v", 1.0, 0.0),
+        ("(2.0*v) % (-v)", -1.0, 0.0),
+    ] {
+        let mut model = module(&format!(
+            "real v; analog begin v = V(p,n); I(p,n) <+ {expression}; end"
+        ));
+        let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+        assert_eq!(
+            jacobian.conductance[0][0], expected,
+            "{expression} at {volts}"
+        );
     }
 }
