@@ -380,6 +380,12 @@ impl Graph {
         id
     }
 
+    /// Drops every node from index `len` on. No remaining node reads one of
+    /// them, since a node comes after the nodes it reads.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.nodes.truncate(len);
+    }
+
     /// Enforce eager evaluation for a source expression containing an
     /// analog operator. Variable references and statement merges are
     /// expression boundaries, so the lowerer supplies this distinction.

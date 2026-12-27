@@ -947,3 +947,61 @@ fn a_representable_slope_survives_extreme_arguments() {
         );
     }
 }
+
+/// A guarded resistive contribution leaves the charge already on the flow
+/// unconditional, in either statement order. Tolerance: exact.
+#[test]
+fn a_guarded_leak_keeps_the_unconditional_charge() {
+    let charge = "I(p, n) <+ ddt(1.0p * V(p, n));";
+    let leak = "if (V(p, n) > 0.0) I(p, n) <+ 1.0m * V(p, n);";
+    for body in [
+        format!("{charge} {leak}"),
+        format!("{leak} {charge}"),
+        format!("{charge} {leak} {leak}"),
+    ] {
+        let leaks = body.matches("if").count() as f64;
+        let mut model = module(&format!("analog begin {body} end"));
+        for (volts, conductance) in [(-1.0, 0.0), (1.0, leaks * 1.0e-3)] {
+            let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+            let flow = jacobian.flows[0].as_ref().unwrap();
+            assert_eq!(flow.charge, [1.0e-12], "{body} at {volts}");
+            assert_eq!(flow.resistive, [conductance], "{body} at {volts}");
+        }
+    }
+}
+
+/// A charge that a voltage switches, through a variable or a guarded
+/// contribution, is still refused, and the graph is left as it was.
+#[test]
+fn a_voltage_gated_charge_is_refused() {
+    for body in [
+        "x = ddt(V(p, n)); if (V(p, n) > 0.0) x = 0.0; I(p, n) <+ x;",
+        "x = ddt(V(p, n)); if (V(p, n) > 0.0) I(p, n) <+ x;",
+        "I(p, n) <+ ddt(V(p, n)); x = ddt(V(p, n)); if (V(p, n) > 0.0) I(p, n) <+ x;",
+    ] {
+        let mut model = module(&format!("real x; analog begin {body} end"));
+        let len = model.graph.len();
+        assert!(model.split_flows().is_err(), "{body}");
+        assert_eq!(model.graph.len(), len, "{body}");
+    }
+}
+
+/// A quotient whose `q * b'` overflows, and a power whose `y - 1` rounds
+/// to an even number, against their analytic slopes.
+#[test]
+fn extreme_quotients_and_powers_keep_their_slopes() {
+    for (expression, volts, expected) in [
+        ("1.0e308 / (1.0e308 * V(p, n))", 0.5, -4.0),
+        ("V(p, n) ** 1.0e16", -1.0, -1.0e16),
+        ("pow(V(p, n), 1.0e16)", -1.0, -1.0e16),
+        ("V(p, n) ** -1.0e16", -1.0, 1.0e16),
+    ] {
+        let mut model = module(&format!("analog I(p, n) <+ {expression};"));
+        let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+        let actual = jacobian.flows[0].as_ref().unwrap().resistive[0];
+        assert!(
+            (actual - expected).abs() <= 1e-9 * expected.abs(),
+            "{expression}: {actual} is not {expected}"
+        );
+    }
+}

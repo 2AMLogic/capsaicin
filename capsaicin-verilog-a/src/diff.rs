@@ -52,7 +52,9 @@
 //! negation, multiplication and division by a value that cannot change
 //! during a simulation (a literal, a parameter or `$temperature`), and a
 //! choice between such values; the lowering already confines `ddt` to a
-//! conditional whose condition is constant (LRM 4.5.15). Every other use of
+//! conditional whose condition is constant (LRM 4.5.15). A choice on any
+//! other condition is split only when both arms carry the same charge, as
+//! when a guarded resistive contribution follows a `ddt`. Every other use of
 //! `ddt` is a [`FlowSplitError`]: a product with a voltage, `ddt(x) *
 //! ddt(y)`, the `ddt` of an expression that reads `ddt`, a function of a
 //! `ddt` or a comparison on one. Nothing is dropped: the error names the
@@ -201,7 +203,9 @@ pub(crate) fn slope_node<'a>(
         NodeKind::Binary(BinaryOp::Add, a, b) => slope(*a) + slope(*b),
         NodeKind::Binary(BinaryOp::Subtract, a, b) => slope(*a) - slope(*b),
         NodeKind::Binary(BinaryOp::Multiply, a, b) => term(*a, real(*b)) + term(*b, real(*a)),
-        NodeKind::Binary(BinaryOp::Divide, a, b) => (slope(*a) - term(*b, own)) / real(*b),
+        NodeKind::Binary(BinaryOp::Divide, a, b) => {
+            quotient_slope(real(*a), real(*b), own, slope(*a), slope(*b))
+        }
         NodeKind::Binary(BinaryOp::Modulo, a, b) => {
             slope(*a) - term(*b, (real(*a) / real(*b)).trunc())
         }
@@ -275,6 +279,44 @@ pub(crate) fn slope_node<'a>(
     })
 }
 
+/// The derivative `(a' - q b') / b` of the quotient `q = a / b`, without
+/// an intermediate that leaves the normal range although the result does
+/// not.
+fn quotient_slope(a: f64, b: f64, q: f64, numerator: f64, divisor: f64) -> f64 {
+    if divisor == 0.0 {
+        return numerator / b;
+    }
+    let product = q * divisor;
+    let difference = numerator - product;
+    if a == 0.0 || (product.is_normal() && difference.is_finite()) {
+        return difference / b;
+    }
+    let in_divisor = if q.is_normal() {
+        product_over(q, divisor, b)
+    } else {
+        // The quotient lost its digits; go back to the dividend.
+        product_over(a, divisor / b, b)
+    };
+    numerator / b - in_divisor
+}
+
+/// `x * y / d`, in an order that keeps the intermediate in the normal range
+/// where one does.
+fn product_over(x: f64, y: f64, d: f64) -> f64 {
+    let product = x * y;
+    if product.is_normal() {
+        product / d
+    } else if (x / d).is_normal() {
+        (x / d) * y
+    } else {
+        x * (y / d)
+    }
+}
+
+/// From this magnitude on every `f64` is an even integer, and `y - 1.0` can
+/// round back to one.
+const EVEN_FROM: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
+
 /// The derivative of `x ** y` (LRM Table 4-14): `y * x ** (y - 1)` in the
 /// base and `x ** y * ln(x)` in the exponent, which is zero at `x = 0`,
 /// where the power is zero for every positive exponent. `x ** 0` is one for
@@ -285,7 +327,13 @@ fn power_slope(x: f64, y: f64, own: f64, base: f64, exponent: f64) -> f64 {
     let in_base = if base == 0.0 || y == 0.0 {
         0.0
     } else {
-        let partial = y * x.powf(y - 1.0);
+        let mut power = x.powf(y - 1.0);
+        // A negative base takes its sign from the parity of `y - 1`, which
+        // is odd for an even `y` but lost when the difference rounds.
+        if x < 0.0 && y.abs() >= EVEN_FROM {
+            power = -power.abs();
+        }
+        let partial = y * power;
         // Where the partial leaves the normal range but the power does
         // not, `y * x ** y / x` still represents the term.
         if !partial.is_normal() && x != 0.0 && own.is_normal() {
@@ -440,25 +488,10 @@ impl Model {
             return Ok(());
         }
         let reads = reads_ddt(&self.graph);
-        let failures = split_failures(&self.graph, &reads);
-        for flow in self.flows.iter().flatten() {
-            if let Some(at) = failures[flow.index()] {
-                return Err(FlowSplitError {
-                    flow: *flow,
-                    at,
-                    span: self.graph.node(at).site.start,
-                });
-            }
-        }
         let len = self.graph.len();
         let operands = operands_of(&self.graph, self.flows.iter().flatten().copied());
-        let mut parts = vec![
-            FlowParts {
-                resistive: None,
-                charge: None,
-            };
-            len
-        ];
+        // The parts of each node, or the node that stops its split.
+        let mut parts: Vec<Result<FlowParts, NodeId>> = vec![Ok(zero_or(None)); len];
         // Nodes come after the nodes they read, so each part is known
         // before the node that combines it. Only the flows and their
         // operands are split: an assignment that reads ddt and that no flow
@@ -467,90 +500,36 @@ impl Model {
             if !operands[index] {
                 continue;
             }
-            let node = self.graph.node(NodeId::from_index(index));
-            if !reads[index] {
-                parts[index] = FlowParts {
-                    resistive: Some(NodeId::from_index(index)),
+            let id = NodeId::from_index(index);
+            parts[index] = if reads[index] {
+                split_node(&mut self.graph, &reads, &parts, id)
+            } else {
+                Ok(FlowParts {
+                    resistive: Some(id),
                     charge: None,
-                };
-                continue;
-            }
-            let site = node.site.clone();
-            parts[index] = match node.kind.clone() {
-                NodeKind::Ddt(a) => FlowParts {
-                    resistive: None,
-                    charge: Some(a),
-                },
-                NodeKind::Binary(op @ (BinaryOp::Add | BinaryOp::Subtract), a, b) => combine(
-                    &mut self.graph,
-                    parts[a.index()],
-                    parts[b.index()],
-                    op,
-                    &site,
-                ),
-                NodeKind::Unary(UnaryOp::Minus, a) => {
-                    negate(&mut self.graph, parts[a.index()], &site)
-                }
-                NodeKind::Binary(BinaryOp::Multiply, a, b) => {
-                    if scale(&self.graph, &reads, a) {
-                        scaled(
-                            &mut self.graph,
-                            parts[b.index()],
-                            a,
-                            BinaryOp::Multiply,
-                            true,
-                            &site,
-                        )
-                    } else {
-                        scaled(
-                            &mut self.graph,
-                            parts[a.index()],
-                            b,
-                            BinaryOp::Multiply,
-                            false,
-                            &site,
-                        )
-                    }
-                }
-                NodeKind::Binary(BinaryOp::Divide, a, b) => scaled(
-                    &mut self.graph,
-                    parts[a.index()],
-                    b,
-                    BinaryOp::Divide,
-                    false,
-                    &site,
-                ),
-                NodeKind::Select {
-                    condition,
-                    then,
-                    otherwise,
-                } => {
-                    let (then, otherwise) = (parts[then.index()], parts[otherwise.index()]);
-                    FlowParts {
-                        resistive: chosen(
-                            &mut self.graph,
-                            condition,
-                            then.resistive,
-                            otherwise.resistive,
-                            &site,
-                        ),
-                        charge: chosen(
-                            &mut self.graph,
-                            condition,
-                            then.charge,
-                            otherwise.charge,
-                            &site,
-                        ),
-                    }
-                }
-                _ => unreachable!("validated above"),
+                })
             };
         }
-        self.flow_parts = self
+        let flow_parts = self
             .flows
             .iter()
-            .map(|flow| flow.map(|flow| parts[flow.index()]))
-            .collect();
+            .map(|flow| {
+                flow.map(|flow| parts[flow.index()].map_err(|at| (flow, at)))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>();
+        self.flow_parts = match flow_parts {
+            Ok(flow_parts) => flow_parts,
+            Err((flow, at)) => {
+                // Nothing is split: drop the parts appended so far.
+                self.graph.truncate(len);
+                return Err(FlowSplitError {
+                    flow,
+                    at,
+                    span: self.graph.node(at).site.start,
+                });
+            }
+        };
         self.current_parts = current_parts(
             &mut self.graph,
             &self.flow_parts,
@@ -864,56 +843,58 @@ fn scale(graph: &Graph, reads: &[bool], node: NodeId) -> bool {
     graph.node(node).constant && !reads[node.index()]
 }
 
-/// For each node that reads `ddt`, the node that stops the split, if any:
-/// the node itself unless every path from it to a `ddt` goes through an
-/// addition, a subtraction, a negation, a constant scale or a choice
-/// between constant conditions, and no `ddt` reads another.
-fn split_failures(graph: &Graph, reads: &[bool]) -> Vec<Option<NodeId>> {
-    let mut failures = vec![None; graph.len()];
-    for index in 0..graph.len() {
-        if !reads[index] {
-            continue;
+/// The parts of `id`, a node that reads `ddt`, from the parts of its
+/// operands, or the node that stops the split: `id` itself unless it is a
+/// `ddt` of an expression without one, an addition, a subtraction, a
+/// negation, a constant scale, or a choice that either has a constant
+/// condition or carries the same charge in both arms. The last is how the
+/// lowering writes a guarded resistive contribution to a flow that already
+/// has a charge.
+fn split_node(
+    graph: &mut Graph,
+    reads: &[bool],
+    parts: &[Result<FlowParts, NodeId>],
+    id: NodeId,
+) -> Result<FlowParts, NodeId> {
+    let of = |operand: NodeId| parts[operand.index()];
+    let site = graph.node(id).site.clone();
+    Ok(match graph.node(id).kind.clone() {
+        NodeKind::Ddt(a) if !reads[a.index()] => FlowParts {
+            resistive: None,
+            charge: Some(a),
+        },
+        NodeKind::Binary(op @ (BinaryOp::Add | BinaryOp::Subtract), a, b) => {
+            combine(graph, of(a)?, of(b)?, op, &site)
         }
-        let id = NodeId::from_index(index);
-        let node = graph.node(id);
-        failures[index] = match &node.kind {
-            NodeKind::Ddt(a) if !reads[a.index()] => None,
-            NodeKind::Ddt(_) => Some(id),
-            NodeKind::Binary(BinaryOp::Add | BinaryOp::Subtract, a, b) => {
-                failures[a.index()].or(failures[b.index()])
+        NodeKind::Unary(UnaryOp::Minus, a) => negate(graph, of(a)?, &site),
+        NodeKind::Binary(BinaryOp::Multiply, a, b) if scale(graph, reads, a) => {
+            scaled(graph, of(b)?, a, BinaryOp::Multiply, true, &site)
+        }
+        NodeKind::Binary(op @ (BinaryOp::Multiply | BinaryOp::Divide), a, b)
+            if scale(graph, reads, b) =>
+        {
+            scaled(graph, of(a)?, b, op, false, &site)
+        }
+        NodeKind::Select {
+            condition,
+            then,
+            otherwise,
+        } if !reads[condition.index()] => {
+            let (then, otherwise) = (of(then)?, of(otherwise)?);
+            let charge = if then.charge == otherwise.charge {
+                then.charge
+            } else if scale(graph, reads, condition) {
+                chosen(graph, condition, then.charge, otherwise.charge, &site)
+            } else {
+                return Err(id);
+            };
+            FlowParts {
+                resistive: chosen(graph, condition, then.resistive, otherwise.resistive, &site),
+                charge,
             }
-            NodeKind::Unary(UnaryOp::Minus, a) => failures[a.index()],
-            NodeKind::Binary(BinaryOp::Multiply, a, b) => {
-                if scale(graph, reads, *a) {
-                    failures[b.index()]
-                } else if scale(graph, reads, *b) {
-                    failures[a.index()]
-                } else {
-                    Some(id)
-                }
-            }
-            NodeKind::Binary(BinaryOp::Divide, a, b) => {
-                if scale(graph, reads, *b) {
-                    failures[a.index()]
-                } else {
-                    Some(id)
-                }
-            }
-            NodeKind::Select {
-                condition,
-                then,
-                otherwise,
-            } => {
-                if scale(graph, reads, *condition) {
-                    failures[then.index()].or(failures[otherwise.index()])
-                } else {
-                    Some(id)
-                }
-            }
-            _ => Some(id),
-        };
-    }
-    failures
+        }
+        _ => return Err(id),
+    })
 }
 
 /// The derivative of each net's part with respect to the potential of each

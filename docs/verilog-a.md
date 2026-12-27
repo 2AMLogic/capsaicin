@@ -986,7 +986,10 @@ it cites the LRM.
   cannot change during a simulation (a literal, a parameter, `$vt` at the
   simulation temperature: a node whose `constant` flag is set), and a
   `Select` on such a value, which is the only `Select` the lowering lets
-  reach a `ddt` (4.5.15). On `capacitor.va` the flow `ddt(c * V) + leak * V`
+  reach a `ddt` (4.5.15). A `Select` on any other condition is split only
+  when both arms carry the same charge, which is how a guarded resistive
+  contribution to a flow that already has a charge lowers; the charge stays
+  unconditional. On `capacitor.va` the flow `ddt(c * V) + leak * V`
   gives the charge `c * V` and the resistive part `leak * V`, both existing
   nodes; a `ddt` reached through a variable, a subtraction from zero, a
   constant scale or a contribution written against the branch gives the
