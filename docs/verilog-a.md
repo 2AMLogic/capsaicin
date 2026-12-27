@@ -737,7 +737,7 @@ parameters with their identities, and a `graph::Graph`: the typed
 expression graph of the parameter defaults and the analog block, in the
 order its nodes were built, which is the input to automatic differentiation
 (#279). The stage is written from the Verilog-AMS LRM 2.4.0, clauses 3.2,
-3.4, 3.6, 3.11, 3.12, 3.13, 4.2, 4.3, 4.4, 4.5, 5.4, 5.5, 5.6, 5.8, 9.15 and
+3.4, 3.6, 3.11, 3.12, 3.13, 4.2, 4.3, 4.4, 4.5, 5.4, 5.5, 5.6, 5.8, 7.3.2.1, 9.15 and
 Annex D.2 ([`sources.md`](sources.md)); every rule below that it does not
 state is the crate's own and is marked so.
 
@@ -752,12 +752,15 @@ checks that `abstol` is declared where required and valid, and leaves the
 solver tolerances to the solver stage. A discipline can bind its potential and its flow once each
 and declare its domain once. A discrete discipline cannot bind a nature
 (3.6.2.2). The lowerer diagnoses a repeated binding at the second aspect
-keyword and an unknown nature at its name. `abstol`, in a nature or
-overridden in a discipline, is a numeric constant expression: it follows
-the arity and operand types of any constant expression, names nothing, and
-must have a value;
-`ddt_nature` and `idt_nature` name declared natures; and a discipline
-overrides only an aspect it binds (3.6.2.5).
+keyword and an unknown nature at its name. `abstol` takes a numeric
+constant expression, and a user-defined nature attribute takes a numeric
+constant expression or a string literal. The lowerer checks function arity,
+operand types and evaluation of those numeric expressions. `ddt_nature`
+and `idt_nature` name declared natures and default to the base nature
+itself when omitted there. A derived nature can override either with a
+nature that shares the base of the inherited target (3.6.1.2). A discipline
+may override `abstol`, `ddt_nature` and `idt_nature` for an aspect it binds,
+subject to the same restrictions (3.6.2.5).
 
 | Name | Resolves to | Rule |
 |---|---|---|
@@ -913,8 +916,13 @@ simulation, and the `Site` of the construct it lowers.
   operands (4.2.3). When it contains `ddt`, all operands of the operation
   are evaluated, so a division by zero alongside `ddt` is observable even
   in the unselected arm of a ternary. An integer division or remainder
-  by zero, a real outside the integer range on conversion, a missing or mistyped input and an operator with no value
-  are an `EvalError`.
+  by zero, a real outside the integer range on conversion, a missing or
+  mistyped input and an operator with no value each return an `EvalError`.
+  A reached contribution that makes its branch flow NaN or infinite returns
+  `EvalError::NonFiniteFlow` at the contribution site (7.3.2.1). An overflow
+  while summing the terminal current also returns `NonFiniteFlow`.
+  Real `min` and `max` select the second operand on a tie or an unordered
+  comparison, following the conditional expressions in 4.3.1.
 
 #### What is a diagnostic
 
@@ -922,9 +930,8 @@ Nothing the parser accepts is dropped without one. `$strobe` is the one
 construct with no effect on the graph: its format must be a string
 literal, and its other arguments are lowered for the names they use. The
 attributes of a module, an item, a declaration or a statement (`desc`,
-`units`, `abstol`) and the `aspect.attribute = value;` overrides of a
-discipline are kept by the tree and not read by this stage. Everything else
-the parser accepts and this stage does not lower is one of:
+`units`, `abstol`) are kept by the tree. The lowering diagnostics are listed
+below.
 
 | Kind | When | Message |
 |---|---|---|

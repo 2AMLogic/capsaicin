@@ -963,12 +963,17 @@ fn analog_conversions_wait_for_the_operating_point() {
 
 #[test]
 fn string_defaults_follow_overrides_through_other_defaults() {
-    let model = module(r#"parameter string a = "old", b = a, c = b;"#);
-    let new = Value::String("new".into());
-    assert_eq!(
-        model.parameter_values(300.0, &[Some(new.clone())]).unwrap(),
-        vec![new; 3]
-    );
+    for defaults in [
+        r#"a = "old", b = a, c = b"#,
+        r#"a = ("old"), b = ((a)), c = (b)"#,
+    ] {
+        let model = module(&format!("parameter string {defaults};"));
+        let new = Value::String("new".into());
+        assert_eq!(
+            model.parameter_values(300.0, &[Some(new.clone())]).unwrap(),
+            vec![new; 3]
+        );
+    }
 }
 
 #[test]
@@ -1442,6 +1447,91 @@ fn flows(model: &Model, voltages: &[f64]) -> Result<Vec<Option<Value>>, EvalErro
     model
         .operating_point(&Inputs::new(voltages, &parameters, 300.0))
         .map(|point| point.flows)
+}
+
+#[test]
+fn nonfinite_branch_contributions_and_sums_fail_at_the_operating_point() {
+    let diode = lower_fixture("diode.va");
+    let expected = 1e-14 * (0.6 / (K * 300.0 / Q)).exp_m1();
+    close(
+        real(flows(&diode, &[0.6]).unwrap()[0].as_ref().unwrap()),
+        expected,
+    );
+    assert_eq!(
+        flows(&diode, &[20.0]),
+        Err(EvalError::NonFiniteFlow {
+            node: diode.flows[0].unwrap(),
+            span: diode.contributions[0].site.start,
+        })
+    );
+
+    let guarded = module("analog if (V(p,n) > 0.0) I(p,n) <+ 3.0; else I(p,n) <+ V(p,n)/V(p,n);");
+    assert_eq!(flows(&guarded, &[1.0]), Ok(vec![Some(Value::Real(3.0))]));
+    assert!(matches!(
+        flows(&guarded, &[0.0]),
+        Err(EvalError::NonFiniteFlow { .. })
+    ));
+
+    let sum = module("analog begin I(p,n) <+ 1e308; if (V(p,n) > 0.0) I(p,n) <+ 1e308; end");
+    assert_eq!(flows(&sum, &[0.0]), Ok(vec![Some(Value::Real(1e308))]));
+    let Err(EvalError::NonFiniteFlow { node, span }) = flows(&sum, &[1.0]) else {
+        panic!("finite contributions overflow the accumulated flow");
+    };
+    let update = sum.graph.node(node);
+    assert!(matches!(
+        update.kind,
+        NodeKind::Binary(capsaicin_verilog_a::ast::BinaryOp::Add, ..)
+    ));
+    assert_eq!(span, update.site.start);
+
+    let terminal = four_nets("analog begin I(a,p) <+ 1e308; I(a,n) <+ 1e308; end");
+    assert!(matches!(
+        flows(&terminal, &[]),
+        Err(EvalError::NonFiniteFlow { .. })
+    ));
+}
+
+#[test]
+fn real_min_and_max_select_operands_like_strict_comparisons() {
+    for (function, op) in [("min", "<"), ("max", ">")] {
+        for (args, expected) in [(("1.0", "q"), 0.0), (("q", "1.0"), 1.0)] {
+            let (x, y) = args;
+            let model = module(&format!(
+                "real q; analog begin
+                    q = V(p,n) / V(p,n);
+                    I(p,n) <+ 10 * ({function}({x},{y}) == 1.0);
+                    I(p,n) <+ (({x} {op} {y} ? {x} : {y}) == 1.0);
+                 end",
+            ));
+            assert_eq!(
+                flows(&model, &[0.0]),
+                Ok(vec![Some(Value::Real(11.0 * expected))])
+            );
+        }
+        for (y, expected_negative) in [("-0.0", true), ("0.0", false)] {
+            let model = module(&format!("analog I(p,n) <+ {function}(-({y}), {y});"));
+            let flow = flows(&model, &[]).unwrap().pop().flatten().unwrap();
+            assert_eq!(real(&flow).is_sign_negative(), expected_negative);
+        }
+    }
+}
+
+#[test]
+fn grouped_units_and_related_natures_resolve_before_the_module() {
+    let model = one_model(&common::tree(
+        r#"nature Sense : signal.potential; ddt_nature = DerivedRate; endnature
+           discipline signal; potential Voltage; flow Current;
+               potential.ddt_nature = DerivedRate; enddiscipline
+           nature Voltage; units = (("V")); access = V; abstol = 1e-6;
+               ddt_nature = Rate; maxval = abs(-10.0); label = ("supply"); endnature
+           nature Current; units = "A"; access = I; abstol = 1e-12; endnature
+           nature DerivedRate : Rate; endnature
+           nature Rate; units = "V/s"; access = dV; abstol = 1e-6; endnature
+           discipline electrical; potential Sense; flow Current; enddiscipline
+           module m(p,n); inout p,n; electrical p,n;
+               analog I(p,n) <+ V(p,n); endmodule"#,
+    ));
+    assert_eq!(flows(&model, &[2.0]), Ok(vec![Some(Value::Real(2.0))]));
 }
 
 #[test]

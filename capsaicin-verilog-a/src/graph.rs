@@ -32,6 +32,7 @@
 use std::fmt;
 
 use crate::ast::{BinaryOp, Site, UnaryOp};
+use crate::source::Span;
 
 /// A value of the graph, or of a parameter: an integer, a real or a string
 /// (LRM clause 3).
@@ -582,14 +583,21 @@ impl Graph {
                     },
                     Function::Floor => Value::Real(x(0).floor()),
                     Function::Ceil => Value::Real(x(0).ceil()),
-                    // min and max of two integers are integers (LRM 4.3.1).
+                    // LRM 4.3.1 selects the second operand on a tie or
+                    // an unordered real comparison.
                     Function::Min => match integers() {
                         Some((x, y)) => Value::Integer(x.min(y)),
-                        None => Value::Real(x(0).min(x(1))),
+                        None => {
+                            let (left, right) = (x(0), x(1));
+                            Value::Real(if left < right { left } else { right })
+                        }
                     },
                     Function::Max => match integers() {
                         Some((x, y)) => Value::Integer(x.max(y)),
-                        None => Value::Real(x(0).max(x(1))),
+                        None => {
+                            let (left, right) = (x(0), x(1));
+                            Value::Real(if left > right { left } else { right })
+                        }
                     },
                     Function::Pow => Value::Real(x(0).powf(x(1))),
                     Function::Sin => Value::Real(x(0).sin()),
@@ -801,6 +809,9 @@ pub enum EvalError {
     /// An argument outside the domain of a function or an operator: a zero
     /// real modulus divisor (LRM 4.2.4), or see LRM 4.3.
     Domain(NodeId),
+    /// A reached branch assignment or terminal-current sum produced NaN
+    /// or infinity. The span locates the assignment or sum in the source.
+    NonFiniteFlow { node: NodeId, span: Span },
 }
 
 impl std::error::Error for EvalError {}
@@ -825,6 +836,11 @@ impl fmt::Display for EvalError {
             EvalError::Unsupported(id) => write!(
                 f,
                 "the operator at {id} has no value in an analog expression"
+            ),
+            EvalError::NonFiniteFlow { node, span } => write!(
+                f,
+                "the analog flow at {node} is not finite (source file {}, byte {})",
+                span.file, span.start
             ),
         }
     }

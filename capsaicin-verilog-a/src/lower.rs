@@ -35,6 +35,7 @@ use crate::graph::{
 };
 use crate::lexer::{self, Base};
 use crate::preprocess::MAX_DIAGNOSTICS;
+use crate::source::Span;
 
 /// Resolves the names of a [`SyntaxTree`] and lowers its modules.
 ///
@@ -56,7 +57,6 @@ impl Lowerer {
             tree,
             natures: Vec::new(),
             disciplines: Vec::new(),
-            nature_references: Vec::new(),
             diagnostics: Diagnostics::new(),
         };
         for description in &tree.descriptions {
@@ -70,6 +70,7 @@ impl Lowerer {
             }
         }
         run.check_parents();
+        run.check_related_natures();
         let mut models = Vec::new();
         let mut module_names = HashSet::new();
         for description in &tree.descriptions {
@@ -98,9 +99,6 @@ struct Run<'a> {
     tree: &'a SyntaxTree,
     natures: Vec<NatureInfo>,
     disciplines: Vec<DisciplineInfo>,
-    /// The natures named by `ddt_nature` and `idt_nature`, which may be
-    /// declared later.
-    nature_references: Vec<Name>,
     diagnostics: Diagnostics,
 }
 
@@ -114,6 +112,14 @@ struct NatureInfo {
     base: Option<usize>,
     /// Units of a base nature (LRM 3.6.1.2).
     units: Option<String>,
+    related: Vec<RelatedNature>,
+}
+
+/// A `ddt_nature` or `idt_nature` declaration. Its target may be declared later.
+#[derive(Clone)]
+struct RelatedNature {
+    attribute: String,
+    target: Name,
 }
 
 struct DisciplineInfo {
@@ -121,6 +127,16 @@ struct DisciplineInfo {
     potential: Option<String>,
     flow: Option<String>,
     discrete: bool,
+    related: Vec<(Aspect, RelatedNature)>,
+}
+
+impl DisciplineInfo {
+    fn binding(&self, aspect: Aspect) -> Option<&str> {
+        match aspect {
+            Aspect::Potential => self.potential.as_deref(),
+            Aspect::Flow => self.flow.as_deref(),
+        }
+    }
 }
 
 impl<'a> Run<'a> {
@@ -157,6 +173,7 @@ impl<'a> Run<'a> {
         let mut access = None;
         let mut attributes = HashSet::new();
         let mut units = None;
+        let mut related = Vec::new();
         for attribute in &nature.attributes {
             let name = attribute.name.text.as_str();
             if !attributes.insert(name) {
@@ -170,19 +187,18 @@ impl<'a> Run<'a> {
                 );
                 continue;
             }
-            let value = attribute.value.as_ref().map(|value| &value.kind);
+            let value = attribute.value.as_ref();
             match name {
-                "abstol" | "ddt_nature" | "idt_nature" => self.attribute_operand(
-                    name,
-                    attribute.value.as_ref(),
-                    &attribute.site,
-                ),
+                "abstol" => self.tolerance(value, &attribute.site),
+                "ddt_nature" | "idt_nature" => {
+                    related.extend(self.related_nature(name, value, &attribute.site));
+                }
                 "units" if nature.parent.is_some() => self.report(
                     DiagnosticKind::InvalidDeclaration,
                     &attribute.site,
                     "a derived nature inherits its parent's units (LRM 3.6.1.2)",
                 ),
-                "units" => match value {
+                "units" => match value.map(|expr| &ungroup(expr).kind) {
                     Some(ExprKind::String(value)) => units = Some(value.clone()),
                     _ => self.report(
                         DiagnosticKind::InvalidDeclaration,
@@ -198,7 +214,7 @@ impl<'a> Run<'a> {
                         nature.name.text
                     ),
                 ),
-                "access" => match value {
+                "access" => match value.map(|expr| &expr.kind) {
                     Some(ExprKind::Ident(name)) => access = Some(name.text.clone()),
                     _ => self.report(
                         DiagnosticKind::InvalidDeclaration,
@@ -206,7 +222,15 @@ impl<'a> Run<'a> {
                         "the access attribute of a nature is an identifier, as 'access = V;'",
                     ),
                 },
-                _ => {}
+                _ => match value {
+                    Some(value) if matches!(ungroup(value).kind, ExprKind::String(_)) => {}
+                    Some(value) => ModelRun::check_constant_attribute(self, value, "a nature attribute", None),
+                    None => self.report(
+                        DiagnosticKind::InvalidDeclaration,
+                        &attribute.site,
+                        "a nature attribute requires a constant value (LRM 3.6.1.3)",
+                    ),
+                },
             }
         }
         if nature.parent.is_none() {
@@ -244,31 +268,41 @@ impl<'a> Run<'a> {
             access,
             base: None,
             units,
+            related,
         });
     }
 
-    /// The value of a tolerance or of a related nature, in a nature or
-    /// overridden in a discipline (LRM 3.6.1.2, 3.6.2.5).
-    fn attribute_operand(&mut self, attribute: &str, value: Option<&Expr>, site: &Site) {
-        match (attribute, value.map(|value| &value.kind)) {
-            ("abstol", _) => match value.filter(|value| !is_never_a_number(value)) {
-                Some(value) => ModelRun::check_tolerance(self, value),
-                None => self.report(
-                    DiagnosticKind::InvalidDeclaration,
-                    site,
-                    "abstol must be a numeric constant expression (LRM 3.6.1.2)",
-                ),
-            },
-            ("ddt_nature" | "idt_nature", Some(ExprKind::Ident(name))) => {
-                self.nature_references.push(name.clone());
-            }
-            ("ddt_nature" | "idt_nature", _) => self.report(
+    /// An absolute tolerance is a numeric constant (LRM 3.6.1.2, 3.6.2.5).
+    fn tolerance(&mut self, value: Option<&Expr>, site: &Site) {
+        let Some(value) = value.filter(|value| !is_never_a_number(value)) else {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                "abstol must be a numeric constant expression (LRM 3.6.1.2)",
+            );
+            return;
+        };
+        ModelRun::check_constant_attribute(self, value, "abstol", Some(Type::Real));
+    }
+
+    fn related_nature(
+        &mut self,
+        attribute: &str,
+        value: Option<&Expr>,
+        site: &Site,
+    ) -> Option<RelatedNature> {
+        let Some(ExprKind::Ident(target)) = value.map(|expr| &expr.kind) else {
+            self.report(
                 DiagnosticKind::InvalidDeclaration,
                 site,
                 format!("{attribute} must name a nature (LRM 3.6.1.2)"),
-            ),
-            _ => {}
-        }
+            );
+            return None;
+        };
+        Some(RelatedNature {
+            attribute: attribute.to_string(),
+            target: target.clone(),
+        })
     }
 
     fn declare_discipline(&mut self, discipline: &crate::ast::Discipline) {
@@ -292,6 +326,7 @@ impl<'a> Run<'a> {
             potential: None,
             flow: None,
             discrete: false,
+            related: Vec::new(),
         };
         let mut domain = None;
         let mut first_binding = None;
@@ -354,11 +389,7 @@ impl<'a> Run<'a> {
                 site,
             } = item
             {
-                let bound = match aspect {
-                    Aspect::Potential => &info.potential,
-                    Aspect::Flow => &info.flow,
-                };
-                if bound.is_none() {
+                if info.binding(*aspect).is_none() {
                     self.report(
                         DiagnosticKind::InvalidDeclaration,
                         site,
@@ -368,8 +399,22 @@ impl<'a> Run<'a> {
                             aspect.keyword()
                         ),
                     );
+                    continue;
                 }
-                self.attribute_operand(&attribute.text, Some(value), site);
+                let name = attribute.text.as_str();
+                match name {
+                    "abstol" => self.tolerance(Some(value), site),
+                    "ddt_nature" | "idt_nature" => {
+                        if let Some(related) = self.related_nature(name, Some(value), site) {
+                            info.related.push((*aspect, related));
+                        }
+                    }
+                    _ => self.report(
+                        DiagnosticKind::InvalidDeclaration,
+                        site,
+                        format!("a discipline cannot override '{name}' (LRM 3.6.2.5)"),
+                    ),
+                }
             }
         }
         info.discrete = domain.unwrap_or(false);
@@ -401,15 +446,6 @@ impl<'a> Run<'a> {
     /// Every nature derives from a declared nature, directly or through
     /// a discipline's binding, and from no cycle (LRM 3.6.1.1, 3.6.2.6).
     fn check_parents(&mut self) {
-        for name in std::mem::take(&mut self.nature_references) {
-            if self.nature(&name.text).is_none() {
-                self.report(
-                    DiagnosticKind::UnknownSymbol,
-                    &name.site,
-                    format!("the nature '{}' is not declared", name.text),
-                );
-            }
-        }
         for index in 0..self.natures.len() {
             let (name, site) = {
                 let nature = &self.natures[index];
@@ -444,11 +480,7 @@ impl<'a> Run<'a> {
                             );
                             break;
                         };
-                        let bound = match aspect {
-                            Aspect::Potential => &self.disciplines[found].potential,
-                            Aspect::Flow => &self.disciplines[found].flow,
-                        };
-                        let Some(bound) = bound.clone() else {
+                        let Some(bound) = self.disciplines[found].binding(aspect) else {
                             self.report(
                                 DiagnosticKind::InvalidDeclaration,
                                 &discipline.site,
@@ -460,7 +492,7 @@ impl<'a> Run<'a> {
                             );
                             break;
                         };
-                        match self.nature(&bound) {
+                        match self.nature(bound) {
                             Some(next) => current = next,
                             None => {
                                 self.report(
@@ -482,6 +514,54 @@ impl<'a> Run<'a> {
                     break;
                 }
                 visited.push(current);
+            }
+        }
+    }
+
+    fn check_related_natures(&mut self) {
+        for index in 0..self.natures.len() {
+            let nature = &self.natures[index];
+            let base = nature.parent.as_ref().and(nature.base);
+            for related in nature.related.clone() {
+                self.check_related_nature(&related, base);
+            }
+        }
+        for index in 0..self.disciplines.len() {
+            for (aspect, related) in self.disciplines[index].related.clone() {
+                let base = self.disciplines[index]
+                    .binding(aspect)
+                    .and_then(|name| self.base_nature(name));
+                self.check_related_nature(&related, base);
+            }
+        }
+    }
+
+    fn check_related_nature(&mut self, related: &RelatedNature, inherited_from: Option<usize>) {
+        let Some(target) = self.nature(&related.target.text) else {
+            self.report(
+                DiagnosticKind::UnknownSymbol,
+                &related.target.site,
+                format!("the nature '{}' is not declared", related.target.text),
+            );
+            return;
+        };
+        // Every valid override preserves the related base, so any derivation
+        // must match the root's declaration (or the root itself by default).
+        let inherited = inherited_from.and_then(|base| {
+            self.natures[base]
+                .related
+                .iter()
+                .find(|parent| parent.attribute == related.attribute)
+                .map_or(Some(base), |parent| self.base_nature(&parent.target.text))
+        });
+        if let (Some(inherited), Some(actual)) = (inherited, self.natures[target].base) {
+            if inherited != actual {
+                let attribute = &related.attribute;
+                self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &related.target.site,
+                    format!("'{attribute}' must name a nature with the same base as the inherited '{attribute}' (LRM 3.6.1.2)"),
+                );
             }
         }
     }
@@ -579,6 +659,8 @@ pub struct Model {
 struct StatementCheck {
     guard: Option<NodeId>,
     value: NodeId,
+    /// The assignment site when the value is an updated branch flow.
+    branch_assignment: Option<Span>,
 }
 
 /// A net of the module.
@@ -807,7 +889,8 @@ impl Model {
     /// The flows and currents of the model at `inputs`. Executed assignments,
     /// contributions and conditions are evaluated in statement order, even if
     /// their values are unused. Expressions with analog operators evaluate all
-    /// their operands (LRM 4.2.3).
+    /// their operands (LRM 4.2.3). Branch assignments and terminal currents
+    /// must be finite (LRM 7.3.2.1 for branch assignments).
     pub fn operating_point(&self, inputs: &Inputs<'_>) -> Result<OperatingPoint, EvalError> {
         let mut evaluation = self.graph.evaluation();
         for check in &self.statement_checks {
@@ -816,12 +899,21 @@ impl Model {
                     continue;
                 }
             }
-            evaluation.read(check.value, inputs)?;
+            let value = evaluation.read(check.value, inputs)?;
+            if let Some(span) = check.branch_assignment {
+                finite_flow(value, check.value, span)?;
+            }
         }
         let mut read = |nodes: &[Option<NodeId>]| {
             nodes
                 .iter()
-                .map(|id| id.map(|id| evaluation.read(id, inputs)).transpose())
+                .map(|id| {
+                    id.map(|id| {
+                        let value = evaluation.read(id, inputs)?;
+                        finite_flow(value, id, self.graph.node(id).site.start)
+                    })
+                    .transpose()
+                })
                 .collect::<Result<Vec<_>, _>>()
         };
         Ok(OperatingPoint {
@@ -1019,15 +1111,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
-    /// Lowers and evaluates a tolerance by the rules of any constant
-    /// expression (LRM 3.6.1.2). It stands outside every module, so it can
-    /// name nothing, and its graph is discarded: computing solver
-    /// tolerances is left to the solver.
-    fn check_tolerance(run: &'b mut Run<'a>, value: &Expr) {
+    /// Validates a numeric nature attribute using the ordinary constant
+    /// expression rules (LRM 3.6.1.2–3.6.1.3). It has no module scope, and
+    /// its graph is discarded after evaluating the expression.
+    fn check_constant_attribute(
+        run: &'b mut Run<'a>,
+        value: &Expr,
+        context: &'static str,
+        target: Option<Type>,
+    ) {
         let mut this = Self::new(run, String::new(), value.site.clone());
-        let Some(node) = this.in_constant("abstol", |this| {
-            this.expression_for(value, Some(Type::Real))
-        }) else {
+        let Some(node) = this.in_constant(context, |this| this.expression_for(value, target))
+        else {
             return;
         };
         let inputs = Inputs::new(&[], &[], 0.0);
@@ -1040,13 +1135,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             EvalError::Domain(id) => (id, "takes an argument outside its domain"),
             EvalError::MissingInput(id)
             | EvalError::TypeMismatch(id)
-            | EvalError::Unsupported(id) => (id, "has no value"),
+            | EvalError::Unsupported(id)
+            | EvalError::NonFiniteFlow { node: id, .. } => (id, "has no value"),
         };
         let site = this.model.graph.node(failed).site.clone();
         this.report(
             DiagnosticKind::InvalidDeclaration,
             &site,
-            format!("abstol cannot be evaluated: this operation {problem}"),
+            format!("{context} cannot be evaluated: this operation {problem}"),
         );
     }
 
@@ -1811,6 +1907,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                                     self.model.statement_checks.push(StatementCheck {
                                         guard: None,
                                         value: node,
+                                        branch_assignment: None,
                                     });
                                     node
                                 }
@@ -1861,7 +1958,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             let default = match declared {
                 Some(Type::String) => self.text_default(assignment),
                 ty => {
-                    if let ExprKind::String(_) = assignment.value.kind {
+                    if let ExprKind::String(_) = ungroup(&assignment.value).kind {
                         self.report(
                             DiagnosticKind::InvalidType,
                             &assignment.value.site,
@@ -1919,7 +2016,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// The default of a string parameter: a string literal, or a string
     /// parameter declared before it.
     fn text_default(&mut self, assignment: &ParameterAssignment) -> ParameterDefault {
-        match &assignment.value.kind {
+        match &ungroup(&assignment.value).kind {
             ExprKind::String(text) => ParameterDefault::Text(text.clone()),
             ExprKind::Ident(name) => match self.lookup(&name.text).cloned() {
                 Some(Binding::Parameter(index)) => match self.model.parameters[index].ty {
@@ -2168,7 +2265,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 } else {
                     node
                 };
-                self.check_statement(value);
                 self.accumulate_flow(access.branch, value, site);
                 self.frames
                     .last_mut()
@@ -2186,6 +2282,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.model.statement_checks.push(StatementCheck {
             guard: self.guard,
             value,
+            branch_assignment: None,
         });
     }
 
@@ -2193,6 +2290,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.model.flows.resize(self.model.branches.len(), None);
         let previous = self.model.flows[branch];
         let updated = add(&mut self.model.graph, previous, value, site);
+        // A previous flow published by a reached statement is finite, so
+        // checking the update catches both an invalid term and overflow.
+        self.model.statement_checks.push(StatementCheck {
+            guard: self.guard,
+            value: updated,
+            branch_assignment: Some(site.start),
+        });
         let retained = match self.guard {
             None => updated,
             Some(condition) => {
@@ -2236,7 +2340,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return;
         }
-        match arguments.first() {
+        match arguments.first().map(ungroup) {
             Some(Expr {
                 kind: ExprKind::String(_),
                 ..
@@ -3012,11 +3116,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 /// A string, a name or a port probe, which no constant expression outside
 /// a module turns into a number.
 fn is_never_a_number(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Paren(inner) => is_never_a_number(inner),
-        ExprKind::String(_) | ExprKind::Ident(_) | ExprKind::PortProbe(_) => true,
-        _ => false,
+    matches!(
+        ungroup(expr).kind,
+        ExprKind::String(_) | ExprKind::Ident(_) | ExprKind::PortProbe(_)
+    )
+}
+
+fn ungroup(mut expr: &Expr) -> &Expr {
+    while let ExprKind::Paren(inner) = &expr.kind {
+        expr = inner;
     }
+    expr
 }
 
 /// `total + term`, or `term` when there is no total yet.
@@ -3028,6 +3138,14 @@ fn add(graph: &mut Graph, total: Option<NodeId>, term: NodeId, site: &Site) -> N
             Type::Real,
             site.clone(),
         ),
+    }
+}
+
+fn finite_flow(value: Value, node: NodeId, span: Span) -> Result<Value, EvalError> {
+    if value.to_real().is_finite() {
+        Ok(value)
+    } else {
+        Err(EvalError::NonFiniteFlow { node, span })
     }
 }
 

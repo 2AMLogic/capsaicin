@@ -1323,3 +1323,50 @@ fn nature_and_discipline_operands_are_validated() {
         one_at(&source, needle, expected);
     }
 }
+
+#[test]
+fn nature_user_attributes_use_constant_expression_rules() {
+    for (expression, token, expected) in [
+        (
+            "ddt(1.0)",
+            "ddt",
+            "error[invalid_declaration]: a nature attribute must be a constant expression: ddt is an analog operator (LRM 3.4)",
+        ),
+        (
+            "sqrt()",
+            "sqrt",
+            "error[invalid_type]: sqrt takes 1 argument, 0 given",
+        ),
+    ] {
+        let source = format!("nature T; units = \"V\"; access = T; abstol = 1e-6; maxval = {expression}; endnature");
+        one_at(&source, token, expected);
+    }
+}
+
+#[test]
+fn disciplines_can_only_override_allowed_nature_attributes() {
+    for (attribute, value) in [("units", "7"), ("access", "W"), ("maxval", "7")] {
+        let source = format!("{ELECTRICAL}discipline d; potential Voltage; potential.{attribute} = {value}; enddiscipline");
+        one_at(
+            &source,
+            &format!("potential.{attribute}"),
+            &format!("error[invalid_declaration]: a discipline cannot override '{attribute}' (LRM 3.6.2.5)"),
+        );
+    }
+}
+
+#[test]
+fn related_nature_overrides_must_share_the_inherited_base() {
+    for (declaration, attribute) in [
+        ("nature Derived : Voltage; ddt_nature = Current; endnature", "ddt_nature"),
+        ("nature Intermediate : Voltage; endnature\nnature Derived : Intermediate; idt_nature = Current; endnature", "idt_nature"),
+        ("discipline d; potential Voltage; enddiscipline\nnature Derived : d.potential; ddt_nature = Current; endnature", "ddt_nature"),
+        ("discipline d; potential Voltage; potential.idt_nature = Current; enddiscipline", "idt_nature"),
+    ] {
+        let source = format!("{declaration}\n{ELECTRICAL}");
+        assert_eq!(one(&source), format!(
+            "{}: error[invalid_declaration]: '{attribute}' must name a nature with the same base as the inherited '{attribute}' (LRM 3.6.1.2)",
+            after(&source, &format!("{attribute} = Current"), attribute.len() + 3)
+        ));
+    }
+}
