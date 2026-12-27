@@ -201,7 +201,50 @@ pub enum Function {
     Vt,
 }
 
+/// Restricted domains of LRM Tables 4-14 and 4-15. Shared with emitted code.
+#[derive(Debug, Clone, Copy)]
+pub enum Domain {
+    /// Positive arguments to logarithms.
+    Positive,
+    /// Nonnegative arguments to the square root.
+    Nonnegative,
+    /// Arguments from -1 through 1 for asin and acos.
+    ClosedUnit,
+    /// Arguments strictly between -1 and 1 for atanh.
+    OpenUnit,
+    /// Arguments at least 1 for acosh.
+    AtLeastOne,
+    /// Base and exponent pairs accepted by pow.
+    Power,
+}
+
+impl Domain {
+    /// Whether the arguments give a domain error. Unary domains ignore `y`.
+    pub fn excludes(self, x: f64, y: f64) -> bool {
+        match self {
+            Self::Positive => x <= 0.0,
+            Self::Nonnegative => x < 0.0,
+            Self::ClosedUnit => x.abs() > 1.0,
+            Self::OpenUnit => x.abs() >= 1.0,
+            Self::AtLeastOne => x < 1.0,
+            Self::Power => !in_power_domain(x, y),
+        }
+    }
+}
+
 impl Function {
+    pub(crate) fn domain(self) -> Option<Domain> {
+        Some(match self {
+            Self::Ln | Self::Log10 => Domain::Positive,
+            Self::Sqrt => Domain::Nonnegative,
+            Self::Asin | Self::Acos => Domain::ClosedUnit,
+            Self::Acosh => Domain::AtLeastOne,
+            Self::Atanh => Domain::OpenUnit,
+            Self::Pow => Domain::Power,
+            _ => return None,
+        })
+    }
+
     /// The number of arguments the function takes.
     pub fn arity(self) -> usize {
         match self {
@@ -652,18 +695,11 @@ impl Graph {
                     (Value::Integer(x), Value::Integer(y)) => Some((*x, *y)),
                     _ => None,
                 };
-                // The domains of LRM Tables 4-14 and 4-15.
-                let outside = match function {
-                    Function::Ln | Function::Log10 => x(0) <= 0.0,
-                    Function::Sqrt => x(0) < 0.0,
-                    Function::Asin | Function::Acos => x(0).abs() > 1.0,
-                    Function::Acosh => x(0) < 1.0,
-                    Function::Atanh => x(0).abs() >= 1.0,
-                    Function::Pow => !in_power_domain(x(0), x(1)),
-                    _ => false,
-                };
-                if outside {
-                    return Err(EvalError::Domain(id));
+                if let Some(domain) = function.domain() {
+                    let y = args.get(1).map(|&arg| real(arg)).unwrap_or(0.0);
+                    if domain.excludes(x(0), y) {
+                        return Err(EvalError::Domain(id));
+                    }
                 }
                 match function {
                     Function::Ln => Value::Real(x(0).ln()),

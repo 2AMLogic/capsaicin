@@ -666,16 +666,16 @@ pub struct Model {
     /// The same for the current out of each net, in the order of
     /// [`Model::currents`].
     pub current_parts: Vec<Option<FlowParts>>,
-    statement_checks: Vec<StatementCheck>,
+    pub(crate) statement_checks: Vec<StatementCheck>,
 }
 
 /// A statement or condition that executes when its enclosing path is active.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct StatementCheck {
-    guard: Option<NodeId>,
-    value: NodeId,
+pub(crate) struct StatementCheck {
+    pub(crate) guard: Option<NodeId>,
+    pub(crate) value: NodeId,
     /// The assignment site when the value is an updated branch flow.
-    branch_assignment: Option<Span>,
+    pub(crate) branch_assignment: Option<Span>,
 }
 
 /// A net of the module.
