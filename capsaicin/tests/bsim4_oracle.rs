@@ -1065,8 +1065,11 @@ fn resolved(
     )
 }
 
-fn tolerance(path: &Path) -> f64 {
-    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+fn expected_text(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn tolerance(path: &Path, text: &str) -> f64 {
     let line = text
         .lines()
         .find(|l| l.starts_with("# tolerance:"))
@@ -1079,10 +1082,8 @@ fn tolerance(path: &Path) -> f64 {
 }
 
 /// `@m1[vth] = value` lines: (instance, parameter, value).
-fn expected(path: &Path) -> Vec<(String, String, f64)> {
-    fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-        .lines()
+fn expected(text: &str) -> Vec<(String, String, f64)> {
+    text.lines()
         .filter(|l| l.starts_with('@'))
         .map(|l| {
             let (name, value) = l.split_once("] = ").expect("`@m1[x] = value` line");
@@ -1098,8 +1099,8 @@ fn expected(path: &Path) -> Vec<(String, String, f64)> {
 }
 
 /// Look up individual observations, e.g. to compare adjacent gate biases.
-fn oracle_values(path: &Path) -> impl Fn(&str, &str) -> f64 {
-    let rows = expected(path);
+fn oracle_values(text: &str) -> impl Fn(&str, &str) -> f64 {
+    let rows = expected(text);
     move |name, key| {
         rows.iter()
             .find(|(m, k, _)| m == name && k == key)
@@ -3174,8 +3175,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     }
     for deck in &decks {
         let expected_path = deck.with_extension("expected");
-        let text = fs::read_to_string(&expected_path)
-            .unwrap_or_else(|e| panic!("{}: {e}", expected_path.display()));
+        let text = expected_text(&expected_path);
         assert!(
             text.lines().next().unwrap().starts_with("# ngspice-"),
             "{}: the expected file names the oracle version",
@@ -3197,7 +3197,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
             "{}: each observable must be listed once",
             deck.display()
         );
-        let recorded: Vec<_> = expected(&expected_path)
+        let recorded: Vec<_> = expected(&text)
             .into_iter()
             .map(|(instance, parameter, _)| format!("@{instance}[{parameter}]"))
             .collect();
@@ -3254,7 +3254,8 @@ fn operating_point_parameters_match_the_oracle() {
     let mut loaded = Libraries::new();
     for deck in decks() {
         let expected_path = deck.with_extension("expected");
-        let rtol = tolerance(&expected_path);
+        let text = expected_text(&expected_path);
+        let rtol = tolerance(&expected_path, &text);
         let deck_name = deck.file_name().unwrap().to_string_lossy().to_string();
         let circuit = parse(&deck);
         let library = match load_library(&circuit, &deck_name, &mut loaded) {
@@ -3275,7 +3276,7 @@ fn operating_point_parameters_match_the_oracle() {
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         // The observables of one instance, in the order of the expected file.
         let mut rows: Vec<(String, Vec<(String, f64)>)> = Vec::new();
-        for (instance, parameter, want) in expected(&expected_path) {
+        for (instance, parameter, want) in expected(&text) {
             match rows.last_mut() {
                 Some((last, observables)) if last == &instance => {
                     observables.push((parameter, want));
@@ -3526,8 +3527,9 @@ fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
     let path = decks_dir().join("refused").join(deck);
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     let (observations, remainder) = rows.as_chunks::<2>();
     assert!(remainder.is_empty());
     assert_eq!(observations.len(), 5);
@@ -3676,8 +3678,9 @@ fn out_of_range_a2_requires_model_setup_at_the_evaluated_size() {
         let path = directory.join(deck);
         let circuit = parse(&path);
         let reference = path.with_extension("expected");
-        let rtol = tolerance(&reference);
-        let rows = expected(&reference);
+        let text = expected_text(&reference);
+        let rtol = tolerance(&reference, &text);
+        let rows = expected(&text);
         let (observations, remainder) = rows.as_chunks::<2>();
         assert!(remainder.is_empty());
         let library = circuit.library.as_ref().map(|library| {
@@ -3935,8 +3938,9 @@ fn unequal_sidewall_junction_currents_are_guarded() {
     let directory = decks_dir().join("refused");
     let circuit = parse(&directory.join(deck));
     let reference = directory.join("junction_sidewall_matching.expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     assert_eq!(circuit.devices.len(), 10);
     assert_eq!(rows.len(), 3 * circuit.devices.len());
     let observations = rows.as_chunks::<3>().0.as_chunks::<2>().0;
@@ -4008,8 +4012,9 @@ fn junction_selector_fractions_take_the_model_the_oracle_reads() {
     let directory = decks_dir().join("refused");
     let circuit = parse(&directory.join(deck));
     let reference = directory.join("selector_fraction_junction.expected");
-    let rtol = tolerance(&reference);
-    let oracle = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let oracle = expected(&text);
     // Each fraction card beside the control that writes the integer the
     // oracle reads it as, with the selector and the value the card writes.
     let pairs = [
@@ -4235,8 +4240,9 @@ fn gate_induced_leakage_outside_the_observable_tolerance_is_refused() {
     let circuit = parse(&directory.join(deck));
     let library = Library::load(directory.join("gate_induced_leakage.lib")).unwrap();
     let reference = directory.join("gate_induced_leakage.expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     assert_eq!(circuit.devices.len(), 40);
     assert_eq!(rows.len(), 3 * circuit.devices.len());
     for (pair, values) in circuit
@@ -4296,8 +4302,9 @@ fn forward_junction_breakdown_behind_terminal_resistance_is_guarded() {
     let circuit = parse(&directory.join(deck));
     let library = Library::load(directory.join("junction_forward_breakdown.lib")).unwrap();
     let reference = directory.join("junction_forward_breakdown.expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     assert_eq!(circuit.devices.len(), 8);
     assert_eq!(rows.len(), 2 * circuit.devices.len());
     for (pair, values) in circuit
@@ -4359,8 +4366,9 @@ fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
     let circuit = parse(&directory.join(deck));
     let library = Library::load(directory.join("junction_zero_bias_breakdown.lib")).unwrap();
     let reference = directory.join("junction_zero_bias_breakdown.expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     assert_eq!(circuit.devices.len(), 24);
     assert_eq!(rows.len(), 2 * circuit.devices.len());
     for (index, (device, values)) in circuit
@@ -4450,8 +4458,9 @@ fn steep_dibl_keeps_the_threshold_and_guards_current() {
     let path = decks_dir().join("refused").join(deck);
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
-    let value = oracle_values(&reference);
-    let rtol = tolerance(&reference);
+    let text = expected_text(&reference);
+    let value = oracle_values(&text);
+    let rtol = tolerance(&reference, &text);
     for probe in ["m3", "m6", "m7", "m8"] {
         assert_eq!(value(probe, "vth"), value("m4", "vth"));
     }
@@ -4520,7 +4529,7 @@ fn high_k_mobility_at_large_ud_matches_even_below_the_floors() {
         let path = decks_dir().join(name);
         let circuit = parse(&path);
         assert_eq!(circuit.devices.len(), count);
-        let values = expected(&path.with_extension("expected"));
+        let values = expected(&expected_text(&path.with_extension("expected")));
         for device in &circuit.devices {
             let (params, polarity, inst) = single(resolve(&circuit, None, name, device));
             assert_eq!((inst.temp, inst.l), (temp, length));
@@ -4558,8 +4567,9 @@ fn a_negative_gated_resistance_matches_the_printed_conductances() {
     let path = decks_dir().join(deck);
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
-    let value = oracle_values(&reference);
-    let rtol = tolerance(&reference);
+    let text = expected_text(&reference);
+    let value = oracle_values(&text);
+    let rtol = tolerance(&reference, &text);
     assert_eq!(circuit.devices.len(), 32);
     for (name, lo, hi) in [("m2", "m5", "m6"), ("m4", "m7", "m8"), ("m9", "m10", "m11")] {
         let slope = (value(hi, "id") - value(lo, "id")) / 0.002;
@@ -4605,8 +4615,9 @@ fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
     let path = decks_dir().join("refused").join(deck);
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
-    let value = oracle_values(&reference);
-    let rtol = tolerance(&reference);
+    let text = expected_text(&reference);
+    let value = oracle_values(&text);
+    let rtol = tolerance(&reference, &text);
     assert_eq!(circuit.devices.len(), 16);
     for probe in ["m1", "m2", "m5"] {
         assert!((value(probe, "id") / value("m8", "id") - 1.0).abs() < rtol);
@@ -4907,8 +4918,9 @@ fn an_a2_outside_the_checked_limits_is_held_on_an_unchecked_card() {
         assert_eq!(devices.len(), 114, "{deck}");
         let checked = checked_geometries(&circuit, &devices);
         let expected_path = path.with_extension("expected");
-        let rtol = tolerance(&expected_path);
-        let oracle = expected(&expected_path);
+        let text = expected_text(&expected_path);
+        let rtol = tolerance(&expected_path, &text);
+        let oracle = expected(&text);
         let want = |instance: &str, parameter: &str| {
             oracle
                 .iter()
@@ -5051,8 +5063,9 @@ fn a_selector_written_to_the_field_is_reset_as_the_card_that_writes_it() {
         let circuit = parse(&path);
         let devices = resolve_deck(&circuit, None, deck);
         let expected_path = path.with_extension("expected");
-        let rtol = tolerance(&expected_path);
-        let oracle = expected(&expected_path);
+        let text = expected_text(&expected_path);
+        let rtol = tolerance(&expected_path, &text);
+        let oracle = expected(&text);
         let card = |model: &str| {
             let (params, polarity) = &circuit.models[model];
             assert_eq!(*polarity, Polarity::Nmos, "{deck}: {model}");
@@ -5215,7 +5228,7 @@ fn the_clm_length_of_a_4_6_card_is_the_4_5_length_at_a_scaled_depth() {
         let path = decks_dir().join(deck);
         let circuit = parse(&path);
         let devices = resolve_deck(&circuit, None, deck);
-        let oracle = expected(&path.with_extension("expected"));
+        let oracle = expected(&expected_text(&path.with_extension("expected")));
         let printed = |instance: &str| -> Vec<f64> {
             oracle
                 .iter()
