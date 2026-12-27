@@ -832,7 +832,7 @@ impl Evaluation<'_> {
             if let Some(direction) = &self.direction {
                 let slope = |id: NodeId| &self.slopes[id.0];
                 let slope = crate::diff::slope_node(
-                    node,
+                    self.graph,
                     &value,
                     get,
                     slope,

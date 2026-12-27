@@ -24,9 +24,9 @@
 //!   where it jumps.
 //! - A real remainder follows its truncated quotient. At a nonzero integral
 //!   quotient, a direction that changes the ratio to first order crosses a
-//!   jump and has no finite derivative. When both operands vary, a change
-//!   no larger than the rounding of the derivative's components (a few
-//!   parts in 1e31 of its terms) counts as none, as in `v % (v / 3.0)`.
+//!   jump and has no finite derivative. Identical operands and direct
+//!   constant multiples, including `v % (v / 3.0)`, have a fixed ratio.
+//!   Otherwise every nonzero component of the residual counts.
 //! - A derivative is carried as a sum of components, not rounded at each
 //!   node: sums, sign changes and selections keep every one, and a chain
 //!   rule applies its local factor to each. A small term therefore survives
@@ -80,8 +80,7 @@ use std::fmt;
 
 use crate::ast::{BinaryOp, Site, UnaryOp};
 use crate::graph::{
-    Constants, EvalError, Evaluation, Function, Graph, Input, Inputs, Node, NodeId, NodeKind, Type,
-    Value,
+    Constants, EvalError, Evaluation, Function, Graph, Input, Inputs, NodeId, NodeKind, Type, Value,
 };
 use crate::lower::{Model, OperatingPoint};
 use crate::source::Span;
@@ -125,7 +124,7 @@ impl Graph {
             let id = NodeId::from_index(index);
             let value = self.evaluate_node(node, |id| &values[id.index()], inputs, id)?;
             let slope = slope_node(
-                node,
+                self,
                 &value,
                 |id| &values[id.index()],
                 |id| &slopes[id.index()],
@@ -241,6 +240,12 @@ impl Slope {
         (self.head * factor).is_normal().then(|| self.times(factor))
     }
 
+    /// `p * self + q * other` over every component, or `None` when a product
+    /// leaves the normal range.
+    fn try_product_sum(&self, p: f64, other: &Self, q: f64) -> Option<Self> {
+        Some(self.try_times(p)?.add(&other.try_times(q)?))
+    }
+
     /// [`over`](Self::over), or `None` when the leading quotient overflows
     /// or underflows, and for a zero divisor.
     fn try_over(&self, divisor: f64) -> Option<Self> {
@@ -258,7 +263,7 @@ impl Slope {
 /// operands, their derivatives, its own value `own` and the constants.
 /// The conventions are those of this module.
 pub(crate) fn slope_node<'a, 's>(
-    node: &Node,
+    graph: &Graph,
     own: &Value,
     value: impl Fn(NodeId) -> &'a Value,
     exact: impl Fn(NodeId) -> &'s Slope,
@@ -266,6 +271,7 @@ pub(crate) fn slope_node<'a, 's>(
     constants: &Constants,
     id: NodeId,
 ) -> Result<Slope, EvalError> {
+    let node = graph.node(id);
     match &node.kind {
         NodeKind::Input(Input::Voltage(index)) => {
             return Ok(direction.get(*index).copied().unwrap_or(0.0).into());
@@ -308,11 +314,7 @@ pub(crate) fn slope_node<'a, 's>(
             exact(operand).over(divisor)
         }
     };
-    // `p * a' + q * b'` over every component, or `None` when a product
-    // leaves the normal range.
-    let pair = |a: NodeId, p: f64, b: NodeId, q: f64| {
-        Some(exact(a).try_times(p)?.add(&exact(b).try_times(q)?))
-    };
+    let pair = |a: NodeId, p: f64, b: NodeId, q: f64| exact(a).try_product_sum(p, exact(b), q);
     // The rules that are linear in the derivatives keep every component.
     let chosen = |operand: NodeId| Ok(exact(operand).clone());
     match &node.kind {
@@ -405,33 +407,23 @@ pub(crate) fn slope_node<'a, 's>(
                 // |x| < |y| around this point, where x % y is x. The
                 // divisor's derivative, finite or not, has no part in it.
                 exact(*a).clone()
+            } else if ratio == quotient && fixed_ratio(graph, *a, *b, quotient, real) {
+                // Cancel the common expression before subtracting singular
+                // slopes or introducing a residue from a rounded division.
+                Slope::default()
             } else {
-                // x' - q * y', from the components: at an integral ratio it
-                // is the rate of the ratio times y, and exactly zero where
-                // the numerator follows q times the denominator.
+                // At a wrap, x' - q * y' is y times the rate of the ratio.
+                // A small, resolved term can survive cancellation of large
+                // common slopes, so test the residual itself for zero.
                 let residual = if slope(*b) == 0.0 {
                     exact(*a).clone()
                 } else {
                     exact(*a).add(&exact(*b).times(-quotient))
                 };
-                // A component such as that of v / 3 is itself rounded, so
-                // two terms that cancel can leave a residue at the precision
-                // of the components: that is a constant ratio, not a
-                // crossing. An infinite term would make the bound infinite,
-                // so only a finite residual is compared with it.
-                let precision = 4.0 * f64::EPSILON * f64::EPSILON;
-                let negligible = residual.value() == 0.0
-                    || (slope(*b) != 0.0
-                        && residual.value().is_finite()
-                        && residual.value().abs()
-                            <= precision * slope(*a).abs()
-                                + precision * quotient.abs() * slope(*b).abs());
-                if ratio != quotient {
-                    residual
-                } else if negligible {
-                    Slope::default()
-                } else {
+                if ratio == quotient && residual.value() != 0.0 {
                     f64::NAN.into()
+                } else {
+                    residual
                 }
             }
         }
@@ -463,25 +455,24 @@ pub(crate) fn slope_node<'a, 's>(
                 Function::Tan => term(args[0], 1.0 + own * own),
                 Function::Asin => over(args[0], ((1.0 - x) * (1.0 + x)).sqrt()),
                 Function::Acos => over(args[0], ((1.0 - x) * (1.0 + x)).sqrt()).negate(),
-                Function::Atan => {
-                    // 1 + x^2 overflows long before the term underflows.
-                    let h = x.hypot(1.0);
-                    over(args[0], h).over(h)
-                }
-                Function::Atan2 => {
+                Function::Atan | Function::Atan2 => {
+                    // atan(x) is atan2(x, 1). Use the same squared radius
+                    // for both so their slopes cancel exactly.
+                    let zero = Slope::default();
+                    let (y, dy) = args.get(1).map_or((1.0, &zero), |&b| (real(b), exact(b)));
+                    let dx = exact(args[0]);
                     // x is the ordinate. Crossing the negative real axis
                     // jumps between -pi and pi. At the origin the ratio
                     // below is 0/0 for any varying direction.
-                    let ordinate = slope(args[0]);
-                    if x == 0.0 && y < 0.0 && ordinate != 0.0 {
+                    if x == 0.0 && y < 0.0 && dx.value() != 0.0 {
                         f64::NAN.into()
                     } else {
                         let radius = x * x + y * y;
-                        pair(args[0], y, args[1], -x)
+                        dx.try_product_sum(y, dy, -x)
                             .filter(|_| radius.is_normal())
                             .and_then(|n| n.try_over(radius))
                             .unwrap_or_else(|| {
-                                product_sum(ordinate, y, -slope(args[1]), x)
+                                product_sum(dx.value(), y, -dy.value(), x)
                                     .divide(product_sum(x, x, y, y))
                                     .value()
                                     .into()
@@ -1142,17 +1133,46 @@ fn unnegated(graph: &Graph, mut node: NodeId) -> (NodeId, bool) {
     (node, odd)
 }
 
-/// Two arms can build the same charge at different source sites, e.g.
-/// `2.0*z` in each arm. Compare the operations and their ordered operands,
+/// At an integral quotient `q`, recognize `x % x`, `(q*x) % x` and
+/// `x % (x/q)` directly. The last can leave a rounding residue even with
+/// two components per division. A factor must be constant throughout the
+/// simulation, since a voltage-dependent factor can itself cross the wrap.
+fn fixed_ratio(
+    graph: &Graph,
+    numerator: NodeId,
+    divisor: NodeId,
+    q: f64,
+    real: impl Fn(NodeId) -> f64,
+) -> bool {
+    let (a, neg_a) = unnegated(graph, numerator);
+    let (b, neg_b) = unnegated(graph, divisor);
+    let q = if neg_a == neg_b { q } else { -q };
+    let factor = |id| graph.node(id).constant && real(id) == q;
+    if q == 1.0 && same_expression(graph, a, b) {
+        return true;
+    }
+    if let NodeKind::Binary(BinaryOp::Multiply, left, right) = graph.node(a).kind {
+        if factor(left) && same_expression(graph, right, b) {
+            return true;
+        }
+        if factor(right) && same_expression(graph, left, b) {
+            return true;
+        }
+    }
+    matches!(
+        graph.node(b).kind,
+        NodeKind::Binary(BinaryOp::Divide, x, d) if factor(d) && same_expression(graph, a, x)
+    )
+}
+
+/// Two sites can build the same expression, e.g. `2.0*z` in each arm of
+/// a conditional. Compare the operations and their ordered operands,
 /// including the identity of each input, independently of the node IDs.
 /// Walk shared subgraphs once per pair and keep deep chains off the stack.
-fn same_charge(graph: &Graph, a: Option<NodeId>, b: Option<NodeId>) -> bool {
+fn same_expression(graph: &Graph, a: NodeId, b: NodeId) -> bool {
     if a == b {
         return true;
     }
-    let (Some(a), Some(b)) = (a, b) else {
-        return false;
-    };
     let mut pending = vec![(a, b)];
     let mut seen = HashSet::new();
     while let Some((a, b)) = pending.pop() {
@@ -1252,7 +1272,12 @@ fn split_node(
             otherwise,
         } if !reads[condition.index()] => {
             let (then, otherwise) = (of(then)?, of(otherwise)?);
-            let charge = if same_charge(graph, then.charge, otherwise.charge) {
+            let same_charge = match (then.charge, otherwise.charge) {
+                (Some(a), Some(b)) => same_expression(graph, a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            let charge = if same_charge {
                 then.charge
             } else if scale(graph, reads, condition) {
                 chosen(graph, condition, then.charge, otherwise.charge, &site)

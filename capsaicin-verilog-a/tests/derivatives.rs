@@ -1580,6 +1580,78 @@ fn a_ratio_held_by_a_division_is_not_a_wrap() {
 }
 
 #[test]
+fn a_shared_large_slope_cannot_hide_a_remainder_wrap() {
+    let mut model = module(
+        "real v, x;
+         analog begin
+           v = V(p,n);
+           x = 1.0 + 1e-3*tanh(1e35*v);
+           I(p,n) <+ (x + v) % x;
+         end",
+    );
+    // The ratio is 1 + v/x, with slope one at zero. The two sides
+    // approach different limits even though x' is about 1e32.
+    assert!(flow(&model, &[-1e-6], &[], 300.0) > 0.99);
+    assert_eq!(flow(&model, &[0.0], &[], 300.0), 0.0);
+    assert!(flow(&model, &[1e-6], &[], 300.0) < 1e-5);
+    let node = model.flows[0].unwrap();
+    assert_eq!(
+        model.jacobian(&Inputs::new(&[0.0], &[], 300.0)),
+        Err(JacobianError::Evaluation(EvalError::NonFiniteDerivative {
+            node,
+            span: model.graph.node(node).site.start,
+        }))
+    );
+}
+
+#[test]
+fn a_remainder_of_the_same_singular_expression_is_zero() {
+    for expression in [
+        "x % x",
+        "x % (1.0 + sqrt(abs(v)))",
+        "(-x) % x",
+        "(x * 3.0) % x",
+        "x % (x / 3.0)",
+    ] {
+        let mut model = module(&format!(
+            "real v, x, r;
+             analog begin
+               v = V(p,n);
+               x = 1.0 + sqrt(abs(v));
+               r = {expression};
+               I(p,n) <+ r + ddt(r);
+             end"
+        ));
+        let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+        let p = model.net("p").unwrap();
+        assert_eq!(jacobian.conductance[p][p], 0.0, "{expression}");
+        assert_eq!(jacobian.capacitance[p][p], 0.0, "{expression}");
+    }
+}
+
+#[test]
+fn equivalent_arctangents_cancel_in_both_terminal_matrices() {
+    let mut model = module(
+        "real v, y;
+         analog begin
+           v = V(p,n);
+           y = 1e5*(atan(v) - atan2(v,1.0)) + 1e-12*(v - 1.0);
+           I(p,n) <+ y + ddt(1e-9*y);
+         end",
+    );
+    // Both angle slopes are exactly 1/2 at one volt.
+    let jacobian = jacobian_at(&mut model, &[1.0], 300.0);
+    let p = model.net("p").unwrap();
+    let n = model.net("n").unwrap();
+    assert_eq!(jacobian.conductance[p], [1e-12, -1e-12]);
+    assert_eq!(jacobian.conductance[n], [-1e-12, 1e-12]);
+    exact(jacobian.capacitance[p][p], 1e-21);
+    exact(jacobian.capacitance[p][n], -1e-21);
+    exact(jacobian.capacitance[n][p], -1e-21);
+    exact(jacobian.capacitance[n][n], 1e-21);
+}
+
+#[test]
 fn a_small_change_of_a_remainder_ratio_is_still_a_wrap() {
     let mut model = module("analog I(p,n) <+ (3.0*V(p,n) + 1e-20*V(p,n)) % V(p,n);");
     let node = model.flows[0].unwrap();
@@ -1599,6 +1671,8 @@ fn a_singular_remainder_at_a_wrap_is_not_a_constant_ratio() {
     for expression in [
         "(1.0 + sqrt(abs(v))) % (1.0 + v)",
         "(1.0 + v) % (1.0 + sqrt(abs(v)))",
+        // The scale is one here but varies with voltage.
+        "((1.0 + v) * (1.0 + sqrt(abs(v)))) % (1.0 + sqrt(abs(v)))",
     ] {
         let mut model = module(&format!(
             "real v; analog begin v = V(p,n); I(p,n) <+ {expression}; end"

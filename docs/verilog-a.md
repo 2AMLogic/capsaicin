@@ -1054,8 +1054,10 @@ below is the crate's own except where it cites the LRM.
   so `V ** 0.0` has derivative zero at zero too, while `0 ** V` jumps from
   one to zero at `V = 0` and its derivative there is
   `EvalError::NonFiniteDerivative`. The product and quotient rules,
-  `atan2` and `hypot` use a common binary scale for sums of products
+  `atan`, `atan2` and `hypot` use a common binary scale for sums of products
   and recover the rounding error of one product with a fused multiply-add.
+  `atan(x)` uses the same derivative as `atan2(x, 1.0)`, so the two slopes
+  cancel exactly, including when the squared radius would overflow.
   The quotient uses `(x' * y - y' * x) / y²` so cancellation preserves
   the residual without feeding the rounded quotient back into the slope.
   The scale stays separate through the final division.
@@ -1067,20 +1069,24 @@ below is the crate's own except where it cites the LRM.
   branch or between branches. This covers derivatives only: values, and so
   the local factors, are binary64 at every node, and a quotient keeps only
   the leading part of its remainder. A product, quotient, power, `log`,
-  `atan2` or `hypot` rule whose leading intermediate overflows or underflows
+  `atan`, `atan2` or `hypot` rule whose leading intermediate overflows or underflows
   uses a separately scaled formula on the rounded operand derivatives.
 - **Real remainder.** For `x % y`, let `q = trunc(x / y)`, using the same
   division as the value. Where `q` is zero the slope is `x'`, whatever
   `y'` is, including a singular one. Between other wraps the slope is
   `x' - q * y'`, and a nonfinite one is reported as
-  `EvalError::NonFiniteDerivative`. At a
-  nonzero integral value of `x / y`, a direction with `x' - q * y' ≠ 0`
-  crosses the wrap. The tangent is NaN and the Jacobian reports
-  `EvalError::NonFiniteDerivative`. When the ratio is stationary to first
-  order, the tangent uses the selected `q`. Thus `V % V` has slope zero at
-  1 V. For `V % 1.0` the slope is one at zero (the quotient truncates to
-  zero on both sides) and is undefined at 1 V. A nonfinite flow still gives
-  `EvalError::NonFiniteFlow` at the operating point before differentiation.
+  `EvalError::NonFiniteDerivative`. At a nonzero integral value of `x / y`,
+  the graph recognizes a fixed ratio when the operands are the same
+  expression up to sign, or one is the other multiplied or divided by
+  the corresponding constant. Thus `x % x` has slope zero even when `x'`
+  is singular, and `x % (x / 3.0)` has slope zero at a quotient of three
+  despite rounding in the division. Otherwise, any nonzero residual
+  `x' - q * y'` crosses the wrap, however small it is relative to the
+  two slopes. The tangent is NaN and the Jacobian reports
+  `EvalError::NonFiniteDerivative`. For `V % 1.0` the slope is one at zero
+  (the quotient truncates to zero on both sides) and is undefined at 1 V.
+  A nonfinite flow still gives `EvalError::NonFiniteFlow` at the operating
+  point before differentiation.
 - **Charges.** `ddt` is zero at the operating point, so no flow shows that
   its charge is undefined. `Model::jacobian` therefore reads every selected
   charge of a flow or a net current and returns it in
