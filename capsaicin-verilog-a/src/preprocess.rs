@@ -1737,12 +1737,18 @@ fn substitute(
             _ => None,
         };
         // A word touching a number is the rest of that spelling, such as the
-        // scale factor of 1e+3k in hex digits, and not a formal argument.
+        // scale factor of 1e+3k in hex digits, and one touching a base is a
+        // digit of that literal, as the d of 8'hd: neither is a formal argument.
         let suffix = previous.is_some_and(|number| {
-            matches!(number.kind, TokenKind::Integer(_) | TokenKind::Real(_))
-                && number.span.file == token.span.file
+            number.span.file == token.span.file
                 && number.span.end == token.span.start
-                && !sources.text(number.span).ends_with('.')
+                && match &number.kind {
+                    TokenKind::Integer(_) | TokenKind::Real(_) => {
+                        !sources.text(number.span).ends_with('.')
+                    }
+                    TokenKind::Based { digits, .. } => digits.is_empty(),
+                    _ => false,
+                }
         });
         previous = Some(token);
         let formal = word.and_then(|word| params.iter().position(|param| param == word));

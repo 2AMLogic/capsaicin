@@ -396,7 +396,10 @@ Macro text is checked where it is expanded: a lexical error in the text of a
 `` `define `` is reported by each expansion that reaches it in an active
 branch, and not at all if the macro is never expanded (crate's rule). A word
 that touches a number in macro text is part of that spelling and is not
-replaced, even if a formal argument has its name. Passing a macro name as an
+replaced, even if a formal argument has its name. A word that touches a base
+is a digit of that literal, as the `d` of `8'hd` written with a formal `d`,
+and is not replaced either; one separated from the base by white space
+(`` 8'h d ``) supplies the digits. Passing a macro name as an
 argument and calling the formal (`` `f(x) `` in the text of a macro with a
 formal `f`) is not supported and is a diagnostic.
 
