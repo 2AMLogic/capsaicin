@@ -1,6 +1,7 @@
 //! Compiled with the freshly emitted devices by the integration test.
 pub use capsaicin_verilog_a_devices::support;
 
+pub mod angle;
 pub mod binding;
 pub mod charges;
 pub mod conditional;
@@ -12,6 +13,7 @@ pub mod transfer;
 pub mod varactor;
 
 use capsaicin::newton::{Block, Charges, Linearized};
+use capsaicin::transient::{ChargeHistory, Rule, Trial};
 use capsaicin_verilog_a::graph::{Inputs, Value};
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocessor};
 use support::{Argument, BindError, Constants};
@@ -265,7 +267,6 @@ fn all_constructors_use_derived_parameters_and_their_ranges() {
 
 #[test]
 fn a_varactor_lane_recovers_when_its_invalid_history_is_no_longer_needed() {
-    use capsaicin::transient::{ChargeHistory, Rule, Trial};
     use varactor::{Varactor, VaractorInstance};
 
     let instance = VaractorInstance::bind(300.0, &[]).unwrap();
@@ -410,4 +411,89 @@ fn a_hypot_charge_is_singular_at_the_origin_as_the_graph_is() {
     assert!(!out.is_finite(0));
     assert_eq!(out.capacitance(0, 0, 1), 1e-12);
     assert_eq!(out.capacitance(0, 0, 2), -1e-12);
+}
+
+#[test]
+fn a_hypot_charge_keeps_its_capacitance_across_voltage_scales() {
+    use radial::{Radial, RadialInstance};
+    let mut reference = model("radial");
+    let scales = [1e-200, 1.0, 1e200];
+    let instances = scales.map(|s| RadialInstance::bind(300.0, &[("s", s.into())]).unwrap());
+    let parameters = scales.map(|s| {
+        reference
+            .parameter_values(300.0, &[None, Some(Value::Real(s))])
+            .unwrap()
+    });
+    let block = Radial::from_instances(&instances).unwrap();
+    let lanes: [&[f64]; 3] = [&[1.0, 0.0]; 3];
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+
+    let mut history = ChargeHistory::new(2, 3, Rule::BackwardEuler);
+    let mut trial = Trial::new(2, 3);
+    let v = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+    history.linearize(&block, 0.0, &v, 0.0, &mut trial);
+    history.accept(&trial);
+    history.linearize(&block, 1e-9, &v, 0.0, &mut trial);
+    for (lane, scale) in scales.iter().enumerate() {
+        assert!(trial.is_finite(lane), "s = {scale}");
+        assert!(
+            (trial.conductance(0, 0, lane) - 1e-3).abs() <= 1e-15,
+            "s = {scale}"
+        );
+    }
+}
+
+#[test]
+fn atan2_at_the_origin_is_singular_only_for_a_varying_argument() {
+    use angle::{Angle, AngleInstance};
+    let mut reference = model("angle");
+    let bounds = [0.0, -1.0];
+    let instances =
+        bounds.map(|lower| AngleInstance::bind(300.0, &[("lower", lower.into())]).unwrap());
+    let parameters = bounds.map(|lower| {
+        reference
+            .parameter_values(300.0, &[Some(Value::Real(lower))])
+            .unwrap()
+    });
+    let block = Angle::from_instances(&instances).unwrap();
+    // Both calls evaluate atan2(0, 0). The first lane is clamped and the
+    // second follows the voltage through zero.
+    let lanes: [&[f64]; 2] = [&[-1.0, 0.0], &[0.0, 0.0]];
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut history = ChargeHistory::new(2, 2, Rule::BackwardEuler);
+    let mut trial = Trial::new(2, 2);
+    let v = [-1.0, 0.0, 0.0, 0.0];
+    history.linearize(&block, 0.0, &v, 0.0, &mut trial);
+    history.accept(&trial);
+    history.linearize(&block, 1e-9, &v, 0.0, &mut trial);
+    assert!(trial.is_finite(0));
+    assert_eq!(trial.conductance(0, 0, 0), 0.0);
+    assert_eq!(trial.charges().charge(0, 1), 0.0);
+    assert!(trial.charges().capacitance(0, 0, 1).is_nan());
+    assert!(!trial.is_finite(1));
+}
+
+#[test]
+fn atan2_with_a_varying_ordinate_keeps_the_branch_cut_and_finite_slopes() {
+    use angle::{Angle, AngleInstance};
+    let mut reference = model("angle");
+    let axes = [-1.0, 1e-200, 1e200];
+    let instances = axes.map(|axis| {
+        AngleInstance::bind(300.0, &[("lower", (-1.0).into()), ("axis", axis.into())]).unwrap()
+    });
+    let parameters = axes.map(|axis| {
+        reference
+            .parameter_values(300.0, &[Some(Value::Real(-1.0)), Some(Value::Real(axis))])
+            .unwrap()
+    });
+    let block = Angle::from_instances(&instances).unwrap();
+    let lanes: [&[f64]; 3] = [&[0.0, 0.0]; 3];
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Charges::new(2, 3);
+    block.evaluate_charge(&[0.0; 6], &mut out);
+    assert!(!out.is_finite(0));
+    for lane in [1, 2] {
+        let expected = 1e-12 / axes[lane];
+        assert!((out.capacitance(0, 0, lane) - expected).abs() <= 1e-12 * expected);
+    }
 }

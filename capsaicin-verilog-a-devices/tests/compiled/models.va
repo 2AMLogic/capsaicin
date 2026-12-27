@@ -106,11 +106,20 @@ module charges(p, n);
   analog I(p, n) <+ ddt(V(p, n));
 endmodule
 
-// At zero volts both terms of the numerator of hypot's derivative are zero,
-// as is its value, while one argument varies: the charge has no capacitance.
+// Scaling the voltage and undoing that scale leaves c * abs(V(p,n)),
+// whose derivative is singular at zero.
 module radial(p, n);
   inout p, n;
   electrical p, n;
   parameter real c = 1.0p;
-  analog I(p, n) <+ ddt(c * hypot(V(p, n), 0.0));
+  parameter real s = 1.0 from (0.0:inf);
+  analog I(p, n) <+ ddt(c * (hypot(s * V(p, n), 0.0) / s));
+endmodule
+
+module angle(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real lower = 0.0;
+  parameter real axis = 0.0;
+  analog I(p, n) <+ ddt(1p * atan2(max(V(p, n), lower), axis));
 endmodule

@@ -65,6 +65,7 @@ fn execute_freshly_emitted_devices() {
         ("divided", "divided"),
         ("charges", "charges"),
         ("radial", "radial"),
+        ("angle", "angle"),
     ] {
         let mut command = cargo();
         command

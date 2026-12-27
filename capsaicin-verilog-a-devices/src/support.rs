@@ -15,7 +15,10 @@
 
 use std::fmt;
 
-pub use capsaicin_verilog_a::{diff::terminal_sum, graph::Domain};
+pub use capsaicin_verilog_a::{
+    diff::{atan2_slope, hypot_slope, terminal_sum},
+    graph::Domain,
+};
 
 /// Mark an invalid operating point for Newton, retaining any infinities
 /// already produced by an overflowing branch.
@@ -513,17 +516,6 @@ pub fn over(slope: f64, divisor: f64) -> f64 {
     }
 }
 
-/// The derivative of `own = hypot(x, y)`: `(x' x + y' y) / own`, and zero
-/// when neither argument varies. At the origin a varying argument has no
-/// finite derivative, although both terms of the numerator are zero there.
-pub fn hypot_slope(x: f64, y: f64, own: f64, dx: f64, dy: f64) -> f64 {
-    if own == 0.0 && (dx != 0.0 || dy != 0.0) {
-        f64::NAN
-    } else {
-        over(term(dx, x) + term(dy, y), own)
-    }
-}
-
 /// The derivative of `abs(x)` by its equivalence of LRM 4.3.1, `(x > 0) ? x
 /// : -x`: at zero the negation's.
 pub fn abs_slope(x: f64, slope: f64) -> f64 {
@@ -578,15 +570,4 @@ pub fn power_slope(x: f64, y: f64, own: f64, dx: f64, dy: f64) -> f64 {
         own * x.ln() * dy
     };
     in_base + in_exponent
-}
-
-/// The derivative of `atan2(x, y)`, of which `atan(x)` is the case `y = 1`:
-/// `(x' y - y' x) / (x² + y²)`, and no finite value where a varying `x`
-/// crosses the negative real axis at `x = 0`, the jump between −π and π.
-pub fn atan2_slope(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
-    if x == 0.0 && y < 0.0 && dx != 0.0 {
-        return f64::NAN;
-    }
-    let radius = x * x + y * y;
-    (term(dx, y) + term(dy, -x)) / radius
 }

@@ -643,20 +643,12 @@ fn a_lane_whose_charge_overflows_is_detectable_through_the_path() {
     }
 }
 
-/// The path checks its arguments: a voltage vector of another length, a
-/// trial that does not advance time, and a block of another number of
-/// instances than the history are each refused, as a panic that says what
-/// is wrong.
 #[test]
-fn the_path_names_a_mismatched_voltage_vector_time_or_block() {
+fn the_path_refuses_a_mismatched_voltage_vector_trial_or_time() {
     let two_lanes = block(&[Lane::new(1.0e-12, 0.0), Lane::new(1.0e-12, 0.0)]);
-    let one_lane = block(&[Lane::new(1.0e-12, 0.0)]);
     let mut history = ChargeHistory::new(2, 2, Rule::Gear2);
     let refused = |what: &str, call: &mut dyn FnMut()| {
-        let earlier = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
-        std::panic::set_hook(earlier);
         assert!(result.is_err(), "{what} is refused");
     };
     let mut trial = Trial::new(2, 2);
@@ -665,10 +657,7 @@ fn the_path_names_a_mismatched_voltage_vector_time_or_block() {
     });
     let mut short = Trial::new(2, 1);
     refused("a trial with one lane", &mut || {
-        history.linearize(&two_lanes, 0.0, &[0.0; 2], 0.0, &mut short)
-    });
-    refused("a block of one lane", &mut || {
-        history.linearize(&one_lane, 0.0, &[0.0; 2], 0.0, &mut trial)
+        history.linearize(&two_lanes, 0.0, &[0.0; 4], 0.0, &mut short)
     });
     refused("accepting a trial of another shape", &mut || {
         history.accept(&short)
@@ -686,6 +675,25 @@ fn the_path_names_a_mismatched_voltage_vector_time_or_block() {
         Some(0.0),
         "no refused call changed it"
     );
+}
+
+#[test]
+#[should_panic(expected = "smoke_capacitor: 2 instances, 1 lanes bound")]
+fn a_block_with_too_few_bound_instances_rejects_the_trial() {
+    let one_lane = block(&[Lane::new(1.0e-12, 0.0)]);
+    let history = ChargeHistory::new(2, 2, Rule::BackwardEuler);
+    history.linearize(&one_lane, 0.0, &[0.0; 4], 0.0, &mut Trial::new(2, 2));
+}
+
+#[test]
+fn a_history_can_evaluate_a_prefix_of_the_bound_instances() {
+    let two_lanes = block(&[Lane::new(1.0e-12, 0.0), Lane::new(3.0e-12, 0.0)]);
+    let mut history = ChargeHistory::new(2, 1, Rule::BackwardEuler);
+    let mut trial = Trial::new(2, 1);
+    history.linearize(&two_lanes, 0.0, &[3.0, 1.0], 0.0, &mut trial);
+    history.accept(&trial);
+    assert_eq!(history.accepted_charge(0, 0), Some(2.0e-12));
+    assert_eq!(history.accepted_charge(1, 0), Some(-2.0e-12));
 }
 
 /// A constant waveform draws no current from the charge, exactly, at any

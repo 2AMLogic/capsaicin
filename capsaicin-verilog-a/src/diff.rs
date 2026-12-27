@@ -461,23 +461,14 @@ pub(crate) fn slope_node<'a, 's>(
                     let zero = Slope::default();
                     let (y, dy) = args.get(1).map_or((1.0, &zero), |&b| (real(b), exact(b)));
                     let dx = exact(args[0]);
-                    // x is the ordinate. Crossing the negative real axis
-                    // jumps between -pi and pi. At the origin the ratio
-                    // below is 0/0 for any varying direction.
-                    if x == 0.0 && y < 0.0 && dx.value() != 0.0 {
-                        f64::NAN.into()
-                    } else {
-                        let radius = x * x + y * y;
-                        dx.try_product_sum(y, dy, -x)
-                            .filter(|_| radius.is_normal())
-                            .and_then(|n| n.try_over(radius))
-                            .unwrap_or_else(|| {
-                                product_sum(dx.value(), y, -dy.value(), x)
-                                    .divide(product_sum(x, x, y, y))
-                                    .value()
-                                    .into()
-                            })
-                    }
+                    // Keep every slope component off the branch cut when
+                    // the intermediate products fit. The scalar rule also
+                    // handles the cut, the origin and extreme scales.
+                    let radius_squared = x * x + y * y;
+                    dx.try_product_sum(y, dy, -x)
+                        .filter(|_| radius_squared.is_normal() && (x != 0.0 || y > 0.0))
+                        .and_then(|n| n.try_over(radius_squared))
+                        .unwrap_or_else(|| atan2_slope(x, y, dx.value(), dy.value()).into())
                 }
                 Function::Sinh => term(args[0], x.cosh()),
                 Function::Cosh => term(args[0], x.sinh()),
@@ -492,10 +483,7 @@ pub(crate) fn slope_node<'a, 's>(
                 Function::Hypot => pair(args[0], x, args[1], y)
                     .and_then(|n| n.try_over(own))
                     .unwrap_or_else(|| {
-                        product_sum(slope(args[0]), x, slope(args[1]), y)
-                            .over(own)
-                            .value()
-                            .into()
+                        hypot_slope(x, y, own, slope(args[0]), slope(args[1])).into()
                     }),
                 Function::Vt => term(args[0], constants.boltzmann / constants.charge),
             }
@@ -625,6 +613,34 @@ fn product_sum(a: f64, b: f64, c: f64, d: f64) -> Scaled {
         significand: sum + error,
         exponent,
     }
+}
+
+/// The directional derivative of `radius = hypot(x, y)` for argument
+/// slopes `dx` and `dy`. Keep the binary scale of `dx*x + dy*y` through
+/// division by the radius, so the intermediate products can exceed the
+/// range of an `f64` in either direction. At the origin a varying
+/// argument gives 0/0, while two constant arguments have zero slope.
+pub fn hypot_slope(x: f64, y: f64, radius: f64, dx: f64, dy: f64) -> f64 {
+    if dx == 0.0 && dy == 0.0 {
+        return 0.0;
+    }
+    product_sum(dx, x, dy, y).over(radius).value()
+}
+
+/// The directional derivative of `atan2(x, y)`, with `x` the ordinate.
+/// A stationary pair has zero slope even at the origin. A direction that
+/// varies at the origin or crosses the negative real axis has no finite
+/// derivative. Elsewhere the slope is `(dx*y - dy*x) / (x² + y²)`.
+pub fn atan2_slope(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
+    if dx == 0.0 && dy == 0.0 {
+        return 0.0;
+    }
+    if x == 0.0 && y < 0.0 && dx != 0.0 {
+        return f64::NAN;
+    }
+    product_sum(dx, y, -dy, x)
+        .divide(product_sum(x, x, y, y))
+        .value()
 }
 
 /// From this magnitude on every `f64` is an even integer, and `y - 1.0` can

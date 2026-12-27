@@ -293,8 +293,8 @@ impl PartialEq for ChargeHistory {
 }
 
 impl ChargeHistory {
-    /// An empty history for a block of `terminals` terminals and `lanes`
-    /// instances, integrating by `rule`.
+    /// An empty history for the first `lanes` instances of a block with
+    /// `terminals` terminals, integrating by `rule`.
     pub fn new(terminals: usize, lanes: usize, rule: Rule) -> Self {
         let points = terminals * lanes;
         Self {
@@ -361,7 +361,10 @@ impl ChargeHistory {
     }
 
     /// The linearised device of `block` at `time` at the terminal voltages
-    /// `v`, in the `[terminal][lane]` layout, written to `trial`.
+    /// `v`, in the `[terminal][lane]` layout, written to `trial`. The
+    /// history's lane count sets the stride of `v` and the size of the
+    /// trial. A generated block with additional bound instances evaluates
+    /// only the first `self.lanes()` instances.
     ///
     /// The block's resistive part is evaluated with `gmin`, as
     /// [`Block::evaluate`] takes it, and its charge by
@@ -372,11 +375,12 @@ impl ChargeHistory {
     ///
     /// # Panics
     ///
-    /// When the block or the trial has another number of terminals or
-    /// instances than the history, when `v` is not the block's layout, when
-    /// `time` or the step to it is not finite, or when `time` does not
-    /// advance past the last accepted point. The trial is invalidated if
-    /// linearization panics, including in a block evaluator.
+    /// Panics if the terminal counts differ, the trial's lane count differs
+    /// from the history's, or `v` has a length other than `terminals * lanes`.
+    /// A generated block panics if it has fewer bound instances than requested.
+    /// The time and the step must be finite, and the time must advance past
+    /// the last accepted point. Any panic invalidates the trial, including
+    /// a panic in a block evaluator.
     pub fn linearize(&self, block: &dyn Block, time: f64, v: &[f64], gmin: f64, trial: &mut Trial) {
         trial.state = None;
         self.check(block, trial);
