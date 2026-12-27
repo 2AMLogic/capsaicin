@@ -160,10 +160,55 @@ than `ddt`, a name that is no access function and a parameter default that
 is not a constant expression each have their own kind, with the position of
 the token and the notes of the macro invocations that led there.
 
-The token stream, the syntax tree, the graph, the configuration and every
-diagnostic are documented in [`docs/verilog-a.md`](../docs/verilog-a.md),
-which also says which rules come from the Verilog-AMS language reference
-manual, version 2.4.0, and which are this crate's own.
+The model is then differentiated. Each branch flow and each net current is
+split into a resistive part and a charge, `g + ddt(q)`, and the Jacobian
+takes the derivative of both with respect to every voltage input and so
+with respect to the potential of each net. `ddt` may be reached through
+addition, a sign change, a constant scale and a constant choice. A varying
+choice can select the resistive part when both arms carry the same charge.
+An unsplittable flow gives an error that names the node:
+
+```rust
+# use capsaicin_verilog_a::graph::{Inputs, Value};
+# use capsaicin_verilog_a::{Config, Lowerer, MemProvider, Parser, Preprocessor};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let mut files = MemProvider::new();
+# files.add("d.va", r#"nature Voltage; units = "V"; access = V; abstol = 1e-6; endnature
+# nature Current; units = "A"; access = I; abstol = 1e-12; endnature
+# discipline electrical; potential Voltage; flow Current; enddiscipline
+# "#);
+let stream = Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
+    "c.va",
+    r#"`include "d.va"
+module c(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real c = 1.0p, leak = 1.0m;
+  analog begin
+    I(p, n) <+ ddt(c * V(p, n));
+    I(p, n) <+ leak * V(p, n);
+  end
+endmodule
+"#,
+)?;
+let mut models = Lowerer::new().lower(&Parser::default().parse(stream)?)?;
+let capacitor = &mut models[0];
+let parameters = capacitor.parameter_values(300.0, &[])?;
+let jacobian = capacitor.jacobian(&Inputs::new(&[1.0], &parameters, 300.0))?;
+let (p, n) = (capacitor.net("p").unwrap(), capacitor.net("n").unwrap());
+assert_eq!(jacobian.conductance[p], [1.0e-3, -1.0e-3]);
+assert_eq!(jacobian.capacitance[p], [1.0e-12, -1.0e-12]);
+assert_eq!(jacobian.point.flows[0], Some(Value::Real(1.0e-3)));
+assert_eq!(jacobian.flows[0].as_ref().unwrap().charge_value, 1.0e-12);
+# Ok(())
+# }
+```
+
+The token stream, the syntax tree, the graph and its derivatives, the
+configuration and every diagnostic are documented in
+[`docs/verilog-a.md`](../docs/verilog-a.md), which also says which rules
+come from the Verilog-AMS language reference manual, version 2.4.0, and
+which are this crate's own.
 
 Development: `cargo test -p capsaicin-verilog-a` runs the unit tests and the
 integration tests. No test reads a file from disk outside `tests/fixtures/`,

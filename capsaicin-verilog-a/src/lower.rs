@@ -17,6 +17,12 @@
 //! conditional statement. What it does not lower is a diagnostic, so
 //! nothing the parser accepted is dropped without one.
 //!
+//! A model is evaluated at an operating point by
+//! [`Model::operating_point`] and differentiated by
+//! [`Model::jacobian`](crate::diff), which first splits each flow into its
+//! resistive part and its charge
+//! ([`Model::split_flows`](crate::diff)).
+//!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
 use std::collections::HashSet;
@@ -30,6 +36,7 @@ use crate::ast::{
     ValueRange, VariableType,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
+use crate::diff::FlowParts;
 use crate::graph::{
     EvalError, Evaluation, Function, Graph, Input, Inputs, NodeId, NodeKind, Type, Value,
 };
@@ -651,6 +658,14 @@ pub struct Model {
     /// The typed expression graph: the parameter defaults, the analog
     /// block, then the sums above.
     pub graph: Graph,
+    /// The resistive part and the charge of each branch flow, in the order
+    /// of [`Model::flows`]: `None` where nothing contributes to the branch.
+    /// Populated by [`Model::split_flows`]. Call it again after editing the
+    /// roots or replacing the graph to refresh both lists of parts.
+    pub flow_parts: Vec<Option<FlowParts>>,
+    /// The same for the current out of each net, in the order of
+    /// [`Model::currents`].
+    pub current_parts: Vec<Option<FlowParts>>,
     statement_checks: Vec<StatementCheck>,
 }
 
@@ -1096,6 +1111,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 flows: Vec::new(),
                 currents: Vec::new(),
                 graph: Graph::new(),
+                flow_parts: Vec::new(),
+                current_parts: Vec::new(),
                 statement_checks: Vec::new(),
             },
             names: Vec::new(),
@@ -1136,7 +1153,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             EvalError::MissingInput(id)
             | EvalError::TypeMismatch(id)
             | EvalError::Unsupported(id)
-            | EvalError::NonFiniteFlow { node: id, .. } => (id, "has no value"),
+            | EvalError::Ddt(id)
+            | EvalError::NonFiniteFlow { node: id, .. }
+            | EvalError::NonFiniteDerivative { node: id, .. }
+            | EvalError::NonFiniteCharge { node: id, .. } => (id, "has no value"),
         };
         let site = this.model.graph.node(failed).site.clone();
         this.report(
@@ -2399,22 +2419,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             value: updated,
             branch_assignment: Some(site.start),
         });
-        let retained = match self.guard {
-            None => updated,
-            Some(condition) => {
-                let otherwise = previous.unwrap_or_else(|| self.zero(Type::Real, site));
-                self.model.graph.push(
-                    NodeKind::Select {
-                        condition,
-                        then: updated,
-                        otherwise,
-                    },
-                    Type::Real,
-                    site.clone(),
-                )
-            }
-        };
-        self.model.flows[branch] = Some(retained);
+        self.model.flows[branch] = Some(updated);
     }
 
     /// Conjoin a test with the enclosing path. The logical operator skips
@@ -2479,6 +2484,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .collect::<Vec<_>>();
         let depth = self.conditionals;
         let enclosing_guard = self.guard;
+        // Like variables, each arm starts with the incoming flows. Keep
+        // the running sum in statement order within the arm, then select
+        // the complete result. Guards still control the statement checks.
+        let incoming_flows = self.model.flows.clone();
         let mut arms = Vec::new();
         for (test, body) in &statement.arms {
             let condition = self
@@ -2518,7 +2527,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 };
                 bindings.push((index, std::mem::replace(value, previous)));
             }
-            arms.push((condition, bindings, contributions));
+            let flows = std::mem::replace(&mut self.model.flows, incoming_flows.clone());
+            arms.push((condition, bindings, contributions, flows));
         }
         self.frames.push(Vec::new());
         if let Some(otherwise) = &statement.otherwise {
@@ -2527,8 +2537,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.names.truncate(scope);
         self.conditionals = depth;
         self.guard = enclosing_guard;
-        for (condition, then_bindings, then_contributions) in arms.into_iter().rev() {
-            self.merge_arm(condition, &then_bindings, &then_contributions, site);
+        for (condition, then_bindings, then_contributions, then_flows) in arms.into_iter().rev() {
+            self.merge_arm(
+                condition,
+                &then_bindings,
+                &then_contributions,
+                &then_flows,
+                site,
+            );
         }
         let merged = self.frames.pop().expect("the merged frame");
         self.frames
@@ -2542,6 +2558,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         condition: NodeId,
         then_bindings: &[(usize, VariableValue)],
         then_contributions: &[Contribution],
+        then_flows: &[Option<NodeId>],
         site: &Site,
     ) {
         for &(index, then) in then_bindings {
@@ -2566,8 +2583,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             };
         }
         let else_contributions = std::mem::take(self.frames.last_mut().expect("the merged frame"));
-        // Retain one inspection entry per branch for this conditional.
-        // The actual branch flows are accumulated as each statement is lowered.
+        // Merge each affected flow and retain one inspection entry per branch.
         let mut branches = then_contributions
             .iter()
             .map(|c| c.branch)
@@ -2575,7 +2591,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .collect::<Vec<_>>();
         branches.sort_unstable();
         branches.dedup();
+        self.model.flows.resize(self.model.branches.len(), None);
         for branch in branches {
+            let then_flow = then_flows.get(branch).copied().flatten();
+            let else_flow = self.model.flows[branch];
+            let zero = self.model.graph.real(0.0, site.clone());
             let mut total = |contributions: &[Contribution]| {
                 contributions.iter().filter(|c| c.branch == branch).fold(
                     None,
@@ -2591,16 +2611,23 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             };
             let then = total(then_contributions);
             let otherwise = total(&else_contributions);
-            let zero = self.model.graph.real(0.0, site.clone());
-            let merged = self.model.graph.push(
-                NodeKind::Select {
-                    condition,
-                    then: then.unwrap_or(zero),
-                    otherwise: otherwise.unwrap_or(zero),
-                },
-                Type::Real,
-                site.clone(),
-            );
+            let mut select = |then: Option<NodeId>, otherwise: Option<NodeId>| {
+                self.model.graph.push(
+                    NodeKind::Select {
+                        condition,
+                        then: then.unwrap_or(zero),
+                        otherwise: otherwise.unwrap_or(zero),
+                    },
+                    Type::Real,
+                    site.clone(),
+                )
+            };
+            let merged = select(then, otherwise);
+            self.model.flows[branch] = Some(if (then_flow, else_flow) == (then, otherwise) {
+                merged
+            } else {
+                select(then_flow, else_flow)
+            });
             self.frames
                 .last_mut()
                 .expect("the parent frame")
@@ -3223,32 +3250,33 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         self.model.contributions = self.frames.pop().expect("the root frame");
         self.model.flows.resize(self.model.branches.len(), None);
-        let touching: Vec<(NodeId, usize, Option<usize>, Site)> = self
+        let mut net_terms: Vec<_> = self
             .model
-            .branches
+            .nets
             .iter()
-            .zip(&self.model.flows)
-            .filter_map(|(branch, flow)| {
-                flow.map(|flow| (flow, branch.plus, branch.minus, branch.site.clone()))
-            })
+            .map(|net| (Vec::new(), &net.site))
             .collect();
-        for net in 0..self.model.nets.len() {
-            let mut current = None;
-            for (flow, plus, minus, site) in &touching {
-                if *plus == net {
-                    current = Some(add(&mut self.model.graph, current, *flow, site));
-                }
-                if *minus == Some(net) {
-                    let negative = self.model.graph.push(
-                        NodeKind::Unary(UnaryOp::Minus, *flow),
-                        Type::Real,
-                        site.clone(),
-                    );
-                    current = Some(add(&mut self.model.graph, current, negative, site));
-                }
+        for (branch, &flow) in self.model.branches.iter().zip(&self.model.flows) {
+            let Some(flow) = flow else { continue };
+            let mut add_term = |net: usize, term| {
+                let (terms, site) = &mut net_terms[net];
+                terms.push(term);
+                *site = &branch.site;
+            };
+            add_term(branch.plus, flow);
+            if let Some(minus) = branch.minus {
+                let negative = self.model.graph.push(
+                    NodeKind::Unary(UnaryOp::Minus, flow),
+                    Type::Real,
+                    branch.site.clone(),
+                );
+                add_term(minus, negative);
             }
-            self.model.currents.push(current);
         }
+        self.model.currents = net_terms
+            .into_iter()
+            .map(|(terms, site)| self.model.graph.net_sum(terms, site))
+            .collect();
     }
 }
 

@@ -7,8 +7,9 @@
 //! never [`Type::String`], and a [`NodeKind`]: an explicit [`Input`] (a
 //! branch voltage, a parameter or `$temperature`), a constant, an
 //! operator, a call to a mathematical [`Function`], a [`Select`](NodeKind::Select)
-//! for the conditional operator and the merge of an `if`, or the
-//! [`Ddt`](NodeKind::Ddt) analog operator. Parentheses are gone, integer and
+//! for the conditional operator and the merge of an `if`, the
+//! [`Ddt`](NodeKind::Ddt) analog operator, or a [`NetSum`](NodeKind::NetSum)
+//! of signed branch terms. Parentheses are gone, integer and
 //! real arithmetic are kept apart by explicit conversions
 //! ([`ToReal`](NodeKind::ToReal), [`ToInteger`](NodeKind::ToInteger)), and a
 //! variable that is assigned again is a new node, so a value read at a
@@ -21,7 +22,12 @@
 //! both arms of a select are computed for inspection.
 //! [Model evaluation](crate::lower::Model::operating_point) follows the
 //! selected statement arm. Logical and conditional expressions containing
-//! analog operators evaluate all operands (LRM 4.2.3). The rules come from the Verilog-AMS
+//! analog operators evaluate all operands (LRM 4.2.3).
+//! [`tangents`](Graph::tangents) takes the derivative of every node along
+//! one direction of the voltage inputs, by the forward-mode rules of
+//! [`diff`](crate::diff), which also splits the flows of a model into a
+//! resistive part and a charge and gives their Jacobian.
+//! The rules come from the Verilog-AMS
 //! language reference manual, version 2.4.0 ([`docs/sources.md`]): clause
 //! 3.2 for integer arithmetic and the initial value of a variable, 4.2.1 for
 //! the conversions and the integer division, 4.2.4 for the modulus, 4.3 for
@@ -29,9 +35,12 @@
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::ast::{BinaryOp, Site, UnaryOp};
+use crate::diff::FlowParts;
+use crate::diff::Slope;
 use crate::source::Span;
 
 /// A value of the graph, or of a parameter: an integer, a real or a string
@@ -241,6 +250,9 @@ pub enum NodeKind {
     Real(f64),
     Unary(UnaryOp, NodeId),
     Binary(BinaryOp, NodeId, NodeId),
+    /// The signed branch terms of a net current or charge. Sum all terms
+    /// before rounding, both for the value and for its derivative.
+    NetSum(Vec<NodeId>),
     /// An integer as a real (LRM 4.2.1.2).
     ToReal(NodeId),
     /// A real as an integer, rounded to the nearest integer and away from
@@ -256,6 +268,36 @@ pub enum NodeKind {
     },
     /// `ddt(x)`, the time derivative of `x` (LRM 4.5.3).
     Ddt(NodeId),
+}
+
+impl NodeKind {
+    /// Applies `operand` to every node this one reads: for a `Select`,
+    /// its condition and both arms, whether or not the value selects them.
+    pub fn each_operand(&self, mut operand: impl FnMut(NodeId)) {
+        match self {
+            NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => {}
+            NodeKind::Unary(_, a)
+            | NodeKind::ToReal(a)
+            | NodeKind::ToInteger(a)
+            | NodeKind::Ddt(a) => operand(*a),
+            NodeKind::Binary(_, a, b) => {
+                operand(*a);
+                operand(*b);
+            }
+            NodeKind::Call(_, args) | NodeKind::NetSum(args) => {
+                args.iter().copied().for_each(operand)
+            }
+            NodeKind::Select {
+                condition,
+                then,
+                otherwise,
+            } => {
+                operand(*condition);
+                operand(*then);
+                operand(*otherwise);
+            }
+        }
+    }
 }
 
 /// One operation of the graph.
@@ -280,6 +322,12 @@ pub struct Node {
 pub struct NodeId(usize);
 
 impl NodeId {
+    /// The node at `index` in [`Graph::nodes`], which exists as long as the
+    /// index is below [`Graph::len`].
+    pub fn from_index(index: usize) -> Self {
+        Self(index)
+    }
+
     /// The node's index in [`Graph::nodes`].
     pub fn index(self) -> usize {
         self.0
@@ -293,9 +341,17 @@ impl fmt::Display for NodeId {
 }
 
 /// A typed expression graph in topological order.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Graph {
     nodes: Vec<Node>,
+    /// Decompositions of immutable nodes in this graph, keyed by source node.
+    pub(crate) split_parts: HashMap<NodeId, FlowParts>,
+}
+
+impl PartialEq for Graph {
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes
+    }
 }
 
 impl Graph {
@@ -314,7 +370,9 @@ impl Graph {
             | NodeKind::ToInteger(a)
             | NodeKind::Ddt(a) => self.nodes[a.0].constant,
             NodeKind::Binary(_, a, b) => self.nodes[a.0].constant && self.nodes[b.0].constant,
-            NodeKind::Call(_, args) => args.iter().all(|a| self.nodes[a.0].constant),
+            NodeKind::Call(_, args) | NodeKind::NetSum(args) => {
+                args.iter().all(|a| self.nodes[a.0].constant)
+            }
             NodeKind::Select {
                 condition,
                 then,
@@ -339,6 +397,23 @@ impl Graph {
             site,
         });
         id
+    }
+
+    /// The current or charge at one net, from its already signed branch terms.
+    pub(crate) fn net_sum(&mut self, terms: Vec<NodeId>, site: &Site) -> Option<NodeId> {
+        let kind = match terms[..] {
+            [] => return None,
+            [only] => return Some(only),
+            [a, b] => NodeKind::Binary(BinaryOp::Add, a, b),
+            _ => NodeKind::NetSum(terms),
+        };
+        Some(self.push(kind, Type::Real, site.clone()))
+    }
+
+    /// Drops every node from index `len` on. No remaining node reads one of
+    /// them, since a node comes after the nodes it reads.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.nodes.truncate(len);
     }
 
     /// Enforce eager evaluation for a source expression containing an
@@ -409,10 +484,25 @@ impl Graph {
         Evaluation {
             graph: self,
             values: vec![None; self.len()],
+            direction: None,
+            slopes: Vec::new(),
         }
     }
 
-    fn evaluate_node<'a>(
+    /// A demand-driven evaluation that also takes the derivative of every
+    /// node it reads along `direction`, whose entry `k` is the rate of
+    /// change of voltage input `k`. A voltage input the direction does not
+    /// name does not change. Reading a node that reads `ddt` is an error.
+    pub(crate) fn differentiation(&self, direction: Vec<f64>) -> Evaluation<'_> {
+        Evaluation {
+            graph: self,
+            values: vec![None; self.len()],
+            direction: Some(direction),
+            slopes: vec![Slope::default(); self.len()],
+        }
+    }
+
+    pub(crate) fn evaluate_node<'a>(
         &self,
         node: &Node,
         get: impl Fn(NodeId) -> &'a Value,
@@ -439,6 +529,9 @@ impl Graph {
                 .cloned()
                 .ok_or(EvalError::MissingInput(id))?,
             NodeKind::Input(Input::Temperature) => Value::Real(inputs.temperature),
+            NodeKind::NetSum(terms) => {
+                Value::Real(crate::diff::terminal_sum(terms.iter().copied().map(real)))
+            }
             NodeKind::Integer(i) => Value::Integer(*i),
             NodeKind::Real(x) => Value::Real(*x),
             NodeKind::ToReal(a) => Value::Real(real(*a)),
@@ -665,10 +758,17 @@ fn in_power_domain(x: f64, y: f64) -> bool {
 }
 
 /// A demand-driven evaluation for one set of inputs. Use an explicit
-/// stack because a chain of assignments can be arbitrarily deep.
+/// stack because a chain of assignments can be arbitrarily deep. With a
+/// direction it is also a forward-mode differentiation
+/// ([`diff`](crate::diff)).
 pub(crate) struct Evaluation<'a> {
     graph: &'a Graph,
     values: Vec<Option<Value>>,
+    /// The direction of the voltage inputs each node is differentiated
+    /// along, or `None` to evaluate values only.
+    direction: Option<Vec<f64>>,
+    /// The derivative of each node read so far along `direction`.
+    slopes: Vec<Slope>,
 }
 
 impl Evaluation<'_> {
@@ -692,7 +792,16 @@ impl Evaluation<'_> {
                     }
                     Some(_) => Some(*b),
                 },
-                NodeKind::Call(_, args) => args.iter().copied().find(missing),
+                NodeKind::Call(_, args) | NodeKind::NetSum(args) => {
+                    // Schedule all missing operands in evaluation order. A
+                    // net can have arbitrarily many incident branches.
+                    let depth = stack.len();
+                    stack.extend(args.iter().rev().copied().filter(missing));
+                    if stack.len() > depth {
+                        continue;
+                    }
+                    None
+                }
                 NodeKind::Select {
                     condition,
                     then,
@@ -719,10 +828,34 @@ impl Evaluation<'_> {
                 continue;
             }
             let get = |id: NodeId| self.values[id.0].as_ref().expect("evaluated operand");
-            self.values[id.0] = Some(self.graph.evaluate_node(node, get, inputs, id)?);
+            let value = self.graph.evaluate_node(node, get, inputs, id)?;
+            if let Some(direction) = &self.direction {
+                let slope = |id: NodeId| &self.slopes[id.0];
+                let slope = crate::diff::slope_node(
+                    self.graph,
+                    &value,
+                    get,
+                    slope,
+                    direction,
+                    &inputs.constants,
+                    id,
+                )?;
+                self.slopes[id.0] = slope;
+            }
+            self.values[id.0] = Some(value);
             stack.pop();
         }
         Ok(self.values[root.0].clone().expect("evaluated root"))
+    }
+
+    /// The derivative of `root` along the direction of a
+    /// [`differentiation`](Graph::differentiation), which reads every node
+    /// on the way as [`read`](Self::read) does, so an unselected arm is
+    /// never differentiated.
+    pub(crate) fn tangent(&mut self, root: NodeId, inputs: &Inputs<'_>) -> Result<f64, EvalError> {
+        self.read(root, inputs)?;
+        debug_assert!(self.direction.is_some(), "a derivative needs a direction");
+        Ok(self.slopes[root.0].value())
     }
 }
 
@@ -751,8 +884,13 @@ fn write_node(kind: &NodeKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         NodeKind::Binary(op, a, b) => write!(f, "({} {a} {b})", op.symbol()),
         NodeKind::ToReal(a) => write!(f, "(to_real {a})"),
         NodeKind::ToInteger(a) => write!(f, "(to_integer {a})"),
-        NodeKind::Call(function, args) => {
-            write!(f, "({}", function.name())?;
+        NodeKind::Call(_, args) | NodeKind::NetSum(args) => {
+            let name = if let NodeKind::Call(function, _) = kind {
+                function.name()
+            } else {
+                "net_sum"
+            };
+            write!(f, "({name}")?;
             for a in args {
                 write!(f, " {a}")?;
             }
@@ -812,6 +950,20 @@ pub enum EvalError {
     /// A reached branch assignment or terminal-current sum produced NaN
     /// or infinity. The span locates the assignment or sum in the source.
     NonFiniteFlow { node: NodeId, span: Span },
+    /// A derivative was asked of a node that reads `ddt`: the time
+    /// derivative has no derivative with respect to the voltages at an
+    /// operating point. Split the flow first
+    /// ([`Model::split_flows`](crate::lower::Model::split_flows)).
+    Ddt(NodeId),
+    /// A Jacobian entry of a flow was NaN or infinity at an operating
+    /// point where the flow itself is finite: a singular point such as
+    /// `sqrt(0)` under a varying argument. The span locates the part of
+    /// the flow in the source.
+    NonFiniteDerivative { node: NodeId, span: Span },
+    /// A selected charge of a flow or a net current was NaN or infinity,
+    /// although `ddt` of it is zero at an operating point. The span locates
+    /// the charge in the source.
+    NonFiniteCharge { node: NodeId, span: Span },
 }
 
 impl std::error::Error for EvalError {}
@@ -840,6 +992,20 @@ impl fmt::Display for EvalError {
             EvalError::NonFiniteFlow { node, span } => write!(
                 f,
                 "the analog flow at {node} is not finite (source file {}, byte {})",
+                span.file, span.start
+            ),
+            EvalError::NonFiniteCharge { node, span } => write!(
+                f,
+                "the charge at {node} is not finite (source file {}, byte {})",
+                span.file, span.start
+            ),
+            EvalError::Ddt(id) => write!(
+                f,
+                "the derivative at {id} reads ddt, which has no derivative with respect to the voltages at an operating point: split the flow into its resistive part and its charge"
+            ),
+            EvalError::NonFiniteDerivative { node, span } => write!(
+                f,
+                "the derivative at {node} is not finite (source file {}, byte {})",
                 span.file, span.start
             ),
         }
@@ -911,22 +1077,19 @@ mod tests {
         let rounded = graph.push(NodeKind::ToInteger(half), Type::Integer, site());
         let rounded_negative =
             graph.push(NodeKind::ToInteger(negative_half), Type::Integer, site());
-        let zero = graph.integer(0, site());
-        let by_zero = graph.push(
-            NodeKind::Binary(BinaryOp::Modulo, a, zero),
-            Type::Integer,
-            site(),
-        );
         let inputs = Inputs::new(&[], &[], 0.0);
-        // The graph without the remainder by zero has a value for every node.
-        let sound = Graph {
-            nodes: graph.nodes[..by_zero.index()].to_vec(),
-        };
-        let values = sound.evaluate(&inputs).unwrap();
+        let values = graph.evaluate(&inputs).unwrap();
         assert_eq!(values[quotient.index()], Value::Integer(3));
         assert_eq!(values[wrapped.index()], Value::Integer(i32::MIN));
         assert_eq!(values[rounded.index()], Value::Integer(3));
         assert_eq!(values[rounded_negative.index()], Value::Integer(-3));
+
+        let zero = graph.integer(0, site());
+        graph.push(
+            NodeKind::Binary(BinaryOp::Modulo, a, zero),
+            Type::Integer,
+            site(),
+        );
         assert_eq!(graph.evaluate(&inputs), Err(EvalError::DivideByZero(a)));
     }
 
