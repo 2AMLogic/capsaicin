@@ -1202,3 +1202,74 @@ fn discipline_domains_cannot_repeat_or_bind_discrete_natures() {
         );
     }
 }
+
+#[test]
+fn named_blocks_are_names_of_their_scope() {
+    for analog in [
+        "begin begin : value real q; end begin : value real q; end end",
+        "begin begin : value end begin begin : value end end end",
+        "begin : top if (0) begin : value end else begin : value end end",
+        "begin : top real value; begin : value end end",
+    ] {
+        let source = module("", analog);
+        let found = failures(&source);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(
+            found[0].contains("is declared twice in one scope"),
+            "{found:#?}"
+        );
+    }
+    for source in [
+        module("", "begin : V I(p, n) <+ V(p, n); end"),
+        module("", "I(p, n) <+ V(p, n); analog begin : V end"),
+    ] {
+        let found = failures(&source);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].contains("'V' is a named block here"), "{found:#?}");
+    }
+}
+
+#[test]
+fn nature_and_discipline_operands_are_validated() {
+    let base = "nature T; units = \"V\"; access = T; ";
+    for (attributes, needle, expected) in [
+        (
+            "abstol = 1e-6; ddt_nature = Missing;",
+            "Missing",
+            "error[unknown_symbol]: the nature 'Missing' is not declared",
+        ),
+        (
+            "abstol = 1e-6; idt_nature = 1;",
+            "idt_nature",
+            "error[invalid_declaration]: idt_nature must name a nature (LRM 3.6.1.2)",
+        ),
+        (
+            "abstol = \"oops\";",
+            "abstol",
+            "error[invalid_declaration]: abstol must be a numeric constant expression (LRM 3.6.1.2)",
+        ),
+    ] {
+        one_at(&format!("{base}{attributes} endnature"), needle, expected);
+    }
+    for (attribute, needle, expected) in [
+        (
+            "flow.abstol = 1.0;",
+            "flow.abstol",
+            "error[invalid_declaration]: the discipline 'd' overrides an attribute of its flow, which binds no nature (LRM 3.6.2.5)",
+        ),
+        (
+            "potential.abstol = \"oops\";",
+            "potential.abstol",
+            "error[invalid_declaration]: abstol must be a numeric constant expression (LRM 3.6.1.2)",
+        ),
+        (
+            "potential.ddt_nature = Missing;",
+            "Missing",
+            "error[unknown_symbol]: the nature 'Missing' is not declared",
+        ),
+    ] {
+        let source =
+            format!("{ELECTRICAL}discipline d; potential Voltage; {attribute} enddiscipline");
+        one_at(&source, needle, expected);
+    }
+}

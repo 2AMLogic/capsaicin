@@ -19,6 +19,8 @@ use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Parser, Preprocessor, Syn
 const ELECTRICAL: &str = "\
 nature Voltage; units = \"V\"; access = V; idt_nature = Flux; abstol = 1e-6; endnature
 nature Current; units = \"A\"; access = I; idt_nature = Charge; abstol = 1e-12; endnature
+nature Flux; units = \"Wb\"; access = Phi; abstol = 1e-9; endnature
+nature Charge; units = \"coul\"; access = Q; abstol = 1e-14; endnature
 discipline electrical; potential Voltage; flow Current; enddiscipline
 ";
 
@@ -1423,4 +1425,89 @@ fn a_variable_can_be_read_after_every_arm_assigns_it() {
             .unwrap();
         assert_eq!(point.flows, [Some(Value::Real(expected))]);
     }
+}
+
+fn flows(model: &Model, voltages: &[f64]) -> Result<Vec<Option<Value>>, EvalError> {
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    model
+        .operating_point(&Inputs::new(voltages, &parameters, 300.0))
+        .map(|point| point.flows)
+}
+
+#[test]
+fn a_scaled_literal_rounds_once() {
+    let model = module(
+        "parameter real r = 1.001k from [1001:1002], s = 1.001e3;
+         analog I(p,n) <+ (r == s) ? 1.0 : 9.0;",
+    );
+    assert_eq!(
+        model.parameter_values(300.0, &[]).unwrap(),
+        [Value::Real(1001.0), Value::Real(1001.0)]
+    );
+    assert_eq!(flows(&model, &[0.0]), Ok(vec![Some(Value::Real(1.0))]));
+}
+
+#[test]
+fn a_reached_derivative_evaluates_its_argument() {
+    let parameter = "parameter integer k = 0;";
+    for analog in [
+        "analog I(p,n) <+ ddt(1 % k);",
+        "analog if (V(p,n) == 0.0) I(p,n) <+ 0.0; else I(p,n) <+ 1.0; analog I(p,n) <+ ddt(1 % k);",
+    ] {
+        let model = module(&format!("{parameter} {analog}"));
+        assert!(
+            matches!(flows(&model, &[0.0]), Err(EvalError::DivideByZero(_))),
+            "{analog}"
+        );
+    }
+    let skipped = module(&format!("{parameter} analog if (k) I(p,n) <+ ddt(1 % k);"));
+    assert_eq!(flows(&skipped, &[0.0]), Ok(vec![Some(Value::Real(0.0))]));
+}
+
+#[test]
+fn a_port_branch_has_no_voltage() {
+    let model = module("branch (<p>) through_port; branch (p) to_ground;");
+    let port = model.branch("through_port").unwrap();
+    let ground = model.branch("to_ground").unwrap();
+    assert_eq!(model.voltage_of(port), None);
+    assert!(model.voltage_of(ground).is_some());
+    assert!(module("branch (<p>) through_port;").voltages.is_empty());
+}
+
+#[test]
+fn an_overwritten_initialiser_is_still_evaluated() {
+    for body in [
+        "real q = 1 % k; analog begin q = 3; I(p,n) <+ q; end",
+        "analog begin : b real q = 1 % k; q = 3; I(p,n) <+ q; end",
+        "analog if (k) begin : b real q = 1 % k; q = 3; I(p,n) <+ q; end",
+    ] {
+        let model = module(&format!("parameter integer k = 0; {body}"));
+        assert!(
+            matches!(flows(&model, &[0.0]), Err(EvalError::DivideByZero(_))),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn atan2_is_zero_at_the_origin() {
+    for arguments in ["0.0, 0.0", "0.0, -0.0", "-0.0, 0.0", "-0.0, -0.0"] {
+        let model = module(&format!("analog I(p,n) <+ atan2({arguments});"));
+        assert_eq!(
+            flows(&model, &[0.0]),
+            Ok(vec![Some(Value::Real(0.0))]),
+            "{arguments}"
+        );
+    }
+}
+
+#[test]
+fn block_names_may_repeat_at_different_levels() {
+    let model = module(
+        "analog begin : a
+             begin : a real q = 1.0; I(p,n) <+ q; end
+             begin : b begin : a real q = 2.0; I(p,n) <+ q; end end
+         end",
+    );
+    assert_eq!(flows(&model, &[0.0]), Ok(vec![Some(Value::Real(3.0))]));
 }

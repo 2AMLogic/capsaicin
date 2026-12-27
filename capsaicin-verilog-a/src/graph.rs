@@ -598,6 +598,9 @@ impl Graph {
                     Function::Asin => Value::Real(x(0).asin()),
                     Function::Acos => Value::Real(x(0).acos()),
                     Function::Atan => Value::Real(x(0).atan()),
+                    // LRM Table 4-15: zero when both arguments are zero,
+                    // whatever their signs.
+                    Function::Atan2 if x(0) == 0.0 && x(1) == 0.0 => Value::Real(0.0),
                     Function::Atan2 => Value::Real(x(0).atan2(x(1))),
                     Function::Sinh => Value::Real(x(0).sinh()),
                     Function::Cosh => Value::Real(x(0).cosh()),
@@ -698,11 +701,10 @@ impl Evaluation<'_> {
                     Some(value) if value.is_zero() => *otherwise,
                     Some(_) => *then,
                 }),
-                // At an operating point ddt is zero regardless of its operand.
-                NodeKind::Ddt(_)
-                | NodeKind::Input(_)
-                | NodeKind::Integer(_)
-                | NodeKind::Real(_) => None,
+                // At an operating point ddt is zero, but its argument is still
+                // evaluated, and can be in error (LRM 4.5.3).
+                NodeKind::Ddt(a) => Some(*a),
+                NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => None,
             };
             if let Some(dependency) = next.filter(missing) {
                 stack.push(dependency);

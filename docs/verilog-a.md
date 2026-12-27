@@ -752,7 +752,10 @@ checks that `abstol` is declared where required and leaves its value to the
 solver stage. A discipline can bind its potential and its flow once each
 and declare its domain once. A discrete discipline cannot bind a nature
 (3.6.2.2). The lowerer diagnoses a repeated binding at the second aspect
-keyword and an unknown nature at its name.
+keyword and an unknown nature at its name. `abstol`, in a nature or
+overridden in a discipline, is a numeric constant expression;
+`ddt_nature` and `idt_nature` name declared natures; and a discipline
+overrides only an aspect it binds (3.6.2.5).
 
 | Name | Resolves to | Rule |
 |---|---|---|
@@ -764,9 +767,11 @@ keyword and an unknown nature at its name.
 | `potential(...)`, `flow(...)` | the potential or the flow of the branch, whatever the names | the generic access functions of 5.5.1 |
 
 A block is a scope: a name declared in a named block is not the module's,
-and a name declared twice in one scope is `duplicate_symbol`. A default, a
+and a name declared twice in one scope is `duplicate_symbol`. A block
+name is a name of the enclosing scope (5.3.2, 6.7). A default, a
 range bound and variable declaration initialiser are constant expressions
-(3.2, 3.4, 5.3). This applies inside named blocks too. Use a procedural
+(3.2, 3.4, 5.3). `Model::operating_point` evaluates every initialiser,
+including one whose value is overwritten before it is read. This applies inside named blocks too. Use a procedural
 assignment to initialise a variable from a signal. A variable the analog
 block never assigns keeps its declaration value, or zero of its type if
 it has no initialiser (3.2). An analog variable can retain its value
@@ -838,7 +843,8 @@ access name at both terminals. Generic `potential` or `flow` on a named
 branch can access a shared aspect with different access names. On an
 unnamed two-net branch these generic functions require both nets to have
 the same discipline (5.5.1). A named branch is checked where it is
-declared, and a port branch names a port. A direction declaration names a
+declared, and a port branch names a port. A port branch has no voltage
+(3.12.1). A direction declaration names a
 port of the header, once. Every header port needs a direction, and ports of a
 signal-flow discipline take `input` or `output` (1.3.4, 6.5.2.2).
 Two base natures cannot declare one access name, and a net or branch of
@@ -894,7 +900,9 @@ simulation, and the `Site` of the construct it lowers.
 - `Graph::evaluate` gives every node its value at an operating point, an
   `Inputs`: the voltage of each pair of nets, the value of each parameter,
   the temperature and the constants. It is the operating-point value,
-  where `ddt` is zero (4.5.3: "In DC analysis, ddt() returns zero (0)"),
+  where `ddt` is zero (4.5.3: "In DC analysis, ddt() returns zero (0)")
+  and a reached `ddt` still evaluates its operand, so an error there is
+  reported,
   and the inspection of all nodes includes both arms of a `Select`.
   `Model::operating_point` evaluates reached conditions, assignments and
   contributions in statement order before reading flows and currents.
@@ -920,7 +928,7 @@ the parser accepts and this stage does not lower is one of:
 |---|---|---|
 | `unknown_symbol` | a name no declaration binds; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
 | `duplicate_symbol` | a name declared twice in one scope; a nature or a discipline declared twice; a net with two disciplines | `'x' is declared twice in one scope` |
-| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
+| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
 | `unsupported_operation` | an analog operator other than `ddt` (`limexp`, `transition`, the noise functions, `idt`); a system task other than `$strobe`; a system function other than `$temperature` and `$vt`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt` |

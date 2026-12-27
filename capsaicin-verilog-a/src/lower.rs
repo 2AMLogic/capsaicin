@@ -56,6 +56,7 @@ impl Lowerer {
             tree,
             natures: Vec::new(),
             disciplines: Vec::new(),
+            nature_references: Vec::new(),
             diagnostics: Diagnostics::new(),
         };
         for description in &tree.descriptions {
@@ -97,6 +98,9 @@ struct Run<'a> {
     tree: &'a SyntaxTree,
     natures: Vec<NatureInfo>,
     disciplines: Vec<DisciplineInfo>,
+    /// The natures named by `ddt_nature` and `idt_nature`, which may be
+    /// declared later.
+    nature_references: Vec<Name>,
     diagnostics: Diagnostics,
 }
 
@@ -168,6 +172,11 @@ impl<'a> Run<'a> {
             }
             let value = attribute.value.as_ref().map(|value| &value.kind);
             match name {
+                "abstol" | "ddt_nature" | "idt_nature" => self.attribute_operand(
+                    name,
+                    attribute.value.as_ref(),
+                    &attribute.site,
+                ),
                 "units" if nature.parent.is_some() => self.report(
                     DiagnosticKind::InvalidDeclaration,
                     &attribute.site,
@@ -236,6 +245,28 @@ impl<'a> Run<'a> {
             base: None,
             units,
         });
+    }
+
+    /// The value of a tolerance or of a related nature, in a nature or
+    /// overridden in a discipline (LRM 3.6.1.2, 3.6.2.5).
+    fn attribute_operand(&mut self, attribute: &str, value: Option<&Expr>, site: &Site) {
+        match (attribute, value.map(|value| &value.kind)) {
+            ("abstol", _) if value.is_some_and(is_numeric_constant) => {}
+            ("abstol", _) => self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                "abstol must be a numeric constant expression (LRM 3.6.1.2)",
+            ),
+            ("ddt_nature" | "idt_nature", Some(ExprKind::Ident(name))) => {
+                self.nature_references.push(name.clone());
+            }
+            ("ddt_nature" | "idt_nature", _) => self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!("{attribute} must name a nature (LRM 3.6.1.2)"),
+            ),
+            _ => {}
+        }
     }
 
     fn declare_discipline(&mut self, discipline: &crate::ast::Discipline) {
@@ -309,7 +340,34 @@ impl<'a> Run<'a> {
                         domain = Some(*discrete);
                     }
                 }
+                // Checked below, once every binding is known.
                 DisciplineItem::Override { .. } => {}
+            }
+        }
+        for item in &discipline.items {
+            if let DisciplineItem::Override {
+                aspect,
+                attribute,
+                value,
+                site,
+            } = item
+            {
+                let bound = match aspect {
+                    Aspect::Potential => &info.potential,
+                    Aspect::Flow => &info.flow,
+                };
+                if bound.is_none() {
+                    self.report(
+                        DiagnosticKind::InvalidDeclaration,
+                        site,
+                        format!(
+                            "the discipline '{}' overrides an attribute of its {}, which binds no nature (LRM 3.6.2.5)",
+                            discipline.name.text,
+                            aspect.keyword()
+                        ),
+                    );
+                }
+                self.attribute_operand(&attribute.text, Some(value), site);
             }
         }
         info.discrete = domain.unwrap_or(false);
@@ -341,6 +399,15 @@ impl<'a> Run<'a> {
     /// Every nature derives from a declared nature, directly or through
     /// a discipline's binding, and from no cycle (LRM 3.6.1.1, 3.6.2.6).
     fn check_parents(&mut self) {
+        for name in std::mem::take(&mut self.nature_references) {
+            if self.nature(&name.text).is_none() {
+                self.report(
+                    DiagnosticKind::UnknownSymbol,
+                    &name.site,
+                    format!("the nature '{}' is not declared", name.text),
+                );
+            }
+        }
         for index in 0..self.natures.len() {
             let (name, site) = {
                 let nature = &self.natures[index];
@@ -447,6 +514,8 @@ impl<'a> Run<'a> {
 enum Binding {
     Net(usize),
     Branch(usize),
+    /// A named block of the scope (LRM 5.3.2).
+    Block,
     /// A parameter: its index in the model.
     Parameter(usize),
     Variable {
@@ -725,7 +794,7 @@ impl Model {
     /// The voltage of `branch` as the branch reads it: the input node of
     /// its nets, and whether the branch runs against their direction, in
     /// which case the voltage is the negation of the node. A flow-only
-    /// branch has no voltage.
+    /// branch and a port branch have no voltage.
     pub fn voltage_of(&self, branch: usize) -> Option<(NodeId, bool)> {
         let branch = self.branches.get(branch)?;
         let voltage = &self.voltages[branch.voltage?];
@@ -974,6 +1043,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 Item::Branch(declaration) => this.branch_declaration(declaration),
                 Item::Declaration(declaration) => this.declaration(declaration, false),
                 _ => {}
+            }
+        }
+        // Block names are declared before any statement of their scope
+        // resolves a name.
+        for item in &module.items {
+            if let Item::Analog(block) = item {
+                this.declare_block_names(&block.body);
             }
         }
         for item in &module.items {
@@ -1248,7 +1324,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             _ => return,
         };
         let bindings = self.resolve_terminals(plus, minus, &declaration.site);
-        let voltage = bindings.and_then(|b| self.branch_voltage(plus, minus, b, &declaration.site));
+        // A port branch measures the flow through the port boundary (LRM
+        // 3.12.1), not the potential between the port and ground.
+        let voltage = bindings
+            .filter(|_| !port)
+            .and_then(|b| self.branch_voltage(plus, minus, b, &declaration.site));
         for name in &declaration.names {
             self.branch_bindings.push(bindings);
             self.declare_name(name, Binding::Branch(self.model.branches.len()));
@@ -1454,6 +1534,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     &callee_site,
                     format!(
                         "'{}' is a parameter or a variable here, so it is not an access function or a supported function",
+                        name.text
+                    ),
+                );
+                return None;
+            }
+            Callee::Identifier(name) if self.lookup(&name.text) == Some(&Binding::Block) => {
+                self.report(
+                    DiagnosticKind::UnknownSymbol,
+                    &callee_site,
+                    format!(
+                        "'{}' is a named block here, so it is not an access function or a supported function",
                         name.text
                     ),
                 );
@@ -1674,8 +1765,19 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                             let node = self.in_constant(context, |this| {
                                 this.expression_for(initial, Some(ty))
                             });
-                            node.map(|node| self.converted(node, ty, &variable.name.site))
-                                .unwrap_or_else(|| self.zero(ty, &variable.name.site))
+                            match node {
+                                Some(node) => {
+                                    let node = self.converted(node, ty, &variable.name.site);
+                                    // Initialisation happens whether or not
+                                    // the block runs or the value is read.
+                                    self.model.statement_checks.push(StatementCheck {
+                                        guard: None,
+                                        value: node,
+                                    });
+                                    node
+                                }
+                                None => self.zero(ty, &variable.name.site),
+                            }
                         }
                         None => self.zero(ty, &variable.name.site),
                     };
@@ -1882,16 +1984,49 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
+    /// Declares, in the current scope, the names of the blocks `statement`
+    /// puts there. An unnamed block without declarations opens no scope.
+    fn declare_block_names(&mut self, statement: &Statement) {
+        match &statement.kind {
+            StatementKind::Block(block) => match &block.name {
+                Some(name) => self.declare_name(name, Binding::Block),
+                None if block.declarations.is_empty() => {
+                    for statement in &block.statements {
+                        self.declare_block_names(statement);
+                    }
+                }
+                None => {}
+            },
+            StatementKind::If(if_statement) => {
+                for (_, arm) in &if_statement.arms {
+                    self.declare_block_names(arm);
+                }
+                if let Some(otherwise) = &if_statement.otherwise {
+                    self.declare_block_names(otherwise);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn block(&mut self, block: &Block) {
-        self.marks.push(self.names.len());
-        for declaration in &block.declarations {
-            self.declaration(declaration, true);
+        let scope = block.name.is_some() || !block.declarations.is_empty();
+        if scope {
+            self.marks.push(self.names.len());
+            for declaration in &block.declarations {
+                self.declaration(declaration, true);
+            }
+            for statement in &block.statements {
+                self.declare_block_names(statement);
+            }
         }
         for statement in &block.statements {
             self.statement(statement);
         }
-        let mark = self.marks.pop().expect("a block pushed a mark");
-        self.names.truncate(mark);
+        if scope {
+            let mark = self.marks.pop().expect("a block pushed a mark");
+            self.names.truncate(mark);
+        }
     }
 
     fn assignment(&mut self, target: &Expr, value: &Expr) {
@@ -1923,6 +2058,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     "'{}' is a parameter, and a parameter cannot be assigned (LRM 3.4)",
                     name.text
                 ),
+            ),
+            Some((_, Binding::Block)) => self.report(
+                DiagnosticKind::InvalidType,
+                &name.site,
+                format!("'{}' is a named block and cannot be assigned", name.text),
             ),
             Some((_, Binding::Net(_) | Binding::Branch(_))) => self.report(
                 DiagnosticKind::InvalidType,
@@ -2435,6 +2575,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     }
                 }
             }
+            Some(Binding::Block) => {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    site,
+                    format!("'{}' is a named block and has no value", name.text),
+                );
+                None
+            }
             Some(Binding::Net(_) | Binding::Branch(_)) => {
                 self.report(
                     DiagnosticKind::InvalidType,
@@ -2820,6 +2968,22 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             self.model.currents.push(current);
         }
+    }
+}
+
+/// Whether `expr` is a number written with literals, operators and the
+/// mathematical functions.
+fn is_numeric_constant(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Integer(_) | ExprKind::Real(_) | ExprKind::Based { .. } => true,
+        ExprKind::Paren(a) | ExprKind::Unary(_, a) => is_numeric_constant(a),
+        ExprKind::Binary(_, a, b) => is_numeric_constant(a) && is_numeric_constant(b),
+        ExprKind::Conditional(a, b, c) => [a, b, c].into_iter().all(|e| is_numeric_constant(e)),
+        ExprKind::Call(call) => {
+            matches!(call.callee, Callee::Keyword(word) if function_of(word).is_some())
+                && call.arguments.iter().all(is_numeric_constant)
+        }
+        ExprKind::String(_) | ExprKind::Ident(_) | ExprKind::PortProbe(_) => false,
     }
 }
 

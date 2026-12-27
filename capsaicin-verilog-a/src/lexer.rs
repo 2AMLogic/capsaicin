@@ -250,26 +250,27 @@ fn number(src: SourceText<'_>, start: usize, lexer: &mut Lexer) -> (TokenKind, u
 /// Table 2-1 when it is one, so `1.0k` is 1000 and `1e3` is 1000. `None`
 /// for a text that is not a real number as the lexer reads one.
 pub fn real_value(text: &str) -> Option<f64> {
-    let text = text.replace('_', "");
-    let (number, scale) = match text.as_bytes().last() {
-        Some(c) if SCALE_FACTORS.contains(c) => {
-            let factor = match c {
-                b'T' => 1e12,
-                b'G' => 1e9,
-                b'M' => 1e6,
-                b'K' | b'k' => 1e3,
-                b'm' => 1e-3,
-                b'u' => 1e-6,
-                b'n' => 1e-9,
-                b'p' => 1e-12,
-                b'f' => 1e-15,
-                _ => 1e-18,
-            };
-            (&text[..text.len() - 1], factor)
-        }
-        _ => (text.as_str(), 1.0),
+    let mut text = text.replace('_', "");
+    let exponent = match text.as_bytes().last() {
+        Some(b'T') => Some("e12"),
+        Some(b'G') => Some("e9"),
+        Some(b'M') => Some("e6"),
+        Some(b'K' | b'k') => Some("e3"),
+        Some(b'm') => Some("e-3"),
+        Some(b'u') => Some("e-6"),
+        Some(b'n') => Some("e-9"),
+        Some(b'p') => Some("e-12"),
+        Some(b'f') => Some("e-15"),
+        Some(b'a') => Some("e-18"),
+        _ => None,
     };
-    number.parse::<f64>().ok().map(|value| value * scale)
+    // The scale is part of the decimal number, so that it rounds to
+    // binary64 once: `1.001k` is exactly the value of `1.001e3`.
+    if let Some(exponent) = exponent {
+        text.pop();
+        text.push_str(exponent);
+    }
+    text.parse::<f64>().ok()
 }
 
 /// Lexes the string that starts at the quote `start` (LRM clause 2.7). A
