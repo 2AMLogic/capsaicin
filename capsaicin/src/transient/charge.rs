@@ -1,0 +1,431 @@
+//! The device path of a block that carries a charge: the current of every
+//! terminal over a prescribed voltage waveform, from the resistive part of
+//! the block, its charge and the history of the accepted points.
+//!
+//! A [`Block`] evaluates nothing but its arguments
+//! ([`newton`](crate::newton)), so the history lives here, one
+//! [`ChargeHistory`] per block and run, and a trial point evaluates
+//! through `&self`: [`ChargeHistory::linearize`] reads the accepted
+//! history and writes a [`Trial`], and only [`ChargeHistory::accept`]
+//! advances the history. A step the caller rejects, and every iteration of
+//! a Newton loop at one time point, therefore leaves the accepted history
+//! as it was.
+//!
+//! The rule is a [`Rule`]: backward Euler, the trapezoidal rule or Gear-2,
+//! the three rows of the companion equations in
+//! [`docs/transient.md`](https://github.com/2AMLogic/capsaicin/blob/main/docs/transient.md),
+//! "Companion equations", whose coefficients the linear analysis of this
+//! module shares. For the charge `q` of a terminal and its derivative
+//! `d = dq/dt`, a step `h` after the accepted step `h1` gives
+//!
+//! ```text
+//! d_(n+1) = a0 q_(n+1) + a1 q_n + a2 q_(n-1) - kappa d_n
+//! ```
+//!
+//! | Rule | `h a0` | `h a1` | `h a2` | `kappa` |
+//! |---|---:|---:|---:|---:|
+//! | Backward Euler | 1 | −1 | 0 | 0 |
+//! | Trapezoidal | 2 | −2 | 0 | 1 |
+//! | Gear-2 | `(1 + 2r)/(1 + r)` | `-(1 + r)` | `r²/(1 + r)`, `r = h/h1` | 0 |
+//!
+//! The current of the terminal is then its resistive current plus `d`, and
+//! its conductance `dI/dV` the resistive conductance plus `a0 dQ/dV`.
+//!
+//! ```
+//! use capsaicin::newton::{Block, Linearized};
+//! use capsaicin::transient::{ChargeHistory, Rule, Trial};
+//!
+//! struct Capacitor(f64);
+//!
+//! impl Block for Capacitor {
+//!     fn terminals(&self) -> usize {
+//!         2
+//!     }
+//!     fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {}
+//!     fn has_charge(&self) -> bool {
+//!         true
+//!     }
+//!     fn evaluate_charge(&self, v: &[f64], out: &mut capsaicin::newton::Charges) {
+//!         for lane in 0..out.lanes() {
+//!             let voltage = v[lane] - v[out.lanes() + lane];
+//!             out.set_charge(0, lane, self.0 * voltage);
+//!             out.set_charge(1, lane, -self.0 * voltage);
+//!         }
+//!     }
+//! }
+//!
+//! let block = Capacitor(1e-12);
+//! let mut history = ChargeHistory::new(2, 1, Rule::Trapezoidal);
+//! let mut trial = Trial::new(2, 1);
+//! // A ramp of 1 V/ns: the current is C dv/dt, 1 mA into terminal 0.
+//! for k in 0..=5 {
+//!     let time = k as f64 * 1e-9;
+//!     history.linearize(&block, time, &[time * 1e9, 0.0], 0.0, &mut trial);
+//!     let expected = if k == 0 { 0.0 } else { 1e-3 };
+//!     assert!((trial.derivative(0, 0) - expected).abs() < 1e-17);
+//!     assert!((trial.linearized.current(0, 0) - expected).abs() < 1e-17);
+//!     history.accept(&trial);
+//! }
+//! assert_eq!(history.accepted_time(), Some(5e-9));
+//! ```
+
+use crate::newton::{Block, Charges, Linearized};
+use crate::transient::companion;
+
+use super::Method;
+
+/// The integration rule of a [`ChargeHistory`]: which companion equation
+/// turns the charge into a current.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// Backward Euler, of order one, at every step.
+    BackwardEuler,
+    /// The trapezoidal rule at order two.
+    Trapezoidal,
+    /// The second-order backward differentiation formula at order two.
+    Gear2,
+}
+
+impl Rule {
+    /// The method whose order-two coefficients the rule uses, in the
+    /// form the linear analysis takes them. Backward Euler never reaches
+    /// order two, so its entry is never read.
+    fn method(self) -> Method {
+        match self {
+            Rule::BackwardEuler | Rule::Trapezoidal => Method::Trapezoidal,
+            Rule::Gear2 => Method::Gear2,
+        }
+    }
+
+    fn second_order(self) -> bool {
+        self != Rule::BackwardEuler
+    }
+}
+
+/// One time point of a block, as [`ChargeHistory::linearize`] writes it:
+/// the linearised device, the charge and the time derivative of the charge.
+///
+/// A caller allocates one and lends it to every trial, so a run allocates
+/// nothing per point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trial {
+    time: f64,
+    /// The device at the trial point: the resistive currents and
+    /// conductances of [`Block::evaluate`], with the companion of the
+    /// charge added, `d = a0 q + a1 q_n + a2 q_(n-1) - kappa d_n` to every
+    /// current and `a0 dQ_i/dV_j` to every conductance. What a Newton
+    /// iteration stamps.
+    pub linearized: Linearized,
+    /// The charge into each terminal and the capacitances at the trial
+    /// point, as [`Block::evaluate_charge`] writes them.
+    pub charges: Charges,
+    /// `dq/dt` of each terminal, `[terminal][lane]`: the current that the
+    /// charge contributes, apart from the resistive part.
+    derivative: Vec<f64>,
+}
+
+impl Trial {
+    /// A zeroed trial for a block of `terminals` terminals and `lanes`
+    /// instances.
+    pub fn new(terminals: usize, lanes: usize) -> Self {
+        Self {
+            time: 0.0,
+            linearized: Linearized::new(terminals, lanes),
+            charges: Charges::new(terminals, lanes),
+            derivative: vec![0.0; terminals * lanes],
+        }
+    }
+
+    /// The time of the trial point.
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// The number of terminals.
+    pub fn terminals(&self) -> usize {
+        self.linearized.terminals()
+    }
+
+    /// The number of instances.
+    pub fn lanes(&self) -> usize {
+        self.linearized.lanes()
+    }
+
+    /// The current into `terminal` of instance `lane`: the resistive part
+    /// and the companion of the charge.
+    pub fn current(&self, terminal: usize, lane: usize) -> f64 {
+        self.linearized.current(terminal, lane)
+    }
+
+    /// The conductance `dI_i/dV_j` of instance `lane`: the resistive part
+    /// and `a0 dQ_i/dV_j`.
+    pub fn conductance(&self, into: usize, with_respect_to: usize, lane: usize) -> f64 {
+        self.linearized.conductance(into, with_respect_to, lane)
+    }
+
+    /// `dq/dt` of `terminal`, the current the charge contributes to it, of
+    /// instance `lane`.
+    pub fn derivative(&self, terminal: usize, lane: usize) -> f64 {
+        self.derivative[terminal * self.lanes() + lane]
+    }
+
+    /// `true` when every current, conductance, charge, capacitance and
+    /// `dq/dt` of instance `lane` is finite.
+    pub fn is_finite(&self, lane: usize) -> bool {
+        self.linearized.is_finite(lane)
+            && self.charges.is_finite(lane)
+            && self.derivative[lane..]
+                .iter()
+                .step_by(self.lanes())
+                .all(|value| value.is_finite())
+    }
+}
+
+/// The accepted history of the charge of one block, and the rule that
+/// turns the charge at a trial point into a current.
+///
+/// One history belongs to one block and one run. It holds the last two
+/// accepted points of every lane, the charge at each and `dq/dt` at the
+/// last, and the rule. Nothing but [`accept`](Self::accept) changes it.
+///
+/// - **The initial history.** The first point given to the history, at
+///   time zero or wherever the run starts, is an operating point: `dq/dt`
+///   is zero there, whatever the charge is (LRM 4.5.3), and its linearized
+///   device is the resistive part alone.
+/// - **The order.** As in the linear analysis, the rule takes two backward
+///   Euler steps before it uses order two: from the initial point, and
+///   again after every [`restart`](Self::restart). Backward Euler itself
+///   stays at order one.
+/// - **What advances the history.** Only an accepted trial: every trial
+///   evaluation reads the history through a shared reference, however many
+///   there are at one time point and whatever their times.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChargeHistory {
+    terminals: usize,
+    lanes: usize,
+    rule: Rule,
+    /// The accepted steps since the initial point or the last restart.
+    steps: usize,
+    /// The time of the last accepted point and of the one before it.
+    time: [Option<f64>; 2],
+    /// The charge at the last accepted point, then at the one before it,
+    /// each `[terminal][lane]`.
+    charge: Vec<f64>,
+    /// `dq/dt` at the last accepted point, `[terminal][lane]`.
+    derivative: Vec<f64>,
+}
+
+impl ChargeHistory {
+    /// An empty history for a block of `terminals` terminals and `lanes`
+    /// instances, integrating by `rule`.
+    pub fn new(terminals: usize, lanes: usize, rule: Rule) -> Self {
+        let points = terminals * lanes;
+        Self {
+            terminals,
+            lanes,
+            rule,
+            steps: 0,
+            time: [None, None],
+            charge: vec![0.0; 2 * points],
+            derivative: vec![0.0; points],
+        }
+    }
+
+    /// The rule the history integrates by.
+    pub fn rule(&self) -> Rule {
+        self.rule
+    }
+
+    /// The order of the next step: one until two steps are accepted since
+    /// the initial point or the last restart, and always under backward
+    /// Euler; else two.
+    pub fn order(&self) -> usize {
+        if self.rule.second_order() && self.steps >= 2 {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The number of terminals.
+    pub fn terminals(&self) -> usize {
+        self.terminals
+    }
+
+    /// The number of instances.
+    pub fn lanes(&self) -> usize {
+        self.lanes
+    }
+
+    /// The time of the last accepted point, `None` before the first.
+    pub fn accepted_time(&self) -> Option<f64> {
+        self.time[0]
+    }
+
+    /// The accepted steps since the initial point or the last restart. The
+    /// initial point itself is not a step.
+    pub fn accepted_steps(&self) -> usize {
+        self.steps
+    }
+
+    /// The charge into `terminal` of instance `lane` at the last accepted
+    /// point, `None` before the first.
+    pub fn accepted_charge(&self, terminal: usize, lane: usize) -> Option<f64> {
+        self.time[0]?;
+        Some(self.charge[terminal * self.lanes + lane])
+    }
+
+    /// `dq/dt` of `terminal` of instance `lane` at the last accepted
+    /// point, `None` before the first.
+    pub fn accepted_derivative(&self, terminal: usize, lane: usize) -> Option<f64> {
+        self.time[0]?;
+        Some(self.derivative[terminal * self.lanes + lane])
+    }
+
+    /// The linearised device of `block` at `time` at the terminal voltages
+    /// `v`, in the `[terminal][lane]` layout, written to `trial`.
+    ///
+    /// The block's resistive part is evaluated with `gmin`, as
+    /// [`Block::evaluate`] takes it, and its charge by
+    /// [`Block::evaluate_charge`]. The charge becomes a current by the
+    /// rule, from the charges and `dq/dt` of the accepted points alone:
+    /// the history is read, never written, so the trials of one time
+    /// point, accepted or rejected, see the same history.
+    ///
+    /// # Panics
+    ///
+    /// When the block or the trial has another number of terminals or
+    /// instances than the history, when `v` is not the block's layout, or
+    /// when `time` does not advance past the last accepted point.
+    pub fn linearize(&self, block: &dyn Block, time: f64, v: &[f64], gmin: f64, trial: &mut Trial) {
+        self.check(block, trial);
+        assert_eq!(
+            v.len(),
+            self.terminals * self.lanes,
+            "{lanes} instances of {terminals} terminals read {points} voltages, {given} given",
+            lanes = self.lanes,
+            terminals = self.terminals,
+            points = self.terminals * self.lanes,
+            given = v.len()
+        );
+        trial.time = time;
+        // A block writes every entry; clearing first keeps a block that
+        // leaves some alone from carrying the last trial's values over.
+        trial.linearized.clear();
+        trial.charges.clear();
+        block.evaluate(v, gmin, &mut trial.linearized);
+        block.evaluate_charge(v, &mut trial.charges);
+        let Some(last) = self.time[0] else {
+            // The initial point is an operating point: dq/dt is zero.
+            trial.derivative.fill(0.0);
+            return;
+        };
+        assert!(
+            time > last,
+            "a trial at {time} does not advance past the accepted time {last}"
+        );
+        let h = time - last;
+        // The previous step, which only Gear-2 at order two reads.
+        let h1 = self.time[1].map_or(0.0, |before| last - before);
+        let [a0, a1, a2, kappa] = companion(self.rule.method(), self.order(), h, h1);
+        let lanes = self.lanes;
+        for terminal in 0..self.terminals {
+            for lane in 0..lanes {
+                let index = terminal * lanes + lane;
+                let charge = trial.charges.charge(terminal, lane);
+                let last_charge = self.charge[index];
+                let older_charge = self.charge[lanes * self.terminals + index];
+                let derivative = a0 * charge + a1 * last_charge + a2 * older_charge
+                    - kappa * self.derivative[index];
+                trial.derivative[index] = derivative;
+                trial.linearized.set_current(
+                    terminal,
+                    lane,
+                    trial.linearized.current(terminal, lane) + derivative,
+                );
+                for other in 0..self.terminals {
+                    let capacitance = trial.charges.capacitance(terminal, other, lane);
+                    trial.linearized.set_conductance(
+                        terminal,
+                        other,
+                        lane,
+                        trial.linearized.conductance(terminal, other, lane) + a0 * capacitance,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Makes `trial` the last accepted point: its charge and `dq/dt` become
+    /// the history the next step reads, and the one before them moves to
+    /// the older slot.
+    ///
+    /// # Panics
+    ///
+    /// When the trial has another number of terminals or instances than
+    /// the history, or does not advance past the last accepted point.
+    pub fn accept(&mut self, trial: &Trial) {
+        self.check_trial(trial);
+        if let Some(last) = self.time[0] {
+            assert!(
+                trial.time > last,
+                "a trial at {} does not advance past the accepted time {last}",
+                trial.time
+            );
+        }
+        let points = self.terminals * self.lanes;
+        self.charge.copy_within(0..points, points);
+        for terminal in 0..self.terminals {
+            for lane in 0..self.lanes {
+                let index = terminal * self.lanes + lane;
+                self.charge[index] = trial.charges.charge(terminal, lane);
+                self.derivative[index] = trial.derivative(terminal, lane);
+            }
+        }
+        self.time = [Some(trial.time), self.time[0]];
+        // The first point is the initial point, not a step.
+        self.steps = if self.time[1].is_some() {
+            self.steps + 1
+        } else {
+            0
+        };
+    }
+
+    /// Restarts the rule at order one, with backward Euler, from the last
+    /// accepted point: the next two steps take backward Euler before the
+    /// rule returns to order two. Call it at a breakpoint, the corner of a
+    /// waveform, where the derivative of the charge jumps and the history
+    /// of the other side of the corner would mislead the rule. Before the
+    /// first accepted point it changes nothing.
+    pub fn restart(&mut self) {
+        self.steps = 0;
+    }
+
+    fn check(&self, block: &dyn Block, trial: &Trial) {
+        assert_eq!(
+            block.terminals(),
+            self.terminals,
+            "the block has {} terminals, the history {}",
+            block.terminals(),
+            self.terminals
+        );
+        self.check_trial(trial);
+    }
+
+    fn check_trial(&self, trial: &Trial) {
+        assert_eq!(
+            trial.terminals(),
+            self.terminals,
+            "the trial has {} terminals, the history {}",
+            trial.terminals(),
+            self.terminals
+        );
+        assert_eq!(
+            trial.lanes(),
+            self.lanes,
+            "the trial has {} instances, the history {}",
+            trial.lanes(),
+            self.lanes
+        );
+    }
+}

@@ -65,3 +65,18 @@ module binding(p, n);
     I(p,n) <+ (weight + k + temperature + gain) * V(p,n);
   end
 endmodule
+
+// A charge that is not linear in the voltage, with a leak beside it: the
+// derivative of cap * sqrt(v) is infinite at zero volts, and the square
+// root leaves its domain below zero.
+module varactor(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real cap = 1.0p from (0.0:inf);
+  analog begin : evaluate
+    real v;
+    v = V(p, n);
+    I(p, n) <+ ddt(cap * sqrt(v));
+    I(p, n) <+ v / 1.0e9;
+  end
+endmodule

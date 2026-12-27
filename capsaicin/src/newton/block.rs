@@ -54,6 +54,66 @@
 //! assert!((out.conductance(0, 0, 2) - 3.7e-3).abs() < 1e-15);
 //! assert_eq!(out.conductance(1, 0, 2), -out.conductance(0, 0, 2));
 //! ```
+//!
+//! A block whose instances carry a charge, a capacitor, keeps it apart from
+//! the resistive part: `evaluate` writes what a direct current sees, in
+//! which the time derivative of the charge is zero, and
+//! [`evaluate_charge`](Block::evaluate_charge) writes the charge into each
+//! terminal and its derivatives, the capacitances, into a [`Charges`].
+//! [`capsaicin::transient::ChargeHistory`](crate::transient::ChargeHistory)
+//! turns the two into the current at a time point.
+//!
+//! ```
+//! use capsaicin::newton::{Block, Charges, Linearized};
+//!
+//! /// A linear capacitor of `c` farads in parallel with a conductance.
+//! struct Leaky { c: f64, g: f64 }
+//!
+//! impl Block for Leaky {
+//!     fn terminals(&self) -> usize {
+//!         2
+//!     }
+//!
+//!     fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+//!         for lane in 0..out.lanes() {
+//!             let voltage = v[lane] - v[out.lanes() + lane];
+//!             let current = self.g * voltage;
+//!             out.set_current(0, lane, current);
+//!             out.set_current(1, lane, -current);
+//!             out.set_conductance(0, 0, lane, self.g);
+//!             out.set_conductance(0, 1, lane, -self.g);
+//!             out.set_conductance(1, 0, lane, -self.g);
+//!             out.set_conductance(1, 1, lane, self.g);
+//!         }
+//!     }
+//!
+//!     fn has_charge(&self) -> bool {
+//!         true
+//!     }
+//!
+//!     fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+//!         for lane in 0..out.lanes() {
+//!             let voltage = v[lane] - v[out.lanes() + lane];
+//!             out.set_charge(0, lane, self.c * voltage);
+//!             out.set_charge(1, lane, -self.c * voltage);
+//!             out.set_capacitance(0, 0, lane, self.c);
+//!             out.set_capacitance(0, 1, lane, -self.c);
+//!             out.set_capacitance(1, 0, lane, -self.c);
+//!             out.set_capacitance(1, 1, lane, self.c);
+//!         }
+//!     }
+//! }
+//!
+//! let leaky = Leaky { c: 1e-12, g: 1e-9 };
+//! // At 1 V the charge is 1 pC into terminal 0 and out of terminal 1.
+//! let mut charges = Charges::new(2, 1);
+//! leaky.evaluate_charge(&[1.0, 0.0], &mut charges);
+//! assert_eq!(charges.charge(0, 0), 1e-12);
+//! assert_eq!(charges.charge(1, 0), -1e-12);
+//! assert_eq!(charges.capacitance(0, 0, 0), 1e-12);
+//! assert_eq!(charges.capacitance(0, 1, 0), -1e-12);
+//! assert!(charges.is_finite(0));
+//! ```
 
 use super::limiting::{fet, junction};
 
@@ -136,6 +196,78 @@ impl Linearized {
     ) {
         self.conductance[(into * self.terminals + with_respect_to) * self.lanes + lane] =
             conductance;
+    }
+}
+
+/// The charge of every instance of a block, as the evaluator of a charge
+/// writes it: the charge into each terminal, in coulombs, and the
+/// capacitances `C_ij = dQ_i / dV_j`, in farads. The layout is that of
+/// [`Linearized`]: the charges `[terminal][lane]` and the capacitances
+/// `[terminal][terminal][lane]`.
+///
+/// The charge is kept apart from the resistive current because a simulator
+/// stamps the two apart: at an operating point the time derivative of the
+/// charge is zero, and in a transient analysis the current is the resistive
+/// part plus a companion model built from the charge and its history
+/// ([`capsaicin::transient::ChargeHistory`](crate::transient::ChargeHistory)).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Charges(Linearized);
+
+impl Charges {
+    /// A zeroed output for a block of `terminals` terminals and `lanes`
+    /// instances.
+    pub fn new(terminals: usize, lanes: usize) -> Self {
+        Self(Linearized::new(terminals, lanes))
+    }
+
+    /// Sets every charge and capacitance to zero.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The number of terminals.
+    pub fn terminals(&self) -> usize {
+        self.0.terminals()
+    }
+
+    /// The number of instances.
+    pub fn lanes(&self) -> usize {
+        self.0.lanes()
+    }
+
+    /// The charge into `terminal` of instance `lane`, in coulombs.
+    pub fn charge(&self, terminal: usize, lane: usize) -> f64 {
+        self.0.current(terminal, lane)
+    }
+
+    /// Sets the charge into `terminal` of instance `lane`.
+    pub fn set_charge(&mut self, terminal: usize, lane: usize, charge: f64) {
+        self.0.set_current(terminal, lane, charge);
+    }
+
+    /// `true` when every charge and capacitance of instance `lane` is
+    /// finite.
+    pub fn is_finite(&self, lane: usize) -> bool {
+        self.0.is_finite(lane)
+    }
+
+    /// The capacitance `dQ_i / dV_j` of instance `lane`, for the charge
+    /// into terminal `into` with respect to the voltage of terminal
+    /// `with_respect_to`, in farads.
+    pub fn capacitance(&self, into: usize, with_respect_to: usize, lane: usize) -> f64 {
+        self.0.conductance(into, with_respect_to, lane)
+    }
+
+    /// See [`capacitance`](Self::capacitance).
+    pub fn set_capacitance(
+        &mut self,
+        into: usize,
+        with_respect_to: usize,
+        lane: usize,
+        capacitance: f64,
+    ) {
+        self.0
+            .set_conductance(into, with_respect_to, lane, capacitance);
     }
 }
 
@@ -278,5 +410,31 @@ pub trait Block {
     /// The currents are positive into the device and follow
     /// [`mna`](crate::mna)'s convention: the current into terminal `i`
     /// leaves the node terminal `i` is connected to.
+    ///
+    /// An instance that carries a charge has no current from it here: the
+    /// time derivative of a charge is zero at an operating point, so
+    /// `evaluate` writes the resistive part alone, and
+    /// [`evaluate_charge`](Self::evaluate_charge) the charge.
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized);
+
+    /// Whether the instances carry a charge, which
+    /// [`evaluate_charge`](Self::evaluate_charge) then writes. `false` by
+    /// default, for a block that is resistive only.
+    fn has_charge(&self) -> bool {
+        false
+    }
+
+    /// Evaluates the charge into every terminal of each instance at the
+    /// terminal voltages `v`, in volts in the `[terminal][lane]` layout,
+    /// and writes the charges into `out`, in coulombs, and the
+    /// capacitances `dQ_i / dV_j`, in farads. The charge into a terminal
+    /// is positive into the device, like the current, and no `gmin` enters
+    /// it: gmin is a conductance, part of the resistive current.
+    ///
+    /// Like `evaluate`, this keeps no state outside its arguments, so any
+    /// thread may call it. The default clears `out`: a block that carries
+    /// no charge has zero charge.
+    fn evaluate_charge(&self, _v: &[f64], out: &mut Charges) {
+        out.clear();
+    }
 }

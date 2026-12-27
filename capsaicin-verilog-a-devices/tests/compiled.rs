@@ -60,6 +60,7 @@ fn execute_freshly_emitted_devices() {
         ("junction", "junction"),
         ("guarded", "guarded"),
         ("binding", "binding"),
+        ("varactor", "varactor"),
     ] {
         let mut command = cargo();
         command

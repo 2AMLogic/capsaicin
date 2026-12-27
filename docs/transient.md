@@ -9,6 +9,11 @@ A caller can name an impending time with `cut_at`. It survives intervening
 steps and retries and leaves the integration order unchanged unless the
 time is also a source corner.
 
+The same companion equations give the device path of a block that carries
+a charge ([below](#the-device-path)): `ChargeHistory` turns the block's
+charge at the points of a prescribed voltage waveform into its terminal
+current, from the history of the accepted points.
+
 The method, history, step proposal and pending cut belong to one run
 ([sweeps, §6](sweeps.md#6-diverging-time-steps)). The sparse solver
 analyses the pattern once. The matrix, right-hand side, factor workspace,
@@ -97,6 +102,65 @@ absolute voltages, since initial node voltages and capacitor voltages can
 be inconsistent. The increment form avoids subtracting large terms proportional to
 the absolute capacitor voltage. It also lets the solver use the ordinary
 error weight for each branch current when capacitor currents cancel.
+
+## The device path
+
+`capsaicin::transient::ChargeHistory` gives the terminal current of one
+block that carries a charge over a prescribed voltage waveform, without a
+circuit around it: the device end of a nonlinear transient analysis, whose
+circuit end is not built yet. The block is a
+[`Block`](https://docs.rs/capsaicin/latest/capsaicin/newton/trait.Block.html)
+whose `evaluate_charge` writes the charge into each terminal and the
+capacitances `dQ_i/dV_j`, beside the resistive current and conductance of
+`evaluate`, as the blocks of
+[`verilog-a.md`](verilog-a.md#the-charge) generated from `ddt` do.
+
+The method, the history and the step proposal belong to one run in the
+linear analysis; here the method and the history belong to one
+`ChargeHistory`, one per block and run, and the caller proposes every step:
+a prescribed waveform is a sequence of `(time, voltage)` pairs.
+
+- **The rule.** A `Rule` is backward Euler, the trapezoidal rule or Gear-2,
+  the rows of "Companion equations" above, whose coefficients this path
+  shares with the linear analysis. For the charge `q` of a terminal and its
+  derivative `d = dq/dt`, a step `h` after the accepted step `h1` gives
+  `d = a0 q + a1 q_n + a2 q_(n-1) - kappa d_n` from the charge `q` at the
+  trial point and the history; the terminal's current is its resistive
+  current plus `d`, and its conductance `dI/dV` its resistive conductance
+  plus `a0 dQ/dV`.
+- **The initial history.** The first point the history is given, at time
+  zero or wherever the run starts, is an operating point: `ddt` is zero
+  there whatever the charge is (LRM 4.5.3), so the path writes no `d` and
+  adds no `a0 dQ/dV`; accepting it stores the charge at the initial
+  voltage with a zero derivative.
+- **The order.** As in the linear analysis, two backward Euler steps are
+  taken before order two: from the initial point, and again after
+  `restart`, which the caller invokes at a breakpoint, where the
+  derivative of the charge jumps. Backward Euler stays at order one.
+- **What advances the history.** Only an accepted trial.
+  `ChargeHistory::linearize(&self, block, time, v, gmin, &mut trial)` reads
+  the history through a shared reference and writes a `Trial`: the
+  linearised device (the resistive part with the companion added), the
+  charge and `d` of every terminal. However many trials a time point
+  takes, the iterations of a Newton loop or a rejected step of another
+  length, they see the same history; `accept(&trial)` makes the trial the
+  last accepted point and moves the one before it to the older slot. A
+  trial must advance past the accepted time, and a block, a trial or a
+  voltage vector of another shape is refused.
+- **Non-finite values.** A charge that is not finite makes `d` and the
+  current of its lane not finite, as a capacitance that is not finite
+  makes the conductance; `Trial::is_finite` reports the lane, and the
+  lanes beside it are not touched.
+
+The path allocates nothing per point: the caller lends one `Trial`, and
+the history holds the last two accepted points of every lane. Every lane
+is integrated alone, so instances of different capacitances and voltage
+histories in one block equal the same instances evaluated alone, to the
+bit. `capsaicin-verilog-a-devices/tests/transient.rs` holds the generated
+capacitor to these rules, with the orders of the three rules on polynomial
+charges, and `tests/transient_oracle.rs` compares its current under a
+piecewise-linear drive with the pinned oracle
+([`verilog-a.md`](verilog-a.md#against-the-oracle)).
 
 ## Error estimate and step control
 

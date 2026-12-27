@@ -1,6 +1,7 @@
 //! What the generated devices call: the constants of `$vt`, the binding of
 //! a parameter value with its errors, the functions of LRM 4.3 whose
-//! conventions differ from Rust's, and the terms of the chain rule.
+//! conventions differ from Rust's, the terms of the chain rule, and the
+//! marking of a lane whose current or charge is not a number.
 //!
 //! The Verilog-AMS language reference manual, version 2.4.0, is the source
 //! of every convention here ([`docs/sources.md`]): clause 3.4 for the
@@ -26,6 +27,22 @@ pub fn invalidate_lane(out: &mut capsaicin::newton::Linearized, lane: usize) {
         for other in 0..out.terminals() {
             if out.conductance(terminal, other, lane).is_finite() {
                 out.set_conductance(terminal, other, lane, f64::NAN);
+            }
+        }
+    }
+}
+
+/// Mark the charge of an invalid lane for the caller, retaining any
+/// infinities already produced by an overflowing charge, as
+/// [`invalidate_lane`] does for its currents and conductances.
+pub fn invalidate_charge(out: &mut capsaicin::newton::Charges, lane: usize) {
+    for terminal in 0..out.terminals() {
+        if out.charge(terminal, lane).is_finite() {
+            out.set_charge(terminal, lane, f64::NAN);
+        }
+        for other in 0..out.terminals() {
+            if out.capacitance(terminal, other, lane).is_finite() {
+                out.set_capacitance(terminal, other, lane, f64::NAN);
             }
         }
     }

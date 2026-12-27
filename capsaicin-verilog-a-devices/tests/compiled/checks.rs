@@ -5,8 +5,9 @@ pub mod binding;
 pub mod guarded;
 pub mod junction;
 pub mod transfer;
+pub mod varactor;
 
-use capsaicin::newton::{Block, Linearized};
+use capsaicin::newton::{Block, Charges, Linearized};
 use capsaicin_verilog_a::graph::{Inputs, Value};
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocessor};
 use support::{Argument, BindError, Constants};
@@ -37,6 +38,8 @@ fn compare(
         .collect();
     let mut out = Linearized::new(terminals, lanes.len());
     block.evaluate(&voltages, 0.0, &mut out);
+    let mut charges = Charges::new(terminals, lanes.len());
+    block.evaluate_charge(&voltages, &mut charges);
     for (lane, v) in lanes.iter().enumerate() {
         let potential = |net| v[model.ports.iter().position(|&p| p == net).unwrap()];
         let probes: Vec<_> = model
@@ -48,8 +51,11 @@ fn compare(
         inputs.constants.boltzmann = constants.boltzmann;
         inputs.constants.charge = constants.charge;
         let reference = model.jacobian(&inputs);
+        // The Jacobian fails on an operating point that is not finite, on
+        // a charge that is not and on a derivative that is not; the block
+        // marks the lane in the output that carries each.
         assert_eq!(
-            out.is_finite(lane),
+            out.is_finite(lane) && charges.is_finite(lane),
             reference.is_ok(),
             "{} lane {lane}: {reference:?}",
             model.name
@@ -71,6 +77,31 @@ fn compare(
                         reference.conductance[net][other],
                         "{} slope {i},{j}, lane {lane}",
                         model.name
+                    );
+                }
+                // The charge and the capacitances, which the graph holds as
+                // an exact sum where the block uses plain arithmetic.
+                let charge = |flow: &Option<capsaicin_verilog_a::diff::FlowJacobian>| {
+                    flow.as_ref().map_or(0.0, |flow| flow.charge_value)
+                };
+                let scale = charge(&reference.currents[net]).abs().max(f64::MIN_POSITIVE);
+                assert!(
+                    (charges.charge(i, lane) - charge(&reference.currents[net])).abs()
+                        <= 1e-12 * scale,
+                    "{} charge {i}, lane {lane}: {} against {}",
+                    model.name,
+                    charges.charge(i, lane),
+                    charge(&reference.currents[net])
+                );
+                for (j, &other) in model.ports.iter().enumerate() {
+                    let expected = reference.capacitance[net][other];
+                    assert!(
+                        (charges.capacitance(i, j, lane) - expected).abs()
+                            <= 1e-12 * expected.abs().max(f64::MIN_POSITIVE),
+                        "{} capacitance {i},{j}, lane {lane}: {} against {}",
+                        model.name,
+                        charges.capacitance(i, j, lane),
+                        expected
                     );
                 }
             }
@@ -226,4 +257,57 @@ fn all_constructors_use_derived_parameters_and_their_ranges() {
         BindingInstance::bind(300.0, &[("scale", 1e30.into())]).unwrap_err(),
         BindError::no_default("binding", "k")
     );
+}
+
+/// A charge that is not linear in the voltage: its value and its
+/// derivative are the graph's at positive biases; at zero volts the
+/// derivative is infinite, below zero the charge leaves its domain, and
+/// the lane is marked in each output the graph fails on. Tolerance: 1e-12
+/// relative, as the block's plain arithmetic differs from the graph's
+/// exact sums by rounding only.
+#[test]
+fn a_nonlinear_charge_matches_the_graph_and_marks_its_failures() {
+    use varactor::{Varactor, VaractorInstance};
+    let mut reference = model("varactor");
+    let biases: [[f64; 2]; 7] = [
+        [1.0, 0.0],
+        [0.25, 0.0],
+        [4.0, 0.0],
+        [0.5, 0.5],
+        [0.0, 0.0],
+        [-1.0, 0.0],
+        [0.5, 0.6],
+    ];
+    for cap in [1.0e-12, 3.3e-9] {
+        let instances: Vec<_> = biases
+            .iter()
+            .map(|_| VaractorInstance::bind(300.0, &[("cap", cap.into())]).unwrap())
+            .collect();
+        let parameters: Vec<_> = biases
+            .iter()
+            .map(|_| {
+                reference
+                    .parameter_values(300.0, &[Some(Value::Real(cap))])
+                    .unwrap()
+            })
+            .collect();
+        let block = Varactor::from_instances(&instances).unwrap();
+        assert!(block.has_charge());
+        let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+        compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    }
+    // Where the failures are, and which output carries each.
+    let block = Varactor::from_instances(&[VaractorInstance::bind(300.0, &[]).unwrap()]).unwrap();
+    let mut out = Linearized::new(2, 1);
+    let mut charges = Charges::new(2, 1);
+    block.evaluate(&[0.0, 0.0], 0.0, &mut out);
+    block.evaluate_charge(&[0.0, 0.0], &mut charges);
+    assert!(out.is_finite(0), "the direct current at zero volts is finite");
+    assert_eq!(charges.charge(0, 0), 0.0, "the charge at zero volts is zero");
+    assert!(charges.capacitance(0, 0, 0).is_infinite());
+    assert!(!charges.is_finite(0), "the capacitance at zero volts is not");
+    block.evaluate(&[-1.0, 0.0], 0.0, &mut out);
+    block.evaluate_charge(&[-1.0, 0.0], &mut charges);
+    assert!(!out.is_finite(0), "the charge's domain is read at the operating point");
+    assert!(!charges.is_finite(0));
 }

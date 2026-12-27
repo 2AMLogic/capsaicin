@@ -24,8 +24,8 @@ the linear subset, `capsaicin-verilog-a`, which tokenizes, preprocesses,
 parses, lowers, differentiates and emits as batched Rust the
 compact-model subset used by its resistor, capacitor and diode smoke
 tests, with source locations preserved through includes and macro
-expansions, `capsaicin-verilog-a-devices`, the resistor and diode blocks
-it generates from those smoke tests, `capsaicin-device-oracle`, which produces the reference
+expansions, `capsaicin-verilog-a-devices`, the resistor, capacitor and
+diode blocks it generates from those smoke tests, `capsaicin-device-oracle`, which produces the reference
 tables a device model must meet, and `capsaicin-bench`, the reference side
 of the sweep benchmark, whose protocol
 [`docs/benchmarks.md`](docs/benchmarks.md#the-sweep-benchmark) sets. Every
@@ -125,7 +125,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
   and the stamp table every element writes.
 - [`docs/transient.md`](docs/transient.md) covers linear transient analysis,
-  step control, source waveforms, initial conditions and the oracle checks.
+  step control, source waveforms, initial conditions and the oracle checks,
+  and the device path that gives a charged block its current over a
+  prescribed waveform.
 - [`docs/newton.md`](docs/newton.md): the Newton iteration of the DC
   operating point, its convergence criterion, device limiting, gmin
   stepping and source stepping, and how it is held to the oracle.

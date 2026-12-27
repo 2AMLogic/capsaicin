@@ -15,10 +15,17 @@
 //!   parameter's ranges, naming the parameter in every error, so no invalid
 //!   value reaches `evaluate`;
 //! - the `Block` implementation: for each lane, the value of every node the
-//!   currents read, as one `let` each, then the derivative of each real
+//!   port currents read, as one `let` each, then the derivative of each real
 //!   node with respect to the potential of each terminal, by the chain
 //!   rule of the derivative stage, as one `let` each; then the currents
 //!   into the terminals and the conductances, in the `Linearized` layout.
+//!   A flow with a charge, `ddt(q)`, contributes nothing to these: the
+//!   time derivative of a charge is zero at an operating point (LRM
+//!   4.5.3), so `evaluate` writes the resistive part alone, and the block
+//!   also has `evaluate_charge`, which writes the charge into each
+//!   terminal and its derivatives, the capacitances, in the `Charges`
+//!   layout. The two together are what
+//!   `capsaicin::transient::ChargeHistory` turns into a current in time.
 //!
 //! The values follow the graph's evaluation rule for rule; the derivatives
 //! follow the conventions of [`diff`](crate::diff) in plain `f64`
@@ -30,11 +37,13 @@
 //! therefore expected to agree with [`Model::jacobian`] to rounding, and
 //! the generated crate's tests hold it to that.
 //!
-//! What the emitter refuses, with the construct and its site named: a flow
-//! with a charge (the capacitor, until #281), a net that is not a port and
-//! carries a current, a branch to ground, a port that is not `inout`, the
-//! integer `/`, `%` and `**`, the real `%`, and a varying real converted to
-//! an integer. Nothing is dropped silently.
+//! What the emitter refuses, with the construct and its site named: a net
+//! that is not a port and carries a current, a branch to ground, a port
+//! that is not `inout`, the integer `/`, `%` and `**`, the real `%`, a
+//! varying real converted to an integer, and a `ddt` that reaches a value
+//! no flow reads, where it has no operating-point value. A flow the
+//! derivative stage cannot split is [`EmitError::Split`]. Nothing is
+//! dropped silently.
 //!
 //! The output is deterministic: the same model and the same `source`
 //! string give byte-identical text. It is Rust that the toolchain's
@@ -45,15 +54,18 @@
 //! The generated code calls the support module of the generated crate
 //! (`crate::support`) for the functions of LRM 4.3 whose conventions
 //! differ from Rust's (`min`, `max`, `atan2(0, 0)`), for the choices of
-//! a select, and for the chain-rule terms; the emitter writes the calls,
-//! the generated crate holds the definitions.
+//! a select, for the chain-rule terms and for marking a lane invalid;
+//! the emitter writes the calls, the generated crate holds the
+//! definitions.
 //!
 //! [`Model::jacobian`]: crate::lower::Model::jacobian
+//!
+//! [`EmitError::Split`]: EmitError::Split
 
 use std::fmt;
 
 use crate::ast::{BinaryOp, Direction, ParameterKeyword, RangeKeyword, Site, UnaryOp};
-use crate::diff::FlowSplitError;
+use crate::diff::{FlowParts, FlowSplitError};
 use crate::graph::{Function, Input, NodeId, NodeKind, Type};
 use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 
@@ -65,7 +77,9 @@ use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 /// The model is split first ([`Model::split_flows`]), which can append
 /// nodes, so the model is taken by `&mut`. The block struct is the module
 /// name in upper camel case; its columns and instance types add
-/// `Columns` and `Instance`.
+/// `Columns` and `Instance`. A module whose flows carry charges, as a
+/// capacitor's, gives a block with `evaluate_charge` beside `evaluate`;
+/// [`EmitError::Split`] names a flow the split cannot take apart.
 ///
 /// ```
 /// use capsaicin_verilog_a::{Config, EmitError, Lowerer, MemProvider, Parser, Preprocessor};
@@ -81,7 +95,8 @@ use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 /// assert!(text.contains("impl Block for D {"));
 /// assert!(text.contains("self.constants.boltzmann * n"));
 /// assert!(text.contains(" = 1.0;") && text.contains(" = -1.0;"));
-/// // A flow with a charge has no device yet.
+/// // A module with no charge has no charge evaluation.
+/// assert!(!text.contains("fn evaluate_charge("));
 /// # let mut files = MemProvider::new();
 /// # files.add("d.va", "nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\nnature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n");
 /// let stream = Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
@@ -89,8 +104,23 @@ use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 ///     "`include \"d.va\"\nmodule c(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ ddt(1.0p * V(p, n));\nendmodule\n",
 /// )?;
 /// let mut model = Lowerer::new().lower(&Parser::default().parse(stream)?)?.remove(0);
-/// let error = capsaicin_verilog_a::emit(&mut model, "c.va").unwrap_err();
-/// assert!(matches!(&error, EmitError::Charge { module, net, .. } if module == "c" && net == "p"));
+/// let text = capsaicin_verilog_a::emit(&mut model, "c.va")?;
+/// assert!(text.contains("impl Block for C {"));
+/// // The charge of each terminal, and its derivative, beside the resistive part.
+/// assert!(text.contains("fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {"));
+/// assert!(text.contains("out.set_charge(0, lane, n2);"));
+/// assert!(text.contains("out.set_capacitance(0, 0, lane, d0_n2);"));
+/// // The resistive part of a flow with a charge alone is zero: gmin only.
+/// assert!(text.contains("out.set_current(0, lane, 0.0 + gmin * n0);"));
+/// // A product of a ddt and a voltage has no resistive part and charge.
+/// # let mut files = MemProvider::new();
+/// # files.add("d.va", "nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\nnature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n");
+/// let stream = Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
+///     "c.va",
+///     "`include \"d.va\"\nmodule c(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ V(p, n) * ddt(V(p, n));\nendmodule\n",
+/// )?;
+/// let mut model = Lowerer::new().lower(&Parser::default().parse(stream)?)?.remove(0);
+/// assert!(matches!(capsaicin_verilog_a::emit(&mut model, "c.va"), Err(EmitError::Split(_))));
 /// # Ok(())
 /// # }
 /// ```
@@ -132,17 +162,7 @@ pub fn emit_with_options(
     model.split_flows().map_err(EmitError::Split)?;
     let terminal_of = |net: usize| model.ports.iter().position(|&port| port == net);
     for (net, parts) in model.current_parts.iter().enumerate() {
-        let Some(parts) = parts else {
-            continue;
-        };
-        if let Some(charge) = parts.charge {
-            return Err(EmitError::Charge {
-                module: module.clone(),
-                net: model.nets[net].name.clone(),
-                site: model.graph.node(charge).site.clone(),
-            });
-        }
-        if terminal_of(net).is_none() {
+        if parts.is_some() && terminal_of(net).is_none() {
             return Err(unsupported(
                 format!(
                     "the net '{}' carries a current and is not a port, and a block has no terminal for it",
@@ -187,6 +207,7 @@ pub fn emit_with_options(
         model,
         terminal,
         needed: Vec::new(),
+        needed_charge: Vec::new(),
         depends: Vec::new(),
         slopes: Vec::new(),
     };
@@ -199,16 +220,6 @@ pub fn emit_with_options(
 pub enum EmitError {
     /// A flow reads `ddt` in a form the split cannot take apart.
     Split(FlowSplitError),
-    /// A flow has a charge: the emitter evaluates the operating point only,
-    /// and charges and their time derivative wait for #281.
-    Charge {
-        /// The module.
-        module: String,
-        /// The net whose current has the charge.
-        net: String,
-        /// The charge, the operand of the `ddt`.
-        site: Site,
-    },
     /// A construct the emitter does not support.
     Unsupported {
         /// The module.
@@ -225,9 +236,7 @@ impl EmitError {
     pub fn site(&self) -> Option<Site> {
         match self {
             EmitError::Split(error) => Some(Site::at(error.span)),
-            EmitError::Charge { site, .. } | EmitError::Unsupported { site, .. } => {
-                Some(site.clone())
-            }
+            EmitError::Unsupported { site, .. } => Some(site.clone()),
         }
     }
 }
@@ -245,20 +254,9 @@ impl fmt::Display for EmitError {
         };
         match self {
             EmitError::Split(error) => write!(f, "{error}"),
-            EmitError::Charge {
-                module,
-                net,
-                site,
-            } => write!(
-                f,
-                "{module}: the current out of net '{net}' has a charge, and the emitter evaluates the operating point only: charges wait for #281"
-            )
-            .and_then(|_| at(f, site)),
-            EmitError::Unsupported {
-                module,
-                what,
-                site,
-            } => write!(f, "{module}: {what}").and_then(|_| at(f, site)),
+            EmitError::Unsupported { module, what, site } => {
+                write!(f, "{module}: {what}").and_then(|_| at(f, site))
+            }
         }
     }
 }
@@ -271,6 +269,8 @@ struct Emitter<'a> {
     terminal: Vec<Option<usize>>,
     /// The nodes `evaluate` reads.
     needed: Vec<bool>,
+    /// The nodes `evaluate_charge` reads.
+    needed_charge: Vec<bool>,
     /// For each node, whether it reads a voltage input that touches each net.
     depends: Vec<Vec<bool>>,
     /// The derivative of each real node with respect to each net, as Rust
@@ -300,13 +300,42 @@ impl Emitter<'_> {
         }
     }
 
-    /// The resistive current out of each port: what `evaluate` writes, as no
-    /// port current has a charge after the checks of [`emit`].
+    /// The resistive current out of each port: what `evaluate` writes.
     fn roots(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.model
             .ports
             .iter()
             .filter_map(|&net| self.model.current_parts[net].and_then(|p| p.resistive))
+    }
+
+    /// The charge out of each port: what `evaluate_charge` writes. `None`
+    /// when no port current has a charge.
+    fn charge_roots(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.model
+            .ports
+            .iter()
+            .filter_map(|&net| self.model.current_parts[net].and_then(|p| p.charge))
+    }
+
+    fn charged(&self) -> bool {
+        self.charge_roots().next().is_some()
+    }
+
+    /// The two parts of the value of an executed statement: those of the
+    /// flow it updates, as the split gives them, or the value itself as a
+    /// resistive part when it is no flow. A `ddt` is zero at an operating
+    /// point (LRM 4.5.3), so the operating-point value of a flow is its
+    /// resistive part, and its charge is read for an error in it only.
+    fn check_parts(&self, value: NodeId) -> FlowParts {
+        self.model
+            .graph
+            .split_parts
+            .get(&value)
+            .copied()
+            .unwrap_or(FlowParts {
+                resistive: Some(value),
+                charge: None,
+            })
     }
 
     /// The branches with a flow and a voltage, across which the block places
@@ -327,25 +356,40 @@ impl Emitter<'_> {
         parameter.local || parameter.keyword == ParameterKeyword::Localparam
     }
 
-    /// Marks every node `evaluate` reads: the port currents and the branch
-    /// voltages used by `gmin`, and the values and guards of executed statements.
+    /// Marks every node `evaluate` reads: the resistive part of the port
+    /// currents, both parts of the values and guards of executed
+    /// statements, and the branch voltages used by `gmin`; and every node
+    /// `evaluate_charge` reads: the charge of the port currents.
     fn find_needed(&mut self) {
-        let len = self.model.graph.len();
-        self.needed = vec![false; len];
         let mut stack: Vec<NodeId> = self.roots().collect();
         for check in &self.model.statement_checks {
             stack.extend(check.guard);
-            stack.push(check.value);
+            let parts = self.check_parts(check.value);
+            stack.extend(parts.resistive);
+            stack.extend(parts.charge);
         }
         stack.extend(self.gmin_branches().into_iter().map(|(_, _, node, _)| node));
+        self.needed = self.reach(stack);
+        self.needed_charge = self.reach(self.charge_roots().collect());
+    }
+
+    /// The nodes the stack reaches, operands included.
+    fn reach(&self, mut stack: Vec<NodeId>) -> Vec<bool> {
+        let mut needed = vec![false; self.model.graph.len()];
         while let Some(id) = stack.pop() {
-            if self.needed[id.index()] {
+            if needed[id.index()] {
                 continue;
             }
-            self.needed[id.index()] = true;
+            needed[id.index()] = true;
             let node = self.model.graph.node(id);
             node.kind.each_operand(|operand| stack.push(operand));
         }
+        needed
+    }
+
+    /// Whether either evaluation reads node `index`.
+    fn is_needed(&self, index: usize) -> bool {
+        self.needed[index] || self.needed_charge[index]
     }
 
     /// For each node, whether it reads a voltage input that touches each net.
@@ -353,7 +397,7 @@ impl Emitter<'_> {
         let nets = self.model.nets.len();
         let mut depends = vec![vec![false; nets]; self.model.graph.len()];
         for index in 0..self.model.graph.len() {
-            if !self.needed[index] {
+            if !self.is_needed(index) {
                 continue;
             }
             let id = NodeId::from_index(index);
@@ -382,7 +426,7 @@ impl Emitter<'_> {
         let nets = self.model.nets.len();
         let mut slopes: Vec<Vec<Option<String>>> = vec![vec![None; nets]; self.model.graph.len()];
         for index in 0..self.model.graph.len() {
-            if !self.needed[index] {
+            if !self.is_needed(index) {
                 continue;
             }
             let mut row = Vec::with_capacity(nets);
@@ -419,13 +463,14 @@ impl Emitter<'_> {
             .collect()
     }
 
-    /// Which derivatives a port current, or a derivative they read, needs.
-    /// A derivative reads only derivatives of lower nodes, so one pass from
-    /// the last node settles it.
-    fn kept_slopes(&self) -> Vec<Vec<bool>> {
+    /// Which derivatives the roots, or a derivative they read, need: the
+    /// resistive currents of the ports for `evaluate`, their charges for
+    /// `evaluate_charge`. A derivative reads only derivatives of lower
+    /// nodes, so one pass from the last node settles it.
+    fn kept_slopes(&self, roots: impl Iterator<Item = NodeId>) -> Vec<Vec<bool>> {
         let nets = self.model.nets.len();
         let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for root in self.roots() {
+        for root in roots {
             for (net, slope) in self.slopes[root.index()].iter().enumerate() {
                 if slope.is_some() {
                     used.insert(format!("d{net}_n{}", root.index()));
@@ -630,7 +675,7 @@ impl Emitter<'_> {
             }
             NodeKind::Ddt(_) => {
                 return Err(self.unsupported(
-                    "the time derivative `ddt` reaches a current: the emitter evaluates the operating point only, and charges wait for #281"
+                    "the time derivative `ddt` reaches a value no flow reads: the emitter writes a `ddt` only as the charge of a flow, which the split separates first, and such a value has no operating-point form"
                         .to_owned(),
                     &node.site,
                 ))
@@ -690,7 +735,7 @@ impl Emitter<'_> {
             }
             NodeKind::Ddt(_) => {
                 return Err(self.unsupported(
-                    "the time derivative `ddt` reaches a current: the emitter evaluates the operating point only, and charges wait for #281"
+                    "the time derivative `ddt` reaches a value no flow reads: the emitter writes a `ddt` only as the charge of a flow, which the split separates first, and such a value has no operating-point form"
                         .to_owned(),
                     &node.site,
                 ))
@@ -1062,7 +1107,11 @@ impl Emitter<'_> {
         lines.push("//! ```".to_owned());
         lines.push("#![allow(clippy::all)]".to_owned());
         lines.push(String::new());
-        lines.push("use capsaicin::newton::{Block, Linearized};".to_owned());
+        if self.charged() {
+            lines.push("use capsaicin::newton::{Block, Charges, Linearized};".to_owned());
+        } else {
+            lines.push("use capsaicin::newton::{Block, Linearized};".to_owned());
+        }
         lines.push("use crate::support;".to_owned());
         lines.push(String::new());
         lines.push(format!(
@@ -1574,13 +1623,54 @@ impl Emitter<'_> {
         lines
     }
 
-    /// The `Block`: every node the currents read and every derivative they
-    /// read, one `let` each per lane, then the currents and conductances.
-    fn evaluate_body(&self, struct_name: &str) -> Result<Vec<String>, EmitError> {
-        let module = &self.model.name;
-        let ports = &self.model.ports;
+    /// The values of the nodes `needed` reads, in index order, and the
+    /// derivatives the roots keep, one `let` each, for one lane, at
+    /// `indent`. `fallible` collects which of them can be in error.
+    fn write_nodes(
+        &self,
+        needed: &[bool],
+        kept: &[Vec<bool>],
+        indent: &str,
+        fallible: &mut [bool],
+        lines: &mut Vec<String>,
+    ) -> Result<(), EmitError> {
         let nets = self.model.nets.len();
-        let kept = self.kept_slopes();
+        for index in 0..self.model.graph.len() {
+            if !needed[index] {
+                continue;
+            }
+            let id = NodeId::from_index(index);
+            self.write_value(id, Context::Evaluate, indent, fallible, lines)?;
+            for net in 0..nets {
+                if kept[index][net] {
+                    let slope = self.slopes[index][net].as_ref().expect("a kept slope");
+                    lines.push(format!("{indent}let d{net}_{} = {slope};", Self::var(id)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn lanes_check(&self, lines: &mut Vec<String>, out: &str) {
+        lines.push(format!("        let lanes = {out}.lanes();"));
+        lines.push("        if lanes > self.lanes() {".to_owned());
+        lines.push(format!(
+            "            panic!(\"{{}}: {{lanes}} instances, {{}} lanes bound\", {:?}, self.lanes());",
+            self.model.name
+        ));
+        lines.push("        }".to_owned());
+    }
+
+    /// The `Block`: every node the currents read and every derivative they
+    /// read, one `let` each per lane, then the currents and the
+    /// conductances; and, for a module whose flows carry charges, the
+    /// charge of each terminal and its derivatives the same way.
+    fn evaluate_body(&self, struct_name: &str) -> Result<Vec<String>, EmitError> {
+        let ports = &self.model.ports;
+        let kept = self.kept_slopes(self.roots());
+        let kept_charge = self
+            .charged()
+            .then(|| self.kept_slopes(self.charge_roots()));
         let gmin = self.gmin_branches();
         let mut lines = Vec::new();
         lines.push(format!("impl Block for {struct_name} {{"));
@@ -1588,41 +1678,30 @@ impl Emitter<'_> {
         lines.push("        Self::TERMINALS".to_owned());
         lines.push("    }".to_owned());
         lines.push(String::new());
+        if self.charged() {
+            lines.push(
+                "    /// The instances carry a charge, which `evaluate_charge` writes.".to_owned(),
+            );
+            lines.push("    fn has_charge(&self) -> bool {".to_owned());
+            lines.push("        true".to_owned());
+            lines.push("    }".to_owned());
+            lines.push(String::new());
+        }
         // An executed but unused assignment can need only its error flag.
         lines.push("    #[allow(unused_variables)]".into());
         lines.push(
             "    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {".to_owned(),
         );
-        lines.push("        let lanes = out.lanes();".to_owned());
-        lines.push("        if lanes > self.lanes() {".to_owned());
-        lines.push(format!(
-            "            panic!(\"{{}}: {{lanes}} instances, {{}} lanes bound\", {module:?}, self.lanes());"
-        ));
-        lines.push("        }".to_owned());
+        self.lanes_check(&mut lines, "out");
         lines.push("        for lane in 0..lanes {".to_owned());
         let mut fallible = vec![false; self.model.graph.len()];
-        for index in 0..self.model.graph.len() {
-            if !self.needed[index] {
-                continue;
-            }
-            let id = NodeId::from_index(index);
-            self.write_value(
-                id,
-                Context::Evaluate,
-                "            ",
-                &mut fallible,
-                &mut lines,
-            )?;
-            for net in 0..nets {
-                if kept[index][net] {
-                    let slope = self.slopes[index][net].as_ref().expect("a kept slope");
-                    lines.push(format!(
-                        "                        let d{net}_{} = {slope};",
-                        Self::var(id)
-                    ));
-                }
-            }
-        }
+        self.write_nodes(
+            &self.needed,
+            &kept,
+            "            ",
+            &mut fallible,
+            &mut lines,
+        )?;
         for (terminal, &net) in ports.iter().enumerate() {
             let root = self.model.current_parts[net].and_then(|p| p.resistive);
             let mut current = vec![root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())];
@@ -1661,15 +1740,26 @@ impl Emitter<'_> {
         }
         // The interpreter checks every reached statement, including an
         // overwritten assignment and each intermediate update of a branch.
+        // A flow's value at an operating point is its resistive part, and
+        // its charge is read for an error in it alone.
         let mut invalid = Vec::new();
         for check in &self.model.statement_checks {
-            let id = check.value;
+            let parts = self.check_parts(check.value);
             let mut errors = Vec::new();
-            if fallible[id.index()] {
-                errors.push(format!("bad_{id}"));
+            if let Some(resistive) = parts.resistive {
+                if fallible[resistive.index()] {
+                    errors.push(format!("bad_{resistive}"));
+                }
+                if check.branch_assignment.is_some()
+                    && self.model.graph.node(resistive).ty == Type::Real
+                {
+                    errors.push(format!("!{resistive}.is_finite()"));
+                }
             }
-            if check.branch_assignment.is_some() && self.model.graph.node(id).ty == Type::Real {
-                errors.push(format!("!{id}.is_finite()"));
+            if let Some(charge) = parts.charge {
+                if fallible[charge.index()] {
+                    errors.push(format!("bad_{charge}"));
+                }
             }
             if let Some(guard) = check.guard {
                 if fallible[guard.index()] {
@@ -1702,7 +1792,69 @@ impl Emitter<'_> {
         }
         lines.push("        }".to_owned());
         lines.push("    }".to_owned());
+        if let Some(kept_charge) = kept_charge {
+            lines.push(String::new());
+            lines.extend(self.charge_body(&kept_charge)?);
+        }
         lines.push("}".to_owned());
+        Ok(lines)
+    }
+
+    /// `evaluate_charge`: the charge out of each port and its derivative
+    /// with respect to each terminal, from the nodes the charges read.
+    /// A charge that is not finite marks the lane invalid, as an error in
+    /// its expression does; a capacitance that is not finite shows in the
+    /// output itself.
+    fn charge_body(&self, kept: &[Vec<bool>]) -> Result<Vec<String>, EmitError> {
+        let ports = &self.model.ports;
+        let mut lines = Vec::new();
+        lines.push("    #[allow(unused_variables)]".into());
+        lines.push("    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {".to_owned());
+        self.lanes_check(&mut lines, "out");
+        lines.push("        for lane in 0..lanes {".to_owned());
+        let mut fallible = vec![false; self.model.graph.len()];
+        self.write_nodes(
+            &self.needed_charge,
+            kept,
+            "            ",
+            &mut fallible,
+            &mut lines,
+        )?;
+        for (terminal, &net) in ports.iter().enumerate() {
+            let root = self.model.current_parts[net].and_then(|p| p.charge);
+            lines.push(format!(
+                "            out.set_charge({terminal}, lane, {});",
+                root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())
+            ));
+            for (other, &other_net) in ports.iter().enumerate() {
+                let slope = root.and_then(|root| {
+                    kept[root.index()][other_net]
+                        .then(|| format!("d{other_net}_{}", Self::var(root)))
+                });
+                lines.push(format!(
+                    "            out.set_capacitance({terminal}, {other}, lane, {});",
+                    slope.unwrap_or_else(|| "0.0".to_owned())
+                ));
+            }
+        }
+        let mut invalid = Vec::new();
+        for root in self.charge_roots() {
+            let mut errors = Vec::new();
+            if fallible[root.index()] {
+                errors.push(format!("bad_{root}"));
+            }
+            errors.push(format!("!{root}.is_finite()"));
+            invalid.push(errors.join(" || "));
+        }
+        if !invalid.is_empty() {
+            invalid.sort();
+            invalid.dedup();
+            lines.push(format!("            if {} {{", invalid.join(" || ")));
+            lines.push("                support::invalidate_charge(out, lane);".into());
+            lines.push("            }".into());
+        }
+        lines.push("        }".to_owned());
+        lines.push("    }".to_owned());
         Ok(lines)
     }
 }
