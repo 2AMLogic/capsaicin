@@ -1,16 +1,21 @@
 # capsaicin-verilog-a
 
-The source-aware lexer, macro preprocessor and parser of the Verilog-A front
-end of [capsaicin](https://github.com/2AMLogic/capsaicin). It turns
-Verilog-A source text into a stream of tokens that keep the file, line and
-column they were written at, through `` `include ``, `` `define ``,
-`` `undef ``, the `` `ifdef `` family and macro expansion, and reads that
-stream into a syntax tree for the subset the smoke-test models use: modules
-with their ports, branches and parameters, analog blocks of assignments,
-contributions and `if` statements, and expressions with their calls. Every
-node of the tree carries its first and last token, so a construct that an
-include or a macro expansion split across files is still located. It has no
-dependencies.
+The source-aware lexer, macro preprocessor, parser and name resolution and
+lowering of the Verilog-A front end of
+[capsaicin](https://github.com/2AMLogic/capsaicin). It turns Verilog-A
+source text into a stream of tokens that keep the file, line and column
+they were written at, through `` `include ``, `` `define ``, `` `undef ``,
+the `` `ifdef `` family and macro expansion; reads that stream into a
+syntax tree for the subset the smoke-test models use, with modules, their
+ports, branches and parameters, analog blocks of assignments,
+contributions and `if` statements, and expressions with their calls; and
+resolves the names of each module against its natures, disciplines, nets,
+branches, parameters and variables, and lowers its analog block to a typed
+expression graph whose inputs are explicit: the branch voltages, the
+parameters and the temperature behind `$temperature` and `$vt`. Every node
+of the tree and of the graph carries its first and last token, so a
+construct that an include or a macro expansion split across files is still
+located. It has no dependencies.
 
 ```rust
 use capsaicin_verilog_a::{Config, MemProvider, Preprocessor};
@@ -61,8 +66,8 @@ assert_eq!(
 
 The parser reads the stream into a tree. A call to `V` or `I` is a call
 whose callee and arguments the tree keeps in order; whether a callee is an
-access function or a user-defined function is for name resolution, the next
-stage:
+access function follows from the natures the disciplines bind, which the
+lowering resolves:
 
 ```rust
 # use capsaicin_verilog_a::{ast::*, Config, MemProvider, Parser, Preprocessor};
@@ -108,10 +113,57 @@ assert_eq!(
 # }
 ```
 
-The token stream, the syntax tree, the configuration and every diagnostic
-are documented in [`docs/verilog-a.md`](../docs/verilog-a.md), which also
-says which rules come from the Verilog-AMS language reference manual,
-version 2.4.0, and which are this crate's own.
+The lowering resolves the names of a module and lowers its analog block
+to a typed expression graph, the input to automatic differentiation. The
+access functions come from the `access` attribute of the natures a
+discipline binds, never from the spelling; integer and real arithmetic
+stay apart; each assignment binds a new node, so a contribution has the
+value current at its statement; `ddt` is an explicit node; and the inputs
+are the branch voltages, the parameters and the temperature. At an
+operating point the model evaluates the executed statements in source
+order. Reads that need a variable's value from a previous evaluation
+receive a diagnostic.
+
+```rust
+# use capsaicin_verilog_a::graph::{Inputs, NodeKind, Value};
+# use capsaicin_verilog_a::{Config, Lowerer, MemProvider, Parser, Preprocessor};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let mut files = MemProvider::new();
+# files.add("d.va", r#"nature Voltage; units = "V"; access = V; abstol = 1e-6; endnature
+# nature Current; units = "A"; access = I; abstol = 1e-12; endnature
+# discipline electrical; potential Voltage; flow Current; enddiscipline
+# "#);
+# let stream = Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
+#     "r.va",
+#     r#"`include "d.va"
+# module r(p, n);
+#   inout p, n;
+#   electrical p, n;
+#   parameter real r = 1.0k;
+#   analog I(p, n) <+ V(p, n) / r;
+# endmodule
+# "#,
+# )?;
+let models = Lowerer::new().lower(&Parser::default().parse(stream)?)?;
+let resistor = &models[0];
+let parameters = resistor.parameter_values(300.0, &[])?;
+let point = resistor.operating_point(&Inputs::new(&[1.0], &parameters, 300.0))?;
+assert_eq!(point.currents[resistor.net("p").unwrap()], Some(Value::Real(0.001)));
+assert!(matches!(resistor.graph.node(resistor.contributions[0].value).kind, NodeKind::Binary(_, _, _)));
+# Ok(())
+# }
+```
+
+Every construct the parser accepts is lowered or diagnosed: a flow read in
+an expression, a contribution to a potential, an analog operator other
+than `ddt`, a name that is no access function and a parameter default that
+is not a constant expression each have their own kind, with the position of
+the token and the notes of the macro invocations that led there.
+
+The token stream, the syntax tree, the graph, the configuration and every
+diagnostic are documented in [`docs/verilog-a.md`](../docs/verilog-a.md),
+which also says which rules come from the Verilog-AMS language reference
+manual, version 2.4.0, and which are this crate's own.
 
 Development: `cargo test -p capsaicin-verilog-a` runs the unit tests and the
 integration tests. No test reads a file from disk outside `tests/fixtures/`,

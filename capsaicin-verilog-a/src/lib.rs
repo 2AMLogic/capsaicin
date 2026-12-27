@@ -1,16 +1,20 @@
-//! capsaicin-verilog-a: the source-aware lexer, the macro preprocessor and
-//! the parser of the Verilog-A front end.
+//! capsaicin-verilog-a: the source-aware lexer, the macro preprocessor,
+//! the parser and the name resolution and lowering of the Verilog-A front
+//! end.
 //!
 //! The crate turns Verilog-A source text into a flat stream of
 //! [`Token`]s, then reads the stream into a [`SyntaxTree`] for the subset
-//! of the language the smoke-test models use. Every token carries the
+//! of the language the smoke-test models use, then resolves the names of
+//! each module and lowers its analog block to a typed expression graph,
+//! the input to automatic differentiation. Every token carries the
 //! [`Span`] of the text it was written at, so a token that macro expansion
 //! copies out of a definition still points into that definition, and a
 //! token that came from an expansion also carries the [`Invocation`]s that
 //! put it there; every declaration, statement and expression of the tree
 //! carries a [`Site`](ast::Site), its first and last token, so a construct
-//! that an include or a macro expansion split across files is still located.
-//! Name resolution and lowering are the next stage (issue #278).
+//! that an include or a macro expansion split across files is still
+//! located, and every node of the graph carries the site of the construct
+//! it lowers.
 //!
 //! ```
 //! use capsaicin_verilog_a::{
@@ -72,15 +76,47 @@
 //! # Ok::<(), capsaicin_verilog_a::Diagnostics>(())
 //! ```
 //!
-//! The token stream, the syntax tree and the diagnostics are documented in
-//! `docs/verilog-a.md`.
+//! The third stage resolves the names of a module against its declarations
+//! and lowers its analog block to a typed expression graph
+//! ([`graph`](graph), [`lower`](lower)):
+//!
+//! ```
+//! use capsaicin_verilog_a::graph::{Inputs, NodeKind, Value};
+//! use capsaicin_verilog_a::{Config, Lowerer, MemProvider, Parser, Preprocessor};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let mut files = MemProvider::new();
+//! files.add(
+//!     "disciplines.va",
+//!     "nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\nnature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n",
+//! );
+//! let stream = Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
+//!     "r.va",
+//!     "`include \"disciplines.va\"\nmodule r(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real r = 1.0k;\n  analog I(p, n) <+ V(p, n) / r;\nendmodule\n",
+//! )?;
+//! let tree = Parser::default().parse(stream)?;
+//! let models = Lowerer::new().lower(&tree)?;
+//! let resistor = &models[0];
+//! let parameters = resistor.parameter_values(300.0, &[])?;
+//! let values = resistor.graph.evaluate(&Inputs::new(&[1.0], &parameters, 300.0))?;
+//! let current = resistor.currents[resistor.net("p").unwrap()].unwrap();
+//! assert_eq!(values[current.index()], Value::Real(0.001));
+//! assert!(matches!(resistor.graph.node(current).kind, NodeKind::Input(_)) == false);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The token stream, the syntax tree, the diagnostics, the graph and its
+//! diagnostics are documented in `docs/verilog-a.md`.
 
 pub mod ast;
 pub mod config;
 pub mod diagnostic;
 pub mod files;
+pub mod graph;
 pub mod keywords;
 pub mod lexer;
+pub mod lower;
 pub mod parser;
 pub mod preprocess;
 pub mod source;
@@ -93,7 +129,11 @@ pub use ast::{
 pub use config::{Config, Define, Limits};
 pub use diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 pub use files::{FileProvider, FsProvider, MemProvider};
-pub use lexer::{Base, RawToken, TokenKind};
+pub use graph::{
+    Constants, EvalError, Function, Graph, Input, Inputs, Node, NodeId, NodeKind, Type, Value,
+};
+pub use lexer::{real_value, Base, RawToken, TokenKind};
+pub use lower::{Contribution, Lowerer, Model, OperatingPoint, Parameter, ParameterError, Range};
 pub use parser::Parser;
 pub use preprocess::{
     directive_policy, DirectivePolicy, Invocation, Preprocessor, Token, TokenStream,
