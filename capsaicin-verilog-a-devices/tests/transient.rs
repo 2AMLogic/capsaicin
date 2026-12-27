@@ -116,8 +116,8 @@ fn the_initial_point_is_an_operating_point() {
             assert_eq!(trial.current(0, lane), lanes[lane].leak * voltage);
             assert_eq!(trial.conductance(0, 0, lane), lanes[lane].leak);
             assert_eq!(trial.conductance(0, 1, lane), -lanes[lane].leak);
-            assert_eq!(trial.charges.charge(0, lane), lanes[lane].c * voltage);
-            assert_eq!(trial.charges.capacitance(0, 0, lane), lanes[lane].c);
+            assert_eq!(trial.charges().charge(0, lane), lanes[lane].c * voltage);
+            assert_eq!(trial.charges().capacitance(0, 0, lane), lanes[lane].c);
         }
         assert!(trial.is_finite(0) && trial.is_finite(1));
         let mut history = history;
@@ -167,7 +167,7 @@ fn a_ramp_charges_the_capacitor_with_c_times_the_slope() {
                 // `n` moves too, by -1 mV a step.
                 let s = if lane == 0 { slope } else { -slope / 4.0 } + 1.0e-3 / h;
                 let expected = if k == 0 { 0.0 } else { instance.c * s };
-                let voltage = trial.charges.charge(0, lane) / instance.c;
+                let voltage = trial.charges().charge(0, lane) / instance.c;
                 let order = if rule == Rule::BackwardEuler || k <= 2 {
                     1
                 } else {
@@ -409,14 +409,14 @@ fn net_terminal_charge_and_current_are_zero_at_every_evaluated_point() {
         });
         for trial in &points {
             for lane in 0..lanes.len() {
-                let net_charge = trial.charges.charge(0, lane) + trial.charges.charge(1, lane);
+                let net_charge = trial.charges().charge(0, lane) + trial.charges().charge(1, lane);
                 let net_current = trial.current(0, lane) + trial.current(1, lane);
                 assert_eq!(net_charge, 0.0, "{rule:?}");
                 assert_eq!(net_current, 0.0, "{rule:?}: {}", trial.current(0, lane));
                 for terminal in 0..2 {
                     assert_eq!(
-                        trial.charges.capacitance(terminal, 0, lane)
-                            + trial.charges.capacitance(terminal, 1, lane),
+                        trial.charges().capacitance(terminal, 0, lane)
+                            + trial.charges().capacitance(terminal, 1, lane),
                         0.0
                     );
                     assert_eq!(
@@ -501,8 +501,8 @@ fn instances_with_different_histories_in_one_block_equal_their_solo_runs() {
                         "{context}"
                     );
                     assert_eq!(
-                        mixed.charges.charge(0, index).to_bits(),
-                        solo.charges.charge(0, 0).to_bits(),
+                        mixed.charges().charge(0, index).to_bits(),
+                        solo.charges().charge(0, 0).to_bits(),
                         "{context}: charge"
                     );
                     for other in 0..2 {
@@ -512,8 +512,8 @@ fn instances_with_different_histories_in_one_block_equal_their_solo_runs() {
                             "{context}"
                         );
                         assert_eq!(
-                            mixed.charges.capacitance(0, other, index),
-                            solo.charges.capacitance(0, other, 0),
+                            mixed.charges().capacitance(0, other, index),
+                            solo.charges().capacitance(0, other, 0),
                             "{context}"
                         );
                     }
@@ -616,7 +616,7 @@ fn a_lane_whose_charge_overflows_is_detectable_through_the_path() {
     let (_, points) = run(&lanes, Rule::Trapezoidal, &times, &[], waveform);
     for (k, trial) in points.iter().enumerate() {
         assert!(!trial.is_finite(1), "step {k}");
-        assert!(!trial.charges.is_finite(1));
+        assert!(!trial.charges().is_finite(1));
         for lane in [0usize, 2] {
             assert!(trial.is_finite(lane), "step {k}, lane {lane}");
         }

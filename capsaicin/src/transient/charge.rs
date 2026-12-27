@@ -67,7 +67,7 @@
 //!     history.linearize(&block, time, &[time * 1e9, 0.0], 0.0, &mut trial);
 //!     let expected = if k == 0 { 0.0 } else { 1e-3 };
 //!     assert!((trial.derivative(0, 0) - expected).abs() < 1e-17);
-//!     assert!((trial.linearized.current(0, 0) - expected).abs() < 1e-17);
+//!     assert!((trial.linearized().current(0, 0) - expected).abs() < 1e-17);
 //!     history.accept(&trial);
 //! }
 //! assert_eq!(history.accepted_time(), Some(5e-9));
@@ -141,10 +141,10 @@ pub struct Trial {
     /// charge added, `d = a0 q + a1 q_n + a2 q_(n-1) - kappa d_n` to every
     /// current and `a0 dQ_i/dV_j` to every conductance. What a Newton
     /// iteration stamps.
-    pub linearized: Linearized,
+    linearized: Linearized,
     /// The charge into each terminal and the capacitances at the trial
     /// point, as [`Block::evaluate_charge`] writes them.
-    pub charges: Charges,
+    charges: Charges,
     /// `dq/dt` of each terminal, `[terminal][lane]`: the current that the
     /// charge contributes, apart from the resistive part.
     derivative: Vec<f64>,
@@ -179,6 +179,23 @@ impl Trial {
     /// first.
     pub fn time(&self) -> f64 {
         self.time
+    }
+
+    /// The device currents and conductances, including the charge companion.
+    pub fn linearized(&self) -> &Linearized {
+        &self.linearized
+    }
+
+    /// The terminal charges and capacitances from the same evaluation as
+    /// [`Self::derivative`]. Re-evaluate the whole trial to change them.
+    ///
+    /// ```compile_fail
+    /// use capsaicin::transient::Trial;
+    /// let mut trial = Trial::new(2, 1);
+    /// trial.charges().set_charge(0, 0, 2.0);
+    /// ```
+    pub fn charges(&self) -> &Charges {
+        &self.charges
     }
 
     /// The number of terminals.
@@ -396,6 +413,9 @@ impl ChargeHistory {
         trial.charges.clear();
         block.evaluate(v, gmin, &mut trial.linearized);
         block.evaluate_charge(v, &mut trial.charges);
+        // An evaluator can replace an output buffer. Check its shape before
+        // indexing it or publishing a completed trial, even at the initial point.
+        self.check_trial(trial);
         if let Some(coefficients) = coefficients {
             self.add_companion(trial, coefficients);
         } else {
@@ -414,10 +434,16 @@ impl ChargeHistory {
                 let index = terminal * lanes + lane;
                 let charge = trial.charges.charge(terminal, lane);
                 let last_charge = self.charge[index];
-                let older_charge = self.charge[lanes * self.terminals + index];
-                let derivative = a0 * (charge - last_charge)
-                    - a2 * (last_charge - older_charge)
-                    - kappa * self.derivative[index];
+                // A zero weight must not propagate a non-finite value from
+                // an earlier point outside this rule's history.
+                let mut derivative = a0 * (charge - last_charge);
+                if a2 != 0.0 {
+                    let older_charge = self.charge[lanes * self.terminals + index];
+                    derivative -= a2 * (last_charge - older_charge);
+                }
+                if kappa != 0.0 {
+                    derivative -= kappa * self.derivative[index];
+                }
                 trial.derivative[index] = derivative;
                 trial.linearized.set_current(
                     terminal,
@@ -443,8 +469,8 @@ impl ChargeHistory {
     ///
     /// # Panics
     ///
-    /// When the trial has another number of terminals or instances than
-    /// the history, or was not successfully computed by
+    /// When any trial buffer has dimensions inconsistent with the history,
+    /// or the trial was not successfully computed by
     /// [`linearize`](Self::linearize) from the current accepted snapshot.
     pub fn accept(&mut self, trial: &Trial) {
         self.check_trial(trial);
@@ -461,9 +487,9 @@ impl ChargeHistory {
             for lane in 0..self.lanes {
                 let index = terminal * self.lanes + lane;
                 self.charge[index] = trial.charges.charge(terminal, lane);
-                self.derivative[index] = trial.derivative(terminal, lane);
             }
         }
+        self.derivative.copy_from_slice(&trial.derivative);
         self.time = [Some(trial.time), self.time[0]];
         // The first point is the initial point, not a step.
         self.steps = if self.time[1].is_some() {
@@ -513,5 +539,50 @@ impl ChargeHistory {
             trial.lanes(),
             self.lanes
         );
+        assert_eq!(
+            (trial.charges.terminals(), trial.charges.lanes()),
+            (self.terminals, self.lanes),
+            "the trial charge dimensions must match the history"
+        );
+        assert_eq!(
+            trial.derivative.len(),
+            self.derivative.len(),
+            "the trial derivative length must match the history"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_trial_buffers_are_rejected_before_any_history_write() {
+        let mut history = ChargeHistory::new(2, 1, Rule::BackwardEuler);
+        let mut trial = Trial::new(2, 1);
+        trial.state = Some(history.state);
+        trial.charges.set_charge(0, 0, 2.0);
+        history.accept(&trial);
+        let before = history.clone();
+
+        trial.state = Some(history.state);
+        trial.time = 1.0;
+        trial.charges.set_charge(0, 0, 3.0);
+        let mut wrong_terminals = trial.clone();
+        wrong_terminals.charges = Charges::new(1, 1);
+        wrong_terminals.charges.set_charge(0, 0, 3.0);
+        let mut wrong_lanes = trial.clone();
+        wrong_lanes.charges = Charges::new(2, 2);
+        let mut short_derivative = trial.clone();
+        short_derivative.derivative.pop();
+        for malformed in [wrong_terminals, wrong_lanes, short_derivative] {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                history.accept(&malformed);
+            }));
+            assert!(result.is_err());
+            assert_eq!(history, before);
+        }
+        history.accept(&trial);
+        assert_eq!(history.accepted_charge(0, 0), Some(3.0));
     }
 }

@@ -9,7 +9,7 @@
 #![allow(clippy::all)]
 
 use crate::support;
-use capsaicin::newton::{Block, Charges, Linearized};
+use capsaicin::newton::{Block, Linearized};
 
 /// The device `smoke_capacitor` as a block: one lane per instance, with the parameters
 /// and the temperature of each bound per instance in `columns`.
@@ -242,7 +242,7 @@ impl Block for SmokeCapacitor {
     }
 
     #[allow(unused_variables)]
-    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+    fn evaluate_charge(&self, v: &[f64], out: &mut capsaicin::newton::Charges) {
         let lanes = out.lanes();
         if lanes > self.lanes() {
             panic!(

@@ -31,7 +31,7 @@
 //! let mut trial = Trial::new(block.terminals(), 1);
 //! // 1 V across the capacitor at the initial point: 2 pC, and no current.
 //! history.linearize(&block, 0.0, &[1.0, 0.0], 0.0, &mut trial);
-//! assert_eq!(trial.charges.charge(0, 0), 2.0e-12);
+//! assert_eq!(trial.charges().charge(0, 0), 2.0e-12);
 //! assert_eq!(trial.current(0, 0), 0.0);
 //! history.accept(&trial);
 //! // 1.5 V a nanosecond later: a ramp of 0.5 V/ns charges it with 1 mA.

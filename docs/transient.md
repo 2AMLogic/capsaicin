@@ -129,7 +129,9 @@ a prescribed waveform is a sequence of `(time, voltage)` pairs.
   current plus `d`, and its conductance `dI/dV` its resistive conductance
   plus `a0 dQ/dV`. The sum is evaluated on charge differences,
   `a0 (q - q_n) - a2 (q_n - q_(n-1)) - kappa d_n`, so a constant charge
-  gives exactly zero.
+  gives exactly zero. Backward Euler reads only the last charge,
+  trapezoidal also reads the last derivative, and Gear-2 reads the last
+  two charges. A non-finite value outside that history has no effect.
 - **The initial history.** The first point the history is given, at time
   zero or wherever the run starts, is an operating point: `ddt` is zero
   there whatever the charge is (LRM 4.5.3), so the path writes no `d` and
@@ -143,7 +145,9 @@ a prescribed waveform is a sequence of `(time, voltage)` pairs.
   `ChargeHistory::linearize(&self, block, time, v, gmin, &mut trial)` reads
   the history through a shared reference and writes a `Trial`: the
   linearised device (the resistive part with the companion added), the
-  charge and `d` of every terminal. However many trials a time point
+  charge and `d` of every terminal. `Trial::linearized` and `Trial::charges`
+  return shared references so the outputs stay together for acceptance.
+  However many trials a time point
   takes, the iterations of a Newton loop or a rejected step of another
   length, they see the same history; `accept(&trial)` makes the trial the
   last accepted point and moves the one before it to the older slot. A

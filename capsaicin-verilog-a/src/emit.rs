@@ -107,7 +107,7 @@ use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 /// let text = capsaicin_verilog_a::emit(&mut model, "c.va")?;
 /// assert!(text.contains("impl Block for C {"));
 /// // The charge of each terminal, and its derivative, beside the resistive part.
-/// assert!(text.contains("fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {"));
+/// assert!(text.contains("fn evaluate_charge(&self, v: &[f64], out: &mut capsaicin::newton::Charges) {"));
 /// assert!(text.contains("out.set_charge(0, lane, n2);"));
 /// assert!(text.contains("out.set_capacitance(0, 0, lane, d0_n2);"));
 /// // The resistive part of a flow with a charge alone is zero: gmin only.
@@ -1100,11 +1100,7 @@ impl Emitter<'_> {
         lines.push("//! ```".to_owned());
         lines.push("#![allow(clippy::all)]".to_owned());
         lines.push(String::new());
-        if self.charged() {
-            lines.push("use capsaicin::newton::{Block, Charges, Linearized};".to_owned());
-        } else {
-            lines.push("use capsaicin::newton::{Block, Linearized};".to_owned());
-        }
+        lines.push("use capsaicin::newton::{Block, Linearized};".to_owned());
         lines.push("use crate::support;".to_owned());
         lines.push(String::new());
         lines.push(format!(
@@ -1799,7 +1795,10 @@ impl Emitter<'_> {
         let ports = &self.model.ports;
         let mut lines = Vec::new();
         lines.push("    #[allow(unused_variables)]".into());
-        lines.push("    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {".to_owned());
+        lines.push(
+            "    fn evaluate_charge(&self, v: &[f64], out: &mut capsaicin::newton::Charges) {"
+                .to_owned(),
+        );
         self.lanes_check(&mut lines, "out");
         lines.push("        for lane in 0..lanes {".to_owned());
         let mut fallible = vec![false; self.model.graph.len()];
@@ -1980,7 +1979,6 @@ fn type_name(module: &str) -> String {
             "Self"
                 | "Block"
                 | "Linearized"
-                | "Charges"
                 | "Vec"
                 | "String"
                 | "Result"

@@ -502,12 +502,18 @@ pub(crate) fn companion(method: Method, order: usize, h: f64, h1: f64) -> [f64; 
     match method {
         Method::Trapezoidal => [2.0 / h, -2.0 / h, 0.0, 1.0],
         Method::Gear2 => {
-            let ratio = h / h1;
-            let scale = 1.0 / (1.0 + ratio);
+            // Form h / (h + h1) using the larger step as the scale.
+            // In particular, a2 = fraction / h1 avoids squaring h / h1.
+            let fraction = if h > h1 {
+                1.0 / (1.0 + h1 / h)
+            } else {
+                let ratio = h / h1;
+                ratio / (1.0 + ratio)
+            };
             [
-                (1.0 + 2.0 * ratio) * scale / h,
-                -(1.0 + ratio) / h,
-                ratio * ratio * scale / h,
+                (1.0 + fraction) / h,
+                -1.0 / h - 1.0 / h1,
+                fraction / h1,
                 0.0,
             ]
         }

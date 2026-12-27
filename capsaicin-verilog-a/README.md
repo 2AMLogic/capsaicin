@@ -255,7 +255,7 @@ endmodule
 "#,
 )?;
 assert!(capacitor.contains("impl Block for C {"));
-assert!(capacitor.contains("fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {"));
+assert!(capacitor.contains("fn evaluate_charge(&self, v: &[f64], out: &mut capsaicin::newton::Charges) {"));
 assert!(matches!(
     emit("c.va", r#"`include "d.va"
 module c(p, n);

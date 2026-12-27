@@ -99,7 +99,7 @@ module divided(p, n);
   analog I(p, n) <+ ddt(V(p, n)) / divisor;
 endmodule
 
-// The module name is also the name of an output type the device imports.
+// The module name is also the name of the runtime charge output type.
 module charges(p, n);
   inout p, n;
   electrical p, n;

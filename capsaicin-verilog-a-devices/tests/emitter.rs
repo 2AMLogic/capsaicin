@@ -50,6 +50,16 @@ fn refusal(items: &str, analog: &str) -> EmitError {
 }
 
 #[test]
+fn a_resistive_module_named_charges_keeps_its_exported_names() {
+    let mut model = lowered("", "I(p,n) <+ V(p,n);");
+    model.name = "charges".into();
+    let text = capsaicin_verilog_a::emit(&mut model, "charges.va").unwrap();
+    for name in ["Charges", "ChargesInstance", "ChargesColumns"] {
+        assert!(text.contains(&format!("pub struct {name} {{")), "{text}");
+    }
+}
+
+#[test]
 fn the_capacitor_is_emitted_with_its_charge_beside_its_resistive_part() {
     let mut models = common::lower(common::CAPACITOR).unwrap();
     assert_eq!(models.len(), 1);
@@ -57,7 +67,9 @@ fn the_capacitor_is_emitted_with_its_charge_beside_its_resistive_part() {
     assert!(text.contains("impl Block for SmokeCapacitor {"), "{text}");
     assert!(text.contains("fn has_charge(&self) -> bool {"), "{text}");
     assert!(
-        text.contains("fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {"),
+        text.contains(
+            "fn evaluate_charge(&self, v: &[f64], out: &mut capsaicin::newton::Charges) {"
+        ),
         "{text}"
     );
     // The charge out of p is c * (v_p - v_n) and out of n its negation,

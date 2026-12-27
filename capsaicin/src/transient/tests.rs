@@ -159,6 +159,22 @@ fn every_rule_integrates_a_ramp_of_charge_exactly() {
     }
 }
 
+#[test]
+fn gear2_keeps_a_constant_charge_finite_after_a_large_step_increase() {
+    let block = Capacitors(vec![1e-12]);
+    let mut history = ChargeHistory::new(2, 1, Rule::Gear2);
+    let mut trial = Trial::new(2, 1);
+    for time in [0.0, 1e-160, 2e-160, 1.0] {
+        step(&mut history, &block, time, &[1.0, 0.0], &mut trial);
+        assert!(trial.is_finite(0));
+        assert_eq!(trial.current(0, 0), 0.0);
+    }
+    let [a0, a1, a2, _] = companion(Method::Gear2, 2, 1.0, 1e-160);
+    assert_eq!(a0, 2.0);
+    assert_eq!(a1, -1e160);
+    assert_eq!(a2, 1e160);
+}
+
 /// The order rises from one to two after two accepted steps and falls back
 /// at a restart; the trials of a time point leave the history as it was.
 #[test]

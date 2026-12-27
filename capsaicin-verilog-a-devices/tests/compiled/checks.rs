@@ -262,6 +262,34 @@ fn all_constructors_use_derived_parameters_and_their_ranges() {
     );
 }
 
+#[test]
+fn a_varactor_lane_recovers_when_its_invalid_history_is_no_longer_needed() {
+    use capsaicin::transient::{ChargeHistory, Rule, Trial};
+    use varactor::{Varactor, VaractorInstance};
+
+    let instance = VaractorInstance::bind(300.0, &[]).unwrap();
+    let block = Varactor::from_instances(&[instance.clone(), instance]).unwrap();
+    for rule in [Rule::BackwardEuler, Rule::Trapezoidal, Rule::Gear2] {
+        let mut history = ChargeHistory::new(2, 2, rule);
+        let mut trial = Trial::new(2, 2);
+        for (k, voltage) in [1.0, -1.0, 1.0, 1.0, 1.0].into_iter().enumerate() {
+            history.linearize(&block, k as f64, &[voltage, 1.0, 0.0, 0.0], 0.0, &mut trial);
+            assert!(trial.is_finite(1));
+            assert_eq!(trial.current(0, 1), 1e-9);
+            // At 3 s Gear-2 still needs the charge at 1 s. Trapezoidal
+            // still needs the derivative at 2 s and propagates it.
+            let recovered = k == 0 || k >= 3 && rule == Rule::BackwardEuler
+                || k >= 4 && rule == Rule::Gear2;
+            assert_eq!(trial.is_finite(0), recovered, "{rule:?} at {k} s");
+            if recovered {
+                assert_eq!(trial.derivative(0, 0), 0.0);
+                assert_eq!(trial.current(0, 0), 1e-9);
+            }
+            history.accept(&trial);
+        }
+    }
+}
+
 /// A charge that is not linear in the voltage: its value and its
 /// derivative are the graph's at positive biases; at zero volts the
 /// derivative is infinite, below zero the charge leaves its domain, and
@@ -358,7 +386,11 @@ fn splitting_a_flow_keeps_its_operating_point_errors() {
 
 #[test]
 fn a_module_named_like_an_output_type_compiles() {
-    let instance = charges::DeviceChargesInstance::bind(300.0, &[]).unwrap();
-    let block = charges::DeviceCharges::from_instances(&[instance]).unwrap();
+    let instance = charges::ChargesInstance::bind(300.0, &[]).unwrap();
+    let block = charges::Charges::from_instances(&[instance]).unwrap();
     assert!(block.has_charge());
+    let mut out = Charges::new(2, 1);
+    block.evaluate_charge(&[2.0, 0.0], &mut out);
+    assert_eq!(out.charge(0, 0), 2.0);
+    assert_eq!(out.charge(1, 0), -2.0);
 }
