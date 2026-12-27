@@ -7,6 +7,8 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
+    thread,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -222,30 +224,69 @@ fn fetch_git(dir: &Path, source: &Source) -> Result<(), Error> {
     Ok(())
 }
 
+/// How a download that fails is retried, and what bounds one that does not
+/// finish.
+#[derive(Debug, Clone, Copy)]
+struct RetryPolicy {
+    /// Attempts per file, the first included.
+    attempts: u32,
+    /// The wait before each retry after the first.
+    delay: Duration,
+    /// The bound on any one attempt, so a response that stalls mid-body
+    /// cannot hold the fetch.
+    attempt_timeout: Duration,
+    /// What one file may spend on all its attempts and waits together: no
+    /// retry starts once the next one would.
+    budget: Duration,
+}
+
+impl RetryPolicy {
+    /// Thirteen attempts 5 s apart ride out a run of quick refusals such as
+    /// HTTP 503 through a minute of summed backoff. A stalled transfer uses
+    /// its whole 60 s attempt, so the budget ends the file at the third, about
+    /// three minutes in.
+    const STANDARD: RetryPolicy = RetryPolicy {
+        attempts: 13,
+        delay: Duration::from_secs(5),
+        attempt_timeout: Duration::from_secs(60),
+        budget: Duration::from_secs(180),
+    };
+}
+
 fn fetch_files(dir: &Path, source: &Source) -> Result<(), Error> {
+    fetch_files_with(dir, source, &RetryPolicy::STANDARD, curl)
+}
+
+/// `fetch_files` with the policy and the transfer of one attempt supplied;
+/// the transfer writes `url` to `tmp` within its third argument or fails with
+/// a one-line reason.
+fn fetch_files_with(
+    dir: &Path,
+    source: &Source,
+    policy: &RetryPolicy,
+    transfer: impl FnMut(&str, &Path, Duration) -> Result<(), String>,
+) -> Result<(), Error> {
     let base = source.url.replace("{revision}", &source.revision);
     let base = if base.ends_with('/') {
         base
     } else {
         format!("{base}/")
     };
+    let mut transfer = transfer;
     for file in &source.files {
         let target = dir.join(&file.path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
         }
         let tmp = target.with_extension("part");
-        let status = Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "--proto", "=https,file", "-o"])
-            .arg(&tmp)
-            .arg(format!("{base}{}", file.path))
-            .status()
-            .map_err(|e| Error::Download(format!("cannot start curl: {e}")))?;
-        if !status.success() {
-            let _ = fs::remove_file(&tmp);
-            return Err(Error::Download(format!("{}: curl {}", file.path, status)));
-        }
-        let bytes = fs::read(&tmp).map_err(|e| io(&tmp, e))?;
+        let url = format!("{base}{}", file.path);
+        let bytes = match download(&url, &tmp, policy, &mut transfer) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
         let actual = digest::sha256_bytes(&bytes);
         if actual != file.sha256 {
             let _ = fs::remove_file(&tmp);
@@ -258,6 +299,66 @@ fn fetch_files(dir: &Path, source: &Source) -> Result<(), Error> {
         fs::rename(&tmp, &target).map_err(|e| io(&target, e))?;
     }
     Ok(())
+}
+
+/// Transfer `url` to `tmp` and return its bytes, retrying a failed attempt
+/// after `policy.delay` until one succeeds, `policy.attempts` are spent or the
+/// next would start past `policy.budget`. The retries are this loop's, not
+/// curl's `--retry`: curl follows a `Retry-After` header in place of its own
+/// delay, so the server would decide how long an outage is ridden out.
+fn download(
+    url: &str,
+    tmp: &Path,
+    policy: &RetryPolicy,
+    transfer: &mut impl FnMut(&str, &Path, Duration) -> Result<(), String>,
+) -> Result<Vec<u8>, Error> {
+    let started = Instant::now();
+    let mut attempt = 1;
+    loop {
+        match transfer(url, tmp, policy.attempt_timeout) {
+            Ok(()) => return fs::read(tmp).map_err(|e| io(tmp, e)),
+            Err(why) => {
+                let spent = started.elapsed();
+                if attempt >= policy.attempts || spent + policy.delay >= policy.budget {
+                    return Err(Error::Download(format!(
+                        "{url}: {why} (attempt {attempt} of {}, {} s in all)",
+                        policy.attempts,
+                        spent.as_secs()
+                    )));
+                }
+                eprintln!(
+                    "download: {url}: attempt {attempt} of {}: {why}; retrying in {} s",
+                    policy.attempts,
+                    policy.delay.as_secs()
+                );
+                thread::sleep(policy.delay);
+                attempt += 1;
+            }
+        }
+    }
+}
+
+/// One `curl` request, bounded by `timeout`; on failure, curl's one-line
+/// reason, which carries its exit code and the HTTP status it was refused.
+fn curl(url: &str, tmp: &Path, timeout: Duration) -> Result<(), String> {
+    let out = Command::new("curl")
+        .args(["-fsSL", "--proto", "=https,file", "--max-time"])
+        .arg(timeout.as_secs().to_string())
+        .arg("-o")
+        .arg(tmp)
+        .arg(url)
+        .output()
+        .map_err(|e| format!("cannot start curl: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let reason = String::from_utf8_lossy(&out.stderr);
+    let reason = reason.trim();
+    if reason.is_empty() {
+        Err(format!("curl {}", out.status))
+    } else {
+        Err(reason.to_string())
+    }
 }
 
 /// Apply each fixup as a literal replacement, insisting on exactly `count`
@@ -280,4 +381,181 @@ fn apply_fixups(dir: &Path, fixups: &[crate::manifest::Fixup]) -> Result<(), Err
             .map_err(|e| io(&path, e))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{FilePin, SourceKind};
+    use std::cell::Cell;
+
+    /// The shipped policy, with its waits and bounds scaled to milliseconds.
+    const FAST: RetryPolicy = RetryPolicy {
+        delay: Duration::from_millis(5),
+        attempt_timeout: Duration::from_millis(20),
+        budget: Duration::from_millis(100),
+        ..RetryPolicy::STANDARD
+    };
+
+    const REFUSED: &str = "curl: (22) The requested URL returned error: 503";
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "capsaicin-corpus-fetch-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A `files` source of one file, `LICENSE`, pinned to `body`.
+    fn source(url: &str, body: &[u8]) -> Source {
+        Source {
+            id: "files".into(),
+            kind: SourceKind::Files,
+            url: url.into(),
+            revision: "b".repeat(40),
+            licence: "MIT".into(),
+            sparse: Vec::new(),
+            tree_sha256: None,
+            fixup: Vec::new(),
+            files: vec![FilePin {
+                path: "LICENSE".into(),
+                sha256: digest::sha256_bytes(body),
+            }],
+        }
+    }
+
+    fn url_of(src: &Source) -> String {
+        let base = src.url.replace("{revision}", &src.revision);
+        format!("{}/LICENSE", base.trim_end_matches('/'))
+    }
+
+    /// Every entry under `dir`, relative to it.
+    fn entries(dir: &Path) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|p| p.strip_prefix(dir).unwrap().to_path_buf())
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_download_rides_out_503s_through_the_backoff_and_recovers() {
+        // The shipped policy waits through 12 delays of 5 s before its last
+        // attempt, and its budget lets every quick refusal have one.
+        let shipped = RetryPolicy::STANDARD;
+        assert!(shipped.delay * (shipped.attempts - 1) >= Duration::from_secs(30));
+        assert!(shipped.delay * (shipped.attempts - 1) < shipped.budget);
+
+        let dir = temp_dir("recovers");
+        let body = b"LICENSE\n";
+        let src = source("https://example.invalid/pdk/{revision}/", body);
+        let attempts = Cell::new(0u32);
+        let bound = Cell::new(None);
+        let started = Instant::now();
+        fetch_files_with(&dir, &src, &FAST, |_, tmp, timeout| {
+            attempts.set(attempts.get() + 1);
+            bound.set(Some(timeout));
+            if attempts.get() <= 7 {
+                return Err(REFUSED.into());
+            }
+            fs::write(tmp, body).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(attempts.get(), 8);
+        assert_eq!(bound.get(), Some(FAST.attempt_timeout));
+        assert!(started.elapsed() >= FAST.delay * 7, "the waits were slept");
+        assert_eq!(fs::read(dir.join("LICENSE")).unwrap(), body);
+        assert_eq!(entries(&dir), vec![PathBuf::from("LICENSE")]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_download_that_never_recovers_fails_on_the_last_attempt_naming_the_url() {
+        let dir = temp_dir("exhausted");
+        let src = source("https://example.invalid/pdk/{revision}/", b"LICENSE\n");
+        let attempts = Cell::new(0u32);
+        let started = Instant::now();
+        let err = fetch_files_with(&dir, &src, &FAST, |_, _, _| {
+            attempts.set(attempts.get() + 1);
+            Err(REFUSED.to_string())
+        })
+        .unwrap_err();
+        assert_eq!(attempts.get(), FAST.attempts);
+        assert!(started.elapsed() >= FAST.delay * (FAST.attempts - 1));
+        let msg = err.to_string();
+        assert!(msg.contains(&url_of(&src)), "{msg}");
+        assert!(
+            msg.contains("503") && msg.contains("attempt 13 of 13"),
+            "{msg}"
+        );
+        assert!(entries(&dir).is_empty(), "no .part and no file");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stalled_transfer_ends_at_the_budget_before_the_attempts_run_out() {
+        let dir = temp_dir("stalled");
+        let src = source("https://example.invalid/pdk/{revision}/", b"LICENSE\n");
+        let attempts = Cell::new(0u32);
+        let started = Instant::now();
+        let err = fetch_files_with(&dir, &src, &FAST, |_, tmp, timeout| {
+            attempts.set(attempts.get() + 1);
+            // The attempt uses its whole bound and leaves a partial file, as
+            // curl does when `--max-time` ends a transfer that stopped.
+            thread::sleep(timeout + Duration::from_millis(5));
+            fs::write(tmp, "L").unwrap();
+            Err(format!(
+                "curl: (28) Operation timed out after {} milliseconds with 1 bytes received",
+                timeout.as_millis()
+            ))
+        })
+        .unwrap_err();
+        assert!(
+            attempts.get() >= 3 && attempts.get() < FAST.attempts,
+            "{}",
+            attempts.get()
+        );
+        assert!(started.elapsed() >= FAST.budget);
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&url_of(&src)) && msg.contains("timed out"),
+            "{msg}"
+        );
+        assert!(entries(&dir).is_empty(), "no .part and no file");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn plain_http_is_refused_by_the_shipped_protocol_list() {
+        // Real curl, so the budget leaves room for three process starts.
+        let policy = RetryPolicy {
+            attempts: 3,
+            budget: Duration::from_secs(60),
+            ..FAST
+        };
+        let dir = temp_dir("http");
+        let src = source("http://127.0.0.1:9/pdk/{revision}/", b"LICENSE\n");
+        let attempts = Cell::new(0u32);
+        let err = fetch_files_with(&dir, &src, &policy, |url, tmp, timeout| {
+            attempts.set(attempts.get() + 1);
+            curl(url, tmp, timeout)
+        })
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(&url_of(&src)), "{msg}");
+        assert!(
+            msg.contains("curl: (1)") && msg.contains("attempt 3 of 3"),
+            "{msg}"
+        );
+        assert_eq!(attempts.get(), 3);
+        assert!(entries(&dir).is_empty(), "no .part and no file");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

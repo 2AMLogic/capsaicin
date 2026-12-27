@@ -248,7 +248,12 @@ fn files_source_rejects_a_digest_mismatch() {
     };
     let err = fetch::materialize(&home, &src, false).unwrap_err();
     assert!(err.to_string().contains("a.spice"), "{err}");
-    assert!(!fetch::source_dir(&home, &src).join("a.spice").exists());
+    let dir = fetch::source_dir(&home, &src);
+    assert!(!dir.join("a.spice").exists());
+    assert!(
+        !dir.join("a.spice.part").exists(),
+        "no partial file survives"
+    );
 }
 
 #[test]
