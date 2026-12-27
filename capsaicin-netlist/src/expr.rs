@@ -142,6 +142,20 @@ pub fn parse_number(text: &str) -> Option<f64> {
     (end == text.len()).then_some(value)
 }
 
+/// Parses a whole string as a number with an optional leading sign and an
+/// optional scale factor: at most one `+` or `-` is read, and the rest is
+/// [`parse_number`]'s, so `--1` is not a number. Whitespace is not skipped;
+/// a caller that accepts it trims first. A negative zero keeps its sign.
+pub fn parse_signed_number(text: &str) -> Option<f64> {
+    let (negative, body) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let value = parse_number(body)?;
+    Some(if negative { -value } else { value })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
     Neg,
@@ -1404,6 +1418,49 @@ mod tests {
         }
         for bad in ["1k3", "3n3", "", ".", "1..2", "1 2", "-", "1k-2", "1.2.3"] {
             assert_eq!(parse_number(bad), None, "{bad}");
+        }
+    }
+
+    /// One leading sign, then the unsigned number: what the model-card
+    /// reader, the BSIM4 fixture helper and the WASM workbench share. A
+    /// second sign is not a number, whitespace is not skipped, and the
+    /// unsigned [`parse_number`] still refuses a sign.
+    #[test]
+    fn signed_numbers_read_one_sign_and_keep_negative_zero() {
+        for (text, value) in [
+            ("-1", -1.0),
+            ("+1", 1.0),
+            ("-1.5u", -1.5e-6),
+            ("+1meg", 1e6),
+            ("-1mil", -1e-3),
+            ("-1e-7", -1e-7),
+            ("+1e+3k", 1e6),
+            ("-1µ", -1e-6),
+            ("-1a", -1e-18),
+            ("-1kΩ", -1e3),
+            ("-1c", -1.0),
+            ("-.5", -0.5),
+            ("+5.", 5.0),
+        ] {
+            assert_eq!(parse_signed_number(text), Some(value), "{text}");
+        }
+        assert_eq!(
+            parse_signed_number("-0").map(f64::to_bits),
+            Some((-0.0f64).to_bits()),
+            "a negative zero keeps its sign bit"
+        );
+        assert_eq!(parse_signed_number("+0"), Some(0.0));
+        assert_eq!(parse_signed_number("0"), Some(0.0));
+        assert_eq!(parse_signed_number("-1e400"), Some(f64::NEG_INFINITY));
+        assert_eq!(parse_signed_number("1e400"), Some(f64::INFINITY));
+        for bad in [
+            "", "-", "+", "--1", "+-1", "-+1", "++1", "- 1", " -1", "-1 ", "-1\t", "-1k3", "-1 2",
+            "-1.2.3", "-.",
+        ] {
+            assert_eq!(parse_signed_number(bad), None, "{bad:?}");
+        }
+        for signed in ["-1", "+1", "-1k", " -1"] {
+            assert_eq!(parse_number(signed), None, "unsigned {signed:?}");
         }
     }
 
