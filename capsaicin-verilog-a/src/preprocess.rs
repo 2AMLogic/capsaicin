@@ -872,16 +872,6 @@ impl Preprocessor {
         }
     }
 
-    /// The rest of the logical line the level on top of the stack is
-    /// reading: up to the first token of a line, or the end of macro text.
-    fn rest_of_line(&mut self) -> Vec<Token> {
-        let mut rest = Vec::new();
-        while let Some(token) = self.next_on_line() {
-            rest.push(token);
-        }
-        rest
-    }
-
     /// Drops the rest of the logical line: what the preprocessor does with a
     /// directive it does not pass on. Macro text is one logical line, so
     /// the rest of it goes first.
@@ -889,7 +879,7 @@ impl Preprocessor {
         while matches!(self.stack.last(), Some(Level::Macro(_))) {
             self.stack.pop();
         }
-        self.rest_of_line();
+        while self.next_on_line().is_some() {}
     }
 
     /// Whether the branch being read is skipped.
