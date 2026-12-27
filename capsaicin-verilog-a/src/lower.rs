@@ -55,7 +55,6 @@ impl Lowerer {
             tree,
             natures: Vec::new(),
             disciplines: Vec::new(),
-            broken: Vec::new(),
             diagnostics: Diagnostics::new(),
         };
         for description in &tree.descriptions {
@@ -85,9 +84,6 @@ struct Run<'a> {
     tree: &'a SyntaxTree,
     natures: Vec<NatureInfo>,
     disciplines: Vec<DisciplineInfo>,
-    /// The natures whose derivation is broken, reported once by
-    /// [`check_parents`](Run::check_parents).
-    broken: Vec<usize>,
     diagnostics: Diagnostics,
 }
 
@@ -97,6 +93,10 @@ struct NatureInfo {
     parent: Option<Parent>,
     /// The name of the access function the nature declares itself.
     access: Option<String>,
+    /// Resolved by `check_parents`; missing for an invalid derivation.
+    base: Option<usize>,
+    /// Units of a base nature (LRM 3.6.1.2).
+    units: Option<String>,
 }
 
 struct DisciplineInfo {
@@ -139,7 +139,28 @@ impl<'a> Run<'a> {
             return;
         }
         let mut access = None;
+        let mut units = None;
         for attribute in &nature.attributes {
+            if attribute.name.text == "units" {
+                if nature.parent.is_some() {
+                    self.report(
+                        DiagnosticKind::InvalidDeclaration,
+                        &attribute.site,
+                        "a derived nature inherits its parent's units (LRM 3.6.1.2)",
+                    );
+                } else if let Some(ExprKind::String(value)) =
+                    attribute.value.as_ref().map(|expr| &expr.kind)
+                {
+                    units = Some(value.clone());
+                } else {
+                    self.report(
+                        DiagnosticKind::InvalidDeclaration,
+                        &attribute.site,
+                        "the units of a base nature must be a string literal",
+                    );
+                }
+                continue;
+            }
             if attribute.name.text != "access" {
                 continue;
             }
@@ -177,6 +198,8 @@ impl<'a> Run<'a> {
             site: nature.name.site.clone(),
             parent: nature.parent.clone(),
             access,
+            base: None,
+            units,
         });
     }
 
@@ -263,7 +286,10 @@ impl<'a> Run<'a> {
             loop {
                 let parent = self.natures[current].parent.clone();
                 match parent {
-                    None => break,
+                    None => {
+                        self.natures[index].base = Some(current);
+                        break;
+                    }
                     Some(Parent::Nature(parent_name)) => match self.nature(&parent_name.text) {
                         Some(next) => current = next,
                         None => {
@@ -282,7 +308,6 @@ impl<'a> Run<'a> {
                                 &discipline.site,
                                 format!("the discipline '{}' is not declared", discipline.text),
                             );
-                            self.broken.push(index);
                             break;
                         };
                         let bound = match aspect {
@@ -299,7 +324,6 @@ impl<'a> Run<'a> {
                                     aspect.keyword()
                                 ),
                             );
-                            self.broken.push(index);
                             break;
                         };
                         match self.nature(&bound) {
@@ -310,7 +334,6 @@ impl<'a> Run<'a> {
                                     &discipline.site,
                                     format!("the nature '{bound}' is not declared"),
                                 );
-                                self.broken.push(index);
                                 break;
                             }
                         }
@@ -322,7 +345,6 @@ impl<'a> Run<'a> {
                         &site,
                         format!("the nature '{name}' derives from itself"),
                     );
-                    self.broken.push(index);
                     break;
                 }
                 visited.push(current);
@@ -341,70 +363,17 @@ impl<'a> Run<'a> {
     /// The nature `name` derives from, or `None` when the derivation is
     /// missing or cyclic.
     fn base_nature(&self, name: &str) -> Option<usize> {
-        let mut visited = Vec::new();
-        let mut current = name.to_string();
-        loop {
-            let index = self.nature(&current)?;
-            if visited.contains(&index) {
-                return None;
-            }
-            visited.push(index);
-            match &self.natures[index].parent {
-                None => return Some(index),
-                Some(Parent::Nature(parent)) => current = parent.text.clone(),
-                Some(Parent::Discipline { discipline, aspect }) => {
-                    let index = self.discipline(&discipline.text)?;
-                    current = match aspect {
-                        Aspect::Potential => self.disciplines[index].potential.clone()?,
-                        Aspect::Flow => self.disciplines[index].flow.clone()?,
-                    };
-                }
-            }
-        }
+        self.natures[self.nature(name)?].base
     }
 
-    /// Whether nets of the two disciplines can be joined (LRM 3.11.1): the
-    /// same domain, and for each aspect both bind natures of one base, or
-    /// one binds none.
-    fn compatible(&self, a: usize, b: usize) -> bool {
-        let (a, b) = (&self.disciplines[a], &self.disciplines[b]);
-        let natures = |a: &Option<String>, b: &Option<String>| match (a, b) {
-            (Some(a), Some(b)) => a == b || self.base_nature(a) == self.base_nature(b),
-            _ => true,
+    /// An unbound aspect has no nature. A bound but unresolved nature has
+    /// already been diagnosed by `check_parents`.
+    fn terminal_natures(&self, discipline: &DisciplineInfo) -> Option<[Option<usize>; 2]> {
+        let base = |binding: &Option<String>| match binding {
+            Some(name) => self.base_nature(name).map(Some),
+            None => Some(None),
         };
-        a.discrete == b.discrete && natures(&a.potential, &b.potential) && natures(&a.flow, &b.flow)
-    }
-
-    /// The access function name of a nature, inherited from its parent
-    /// when it declares none (LRM 3.6.1.2). `None` when neither the nature
-    /// nor its ancestors declare one, or when the parent is missing or
-    /// cyclic, which [`check_parents`](Self::check_parents) reports.
-    fn nature_access(&self, name: &str) -> Option<String> {
-        let mut visited = Vec::new();
-        let mut current = name.to_string();
-        loop {
-            let index = self.nature(&current)?;
-            if visited.contains(&index) {
-                return None;
-            }
-            visited.push(index);
-            let nature = &self.natures[index];
-            if let Some(access) = &nature.access {
-                return Some(access.clone());
-            }
-            match &nature.parent {
-                None => return None,
-                Some(Parent::Nature(parent)) => current = parent.text.clone(),
-                Some(Parent::Discipline { discipline, aspect }) => {
-                    let index = self.discipline(&discipline.text)?;
-                    let bound = match aspect {
-                        Aspect::Potential => &self.disciplines[index].potential,
-                        Aspect::Flow => &self.disciplines[index].flow,
-                    };
-                    current = bound.clone()?;
-                }
-            }
-        }
+        Some([base(&discipline.potential)?, base(&discipline.flow)?])
     }
 }
 
@@ -431,7 +400,7 @@ pub struct Model {
     /// The ports of the header, as indices into [`Model::nets`], in order.
     pub ports: Vec<usize>,
     pub nets: Vec<Net>,
-    /// One entry per pair of nets a branch covers, in the order of their
+    /// One entry per pair of nets with a branch potential, in the order of their
     /// first reference: the branch voltages, one graph input each.
     pub voltages: Vec<Voltage>,
     /// The named branches in the order of their declarations, then each
@@ -490,8 +459,8 @@ pub struct Branch {
     /// The name of a named branch; `None` for the unnamed branch between
     /// these nets.
     pub name: Option<String>,
-    /// The voltage of these nets: an index into [`Model::voltages`].
-    pub voltage: usize,
+    /// Index into [`Model::voltages`] when the branch has a potential.
+    pub voltage: Option<usize>,
     /// A port branch, `branch (<p>) name;`: its flow is the current into
     /// the port from outside the module (LRM 3.12.1).
     pub port: bool,
@@ -668,16 +637,19 @@ impl Model {
 
     /// The voltage of `branch` as the branch reads it: the input node of
     /// its nets, and whether the branch runs against their direction, in
-    /// which case the voltage is the negation of the node.
+    /// which case the voltage is the negation of the node. A flow-only
+    /// branch has no voltage.
     pub fn voltage_of(&self, branch: usize) -> Option<(NodeId, bool)> {
         let branch = self.branches.get(branch)?;
-        let voltage = &self.voltages[branch.voltage];
+        let voltage = &self.voltages[branch.voltage?];
         let reversed = (branch.plus, branch.minus) != (voltage.plus, voltage.minus);
         Some((voltage.node, reversed))
     }
 
     /// The flows and currents of the model at `inputs`. Only their
-    /// dependencies are read, including just the chosen arm of a select.
+    /// dependencies are read. Statement merges and short-circuit expressions
+    /// read the selected arm. Expressions with analog operators also evaluate
+    /// the other operands (LRM 4.2.3).
     pub fn operating_point(&self, inputs: &Inputs<'_>) -> Result<OperatingPoint, EvalError> {
         let mut evaluation = self.graph.evaluation();
         let mut read = |nodes: &[Option<NodeId>]| {
@@ -759,6 +731,9 @@ impl Model {
         evaluation: &mut Evaluation<'_>,
         inputs: &Inputs<'_>,
     ) -> Result<bool, ParameterError> {
+        if ranges.is_empty() {
+            return Ok(true);
+        }
         let value = value.to_real();
         // The allowed intervals form a union. Without a from clause the
         // entire domain is allowed. Exclusions remove values from that set.
@@ -798,12 +773,13 @@ impl Model {
     }
 }
 
-/// The natures a branch's nets bind, with the discipline that names them in
-/// a diagnostic.
-struct Bindings {
-    discipline: String,
-    potential: Option<String>,
-    flow: Option<String>,
+/// Disciplines and base natures of the two terminals. An aspect exists
+/// on the branch only when both terminals bind it (LRM 3.12).
+#[derive(Clone, Copy)]
+struct BranchBindings {
+    disciplines: [usize; 2],
+    potential: Option<(usize, usize)>,
+    flow: Option<(usize, usize)>,
 }
 
 /// A signal access, resolved: the branch it names, the direction the
@@ -824,16 +800,19 @@ struct ModelRun<'a, 'b> {
     names: Vec<(String, Binding)>,
     /// Where each open block's names begin in `names`.
     marks: Vec<usize>,
-    /// The named branches whose terminals were diagnosed.
-    broken_branches: Vec<usize>,
+    /// Bindings for each branch, or `None` for a diagnosed declaration.
+    branch_bindings: Vec<Option<BranchBindings>>,
     /// The contributions of each open statement list, innermost last.
     frames: Vec<Vec<Contribution>>,
     /// How many conditionals whose condition can change during a
     /// simulation enclose what is being lowered (LRM 4.5.15).
     conditionals: usize,
+    /// Number of analog operators lowered. Comparing this before and after
+    /// an expression detects operators in its syntax, even in nested calls.
+    analog_operators: usize,
     /// Set while what is being lowered must be a constant expression,
     /// naming it for the diagnostic: a parameter default, a range bound or
-    /// a module-level initialiser (LRM 3.4, Syntax 3-1).
+    /// a declaration initialiser (LRM 3.4, Syntax 3-1).
     constant: Option<&'static str>,
     /// The one `$temperature` input node, when the module reads it.
     temperature: Option<NodeId>,
@@ -858,9 +837,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             },
             names: Vec::new(),
             marks: Vec::new(),
-            broken_branches: Vec::new(),
+            branch_bindings: Vec::new(),
             frames: vec![Vec::new()],
             conditionals: 0,
+            analog_operators: 0,
             constant: None,
             temperature: None,
         };
@@ -942,7 +922,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     /// Lowers `read` as a constant expression, where a variable, a signal
-    /// or `$temperature` is a diagnostic (LRM 3.4).
+    /// or an environment function is a diagnostic (LRM 3.4).
     fn in_constant<T>(&mut self, what: &'static str, read: impl FnOnce(&mut Self) -> T) -> T {
         let previous = self.constant.replace(what);
         let result = read(self);
@@ -1133,14 +1113,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             _ => return,
         };
-        let broken = self
-            .nets_discipline(plus, minus, &declaration.site)
-            .is_none();
-        let voltage = self.voltage(plus, minus, &declaration.site);
+        let bindings = self.resolve_terminals(plus, minus, &declaration.site);
+        let voltage = bindings.and_then(|b| self.branch_voltage(plus, minus, b, &declaration.site));
         for name in &declaration.names {
-            if broken {
-                self.broken_branches.push(self.model.branches.len());
-            }
+            self.branch_bindings.push(bindings);
             self.declare_name(name, Binding::Branch(self.model.branches.len()));
             self.model.branches.push(Branch {
                 plus,
@@ -1156,14 +1132,21 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// The voltage of the pair of nets `(plus, minus)`, whichever way round
     /// it is written, created at its first reference in the direction
     /// written there.
-    fn voltage(&mut self, plus: usize, minus: Option<usize>, site: &Site) -> usize {
+    fn branch_voltage(
+        &mut self,
+        plus: usize,
+        minus: Option<usize>,
+        bindings: BranchBindings,
+        site: &Site,
+    ) -> Option<usize> {
+        bindings.potential?;
         let reversed = minus.map(|minus| (minus, Some(plus)));
         if let Some(index) =
             self.model.voltages.iter().position(|v| {
                 (v.plus, v.minus) == (plus, minus) || Some((v.plus, v.minus)) == reversed
             })
         {
-            return index;
+            return Some(index);
         }
         let index = self.model.voltages.len();
         let node = self
@@ -1176,21 +1159,29 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             node,
             site: site.clone(),
         });
-        index
+        Some(index)
     }
 
     /// The unnamed branch between `plus` and `minus`, created at its first
     /// reference in the direction written there (LRM 5.4.1: one unnamed
     /// branch between any two nets).
-    fn unnamed_branch(&mut self, plus: usize, minus: Option<usize>, site: &Site) -> usize {
+    fn unnamed_branch(
+        &mut self,
+        plus: usize,
+        minus: Option<usize>,
+        site: &Site,
+        access_site: &Site,
+    ) -> Option<usize> {
         let reversed = minus.map(|minus| (minus, Some(plus)));
         if let Some(index) = self.model.branches.iter().position(|b| {
             b.name.is_none()
                 && ((b.plus, b.minus) == (plus, minus) || Some((b.plus, b.minus)) == reversed)
         }) {
-            return index;
+            return Some(index);
         }
-        let voltage = self.voltage(plus, minus, site);
+        let bindings = self.resolve_terminals(plus, minus, access_site)?;
+        let voltage = self.branch_voltage(plus, minus, bindings, site);
+        self.branch_bindings.push(Some(bindings));
         let index = self.model.branches.len();
         self.model.branches.push(Branch {
             plus,
@@ -1200,77 +1191,87 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             port: false,
             site: site.clone(),
         });
-        index
+        Some(index)
     }
 
-    /// The potential and flow natures of the branch between two nets, when
-    /// each net has a discipline and the two are continuous and compatible.
-    fn nets_discipline(
+    /// The continuous, compatible terminal disciplines (LRM 3.11.1, 3.12).
+    /// A branch to ground takes its discipline from the explicit terminal.
+    fn resolve_terminals(
         &mut self,
-        plus_net: usize,
-        minus_net: Option<usize>,
+        plus: usize,
+        minus: Option<usize>,
         site: &Site,
-    ) -> Option<Bindings> {
-        let plus = self.model.nets[plus_net].clone();
-        let minus = minus_net.map(|net| self.model.nets[net].clone());
-        let Some(plus_discipline) = plus.discipline.clone() else {
+    ) -> Option<BranchBindings> {
+        let mut discipline_of = |index: usize| {
+            let net = &self.model.nets[index];
+            if let Some(name) = &net.discipline {
+                return self.run.discipline(name);
+            }
             self.report(
                 DiagnosticKind::InvalidBranch,
                 site,
                 format!(
                     "the net '{}' has no discipline: declare it with one, as 'electrical {};'",
-                    plus.name, plus.name
+                    net.name, net.name
                 ),
             );
-            return None;
+            None
         };
-        let index = self.run.discipline(&plus_discipline)?;
-        let mut other = index;
-        if let Some(minus) = &minus {
-            match &minus.discipline {
-                None => {
-                    self.report(
-                        DiagnosticKind::InvalidBranch,
-                        site,
-                        format!(
-                        "the net '{}' has no discipline: declare it with one, as 'electrical {};'",
-                        minus.name, minus.name
+        let first = discipline_of(plus)?;
+        let second = match minus {
+            Some(minus) => discipline_of(minus)?,
+            None => first,
+        };
+        let (a, b) = (&self.run.disciplines[first], &self.run.disciplines[second]);
+        let [pa, fa] = self.run.terminal_natures(a)?;
+        let [pb, fb] = self.run.terminal_natures(b)?;
+        let potential = pa.zip(pb);
+        let flow = fa.zip(fb);
+        if let Some(minus) = minus {
+            // A shared aspect must have compatible natures: a common base
+            // or equal declared units (LRM 3.11.1).
+            let compatible = |(left, right): (usize, usize)| {
+                let units = &self.run.natures[left].units;
+                left == right || (units.is_some() && *units == self.run.natures[right].units)
+            };
+            if a.discrete != b.discrete
+                || !potential.is_none_or(compatible)
+                || !flow.is_none_or(compatible)
+            {
+                self.report(
+                    DiagnosticKind::InvalidBranch,
+                    site,
+                    format!(
+                        "the nets '{}' and '{}' have the disciplines '{}' and '{}', which are not compatible",
+                        self.model.nets[plus].name, self.model.nets[minus].name, a.name, b.name
                     ),
-                    );
-                    return None;
-                }
-                Some(discipline) => {
-                    other = self.run.discipline(discipline)?;
-                    if !self.run.compatible(index, other) {
-                        self.report(
-                            DiagnosticKind::InvalidBranch,
-                            site,
-                            format!(
-                                "the nets '{}' and '{}' have the disciplines '{}' and '{}', which are not compatible",
-                                plus.name, minus.name, plus_discipline, discipline
-                            ),
-                        );
-                        return None;
-                    }
-                }
+                );
+                return None;
             }
         }
-        if self.run.disciplines[index].discrete {
+        if a.discrete {
             self.report(
                 DiagnosticKind::UnsupportedOperation,
                 site,
                 format!(
                     "the net '{}' is of the discrete discipline '{}': an analog signal needs a continuous discipline",
-                    plus.name, plus_discipline
+                    self.model.nets[plus].name, a.name
                 ),
             );
             return None;
         }
-        let (a, b) = (&self.run.disciplines[index], &self.run.disciplines[other]);
-        Some(Bindings {
-            discipline: a.name.clone(),
-            potential: a.potential.clone().or_else(|| b.potential.clone()),
-            flow: a.flow.clone().or_else(|| b.flow.clone()),
+        if potential.is_none() && flow.is_none() {
+            self.report(
+                DiagnosticKind::InvalidBranch,
+                site,
+                "the branch terminals share neither a potential nor a flow nature (LRM 3.12)",
+            );
+            return None;
+        }
+        Some(BranchBindings {
+            disciplines: [first, second],
+            potential,
+            flow,
         })
     }
 
@@ -1347,7 +1348,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let binding = self.lookup(&name.text).cloned();
                 let index = match binding {
                     Some(Binding::Branch(index)) => index,
-                    Some(Binding::Net(index)) => self.unnamed_branch(index, None, &name.site),
+                    Some(Binding::Net(index)) => {
+                        self.unnamed_branch(index, None, &name.site, site)?
+                    }
                     _ => {
                         self.report(
                             DiagnosticKind::InvalidBranch,
@@ -1389,7 +1392,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     return None;
                 }
                 (
-                    self.unnamed_branch(plus, Some(minus), &first.site),
+                    self.unnamed_branch(plus, Some(minus), &first.site, site)?,
                     Some(plus),
                     Some(minus),
                 )
@@ -1427,65 +1430,70 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        if self.broken_branches.contains(&branch) {
-            // Said at its declaration.
-            return None;
-        }
-        let bindings = self.nets_discipline(own_plus, own_minus, site)?;
-        let aspect = match (name.as_deref(), generic) {
-            (_, Some(aspect)) => {
-                let nature = match aspect {
-                    Aspect::Potential => &bindings.potential,
-                    Aspect::Flow => &bindings.flow,
-                };
-                if nature.is_none() {
-                    self.report(
-                        DiagnosticKind::InvalidBranch,
-                        site,
-                        format!(
-                            "the discipline '{}' binds no {} nature, so it has no {} access function",
-                            bindings.discipline, aspect.keyword(), aspect.keyword()
-                        ),
-                    );
-                    return None;
-                }
-                aspect
+        let bindings = self.branch_bindings[branch]?;
+        let [first, second] = bindings.disciplines;
+        let (a, b) = (&self.run.disciplines[first], &self.run.disciplines[second]);
+        let description = if first == second {
+            format!("the discipline '{}'", a.name)
+        } else {
+            format!(
+                "the branch between disciplines '{}' and '{}'",
+                a.name, b.name
+            )
+        };
+        let aspect = if let Some(aspect) = generic {
+            let bound = match aspect {
+                Aspect::Potential => bindings.potential,
+                Aspect::Flow => bindings.flow,
+            };
+            if bound.is_none() {
+                self.report(
+                    DiagnosticKind::InvalidBranch,
+                    site,
+                    format!(
+                        "{description} binds no {} nature, so it has no {} access function",
+                        aspect.keyword(),
+                        aspect.keyword()
+                    ),
+                );
+                return None;
             }
-            (Some(name), None) => {
-                let discipline_name = bindings.discipline.clone();
-                let bound = [bindings.potential.clone(), bindings.flow.clone()];
-                let missing = bound.iter().flatten().any(|nature| {
-                    self.run
-                        .nature(nature)
-                        .is_none_or(|index| self.run.broken.contains(&index))
-                });
-                if missing {
-                    // A nature the discipline binds is missing or derives
-                    // from nothing: said by check_parents.
-                    return None;
+            if arguments.len() == 2 && first != second {
+                self.report(
+                    DiagnosticKind::InvalidBranch,
+                    site,
+                    "generic access on an unnamed two-net branch requires the same discipline on both nets (LRM 5.5.1)",
+                );
+                return None;
+            }
+            aspect
+        } else {
+            let name = name.as_deref()?;
+            // A nature-specific access name must match both terminals (LRM
+            // 4.4). Distinct base natures can have equal units and different
+            // access names, in which case a named branch allows generic access.
+            let shared_access = |(left, right): (usize, usize)| {
+                if left == right {
+                    self.run.natures[left].access.as_deref()
+                } else {
+                    None
                 }
-                // Looking up one access must not require the other aspect.
-                let [potential, flow] = bound.map(|nature| {
-                    nature
-                        .as_deref()
-                        .and_then(|name| self.run.nature_access(name))
-                });
-                if potential.as_deref() == Some(name) && flow.as_deref() == Some(name) {
+            };
+            let potential = bindings.potential.and_then(shared_access);
+            let flow = bindings.flow.and_then(shared_access);
+            match (potential == Some(name), flow == Some(name)) {
+                (true, false) => Aspect::Potential,
+                (false, true) => Aspect::Flow,
+                (true, true) => {
                     self.report(
                         DiagnosticKind::InvalidDeclaration,
                         &callee_site,
-                        format!(
-                            "'{name}' names both the potential and the flow of the discipline '{discipline_name}'"
-                        ),
+                        format!("'{name}' names both the potential and the flow of {description}"),
                     );
                     return None;
                 }
-                if potential.as_deref() == Some(name) {
-                    Aspect::Potential
-                } else if flow.as_deref() == Some(name) {
-                    Aspect::Flow
-                } else {
-                    let list = match (&potential, &flow) {
+                (false, false) => {
+                    let list = match (potential, flow) {
                         (Some(p), Some(f)) => format!("{p} for the potential and {f} for the flow"),
                         (Some(p), None) => format!("{p} for the potential, and none for the flow"),
                         (None, Some(f)) => format!("none for the potential, and {f} for the flow"),
@@ -1495,13 +1503,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         DiagnosticKind::UnknownSymbol,
                         &callee_site,
                         format!(
-                            "'{name}' is neither an access function of the discipline '{discipline_name}' ({list}) nor a supported function"
+                            "'{name}' is neither an access function of {description} ({list}) nor a supported function"
                         ),
                     );
                     return None;
                 }
             }
-            (None, None) => return None,
         };
         Some(Access {
             branch,
@@ -1521,16 +1528,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     VariableType::Real => Type::Real,
                     VariableType::Integer => Type::Integer,
                 };
+                let context = if in_block {
+                    "a block initialiser"
+                } else {
+                    "a module-level initialiser"
+                };
                 for variable in &variables.variables {
-                    // A variable with no initialiser starts at zero (LRM 3.2).
+                    // Every declaration initialiser is a constant expression (LRM 3.2, 5.3).
                     let node = match &variable.initial {
-                        Some(initial) if in_block => self
-                            .expression(initial)
-                            .map(|node| self.converted(node, ty, &variable.name.site))
-                            .unwrap_or_else(|| self.zero(ty, &variable.name.site)),
                         Some(initial) => {
-                            let node = self.in_constant("a module-level initialiser", |this| {
-                                this.expression(initial)
+                            let node = self.in_constant(context, |this| {
+                                this.expression_for(initial, Some(ty))
                             });
                             node.map(|node| self.converted(node, ty, &variable.name.site))
                                 .unwrap_or_else(|| self.zero(ty, &variable.name.site))
@@ -1572,7 +1580,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         ParameterDefault::Number(self.zero(ty.unwrap_or(Type::Real), &site))
                     } else {
                         let node = self.in_constant("a parameter default", |this| {
-                            this.expression(&assignment.value)
+                            this.expression_for(&assignment.value, ty)
                         });
                         // The type of a parameter without one follows its
                         // default (LRM 3.4.1); a default of the other
@@ -1599,7 +1607,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     .graph
                     .input(Input::Parameter(index), ty, site.clone())
             });
-            let ranges = self.ranges(&assignment.ranges);
+            let ranges = self.ranges(ty, &assignment.ranges);
             self.model.parameters.push(Parameter {
                 name: assignment.name.text.clone(),
                 site: site.clone(),
@@ -1661,7 +1669,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
-    fn ranges(&mut self, ranges: &[ValueRange]) -> Vec<Range> {
+    fn ranges(&mut self, ty: Type, ranges: &[ValueRange]) -> Vec<Range> {
+        if ty == Type::String {
+            for range in ranges {
+                self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &range.site,
+                    "a string parameter cannot have a numeric range (LRM 3.4.2)",
+                );
+            }
+            return Vec::new();
+        }
         ranges
             .iter()
             .map(|range| {
@@ -1732,7 +1750,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         };
         match self.lookup(&name.text).cloned() {
             Some(Binding::Variable { ty, .. }) => {
-                let Some(node) = self.expression(value) else {
+                let Some(node) = self.expression_for(value, Some(ty)) else {
                     return;
                 };
                 let node = self.converted(node, ty, &name.site);
@@ -1793,7 +1811,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         return;
                     }
                 }
-                let Some(node) = self.expression(value) else {
+                let Some(node) = self.expression_for(value, Some(Type::Real)) else {
                     return;
                 };
                 let node = self.as_real(node, site);
@@ -1995,8 +2013,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     // ---- expressions ----
 
     fn expression(&mut self, expr: &Expr) -> Option<NodeId> {
+        self.expression_for(expr, None)
+    }
+
+    /// A literal assigned directly to a known numeric type can be extended
+    /// to that type. Inside an operator its own width and signedness matter.
+    fn expression_for(&mut self, expr: &Expr, target: Option<Type>) -> Option<NodeId> {
         let site = &expr.site;
-        match &expr.kind {
+        let before = self.analog_operators;
+        let node = match &expr.kind {
             ExprKind::Integer(text) => Some(
                 self.model
                     .graph
@@ -2018,8 +2043,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 base,
                 signed,
                 digits,
-            } => match based_literal(size.as_deref(), *base, *signed, digits) {
-                Ok(value) => Some(self.model.graph.integer(value, site.clone())),
+            } => match based_literal(size.as_deref(), *base, *signed, digits, target) {
+                Ok((kind, ty)) => Some(self.model.graph.push(kind, ty, site.clone())),
                 Err(problem) => {
                     self.report(DiagnosticKind::InvalidType, site, problem);
                     None
@@ -2034,7 +2059,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 None
             }
             ExprKind::Ident(name) => self.name_value(name),
-            ExprKind::Paren(inner) => self.expression(inner),
+            ExprKind::Paren(inner) => self.expression_for(inner, target),
             ExprKind::Unary(op, operand) => {
                 let operand = self.expression(operand)?;
                 let ty = self.ty(operand);
@@ -2134,7 +2159,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 );
                 None
             }
+        }?;
+        if before != self.analog_operators
+            && matches!(
+                expr.kind,
+                ExprKind::Binary(BinaryOp::LogicalAnd | BinaryOp::LogicalOr, _, _)
+                    | ExprKind::Conditional(_, _, _)
+            )
+        {
+            self.model.graph.require_all_operands(node);
         }
+        Some(node)
     }
 
     /// The value of a name in an expression: a variable's current node or
@@ -2236,7 +2271,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         match access.aspect {
             Aspect::Potential => {
                 let (node, plus, minus) = {
-                    let voltage = &self.model.voltages[self.model.branches[access.branch].voltage];
+                    let voltage =
+                        &self.model.voltages[self.model.branches[access.branch].voltage?];
                     (voltage.node, voltage.plus, voltage.minus)
                 };
                 if (plus, minus) != (access.plus, access.minus) {
@@ -2342,6 +2378,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         let operand = self.expression(&arguments[0])?;
         let operand = self.as_real(operand, site);
+        self.analog_operators += 1;
         Some(
             self.model
                 .graph
@@ -2350,28 +2387,28 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn system_function(&mut self, name: &str, arguments: &[Expr], site: &Site) -> Option<NodeId> {
-        match name {
-            "$temperature" if arguments.is_empty() => {
-                if let Some(what) = self.constant {
-                    self.report(
-                        DiagnosticKind::InvalidDeclaration,
-                        site,
-                        format!("{what} must be a constant expression: $temperature is not one (LRM 3.4)"),
-                    );
-                    return None;
-                }
-                Some(match self.temperature {
-                    Some(node) => node,
-                    None => {
-                        let node =
-                            self.model
-                                .graph
-                                .input(Input::Temperature, Type::Real, site.clone());
-                        self.temperature = Some(node);
-                        node
-                    }
-                })
+        if matches!(name, "$temperature" | "$vt") {
+            if let Some(what) = self.constant {
+                self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    site,
+                    format!("{what} must be a constant expression: {name} is not one (LRM 3.4)"),
+                );
+                return None;
             }
+        }
+        match name {
+            "$temperature" if arguments.is_empty() => Some(match self.temperature {
+                Some(node) => node,
+                None => {
+                    let node = self
+                        .model
+                        .graph
+                        .input(Input::Temperature, Type::Real, site.clone());
+                    self.temperature = Some(node);
+                    node
+                }
+            }),
             "$vt" if arguments.len() <= 1 => {
                 let temperature = match arguments.first() {
                     Some(argument) => {
@@ -2618,61 +2655,90 @@ fn integer_literal(text: &str) -> i32 {
         })
 }
 
-/// The value of a based constant (LRM 2.6.1): its digits in its base,
-/// truncated or zero-extended to its size, sign-extended when it is signed,
-/// as a 32-bit two's complement integer. `Err` for a digit with no value.
+/// An explicit assignment converts the literal at its own width before
+/// entering the graph. In a compound expression, only a signed 32-bit
+/// literal already has the graph's integer type (LRM 2.6.1, 3.2).
 fn based_literal(
     size: Option<&str>,
     base: Base,
     signed: bool,
     digits: &str,
-) -> Result<i32, String> {
-    let digits: String = digits.chars().filter(|&c| c != '_').collect();
-    let radix = match base {
-        Base::Binary => 2,
-        Base::Octal => 8,
-        Base::Decimal => 10,
-        Base::Hex => 16,
-    };
+    target: Option<Type>,
+) -> Result<(NodeKind, Type), String> {
+    let digits = digits.replace('_', "");
     if digits
-        .chars()
-        .any(|c| matches!(c, 'x' | 'X' | 'z' | 'Z' | '?'))
+        .bytes()
+        .any(|c| matches!(c, b'x' | b'X' | b'z' | b'Z' | b'?'))
     {
         return Err(
             "a based constant with an x, a z or a ? digit has no value in an analog expression"
                 .to_string(),
         );
     }
-    let magnitude = u128::from_str_radix(&digits, radix)
-        .map_err(|_| format!("'{digits}' is not a {radix}-digit number"))?;
-    let width = match size {
-        Some(size) => match size.replace('_', "").parse::<u32>() {
-            Ok(0) => return Err("the size of a based constant is not zero".to_string()),
-            Ok(width) => Some(width),
-            Err(_) => return Err(format!("'{size}' is not a supported size")),
-        },
-        None => None,
+    let radix: u32 = match base {
+        Base::Binary => 2,
+        Base::Octal => 8,
+        Base::Decimal => 10,
+        Base::Hex => 16,
     };
-    // An unsized constant keeps every digit for the check below.
-    let bits = width.unwrap_or(128);
-    let masked = if bits >= 128 {
-        magnitude
+    let too_wide = "based constants wider than 128 bits are not supported";
+    let (bits, width) = if let Some(size) = size {
+        let width = size.replace('_', "").parse::<u32>().map_err(|_| too_wide)?;
+        // Extra digits on the left of a sized literal are discarded,
+        // even when there are more than 128 written bits.
+        let bits = digits
+            .chars()
+            .try_fold(0u128, |bits, c| {
+                c.to_digit(radix).map(|digit| {
+                    bits.wrapping_mul(u128::from(radix))
+                        .wrapping_add(u128::from(digit))
+                })
+            })
+            .ok_or_else(|| format!("'{digits}' is not a {radix}-digit number"))?;
+        (bits, width)
     } else {
-        magnitude & ((1u128 << bits) - 1)
+        let bits = u128::from_str_radix(&digits, radix).map_err(|_| too_wide)?;
+        // Unsized literals have at least 32 bits. Binary, octal and hex
+        // digits specify bits, including leading zeros. A signed decimal
+        // magnitude needs an additional sign bit.
+        let width = match base {
+            Base::Decimal => u128::BITS - bits.leading_zeros() + u32::from(signed),
+            _ => u32::try_from(digits.len())
+                .map_err(|_| too_wide)?
+                .saturating_mul(radix.ilog2()),
+        };
+        (bits, width.max(32))
     };
-    if !signed {
-        // The graph's integers are signed: a larger unsigned value would
-        // read as a negative one.
-        return i32::try_from(masked).map_err(|_| {
-            "an unsigned based constant above 2147483647 is not supported: write a real, or a signed constant as 32'sh..."
-                .to_string()
-        });
+    if width == 0 {
+        return Err("the size of a based constant is not zero".to_string());
     }
-    let width = bits.min(32);
-    let extended = if masked >> (width - 1) & 1 == 1 {
-        masked | !((1u128 << width) - 1)
+    let shift = u128::BITS.checked_sub(width).ok_or(too_wide)?;
+    let aligned = bits << shift;
+    let unsigned_value = aligned >> shift;
+    let signed_value = (aligned as i128) >> shift;
+
+    if target == Some(Type::Real) {
+        let value = if signed {
+            signed_value as f64
+        } else {
+            unsigned_value as f64
+        };
+        return Ok((NodeKind::Real(value), Type::Real));
+    }
+    if target.is_none() {
+        if !signed {
+            return Err("an unsigned based constant in an expression needs unsigned arithmetic, which is not supported".to_string());
+        }
+        if width != 32 {
+            return Err(format!("a {width}-bit signed based constant in an expression needs sized arithmetic, which is not supported"));
+        }
+    }
+    // Assignment to an integer sign- or zero-extends a narrow literal
+    // and discards the high bits of a wider one.
+    let value = if signed {
+        signed_value as i32
     } else {
-        masked
+        unsigned_value as i32
     };
-    Ok(extended as u32 as i32)
+    Ok((NodeKind::Integer(value), Type::Integer))
 }

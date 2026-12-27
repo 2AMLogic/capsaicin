@@ -15,12 +15,13 @@
 //! statement is the value current at that statement.
 //!
 //! [`evaluate`](Graph::evaluate) gives the graph its value at one operating
-//! point, an [`Inputs`]: the potential of each branch, the value of each
+//! point, an [`Inputs`]: the branch potential inputs, the value of each
 //! parameter and the temperature. It is the operating-point value, where
 //! `ddt` is zero (LRM 4.5.3: "In DC analysis, ddt() returns zero (0)") and
 //! both arms of a select are computed for inspection.
-//! [Model evaluation](crate::lower::Model::operating_point) follows only
-//! the selected arm (LRM 4.2.12). The rules come from the Verilog-AMS
+//! [Model evaluation](crate::lower::Model::operating_point) follows the
+//! selected statement arm. Logical and conditional expressions containing
+//! analog operators evaluate all operands (LRM 4.2.3). The rules come from the Verilog-AMS
 //! language reference manual, version 2.4.0 ([`docs/sources.md`]): clause
 //! 3.2 for integer arithmetic and the initial value of a variable, 4.2.1 for
 //! the conversions and the integer division, 4.2.4 for the modulus, 4.3 for
@@ -265,6 +266,10 @@ pub struct Node {
     /// literal or a parameter cannot: the condition the LRM asks for when
     /// an analog operator stands in a conditional statement (4.5.15).
     pub constant: bool,
+    /// Whether a logical or conditional node may skip operands. An `if`
+    /// merge always may. An expression containing an analog operator
+    /// must evaluate every operand of the operation (LRM 4.2.3).
+    pub short_circuit: bool,
     /// Where the construct the node lowers was written.
     pub site: Site,
 }
@@ -319,14 +324,27 @@ impl Graph {
                     && self.nodes[otherwise.0].constant
             }
         };
+        let short_circuit = matches!(
+            kind,
+            NodeKind::Binary(BinaryOp::LogicalAnd | BinaryOp::LogicalOr, _, _)
+                | NodeKind::Select { .. }
+        );
         let id = NodeId(self.nodes.len());
         self.nodes.push(Node {
             kind,
             ty,
             constant,
+            short_circuit,
             site,
         });
         id
+    }
+
+    /// Enforce eager evaluation for a source expression containing an
+    /// analog operator. Variable references and statement merges are
+    /// expression boundaries, so the lowerer supplies this distinction.
+    pub(crate) fn require_all_operands(&mut self, id: NodeId) {
+        self.nodes[id.0].short_circuit = false;
     }
 
     /// An integer constant.
@@ -449,12 +467,11 @@ impl Graph {
                     Value::Integer(i32::from(integer(*a).count_ones() % 2 == 0))
                 }
             },
-            // The right operand is read only when the left one does not
-            // decide the result (LRM 4.2.3).
+            // The traversal has already required both operands for an eager
+            // logical expression. A short-circuited operand has no value.
             NodeKind::Binary(op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr), a, b) => {
-                let or = *op == BinaryOp::LogicalOr;
-                let left = !get(*a).is_zero();
-                let result = if left == or { left } else { !get(*b).is_zero() };
+                let result =
+                    decided_logical_value(*op, get(*a)).unwrap_or_else(|| !get(*b).is_zero());
                 Value::Integer(i32::from(result))
             }
             NodeKind::Binary(op, a, b) => match (get(*a), get(*b)) {
@@ -497,7 +514,7 @@ impl Graph {
                     }
                 }),
                 _ => match op {
-                    BinaryOp::Power if !in_power_domain(real(*a), real(*b)) => {
+                    BinaryOp::Power if real(*b) != 0.0 && !in_power_domain(real(*a), real(*b)) => {
                         return Err(EvalError::Domain(id));
                     }
                     BinaryOp::Modulo if real(*b) == 0.0 => {
@@ -611,12 +628,21 @@ impl Graph {
     }
 }
 
+/// The logical result when the left operand alone decides it.
+fn decided_logical_value(op: BinaryOp, left: &Value) -> Option<bool> {
+    match op {
+        BinaryOp::LogicalAnd if left.is_zero() => Some(false),
+        BinaryOp::LogicalOr if !left.is_zero() => Some(true),
+        _ => None,
+    }
+}
+
 /// Whether `x` to the power `y` is defined (LRM Table 4-14): any `y` for a
 /// positive `x`, a positive `y` for zero and an integer `y` for a negative
-/// `x`. `x ** 0` is one, as for integers.
+/// `x`. The exponentiation operator separately defines `x ** 0` as one.
 fn in_power_domain(x: f64, y: f64) -> bool {
     if x == 0.0 {
-        y >= 0.0
+        y > 0.0
     } else {
         x > 0.0 || y.fract() == 0.0 || x.is_nan()
     }
@@ -643,11 +669,21 @@ impl Evaluation<'_> {
                 NodeKind::Unary(_, a) | NodeKind::ToReal(a) | NodeKind::ToInteger(a) => Some(*a),
                 NodeKind::Binary(op, a, b) => match &self.values[a.0] {
                     None => Some(*a),
-                    Some(left) if *op == BinaryOp::LogicalAnd && left.is_zero() => None,
-                    Some(left) if *op == BinaryOp::LogicalOr && !left.is_zero() => None,
+                    Some(left)
+                        if node.short_circuit && decided_logical_value(*op, left).is_some() =>
+                    {
+                        None
+                    }
                     Some(_) => Some(*b),
                 },
                 NodeKind::Call(_, args) => args.iter().copied().find(missing),
+                NodeKind::Select {
+                    condition,
+                    then,
+                    otherwise,
+                } if !node.short_circuit => {
+                    [*condition, *then, *otherwise].into_iter().find(missing)
+                }
                 NodeKind::Select {
                     condition,
                     then,
@@ -719,7 +755,7 @@ fn write_node(kind: &NodeKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 /// The inputs of a graph at one operating point.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Inputs<'a> {
-    /// The potential of each branch of the model, in the model's order.
+    /// The potential inputs in the order of [`Model::voltages`](crate::lower::Model::voltages).
     pub voltages: &'a [f64],
     /// The value of each parameter of the model, in the model's order.
     pub parameters: &'a [Value],

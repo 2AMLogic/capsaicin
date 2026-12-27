@@ -759,17 +759,18 @@ nature that declares its own is a diagnostic. In a module:
 
 A block is a scope: a name declared in a named block is not the module's,
 and a name declared twice in one scope is `duplicate_symbol`. A default, a
-range bound and a module-level initialiser are constant expressions
-(3.4, Syntax 3-1): they may name literals, the parameters declared before
-them and the operators over those, and nothing else. A default that names
-itself or a later parameter, a variable, `$temperature`, `ddt` or a signal
-is a diagnostic. A later stage binds instance values with
-`Model::parameter_values`: each default is evaluated with the parameters
-before it at their final values, so an override reaches the defaults that
-read it, including string defaults. Binding reads only the requested
-defaults and range bounds. A value must belong to at least one `from`
+range bound and variable declaration initialiser are constant expressions
+(3.2, 3.4, 5.3). This applies inside named blocks too. Use a procedural
+assignment to initialise a variable from a signal. Environment functions
+such as `$temperature` and `$vt` are diagnosed in constant expressions,
+including `$vt(t)` with an explicit temperature. `Model::parameter_values`
+evaluates defaults in declaration order using the final values of earlier
+parameters. An override reaches every default that reads it, including
+string defaults. Binding reads only the requested defaults and range bounds. A value must belong to at least one `from`
 interval when any are given and must avoid every `exclude` (3.4.2).
-The lower bound of an interval must be smaller than the upper one.
+The lower bound of an interval must be smaller than the upper one. A
+string parameter with numeric range syntax is a declaration error. The
+parser does not yet support the string-list syntax of 3.4.2.
 
 Limits of the crate's own, each an error and never a silently different
 value:
@@ -779,22 +780,23 @@ value:
   `ParameterError::TypeChange`.
 - A parameter declared in a named block is private to it and cannot be
   overridden (5.3.2).
-- Integers are signed: an unsigned based constant above 2147483647 and a
-  zero size are diagnostics. A smaller unsigned constant is read as the
-  signed integer of the same value, so it does not make the arithmetic
-  around it unsigned.
-- `&&` and `||` read their right operand only when the left one does not
-  decide the result (4.2.3). `ddt` is zero at an operating point, so
-  skipping it changes no value.
+- A based literal assigned directly to an explicitly typed parameter or
+  variable is converted at its own width and signedness (2.6.1). For
+  example, `parameter real wide = 64'sh0000000100000000` binds to
+  4294967296. This conversion supports up to 128 bits and applies to a
+  literal contributed directly to a flow as well. In compound expressions
+  and inferred defaults the graph accepts signed 32-bit based literals.
+  Other widths and unsigned operands receive `invalid_type` at the literal.
 - A zero real modulus divisor (4.2.4) and an argument outside the domain of
-  a function or of `**` (4.3) are `EvalError::Domain`.
+  a function or of `**` (4.3) are `EvalError::Domain`. The function
+  `pow(0.0, y)` requires a positive exponent (Table 4-14).
 
 #### Branches, voltages and contributions
 
 A branch is directed from its first terminal to its second, ground when
-there is one terminal (5.6.1.1). Each pair of nets the analog block refers
-to has one voltage, one input of the graph, in the direction of the named
-branch over those nets when one is declared, else of the first reference:
+there is one terminal (5.6.1.1). Each pair of nets with a branch potential
+has one voltage input, in the direction of the named branch over those
+nets when one is declared, else of the first reference:
 `V(c, a)` is the negation of the node `V(a, c)` reads. There is one unnamed
 branch between any two nets (5.4.1), besides any named ones; a named
 branch and the terminal pair over its nets read the same voltage. A
@@ -805,8 +807,15 @@ gives the flow of each branch as a node (`Model::flows`) and the flow out
 of each net as a node (`Model::currents`): the sum over the branches the
 net is the first terminal of, less those it is the second terminal of.
 The terminals of a named branch or a two-net access must be distinct
-declared nets of compatible continuous disciplines (3.11.1): natures of the
-same base for each aspect both bind. A named branch is checked where it is
+declared nets of compatible continuous disciplines (3.11.1). For each
+aspect bound at both terminals, the natures must share a base or have
+identical declared units. A derived nature inherits its base's units.
+A branch has only the aspects both terminals bind (3.12). A flow-only
+branch adds no voltage input. A nature-specific access must match the
+access name at both terminals. Generic `potential` or `flow` on a named
+branch can access a shared aspect with different access names. On an
+unnamed two-net branch these generic functions require both nets to have
+the same discipline (5.5.1). A named branch is checked where it is
 declared, and a port branch names a port. A direction declaration names a
 port of the header, once. Two base natures cannot declare one access name,
 and a net or branch of that name hides the access function (3.13.2). A pair
@@ -862,10 +871,13 @@ simulation, and the `Site` of the construct it lowers.
   the temperature and the constants. It is the operating-point value,
   where `ddt` is zero (4.5.3: "In DC analysis, ddt() returns zero (0)"),
   and the inspection of all nodes includes both arms of a `Select`.
-  `Model::operating_point` reads only the dependencies of flows and
-  currents, following the chosen arm of each `Select` (4.2.12). An integer
-  division or remainder by zero, a real outside the integer range on
-  conversion, a missing or mistyped input and an operator with no value
+  `Model::operating_point` reads the dependencies of flows and currents.
+  An `if` merge reads only the selected arm. For `&&`, `||` and `?:`,
+  `Node::short_circuit` records whether the source expression may skip
+  operands (4.2.3). When it contains `ddt`, all operands of the operation
+  are evaluated, so a division by zero alongside `ddt` is observable even
+  in the unselected arm of a ternary. An integer division or remainder
+  by zero, a real outside the integer range on conversion, a missing or mistyped input and an operator with no value
   are an `EvalError`.
 
 #### What is a diagnostic
@@ -882,9 +894,9 @@ the parser accepts and this stage does not lower is one of:
 |---|---|---|
 | `unknown_symbol` | a name no declaration binds; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
 | `duplicate_symbol` | a name declared twice in one scope; a nature or a discipline declared twice; a net with two disciplines | `'x' is declared twice in one scope` |
-| `invalid_declaration` | a parameter default, a range bound or a module-level initialiser that is not a constant expression; a derived nature that changes `access`; a discipline that binds one nature to both aspects; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
-| `invalid_branch` | a terminal or a branch reference that names no branch; nets of two disciplines; a net with no discipline; a discipline that binds no nature for the aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
-| `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an `x` or a `z` digit | `the operator '&' needs integer operands (LRM Table 4-2)` |
+| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
+| `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
+| `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
 | `unsupported_operation` | an analog operator other than `ddt` (`limexp`, `transition`, the noise functions, `idt`); a system task other than `$strobe`; a system function other than `$temperature` and `$vt`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt` |
 | `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`, a port probe `I(<p>)`, a port branch): a probe where nothing contributes, and a value the contributions do not give; a contribution to a potential, which would fix a branch voltage | `a flow such as I(a, b) cannot be read in an expression: ...`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
 

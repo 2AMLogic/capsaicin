@@ -861,7 +861,7 @@ fn has(source: &str, text: &str) {
 #[test]
 fn an_unsigned_or_a_zero_width_constant_is_not_read_as_a_signed_one() {
     has(
-        &module("parameter real q = 32'hffff_ffff; ", ""),
+        &module("parameter real q = 32'hffff_ffff / 2; ", ""),
         "unsigned based constant",
     );
     has(&module("parameter integer q = 0'h1; ", ""), "is not zero");
@@ -901,4 +901,143 @@ fn an_access_name_means_one_thing() {
     );
     let source = format!("nature Other; access = V; endnature\n{}", module("", ""));
     has(&source, "declare the same access function");
+}
+
+#[test]
+fn integer_expressions_keep_literal_width_and_signedness_or_report_the_literal() {
+    for (declaration, literal, reason) in [
+        ("parameter integer cmp = -1 < 1'b1;", "1'b1", "unsigned"),
+        (
+            "parameter real wide = 64'sh0000000100000000 + 1;",
+            "64'sh",
+            "sized arithmetic",
+        ),
+        (
+            "parameter real wide = 129'sh1;",
+            "129'sh",
+            "wider than 128 bits",
+        ),
+        (
+            "parameter integer cmp = (4'sh7 + 4'sh1) < 4'sh0;",
+            "4'sh7",
+            "sized arithmetic",
+        ),
+        ("parameter mask = 4'hf;", "4'hf", "unsigned"),
+    ] {
+        let source = module(declaration, "");
+        let error = one(&source);
+        assert!(
+            error.starts_with(&format!("{}: error[invalid_type]", at(&source, literal))),
+            "{error}"
+        );
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn a_branch_cannot_access_an_aspect_that_only_one_terminal_binds() {
+    for (aspect, binding, function) in [
+        ("flow", "potential Voltage", "I"),
+        ("potential", "flow Current", "V"),
+    ] {
+        for terminals in ["p,s", "s,p"] {
+            for access in [
+                format!("{function}({terminals})"),
+                format!("{function}(b)"),
+                format!("{aspect}({terminals})"),
+                format!("{aspect}(b)"),
+            ] {
+                let source = format!(
+                    "{ELECTRICAL}discipline sig; {binding}; enddiscipline
+                     module m(p,s); inout p,s; electrical p; sig s;
+                     branch ({terminals}) b; analog {access} <+ 1.0; endmodule"
+                );
+                let error = one(&source);
+                assert!(error.starts_with(&at(&source, &access)), "{error}");
+                assert!(error.contains("between disciplines"), "{error}");
+                assert!(
+                    error.contains(&format!("no {aspect} nature"))
+                        || error.contains(&format!("none for the {aspect}")),
+                    "{error}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn thermal_voltage_is_an_environment_function_in_constant_expressions() {
+    for (declaration, context) in [
+        ("parameter real x = $vt(300);", "a parameter default"),
+        ("parameter real x = 0.0 exclude $vt(300);", "a range bound"),
+        (
+            "parameter real x = 1.0 from [$vt(300):2.0];",
+            "a range bound",
+        ),
+        ("real x = $vt;", "a module-level initialiser"),
+    ] {
+        let source = module(declaration, "");
+        one_at(
+            &source,
+            "$vt",
+            &CONSTANT
+                .replacen("{}", context, 1)
+                .replacen("{}", "$vt is not one", 1),
+        );
+    }
+}
+
+#[test]
+fn a_named_block_declaration_requires_a_constant_initialiser() {
+    let source = module("", "begin : b real g = V(p,n); I(p,n) <+ g; end");
+    one_at(
+        &source,
+        "V(p,n)",
+        &CONSTANT.replacen("{}", "a block initialiser", 1).replacen(
+            "{}",
+            "it cannot read a signal",
+            1,
+        ),
+    );
+}
+
+#[test]
+fn numeric_range_syntax_is_invalid_on_string_parameters() {
+    for range in ["exclude 1", "from [0:2]", "exclude (0:2)"] {
+        let source = module(&format!("parameter string ptype = \"NMOS\" {range};"), "");
+        one_at(&source, range, "error[invalid_declaration]: a string parameter cannot have a numeric range (LRM 3.4.2)");
+    }
+}
+
+#[test]
+fn compatible_units_do_not_alias_access_functions_or_disciplines() {
+    let header = "nature A; units = \"V\"; access = va; endnature
+                  nature B; units = \"V\"; access = vb; endnature
+                  discipline da; potential A; enddiscipline
+                  discipline db; potential B; enddiscipline
+                  module m(p,n); inout p,n; da p; db n; branch (p,n) b; real v;";
+    for (probe, reason) in [
+        ("va(p,n)", "neither an access function"),
+        ("vb(n,p)", "neither an access function"),
+        ("va(b)", "neither an access function"),
+        ("potential(p,n)", "requires the same discipline"),
+    ] {
+        let source = format!("{header} analog v = {probe}; endmodule");
+        let error = one(&source);
+        assert!(error.starts_with(&at(&source, probe)), "{error}");
+        assert!(error.contains(reason), "{error}");
+    }
+    let different_units = header.replace("B; units = \"V\"", "B; units = \"mV\"");
+    has(&format!("{different_units} endmodule"), "not compatible");
+}
+
+#[test]
+fn a_named_branch_needs_a_shared_aspect_even_when_unused() {
+    let source = format!(
+        "{ELECTRICAL}
+        discipline volt; potential Voltage; enddiscipline
+        discipline amp; flow Current; enddiscipline
+        module m(p,n); inout p,n; volt p; amp n; branch (p,n) b; endmodule"
+    );
+    one_at(&source, "branch (p,n)", "error[invalid_branch]: the branch terminals share neither a potential nor a flow nature (LRM 3.12)");
 }

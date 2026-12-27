@@ -1117,6 +1117,8 @@ fn arguments_outside_a_domain_are_errors() {
         "acosh(0.5)",
         "atanh(1.0)",
         "pow(-8.0, 0.5)",
+        "pow(0.0, 0.0)",
+        "pow(0.0, -1.0)",
         "0.0 ** (-1.0)",
     ] {
         let model = module(&format!("analog I(p,n) <+ {expression};"));
@@ -1128,6 +1130,15 @@ fn arguments_outside_a_domain_are_errors() {
             "{expression}"
         );
     }
+}
+
+#[test]
+fn zero_base_pow_accepts_positive_exponents_and_power_accepts_zero() {
+    let model = module("analog I(p,n) <+ pow(0.0, 0.5) + (0.0 ** 0.0);");
+    let point = model
+        .operating_point(&Inputs::new(&[], &[], 300.0))
+        .unwrap();
+    assert_eq!(point.flows, [Some(Value::Real(1.0))]);
 }
 
 #[test]
@@ -1150,4 +1161,124 @@ fn disciplines_with_the_same_natures_are_compatible() {
         "{ELECTRICAL}discipline other; potential Voltage; flow Current; enddiscipline
 module m(p, n); inout p, n; electrical p; other n; analog I(p,n) <+ V(p,n); endmodule\n"
     )));
+}
+
+#[test]
+fn directly_assigned_literals_extend_to_the_declared_type() {
+    let model = module(
+        "parameter integer mask = (4'h1f);
+         parameter real wide = 64'sh0000000100000000, negative = 64'shffffffff00000000,
+                        unsigned_max = 32'hffffffff, decimal = 'sd2147483648, padded = 'sh0ffffffff;
+         parameter integer truncated = 64'sh12345678ffffffff;
+         real r = 4'shf;
+         analog begin : b integer i = 8'hff; r = 8'sh80; I(p,n) <+ mask + r + i; end",
+    );
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    assert_eq!(
+        parameters,
+        [
+            Value::Integer(15),
+            Value::Real(4_294_967_296.0),
+            Value::Real(-4_294_967_296.0),
+            Value::Real(4_294_967_295.0),
+            Value::Real(2_147_483_648.0),
+            Value::Real(4_294_967_295.0),
+            Value::Integer(-1),
+        ]
+    );
+    let point = model
+        .operating_point(&Inputs::new(&[], &parameters, 300.0))
+        .unwrap();
+    assert_eq!(point.flows, [Some(Value::Real(142.0))]);
+}
+
+#[test]
+fn a_branch_uses_shared_aspects_and_compares_inherited_units() {
+    let tree = common::tree(&format!(
+        "{ELECTRICAL}nature OtherVoltage; units = \"V\"; access = OtherV; endnature
+         nature SenseVoltage : OtherVoltage; endnature
+         discipline other; potential SenseVoltage; flow Current; enddiscipline
+         discipline sense; potential Voltage; enddiscipline
+         module m(p,n,s); inout p,n,s; electrical p; other n; sense s;
+         branch (n,p) b;
+         analog I(p,n) <+ potential(b) + V(s,p);
+         endmodule"
+    ));
+    let model = one_model(&tree);
+    let point = model
+        .operating_point(&Inputs::new(&[2.0, 3.0], &[], 300.0))
+        .unwrap();
+    assert_eq!(
+        point.currents,
+        [Some(Value::Real(5.0)), Some(Value::Real(-5.0)), None]
+    );
+}
+
+#[test]
+fn logical_and_conditional_expressions_containing_ddt_evaluate_all_operands() {
+    let with_ddt = "(abs(ddt(V(p,n))) + (1 / 0) > 0.0)";
+    for expression in [
+        format!("0 && {with_ddt}"),
+        format!("1 || {with_ddt}"),
+        format!("0 ? {with_ddt} : 7"),
+        format!("1 ? 7 : {with_ddt}"),
+        // An analog operator on the deciding side still requires the other side.
+        "(ddt(V(p,n)) != 0) && (1 / 0)".to_string(),
+        "(ddt(V(p,n)) == 0) || (1 / 0)".to_string(),
+        "ddt(V(p,n)) ? (1 / 0) : 7".to_string(),
+        "1 ? ddt(V(p,n)) : (1 / 0)".to_string(),
+    ] {
+        let model = module(&format!("analog I(p,n) <+ {expression};"));
+        assert!(
+            matches!(
+                model.operating_point(&Inputs::new(&[1.0], &[], 300.0)),
+                Err(EvalError::DivideByZero(_))
+            ),
+            "{expression}"
+        );
+    }
+
+    // A procedural if still executes only its selected statement. Reading
+    // a previously assigned value also introduces no operator into a guard.
+    let model = module(
+        "real d; analog begin
+             d = ddt(V(p,n));
+             if (0) I(p,n) <+ ddt(V(p,n)) + 1 / 0;
+             I(p,n) <+ d && (1 / 0);
+         end",
+    );
+    let point = model
+        .operating_point(&Inputs::new(&[1.0], &[], 300.0))
+        .unwrap();
+    assert_eq!(point.flows, [Some(Value::Real(0.0))]);
+}
+
+#[test]
+fn block_variables_accept_constant_initialisers_and_procedural_signal_assignments() {
+    let model = module(
+        "parameter real offset = 2;
+         analog begin : b real g = offset; I(p,n) <+ g; g = V(p,n); I(p,n) <+ g; end",
+    );
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let point = model
+        .operating_point(&Inputs::new(&[3.0], &parameters, 300.0))
+        .unwrap();
+    assert_eq!(point.flows, [Some(Value::Real(5.0))]);
+}
+
+#[test]
+fn flow_only_branches_have_no_voltage_input() {
+    let model = one_model(&common::tree(&format!(
+        "{ELECTRICAL}discipline signal; flow Current; enddiscipline
+         module m(p,s); inout p,s; electrical p; signal s;
+         branch (s,p) b; analog begin flow(b) <+ 2.0; I(p,s) <+ 3.0; end endmodule"
+    )));
+    assert!(model.voltages.is_empty());
+    assert_eq!(model.voltage_of(model.branch("b").unwrap()), None);
+    let inputs = Inputs::new(&[], &[], 300.0);
+    model.graph.evaluate(&inputs).unwrap();
+    assert_eq!(
+        model.operating_point(&inputs).unwrap().currents,
+        [Some(Value::Real(1.0)), Some(Value::Real(-1.0))]
+    );
 }
