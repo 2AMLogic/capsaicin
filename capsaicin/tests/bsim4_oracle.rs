@@ -776,17 +776,17 @@ fn nodes(fields: &[&str]) -> [String; 4] {
 /// of a second, so each section is parsed once and not once per deck.
 type Libraries = HashMap<(String, PathBuf, Vec<String>, (String, String), BinRule), Library>;
 
-/// A deck's PDK library, when its variable is set, from `loaded` or parsed
-/// into it, with the variable's name; `None` when the deck reads none or
-/// the variable is not set, in which case the deck cannot be run.
+/// Return the deck's PDK library from `loaded` or parse it into the cache.
+/// Return `None` for a deck with no library declaration or a missing or empty
+/// PDK variable. Only the latter prevents the deck from running.
 fn load_library<'a>(
     deck: &Deck,
     deck_name: &str,
     loaded: &'a mut Libraries,
-) -> Option<(String, &'a Library)> {
+) -> Option<&'a Library> {
     let library = deck.library.as_ref()?;
-    let variable = library.variable.clone();
-    let root = PathBuf::from(std::env::var_os(&variable).filter(|value| !value.is_empty())?);
+    let variable = &library.variable;
+    let root = PathBuf::from(std::env::var_os(variable).filter(|value| !value.is_empty())?);
     let rule = if deck.hsa {
         BinRule::Hspice
     } else {
@@ -815,7 +815,7 @@ fn load_library<'a>(
             entry.insert(parsed)
         }
     };
-    Some((variable, library))
+    Some(library)
 }
 
 /// Whether a deck that reads a PDK library must be compared: set where the
@@ -2220,7 +2220,7 @@ fn on_two_fingers(
         let bins = parse(&dir.join(&bins_name));
         let fingers = parse(&dir.join(&fingers_name));
         let library = match load_library(&bins, &bins_name, loaded) {
-            Some((_, library)) => library,
+            Some(library) => library,
             None => {
                 assert!(!require_pdk(), "{bins_name} requires its pinned PDK");
                 return None;
@@ -3255,19 +3255,16 @@ fn operating_point_parameters_match_the_oracle() {
         let rtol = tolerance(&expected_path, &text);
         let deck_name = deck.file_name().unwrap().to_string_lossy().to_string();
         let circuit = parse(&deck);
-        let library = match load_library(&circuit, &deck_name, &mut loaded) {
-            Some((_, library)) => Some(library),
-            None if circuit.library.is_some() => {
-                let variable = &circuit.library.as_ref().unwrap().variable;
-                assert!(
-                    !require_pdk(),
-                    "{deck_name}: {variable} is not set, and this run requires every PDK deck to be compared"
-                );
-                eprintln!("skipping {deck_name}: {variable} is not set");
-                continue;
-            }
-            None => None,
-        };
+        let library = load_library(&circuit, &deck_name, &mut loaded);
+        if let (Some(declaration), None) = (&circuit.library, library) {
+            let variable = &declaration.variable;
+            assert!(
+                !require_pdk(),
+                "{deck_name}: {variable} is not set, and this run requires every PDK deck to be compared"
+            );
+            eprintln!("skipping {deck_name}: {variable} is not set");
+            continue;
+        }
         let devices = resolve_deck(&circuit, library, &deck_name);
         let checked = checked_geometries(&circuit, &devices);
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
@@ -3466,13 +3463,11 @@ fn a_body_response_at_the_roundoff_of_the_narrow_stencil_is_evaluated() {
     let deck = "pinned_sky130_nfet_20v0_nvt_grid.sp";
     let circuit = parse(&decks_dir().join(deck));
     let mut loaded = Libraries::new();
-    let library = match load_library(&circuit, deck, &mut loaded) {
-        Some((_, library)) => Some(library),
-        None => {
-            assert!(!require_pdk(), "{deck} requires its pinned PDK");
-            return;
-        }
-    };
+    let library = load_library(&circuit, deck, &mut loaded);
+    if library.is_none() {
+        assert!(!require_pdk(), "{deck} requires its pinned PDK");
+        return;
+    }
     let devices = resolve_deck(&circuit, library, deck);
     let checked = checked_geometries(&circuit, &devices);
     let found = &devices[0];
@@ -3863,7 +3858,7 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
     ] {
         let circuit = parse(&decks_dir().join("refused").join(deck));
         let mut loaded = Libraries::new();
-        let library = load_library(&circuit, deck, &mut loaded).map(|(_, library)| library);
+        let library = load_library(&circuit, deck, &mut loaded);
         if circuit.library.is_some() && library.is_none() {
             assert!(!require_pdk(), "{deck} requires its pinned PDK");
             continue;
@@ -5384,8 +5379,8 @@ fn a_required_pdk_deck_fails_rather_than_skips() {
         "the comparison passed without a PDK:\n{text}"
     );
     assert!(
-        text.contains("pinned_gf180mcu_nfet_03v3.sp"),
-        "the failure does not name the deck that could not run:\n{text}"
+        text.contains("pinned_gf180mcu_nfet_03v3.sp: CAPSAICIN_PDK_GF180MCU is not set"),
+        "the failure does not name the deck and its missing PDK variable:\n{text}"
     );
 }
 
