@@ -546,7 +546,7 @@ fn a_parameter_default_reads_an_earlier_parameter_and_an_override_reaches_it() {
 /// and `flow` work whatever the names are.
 #[test]
 fn access_functions_come_from_the_natures_and_disciplines_not_the_spelling() {
-    let disciplines = "nature Potential; access = vol; endnature\nnature Flow; access = cur; endnature\ndiscipline electrical; potential Potential; flow Flow; enddiscipline\n";
+    let disciplines = "nature Potential; units = \"V\"; access = vol; abstol = 1e-6; endnature\nnature Flow; units = \"A\"; access = cur; abstol = 1e-12; endnature\ndiscipline electrical; potential Potential; flow Flow; enddiscipline\n";
     let tree = common::tree(&format!(
         "{disciplines}module m(p, n);\n  inout p, n;\n  electrical p, n;\n  analog begin\n    cur(p, n) <+ vol(p, n);\n    I(p, n) <+ 2.0;\n  end\nendmodule\n"
     ));
@@ -822,9 +822,9 @@ fn a_parameter_of_another_numeric_type_is_converted_and_an_untyped_one_follows_i
 }
 
 #[test]
-fn variables_start_at_zero_and_take_the_type_they_are_declared_with() {
+fn read_only_variables_start_at_zero_and_assignments_follow_the_declared_type() {
     let model = module(
-        "  real x;\n  integer i;\n  analog begin\n    I(p, n) <+ x + i;\n    i = 2.5;\n    I(p, n) <+ i;\n  end\n",
+        "  real x;\n  integer zero_code, i;\n  analog begin\n    I(p, n) <+ x + zero_code;\n    i = 2.5;\n    I(p, n) <+ i;\n  end\n",
     );
     let values = values(&model, &[1.0], 300.0);
     close(real(&values[model.contributions[0].value.index()]), 0.0);
@@ -1227,11 +1227,11 @@ fn directly_assigned_literals_extend_to_the_declared_type() {
 #[test]
 fn a_branch_uses_shared_aspects_and_compares_inherited_units() {
     let tree = common::tree(&format!(
-        "{ELECTRICAL}nature OtherVoltage; units = \"V\"; access = OtherV; endnature
+        "{ELECTRICAL}nature OtherVoltage; units = \"V\"; access = OtherV; abstol = 1e-6; endnature
          nature SenseVoltage : OtherVoltage; endnature
          discipline other; potential SenseVoltage; flow Current; enddiscipline
          discipline sense; potential Voltage; enddiscipline
-         module m(p,n,s); inout p,n,s; electrical p; other n; sense s;
+         module m(p,n,s); inout p,n; output s; electrical p; other n; sense s;
          branch (n,p) b;
          analog I(p,n) <+ potential(b) + V(s,p);
          endmodule"
@@ -1289,7 +1289,7 @@ fn logical_and_conditional_expressions_containing_ddt_evaluate_all_operands() {
 fn block_variables_accept_constant_initialisers_and_procedural_signal_assignments() {
     let model = module(
         "parameter real offset = 2;
-         analog begin : b real g = offset; I(p,n) <+ g; g = V(p,n); I(p,n) <+ g; end",
+         analog begin : b real offset_at_start = offset; real g; I(p,n) <+ offset_at_start; g = V(p,n); I(p,n) <+ g; end",
     );
     let parameters = model.parameter_values(300.0, &[]).unwrap();
     let point = model
@@ -1302,7 +1302,7 @@ fn block_variables_accept_constant_initialisers_and_procedural_signal_assignment
 fn flow_only_branches_have_no_voltage_input() {
     let model = one_model(&common::tree(&format!(
         "{ELECTRICAL}discipline signal; flow Current; enddiscipline
-         module m(p,s); inout p,s; electrical p; signal s;
+         module m(p,s); inout p; output s; electrical p; signal s;
          branch (s,p) b; analog begin flow(b) <+ 2.0; I(p,s) <+ 3.0; end endmodule"
     )));
     assert!(model.voltages.is_empty());
@@ -1313,4 +1313,114 @@ fn flow_only_branches_have_no_voltage_input() {
         model.operating_point(&inputs).unwrap().currents,
         [Some(Value::Real(1.0)), Some(Value::Real(-1.0))]
     );
+}
+
+#[test]
+fn selected_contributions_add_to_the_incoming_flow_in_statement_order() {
+    let model = module(
+        "analog begin
+            I(p,n) <+ 1.0e16;
+            if (V(p,n) > 0) begin
+                if (1) I(n,p) <+ 1.0e16;
+                I(p,n) <+ 1.0;
+            end else if (V(p,n) < 0) begin
+                I(p,n) <+ -1.0e16;
+                I(p,n) <+ 2.0;
+            end
+            I(p,n) <+ 3.0;
+         end",
+    );
+    for (voltage, expected) in [(1.0, 4.0), (-1.0, 5.0), (0.0, 1.0e16 + 3.0)] {
+        let point = model
+            .operating_point(&Inputs::new(&[voltage], &[], 300.0))
+            .unwrap();
+        assert_eq!(point.flows, [Some(Value::Real(expected))]);
+        assert_eq!(
+            point.currents,
+            [Some(Value::Real(expected)), Some(Value::Real(-expected))]
+        );
+    }
+}
+
+#[test]
+fn operating_point_checks_executed_statements_even_if_their_values_are_unused() {
+    for body in [
+        "x = 1 % k; I(p,n) <+ 0 && x;",
+        "x = 1 % k; x = 0;",
+        "if (1 % k) ;",
+        "if (1) begin if (0) ; else if (1 % k) ; end",
+    ] {
+        let model = module(&format!(
+            "parameter integer k = 0; integer x; analog begin {body} end"
+        ));
+        let parameters = model.parameter_values(300.0, &[]).unwrap();
+        assert!(
+            matches!(
+                model.operating_point(&Inputs::new(&[0.0], &parameters, 300.0)),
+                Err(EvalError::DivideByZero(_))
+            ),
+            "{body}"
+        );
+    }
+    let model = module(
+        "parameter integer k = 0; integer x;
+         analog begin
+             if (V(p,n) > 0) begin
+                 if (1) x = 1 % k;
+             end else if (1) ; else if (1 % k) ;
+             I(p,n) <+ 0 && (1 % k);
+         end",
+    );
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    assert_eq!(
+        model
+            .operating_point(&Inputs::new(&[0.0], &parameters, 300.0))
+            .unwrap()
+            .flows,
+        [Some(Value::Real(0.0))]
+    );
+    assert!(matches!(
+        model.operating_point(&Inputs::new(&[1.0], &parameters, 300.0)),
+        Err(EvalError::DivideByZero(_))
+    ));
+}
+
+#[test]
+fn real_modulus_uses_the_specified_quotient_rounding() {
+    for (expression, expected) in [
+        ("1.0 % 0.1", 0.0),
+        ("-1.0 % 0.1", 0.0),
+        ("1.0 % -0.1", 0.0),
+        ("10 % 3.75", 2.5),
+        ("-10.0 % 3", -1.0),
+    ] {
+        let model = module(&format!("analog I(p,n) <+ {expression};"));
+        let point = model
+            .operating_point(&Inputs::new(&[0.0], &[], 300.0))
+            .unwrap();
+        assert_eq!(point.flows, [Some(Value::Real(expected))], "{expression}");
+    }
+}
+
+#[test]
+fn a_variable_can_be_read_after_every_arm_assigns_it() {
+    let model = module(
+        "analog begin : sample
+             real value;
+             if (V(p,n)>0.0) value = 1.0;
+             else if (V(p,n)<0.0) value = -1.0;
+             else value = 0.0;
+             begin : inner
+                 real value = 2.0;
+                 I(p,n) <+ value;
+             end
+             I(p,n) <+ value;
+         end",
+    );
+    for (voltage, expected) in [(1.0, 3.0), (-1.0, 1.0), (0.0, 2.0)] {
+        let point = model
+            .operating_point(&Inputs::new(&[voltage], &[], 300.0))
+            .unwrap();
+        assert_eq!(point.flows, [Some(Value::Real(expected))]);
+    }
 }

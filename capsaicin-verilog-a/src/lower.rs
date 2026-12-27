@@ -151,61 +151,72 @@ impl<'a> Run<'a> {
             return;
         }
         let mut access = None;
-        let mut access_declared = false;
+        let mut attributes = HashSet::new();
         let mut units = None;
         for attribute in &nature.attributes {
-            if attribute.name.text == "units" {
-                if nature.parent.is_some() {
-                    self.report(
-                        DiagnosticKind::InvalidDeclaration,
-                        &attribute.site,
-                        "a derived nature inherits its parent's units (LRM 3.6.1.2)",
-                    );
-                } else if let Some(ExprKind::String(value)) =
-                    attribute.value.as_ref().map(|expr| &expr.kind)
-                {
-                    units = Some(value.clone());
-                } else {
-                    self.report(
+            let name = attribute.name.text.as_str();
+            if !attributes.insert(name) {
+                self.report(
+                    DiagnosticKind::DuplicateSymbol,
+                    &attribute.site,
+                    format!(
+                        "the nature '{}' declares '{name}' more than once",
+                        nature.name.text
+                    ),
+                );
+                continue;
+            }
+            let value = attribute.value.as_ref().map(|value| &value.kind);
+            match name {
+                "units" if nature.parent.is_some() => self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &attribute.site,
+                    "a derived nature inherits its parent's units (LRM 3.6.1.2)",
+                ),
+                "units" => match value {
+                    Some(ExprKind::String(value)) => units = Some(value.clone()),
+                    _ => self.report(
                         DiagnosticKind::InvalidDeclaration,
                         &attribute.site,
                         "the units of a base nature must be a string literal",
-                    );
-                }
-                continue;
-            }
-            if attribute.name.text != "access" {
-                continue;
-            }
-            access_declared = true;
-            match attribute.value.as_ref().map(|value| &value.kind) {
-                Some(ExprKind::Ident(name)) => access = Some(name.text.clone()),
-                _ => self.report(
-                    DiagnosticKind::InvalidDeclaration,
-                    &attribute.site,
-                    "the access attribute of a nature is an identifier, as 'access = V;'",
-                ),
-            }
-            if nature.parent.is_some() {
-                self.report(
+                    ),
+                },
+                "access" if nature.parent.is_some() => self.report(
                     DiagnosticKind::InvalidDeclaration,
                     &attribute.site,
                     format!(
                         "the derived nature '{}' cannot change the access attribute it inherits from its parent",
                         nature.name.text
                     ),
-                );
+                ),
+                "access" => match value {
+                    Some(ExprKind::Ident(name)) => access = Some(name.text.clone()),
+                    _ => self.report(
+                        DiagnosticKind::InvalidDeclaration,
+                        &attribute.site,
+                        "the access attribute of a nature is an identifier, as 'access = V;'",
+                    ),
+                },
+                _ => {}
             }
         }
-        if nature.parent.is_none() && !access_declared {
-            self.report(
-                DiagnosticKind::InvalidDeclaration,
-                &nature.name.site,
-                format!(
-                    "the base nature '{}' must declare an access function (LRM 3.6.1.2)",
-                    nature.name.text
-                ),
-            );
+        if nature.parent.is_none() {
+            for (attribute, description) in [
+                ("access", "an access function"),
+                ("units", "units"),
+                ("abstol", "abstol"),
+            ] {
+                if !attributes.contains(attribute) {
+                    self.report(
+                        DiagnosticKind::InvalidDeclaration,
+                        &nature.name.site,
+                        format!(
+                            "the base nature '{}' must declare {description} (LRM 3.6.1.2)",
+                            nature.name.text
+                        ),
+                    );
+                }
+            }
         }
         // An access name selects one nature (LRM 3.13.2).
         if nature.parent.is_none() && access.is_some() {
@@ -249,6 +260,8 @@ impl<'a> Run<'a> {
             flow: None,
             discrete: false,
         };
+        let mut domain = None;
+        let mut first_binding = None;
         for item in &discipline.items {
             match item {
                 DisciplineItem::Binding {
@@ -256,6 +269,7 @@ impl<'a> Run<'a> {
                     nature,
                     site,
                 } => {
+                    first_binding.get_or_insert(site);
                     if self.nature(&nature.text).is_none() {
                         self.report(
                             DiagnosticKind::UnknownSymbol,
@@ -281,9 +295,33 @@ impl<'a> Run<'a> {
                         *slot = Some(nature.text.clone());
                     }
                 }
-                DisciplineItem::Domain { discrete, .. } => info.discrete = *discrete,
+                DisciplineItem::Domain { discrete, site } => {
+                    if domain.is_some() {
+                        self.report(
+                            DiagnosticKind::InvalidDeclaration,
+                            site,
+                            format!(
+                                "the discipline '{}' declares its domain more than once",
+                                discipline.name.text
+                            ),
+                        );
+                    } else {
+                        domain = Some(*discrete);
+                    }
+                }
                 DisciplineItem::Override { .. } => {}
             }
+        }
+        info.discrete = domain.unwrap_or(false);
+        if let Some(site) = first_binding.filter(|_| info.discrete) {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!(
+                    "the discrete discipline '{}' cannot bind natures (LRM 3.6.2.2)",
+                    discipline.name.text
+                ),
+            );
         }
         if let (Some(potential), Some(flow)) = (&info.potential, &info.flow) {
             if potential == flow {
@@ -411,11 +449,25 @@ enum Binding {
     Branch(usize),
     /// A parameter: its index in the model.
     Parameter(usize),
-    /// A variable: its type and the node holding its current value.
     Variable {
         ty: Type,
-        node: NodeId,
+        index: usize,
+        value: VariableValue,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VariableValue {
+    node: NodeId,
+    /// Every path to this point has assigned the variable in this evaluation.
+    assigned: bool,
+}
+
+struct VariableUsage {
+    name: String,
+    written: bool,
+    /// The first use that might see the value from before this evaluation.
+    read_before_write: Option<Site>,
 }
 
 /// A module after name resolution and lowering.
@@ -436,10 +488,10 @@ pub struct Model {
     pub branches: Vec<Branch>,
     pub parameters: Vec<Parameter>,
     /// The contributions of the analog block in statement order, with the
-    /// arms of an `if` merged into one contribution per branch.
+    /// arms of an `if` merged into one contribution per branch for inspection.
     pub contributions: Vec<Contribution>,
-    /// The flow of each branch: the sum of its contributions, or `None`
-    /// when nothing contributes to it (LRM 5.4.4: then the flow is zero).
+    /// The flow of each branch, accumulated in statement execution order.
+    /// `None` when nothing contributes to it (LRM 5.4.4: then the flow is zero).
     pub flows: Vec<Option<NodeId>>,
     /// The flow out of each net: the sum of the flows of the branches it is
     /// the first terminal of, less those of the branches it is the second
@@ -448,6 +500,14 @@ pub struct Model {
     /// The typed expression graph: the parameter defaults, the analog
     /// block, then the sums above.
     pub graph: Graph,
+    statement_checks: Vec<StatementCheck>,
+}
+
+/// A statement or condition that executes when its enclosing path is active.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StatementCheck {
+    guard: Option<NodeId>,
+    value: NodeId,
 }
 
 /// A net of the module.
@@ -673,12 +733,20 @@ impl Model {
         Some((voltage.node, reversed))
     }
 
-    /// The flows and currents of the model at `inputs`. Only their
-    /// dependencies are read. Statement merges and short-circuit expressions
-    /// read the selected arm. Expressions with analog operators also evaluate
-    /// the other operands (LRM 4.2.3).
+    /// The flows and currents of the model at `inputs`. Executed assignments,
+    /// contributions and conditions are evaluated in statement order, even if
+    /// their values are unused. Expressions with analog operators evaluate all
+    /// their operands (LRM 4.2.3).
     pub fn operating_point(&self, inputs: &Inputs<'_>) -> Result<OperatingPoint, EvalError> {
         let mut evaluation = self.graph.evaluation();
+        for check in &self.statement_checks {
+            if let Some(guard) = check.guard {
+                if evaluation.read(guard, inputs)?.is_zero() {
+                    continue;
+                }
+            }
+            evaluation.read(check.value, inputs)?;
+        }
         let mut read = |nodes: &[Option<NodeId>]| {
             nodes
                 .iter()
@@ -831,6 +899,9 @@ struct ModelRun<'a, 'b> {
     branch_bindings: Vec<Option<BranchBindings>>,
     /// The contributions of each open statement list, innermost last.
     frames: Vec<Vec<Contribution>>,
+    /// The conditions that must hold to execute the current statement.
+    guard: Option<NodeId>,
+    variables: Vec<VariableUsage>,
     /// How many conditionals whose condition can change during a
     /// simulation enclose what is being lowered (LRM 4.5.15).
     conditionals: usize,
@@ -861,11 +932,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 flows: Vec::new(),
                 currents: Vec::new(),
                 graph: Graph::new(),
+                statement_checks: Vec::new(),
             },
             names: Vec::new(),
             marks: Vec::new(),
             branch_bindings: Vec::new(),
             frames: vec![Vec::new()],
+            guard: None,
+            variables: Vec::new(),
             conditionals: 0,
             analog_operators: 0,
             constant: None,
@@ -894,6 +968,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 _ => {}
             }
         }
+        this.check_ports(module);
         for item in &module.items {
             match item {
                 Item::Branch(declaration) => this.branch_declaration(declaration),
@@ -976,12 +1051,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
         }
         self.names.push((name.text.clone(), binding));
-    }
-
-    fn rebind(&mut self, name: &str, binding: Binding) {
-        if let Some(entry) = self.names.iter_mut().rev().find(|(n, _)| n == name) {
-            entry.1 = binding;
-        }
     }
 
     // ---- nets, ports and branches ----
@@ -1074,6 +1143,44 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 Some(declaration.direction),
                 &declaration.site,
             );
+        }
+    }
+
+    /// Check direction and discipline together after reconciling the
+    /// declarations in the header and the body (LRM 1.3.4, 6.5.2.2).
+    fn check_ports(&mut self, module: &Module) {
+        for port in &module.ports {
+            let net = &self.model.nets[self.model.net(&port.name.text).expect("declared port")];
+            match net.direction {
+                None => self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &port.name.site,
+                    format!(
+                        "the port '{}' needs a direction (LRM 6.5.2.2)",
+                        port.name.text
+                    ),
+                ),
+                Some(Direction::Inout) => {
+                    let discipline = net
+                        .discipline
+                        .as_deref()
+                        .and_then(|name| self.run.discipline(name));
+                    if discipline.is_some_and(|index| {
+                        let info = &self.run.disciplines[index];
+                        info.potential.is_some() != info.flow.is_some()
+                    }) {
+                        self.report(
+                            DiagnosticKind::InvalidDeclaration,
+                            &port.name.site,
+                            format!(
+                                "the signal-flow port '{}' must be input or output (LRM 1.3.4)",
+                                port.name.text
+                            ),
+                        );
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1572,7 +1679,23 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         }
                         None => self.zero(ty, &variable.name.site),
                     };
-                    self.declare_name(&variable.name, Binding::Variable { ty, node });
+                    let index = self.variables.len();
+                    self.variables.push(VariableUsage {
+                        name: variable.name.text.clone(),
+                        written: false,
+                        read_before_write: None,
+                    });
+                    self.declare_name(
+                        &variable.name,
+                        Binding::Variable {
+                            ty,
+                            index,
+                            value: VariableValue {
+                                node,
+                                assigned: false,
+                            },
+                        },
+                    );
                 }
             }
         }
@@ -1775,15 +1898,25 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         let ExprKind::Ident(name) = &target.kind else {
             return;
         };
-        match self.lookup(&name.text).cloned() {
-            Some(Binding::Variable { ty, .. }) => {
+        let binding = self.names.iter().rposition(|(text, _)| *text == name.text);
+        match binding.map(|position| (position, self.names[position].1.clone())) {
+            Some((position, Binding::Variable { ty, index, .. })) => {
                 let Some(node) = self.expression_for(value, Some(ty)) else {
                     return;
                 };
                 let node = self.converted(node, ty, &name.site);
-                self.rebind(&name.text, Binding::Variable { ty, node });
+                self.check_statement(node);
+                self.variables[index].written = true;
+                self.names[position].1 = Binding::Variable {
+                    ty,
+                    index,
+                    value: VariableValue {
+                        node,
+                        assigned: true,
+                    },
+                };
             }
-            Some(Binding::Parameter(_)) => self.report(
+            Some((_, Binding::Parameter(_))) => self.report(
                 DiagnosticKind::InvalidType,
                 &name.site,
                 format!(
@@ -1791,7 +1924,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     name.text
                 ),
             ),
-            Some(Binding::Net(_) | Binding::Branch(_)) => self.report(
+            Some((_, Binding::Net(_) | Binding::Branch(_))) => self.report(
                 DiagnosticKind::InvalidType,
                 &name.site,
                 format!(
@@ -1857,6 +1990,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 } else {
                     node
                 };
+                self.check_statement(value);
+                self.accumulate_flow(access.branch, value, site);
                 self.frames
                     .last_mut()
                     .expect("the root frame")
@@ -1866,6 +2001,48 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         site: site.clone(),
                     });
             }
+        }
+    }
+
+    fn check_statement(&mut self, value: NodeId) {
+        self.model.statement_checks.push(StatementCheck {
+            guard: self.guard,
+            value,
+        });
+    }
+
+    fn accumulate_flow(&mut self, branch: usize, value: NodeId, site: &Site) {
+        self.model.flows.resize(self.model.branches.len(), None);
+        let previous = self.model.flows[branch];
+        let updated = add(&mut self.model.graph, previous, value, site);
+        let retained = match self.guard {
+            None => updated,
+            Some(condition) => {
+                let otherwise = previous.unwrap_or_else(|| self.zero(Type::Real, site));
+                self.model.graph.push(
+                    NodeKind::Select {
+                        condition,
+                        then: updated,
+                        otherwise,
+                    },
+                    Type::Real,
+                    site.clone(),
+                )
+            }
+        };
+        self.model.flows[branch] = Some(retained);
+    }
+
+    /// Conjoin a test with the enclosing path. The logical operator skips
+    /// the test when the enclosing path is inactive.
+    fn extend_guard(&mut self, parent: Option<NodeId>, test: NodeId, site: &Site) -> NodeId {
+        match parent {
+            None => test,
+            Some(parent) => self.model.graph.push(
+                NodeKind::Binary(BinaryOp::LogicalAnd, parent, test),
+                Type::Integer,
+                site.clone(),
+            ),
         }
     }
 
@@ -1912,11 +2089,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .iter()
             .enumerate()
             .filter_map(|(index, (_, binding))| match binding {
-                Binding::Variable { node, .. } => Some((index, *node)),
+                Binding::Variable { value, .. } => Some((index, *value)),
                 _ => None,
             })
             .collect::<Vec<_>>();
         let depth = self.conditionals;
+        let enclosing_guard = self.guard;
         let mut arms = Vec::new();
         for (test, body) in &statement.arms {
             let condition = self
@@ -1934,18 +2112,27 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             // cannot change during the simulation (LRM 4.5.15, 5.8.1).
             let nonconstant = !self.model.graph.node(condition).constant;
             self.conditionals += usize::from(nonconstant);
+            self.check_statement(condition);
+            let before_test = self.guard;
+            self.guard = Some(self.extend_guard(before_test, condition, &test.site));
             self.frames.push(Vec::new());
             self.statement(body);
+            let failed = self.model.graph.push(
+                NodeKind::Unary(UnaryOp::LogicalNot, condition),
+                Type::Integer,
+                test.site.clone(),
+            );
+            self.guard = Some(self.extend_guard(before_test, failed, &test.site));
             let contributions = self.frames.pop().expect("the arm's frame");
             // Save variable values only. Nets, branches and parameters
             // do not change, and every arm starts with the same scope.
             self.names.truncate(scope);
             let mut bindings = Vec::with_capacity(before.len());
             for &(index, previous) in &before {
-                let Binding::Variable { node, .. } = &mut self.names[index].1 else {
+                let Binding::Variable { value, .. } = &mut self.names[index].1 else {
                     unreachable!("the variable stays in scope");
                 };
-                bindings.push((index, std::mem::replace(node, previous)));
+                bindings.push((index, std::mem::replace(value, previous)));
             }
             arms.push((condition, bindings, contributions));
         }
@@ -1955,6 +2142,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         self.names.truncate(scope);
         self.conditionals = depth;
+        self.guard = enclosing_guard;
         for (condition, then_bindings, then_contributions) in arms.into_iter().rev() {
             self.merge_arm(condition, &then_bindings, &then_contributions, site);
         }
@@ -1968,29 +2156,34 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     fn merge_arm(
         &mut self,
         condition: NodeId,
-        then_bindings: &[(usize, NodeId)],
+        then_bindings: &[(usize, VariableValue)],
         then_contributions: &[Contribution],
         site: &Site,
     ) {
         for &(index, then) in then_bindings {
-            let Binding::Variable { ty, node } = &mut self.names[index].1 else {
+            let Binding::Variable { ty, value, .. } = &mut self.names[index].1 else {
                 unreachable!("an arm can assign only a variable");
             };
-            if then != *node {
-                *node = self.model.graph.push(
+            if then.node != value.node {
+                value.node = self.model.graph.push(
                     NodeKind::Select {
                         condition,
-                        then,
-                        otherwise: *node,
+                        then: then.node,
+                        otherwise: value.node,
                     },
                     *ty,
                     site.clone(),
                 );
             }
+            value.assigned = match self.model.graph.node(condition).kind {
+                NodeKind::Integer(0) | NodeKind::Real(0.0) => value.assigned,
+                NodeKind::Integer(_) | NodeKind::Real(_) => then.assigned,
+                _ => then.assigned && value.assigned,
+            };
         }
         let else_contributions = std::mem::take(self.frames.last_mut().expect("the merged frame"));
-        // Each branch any arm contributes to gets one contribution: the
-        // arm's total, or zero where an arm contributes nothing.
+        // Retain one inspection entry per branch for this conditional.
+        // The actual branch flows are accumulated as each statement is lowered.
         let mut branches = then_contributions
             .iter()
             .map(|c| c.branch)
@@ -1999,23 +2192,21 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         branches.sort_unstable();
         branches.dedup();
         for branch in branches {
-            let total = |this: &mut Self, contributions: &[Contribution]| {
+            let mut total = |contributions: &[Contribution]| {
                 contributions.iter().filter(|c| c.branch == branch).fold(
                     None,
                     |total, contribution| {
-                        Some(match total {
-                            None => contribution.value,
-                            Some(total) => this.model.graph.push(
-                                NodeKind::Binary(BinaryOp::Add, total, contribution.value),
-                                Type::Real,
-                                contribution.site.clone(),
-                            ),
-                        })
+                        Some(add(
+                            &mut self.model.graph,
+                            total,
+                            contribution.value,
+                            &contribution.site,
+                        ))
                     },
                 )
             };
-            let then = total(self, then_contributions);
-            let otherwise = total(self, &else_contributions);
+            let then = total(then_contributions);
+            let otherwise = total(&else_contributions);
             let zero = self.model.graph.real(0.0, site.clone());
             let merged = self.model.graph.push(
                 NodeKind::Select {
@@ -2211,7 +2402,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     fn name_value(&mut self, name: &Name) -> Option<NodeId> {
         let site = &name.site;
         match self.lookup(&name.text).cloned() {
-            Some(Binding::Variable { node, .. }) => {
+            Some(Binding::Variable { index, value, .. }) => {
                 if let Some(what) = self.constant {
                     self.report(
                         DiagnosticKind::InvalidDeclaration,
@@ -2223,7 +2414,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     );
                     return None;
                 }
-                Some(node)
+                if !value.assigned {
+                    self.variables[index]
+                        .read_before_write
+                        .get_or_insert_with(|| site.clone());
+                }
+                Some(value.node)
             }
             Some(Binding::Parameter(index)) => {
                 let parameter = &self.model.parameters[index];
@@ -2584,27 +2780,20 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     // ---- the end of a module ----
 
-    /// Closes the root frame and sums the contributions into the flow of
-    /// each branch and the current out of each net (LRM 5.6.1.1, 5.6.1.2).
+    /// Checks for reads that require instance state and combines the branch
+    /// flows into the current out of each net (LRM 5.6.1.1, 5.6.1.2).
     fn finish(&mut self) {
-        self.model.contributions = self.frames.pop().expect("the root frame");
-        for branch in 0..self.model.branches.len() {
-            let mut flow = None;
-            for contribution in self
-                .model
-                .contributions
-                .iter()
-                .filter(|c| c.branch == branch)
-            {
-                flow = Some(add(
-                    &mut self.model.graph,
-                    flow,
-                    contribution.value,
-                    &contribution.site,
-                ));
+        for variable in std::mem::take(&mut self.variables) {
+            if let Some(site) = variable.read_before_write.filter(|_| variable.written) {
+                self.report(
+                    DiagnosticKind::UnsupportedOperation,
+                    &site,
+                    format!("'{}' may read a value retained from a previous analog evaluation (LRM 3.2, 5.3.2)", variable.name),
+                );
             }
-            self.model.flows.push(flow);
         }
+        self.model.contributions = self.frames.pop().expect("the root frame");
+        self.model.flows.resize(self.model.branches.len(), None);
         let touching: Vec<(NodeId, usize, Option<usize>, Site)> = self
             .model
             .branches

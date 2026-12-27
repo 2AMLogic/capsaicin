@@ -523,7 +523,12 @@ impl Graph {
                     BinaryOp::Power => Value::Real(real(*a).powf(real(*b))),
                     BinaryOp::Multiply => Value::Real(real(*a) * real(*b)),
                     BinaryOp::Divide => Value::Real(real(*a) / real(*b)),
-                    BinaryOp::Modulo => Value::Real(real(*a) % real(*b)),
+                    BinaryOp::Modulo => {
+                        // LRM 4.2.4: subtract the product using the
+                        // quotient rounded toward zero.
+                        let (x, y) = (real(*a), real(*b));
+                        Value::Real(x - (x / y).trunc() * y)
+                    }
                     BinaryOp::Add => Value::Real(real(*a) + real(*b)),
                     BinaryOp::Subtract => Value::Real(real(*a) - real(*b)),
                     BinaryOp::Less => Value::Integer(i32::from(real(*a) < real(*b))),

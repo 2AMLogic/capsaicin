@@ -119,39 +119,36 @@ access functions come from the `access` attribute of the natures a
 discipline binds, never from the spelling; integer and real arithmetic
 stay apart; each assignment binds a new node, so a contribution has the
 value current at its statement; `ddt` is an explicit node; and the inputs
-are the branch voltages, the parameters and the temperature:
+are the branch voltages, the parameters and the temperature. At an
+operating point the model evaluates the executed statements in source
+order. Reads that need a variable's value from a previous evaluation
+receive a diagnostic.
 
 ```rust
 # use capsaicin_verilog_a::graph::{Inputs, NodeKind, Value};
-# use capsaicin_verilog_a::{Lowerer, MemProvider, Parser, Preprocessor};
+# use capsaicin_verilog_a::{Config, Lowerer, MemProvider, Parser, Preprocessor};
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let mut files = MemProvider::new();
-# files.add("d.va", "nature Voltage; access = V; endnature
-nature Current; access = I; endnature
-discipline electrical; potential Voltage; flow Current; enddiscipline
-");
+# files.add("d.va", r#"nature Voltage; units = "V"; access = V; abstol = 1e-6; endnature
+# nature Current; units = "A"; access = I; abstol = 1e-12; endnature
+# discipline electrical; potential Voltage; flow Current; enddiscipline
+# "#);
 # let stream = Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
 #     "r.va",
-#     "`include "d.va"
-module r(p, n);
-  inout p, n;
-  electrical p, n;
-  parameter real r = 1.0k;
-  analog I(p, n) <+ V(p, n) / r;
-endmodule
-",
+#     r#"`include "d.va"
+# module r(p, n);
+#   inout p, n;
+#   electrical p, n;
+#   parameter real r = 1.0k;
+#   analog I(p, n) <+ V(p, n) / r;
+# endmodule
+# "#,
 # )?;
 let models = Lowerer::new().lower(&Parser::default().parse(stream)?)?;
 let resistor = &models[0];
 let parameters = resistor.parameter_values(300.0, &[])?;
-let values = resistor.graph.evaluate(&Inputs::new(&[1.0], &parameters, 300.0))?;
-let current_out_of_p = resistor.currents[resistor.net("p").unwrap()].unwrap();
-assert_eq!(values[current_out_of_p.index()], Value::Real(0.001));
-assert_eq!(format!("{}", resistor.graph), "n0 = V0
-n1 = 1000.0
-n2 = P0
-n3 = 1000.0
-n4 = (/ n0 n3)");
+let point = resistor.operating_point(&Inputs::new(&[1.0], &parameters, 300.0))?;
+assert_eq!(point.currents[resistor.net("p").unwrap()], Some(Value::Real(0.001)));
 assert!(matches!(resistor.graph.node(resistor.contributions[0].value).kind, NodeKind::Binary(_, _, _)));
 # Ok(())
 # }

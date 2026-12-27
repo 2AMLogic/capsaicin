@@ -88,7 +88,7 @@
 //! let mut files = MemProvider::new();
 //! files.add(
 //!     "disciplines.va",
-//!     "nature Voltage; access = V; endnature\nnature Current; access = I; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n",
+//!     "nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\nnature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n",
 //! );
 //! let stream = Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
 //!     "r.va",

@@ -745,17 +745,21 @@ state is the crate's own and is marked so.
 
 The tree can contain several modules. Each module name must be unique.
 Natures and disciplines have global scope (3.13.1), so a discipline can
-refer to a nature declared later. A base nature must declare an `access`
-identifier, and a derived nature inherits it (3.6.1.2). A discipline can
-bind its potential and its flow once each. The lowerer diagnoses a repeated
-binding at the second aspect keyword and an unknown nature at its name.
+refer to a nature declared later. A base nature must declare its `access`
+identifier, `units` string and `abstol` attribute. A derived nature inherits
+its access name and units, and may override `abstol` (3.6.1.2). This stage
+checks that `abstol` is declared where required and leaves its value to the
+solver stage. A discipline can bind its potential and its flow once each
+and declare its domain once. A discrete discipline cannot bind a nature
+(3.6.2.2). The lowerer diagnoses a repeated binding at the second aspect
+keyword and an unknown nature at its name.
 
 | Name | Resolves to | Rule |
 |---|---|---|
 | Port of the header, `inout`, `input`, `output`, `electrical a, b;` | a net, with the discipline and direction the declarations give it | the same discipline twice is one declaration, another discipline is `duplicate_symbol`; a net used in a branch needs a discipline |
 | `branch (p, n) b;` | a named branch over two nets, or a net and ground; `branch (<p>) b;` a port branch | the terminals are nets declared before the branch (crate's rule on order: nets are declared first) |
 | `parameter`, `localparam` | a parameter with its keyword, type, default and ranges | the type follows the default when none is written (3.4.1); a default of the other numeric type is converted; `realtime` and `time` are not supported |
-| `real`, `integer` at module level or at the head of a named block | a variable bound to a node of the graph | a variable with no initialiser starts at zero of its type (3.2); each assignment binds a new node, so a read sees the value current at its statement |
+| `real`, `integer` at module level or at the head of a named block | a variable bound to a node of the graph | each assignment binds a new node, so a read sees the value current at its statement |
 | `V(...)`, `I(...)` or the names the natures declare | the aspect of the discipline of the nets the access names | the access function names come from the `access` of the natures the discipline binds (4.4), never from the spelling: a parameter or variable of the same name keeps the module's namespace and makes that name unavailable (3.13.2) |
 | `potential(...)`, `flow(...)` | the potential or the flow of the branch, whatever the names | the generic access functions of 5.5.1 |
 
@@ -763,7 +767,14 @@ A block is a scope: a name declared in a named block is not the module's,
 and a name declared twice in one scope is `duplicate_symbol`. A default, a
 range bound and variable declaration initialiser are constant expressions
 (3.2, 3.4, 5.3). This applies inside named blocks too. Use a procedural
-assignment to initialise a variable from a signal. Environment functions
+assignment to initialise a variable from a signal. A variable the analog
+block never assigns keeps its declaration value, or zero of its type if
+it has no initialiser (3.2). An analog variable can retain its value
+between evaluations, including on re-entry to a named block (5.3.2). The
+graph has no instance state. For a variable the block assigns, the lowerer
+requires a preceding assignment on every path to a read and reports
+`unsupported_operation` at a read that may require the retained value.
+Environment functions
 such as `$temperature` and `$vt` are diagnosed in constant expressions,
 including `$vt(t)` with an explicit temperature. `Model::parameter_values`
 evaluates defaults in declaration order using the final values of earlier
@@ -795,8 +806,10 @@ value:
   literal contributed directly to a flow as well. In compound expressions
   and inferred defaults the graph accepts signed 32-bit based literals.
   Other widths and unsigned operands receive `invalid_type` at the literal.
-- A zero real modulus divisor (4.2.4) and an argument outside the domain of
-  a function or of `**` (4.3) are `EvalError::Domain`. The function
+- Real modulus subtracts the product of the divisor and the quotient
+  rounded toward zero (4.2.4). A zero real modulus divisor and an argument
+  outside the domain of a function or of `**` (4.3) are `EvalError::Domain`.
+  The function
   `pow(0.0, y)` requires a positive exponent (Table 4-14).
 
 #### Branches, voltages and contributions
@@ -810,8 +823,9 @@ branch between any two nets (5.4.1), besides any named ones; a named
 branch and the terminal pair over its nets read the same voltage. A
 contribution `I(a, b) <+ x` flows through the branch from `a` to `b`; a
 contribution written against the direction of the unnamed branch is the
-negation of its flow; contributions to a branch add (5.6.1.2). A model
-gives the flow of each branch as a node (`Model::flows`) and the flow out
+negation of its flow. Each executed contribution adds to the branch's
+retained total in statement order (5.6.1.2). A model gives the flow of
+each branch as a node (`Model::flows`) and the flow out
 of each net as a node (`Model::currents`): the sum over the branches the
 net is the first terminal of, less those it is the second terminal of.
 The terminals of a named branch or a two-net access must be distinct
@@ -825,8 +839,10 @@ branch can access a shared aspect with different access names. On an
 unnamed two-net branch these generic functions require both nets to have
 the same discipline (5.5.1). A named branch is checked where it is
 declared, and a port branch names a port. A direction declaration names a
-port of the header, once. Two base natures cannot declare one access name,
-and a net or branch of that name hides the access function (3.13.2). A pair
+port of the header, once. Every header port needs a direction, and ports of a
+signal-flow discipline take `input` or `output` (1.3.4, 6.5.2.2).
+Two base natures cannot declare one access name, and a net or branch of
+that name hides the access function (3.13.2). A pair
 of nets of incompatible disciplines, a net with no discipline, a parameter as a terminal,
 `V(a, a)` and a branch name given with two terminals are `invalid_branch`.
 A contribution cannot touch an `input` port (5.6.1).
@@ -864,12 +880,13 @@ simulation, and the `Site` of the construct it lowers.
   others, as an oracle build does.
 - A variable assigned in a statement reads, from then on, the node of that
   statement: each contribution has the value current at its statement.
-- An `if` lowers each arm on its own, from the values the variables have
-  before it, then merges with a `Select` on the condition: each variable
-  any arm assigns takes the arm's value or the one before the `if`, and
-  each branch any arm contributes to gets one contribution, the arm's
-  total or zero where an arm contributes nothing. An `else if` chain nests
-  in the same way. The condition is true when nonzero (5.8.1).
+- An `if` lowers each arm from the preceding variable bindings, then
+  merges them with a `Select` on the condition. A branch's accumulated flow
+  adds each contribution only on the path that executes it.
+  `Model::contributions` lets callers inspect contribution expressions,
+  with each `if` grouped into one entry per branch.
+  An `else if` is reached only when the earlier conditions are zero
+  (5.8.1).
 - `ddt` takes one operand, a real. It cannot stand in an `if` or a `?:`
   whose condition can change during the simulation (4.5.15, 5.8.1); with a
   condition made of literals and parameters it lowers to a `Select` over
@@ -879,8 +896,9 @@ simulation, and the `Site` of the construct it lowers.
   the temperature and the constants. It is the operating-point value,
   where `ddt` is zero (4.5.3: "In DC analysis, ddt() returns zero (0)"),
   and the inspection of all nodes includes both arms of a `Select`.
-  `Model::operating_point` reads the dependencies of flows and currents.
-  An `if` merge reads only the selected arm. For `&&`, `||` and `?:`,
+  `Model::operating_point` evaluates reached conditions, assignments and
+  contributions in statement order before reading flows and currents.
+  It executes only the selected path through each `if`. For `&&`, `||` and `?:`,
   `Node::short_circuit` records whether the source expression may skip
   operands (4.2.3). When it contains `ddt`, all operands of the operation
   are evaluated, so a division by zero alongside `ddt` is observable even

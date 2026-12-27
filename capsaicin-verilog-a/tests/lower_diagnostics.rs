@@ -12,7 +12,7 @@ use common::{line_column, noted, parse};
 
 /// The disciplines every module of this suite uses: the access functions
 /// are `V` and `I`.
-const ELECTRICAL: &str = "nature Voltage; access = V; endnature\nnature Current; access = I; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n";
+const ELECTRICAL: &str = "nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\nnature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n";
 
 /// `module m(p, n)` of `electrical` nets, with `items` before its analog
 /// block, all on one line after the disciplines.
@@ -205,7 +205,7 @@ fn a_terminal_or_a_branch_that_does_not_name_a_branch_is_invalid() {
         "error[invalid_branch]: the net 'p' has no discipline: declare it with one, as 'electrical p;'",
     );
     let source = format!(
-        "{ELECTRICAL}nature T; access = Temp; endnature\nnature P; access = Pwr; endnature\ndiscipline t; potential T; flow P; enddiscipline\nmodule m(p, n); inout p, n; electrical p; t n; analog I(p, n) <+ 1.0; endmodule\n"
+        "{ELECTRICAL}nature T; units = \"K\"; access = Temp; abstol = 1e-6; endnature\nnature P; units = \"W\"; access = Pwr; abstol = 1e-12; endnature\ndiscipline t; potential T; flow P; enddiscipline\nmodule m(p, n); inout p, n; electrical p; t n; analog I(p, n) <+ 1.0; endmodule\n"
     );
     one_at(
         &source,
@@ -505,7 +505,8 @@ fn a_name_declared_twice_in_one_scope_is_a_duplicate() {
 
 #[test]
 fn module_names_are_unique_across_the_tree() {
-    let source = "module m(p); endmodule\nmodule other; endmodule\nmodule m(n); endmodule";
+    let source =
+        "module m(p); inout p; endmodule\nmodule other; endmodule\nmodule m(n); inout n; endmodule";
     one_at(
         source,
         "m(n)",
@@ -554,7 +555,7 @@ fn each_discipline_aspect_binds_one_declared_nature() {
 fn a_base_nature_requires_an_access_name_even_for_generic_access() {
     let source = "nature Amps; units = \"A\"; abstol = 1e-12; endnature
         discipline d; flow Amps; enddiscipline
-        module m(p); inout p; d p; analog flow(p) <+ 1; endmodule";
+        module m(p); output p; d p; analog flow(p) <+ 1; endmodule";
     one_at(
         source,
         "Amps;",
@@ -579,7 +580,8 @@ fn a_nature_or_a_discipline_that_is_not_well_formed_is_an_invalid_declaration() 
         "access = X",
         "error[invalid_declaration]: the derived nature 'V2' cannot change the access attribute it inherits from its parent",
     );
-    let source = "nature V3; access = \"V\"; endnature\nmodule m; endmodule\n";
+    let source =
+        "nature V3; units = \"V\"; access = \"V\"; abstol = 1e-6; endnature\nmodule m; endmodule\n";
     one_at(
         source,
         "access = \"V\"",
@@ -673,7 +675,7 @@ fn a_construct_the_lowering_does_not_read_is_an_unsupported_operation() {
     let source = module("", "I(p, n) <+ V(p, n) > 0.5 ? ddt(V(p, n)) : 0.0;");
     one_at(&source, "ddt(", DDT_IN_CONDITIONAL);
     let source = format!(
-        "{ELECTRICAL}discipline d; domain discrete; potential Voltage; flow Current; enddiscipline\nmodule m(p, n); inout p, n; d p, n; analog I(p, n) <+ V(p, n); endmodule\n"
+        "{ELECTRICAL}discipline d; domain discrete; enddiscipline\nmodule m(p, n); inout p, n; d p, n; analog I(p, n) <+ V(p, n); endmodule\n"
     );
     one_at(
         &source,
@@ -682,7 +684,7 @@ fn a_construct_the_lowering_does_not_read_is_an_unsupported_operation() {
     );
     // A discipline that binds no flow nature has no flow access function.
     let source = format!(
-        "{ELECTRICAL}discipline d; potential Voltage; enddiscipline\nmodule m(p, n); inout p, n; d p, n; analog I(p, n) <+ 1.0; endmodule\n"
+        "{ELECTRICAL}discipline d; potential Voltage; enddiscipline\nmodule m(p, n); output p, n; d p, n; analog I(p, n) <+ 1.0; endmodule\n"
     );
     one_at(
         &source,
@@ -900,7 +902,7 @@ fn access_requires_only_the_requested_aspect_and_distinct_endpoints() {
     let tree = parse(&[], &source).unwrap();
     Lowerer::new().lower(&tree).unwrap();
     let missing = source
-        .replace("input sense", "inout sense")
+        .replace("input sense", "output sense")
         .replace("x = V(sense);", "flow(sense) <+ 1;");
     assert!(one(&missing).contains("binds no flow nature"));
     let branch = module("branch (p,p) loopback; ", "I(p,n) <+ V(loopback);");
@@ -940,7 +942,7 @@ fn port_directions_agree_with_the_header() {
 
 #[test]
 fn branch_terminals_are_validated_at_the_declaration() {
-    let thermal = "nature T; access = Temp; endnature\nnature P; access = Pwr; endnature\ndiscipline thermal; potential T; flow P; enddiscipline\n";
+    let thermal = "nature T; units = \"K\"; access = Temp; abstol = 1e-6; endnature\nnature P; units = \"W\"; access = Pwr; abstol = 1e-12; endnature\ndiscipline thermal; potential T; flow P; enddiscipline\n";
     let source = format!(
         "{thermal}{}",
         module("thermal t; branch (p, t) unused; ", "")
@@ -958,7 +960,10 @@ fn an_access_name_means_one_thing() {
         &module("electrical V; ", "I(p,n) <+ V(p,n);"),
         "is a net or a branch here",
     );
-    let source = format!("nature Other; access = V; endnature\n{}", module("", ""));
+    let source = format!(
+        "nature Other; units = \"V\"; access = V; abstol = 1e-6; endnature\n{}",
+        module("", "")
+    );
     has(&source, "declare the same access function");
 }
 
@@ -1021,7 +1026,7 @@ fn a_branch_cannot_access_an_aspect_that_only_one_terminal_binds() {
             ] {
                 let source = format!(
                     "{ELECTRICAL}discipline sig; {binding}; enddiscipline
-                     module m(p,s); inout p,s; electrical p; sig s;
+                     module m(p,s); inout p; output s; electrical p; sig s;
                      branch ({terminals}) b; analog {access} <+ 1.0; endmodule"
                 );
                 let error = one(&source);
@@ -1083,11 +1088,11 @@ fn numeric_range_syntax_is_invalid_on_string_parameters() {
 
 #[test]
 fn compatible_units_do_not_alias_access_functions_or_disciplines() {
-    let header = "nature A; units = \"V\"; access = va; endnature
-                  nature B; units = \"V\"; access = vb; endnature
+    let header = "nature A; units = \"V\"; access = va; abstol = 1e-6; endnature
+                  nature B; units = \"V\"; access = vb; abstol = 1e-6; endnature
                   discipline da; potential A; enddiscipline
                   discipline db; potential B; enddiscipline
-                  module m(p,n); inout p,n; da p; db n; branch (p,n) b; real v;";
+                  module m(p,n); input p,n; da p; db n; branch (p,n) b; real v;";
     for (probe, reason) in [
         ("va(p,n)", "neither an access function"),
         ("vb(n,p)", "neither an access function"),
@@ -1109,7 +1114,91 @@ fn a_named_branch_needs_a_shared_aspect_even_when_unused() {
         "{ELECTRICAL}
         discipline volt; potential Voltage; enddiscipline
         discipline amp; flow Current; enddiscipline
-        module m(p,n); inout p,n; volt p; amp n; branch (p,n) b; endmodule"
+        module m(p,n); input p; output n; volt p; amp n; branch (p,n) b; endmodule"
     );
     one_at(&source, "branch (p,n)", "error[invalid_branch]: the branch terminals share neither a potential nor a flow nature (LRM 3.12)");
+}
+
+#[test]
+fn a_read_of_a_written_variable_requires_an_assignment_on_every_path() {
+    for (items, analog) in [
+        (
+            "",
+            "begin : sample real held = 0.0; if (V(p,n)>1.0) held=2.0; I(p,n)<+held; end",
+        ),
+        ("real held = 0.0;", "begin I(p,n)<+held; held=2.0; end"),
+        (
+            "",
+            "begin : sample integer held; held = held + 1; I(p,n)<+held; end",
+        ),
+    ] {
+        let source = module(items, analog);
+        let error = one(&source);
+        let read = if analog.contains("= held") {
+            after(&source, "= held +", 2)
+        } else {
+            after(&source, "<+held", 2)
+        };
+        assert_eq!(
+            error,
+            format!("{read}: error[unsupported_operation]: 'held' may read a value retained from a previous analog evaluation (LRM 3.2, 5.3.2)")
+        );
+    }
+}
+
+#[test]
+fn port_directions_are_required_and_signal_flow_ports_are_unidirectional() {
+    let source = format!("{ELECTRICAL}module m(p,n); inout p; electrical p,n; endmodule");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: error[invalid_declaration]: the port 'n' needs a direction (LRM 6.5.2.2)",
+            after(&source, "m(p,n)", 4)
+        )
+    );
+    for binding in ["flow Current", "potential Voltage"] {
+        let source = format!(
+            "{ELECTRICAL}discipline sig; {binding}; enddiscipline
+             module m(p); inout p; sig p; endmodule"
+        );
+        assert_eq!(
+            one(&source),
+            format!(
+                "{}: error[invalid_declaration]: the signal-flow port 'p' must be input or output (LRM 1.3.4)",
+                after(&source, "m(p)", 2)
+            )
+        );
+    }
+}
+
+#[test]
+fn base_natures_require_units_and_abstol_even_when_unused() {
+    for (present, missing) in [("abstol = 1e-6;", "units"), ("units = \"V\";", "abstol")] {
+        let source = format!("nature Test; access = V; {present} endnature");
+        one_at(
+            &source,
+            "Test",
+            &format!("error[invalid_declaration]: the base nature 'Test' must declare {missing} (LRM 3.6.1.2)"),
+        );
+    }
+}
+
+#[test]
+fn discipline_domains_cannot_repeat_or_bind_discrete_natures() {
+    let source = "discipline d; domain continuous; domain discrete; enddiscipline";
+    one_at(
+        source,
+        "domain discrete",
+        "error[invalid_declaration]: the discipline 'd' declares its domain more than once",
+    );
+    for binding in ["potential Voltage", "flow Current"] {
+        let source = format!("{ELECTRICAL}discipline d; {binding}; domain discrete; enddiscipline");
+        assert_eq!(
+            one(&source),
+            format!(
+                "{}: error[invalid_declaration]: the discrete discipline 'd' cannot bind natures (LRM 3.6.2.2)",
+                at_nth(&source, binding, 1)
+            )
+        );
+    }
 }
