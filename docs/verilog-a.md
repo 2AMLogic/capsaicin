@@ -1268,7 +1268,7 @@ derivative of the arm its condition selects, as the value takes the arm;
 discontinuity; `pow` and `atan2` keep their special cases (`x ** 0`, `0 ** y`
 at `y = 0`, and the jump across the negative real axis). Intermediate slopes
 are binary64 values. At a terminal sum, the block uses the graph's accumulator
-for the signed currents and slopes, rounding after cancellation. Across the
+for signed currents, slopes and gmin stamps, rounding after cancellation. Across the
 biases, parameters, temperatures and constant selections in `tests/agreement.rs`
 (2026-12-27), the largest difference from the graph was one unit in the last
 place. The test uses a relative tolerance of 1e-12.

@@ -131,6 +131,23 @@ fn signed_terminal_currents_and_conductances_keep_the_residual() {
 }
 
 #[test]
+fn gmin_stamps_can_cancel_across_branches() {
+    let instance = junction::JunctionInstance::bind(
+        300.0,
+        &[
+            ("main_gain", 0.0.into()),
+            ("residual_gain", (-1e-16).into()),
+        ],
+    )
+    .unwrap();
+    let block = junction::Junction::from_instances(&[instance]).unwrap();
+    let mut out = Linearized::new(4, 1);
+    block.evaluate(&[0.0, -1e16, 1e16, -1.0], 1.0, &mut out);
+    // One ampere from the model; the three shunts contribute +1e16, -1e16 and +1.
+    assert_eq!(out.current(0, 0), 2.0);
+}
+
+#[test]
 fn only_errors_on_executed_paths_invalidate_the_lane() {
     let mut reference = model("guarded");
     let mut instances = Vec::new();

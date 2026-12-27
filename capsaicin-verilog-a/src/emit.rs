@@ -1636,7 +1636,7 @@ impl Emitter<'_> {
             }
             lines.push(format!(
                 "            out.set_current({terminal}, lane, {});",
-                join_terms(&current)
+                terminal_sum(&current)
             ));
             for (other, &other_net) in ports.iter().enumerate() {
                 let slope = root.and_then(|root| {
@@ -1655,7 +1655,7 @@ impl Emitter<'_> {
                 }
                 lines.push(format!(
                     "            out.set_conductance({terminal}, {other}, lane, {});",
-                    join_terms(&conductance)
+                    terminal_sum(&conductance)
                 ));
             }
         }
@@ -1732,26 +1732,17 @@ fn rust_type(ty: Type) -> &'static str {
     }
 }
 
-/// `terms` as one expression: the first as it is, the others added or
-/// subtracted by their leading `-`.
-fn join_terms(terms: &[String]) -> String {
-    let mut text = String::new();
-    for term in terms {
-        if text.is_empty() {
-            text.push_str(term);
-        } else if let Some(rest) = term.strip_prefix('-') {
-            text.push_str(" - ");
-            text.push_str(rest);
-        } else {
-            text.push_str(" + ");
-            text.push_str(term);
-        }
-    }
-    text
-}
-
+/// Sum signed terminal contributions, including the circuit's gmin stamps.
 fn terminal_sum(parts: &[String]) -> String {
-    format!("support::terminal_sum([{}].into_iter())", parts.join(", "))
+    match parts {
+        [] => "0.0".to_owned(),
+        [only] => only.clone(),
+        [a, b] => match b.strip_prefix('-') {
+            Some(magnitude) => format!("{a} - {magnitude}"),
+            None => format!("{a} + {b}"),
+        },
+        _ => format!("support::terminal_sum([{}].into_iter())", parts.join(", ")),
+    }
 }
 
 /// Give every parameter a distinct field, including names that collide
