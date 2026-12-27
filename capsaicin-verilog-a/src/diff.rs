@@ -204,6 +204,7 @@ pub(crate) fn slope_node<'a>(
                 slope(*then)
             }
         }
+        NodeKind::NetSum(terms) => terminal_sum(terms.iter().copied().map(slope)),
         NodeKind::Binary(BinaryOp::Add, a, b) => slope(*a) + slope(*b),
         NodeKind::Binary(BinaryOp::Subtract, a, b) => slope(*a) - slope(*b),
         NodeKind::Binary(BinaryOp::Multiply, a, b) => {
@@ -479,10 +480,13 @@ impl fmt::Display for FlowSplitError {
     }
 }
 
-/// The derivative of a flow with respect to every voltage input of its
-/// model.
+/// A branch or net's charge at the operating point and the derivatives of
+/// both flow parts with respect to every voltage input.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlowJacobian {
+    /// The value of the selected charge (coulombs for an electrical
+    /// current), zero for a purely resistive flow.
+    pub charge_value: f64,
     /// `resistive[k]` is the derivative of the resistive part with respect
     /// to voltage input `k` ([`Model::voltages`](Model::voltages)); all
     /// zero when the flow has no resistive part.
@@ -490,15 +494,6 @@ pub struct FlowJacobian {
     /// `charge[k]` is the derivative of the charge with respect to voltage
     /// input `k`; all zero when the flow reads no `ddt`.
     pub charge: Vec<f64>,
-}
-
-impl FlowJacobian {
-    fn zero(voltages: usize) -> Self {
-        Self {
-            resistive: vec![0.0; voltages],
-            charge: vec![0.0; voltages],
-        }
-    }
 }
 
 /// The flows and the net currents of a model at one operating point, with
@@ -575,13 +570,17 @@ impl Model {
         }
         let reads = reads_ddt(&self.graph);
         let len = self.graph.len();
-        let operands = operands_of(&self.graph, self.flows.iter().flatten().copied());
+        let roots = self.flows.iter().chain(&self.currents).copied();
+        let operands = operands_of(&self.graph, roots.clone().flatten());
         // The parts of each node, or the node that stops its split.
-        let mut parts: Vec<Result<FlowParts, NodeId>> = vec![Ok(zero_or(None)); len];
+        let zero = FlowParts {
+            resistive: None,
+            charge: None,
+        };
+        let mut parts = vec![Ok(zero); len];
         // Nodes come after the nodes they read, so each part is known
-        // before the node that combines it. Only the flows and their
-        // operands are split: an assignment that reads ddt and that no flow
-        // reads keeps its value and has no parts.
+        // before the node that combines it. Restrict the split to the
+        // branch and net roots and their operands.
         for index in 0..len {
             if !operands[index] {
                 continue;
@@ -596,16 +595,14 @@ impl Model {
                 })
             };
         }
-        let flow_parts = self
-            .flows
-            .iter()
+        let split_parts = roots
             .map(|flow| {
                 flow.map(|flow| parts[flow.index()].map_err(|at| (flow, at)))
                     .transpose()
             })
             .collect::<Result<Vec<_>, _>>();
-        self.flow_parts = match flow_parts {
-            Ok(flow_parts) => flow_parts,
+        let mut split_parts = match split_parts {
+            Ok(parts) => parts,
             Err((flow, at)) => {
                 // Nothing is split: drop the parts appended so far.
                 self.graph.truncate(len);
@@ -616,12 +613,8 @@ impl Model {
                 });
             }
         };
-        self.current_parts = current_parts(
-            &mut self.graph,
-            &self.flow_parts,
-            &self.branches,
-            self.nets.len(),
-        );
+        self.current_parts = split_parts.split_off(self.flows.len());
+        self.flow_parts = split_parts;
         self.split = true;
         Ok(())
     }
@@ -639,18 +632,14 @@ impl Model {
     pub fn jacobian(&mut self, inputs: &Inputs<'_>) -> Result<Jacobian, JacobianError> {
         self.split_flows()?;
         let point = self.operating_point(inputs)?;
-        self.check_charges(inputs)?;
+        let (mut flows, mut currents) = {
+            let mut evaluation = self.graph.evaluation();
+            (
+                self.parts_at(&self.flow_parts, &mut evaluation, inputs)?,
+                self.parts_at(&self.current_parts, &mut evaluation, inputs)?,
+            )
+        };
         let voltages = self.voltages.len();
-        let mut flows: Vec<Option<FlowJacobian>> = self
-            .flow_parts
-            .iter()
-            .map(|parts| parts.map(|_| FlowJacobian::zero(voltages)))
-            .collect();
-        let mut currents: Vec<Option<FlowJacobian>> = self
-            .current_parts
-            .iter()
-            .map(|parts| parts.map(|_| FlowJacobian::zero(voltages)))
-            .collect();
         for k in 0..voltages {
             let mut direction = vec![0.0; voltages];
             direction[k] = 1.0;
@@ -672,13 +661,20 @@ impl Model {
                 }
             }
         }
-        let nets = self.nets.len();
-        let matrix =
-            |part: fn(&FlowJacobian) -> &Vec<f64>| terminal(&currents, part, &self.voltages, nets);
+        let mut incident = vec![Vec::new(); self.nets.len()];
+        for (branch, flow) in self.branches.iter().zip(&flows) {
+            if let Some(flow) = flow {
+                incident[branch.plus].push((flow, 1.0));
+                if let Some(minus) = branch.minus {
+                    incident[minus].push((flow, -1.0));
+                }
+            }
+        }
+        let matrix = |part: fn(&FlowJacobian) -> &[f64]| terminal(&incident, part, &self.voltages);
         let conductance = matrix(|jacobian| &jacobian.resistive);
         let capacitance = matrix(|jacobian| &jacobian.charge);
-        // The two matrices sum finite entries over the voltage inputs; an
-        // overflow there is reported at the net whose current it is.
+        // A sum of finite branch slopes can overflow at a terminal.
+        // Report the net whose current overflows.
         for (net, (conductive, capacitive)) in conductance.iter().zip(&capacitance).enumerate() {
             if conductive
                 .iter()
@@ -699,18 +695,33 @@ impl Model {
         })
     }
 
-    /// Each selected charge must have a finite value: `ddt` is zero at the
-    /// operating point, so no flow shows that its charge is undefined.
-    fn check_charges(&self, inputs: &Inputs<'_>) -> Result<(), EvalError> {
-        let mut evaluation = self.graph.evaluation();
-        let parts = self.flow_parts.iter().chain(&self.current_parts);
-        for node in parts.flatten().filter_map(|parts| parts.charge) {
-            if !evaluation.read(node, inputs)?.to_real().is_finite() {
-                let span = self.graph.node(node).site.start;
-                return Err(EvalError::NonFiniteCharge { node, span });
+    /// Start each Jacobian with the selected charge. Reading it here also
+    /// checks the charge of models with no voltage inputs to differentiate.
+    fn parts_at(
+        &self,
+        parts: &[Option<FlowParts>],
+        evaluation: &mut Evaluation<'_>,
+        inputs: &Inputs<'_>,
+    ) -> Result<Vec<Option<FlowJacobian>>, EvalError> {
+        let mut read = |parts: FlowParts| {
+            let mut charge_value = 0.0;
+            if let Some(node) = parts.charge {
+                charge_value = evaluation.read(node, inputs)?.to_real();
+                if !charge_value.is_finite() {
+                    let span = self.graph.node(node).site.start;
+                    return Err(EvalError::NonFiniteCharge { node, span });
+                }
             }
-        }
-        Ok(())
+            Ok(FlowJacobian {
+                charge_value,
+                resistive: vec![0.0; self.voltages.len()],
+                charge: vec![0.0; self.voltages.len()],
+            })
+        };
+        parts
+            .iter()
+            .map(|part| part.map(&mut read).transpose())
+            .collect()
     }
 
     /// The derivative of `node`, which must be finite: a flow it belongs
@@ -731,56 +742,6 @@ impl Model {
             })
         }
     }
-}
-
-/// The resistive part and the charge of the current out of each net: the
-/// parts of the flows of the branches the net is the first terminal of,
-/// less those of the branches it is the second terminal of; `None` where no
-/// flow touches the net, as for [`Model::currents`](Model::currents).
-fn current_parts(
-    graph: &mut Graph,
-    flow_parts: &[Option<FlowParts>],
-    branches: &[crate::lower::Branch],
-    nets: usize,
-) -> Vec<Option<FlowParts>> {
-    (0..nets)
-        .map(|net| {
-            let mut current = None;
-            for (branch, parts) in branches.iter().zip(flow_parts) {
-                let Some(parts) = parts else {
-                    continue;
-                };
-                let site = &branch.site;
-                if branch.plus == net {
-                    current = Some(combine(
-                        graph,
-                        zero_or(current),
-                        *parts,
-                        BinaryOp::Add,
-                        site,
-                    ));
-                }
-                if branch.minus == Some(net) {
-                    let negated = negate(graph, *parts, site);
-                    current = Some(combine(
-                        graph,
-                        zero_or(current),
-                        negated,
-                        BinaryOp::Add,
-                        site,
-                    ));
-                }
-            }
-            current
-        })
-        .collect()
-}
-
-fn zero_or(parts: Option<FlowParts>) -> FlowParts {
-    parts.unwrap_or(FlowParts {
-        resistive: None,
-        charge: None,
-    })
 }
 
 /// `a op b` part by part, where a zero part adds nothing; the parts of a
@@ -962,6 +923,9 @@ fn same_charge(graph: &Graph, a: Option<NodeId>, b: Option<NodeId>) -> bool {
             (NodeKind::Binary(op, x, y), NodeKind::Binary(other, u, v)) if op == other => {
                 pending.extend([(*x, *u), (*y, *v)]);
             }
+            (NodeKind::NetSum(args), NodeKind::NetSum(other)) if args.len() == other.len() => {
+                pending.extend(args.iter().copied().zip(other.iter().copied()));
+            }
             (NodeKind::Call(f, args), NodeKind::Call(g, other))
                 if f == g && args.len() == other.len() =>
             {
@@ -1005,6 +969,13 @@ fn split_node(
             resistive: None,
             charge: Some(a),
         },
+        NodeKind::NetSum(terms) => {
+            let terms = terms.into_iter().map(of).collect::<Result<Vec<_>, _>>()?;
+            FlowParts {
+                resistive: graph.net_sum(terms.iter().filter_map(|p| p.resistive).collect(), &site),
+                charge: graph.net_sum(terms.iter().filter_map(|p| p.charge).collect(), &site),
+            }
+        }
         NodeKind::Binary(op @ (BinaryOp::Add | BinaryOp::Subtract), a, b) => {
             combine(graph, of(a)?, of(b)?, op, &site)
         }
@@ -1039,62 +1010,65 @@ fn split_node(
     })
 }
 
-/// The derivative of each net's part with respect to the potential of each
-/// net. A voltage input is the potential of its first net less that of its
-/// second, or of its first net alone over ground, so the derivative with
-/// respect to a voltage input contributes to the two nets with either sign.
+/// Assemble each matrix entry from branch slopes. Both the output branch
+/// and the input voltage contribute an incidence sign. Rounding net
+/// current derivatives before applying the voltage signs can lose a
+/// residual when different voltage inputs respond to the same net.
 fn terminal(
-    currents: &[Option<FlowJacobian>],
-    part: fn(&FlowJacobian) -> &Vec<f64>,
+    incident: &[Vec<(&FlowJacobian, f64)>],
+    part: fn(&FlowJacobian) -> &[f64],
     voltages: &[Voltage],
-    nets: usize,
 ) -> Vec<Vec<f64>> {
+    let nets = incident.len();
     let mut matrix = vec![vec![0.0; nets]; nets];
     let mut terms = vec![Vec::new(); nets];
-    for (row, jacobian) in matrix.iter_mut().zip(currents) {
-        let Some(slopes) = jacobian.as_ref().map(part) else {
-            continue;
-        };
-        for (&slope, voltage) in slopes.iter().zip(voltages) {
-            if slope == 0.0 {
-                continue;
-            }
-            terms[voltage.plus].push(slope);
-            if let Some(minus) = voltage.minus {
-                terms[minus].push(-slope);
+    for (row, branches) in matrix.iter_mut().zip(incident) {
+        for &(flow, sign) in branches {
+            for (&slope, voltage) in part(flow).iter().zip(voltages) {
+                if slope != 0.0 {
+                    let signed = sign * slope;
+                    terms[voltage.plus].push(signed);
+                    if let Some(minus) = voltage.minus {
+                        terms[minus].push(-signed);
+                    }
+                }
             }
         }
         for (entry, slopes) in row.iter_mut().zip(&mut terms) {
-            *entry = terminal_sum(slopes);
+            *entry = terminal_sum(slopes.iter().copied());
             slopes.clear();
         }
     }
     matrix
 }
 
-/// Sum the finite signed slopes at one terminal, rounding only after all
+/// Sum a net's signed branch values or slopes, rounding only after all
 /// cancellations. Even an overflowing partial sum can have a finite residual.
-fn terminal_sum(slopes: &[f64]) -> f64 {
-    match slopes {
-        [] => return 0.0,
-        &[slope] => return slope,
-        &[a, b] => return a + b,
+pub(crate) fn terminal_sum(mut terms: impl ExactSizeIterator<Item = f64>) -> f64 {
+    match terms.len() {
+        0 => return 0.0,
+        1 => return terms.next().unwrap(),
+        2 => return terms.next().unwrap() + terms.next().unwrap(),
         _ => {}
     }
 
-    // In units of the least subnormal (2^-1074), every slope is an integer.
+    // In units of the least subnormal (2^-1074), every finite term is an integer.
     // A 53-bit significand shifted by at most 2045 bits spans at most two
     // adjacent words. Each term adds at most a u64 to each signed i128 bin.
     let mut words = [0_i128; 33];
-    for &slope in slopes {
-        let bits = slope.to_bits();
+    while let Some(term) = terms.next() {
+        if !term.is_finite() {
+            // From here only another infinity or NaN can change the result.
+            return terms.fold(term, |sum, x| sum + x);
+        }
+        let bits = term.to_bits();
         let exponent = ((bits >> 52) & 0x7ff) as usize;
         let fraction = bits & ((1 << 52) - 1);
         let significand = fraction | (u64::from(exponent != 0) << 52);
         let shift = exponent.saturating_sub(1);
         let word = shift / 64;
         let shifted = u128::from(significand) << (shift % 64);
-        let sign = if slope.is_sign_negative() { -1 } else { 1 };
+        let sign = if term.is_sign_negative() { -1 } else { 1 };
         words[word] += sign * i128::from(shifted as u64);
         words[word + 1] += sign * i128::from((shifted >> 64) as u64);
     }
@@ -1143,9 +1117,21 @@ mod tests {
             ([1.0, half_ulp, -tiny], 1.0),
             ([1.0, half_ulp, tiny], 1.0_f64.next_up()),
         ] {
-            assert_eq!(terminal_sum(&terms), expected);
-            assert_eq!(terminal_sum(&terms.map(|term| -term)), -expected);
+            assert_eq!(terminal_sum(terms.into_iter()), expected);
+            assert_eq!(terminal_sum(terms.into_iter().map(|term| -term)), -expected);
         }
+    }
+
+    #[test]
+    fn net_sums_propagate_nonfinite_graph_operands() {
+        for terms in [
+            [f64::NAN, 1.0, 2.0],
+            [f64::INFINITY, 1.0, f64::NEG_INFINITY],
+        ] {
+            assert!(terminal_sum(terms.into_iter()).is_nan());
+        }
+        let terms = [f64::MAX, f64::MAX, f64::NEG_INFINITY];
+        assert_eq!(terminal_sum(terms.into_iter()), f64::NEG_INFINITY);
     }
 
     /// The module `m(p, n)` of electrical nets with the parameters `c` and
@@ -1239,6 +1225,14 @@ mod tests {
             }
             NodeKind::ToReal(a) => format!("(to_real {})", shape(model, *a)),
             NodeKind::ToInteger(a) => format!("(to_integer {})", shape(model, *a)),
+            NodeKind::NetSum(terms) => format!(
+                "(net_sum {})",
+                terms
+                    .iter()
+                    .map(|&a| shape(model, a))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
             NodeKind::Call(function, args) => format!(
                 "({} {})",
                 function.name(),

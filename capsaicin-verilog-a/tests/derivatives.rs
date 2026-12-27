@@ -208,6 +208,14 @@ fn shape(model: &Model, node: NodeId) -> String {
         ),
         NodeKind::ToReal(a) => format!("(to_real {})", shape(model, *a)),
         NodeKind::ToInteger(a) => format!("(to_integer {})", shape(model, *a)),
+        NodeKind::NetSum(terms) => format!(
+            "(net_sum {})",
+            terms
+                .iter()
+                .map(|&a| shape(model, a))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
         NodeKind::Call(function, args) => format!(
             "({} {})",
             function.name(),
@@ -858,6 +866,79 @@ fn terminal_matrices_retain_the_residual_in_either_voltage_read_order() {
     }
 }
 
+#[test]
+fn parallel_branch_derivatives_retain_the_residual_in_either_declaration_order() {
+    for order in ["a,b,c", "a,c,b"] {
+        let mut model = module(&format!(
+            "branch (p,n) {order};
+             real v, f;
+             analog begin
+               v = V(p,n);
+               f = v*(1.0-(v/1e-6)*(v/1e-6));
+               I(a) <+ f + ddt(f);
+               I(b) <+ 1e-17*v + ddt(1e-17*v);
+               I(c) <+ -f - ddt(f);
+             end"
+        ));
+        let p = model.net("p").unwrap();
+        let n = model.net("n").unwrap();
+        // Away from the zeros of f, its value also nearly swamps the leak.
+        let bias = 1e-7;
+        let at_bias = jacobian_at(&mut model, &[bias], 300.0);
+        for (net, sign) in [(p, 1.0), (n, -1.0)] {
+            let residual = sign * (1e-17 * bias);
+            assert_eq!(
+                real(at_bias.point.currents[net].as_ref().unwrap()),
+                residual
+            );
+            assert_eq!(
+                at_bias.currents[net].as_ref().unwrap().charge_value,
+                residual
+            );
+        }
+
+        let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+        for (net, slope) in [(p, 1e-17), (n, -1e-17)] {
+            exact(difference_potential(&model, &[0.0], p, net), slope);
+            let current = jacobian.currents[net].as_ref().unwrap();
+            assert_eq!(current.resistive, [slope], "{order}");
+            assert_eq!(current.charge, [slope], "{order}");
+            for matrix in [&jacobian.conductance, &jacobian.capacitance] {
+                assert_eq!(matrix[net][p], slope, "{order}");
+                assert_eq!(matrix[net][n], -slope, "{order}");
+            }
+        }
+    }
+}
+
+#[test]
+fn terminal_entries_round_after_both_branch_and_voltage_incidence() {
+    let mut model = four_nets(
+        "branch (p,n) bc, leak;
+         real x,y;
+         analog begin
+           x = V(p,a);
+           y = V(p,c);
+           I(bc) <+ (x-y) + ddt(x-y);
+           I(leak) <+ 1e-17*x + ddt(2e-17*x);
+         end",
+    );
+    let p = model.net("p").unwrap();
+    let n = model.net("n").unwrap();
+    let voltages = vec![0.0; model.voltages.len()];
+    let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+    // The individual input derivatives round to +1 and -1. Moving p
+    // changes both voltages equally, so only the small branch responds.
+    let current = jacobian.currents[p].as_ref().unwrap();
+    assert_eq!(current.resistive, [0.0, 1.0, -1.0]);
+    assert_eq!(current.charge, [0.0, 1.0, -1.0]);
+    exact(difference_potential(&model, &voltages, p, p), 1e-17);
+    for (net, sign) in [(p, 1.0), (n, -1.0)] {
+        assert_eq!(jacobian.conductance[net][p], sign * 1e-17);
+        assert_eq!(jacobian.capacitance[net][p], sign * 2e-17);
+    }
+}
+
 /// A model with no analog block has no flow to split: the parts and the
 /// matrices are empty, and splitting is harmless.
 #[test]
@@ -934,6 +1015,30 @@ fn a_charge_that_is_not_finite_is_refused() {
     );
     let jacobian = jacobian_at(&mut unselected, &[1.0], 300.0);
     assert_eq!(jacobian.flows[0].as_ref().unwrap().charge[0], 0.0);
+}
+
+#[test]
+fn jacobian_returns_the_selected_charge_and_its_slope() {
+    let mut model = module(
+        "real v,q; analog begin
+           v = V(p,n);
+           if (v > 0.0) q = 1e-12*v; else q = 1e-12*sqrt(-v);
+           I(p,n) <+ ddt(q);
+         end",
+    );
+    let p = model.net("p").unwrap();
+    let n = model.net("n").unwrap();
+    for (bias, charge, slope) in [(4.0, 4e-12, 1e-12), (-4.0, 2e-12, -2.5e-13)] {
+        let jacobian = jacobian_at(&mut model, &[bias], 300.0);
+        let flow = jacobian.flows[0].as_ref().unwrap();
+        assert_eq!(flow.charge_value, charge);
+        assert_eq!(flow.charge, [slope]);
+        for (net, sign) in [(p, 1.0), (n, -1.0)] {
+            let current = jacobian.currents[net].as_ref().unwrap();
+            assert_eq!(current.charge_value, sign * charge);
+            assert_eq!(current.charge, [sign * slope]);
+        }
+    }
 }
 
 /// Derivatives whose textbook formula squares, inverts or cancels its

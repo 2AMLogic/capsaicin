@@ -7,8 +7,9 @@
 //! never [`Type::String`], and a [`NodeKind`]: an explicit [`Input`] (a
 //! branch voltage, a parameter or `$temperature`), a constant, an
 //! operator, a call to a mathematical [`Function`], a [`Select`](NodeKind::Select)
-//! for the conditional operator and the merge of an `if`, or the
-//! [`Ddt`](NodeKind::Ddt) analog operator. Parentheses are gone, integer and
+//! for the conditional operator and the merge of an `if`, the
+//! [`Ddt`](NodeKind::Ddt) analog operator, or a [`NetSum`](NodeKind::NetSum)
+//! of signed branch terms. Parentheses are gone, integer and
 //! real arithmetic are kept apart by explicit conversions
 //! ([`ToReal`](NodeKind::ToReal), [`ToInteger`](NodeKind::ToInteger)), and a
 //! variable that is assigned again is a new node, so a value read at a
@@ -246,6 +247,9 @@ pub enum NodeKind {
     Real(f64),
     Unary(UnaryOp, NodeId),
     Binary(BinaryOp, NodeId, NodeId),
+    /// The signed branch terms of a net current or charge. Sum all terms
+    /// before rounding, both for the value and for its derivative.
+    NetSum(Vec<NodeId>),
     /// An integer as a real (LRM 4.2.1.2).
     ToReal(NodeId),
     /// A real as an integer, rounded to the nearest integer and away from
@@ -277,7 +281,9 @@ impl NodeKind {
                 operand(*a);
                 operand(*b);
             }
-            NodeKind::Call(_, args) => args.iter().copied().for_each(operand),
+            NodeKind::Call(_, args) | NodeKind::NetSum(args) => {
+                args.iter().copied().for_each(operand)
+            }
             NodeKind::Select {
                 condition,
                 then,
@@ -353,7 +359,9 @@ impl Graph {
             | NodeKind::ToInteger(a)
             | NodeKind::Ddt(a) => self.nodes[a.0].constant,
             NodeKind::Binary(_, a, b) => self.nodes[a.0].constant && self.nodes[b.0].constant,
-            NodeKind::Call(_, args) => args.iter().all(|a| self.nodes[a.0].constant),
+            NodeKind::Call(_, args) | NodeKind::NetSum(args) => {
+                args.iter().all(|a| self.nodes[a.0].constant)
+            }
             NodeKind::Select {
                 condition,
                 then,
@@ -378,6 +386,17 @@ impl Graph {
             site,
         });
         id
+    }
+
+    /// The current or charge at one net, from its already signed branch terms.
+    pub(crate) fn net_sum(&mut self, terms: Vec<NodeId>, site: &Site) -> Option<NodeId> {
+        let kind = match terms[..] {
+            [] => return None,
+            [only] => return Some(only),
+            [a, b] => NodeKind::Binary(BinaryOp::Add, a, b),
+            _ => NodeKind::NetSum(terms),
+        };
+        Some(self.push(kind, Type::Real, site.clone()))
     }
 
     /// Drops every node from index `len` on. No remaining node reads one of
@@ -499,6 +518,9 @@ impl Graph {
                 .cloned()
                 .ok_or(EvalError::MissingInput(id))?,
             NodeKind::Input(Input::Temperature) => Value::Real(inputs.temperature),
+            NodeKind::NetSum(terms) => {
+                Value::Real(crate::diff::terminal_sum(terms.iter().copied().map(real)))
+            }
             NodeKind::Integer(i) => Value::Integer(*i),
             NodeKind::Real(x) => Value::Real(*x),
             NodeKind::ToReal(a) => Value::Real(real(*a)),
@@ -759,7 +781,16 @@ impl Evaluation<'_> {
                     }
                     Some(_) => Some(*b),
                 },
-                NodeKind::Call(_, args) => args.iter().copied().find(missing),
+                NodeKind::Call(_, args) | NodeKind::NetSum(args) => {
+                    // Schedule all missing operands in evaluation order. A
+                    // net can have arbitrarily many incident branches.
+                    let depth = stack.len();
+                    stack.extend(args.iter().rev().copied().filter(missing));
+                    if stack.len() > depth {
+                        continue;
+                    }
+                    None
+                }
                 NodeKind::Select {
                     condition,
                     then,
@@ -841,8 +872,13 @@ fn write_node(kind: &NodeKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         NodeKind::Binary(op, a, b) => write!(f, "({} {a} {b})", op.symbol()),
         NodeKind::ToReal(a) => write!(f, "(to_real {a})"),
         NodeKind::ToInteger(a) => write!(f, "(to_integer {a})"),
-        NodeKind::Call(function, args) => {
-            write!(f, "({}", function.name())?;
+        NodeKind::Call(_, args) | NodeKind::NetSum(args) => {
+            let name = if let NodeKind::Call(function, _) = kind {
+                function.name()
+            } else {
+                "net_sum"
+            };
+            write!(f, "({name}")?;
             for a in args {
                 write!(f, " {a}")?;
             }

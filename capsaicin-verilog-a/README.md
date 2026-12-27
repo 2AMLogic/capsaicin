@@ -199,6 +199,7 @@ let (p, n) = (capacitor.net("p").unwrap(), capacitor.net("n").unwrap());
 assert_eq!(jacobian.conductance[p], [1.0e-3, -1.0e-3]);
 assert_eq!(jacobian.capacitance[p], [1.0e-12, -1.0e-12]);
 assert_eq!(jacobian.point.flows[0], Some(Value::Real(1.0e-3)));
+assert_eq!(jacobian.flows[0].as_ref().unwrap().charge_value, 1.0e-12);
 # Ok(())
 # }
 ```

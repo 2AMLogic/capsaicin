@@ -3253,32 +3253,33 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         self.model.contributions = self.frames.pop().expect("the root frame");
         self.model.flows.resize(self.model.branches.len(), None);
-        let touching: Vec<(NodeId, usize, Option<usize>, Site)> = self
+        let mut net_terms: Vec<_> = self
             .model
-            .branches
+            .nets
             .iter()
-            .zip(&self.model.flows)
-            .filter_map(|(branch, flow)| {
-                flow.map(|flow| (flow, branch.plus, branch.minus, branch.site.clone()))
-            })
+            .map(|net| (Vec::new(), &net.site))
             .collect();
-        for net in 0..self.model.nets.len() {
-            let mut current = None;
-            for (flow, plus, minus, site) in &touching {
-                if *plus == net {
-                    current = Some(add(&mut self.model.graph, current, *flow, site));
-                }
-                if *minus == Some(net) {
-                    let negative = self.model.graph.push(
-                        NodeKind::Unary(UnaryOp::Minus, *flow),
-                        Type::Real,
-                        site.clone(),
-                    );
-                    current = Some(add(&mut self.model.graph, current, negative, site));
-                }
+        for (branch, &flow) in self.model.branches.iter().zip(&self.model.flows) {
+            let Some(flow) = flow else { continue };
+            let mut add_term = |net: usize, term| {
+                let (terms, site) = &mut net_terms[net];
+                terms.push(term);
+                *site = &branch.site;
+            };
+            add_term(branch.plus, flow);
+            if let Some(minus) = branch.minus {
+                let negative = self.model.graph.push(
+                    NodeKind::Unary(UnaryOp::Minus, flow),
+                    Type::Real,
+                    branch.site.clone(),
+                );
+                add_term(minus, negative);
             }
-            self.model.currents.push(current);
         }
+        self.model.currents = net_terms
+            .into_iter()
+            .map(|(terms, site)| self.model.graph.net_sum(terms, site))
+            .collect();
     }
 }
 

@@ -894,9 +894,12 @@ over the `UnaryOp` and `BinaryOp` of the tree, with parentheses gone;
 `ToReal` or `ToInteger`, the conversions of 4.2.1; a call to a
 mathematical `Function` of 4.3 (Tables 4-14 and 4-15, with `log` the
 decimal logarithm) or to `$vt`; a `Select`, the conditional operator of
-4.2.12; or `Ddt`, the time derivative of 4.5.3. Every node has a type,
-integer or real, a flag saying whether its value can change during a
-simulation, and the `Site` of the construct it lowers.
+4.2.12; or `Ddt`, the time derivative of 4.5.3. For a net with three or
+more signed branch terms, lowering emits a `NetSum` that rounds their sum
+once. The same operation combines the resistive and charge terms after
+the split. Source additions follow their written expression order.
+Every node has a type, integer or real, a flag saying whether its value
+can change during a simulation, and the `Site` of the construct it lowers.
 
 - Integer and real arithmetic stay apart (4.2.1.3): if either operand of
   an arithmetic, relational or logical operator is real both become real,
@@ -1065,9 +1068,10 @@ it cites the LRM.
   `EvalError::NonFiniteFlow` at the operating point before differentiation.
 - **Charges.** `ddt` is zero at the operating point, so no flow shows that
   its charge is undefined. `Model::jacobian` therefore reads every selected
-  charge of a flow or a net current, and one that is NaN or infinity is
-  `EvalError::NonFiniteCharge` at the charge, with or without a voltage
-  input.
+  charge of a flow or a net current and returns it in
+  `FlowJacobian::charge_value` (coulombs for an electrical current). A
+  purely resistive flow has zero charge. A charge that is NaN or infinity
+  gives `EvalError::NonFiniteCharge`, with or without a voltage input.
 - **`ddt` itself** has no derivative with respect to the voltages at an
   operating point: its value there is zero (4.5.3), and its derivative
   would be the time derivative of the derivative of its argument.
@@ -1078,8 +1082,10 @@ it cites the LRM.
   goes to ground, a common shift of every potential changes no branch
   voltage, so each row sums to zero too. A branch to ground carries the
   difference to ground instead, and its column sums to that current. Each
-  terminal entry sums its signed voltage slopes before rounding, so a small
-  conductance or capacitance survives cancellation in any probe order. On
+  net-current derivative sums the signed slopes of its incident branches.
+  Each terminal matrix entry sums the branch slopes with both the branch
+  and voltage incidence signs before rounding. This preserves cancellation
+  residuals across parallel branches and voltage probes. On
   `resistor.va` and `diode.va` the Jacobian is `1 / R` and
   `is / (n * vt) * exp(vd / (n * vt))`, the conductance from `p` to `n` and
   its negation back, with no charge; on `capacitor.va` the capacitance is

@@ -143,6 +143,14 @@ fn write_shape(model: &Model, node: NodeId, text: &mut String) {
             write_shape(model, *a, text);
             text.push(')');
         }
+        NodeKind::NetSum(terms) => {
+            text.push_str("(net_sum");
+            for term in terms {
+                text.push(' ');
+                write_shape(model, *term, text);
+            }
+            text.push(')');
+        }
         NodeKind::Call(function, args) => {
             text.push_str(&format!("({}", function.name()));
             for a in args {
