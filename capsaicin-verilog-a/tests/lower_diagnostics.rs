@@ -37,6 +37,15 @@ fn failures(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// `source` lowers with no diagnostic.
+fn lowers(source: &str) {
+    let tree = parse(&[], source)
+        .unwrap_or_else(|diagnostics| panic!("the input parses; the parser said: {diagnostics}"));
+    if let Err(diagnostics) = Lowerer::new().lower(&tree) {
+        panic!("{source}\n{diagnostics}");
+    }
+}
+
 /// The one diagnostic of `source`, as it prints.
 fn one(source: &str) -> String {
     let found = failures(source);
@@ -1444,5 +1453,75 @@ fn attribute_values_are_constants_and_standard_ones_are_strings() {
             "7 *)",
             "error[invalid_type]: the attribute 'units' needs a string (LRM 2.9.2)",
         );
+    }
+}
+
+#[test]
+fn a_truth_value_keeps_its_kind_through_plus_equality_and_complement() {
+    let declarations = "parameter integer b = 1, c = 2; ";
+    let fails = |expression: &str, needle: &str, start: &str| {
+        let source = module(declarations, &format!("I(p, n) <+ {expression};"));
+        let got = one(&source);
+        let expected = format!(
+            "{}: error[unsupported_operation]: {start}",
+            at(&source, needle)
+        );
+        assert!(got.starts_with(&expected), "{got}");
+    };
+    fails("b ? -1 : +(b < c)", "b ? -1", "one arm of '?:'");
+    fails("(b < c) == -1", "(b < c) ==", "one operand of '=='");
+    fails("-1 != +(b < c)", "-1 !=", "one operand of '!='");
+    fails("~(b < c) + 0", "~(b", "'~' of a comparison");
+
+    // The mixes that the reference compiler reads as integers still lower.
+    for expression in [
+        "b ? -1 : (b < c) + 0",
+        "(b < c) == 1",
+        "(b == 1) == (c == 2)",
+        "(b < c) == -1.0",
+        "(b < c) > -1",
+        "~((b < c) + 0)",
+    ] {
+        let source = module(declarations, &format!("I(p, n) <+ {expression};"));
+        lowers(&source);
+    }
+}
+
+#[test]
+fn a_net_attribute_sees_the_parameters_declared_before_it() {
+    let source = |items: &str| {
+        format!("{ELECTRICAL}module m(p, n); {items} analog I(p, n) <+ V(p, n); endmodule\n")
+    };
+    for items in [
+        "parameter real scale = 2; inout p, n; (* factor = scale *) electrical p, n;",
+        "parameter real scale = 2; (* factor = scale *) inout p, n; electrical p, n;",
+    ] {
+        lowers(&source(items));
+    }
+    let later =
+        source("inout p, n; (* factor = scale *) electrical p, n; parameter real scale = 2;");
+    assert!(one(&later).contains("error[unknown_symbol]"));
+}
+
+#[test]
+fn a_port_is_listed_once_in_the_module_header() {
+    let source = format!(
+        "{ELECTRICAL}module m(p, p, n); inout p, n; electrical p, n; analog I(p, n) <+ V(p, n); endmodule\n"
+    );
+    one_at(
+        &source,
+        "p, n); inout",
+        "error[duplicate_symbol]: the port 'p' is listed twice",
+    );
+}
+
+#[test]
+fn a_refused_attribute_leaves_no_branch_or_temperature_behind() {
+    for value in ["V(p, n)", "$temperature + 1 / 0"] {
+        let source = module(
+            &format!("(* scale = {value} *) real x; "),
+            "I(p, n) <+ V(p, n) * $temperature;",
+        );
+        assert_eq!(failures(&source).len(), 1, "{value}");
     }
 }

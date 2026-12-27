@@ -1182,7 +1182,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             let Some(value) = &attribute.value else {
                 continue;
             };
+            // An expression that is refused may already have added a branch
+            // and its voltage, or the temperature input: all of them hold
+            // nodes of the discarded graph.
             let graph = self.model.graph.clone();
+            let temperature = self.temperature;
+            let branches = self.model.branches.len();
+            let voltages = self.model.voltages.len();
             let node = self.in_constant("an attribute value", |this| this.expression(value));
             // A value that depends on a parameter has no value yet; any
             // other failure to evaluate is in the expression itself.
@@ -1194,6 +1200,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 }
             });
             self.model.graph = graph;
+            self.temperature = temperature;
+            self.model.branches.truncate(branches);
+            self.branch_bindings.truncate(branches);
+            self.model.voltages.truncate(voltages);
             if failure.is_some() {
                 self.report(
                     DiagnosticKind::InvalidDeclaration,
@@ -1213,6 +1223,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         // block that reads it, as the module items of Annex A.1.4 may
         // stand in any order.
         for port in &module.ports {
+            let listed = this.model.net(&port.name.text);
+            if listed.is_some_and(|net| this.model.ports.contains(&net)) {
+                this.report(
+                    DiagnosticKind::DuplicateSymbol,
+                    &port.name.site,
+                    format!("the port '{}' is listed twice", port.name.text),
+                );
+                continue;
+            }
             this.declare_net(
                 &port.name,
                 port.discipline.as_ref(),
@@ -1231,8 +1250,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         this.check_ports(module);
+        // Attributes of ports and nets are checked here, in source order, so
+        // that they see the parameters declared before them.
         for item in &module.items {
             match item {
+                Item::Ports(declaration) => this.check_attributes(&declaration.attributes),
+                Item::Nets(declaration) => this.check_attributes(&declaration.attributes),
                 Item::Branch(declaration) => this.branch_declaration(declaration),
                 Item::Declaration(declaration) => this.declaration(declaration, false),
                 _ => {}
@@ -1413,7 +1436,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn port_declaration(&mut self, declaration: &PortDeclaration) {
-        self.check_attributes(&declaration.attributes);
         for name in &declaration.names {
             let in_header = self
                 .model
@@ -1478,7 +1500,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn net_declaration(&mut self, declaration: &NetDeclaration) {
-        self.check_attributes(&declaration.attributes);
         for name in &declaration.names {
             self.declare_net(name, Some(&declaration.discipline), None, &declaration.site);
         }
@@ -2649,6 +2670,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             ExprKind::Ident(name) => self.name_value(name),
             ExprKind::Paren(inner) => self.expression_for(inner, target),
             ExprKind::Unary(op, operand) => {
+                let boolean = truth(operand) == Truth::Boolean;
                 let operand = self.expression(operand)?;
                 let ty = self.ty(operand);
                 if ty == Type::String {
@@ -2671,6 +2693,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         Type::Integer,
                         site.clone(),
                     ),
+                    // The reference compiler complements a boolean as one,
+                    // which is not the integer complement of 0 or 1.
+                    UnaryOp::BitwiseNot if boolean => {
+                        self.report(
+                            DiagnosticKind::UnsupportedOperation,
+                            site,
+                            "'~' of a comparison or logical result is not supported: convert it through an integer variable or parameter",
+                        );
+                        return None;
+                    }
                     UnaryOp::BitwiseNot if ty == Type::Integer => self.model.graph.push(
                         NodeKind::Unary(*op, operand),
                         Type::Integer,
@@ -2698,8 +2730,21 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 })
             }
             ExprKind::Binary(op, left, right) => {
+                let mixed =
+                    matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && mixes_truth(left, right);
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
+                if mixed && self.ty(left) == Type::Integer && self.ty(right) == Type::Integer {
+                    self.report(
+                        DiagnosticKind::UnsupportedOperation,
+                        site,
+                        format!(
+                            "one operand of '{}' is a comparison or logical result and the other an integer: convert the first through an integer variable or parameter",
+                            op.symbol()
+                        ),
+                    );
+                    return None;
+                }
                 self.binary(*op, left, right, site)
             }
             ExprKind::Conditional(condition, then_arm, otherwise_arm) => {
@@ -2718,18 +2763,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let otherwise = self.expression(otherwise_arm);
                 self.conditionals -= usize::from(nonconstant);
                 let (then, otherwise) = (then?, otherwise?);
-                // The graph types a comparison as an integer. The reference
-                // compiler types it as a boolean, and then reads an integer
-                // in the other arm as true or false: `c ? -1 : (a < b)` is
-                // 1 there, not -1. Refuse the mix rather than pick one.
                 let integers =
                     self.ty(then) == Type::Integer && self.ty(otherwise) == Type::Integer;
-                if integers
-                    && matches!(
-                        (truth(then_arm), truth(otherwise_arm)),
-                        (Truth::Boolean, Truth::Other) | (Truth::Other, Truth::Boolean)
-                    )
-                {
+                if integers && mixes_truth(then_arm, otherwise_arm) {
                     self.report(
                         DiagnosticKind::UnsupportedOperation,
                         site,
@@ -3228,10 +3264,22 @@ enum Truth {
     Other,
 }
 
+/// The graph types a comparison as an integer. The reference compiler types
+/// it as a boolean, and where it meets an integer in `?:`, `==` or `!=` reads
+/// that integer as true or false: `c ? -1 : (a < b)` is 1 there, not -1.
+/// Such a mix is refused.
+fn mixes_truth(left: &Expr, right: &Expr) -> bool {
+    matches!(
+        (truth(left), truth(right)),
+        (Truth::Boolean, Truth::Other) | (Truth::Other, Truth::Boolean)
+    )
+}
+
 fn truth(expr: &Expr) -> Truth {
     match &ungroup(expr).kind {
         ExprKind::Integer(text) if matches!(text.as_str(), "0" | "1") => Truth::Either,
         ExprKind::Unary(UnaryOp::LogicalNot, _) => Truth::Boolean,
+        ExprKind::Unary(UnaryOp::Plus, operand) => truth(operand),
         ExprKind::Binary(
             BinaryOp::Less
             | BinaryOp::LessEqual

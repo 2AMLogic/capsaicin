@@ -850,7 +850,8 @@ unnamed two-net branch these generic functions require both nets to have
 the same discipline (5.5.1). A named branch is checked where it is
 declared, and a port branch names a port. A port branch has no voltage
 (3.12.1). A direction declaration names a
-port of the header, once. Every header port needs a direction, and ports of a
+port of the header, once, and the header lists each port once. Every header
+port needs a direction, and ports of a
 signal-flow discipline take `input` or `output` (1.3.4, 6.5.2.2).
 Two base natures cannot declare one access name, and a net or branch of
 that name hides the access function (3.13.2). A pair
@@ -879,6 +880,12 @@ simulation, and the `Site` of the construct it lowers.
   (Table 4-2); `~` too. A real assigned to an integer variable or
   parameter is rounded to the nearest integer, away from zero at one half
   (4.2.1.1).
+- A comparison or logical result is an integer in the graph, while the
+  reference compiler types it as a boolean. Where the two readings differ
+  the source is refused as `unsupported_operation`: `~` of such a result,
+  and `?:`, `==` or `!=` pairing one with an integer other than the literals
+  `0` and `1`. Parentheses and unary `+` do not change the kind; an integer
+  variable or parameter, or arithmetic, makes an integer of it.
 - `abs`, `min` and `max` keep an integer result when every argument is an
   integer; every other function converts its arguments to real (4.3.1).
   Their derivatives at the discontinuity follow the equivalences of 4.3.1,
@@ -930,7 +937,8 @@ Nothing the parser accepts is dropped without one. `$strobe` is the one
 construct with no effect on the graph: its format must be a string
 literal, and its other arguments are lowered for the names they use. The
 attributes of a module, an item, a declaration or a statement (`desc`,
-`units`, `abstol`) are kept by the tree. The lowering diagnostics are listed
+`units`, `abstol`) are kept by the tree; an attribute of a port or a net
+reads the parameters declared before it. The lowering diagnostics are listed
 below.
 
 | Kind | When | Message |
