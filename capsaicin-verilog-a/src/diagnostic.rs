@@ -5,9 +5,9 @@ use std::fmt;
 use crate::preprocess::Invocation;
 use crate::source::{Location, SourceMap, Span};
 
-/// Why the preprocessor or the parser could not finish. The
-/// [`Display`](fmt::Display) implementation is the stable snake_case token
-/// that appears in `error[...]`.
+/// Why the preprocessor, the parser or the lowering stage could not finish.
+/// The [`Display`](fmt::Display) implementation is the stable snake_case
+/// token that appears in `error[...]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DiagnosticKind {
@@ -86,6 +86,27 @@ pub enum DiagnosticKind {
     /// than the configured limit, or an expression tree with more levels
     /// than its limit (see [`Limits`](crate::Limits)).
     NestingTooDeep,
+    /// A name that no declaration in scope binds (the lowering stage).
+    UnknownSymbol,
+    /// A name declared twice in one scope.
+    DuplicateSymbol,
+    /// A declaration that is not well formed: a parameter default or a
+    /// range bound that is not a constant expression, or a derived nature
+    /// that changes its access function.
+    InvalidDeclaration,
+    /// A terminal or a branch reference that does not name a branch of
+    /// the module.
+    InvalidBranch,
+    /// An expression whose types do not go together, or a value of a type
+    /// its place does not take.
+    InvalidType,
+    /// An operator, a function, a statement or a declaration the lowering
+    /// stage does not lower.
+    UnsupportedOperation,
+    /// A construct whose value the module's own equations do not
+    /// determine: a current probe, a potential contribution or a port
+    /// branch.
+    ImplicitEquation,
 }
 
 impl fmt::Display for DiagnosticKind {
@@ -125,6 +146,13 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::UnsupportedStatement => "unsupported_statement",
             DiagnosticKind::UnsupportedConstruct => "unsupported_construct",
             DiagnosticKind::NestingTooDeep => "nesting_too_deep",
+            DiagnosticKind::UnknownSymbol => "unknown_symbol",
+            DiagnosticKind::DuplicateSymbol => "duplicate_symbol",
+            DiagnosticKind::InvalidDeclaration => "invalid_declaration",
+            DiagnosticKind::InvalidBranch => "invalid_branch",
+            DiagnosticKind::InvalidType => "invalid_type",
+            DiagnosticKind::UnsupportedOperation => "unsupported_operation",
+            DiagnosticKind::ImplicitEquation => "implicit_equation",
         };
         f.write_str(token)
     }
@@ -351,6 +379,13 @@ mod tests {
             DiagnosticKind::UnsupportedStatement,
             DiagnosticKind::UnsupportedConstruct,
             DiagnosticKind::NestingTooDeep,
+            DiagnosticKind::UnknownSymbol,
+            DiagnosticKind::DuplicateSymbol,
+            DiagnosticKind::InvalidDeclaration,
+            DiagnosticKind::InvalidBranch,
+            DiagnosticKind::InvalidType,
+            DiagnosticKind::UnsupportedOperation,
+            DiagnosticKind::ImplicitEquation,
         ];
         for kind in kinds {
             let token = kind.to_string();

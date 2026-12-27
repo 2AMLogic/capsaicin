@@ -321,8 +321,11 @@ has no measured bound from another platform.
 **Status, 2026-12-19 (#276): the first stage of the compiler exists, as the
 crate `capsaicin-verilog-a`.** It turns Verilog-A text into a stream of
 tokens; since 2026-12-26 (#277) it also reads that stream into a syntax
-tree for the smoke-model subset ("The syntax tree" below), and name
-resolution and lowering are the next stage (#278). The crate is written from
+tree for the smoke-model subset ("The syntax tree" below), and since
+2026-12-27 (#278) it resolves the names of each module and lowers its
+analog block to a typed expression graph ("Name resolution and the
+expression graph" below), the input to automatic differentiation (#279).
+The crate is written from
 the Verilog-AMS language reference manual, version 2.4.0, the edition whose
 `disciplines.vams` the PDKs copy ([`sources.md`](sources.md)). The LRM
 refers the semantics of `` `define `` and `` `undef `` to IEEE Std 1364-2005,
@@ -670,6 +673,23 @@ compact model the oracle compiles.
   attributes, the statements of the analog block in order, and the
   position and the invocation note of a contribution that a macro wrote.
   The models are written for this repository and are no one's device.
+- `tests/lower.rs` lowers the three smoke-test models on disk and checks
+  the graph against hand-derived values: the resistor at several biases,
+  resistance values, `count`, `tc1` and temperatures (it is `V / r` at the
+  defaults), the diode exponential with `n` and `$vt` at several
+  temperatures, with `k` and `q` stated in the test, and the capacitor,
+  whose charge `c * V(p, n)` is the operand of `ddt` while the leak
+  contribution stays outside it. Short modules written in the test cover a
+  default that reads an earlier parameter and an override that reaches it,
+  access functions declared with other names, statement order, branch
+  direction and the sign of a reversed contribution, a named branch and
+  its terminal pair, integer division, the merge of an `if`, the
+  conditional operator, the conversions, the functions and based
+  constants.
+- `tests/lower_diagnostics.rs` is the text of every diagnostic of the
+  lowering, each at a position found in the input's own text, including a
+  diagnostic in text a macro brought, with its invocation notes, a run
+  with several problems in source order and the limit of 100.
 - `tests/parser.rs` is the tree of short inputs written in the test:
   ordered ports, the ANSI header, branches and their endpoints, parameter
   and variable declarations, every form of range with `inf`, statement
@@ -707,6 +727,152 @@ not in the repository. The run is what found the rule about reserved words
 as formal arguments; it says nothing about how any other tool reads those
 files, and no other model was run.
 
+### Name resolution and the expression graph
+
+**Status, 2026-12-27 (#278): the third stage of the compiler exists, in
+the same crate.** `Lowerer::new().lower(&tree)` takes the `SyntaxTree` a
+`Parser` produced and returns one `lower::Model` per module, or every
+diagnostic of the run. A model holds the module's nets, ports, branches and
+parameters with their identities, and a `graph::Graph`: the typed
+expression graph of the parameter defaults and the analog block, in the
+order its nodes were built, which is the input to automatic differentiation
+(#279). The stage is written from the Verilog-AMS LRM 2.4.0, clauses 3.2,
+3.4, 3.6, 3.11, 3.12, 3.13, 4.2, 4.3, 4.4, 4.5, 5.4, 5.5, 5.6, 5.8, 9.15 and
+Annex D.2 ([`sources.md`](sources.md)); every rule below that it does not
+state is the crate's own and is marked so.
+
+#### What resolves
+
+The natures and disciplines of the tree are read first, wherever they
+stand, as 3.13.1 gives them a global scope. A nature's `access` attribute
+is an identifier (3.6.1.2), and a derived nature inherits it: a derived
+nature that declares its own is a diagnostic. In a module:
+
+| Name | Resolves to | Rule |
+|---|---|---|
+| Port of the header, `inout`, `input`, `output`, `electrical a, b;` | a net, with the discipline and direction the declarations give it | the same discipline twice is one declaration, another discipline is `duplicate_symbol`; a net used in a branch needs a discipline |
+| `branch (p, n) b;` | a named branch over two nets, or a net and ground; `branch (<p>) b;` a port branch | the terminals are nets declared before the branch (crate's rule on order: nets are declared first) |
+| `parameter`, `localparam` | a parameter with its keyword, type, default and ranges | the type follows the default when none is written (3.4.1); a default of the other numeric type is converted; `realtime` and `time` are not supported |
+| `real`, `integer` at module level or at the head of a named block | a variable bound to a node of the graph | a variable with no initialiser starts at zero of its type (3.2); each assignment binds a new node, so a read sees the value current at its statement |
+| `V(...)`, `I(...)` or the names the natures declare | the aspect of the discipline of the nets the access names | the access function names come from the `access` of the natures the discipline binds (4.4), never from the spelling: a parameter or variable of the same name keeps the module's namespace and makes that name unavailable (3.13.2) |
+| `potential(...)`, `flow(...)` | the potential or the flow of the branch, whatever the names | the generic access functions of 5.5.1 |
+
+A block is a scope: a name declared in a named block is not the module's,
+and a name declared twice in one scope is `duplicate_symbol`. A default, a
+range bound and a module-level initialiser are constant expressions
+(3.4, Syntax 3-1): they may name literals, the parameters declared before
+them and the operators over those, and nothing else. A default that names
+itself or a later parameter, a variable, `$temperature` or a signal is a
+diagnostic. A later stage binds instance values with
+`Model::parameter_values`: each default is evaluated with the parameters
+before it at their final values, so an override reaches the defaults that
+read it, and every value is checked against the parameter's ranges
+(3.4.2).
+
+#### Branches, voltages and contributions
+
+A branch is directed from its first terminal to its second, ground when
+there is one terminal (5.6.1.1). Each pair of nets the analog block refers
+to has one voltage, one input of the graph, in the direction of the named
+branch over those nets when one is declared, else of the first reference:
+`V(c, a)` is the negation of the node `V(a, c)` reads. There is one unnamed
+branch between any two nets (5.4.1), besides any named ones; a named
+branch and the terminal pair over its nets read the same voltage. A
+contribution `I(a, b) <+ x` flows through the branch from `a` to `b`; a
+contribution written against the direction of the unnamed branch is the
+negation of its flow; contributions to a branch add (5.6.1.2). A model
+gives the flow of each branch as a node (`Model::flows`) and the flow out
+of each net as a node (`Model::currents`): the sum over the branches the
+net is the first terminal of, less those it is the second terminal of.
+The terminals of a two-net access must be declared nets of the same,
+continuous discipline (3.11): nets of two disciplines, a net with no
+discipline, a terminal that is a parameter, `V(a, a)` and a branch name
+given with two terminals are `invalid_branch`. A contribution cannot touch
+an `input` port (5.6.1).
+
+#### The graph
+
+A node is one of: an input, `Input::Voltage(i)` for the `i`th voltage,
+`Input::Parameter(i)` for the `i`th parameter or `Input::Temperature` for
+`$temperature`; an integer or a real constant; a unary or binary operator
+over the `UnaryOp` and `BinaryOp` of the tree, with parentheses gone;
+`ToReal` or `ToInteger`, the conversions of 4.2.1; a call to a
+mathematical `Function` of 4.3 (Tables 4-14 and 4-15, with `log` the
+decimal logarithm) or to `$vt`; a `Select`, the conditional operator of
+4.2.12; or `Ddt`, the time derivative of 4.5.3. Every node has a type,
+integer or real, a flag saying whether its value can change during a
+simulation, and the `Site` of the construct it lowers.
+
+- Integer and real arithmetic stay apart (4.2.1.3): if either operand of
+  an arithmetic, relational or logical operator is real both become real,
+  with the conversion an explicit node; `7 / 2` is the integer `3` and
+  `7 / 2.0` is the real `3.5`; integers are 32-bit two's complement and
+  wrap (3.2). `&`, `|`, `^`, `^~`, `<<` and `>>` need integer operands
+  (Table 4-2); `~` too. A real assigned to an integer variable or
+  parameter is rounded to the nearest integer, away from zero at one half
+  (4.2.1.1).
+- `abs`, `min` and `max` keep an integer result when every argument is an
+  integer; every other function converts its arguments to real (4.3.1).
+  Their derivatives at the discontinuity follow the equivalences of 4.3.1,
+  which #279 applies.
+- `$vt` is `k * t / q` at the temperature `t` written, or `$temperature`
+  when none is (9.15). `graph::Constants` holds `k` and `q`; its default
+  is the selection Annex D.2 of the LRM makes when no
+  `PHYSICAL_CONSTANTS_*` macro is defined, the NIST 1998 values
+  `P_K = 1.3806503e-23` and `P_Q = 1.602176462e-19`. An `Inputs` can carry
+  others, as an oracle build does.
+- A variable assigned in a statement reads, from then on, the node of that
+  statement: each contribution has the value current at its statement.
+- An `if` lowers each arm on its own, from the values the variables have
+  before it, then merges with a `Select` on the condition: each variable
+  any arm assigns takes the arm's value or the one before the `if`, and
+  each branch any arm contributes to gets one contribution, the arm's
+  total or zero where an arm contributes nothing. An `else if` chain nests
+  in the same way. The condition is true when nonzero (5.8.1).
+- `ddt` takes one operand, a real. It cannot stand in an `if` or a `?:`
+  whose condition can change during the simulation (4.5.15, 5.8.1); with a
+  condition made of literals and parameters it lowers to a `Select` over
+  the `Ddt`.
+- `Graph::evaluate` gives every node its value at an operating point, an
+  `Inputs`: the voltage of each pair of nets, the value of each parameter,
+  the temperature and the constants. It is the operating-point value,
+  where `ddt` is zero (4.5.3: "In DC analysis, ddt() returns zero (0)"),
+  and both arms of a `Select` are computed and one chosen, where 4.2.12
+  evaluates the chosen arm only (crate's rule: a graph has no lazy
+  evaluation). An integer division or remainder by zero, a real that does
+  not round to an integer, an input the `Inputs` does not give and an
+  operator with no value are an `EvalError`.
+
+#### What is a diagnostic
+
+Nothing the parser accepts is dropped without one. `$strobe` is the one
+construct with no effect on the graph: its format must be a string
+literal, and its other arguments are lowered for the names they use. The
+attributes of a module, an item, a declaration or a statement (`desc`,
+`units`, `abstol`) and the `aspect.attribute = value;` overrides of a
+discipline are kept by the tree and not read by this stage. Everything else
+the parser accepts and this stage does not lower is one of:
+
+| Kind | When | Message |
+|---|---|---|
+| `unknown_symbol` | a name no declaration binds; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
+| `duplicate_symbol` | a name declared twice in one scope; a nature or a discipline declared twice; a net with two disciplines | `'x' is declared twice in one scope` |
+| `invalid_declaration` | a parameter default, a range bound or a module-level initialiser that is not a constant expression; a derived nature that changes `access`; a discipline that binds one nature to both aspects; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
+| `invalid_branch` | a terminal or a branch reference that names no branch; nets of two disciplines; a net with no discipline; a discipline that binds no nature for the aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
+| `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an `x` or a `z` digit | `the operator '&' needs integer operands (LRM Table 4-2)` |
+| `unsupported_operation` | an analog operator other than `ddt` (`limexp`, `transition`, the noise functions, `idt`); a system task other than `$strobe`; a system function other than `$temperature` and `$vt`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt` |
+| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`, a port probe `I(<p>)`, a port branch): a probe where nothing contributes, and a value the contributions do not give; a contribution to a potential, which would fix a branch voltage | `a flow such as I(a, b) cannot be read in an expression: ...`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
+
+A flow cannot be read because its value is not the module's alone: where
+nothing contributes to the branch it is a probe, which the circuit around
+the module settles (5.4.2.1), and where something does, the flow is the sum
+of every contribution to the branch, which is known only after the whole
+block is read. The resistor of the LRM, `V(path) <+ r * I(path)`, is
+therefore two diagnostics here, as a potential contribution and a flow
+probe; the resistor of this repository's fixture, `I(res) <+ V(res) / r`,
+is the form the stage lowers. A run reports the same problem at the same
+place once, however many names lead there, and stops at 100 diagnostics.
+
 ## What would change this
 
 - #25 finds that the models need language well beyond algebra and `ddt`
@@ -739,12 +905,15 @@ its own record.
 - The Accellera Verilog-AMS language reference manual, for Route B's
   front end. Not read for this study. Read on 2026-12-19, in its version
   2.4.0, for the token stream of #276 ("The token stream" above), and on
-  2026-12-26 for the syntax tree of #277 ("The syntax tree" above):
-  [`sources.md`](sources.md) has the rows.
+  2026-12-26 for the syntax tree of #277 ("The syntax tree" above), and on
+  2026-12-27 for name resolution and the expression graph of #278 ("Name
+  resolution and the expression graph" above): [`sources.md`](sources.md)
+  has the rows.
 - For the 2026-12-18 update: the OpenVAF-Reloaded binary release, run as a
   program; the PSP and BSIM-CMG Verilog-A at the revisions the oracle
   compiles, their headers read; and the pdks lock at the pinned commit. All
   registered in [`sources.md`](sources.md).
 
 No copyleft simulator or compiler source was opened for this study, nor
-for the update. Nor for the token stream. Nor for the syntax tree.
+for the update. Nor for the token stream. Nor for the syntax tree. Nor for
+name resolution and the expression graph.

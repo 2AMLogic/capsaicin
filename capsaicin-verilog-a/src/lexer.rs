@@ -245,6 +245,33 @@ fn number(src: SourceText<'_>, start: usize, lexer: &mut Lexer) -> (TokenKind, u
     )
 }
 
+/// The value of the text of a [`Real`](TokenKind::Real) token: the LRM
+/// ignores its underscores, and its last character is a scale factor of
+/// Table 2-1 when it is one, so `1.0k` is 1000 and `1e3` is 1000. `None`
+/// for a text that is not a real number as the lexer reads one.
+pub fn real_value(text: &str) -> Option<f64> {
+    let text = text.replace('_', "");
+    let (number, scale) = match text.as_bytes().last() {
+        Some(c) if SCALE_FACTORS.contains(c) => {
+            let factor = match c {
+                b'T' => 1e12,
+                b'G' => 1e9,
+                b'M' => 1e6,
+                b'K' | b'k' => 1e3,
+                b'm' => 1e-3,
+                b'u' => 1e-6,
+                b'n' => 1e-9,
+                b'p' => 1e-12,
+                b'f' => 1e-15,
+                _ => 1e-18,
+            };
+            (&text[..text.len() - 1], factor)
+        }
+        _ => (text.as_str(), 1.0),
+    };
+    number.parse::<f64>().ok().map(|value| value * scale)
+}
+
 /// Lexes the string that starts at the quote `start` (LRM clause 2.7). A
 /// string sits on one line; the escapes of Table 2-2 are resolved and any
 /// other escaped character stands for itself.
@@ -881,26 +908,7 @@ mod tests {
     /// Reads a lexed real as the LRM does: underscores ignored, a scale
     /// factor from Table 2-1.
     fn real_value(text: &str) -> f64 {
-        let text = text.replace('_', "");
-        let (number, scale) = match text.as_bytes().last() {
-            Some(c) if SCALE_FACTORS.contains(c) => {
-                let factor = match c {
-                    b'T' => 1e12,
-                    b'G' => 1e9,
-                    b'M' => 1e6,
-                    b'K' | b'k' => 1e3,
-                    b'm' => 1e-3,
-                    b'u' => 1e-6,
-                    b'n' => 1e-9,
-                    b'p' => 1e-12,
-                    b'f' => 1e-15,
-                    _ => 1e-18,
-                };
-                (&text[..text.len() - 1], factor)
-            }
-            _ => (text.as_str(), 1.0),
-        };
-        number.parse::<f64>().unwrap() * scale
+        super::real_value(text).unwrap()
     }
 
     #[test]

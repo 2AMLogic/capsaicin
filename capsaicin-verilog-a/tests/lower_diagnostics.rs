@@ -1,0 +1,822 @@
+//! Every diagnostic the lowering stage issues, with the text it prints: a
+//! file, a line, a column, a kind and a message that says what to change,
+//! and, for text a macro brought to the stream, the notes that name the
+//! invocations. The inputs are short and written here; the tree is in
+//! memory. Each position is found in the input's own text, at the token
+//! the diagnostic points to.
+
+mod common;
+
+use capsaicin_verilog_a::{DiagnosticKind, Lowerer};
+use common::{line_column, noted, parse};
+
+/// The disciplines every module of this suite uses: the access functions
+/// are `V` and `I`.
+const ELECTRICAL: &str = "nature Voltage; access = V; endnature\nnature Current; access = I; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n";
+
+/// `module m(p, n)` of `electrical` nets, with `items` before its analog
+/// block, all on one line after the disciplines.
+fn module(items: &str, analog: &str) -> String {
+    let analog = if analog.is_empty() {
+        String::new()
+    } else {
+        format!("analog {analog} ")
+    };
+    format!("{ELECTRICAL}module m(p, n); inout p, n; electrical p, n; {items}{analog}endmodule\n")
+}
+
+/// Every diagnostic of lowering `source`, as it prints.
+fn failures(source: &str) -> Vec<String> {
+    let tree = parse(&[], source)
+        .unwrap_or_else(|diagnostics| panic!("the input parses; the parser said: {diagnostics}"));
+    Lowerer::new()
+        .lower(&tree)
+        .expect_err("the input has diagnostics")
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The one diagnostic of `source`, as it prints.
+fn one(source: &str) -> String {
+    let found = failures(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    found.into_iter().next().unwrap()
+}
+
+/// `<string>:line:column` of the first occurrence of `needle` in
+/// `source`: where a diagnostic is expected.
+fn at(source: &str, needle: &str) -> String {
+    at_nth(source, needle, 0)
+}
+
+/// [`at`] for the position `skip` characters after `needle`: the token
+/// that follows an operator.
+fn after(source: &str, needle: &str, skip: usize) -> String {
+    after_nth(source, needle, 0, skip)
+}
+
+/// [`after`] for the `nth` occurrence (from 0) of `needle`.
+fn after_nth(source: &str, needle: &str, nth: usize, skip: usize) -> String {
+    let position = at_nth(source, needle, nth);
+    let (line, column) = position.rsplit_once(':').unwrap();
+    format!("{line}:{}", column.parse::<usize>().unwrap() + skip)
+}
+
+/// [`at`] for the `nth` occurrence (from 0) of `needle`.
+fn at_nth(source: &str, needle: &str, nth: usize) -> String {
+    let (line, column) = line_column(source, needle, nth);
+    format!("<string>:{line}:{column}")
+}
+
+/// The one diagnostic of `source` is `text` at `needle`.
+fn one_at(source: &str, needle: &str, text: &str) {
+    assert_eq!(
+        one(source),
+        format!("{}: {text}", at(source, needle)),
+        "{source}"
+    );
+}
+
+const PROBE: &str = "error[implicit_equation]: a flow such as I(a, b) cannot be read in an expression: where nothing contributes to the branch it is a probe, which needs an implicit equation, and the value of a contribution is not available to expressions";
+const POTENTIAL: &str = "error[implicit_equation]: a contribution to the potential V({}) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'";
+const NEITHER: &str = "error[unknown_symbol]: '{}' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function";
+const INTEGER_OPERANDS: &str =
+    "error[invalid_type]: the operator '{}' needs integer operands (LRM Table 4-2)";
+const CONSTANT: &str = "error[invalid_declaration]: {} must be a constant expression: {} (LRM 3.4)";
+const DDT_IN_CONDITIONAL: &str =
+    "error[unsupported_operation]: ddt cannot stand in a conditional statement whose condition can change during the simulation (LRM 4.5.15, 5.8.1)";
+
+#[test]
+fn a_name_no_declaration_binds_is_an_unknown_symbol() {
+    let source = module("", "x = 1.0;");
+    one_at(
+        &source,
+        "x = 1.0",
+        "error[unknown_symbol]: 'x' is not declared",
+    );
+    let source = module("", "I(p, n) <+ nope + 1.0;");
+    one_at(
+        &source,
+        "nope",
+        "error[unknown_symbol]: 'nope' is not declared",
+    );
+    // A parameter or a variable keeps the module's namespace: the nature's
+    // access function of the same name is not available (LRM 3.13.2).
+    let source = module("parameter real V = 1.0; ", "I(p, n) <+ V(p, n);");
+    one_at(
+        &source,
+        "V(p, n);",
+        "error[unknown_symbol]: 'V' is a parameter or a variable here, so it is not an access function or a supported function",
+    );
+    // The access functions come from the natures, not from the spelling.
+    let source = module("", "Q(p, n) <+ 1.0;");
+    one_at(&source, "Q(p, n)", &NEITHER.replacen("{}", "Q", 1));
+    let source = module("", "I(p, n) <+ frob(1.0);");
+    one_at(
+        &source,
+        "frob",
+        "error[unknown_symbol]: 'frob' is neither an access function nor a supported function: a signal access takes one branch, or one net or two nets",
+    );
+    // An argument of $strobe is read for its names.
+    let source = module("", "$strobe(\"%g\", nope);");
+    one_at(
+        &source,
+        "nope",
+        "error[unknown_symbol]: 'nope' is not declared",
+    );
+}
+
+#[test]
+fn a_discipline_or_a_nature_that_is_not_declared_is_named() {
+    let source = "module m(p, n); inout p, n; thermal p, n; analog I(p, n) <+ 1.0; endmodule\n";
+    one_at(
+        source,
+        "thermal",
+        "error[unknown_symbol]: the discipline 'thermal' is not declared",
+    );
+    let source = format!(
+        "{ELECTRICAL}discipline d; potential Nope; flow Current; enddiscipline\nmodule m; endmodule\n"
+    );
+    one_at(
+        &source,
+        "d; potential Nope",
+        "error[unknown_symbol]: the nature 'Nope' is not declared",
+    );
+    let source = "nature X : nope.potential; endnature\nmodule m; endmodule\n";
+    one_at(
+        source,
+        "nope",
+        "error[unknown_symbol]: the discipline 'nope' is not declared",
+    );
+    let source = "nature X : Y; endnature\nmodule m; endmodule\n";
+    one_at(
+        source,
+        "Y;",
+        "error[unknown_symbol]: the nature 'Y' is not declared",
+    );
+}
+
+#[test]
+fn a_terminal_or_a_branch_that_does_not_name_a_branch_is_invalid() {
+    let source = module("", "I(p, n) <+ V(x);");
+    one_at(
+        &source,
+        "x)",
+        "error[invalid_branch]: 'x' is not a net or a branch",
+    );
+    let source = module("parameter real r = 1.0; ", "I(p, n) <+ V(p, r);");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "V(p, r)", 5),
+            "error[invalid_branch]: 'r' is not a net: the two terminals of a signal access are nets"
+        )
+    );
+    let source = module("", "I(p, n) <+ V(p, p);");
+    one_at(
+        &source,
+        "p);",
+        "error[invalid_branch]: a signal access over 'p' and over the same net is not a branch",
+    );
+    let source = module("", "I(p, n) <+ V(1);");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "V(1)", 0),
+            "error[unknown_symbol]: 'V' is neither an access function nor a supported function: a signal access takes one branch, or one net or two nets"
+        )
+    );
+    let source = module("branch (p, n) b; ", "I(p, b) <+ 1.0;");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "I(p, b)", 5),
+            "error[invalid_branch]: 'b' is not a net: the two terminals of a signal access are nets"
+        )
+    );
+    let source = "module m(p, n); inout p, n; analog I(p, n) <+ 1.0; endmodule\n";
+    one_at(
+        source,
+        "I(p, n) <+",
+        "error[invalid_branch]: the net 'p' has no discipline: declare it with one, as 'electrical p;'",
+    );
+    let source = format!(
+        "{ELECTRICAL}discipline t; potential Voltage; flow Current; enddiscipline\nmodule m(p, n); inout p, n; electrical p; t n; analog I(p, n) <+ 1.0; endmodule\n"
+    );
+    one_at(
+        &source,
+        "I(p, n) <+",
+        "error[invalid_branch]: the nets 'p' and 'n' have the disciplines 'electrical' and 't', which are not compatible",
+    );
+    let source = module("branch (p, x) b; ", "");
+    one_at(
+        &source,
+        "x",
+        "error[invalid_branch]: 'x' is not a declared net: a branch terminal is a net",
+    );
+    let source = module("parameter real r = 1.0; branch (r, n) b; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "branch (r, n)", 8),
+            "error[invalid_branch]: 'r' is not a declared net: a branch terminal is a net"
+        )
+    );
+    // A contribution cannot touch an input port (LRM 5.6.1).
+    let source = format!(
+        "{ELECTRICAL}module m(p, n); input p; inout n; electrical p, n; analog I(p, n) <+ 1.0; endmodule\n"
+    );
+    one_at(
+        &source,
+        "I(p, n) <+",
+        "error[invalid_branch]: a contribution cannot touch the input port 'p'",
+    );
+}
+
+#[test]
+fn an_expression_whose_types_do_not_go_together_is_an_invalid_type() {
+    let source = module("", "I(p, n) <+ \"a\" * 2;");
+    one_at(
+        &source,
+        "\"a\"",
+        "error[invalid_type]: a string is not a value in an analog expression",
+    );
+    for (expression, operator) in [
+        ("1.0 & 2", "&"),
+        ("1.0 | 2", "|"),
+        ("1.0 ^ 2", "^"),
+        ("1 << 2.0", "<<"),
+        ("1 >> 2.0", ">>"),
+    ] {
+        let source = module("", &format!("I(p, n) <+ {expression};"));
+        one_at(
+            &source,
+            expression,
+            &INTEGER_OPERANDS.replacen("{}", operator, 1),
+        );
+    }
+    let source = module("", "I(p, n) <+ ~1.0;");
+    one_at(
+        &source,
+        "~1.0",
+        "error[invalid_type]: the operator '~' needs an integer operand (LRM Table 4-2)",
+    );
+    let source = module("parameter real r = 1.0; ", "r = 1.0;");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: error[invalid_type]: 'r' is a parameter, and a parameter cannot be assigned (LRM 3.4)",
+            at_nth(&source, "r = 1.0;", 1)
+        )
+    );
+    let source = module("", "I(p, n) <+ p;");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: error[invalid_type]: 'p' is a net or a branch: read it through an access function, as V(p)",
+            after(&source, "<+ p;", 3)
+        )
+    );
+    let source = module("parameter string s = \"a\"; ", "I(p, n) <+ s;");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "<+ s;", 3),
+            "error[invalid_type]: the string parameter 's' has no numeric value"
+        )
+    );
+    let source = module("", "I(p, n) <+ $vt(300.0, 2.0);");
+    one_at(
+        &source,
+        "$vt(",
+        "error[invalid_type]: $vt takes at most one argument, a temperature",
+    );
+    let source = module("", "I(p, n) <+ $temperature(300.0);");
+    one_at(
+        &source,
+        "$temperature(",
+        "error[invalid_type]: $temperature takes no argument",
+    );
+    let source = module("", "I(p, n) <+ pow(1.0);");
+    one_at(
+        &source,
+        "pow(",
+        "error[invalid_type]: pow takes 2 arguments, 1 given",
+    );
+    let source = module("", "I(p, n) <+ exp(1.0, 2.0);");
+    one_at(
+        &source,
+        "exp(",
+        "error[invalid_type]: exp takes 1 argument, 2 given",
+    );
+    let source = module("parameter integer k = 4'b1x01; ", "");
+    one_at(
+        &source,
+        "4'b1x01",
+        "error[invalid_type]: a based constant with an x, a z or a ? digit has no value in an analog expression",
+    );
+    let source = module("parameter string s = \"a\"; ", "if (s) I(p, n) <+ 1.0;");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "if (s)", 4),
+            "error[invalid_type]: the string parameter 's' has no numeric value"
+        )
+    );
+}
+
+#[test]
+fn a_parameter_whose_default_is_not_a_constant_expression_is_an_invalid_declaration() {
+    // A default can name only the parameters declared before it: neither
+    // itself nor a later one (LRM 3.4).
+    let source = module("parameter real a = a + 1.0; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: error[unknown_symbol]: 'a' is not declared: a parameter default can name only the parameters declared before it (LRM 3.4)",
+            after(&source, "= a + 1.0", 2)
+        )
+    );
+    let source = module("parameter real a = b, b = 1.0; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: error[unknown_symbol]: 'b' is not declared: a parameter default can name only the parameters declared before it (LRM 3.4)",
+            after(&source, "= b,", 2)
+        )
+    );
+    let source = module("real v; parameter real a = v; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "= v;", 2),
+            CONSTANT.replacen("{}", "a parameter default", 1).replacen(
+                "{}",
+                "'v' is a variable",
+                1
+            )
+        )
+    );
+    let source = module("parameter real a = $temperature; ", "");
+    one_at(
+        &source,
+        "$temperature;",
+        &CONSTANT.replacen("{}", "a parameter default", 1).replacen(
+            "{}",
+            "$temperature is not one",
+            1,
+        ),
+    );
+    let source = module("parameter real a = V(p, n); ", "");
+    one_at(
+        &source,
+        "V(p, n);",
+        &CONSTANT.replacen("{}", "a parameter default", 1).replacen(
+            "{}",
+            "it cannot read a signal",
+            1,
+        ),
+    );
+    let source = module("real v; parameter real a = 1.0 from (v:inf); ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "from (v:inf)", 6),
+            CONSTANT
+                .replacen("{}", "a range bound", 1)
+                .replacen("{}", "'v' is a variable", 1)
+        )
+    );
+    let source = module("parameter real a = 1.0 exclude $temperature; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "exclude $temperature", 8),
+            CONSTANT.replacen("{}", "a range bound", 1).replacen(
+                "{}",
+                "$temperature is not one",
+                1
+            )
+        )
+    );
+    let source = module("real v = V(p, n); ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "= V(p, n)", 2),
+            CONSTANT
+                .replacen("{}", "a module-level initialiser", 1)
+                .replacen("{}", "it cannot read a signal", 1)
+        )
+    );
+    let source = module("real v; real w = v; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "= v;", 2),
+            CONSTANT
+                .replacen("{}", "a module-level initialiser", 1)
+                .replacen("{}", "'v' is a variable", 1)
+        )
+    );
+}
+
+#[test]
+fn a_name_declared_twice_in_one_scope_is_a_duplicate() {
+    let source = module("real x; real x; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "x; real x;", 8),
+            "error[duplicate_symbol]: 'x' is declared twice in one scope"
+        )
+    );
+    let source = module("branch (p, n) p; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "branch (p, n) p", 14),
+            "error[duplicate_symbol]: 'p' is declared twice in one scope"
+        )
+    );
+    let source = module("parameter real r = 1.0; real r; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "real r;", 5),
+            "error[duplicate_symbol]: 'r' is declared twice in one scope"
+        )
+    );
+    // The same discipline twice is the same declaration; another one is not.
+    assert!(Lowerer::new()
+        .lower(&parse(&[], &module("electrical p; electrical p; ", "")).unwrap())
+        .is_ok());
+    let source = format!(
+        "{ELECTRICAL}discipline t; potential Voltage; flow Current; enddiscipline\nmodule m(p, n); inout p, n; electrical p; t p; endmodule\n"
+    );
+    one_at(
+        &source,
+        "t p;",
+        "error[duplicate_symbol]: the net 'p' is declared with two disciplines, 'electrical' and 't'",
+    );
+    let source = format!("{ELECTRICAL}nature Voltage; endnature\nmodule m; endmodule\n");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "nature Voltage; endnature\nmodule", 7),
+            "error[duplicate_symbol]: the nature 'Voltage' is declared twice"
+        )
+    );
+    let source = format!("{ELECTRICAL}discipline electrical; enddiscipline\nmodule m; endmodule\n");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: error[duplicate_symbol]: the discipline 'electrical' is declared twice",
+            after_nth(&source, "discipline electrical", 1, 11)
+        )
+    );
+    // A block is a scope: its names are not the module's.
+    assert!(Lowerer::new()
+        .lower(
+            &parse(
+                &[],
+                &module("real x; ", "begin : inner real x; x = 1.0; end")
+            )
+            .unwrap()
+        )
+        .is_ok());
+}
+
+#[test]
+fn a_nature_or_a_discipline_that_is_not_well_formed_is_an_invalid_declaration() {
+    let source = format!(
+        "{ELECTRICAL}discipline d; potential Voltage; flow Voltage; enddiscipline\nmodule m; endmodule\n"
+    );
+    one_at(
+        &source,
+        "d; potential Voltage; flow Voltage",
+        "error[invalid_declaration]: the discipline 'd' binds the nature 'Voltage' to both its potential and its flow",
+    );
+    let source =
+        format!("{ELECTRICAL}nature V2 : Voltage; access = X; endnature\nmodule m; endmodule\n");
+    one_at(
+        &source,
+        "access = X",
+        "error[invalid_declaration]: the derived nature 'V2' cannot change the access attribute it inherits from its parent",
+    );
+    let source = "nature V3; access = \"V\"; endnature\nmodule m; endmodule\n";
+    one_at(
+        source,
+        "access = \"V\"",
+        "error[invalid_declaration]: the access attribute of a nature is an identifier, as 'access = V;'",
+    );
+    let source = format!(
+        "{ELECTRICAL}discipline d; potential Voltage; enddiscipline\nnature X : d.flow; endnature\nmodule m; endmodule\n"
+    );
+    one_at(
+        &source,
+        "d.flow",
+        "error[invalid_declaration]: the discipline 'd' binds no flow nature to derive from",
+    );
+    let source = "nature A : B; endnature\nnature B : A; endnature\nmodule m; endmodule\n";
+    assert_eq!(
+        failures(source),
+        [
+            "<string>:1:8: error[invalid_declaration]: the nature 'A' derives from itself",
+            "<string>:2:8: error[invalid_declaration]: the nature 'B' derives from itself",
+        ]
+    );
+}
+
+#[test]
+fn a_construct_the_lowering_does_not_read_is_an_unsupported_operation() {
+    for (call, name) in [
+        ("limexp(V(p, n))", "limexp"),
+        ("transition(V(p, n), 0.0, 1.0, 1.0)", "transition"),
+        ("white_noise(1.0)", "white_noise"),
+        ("idt(V(p, n))", "idt"),
+    ] {
+        let source = module("", &format!("I(p, n) <+ {call};"));
+        one_at(
+            &source,
+            call,
+            &format!("error[unsupported_operation]: '{name}' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt"),
+        );
+    }
+    let source = module("", "$finish;");
+    one_at(
+        &source,
+        "$finish",
+        "error[unsupported_operation]: the system task '$finish' is not supported",
+    );
+    let source = module("", "$display(\"%g\", 1.0);");
+    one_at(
+        &source,
+        "$display",
+        "error[unsupported_operation]: the system task '$display' is not supported",
+    );
+    let source = module("", "I(p, n) <+ $limit(V(p, n), 1.0);");
+    one_at(
+        &source,
+        "$limit",
+        "error[unsupported_operation]: the system function '$limit' is not supported",
+    );
+    let source = module("integer i; ", "I(p, n) <+ &i;");
+    one_at(
+        &source,
+        "&i",
+        "error[unsupported_operation]: the reduction operator '&' cannot be used inside the analog block (LRM 4.2.10)",
+    );
+    let source = module("integer i; ", "I(p, n) <+ i <<< 2;");
+    one_at(
+        &source,
+        "i <<< 2",
+        "error[unsupported_operation]: the arithmetic shift operators '<<<' and '>>>' cannot be used inside the analog block (LRM 4.2.11)",
+    );
+    let source = module("integer i; ", "I(p, n) <+ (i === 2) ? 1.0 : 0.0;");
+    one_at(
+        &source,
+        "i === 2",
+        "error[unsupported_operation]: the case equality operators '===' and '!==' are not supported in an analog expression",
+    );
+    let source = module("parameter time t = 1; ", "");
+    one_at(
+        &source,
+        "parameter time t",
+        "error[unsupported_operation]: a parameter of type 'realtime' or 'time' is not supported: use 'real'",
+    );
+    let source = module("", "I(p, n) <+ ddt(V(p, n), 1e-6);");
+    one_at(
+        &source,
+        "ddt(",
+        "error[unsupported_operation]: ddt takes one argument here: its optional abstol and nature forms are not supported",
+    );
+    // An analog operator cannot stand in a conditional whose condition can
+    // change during the simulation (LRM 4.5.15, 5.8.1).
+    let source = module("", "if (V(p, n) > 0.5) I(p, n) <+ ddt(V(p, n));");
+    one_at(&source, "ddt(", DDT_IN_CONDITIONAL);
+    let source = module("", "I(p, n) <+ V(p, n) > 0.5 ? ddt(V(p, n)) : 0.0;");
+    one_at(&source, "ddt(", DDT_IN_CONDITIONAL);
+    let source = format!(
+        "{ELECTRICAL}discipline d; domain discrete; potential Voltage; flow Current; enddiscipline\nmodule m(p, n); inout p, n; d p, n; analog I(p, n) <+ V(p, n); endmodule\n"
+    );
+    one_at(
+        &source,
+        "I(p, n) <+ V",
+        "error[unsupported_operation]: the net 'p' is of the discrete discipline 'd': an analog signal needs a continuous discipline",
+    );
+    // A discipline that binds no flow nature has no flow access function.
+    let source = format!(
+        "{ELECTRICAL}discipline d; potential Voltage; enddiscipline\nmodule m(p, n); inout p, n; d p, n; analog I(p, n) <+ 1.0; endmodule\n"
+    );
+    assert_eq!(
+        failures(&source),
+        [
+            "<string>:5:44: error[invalid_branch]: the discipline 'd' binds no flow nature, so it has no flow access function",
+            "<string>:5:44: error[unknown_symbol]: 'I' is neither an access function of the discipline 'd' (V for the potential, and none for the flow) nor a supported function",
+        ]
+    );
+}
+
+#[test]
+fn a_current_probe_or_a_potential_contribution_needs_an_implicit_equation() {
+    let source = module("real x; ", "x = I(p, n);");
+    one_at(&source, "I(p, n);", PROBE);
+    let source = module("real x; ", "x = flow(p, n);");
+    one_at(&source, "flow(p, n)", PROBE);
+    let source = module("branch (p, n) b; real x; ", "x = I(b);");
+    one_at(&source, "I(b)", PROBE);
+    let source = module("real x; ", "x = I(<p>);");
+    one_at(
+        &source,
+        "I(<p>)",
+        "error[implicit_equation]: I(<p>) is the current into the port from outside the module, which the module's equations do not determine",
+    );
+    let source = module("branch (<p>) b; real x; ", "x = I(b);");
+    one_at(
+        &source,
+        "I(b)",
+        "error[implicit_equation]: the port branch 'b' carries the current into its port from outside the module, which the module's equations do not determine",
+    );
+    let source = module("", "V(p, n) <+ 1.0;");
+    one_at(&source, "V(p, n) <+", &POTENTIAL.replacen("{}", "p, n", 1));
+    let source = module("", "potential(p, n) <+ 1.0;");
+    one_at(
+        &source,
+        "potential(p, n) <+",
+        "error[implicit_equation]: a contribution to the potential potential(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'",
+    );
+    let source = module("branch (p, n) b; ", "V(b) <+ 1.0;");
+    one_at(&source, "V(b) <+", &POTENTIAL.replacen("{}", "b", 1));
+}
+
+#[test]
+fn a_string_parameter_takes_a_string_and_a_numeric_one_a_number() {
+    let source = module("parameter real r = \"a\"; ", "");
+    one_at(
+        &source,
+        "\"a\"",
+        "error[invalid_type]: a string is not the default of a numeric parameter: no conversion applies to strings (LRM 3.4.1)",
+    );
+    let source = module("parameter string s = 1.0; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "= 1.0", 2),
+            "error[invalid_type]: a string parameter defaults to a string literal or a string parameter: no conversion applies to strings (LRM 3.4.1)"
+        )
+    );
+    let source = module("parameter string s = t; parameter string t = \"b\"; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "= t;", 2),
+            "error[invalid_type]: 't' is not a string parameter declared before this one"
+        )
+    );
+    let source = module("parameter real r = 1.0; parameter string s = r; ", "");
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: {}",
+            after(&source, "= r;", 2),
+            "error[invalid_type]: the string parameter 's' cannot default to the numeric parameter 'r': no conversion applies to strings (LRM 3.4.1)"
+        )
+    );
+    let source = module("real r = \"a\"; ", "");
+    one_at(
+        &source,
+        "\"a\"",
+        "error[invalid_type]: a string is not a value in an analog expression",
+    );
+}
+
+#[test]
+fn strobe_takes_a_format_string() {
+    let source = module("", "$strobe(1.0);");
+    one_at(
+        &source,
+        "1.0",
+        "error[invalid_type]: the format of '$strobe' is a string literal",
+    );
+    let source = module("", "$strobe;");
+    one_at(
+        &source,
+        "$strobe",
+        "error[invalid_type]: '$strobe' takes a format string",
+    );
+    // $strobe adds nothing to the graph; its arguments are read.
+    let source = module(
+        "",
+        "begin $strobe(\"v = %g\", V(p, n)); I(p, n) <+ 1.0; end",
+    );
+    let tree = parse(&[], &source).unwrap();
+    let models = Lowerer::new().lower(&tree).unwrap();
+    assert_eq!(models[0].contributions.len(), 1);
+}
+
+#[test]
+fn a_run_reports_every_diagnostic_in_source_order() {
+    let source = module("", "begin x = 1.0; I(p, n) <+ y; I(q, n) <+ 2.0; end");
+    assert_eq!(
+        failures(&source),
+        [
+            format!(
+                "{}: error[unknown_symbol]: 'x' is not declared",
+                at(&source, "x = 1.0")
+            ),
+            format!(
+                "{}: error[unknown_symbol]: 'y' is not declared",
+                at(&source, "y;")
+            ),
+            format!(
+                "{}: error[invalid_branch]: 'q' is not a net: the two terminals of a signal access are nets",
+                at(&source, "q, n")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_diagnostic_in_text_a_macro_brought_names_the_invocations() {
+    let source = format!(
+        "{ELECTRICAL}`define CUR I(p, n) <+ nope;\nmodule m(p, n); inout p, n; electrical p, n; analog begin : evaluate `CUR; end endmodule\n"
+    );
+    assert_eq!(
+        one(&source),
+        noted(&[
+            &format!(
+                "{}: error[unknown_symbol]: 'nope' is not declared",
+                at(&source, "nope")
+            ),
+            &format!(
+                "while expanding macro `CUR invoked at {}",
+                at(&source, "`CUR")
+            ),
+        ])
+    );
+    let source = format!(
+        "{ELECTRICAL}`define INNER nope\n`define OUTER `INNER * 2.0\nmodule m(p, n); inout p, n; electrical p, n; analog I(p, n) <+ `OUTER; endmodule\n"
+    );
+    assert_eq!(
+        one(&source),
+        noted(&[
+            &format!(
+                "{}: error[unknown_symbol]: 'nope' is not declared",
+                at(&source, "nope")
+            ),
+            &format!(
+                "while expanding macro `INNER invoked at {}",
+                at(&source, "`INNER * 2.0")
+            ),
+            &format!(
+                "expanded from macro `OUTER invoked at {}",
+                at(&source, "`OUTER")
+            ),
+        ])
+    );
+    // An argument of the call is the caller's own text: it keeps its
+    // position and records no invocation.
+    let source = format!(
+        "{ELECTRICAL}`define CUR(x) I(p, n) <+ x;\nmodule m(p, n); inout p, n; electrical p, n; analog `CUR(nope) endmodule\n"
+    );
+    assert_eq!(
+        one(&source),
+        format!(
+            "{}: error[unknown_symbol]: 'nope' is not declared",
+            at(&source, "nope")
+        )
+    );
+}
+
+#[test]
+fn a_run_stops_at_one_hundred_diagnostics() {
+    let statements = "I(p, n) <+ x; ".repeat(150);
+    let found = failures(&module("", &format!("begin {statements}end")));
+    assert_eq!(found.len(), 100);
+    assert!(found
+        .iter()
+        .all(|d| d.contains("error[unknown_symbol]: 'x' is not declared")));
+    assert_eq!(
+        DiagnosticKind::ImplicitEquation.to_string(),
+        "implicit_equation"
+    );
+}
