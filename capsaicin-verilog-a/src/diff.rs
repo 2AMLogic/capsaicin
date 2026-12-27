@@ -20,6 +20,8 @@
 //!   follow their equivalences of LRM 4.3.1 at the discontinuity, `(x > 0)
 //!   ? x : -x`, `(x < y) ? x : y` and `(x > y) ? x : y`: at zero, and on a
 //!   tie, it is the negation or the second operand that supplies it.
+//! - `x ** 0` has derivative zero in `x`, and `0 ** y` has none at `y = 0`,
+//!   where it jumps.
 //! - A term of the chain rule whose operand has derivative zero is left
 //!   out, so a subexpression that reads no voltage input keeps derivative
 //!   zero at a singular point: `sqrt(c)` for a parameter `c` that is zero
@@ -166,6 +168,16 @@ pub(crate) fn slope_node<'a>(
             partial * slope
         }
     };
+    // A term written as a quotient, for a partial derivative whose
+    // reciprocal can overflow or underflow although the term does not.
+    let over = |operand: NodeId, divisor: f64| {
+        let slope = slope(operand);
+        if slope == 0.0 {
+            0.0
+        } else {
+            slope / divisor
+        }
+    };
     let own = own.to_real();
     Ok(match &node.kind {
         NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) | NodeKind::ToInteger(_) => {
@@ -202,10 +214,10 @@ pub(crate) fn slope_node<'a>(
             // The second argument of a function of two.
             let y = args.get(1).map_or(x, |operand| real(*operand));
             match function {
-                Function::Ln => term(args[0], 1.0 / x),
-                Function::Log10 => term(args[0], 1.0 / (x * std::f64::consts::LN_10)),
+                Function::Ln => over(args[0], x),
+                Function::Log10 => over(args[0], x) / std::f64::consts::LN_10,
                 Function::Exp => term(args[0], own),
-                Function::Sqrt => term(args[0], 0.5 / own),
+                Function::Sqrt => over(args[0], 2.0 * own),
                 Function::Abs => term(args[0], if x > 0.0 { 1.0 } else { -1.0 }),
                 Function::Floor | Function::Ceil => 0.0,
                 Function::Min => {
@@ -226,17 +238,36 @@ pub(crate) fn slope_node<'a>(
                 Function::Sin => term(args[0], x.cos()),
                 Function::Cos => term(args[0], -x.sin()),
                 Function::Tan => term(args[0], 1.0 + own * own),
-                Function::Asin => term(args[0], 1.0 / (1.0 - x * x).sqrt()),
-                Function::Acos => term(args[0], -1.0 / (1.0 - x * x).sqrt()),
-                Function::Atan => term(args[0], 1.0 / (1.0 + x * x)),
-                Function::Atan2 => (term(args[0], y) - term(args[1], x)) / (x * x + y * y),
+                Function::Asin => over(args[0], ((1.0 - x) * (1.0 + x)).sqrt()),
+                Function::Acos => -over(args[0], ((1.0 - x) * (1.0 + x)).sqrt()),
+                Function::Atan => {
+                    // 1 + x^2 overflows long before the term underflows.
+                    let h = x.hypot(1.0);
+                    over(args[0], h) / h
+                }
+                Function::Atan2 => {
+                    // Here `x` is the ordinate and `y` the abscissa. Both
+                    // are scaled by the larger magnitude, so their squares
+                    // neither overflow nor underflow. At the origin the
+                    // scale is zero and the result NaN.
+                    let scale = x.abs().max(y.abs());
+                    let (ordinate, abscissa) = (x / scale, y / scale);
+                    (term(args[0], abscissa) - term(args[1], ordinate))
+                        / (ordinate * ordinate + abscissa * abscissa)
+                        / scale
+                }
                 Function::Sinh => term(args[0], x.cosh()),
                 Function::Cosh => term(args[0], x.sinh()),
-                Function::Tanh => term(args[0], 1.0 - own * own),
-                Function::Asinh => term(args[0], 1.0 / (x * x + 1.0).sqrt()),
-                Function::Acosh => term(args[0], 1.0 / (x * x - 1.0).sqrt()),
-                Function::Atanh => term(args[0], 1.0 / (1.0 - x * x)),
-                Function::Hypot => (term(args[0], x) + term(args[1], y)) / own,
+                Function::Tanh => {
+                    // sech^2, not 1 - tanh^2, which cancels to zero.
+                    let c = x.cosh();
+                    over(args[0], c) / c
+                }
+                Function::Asinh => over(args[0], x.hypot(1.0)),
+                Function::Acosh => over(args[0], (x - 1.0).sqrt() * (x + 1.0).sqrt()),
+                Function::Atanh => over(args[0], (1.0 - x) * (1.0 + x)),
+                // x / own is at most one in magnitude; at the origin it is NaN.
+                Function::Hypot => term(args[0], x / own) + term(args[1], y / own),
                 Function::Vt => term(args[0], constants.boltzmann / constants.charge),
             }
         }
@@ -246,18 +277,33 @@ pub(crate) fn slope_node<'a>(
 
 /// The derivative of `x ** y` (LRM Table 4-14): `y * x ** (y - 1)` in the
 /// base and `x ** y * ln(x)` in the exponent, which is zero at `x = 0`,
-/// where the power is zero for every positive exponent. A negative base
-/// with a varying exponent has none, and the product with `ln(x)` is NaN.
+/// where the power is zero for every positive exponent. `x ** 0` is one for
+/// every `x`, so it has derivative zero in the base. At `x = 0` and `y = 0`
+/// a varying exponent meets a jump, from one to zero, and the result is
+/// NaN, as it is for a negative base with a varying exponent.
 fn power_slope(x: f64, y: f64, own: f64, base: f64, exponent: f64) -> f64 {
-    let in_base = if base == 0.0 {
+    let in_base = if base == 0.0 || y == 0.0 {
         0.0
     } else {
-        y * x.powf(y - 1.0) * base
+        let partial = y * x.powf(y - 1.0);
+        // Where the partial leaves the normal range but the power does
+        // not, `y * x ** y / x` still represents the term.
+        if !partial.is_normal() && x != 0.0 && own.is_normal() {
+            y * own * (base / x)
+        } else {
+            partial * base
+        }
     };
-    let in_exponent = if exponent == 0.0 || x == 0.0 {
+    let in_exponent = if exponent == 0.0 {
         0.0
+    } else if x == 0.0 {
+        if y == 0.0 {
+            f64::NAN
+        } else {
+            0.0
+        }
     } else {
-        own * x.ln() * exponent
+        own * (x.ln() * exponent)
     };
     in_base + in_exponent
 }
@@ -520,12 +566,15 @@ impl Model {
     /// then the derivative of the resistive part and of the charge of each
     /// flow and current with respect to every voltage input, and the
     /// terminal Jacobian over the nets that follows from it. The split runs
-    /// first. A derivative that is NaN or infinity is
+    /// first. The charges, which the operating point does not read, must be
+    /// finite too: [`EvalError::NonFiniteCharge`] is at the charge of the
+    /// flow or current that is not. A derivative that is NaN or infinity is
     /// [`EvalError::NonFiniteDerivative`] at the part of the flow, so no
     /// entry that is not a number is returned.
     pub fn jacobian(&mut self, inputs: &Inputs<'_>) -> Result<Jacobian, JacobianError> {
         self.split_flows()?;
         let point = self.operating_point(inputs)?;
+        self.check_charges(inputs)?;
         let voltages = self.voltages.len();
         let mut flows: Vec<Option<FlowJacobian>> = self
             .flow_parts
@@ -583,6 +632,20 @@ impl Model {
             conductance,
             capacitance,
         })
+    }
+
+    /// Each selected charge must have a finite value: `ddt` is zero at the
+    /// operating point, so no flow shows that its charge is undefined.
+    fn check_charges(&self, inputs: &Inputs<'_>) -> Result<(), EvalError> {
+        let mut evaluation = self.graph.evaluation();
+        let parts = self.flow_parts.iter().chain(&self.current_parts);
+        for node in parts.flatten().filter_map(|parts| parts.charge) {
+            if !evaluation.read(node, inputs)?.to_real().is_finite() {
+                let span = self.graph.node(node).site.start;
+                return Err(EvalError::NonFiniteCharge { node, span });
+            }
+        }
+        Ok(())
     }
 
     /// The derivative of `node`, which must be finite: a flow it belongs

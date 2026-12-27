@@ -1158,7 +1158,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             | EvalError::Unsupported(id)
             | EvalError::Ddt(id)
             | EvalError::NonFiniteFlow { node: id, .. }
-            | EvalError::NonFiniteDerivative { node: id, .. } => (id, "has no value"),
+            | EvalError::NonFiniteDerivative { node: id, .. }
+            | EvalError::NonFiniteCharge { node: id, .. } => (id, "has no value"),
         };
         let site = this.model.graph.node(failed).site.clone();
         this.report(

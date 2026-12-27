@@ -145,13 +145,15 @@ fn near_at(actual: f64, expected: f64, what: &str) {
 }
 
 /// Equal to the last digit: an analytic derivative against the graph's.
+/// The tolerance is relative to the expected value, so an expected zero
+/// admits only zero.
 fn exact(actual: f64, expected: f64) {
     exact_at(actual, expected, "")
 }
 
 fn exact_at(actual: f64, expected: f64, what: &str) {
     assert!(
-        (actual - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+        (actual - expected).abs() <= 1e-12 * expected.abs(),
         "{what}: {actual} is not {expected}"
     );
 }
@@ -162,13 +164,15 @@ fn zero(actual: f64) {
 
 /// Every column of the matrix sums to zero over the nets, and every row.
 fn conserved(matrix: &[Vec<f64>]) {
+    let largest = matrix.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+    let limit = 1e-12 * largest;
     for column in 0..matrix[0].len() {
         let sum: f64 = matrix.iter().map(|row| row[column]).sum();
-        assert!(sum.abs() <= 1e-12, "column {column} sums to {sum}");
+        assert!(sum.abs() <= limit, "column {column} sums to {sum}");
     }
     for (row, entries) in matrix.iter().enumerate() {
         let sum: f64 = entries.iter().sum();
-        assert!(sum.abs() <= 1e-12, "row {row} sums to {sum}");
+        assert!(sum.abs() <= limit, "row {row} sums to {sum}");
     }
 }
 
@@ -373,8 +377,8 @@ fn the_capacitor_is_a_charge_and_a_leak() {
             .jacobian(&Inputs::new(&voltages, &parameters, 300.0))
             .unwrap_or_else(|error| panic!("{error}"));
         let flow = jacobian.flows[0].as_ref().unwrap();
-        exact(flow.resistive[0], leak);
-        exact(flow.charge[0], capacitance);
+        assert_eq!(flow.resistive[0], leak);
+        assert_eq!(flow.charge[0], capacitance);
         let (out_p, charge_p) = current(&jacobian, &model, "p");
         let (out_n, charge_n) = current(&jacobian, &model, "n");
         exact(out_p[0], leak);
@@ -611,10 +615,10 @@ fn a_derivative_follows_the_selected_arm_at_the_switching_point() {
     // and both charges are kept.
     let mut integrated = module("parameter integer integrate = 1; parameter real c = 1.0p; analog I(p, n) <+ (integrate) ? ddt(c * V(p, n)) : 0.0;");
     let jacobian = jacobian_at(&mut integrated, &[0.0], 300.0);
-    exact(jacobian.flows[0].as_ref().unwrap().charge[0], 1.0e-12);
+    assert_eq!(jacobian.flows[0].as_ref().unwrap().charge[0], 1.0e-12);
     let mut off = module("parameter integer integrate = 0; parameter real c = 1.0p; analog I(p, n) <+ (integrate) ? ddt(c * V(p, n)) : 0.0;");
     let jacobian = jacobian_at(&mut off, &[0.0], 300.0);
-    exact(jacobian.flows[0].as_ref().unwrap().charge[0], 0.0);
+    assert_eq!(jacobian.flows[0].as_ref().unwrap().charge[0], 0.0);
 }
 
 /// `abs`, `min` and `max` at the discontinuity are their equivalences of
@@ -843,4 +847,103 @@ fn a_model_with_no_analog_block_has_a_jacobian_of_nothing() {
         Vec::<Option<capsaicin_verilog_a::FlowJacobian>>::new()
     );
     assert_eq!(jacobian.currents, [None, None]);
+}
+
+/// `x ** 0` is one for every `x`, so its derivative in the base is zero at
+/// zero too, while `0 ** y` jumps from one to zero at `y = 0` and is
+/// refused. Tolerance: exact.
+#[test]
+fn zero_powers_follow_the_operand_that_varies() {
+    let mut constant = module("analog I(p, n) <+ V(p, n) ** 0.0;");
+    for volts in [-1.0, 0.0, 1.0] {
+        let jacobian = jacobian_at(&mut constant, &[volts], 300.0);
+        assert_eq!(real(jacobian.point.flows[0].as_ref().unwrap()), 1.0);
+        assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive[0], 0.0);
+    }
+    let mut jump = module("analog I(p, n) <+ 0.0 ** V(p, n);");
+    let node = jump.flows[0].unwrap();
+    let span = jump.graph.node(node).site.start;
+    assert_eq!(
+        jump.jacobian(&Inputs::new(&[0.0], &[], 300.0)),
+        Err(JacobianError::Evaluation(EvalError::NonFiniteDerivative {
+            node,
+            span
+        }))
+    );
+    let jacobian = jacobian_at(&mut jump, &[1.0], 300.0);
+    assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive[0], 0.0);
+}
+
+/// A charge that is not finite is refused at the charge, although the
+/// operating point, where `ddt` is zero, has a value; an arm that is not
+/// selected is not read. A model with no voltage input is checked too.
+#[test]
+fn a_charge_that_is_not_finite_is_refused() {
+    for body in [
+        "analog I(p, n) <+ ddt(V(p, n) + (0.0 / 0.0));",
+        "analog I(p, n) <+ ddt(1.0 / 0.0);",
+        "analog I(p, n) <+ 1.0e300 * ddt(1.0e300 * V(p, n));",
+    ] {
+        let mut model = module(body);
+        let voltages = vec![1.0; model.voltages.len()];
+        model.split_flows().unwrap();
+        let node = model.flow_parts[0].unwrap().charge.unwrap();
+        let span = model.graph.node(node).site.start;
+        let inputs = Inputs::new(&voltages, &[], 300.0);
+        assert!(model.operating_point(&inputs).is_ok(), "{body}");
+        assert_eq!(
+            model.jacobian(&inputs),
+            Err(JacobianError::Evaluation(EvalError::NonFiniteCharge {
+                node,
+                span
+            })),
+            "{body}"
+        );
+    }
+    let mut unselected = module(
+        "parameter integer on = 0; analog I(p, n) <+ on ? ddt(V(p, n) + (0.0 / 0.0)) : 0.0;",
+    );
+    let jacobian = jacobian_at(&mut unselected, &[1.0], 300.0);
+    assert_eq!(jacobian.flows[0].as_ref().unwrap().charge[0], 0.0);
+}
+
+/// Derivatives whose textbook formula squares, inverts or cancels its
+/// argument out of range, against their analytic values. Tolerance: one
+/// part in a billion.
+#[test]
+fn a_representable_slope_survives_extreme_arguments() {
+    let e = std::f64::consts::E;
+    let sech = |x: f64| 1.0 / x.cosh();
+    for (expression, volts, expected) in [
+        ("atan2(1.0e-200 * V(p, n), 1.0e-200)", 1.0, 0.5),
+        ("atan2(1.0e200, 1.0e200 * V(p, n))", 1.0, -0.5),
+        ("atan(1.0e200 * V(p, n))", 1.0, 1.0e-200),
+        ("asinh(1.0e200 * V(p, n))", 1.0, 1.0),
+        ("acosh(1.0e200 * V(p, n))", 1.0, 1.0),
+        (
+            "hypot(1.0e200 * V(p, n), 1.0e200) / 1.0e200",
+            1.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ),
+        ("ln(exp(-720.0 * V(p, n)))", 1.0, -720.0),
+        ("log(exp(-720.0 * V(p, n))) * ln(10.0)", 1.0, -720.0),
+        (
+            "pow(exp(-720.0 * V(p, n)), 0.001)",
+            1.0,
+            -0.72 * e.powf(-0.72),
+        ),
+        (
+            "1.0e18 * tanh(V(p, n))",
+            20.0,
+            1.0e18 * sech(20.0) * sech(20.0),
+        ),
+    ] {
+        let mut model = module(&format!("analog I(p, n) <+ {expression};"));
+        let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+        let actual = jacobian.flows[0].as_ref().unwrap().resistive[0];
+        assert!(
+            (actual - expected).abs() <= 1e-9 * expected.abs(),
+            "{expression}: {actual} is not {expected}"
+        );
+    }
 }

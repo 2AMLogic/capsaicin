@@ -1033,10 +1033,21 @@ it cites the LRM.
   inspection. `pow(x, y)` is differentiated as `y * x ** (y - 1)` in `x`
   and `x ** y * ln(x)` in `y`, the latter zero at `x = 0`, where the power
   is zero for every `y > 0` (Table 4-14); `pow(0, 2.0)` has derivative zero
-  and `pow(0, 1.0)` derivative one at zero. `x % y` has the derivative
+  and `pow(0, 1.0)` derivative one at zero. `x ** 0` is one for every `x`,
+  so `V ** 0.0` has derivative zero at zero too, while `0 ** V` jumps from
+  one to zero at `V = 0` and its derivative there is
+  `EvalError::NonFiniteDerivative`. The rules are written so that an
+  intermediate square, reciprocal or difference does not overflow, underflow
+  or cancel where the term itself is representable (`atan2`, `asinh`,
+  `hypot`, `ln`, `tanh` and the like). `x % y` has the derivative
   `x' - trunc(x / y) * y'` of a quotient that is locally constant. A flow
   that is not finite is `EvalError::NonFiniteFlow` before any derivative is
   taken, as at an operating point.
+- **Charges.** `ddt` is zero at the operating point, so no flow shows that
+  its charge is undefined. `Model::jacobian` therefore reads every selected
+  charge of a flow or a net current, and one that is NaN or infinity is
+  `EvalError::NonFiniteCharge` at the charge, with or without a voltage
+  input.
 - **`ddt` itself** has no derivative with respect to the voltages at an
   operating point: its value there is zero (4.5.3), and its derivative
   would be the time derivative of the derivative of its argument.

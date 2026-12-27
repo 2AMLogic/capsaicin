@@ -906,6 +906,10 @@ pub enum EvalError {
     /// `sqrt(0)` under a varying argument. The span locates the part of
     /// the flow in the source.
     NonFiniteDerivative { node: NodeId, span: Span },
+    /// A selected charge of a flow or a net current was NaN or infinity,
+    /// although `ddt` of it is zero at an operating point. The span locates
+    /// the charge in the source.
+    NonFiniteCharge { node: NodeId, span: Span },
 }
 
 impl std::error::Error for EvalError {}
@@ -934,6 +938,11 @@ impl fmt::Display for EvalError {
             EvalError::NonFiniteFlow { node, span } => write!(
                 f,
                 "the analog flow at {node} is not finite (source file {}, byte {})",
+                span.file, span.start
+            ),
+            EvalError::NonFiniteCharge { node, span } => write!(
+                f,
+                "the charge at {node} is not finite (source file {}, byte {})",
                 span.file, span.start
             ),
             EvalError::Ddt(id) => write!(
