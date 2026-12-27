@@ -92,12 +92,15 @@ oracle() { CAPSAICIN_ORACLE_HOME="$1" "$ORACLE" "${@:2}"; }
 # run_deck DIR DECK-NAME: run a deck through the oracle from DIR.
 run_deck() { (cd "$1" && "$ORACLE" -b "$2"); }
 
-# How long fetch keeps retrying: RETRIES more attempts, DELAY seconds apart,
-# a minute of summed backoff. Long enough to ride out a hiccup of
-# raw.githubusercontent.com, which answers 503 for some seconds; short enough
-# that a URL failing for good stops the job within a few minutes.
+# How long fetch keeps trying: RETRIES more attempts, DELAY seconds apart,
+# a minute of summed backoff, and at most MAX_TIME seconds for each attempt, so
+# an upstream that stalls mid-transfer is cut off too. Long enough to ride out a
+# hiccup of raw.githubusercontent.com, which answers 503 for some seconds;
+# short enough that a URL failing for good stops the job within a few minutes
+# (13 transfers of 10 s and 12 delays of 5 s: 190 s at worst).
 RETRIES=12
 DELAY=5
+MAX_TIME=10
 
 # fetch URL DEST: a file of upstream. The retries are the script's own, not
 # curl's --retry: curl follows a Retry-After header in place of its delay,
@@ -105,7 +108,7 @@ DELAY=5
 # fails for good stops the script, naming the URL.
 fetch() {
   local url=$1 dest=$2 try=0
-  until curl -fsSL -o "$dest" "$url"; do
+  until curl -fsSL --max-time "$MAX_TIME" -o "$dest" "$url"; do
     [ "$try" -lt "$RETRIES" ] || { echo "cannot fetch $url" >&2; exit 1; }
     try=$((try + 1))
     sleep "$DELAY"
