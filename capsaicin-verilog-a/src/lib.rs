@@ -106,12 +106,61 @@
 //! # }
 //! ```
 //!
-//! The token stream, the syntax tree, the diagnostics, the graph and its
-//! diagnostics are documented in `docs/verilog-a.md`.
+//! The fourth stage differentiates a lowered model
+//! ([`diff`]): each branch flow and each net current is split into a
+//! resistive part and a charge, `g + ddt(q)`, and [`Model::jacobian`] takes
+//! the derivative of both with respect to every voltage input, and so with
+//! respect to the potential of each net:
+//!
+//! ```
+//! use capsaicin_verilog_a::graph::{Inputs, Value};
+//! use capsaicin_verilog_a::{Config, Lowerer, MemProvider, Parser, Preprocessor};
+//! use capsaicin_verilog_a::diff::JacobianError;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # let mut files = MemProvider::new();
+//! # files.add(
+//! #     "disciplines.va",
+//! #     "nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\nnature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n",
+//! # );
+//! let stream = Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
+//!     "c.va",
+//!     "`include \"disciplines.va\"\nmodule c(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real c = 1.0p, leak = 1.0m;\n  analog begin\n    I(p, n) <+ ddt(c * V(p, n));\n    I(p, n) <+ leak * V(p, n);\n  end\nendmodule\n",
+//! )?;
+//! let mut models = Lowerer::new().lower(&Parser::default().parse(stream)?)?;
+//! let capacitor = &mut models[0];
+//! let parameters = capacitor.parameter_values(300.0, &[])?;
+//! let (p, n) = (capacitor.net("p").unwrap(), capacitor.net("n").unwrap());
+//! let jacobian = capacitor.jacobian(&Inputs::new(&[1.0], &parameters, 300.0))?;
+//! // The conductance is the leak, the capacitance the charge per volt, and each
+//! // column sums to zero over the nets.
+//! assert_eq!(jacobian.conductance[p], [1.0e-3, -1.0e-3]);
+//! assert_eq!(jacobian.capacitance[p], [1.0e-12, -1.0e-12]);
+//! assert_eq!(jacobian.point.flows[0], Some(Value::Real(1.0e-3)));
+//! // A flow that uses ddt as a factor has no resistive part and charge.
+//! # let stream = {
+//! #     let mut files = MemProvider::new();
+//! #     files.add("disciplines.va", "nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\nnature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n");
+//! #     Preprocessor::new(Config::default(), Box::new(files)).preprocess_str(
+//! #         "bad.va",
+//! #         "`include \"disciplines.va\"\nmodule bad(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ V(p, n) * ddt(V(p, n));\nendmodule\n",
+//! #     )?
+//! # };
+//! let mut models = Lowerer::new().lower(&Parser::default().parse(stream)?)?;
+//! let error = models[0].jacobian(&Inputs::new(&[1.0], &[], 300.0)).unwrap_err();
+//! assert!(matches!(error, JacobianError::Split(_)), "{error}");
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The token stream, the syntax tree, the diagnostics, the graph, its
+//! derivatives and the diagnostics of each are documented in
+//! `docs/verilog-a.md`.
 
 pub mod ast;
 pub mod config;
 pub mod diagnostic;
+pub mod diff;
 pub mod files;
 pub mod graph;
 pub mod keywords;
@@ -128,6 +177,7 @@ pub use ast::{
 };
 pub use config::{Config, Define, Limits};
 pub use diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
+pub use diff::{FlowJacobian, FlowParts, FlowSplitError, Jacobian, JacobianError, Tangents};
 pub use files::{FileProvider, FsProvider, MemProvider};
 pub use graph::{
     Constants, EvalError, Function, Graph, Input, Inputs, Node, NodeId, NodeKind, Type, Value,

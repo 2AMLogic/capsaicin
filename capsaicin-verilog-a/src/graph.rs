@@ -21,7 +21,12 @@
 //! both arms of a select are computed for inspection.
 //! [Model evaluation](crate::lower::Model::operating_point) follows the
 //! selected statement arm. Logical and conditional expressions containing
-//! analog operators evaluate all operands (LRM 4.2.3). The rules come from the Verilog-AMS
+//! analog operators evaluate all operands (LRM 4.2.3).
+//! [`tangents`](Graph::tangents) takes the derivative of every node along
+//! one direction of the voltage inputs, by the forward-mode rules of
+//! [`diff`](crate::diff), which also splits the flows of a model into a
+//! resistive part and a charge and gives their Jacobian.
+//! The rules come from the Verilog-AMS
 //! language reference manual, version 2.4.0 ([`docs/sources.md`]): clause
 //! 3.2 for integer arithmetic and the initial value of a variable, 4.2.1 for
 //! the conversions and the integer division, 4.2.4 for the modulus, 4.3 for
@@ -258,6 +263,34 @@ pub enum NodeKind {
     Ddt(NodeId),
 }
 
+impl NodeKind {
+    /// Applies `operand` to every node this one reads: for a `Select`,
+    /// its condition and both arms, whether or not the value selects them.
+    pub fn each_operand(&self, mut operand: impl FnMut(NodeId)) {
+        match self {
+            NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => {}
+            NodeKind::Unary(_, a)
+            | NodeKind::ToReal(a)
+            | NodeKind::ToInteger(a)
+            | NodeKind::Ddt(a) => operand(*a),
+            NodeKind::Binary(_, a, b) => {
+                operand(*a);
+                operand(*b);
+            }
+            NodeKind::Call(_, args) => args.iter().copied().for_each(operand),
+            NodeKind::Select {
+                condition,
+                then,
+                otherwise,
+            } => {
+                operand(*condition);
+                operand(*then);
+                operand(*otherwise);
+            }
+        }
+    }
+}
+
 /// One operation of the graph.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
@@ -280,6 +313,12 @@ pub struct Node {
 pub struct NodeId(usize);
 
 impl NodeId {
+    /// The node at `index` in [`Graph::nodes`], which exists as long as the
+    /// index is below [`Graph::len`].
+    pub fn from_index(index: usize) -> Self {
+        Self(index)
+    }
+
     /// The node's index in [`Graph::nodes`].
     pub fn index(self) -> usize {
         self.0
@@ -409,10 +448,25 @@ impl Graph {
         Evaluation {
             graph: self,
             values: vec![None; self.len()],
+            direction: None,
+            slopes: Vec::new(),
         }
     }
 
-    fn evaluate_node<'a>(
+    /// A demand-driven evaluation that also takes the derivative of every
+    /// node it reads along `direction`, whose entry `k` is the rate of
+    /// change of voltage input `k`. A voltage input the direction does not
+    /// name does not change. Reading a node that reads `ddt` is an error.
+    pub(crate) fn differentiation(&self, direction: Vec<f64>) -> Evaluation<'_> {
+        Evaluation {
+            graph: self,
+            values: vec![None; self.len()],
+            direction: Some(direction),
+            slopes: vec![0.0; self.len()],
+        }
+    }
+
+    pub(crate) fn evaluate_node<'a>(
         &self,
         node: &Node,
         get: impl Fn(NodeId) -> &'a Value,
@@ -665,10 +719,17 @@ fn in_power_domain(x: f64, y: f64) -> bool {
 }
 
 /// A demand-driven evaluation for one set of inputs. Use an explicit
-/// stack because a chain of assignments can be arbitrarily deep.
+/// stack because a chain of assignments can be arbitrarily deep. With a
+/// direction it is also a forward-mode differentiation
+/// ([`diff`](crate::diff)).
 pub(crate) struct Evaluation<'a> {
     graph: &'a Graph,
     values: Vec<Option<Value>>,
+    /// The direction of the voltage inputs each node is differentiated
+    /// along, or `None` to evaluate values only.
+    direction: Option<Vec<f64>>,
+    /// The derivative of each node read so far along `direction`.
+    slopes: Vec<f64>,
 }
 
 impl Evaluation<'_> {
@@ -719,10 +780,33 @@ impl Evaluation<'_> {
                 continue;
             }
             let get = |id: NodeId| self.values[id.0].as_ref().expect("evaluated operand");
-            self.values[id.0] = Some(self.graph.evaluate_node(node, get, inputs, id)?);
+            let value = self.graph.evaluate_node(node, get, inputs, id)?;
+            if let Some(direction) = &self.direction {
+                let slope = |id: NodeId| self.slopes[id.0];
+                self.slopes[id.0] = crate::diff::slope_node(
+                    node,
+                    &value,
+                    get,
+                    slope,
+                    direction,
+                    &inputs.constants,
+                    id,
+                )?;
+            }
+            self.values[id.0] = Some(value);
             stack.pop();
         }
         Ok(self.values[root.0].clone().expect("evaluated root"))
+    }
+
+    /// The derivative of `root` along the direction of a
+    /// [`differentiation`](Graph::differentiation), which reads every node
+    /// on the way as [`read`](Self::read) does, so an unselected arm is
+    /// never differentiated.
+    pub(crate) fn tangent(&mut self, root: NodeId, inputs: &Inputs<'_>) -> Result<f64, EvalError> {
+        self.read(root, inputs)?;
+        debug_assert!(self.direction.is_some(), "a derivative needs a direction");
+        Ok(self.slopes[root.0])
     }
 }
 
@@ -812,6 +896,16 @@ pub enum EvalError {
     /// A reached branch assignment or terminal-current sum produced NaN
     /// or infinity. The span locates the assignment or sum in the source.
     NonFiniteFlow { node: NodeId, span: Span },
+    /// A derivative was asked of a node that reads `ddt`: the time
+    /// derivative has no derivative with respect to the voltages at an
+    /// operating point. Split the flow first
+    /// ([`Model::split_flows`](crate::lower::Model::split_flows)).
+    Ddt(NodeId),
+    /// A Jacobian entry of a flow was NaN or infinity at an operating
+    /// point where the flow itself is finite: a singular point such as
+    /// `sqrt(0)` under a varying argument. The span locates the part of
+    /// the flow in the source.
+    NonFiniteDerivative { node: NodeId, span: Span },
 }
 
 impl std::error::Error for EvalError {}
@@ -840,6 +934,15 @@ impl fmt::Display for EvalError {
             EvalError::NonFiniteFlow { node, span } => write!(
                 f,
                 "the analog flow at {node} is not finite (source file {}, byte {})",
+                span.file, span.start
+            ),
+            EvalError::Ddt(id) => write!(
+                f,
+                "the derivative at {id} reads ddt, which has no derivative with respect to the voltages at an operating point: split the flow into its resistive part and its charge"
+            ),
+            EvalError::NonFiniteDerivative { node, span } => write!(
+                f,
+                "the derivative at {node} is not finite (source file {}, byte {})",
                 span.file, span.start
             ),
         }

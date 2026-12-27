@@ -17,6 +17,12 @@
 //! conditional statement. What it does not lower is a diagnostic, so
 //! nothing the parser accepted is dropped without one.
 //!
+//! A model is evaluated at an operating point by
+//! [`Model::operating_point`] and differentiated by
+//! [`Model::jacobian`](crate::diff), which first splits each flow into its
+//! resistive part and its charge
+//! ([`Model::split_flows`](crate::diff)).
+//!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
 use std::collections::HashSet;
@@ -30,6 +36,7 @@ use crate::ast::{
     ValueRange, VariableType,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
+use crate::diff::FlowParts;
 use crate::graph::{
     EvalError, Evaluation, Function, Graph, Input, Inputs, NodeId, NodeKind, Type, Value,
 };
@@ -651,6 +658,16 @@ pub struct Model {
     /// The typed expression graph: the parameter defaults, the analog
     /// block, then the sums above.
     pub graph: Graph,
+    /// The resistive part and the charge of each branch flow, in the order
+    /// of [`Model::flows`]: `None` where nothing contributes to the branch.
+    /// Empty until [`Model::split_flows`] succeeds, which appends the nodes
+    /// of the parts to the graph.
+    pub flow_parts: Vec<Option<FlowParts>>,
+    /// The same for the current out of each net, in the order of
+    /// [`Model::currents`].
+    pub current_parts: Vec<Option<FlowParts>>,
+    /// Whether [`Model::split_flows`] has succeeded.
+    pub(crate) split: bool,
     statement_checks: Vec<StatementCheck>,
 }
 
@@ -1096,6 +1113,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 flows: Vec::new(),
                 currents: Vec::new(),
                 graph: Graph::new(),
+                flow_parts: Vec::new(),
+                current_parts: Vec::new(),
+                split: false,
                 statement_checks: Vec::new(),
             },
             names: Vec::new(),
@@ -1136,7 +1156,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             EvalError::MissingInput(id)
             | EvalError::TypeMismatch(id)
             | EvalError::Unsupported(id)
-            | EvalError::NonFiniteFlow { node: id, .. } => (id, "has no value"),
+            | EvalError::Ddt(id)
+            | EvalError::NonFiniteFlow { node: id, .. }
+            | EvalError::NonFiniteDerivative { node: id, .. } => (id, "has no value"),
         };
         let site = this.model.graph.node(failed).site.clone();
         this.report(

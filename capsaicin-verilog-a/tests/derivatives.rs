@@ -1,0 +1,846 @@
+//! The derivatives of the smoke-test models on disk and of short modules
+//! written here, through `Model::split_flows` and `Model::jacobian`: the
+//! resistive part and the charge of each flow, their derivatives with
+//! respect to the voltage inputs and to the potential of each net, checked
+//! against hand-derived values and against central differences, with the
+//! tolerances written in each test. Every file under `tests/fixtures/smoke/`
+//! was written for this repository.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use capsaicin_verilog_a::graph::{Inputs, NodeId, NodeKind, Value};
+use capsaicin_verilog_a::{
+    Config, EvalError, FlowSplitError, FsProvider, JacobianError, Lowerer, Model, Parser,
+    Preprocessor,
+};
+
+/// The disciplines of the smoke models, as `disciplines.va` declares them.
+const ELECTRICAL: &str = "\
+        nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature
+        nature Current; units = \"A\"; access = I; abstol = 1e-12; endnature
+        discipline electrical; potential Voltage; flow Current; enddiscipline
+    ";
+
+/// Boltzmann's constant, in J/K, and the elementary charge, in C: the `k`
+/// and `q` of `$vt`, the NIST 1998 values of Annex D.2 that
+/// `Constants::default` uses.
+const K: f64 = 1.3806503e-23;
+const Q: f64 = 1.602176462e-19;
+
+fn fixture(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/smoke")
+        .join(relative)
+}
+
+fn parse_fixture(relative: &str) -> capsaicin_verilog_a::SyntaxTree {
+    let stream = Preprocessor::new(Config::default(), Box::new(FsProvider))
+        .preprocess_file(fixture(relative))
+        .unwrap_or_else(|diagnostics| panic!("{relative}: {diagnostics}"));
+    Parser::default()
+        .parse(stream)
+        .unwrap_or_else(|diagnostics| panic!("{relative}: {diagnostics}"))
+}
+
+fn one_model(tree: &capsaicin_verilog_a::SyntaxTree) -> Model {
+    let models = Lowerer::new()
+        .lower(tree)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(models.len(), 1, "one module per tree");
+    models.into_iter().next().unwrap()
+}
+
+fn lower_fixture(relative: &str) -> Model {
+    one_model(&parse_fixture(relative))
+}
+
+/// The module `m(p, n)` of `electrical` nets with `body`, lowered.
+fn module(body: &str) -> Model {
+    one_model(&common::tree(&format!(
+        "{ELECTRICAL}module m(p, n);\n  inout p, n;\n  electrical p, n;\n{body}\nendmodule\n"
+    )))
+}
+
+/// The module `m(a, c, p, n)` with four nets, for branches that cross.
+fn four_nets(body: &str) -> Model {
+    one_model(&common::tree(&format!(
+        "{ELECTRICAL}module m(a, c, p, n);\n  inout a, c, p, n;\n  electrical a, c, p, n;\n{body}\nendmodule\n"
+    )))
+}
+
+/// The parameters of the resistor in the order it declares them.
+fn resistor_values(resistance: f64, tc1: f64, series: i32) -> Vec<Value> {
+    vec![
+        Value::Real(resistance),
+        Value::Real(tc1),
+        Value::Integer(series),
+        Value::String("smoke_resistor".to_string()),
+    ]
+}
+
+/// The Jacobian of `model` with the parameters at their defaults.
+fn jacobian_at(
+    model: &mut Model,
+    voltages: &[f64],
+    temperature: f64,
+) -> capsaicin_verilog_a::Jacobian {
+    let parameters = model
+        .parameter_values(temperature, &[])
+        .unwrap_or_else(|error| panic!("{error}"));
+    model
+        .jacobian(&Inputs::new(voltages, &parameters, temperature))
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn real(value: &Value) -> f64 {
+    match value {
+        Value::Real(x) => *x,
+        other => panic!("a real, found {other:?}"),
+    }
+}
+
+/// The flow of the one branch of a model at `voltages`, with the given
+/// parameters.
+fn flow(model: &Model, voltages: &[f64], parameters: &[Value], temperature: f64) -> f64 {
+    real(
+        model
+            .operating_point(&Inputs::new(voltages, parameters, temperature))
+            .unwrap_or_else(|error| panic!("{error}"))
+            .flows[0]
+            .as_ref()
+            .unwrap(),
+    )
+}
+
+/// The central difference of the flow with a step that keeps six digits.
+fn difference(
+    model: &Model,
+    voltages: &[f64],
+    parameters: &[Value],
+    temperature: f64,
+    k: usize,
+) -> f64 {
+    let h = 1e-6 * voltages[k].abs().max(1.0);
+    let at = |delta: f64| {
+        let mut voltages = voltages.to_vec();
+        voltages[k] += delta;
+        flow(model, &voltages, parameters, temperature)
+    };
+    (at(h) - at(-h)) / (2.0 * h)
+}
+
+/// Within one part in a million of the expected value, the error a central
+/// difference with a step of one millionth of the voltage carries.
+fn near(actual: f64, expected: f64) {
+    near_at(actual, expected, "")
+}
+
+fn near_at(actual: f64, expected: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() <= 1e-6 * expected.abs().max(1e-9),
+        "{what}: {actual} is not {expected}"
+    );
+}
+
+/// Equal to the last digit: an analytic derivative against the graph's.
+fn exact(actual: f64, expected: f64) {
+    exact_at(actual, expected, "")
+}
+
+fn exact_at(actual: f64, expected: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+        "{what}: {actual} is not {expected}"
+    );
+}
+
+fn zero(actual: f64) {
+    assert!(actual == 0.0, "{actual} is not zero");
+}
+
+/// Every column of the matrix sums to zero over the nets, and every row.
+fn conserved(matrix: &[Vec<f64>]) {
+    for column in 0..matrix[0].len() {
+        let sum: f64 = matrix.iter().map(|row| row[column]).sum();
+        assert!(sum.abs() <= 1e-12, "column {column} sums to {sum}");
+    }
+    for (row, entries) in matrix.iter().enumerate() {
+        let sum: f64 = entries.iter().sum();
+        assert!(sum.abs() <= 1e-12, "row {row} sums to {sum}");
+    }
+}
+
+/// The resistive derivative and the charge derivative of the current out of
+/// the net called `name`.
+fn current(
+    jacobian: &capsaicin_verilog_a::Jacobian,
+    model: &Model,
+    name: &str,
+) -> (Vec<f64>, Vec<f64>) {
+    let current = jacobian.currents[model.net(name).unwrap()]
+        .as_ref()
+        .unwrap();
+    (current.resistive.clone(), current.charge.clone())
+}
+
+/// The shape of a node over the inputs, as `V0`, `(* c V0)`.
+fn shape(model: &Model, node: NodeId) -> String {
+    match &model.graph.node(node).kind {
+        NodeKind::Input(input) => match input {
+            capsaicin_verilog_a::Input::Voltage(index) => format!("V{index}"),
+            capsaicin_verilog_a::Input::Parameter(index) => model.parameters[*index].name.clone(),
+            capsaicin_verilog_a::Input::Temperature => "$temperature".to_string(),
+        },
+        NodeKind::Integer(i) => i.to_string(),
+        NodeKind::Real(x) => format!("{x:?}"),
+        NodeKind::Unary(op, a) => format!("({} {})", op.symbol(), shape(model, *a)),
+        NodeKind::Binary(op, a, b) => format!(
+            "({} {} {})",
+            op.symbol(),
+            shape(model, *a),
+            shape(model, *b)
+        ),
+        NodeKind::ToReal(a) => format!("(to_real {})", shape(model, *a)),
+        NodeKind::ToInteger(a) => format!("(to_integer {})", shape(model, *a)),
+        NodeKind::Call(function, args) => format!(
+            "({} {})",
+            function.name(),
+            args.iter()
+                .map(|a| shape(model, *a))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        NodeKind::Select {
+            condition,
+            then,
+            otherwise,
+        } => format!(
+            "(?: {} {} {})",
+            shape(model, *condition),
+            shape(model, *then),
+            shape(model, *otherwise)
+        ),
+        NodeKind::Ddt(a) => format!("(ddt {})", shape(model, *a)),
+    }
+}
+
+/// `V / r`: the resistor of `resistor.va` is `v / (count * r * (1 + tc1 *
+/// ($temperature - 273.15)))`, so its derivative with respect to the branch
+/// voltage is the series conductance, at every bias, and nothing else
+/// moves it. Tolerance: exact for the analytic value, one part in a
+/// million against the difference.
+#[test]
+fn the_resistor_jacobian_is_the_series_conductance_at_every_bias() {
+    let mut model = lower_fixture("resistor.va");
+    let branch = model.branch("res").unwrap();
+    for (volts, resistance, tc1, series, temperature) in [
+        (1.0, 1.0e3, 0.0, 1, 300.0),
+        (-0.5, 1.0e3, 0.0, 1, 273.15),
+        (2.0, 50.0, 0.0, 3, 300.0),
+        (1.5, 1.0e3, 0.01, 2, 373.15),
+        (0.0, 1.0e3, 0.0, 1, 300.0),
+        (-3.3, 2.2e6, -0.05, 7, 400.0),
+    ] {
+        let parameters = resistor_values(resistance, tc1, series);
+        let voltages = [volts];
+        let conductance =
+            1.0 / (f64::from(series) * resistance * (1.0 + tc1 * (temperature - 273.15)));
+        let jacobian = model
+            .jacobian(&Inputs::new(&voltages, &parameters, temperature))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let flow = jacobian.flows[branch].as_ref().unwrap();
+        exact(flow.resistive[0], conductance);
+        assert_eq!(flow.charge.len(), 1);
+        zero(flow.charge[0]);
+        exact(
+            jacobian.conductance[model.net("p").unwrap()][0],
+            conductance,
+        );
+        exact(
+            jacobian.conductance[model.net("p").unwrap()][1],
+            -conductance,
+        );
+        exact(
+            jacobian.conductance[model.net("n").unwrap()][0],
+            -conductance,
+        );
+        exact(
+            jacobian.conductance[model.net("n").unwrap()][1],
+            conductance,
+        );
+        for row in &jacobian.capacitance {
+            assert!(
+                row.iter().all(|entry| *entry == 0.0),
+                "a resistor has no charge"
+            );
+        }
+        near(
+            flow.resistive[0],
+            difference(&model, &voltages, &parameters, temperature, 0),
+        );
+        conserved(&jacobian.conductance);
+        conserved(&jacobian.capacitance);
+        // The operating point comes with the derivatives, and the parts are
+        // the flow itself: the resistor reads no ddt.
+        let expected =
+            volts / (f64::from(series) * resistance * (1.0 + tc1 * (temperature - 273.15)));
+        exact(
+            real(jacobian.point.flows[branch].as_ref().unwrap()),
+            expected,
+        );
+        let parts = model.flow_parts[branch].unwrap();
+        assert_eq!(parts.resistive, model.flows[branch]);
+        assert_eq!(parts.charge, None);
+    }
+}
+
+/// `is * (exp(vd / (n * vt)) - 1)`: the diode of `diode.va` has the
+/// derivative `is / (n * vt) * exp(vd / (n * vt))`, with `vt = k * T / q`.
+/// Tolerance: one part in a million for the analytic value, where the
+/// exponential's last digits differ between the two spellings, and one
+/// part in a million against the difference.
+#[test]
+fn the_diode_jacobian_is_the_slope_of_the_exponential() {
+    let mut model = lower_fixture("diode.va");
+    let branch = model.branch("jd").unwrap();
+    for (volts, saturation, emission, temperature) in [
+        (0.6, 1.0e-14, 1.0, 300.0),
+        (-0.2, 1.0e-14, 1.0, 300.0),
+        (0.5, 1.0e-12, 2.0, 350.0),
+        (0.0, 1.0e-14, 1.0, 273.15),
+        (0.3, 1.0e-15, 1.5, 400.0),
+        (-1.5, 1.0e-14, 1.0, 300.0),
+    ] {
+        let parameters = [Value::Real(saturation), Value::Real(emission)];
+        let voltages = [volts];
+        let vt = K * temperature / Q;
+        let slope = saturation / (emission * vt) * (volts / (emission * vt)).exp();
+        let jacobian = model
+            .jacobian(&Inputs::new(&voltages, &parameters, temperature))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let flow = jacobian.flows[branch].as_ref().unwrap();
+        near(flow.resistive[0], slope);
+        near(
+            flow.resistive[0],
+            difference(&model, &voltages, &parameters, temperature, 0),
+        );
+        zero(flow.charge[0]);
+        let (out_a, out_c) = current(&jacobian, &model, "a");
+        let (out_c2, _) = current(&jacobian, &model, "c");
+        near(out_a[0], slope);
+        near(out_c2[0], -slope);
+        zero(out_c[0]);
+        conserved(&jacobian.conductance);
+        conserved(&jacobian.capacitance);
+    }
+    // Where the current is not finite, the Jacobian is not either, and
+    // says so the way the operating point does.
+    let parameters = [Value::Real(1.0e-14), Value::Real(1.0)];
+    let span = model.contributions[0].site.start;
+    assert_eq!(
+        model.jacobian(&Inputs::new(&[20.0], &parameters, 300.0)),
+        Err(JacobianError::Evaluation(EvalError::NonFiniteFlow {
+            node: model.flows[branch].unwrap(),
+            span,
+        }))
+    );
+}
+
+/// The capacitor of `capacitor.va` is `ddt(c * V) + leak * V`: its charge
+/// is `c * V`, with derivative `c`, and its resistive part `leak * V`, with
+/// derivative `leak`. The flow node is the sum the lowering made, and the
+/// parts are its operands. Tolerance: exact.
+#[test]
+fn the_capacitor_is_a_charge_and_a_leak() {
+    let mut model = lower_fixture("capacitor.va");
+    assert_eq!(model.flow_parts.len(), 0, "nothing is split until asked");
+    model.split_flows().unwrap();
+    let parts = model.flow_parts[0].unwrap();
+    assert_eq!(shape(&model, parts.resistive.unwrap()), "(* leak V0)");
+    assert_eq!(shape(&model, parts.charge.unwrap()), "(* c V0)");
+    assert_eq!(model.current_parts.len(), model.nets.len());
+    for (capacitance, leak, volts) in [
+        (1.0e-12, 1.0e-3, 2.0),
+        (3.3e-9, 0.0, -1.5),
+        (1.0e-15, 2.5e-6, 0.0),
+        (4.7e-11, 1.0e-1, 0.25),
+    ] {
+        let parameters = [Value::Real(capacitance), Value::Real(leak)];
+        let voltages = [volts];
+        let jacobian = model
+            .jacobian(&Inputs::new(&voltages, &parameters, 300.0))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let flow = jacobian.flows[0].as_ref().unwrap();
+        exact(flow.resistive[0], leak);
+        exact(flow.charge[0], capacitance);
+        let (out_p, charge_p) = current(&jacobian, &model, "p");
+        let (out_n, charge_n) = current(&jacobian, &model, "n");
+        exact(out_p[0], leak);
+        exact(out_n[0], -leak);
+        exact(charge_p[0], capacitance);
+        exact(charge_n[0], -capacitance);
+        conserved(&jacobian.conductance);
+        conserved(&jacobian.capacitance);
+        // The values: the charge is c * V, the resistive current leak * V,
+        // and at the operating point ddt is zero.
+        let inputs = Inputs::new(&voltages, &parameters, 300.0);
+        let values = model.graph.evaluate(&inputs).unwrap();
+        exact(
+            real(&values[parts.charge.unwrap().index()]),
+            capacitance * volts,
+        );
+        exact(
+            real(&values[parts.resistive.unwrap().index()]),
+            leak * volts,
+        );
+        exact(
+            real(jacobian.point.flows[0].as_ref().unwrap()),
+            leak * volts,
+        );
+        near(
+            flow.resistive[0],
+            difference(&model, &voltages, &parameters, 300.0, 0),
+        );
+    }
+}
+
+/// The same charge reached through a variable, a subtraction, a constant
+/// scale, a division and a contribution against the branch: the capacitance
+/// out of p is `k * c` for a scale or sign `k`, and nothing is resistive.
+/// Tolerance: exact.
+#[test]
+fn a_charge_reached_through_a_variable_a_sign_or_a_scale_is_the_same_charge() {
+    for (body, k, charge_shape) in [
+        (
+            "real q; q = c * V(p, n); I(p, n) <+ ddt(q);",
+            1.0,
+            Some("(* c V0)"),
+        ),
+        (
+            "I(p, n) <+ 0.0 - ddt(c * V(p, n));",
+            -1.0,
+            Some("(- (* c V0))"),
+        ),
+        (
+            "I(p, n) <+ 2.0 * ddt(c * V(p, n));",
+            2.0,
+            Some("(* 2.0 (* c V0))"),
+        ),
+        (
+            "I(p, n) <+ ddt(c * V(p, n)) / 4.0;",
+            0.25,
+            Some("(/ (* c V0) 4.0)"),
+        ),
+        ("I(n, p) <+ ddt(c * V(p, n));", -1.0, Some("(* c (- V0))")),
+        (
+            "real q; q = 3.0; I(p, n) <+ q * ddt(c * V(p, n)) - 5.0 * ddt(2.0 * c * V(p, n));",
+            -7.0,
+            None,
+        ),
+    ] {
+        let mut model = module(&format!(
+            "parameter real c = 2.0e-12; analog begin : evaluate\n{body}\nend"
+        ));
+        model.split_flows().unwrap();
+        let parts = model.flow_parts[0].unwrap();
+        assert!(
+            parts
+                .resistive
+                .map(|node| shape(&model, node))
+                .is_none_or(|shape| shape == "0.0"),
+            "{body}: {:?}",
+            parts.resistive.map(|node| shape(&model, node))
+        );
+        if let Some(expected) = charge_shape {
+            assert_eq!(shape(&model, parts.charge.unwrap()), expected, "{body}");
+        }
+        let parameters = [Value::Real(2.0e-12)];
+        let jacobian = model
+            .jacobian(&Inputs::new(&[0.9], &parameters, 300.0))
+            .unwrap_or_else(|error| panic!("{body}: {error}"));
+        exact(jacobian.flows[0].as_ref().unwrap().charge[0], k * 2.0e-12);
+        zero(jacobian.flows[0].as_ref().unwrap().resistive[0]);
+        // The net the branch runs from carries the charge, the net it runs
+        // to its negation.
+        let charge_out = |net: &str| current(&jacobian, &model, net).1[0];
+        let (from, to) = if model.branches[0].plus == model.net("p").unwrap() {
+            ("p", "n")
+        } else {
+            ("n", "p")
+        };
+        exact(charge_out(from), k * 2.0e-12);
+        exact(charge_out(to), -k * 2.0e-12);
+        conserved(&jacobian.capacitance);
+        assert_eq!(
+            jacobian.point.flows[0],
+            Some(Value::Real(0.0)),
+            "ddt is zero at the operating point"
+        );
+    }
+    // A resistor beside the capacitor keeps its own part.
+    let mut model = module(
+        "parameter real c = 1.0p, r = 1.0k;
+         analog begin I(p, n) <+ ddt(c * V(p, n)); I(p, n) <+ V(p, n) / r; end",
+    );
+    let jacobian = jacobian_at(&mut model, &[0.3], 300.0);
+    exact(jacobian.flows[0].as_ref().unwrap().resistive[0], 1.0e-3);
+    exact(jacobian.flows[0].as_ref().unwrap().charge[0], 1.0e-12);
+}
+
+/// A `ddt` multiplied by a voltage, two `ddt` multiplied, a `ddt` of a
+/// `ddt` and a function of a `ddt` have no resistive part and charge: the
+/// split is an error that names the flow and the node, and the model keeps
+/// its operating point.
+#[test]
+fn a_flow_that_cannot_be_split_is_an_error_and_keeps_its_operating_point() {
+    for (body, at_shape) in [
+        (
+            "I(p, n) <+ V(p, n) * ddt(c * V(p, n));",
+            "(* V0 (ddt (* c V0)))",
+        ),
+        (
+            "I(p, n) <+ ddt(V(p, n)) * ddt(2.0 * V(p, n));",
+            "(* (ddt V0) (ddt (* 2.0 V0)))",
+        ),
+        ("I(p, n) <+ ddt(ddt(V(p, n)));", "(ddt (ddt V0))"),
+        ("I(p, n) <+ abs(ddt(V(p, n)));", "(abs (ddt V0))"),
+        (
+            "I(p, n) <+ exp(ddt(V(p, n)) * 0.0);",
+            "(exp (* (ddt V0) 0.0))",
+        ),
+        (
+            "I(p, n) <+ (ddt(V(p, n)) > 0.0) ? V(p, n) : 1.0;",
+            "(?: (> (ddt V0) 0.0) V0 1.0)",
+        ),
+    ] {
+        let mut model = module(&format!("parameter real c = 1.0p; analog {body}"));
+        let flow = model.flows[0].unwrap();
+        let at = (0..model.graph.len())
+            .map(NodeId::from_index)
+            .find(|id| shape(&model, *id) == at_shape)
+            .unwrap_or_else(|| panic!("{body}: no node {at_shape}"));
+        let span = model.graph.node(at).site.start;
+        let expected = FlowSplitError { flow, at, span };
+        assert_eq!(model.split_flows(), Err(expected), "{body}");
+        assert_eq!(
+            model.jacobian(&Inputs::new(&[0.7], &[Value::Real(1.0e-12)], 300.0)),
+            Err(JacobianError::Split(expected)),
+            "{body}"
+        );
+        assert!(model.flow_parts.is_empty() && model.current_parts.is_empty());
+        let point = model
+            .operating_point(&Inputs::new(&[0.7], &[Value::Real(1.0e-12)], 300.0))
+            .unwrap_or_else(|error| panic!("{body}: {error}"));
+        assert!(real(point.flows[0].as_ref().unwrap()).is_finite(), "{body}");
+    }
+}
+
+/// At the switching point a derivative follows the arm the value takes,
+/// and an arm that is not selected, with a singularity or an argument out
+/// of its domain, is not differentiated, as `operating_point` does not
+/// evaluate it. Tolerance: exact.
+#[test]
+fn a_derivative_follows_the_selected_arm_at_the_switching_point() {
+    // The logarithm of a negative voltage: selected only for V < 0.
+    let mut model = module(
+        "analog if (V(p, n) > 0.0) I(p, n) <+ V(p, n) * V(p, n); else I(p, n) <+ ln(-V(p, n));",
+    );
+    for (volts, expected, point) in [
+        (1.0, 2.0, 1.0),
+        (0.5, 1.0, 0.25),
+        (-0.5, -2.0, 0.5f64.ln()),
+        (-2.0, -0.5, 2.0f64.ln()),
+    ] {
+        let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+        exact(jacobian.flows[0].as_ref().unwrap().resistive[0], expected);
+        near(
+            jacobian.flows[0].as_ref().unwrap().resistive[0],
+            difference(&model, &[volts], &[], 300.0, 0),
+        );
+        exact(real(jacobian.point.flows[0].as_ref().unwrap()), point);
+    }
+    // The square root of zero is singular: it is selected at V = 0 by `>=`
+    // and refused, and skipped by `>`.
+    let mut selected = module("analog I(p, n) <+ (V(p, n) >= 0.0) ? sqrt(V(p, n)) : 1.0;");
+    selected.split_flows().unwrap();
+    let part = selected.flow_parts[0].unwrap().resistive.unwrap();
+    let span = selected.graph.node(part).site.start;
+    assert_eq!(
+        selected.jacobian(&Inputs::new(&[0.0], &[], 300.0)),
+        Err(JacobianError::Evaluation(EvalError::NonFiniteDerivative {
+            node: part,
+            span
+        }))
+    );
+    exact(
+        jacobian_at(&mut selected, &[0.25], 300.0).flows[0]
+            .as_ref()
+            .unwrap()
+            .resistive[0],
+        1.0,
+    );
+    let mut skipped = module("analog I(p, n) <+ (V(p, n) > 0.0) ? sqrt(V(p, n)) : 1.0;");
+    let jacobian = jacobian_at(&mut skipped, &[0.0], 300.0);
+    exact(jacobian.flows[0].as_ref().unwrap().resistive[0], 0.0);
+    exact(real(jacobian.point.flows[0].as_ref().unwrap()), 1.0);
+    // A division that the condition keeps away from zero.
+    let mut inverse = module("analog I(p, n) <+ (V(p, n) > 0.5) ? 1.0 / V(p, n) : V(p, n);");
+    for (volts, expected, point) in [
+        (0.0, 1.0, 0.0),
+        (0.5, 1.0, 0.5),
+        (0.7, -1.0 / 0.49, 1.0 / 0.7),
+    ] {
+        let jacobian = jacobian_at(&mut inverse, &[volts], 300.0);
+        near(jacobian.flows[0].as_ref().unwrap().resistive[0], expected);
+        near(real(jacobian.point.flows[0].as_ref().unwrap()), point);
+    }
+    // A flow that is not finite where it is selected is refused as at an
+    // operating point, and skipped where it is not.
+    let mut guarded =
+        module("analog if (V(p, n) > 0.0) I(p, n) <+ 3.0; else I(p, n) <+ V(p, n) / V(p, n);");
+    assert!(matches!(
+        guarded.jacobian(&Inputs::new(&[0.0], &[], 300.0)),
+        Err(JacobianError::Evaluation(EvalError::NonFiniteFlow { .. }))
+    ));
+    let jacobian = jacobian_at(&mut guarded, &[1.0], 300.0);
+    exact(jacobian.flows[0].as_ref().unwrap().resistive[0], 0.0);
+    exact(real(jacobian.point.flows[0].as_ref().unwrap()), 3.0);
+    // A constant condition, as the lowering requires for ddt, selects once
+    // and both charges are kept.
+    let mut integrated = module("parameter integer integrate = 1; parameter real c = 1.0p; analog I(p, n) <+ (integrate) ? ddt(c * V(p, n)) : 0.0;");
+    let jacobian = jacobian_at(&mut integrated, &[0.0], 300.0);
+    exact(jacobian.flows[0].as_ref().unwrap().charge[0], 1.0e-12);
+    let mut off = module("parameter integer integrate = 0; parameter real c = 1.0p; analog I(p, n) <+ (integrate) ? ddt(c * V(p, n)) : 0.0;");
+    let jacobian = jacobian_at(&mut off, &[0.0], 300.0);
+    exact(jacobian.flows[0].as_ref().unwrap().charge[0], 0.0);
+}
+
+/// `abs`, `min` and `max` at the discontinuity are their equivalences of
+/// LRM 4.3.1: `(x > 0) ? x : -x`, `(x < y) ? x : y` and `(x > y) ? x : y`,
+/// so at zero and on a tie the derivative is the negation's or the second
+/// operand's. Tolerance: exact.
+#[test]
+fn abs_min_and_max_at_the_discontinuity_take_the_second_operand() {
+    let mut model = module("analog I(p, n) <+ abs(V(p, n));");
+    for (volts, expected) in [(0.0, -1.0), (0.5, 1.0), (-0.5, -1.0)] {
+        exact(
+            jacobian_at(&mut model, &[volts], 300.0).flows[0]
+                .as_ref()
+                .unwrap()
+                .resistive[0],
+            expected,
+        );
+    }
+    let mut model =
+        module("analog I(p, n) <+ min(V(p, n), 0.5 * V(p, n)) + max(V(p, n), 0.5 * V(p, n));");
+    for (volts, expected) in [(0.0, 1.0), (0.2, 1.5), (-0.2, 1.5)] {
+        exact(
+            jacobian_at(&mut model, &[volts], 300.0).flows[0]
+                .as_ref()
+                .unwrap()
+                .resistive[0],
+            expected,
+        );
+    }
+    let mut model = module("analog I(p, n) <+ min(V(p, n), 0.5) + max(V(p, n), -0.5);");
+    for (volts, expected) in [(0.5, 1.0), (-0.5, 1.0), (0.7, 1.0), (-0.7, 1.0), (0.0, 2.0)] {
+        exact_at(
+            jacobian_at(&mut model, &[volts], 300.0).flows[0]
+                .as_ref()
+                .unwrap()
+                .resistive[0],
+            expected,
+            &format!("at {volts}"),
+        );
+    }
+}
+
+/// Integer and truth-valued results, `floor` and `ceil` have derivative
+/// zero, and an integer parameter scales a voltage as a constant. Tolerance:
+/// exact.
+#[test]
+fn integer_truth_and_step_results_have_derivative_zero() {
+    let mut model = module("analog I(p, n) <+ (V(p, n) > 0.5) ? V(p, n) : 2.0 * V(p, n) + floor(V(p, n)) + 1.0 * (V(p, n) == 0.0) + ceil(V(p, n));");
+    for (volts, expected) in [(0.3, 2.0), (0.7, 1.0)] {
+        let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+        exact(jacobian.flows[0].as_ref().unwrap().resistive[0], expected);
+    }
+    let mut model =
+        module("parameter integer count = 3; analog I(p, n) <+ count * V(p, n) + V(p, n) * count;");
+    exact(
+        jacobian_at(&mut model, &[0.7], 300.0).flows[0]
+            .as_ref()
+            .unwrap()
+            .resistive[0],
+        6.0,
+    );
+    let mut model =
+        module("analog begin : rounded integer k; k = V(p, n); I(p, n) <+ k + 0.5 * k; end");
+    zero(
+        jacobian_at(&mut model, &[0.7], 300.0).flows[0]
+            .as_ref()
+            .unwrap()
+            .resistive[0],
+    );
+}
+
+/// A derivative that is not finite is refused at the part of the flow, and
+/// a subexpression that reads no voltage keeps derivative zero at a
+/// singular point. Tolerance: exact.
+#[test]
+fn a_singular_derivative_is_refused_and_a_constant_one_is_zero() {
+    for expression in [
+        "sqrt(V(p, n))",
+        "pow(V(p, n), 0.5)",
+        "sqrt(sqrt(V(p, n)))",
+        "acosh(abs(V(p, n)) + 1.0)",
+    ] {
+        let mut model = module(&format!("analog I(p, n) <+ {expression};"));
+        let flow = model.flows[0].unwrap();
+        let span = model.graph.node(flow).site.start;
+        assert_eq!(
+            model.jacobian(&Inputs::new(&[0.0], &[], 300.0)),
+            Err(JacobianError::Evaluation(EvalError::NonFiniteDerivative {
+                node: flow,
+                span
+            })),
+            "{expression}"
+        );
+    }
+    for (expression, volts, expected) in [
+        ("sqrt(d) * V(p, n)", 0.7, 0.0),
+        ("pow(d, 0.5) + V(p, n)", 0.7, 1.0),
+        ("hypot(d, d) + V(p, n)", 0.7, 1.0),
+        ("pow(V(p, n), 2.0)", 0.0, 0.0),
+        ("pow(V(p, n), 1.0)", 0.0, 1.0),
+        ("pow(d, V(p, n))", 0.7, 0.0),
+        ("1.0 / (V(p, n) * V(p, n) + 1.0)", 0.0, 0.0),
+        ("sqrt(V(p, n) - V(p, n)) + V(p, n)", 0.7, 1.0),
+    ] {
+        let mut model = module(&format!(
+            "parameter real d = 0.0; analog I(p, n) <+ {expression};"
+        ));
+        let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+        exact_at(
+            jacobian.flows[0].as_ref().unwrap().resistive[0],
+            expected,
+            expression,
+        );
+    }
+}
+
+/// The central difference of the current out of `net` with respect to the
+/// potential of `moved`: every voltage input measured from `moved` rises by
+/// the step, and every one measured to it falls.
+fn difference_potential(model: &Model, voltages: &[f64], moved: usize, net: usize) -> f64 {
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let h = 1e-6;
+    let at = |sign: f64| {
+        let voltages: Vec<f64> = voltages
+            .iter()
+            .enumerate()
+            .map(|(k, v)| {
+                let voltage = &model.voltages[k];
+                v + sign
+                    * h
+                    * (f64::from(voltage.plus == moved) - f64::from(voltage.minus == Some(moved)))
+            })
+            .collect();
+        real(
+            model
+                .operating_point(&Inputs::new(&voltages, &parameters, 300.0))
+                .unwrap_or_else(|error| panic!("{error}"))
+                .currents[net]
+                .as_ref()
+                .unwrap(),
+        )
+    };
+    (at(1.0) - at(-1.0)) / (2.0 * h)
+}
+
+/// Each column of the terminal Jacobian sums to zero, and each row: the
+/// currents out of a model sum to zero, and a common shift `h` of every
+/// potential changes none, which is to say that the derivative along that
+/// shift, the sum of a row, is zero. Both hold when no branch goes to
+/// ground (a grounded branch then carries the difference). Crossing branches
+/// over three nets, with a charge. Tolerance: one part in a million against
+/// the difference of each net current with respect to each potential, an
+/// exact zero for the sums.
+#[test]
+fn the_terminal_jacobian_conserves_current_and_ignores_a_common_shift() {
+    let mut model = four_nets(
+        "parameter real cap = 1.0p;
+         analog begin
+           I(a, p) <+ V(a, p);
+           I(p, n) <+ 2.0 * V(p, n) * V(p, n) + ddt(cap * V(p, n));
+           I(a, n) <+ 3.0 * V(a, n);
+         end",
+    );
+    let (a, p, n) = (
+        model.net("a").unwrap(),
+        model.net("p").unwrap(),
+        model.net("n").unwrap(),
+    );
+    let c = model.net("c").unwrap();
+    assert!(
+        model.branches.iter().all(|b| b.minus.is_some()),
+        "no branch to ground"
+    );
+    for voltages in [[0.7, 1.5, -2.0], [-0.3, 0.0, 0.2], [2.0, -1.0, 0.5]] {
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        conserved(&jacobian.conductance);
+        conserved(&jacobian.capacitance);
+        // Net c has no branch: nothing touches it.
+        assert!(jacobian.currents[c].is_none());
+        assert!(model.current_parts[c].is_none());
+        // The current out of p: V(a, p) arrives, and 2 V(p, n)^2 and the
+        // charge leave. With respect to the voltage inputs.
+        let (out_p, charge_p) = current(&jacobian, &model, "p");
+        exact(out_p[0], -1.0);
+        exact(out_p[1], 4.0 * voltages[1]);
+        zero(out_p[2]);
+        zero(charge_p[0]);
+        exact(charge_p[1], 1.0e-12);
+        // With respect to the potentials: V(a, p) is the potential of a
+        // less that of p, and V(p, n) that of p less that of n.
+        exact(jacobian.conductance[p][a], -1.0);
+        exact(jacobian.conductance[p][p], 1.0 + 4.0 * voltages[1]);
+        exact(jacobian.conductance[p][n], -4.0 * voltages[1]);
+        exact(jacobian.capacitance[p][p], 1.0e-12);
+        exact(jacobian.capacitance[p][n], -1.0e-12);
+        zero(jacobian.capacitance[a][p]);
+        // Against the difference of each net current with respect to each
+        // potential.
+        for net in [a, p, n] {
+            for moved in [a, p, n] {
+                near_at(
+                    jacobian.conductance[net][moved],
+                    difference_potential(&model, &voltages, moved, net),
+                    &format!("net {net} with respect to {moved} at {voltages:?}"),
+                );
+            }
+        }
+    }
+}
+
+/// A model with no analog block has no flow to split: the parts and the
+/// matrices are empty, and splitting is harmless.
+#[test]
+fn a_model_with_no_analog_block_has_a_jacobian_of_nothing() {
+    let mut model = module("");
+    assert!(model.flows.is_empty());
+    assert_eq!(model.currents, [None, None]);
+    model.split_flows().unwrap();
+    assert!(model.flow_parts.is_empty());
+    assert_eq!(model.current_parts, [None, None]);
+    let jacobian = jacobian_at(&mut model, &[], 300.0);
+    assert_eq!(jacobian.conductance, [vec![0.0; 2], vec![0.0; 2]]);
+    assert_eq!(jacobian.capacitance, [vec![0.0; 2], vec![0.0; 2]]);
+    assert_eq!(
+        jacobian.flows,
+        Vec::<Option<capsaicin_verilog_a::FlowJacobian>>::new()
+    );
+    assert_eq!(jacobian.currents, [None, None]);
+}

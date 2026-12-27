@@ -324,7 +324,9 @@ tokens; since 2026-12-26 (#277) it also reads that stream into a syntax
 tree for the smoke-model subset ("The syntax tree" below), and since
 2026-12-27 (#278) it resolves the names of each module and lowers its
 analog block to a typed expression graph ("Name resolution and the
-expression graph" below), the input to automatic differentiation (#279).
+expression graph" below), and since 2026-12-27 (#279) it differentiates
+that graph: each flow into a resistive part and a charge, and their
+Jacobian with respect to the voltages ("Derivatives" below).
 The crate is written from
 the Verilog-AMS language reference manual, version 2.4.0, the edition whose
 `disciplines.vams` the PDKs copy ([`sources.md`](sources.md)). The LRM
@@ -686,6 +688,28 @@ compact model the oracle compiles.
   its terminal pair, integer division, the merge of an `if`, the
   conditional operator, the conversions, the functions and based
   constants.
+- `tests/derivatives.rs` splits and differentiates the three smoke-test
+  models on disk through `Model::split_flows` and `Model::jacobian`, and
+  short modules written in the test: the resistor's Jacobian is the series
+  conductance `1 / (count * r * (1 + tc1 * (T - 273.15)))` at six biases,
+  resistances, `count`, `tc1` and temperatures, exact against the graph and
+  within one part in a million of a central difference; the diode's is
+  `is / (n * vt) * exp(vd / (n * vt))` at six, within one part in a
+  million of the hand value and of a central difference; the capacitor's
+  charge is `c * V` with derivative `c` and its resistive part `leak * V`
+  with derivative `leak`, exact, at four capacitances and leaks, and the
+  same charge is found through a variable, a subtraction from zero, a
+  constant scale, a division and a contribution against the branch. Each
+  column and row of the terminal Jacobian sums to zero on the three
+  models and on crossing branches over three nets, whose net currents are
+  also within one part in a million of a difference taken on each net's
+  potential. Short modules cover a `ddt` used as a factor, under another
+  `ddt`, under a function or under a comparison (`FlowSplitError`, with the
+  operating point still available); a derivative that follows the selected
+  arm at the switching point and skips a singular or out-of-domain arm the
+  value does not take; `abs`, `min` and `max` at zero and on a tie; a
+  singular derivative refused and a constant one kept at zero; and integer,
+  truth-valued and step results with derivative zero.
 - `tests/lower_diagnostics.rs` is the text of every diagnostic of the
   lowering, each at a position found in the input's own text, including a
   diagnostic in text a macro brought, with its invocation notes, a run
@@ -735,8 +759,8 @@ the same crate.** `Lowerer::new().lower(&tree)` takes the `SyntaxTree` a
 diagnostic of the run. A model holds the module's nets, ports, branches and
 parameters with their identities, and a `graph::Graph`: the typed
 expression graph of the parameter defaults and the analog block, in the
-order its nodes were built, which is the input to automatic differentiation
-(#279). The stage is written from the Verilog-AMS LRM 2.4.0, clauses 3.2,
+order its nodes were built, the input to automatic differentiation
+("Derivatives" below). The stage is written from the Verilog-AMS LRM 2.4.0, clauses 3.2,
 3.4, 3.6, 3.11, 3.12, 3.13, 4.2, 4.3, 4.4, 4.5, 5.4, 5.5, 5.6, 5.8, 7.3.2.1, 9.15 and
 Annex D.2 ([`sources.md`](sources.md)); every rule below that it does not
 state is the crate's own and is marked so.
@@ -888,8 +912,8 @@ simulation, and the `Site` of the construct it lowers.
   variable or parameter, or arithmetic, makes an integer of it.
 - `abs`, `min` and `max` keep an integer result when every argument is an
   integer; every other function converts its arguments to real (4.3.1).
-  Their derivatives at the discontinuity follow the equivalences of 4.3.1,
-  which #279 applies.
+  Their derivatives at the discontinuity follow the equivalences of 4.3.1
+  ("Derivatives" below).
 - `$vt` is `k * t / q` at the temperature `t` written, or `$temperature`
   when none is (9.15). `graph::Constants` holds `k` and `q`; its default
   is the selection Annex D.2 of the LRM makes when no
@@ -908,7 +932,8 @@ simulation, and the `Site` of the construct it lowers.
 - `ddt` takes one operand, a real. It cannot stand in an `if` or a `?:`
   whose condition can change during the simulation (4.5.15, 5.8.1); with a
   condition made of literals and parameters it lowers to a `Select` over
-  the `Ddt`.
+  the `Ddt`. A flow that reads `ddt` is split into a resistive part and a
+  charge before it is differentiated ("Derivatives" below).
 - `Graph::evaluate` gives every node its value at an operating point, an
   `Inputs`: the voltage of each pair of nets, the value of each parameter,
   the temperature and the constants. It is the operating-point value,
@@ -930,6 +955,102 @@ simulation, and the `Site` of the construct it lowers.
   while summing the terminal current also returns `NonFiniteFlow`.
   Real `min` and `max` select the second operand on a tie or an unordered
   comparison, following the conditional expressions in 4.3.1.
+
+#### Derivatives
+
+**Status, 2026-12-27 (#279): the derivative stage exists, in the same
+crate.** `Model::jacobian(&mut self, &inputs)` returns the operating
+point of `Model::operating_point` with the derivative, with respect to
+every voltage input, of the resistive part and of the charge of each
+branch flow (`Jacobian::flows`) and of each net current
+(`Jacobian::currents`), and the terminal Jacobian over the nets that
+follows from the latter: `Jacobian::conductance[i][j]` is the derivative of
+the resistive current out of net `i` with respect to the potential of net
+`j`, and `Jacobian::capacitance[i][j]` that of the charge out of net `i`.
+A voltage input is the potential of its first net less that of its second,
+or of its first net alone over ground, so the two forms differ by that
+signed sum. `Graph::tangents` is the forward-mode evaluator under it: the
+value and the derivative of every node along one direction of the voltage
+inputs. The method is `&mut self` because the split appends nodes to the
+graph, once; `Model::split_flows` does that step alone and leaves the
+parts in `Model::flow_parts` and `Model::current_parts`, each a
+`FlowParts { resistive, charge }` of two optional nodes, for a consumer
+that emits code for them. Every rule below is the crate's own except where
+it cites the LRM.
+
+- **The split of a flow.** A simulator stamps the resistive current and
+  the charge of a branch apart, so a flow is written `g + ddt(q)` with `g`
+  and `q` free of `ddt`, and its derivative with respect to the voltages is
+  `dg/dV + d/dt (dq/dV)`. The split follows a `ddt` through addition,
+  subtraction, negation, multiplication and division by a value that
+  cannot change during a simulation (a literal, a parameter, `$vt` at the
+  simulation temperature: a node whose `constant` flag is set), and a
+  `Select` on such a value, which is the only `Select` the lowering lets
+  reach a `ddt` (4.5.15). On `capacitor.va` the flow `ddt(c * V) + leak * V`
+  gives the charge `c * V` and the resistive part `leak * V`, both existing
+  nodes; a `ddt` reached through a variable, a subtraction from zero, a
+  constant scale or a contribution written against the branch gives the
+  same charge up to that sign or scale. Any other use of `ddt` is
+  `FlowSplitError`, naming the flow and the node that combines the `ddt`:
+  a product with a voltage (`V(p, n) * ddt(x)`), `ddt(x) * ddt(y)`, the
+  `ddt` of an expression that reads `ddt`, a function of a `ddt` such as
+  `abs(ddt(x))` or `exp(ddt(x))`, a `ddt` under a comparison, and a scale
+  by a variable that reads a voltage. Nothing is dropped: `Model::jacobian`
+  returns `JacobianError::Split` for such a model, while its operating
+  point, where `ddt` is zero, is still `Model::operating_point`'s. Only the
+  flows and the nodes they read are split, so an assignment that reads
+  `ddt` in such a form and that no flow reads keeps its value and does not
+  stand in the way of the flows.
+- **Integer and truth values.** An integer node has derivative zero,
+  whatever its operands: a comparison, a logical or bitwise operation,
+  `abs`, `min` and `max` over integers, a conversion by `ToInteger`, and
+  the integer arms of a `Select`. An integer depends on the voltages only
+  through step functions. `ToReal` passes the zero on. `floor` and `ceil`
+  are real-valued steps and have derivative zero too. So an integer
+  parameter scales a voltage as a constant does (`count * V` has
+  derivative `count`), and `integer k; k = V(p, n)` contributes no
+  derivative through `k`.
+- **Piecewise behaviour.** A `Select` has the derivative of the arm its
+  condition selects at the operating point, the arm the value takes, and
+  the other arm is not differentiated: as `Model::operating_point` does not
+  evaluate it, a singular point or an argument outside its domain there
+  changes nothing. `abs`, `min` and `max` are their equivalences of LRM
+  4.3.1 at the discontinuity, `(x > 0) ? x : -x`, `(x < y) ? x : y` and
+  `(x > y) ? x : y`: at zero `abs` takes the negation, so `abs(V)` has
+  derivative `-1` at `V = 0`, and on a tie `min` and `max` take the second
+  operand's derivative, as the value does.
+- **Singular points.** The derivative is the chain rule over the operands,
+  and a term whose operand has derivative zero is left out. A
+  subexpression that reads no voltage input therefore keeps derivative zero
+  at a singular point: `sqrt(c)` for a parameter `c` that is zero, `acosh(1.0)`,
+  `hypot(0.0, 0.0)` and `atan2(0.0, 0.0)` all have derivative zero, and so
+  does `sqrt(V - V)`. Where an operand does vary and the function has no
+  finite derivative there, the derivative is NaN or infinity: `sqrt(0)`,
+  `ln(0)`, `pow(0, y)` for `0 < y < 1`, `pow(-1, V)`, `atan2` at `(0, 0)`
+  and `hypot` at the origin. `Model::jacobian` then returns
+  `EvalError::NonFiniteDerivative` at the part of the flow, so no entry that
+  is not a number is returned; `Graph::tangents` returns it as it is, for
+  inspection. `pow(x, y)` is differentiated as `y * x ** (y - 1)` in `x`
+  and `x ** y * ln(x)` in `y`, the latter zero at `x = 0`, where the power
+  is zero for every `y > 0` (Table 4-14); `pow(0, 2.0)` has derivative zero
+  and `pow(0, 1.0)` derivative one at zero. `x % y` has the derivative
+  `x' - trunc(x / y) * y'` of a quotient that is locally constant. A flow
+  that is not finite is `EvalError::NonFiniteFlow` before any derivative is
+  taken, as at an operating point.
+- **`ddt` itself** has no derivative with respect to the voltages at an
+  operating point: its value there is zero (4.5.3), and its derivative
+  would be the time derivative of the derivative of its argument.
+  Differentiating a node that reads `ddt` is `EvalError::Ddt`, which
+  `Graph::tangents` returns wherever a `ddt` stands in the graph.
+- **Conservation.** The currents out of a model sum to zero, so each column
+  of the terminal Jacobian sums to zero over the nets; and when no branch
+  goes to ground, a common shift of every potential changes no branch
+  voltage, so each row sums to zero too. A branch to ground carries the
+  difference to ground instead, and its column sums to that current. On
+  `resistor.va` and `diode.va` the Jacobian is `1 / R` and
+  `is / (n * vt) * exp(vd / (n * vt))`, the conductance from `p` to `n` and
+  its negation back, with no charge; on `capacitor.va` the capacitance is
+  `c` and the conductance `leak`, each with its negation.
 
 #### What is a diagnostic
 

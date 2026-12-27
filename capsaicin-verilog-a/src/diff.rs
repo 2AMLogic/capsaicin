@@ -1,0 +1,1593 @@
+//! Automatic differentiation of the expression graph and of a lowered
+//! model: the forward-mode derivative of every node with respect to the
+//! voltage inputs, the split of each flow into a resistive part and a
+//! charge, and the Jacobian of the flows and of the net currents.
+//!
+//! [Forward mode](Graph::tangents) takes one direction, a rate of change
+//! for each voltage input, and gives every real node its derivative along
+//! that direction next to its value, by the chain rule over its operands.
+//! The conventions are the crate's own except where they cite the
+//! Verilog-AMS language reference manual, version 2.4.0 ([`docs/sources.md`]):
+//!
+//! - An integer node has derivative zero, whatever its operands: a
+//!   comparison, a logical or a bitwise operation, `abs`, `min` and `max`
+//!   over integers, and a conversion by [`ToInteger`](NodeKind::ToInteger).
+//!   An integer depends on the voltages only through step functions, and
+//!   [`ToReal`](NodeKind::ToReal) passes the zero on. `floor` and `ceil`
+//!   are real-valued steps and have derivative zero too.
+//! - A [`Select`](NodeKind::Select) has the derivative of the arm its
+//!   condition selects, the arm the value takes. `abs`, `min` and `max`
+//!   follow their equivalences of LRM 4.3.1 at the discontinuity, `(x > 0)
+//!   ? x : -x`, `(x < y) ? x : y` and `(x > y) ? x : y`: at zero, and on a
+//!   tie, it is the negation or the second operand that supplies it.
+//! - A term of the chain rule whose operand has derivative zero is left
+//!   out, so a subexpression that reads no voltage input keeps derivative
+//!   zero at a singular point: `sqrt(c)` for a parameter `c` that is zero
+//!   is one, and so are `pow(0.0, y)`, `acosh(1.0)` and `hypot(0.0, 0.0)`.
+//!   Where an operand does vary and the function has no finite derivative
+//!   there, as `sqrt(0)`, `pow(0, y)` for `0 < y < 1` or `pow(x, y)` at a
+//!   negative `x` whose exponent varies, the derivative is NaN or infinity,
+//!   and [`Model::jacobian`] returns [`EvalError::NonFiniteDerivative`]
+//!   instead of an entry that is not a number.
+//! - `pow(x, y)` is differentiated as `y * x ** (y - 1)` in `x` and as
+//!   `x ** y * ln(x)` in `y`, the latter zero at `x = 0`, where the
+//!   function is zero for every `y > 0` (LRM Table 4-14). `atan2` has no
+//!   finite derivative at `(0, 0)` and `hypot` none at the origin, for a
+//!   varying argument.
+//! - `ddt` has no derivative with respect to the voltages at an operating
+//!   point: its value there is zero (LRM 4.5.3), and its derivative would
+//!   be the time derivative of the derivative of its argument.
+//!   Differentiating a node that reads `ddt` is [`EvalError::Ddt`]; a flow
+//!   is split first.
+//!
+//! # The split of a flow
+//!
+//! A simulator stamps the resistive current and the charge of a branch
+//! apart. The flow is `g + ddt(q)`, with `g` and `q` free of `ddt`, and its
+//! derivative with respect to the voltages is `dg/dV + d/dt (dq/dV)`.
+//! [`Model::split_flows`] writes each branch flow and each net current of a
+//! model in that form. It follows a `ddt` through addition, subtraction,
+//! negation, multiplication and division by a value that cannot change
+//! during a simulation (a literal, a parameter or `$temperature`), and a
+//! choice between such values; the lowering already confines `ddt` to a
+//! conditional whose condition is constant (LRM 4.5.15). Every other use of
+//! `ddt` is a [`FlowSplitError`]: a product with a voltage, `ddt(x) *
+//! ddt(y)`, the `ddt` of an expression that reads `ddt`, a function of a
+//! `ddt` or a comparison on one. Nothing is dropped: the error names the
+//! flow and the node that combines the `ddt`. Such a flow still has an
+//! operating-point value, where `ddt` is zero. Only the flows and the nodes
+//! they read are split, so an assignment that reads `ddt` in such a form
+//! and that no flow reads keeps its value and does not stand in the way.
+//!
+//! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
+
+use std::fmt;
+
+use crate::ast::{BinaryOp, Site, UnaryOp};
+use crate::graph::{
+    Constants, EvalError, Evaluation, Function, Graph, Input, Inputs, Node, NodeId, NodeKind, Type,
+    Value,
+};
+use crate::lower::{Model, OperatingPoint, Voltage};
+use crate::source::Span;
+
+/// The value and the derivative of every node of a graph along one
+/// direction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tangents {
+    /// The value of each node, as [`Graph::evaluate`] gives it.
+    pub values: Vec<Value>,
+    /// The derivative of each node along the direction: zero for an
+    /// integer node.
+    pub slopes: Vec<f64>,
+}
+
+impl Tangents {
+    /// The value of node `id`.
+    pub fn value(&self, id: NodeId) -> &Value {
+        &self.values[id.index()]
+    }
+
+    /// The derivative of node `id` along the direction.
+    pub fn slope(&self, id: NodeId) -> f64 {
+        self.slopes[id.index()]
+    }
+}
+
+impl Graph {
+    /// The value and the derivative of every node at `inputs` along
+    /// `direction`, whose entry `k` is the rate of change of voltage input
+    /// `k`; an input the direction does not name does not change. Every
+    /// node is evaluated, inactive arms included, as in
+    /// [`Graph::evaluate`], and the derivative is taken by the conventions
+    /// of this module. A graph with a `ddt` has no tangents:
+    /// [`EvalError::Ddt`] names it. Differentiate the parts that
+    /// [`Model::split_flows`] gives instead.
+    pub fn tangents(&self, inputs: &Inputs<'_>, direction: &[f64]) -> Result<Tangents, EvalError> {
+        let mut values = Vec::with_capacity(self.len());
+        let mut slopes = Vec::with_capacity(self.len());
+        for (index, node) in self.nodes().iter().enumerate() {
+            let id = NodeId::from_index(index);
+            let value = self.evaluate_node(node, |id| &values[id.index()], inputs, id)?;
+            let slope = slope_node(
+                node,
+                &value,
+                |id| &values[id.index()],
+                |id| slopes[id.index()],
+                direction,
+                &inputs.constants,
+                id,
+            )?;
+            values.push(value);
+            slopes.push(slope);
+        }
+        Ok(Tangents { values, slopes })
+    }
+}
+
+/// The derivative of `node` along `direction`, from the values of its
+/// operands, their derivatives, its own value `own` and the constants.
+/// The conventions are those of this module.
+pub(crate) fn slope_node<'a>(
+    node: &Node,
+    own: &Value,
+    value: impl Fn(NodeId) -> &'a Value,
+    slope: impl Fn(NodeId) -> f64,
+    direction: &[f64],
+    constants: &Constants,
+    id: NodeId,
+) -> Result<f64, EvalError> {
+    match &node.kind {
+        NodeKind::Input(Input::Voltage(index)) => {
+            return Ok(direction.get(*index).copied().unwrap_or(0.0));
+        }
+        NodeKind::Ddt(_) => return Err(EvalError::Ddt(id)),
+        NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => return Ok(0.0),
+        _ => {}
+    }
+    // A node whose every operand has derivative zero has derivative zero,
+    // whatever its own value: the chain rule has no term to add.
+    let varies = {
+        let mut varies = false;
+        node.kind
+            .each_operand(|operand| varies |= slope(operand) != 0.0);
+        varies
+    };
+    if !varies || node.ty == Type::Integer {
+        return Ok(0.0);
+    }
+    let real = |operand: NodeId| value(operand).to_real();
+    // One term of the chain rule, left out when its operand does not vary.
+    let term = |operand: NodeId, partial: f64| {
+        let slope = slope(operand);
+        if slope == 0.0 {
+            0.0
+        } else {
+            partial * slope
+        }
+    };
+    let own = own.to_real();
+    Ok(match &node.kind {
+        NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) | NodeKind::ToInteger(_) => {
+            unreachable!("a constant or an integer")
+        }
+        NodeKind::ToReal(a) => slope(*a),
+        NodeKind::Unary(UnaryOp::Plus, a) => slope(*a),
+        NodeKind::Unary(UnaryOp::Minus, a) => -slope(*a),
+        NodeKind::Unary(..) => 0.0,
+        NodeKind::Select {
+            condition,
+            then,
+            otherwise,
+        } => {
+            if value(*condition).is_zero() {
+                slope(*otherwise)
+            } else {
+                slope(*then)
+            }
+        }
+        NodeKind::Binary(BinaryOp::Add, a, b) => slope(*a) + slope(*b),
+        NodeKind::Binary(BinaryOp::Subtract, a, b) => slope(*a) - slope(*b),
+        NodeKind::Binary(BinaryOp::Multiply, a, b) => term(*a, real(*b)) + term(*b, real(*a)),
+        NodeKind::Binary(BinaryOp::Divide, a, b) => (slope(*a) - term(*b, own)) / real(*b),
+        NodeKind::Binary(BinaryOp::Modulo, a, b) => {
+            slope(*a) - term(*b, (real(*a) / real(*b)).trunc())
+        }
+        NodeKind::Binary(BinaryOp::Power, a, b) => {
+            power_slope(real(*a), real(*b), own, slope(*a), slope(*b))
+        }
+        NodeKind::Binary(..) => 0.0,
+        NodeKind::Call(function, args) => {
+            let x = real(args[0]);
+            // The second argument of a function of two.
+            let y = args.get(1).map_or(x, |operand| real(*operand));
+            match function {
+                Function::Ln => term(args[0], 1.0 / x),
+                Function::Log10 => term(args[0], 1.0 / (x * std::f64::consts::LN_10)),
+                Function::Exp => term(args[0], own),
+                Function::Sqrt => term(args[0], 0.5 / own),
+                Function::Abs => term(args[0], if x > 0.0 { 1.0 } else { -1.0 }),
+                Function::Floor | Function::Ceil => 0.0,
+                Function::Min => {
+                    if x < y {
+                        slope(args[0])
+                    } else {
+                        slope(args[1])
+                    }
+                }
+                Function::Max => {
+                    if x > y {
+                        slope(args[0])
+                    } else {
+                        slope(args[1])
+                    }
+                }
+                Function::Pow => power_slope(x, y, own, slope(args[0]), slope(args[1])),
+                Function::Sin => term(args[0], x.cos()),
+                Function::Cos => term(args[0], -x.sin()),
+                Function::Tan => term(args[0], 1.0 + own * own),
+                Function::Asin => term(args[0], 1.0 / (1.0 - x * x).sqrt()),
+                Function::Acos => term(args[0], -1.0 / (1.0 - x * x).sqrt()),
+                Function::Atan => term(args[0], 1.0 / (1.0 + x * x)),
+                Function::Atan2 => (term(args[0], y) - term(args[1], x)) / (x * x + y * y),
+                Function::Sinh => term(args[0], x.cosh()),
+                Function::Cosh => term(args[0], x.sinh()),
+                Function::Tanh => term(args[0], 1.0 - own * own),
+                Function::Asinh => term(args[0], 1.0 / (x * x + 1.0).sqrt()),
+                Function::Acosh => term(args[0], 1.0 / (x * x - 1.0).sqrt()),
+                Function::Atanh => term(args[0], 1.0 / (1.0 - x * x)),
+                Function::Hypot => (term(args[0], x) + term(args[1], y)) / own,
+                Function::Vt => term(args[0], constants.boltzmann / constants.charge),
+            }
+        }
+        NodeKind::Ddt(_) => unreachable!("a ddt has no derivative"),
+    })
+}
+
+/// The derivative of `x ** y` (LRM Table 4-14): `y * x ** (y - 1)` in the
+/// base and `x ** y * ln(x)` in the exponent, which is zero at `x = 0`,
+/// where the power is zero for every positive exponent. A negative base
+/// with a varying exponent has none, and the product with `ln(x)` is NaN.
+fn power_slope(x: f64, y: f64, own: f64, base: f64, exponent: f64) -> f64 {
+    let in_base = if base == 0.0 {
+        0.0
+    } else {
+        y * x.powf(y - 1.0) * base
+    };
+    let in_exponent = if exponent == 0.0 || x == 0.0 {
+        0.0
+    } else {
+        own * x.ln() * exponent
+    };
+    in_base + in_exponent
+}
+
+/// A branch flow or a net current split into the two parts a simulator
+/// stamps apart: the flow is `resistive + ddt(charge)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowParts {
+    /// The resistive current: the part of the flow that reads no `ddt`.
+    /// `None` when that part is zero.
+    pub resistive: Option<NodeId>,
+    /// The charge, whose time derivative is the rest of the flow. `None`
+    /// when the flow reads no `ddt`.
+    pub charge: Option<NodeId>,
+}
+
+/// Why a flow cannot be written as a resistive part plus the `ddt` of a
+/// charge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowSplitError {
+    /// The flow: a node of the graph.
+    pub flow: NodeId,
+    /// The `ddt` whose argument reads `ddt`, or the node that combines a
+    /// `ddt` with an operation the split cannot take apart.
+    pub at: NodeId,
+    /// Where `at` was written.
+    pub span: Span,
+}
+
+impl std::error::Error for FlowSplitError {}
+
+impl fmt::Display for FlowSplitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the flow at {} reads ddt at {} in a form that is not a sum of a resistive current, constant scales and sign changes (source file {}, byte {}), so it has no resistive part and charge",
+            self.flow, self.at, self.span.file, self.span.start
+        )
+    }
+}
+
+/// The derivative of a flow with respect to every voltage input of its
+/// model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowJacobian {
+    /// `resistive[k]` is the derivative of the resistive part with respect
+    /// to voltage input `k` ([`Model::voltages`](Model::voltages)); all
+    /// zero when the flow has no resistive part.
+    pub resistive: Vec<f64>,
+    /// `charge[k]` is the derivative of the charge with respect to voltage
+    /// input `k`; all zero when the flow reads no `ddt`.
+    pub charge: Vec<f64>,
+}
+
+impl FlowJacobian {
+    fn zero(voltages: usize) -> Self {
+        Self {
+            resistive: vec![0.0; voltages],
+            charge: vec![0.0; voltages],
+        }
+    }
+}
+
+/// The flows and the net currents of a model at one operating point, with
+/// their derivatives with respect to the voltage inputs and with respect to
+/// the potential of each net.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Jacobian {
+    /// The operating point the derivatives are taken at, as
+    /// [`Model::operating_point`] gives it: `ddt` is zero there.
+    pub point: OperatingPoint,
+    /// For each branch, in the order of [`Model::flows`](Model::flows), the
+    /// derivative of its resistive part and of its charge with respect to
+    /// each voltage input; `None` where nothing contributes to the branch.
+    pub flows: Vec<Option<FlowJacobian>>,
+    /// For each net, in the order of [`Model::currents`](Model::currents),
+    /// the derivative of the resistive part and of the charge of the
+    /// current out of it; `None` where no flow touches the net.
+    pub currents: Vec<Option<FlowJacobian>>,
+    /// `conductance[i][j]` is the derivative of the resistive current out
+    /// of net `i` with respect to the potential of net `j`, with the
+    /// potential of ground fixed at zero.
+    pub conductance: Vec<Vec<f64>>,
+    /// `capacitance[i][j]` is the derivative of the charge out of net `i`
+    /// with respect to the potential of net `j`.
+    pub capacitance: Vec<Vec<f64>>,
+}
+
+/// Why a model has no Jacobian at an operating point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JacobianError {
+    /// A flow combines `ddt` with what the split cannot take apart.
+    Split(FlowSplitError),
+    /// The operating point has no value, or a derivative is not finite.
+    Evaluation(EvalError),
+}
+
+impl From<FlowSplitError> for JacobianError {
+    fn from(error: FlowSplitError) -> Self {
+        JacobianError::Split(error)
+    }
+}
+
+impl From<EvalError> for JacobianError {
+    fn from(error: EvalError) -> Self {
+        JacobianError::Evaluation(error)
+    }
+}
+
+impl std::error::Error for JacobianError {}
+
+impl fmt::Display for JacobianError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            JacobianError::Split(error) => write!(f, "{error}"),
+            JacobianError::Evaluation(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl Model {
+    /// Writes each branch flow and each net current of the model as
+    /// `resistive + ddt(charge)`, with both parts free of `ddt`, and keeps
+    /// them in [`Model::flow_parts`] and [`Model::current_parts`], appending
+    /// the nodes of the parts to the graph. The split follows a `ddt`
+    /// through addition, subtraction, negation, a scale by a value that
+    /// cannot change during a simulation and a choice between such values;
+    /// see this module's documentation. A flow that uses `ddt` in any other
+    /// way is a [`FlowSplitError`], and nothing is split then. Calling it
+    /// again after it succeeded does nothing.
+    pub fn split_flows(&mut self) -> Result<(), FlowSplitError> {
+        if self.split {
+            return Ok(());
+        }
+        let reads = reads_ddt(&self.graph);
+        let failures = split_failures(&self.graph, &reads);
+        for flow in self.flows.iter().flatten() {
+            if let Some(at) = failures[flow.index()] {
+                return Err(FlowSplitError {
+                    flow: *flow,
+                    at,
+                    span: self.graph.node(at).site.start,
+                });
+            }
+        }
+        let len = self.graph.len();
+        let operands = operands_of(&self.graph, self.flows.iter().flatten().copied());
+        let mut parts = vec![
+            FlowParts {
+                resistive: None,
+                charge: None,
+            };
+            len
+        ];
+        // Nodes come after the nodes they read, so each part is known
+        // before the node that combines it. Only the flows and their
+        // operands are split: an assignment that reads ddt and that no flow
+        // reads keeps its value and has no parts.
+        for index in 0..len {
+            if !operands[index] {
+                continue;
+            }
+            let node = self.graph.node(NodeId::from_index(index));
+            if !reads[index] {
+                parts[index] = FlowParts {
+                    resistive: Some(NodeId::from_index(index)),
+                    charge: None,
+                };
+                continue;
+            }
+            let site = node.site.clone();
+            parts[index] = match node.kind.clone() {
+                NodeKind::Ddt(a) => FlowParts {
+                    resistive: None,
+                    charge: Some(a),
+                },
+                NodeKind::Binary(op @ (BinaryOp::Add | BinaryOp::Subtract), a, b) => combine(
+                    &mut self.graph,
+                    parts[a.index()],
+                    parts[b.index()],
+                    op,
+                    &site,
+                ),
+                NodeKind::Unary(UnaryOp::Minus, a) => {
+                    negate(&mut self.graph, parts[a.index()], &site)
+                }
+                NodeKind::Binary(BinaryOp::Multiply, a, b) => {
+                    if scale(&self.graph, &reads, a) {
+                        scaled(
+                            &mut self.graph,
+                            parts[b.index()],
+                            a,
+                            BinaryOp::Multiply,
+                            true,
+                            &site,
+                        )
+                    } else {
+                        scaled(
+                            &mut self.graph,
+                            parts[a.index()],
+                            b,
+                            BinaryOp::Multiply,
+                            false,
+                            &site,
+                        )
+                    }
+                }
+                NodeKind::Binary(BinaryOp::Divide, a, b) => scaled(
+                    &mut self.graph,
+                    parts[a.index()],
+                    b,
+                    BinaryOp::Divide,
+                    false,
+                    &site,
+                ),
+                NodeKind::Select {
+                    condition,
+                    then,
+                    otherwise,
+                } => {
+                    let (then, otherwise) = (parts[then.index()], parts[otherwise.index()]);
+                    FlowParts {
+                        resistive: chosen(
+                            &mut self.graph,
+                            condition,
+                            then.resistive,
+                            otherwise.resistive,
+                            &site,
+                        ),
+                        charge: chosen(
+                            &mut self.graph,
+                            condition,
+                            then.charge,
+                            otherwise.charge,
+                            &site,
+                        ),
+                    }
+                }
+                _ => unreachable!("validated above"),
+            };
+        }
+        self.flow_parts = self
+            .flows
+            .iter()
+            .map(|flow| flow.map(|flow| parts[flow.index()]))
+            .collect();
+        self.current_parts = current_parts(
+            &mut self.graph,
+            &self.flow_parts,
+            &self.branches,
+            self.nets.len(),
+        );
+        self.split = true;
+        Ok(())
+    }
+
+    /// The flows and the net currents of the model at `inputs` with their
+    /// derivatives: [`Model::operating_point`] first, with the same errors,
+    /// then the derivative of the resistive part and of the charge of each
+    /// flow and current with respect to every voltage input, and the
+    /// terminal Jacobian over the nets that follows from it. The split runs
+    /// first. A derivative that is NaN or infinity is
+    /// [`EvalError::NonFiniteDerivative`] at the part of the flow, so no
+    /// entry that is not a number is returned.
+    pub fn jacobian(&mut self, inputs: &Inputs<'_>) -> Result<Jacobian, JacobianError> {
+        self.split_flows()?;
+        let point = self.operating_point(inputs)?;
+        let voltages = self.voltages.len();
+        let mut flows: Vec<Option<FlowJacobian>> = self
+            .flow_parts
+            .iter()
+            .map(|parts| parts.map(|_| FlowJacobian::zero(voltages)))
+            .collect();
+        let mut currents: Vec<Option<FlowJacobian>> = self
+            .current_parts
+            .iter()
+            .map(|parts| parts.map(|_| FlowJacobian::zero(voltages)))
+            .collect();
+        for k in 0..voltages {
+            let mut direction = vec![0.0; voltages];
+            direction[k] = 1.0;
+            let mut evaluation = self.graph.differentiation(direction);
+            for (parts, jacobians) in [
+                (&self.flow_parts, &mut flows),
+                (&self.current_parts, &mut currents),
+            ] {
+                for (parts, jacobian) in parts.iter().zip(jacobians.iter_mut()) {
+                    let (Some(parts), Some(jacobian)) = (parts, jacobian) else {
+                        continue;
+                    };
+                    if let Some(node) = parts.resistive {
+                        jacobian.resistive[k] = self.derivative(&mut evaluation, node, inputs)?;
+                    }
+                    if let Some(node) = parts.charge {
+                        jacobian.charge[k] = self.derivative(&mut evaluation, node, inputs)?;
+                    }
+                }
+            }
+        }
+        let nets = self.nets.len();
+        let matrix =
+            |part: fn(&FlowJacobian) -> &Vec<f64>| terminal(&currents, part, &self.voltages, nets);
+        let conductance = matrix(|jacobian| &jacobian.resistive);
+        let capacitance = matrix(|jacobian| &jacobian.charge);
+        // The two matrices sum finite entries over the voltage inputs; an
+        // overflow there is reported at the net whose current it is.
+        for (net, (conductive, capacitive)) in conductance.iter().zip(&capacitance).enumerate() {
+            if conductive
+                .iter()
+                .chain(capacitive)
+                .any(|entry| !entry.is_finite())
+            {
+                let node = self.currents[net].expect("a net with an entry");
+                let span = self.graph.node(node).site.start;
+                return Err(EvalError::NonFiniteDerivative { node, span }.into());
+            }
+        }
+        Ok(Jacobian {
+            point,
+            flows,
+            currents,
+            conductance,
+            capacitance,
+        })
+    }
+
+    /// The derivative of `node`, which must be finite: a flow it belongs
+    /// to is finite, so a NaN or an infinity here is a singular point.
+    fn derivative(
+        &self,
+        evaluation: &mut Evaluation<'_>,
+        node: NodeId,
+        inputs: &Inputs<'_>,
+    ) -> Result<f64, EvalError> {
+        let slope = evaluation.tangent(node, inputs)?;
+        if slope.is_finite() {
+            Ok(slope)
+        } else {
+            Err(EvalError::NonFiniteDerivative {
+                node,
+                span: self.graph.node(node).site.start,
+            })
+        }
+    }
+}
+
+/// The resistive part and the charge of the current out of each net: the
+/// parts of the flows of the branches the net is the first terminal of,
+/// less those of the branches it is the second terminal of; `None` where no
+/// flow touches the net, as for [`Model::currents`](Model::currents).
+fn current_parts(
+    graph: &mut Graph,
+    flow_parts: &[Option<FlowParts>],
+    branches: &[crate::lower::Branch],
+    nets: usize,
+) -> Vec<Option<FlowParts>> {
+    (0..nets)
+        .map(|net| {
+            let mut current = None;
+            for (branch, parts) in branches.iter().zip(flow_parts) {
+                let Some(parts) = parts else {
+                    continue;
+                };
+                let site = &branch.site;
+                if branch.plus == net {
+                    current = Some(combine(
+                        graph,
+                        zero_or(current),
+                        *parts,
+                        BinaryOp::Add,
+                        site,
+                    ));
+                }
+                if branch.minus == Some(net) {
+                    let negated = negate(graph, *parts, site);
+                    current = Some(combine(
+                        graph,
+                        zero_or(current),
+                        negated,
+                        BinaryOp::Add,
+                        site,
+                    ));
+                }
+            }
+            current
+        })
+        .collect()
+}
+
+fn zero_or(parts: Option<FlowParts>) -> FlowParts {
+    parts.unwrap_or(FlowParts {
+        resistive: None,
+        charge: None,
+    })
+}
+
+/// `a op b` part by part, where a zero part adds nothing; the parts of a
+/// subtraction negate a lone second operand.
+fn combine(graph: &mut Graph, a: FlowParts, b: FlowParts, op: BinaryOp, site: &Site) -> FlowParts {
+    FlowParts {
+        resistive: joined(graph, a.resistive, b.resistive, op, site),
+        charge: joined(graph, a.charge, b.charge, op, site),
+    }
+}
+
+fn joined(
+    graph: &mut Graph,
+    a: Option<NodeId>,
+    b: Option<NodeId>,
+    op: BinaryOp,
+    site: &Site,
+) -> Option<NodeId> {
+    match (a, b) {
+        (None, None) => None,
+        (None, Some(b)) => match op {
+            BinaryOp::Add => Some(b),
+            _ => Some(graph.push(NodeKind::Unary(UnaryOp::Minus, b), Type::Real, site.clone())),
+        },
+        (Some(a), None) => Some(a),
+        (Some(a), Some(b)) => {
+            Some(graph.push(NodeKind::Binary(op, a, b), Type::Real, site.clone()))
+        }
+    }
+}
+
+fn negate(graph: &mut Graph, parts: FlowParts, site: &Site) -> FlowParts {
+    FlowParts {
+        resistive: negated(graph, parts.resistive, site),
+        charge: negated(graph, parts.charge, site),
+    }
+}
+
+fn negated(graph: &mut Graph, node: Option<NodeId>, site: &Site) -> Option<NodeId> {
+    node.map(|node| {
+        graph.push(
+            NodeKind::Unary(UnaryOp::Minus, node),
+            Type::Real,
+            site.clone(),
+        )
+    })
+}
+
+/// `parts` scaled by the constant `factor`, by `op` (`*` or `/`), with the
+/// factor written first when `factor_first`, as the source had them.
+fn scaled(
+    graph: &mut Graph,
+    parts: FlowParts,
+    factor: NodeId,
+    op: BinaryOp,
+    factor_first: bool,
+    site: &Site,
+) -> FlowParts {
+    FlowParts {
+        resistive: scaled_node(graph, parts.resistive, factor, op, factor_first, site),
+        charge: scaled_node(graph, parts.charge, factor, op, factor_first, site),
+    }
+}
+
+fn scaled_node(
+    graph: &mut Graph,
+    node: Option<NodeId>,
+    factor: NodeId,
+    op: BinaryOp,
+    factor_first: bool,
+    site: &Site,
+) -> Option<NodeId> {
+    node.map(|node| {
+        let operands = if factor_first {
+            (factor, node)
+        } else {
+            (node, factor)
+        };
+        graph.push(
+            NodeKind::Binary(op, operands.0, operands.1),
+            Type::Real,
+            site.clone(),
+        )
+    })
+}
+
+/// The choice between two parts of one kind, where a zero part is a zero
+/// literal and two zero parts are zero.
+fn chosen(
+    graph: &mut Graph,
+    condition: NodeId,
+    then: Option<NodeId>,
+    otherwise: Option<NodeId>,
+    site: &Site,
+) -> Option<NodeId> {
+    if then.is_none() && otherwise.is_none() {
+        return None;
+    }
+    let zero = graph.real(0.0, site.clone());
+    Some(graph.push(
+        NodeKind::Select {
+            condition,
+            then: then.unwrap_or(zero),
+            otherwise: otherwise.unwrap_or(zero),
+        },
+        Type::Real,
+        site.clone(),
+    ))
+}
+
+/// Whether each node of the graph is one of `roots`, the flows, or,
+/// recursively, an operand of one. Use an explicit stack because a chain
+/// of assignments can be arbitrarily deep.
+fn operands_of(graph: &Graph, roots: impl IntoIterator<Item = NodeId>) -> Vec<bool> {
+    let mut operands = vec![false; graph.len()];
+    let mut stack: Vec<NodeId> = roots.into_iter().collect();
+    while let Some(node) = stack.pop() {
+        if operands[node.index()] {
+            continue;
+        }
+        operands[node.index()] = true;
+        graph
+            .node(node)
+            .kind
+            .each_operand(|operand| stack.push(operand));
+    }
+    operands
+}
+
+/// Whether each node of the graph reads `ddt`, directly or through an
+/// operand.
+fn reads_ddt(graph: &Graph) -> Vec<bool> {
+    let mut reads = Vec::with_capacity(graph.len());
+    for node in graph.nodes() {
+        let mut read = matches!(node.kind, NodeKind::Ddt(_));
+        node.kind
+            .each_operand(|operand| read |= reads[operand.index()]);
+        reads.push(read);
+    }
+    reads
+}
+
+/// Whether `node` can scale a `ddt`: it cannot change during a simulation
+/// and it reads no `ddt`.
+fn scale(graph: &Graph, reads: &[bool], node: NodeId) -> bool {
+    graph.node(node).constant && !reads[node.index()]
+}
+
+/// For each node that reads `ddt`, the node that stops the split, if any:
+/// the node itself unless every path from it to a `ddt` goes through an
+/// addition, a subtraction, a negation, a constant scale or a choice
+/// between constant conditions, and no `ddt` reads another.
+fn split_failures(graph: &Graph, reads: &[bool]) -> Vec<Option<NodeId>> {
+    let mut failures = vec![None; graph.len()];
+    for index in 0..graph.len() {
+        if !reads[index] {
+            continue;
+        }
+        let id = NodeId::from_index(index);
+        let node = graph.node(id);
+        failures[index] = match &node.kind {
+            NodeKind::Ddt(a) if !reads[a.index()] => None,
+            NodeKind::Ddt(_) => Some(id),
+            NodeKind::Binary(BinaryOp::Add | BinaryOp::Subtract, a, b) => {
+                failures[a.index()].or(failures[b.index()])
+            }
+            NodeKind::Unary(UnaryOp::Minus, a) => failures[a.index()],
+            NodeKind::Binary(BinaryOp::Multiply, a, b) => {
+                if scale(graph, reads, *a) {
+                    failures[b.index()]
+                } else if scale(graph, reads, *b) {
+                    failures[a.index()]
+                } else {
+                    Some(id)
+                }
+            }
+            NodeKind::Binary(BinaryOp::Divide, a, b) => {
+                if scale(graph, reads, *b) {
+                    failures[a.index()]
+                } else {
+                    Some(id)
+                }
+            }
+            NodeKind::Select {
+                condition,
+                then,
+                otherwise,
+            } => {
+                if scale(graph, reads, *condition) {
+                    failures[then.index()].or(failures[otherwise.index()])
+                } else {
+                    Some(id)
+                }
+            }
+            _ => Some(id),
+        };
+    }
+    failures
+}
+
+/// The derivative of each net's part with respect to the potential of each
+/// net. A voltage input is the potential of its first net less that of its
+/// second, or of its first net alone over ground, so the derivative with
+/// respect to a voltage input contributes to the two nets with either sign.
+fn terminal(
+    currents: &[Option<FlowJacobian>],
+    part: fn(&FlowJacobian) -> &Vec<f64>,
+    voltages: &[Voltage],
+    nets: usize,
+) -> Vec<Vec<f64>> {
+    let mut matrix = vec![vec![0.0; nets]; nets];
+    for (row, jacobian) in matrix.iter_mut().zip(currents) {
+        let Some(slopes) = jacobian.as_ref().map(part) else {
+            continue;
+        };
+        for (slope, voltage) in slopes.iter().zip(voltages) {
+            row[voltage.plus] += slope;
+            if let Some(minus) = voltage.minus {
+                row[minus] -= slope;
+            }
+        }
+    }
+    matrix
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, Lowerer, MemProvider, Parser, Preprocessor};
+
+    const ELECTRICAL: &str = "\
+        nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature
+        nature Current; units = \"A\"; access = I; abstol = 1e-12; endnature
+        discipline electrical; potential Voltage; flow Current; enddiscipline
+    ";
+    const PARAMETERS: &str = "parameter real c = 1.0; parameter real d = 0.0;";
+
+    /// The module `m(p, n)` of electrical nets with the parameters `c` and
+    /// `d` and the analog `body`, lowered.
+    fn lowered(body: &str) -> Model {
+        let mut files = MemProvider::new();
+        files.add("d.va", ELECTRICAL);
+        let stream = Preprocessor::new(Config::default(), Box::new(files))
+            .preprocess_str(
+                "m.va",
+                &format!(
+                    "`include \"d.va\"\nmodule m(p, n);\n  inout p, n;\n  electrical p, n;\n  {PARAMETERS}\n  analog begin : evaluate\n{body}\n  end\nendmodule\n"
+                ),
+            )
+            .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+        let tree = Parser::default().parse(stream).unwrap();
+        let models = Lowerer::new()
+            .lower(&tree)
+            .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+        models.into_iter().next().unwrap()
+    }
+
+    /// The model of `I(p, n) <+ expression`, with the node of its flow.
+    fn flow_of(expression: &str) -> (Model, NodeId) {
+        let model = lowered(&format!("I(p, n) <+ {expression};"));
+        let flow = model.flows[0].unwrap();
+        (model, flow)
+    }
+
+    /// The inputs of `model` at `voltage`, with its parameters at their
+    /// defaults.
+    fn inputs(model: &Model, voltage: f64) -> (Box<[f64]>, Box<[Value]>) {
+        let parameters = model.parameter_values(300.0, &[]).unwrap();
+        (Box::from([voltage]), parameters.into_boxed_slice())
+    }
+
+    /// The slope of `node` along the first voltage at `voltage`, by
+    /// `Graph::tangents`.
+    fn slope(model: &Model, node: NodeId, voltage: f64) -> f64 {
+        let (voltages, parameters) = inputs(model, voltage);
+        model
+            .graph
+            .tangents(&Inputs::new(&voltages, &parameters, 300.0), &[1.0])
+            .unwrap()
+            .slope(node)
+    }
+
+    /// The value of `node` at `voltage`, by `Graph::evaluate`.
+    fn value(model: &Model, node: NodeId, voltage: f64) -> f64 {
+        let (voltages, parameters) = inputs(model, voltage);
+        match &model
+            .graph
+            .evaluate(&Inputs::new(&voltages, &parameters, 300.0))
+            .unwrap()[node.index()]
+        {
+            Value::Real(x) => *x,
+            other => panic!("a real, found {other:?}"),
+        }
+    }
+
+    /// The central difference of `node` at `voltage`.
+    fn difference(model: &Model, node: NodeId, voltage: f64) -> f64 {
+        let h = 1e-6 * voltage.abs().max(1.0);
+        (value(model, node, voltage + h) - value(model, node, voltage - h)) / (2.0 * h)
+    }
+
+    fn close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() <= 1e-5 * expected.abs().max(1e-3),
+            "{actual} is not {expected}"
+        );
+    }
+
+    /// The node as a shape over the inputs: `n5 = (* c V0)` is `(* c V0)`.
+    fn shape(model: &Model, node: NodeId) -> String {
+        let graph = &model.graph;
+        match &graph.node(node).kind {
+            NodeKind::Input(Input::Voltage(index)) => format!("V{index}"),
+            NodeKind::Input(Input::Parameter(index)) => model.parameters[*index].name.clone(),
+            NodeKind::Input(Input::Temperature) => "$temperature".to_string(),
+            NodeKind::Integer(i) => i.to_string(),
+            NodeKind::Real(x) => format!("{x:?}"),
+            NodeKind::Unary(op, a) => format!("({} {})", op.symbol(), shape(model, *a)),
+            NodeKind::Binary(op, a, b) => {
+                format!(
+                    "({} {} {})",
+                    op.symbol(),
+                    shape(model, *a),
+                    shape(model, *b)
+                )
+            }
+            NodeKind::ToReal(a) => format!("(to_real {})", shape(model, *a)),
+            NodeKind::ToInteger(a) => format!("(to_integer {})", shape(model, *a)),
+            NodeKind::Call(function, args) => format!(
+                "({} {})",
+                function.name(),
+                args.iter()
+                    .map(|a| shape(model, *a))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            NodeKind::Select {
+                condition,
+                then,
+                otherwise,
+            } => format!(
+                "(?: {} {} {})",
+                shape(model, *condition),
+                shape(model, *then),
+                shape(model, *otherwise)
+            ),
+            NodeKind::Ddt(a) => format!("(ddt {})", shape(model, *a)),
+        }
+    }
+
+    #[test]
+    fn every_function_and_operator_matches_a_finite_difference() {
+        let cases: &[(&str, &[f64])] = &[
+            ("V(p, n)", &[0.7, -0.7]),
+            ("-V(p, n) + 1.0", &[0.7]),
+            ("2.0 * V(p, n) - V(p, n) * c", &[0.7]),
+            ("c / V(p, n)", &[0.7, -0.7]),
+            ("V(p, n) / (c + 1.0)", &[0.7]),
+            ("V(p, n) % 3.75", &[10.0, -10.0]),
+            ("V(p, n) ** 3", &[0.7, -0.7]),
+            ("V(p, n) ** V(p, n)", &[0.7, 2.0]),
+            ("pow(V(p, n), 2.5)", &[0.7]),
+            ("pow(-V(p, n), 3.0)", &[0.7, 0.0]),
+            ("pow(2.0, V(p, n))", &[0.7]),
+            ("pow(c, V(p, n))", &[0.7]),
+            ("sqrt(V(p, n))", &[0.7]),
+            ("ln(V(p, n))", &[0.7, 5.0]),
+            ("log(V(p, n))", &[0.7, 5.0]),
+            ("exp(V(p, n))", &[0.7, -3.0]),
+            ("sin(V(p, n))", &[0.7, -2.0]),
+            ("cos(V(p, n))", &[0.7, -2.0]),
+            ("tan(V(p, n))", &[0.7, -0.2]),
+            ("asin(V(p, n))", &[0.7, -0.7]),
+            ("acos(V(p, n))", &[0.7, -0.7]),
+            ("atan(V(p, n))", &[0.7, -3.0]),
+            ("atan2(V(p, n), 2.0)", &[0.7, -0.7]),
+            ("atan2(2.0, V(p, n))", &[0.7, -0.7]),
+            ("sinh(V(p, n))", &[0.7, -0.2]),
+            ("cosh(V(p, n))", &[0.7]),
+            ("tanh(V(p, n))", &[0.7, -2.0]),
+            ("asinh(V(p, n))", &[0.7, -3.0]),
+            ("acosh(2.0 + V(p, n))", &[0.7, -0.5]),
+            ("atanh(V(p, n))", &[0.7, -0.7]),
+            ("hypot(V(p, n), 2.0)", &[0.7, -3.0]),
+            ("hypot(3.0, V(p, n))", &[0.7]),
+            ("$vt(300.0 + V(p, n))", &[0.7]),
+            ("abs(V(p, n)) + 2.0 * abs(-V(p, n))", &[0.7, -0.7]),
+            ("min(V(p, n), 1.0) + max(V(p, n), -1.0)", &[0.7, -0.7]),
+            ("hypot(V(p, n), 2.0 * V(p, n))", &[0.7]),
+            ("V(p, n) * V(p, n) / (1.0 + V(p, n) ** 2)", &[0.7, -0.7]),
+        ];
+        for (expression, voltages) in cases {
+            let (model, flow) = flow_of(expression);
+            for voltage in voltages.iter().copied() {
+                let slope = slope(&model, flow, voltage);
+                close(slope, difference(&model, flow, voltage));
+            }
+        }
+    }
+
+    #[test]
+    fn integer_truth_and_step_results_have_zero_derivative() {
+        for expression in [
+            "floor(V(p, n))",
+            "ceil(V(p, n))",
+            "1.0 * (V(p, n) > 0.5)",
+            "1.0 * (V(p, n) == 0.0)",
+            "1.0 * (V(p, n) != 1.0)",
+            "1.0 * !(V(p, n) < 2.0)",
+            "1.0 * ((V(p, n) > 0.0) && (V(p, n) < 1.0))",
+            "1.0 * (V(p, n) ? 3 : 4)",
+            "abs(3 - 2) + min(1, V(p, n) > 0.0) + max(V(p, n) < 1.0, 0)",
+            "5.0 * floor(V(p, n)) + 2.0",
+        ] {
+            let (model, flow) = flow_of(expression);
+            for voltage in [0.3, 0.7] {
+                assert_eq!(
+                    slope(&model, flow, voltage),
+                    0.0,
+                    "{expression} at {voltage}"
+                );
+            }
+        }
+        // An integer variable that reads a voltage keeps its derivative zero.
+        let model = lowered("integer k; k = V(p, n); I(p, n) <+ k + 0.5 * k;");
+        let flow = model.flows[0].unwrap();
+        assert_eq!(slope(&model, flow, 0.7), 0.0);
+        // A real variable passes the derivative on.
+        let model = lowered("real x; x = 2.0 * V(p, n); I(p, n) <+ x * x;");
+        let flow = model.flows[0].unwrap();
+        close(slope(&model, flow, 0.7), 8.0 * 0.7);
+    }
+
+    #[test]
+    fn a_select_takes_the_derivative_of_the_arm_its_condition_selects() {
+        let (model, flow) = flow_of("(V(p, n) > 0.5) ? V(p, n) * V(p, n) : 3.0 * V(p, n)");
+        for (voltage, expected) in [(0.3, 3.0), (0.5, 3.0), (0.7, 1.4)] {
+            assert_eq!(slope(&model, flow, voltage), expected, "at {voltage}");
+        }
+        let model =
+            lowered("if (V(p, n) > 0.0) I(p, n) <+ 3.0; else I(p, n) <+ V(p, n) * V(p, n);");
+        let flow = model.flows[0].unwrap();
+        for (voltage, expected) in [(1.0, 0.0), (-1.0, -2.0), (0.0, 0.0)] {
+            assert_eq!(slope(&model, flow, voltage), expected, "at {voltage}");
+        }
+        // A parameter selects once, and both arms are differentiated.
+        let model = lowered("I(p, n) <+ (c > 0.5) ? 2.0 * V(p, n) : 3.0 * V(p, n);");
+        let flow = model.flows[0].unwrap();
+        assert_eq!(slope(&model, flow, 0.7), 2.0);
+    }
+
+    #[test]
+    fn abs_min_and_max_take_the_second_operand_at_the_discontinuity() {
+        let (model, flow) = flow_of("abs(V(p, n))");
+        for (voltage, expected) in [(0.0, -1.0), (0.5, 1.0), (-0.5, -1.0)] {
+            assert_eq!(slope(&model, flow, voltage), expected, "abs at {voltage}");
+        }
+        let (model, flow) = flow_of("min(V(p, n), 0.5 * V(p, n))");
+        for (voltage, expected) in [(0.0, 0.5), (0.2, 0.5), (-0.2, 1.0)] {
+            assert_eq!(slope(&model, flow, voltage), expected, "min at {voltage}");
+        }
+        let (model, flow) = flow_of("max(V(p, n), 0.5 * V(p, n))");
+        for (voltage, expected) in [(0.0, 0.5), (0.2, 1.0), (-0.2, 0.5)] {
+            assert_eq!(slope(&model, flow, voltage), expected, "max at {voltage}");
+        }
+        let (model, flow) = flow_of("min(V(p, n), 0.5)");
+        assert_eq!(slope(&model, flow, 0.5), 0.0, "the second operand on a tie");
+        let (model, flow) = flow_of("max(V(p, n), 0.5)");
+        assert_eq!(slope(&model, flow, 0.5), 0.0, "the second operand on a tie");
+    }
+
+    #[test]
+    fn a_voltage_independent_subexpression_keeps_a_zero_slope_at_a_singular_point() {
+        // `d` is a parameter whose value is zero.
+        for expression in [
+            "sqrt(d)",
+            "pow(d, 0.5)",
+            "pow(d, 2.0)",
+            "acosh(1.0)",
+            "hypot(d, d)",
+            "atan2(d, d)",
+            "d * d / (d + 1.0)",
+            "V(p, n) * sqrt(d)",
+            "sqrt(V(p, n) - V(p, n))",
+            "sqrt(1.0 - 1.0)",
+            "1.0 / d",
+        ] {
+            let (model, flow) = flow_of(&format!("{expression} + 0.0"));
+            let value = value(&model, flow, 0.7);
+            assert_eq!(
+                value.is_infinite(),
+                expression.contains("1.0 / d"),
+                "{expression}: {value}"
+            );
+            assert_eq!(slope(&model, flow, 0.7), 0.0, "{expression}");
+        }
+        // A voltage that varies at a singular point has a derivative that
+        // is not finite, and the Jacobian refuses it, after the value.
+        for expression in [
+            "sqrt(V(p, n))",
+            "pow(V(p, n), 0.5)",
+            "1.0 / V(p, n)",
+            "pow(-1.0, V(p, n))",
+        ] {
+            let (model, flow) = flow_of(expression);
+            assert!(!slope(&model, flow, 0.0).is_finite(), "{expression}");
+        }
+        for expression in ["sqrt(V(p, n))", "pow(V(p, n), 0.5)", "pow(-1.0, V(p, n))"] {
+            let (mut model, flow) = flow_of(expression);
+            let parameters = model.parameter_values(300.0, &[]).unwrap();
+            let span = model.graph.node(flow).site.start;
+            assert_eq!(
+                model.jacobian(&Inputs::new(&[0.0], &parameters, 300.0)),
+                Err(JacobianError::Evaluation(EvalError::NonFiniteDerivative {
+                    node: flow,
+                    span,
+                })),
+                "{expression}"
+            );
+        }
+        // A flow that is not finite is reported as such, as at an operating point.
+        let (mut model, flow) = flow_of("1.0 / V(p, n)");
+        let parameters = model.parameter_values(300.0, &[]).unwrap();
+        let span = model.contributions[0].site.start;
+        assert_eq!(
+            model.jacobian(&Inputs::new(&[0.0], &parameters, 300.0)),
+            Err(JacobianError::Evaluation(EvalError::NonFiniteFlow {
+                node: flow,
+                span
+            }))
+        );
+        // At points where the derivative is finite it is returned.
+        for (expression, voltage, expected) in [
+            ("sqrt(V(p, n))", 0.25, 1.0),
+            ("pow(V(p, n), 2.0)", 0.0, 0.0),
+            ("pow(V(p, n), 1.0)", 0.0, 1.0),
+            ("pow(d, V(p, n))", 0.7, 0.0),
+            ("1.0 / V(p, n)", 2.0, -0.25),
+            ("pow(-V(p, n), 3.0)", 0.5, -3.0 * 0.25),
+        ] {
+            let (model, flow) = flow_of(expression);
+            assert_eq!(
+                slope(&model, flow, voltage),
+                expected,
+                "{expression} at {voltage}"
+            );
+        }
+    }
+
+    #[test]
+    fn ddt_has_no_derivative_until_the_flow_is_split() {
+        let (model, flow) = flow_of("ddt(V(p, n))");
+        assert!(matches!(model.graph.node(flow).kind, NodeKind::Ddt(_)));
+        let (voltages, parameters) = inputs(&model, 0.7);
+        assert_eq!(
+            model
+                .graph
+                .tangents(&Inputs::new(&voltages, &parameters, 300.0), &[1.0]),
+            Err(EvalError::Ddt(flow))
+        );
+    }
+
+    #[test]
+    fn the_split_follows_ddt_through_variables_signs_and_constant_scales() {
+        for (body, flow_shape, resistive, charge) in [
+            (
+                "real q; q = c * V(p, n); I(p, n) <+ ddt(q);",
+                "(ddt (* c V0))",
+                None,
+                Some("(* c V0)"),
+            ),
+            (
+                "I(p, n) <+ (0.0 - 2.0 * ddt(c * V(p, n))) / 3.0;",
+                "(/ (- 0.0 (* 2.0 (ddt (* c V0)))) 3.0)",
+                Some("(/ 0.0 3.0)"),
+                Some("(/ (- (* 2.0 (* c V0))) 3.0)"),
+            ),
+            (
+                "I(n, p) <+ ddt(c * V(p, n));",
+                "(ddt (* c (- V0)))",
+                None,
+                Some("(* c (- V0))"),
+            ),
+            (
+                "I(p, n) <+ 0.0 - ddt(c * V(p, n));",
+                "(- 0.0 (ddt (* c V0)))",
+                Some("0.0"),
+                Some("(- (* c V0))"),
+            ),
+            (
+                "I(p, n) <+ ddt(c * V(p, n)) + V(p, n) / 1.0k;",
+                "(+ (ddt (* c V0)) (/ V0 1000.0))",
+                Some("(/ V0 1000.0)"),
+                Some("(* c V0)"),
+            ),
+            (
+                "real k; k = 2.0 * c; I(p, n) <+ k * ddt(V(p, n)) + $vt * ddt(3.0 * V(p, n));",
+                "(+ (* (* 2.0 c) (ddt V0)) (* ($vt $temperature) (ddt (* 3.0 V0))))",
+                None,
+                Some("(+ (* (* 2.0 c) V0) (* ($vt $temperature) (* 3.0 V0)))"),
+            ),
+            (
+                "I(p, n) <+ ddt(c * V(p, n)) + ((V(p, n) > 0.5) ? 1.0 : 2.0);",
+                "(+ (ddt (* c V0)) (?: (> V0 0.5) 1.0 2.0))",
+                Some("(?: (> V0 0.5) 1.0 2.0)"),
+                Some("(* c V0)"),
+            ),
+            (
+                "I(p, n) <+ 2.0 * (V(p, n) + ddt(c * V(p, n)));",
+                "(* 2.0 (+ V0 (ddt (* c V0))))",
+                Some("(* 2.0 V0)"),
+                Some("(* 2.0 (* c V0))"),
+            ),
+            (
+                "I(p, n) <+ ddt(c * V(p, n)); I(p, n) <+ -V(p, n);",
+                "(+ (ddt (* c V0)) (- V0))",
+                Some("(- V0)"),
+                Some("(* c V0)"),
+            ),
+        ] {
+            let mut model = lowered(body);
+            let flow = model.flows[0].unwrap();
+            assert_eq!(shape(&model, flow), flow_shape, "{body}");
+            model.split_flows().unwrap();
+            let parts = model.flow_parts[0].unwrap();
+            assert_eq!(
+                parts.resistive.map(|node| shape(&model, node)),
+                resistive.map(str::to_string),
+                "{body}"
+            );
+            assert_eq!(
+                parts.charge.map(|node| shape(&model, node)),
+                charge.map(str::to_string),
+                "{body}"
+            );
+            assert_eq!(model.currents.len(), model.current_parts.len());
+            assert_eq!(model.flows.len(), model.flow_parts.len());
+            // The current out of the branch's first net is the flow, and
+            // the current out of its second net the negation, part by part.
+            let (plus, minus) = (model.branches[0].plus, model.branches[0].minus.unwrap());
+            assert_eq!(model.current_parts[plus], Some(parts), "{body}");
+            let current_n = model.current_parts[minus].unwrap();
+            for (out, part) in [
+                (current_n.resistive, parts.resistive),
+                (current_n.charge, parts.charge),
+            ] {
+                match (out, part) {
+                    (None, None) => {}
+                    (Some(out), Some(part)) => assert!(
+                        matches!(&model.graph.node(out).kind, NodeKind::Unary(UnaryOp::Minus, inner) if *inner == part),
+                        "{body}: {} is not the negation of {}",
+                        shape(&model, out),
+                        shape(&model, part)
+                    ),
+                    _ => panic!("{body}: {out:?} against {part:?}"),
+                }
+            }
+            // Each part is free of ddt, so it has a derivative.
+            let parameters = model.parameter_values(300.0, &[]).unwrap();
+            model
+                .jacobian(&Inputs::new(&[0.7], &parameters, 300.0))
+                .unwrap();
+            let len = model.graph.len();
+            model.split_flows().unwrap();
+            assert_eq!(
+                model.graph.len(),
+                len,
+                "{body}: splitting again appends nothing"
+            );
+        }
+        // A constant condition selects between two splittable arms.
+        let mut model = lowered("I(p, n) <+ (c > 0.5) ? ddt(V(p, n)) : ddt(2.0 * V(p, n));");
+        model.split_flows().unwrap();
+        let parts = model.flow_parts[0].unwrap();
+        assert_eq!(
+            shape(&model, parts.charge.unwrap()),
+            "(?: (> c 0.5) V0 (* 2.0 V0))"
+        );
+        assert_eq!(parts.resistive, None, "neither arm has a resistive part");
+    }
+
+    #[test]
+    fn an_assignment_no_flow_reads_does_not_block_the_split() {
+        // The square root of a ddt is no form a flow can take, but no flow
+        // reads it: the flow splits, and the assignment keeps its value.
+        let mut model = lowered("real d; d = sqrt(ddt(V(p, n))); I(p, n) <+ ddt(c * V(p, n));");
+        model.split_flows().unwrap();
+        let parts = model.flow_parts[0].unwrap();
+        assert_eq!(shape(&model, parts.charge.unwrap()), "(* c V0)");
+        let derivatives = jacobian(&mut model, &[0.7], 300.0).unwrap();
+        exact(derivatives.flows[0].as_ref().unwrap().charge[0], 1.0);
+        // Read by a flow through a comparison, it is refused.
+        let mut model =
+            lowered("real d; d = sqrt(ddt(V(p, n))); I(p, n) <+ d > 0.0 ? V(p, n) : 0.0;");
+        assert_eq!(
+            model.split_flows(),
+            Err(FlowSplitError {
+                flow: model.flows[0].unwrap(),
+                at: find(&model, "(?: (> (sqrt (ddt V0)) 0.0) V0 0.0)"),
+                span: model
+                    .graph
+                    .node(find(&model, "(?: (> (sqrt (ddt V0)) 0.0) V0 0.0)"))
+                    .site
+                    .start,
+            })
+        );
+    }
+
+    #[test]
+    fn a_chain_of_assignments_through_ddt_is_split_without_recursing() {
+        // 5000 variables, each twice the one before plus one, from a ddt.
+        let count = 5000;
+        let declarations: Vec<String> = (0..count).map(|i| format!("x{i}")).collect();
+        let assignments: Vec<String> = (0..count)
+            .map(|i| {
+                if i == 0 {
+                    "x0 = ddt(c * V(p, n));".to_string()
+                } else {
+                    format!("x{i} = 2.0 * x{} + 1.0;", i - 1)
+                }
+            })
+            .collect();
+        let mut model = lowered(&format!(
+            "real {}; {} I(p, n) <+ x{};",
+            declarations.join(", "),
+            assignments.join(" "),
+            count - 1
+        ));
+        let before = model.graph.len();
+        model.split_flows().unwrap();
+        let parts = model.flow_parts[0].unwrap();
+        // The charge is the chain with the ddt taken out, so it is a new
+        // node; the resistive part is the chain of the added ones.
+        assert!(parts.charge.unwrap().index() >= before);
+        assert!(parts.resistive.unwrap().index() >= before);
+        // 2^5000 overflows a double many times over: the flow is not finite,
+        // which the operating point reports before any derivative.
+        assert!(matches!(
+            jacobian(&mut model, &[0.7], 300.0),
+            Err(JacobianError::Evaluation(EvalError::NonFiniteFlow { .. }))
+        ));
+        // With one step per variable, the charge is c * 2^count * V.
+        let assignments: Vec<String> = (0..count)
+            .map(|i| {
+                if i == 0 {
+                    "x0 = ddt(c * V(p, n));".to_string()
+                } else {
+                    format!("x{i} = 0.5 * x{};", i - 1)
+                }
+            })
+            .collect();
+        let mut model = lowered(&format!(
+            "real {}; {} I(p, n) <+ x{};",
+            declarations.join(", "),
+            assignments.join(" "),
+            count - 1
+        ));
+        let derivatives = jacobian(&mut model, &[0.7], 300.0).unwrap();
+        exact(
+            derivatives.flows[0].as_ref().unwrap().charge[0],
+            0.5f64.powi(count),
+        );
+    }
+
+    fn find(model: &Model, shape: &str) -> NodeId {
+        (0..model.graph.len())
+            .map(NodeId::from_index)
+            .find(|id| self::shape(model, *id) == shape)
+            .unwrap_or_else(|| panic!("no node {shape}"))
+    }
+
+    fn jacobian(
+        model: &mut Model,
+        voltages: &[f64],
+        temperature: f64,
+    ) -> Result<Jacobian, JacobianError> {
+        let parameters = model.parameter_values(temperature, &[]).unwrap();
+        model.jacobian(&Inputs::new(voltages, &parameters, temperature))
+    }
+
+    fn exact(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+            "{actual} is not {expected}"
+        );
+    }
+
+    #[test]
+    fn a_flow_that_uses_ddt_in_any_other_way_cannot_be_split() {
+        for (body, at_shape) in [
+            (
+                "I(p, n) <+ V(p, n) * ddt(c * V(p, n));",
+                "(* V0 (ddt (* c V0)))",
+            ),
+            (
+                "I(p, n) <+ ddt(V(p, n)) * ddt(2.0 * V(p, n));",
+                "(* (ddt V0) (ddt (* 2.0 V0)))",
+            ),
+            ("I(p, n) <+ ddt(ddt(V(p, n)));", "(ddt (ddt V0))"),
+            ("I(p, n) <+ abs(ddt(V(p, n)));", "(abs (ddt V0))"),
+            (
+                "I(p, n) <+ 2.0 / (ddt(V(p, n)) + 1.0);",
+                "(/ 2.0 (+ (ddt V0) 1.0))",
+            ),
+            ("I(p, n) <+ exp(ddt(V(p, n)));", "(exp (ddt V0))"),
+            (
+                "I(p, n) <+ (ddt(V(p, n)) > 0.0) ? 1.0 : 2.0;",
+                "(?: (> (ddt V0) 0.0) 1.0 2.0)",
+            ),
+            (
+                "real k; k = V(p, n); I(p, n) <+ k * ddt(c * V(p, n));",
+                "(* V0 (ddt (* c V0)))",
+            ),
+            ("I(p, n) <+ ddt(1.0) * V(p, n);", "(* (ddt 1.0) V0)"),
+            ("I(p, n) <+ ddt(V(p, n)) / V(p, n);", "(/ (ddt V0) V0)"),
+            (
+                "I(p, n) <+ ddt(V(p, n)) + sqrt(ddt(2.0 * V(p, n)));",
+                "(sqrt (ddt (* 2.0 V0)))",
+            ),
+            (
+                "I(p, n) <+ 3.0 * ddt(V(p, n)) + V(p, n) * ddt(2.0 * V(p, n));",
+                "(* V0 (ddt (* 2.0 V0)))",
+            ),
+        ] {
+            let mut model = lowered(body);
+            let flow = model.flows[0].unwrap();
+            let len = model.graph.len();
+            let at = (0..len)
+                .map(NodeId::from_index)
+                .find(|id| shape(&model, *id) == at_shape)
+                .unwrap_or_else(|| panic!("{body}: no node {at_shape}"));
+            let span = model.graph.node(at).site.start;
+            assert_eq!(
+                model.split_flows(),
+                Err(FlowSplitError { flow, at, span }),
+                "{body}"
+            );
+            assert!(
+                model.flow_parts.is_empty() && model.graph.len() == len,
+                "{body}: nothing is split"
+            );
+            // The operating point is still available, with ddt at zero.
+            let parameters = model.parameter_values(300.0, &[]).unwrap();
+            let point = model
+                .operating_point(&Inputs::new(&[0.7], &parameters, 300.0))
+                .unwrap();
+            assert!(
+                point.flows[0].as_ref().unwrap().to_real().is_finite(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_jacobian_of_small_flows_is_their_slope_and_conserves_current() {
+        // A branch between p and n with a resistor and a capacitor, and a
+        // branch from each of two other nets to ground.
+        let mut files = MemProvider::new();
+        files.add("d.va", ELECTRICAL);
+        let stream = Preprocessor::new(Config::default(), Box::new(files))
+            .preprocess_str(
+                "m.va",
+                &format!(
+                    "`include \"d.va\"\nmodule m(p, n, g1, g2);\n  inout p, n, g1, g2;\n  electrical p, n, g1, g2;\n  {PARAMETERS}\n  analog begin\n    I(p, n) <+ V(p, n) / 1.0k + ddt(2.0 * c * V(p, n));\n    I(g1) <+ V(g1) * 3.0;\n    I(g2) <+ -V(g2);\n  end\nendmodule\n"
+                ),
+            )
+            .unwrap();
+        let tree = Parser::default().parse(stream).unwrap();
+        let mut model = Lowerer::new()
+            .lower(&tree)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let [p, n, g1, g2] = ["p", "n", "g1", "g2"].map(|net| model.net(net).unwrap());
+        // The voltage inputs, in the order of first reference.
+        let between = model
+            .voltages
+            .iter()
+            .position(|v| (v.plus, v.minus) == (p, Some(n)))
+            .unwrap();
+        let [to_g1, to_g2] = [g1, g2].map(|net| {
+            model
+                .voltages
+                .iter()
+                .position(|v| (v.plus, v.minus) == (net, None))
+                .unwrap()
+        });
+        assert_eq!([between, to_g1, to_g2], [0, 1, 2]);
+        let parameters = model.parameter_values(300.0, &[]).unwrap();
+        let jacobian = model
+            .jacobian(&Inputs::new(&[0.7, 1.5, -2.0], &parameters, 300.0))
+            .unwrap();
+        let (g, cap) = (1e-3, 2.0);
+        let pn = jacobian.flows[model
+            .branches
+            .iter()
+            .position(|b| (b.plus, b.minus) == (p, Some(n)))
+            .unwrap()]
+        .as_ref()
+        .unwrap();
+        assert_eq!(pn.resistive, [g, 0.0, 0.0]);
+        assert_eq!(pn.charge, [cap, 0.0, 0.0]);
+        // V(p, n) is the potential of p less that of n, so each part of
+        // the current out of p is the negation of the one out of n.
+        assert_eq!(jacobian.conductance[p], [g, -g, 0.0, 0.0]);
+        assert_eq!(jacobian.capacitance[p], [cap, -cap, 0.0, 0.0]);
+        assert_eq!(jacobian.conductance[n], [-g, g, 0.0, 0.0]);
+        assert_eq!(jacobian.capacitance[n], [-cap, cap, 0.0, 0.0]);
+        // A branch to ground reads its own net alone.
+        assert_eq!(jacobian.conductance[g1], &[0.0, 0.0, 3.0, 0.0]);
+        assert_eq!(jacobian.capacitance[g1], [0.0; 4]);
+        assert_eq!(jacobian.conductance[g2], &[0.0, 0.0, 0.0, -1.0]);
+        // A column sums to zero over the nets when its net has no branch
+        // to ground: a common shift of p and n changes no current. A net
+        // with a grounded branch sends that current to ground instead.
+        for matrix in [&jacobian.conductance, &jacobian.capacitance] {
+            for column in [p, n] {
+                let sum: f64 = matrix.iter().map(|row| row[column]).sum();
+                assert_eq!(sum, 0.0, "column {column}");
+            }
+            let to_ground: f64 = matrix.iter().map(|row| row[g1]).sum();
+            assert_eq!(to_ground, matrix[g1][g1]);
+        }
+        // The net current with respect to the voltage inputs is the signed
+        // sum of the branch flows', and the operating point comes along.
+        assert_eq!(
+            jacobian.currents[n].as_ref().unwrap().charge,
+            [-cap, 0.0, 0.0]
+        );
+        assert_eq!(
+            jacobian.currents[g1].as_ref().unwrap().resistive,
+            &[0.0, 3.0, 0.0]
+        );
+        assert_eq!(jacobian.point.currents[p], Some(Value::Real(g * 0.7)));
+        assert_eq!(jacobian.point.currents[g2], Some(Value::Real(2.0)));
+    }
+}
