@@ -161,6 +161,7 @@ pub mod ast;
 pub mod config;
 pub mod diagnostic;
 pub mod diff;
+pub mod emit;
 pub mod files;
 pub mod graph;
 pub mod keywords;
@@ -178,6 +179,7 @@ pub use ast::{
 pub use config::{Config, Define, Limits};
 pub use diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 pub use diff::{FlowJacobian, FlowParts, FlowSplitError, Jacobian, JacobianError, Tangents};
+pub use emit::{emit, EmitError};
 pub use files::{FileProvider, FsProvider, MemProvider};
 pub use graph::{
     Constants, EvalError, Function, Graph, Input, Inputs, Node, NodeId, NodeKind, Type, Value,

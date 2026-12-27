@@ -1,7 +1,7 @@
 # capsaicin-verilog-a
 
-The source-aware lexer, macro preprocessor, parser and name resolution and
-lowering of the Verilog-A front end of
+The source-aware lexer, macro preprocessor, parser, name resolution,
+lowering, differentiation and Rust emitter of the Verilog-A front end of
 [capsaicin](https://github.com/2AMLogic/capsaicin). It turns Verilog-A
 source text into a stream of tokens that keep the file, line and column
 they were written at, through `` `include ``, `` `define ``, `` `undef ``,
@@ -204,8 +204,66 @@ assert_eq!(jacobian.flows[0].as_ref().unwrap().charge_value, 1.0e-12);
 # }
 ```
 
+A model with no charge is then emitted as Rust: a device block that
+implements `capsaicin::newton::Block`, with its parameters and temperature
+bound per instance. The emitter walks the graph once, when it runs, and
+writes one `let` per node and per derivative; nothing walks it at
+evaluation time. A construct it does not support, a charge among them, is
+an error that names the construct and where it stands:
+
+```rust
+# use capsaicin_verilog_a::graph::Inputs;
+# use capsaicin_verilog_a::{Config, EmitError, Lowerer, MemProvider, Parser, Preprocessor};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let mut files = MemProvider::new();
+# files.add("d.va", r#"nature Voltage; units = "V"; access = V; abstol = 1e-6; endnature
+# nature Current; units = "A"; access = I; abstol = 1e-12; endnature
+# discipline electrical; potential Voltage; flow Current; enddiscipline
+# "#);
+let mut preprocessor = Preprocessor::new(Config::default(), Box::new(files));
+let mut emit = |source: &str, text: &str| -> Result<String, EmitError> {
+    let stream = preprocessor.preprocess_str(source, text).unwrap();
+    let tree = Parser::default().parse(stream).unwrap();
+    let mut model = Lowerer::new().lower(&tree).unwrap().remove(0);
+    capsaicin_verilog_a::emit(&mut model, source)
+};
+let resistor = emit(
+    "r.va",
+    r#"`include "d.va"
+module smoke_resistor(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k from (0.0:inf);
+  analog I(p, n) <+ V(p, n) / r;
+endmodule
+"#,
+)?;
+assert!(resistor.contains("impl Block for SmokeResistor {"));
+assert!(resistor.contains("support::BindError::out_of_range(module, \"r\""));
+assert!(matches!(
+    emit("c.va", r#"`include "d.va"
+module c(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(1.0p * V(p, n));
+endmodule
+"#)
+    .unwrap_err(),
+    EmitError::Charge { ref net, .. } if net == "p"
+));
+# Ok(())
+# }
+```
+
+The smoke resistor and the smoke diode are emitted into the crate
+[`capsaicin-verilog-a-devices`](../capsaicin-verilog-a-devices), whose tests
+regenerate them, hold them to `Model::operating_point` and
+`Model::jacobian`, and run decks built on them against the pinned ngspice.
+`cargo run -p capsaicin-verilog-a --example emit -- FILE` emits a file's
+module from the command line.
+
 The token stream, the syntax tree, the graph and its derivatives, the
-configuration and every diagnostic are documented in
+generated devices, the configuration and every diagnostic are documented in
 [`docs/verilog-a.md`](../docs/verilog-a.md), which also says which rules
 come from the Verilog-AMS language reference manual, version 2.4.0, and
 which are this crate's own.

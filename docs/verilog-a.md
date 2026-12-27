@@ -314,7 +314,10 @@ has no measured bound from another platform.
 3. A vector math library for `exp`, `ln` and `pow`, chosen under the
    dependency rule, with the toy measurement repeated through it.
 4. The compiler on the smoke-test models, differential-tested against the
-   built-in oracle, then PSP.
+   built-in oracle, then PSP. In place since 2026-12-27 (#280) for the
+   resistor and the diode: generated into `capsaicin-verilog-a-devices`,
+   held to the graph and to four decks of the pinned oracle ("The generated
+   devices" below). The capacitor waits for its charge (#281).
 
 ## The token stream
 
@@ -326,7 +329,9 @@ tree for the smoke-model subset ("The syntax tree" below), and since
 analog block to a typed expression graph ("Name resolution and the
 expression graph" below), and since 2026-12-27 (#279) it differentiates
 that graph: each flow into a resistive part and a charge, and their
-Jacobian with respect to the voltages ("Derivatives" below).
+Jacobian with respect to the voltages ("Derivatives" below), and since
+2026-12-27 (#280) it emits the Rust device of a model with no charge, a
+block the Newton iteration drives ("The generated devices" below).
 The crate is written from
 the Verilog-AMS language reference manual, version 2.4.0, the edition whose
 `disciplines.vams` the PDKs copy ([`sources.md`](sources.md)). The LRM
@@ -741,6 +746,15 @@ compact model the oracle compiles.
   file: `cargo run -p capsaicin-verilog-a --example preprocess --
   -I<dir> [-Dname[=value]] <file>...` prints every diagnostic, or how many
   tokens and files a run produced.
+- `examples/emit.rs` emits the Rust device of a module from the command
+  line, as "The generated devices" below records; an error names the
+  module, the construct and where it stands.
+- The tests of the emitter are in the crate that holds its output,
+  `capsaicin-verilog-a-devices`: `tests/generated.rs` regenerates the
+  committed devices and compares them byte for byte, `tests/agreement.rs`
+  holds each block to `Model::operating_point` and `Model::jacobian`,
+  `tests/binding.rs` the binding and its errors, `tests/emitter.rs` every
+  refusal, and `tests/oracle.rs` four decks against the pinned oracle.
 
 **One check on a real model, 2026-12-19.** The fourteen Verilog-A and
 `.include` files of `psp103/` at `e73adb4045731ddec21634146d536380057f6a26`,
@@ -1141,6 +1155,230 @@ therefore two diagnostics here, as a potential contribution and a flow
 probe; the resistor of this repository's fixture, `I(res) <+ V(res) / r`,
 is the form the stage lowers. A run reports the same problem at the same
 place once, however many names lead there, and stops at 100 diagnostics.
+
+### The generated devices
+
+**Status, 2026-12-27 (#280): the fifth stage of the compiler exists, the
+emitter.** `capsaicin_verilog_a::emit(&mut model, source)` writes a model
+that the derivative stage can split as the text of one Rust module: a device
+block that implements `capsaicin::newton::Block`, the batched interface the
+Newton iteration drives ([`newton.md`](newton.md)). The smoke resistor and
+the smoke diode are generated from their fixtures into the crate
+`capsaicin-verilog-a-devices`, under `src/generated/`, and committed there.
+They are tests of the compiler, not supported device models. The command,
+from the repository root:
+
+```
+cargo run -p capsaicin-verilog-a --example emit -- --module smoke_diode \
+    capsaicin-verilog-a/tests/fixtures/smoke/diode.va \
+  | rustfmt --edition 2021 > capsaicin-verilog-a-devices/src/generated/smoke_diode.rs
+```
+
+`--module` names the module when the file holds several; without it the file
+must hold exactly one. `-I<dir>` and `-Dname[=value]` are the
+preprocessor's. The path is written as the header of the file records it.
+The emitter's text is deterministic, the same model and the same path give
+the same bytes, and the toolchain's `rustfmt` lays it out;
+`tests/generated.rs` of the generated crate runs the same two steps for every
+committed file and fails on a difference, and the header of each file has
+its command.
+
+#### The interface
+
+One module gives three types, named after it in upper camel case
+(`smoke_diode` gives `SmokeDiode`):
+
+- **The block**, `SmokeDiode`. `Block::terminals()` is the number of the
+  module's ports and `TERMINAL_NAMES` their names; `PARAMETERS` names the
+  parameters an instance binds, in the order of the module, and
+  `NOT_OVERRIDABLE` those that are `localparam`; `lanes()` is the number of
+  instances the block holds a column for. Its `constants` field is public:
+  the `k` and `q` of `$vt`, the LRM's selection by default.
+- **The columns**, `SmokeDiodeColumns`: the per-instance data as a struct
+  of arrays, one `Vec` per numeric parameter and one for the temperature,
+  one entry per lane. `SmokeDiode::new(columns)` checks that every column
+  has the length of the temperature column and every value of every lane
+  against the ranges of its parameter, and gives the block. A string
+  parameter has no column, as no expression reads it.
+- **The instance**, `SmokeDiodeInstance`: the value of each overridable
+  parameter and the temperature, in kelvin. `SmokeDiodeInstance::bind(temperature,
+  &[(name, value)])` evaluates the defaults in declaration order with the
+  overrides applied by name, checks every value and gives the instance;
+  `SmokeDiode::from_instances(&[instance])` gives a block of a list of them.
+
+Terminal `i` of the block is port `i` of the module: it reads that port's
+potential and writes the current into it, which is the current out of the
+net as [`Model::currents`] gives it, positive into the device as `Block`
+asks. The conductance `dI_i/dV_j` is `Jacobian::conductance[port i][port
+j]`.
+
+[`Model::currents`]: https://docs.rs/capsaicin-verilog-a/latest/capsaicin_verilog_a/lower/struct.Model.html
+
+#### Binding
+
+`bind` follows `Model::parameter_values` (3.4): each default is evaluated
+with the final values of the parameters declared before it, so an override
+reaches the defaults that read it; an override is converted to the
+parameter's type, an integer as a real and a real rounded to the nearest
+integer and away from zero at one half for an integer parameter, and a real
+that fits no 32-bit integer is of the wrong type (4.2.1); a value must lie
+in a `from` interval when any is given and in no `exclude` (3.4.2); and a
+`localparam` is not overridden. A parameter of a named block is private to
+it and has no name here. Every error, a `BindError` of
+`capsaicin_verilog_a_devices`, names the parameter: an unknown name, a name
+given twice, a wrong type, a value out of range, an interval whose lower
+bound is not smaller than its upper bound, a default with no value of its
+type, a column of the wrong length, and a value that is not finite. The
+last rule is the emitter's own, stricter than the graph's, where an infinite
+value passes a range that does not stop it: the block refuses it, so that
+no value but a finite one reaches `evaluate`. The same check runs in `new`
+and in `bind`, so a block built by either path holds valid columns only.
+
+#### What `evaluate` does
+
+For each lane, the block writes the value of every node the port currents
+read, one `let` per node, then the derivative of every real node with
+respect to the potential of each terminal, by the rules of "Derivatives"
+above in plain `f64` arithmetic, one `let` per node and terminal; then the
+currents and the conductances in the `[field][lane]` layout of
+[`Linearized`]. Nothing walks the graph at evaluation time, and no lane
+reads another, so every lane of a block equals the same instance evaluated
+alone, to the bit; the loop groups lanes in no fixed width, so there is no
+partially occupied last block to check.
+
+[`Linearized`]: https://docs.rs/capsaicin/latest/capsaicin/newton/struct.Linearized.html
+
+The derivative rules the generated code keeps: an integer node has
+derivative zero; a term of the chain rule whose operand has derivative zero
+is left out at run time (the `term` and `over` functions of the generated
+crate's `support` module), so a partial that is infinite at a singular point
+reaches no sum whose other operand does not vary; a select takes the
+derivative of the arm its condition selects, as the value takes the arm;
+`min`, `max` and `abs` follow their equivalences of 4.3.1 at the
+discontinuity; `pow` and `atan2` keep their special cases (`x ** 0`, `0 ** y`
+at `y = 0`, and the jump across the negative real axis). What it does not
+keep is the exact sum of components of the derivative stage: each node
+rounds. The two agree to one unit in the last place at the inputs the
+generated crate tests, the biases, parameters, temperatures and constant
+selections of `tests/agreement.rs` (2026-12-27), and the test holds them to
+1e-12 relative.
+
+Every operand of a select and of a logical expression is evaluated, where
+the graph reads only the selected arm; a value that is not finite in an
+unselected arm does not reach the output, as the select does not take it.
+A value that is not finite in the selected path, a diode in overflow, is
+written as it is and is visible through `Linearized::is_finite`, and it
+changes no other lane; where the graph returns `EvalError::NonFiniteFlow`
+or `EvalError::Domain`, the block writes the infinity or the NaN.
+
+**gmin.** `Block::evaluate` receives the circuit's gmin, "the conductance
+the device places across its nonlinear branches" ([`block.rs`]). The
+Verilog-A source has no gmin term and the LRM names none. The block places
+`gmin` across every branch the module contributes a flow to and that has a
+voltage: `gmin v` into the current of the branch's first terminal and out
+of its second, and `gmin` in the conductance between the two terminals of
+either sign. This is what the oracle's diode does, whose equation carries
+`v GMIN` (ngspice-47 manual, eq. 7.1), and what gmin stepping needs of a
+block: the forward decks below converge through gmin stepping, as the
+block's gmin gives the step a circuit to converge. At `gmin = 0` the block
+is the graph. `tests/agreement.rs` states the rule.
+
+[`block.rs`]: https://github.com/2AMLogic/capsaicin/blob/main/capsaicin/src/newton/block.rs
+
+**The constants of `$vt`.** The block computes `$vt` from its `constants`,
+which default to the LRM's selection (Annex D.2, NIST 1998). The pinned
+oracle agrees with the CODATA 2014 `k` and `q` to rounding, 3.2e-5 from the
+LRM's values. Measured on 2026-12-27 at 0.6 V, 27 °C, `is = 1e-14`, `n = 1`:
+the oracle's diode draws 1.18719629558707e-4 A; the fixture's equation with
+gmin draws 1.18719629558707e-4 A with CODATA 2014, 1.1871580608070e-4 A with
+the LRM's constants and 1.1871869479193e-4 A with CODATA 2018. A
+differential deck against the oracle therefore sets `block.constants =
+Constants::CODATA_2014`, and `tests/agreement.rs` checks the block against
+the graph at all three selections. The oracle's manual does not state its
+constants; the measurement does.
+
+#### What is refused
+
+A construct the emitter does not support is an error that names the module,
+the construct and where it stands; nothing is dropped. `EmitError` is
+`Split` when the derivative stage cannot split a flow, `Charge` when a flow
+has a charge, and `Unsupported` for the rest:
+
+- a charge in any port current, the operand of a `ddt`: the emitter
+  evaluates the operating point only, and `capacitor.va` is refused here
+  until #281 gives it a transient path;
+- a net that carries a current and is not a port, as a block has no
+  terminal to write it into; a branch to ground, in a voltage or in a flow,
+  as ground is not one of the module's ports; a port that is not `inout`;
+  a module with no port;
+- the integer `/`, `%` and `**`, whose zero divisor or negative exponent has
+  a value only as an error, and the block returns none;
+- the real `%`, whose derivative at a wrap is decided by a comparison of
+  expressions in the graph, which the emitted code does not carry;
+- a real converted to an integer that is not a literal, as a varying real
+  may fit no 32-bit integer and the block returns no error.
+
+#### Against the oracle
+
+Four decks built on the generated devices are compared with the pinned
+oracle in `tests/oracle_decks/` of `capsaicin-verilog-a-devices`, on the
+pattern of `capsaicin/tests/newton_decks`: the deck, its `.expected` file
+as `update_expected.sh` prints it with 15 digits, the oracle's own
+convergence criterion as the committed tolerance (`reltol` 1e-3, `vntol`
+1e-6, `abstol` 1e-12), and a tenth of it as the margin a real disagreement
+shows through. `tests/oracle.rs` builds each circuit here with the blocks,
+solves it at the default tolerances and again at 1e-12, and compares.
+
+| Deck | Circuit | The oracle's element | The block's lanes |
+|---|---|---|---|
+| `smoke_resistor_temperature` | 5 V over two resistors of 1 kOhm and 2.5 kOhm at 77 °C, `tc1 = 0.01` | `.model r(tc1=0.01 tnom=0)` | two, both at 350.15 K |
+| `smoke_diode_forward` | a diode through 1 kOhm from 5 V at 27 °C | the built-in diode, `is = 1e-14`, `n = 1` | one, at 300.15 K |
+| `smoke_diode_reverse` | a diode of `is = 1n` through 1 kOhm from −1 V | a behavioural source with the fixture's equation | one, at 300.15 K |
+| `smoke_diode_hot` | a diode through 1 kOhm from 5 V at 77 °C | a behavioural source with the fixture's equation at 350.15 K | one, at 350.15 K |
+
+Three conventions make the oracle and the fixture describe the same device,
+and each deck's header states it:
+
+- **Resistor nominal temperature.** The fixture applies `tc1` relative to
+  273.15 K; the oracle's resistor model applies it relative to `tnom`, and
+  takes `tnom` in degrees Celsius, so the same device is `tnom=0`. Measured
+  on 2026-12-27: `tc1=0.01` at 77 °C reads a 1 kOhm resistor as 1.5 kOhm
+  with the default `tnom`, as −961.5 Ohm with `tnom=273.15`, which it takes
+  as 273.15 °C, and as 1.77 kOhm with `tnom=0`, which is the fixture's
+  value.
+- **gmin.** The built-in diode carries `v GMIN` and so does the block. A
+  behavioural source carries none: in the reverse deck the current is 1 nA
+  and the gmin current a thousandth of it, so that deck sets `.options
+  gmin=0` and the solve here sets the block's gmin to zero; in the hot deck
+  the diode is in forward bias, where the gmin current is below the oracle's
+  tolerance.
+- **Diode reverse region.** Below about −3 n vt the built-in diode has
+  another expression than the fixture's ideal exponential (manual, section
+  7.2.2; [`newton.md`](newton.md) and `capsaicin/tests/common/mod.rs` record
+  it), so the forward deck, in the region the two share, uses the built-in
+  diode, and the reverse and hot decks a behavioural source that evaluates
+  the fixture's own equation, with `$vt` written from the CODATA 2014
+  constants. The hot deck is the one that shows `$temperature` reaching
+  `$vt`: the oracle's diode would change `is` with its own temperature
+  model, which the fixture has not.
+
+**One record, 2026-12-27.**
+
+| Item | Value |
+|---|---|
+| Circuit | the four decks above, unmodified |
+| Workload | one operating point per deck, two observables each |
+| Hardware | a shared cloud host with 8 vCPUs; nothing is timed |
+| Threads | one |
+| Toolchain | rustc 1.100.0; `rustfmt` of the same toolchain |
+| Reference version | the ngspice of `tools/oracle/ngspice.lock` (ngspice 47), built by the wrapper |
+| Command | `NGSPICE=tools/oracle/ngspice tests/oracle_decks/update_expected.sh` in `capsaicin-verilog-a-devices`, then `cargo test -p capsaicin-verilog-a-devices --test oracle` |
+| Result | every observable within the oracle's criterion at both solve tolerances; the largest margin a tenth of it: `v(a)` of the forward deck is 4.9e-3 of the tolerance away, `i(v1)` of the resistor deck 3.7e-6, and the hot deck agrees to 1.4e-9 relative, being the same equation on both sides. The forward and hot decks converge by gmin stepping, the direct path running out of iterations as the block has no limiter; the reverse and resistor decks directly |
+| Date | 2026-12-27 |
+
+The blocks list no limiter: a Verilog-A model cannot declare one, and the
+limiting of a junction is the simulator's ([`newton.md`](newton.md)). A deck
+whose direct path would need it converges through the stepping aids.
 
 ## What would change this
 
