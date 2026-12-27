@@ -24,7 +24,9 @@
 //!   where it jumps.
 //! - A real remainder follows its truncated quotient. At a nonzero integral
 //!   quotient, a direction that changes the ratio to first order crosses a
-//!   jump and has no finite derivative.
+//!   jump and has no finite derivative. When both operands vary, a change
+//!   no larger than the rounding of the derivative's components (a few
+//!   parts in 1e31 of its terms) counts as none, as in `v % (v / 3.0)`.
 //! - A derivative is carried as a sum of components, not rounded at each
 //!   node: sums, sign changes and selections keep every one, and a chain
 //!   rule applies its local factor to each. A small term therefore survives
@@ -407,10 +409,21 @@ pub(crate) fn slope_node<'a, 's>(
             } else {
                 exact(*a).add(&exact(*b).times(-quotient))
             };
-            if ratio != 0.0 && ratio == quotient && residual.value() != 0.0 {
-                f64::NAN.into()
-            } else {
+            // A component such as that of v / 3 is itself rounded, so
+            // two terms that cancel can leave a residue at the precision
+            // of the components: that is a constant ratio, not a crossing.
+            let precision = 4.0 * f64::EPSILON * f64::EPSILON;
+            let negligible = residual.value() == 0.0
+                || (slope(*b) != 0.0
+                    && residual.value().abs()
+                        <= precision * slope(*a).abs()
+                            + precision * quotient.abs() * slope(*b).abs());
+            if ratio == 0.0 || ratio != quotient {
                 residual
+            } else if negligible {
+                Slope::default()
+            } else {
+                f64::NAN.into()
             }
         }
         NodeKind::Binary(BinaryOp::Power, a, b) => power(*a, *b, real(*a), real(*b), own, &exact),
@@ -495,7 +508,8 @@ pub(crate) fn slope_node<'a, 's>(
 /// The derivative of the power `own = x ** y`, whose operands are the nodes
 /// `a` and `b`: the partials of [`power_slope`] applied to every component,
 /// or `power_slope` itself when a partial or a product leaves the normal
-/// range.
+/// range. A partial that is zero by the function, not by underflow, drops
+/// its term and leaves the components of the other.
 fn power<'s>(
     a: NodeId,
     b: NodeId,
@@ -505,15 +519,19 @@ fn power<'s>(
     exact: &impl Fn(NodeId) -> &'s Slope,
 ) -> Slope {
     let (base, exponent) = (exact(a), exact(b));
-    let part = |slope: &Slope, partial: &dyn Fn() -> f64| {
-        if slope.value() == 0.0 {
+    let part = |slope: &Slope, zero: bool, partial: &dyn Fn() -> f64| {
+        if slope.value() == 0.0 || zero {
             return Some(Slope::default());
         }
         let partial = partial();
         partial.is_normal().then(|| slope.try_times(partial))?
     };
-    let in_base = part(base, &|| power_slope(x, y, own, 1.0, 0.0));
-    let in_exponent = part(exponent, &|| power_slope(x, y, own, 0.0, 1.0));
+    let zero_in_base = y == 0.0 || (x == 0.0 && y > 1.0);
+    let zero_in_exponent = x == 1.0 || (x == 0.0 && y > 0.0);
+    let in_base = part(base, zero_in_base, &|| power_slope(x, y, own, 1.0, 0.0));
+    let in_exponent = part(exponent, zero_in_exponent, &|| {
+        power_slope(x, y, own, 0.0, 1.0)
+    });
     match (in_base, in_exponent) {
         (Some(in_base), Some(in_exponent)) => in_base.add(&in_exponent),
         _ => power_slope(x, y, own, base.value(), exponent.value()).into(),

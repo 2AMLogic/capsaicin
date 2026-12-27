@@ -1477,6 +1477,9 @@ fn a_leak_survives_cancellation_through_a_nonlinear_rule() {
         "x * (1.0 + x)",
         "x / (1.0 + x)",
         "pow(1.0 + x, 1.0) - 1.0",
+        // Both operands vary and the partial in the exponent is zero.
+        "pow(1.0 + x, 1.0 + x) - 1.0",
+        "(1.0 + x) ** (1.0 + x) - 1.0",
         "atan2(x, 1.0)",
         "hypot(x + 3.0, 4.0) * 5.0 / 3.0",
     ] {
@@ -1491,10 +1494,12 @@ fn a_leak_survives_cancellation_through_a_nonlinear_rule() {
         let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
         let p = model.net("p").unwrap();
         // The last rule's factor 3/5 is not a binary64 number.
-        if !large.starts_with("hypot") {
+        if large.starts_with("hypot") {
+            exact_at(jacobian.conductance[p][p], 1e-12, large);
+        } else {
             assert_eq!(jacobian.conductance[p][p], 1e-12, "{large}");
-            exact_at(jacobian.capacitance[p][p], 1e-21, large);
         }
+        exact_at(jacobian.capacitance[p][p], 1e-21, large);
     }
 }
 
@@ -1551,4 +1556,38 @@ fn a_constant_ratio_of_a_remainder_is_not_a_wrap() {
         }
         assert!(zeros >= 3, "{scale}: {zeros}");
     }
+}
+
+#[test]
+fn a_ratio_held_by_a_division_is_not_a_wrap() {
+    for divisor in [3.0, 5.0, 7.0, 49.0] {
+        let mut model = module(&format!(
+            "analog I(p,n) <+ V(p,n) % (V(p,n) / {divisor:?});"
+        ));
+        let mut zeros = 0;
+        for volts in [0.1, 0.599999, 0.6, 0.600001, 1.0, 3.0] {
+            let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+            if real(jacobian.point.flows[0].as_ref().unwrap()) == 0.0 {
+                let slope = jacobian.flows[0].as_ref().unwrap().resistive[0];
+                // Zero, or the residue of v - q * (v / divisor) where the
+                // ratio itself rounds off the integer.
+                assert!(slope.abs() < 1e-30, "{slope} for {divisor} at {volts}");
+                zeros += 1;
+            }
+        }
+        assert!(zeros >= 3, "{divisor}: {zeros}");
+    }
+}
+
+#[test]
+fn a_small_change_of_a_remainder_ratio_is_still_a_wrap() {
+    let mut model = module("analog I(p,n) <+ (3.0*V(p,n) + 1e-20*V(p,n)) % V(p,n);");
+    let node = model.flows[0].unwrap();
+    assert_eq!(
+        model.jacobian(&Inputs::new(&[0.5], &[], 300.0)),
+        Err(JacobianError::Evaluation(EvalError::NonFiniteDerivative {
+            node,
+            span: model.graph.node(node).site.start,
+        }))
+    );
 }
