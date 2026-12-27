@@ -20,8 +20,9 @@ This repository
 holds the plan and the rules, and the tools made so far, among them
 `capsaicin-diff`, the raw-file reader and waveform comparator the tests
 against ngspice are made with, `capsaicin-netlist`, the netlist parser for
-the linear subset, `capsaicin-verilog-a`, which tokenizes and preprocesses
-compact-model sources with source locations preserved through includes and
+the linear subset, `capsaicin-verilog-a`, which tokenizes, preprocesses
+and parses the compact-model subset used by its resistor, capacitor and
+diode smoke tests, with source locations preserved through includes and
 macro expansions, `capsaicin-device-oracle`, which produces the reference
 tables a device model must meet, and `capsaicin-bench`, the reference side
 of the sweep benchmark, whose protocol
