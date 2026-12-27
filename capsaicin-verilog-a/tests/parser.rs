@@ -922,6 +922,23 @@ fn adjacent_unary_operators_keep_their_token_boundaries_when_printed() {
 }
 
 #[test]
+fn both_xnor_spellings_parse_in_each_arity_and_print_its_canonical_spelling() {
+    for (written, expected, expected_shape) in [
+        ("a ^~ b", "a ^~ b", "(^~ a b)"),
+        ("a ~^ b", "a ^~ b", "(^~ a b)"),
+        ("^~a", "~^a", "(~^ a)"),
+        ("~^a", "~^a", "(~^ a)"),
+    ] {
+        let source = |expr: &str| format!("module m; analog x = {expr}; endmodule");
+        let (_, value) = value_of(&source(written));
+        assert_eq!(value.to_string(), expected, "{written}");
+        assert_eq!(shape(&value), expected_shape, "{written}");
+        let (_, reparsed) = value_of(&source(&value.to_string()));
+        assert_eq!(shape(&reparsed), expected_shape, "{written}");
+    }
+}
+
+#[test]
 fn attributes_and_string_parameters_are_parsed() {
     let m = module(
         "(* desc = \"a module\", optimize *) module m; \
