@@ -542,11 +542,6 @@ impl Emitter<'_> {
         let over = |slope: Option<String>, divisor: String| {
             slope.map(|slope| format!("support::over({slope}, {divisor})"))
         };
-        let sum = |a: Option<String>, b: Option<String>| match (a, b) {
-            (None, None) => None,
-            (Some(only), None) | (None, Some(only)) => Some(only),
-            (Some(a), Some(b)) => Some(format!("{a} + {b}")),
-        };
         let value = |operand: NodeId| Self::var(operand);
         let real = |operand: NodeId| {
             if self.model.graph.node(operand).ty == Type::Integer {
@@ -574,7 +569,11 @@ impl Emitter<'_> {
                 let parts: Vec<String> = terms.iter().filter_map(|&t| d(t)).collect();
                 (!parts.is_empty()).then(|| terminal_sum(&parts))
             }
-            NodeKind::Binary(BinaryOp::Add, a, b) => sum(d(*a), d(*b)),
+            NodeKind::Binary(BinaryOp::Add, a, b) => match (d(*a), d(*b)) {
+                (None, None) => None,
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (Some(a), Some(b)) => Some(format!("{a} + {b}")),
+            },
             NodeKind::Binary(BinaryOp::Subtract, a, b) => match (d(*a), d(*b)) {
                 (None, None) => None,
                 (Some(only), None) => Some(only),
@@ -585,18 +584,20 @@ impl Emitter<'_> {
                 (None, None) => None,
                 (Some(only), None) => Some(format!("{only} * {}", value(*b))),
                 (None, Some(only)) => Some(format!("{only} * {}", value(*a))),
-                (Some(da), Some(db)) => sum(term(Some(da), value(*b)), term(Some(db), value(*a))),
+                (Some(da), Some(db)) => Some(format!(
+                    "support::product_slope({}, {}, {da}, {db})",
+                    value(*a),
+                    value(*b)
+                )),
             },
             NodeKind::Binary(BinaryOp::Divide, a, b) => match d(*b) {
                 None => over(d(*a), value(*b)),
-                Some(divisor_slope) => {
-                    let numerator = sum(
-                        term(d(*a), value(*b)),
-                        term(Some(divisor_slope), format!("-{}", value(*a))),
-                    );
-                    let quotient = over(numerator, value(*b)).expect("a numerator");
-                    Some(format!("support::over({quotient}, {})", value(*b)))
-                }
+                Some(db) => Some(format!(
+                    "support::quotient_slope({}, {}, {}, {db})",
+                    value(*a),
+                    value(*b),
+                    zero(d(*a))
+                )),
             },
             NodeKind::Binary(BinaryOp::Power, a, b) => Some(format!(
                 "support::power_slope({}, {}, {}, {}, {})",
@@ -615,7 +616,7 @@ impl Emitter<'_> {
                 let own = value(id);
                 match function {
                     Function::Ln => over(dx, x),
-                    Function::Log10 => over(over(dx, x), "std::f64::consts::LN_10".to_owned()),
+                    Function::Log10 => dx.map(|dx| format!("support::log10_slope({x}, {dx})")),
                     Function::Exp => term(dx, own),
                     Function::Sqrt => over(dx, format!("2.0 * {own}")),
                     Function::Abs => dx.map(|dx| format!("support::abs_slope({x}, {dx})")),

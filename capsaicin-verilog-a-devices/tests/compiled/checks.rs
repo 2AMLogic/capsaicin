@@ -8,6 +8,10 @@ pub mod conditional;
 pub mod divided;
 pub mod guarded;
 pub mod junction;
+pub mod logarithm;
+pub mod normalized;
+pub mod powerlaw;
+pub mod product;
 pub mod radial;
 pub mod transfer;
 pub mod varactor;
@@ -496,4 +500,81 @@ fn atan2_with_a_varying_ordinate_keeps_the_branch_cut_and_finite_slopes() {
         let expected = 1e-12 / axes[lane];
         assert!((out.capacitance(0, 0, lane) - expected).abs() <= 1e-12 * expected);
     }
+}
+
+/// Compare every terminal charge and capacitance with the graph, then check
+/// the backward Euler stamp independently against the analytic derivative.
+fn check_charge_stamp<const N: usize>(
+    name: &str,
+    block: &dyn Block,
+    biases: [f64; N],
+    capacitances: [f64; N],
+) {
+    let lanes = biases.map(|v| [v, 0.0]);
+    compare(
+        &mut model(name),
+        block,
+        &lanes.each_ref().map(|v| v.as_slice()),
+        &vec![vec![]; N],
+        Constants::LRM,
+    );
+
+    let mut v = biases.to_vec();
+    v.resize(2 * N, 0.0);
+    let mut history = ChargeHistory::new(2, N, Rule::BackwardEuler);
+    let mut trial = Trial::new(2, N);
+    history.linearize(block, 0.0, &v, 0.0, &mut trial);
+    history.accept(&trial);
+    let step = 1e-9;
+    history.linearize(block, step, &v, 0.0, &mut trial);
+    for (lane, capacitance) in capacitances.into_iter().enumerate() {
+        assert!(trial.is_finite(lane), "{name} at {} V", biases[lane]);
+        let expected = capacitance / step;
+        let actual = trial.conductance(0, 0, lane);
+        assert!(
+            (actual - expected).abs() <= 1e-12 * expected.abs(),
+            "{name} at {} V: {actual} S, expected {expected} S",
+            biases[lane]
+        );
+    }
+}
+
+#[test]
+fn normalized_charge_keeps_its_slope_at_both_ends_of_the_voltage_sweep() {
+    use normalized::{Normalized, NormalizedInstance};
+    let biases = [-10.0, 0.0, 10.0];
+    let instances = biases.map(|_| NormalizedInstance::bind(300.0, &[]).unwrap());
+    let block = Normalized::from_instances(&instances).unwrap();
+    let capacitances = biases.map(|v| {
+        let odds = f64::exp(-0.1 * v);
+        1e-13 * odds / (1.0 + odds).powi(2)
+    });
+    check_charge_stamp("normalized", &block, biases, capacitances);
+}
+
+#[test]
+fn product_charge_cancels_two_overflowing_terms() {
+    let instance = product::ProductInstance::bind(300.0, &[]).unwrap();
+    let block = product::Product::from_instances(&[instance]).unwrap();
+    check_charge_stamp("product", &block, [0.0], [0.0]);
+}
+
+#[test]
+fn power_charge_keeps_a_finite_total_derivative() {
+    let instance = powerlaw::PowerlawInstance::bind(300.0, &[]).unwrap();
+    let block = powerlaw::Powerlaw::from_instances(&[instance]).unwrap();
+    let v = 17.6;
+    check_charge_stamp("powerlaw", &block, [v], [0.4e-12 * f64::exp(0.4 * v)]);
+}
+
+#[test]
+fn logarithmic_charge_keeps_a_finite_total_derivative() {
+    let instance = logarithm::LogarithmInstance::bind(300.0, &[]).unwrap();
+    let block = logarithm::Logarithm::from_instances(&[instance]).unwrap();
+    check_charge_stamp(
+        "logarithm",
+        &block,
+        [0.0],
+        [2e-12 / std::f64::consts::LN_10],
+    );
 }

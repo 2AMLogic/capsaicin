@@ -45,7 +45,9 @@
 //!     fn terminals(&self) -> usize {
 //!         2
 //!     }
-//!     fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {}
+//!     fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+//!         out.clear();
+//!     }
 //!     fn has_charge(&self) -> bool {
 //!         true
 //!     }
@@ -54,6 +56,10 @@
 //!             let voltage = v[lane] - v[out.lanes() + lane];
 //!             out.set_charge(0, lane, self.0 * voltage);
 //!             out.set_charge(1, lane, -self.0 * voltage);
+//!             out.set_capacitance(0, 0, lane, self.0);
+//!             out.set_capacitance(0, 1, lane, -self.0);
+//!             out.set_capacitance(1, 0, lane, -self.0);
+//!             out.set_capacitance(1, 1, lane, self.0);
 //!         }
 //!     }
 //! }
@@ -68,6 +74,13 @@
 //!     let expected = if k == 0 { 0.0 } else { 1e-3 };
 //!     assert!((trial.derivative(0, 0) - expected).abs() < 1e-17);
 //!     assert!((trial.linearized().current(0, 0) - expected).abs() < 1e-17);
+//!     if k == 1 {
+//!         // The first step uses backward Euler: C / (1 ns) = 1 mS.
+//!         assert!((trial.conductance(0, 0, 0) - 1e-3).abs() < 1e-17);
+//!         assert!((trial.conductance(0, 1, 0) + 1e-3).abs() < 1e-17);
+//!         assert!((trial.conductance(1, 0, 0) + 1e-3).abs() < 1e-17);
+//!         assert!((trial.conductance(1, 1, 0) - 1e-3).abs() < 1e-17);
+//!     }
 //!     history.accept(&trial);
 //! }
 //! assert_eq!(history.accepted_time(), Some(5e-9));

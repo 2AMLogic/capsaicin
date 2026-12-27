@@ -123,3 +123,36 @@ module angle(p, n);
   parameter real axis = 0.0;
   analog I(p, n) <+ ddt(1p * atan2(max(V(p, n), lower), axis));
 endmodule
+
+module normalized(p, n);
+  inout p, n;
+  electrical p, n;
+  analog begin : evaluate
+    real a, b;
+    a = exp(40.0 * V(p, n));
+    b = exp(39.9 * V(p, n));
+    I(p, n) <+ ddt(1p * (a / (a + b)));
+  end
+endmodule
+
+module product(p, n);
+  inout p, n;
+  electrical p, n;
+  analog begin : evaluate
+    real v;
+    v = V(p, n);
+    I(p, n) <+ ddt(1p * ((2.0 + 1e308*v) * (2.0 - 1e308*v)));
+  end
+endmodule
+
+module powerlaw(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(1p * pow(exp(-40.0 * V(p, n)), -0.01));
+endmodule
+
+module logarithm(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(1p * (log(0.5 + 1e308*V(p, n)) / 1e308));
+endmodule

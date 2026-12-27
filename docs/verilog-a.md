@@ -1311,9 +1311,13 @@ reaches no sum whose other operand does not vary; a select takes the
 derivative of the arm its condition selects, as the value takes the arm;
 `min`, `max` and `abs` follow their equivalences of 4.3.1 at the
 discontinuity; `pow` and `atan2` keep their special cases (`x ** 0`, `0 ** y`
-at `y = 0`, and the jump across the negative real axis). Intermediate slopes
-are binary64 values. At a terminal sum, the block uses the graph's accumulator
-for signed currents, slopes and gmin stamps, rounding after cancellation. Across the
+at `y = 0`, and the jump across the negative real axis). Each emitted node
+stores its slope as one binary64 value. Within a product, quotient, power,
+base-ten logarithm, `hypot` or `atan2`, the block uses the graph's scaled
+scalar arithmetic. For example, the quotient rule keeps the scale of
+`x' y - y' x` through both divisions by `y`. At a terminal sum, the block
+uses the graph's accumulator for signed currents, slopes and gmin stamps,
+rounding after cancellation. Across the
 biases, parameters, temperatures and constant selections in `tests/agreement.rs`
 (2026-12-27), the largest difference from the graph was one unit in the last
 place. The test uses a relative tolerance of 1e-12.

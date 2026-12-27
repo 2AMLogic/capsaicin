@@ -16,7 +16,10 @@
 use std::fmt;
 
 pub use capsaicin_verilog_a::{
-    diff::{atan2_slope, hypot_slope, terminal_sum},
+    diff::{
+        atan2_slope, hypot_slope, log10_slope, power_slope, product_slope, quotient_slope,
+        terminal_sum,
+    },
     graph::Domain,
 };
 
@@ -544,30 +547,4 @@ pub fn max_slope(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
     } else {
         dy
     }
-}
-
-/// The derivative of `x ** y` (LRM Table 4-14) along a direction, with `own`
-/// the value of the power and `dx`, `dy` the derivatives of its operands:
-/// `y * x ** (y - 1)` in the base and `x ** y * ln(x)` in the exponent. `x **
-/// 0` is one for every `x`, so its derivative in the base is zero; `0 ** y`
-/// is zero for every positive `y`, so its derivative in the exponent is zero
-/// there and undefined at `y = 0`, where the power jumps.
-pub fn power_slope(x: f64, y: f64, own: f64, dx: f64, dy: f64) -> f64 {
-    let in_base = if dx == 0.0 || y == 0.0 {
-        0.0
-    } else {
-        x.powf(y - 1.0) * y * dx
-    };
-    let in_exponent = if dy == 0.0 {
-        0.0
-    } else if x == 0.0 {
-        if y == 0.0 {
-            f64::NAN
-        } else {
-            0.0
-        }
-    } else {
-        own * x.ln() * dy
-    };
-    in_base + in_exponent
 }
