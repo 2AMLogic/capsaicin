@@ -1059,18 +1059,19 @@ below is the crate's own except where it cites the LRM.
   The quotient uses `(x' * y - y' * x) / y²` so cancellation preserves
   the residual without feeding the rounded quotient back into the slope.
   The scale stays separate through the final division.
-- **Cancellation.** A derivative is carried as an exact sum of binary64
-  components, and rounded only where it is reported, through addition,
-  subtraction, sign changes, a selection (`Select`, `abs`, `min`, `max`),
-  a net sum, and multiplication or division by an operand that does not
-  vary. A small term survives the cancellation of a larger one, within a
-  branch or between branches. This covers derivatives only: values are
-  binary64 at every node, a nonlinear rule reads the rounded derivative of
-  its operand, and a constant quotient keeps only the leading part of its
-  remainder.
+- **Cancellation.** A derivative is carried as a sum of binary64
+  components and rounded only where it is reported. Sums, subtraction, sign
+  changes, a selection (`Select`, `abs`, `min`, `max`) and a net sum keep
+  every component, and a chain rule applies its local factor to each of
+  them. A small term survives the cancellation of a larger one, within a
+  branch or between branches. This covers derivatives only: values, and so
+  the local factors, are binary64 at every node, and a quotient keeps only
+  the leading part of its remainder. A product, quotient, power, `log`,
+  `atan2` or `hypot` rule whose leading intermediate overflows or underflows
+  uses a separately scaled formula on the rounded operand derivatives.
 - **Real remainder.** For `x % y`, let `q = trunc(x / y)`, using the same
   division as the value. Between wraps the slope is `x' - q * y'`. At a
-  nonzero integral value of `x / y`, a direction with `x' * y - y' * x ≠ 0`
+  nonzero integral value of `x / y`, a direction with `x' - q * y' ≠ 0`
   crosses the wrap. The tangent is NaN and the Jacobian reports
   `EvalError::NonFiniteDerivative`. When the ratio is stationary to first
   order, the tangent uses the selected `q`. Thus `V % V` has slope zero at

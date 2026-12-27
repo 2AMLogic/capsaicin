@@ -1461,3 +1461,94 @@ fn real_remainders_are_smooth_at_zero_and_at_constant_ratios() {
         );
     }
 }
+
+#[test]
+fn a_leak_survives_cancellation_through_a_nonlinear_rule() {
+    // Each rule has a local factor of exactly one at zero, so the large
+    // term it produces cancels `x`, whose slope 1/3 has two components.
+    for large in [
+        "tanh(x)",
+        "sin(x)",
+        "sinh(x)",
+        "asinh(x)",
+        "atan(x)",
+        "exp(x) - 1.0",
+        "ln(1.0 + x)",
+        "x * (1.0 + x)",
+        "x / (1.0 + x)",
+        "pow(1.0 + x, 1.0) - 1.0",
+        "atan2(x, 1.0)",
+        "hypot(x + 3.0, 4.0) * 5.0 / 3.0",
+    ] {
+        let mut model = module(&format!(
+            "real x, y;
+             analog begin
+               x = V(p,n) / 3.0;
+               y = 1e5 * (({large}) - x) + 1e-12 * V(p,n);
+               I(p,n) <+ y + ddt(1e-9 * y);
+             end"
+        ));
+        let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+        let p = model.net("p").unwrap();
+        // The last rule's factor 3/5 is not a binary64 number.
+        if !large.starts_with("hypot") {
+            assert_eq!(jacobian.conductance[p][p], 1e-12, "{large}");
+            exact_at(jacobian.capacitance[p][p], 1e-21, large);
+        }
+    }
+}
+
+#[test]
+fn a_reversed_contribution_carries_the_same_charge() {
+    for otherwise in [
+        "I(n,p) <+ -x",
+        "I(p,n) <+ x",
+        "I(n,p) <+ -x + 0.0",
+        "I(n,p) <+ 0.0 - x",
+    ] {
+        let mut model = module(&format!(
+            "real x;
+             analog begin
+               x = ddt(1e-12 * V(p,n));
+               if (V(p,n) > 0.0) I(p,n) <+ x;
+               else {otherwise};
+             end"
+        ));
+        for volts in [-1.0, 0.0, 1.0] {
+            let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+            let p = model.net("p").unwrap();
+            assert_eq!(jacobian.capacitance[p][p], 1e-12, "{otherwise} {volts}");
+        }
+    }
+    // The opposite charge, and no charge, are still gated by the voltage.
+    for otherwise in ["I(n,p) <+ x", "I(p,n) <+ -x", "I(n,p) <+ 0.0"] {
+        let mut model = module(&format!(
+            "real x;
+             analog begin
+               x = ddt(1e-12 * V(p,n));
+               if (V(p,n) > 0.0) I(p,n) <+ x;
+               else {otherwise};
+             end"
+        ));
+        assert!(model.split_flows().is_err(), "{otherwise}");
+    }
+}
+
+#[test]
+fn a_constant_ratio_of_a_remainder_is_not_a_wrap() {
+    for scale in [3.0, 5.0, 7.0, 49.0] {
+        let mut model = module(&format!("analog I(p,n) <+ ({scale:?}*V(p,n)) % V(p,n);"));
+        let mut zeros = 0;
+        for volts in [0.1, 0.599999, 0.6, 0.600001, 0.7] {
+            let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+            // Where the quotient rounds below `scale`, the value itself has
+            // wrapped, and the slope follows the value.
+            if real(jacobian.point.flows[0].as_ref().unwrap()) == 0.0 {
+                let slope = jacobian.flows[0].as_ref().unwrap().resistive[0];
+                assert_eq!(slope, 0.0, "{scale} at {volts}");
+                zeros += 1;
+            }
+        }
+        assert!(zeros >= 3, "{scale}: {zeros}");
+    }
+}
