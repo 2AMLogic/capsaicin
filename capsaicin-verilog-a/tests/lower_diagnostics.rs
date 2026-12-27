@@ -205,7 +205,7 @@ fn a_terminal_or_a_branch_that_does_not_name_a_branch_is_invalid() {
         "error[invalid_branch]: the net 'p' has no discipline: declare it with one, as 'electrical p;'",
     );
     let source = format!(
-        "{ELECTRICAL}discipline t; potential Voltage; flow Current; enddiscipline\nmodule m(p, n); inout p, n; electrical p; t n; analog I(p, n) <+ 1.0; endmodule\n"
+        "{ELECTRICAL}nature T; access = Temp; endnature\nnature P; access = Pwr; endnature\ndiscipline t; potential T; flow P; enddiscipline\nmodule m(p, n); inout p, n; electrical p; t n; analog I(p, n) <+ 1.0; endmodule\n"
     );
     one_at(
         &source,
@@ -848,4 +848,57 @@ fn access_requires_only_the_requested_aspect_and_distinct_endpoints() {
     assert!(failures(&branch)
         .iter()
         .any(|error| error.contains("same net")));
+}
+
+fn has(source: &str, text: &str) {
+    let found = failures(source);
+    assert!(
+        found.iter().any(|error| error.contains(text)),
+        "{source}: {found:#?}"
+    );
+}
+
+#[test]
+fn an_unsigned_or_a_zero_width_constant_is_not_read_as_a_signed_one() {
+    has(
+        &module("parameter real q = 32'hffff_ffff; ", ""),
+        "unsigned based constant",
+    );
+    has(&module("parameter integer q = 0'h1; ", ""), "is not zero");
+}
+
+#[test]
+fn port_directions_agree_with_the_header() {
+    let twice = format!(
+        "{ELECTRICAL}module m(p); input p; inout p; electrical p; analog I(p) <+ 3; endmodule\n"
+    );
+    has(&twice, "declared twice");
+    has(
+        &module("output ghost; ", ""),
+        "not a port of the module header",
+    );
+}
+
+#[test]
+fn branch_terminals_are_validated_at_the_declaration() {
+    let thermal = "nature T; access = Temp; endnature\nnature P; access = Pwr; endnature\ndiscipline thermal; potential T; flow P; enddiscipline\n";
+    let source = format!(
+        "{thermal}{}",
+        module("thermal t; branch (p, t) unused; ", "")
+    );
+    has(&source, "not compatible");
+    has(
+        &module("electrical internal; branch (<internal>) pb; ", ""),
+        "is not a port",
+    );
+}
+
+#[test]
+fn an_access_name_means_one_thing() {
+    has(
+        &module("electrical V; ", "I(p,n) <+ V(p,n);"),
+        "is a net or a branch here",
+    );
+    let source = format!("nature Other; access = V; endnature\n{}", module("", ""));
+    has(&source, "declare the same access function");
 }

@@ -449,6 +449,14 @@ impl Graph {
                     Value::Integer(i32::from(integer(*a).count_ones() % 2 == 0))
                 }
             },
+            // The right operand is read only when the left one does not
+            // decide the result (LRM 4.2.3).
+            NodeKind::Binary(op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr), a, b) => {
+                let or = *op == BinaryOp::LogicalOr;
+                let left = !get(*a).is_zero();
+                let result = if left == or { left } else { !get(*b).is_zero() };
+                Value::Integer(i32::from(result))
+            }
             NodeKind::Binary(op, a, b) => match (get(*a), get(*b)) {
                 (Value::Integer(x), Value::Integer(y)) => Value::Integer(match op {
                     BinaryOp::Power if *y >= 0 => x.wrapping_pow(*y as u32),
@@ -484,10 +492,17 @@ impl Graph {
                     BinaryOp::BitwiseXor => x ^ y,
                     BinaryOp::BitwiseXnor => !(x ^ y),
                     BinaryOp::BitwiseOr => x | y,
-                    BinaryOp::LogicalAnd => i32::from(*x != 0 && *y != 0),
-                    BinaryOp::LogicalOr => i32::from(*x != 0 || *y != 0),
+                    BinaryOp::LogicalAnd | BinaryOp::LogicalOr => {
+                        unreachable!("the logical operators are evaluated above")
+                    }
                 }),
                 _ => match op {
+                    BinaryOp::Power if !in_power_domain(real(*a), real(*b)) => {
+                        return Err(EvalError::Domain(id));
+                    }
+                    BinaryOp::Modulo if real(*b) == 0.0 => {
+                        return Err(EvalError::Domain(id));
+                    }
                     BinaryOp::Power => Value::Real(real(*a).powf(real(*b))),
                     BinaryOp::Multiply => Value::Real(real(*a) * real(*b)),
                     BinaryOp::Divide => Value::Real(real(*a) / real(*b)),
@@ -500,11 +515,8 @@ impl Graph {
                     BinaryOp::GreaterEqual => Value::Integer(i32::from(real(*a) >= real(*b))),
                     BinaryOp::Equal => Value::Integer(i32::from(real(*a) == real(*b))),
                     BinaryOp::NotEqual => Value::Integer(i32::from(real(*a) != real(*b))),
-                    BinaryOp::LogicalAnd => {
-                        Value::Integer(i32::from(!get(*a).is_zero() && !get(*b).is_zero()))
-                    }
-                    BinaryOp::LogicalOr => {
-                        Value::Integer(i32::from(!get(*a).is_zero() || !get(*b).is_zero()))
+                    BinaryOp::LogicalAnd | BinaryOp::LogicalOr => {
+                        unreachable!("the logical operators are evaluated above")
                     }
                     BinaryOp::ShiftLeft
                     | BinaryOp::ShiftRight
@@ -524,6 +536,19 @@ impl Graph {
                     (Value::Integer(x), Value::Integer(y)) => Some((*x, *y)),
                     _ => None,
                 };
+                // The domains of LRM Tables 4-14 and 4-15.
+                let outside = match function {
+                    Function::Ln | Function::Log10 => x(0) <= 0.0,
+                    Function::Sqrt => x(0) < 0.0,
+                    Function::Asin | Function::Acos => x(0).abs() > 1.0,
+                    Function::Acosh => x(0) < 1.0,
+                    Function::Atanh => x(0).abs() >= 1.0,
+                    Function::Pow => !in_power_domain(x(0), x(1)),
+                    _ => false,
+                };
+                if outside {
+                    return Err(EvalError::Domain(id));
+                }
                 match function {
                     Function::Ln => Value::Real(x(0).ln()),
                     Function::Log10 => Value::Real(x(0).log10()),
@@ -586,6 +611,17 @@ impl Graph {
     }
 }
 
+/// Whether `x` to the power `y` is defined (LRM Table 4-14): any `y` for a
+/// positive `x`, a positive `y` for zero and an integer `y` for a negative
+/// `x`. `x ** 0` is one, as for integers.
+fn in_power_domain(x: f64, y: f64) -> bool {
+    if x == 0.0 {
+        y >= 0.0
+    } else {
+        x > 0.0 || y.fract() == 0.0 || x.is_nan()
+    }
+}
+
 /// A demand-driven evaluation for one set of inputs. Use an explicit
 /// stack because a chain of assignments can be arbitrarily deep.
 pub(crate) struct Evaluation<'a> {
@@ -605,7 +641,12 @@ impl Evaluation<'_> {
             let missing = |id: &NodeId| self.values[id.0].is_none();
             let next = match &node.kind {
                 NodeKind::Unary(_, a) | NodeKind::ToReal(a) | NodeKind::ToInteger(a) => Some(*a),
-                NodeKind::Binary(_, a, b) => Some(if missing(a) { *a } else { *b }),
+                NodeKind::Binary(op, a, b) => match &self.values[a.0] {
+                    None => Some(*a),
+                    Some(left) if *op == BinaryOp::LogicalAnd && left.is_zero() => None,
+                    Some(left) if *op == BinaryOp::LogicalOr && !left.is_zero() => None,
+                    Some(_) => Some(*b),
+                },
                 NodeKind::Call(_, args) => args.iter().copied().find(missing),
                 NodeKind::Select {
                     condition,
@@ -714,6 +755,9 @@ pub enum EvalError {
     RealOutOfRange(NodeId),
     /// An operator that has no value in an analog expression.
     Unsupported(NodeId),
+    /// An argument outside the domain of a function or an operator: a zero
+    /// real modulus divisor (LRM 4.2.4), or see LRM 4.3.
+    Domain(NodeId),
 }
 
 impl std::error::Error for EvalError {}
@@ -729,6 +773,12 @@ impl fmt::Display for EvalError {
                 write!(f, "an integer operation divides by zero at {id}")
             }
             EvalError::RealOutOfRange(id) => write!(f, "the real at {id} does not fit an integer"),
+            EvalError::Domain(id) => {
+                write!(
+                    f,
+                    "an argument is outside the domain of the operation at {id}"
+                )
+            }
             EvalError::Unsupported(id) => write!(
                 f,
                 "the operator at {id} has no value in an analog expression"

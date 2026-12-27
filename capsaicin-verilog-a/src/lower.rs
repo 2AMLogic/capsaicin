@@ -162,6 +162,16 @@ impl<'a> Run<'a> {
                 );
             }
         }
+        // An access name selects one nature (LRM 3.13.2).
+        if nature.parent.is_none() && access.is_some() {
+            if let Some(other) = self.natures.iter().find(|n| n.access == access) {
+                let message = format!(
+                    "the natures '{}' and '{}' declare the same access function",
+                    other.name, nature.name.text
+                );
+                self.report(DiagnosticKind::DuplicateSymbol, &nature.name.site, message);
+            }
+        }
         self.natures.push(NatureInfo {
             name: nature.name.text.clone(),
             site: nature.name.site.clone(),
@@ -328,6 +338,43 @@ impl<'a> Run<'a> {
         self.disciplines.iter().position(|d| d.name == name)
     }
 
+    /// The nature `name` derives from, or `None` when the derivation is
+    /// missing or cyclic.
+    fn base_nature(&self, name: &str) -> Option<usize> {
+        let mut visited = Vec::new();
+        let mut current = name.to_string();
+        loop {
+            let index = self.nature(&current)?;
+            if visited.contains(&index) {
+                return None;
+            }
+            visited.push(index);
+            match &self.natures[index].parent {
+                None => return Some(index),
+                Some(Parent::Nature(parent)) => current = parent.text.clone(),
+                Some(Parent::Discipline { discipline, aspect }) => {
+                    let index = self.discipline(&discipline.text)?;
+                    current = match aspect {
+                        Aspect::Potential => self.disciplines[index].potential.clone()?,
+                        Aspect::Flow => self.disciplines[index].flow.clone()?,
+                    };
+                }
+            }
+        }
+    }
+
+    /// Whether nets of the two disciplines can be joined (LRM 3.11.1): the
+    /// same domain, and for each aspect both bind natures of one base, or
+    /// one binds none.
+    fn compatible(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (&self.disciplines[a], &self.disciplines[b]);
+        let natures = |a: &Option<String>, b: &Option<String>| match (a, b) {
+            (Some(a), Some(b)) => a == b || self.base_nature(a) == self.base_nature(b),
+            _ => true,
+        };
+        a.discrete == b.discrete && natures(&a.potential, &b.potential) && natures(&a.flow, &b.flow)
+    }
+
     /// The access function name of a nature, inherited from its parent
     /// when it declares none (LRM 3.6.1.2). `None` when neither the nature
     /// nor its ancestors declare one, or when the parent is missing or
@@ -458,6 +505,12 @@ pub struct Parameter {
     pub site: Site,
     pub keyword: ParameterKeyword,
     pub ty: Type,
+    /// Whether the declaration writes the type. Without one the type is that
+    /// of the value (LRM 3.4.1).
+    pub typed: bool,
+    /// Declared in a named block: private to it, so no instance can
+    /// override it (LRM 5.3.2).
+    pub local: bool,
     /// The input node, `None` for a string parameter.
     pub input: Option<NodeId>,
     pub default: ParameterDefault,
@@ -539,8 +592,19 @@ pub enum ParameterError {
         parameter: usize,
         value: Value,
     },
-    /// An override of a `localparam`.
+    /// An override of a `localparam` or of a parameter of a named block.
     NotOverridable(usize),
+    /// An override that would change the type of a parameter declared
+    /// without one, which the graph, typed at lowering, does not support.
+    TypeChange {
+        parameter: usize,
+        value: Value,
+    },
+    /// A range of this parameter whose lower bound is not smaller than its
+    /// upper bound (LRM 3.4.2).
+    InvalidRange {
+        parameter: usize,
+    },
 }
 
 impl From<EvalError> for ParameterError {
@@ -566,17 +630,28 @@ impl fmt::Display for ParameterError {
             ParameterError::NotOverridable(parameter) => {
                 write!(
                     f,
-                    "parameter {parameter} is a localparam and cannot be overridden"
+                    "parameter {parameter} is a localparam or local to a block and cannot be overridden"
                 )
             }
+            ParameterError::TypeChange { parameter, value } => write!(
+                f,
+                "the value {value} would change the type of parameter {parameter}, which declares none: this is not supported"
+            ),
+            ParameterError::InvalidRange { parameter } => write!(
+                f,
+                "a range of parameter {parameter} has a lower bound that is not smaller than its upper bound"
+            ),
         }
     }
 }
 
 impl Model {
-    /// The index of the parameter called `name`.
+    /// The index of the module parameter called `name`. A parameter of a
+    /// named block is not one.
     pub fn parameter(&self, name: &str) -> Option<usize> {
-        self.parameters.iter().position(|p| p.name == name)
+        self.parameters
+            .iter()
+            .position(|p| !p.local && p.name == name)
     }
 
     /// The index of the net called `name`.
@@ -633,8 +708,19 @@ impl Model {
         for (index, parameter) in self.parameters.iter().enumerate() {
             let value = match overrides.get(index).cloned().flatten() {
                 Some(value) => {
-                    if parameter.keyword == ParameterKeyword::Localparam {
+                    if parameter.local || parameter.keyword == ParameterKeyword::Localparam {
                         return Err(ParameterError::NotOverridable(index));
+                    }
+                    let numeric = matches!(value.ty(), Type::Integer | Type::Real);
+                    if !parameter.typed
+                        && parameter.ty != Type::String
+                        && numeric
+                        && value.ty() != parameter.ty
+                    {
+                        return Err(ParameterError::TypeChange {
+                            parameter: index,
+                            value,
+                        });
                     }
                     match value.clone().convert(parameter.ty) {
                         Some(value) => value,
@@ -655,7 +741,7 @@ impl Model {
                 },
             };
             let inputs = Inputs::new(&[], &values, temperature);
-            if !Self::within_ranges(&parameter.ranges, &value, &mut evaluation, &inputs)? {
+            if !Self::within_ranges(index, &parameter.ranges, &value, &mut evaluation, &inputs)? {
                 return Err(ParameterError::OutOfRange {
                     parameter: index,
                     value,
@@ -667,17 +753,19 @@ impl Model {
     }
 
     fn within_ranges(
+        parameter: usize,
         ranges: &[Range],
         value: &Value,
         evaluation: &mut Evaluation<'_>,
         inputs: &Inputs<'_>,
-    ) -> Result<bool, EvalError> {
+    ) -> Result<bool, ParameterError> {
         let value = value.to_real();
         // The allowed intervals form a union. Without a from clause the
         // entire domain is allowed. Exclusions remove values from that set.
         let mut allowed = !ranges
             .iter()
             .any(|range| range.keyword == RangeKeyword::From);
+        let mut excluded = false;
         let bound = |evaluation: &mut Evaluation<'_>, bound: &Bound| -> Result<f64, EvalError> {
             Ok(match bound {
                 Bound::Value(node) => evaluation.read(*node, inputs)?.to_real(),
@@ -691,6 +779,9 @@ impl Model {
                 RangeBound::Interval(interval) => {
                     let low = bound(evaluation, &interval.low)?;
                     let high = bound(evaluation, &interval.high)?;
+                    if low >= high || low.is_nan() || high.is_nan() {
+                        return Err(ParameterError::InvalidRange { parameter });
+                    }
                     (low < value || (interval.low_included && low == value))
                         && (value < high || (interval.high_included && value == high))
                 }
@@ -698,12 +789,21 @@ impl Model {
             if contains {
                 match range.keyword {
                     RangeKeyword::From => allowed = true,
-                    RangeKeyword::Exclude => return Ok(false),
+                    // Go on, so that every interval is validated.
+                    RangeKeyword::Exclude => excluded = true,
                 }
             }
         }
-        Ok(allowed)
+        Ok(allowed && !excluded)
     }
+}
+
+/// The natures a branch's nets bind, with the discipline that names them in
+/// a diagnostic.
+struct Bindings {
+    discipline: String,
+    potential: Option<String>,
+    flow: Option<String>,
 }
 
 /// A signal access, resolved: the branch it names, the direction the
@@ -724,6 +824,8 @@ struct ModelRun<'a, 'b> {
     names: Vec<(String, Binding)>,
     /// Where each open block's names begin in `names`.
     marks: Vec<usize>,
+    /// The named branches whose terminals were diagnosed.
+    broken_branches: Vec<usize>,
     /// The contributions of each open statement list, innermost last.
     frames: Vec<Vec<Contribution>>,
     /// How many conditionals whose condition can change during a
@@ -756,6 +858,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             },
             names: Vec::new(),
             marks: Vec::new(),
+            broken_branches: Vec::new(),
             frames: vec![Vec::new()],
             conditionals: 0,
             constant: None,
@@ -909,7 +1012,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 }
             }
             if direction.is_some() {
-                self.model.nets[index].direction = direction;
+                if self.model.nets[index].direction.is_some() {
+                    self.report(
+                        DiagnosticKind::DuplicateSymbol,
+                        &name.site,
+                        format!(
+                            "the direction of the port '{}' is declared twice",
+                            name.text
+                        ),
+                    );
+                } else {
+                    self.model.nets[index].direction = direction;
+                }
             }
             return;
         }
@@ -932,6 +1046,21 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     fn port_declaration(&mut self, declaration: &PortDeclaration) {
         for name in &declaration.names {
+            let in_header = self
+                .model
+                .net(&name.text)
+                .is_some_and(|net| self.model.ports.contains(&net));
+            if !in_header {
+                self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &name.site,
+                    format!(
+                        "'{}' has a port direction but is not a port of the module header",
+                        name.text
+                    ),
+                );
+                continue;
+            }
             self.declare_net(
                 name,
                 declaration.discipline.as_ref(),
@@ -979,7 +1108,20 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     ),
                 ),
             }
-            port |= matches!(terminal, Terminal::Port(_));
+            if matches!(terminal, Terminal::Port(_)) {
+                port = true;
+                let is_port = self
+                    .model
+                    .net(&name.text)
+                    .is_some_and(|net| self.model.ports.contains(&net));
+                if !is_port {
+                    self.report(
+                        DiagnosticKind::InvalidBranch,
+                        &name.site,
+                        format!("'{}' is not a port of the module", name.text),
+                    );
+                }
+            }
         }
         let (plus, minus) = match terminals.as_slice() {
             [plus] => (*plus, None),
@@ -991,8 +1133,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             _ => return,
         };
+        let broken = self
+            .nets_discipline(plus, minus, &declaration.site)
+            .is_none();
         let voltage = self.voltage(plus, minus, &declaration.site);
         for name in &declaration.names {
+            if broken {
+                self.broken_branches.push(self.model.branches.len());
+            }
             self.declare_name(name, Binding::Branch(self.model.branches.len()));
             self.model.branches.push(Branch {
                 plus,
@@ -1055,13 +1203,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         index
     }
 
-    /// The discipline of the nets of `branch`, when each has one, they are
-    /// the same and it is continuous.
-    fn branch_discipline(&mut self, branch: usize, site: &Site) -> Option<usize> {
-        let (plus_net, minus_net) = {
-            let branch = &self.model.branches[branch];
-            (branch.plus, branch.minus)
-        };
+    /// The potential and flow natures of the branch between two nets, when
+    /// each net has a discipline and the two are continuous and compatible.
+    fn nets_discipline(
+        &mut self,
+        plus_net: usize,
+        minus_net: Option<usize>,
+        site: &Site,
+    ) -> Option<Bindings> {
         let plus = self.model.nets[plus_net].clone();
         let minus = minus_net.map(|net| self.model.nets[net].clone());
         let Some(plus_discipline) = plus.discipline.clone() else {
@@ -1076,25 +1225,34 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             return None;
         };
         let index = self.run.discipline(&plus_discipline)?;
+        let mut other = index;
         if let Some(minus) = &minus {
             match &minus.discipline {
-                None => self.report(
-                    DiagnosticKind::InvalidBranch,
-                    site,
-                    format!(
+                None => {
+                    self.report(
+                        DiagnosticKind::InvalidBranch,
+                        site,
+                        format!(
                         "the net '{}' has no discipline: declare it with one, as 'electrical {};'",
                         minus.name, minus.name
                     ),
-                ),
-                Some(discipline) if *discipline != plus_discipline => self.report(
-                    DiagnosticKind::InvalidBranch,
-                    site,
-                    format!(
-                        "the nets '{}' and '{}' have the disciplines '{}' and '{}', which are not compatible",
-                        plus.name, minus.name, plus_discipline, discipline
-                    ),
-                ),
-                _ => {}
+                    );
+                    return None;
+                }
+                Some(discipline) => {
+                    other = self.run.discipline(discipline)?;
+                    if !self.run.compatible(index, other) {
+                        self.report(
+                            DiagnosticKind::InvalidBranch,
+                            site,
+                            format!(
+                                "the nets '{}' and '{}' have the disciplines '{}' and '{}', which are not compatible",
+                                plus.name, minus.name, plus_discipline, discipline
+                            ),
+                        );
+                        return None;
+                    }
+                }
             }
         }
         if self.run.disciplines[index].discrete {
@@ -1108,7 +1266,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        Some(index)
+        let (a, b) = (&self.run.disciplines[index], &self.run.disciplines[other]);
+        Some(Bindings {
+            discipline: a.name.clone(),
+            potential: a.potential.clone().or_else(|| b.potential.clone()),
+            flow: a.flow.clone().or_else(|| b.flow.clone()),
+        })
     }
 
     /// Resolves a signal access `callee(arguments)`: the branch it names
@@ -1156,6 +1319,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     &callee_site,
                     format!(
                         "'{}' is a parameter or a variable here, so it is not an access function or a supported function",
+                        name.text
+                    ),
+                );
+                return None;
+            }
+            Callee::Identifier(name) if self.lookup(&name.text).is_some() => {
+                self.report(
+                    DiagnosticKind::UnknownSymbol,
+                    &callee_site,
+                    format!(
+                        "'{}' is a net or a branch here, so it is not an access function or a supported function",
                         name.text
                     ),
                 );
@@ -1253,13 +1427,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        let discipline = self.branch_discipline(branch, site)?;
+        if self.broken_branches.contains(&branch) {
+            // Said at its declaration.
+            return None;
+        }
+        let bindings = self.nets_discipline(own_plus, own_minus, site)?;
         let aspect = match (name.as_deref(), generic) {
             (_, Some(aspect)) => {
-                let info = &self.run.disciplines[discipline];
                 let nature = match aspect {
-                    Aspect::Potential => &info.potential,
-                    Aspect::Flow => &info.flow,
+                    Aspect::Potential => &bindings.potential,
+                    Aspect::Flow => &bindings.flow,
                 };
                 if nature.is_none() {
                     self.report(
@@ -1267,7 +1444,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         site,
                         format!(
                             "the discipline '{}' binds no {} nature, so it has no {} access function",
-                            info.name, aspect.keyword(), aspect.keyword()
+                            bindings.discipline, aspect.keyword(), aspect.keyword()
                         ),
                     );
                     return None;
@@ -1275,11 +1452,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 aspect
             }
             (Some(name), None) => {
-                let discipline_name = self.run.disciplines[discipline].name.clone();
-                let bound = [
-                    self.run.disciplines[discipline].potential.clone(),
-                    self.run.disciplines[discipline].flow.clone(),
-                ];
+                let discipline_name = bindings.discipline.clone();
+                let bound = [bindings.potential.clone(), bindings.flow.clone()];
                 let missing = bound.iter().flatten().any(|nature| {
                     self.run
                         .nature(nature)
@@ -1296,6 +1470,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         .as_deref()
                         .and_then(|name| self.run.nature_access(name))
                 });
+                if potential.as_deref() == Some(name) && flow.as_deref() == Some(name) {
+                    self.report(
+                        DiagnosticKind::InvalidDeclaration,
+                        &callee_site,
+                        format!(
+                            "'{name}' names both the potential and the flow of the discipline '{discipline_name}'"
+                        ),
+                    );
+                    return None;
+                }
                 if potential.as_deref() == Some(name) {
                     Aspect::Potential
                 } else if flow.as_deref() == Some(name) {
@@ -1331,7 +1515,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     fn declaration(&mut self, declaration: &Declaration, in_block: bool) {
         match declaration {
-            Declaration::Parameter(parameters) => self.parameters(parameters),
+            Declaration::Parameter(parameters) => self.parameters(parameters, in_block),
             Declaration::Variables(variables) => {
                 let ty = match variables.r#type {
                     VariableType::Real => Type::Real,
@@ -1359,7 +1543,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
-    fn parameters(&mut self, declaration: &ParameterDeclaration) {
+    fn parameters(&mut self, declaration: &ParameterDeclaration, local: bool) {
         let declared = declaration.r#type.map(|ty| match ty {
             ParameterType::Integer => Type::Integer,
             ParameterType::Real => Type::Real,
@@ -1421,6 +1605,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 site: site.clone(),
                 keyword: declaration.keyword,
                 ty,
+                typed: declared.is_some(),
+                local,
                 input,
                 default,
                 ranges,
@@ -2459,18 +2645,32 @@ fn based_literal(
     }
     let magnitude = u128::from_str_radix(&digits, radix)
         .map_err(|_| format!("'{digits}' is not a {radix}-digit number"))?;
-    let width = size
-        .map(|size| size.replace('_', "").parse::<u32>().unwrap_or(32))
-        .unwrap_or(32)
-        .clamp(1, 32);
-    let mask = if width == 32 {
-        u128::MAX
-    } else {
-        (1u128 << width) - 1
+    let width = match size {
+        Some(size) => match size.replace('_', "").parse::<u32>() {
+            Ok(0) => return Err("the size of a based constant is not zero".to_string()),
+            Ok(width) => Some(width),
+            Err(_) => return Err(format!("'{size}' is not a supported size")),
+        },
+        None => None,
     };
-    let masked = magnitude & mask;
-    let extended = if signed && width > 0 && masked >> (width - 1) & 1 == 1 {
-        masked | !mask
+    // An unsized constant keeps every digit for the check below.
+    let bits = width.unwrap_or(128);
+    let masked = if bits >= 128 {
+        magnitude
+    } else {
+        magnitude & ((1u128 << bits) - 1)
+    };
+    if !signed {
+        // The graph's integers are signed: a larger unsigned value would
+        // read as a negative one.
+        return i32::try_from(masked).map_err(|_| {
+            "an unsigned based constant above 2147483647 is not supported: write a real, or a signed constant as 32'sh..."
+                .to_string()
+        });
+    }
+    let width = bits.min(32);
+    let extended = if masked >> (width - 1) & 1 == 1 {
+        masked | !((1u128 << width) - 1)
     } else {
         masked
     };

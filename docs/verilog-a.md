@@ -769,6 +769,25 @@ before it at their final values, so an override reaches the defaults that
 read it, including string defaults. Binding reads only the requested
 defaults and range bounds. A value must belong to at least one `from`
 interval when any are given and must avoid every `exclude` (3.4.2).
+The lower bound of an interval must be smaller than the upper one.
+
+Limits of the crate's own, each an error and never a silently different
+value:
+
+- The graph is typed at lowering, so an override that would change the type
+  of a parameter declared without one (3.4.1) is
+  `ParameterError::TypeChange`.
+- A parameter declared in a named block is private to it and cannot be
+  overridden (5.3.2).
+- Integers are signed: an unsigned based constant above 2147483647 and a
+  zero size are diagnostics. A smaller unsigned constant is read as the
+  signed integer of the same value, so it does not make the arithmetic
+  around it unsigned.
+- `&&` and `||` read their right operand only when the left one does not
+  decide the result (4.2.3). `ddt` is zero at an operating point, so
+  skipping it changes no value.
+- A zero real modulus divisor (4.2.4) and an argument outside the domain of
+  a function or of `**` (4.3) are `EvalError::Domain`.
 
 #### Branches, voltages and contributions
 
@@ -786,8 +805,12 @@ gives the flow of each branch as a node (`Model::flows`) and the flow out
 of each net as a node (`Model::currents`): the sum over the branches the
 net is the first terminal of, less those it is the second terminal of.
 The terminals of a named branch or a two-net access must be distinct
-declared nets of the same continuous discipline (3.11). A pair of nets of
-different disciplines, a net with no discipline, a parameter as a terminal,
+declared nets of compatible continuous disciplines (3.11.1): natures of the
+same base for each aspect both bind. A named branch is checked where it is
+declared, and a port branch names a port. A direction declaration names a
+port of the header, once. Two base natures cannot declare one access name,
+and a net or branch of that name hides the access function (3.13.2). A pair
+of nets of incompatible disciplines, a net with no discipline, a parameter as a terminal,
 `V(a, a)` and a branch name given with two terminals are `invalid_branch`.
 A contribution cannot touch an `input` port (5.6.1).
 

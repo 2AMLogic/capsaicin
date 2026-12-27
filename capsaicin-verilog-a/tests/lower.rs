@@ -876,7 +876,7 @@ fn a_module_with_no_analog_block_lowers_to_an_empty_graph_of_inputs() {
 #[test]
 fn a_based_constant_and_an_integer_literal_have_their_values() {
     let model = module(
-        "  parameter integer mask = 4'hF;\n  parameter integer negative = 'h 8000_0000;\n  parameter integer signed_byte = 8'shFF;\n  parameter integer big = 2_147_483_647;\n  analog I(p, n) <+ mask + negative + signed_byte + big;\n",
+        "  parameter integer mask = 4'hF;\n  parameter integer negative = 'sh 8000_0000;\n  parameter integer signed_byte = 8'shFF;\n  parameter integer big = 2_147_483_647;\n  analog I(p, n) <+ mask + negative + signed_byte + big;\n",
     );
     let defaults = model.parameter_values(300.0, &[]).unwrap();
     assert_eq!(
@@ -919,6 +919,10 @@ fn binding_reads_only_required_defaults_and_bounds() {
             300.0,
             &[Some(Value::Integer(1)), None, Some(Value::Integer(3))]
         ),
+        Err(ParameterError::InvalidRange { parameter: 2 })
+    ));
+    assert!(matches!(
+        model.parameter_values(300.0, &[None, None, Some(Value::Integer(9))]),
         Err(ParameterError::OutOfRange { parameter: 2, .. })
     ));
     let point = model
@@ -1049,4 +1053,101 @@ fn a_long_else_if_chain_selects_the_first_matching_arm() {
         .operating_point(&Inputs::new(&[0.0], &[], 300.0))
         .unwrap();
     assert_eq!(point.flows, [Some(Value::Real(2.0))]);
+}
+
+#[test]
+fn an_override_cannot_change_the_type_of_an_untyped_parameter() {
+    let model = module("parameter gain = 1; parameter real half = gain / 2;");
+    assert!(matches!(
+        model.parameter_values(300.0, &[Some(Value::Real(2.5))]),
+        Err(ParameterError::TypeChange { parameter: 0, .. })
+    ));
+    assert_eq!(
+        model
+            .parameter_values(300.0, &[Some(Value::Integer(5))])
+            .unwrap(),
+        [Value::Integer(5), Value::Real(2.0)]
+    );
+}
+
+#[test]
+fn logical_operators_read_the_right_operand_only_when_it_decides() {
+    let model = module(
+        "integer k; analog begin k = V(p,n);
+         I(p,n) <+ (k != 0 && 10 / k > 1) + 2 * (k == 0 || 10 / k > 1); end",
+    );
+    for (voltage, expected) in [(0.0, 2.0), (2.0, 3.0), (20.0, 0.0)] {
+        let point = model
+            .operating_point(&Inputs::new(&[voltage], &[], 300.0))
+            .unwrap();
+        assert_eq!(point.flows, [Some(Value::Real(expected))], "{voltage}");
+    }
+    let defaults =
+        module("parameter integer k = 0, a = k != 0 && 10 / k > 1, o = k == 0 || 10 / k > 1;");
+    assert_eq!(
+        defaults.parameter_values(300.0, &[]).unwrap(),
+        [0, 0, 1].map(Value::Integer)
+    );
+    let required = module("parameter integer k = 0, a = k == 0 && 10 / k > 1;");
+    assert!(matches!(
+        required.parameter_values(300.0, &[]),
+        Err(ParameterError::Evaluation(EvalError::DivideByZero(_)))
+    ));
+}
+
+#[test]
+fn a_parameter_of_a_named_block_is_private() {
+    let model = module("analog begin : evaluate parameter real gain = 2.0; I(p,n) <+ gain; end");
+    assert_eq!(model.parameter("gain"), None);
+    assert!(matches!(
+        model.parameter_values(300.0, &[Some(Value::Real(17.0))]),
+        Err(ParameterError::NotOverridable(0))
+    ));
+}
+
+#[test]
+fn arguments_outside_a_domain_are_errors() {
+    for expression in [
+        "3.0 % 0.0",
+        "asin(2.0)",
+        "acos(-2.0)",
+        "ln(0.0)",
+        "log(-1.0)",
+        "sqrt(-1.0)",
+        "acosh(0.5)",
+        "atanh(1.0)",
+        "pow(-8.0, 0.5)",
+        "0.0 ** (-1.0)",
+    ] {
+        let model = module(&format!("analog I(p,n) <+ {expression};"));
+        assert!(
+            matches!(
+                model.operating_point(&Inputs::new(&[0.0], &[], 300.0)),
+                Err(EvalError::Domain(_))
+            ),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn a_reversed_or_empty_interval_is_an_error() {
+    for range in ["exclude [10.0:2.0]", "from [1.0:1.0]"] {
+        let model = module(&format!("parameter real r = 1.0 {range};"));
+        assert!(
+            matches!(
+                model.parameter_values(300.0, &[]),
+                Err(ParameterError::InvalidRange { parameter: 0 })
+            ),
+            "{range}"
+        );
+    }
+}
+
+#[test]
+fn disciplines_with_the_same_natures_are_compatible() {
+    one_model(&common::tree(&format!(
+        "{ELECTRICAL}discipline other; potential Voltage; flow Current; enddiscipline
+module m(p, n); inout p, n; electrical p; other n; analog I(p,n) <+ V(p,n); endmodule\n"
+    )));
 }
