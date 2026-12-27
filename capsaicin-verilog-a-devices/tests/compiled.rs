@@ -61,6 +61,9 @@ fn execute_freshly_emitted_devices() {
         ("guarded", "guarded"),
         ("binding", "binding"),
         ("varactor", "varactor"),
+        ("conditional", "conditional"),
+        ("divided", "divided"),
+        ("charges", "charges"),
     ] {
         let mut command = cargo();
         command

@@ -65,7 +65,7 @@
 use std::fmt;
 
 use crate::ast::{BinaryOp, Direction, ParameterKeyword, RangeKeyword, Site, UnaryOp};
-use crate::diff::{FlowParts, FlowSplitError};
+use crate::diff::FlowSplitError;
 use crate::graph::{Function, Input, NodeId, NodeKind, Type};
 use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 
@@ -321,21 +321,15 @@ impl Emitter<'_> {
         self.charge_roots().next().is_some()
     }
 
-    /// The two parts of the value of an executed statement: those of the
-    /// flow it updates, as the split gives them, or the value itself as a
-    /// resistive part when it is no flow. A `ddt` is zero at an operating
-    /// point (LRM 4.5.3), so the operating-point value of a flow is its
-    /// resistive part, and its charge is read for an error in it only.
-    fn check_parts(&self, value: NodeId) -> FlowParts {
-        self.model
-            .graph
-            .split_parts
-            .get(&value)
-            .copied()
-            .unwrap_or(FlowParts {
-                resistive: Some(value),
-                charge: None,
-            })
+    /// The port currents that read `ddt`, as the source wrote them. The
+    /// resistive part drops the `ddt` terms, so `evaluate` reads these too:
+    /// their operating-point errors are the interpreter's.
+    fn unsplit_currents(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.model.ports.iter().filter_map(|&net| {
+            let value = self.model.currents[net]?;
+            let parts = self.model.current_parts[net]?;
+            parts.charge.map(|_| value)
+        })
     }
 
     /// The branches with a flow and a voltage, across which the block places
@@ -364,10 +358,9 @@ impl Emitter<'_> {
         let mut stack: Vec<NodeId> = self.roots().collect();
         for check in &self.model.statement_checks {
             stack.extend(check.guard);
-            let parts = self.check_parts(check.value);
-            stack.extend(parts.resistive);
-            stack.extend(parts.charge);
+            stack.push(check.value);
         }
+        stack.extend(self.unsplit_currents());
         stack.extend(self.gmin_branches().into_iter().map(|(_, _, node, _)| node));
         self.needed = self.reach(stack);
         self.needed_charge = self.reach(self.charge_roots().collect());
@@ -673,6 +666,9 @@ impl Emitter<'_> {
                     varies,
                 )
             }
+            // The split holds every node a flow reads: there `ddt` is zero
+            // at an operating point, and so is its derivative.
+            NodeKind::Ddt(_) if self.model.graph.split_parts.contains_key(&id) => None,
             NodeKind::Ddt(_) => {
                 return Err(self.unsupported(
                     "the time derivative `ddt` reaches a value no flow reads: the emitter writes a `ddt` only as the charge of a flow, which the split separates first, and such a value has no operating-point form"
@@ -704,18 +700,27 @@ impl Emitter<'_> {
             NodeKind::Integer(i) => i.to_string(),
             NodeKind::Real(x) => format!("{x:?}"),
             NodeKind::Unary(UnaryOp::Plus, a) => a.to_string(),
-            NodeKind::Unary(UnaryOp::Minus, a) if ty == Type::Integer => format!("{a}.wrapping_neg()"),
+            NodeKind::Unary(UnaryOp::Minus, a) if ty == Type::Integer => {
+                format!("{a}.wrapping_neg()")
+            }
             NodeKind::Unary(UnaryOp::Minus, a) => format!("-{a}"),
             NodeKind::Unary(UnaryOp::LogicalNot, a) => {
-                format!("i32::from({a} == {})", zero_of(self.model.graph.node(*a).ty))
+                format!(
+                    "i32::from({a} == {})",
+                    zero_of(self.model.graph.node(*a).ty)
+                )
             }
             NodeKind::Unary(UnaryOp::BitwiseNot, a) => format!("!{a}"),
             NodeKind::Unary(UnaryOp::ReductionAnd, a) => format!("i32::from({a} == -1)"),
             NodeKind::Unary(UnaryOp::ReductionNand, a) => format!("i32::from({a} != -1)"),
             NodeKind::Unary(UnaryOp::ReductionOr, a) => format!("i32::from({a} != 0)"),
             NodeKind::Unary(UnaryOp::ReductionNor, a) => format!("i32::from({a} == 0)"),
-            NodeKind::Unary(UnaryOp::ReductionXor, a) => format!("i32::from({a}.count_ones() % 2 == 1)"),
-            NodeKind::Unary(UnaryOp::ReductionXnor, a) => format!("i32::from({a}.count_ones() % 2 == 0)"),
+            NodeKind::Unary(UnaryOp::ReductionXor, a) => {
+                format!("i32::from({a}.count_ones() % 2 == 1)")
+            }
+            NodeKind::Unary(UnaryOp::ReductionXnor, a) => {
+                format!("i32::from({a}.count_ones() % 2 == 0)")
+            }
             NodeKind::NetSum(terms) => {
                 let parts: Vec<_> = terms.iter().map(|&term| self.real(term)).collect();
                 terminal_sum(&parts)
@@ -730,16 +735,10 @@ impl Emitter<'_> {
                 condition,
                 then,
                 otherwise,
-            } => {
-                self.select(*condition, &then.to_string(), &otherwise.to_string(), ty)
-            }
-            NodeKind::Ddt(_) => {
-                return Err(self.unsupported(
-                    "the time derivative `ddt` reaches a value no flow reads: the emitter writes a `ddt` only as the charge of a flow, which the split separates first, and such a value has no operating-point form"
-                        .to_owned(),
-                    &node.site,
-                ))
-            }
+            } => self.select(*condition, &then.to_string(), &otherwise.to_string(), ty),
+            // Zero at an operating point (LRM 4.5.3). `find_slopes` has
+            // already refused a `ddt` that no flow reads.
+            NodeKind::Ddt(_) => "0.0".to_owned(),
         };
         Ok(text)
     }
@@ -1740,26 +1739,17 @@ impl Emitter<'_> {
         }
         // The interpreter checks every reached statement, including an
         // overwritten assignment and each intermediate update of a branch.
-        // A flow's value at an operating point is its resistive part, and
-        // its charge is read for an error in it alone.
+        // The checks read each value as the source wrote it, with `ddt`
+        // zero, so that splitting a flow hides none of its errors.
         let mut invalid = Vec::new();
         for check in &self.model.statement_checks {
-            let parts = self.check_parts(check.value);
+            let value = check.value;
             let mut errors = Vec::new();
-            if let Some(resistive) = parts.resistive {
-                if fallible[resistive.index()] {
-                    errors.push(format!("bad_{resistive}"));
-                }
-                if check.branch_assignment.is_some()
-                    && self.model.graph.node(resistive).ty == Type::Real
-                {
-                    errors.push(format!("!{resistive}.is_finite()"));
-                }
+            if fallible[value.index()] {
+                errors.push(format!("bad_{value}"));
             }
-            if let Some(charge) = parts.charge {
-                if fallible[charge.index()] {
-                    errors.push(format!("bad_{charge}"));
-                }
+            if check.branch_assignment.is_some() && self.model.graph.node(value).ty == Type::Real {
+                errors.push(format!("!{value}.is_finite()"));
             }
             if let Some(guard) = check.guard {
                 if fallible[guard.index()] {
@@ -1783,6 +1773,12 @@ impl Emitter<'_> {
                 .filter(|id| fallible[id.index()])
                 .map(|id| format!("bad_{id}")),
         );
+        for value in self.unsplit_currents() {
+            if fallible[value.index()] {
+                invalid.push(format!("bad_{value}"));
+            }
+            invalid.push(format!("!{value}.is_finite()"));
+        }
         if !invalid.is_empty() {
             invalid.sort();
             invalid.dedup();
@@ -1990,6 +1986,7 @@ fn type_name(module: &str) -> String {
             "Self"
                 | "Block"
                 | "Linearized"
+                | "Charges"
                 | "Vec"
                 | "String"
                 | "Result"

@@ -22,6 +22,10 @@
 //! d_(n+1) = a0 q_(n+1) + a1 q_n + a2 q_(n-1) - kappa d_n
 //! ```
 //!
+//! evaluated as `a0 (q_(n+1) - q_n) - a2 (q_n - q_(n-1)) - kappa d_n`,
+//! the same sum since `a1 = -(a0 + a2)`: a constant charge then gives
+//! exactly zero, whatever its size.
+//!
 //! | Rule | `h a0` | `h a1` | `h a2` | `kappa` |
 //! |---|---:|---:|---:|---:|
 //! | Backward Euler | 1 | −1 | 0 | 0 |
@@ -110,6 +114,9 @@ impl Rule {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trial {
     time: f64,
+    /// The revision of the history that the trial was computed from, zero
+    /// before the first.
+    revision: u64,
     /// The device at the trial point: the resistive currents and
     /// conductances of [`Block::evaluate`], with the companion of the
     /// charge added, `d = a0 q + a1 q_n + a2 q_(n-1) - kappa d_n` to every
@@ -130,6 +137,7 @@ impl Trial {
     pub fn new(terminals: usize, lanes: usize) -> Self {
         Self {
             time: 0.0,
+            revision: 0,
             linearized: Linearized::new(terminals, lanes),
             charges: Charges::new(terminals, lanes),
             derivative: vec![0.0; terminals * lanes],
@@ -196,6 +204,9 @@ impl Trial {
 ///   Euler steps before it uses order two: from the initial point, and
 ///   again after every [`restart`](Self::restart). Backward Euler itself
 ///   stays at order one.
+/// - **Stale trials.** A trial holds only for the history it was computed
+///   from: an accept or a restart makes every earlier trial stale, and
+///   [`accept`](Self::accept) refuses it.
 /// - **What advances the history.** Only an accepted trial: every trial
 ///   evaluation reads the history through a shared reference, however many
 ///   there are at one time point and whatever their times.
@@ -204,6 +215,8 @@ pub struct ChargeHistory {
     terminals: usize,
     lanes: usize,
     rule: Rule,
+    /// Counts the changes to the history, from one, to tell a stale trial.
+    revision: u64,
     /// The accepted steps since the initial point or the last restart.
     steps: usize,
     /// The time of the last accepted point and of the one before it.
@@ -224,6 +237,7 @@ impl ChargeHistory {
             terminals,
             lanes,
             rule,
+            revision: 1,
             steps: 0,
             time: [None, None],
             charge: vec![0.0; 2 * points],
@@ -295,8 +309,9 @@ impl ChargeHistory {
     /// # Panics
     ///
     /// When the block or the trial has another number of terminals or
-    /// instances than the history, when `v` is not the block's layout, or
-    /// when `time` does not advance past the last accepted point.
+    /// instances than the history, when `v` is not the block's layout, when
+    /// `time` or the step to it is not finite, or when `time` does not
+    /// advance past the last accepted point.
     pub fn linearize(&self, block: &dyn Block, time: f64, v: &[f64], gmin: f64, trial: &mut Trial) {
         self.check(block, trial);
         assert_eq!(
@@ -308,7 +323,12 @@ impl ChargeHistory {
             points = self.terminals * self.lanes,
             given = v.len()
         );
+        assert!(
+            time.is_finite(),
+            "a trial at {time} is not at a finite time"
+        );
         trial.time = time;
+        trial.revision = self.revision;
         // A block writes every entry; clearing first keeps a block that
         // leaves some alone from carrying the last trial's values over.
         trial.linearized.clear();
@@ -325,9 +345,14 @@ impl ChargeHistory {
             "a trial at {time} does not advance past the accepted time {last}"
         );
         let h = time - last;
+        assert!(
+            h.is_finite(),
+            "the step from {last} to {time} is not finite"
+        );
         // The previous step, which only Gear-2 at order two reads.
         let h1 = self.time[1].map_or(0.0, |before| last - before);
-        let [a0, a1, a2, kappa] = companion(self.rule.method(), self.order(), h, h1);
+        // a1 is -(a0 + a2), which the differences below use.
+        let [a0, _, a2, kappa] = companion(self.rule.method(), self.order(), h, h1);
         let lanes = self.lanes;
         for terminal in 0..self.terminals {
             for lane in 0..lanes {
@@ -335,7 +360,8 @@ impl ChargeHistory {
                 let charge = trial.charges.charge(terminal, lane);
                 let last_charge = self.charge[index];
                 let older_charge = self.charge[lanes * self.terminals + index];
-                let derivative = a0 * charge + a1 * last_charge + a2 * older_charge
+                let derivative = a0 * (charge - last_charge)
+                    - a2 * (last_charge - older_charge)
                     - kappa * self.derivative[index];
                 trial.derivative[index] = derivative;
                 trial.linearized.set_current(
@@ -363,16 +389,18 @@ impl ChargeHistory {
     /// # Panics
     ///
     /// When the trial has another number of terminals or instances than
-    /// the history, or does not advance past the last accepted point.
+    /// the history, or is stale: not computed by
+    /// [`linearize`](Self::linearize) since the last accept or restart.
     pub fn accept(&mut self, trial: &Trial) {
         self.check_trial(trial);
-        if let Some(last) = self.time[0] {
-            assert!(
-                trial.time > last,
-                "a trial at {} does not advance past the accepted time {last}",
-                trial.time
-            );
-        }
+        // A current trial advances past the accepted time: `linearize`
+        // saw to it.
+        assert!(
+            trial.revision == self.revision,
+            "the trial at {} is stale: linearize it again after the last accept or restart",
+            trial.time
+        );
+        self.revision += 1;
         let points = self.terminals * self.lanes;
         self.charge.copy_within(0..points, points);
         for terminal in 0..self.terminals {
@@ -398,6 +426,9 @@ impl ChargeHistory {
     /// of the other side of the corner would mislead the rule. Before the
     /// first accepted point it changes nothing.
     pub fn restart(&mut self) {
+        if self.time[0].is_some() {
+            self.revision += 1;
+        }
         self.steps = 0;
     }
 

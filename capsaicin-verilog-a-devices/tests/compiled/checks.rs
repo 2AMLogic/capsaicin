@@ -2,6 +2,9 @@
 pub use capsaicin_verilog_a_devices::support;
 
 pub mod binding;
+pub mod charges;
+pub mod conditional;
+pub mod divided;
 pub mod guarded;
 pub mod junction;
 pub mod transfer;
@@ -310,4 +313,52 @@ fn a_nonlinear_charge_matches_the_graph_and_marks_its_failures() {
     block.evaluate_charge(&[-1.0, 0.0], &mut charges);
     assert!(!out.is_finite(0), "the charge's domain is read at the operating point");
     assert!(!charges.is_finite(0));
+}
+
+#[test]
+fn splitting_a_flow_keeps_its_operating_point_errors() {
+    use conditional::{Conditional, ConditionalInstance};
+    use divided::{Divided, DividedInstance};
+    let biases: [[f64; 2]; 3] = [[1.0, 0.0], [-1.0, 0.0], [0.25, 0.0]];
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+
+    let mut reference = model("conditional");
+    for enabled in [0, 1] {
+        let instance =
+            ConditionalInstance::bind(300.0, &[("enabled", enabled.into())]).unwrap();
+        let block = Conditional::from_instances(&vec![instance; 3]).unwrap();
+        let parameters = vec![
+            reference
+                .parameter_values(300.0, &[Some(Value::Integer(enabled))])
+                .unwrap();
+            3
+        ];
+        compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+        let mut out = Linearized::new(2, 1);
+        block.evaluate(&[-1.0, 0.0], 0.0, &mut out);
+        assert!(!out.is_finite(0), "enabled = {enabled}");
+    }
+
+    let mut reference = model("divided");
+    for divisor in [0.0, 2.0] {
+        let instance = DividedInstance::bind(300.0, &[("divisor", divisor.into())]).unwrap();
+        let block = Divided::from_instances(&vec![instance; 3]).unwrap();
+        let parameters = vec![
+            reference
+                .parameter_values(300.0, &[Some(Value::Real(divisor))])
+                .unwrap();
+            3
+        ];
+        compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+        let mut out = Linearized::new(2, 1);
+        block.evaluate(&[1.0, 0.0], 0.0, &mut out);
+        assert_eq!(out.is_finite(0), divisor != 0.0);
+    }
+}
+
+#[test]
+fn a_module_named_like_an_output_type_compiles() {
+    let instance = charges::DeviceChargesInstance::bind(300.0, &[]).unwrap();
+    let block = charges::DeviceCharges::from_instances(&[instance]).unwrap();
+    assert!(block.has_charge());
 }

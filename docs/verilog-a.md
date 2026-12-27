@@ -1289,12 +1289,13 @@ alone, to the bit; the loop groups lanes in no fixed width, so there is no
 partially occupied last block to check. `evaluate_charge` is written the
 same way from the nodes the port charges read: the values and derivatives
 of the charge's expression, then the charges and the capacitances in a
-`Charges`. In `evaluate`, the value of a flow at an operating point is its
-resistive part, the part `ddt` does not read, and the charge of the flow is
-read for an error in its expression alone: a charge outside its domain
-invalidates the lane there as it does in `Model::operating_point`, while a
-charge that is merely not finite does not, as the operating point does not
-see it. In `evaluate_charge` the charge must be finite too, as
+`Charges`. In `evaluate`, the current of a flow at an operating point is its
+resistive part, the part `ddt` does not read, while the errors are those of
+the flow as the source wrote it, with `ddt` zero: an expression outside its
+domain invalidates the lane there as it does in `Model::operating_point`,
+also in an arm a conditional does not select, and so does a flow that is not
+finite there, such as `ddt(q) / 0.0`. A charge that is merely not finite
+does not, as the operating point does not see it. In `evaluate_charge` the charge must be finite too, as
 `Model::jacobian` requires, and a capacitance that is not finite shows in
 the output. `tests/compiled.rs` compiles a module whose charge
 `cap * sqrt(V)` is infinite in its derivative at zero volts and outside its
@@ -1485,7 +1486,7 @@ and each deck's header states it:
 | Threads | one |
 | Toolchain | rustc 1.100.0; `rustfmt` of the same toolchain |
 | Reference version | the ngspice of `tools/oracle/ngspice.lock` (ngspice 47), built by the wrapper |
-| Command | `NGSPICE=tools/oracle/ngspice tests/transient_decks/update_expected.sh` in `capsaicin-verilog-a-devices`, then `cargo test -p capsaicin-verilog-a-devices --test transient_oracle` |
+| Command | `NGSPICE="$(git rev-parse --show-toplevel)/tools/oracle/ngspice" tests/transient_decks/update_expected.sh` in `capsaicin-verilog-a-devices`, then `cargo test -p capsaicin-verilog-a-devices --test transient_oracle` |
 | Result | every current within the committed tolerance under every rule, and within a tenth of it: the largest margin is 6.4e-3 of the tolerance under Gear-2 and 5.3e-4 under backward Euler and the trapezoidal rule, on the plateaus |
 | Date | 2026-12-27 |
 

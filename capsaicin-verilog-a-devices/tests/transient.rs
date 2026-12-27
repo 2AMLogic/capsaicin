@@ -687,3 +687,66 @@ fn the_path_names_a_mismatched_voltage_vector_time_or_block() {
         "no refused call changed it"
     );
 }
+
+/// A constant waveform draws no current from the charge, exactly, at any
+/// bias and under unequal steps: the companion reads charge differences.
+#[test]
+fn a_biased_plateau_draws_exactly_no_current_under_unequal_steps() {
+    let lanes = [Lane::new(1.0e-6, 0.0), Lane::new(3.3e-9, 0.0)];
+    let times = [0.0, 1e-12, 2e-12, 4e-12, 7e-12, 1.7e-11, 1.8e-11];
+    for rule in RULES {
+        let (_, points) = run(&lanes, rule, &times, &[], |lane, terminal, _| {
+            if terminal == 0 {
+                1.0 + 0.7 * lane as f64
+            } else {
+                0.0
+            }
+        });
+        for (k, trial) in points.iter().enumerate() {
+            for lane in 0..2 {
+                assert_eq!(trial.derivative(0, lane), 0.0, "{rule:?} point {k}");
+                assert_eq!(trial.current(0, lane), 0.0, "{rule:?} point {k}");
+            }
+        }
+    }
+}
+
+/// An accept or a restart makes every earlier trial stale, and a time that
+/// is not finite gives no trial.
+#[test]
+fn stale_trials_and_non_finite_times_are_refused() {
+    let block = block(&[Lane::new(1.0, 0.0)]);
+    let refused = |call: &mut dyn FnMut()| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).is_err()
+    };
+    let mut history = ChargeHistory::new(2, 1, Rule::Trapezoidal);
+    let mut trial = Trial::new(2, 1);
+    assert!(refused(&mut || history.accept(&trial)), "never linearized");
+    history.linearize(&block, 0.0, &[0.0, 0.0], 0.0, &mut trial);
+    history.accept(&trial);
+    assert!(refused(&mut || history.accept(&trial)), "accepted twice");
+
+    let mut later = Trial::new(2, 1);
+    history.linearize(&block, 2.0, &[4.0, 0.0], 0.0, &mut later);
+    history.linearize(&block, 1.0, &[1.0, 0.0], 0.0, &mut trial);
+    history.accept(&trial);
+    let before = history.clone();
+    assert!(refused(&mut || history.accept(&later)), "before an accept");
+
+    history.linearize(&block, 2.0, &[4.0, 0.0], 0.0, &mut later);
+    history.restart();
+    assert!(refused(&mut || history.accept(&later)), "before a restart");
+
+    for time in [f64::INFINITY, f64::NAN] {
+        assert!(
+            refused(&mut || history.linearize(&block, time, &[0.0, 0.0], 0.0, &mut trial)),
+            "{time}"
+        );
+    }
+    assert_eq!(history.accepted_time(), before.accepted_time());
+    let first = ChargeHistory::new(2, 1, Rule::Gear2);
+    assert!(
+        refused(&mut || first.linearize(&block, f64::INFINITY, &[0.0, 0.0], 0.0, &mut trial)),
+        "the initial point too"
+    );
+}

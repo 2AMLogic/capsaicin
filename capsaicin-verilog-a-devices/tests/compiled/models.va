@@ -80,3 +80,28 @@ module varactor(p, n);
     I(p, n) <+ v / 1.0e9;
   end
 endmodule
+
+// Splitting a flow must keep its operating-point errors. A conditional with
+// ddt evaluates both operands, so the square root is read when disabled too.
+module conditional(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter integer enabled = 0;
+  analog I(p, n) <+ enabled ? ddt(sqrt(V(p, n))) : 0.0;
+endmodule
+
+// At a zero divisor the flow is 0/0 at the operating point, though it has no
+// resistive part.
+module divided(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real divisor = 0.0;
+  analog I(p, n) <+ ddt(V(p, n)) / divisor;
+endmodule
+
+// The module name is also the name of an output type the device imports.
+module charges(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(V(p, n));
+endmodule

@@ -220,9 +220,12 @@ impl Block for SmokeCapacitor {
             let d0_n6 = 1.0;
             let d1_n6 = -1.0;
             let n7: f64 = n1 * n6;
+            let n8: f64 = 0.0;
             let n9: f64 = n4 * n6;
             let d0_n9 = d0_n6 * n4;
             let d1_n9 = d1_n6 * n4;
+            let n10: f64 = n8 + n9;
+            let n11: f64 = -n10;
             let n12: f64 = -n9;
             let d0_n12 = -d0_n9;
             let d1_n12 = -d1_n9;
@@ -232,7 +235,7 @@ impl Block for SmokeCapacitor {
             out.set_current(1, lane, n12 - gmin * n6);
             out.set_conductance(1, 0, lane, d0_n12 - gmin);
             out.set_conductance(1, 1, lane, d1_n12 + gmin);
-            if !n9.is_finite() {
+            if !n10.is_finite() || !n11.is_finite() || !n8.is_finite() {
                 support::invalidate_lane(out, lane);
             }
         }

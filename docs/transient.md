@@ -127,7 +127,9 @@ a prescribed waveform is a sequence of `(time, voltage)` pairs.
   `d = a0 q + a1 q_n + a2 q_(n-1) - kappa d_n` from the charge `q` at the
   trial point and the history; the terminal's current is its resistive
   current plus `d`, and its conductance `dI/dV` its resistive conductance
-  plus `a0 dQ/dV`.
+  plus `a0 dQ/dV`. The sum is evaluated on charge differences,
+  `a0 (q - q_n) - a2 (q_n - q_(n-1)) - kappa d_n`, so a constant charge
+  gives exactly zero.
 - **The initial history.** The first point the history is given, at time
   zero or wherever the run starts, is an operating point: `ddt` is zero
   there whatever the charge is (LRM 4.5.3), so the path writes no `d` and
@@ -145,8 +147,9 @@ a prescribed waveform is a sequence of `(time, voltage)` pairs.
   takes, the iterations of a Newton loop or a rejected step of another
   length, they see the same history; `accept(&trial)` makes the trial the
   last accepted point and moves the one before it to the older slot. A
-  trial must advance past the accepted time, and a block, a trial or a
-  voltage vector of another shape is refused.
+  trial must be at a finite time past the accepted one, and a block, a
+  trial or a voltage vector of another shape is refused. An accept or a
+  restart makes every earlier trial stale, and `accept` refuses it.
 - **Non-finite values.** A charge that is not finite makes `d` and the
   current of its lane not finite, as a capacitance that is not finite
   makes the conductance; `Trial::is_finite` reports the lane, and the
