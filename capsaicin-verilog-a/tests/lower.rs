@@ -844,6 +844,16 @@ fn a_derived_nature_inherits_its_access_function_and_a_net_is_of_its_discipline(
 }
 
 #[test]
+fn a_tolerance_can_be_any_numeric_constant_expression() {
+    for value in ["abs(-1e-6)", "~0 + 2", "1.0 > 0.0 ? pow(10, -6) : 1 % 0"] {
+        let model = one_model(&common::tree(&format!(
+            "{ELECTRICAL}nature PosRail : Voltage;\n  abstol = {value};\nendnature\ndiscipline rail; potential PosRail; flow Current; potential.abstol = {value}; enddiscipline\nmodule m(p, n);\n  inout p, n;\n  rail p, n;\n  analog I(p, n) <+ V(p, n);\nendmodule\n"
+        )));
+        assert_eq!(shape(&model, contributed(&model)), "V0", "{value}");
+    }
+}
+
+#[test]
 fn ports_of_the_header_resolve_and_strobe_has_no_effect() {
     let tree = common::tree(&format!(
         "{ELECTRICAL}module m(inout electrical p, n);\n  parameter real r = 1.0k;\n  analog begin\n    $strobe(\"v = %g\", V(p, n));\n    I(p, n) <+ V(p, n) / r;\n  end\nendmodule\n"

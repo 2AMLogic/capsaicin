@@ -748,12 +748,14 @@ Natures and disciplines have global scope (3.13.1), so a discipline can
 refer to a nature declared later. A base nature must declare its `access`
 identifier, `units` string and `abstol` attribute. A derived nature inherits
 its access name and units, and may override `abstol` (3.6.1.2). This stage
-checks that `abstol` is declared where required and leaves its value to the
-solver stage. A discipline can bind its potential and its flow once each
+checks that `abstol` is declared where required and valid, and leaves the
+solver tolerances to the solver stage. A discipline can bind its potential and its flow once each
 and declare its domain once. A discrete discipline cannot bind a nature
 (3.6.2.2). The lowerer diagnoses a repeated binding at the second aspect
 keyword and an unknown nature at its name. `abstol`, in a nature or
-overridden in a discipline, is a numeric constant expression;
+overridden in a discipline, is a numeric constant expression: it follows
+the arity and operand types of any constant expression, names nothing, and
+must have a value;
 `ddt_nature` and `idt_nature` name declared natures; and a discipline
 overrides only an aspect it binds (3.6.2.5).
 
@@ -928,7 +930,7 @@ the parser accepts and this stage does not lower is one of:
 |---|---|---|
 | `unknown_symbol` | a name no declaration binds; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
 | `duplicate_symbol` | a name declared twice in one scope; a nature or a discipline declared twice; a net with two disciplines | `'x' is declared twice in one scope` |
-| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
+| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
 | `unsupported_operation` | an analog operator other than `ddt` (`limexp`, `transition`, the noise functions, `idt`); a system task other than `$strobe`; a system function other than `$temperature` and `$vt`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt` |

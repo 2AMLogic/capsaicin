@@ -251,12 +251,14 @@ impl<'a> Run<'a> {
     /// overridden in a discipline (LRM 3.6.1.2, 3.6.2.5).
     fn attribute_operand(&mut self, attribute: &str, value: Option<&Expr>, site: &Site) {
         match (attribute, value.map(|value| &value.kind)) {
-            ("abstol", _) if value.is_some_and(is_numeric_constant) => {}
-            ("abstol", _) => self.report(
-                DiagnosticKind::InvalidDeclaration,
-                site,
-                "abstol must be a numeric constant expression (LRM 3.6.1.2)",
-            ),
+            ("abstol", _) => match value.filter(|value| !is_never_a_number(value)) {
+                Some(value) => ModelRun::check_tolerance(self, value),
+                None => self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    site,
+                    "abstol must be a numeric constant expression (LRM 3.6.1.2)",
+                ),
+            },
             ("ddt_nature" | "idt_nature", Some(ExprKind::Ident(name))) => {
                 self.nature_references.push(name.clone());
             }
@@ -986,12 +988,13 @@ struct ModelRun<'a, 'b> {
 }
 
 impl<'a, 'b> ModelRun<'a, 'b> {
-    fn lower(run: &'b mut Run<'a>, module: &Module) -> Model {
-        let mut this = Self {
+    /// A module with nothing declared in it yet.
+    fn new(run: &'b mut Run<'a>, name: String, site: Site) -> Self {
+        Self {
             run,
             model: Model {
-                name: module.name.text.clone(),
-                site: module.site.clone(),
+                name,
+                site,
                 ports: Vec::new(),
                 nets: Vec::new(),
                 voltages: Vec::new(),
@@ -1013,7 +1016,42 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             analog_operators: 0,
             constant: None,
             temperature: None,
+        }
+    }
+
+    /// Lowers and evaluates a tolerance by the rules of any constant
+    /// expression (LRM 3.6.1.2). It stands outside every module, so it can
+    /// name nothing, and its graph is discarded: computing solver
+    /// tolerances is left to the solver.
+    fn check_tolerance(run: &'b mut Run<'a>, value: &Expr) {
+        let mut this = Self::new(run, String::new(), value.site.clone());
+        let Some(node) = this.in_constant("abstol", |this| {
+            this.expression_for(value, Some(Type::Real))
+        }) else {
+            return;
         };
+        let inputs = Inputs::new(&[], &[], 0.0);
+        let Err(error) = this.model.graph.evaluation().read(node, &inputs) else {
+            return;
+        };
+        let (failed, problem) = match error {
+            EvalError::DivideByZero(id) => (id, "divides an integer by zero"),
+            EvalError::RealOutOfRange(id) => (id, "converts a real that does not fit an integer"),
+            EvalError::Domain(id) => (id, "takes an argument outside its domain"),
+            EvalError::MissingInput(id)
+            | EvalError::TypeMismatch(id)
+            | EvalError::Unsupported(id) => (id, "has no value"),
+        };
+        let site = this.model.graph.node(failed).site.clone();
+        this.report(
+            DiagnosticKind::InvalidDeclaration,
+            &site,
+            format!("abstol cannot be evaluated: this operation {problem}"),
+        );
+    }
+
+    fn lower(run: &'b mut Run<'a>, module: &Module) -> Model {
+        let mut this = Self::new(run, module.name.text.clone(), module.site.clone());
         // The nets and ports are declared first, then everything else in
         // source order, then the analog blocks: a branch can then stand
         // before the discipline of its nets, and a variable after the
@@ -2595,10 +2633,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 None
             }
             None => {
-                let hint = if self.constant.is_some() {
-                    ": a parameter default can name only the parameters declared before it (LRM 3.4)"
-                } else {
-                    ""
+                let hint = match self.constant {
+                    Some("abstol") => ": abstol is a constant outside every module (LRM 3.6.1.2)",
+                    Some(_) => ": a parameter default can name only the parameters declared before it (LRM 3.4)",
+                    None => "",
                 };
                 self.report(
                     DiagnosticKind::UnknownSymbol,
@@ -2971,19 +3009,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 }
 
-/// Whether `expr` is a number written with literals, operators and the
-/// mathematical functions.
-fn is_numeric_constant(expr: &Expr) -> bool {
+/// A string, a name or a port probe, which no constant expression outside
+/// a module turns into a number.
+fn is_never_a_number(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Integer(_) | ExprKind::Real(_) | ExprKind::Based { .. } => true,
-        ExprKind::Paren(a) | ExprKind::Unary(_, a) => is_numeric_constant(a),
-        ExprKind::Binary(_, a, b) => is_numeric_constant(a) && is_numeric_constant(b),
-        ExprKind::Conditional(a, b, c) => [a, b, c].into_iter().all(|e| is_numeric_constant(e)),
-        ExprKind::Call(call) => {
-            matches!(call.callee, Callee::Keyword(word) if function_of(word).is_some())
-                && call.arguments.iter().all(is_numeric_constant)
-        }
-        ExprKind::String(_) | ExprKind::Ident(_) | ExprKind::PortProbe(_) => false,
+        ExprKind::Paren(inner) => is_never_a_number(inner),
+        ExprKind::String(_) | ExprKind::Ident(_) | ExprKind::PortProbe(_) => true,
+        _ => false,
     }
 }
 

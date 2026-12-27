@@ -1229,6 +1229,56 @@ fn named_blocks_are_names_of_their_scope() {
     }
 }
 
+/// A tolerance follows the arity and operand types of any constant
+/// expression, in a nature and in a discipline override alike.
+#[test]
+fn tolerances_follow_the_rules_of_constant_expressions() {
+    for (value, needle, expected) in [
+        (
+            "sqrt()",
+            "sqrt",
+            "error[invalid_type]: sqrt takes 1 argument, 0 given",
+        ),
+        (
+            "1.0 + pow(2.0)",
+            "pow",
+            "error[invalid_type]: pow takes 2 arguments, 1 given",
+        ),
+        (
+            "~1.5",
+            "~",
+            "error[invalid_type]: the operator '~' needs an integer operand (LRM Table 4-2)",
+        ),
+        (
+            "abs(x)",
+            "x)",
+            "error[unknown_symbol]: 'x' is not declared: abstol is a constant outside every module (LRM 3.6.1.2)",
+        ),
+        (
+            "$vt",
+            "$vt",
+            "error[invalid_declaration]: abstol must be a constant expression: $vt is not one (LRM 3.4)",
+        ),
+        (
+            "1 % 0",
+            "1 % 0",
+            "error[invalid_declaration]: abstol cannot be evaluated: this operation divides an integer by zero",
+        ),
+        (
+            "sqrt(-1.0)",
+            "sqrt",
+            "error[invalid_declaration]: abstol cannot be evaluated: this operation takes an argument outside its domain",
+        ),
+    ] {
+        let source = format!("nature T; units = \"V\"; access = T; abstol = {value}; endnature");
+        one_at(&source, needle, expected);
+        let source = format!(
+            "{ELECTRICAL}discipline d; potential Voltage; potential.abstol = {value}; enddiscipline"
+        );
+        one_at(&source, needle, expected);
+    }
+}
+
 #[test]
 fn nature_and_discipline_operands_are_validated() {
     let base = "nature T; units = \"V\"; access = T; ";
