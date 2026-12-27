@@ -10,7 +10,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 /// The civil date of a day count since 1970-01-01: the year, month and day.
 /// A negative count counts back from the epoch.
-pub fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let days = days_since_epoch + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);
@@ -39,9 +39,23 @@ pub fn ymd(date: (i64, u32, u32)) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// Today's UTC date as `YYYY-MM-DD`.
+/// Today's UTC date as `YYYY-MM-DD`; a clock before the epoch gives the date
+/// it reads.
 pub fn today() -> String {
     ymd(utc_date(now()))
+}
+
+/// The Unix seconds of `at`, with a time before the epoch read as the epoch:
+/// the clock policy of the profile and model-card records.
+pub fn seconds_since_epoch(at: SystemTime) -> i64 {
+    at.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}
+
+/// The UTC date of `at` as `YYYY-MM-DD`, under the same policy as
+/// [`seconds_since_epoch`].
+pub fn date_since_epoch(at: SystemTime) -> String {
+    ymd(utc_date(seconds_since_epoch(at)))
 }
 
 /// Now, in Unix seconds; a clock before the epoch reads negative.
@@ -55,6 +69,7 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn a_unix_time_becomes_its_utc_date() {
@@ -90,6 +105,18 @@ mod tests {
     fn a_day_count_in_the_era_before_the_first_one_floors_to_it() {
         assert_eq!(civil_from_days(-719_468), (0, 3, 1));
         assert_eq!(civil_from_days(-719_469), (0, 2, 29));
+    }
+
+    #[test]
+    fn a_clock_before_the_epoch_is_clamped_to_it() {
+        for before in [1, 86_400, 100 * 86_400] {
+            let at = UNIX_EPOCH - Duration::from_secs(before);
+            assert_eq!(seconds_since_epoch(at), 0);
+            assert_eq!(date_since_epoch(at), "1970-01-01");
+        }
+        let at = UNIX_EPOCH + Duration::from_secs(951_782_400);
+        assert_eq!(seconds_since_epoch(at), 951_782_400);
+        assert_eq!(date_since_epoch(at), "2000-02-29");
     }
 
     #[test]

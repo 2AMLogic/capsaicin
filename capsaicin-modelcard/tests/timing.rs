@@ -18,7 +18,7 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use capsaicin_device_oracle::date;
 use capsaicin_modelcard::{Instance, Pdk, ResolveKind};
@@ -111,7 +111,7 @@ fn library_load_and_resolve_time() {
     };
     let runs = 7;
     println!();
-    println!("date: {}", date::today());
+    println!("date: {}", date::date_since_epoch(SystemTime::now()));
     println!("threads: 1 (single-threaded)");
     println!("runs: {runs}, after one untimed warm-up; median, min, max");
     println!();

@@ -5,7 +5,7 @@
 
 use capsaicin_device_oracle::date;
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// The number of distinct physical cores: unique `(physical id, core id)`
 /// pairs in `/proc/cpuinfo`. `None` where the kernel reports neither, as on
@@ -122,24 +122,22 @@ fn read_trimmed(path: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn unix_seconds_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs() as i64)
-}
-
 /// Today's date in UTC, as `YYYY-MM-DD`.
 pub fn date_utc() -> String {
-    date::today()
+    date::date_since_epoch(SystemTime::now())
 }
 
 /// Now, as `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn utc_now_iso8601() -> String {
-    let seconds = unix_seconds_now();
-    let time_of_day = seconds % 86_400;
+    iso8601(SystemTime::now())
+}
+
+/// `at` as `YYYY-MM-DDTHH:MM:SSZ`; a time before the epoch reads as the epoch.
+fn iso8601(at: SystemTime) -> String {
+    let time_of_day = date::seconds_since_epoch(at) % 86_400;
     format!(
         "{}T{:02}:{:02}:{:02}Z",
-        date::ymd(date::utc_date(seconds)),
+        date::date_since_epoch(at),
         time_of_day / 3600,
         (time_of_day % 3600) / 60,
         time_of_day % 60
@@ -275,5 +273,15 @@ MemAvailable:    23456789 kB
         assert_eq!(mem_total_kib(MEMINFO), Some(32_755_640));
         assert_eq!(mem_total_kib("MemFree: 1 kB\n"), None);
         assert_eq!(mem_total_kib(""), None);
+    }
+
+    #[test]
+    fn a_record_stamped_before_the_epoch_reads_the_epoch() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let before = UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(iso8601(before), "1970-01-01T00:00:00Z");
+        let after = UNIX_EPOCH + Duration::from_secs(951_782_400 + 3_723);
+        assert_eq!(iso8601(after), "2000-02-29T01:02:03Z");
     }
 }
