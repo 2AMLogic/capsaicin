@@ -302,9 +302,9 @@ fn the_resistor_jacobian_is_the_series_conductance_at_every_bias() {
 
 /// `is * (exp(vd / (n * vt)) - 1)`: the diode of `diode.va` has the
 /// derivative `is / (n * vt) * exp(vd / (n * vt))`, with `vt = k * T / q`.
-/// Tolerance: one part in a million for the analytic value, where the
-/// exponential's last digits differ between the two spellings, and one
-/// part in a million against the difference.
+/// Tolerance: 1e-12 relative to the analytic slope, including in reverse
+/// bias, and 1e-6 relative to the central difference where it resolves
+/// the change in current.
 #[test]
 fn the_diode_jacobian_is_the_slope_of_the_exponential() {
     let mut model = lower_fixture("diode.va");
@@ -325,16 +325,18 @@ fn the_diode_jacobian_is_the_slope_of_the_exponential() {
             .jacobian(&Inputs::new(&voltages, &parameters, temperature))
             .unwrap_or_else(|error| panic!("{error}"));
         let flow = jacobian.flows[branch].as_ref().unwrap();
-        near(flow.resistive[0], slope);
-        near(
-            flow.resistive[0],
-            difference(&model, &voltages, &parameters, temperature, 0),
-        );
+        exact(flow.resistive[0], slope);
+        // At -1.5 V both samples round to -is. The exponential still
+        // gives a nonzero slope, checked above against the analytic value.
+        if volts != -1.5 {
+            let sampled = difference(&model, &voltages, &parameters, temperature, 0);
+            assert!((flow.resistive[0] - sampled).abs() <= 1e-6 * sampled.abs());
+        }
         zero(flow.charge[0]);
         let (out_a, out_c) = current(&jacobian, &model, "a");
         let (out_c2, _) = current(&jacobian, &model, "c");
-        near(out_a[0], slope);
-        near(out_c2[0], -slope);
+        exact(out_a[0], slope);
+        exact(out_c2[0], -slope);
         zero(out_c[0]);
         conserved(&jacobian.conductance);
         conserved(&jacobian.capacitance);
@@ -700,6 +702,8 @@ fn a_singular_derivative_is_refused_and_a_constant_one_is_zero() {
         "pow(V(p, n), 0.5)",
         "sqrt(sqrt(V(p, n)))",
         "acosh(abs(V(p, n)) + 1.0)",
+        "atan2(V(p,n), 0.0)",
+        "hypot(V(p,n), 0.0)",
     ] {
         let mut model = module(&format!("analog I(p, n) <+ {expression};"));
         let flow = model.flows[0].unwrap();
@@ -970,6 +974,41 @@ fn a_guarded_leak_keeps_the_unconditional_charge() {
     }
 }
 
+/// Both arms carry the same charge, even when the scale is written twice.
+/// Check the selected leak and the terminal capacitance exactly.
+#[test]
+fn complementary_arms_keep_the_common_charge() {
+    for (body, capacitance, at_zero) in [
+        (
+            "if (v > 0.0) I(p,n) <+ z + v; else I(p,n) <+ z - v;",
+            1e-12,
+            -1.0,
+        ),
+        ("I(p,n) <+ (v > 0.0) ? z + v : z - v;", 1e-12, -1.0),
+        ("I(p,n) <+ (v > 0.0) ? 2.0*z + v : 2.0*z - v;", 2e-12, -1.0),
+        (
+            "if (v > 0.0) I(p,n) <+ 2.0*z + v; else I(p,n) <+ 2.0*z - v;",
+            2e-12,
+            -1.0,
+        ),
+        (
+            "if (v > 0.0) I(p,n) <+ z + v; else if (v < 0.0) I(p,n) <+ z - v; else I(p,n) <+ z;",
+            1e-12,
+            0.0,
+        ),
+    ] {
+        let mut model = module(&format!(
+            "real v, z; analog begin v = V(p,n); z = ddt(1.0p * v); {body} end"
+        ));
+        for (volts, conductance) in [(-1.0, -1.0), (0.0, at_zero), (1.0, 1.0)] {
+            let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+            assert_eq!(jacobian.conductance[0][0], conductance, "{body} at {volts}");
+            assert_eq!(real(jacobian.point.flows[0].as_ref().unwrap()), volts.abs());
+            assert_eq!(jacobian.capacitance[0][0], capacitance, "{body} at {volts}");
+        }
+    }
+}
+
 /// A charge that a voltage switches, through a variable or a guarded
 /// contribution, is still refused, and the graph is left as it was.
 #[test]
@@ -977,6 +1016,8 @@ fn a_voltage_gated_charge_is_refused() {
     for body in [
         "x = ddt(V(p, n)); if (V(p, n) > 0.0) x = 0.0; I(p, n) <+ x;",
         "x = ddt(V(p, n)); if (V(p, n) > 0.0) I(p, n) <+ x;",
+        "x = ddt(V(p,n)); if (V(p,n) > 0.0) I(p,n) <+ x; else I(p,n) <+ 1.0;",
+        "x = ddt(V(p,n)); I(p,n) <+ (V(p,n) > 0.0) ? 2.0*x : 3.0*x;",
         "I(p, n) <+ ddt(V(p, n)); x = ddt(V(p, n)); if (V(p, n) > 0.0) I(p, n) <+ x;",
     ] {
         let mut model = module(&format!("real x; analog begin {body} end"));
@@ -1004,4 +1045,61 @@ fn extreme_quotients_and_powers_keep_their_slopes() {
             "{expression}: {actual} is not {expected}"
         );
     }
+}
+
+/// The two products in the quotient rule cancel exactly in the first
+/// case. In the second, k = 2^27 and k² - (k+1)(k-1) is exactly one.
+#[test]
+fn quotient_retains_the_residual_after_cancellation() {
+    for (expression, volts, expected) in [
+        ("v / (49.0*v)", 2.0_f64.powi(-57), 0.0),
+        ("v / (49.0*v)", f64::from_bits(1), 0.0),
+        ("(k+1.0+k*k*v)/(1.0+(k-1.0)*v)", 0.0, 1.0),
+        ("(1e200*v)/(1e200*v)", 1.0, 0.0),
+    ] {
+        let mut model = module(&format!(
+            "real k, v; analog begin k = 134217728.0; v = V(p,n); I(p,n) <+ {expression}; end"
+        ));
+        let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+        assert_eq!(jacobian.conductance[0][0], expected, "{expression}");
+    }
+}
+
+/// Analytic slopes at zero, within 1e-12 relative error. The product
+/// cancels exactly. Each derivative has an intermediate outside binary64.
+#[test]
+fn derivative_terms_cancel_or_scale_before_overflow() {
+    for (expression, expected) in [
+        ("atan2(1e308*(0.5+v), 1e308*(0.5-v))", 2.0),
+        ("(2.0+1e308*v)*(2.0-1e308*v)", 0.0),
+        ("(1.25+1.6e308*v)/(0.625+9e307*v)", -3.2e307),
+        ("log(0.5+1e308*v)/1e308", 2.0 / std::f64::consts::LN_10),
+        ("pow(0.1,308.0+1e308*v)", -std::f64::consts::LN_10),
+    ] {
+        let mut model = module(&format!(
+            "real v; analog begin v = V(p,n); I(p,n) <+ {expression}; end"
+        ));
+        let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+        exact_at(jacobian.conductance[0][0], expected, expression);
+    }
+}
+
+#[test]
+fn atan2_rejects_a_crossing_of_the_negative_real_axis() {
+    let mut model = module("analog I(p,n) <+ atan2(V(p,n), -1.0);");
+    let node = model.flows[0].unwrap();
+    assert_eq!(
+        model.jacobian(&Inputs::new(&[0.0], &[], 300.0)),
+        Err(JacobianError::Evaluation(EvalError::NonFiniteDerivative {
+            node,
+            span: model.graph.node(node).site.start,
+        }))
+    );
+    for volts in [-1e-6, 1e-6] {
+        let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+        exact(jacobian.conductance[0][0], -1.0 / (1.0 + volts * volts));
+    }
+    let mut constant = module("analog I(p,n) <+ atan2(0.0, V(p,n));");
+    let jacobian = jacobian_at(&mut constant, &[-1.0], 300.0);
+    zero(jacobian.conductance[0][0]);
 }

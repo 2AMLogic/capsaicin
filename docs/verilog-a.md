@@ -694,8 +694,10 @@ compact model the oracle compiles.
   conductance `1 / (count * r * (1 + tc1 * (T - 273.15)))` at six biases,
   resistances, `count`, `tc1` and temperatures, exact against the graph and
   within one part in a million of a central difference; the diode's is
-  `is / (n * vt) * exp(vd / (n * vt))` at six, within one part in a
-  million of the hand value and of a central difference; the capacitor's
+  `is / (n * vt) * exp(vd / (n * vt))` at six, within 1e-12 relative
+  error of the analytic slope and within one part in a million of a
+  central difference at five. At −1.5 V both samples round to `-is`,
+  so only the analytic slope is checked there. The capacitor's
   charge is `c * V` with derivative `c` and its resistive part `leak * V`
   with derivative `leak`, exact, at four capacitances and leaks, and the
   same charge is found through a variable, a subtraction from zero, a
@@ -922,9 +924,9 @@ simulation, and the `Site` of the construct it lowers.
   others, as an oracle build does.
 - A variable assigned in a statement reads, from then on, the node of that
   statement: each contribution has the value current at its statement.
-- An `if` lowers each arm from the preceding variable bindings, then
-  merges them with a `Select` on the condition. A branch's accumulated flow
-  adds each contribution only on the path that executes it.
+- An `if` lowers each arm from the preceding variable bindings and branch
+  flows, then merges the results with a `Select` on the condition. Within
+  each arm the incoming flow takes each contribution in statement order.
   `Model::contributions` lets callers inspect contribution expressions,
   with each `if` grouped into one entry per branch.
   An `else if` is reached only when the earlier conditions are zero
@@ -985,11 +987,16 @@ it cites the LRM.
   subtraction, negation, multiplication and division by a value that
   cannot change during a simulation (a literal, a parameter, `$vt` at the
   simulation temperature: a node whose `constant` flag is set), and a
-  `Select` on such a value, which is the only `Select` the lowering lets
-  reach a `ddt` (4.5.15). A `Select` on any other condition is split only
-  when both arms carry the same charge, which is how a guarded resistive
-  contribution to a flow that already has a charge lowers; the charge stays
-  unconditional. On `capacitor.va` the flow `ddt(c * V) + leak * V`
+  `Select` on such a value. A varying condition cannot enclose a `ddt`
+  (4.5.15), but its arms can read a variable assigned one earlier.
+  The split keeps a common charge unconditional when both arms carry
+  the same expression, even if they build it separately. For example,
+  with `z = ddt(c * V)`, a choice between `2.0*z + V` and `2.0*z - V`
+  selects the resistive part and keeps `2.0*(c * V)` as the charge.
+  The comparison uses the operations, ordered operands, literals and
+  inputs, so distinct parameter inputs remain distinct even when their
+  defaults coincide. A varying condition that switches the charge gives
+  `FlowSplitError`. On `capacitor.va` the flow `ddt(c * V) + leak * V`
   gives the charge `c * V` and the resistive part `leak * V`, both existing
   nodes; a `ddt` reached through a variable, a subtraction from zero, a
   constant scale or a contribution written against the branch gives the
@@ -1030,7 +1037,9 @@ it cites the LRM.
   does `sqrt(V - V)`. Where an operand does vary and the function has no
   finite derivative there, the derivative is NaN or infinity: `sqrt(0)`,
   `ln(0)`, `pow(0, y)` for `0 < y < 1`, `pow(-1, V)`, `atan2` at `(0, 0)`
-  and `hypot` at the origin. `Model::jacobian` then returns
+  and `hypot` at the origin. At `atan2(y, x)` with `y = 0` and `x < 0`,
+  a nonzero derivative of `y` crosses the jump between −π and π.
+  A constant zero ordinate has zero slope there. `Model::jacobian` returns
   `EvalError::NonFiniteDerivative` at the part of the flow, so no entry that
   is not a number is returned; `Graph::tangents` returns it as it is, for
   inspection. `pow(x, y)` is differentiated as `y * x ** (y - 1)` in `x`
@@ -1039,10 +1048,12 @@ it cites the LRM.
   and `pow(0, 1.0)` derivative one at zero. `x ** 0` is one for every `x`,
   so `V ** 0.0` has derivative zero at zero too, while `0 ** V` jumps from
   one to zero at `V = 0` and its derivative there is
-  `EvalError::NonFiniteDerivative`. The rules are written so that an
-  intermediate square, reciprocal or difference does not overflow, underflow
-  or cancel where the term itself is representable (`atan2`, `asinh`,
-  `hypot`, `ln`, `tanh` and the like). `x % y` has the derivative
+  `EvalError::NonFiniteDerivative`. The product and quotient rules,
+  `atan2` and `hypot` use a common binary scale for sums of products
+  and recover the rounding error of one product with a fused multiply-add.
+  The quotient uses `(x' * y - y' * x) / y²` so cancellation preserves
+  the residual without feeding the rounded quotient back into the slope.
+  The scale stays separate through the final division. `x % y` has the derivative
   `x' - trunc(x / y) * y'` of a quotient that is locally constant. A flow
   that is not finite is `EvalError::NonFiniteFlow` before any derivative is
   taken, as at an operating point.

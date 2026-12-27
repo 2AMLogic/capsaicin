@@ -164,8 +164,9 @@ The model is then differentiated. Each branch flow and each net current is
 split into a resistive part and a charge, `g + ddt(q)`, and the Jacobian
 takes the derivative of both with respect to every voltage input and so
 with respect to the potential of each net. `ddt` may be reached through
-addition, a sign change and a constant scale; any other use of it is an
-error that names the node, never a silently dropped charge:
+addition, a sign change, a constant scale and a constant choice. A varying
+choice can select the resistive part when both arms carry the same charge.
+An unsplittable flow gives an error that names the node:
 
 ```rust
 # use capsaicin_verilog_a::graph::{Inputs, Value};

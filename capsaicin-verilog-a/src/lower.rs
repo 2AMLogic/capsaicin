@@ -2422,22 +2422,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             value: updated,
             branch_assignment: Some(site.start),
         });
-        let retained = match self.guard {
-            None => updated,
-            Some(condition) => {
-                let otherwise = previous.unwrap_or_else(|| self.zero(Type::Real, site));
-                self.model.graph.push(
-                    NodeKind::Select {
-                        condition,
-                        then: updated,
-                        otherwise,
-                    },
-                    Type::Real,
-                    site.clone(),
-                )
-            }
-        };
-        self.model.flows[branch] = Some(retained);
+        self.model.flows[branch] = Some(updated);
     }
 
     /// Conjoin a test with the enclosing path. The logical operator skips
@@ -2502,6 +2487,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .collect::<Vec<_>>();
         let depth = self.conditionals;
         let enclosing_guard = self.guard;
+        // Like variables, each arm starts with the incoming flows. Keep
+        // the running sum in statement order within the arm, then select
+        // the complete result. Guards still control the statement checks.
+        let incoming_flows = self.model.flows.clone();
         let mut arms = Vec::new();
         for (test, body) in &statement.arms {
             let condition = self
@@ -2541,7 +2530,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 };
                 bindings.push((index, std::mem::replace(value, previous)));
             }
-            arms.push((condition, bindings, contributions));
+            let flows = std::mem::replace(&mut self.model.flows, incoming_flows.clone());
+            arms.push((condition, bindings, contributions, flows));
         }
         self.frames.push(Vec::new());
         if let Some(otherwise) = &statement.otherwise {
@@ -2550,8 +2540,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.names.truncate(scope);
         self.conditionals = depth;
         self.guard = enclosing_guard;
-        for (condition, then_bindings, then_contributions) in arms.into_iter().rev() {
-            self.merge_arm(condition, &then_bindings, &then_contributions, site);
+        for (condition, then_bindings, then_contributions, then_flows) in arms.into_iter().rev() {
+            self.merge_arm(
+                condition,
+                &then_bindings,
+                &then_contributions,
+                &then_flows,
+                site,
+            );
         }
         let merged = self.frames.pop().expect("the merged frame");
         self.frames
@@ -2565,6 +2561,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         condition: NodeId,
         then_bindings: &[(usize, VariableValue)],
         then_contributions: &[Contribution],
+        then_flows: &[Option<NodeId>],
         site: &Site,
     ) {
         for &(index, then) in then_bindings {
@@ -2589,8 +2586,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             };
         }
         let else_contributions = std::mem::take(self.frames.last_mut().expect("the merged frame"));
-        // Retain one inspection entry per branch for this conditional.
-        // The actual branch flows are accumulated as each statement is lowered.
+        // Merge each affected flow and retain one inspection entry per branch.
         let mut branches = then_contributions
             .iter()
             .map(|c| c.branch)
@@ -2598,7 +2594,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .collect::<Vec<_>>();
         branches.sort_unstable();
         branches.dedup();
+        self.model.flows.resize(self.model.branches.len(), None);
         for branch in branches {
+            let then_flow = then_flows.get(branch).copied().flatten();
+            let else_flow = self.model.flows[branch];
+            let zero = self.model.graph.real(0.0, site.clone());
             let mut total = |contributions: &[Contribution]| {
                 contributions.iter().filter(|c| c.branch == branch).fold(
                     None,
@@ -2614,16 +2614,23 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             };
             let then = total(then_contributions);
             let otherwise = total(&else_contributions);
-            let zero = self.model.graph.real(0.0, site.clone());
-            let merged = self.model.graph.push(
-                NodeKind::Select {
-                    condition,
-                    then: then.unwrap_or(zero),
-                    otherwise: otherwise.unwrap_or(zero),
-                },
-                Type::Real,
-                site.clone(),
-            );
+            let mut select = |then: Option<NodeId>, otherwise: Option<NodeId>| {
+                self.model.graph.push(
+                    NodeKind::Select {
+                        condition,
+                        then: then.unwrap_or(zero),
+                        otherwise: otherwise.unwrap_or(zero),
+                    },
+                    Type::Real,
+                    site.clone(),
+                )
+            };
+            let merged = select(then, otherwise);
+            self.model.flows[branch] = Some(if (then_flow, else_flow) == (then, otherwise) {
+                merged
+            } else {
+                select(then_flow, else_flow)
+            });
             self.frames
                 .last_mut()
                 .expect("the parent frame")

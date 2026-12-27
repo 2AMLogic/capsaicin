@@ -34,8 +34,8 @@
 //! - `pow(x, y)` is differentiated as `y * x ** (y - 1)` in `x` and as
 //!   `x ** y * ln(x)` in `y`, the latter zero at `x = 0`, where the
 //!   function is zero for every `y > 0` (LRM Table 4-14). `atan2` has no
-//!   finite derivative at `(0, 0)` and `hypot` none at the origin, for a
-//!   varying argument.
+//!   finite derivative at `(0, 0)` or across the negative real axis, and
+//!   `hypot` none at the origin, for a varying argument.
 //! - `ddt` has no derivative with respect to the voltages at an operating
 //!   point: its value there is zero (LRM 4.5.3), and its derivative would
 //!   be the time derivative of the derivative of its argument.
@@ -65,6 +65,7 @@
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::ast::{BinaryOp, Site, UnaryOp};
@@ -202,9 +203,17 @@ pub(crate) fn slope_node<'a>(
         }
         NodeKind::Binary(BinaryOp::Add, a, b) => slope(*a) + slope(*b),
         NodeKind::Binary(BinaryOp::Subtract, a, b) => slope(*a) - slope(*b),
-        NodeKind::Binary(BinaryOp::Multiply, a, b) => term(*a, real(*b)) + term(*b, real(*a)),
+        NodeKind::Binary(BinaryOp::Multiply, a, b) => {
+            product_sum(slope(*a), real(*b), slope(*b), real(*a)).value()
+        }
         NodeKind::Binary(BinaryOp::Divide, a, b) => {
-            quotient_slope(real(*a), real(*b), own, slope(*a), slope(*b))
+            // Use the original operands: the rounded quotient can turn
+            // exact cancellation into a large error after division by b.
+            let b_value = real(*b);
+            product_sum(slope(*a), b_value, -slope(*b), real(*a))
+                .over(b_value)
+                .over(b_value)
+                .value()
         }
         NodeKind::Binary(BinaryOp::Modulo, a, b) => {
             slope(*a) - term(*b, (real(*a) / real(*b)).trunc())
@@ -219,7 +228,10 @@ pub(crate) fn slope_node<'a>(
             let y = args.get(1).map_or(x, |operand| real(*operand));
             match function {
                 Function::Ln => over(args[0], x),
-                Function::Log10 => over(args[0], x) / std::f64::consts::LN_10,
+                Function::Log10 => Scaled::new(slope(args[0]))
+                    .over(x)
+                    .over(std::f64::consts::LN_10)
+                    .value(),
                 Function::Exp => term(args[0], own),
                 Function::Sqrt => over(args[0], 2.0 * own),
                 Function::Abs => term(args[0], if x > 0.0 { 1.0 } else { -1.0 }),
@@ -250,15 +262,17 @@ pub(crate) fn slope_node<'a>(
                     over(args[0], h) / h
                 }
                 Function::Atan2 => {
-                    // Here `x` is the ordinate and `y` the abscissa. Both
-                    // are scaled by the larger magnitude, so their squares
-                    // neither overflow nor underflow. At the origin the
-                    // scale is zero and the result NaN.
-                    let scale = x.abs().max(y.abs());
-                    let (ordinate, abscissa) = (x / scale, y / scale);
-                    (term(args[0], abscissa) - term(args[1], ordinate))
-                        / (ordinate * ordinate + abscissa * abscissa)
-                        / scale
+                    // x is the ordinate. Crossing the negative real axis
+                    // jumps between -pi and pi. At the origin the ratio
+                    // below is 0/0 for any varying direction.
+                    let ordinate = slope(args[0]);
+                    if x == 0.0 && y < 0.0 && ordinate != 0.0 {
+                        f64::NAN
+                    } else {
+                        product_sum(ordinate, y, -slope(args[1]), x)
+                            .divide(product_sum(x, x, y, y))
+                            .value()
+                    }
                 }
                 Function::Sinh => term(args[0], x.cosh()),
                 Function::Cosh => term(args[0], x.sinh()),
@@ -270,8 +284,9 @@ pub(crate) fn slope_node<'a>(
                 Function::Asinh => over(args[0], x.hypot(1.0)),
                 Function::Acosh => over(args[0], (x - 1.0).sqrt() * (x + 1.0).sqrt()),
                 Function::Atanh => over(args[0], (1.0 - x) * (1.0 + x)),
-                // x / own is at most one in magnitude; at the origin it is NaN.
-                Function::Hypot => term(args[0], x / own) + term(args[1], y / own),
+                Function::Hypot => product_sum(slope(args[0]), x, slope(args[1]), y)
+                    .over(own)
+                    .value(),
                 Function::Vt => term(args[0], constants.boltzmann / constants.charge),
             }
         }
@@ -279,37 +294,90 @@ pub(crate) fn slope_node<'a>(
     })
 }
 
-/// The derivative `(a' - q b') / b` of the quotient `q = a / b`, without
-/// an intermediate that leaves the normal range although the result does
-/// not.
-fn quotient_slope(a: f64, b: f64, q: f64, numerator: f64, divisor: f64) -> f64 {
-    if divisor == 0.0 {
-        return numerator / b;
-    }
-    let product = q * divisor;
-    let difference = numerator - product;
-    if a == 0.0 || (product.is_normal() && difference.is_finite()) {
-        return difference / b;
-    }
-    let in_divisor = if q.is_normal() {
-        product_over(q, divisor, b)
-    } else {
-        // The quotient lost its digits; go back to the dividend.
-        product_over(a, divisor / b, b)
-    };
-    numerator / b - in_divisor
+/// A significand times a power of two. Keep the exponent separate until
+/// the whole derivative is formed, including any division after a sum.
+struct Scaled {
+    significand: f64,
+    exponent: i32,
 }
 
-/// `x * y / d`, in an order that keeps the intermediate in the normal range
-/// where one does.
-fn product_over(x: f64, y: f64, d: f64) -> f64 {
-    let product = x * y;
-    if product.is_normal() {
-        product / d
-    } else if (x / d).is_normal() {
-        (x / d) * y
-    } else {
-        x * (y / d)
+impl Scaled {
+    fn new(value: f64) -> Self {
+        if value == 0.0 || !value.is_finite() {
+            return Self {
+                significand: value,
+                exponent: 0,
+            };
+        }
+        // Normalize subnormals exactly before reading the biased exponent.
+        if value.is_subnormal() {
+            let mut scaled = Self::new(value * 2.0_f64.powi(53));
+            scaled.exponent -= 53;
+            return scaled;
+        }
+        let exponent = ((value.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+        Self {
+            significand: value * 2.0_f64.powi(-exponent),
+            exponent,
+        }
+    }
+
+    fn times(self, factor: f64) -> Self {
+        let factor = Self::new(factor);
+        Self {
+            significand: self.significand * factor.significand,
+            exponent: self.exponent + factor.exponent,
+        }
+    }
+
+    fn divide(self, divisor: Self) -> Self {
+        Self {
+            significand: self.significand / divisor.significand,
+            exponent: self.exponent - divisor.exponent,
+        }
+    }
+
+    fn over(self, divisor: f64) -> Self {
+        self.divide(Self::new(divisor))
+    }
+
+    fn value(self) -> f64 {
+        if self.significand == 0.0 || !self.significand.is_finite() {
+            return self.significand;
+        }
+        // Split the scale so even a subnormal result rounds only once.
+        // Beyond these limits even the smallest cancellation residual
+        // overflows, or the largest significand underflows.
+        let exponent = self.exponent.clamp(-2044, 2044);
+        let half = exponent / 2;
+        self.significand * 2.0_f64.powi(half) * 2.0_f64.powi(exponent - half)
+    }
+}
+
+/// `a*b + c*d` with a common binary scale. The first factor of each
+/// chain-rule term is its slope, so omit the term when that slope is zero.
+fn product_sum(a: f64, b: f64, c: f64, d: f64) -> Scaled {
+    if a == 0.0 {
+        return Scaled::new(c).times(d);
+    }
+    if c == 0.0 {
+        return Scaled::new(a).times(b);
+    }
+    let [a, b, c, d] = [a, b, c, d].map(Scaled::new);
+    let left = a.exponent + b.exponent;
+    let right = c.exponent + d.exponent;
+    let exponent = left.max(right);
+    let a = a.significand * 2.0_f64.powi(left - exponent);
+    let c = c.significand * 2.0_f64.powi(right - exponent);
+    // Fuse the first product with the rounded second product, then add
+    // back the second product's rounding error. In particular, equal
+    // products cancel exactly and a small residual survives subtraction.
+    let second = c * d.significand;
+    let error = c.mul_add(d.significand, -second);
+    let sum = a.mul_add(b.significand, second);
+    Scaled {
+        significand: sum + error,
+        exponent,
     }
 }
 
@@ -333,14 +401,14 @@ fn power_slope(x: f64, y: f64, own: f64, base: f64, exponent: f64) -> f64 {
         if x < 0.0 && y.abs() >= EVEN_FROM {
             power = -power.abs();
         }
-        let partial = y * power;
-        // Where the partial leaves the normal range but the power does
-        // not, `y * x ** y / x` still represents the term.
-        if !partial.is_normal() && x != 0.0 && own.is_normal() {
-            y * own * (base / x)
+        // If x ** (y - 1) leaves the normal range, recover it from
+        // x ** y before applying the other factors.
+        let power = if !power.is_normal() && x != 0.0 && own.is_normal() {
+            Scaled::new(own).over(x)
         } else {
-            partial * base
-        }
+            Scaled::new(power)
+        };
+        power.times(y).times(base).value()
     };
     let in_exponent = if exponent == 0.0 {
         0.0
@@ -351,7 +419,7 @@ fn power_slope(x: f64, y: f64, own: f64, base: f64, exponent: f64) -> f64 {
             0.0
         }
     } else {
-        own * (x.ln() * exponent)
+        Scaled::new(own).times(x.ln()).times(exponent).value()
     };
     in_base + in_exponent
 }
@@ -843,6 +911,62 @@ fn scale(graph: &Graph, reads: &[bool], node: NodeId) -> bool {
     graph.node(node).constant && !reads[node.index()]
 }
 
+/// Two arms can build the same charge at different source sites, e.g.
+/// `2.0*z` in each arm. Compare the operations and their ordered operands,
+/// including the identity of each input, independently of the node IDs.
+/// Walk shared subgraphs once per pair and keep deep chains off the stack.
+fn same_charge(graph: &Graph, a: Option<NodeId>, b: Option<NodeId>) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    let mut pending = vec![(a, b)];
+    let mut seen = HashSet::new();
+    while let Some((a, b)) = pending.pop() {
+        if a == b || !seen.insert((a, b)) {
+            continue;
+        }
+        let (left, right) = (graph.node(a), graph.node(b));
+        if left.ty != right.ty || left.short_circuit != right.short_circuit {
+            return false;
+        }
+        match (&left.kind, &right.kind) {
+            (NodeKind::Real(x), NodeKind::Real(y)) if x.to_bits() == y.to_bits() => {}
+            (NodeKind::Integer(x), NodeKind::Integer(y)) if x == y => {}
+            (NodeKind::Input(x), NodeKind::Input(y)) if x == y => {}
+            (NodeKind::ToReal(x), NodeKind::ToReal(y))
+            | (NodeKind::ToInteger(x), NodeKind::ToInteger(y)) => pending.push((*x, *y)),
+            (NodeKind::Unary(op, x), NodeKind::Unary(other, y)) if op == other => {
+                pending.push((*x, *y));
+            }
+            (NodeKind::Binary(op, x, y), NodeKind::Binary(other, u, v)) if op == other => {
+                pending.extend([(*x, *u), (*y, *v)]);
+            }
+            (NodeKind::Call(f, args), NodeKind::Call(g, other))
+                if f == g && args.len() == other.len() =>
+            {
+                pending.extend(args.iter().copied().zip(other.iter().copied()));
+            }
+            (
+                NodeKind::Select {
+                    condition,
+                    then,
+                    otherwise,
+                },
+                NodeKind::Select {
+                    condition: test,
+                    then: yes,
+                    otherwise: no,
+                },
+            ) => pending.extend([(*condition, *test), (*then, *yes), (*otherwise, *no)]),
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// The parts of `id`, a node that reads `ddt`, from the parts of its
 /// operands, or the node that stops the split: `id` itself unless it is a
 /// `ddt` of an expression without one, an addition, a subtraction, a
@@ -881,7 +1005,7 @@ fn split_node(
             otherwise,
         } if !reads[condition.index()] => {
             let (then, otherwise) = (of(then)?, of(otherwise)?);
-            let charge = if then.charge == otherwise.charge {
+            let charge = if same_charge(graph, then.charge, otherwise.charge) {
                 then.charge
             } else if scale(graph, reads, condition) {
                 chosen(graph, condition, then.charge, otherwise.charge, &site)
