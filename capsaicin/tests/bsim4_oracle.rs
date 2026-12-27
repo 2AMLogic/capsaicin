@@ -3330,15 +3330,9 @@ fn operating_point_parameters_match_the_oracle() {
             // node at the port it is wired to, or at its own position on
             // the line for a bare MOSFET.
             let at = |terminal: usize| {
-                let position = series[terminal].as_ref().map_or(terminal, |wired| {
-                    cell_ports
-                        .iter()
-                        .position(|port| port.eq_ignore_ascii_case(&wired.port))
-                        .unwrap_or_else(|| {
-                            panic!("{deck_name}: @{instance}: no port {}", wired.port)
-                        })
-                });
-                at_port_index(position)
+                series[terminal]
+                    .as_ref()
+                    .map_or_else(|| at_port_index(terminal), |wired| at_port(&wired.port))
             };
             let ports = (at(0) - at(2), at(1) - at(2), at(3) - at(2));
             // The resistance on a terminal's way, at the temperature of the
