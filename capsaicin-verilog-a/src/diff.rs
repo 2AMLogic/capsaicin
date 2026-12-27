@@ -401,29 +401,38 @@ pub(crate) fn slope_node<'a, 's>(
         NodeKind::Binary(BinaryOp::Modulo, a, b) => {
             let ratio = real(*a) / real(*b);
             let quotient = ratio.trunc();
-            // x' - q * y', from the components: at an integral ratio it is
-            // the rate of the ratio times y, and exactly zero where the
-            // numerator follows q times the denominator.
-            let residual = if slope(*b) == 0.0 {
+            if quotient == 0.0 {
+                // |x| < |y| around this point, where x % y is x. The
+                // divisor's derivative, finite or not, has no part in it.
                 exact(*a).clone()
             } else {
-                exact(*a).add(&exact(*b).times(-quotient))
-            };
-            // A component such as that of v / 3 is itself rounded, so
-            // two terms that cancel can leave a residue at the precision
-            // of the components: that is a constant ratio, not a crossing.
-            let precision = 4.0 * f64::EPSILON * f64::EPSILON;
-            let negligible = residual.value() == 0.0
-                || (slope(*b) != 0.0
-                    && residual.value().abs()
-                        <= precision * slope(*a).abs()
-                            + precision * quotient.abs() * slope(*b).abs());
-            if ratio == 0.0 || ratio != quotient {
-                residual
-            } else if negligible {
-                Slope::default()
-            } else {
-                f64::NAN.into()
+                // x' - q * y', from the components: at an integral ratio it
+                // is the rate of the ratio times y, and exactly zero where
+                // the numerator follows q times the denominator.
+                let residual = if slope(*b) == 0.0 {
+                    exact(*a).clone()
+                } else {
+                    exact(*a).add(&exact(*b).times(-quotient))
+                };
+                // A component such as that of v / 3 is itself rounded, so
+                // two terms that cancel can leave a residue at the precision
+                // of the components: that is a constant ratio, not a
+                // crossing. An infinite term would make the bound infinite,
+                // so only a finite residual is compared with it.
+                let precision = 4.0 * f64::EPSILON * f64::EPSILON;
+                let negligible = residual.value() == 0.0
+                    || (slope(*b) != 0.0
+                        && residual.value().is_finite()
+                        && residual.value().abs()
+                            <= precision * slope(*a).abs()
+                                + precision * quotient.abs() * slope(*b).abs());
+                if ratio != quotient {
+                    residual
+                } else if negligible {
+                    Slope::default()
+                } else {
+                    f64::NAN.into()
+                }
             }
         }
         NodeKind::Binary(BinaryOp::Power, a, b) => power(*a, *b, real(*a), real(*b), own, &exact),

@@ -1591,3 +1591,45 @@ fn a_small_change_of_a_remainder_ratio_is_still_a_wrap() {
         }))
     );
 }
+
+/// Just above zero the current is sqrt(v) - v, so no finite slope exists at
+/// the wrap. An infinite residual is not a residue of rounding.
+#[test]
+fn a_singular_remainder_at_a_wrap_is_not_a_constant_ratio() {
+    for expression in [
+        "(1.0 + sqrt(abs(v))) % (1.0 + v)",
+        "(1.0 + v) % (1.0 + sqrt(abs(v)))",
+    ] {
+        let mut model = module(&format!(
+            "real v; analog begin v = V(p,n); I(p,n) <+ {expression}; end"
+        ));
+        let node = model.flows[0].unwrap();
+        assert_eq!(
+            model.jacobian(&Inputs::new(&[0.0], &[], 300.0)),
+            Err(JacobianError::Evaluation(EvalError::NonFiniteDerivative {
+                node,
+                span: model.graph.node(node).site.start,
+            })),
+            "{expression}"
+        );
+    }
+}
+
+/// With a truncated quotient of zero the current is the numerator, and a
+/// singular slope of the divisor has no part in it.
+#[test]
+fn a_remainder_below_its_divisor_ignores_the_divisor_slope() {
+    for (expression, expected) in [
+        ("(0.5 + v) % (1.0 + sqrt(abs(v)))", 1.0),
+        ("(2.0*v - 0.5) % (1.0 + sqrt(abs(v)))", 2.0),
+        ("v % (1.0 + sqrt(abs(v)))", 1.0),
+    ] {
+        let mut model = module(&format!(
+            "real v; analog begin v = V(p,n); I(p,n) <+ {expression} + ddt({expression}); end"
+        ));
+        let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+        let p = model.net("p").unwrap();
+        assert_eq!(jacobian.conductance[p][p], expected, "{expression}");
+        assert_eq!(jacobian.capacitance[p][p], expected, "{expression}");
+    }
+}

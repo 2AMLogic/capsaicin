@@ -1070,7 +1070,10 @@ below is the crate's own except where it cites the LRM.
   `atan2` or `hypot` rule whose leading intermediate overflows or underflows
   uses a separately scaled formula on the rounded operand derivatives.
 - **Real remainder.** For `x % y`, let `q = trunc(x / y)`, using the same
-  division as the value. Between wraps the slope is `x' - q * y'`. At a
+  division as the value. Where `q` is zero the slope is `x'`, whatever
+  `y'` is, including a singular one. Between other wraps the slope is
+  `x' - q * y'`, and a nonfinite one is reported as
+  `EvalError::NonFiniteDerivative`. At a
   nonzero integral value of `x / y`, a direction with `x' - q * y' ≠ 0`
   crosses the wrap. The tangent is NaN and the Jacobian reports
   `EvalError::NonFiniteDerivative`. When the ratio is stationary to first
