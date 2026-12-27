@@ -615,7 +615,8 @@ impl Lexer {
             && is_based_digit_text(b[i]);
         let kind = if digit_start {
             i = based_digits_end(b, i);
-            // A formal in this position must remain a word for substitution.
+            // The digits stay a word: a formal separated from the base by
+            // white space is substituted, and the digits are read after expansion.
             TokenKind::Ident(text[start..i].to_string())
         } else {
             match b[i] {

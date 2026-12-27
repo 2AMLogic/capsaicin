@@ -1024,6 +1024,52 @@ fn a_formal_does_not_replace_the_scale_factor_of_a_number() {
 }
 
 #[test]
+fn a_formal_touching_a_base_is_part_of_the_literal() {
+    // The expansions are those of iverilog -E (Icarus 13.0).
+    for (body, formal, argument, literal) in [
+        ("8'hd", "d", "3", "8'hd"),
+        ("8'shd", "d", "3", "8'shd"),
+        ("8'hFF", "FF", "3", "8'hFF"),
+        ("8'h1_d", "d", "3", "8'h1_d"),
+        ("8'hx", "x", "3", "8'hx"),
+    ] {
+        let inline = ok(&[], &format!("{literal};"));
+        let text = format!("`define M({formal}) {body}\n`M({argument});");
+        let expanded = ok(&[], &text);
+        assert!(
+            expanded
+                .tokens()
+                .iter()
+                .map(|t| &t.kind)
+                .eq(inline.tokens().iter().map(|t| &t.kind)),
+            "{text}"
+        );
+        let based = &expanded.tokens()[1];
+        assert_eq!(expanded.text(based), inline.text(&inline.tokens()[1]));
+        assert_eq!(
+            based
+                .invocation_chain()
+                .next()
+                .map(|call| call.name.as_str()),
+            Some("M")
+        );
+    }
+    // A later use of the formal stands on its own and is replaced, and so does
+    // one separated from the base by white space, which keeps the position of
+    // its argument.
+    assert_eq!(
+        spelling(&[], "`define M(d) 8'hd + d\n`M(3);\n"),
+        "8 'hd + 3 ;"
+    );
+    let separated = ok(&[], "`define M(d) 8'h d\n`M(3);\n");
+    assert_eq!(separated.spelling(), "8 3 ;");
+    assert_eq!(
+        separated.location(&separated.tokens()[1]).to_string(),
+        "<string>:2:4"
+    );
+}
+
+#[test]
 fn a_call_of_a_formal_argument_is_diagnosed_and_not_looked_up() {
     let text = "`define f(x) 0\n`define SQR(x) ((x)*(x))\n`define APPLY(f,x) `f(x)\n`APPLY(SQR,3)";
     let diagnostics = common::run(&[], text).unwrap_err();
