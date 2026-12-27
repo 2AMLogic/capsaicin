@@ -18,7 +18,9 @@
 //! point, an [`Inputs`]: the potential of each branch, the value of each
 //! parameter and the temperature. It is the operating-point value, where
 //! `ddt` is zero (LRM 4.5.3: "In DC analysis, ddt() returns zero (0)") and
-//! both arms of a select are computed. The rules come from the Verilog-AMS
+//! both arms of a select are computed for inspection.
+//! [Model evaluation](crate::lower::Model::operating_point) follows only
+//! the selected arm (LRM 4.2.12). The rules come from the Verilog-AMS
 //! language reference manual, version 2.4.0 ([`docs/sources.md`]): clause
 //! 3.2 for integer arithmetic and the initial value of a variable, 4.2.1 for
 //! the conversions and the integer division, 4.2.4 for the modulus, 4.3 for
@@ -369,31 +371,42 @@ impl Graph {
         self.nodes.is_empty()
     }
 
-    /// The value of every node at the operating point `inputs`.
+    /// The value of every node at the operating point `inputs`, including
+    /// inactive arms and unused defaults. For just the model outputs use
+    /// [`Model::operating_point`](crate::lower::Model::operating_point).
     pub fn evaluate(&self, inputs: &Inputs<'_>) -> Result<Vec<Value>, EvalError> {
         let mut values = Vec::with_capacity(self.nodes.len());
         for (index, node) in self.nodes.iter().enumerate() {
             let id = NodeId(index);
-            let value = self.evaluate_node(node, &values, inputs, id)?;
+            let value = self.evaluate_node(node, |id| &values[id.0], inputs, id)?;
             values.push(value);
         }
         Ok(values)
     }
 
-    fn evaluate_node(
+    /// Cache only completed nodes. Parameter expressions can share this
+    /// cache as binding progresses because they read only earlier parameters.
+    pub(crate) fn evaluation(&self) -> Evaluation<'_> {
+        Evaluation {
+            graph: self,
+            values: vec![None; self.len()],
+        }
+    }
+
+    fn evaluate_node<'a>(
         &self,
         node: &Node,
-        values: &[Value],
+        get: impl Fn(NodeId) -> &'a Value,
         inputs: &Inputs<'_>,
         id: NodeId,
     ) -> Result<Value, EvalError> {
-        let value = |id: NodeId| values[id.0].clone();
-        let real = |id: NodeId| values[id.0].to_real();
-        let integer = |id: NodeId| match values[id.0] {
-            Value::Integer(i) => i,
-            _ => values[id.0].to_real() as i32,
+        let value = |id| get(id).clone();
+        let real = |id| get(id).to_real();
+        let integer = |id| match get(id) {
+            Value::Integer(i) => *i,
+            other => other.to_real() as i32,
         };
-        Ok(match &node.kind {
+        let result = match &node.kind {
             NodeKind::Input(Input::Voltage(index)) => Value::Real(
                 inputs
                     .voltages
@@ -436,19 +449,31 @@ impl Graph {
                     Value::Integer(i32::from(integer(*a).count_ones() % 2 == 0))
                 }
             },
-            NodeKind::Binary(op, a, b) => match (&values[a.0], &values[b.0]) {
+            NodeKind::Binary(op, a, b) => match (get(*a), get(*b)) {
                 (Value::Integer(x), Value::Integer(y)) => Value::Integer(match op {
-                    BinaryOp::Power => x.wrapping_pow((*y).max(0) as u32),
+                    BinaryOp::Power if *y >= 0 => x.wrapping_pow(*y as u32),
+                    BinaryOp::Power => match *x {
+                        0 => return Err(EvalError::DivideByZero(*a)),
+                        1 => 1,
+                        -1 if y % 2 == 0 => 1,
+                        -1 => -1,
+                        _ => 0,
+                    },
                     BinaryOp::Multiply => x.wrapping_mul(*y),
-                    BinaryOp::Divide => x.checked_div(*y).ok_or(EvalError::DivideByZero(*a))?,
-                    BinaryOp::Modulo => x.checked_rem(*y).ok_or(EvalError::DivideByZero(*a))?,
+                    BinaryOp::Divide | BinaryOp::Modulo if *y == 0 => {
+                        return Err(EvalError::DivideByZero(*a));
+                    }
+                    BinaryOp::Divide => x.wrapping_div(*y),
+                    BinaryOp::Modulo => x.wrapping_rem(*y),
                     BinaryOp::Add => x.wrapping_add(*y),
                     BinaryOp::Subtract => x.wrapping_sub(*y),
+                    // Shift counts are unsigned. Shifting out all 32 bits
+                    // leaves only the fill bits (zero for logical shifts).
                     BinaryOp::ShiftLeft | BinaryOp::ArithmeticShiftLeft => {
-                        x.wrapping_shl((*y).clamp(0, 31) as u32)
+                        x.checked_shl(*y as u32).unwrap_or(0)
                     }
-                    BinaryOp::ShiftRight => x.wrapping_shr((*y).clamp(0, 31) as u32),
-                    BinaryOp::ArithmeticShiftRight => x.wrapping_shr((*y).clamp(0, 31) as u32),
+                    BinaryOp::ShiftRight => (*x as u32).checked_shr(*y as u32).unwrap_or(0) as i32,
+                    BinaryOp::ArithmeticShiftRight => x >> (*y as u32).min(31),
                     BinaryOp::Less => i32::from(x < y),
                     BinaryOp::LessEqual => i32::from(x <= y),
                     BinaryOp::Greater => i32::from(x > y),
@@ -462,24 +487,24 @@ impl Graph {
                     BinaryOp::LogicalAnd => i32::from(*x != 0 && *y != 0),
                     BinaryOp::LogicalOr => i32::from(*x != 0 || *y != 0),
                 }),
-                _ => Value::Real(match op {
-                    BinaryOp::Power => real(*a).powf(real(*b)),
-                    BinaryOp::Multiply => real(*a) * real(*b),
-                    BinaryOp::Divide => real(*a) / real(*b),
-                    BinaryOp::Modulo => real(*a) % real(*b),
-                    BinaryOp::Add => real(*a) + real(*b),
-                    BinaryOp::Subtract => real(*a) - real(*b),
-                    BinaryOp::Less => f64::from(i32::from(real(*a) < real(*b))),
-                    BinaryOp::LessEqual => f64::from(i32::from(real(*a) <= real(*b))),
-                    BinaryOp::Greater => f64::from(i32::from(real(*a) > real(*b))),
-                    BinaryOp::GreaterEqual => f64::from(i32::from(real(*a) >= real(*b))),
-                    BinaryOp::Equal => f64::from(i32::from(real(*a) == real(*b))),
-                    BinaryOp::NotEqual => f64::from(i32::from(real(*a) != real(*b))),
+                _ => match op {
+                    BinaryOp::Power => Value::Real(real(*a).powf(real(*b))),
+                    BinaryOp::Multiply => Value::Real(real(*a) * real(*b)),
+                    BinaryOp::Divide => Value::Real(real(*a) / real(*b)),
+                    BinaryOp::Modulo => Value::Real(real(*a) % real(*b)),
+                    BinaryOp::Add => Value::Real(real(*a) + real(*b)),
+                    BinaryOp::Subtract => Value::Real(real(*a) - real(*b)),
+                    BinaryOp::Less => Value::Integer(i32::from(real(*a) < real(*b))),
+                    BinaryOp::LessEqual => Value::Integer(i32::from(real(*a) <= real(*b))),
+                    BinaryOp::Greater => Value::Integer(i32::from(real(*a) > real(*b))),
+                    BinaryOp::GreaterEqual => Value::Integer(i32::from(real(*a) >= real(*b))),
+                    BinaryOp::Equal => Value::Integer(i32::from(real(*a) == real(*b))),
+                    BinaryOp::NotEqual => Value::Integer(i32::from(real(*a) != real(*b))),
                     BinaryOp::LogicalAnd => {
-                        f64::from(i32::from(!values[a.0].is_zero() && !values[b.0].is_zero()))
+                        Value::Integer(i32::from(!get(*a).is_zero() && !get(*b).is_zero()))
                     }
                     BinaryOp::LogicalOr => {
-                        f64::from(i32::from(!values[a.0].is_zero() || !values[b.0].is_zero()))
+                        Value::Integer(i32::from(!get(*a).is_zero() || !get(*b).is_zero()))
                     }
                     BinaryOp::ShiftLeft
                     | BinaryOp::ShiftRight
@@ -491,11 +516,11 @@ impl Graph {
                     | BinaryOp::BitwiseXor
                     | BinaryOp::BitwiseXnor
                     | BinaryOp::BitwiseOr => return Err(EvalError::Unsupported(*a)),
-                }),
+                },
             },
             NodeKind::Call(function, args) => {
                 let x = |index: usize| real(args[index]);
-                let integers = || match (&values[args[0].0], &values[args[1].0]) {
+                let integers = || match (get(args[0]), get(args[1])) {
                     (Value::Integer(x), Value::Integer(y)) => Some((*x, *y)),
                     _ => None,
                 };
@@ -504,7 +529,10 @@ impl Graph {
                     Function::Log10 => Value::Real(x(0).log10()),
                     Function::Exp => Value::Real(x(0).exp()),
                     Function::Sqrt => Value::Real(x(0).sqrt()),
-                    Function::Abs => Value::Real(x(0).abs()),
+                    Function::Abs => match get(args[0]) {
+                        Value::Integer(i) => Value::Integer(i.wrapping_abs()),
+                        _ => Value::Real(x(0).abs()),
+                    },
                     Function::Floor => Value::Real(x(0).floor()),
                     Function::Ceil => Value::Real(x(0).ceil()),
                     // min and max of two integers are integers (LRM 4.3.1).
@@ -541,14 +569,68 @@ impl Graph {
                 then,
                 otherwise,
             } => {
-                if values[condition.0].is_zero() {
+                if get(*condition).is_zero() {
                     value(*otherwise)
                 } else {
                     value(*then)
                 }
             }
             NodeKind::Ddt(_) => Value::Real(0.0),
-        })
+        };
+        // The next operation dispatches on the value's type. Reject a
+        // mismatched input or operation here, at the node that produced it.
+        if result.ty() != node.ty {
+            return Err(EvalError::TypeMismatch(id));
+        }
+        Ok(result)
+    }
+}
+
+/// A demand-driven evaluation for one set of inputs. Use an explicit
+/// stack because a chain of assignments can be arbitrarily deep.
+pub(crate) struct Evaluation<'a> {
+    graph: &'a Graph,
+    values: Vec<Option<Value>>,
+}
+
+impl Evaluation<'_> {
+    pub(crate) fn read(&mut self, root: NodeId, inputs: &Inputs<'_>) -> Result<Value, EvalError> {
+        let mut stack = vec![root];
+        while let Some(&id) = stack.last() {
+            if self.values[id.0].is_some() {
+                stack.pop();
+                continue;
+            }
+            let node = self.graph.node(id);
+            let missing = |id: &NodeId| self.values[id.0].is_none();
+            let next = match &node.kind {
+                NodeKind::Unary(_, a) | NodeKind::ToReal(a) | NodeKind::ToInteger(a) => Some(*a),
+                NodeKind::Binary(_, a, b) => Some(if missing(a) { *a } else { *b }),
+                NodeKind::Call(_, args) => args.iter().copied().find(missing),
+                NodeKind::Select {
+                    condition,
+                    then,
+                    otherwise,
+                } => Some(match &self.values[condition.0] {
+                    None => *condition,
+                    Some(value) if value.is_zero() => *otherwise,
+                    Some(_) => *then,
+                }),
+                // At an operating point ddt is zero regardless of its operand.
+                NodeKind::Ddt(_)
+                | NodeKind::Input(_)
+                | NodeKind::Integer(_)
+                | NodeKind::Real(_) => None,
+            };
+            if let Some(dependency) = next.filter(missing) {
+                stack.push(dependency);
+                continue;
+            }
+            let get = |id: NodeId| self.values[id.0].as_ref().expect("evaluated operand");
+            self.values[id.0] = Some(self.graph.evaluate_node(node, get, inputs, id)?);
+            stack.pop();
+        }
+        Ok(self.values[root.0].clone().expect("evaluated root"))
     }
 }
 
@@ -624,7 +706,9 @@ impl<'a> Inputs<'a> {
 pub enum EvalError {
     /// A branch or a parameter the inputs do not give.
     MissingInput(NodeId),
-    /// An integer division or remainder by zero (LRM 4.2.4).
+    /// A computed value differs in type from its node.
+    TypeMismatch(NodeId),
+    /// Integer division or remainder by zero, or zero to a negative integer power.
     DivideByZero(NodeId),
     /// A real that does not round to a 32-bit integer.
     RealOutOfRange(NodeId),
@@ -637,11 +721,12 @@ impl std::error::Error for EvalError {}
 impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            EvalError::TypeMismatch(id) => write!(f, "the value at {id} has the wrong type"),
             EvalError::MissingInput(id) => {
                 write!(f, "{id} reads an input the operating point does not give")
             }
             EvalError::DivideByZero(id) => {
-                write!(f, "an integer is divided or reduced by zero at {id}")
+                write!(f, "an integer operation divides by zero at {id}")
             }
             EvalError::RealOutOfRange(id) => write!(f, "the real at {id} does not fit an integer"),
             EvalError::Unsupported(id) => write!(

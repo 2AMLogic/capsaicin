@@ -625,12 +625,10 @@ fn a_construct_the_lowering_does_not_read_is_an_unsupported_operation() {
     let source = format!(
         "{ELECTRICAL}discipline d; potential Voltage; enddiscipline\nmodule m(p, n); inout p, n; d p, n; analog I(p, n) <+ 1.0; endmodule\n"
     );
-    assert_eq!(
-        failures(&source),
-        [
-            "<string>:5:44: error[invalid_branch]: the discipline 'd' binds no flow nature, so it has no flow access function",
-            "<string>:5:44: error[unknown_symbol]: 'I' is neither an access function of the discipline 'd' (V for the potential, and none for the flow) nor a supported function",
-        ]
+    one_at(
+        &source,
+        "I(p, n) <+ 1.0",
+        "error[unknown_symbol]: 'I' is neither an access function of the discipline 'd' (V for the potential, and none for the flow) nor a supported function",
     );
 }
 
@@ -819,4 +817,35 @@ fn a_run_stops_at_one_hundred_diagnostics() {
         DiagnosticKind::ImplicitEquation.to_string(),
         "implicit_equation"
     );
+}
+
+#[test]
+fn a_derivative_is_never_a_constant_expression() {
+    for items in [
+        "parameter real k = ddt(1.0); ",
+        "parameter real k = 1.0 from [ddt(1.0):2.0]; ",
+        "real k = ddt(1.0); ",
+    ] {
+        let source = module(items, "");
+        let error = one(&source);
+        assert!(error.starts_with(&at(&source, "ddt(")), "{error}");
+        assert!(error.contains("must be a constant expression"), "{error}");
+    }
+}
+
+#[test]
+fn access_requires_only_the_requested_aspect_and_distinct_endpoints() {
+    let source = format!(
+        "{ELECTRICAL}discipline d; potential Voltage; enddiscipline\nmodule m(sense); input sense; d sense; real x; analog x = V(sense); endmodule\n"
+    );
+    let tree = parse(&[], &source).unwrap();
+    Lowerer::new().lower(&tree).unwrap();
+    let missing = source
+        .replace("input sense", "inout sense")
+        .replace("x = V(sense);", "flow(sense) <+ 1;");
+    assert!(one(&missing).contains("binds no flow nature"));
+    let branch = module("branch (p,p) loopback; ", "I(p,n) <+ V(loopback);");
+    assert!(failures(&branch)
+        .iter()
+        .any(|error| error.contains("same net")));
 }

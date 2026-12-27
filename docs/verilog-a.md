@@ -762,12 +762,13 @@ and a name declared twice in one scope is `duplicate_symbol`. A default, a
 range bound and a module-level initialiser are constant expressions
 (3.4, Syntax 3-1): they may name literals, the parameters declared before
 them and the operators over those, and nothing else. A default that names
-itself or a later parameter, a variable, `$temperature` or a signal is a
-diagnostic. A later stage binds instance values with
+itself or a later parameter, a variable, `$temperature`, `ddt` or a signal
+is a diagnostic. A later stage binds instance values with
 `Model::parameter_values`: each default is evaluated with the parameters
 before it at their final values, so an override reaches the defaults that
-read it, and every value is checked against the parameter's ranges
-(3.4.2).
+read it, including string defaults. Binding reads only the requested
+defaults and range bounds. A value must belong to at least one `from`
+interval when any are given and must avoid every `exclude` (3.4.2).
 
 #### Branches, voltages and contributions
 
@@ -784,11 +785,11 @@ negation of its flow; contributions to a branch add (5.6.1.2). A model
 gives the flow of each branch as a node (`Model::flows`) and the flow out
 of each net as a node (`Model::currents`): the sum over the branches the
 net is the first terminal of, less those it is the second terminal of.
-The terminals of a two-net access must be declared nets of the same,
-continuous discipline (3.11): nets of two disciplines, a net with no
-discipline, a terminal that is a parameter, `V(a, a)` and a branch name
-given with two terminals are `invalid_branch`. A contribution cannot touch
-an `input` port (5.6.1).
+The terminals of a named branch or a two-net access must be distinct
+declared nets of the same continuous discipline (3.11). A pair of nets of
+different disciplines, a net with no discipline, a parameter as a terminal,
+`V(a, a)` and a branch name given with two terminals are `invalid_branch`.
+A contribution cannot touch an `input` port (5.6.1).
 
 #### The graph
 
@@ -837,11 +838,12 @@ simulation, and the `Site` of the construct it lowers.
   `Inputs`: the voltage of each pair of nets, the value of each parameter,
   the temperature and the constants. It is the operating-point value,
   where `ddt` is zero (4.5.3: "In DC analysis, ddt() returns zero (0)"),
-  and both arms of a `Select` are computed and one chosen, where 4.2.12
-  evaluates the chosen arm only (crate's rule: a graph has no lazy
-  evaluation). An integer division or remainder by zero, a real that does
-  not round to an integer, an input the `Inputs` does not give and an
-  operator with no value are an `EvalError`.
+  and the inspection of all nodes includes both arms of a `Select`.
+  `Model::operating_point` reads only the dependencies of flows and
+  currents, following the chosen arm of each `Select` (4.2.12). An integer
+  division or remainder by zero, a real outside the integer range on
+  conversion, a missing or mistyped input and an operator with no value
+  are an `EvalError`.
 
 #### What is a diagnostic
 

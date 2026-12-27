@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use capsaicin_verilog_a::ast::RangeKeyword;
 use capsaicin_verilog_a::graph::{
-    Constants, Function, Input, Inputs, NodeId, NodeKind, Type, Value,
+    Constants, EvalError, Function, Input, Inputs, NodeId, NodeKind, Type, Value,
 };
 use capsaicin_verilog_a::lower::{Bound, Model, ParameterDefault, ParameterError, RangeBound};
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Parser, Preprocessor, SyntaxTree};
@@ -508,7 +508,9 @@ fn a_parameter_default_reads_an_earlier_parameter_and_an_override_reaches_it() {
     let half = model.parameter("half").unwrap();
     let default = |index: usize| match model.parameters[index].default {
         ParameterDefault::Number(node) => node,
-        ParameterDefault::Text(_) => panic!("a numeric default"),
+        ParameterDefault::Text(_) | ParameterDefault::TextParameter(_) => {
+            panic!("a numeric default")
+        }
     };
     assert_eq!(shape(&model, default(b)), "(+ (* 2.0 a) 1.0)");
     assert_eq!(shape(&model, default(half)), "(/ b 2.0)");
@@ -893,4 +895,158 @@ fn a_based_constant_and_an_integer_literal_have_their_values() {
         defaults[model.parameter("big").unwrap()],
         Value::Integer(i32::MAX)
     );
+}
+
+#[test]
+fn binding_reads_only_required_defaults_and_bounds() {
+    let model = module(
+        "parameter integer a = 5, b = a & 1, c = 1 / 0 from [b:a];
+         integer k;
+         analog begin
+            k = V(p,n);
+            I(p,n) <+ k + c;
+         end",
+    );
+    let parameters = model
+        .parameter_values(300.0, &[None, None, Some(Value::Integer(3))])
+        .unwrap();
+    assert_eq!(
+        parameters,
+        [Value::Integer(5), Value::Integer(1), Value::Integer(3)]
+    );
+    assert!(matches!(
+        model.parameter_values(
+            300.0,
+            &[Some(Value::Integer(1)), None, Some(Value::Integer(3))]
+        ),
+        Err(ParameterError::OutOfRange { parameter: 2, .. })
+    ));
+    let point = model
+        .operating_point(&Inputs::new(&[2.0], &parameters, 300.0))
+        .unwrap();
+    assert_eq!(point.flows, [Some(Value::Real(5.0))]);
+    assert!(matches!(
+        model.parameter_values(300.0, &[]),
+        Err(ParameterError::Evaluation(EvalError::DivideByZero(_)))
+    ));
+}
+
+#[test]
+fn analog_conversions_wait_for_the_operating_point() {
+    let model = module(
+        "parameter real scale = 2.0; integer k;
+        analog begin k = V(p,n); I(p,n) <+ scale * k; end",
+    );
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    assert_eq!(parameters, [Value::Real(2.0)]);
+    assert!(matches!(
+        model.operating_point(&Inputs::new(&[1e20], &parameters, 300.0)),
+        Err(EvalError::RealOutOfRange(_))
+    ));
+}
+
+#[test]
+fn string_defaults_follow_overrides_through_other_defaults() {
+    let model = module(r#"parameter string a = "old", b = a, c = b;"#);
+    let new = Value::String("new".into());
+    assert_eq!(
+        model.parameter_values(300.0, &[Some(new.clone())]).unwrap(),
+        vec![new; 3]
+    );
+}
+
+#[test]
+fn allowed_ranges_form_a_union_with_exclusions() {
+    let model = module("parameter integer k = 2 from [1:3] from [5:7] exclude 6 exclude (0:2);");
+    for k in 0..=8 {
+        let result = model.parameter_values(300.0, &[Some(Value::Integer(k))]);
+        if matches!(k, 2 | 3 | 5 | 7) {
+            assert_eq!(result.unwrap(), [Value::Integer(k)]);
+        } else {
+            assert!(
+                matches!(result, Err(ParameterError::OutOfRange { .. })),
+                "k = {k}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_select_reads_only_the_active_arm_at_an_operating_point() {
+    for statement in [
+        "if (k == 1) I(p,n) <+ 3; else I(p,n) <+ 1 / (k - 1);",
+        "I(p,n) <+ (k == 1) ? 3 : 1 / (k - 1);",
+        "I(p,n) <+ (k != 1) ? 1 / (k - 1) : 3;",
+    ] {
+        let model = module(&format!(
+            "integer k; analog begin k = V(p,n); {statement} end"
+        ));
+        for (voltage, expected) in [(1.0, 3.0), (2.0, 1.0)] {
+            let point = model
+                .operating_point(&Inputs::new(&[voltage], &[], 300.0))
+                .unwrap();
+            assert_eq!(point.flows, [Some(Value::Real(expected))]);
+            assert_eq!(
+                point.currents,
+                [Some(Value::Real(expected)), Some(Value::Real(-expected))]
+            );
+        }
+    }
+    let model = module("analog I(p,n) <+ V(p,n) ? 1 / 0 : 1;");
+    let zero = Inputs::new(&[0.0], &[], 300.0);
+    assert_eq!(
+        model.operating_point(&zero).unwrap().flows,
+        [Some(Value::Real(1.0))]
+    );
+    assert!(matches!(
+        model.graph.evaluate(&zero),
+        Err(EvalError::DivideByZero(_))
+    ));
+    assert!(matches!(
+        model.operating_point(&Inputs::new(&[1.0], &[], 300.0)),
+        Err(EvalError::DivideByZero(_))
+    ));
+}
+
+#[test]
+fn integer_results_keep_their_type_for_the_next_operator() {
+    for (expression, expected) in [
+        ("abs(-7) / 2", 3),
+        ("(1.0 < 2.0) / 2", 0),
+        ("(1.0 == 1.0) / 2", 0),
+        ("(1.0 && 2.0) & 1", 1),
+        ("(0.0 || 0.5) / 2", 0),
+        ("-2 >> 1", i32::MAX),
+        ("1 << 32", 0),
+        ("-1 >> 32", 0),
+        ("1 << (-1)", 0),
+        ("2 ** (-1)", 0),
+        ("(-1) ** (-3)", -1),
+        ("(-2147483648) / (-1)", i32::MIN),
+        ("(-2147483648) % (-1)", 0),
+        ("340282366920938463463374607431768211457", 1),
+    ] {
+        let model = module(&format!("analog I(p,n) <+ {expression};"));
+        let nodes = values(&model, &[0.0], 300.0);
+        for (node, value) in model.graph.nodes().iter().zip(&nodes) {
+            assert_eq!(node.ty, value.ty(), "{expression}: {node:?}");
+        }
+        assert_eq!(
+            nodes[contributed(&model).index()],
+            Value::Real(f64::from(expected)),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn a_long_else_if_chain_selects_the_first_matching_arm() {
+    let chain = "if (0) I(p,n) <+ 1; else ".repeat(5000);
+    let model = module(&format!(
+        "analog {chain}if (1) I(p,n) <+ 2; else I(p,n) <+ 3;"
+    ));
+    let point = model
+        .operating_point(&Inputs::new(&[0.0], &[], 300.0))
+        .unwrap();
+    assert_eq!(point.flows, [Some(Value::Real(2.0))]);
 }

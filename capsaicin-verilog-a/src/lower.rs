@@ -30,7 +30,7 @@ use crate::ast::{
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::graph::{
-    Constants, EvalError, Function, Graph, Input, Inputs, NodeId, NodeKind, Type, Value,
+    EvalError, Evaluation, Function, Graph, Input, Inputs, NodeId, NodeKind, Type, Value,
 };
 use crate::lexer::{self, Base};
 use crate::preprocess::MAX_DIAGNOSTICS;
@@ -359,32 +359,6 @@ impl<'a> Run<'a> {
             }
         }
     }
-
-    /// The access function name of the nature a discipline binds to one
-    /// aspect, or `None` after a diagnostic when it binds none there.
-    fn access_name(&mut self, discipline: usize, aspect: Aspect, site: &Site) -> Option<String> {
-        let nature = match aspect {
-            Aspect::Potential => &self.disciplines[discipline].potential,
-            Aspect::Flow => &self.disciplines[discipline].flow,
-        }
-        .clone();
-        match nature {
-            None => {
-                self.report(
-                    DiagnosticKind::InvalidBranch,
-                    site,
-                    format!(
-                        "the discipline '{}' binds no {} nature, so it has no {} access function",
-                        self.disciplines[discipline].name,
-                        aspect.keyword(),
-                        aspect.keyword()
-                    ),
-                );
-                None
-            }
-            Some(nature) => self.nature_access(&nature),
-        }
-    }
 }
 
 /// What a name in scope refers to.
@@ -496,6 +470,8 @@ pub enum ParameterDefault {
     /// declared before it as inputs.
     Number(NodeId),
     Text(String),
+    /// Index of an earlier string parameter, resolved after overrides.
+    TextParameter(usize),
 }
 
 /// One end of an [`Interval`].
@@ -558,7 +534,7 @@ pub enum ParameterError {
         parameter: usize,
         value: Value,
     },
-    /// A value outside a `from` range or inside an `exclude`.
+    /// A value outside all allowed ranges or inside an exclusion.
     OutOfRange {
         parameter: usize,
         value: Value,
@@ -625,13 +601,19 @@ impl Model {
         Some((voltage.node, reversed))
     }
 
-    /// The flows and currents of the model at `inputs`.
+    /// The flows and currents of the model at `inputs`. Only their
+    /// dependencies are read, including just the chosen arm of a select.
     pub fn operating_point(&self, inputs: &Inputs<'_>) -> Result<OperatingPoint, EvalError> {
-        let values = self.graph.evaluate(inputs)?;
-        let value = |id: Option<NodeId>| id.map(|id| values[id.index()].clone());
+        let mut evaluation = self.graph.evaluation();
+        let mut read = |nodes: &[Option<NodeId>]| {
+            nodes
+                .iter()
+                .map(|id| id.map(|id| evaluation.read(id, inputs)).transpose())
+                .collect::<Result<Vec<_>, _>>()
+        };
         Ok(OperatingPoint {
-            flows: self.flows.iter().map(|f| value(*f)).collect(),
-            currents: self.currents.iter().map(|c| value(*c)).collect(),
+            flows: read(&self.flows)?,
+            currents: read(&self.currents)?,
         })
     }
 
@@ -646,9 +628,8 @@ impl Model {
         temperature: f64,
         overrides: &[Option<Value>],
     ) -> Result<Vec<Value>, ParameterError> {
-        let mut values = vec![Value::Real(f64::NAN); self.parameters.len()];
-        // No default reads a voltage, but every node is evaluated.
-        let voltages = vec![f64::NAN; self.voltages.len()];
+        let mut values: Vec<Value> = Vec::with_capacity(self.parameters.len());
+        let mut evaluation = self.graph.evaluation();
         for (index, parameter) in self.parameters.iter().enumerate() {
             let value = match overrides.get(index).cloned().flatten() {
                 Some(value) => {
@@ -667,86 +648,61 @@ impl Model {
                 }
                 None => match &parameter.default {
                     ParameterDefault::Text(text) => Value::String(text.clone()),
+                    ParameterDefault::TextParameter(source) => values[*source].clone(),
                     ParameterDefault::Number(node) => {
-                        let inputs = Inputs {
-                            voltages: &voltages,
-                            parameters: &values,
-                            temperature,
-                            constants: Constants::default(),
-                        };
-                        self.graph.evaluate(&inputs)?[node.index()].clone()
+                        evaluation.read(*node, &Inputs::new(&[], &values, temperature))?
                     }
                 },
             };
-            values[index] = value.clone();
-            // A bound of a range is a node of the graph, evaluated with
-            // every parameter read so.
-            let inputs = Inputs {
-                voltages: &voltages,
-                parameters: &values,
-                temperature,
-                constants: Constants::default(),
-            };
-            let nodes = self.graph.evaluate(&inputs)?;
-            if !self.within_ranges(&parameter.ranges, &value, &nodes)? {
+            let inputs = Inputs::new(&[], &values, temperature);
+            if !Self::within_ranges(&parameter.ranges, &value, &mut evaluation, &inputs)? {
                 return Err(ParameterError::OutOfRange {
                     parameter: index,
                     value,
                 });
             }
+            values.push(value);
         }
         Ok(values)
     }
 
     fn within_ranges(
-        &self,
         ranges: &[Range],
         value: &Value,
-        nodes: &[Value],
+        evaluation: &mut Evaluation<'_>,
+        inputs: &Inputs<'_>,
     ) -> Result<bool, EvalError> {
         let value = value.to_real();
+        // The allowed intervals form a union. Without a from clause the
+        // entire domain is allowed. Exclusions remove values from that set.
+        let mut allowed = !ranges
+            .iter()
+            .any(|range| range.keyword == RangeKeyword::From);
+        let bound = |evaluation: &mut Evaluation<'_>, bound: &Bound| -> Result<f64, EvalError> {
+            Ok(match bound {
+                Bound::Value(node) => evaluation.read(*node, inputs)?.to_real(),
+                Bound::NegInf => f64::NEG_INFINITY,
+                Bound::Inf => f64::INFINITY,
+            })
+        };
         for range in ranges {
-            let bound = |bound: &Bound| -> Result<f64, EvalError> {
-                Ok(match bound {
-                    Bound::Value(node) => nodes[node.index()].to_real(),
-                    Bound::NegInf => f64::NEG_INFINITY,
-                    Bound::Inf => f64::INFINITY,
-                })
+            let contains = match &range.bound {
+                RangeBound::Single(node) => evaluation.read(*node, inputs)?.to_real() == value,
+                RangeBound::Interval(interval) => {
+                    let low = bound(evaluation, &interval.low)?;
+                    let high = bound(evaluation, &interval.high)?;
+                    (low < value || (interval.low_included && low == value))
+                        && (value < high || (interval.high_included && value == high))
+                }
             };
-            let inside = |low: f64, high: f64, low_included: bool, high_included: bool| {
-                (low < value || (low_included && low == value))
-                    && (value < high || (high_included && value == high))
-            };
-            match (&range.keyword, &range.bound) {
-                (RangeKeyword::From, RangeBound::Interval(interval)) => {
-                    if !inside(
-                        bound(&interval.low)?,
-                        bound(&interval.high)?,
-                        interval.low_included,
-                        interval.high_included,
-                    ) {
-                        return Ok(false);
-                    }
+            if contains {
+                match range.keyword {
+                    RangeKeyword::From => allowed = true,
+                    RangeKeyword::Exclude => return Ok(false),
                 }
-                (RangeKeyword::Exclude, RangeBound::Single(single)) => {
-                    if nodes[single.index()].to_real() == value {
-                        return Ok(false);
-                    }
-                }
-                (RangeKeyword::Exclude, RangeBound::Interval(interval)) => {
-                    if inside(
-                        bound(&interval.low)?,
-                        bound(&interval.high)?,
-                        interval.low_included,
-                        interval.high_included,
-                    ) {
-                        return Ok(false);
-                    }
-                }
-                (RangeKeyword::From, RangeBound::Single(_)) => {}
             }
         }
-        Ok(true)
+        Ok(allowed)
     }
 }
 
@@ -991,6 +947,22 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
+    /// Both a named branch and a direct access require distinct terminals.
+    fn distinct_terminals(&mut self, plus: usize, minus: usize, site: &Site) -> bool {
+        if plus != minus {
+            return true;
+        }
+        self.report(
+            DiagnosticKind::InvalidBranch,
+            site,
+            format!(
+                "a signal access over '{}' and over the same net is not a branch",
+                self.model.nets[plus].name
+            ),
+        );
+        false
+    }
+
     fn branch_declaration(&mut self, declaration: &BranchDeclaration) {
         let mut terminals = Vec::new();
         let mut port = false;
@@ -1009,13 +981,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             port |= matches!(terminal, Terminal::Port(_));
         }
-        let endpoints = match terminals.as_slice() {
-            [plus] => Some((*plus, None)),
-            [plus, minus] => Some((*plus, Some(*minus))),
-            _ => None,
-        };
-        let Some((plus, minus)) = endpoints else {
-            return;
+        let (plus, minus) = match terminals.as_slice() {
+            [plus] => (*plus, None),
+            [plus, minus] => {
+                if !self.distinct_terminals(*plus, *minus, &declaration.terminals[1].name().site) {
+                    return;
+                }
+                (*plus, Some(*minus))
+            }
+            _ => return,
         };
         let voltage = self.voltage(plus, minus, &declaration.site);
         for name in &declaration.names {
@@ -1237,15 +1211,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     }
                     return None;
                 };
-                if plus == minus {
-                    self.report(
-                        DiagnosticKind::InvalidBranch,
-                        &second.site,
-                        format!(
-                            "a signal access over '{}' and over the same net is not a branch",
-                            first.text
-                        ),
-                    );
+                if !self.distinct_terminals(plus, minus, &second.site) {
                     return None;
                 }
                 (
@@ -1289,7 +1255,25 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         let discipline = self.branch_discipline(branch, site)?;
         let aspect = match (name.as_deref(), generic) {
-            (_, Some(aspect)) => aspect,
+            (_, Some(aspect)) => {
+                let info = &self.run.disciplines[discipline];
+                let nature = match aspect {
+                    Aspect::Potential => &info.potential,
+                    Aspect::Flow => &info.flow,
+                };
+                if nature.is_none() {
+                    self.report(
+                        DiagnosticKind::InvalidBranch,
+                        site,
+                        format!(
+                            "the discipline '{}' binds no {} nature, so it has no {} access function",
+                            info.name, aspect.keyword(), aspect.keyword()
+                        ),
+                    );
+                    return None;
+                }
+                aspect
+            }
             (Some(name), None) => {
                 let discipline_name = self.run.disciplines[discipline].name.clone();
                 let bound = [
@@ -1306,8 +1290,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     // from nothing: said by check_parents.
                     return None;
                 }
-                let potential = self.run.access_name(discipline, Aspect::Potential, site);
-                let flow = self.run.access_name(discipline, Aspect::Flow, site);
+                // Looking up one access must not require the other aspect.
+                let [potential, flow] = bound.map(|nature| {
+                    nature
+                        .as_deref()
+                        .and_then(|name| self.run.nature_access(name))
+                });
                 if potential.as_deref() == Some(name) {
                     Aspect::Potential
                 } else if flow.as_deref() == Some(name) {
@@ -1418,7 +1406,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 }
             };
             let ty = match (&default, declared) {
-                (ParameterDefault::Text(_), _) => Type::String,
+                (ParameterDefault::Text(_) | ParameterDefault::TextParameter(_), _) => Type::String,
                 (_, Some(ty)) => ty,
                 (ParameterDefault::Number(node), None) => self.ty(*node),
             };
@@ -1450,9 +1438,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         match &assignment.value.kind {
             ExprKind::String(text) => ParameterDefault::Text(text.clone()),
             ExprKind::Ident(name) => match self.lookup(&name.text).cloned() {
-                Some(Binding::Parameter(index)) => match &self.model.parameters[index].default {
-                    ParameterDefault::Text(text) => ParameterDefault::Text(text.clone()),
-                    ParameterDefault::Number(_) => {
+                Some(Binding::Parameter(index)) => match self.model.parameters[index].ty {
+                    Type::String => ParameterDefault::TextParameter(index),
+                    Type::Integer | Type::Real => {
                         self.report(
                             DiagnosticKind::InvalidType,
                             &name.site,
@@ -1684,88 +1672,92 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn if_statement(&mut self, statement: &IfStatement, site: &Site) {
-        self.arms(&statement.arms, statement.otherwise.as_deref(), site);
+        // The parser stores else-if chains flat. Lower in source order so
+        // earlier conditions guard later operators, then merge backwards
+        // so each false arm selects the remainder of the chain.
+        let scope = self.names.len();
+        let before = self
+            .names
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, binding))| match binding {
+                Binding::Variable { node, .. } => Some((index, *node)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let depth = self.conditionals;
+        let mut arms = Vec::new();
+        for (test, body) in &statement.arms {
+            let condition = self
+                .expression(test)
+                .unwrap_or_else(|| self.model.graph.integer(0, site.clone()));
+            if self.ty(condition) == Type::String {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    site,
+                    "the condition of 'if' is a number",
+                );
+                break;
+            }
+            // An analog operator may stand in a conditional whose condition
+            // cannot change during the simulation (LRM 4.5.15, 5.8.1).
+            let nonconstant = !self.model.graph.node(condition).constant;
+            self.conditionals += usize::from(nonconstant);
+            self.frames.push(Vec::new());
+            self.statement(body);
+            let contributions = self.frames.pop().expect("the arm's frame");
+            // Save variable values only. Nets, branches and parameters
+            // do not change, and every arm starts with the same scope.
+            self.names.truncate(scope);
+            let mut bindings = Vec::with_capacity(before.len());
+            for &(index, previous) in &before {
+                let Binding::Variable { node, .. } = &mut self.names[index].1 else {
+                    unreachable!("the variable stays in scope");
+                };
+                bindings.push((index, std::mem::replace(node, previous)));
+            }
+            arms.push((condition, bindings, contributions));
+        }
+        self.frames.push(Vec::new());
+        if let Some(otherwise) = &statement.otherwise {
+            self.statement(otherwise);
+        }
+        self.names.truncate(scope);
+        self.conditionals = depth;
+        for (condition, then_bindings, then_contributions) in arms.into_iter().rev() {
+            self.merge_arm(condition, &then_bindings, &then_contributions, site);
+        }
+        let merged = self.frames.pop().expect("the merged frame");
+        self.frames
+            .last_mut()
+            .expect("the parent frame")
+            .extend(merged);
     }
 
-    /// The arms of an `if`, from `arms[0]` to the `else if` chain and the
-    /// `else`: each arm is lowered on its own, from the values the
-    /// variables have before the `if`, then the variables and the
-    /// contributions are merged with a select on the condition.
-    fn arms(
+    fn merge_arm(
         &mut self,
-        arms: &[(Expr, Box<Statement>)],
-        otherwise: Option<&Statement>,
+        condition: NodeId,
+        then_bindings: &[(usize, NodeId)],
+        then_contributions: &[Contribution],
         site: &Site,
     ) {
-        let condition = self
-            .expression(&arms[0].0)
-            .unwrap_or_else(|| self.model.graph.integer(0, site.clone()));
-        if self.ty(condition) == Type::String {
-            self.report(
-                DiagnosticKind::InvalidType,
-                site,
-                "the condition of 'if' is a number",
-            );
-            return;
-        }
-        // An analog operator may stand in a conditional whose condition
-        // cannot change during the simulation (LRM 4.5.15, 5.8.1).
-        let nonconstant = !self.model.graph.get(condition).is_none_or(|n| n.constant);
-        self.conditionals += usize::from(nonconstant);
-        let before = self.names.clone();
-        self.frames.push(Vec::new());
-        self.statement(&arms[0].1);
-        let then_contributions = self.frames.pop().expect("the arm's frame");
-        let mut then_bindings = std::mem::replace(&mut self.names, before.clone());
-        then_bindings.truncate(before.len());
-        self.frames.push(Vec::new());
-        self.else_arm(arms, otherwise, site);
-        let else_contributions = self.frames.pop().expect("the arm's frame");
-        let mut else_bindings = std::mem::replace(&mut self.names, before.clone());
-        else_bindings.truncate(before.len());
-        self.conditionals -= usize::from(nonconstant);
-        // Each variable any arm assigned takes the arm's value, or the one
-        // before the `if` where an arm left it alone.
-        let changed = |bindings: &[(String, Binding)]| {
-            before
-                .iter()
-                .enumerate()
-                .filter(|(index, binding)| bindings.get(*index) != Some(binding))
-                .map(|(index, _)| index)
-                .collect::<Vec<_>>()
-        };
-        let mut assigned = changed(&then_bindings);
-        for index in changed(&else_bindings) {
-            if !assigned.contains(&index) {
-                assigned.push(index);
+        for &(index, then) in then_bindings {
+            let Binding::Variable { ty, node } = &mut self.names[index].1 else {
+                unreachable!("an arm can assign only a variable");
+            };
+            if then != *node {
+                *node = self.model.graph.push(
+                    NodeKind::Select {
+                        condition,
+                        then,
+                        otherwise: *node,
+                    },
+                    *ty,
+                    site.clone(),
+                );
             }
         }
-        for index in assigned {
-            let (name, binding) = &before[index];
-            let Binding::Variable { ty, node: previous } = binding else {
-                continue;
-            };
-            let value = |bindings: &[(String, Binding)]| match bindings.get(index) {
-                Some((_, Binding::Variable { node, .. })) => *node,
-                _ => *previous,
-            };
-            let merged = self.model.graph.push(
-                NodeKind::Select {
-                    condition,
-                    then: value(&then_bindings),
-                    otherwise: value(&else_bindings),
-                },
-                *ty,
-                site.clone(),
-            );
-            self.rebind(
-                name,
-                Binding::Variable {
-                    ty: *ty,
-                    node: merged,
-                },
-            );
-        }
+        let else_contributions = std::mem::take(self.frames.last_mut().expect("the merged frame"));
         // Each branch any arm contributes to gets one contribution: the
         // arm's total, or zero where an arm contributes nothing.
         let mut branches = then_contributions
@@ -1791,7 +1783,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     },
                 )
             };
-            let then = total(self, &then_contributions);
+            let then = total(self, then_contributions);
             let otherwise = total(self, &else_contributions);
             let zero = self.model.graph.real(0.0, site.clone());
             let merged = self.model.graph.push(
@@ -1811,26 +1803,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     value: merged,
                     site: site.clone(),
                 });
-        }
-    }
-
-    /// The `else if` chain and the `else` of an `if`, lowered into the
-    /// frame on top of the stack: the next arm is an `if` of its own when
-    /// one follows, else the `else` statement when there is one.
-    fn else_arm(
-        &mut self,
-        arms: &[(Expr, Box<Statement>)],
-        otherwise: Option<&Statement>,
-        site: &Site,
-    ) {
-        if let Some((_, rest)) = arms.split_first() {
-            if !rest.is_empty() {
-                self.arms(rest, otherwise, site);
-                return;
-            }
-        }
-        if let Some(statement) = otherwise {
-            self.statement(statement);
         }
     }
 
@@ -2164,6 +2136,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
+        if let Some(what) = self.constant {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!(
+                    "{what} must be a constant expression: ddt is an analog operator (LRM 3.4)"
+                ),
+            );
+            return None;
+        }
         if self.conditionals > 0 {
             self.report(
                 DiagnosticKind::UnsupportedOperation,
@@ -2441,8 +2423,13 @@ fn function_of(word: &str) -> Option<Function> {
 /// The value of a decimal integer as written, with its underscores
 /// ignored, as a 32-bit two's complement integer (LRM 3.2).
 fn integer_literal(text: &str) -> i32 {
-    let magnitude = text.replace('_', "").parse::<u128>().unwrap_or(0);
-    magnitude as u32 as i32
+    // Keep the low bits even when the magnitude exceeds the host's
+    // widest integer. The lexer has already checked the digits.
+    text.bytes()
+        .filter(|&b| b != b'_')
+        .fold(0i32, |value, digit| {
+            value.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
+        })
 }
 
 /// The value of a based constant (LRM 2.6.1): its digits in its base,
