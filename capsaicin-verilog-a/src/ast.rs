@@ -707,99 +707,91 @@ pub struct PortProbe {
     pub port: Name,
 }
 
-/// A unary operator (LRM Annex A.8.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnaryOp {
-    Plus,
-    Minus,
-    LogicalNot,
-    BitwiseNot,
-    ReductionAnd,
-    ReductionNand,
-    ReductionOr,
-    ReductionNor,
-    ReductionXor,
-    ReductionXnor,
+/// Declares an operator enum from the one place its spellings are written:
+/// each variant with the spelling it prints and any the language also
+/// accepts, as `Variant = "canonical" | "alias"`. The enum, the public
+/// `symbol` and the parsing lookup are generated together, so a printed
+/// operator always parses back.
+macro_rules! operators {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $($variant:ident = $canonical:literal $(| $alias:literal)*),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name {
+            $($variant,)*
+        }
+
+        impl $name {
+            /// The operator as it is written.
+            pub fn symbol(self) -> &'static str {
+                match self {
+                    $($name::$variant => $canonical,)*
+                }
+            }
+
+            /// The operator a punctuation spells, if it spells one (LRM Annex
+            /// A.8.6).
+            pub(crate) fn from_spelling(spelling: &str) -> Option<Self> {
+                match spelling {
+                    $($canonical $(| $alias)* => Some($name::$variant),)*
+                    _ => return None,
+                }
+            }
+        }
+    };
 }
 
-impl UnaryOp {
-    /// The operator as it is written.
-    pub fn symbol(self) -> &'static str {
-        match self {
-            UnaryOp::Plus => "+",
-            UnaryOp::Minus => "-",
-            UnaryOp::LogicalNot => "!",
-            UnaryOp::BitwiseNot => "~",
-            UnaryOp::ReductionAnd => "&",
-            UnaryOp::ReductionNand => "~&",
-            UnaryOp::ReductionOr => "|",
-            UnaryOp::ReductionNor => "~|",
-            UnaryOp::ReductionXor => "^",
-            UnaryOp::ReductionXnor => "~^",
-        }
+operators! {
+    /// A unary operator (LRM Annex A.8.6).
+    pub enum UnaryOp {
+        Plus = "+",
+        Minus = "-",
+        LogicalNot = "!",
+        BitwiseNot = "~",
+        ReductionAnd = "&",
+        ReductionNand = "~&",
+        ReductionOr = "|",
+        ReductionNor = "~|",
+        ReductionXor = "^",
+        ReductionXnor = "~^" | "^~",
     }
 }
 
-/// A binary operator (LRM Annex A.8.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinaryOp {
-    Power,
-    Multiply,
-    Divide,
-    Modulo,
-    Add,
-    Subtract,
-    ShiftLeft,
-    ShiftRight,
-    ArithmeticShiftLeft,
-    ArithmeticShiftRight,
-    Less,
-    LessEqual,
-    Greater,
-    GreaterEqual,
-    Equal,
-    NotEqual,
-    CaseEqual,
-    CaseNotEqual,
-    BitwiseAnd,
-    BitwiseXor,
-    BitwiseXnor,
-    BitwiseOr,
-    LogicalAnd,
-    LogicalOr,
+operators! {
+    /// A binary operator (LRM Annex A.8.6).
+    pub enum BinaryOp {
+        Power = "**",
+        Multiply = "*",
+        Divide = "/",
+        Modulo = "%",
+        Add = "+",
+        Subtract = "-",
+        ShiftLeft = "<<",
+        ShiftRight = ">>",
+        ArithmeticShiftLeft = "<<<",
+        ArithmeticShiftRight = ">>>",
+        Less = "<",
+        LessEqual = "<=",
+        Greater = ">",
+        GreaterEqual = ">=",
+        Equal = "==",
+        NotEqual = "!=",
+        CaseEqual = "===",
+        CaseNotEqual = "!==",
+        BitwiseAnd = "&",
+        BitwiseXor = "^",
+        BitwiseXnor = "^~" | "~^",
+        BitwiseOr = "|",
+        LogicalAnd = "&&",
+        LogicalOr = "||",
+    }
 }
 
 impl BinaryOp {
-    /// The operator as it is written.
-    pub fn symbol(self) -> &'static str {
-        match self {
-            BinaryOp::Power => "**",
-            BinaryOp::Multiply => "*",
-            BinaryOp::Divide => "/",
-            BinaryOp::Modulo => "%",
-            BinaryOp::Add => "+",
-            BinaryOp::Subtract => "-",
-            BinaryOp::ShiftLeft => "<<",
-            BinaryOp::ShiftRight => ">>",
-            BinaryOp::ArithmeticShiftLeft => "<<<",
-            BinaryOp::ArithmeticShiftRight => ">>>",
-            BinaryOp::Less => "<",
-            BinaryOp::LessEqual => "<=",
-            BinaryOp::Greater => ">",
-            BinaryOp::GreaterEqual => ">=",
-            BinaryOp::Equal => "==",
-            BinaryOp::NotEqual => "!=",
-            BinaryOp::CaseEqual => "===",
-            BinaryOp::CaseNotEqual => "!==",
-            BinaryOp::BitwiseAnd => "&",
-            BinaryOp::BitwiseXor => "^",
-            BinaryOp::BitwiseXnor => "^~",
-            BinaryOp::BitwiseOr => "|",
-            BinaryOp::LogicalAnd => "&&",
-            BinaryOp::LogicalOr => "||",
-        }
-    }
-
     /// Binding strength: a larger value binds tighter (LRM Table 4-3).
     pub fn precedence(self) -> u8 {
         match self {
