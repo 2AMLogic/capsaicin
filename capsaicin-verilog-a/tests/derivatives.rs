@@ -1103,3 +1103,41 @@ fn atan2_rejects_a_crossing_of_the_negative_real_axis() {
     let jacobian = jacobian_at(&mut constant, &[-1.0], 300.0);
     zero(jacobian.conductance[0][0]);
 }
+
+/// One term of the atan2 or quotient numerator is zero and the other is
+/// far below one, as is the squared divisor.
+#[test]
+fn a_zero_product_does_not_set_the_scale_of_the_other_term() {
+    for (expression, expected) in [
+        ("atan2(1e-200*v, 1e-200+v)", 1.0),
+        ("atan2(1e-200+v, 1e-200*v)", -1.0),
+        ("v / (1e-20+1e308*v)", 1e20),
+        ("(1e-200*v) / (1e-200+v)", 1.0),
+    ] {
+        let mut model = module(&format!(
+            "real v; analog begin v = V(p,n); I(p,n) <+ {expression}; end"
+        ));
+        let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+        let actual = jacobian.conductance[0][0];
+        assert!(
+            (actual - expected).abs() <= 1e-12 * f64::abs(expected),
+            "{expression}: {actual} is not {expected}"
+        );
+    }
+}
+
+/// Smooth points of the remainder. With k = 2^27 the truncated quotient is
+/// k + 1 and the slope is k² - (k+1)(k-1), exactly one.
+#[test]
+fn the_remainder_keeps_its_slope_between_discontinuities() {
+    for (expression, volts, expected) in [
+        ("(k+1.5+k*k*v) % (1.0+(k-1.0)*v)", 0.0, 1.0),
+        ("(5.0*v) % (3.0+v)", 1.0, 4.0),
+    ] {
+        let mut model = module(&format!(
+            "real k, v; analog begin k = 134217728.0; v = V(p,n); I(p,n) <+ {expression}; end"
+        ));
+        let jacobian = jacobian_at(&mut model, &[volts], 300.0);
+        assert_eq!(jacobian.conductance[0][0], expected, "{expression}");
+    }
+}

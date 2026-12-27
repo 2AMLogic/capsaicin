@@ -216,7 +216,16 @@ pub(crate) fn slope_node<'a>(
                 .value()
         }
         NodeKind::Binary(BinaryOp::Modulo, a, b) => {
-            slope(*a) - term(*b, (real(*a) / real(*b)).trunc())
+            let slope_b = slope(*b);
+            if slope_b == 0.0 {
+                slope(*a)
+            } else {
+                // The quotient is the one the value truncates. Fuse the
+                // product with the subtraction so that a small residual
+                // survives it.
+                let quotient = (real(*a) / real(*b)).trunc();
+                (-quotient).mul_add(slope_b, slope(*a))
+            }
         }
         NodeKind::Binary(BinaryOp::Power, a, b) => {
             power_slope(real(*a), real(*b), own, slope(*a), slope(*b))
@@ -356,11 +365,13 @@ impl Scaled {
 
 /// `a*b + c*d` with a common binary scale. The first factor of each
 /// chain-rule term is its slope, so omit the term when that slope is zero.
+/// A finite product that is zero is omitted too: its exponent says nothing
+/// about the scale of the other term, which it would push out of range.
 fn product_sum(a: f64, b: f64, c: f64, d: f64) -> Scaled {
-    if a == 0.0 {
+    if a == 0.0 || (b == 0.0 && a.is_finite()) {
         return Scaled::new(c).times(d);
     }
-    if c == 0.0 {
+    if c == 0.0 || (d == 0.0 && c.is_finite()) {
         return Scaled::new(a).times(b);
     }
     let [a, b, c, d] = [a, b, c, d].map(Scaled::new);
