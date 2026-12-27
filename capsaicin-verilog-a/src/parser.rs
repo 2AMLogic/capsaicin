@@ -2049,7 +2049,7 @@ impl<'a> Run<'a> {
         let (mut left, mut height) = self.unary()?;
         loop {
             let op = match self.peek_kind() {
-                Some(TokenKind::Punct(spelling)) => binary_op(spelling),
+                Some(TokenKind::Punct(spelling)) => BinaryOp::from_spelling(spelling),
                 _ => None,
             };
             let Some(op) = op.filter(|op| op.precedence() >= min) else {
@@ -2074,7 +2074,7 @@ impl<'a> Run<'a> {
     /// A unary operator and its operand (LRM Table 4-3, highest).
     fn unary(&mut self) -> Option<(Expr, usize)> {
         let op = match self.peek_kind() {
-            Some(TokenKind::Punct(spelling)) => unary_op(spelling),
+            Some(TokenKind::Punct(spelling)) => UnaryOp::from_spelling(spelling),
             _ => None,
         };
         let Some(op) = op else {
@@ -2326,54 +2326,4 @@ fn invalid_contribution_target(target: &Expr) -> Option<(&Site, &'static str)> {
             "the left side of '<+' must be a signal access such as V(a, b)",
         )),
     }
-}
-
-/// The binary operator a punctuation spells, if it spells one (LRM Annex
-/// A.8.6).
-fn binary_op(spelling: &str) -> Option<BinaryOp> {
-    Some(match spelling {
-        "**" => BinaryOp::Power,
-        "*" => BinaryOp::Multiply,
-        "/" => BinaryOp::Divide,
-        "%" => BinaryOp::Modulo,
-        "+" => BinaryOp::Add,
-        "-" => BinaryOp::Subtract,
-        "<<" => BinaryOp::ShiftLeft,
-        ">>" => BinaryOp::ShiftRight,
-        "<<<" => BinaryOp::ArithmeticShiftLeft,
-        ">>>" => BinaryOp::ArithmeticShiftRight,
-        "<" => BinaryOp::Less,
-        "<=" => BinaryOp::LessEqual,
-        ">" => BinaryOp::Greater,
-        ">=" => BinaryOp::GreaterEqual,
-        "==" => BinaryOp::Equal,
-        "!=" => BinaryOp::NotEqual,
-        "===" => BinaryOp::CaseEqual,
-        "!==" => BinaryOp::CaseNotEqual,
-        "&" => BinaryOp::BitwiseAnd,
-        "^" => BinaryOp::BitwiseXor,
-        "^~" | "~^" => BinaryOp::BitwiseXnor,
-        "|" => BinaryOp::BitwiseOr,
-        "&&" => BinaryOp::LogicalAnd,
-        "||" => BinaryOp::LogicalOr,
-        _ => return None,
-    })
-}
-
-/// The unary operator a punctuation spells, if it spells one (LRM Annex
-/// A.8.6).
-fn unary_op(spelling: &str) -> Option<UnaryOp> {
-    Some(match spelling {
-        "+" => UnaryOp::Plus,
-        "-" => UnaryOp::Minus,
-        "!" => UnaryOp::LogicalNot,
-        "~" => UnaryOp::BitwiseNot,
-        "&" => UnaryOp::ReductionAnd,
-        "~&" => UnaryOp::ReductionNand,
-        "|" => UnaryOp::ReductionOr,
-        "~|" => UnaryOp::ReductionNor,
-        "^" => UnaryOp::ReductionXor,
-        "~^" | "^~" => UnaryOp::ReductionXnor,
-        _ => return None,
-    })
 }

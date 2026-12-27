@@ -377,19 +377,7 @@ impl Preprocessor {
     /// paths.
     pub fn preprocess_file(&mut self, path: impl AsRef<Path>) -> Result<TokenStream, Diagnostics> {
         self.start();
-        let path = normalize_path(path.as_ref());
-        let display = path.display().to_string();
-        if let Some(id) = self.load(&path, &display, None, None) {
-            self.stack.push(Level::File(FileLevel {
-                path,
-                id,
-                lexer: Lexer::for_preprocessing(MAX_DIAGNOSTICS),
-                next: None,
-                frames: Vec::new(),
-                skip_depth: 0,
-                included_from: None,
-            }));
-        }
+        self.load(normalize_path(path.as_ref()), None, None);
         self.run()
     }
 
@@ -397,17 +385,7 @@ impl Preprocessor {
     /// include is looked up in the directory of `name`, then in the include paths.
     pub fn preprocess_str(&mut self, name: &str, text: &str) -> Result<TokenStream, Diagnostics> {
         self.start();
-        if let Some(id) = self.load(Path::new(name), name, None, Some(text.to_string())) {
-            self.stack.push(Level::File(FileLevel {
-                path: PathBuf::from(name),
-                id,
-                lexer: Lexer::for_preprocessing(MAX_DIAGNOSTICS),
-                next: None,
-                frames: Vec::new(),
-                skip_depth: 0,
-                included_from: None,
-            }));
-        }
+        self.load(PathBuf::from(name), None, Some(text.to_string()));
         self.run()
     }
 
@@ -502,31 +480,27 @@ impl Preprocessor {
         );
     }
 
-    /// Reads the file at `path` for the stack. `site` is where it was named:
-    /// an include's file name, or `None` for the top-level file, whose read
+    /// Reads the file at `path` and pushes it on the stack as the file being
+    /// read, with a fresh source ID. `site` is where it was named: an
+    /// include's file name, or `None` for the top-level file, whose read
     /// errors are reported at its first position. `text` is the content of a
     /// top-level file that is already in memory; otherwise the provider
     /// reads it.
-    fn load(
-        &mut self,
-        path: &Path,
-        display: &str,
-        site: Option<Span>,
-        text: Option<String>,
-    ) -> Option<FileId> {
+    fn load(&mut self, path: PathBuf, site: Option<Span>, text: Option<String>) {
+        let display = path.display().to_string();
         let limits = self.config.limits;
         let bytes = match text {
             Some(text) => text.into_bytes(),
-            None => match self.provider.read(path) {
+            None => match self.provider.read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     self.report_at(
                         site,
-                        display,
+                        &display,
                         DiagnosticKind::Io,
                         format!("cannot read {display}: {error}"),
                     );
-                    return None;
+                    return;
                 }
             },
         };
@@ -534,26 +508,26 @@ impl Preprocessor {
         if length > limits.max_file_bytes {
             self.report_at(
                 site,
-                display,
+                &display,
                 DiagnosticKind::FileTooLarge,
                 format!(
                     "{display} is larger than the limit of {} bytes",
                     limits.max_file_bytes
                 ),
             );
-            return None;
+            return;
         }
         if self.total_bytes + length > limits.max_total_bytes {
             self.report_at(
                 site,
-                display,
+                &display,
                 DiagnosticKind::FileTooLarge,
                 format!(
                     "the files read total more than the limit of {} bytes",
                     limits.max_total_bytes
                 ),
             );
-            return None;
+            return;
         }
         self.total_bytes += length;
         let text = match String::from_utf8(bytes) {
@@ -561,14 +535,23 @@ impl Preprocessor {
             Err(_) => {
                 self.report_at(
                     site,
-                    display,
+                    &display,
                     DiagnosticKind::InvalidUtf8,
                     format!("{display} is not valid UTF-8"),
                 );
-                return None;
+                return;
             }
         };
-        Some(self.sources.add(display.to_string(), text))
+        let id = self.sources.add(display, text);
+        self.stack.push(Level::File(FileLevel {
+            path,
+            id,
+            lexer: Lexer::for_preprocessing(MAX_DIAGNOSTICS),
+            next: None,
+            frames: Vec::new(),
+            skip_depth: 0,
+            included_from: site.map(|span| self.location(span)),
+        }));
     }
 
     /// Reports a diagnostic of a file that could not be read: at `site`, or
@@ -1409,19 +1392,7 @@ impl Preprocessor {
             );
             return;
         }
-        let display = found.display().to_string();
-        let included_from = site.map(|span| self.location(span));
-        if let Some(id) = self.load(&found, &display, site, None) {
-            self.stack.push(Level::File(FileLevel {
-                path: found,
-                id,
-                lexer: Lexer::for_preprocessing(MAX_DIAGNOSTICS),
-                next: None,
-                frames: Vec::new(),
-                skip_depth: 0,
-                included_from,
-            }));
-        }
+        self.load(found, site, None);
     }
 
     /// The files of an include cycle that would return to `path`, in order.
