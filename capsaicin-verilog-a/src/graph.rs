@@ -40,6 +40,7 @@ use std::fmt;
 
 use crate::ast::{BinaryOp, Site, UnaryOp};
 use crate::diff::FlowParts;
+use crate::diff::Slope;
 use crate::source::Span;
 
 /// A value of the graph, or of a parameter: an integer, a real or a string
@@ -497,7 +498,7 @@ impl Graph {
             graph: self,
             values: vec![None; self.len()],
             direction: Some(direction),
-            slopes: vec![0.0; self.len()],
+            slopes: vec![Slope::default(); self.len()],
         }
     }
 
@@ -767,7 +768,7 @@ pub(crate) struct Evaluation<'a> {
     /// along, or `None` to evaluate values only.
     direction: Option<Vec<f64>>,
     /// The derivative of each node read so far along `direction`.
-    slopes: Vec<f64>,
+    slopes: Vec<Slope>,
 }
 
 impl Evaluation<'_> {
@@ -829,8 +830,8 @@ impl Evaluation<'_> {
             let get = |id: NodeId| self.values[id.0].as_ref().expect("evaluated operand");
             let value = self.graph.evaluate_node(node, get, inputs, id)?;
             if let Some(direction) = &self.direction {
-                let slope = |id: NodeId| self.slopes[id.0];
-                self.slopes[id.0] = crate::diff::slope_node(
+                let slope = |id: NodeId| &self.slopes[id.0];
+                let slope = crate::diff::slope_node(
                     node,
                     &value,
                     get,
@@ -839,6 +840,7 @@ impl Evaluation<'_> {
                     &inputs.constants,
                     id,
                 )?;
+                self.slopes[id.0] = slope;
             }
             self.values[id.0] = Some(value);
             stack.pop();
@@ -853,7 +855,7 @@ impl Evaluation<'_> {
     pub(crate) fn tangent(&mut self, root: NodeId, inputs: &Inputs<'_>) -> Result<f64, EvalError> {
         self.read(root, inputs)?;
         debug_assert!(self.direction.is_some(), "a derivative needs a direction");
-        Ok(self.slopes[root.0])
+        Ok(self.slopes[root.0].value())
     }
 }
 

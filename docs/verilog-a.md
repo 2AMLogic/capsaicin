@@ -1059,6 +1059,15 @@ below is the crate's own except where it cites the LRM.
   The quotient uses `(x' * y - y' * x) / y²` so cancellation preserves
   the residual without feeding the rounded quotient back into the slope.
   The scale stays separate through the final division.
+- **Cancellation.** A derivative is carried as an exact sum of binary64
+  components, and rounded only where it is reported, through addition,
+  subtraction, sign changes, a selection (`Select`, `abs`, `min`, `max`),
+  a net sum, and multiplication or division by an operand that does not
+  vary. A small term survives the cancellation of a larger one, within a
+  branch or between branches. This covers derivatives only: values are
+  binary64 at every node, a nonlinear rule reads the rounded derivative of
+  its operand, and a constant quotient keeps only the leading part of its
+  remainder.
 - **Real remainder.** For `x % y`, let `q = trunc(x / y)`, using the same
   division as the value. Between wraps the slope is `x' - q * y'`. At a
   nonzero integral value of `x / y`, a direction with `x' * y - y' * x ≠ 0`

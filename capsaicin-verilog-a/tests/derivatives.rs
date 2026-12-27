@@ -971,6 +971,39 @@ fn moving_a_terminal_differentiates_both_probes_within_one_branch() {
 }
 
 #[test]
+fn a_leak_survives_the_cancellation_of_two_branches() {
+    // The large term of each branch cancels between them. `scale` also puts
+    // it through a constant product and quotient on one side.
+    for (scale, unscale) in [("", ""), ("3.0*", "/3.0")] {
+        let mut model = four_nets(&format!(
+            "real x, y, f, g;
+             analog begin
+               x = V(p,a);
+               y = V(p,c);
+               f = 1e-6*tanh(1e12*x);
+               g = {scale}(f + 1e-12*y){unscale};
+               I(p,a) <+ g + ddt(1e-9*g);
+               I(p,c) <+ -f - ddt(1e-9*f);
+             end"
+        ));
+        let p = model.net("p").unwrap();
+        let voltages = vec![0.0; model.voltages.len()];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        // The sampled currents carry the rounding of the large term.
+        let sampled = difference_potential(&model, &voltages, p, p);
+        assert!((sampled - 1e-12).abs() <= 1e-15, "{scale}: {sampled}");
+        assert_eq!(jacobian.conductance[p][p], 1e-12, "{scale}");
+        exact(jacobian.capacitance[p][p], 1e-21);
+        // A common shift of every potential changes nothing.
+        for matrix in [&jacobian.conductance, &jacobian.capacitance] {
+            let row = &matrix[p];
+            let sum: f64 = row.iter().sum();
+            assert!(sum.abs() <= 1e-12 * row[p].abs(), "{scale}: {row:?}");
+        }
+    }
+}
+
+#[test]
 fn editing_the_roots_refreshes_the_split_and_jacobian() {
     let mut model = module("analog I(p,n) <+ 2.0*V(p,n) + ddt(3.0*V(p,n));");
     let initial = jacobian_at(&mut model, &[1.0], 300.0);

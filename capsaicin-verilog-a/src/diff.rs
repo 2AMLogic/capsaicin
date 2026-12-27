@@ -25,6 +25,12 @@
 //! - A real remainder follows its truncated quotient. At a nonzero integral
 //!   quotient, a direction that changes the ratio to first order crosses a
 //!   jump and has no finite derivative.
+//! - A derivative is carried exactly, not rounded at each node, through
+//!   addition, subtraction, sign changes, a selection (`abs`, `min`, `max`
+//!   and [`Select`](NodeKind::Select)), and multiplication or division by
+//!   an operand that does not vary. A small term therefore survives the
+//!   cancellation of a larger one, within a branch or between branches. A
+//!   nonlinear rule reads the rounded derivative of its operand.
 //! - A term of the chain rule whose operand has derivative zero is left
 //!   out, so a subexpression that reads no voltage input keeps derivative
 //!   zero at a singular point: `sqrt(c)` for a parameter `c` that is zero
@@ -121,7 +127,7 @@ impl Graph {
                 node,
                 &value,
                 |id| &values[id.index()],
-                |id| slopes[id.index()],
+                |id| &slopes[id.index()],
                 direction,
                 &inputs.constants,
                 id,
@@ -129,30 +135,127 @@ impl Graph {
             values.push(value);
             slopes.push(slope);
         }
+        let slopes = slopes.iter().map(Slope::value).collect();
         Ok(Tangents { values, slopes })
+    }
+}
+
+/// A derivative held as an exact sum of `f64` components, so that a term
+/// too small to show beside a larger one is still there when the larger one
+/// cancels, in the same branch or in another. The first component is the
+/// correctly rounded sum, which is what every output reports.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Slope {
+    head: f64,
+    /// The components below `head`; empty for almost every derivative.
+    tail: Vec<f64>,
+}
+
+impl From<f64> for Slope {
+    fn from(head: f64) -> Self {
+        Slope {
+            head,
+            tail: Vec::new(),
+        }
+    }
+}
+
+impl Slope {
+    /// The derivative rounded to one `f64`.
+    pub(crate) fn value(&self) -> f64 {
+        self.head
+    }
+
+    fn terms(&self) -> impl Iterator<Item = f64> + '_ {
+        std::iter::once(self.head).chain(self.tail.iter().copied())
+    }
+
+    /// The exact sum of `terms`: round it, take the rounded part away and
+    /// repeat on what is left, until nothing is.
+    fn sum(mut terms: Vec<f64>) -> Self {
+        let mut parts = Vec::new();
+        loop {
+            let part = terminal_sum(terms.iter().copied());
+            if part == 0.0 {
+                break;
+            }
+            parts.push(part);
+            if !part.is_finite() {
+                break;
+            }
+            terms.push(-part);
+        }
+        let mut parts = parts.into_iter();
+        Slope {
+            head: parts.next().unwrap_or(0.0),
+            tail: parts.collect(),
+        }
+    }
+
+    fn add(&self, other: &Self) -> Self {
+        Self::sum(self.terms().chain(other.terms()).collect())
+    }
+
+    fn negate(&self) -> Self {
+        Slope {
+            head: -self.head,
+            tail: self.tail.iter().map(|term| -term).collect(),
+        }
+    }
+
+    /// Every component times `factor`, with the rounding error of each
+    /// product.
+    fn times(&self, factor: f64) -> Self {
+        let mut terms = Vec::new();
+        for term in self.terms() {
+            let product = term * factor;
+            terms.push(product);
+            if product.is_normal() {
+                terms.push(term.mul_add(factor, -product));
+            }
+        }
+        Self::sum(terms)
+    }
+
+    /// Every component over `divisor`, with the part of each quotient that
+    /// the remainder gives.
+    fn over(&self, divisor: f64) -> Self {
+        let mut terms = Vec::new();
+        for term in self.terms() {
+            let quotient = term / divisor;
+            terms.push(quotient);
+            if quotient.is_normal() && divisor.is_finite() {
+                terms.push((-quotient).mul_add(divisor, term) / divisor);
+            }
+        }
+        Self::sum(terms)
     }
 }
 
 /// The derivative of `node` along `direction`, from the values of its
 /// operands, their derivatives, its own value `own` and the constants.
 /// The conventions are those of this module.
-pub(crate) fn slope_node<'a>(
+pub(crate) fn slope_node<'a, 's>(
     node: &Node,
     own: &Value,
     value: impl Fn(NodeId) -> &'a Value,
-    slope: impl Fn(NodeId) -> f64,
+    exact: impl Fn(NodeId) -> &'s Slope,
     direction: &[f64],
     constants: &Constants,
     id: NodeId,
-) -> Result<f64, EvalError> {
+) -> Result<Slope, EvalError> {
     match &node.kind {
         NodeKind::Input(Input::Voltage(index)) => {
-            return Ok(direction.get(*index).copied().unwrap_or(0.0));
+            return Ok(direction.get(*index).copied().unwrap_or(0.0).into());
         }
         NodeKind::Ddt(_) => return Err(EvalError::Ddt(id)),
-        NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => return Ok(0.0),
+        NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => {
+            return Ok(Slope::default())
+        }
         _ => {}
     }
+    // The derivative of an operand, rounded: what a nonlinear rule reads.
+    let slope = |operand: NodeId| exact(operand).value();
     // A node whose every operand has derivative zero has derivative zero,
     // whatever its own value: the chain rule has no term to add.
     let varies = {
@@ -162,7 +265,7 @@ pub(crate) fn slope_node<'a>(
         varies
     };
     if !varies || node.ty == Type::Integer {
-        return Ok(0.0);
+        return Ok(Slope::default());
     }
     let real = |operand: NodeId| value(operand).to_real();
     // One term of the chain rule, left out when its operand does not vary.
@@ -184,29 +287,71 @@ pub(crate) fn slope_node<'a>(
             slope / divisor
         }
     };
-    let own = own.to_real();
-    Ok(match &node.kind {
-        NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) | NodeKind::ToInteger(_) => {
-            unreachable!("a constant or an integer")
-        }
-        NodeKind::ToReal(a) => slope(*a),
-        NodeKind::Unary(UnaryOp::Plus, a) => slope(*a),
-        NodeKind::Unary(UnaryOp::Minus, a) => -slope(*a),
-        NodeKind::Unary(..) => 0.0,
+    // The rules that are linear in the derivatives keep every component.
+    let chosen = |operand: NodeId| Ok(exact(operand).clone());
+    match &node.kind {
+        NodeKind::ToReal(a) | NodeKind::Unary(UnaryOp::Plus, a) => return chosen(*a),
+        NodeKind::Unary(UnaryOp::Minus, a) => return Ok(exact(*a).negate()),
         NodeKind::Select {
             condition,
             then,
             otherwise,
         } => {
-            if value(*condition).is_zero() {
-                slope(*otherwise)
+            return chosen(if value(*condition).is_zero() {
+                *otherwise
             } else {
-                slope(*then)
-            }
+                *then
+            });
         }
-        NodeKind::NetSum(terms) => terminal_sum(terms.iter().copied().map(slope)),
-        NodeKind::Binary(BinaryOp::Add, a, b) => slope(*a) + slope(*b),
-        NodeKind::Binary(BinaryOp::Subtract, a, b) => slope(*a) - slope(*b),
+        NodeKind::NetSum(terms) => {
+            return Ok(Slope::sum(
+                terms.iter().flat_map(|term| exact(*term).terms()).collect(),
+            ));
+        }
+        NodeKind::Binary(BinaryOp::Add, a, b) => return Ok(exact(*a).add(exact(*b))),
+        NodeKind::Binary(BinaryOp::Subtract, a, b) => {
+            return Ok(exact(*a).add(&exact(*b).negate()));
+        }
+        NodeKind::Binary(BinaryOp::Multiply, a, b) if slope(*b) == 0.0 => {
+            return Ok(exact(*a).times(real(*b)));
+        }
+        NodeKind::Binary(BinaryOp::Multiply, a, b) if slope(*a) == 0.0 => {
+            return Ok(exact(*b).times(real(*a)));
+        }
+        NodeKind::Binary(BinaryOp::Divide, a, b) if slope(*b) == 0.0 => {
+            return Ok(exact(*a).over(real(*b)));
+        }
+        NodeKind::Call(Function::Abs, args) => {
+            return Ok(if real(args[0]) > 0.0 {
+                exact(args[0]).clone()
+            } else {
+                exact(args[0]).negate()
+            });
+        }
+        NodeKind::Call(function @ (Function::Min | Function::Max), args) => {
+            let (x, y) = (real(args[0]), real(args[1]));
+            let first = if *function == Function::Min {
+                x < y
+            } else {
+                x > y
+            };
+            return chosen(args[usize::from(!first)]);
+        }
+        _ => {}
+    }
+    let own = own.to_real();
+    let rounded = match &node.kind {
+        NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) | NodeKind::ToInteger(_) => {
+            unreachable!("a constant or an integer")
+        }
+        NodeKind::ToReal(_)
+        | NodeKind::Unary(UnaryOp::Plus | UnaryOp::Minus, _)
+        | NodeKind::Select { .. }
+        | NodeKind::NetSum(_)
+        | NodeKind::Binary(BinaryOp::Add | BinaryOp::Subtract, ..) => {
+            unreachable!("a linear rule")
+        }
+        NodeKind::Unary(..) => 0.0,
         NodeKind::Binary(BinaryOp::Multiply, a, b) => {
             product_sum(slope(*a), real(*b), slope(*b), real(*a)).value()
         }
@@ -230,9 +375,9 @@ pub(crate) fn slope_node<'a>(
                 // round the rate of change to zero.
                 f64::NAN
             } else if dy == 0.0 {
-                dx
+                return chosen(*a);
             } else {
-                (-quotient).mul_add(dy, dx)
+                return Ok(exact(*a).add(&exact(*b).times(-quotient)));
             }
         }
         NodeKind::Binary(BinaryOp::Power, a, b) => {
@@ -251,22 +396,8 @@ pub(crate) fn slope_node<'a>(
                     .value(),
                 Function::Exp => term(args[0], own),
                 Function::Sqrt => over(args[0], 2.0 * own),
-                Function::Abs => term(args[0], if x > 0.0 { 1.0 } else { -1.0 }),
                 Function::Floor | Function::Ceil => 0.0,
-                Function::Min => {
-                    if x < y {
-                        slope(args[0])
-                    } else {
-                        slope(args[1])
-                    }
-                }
-                Function::Max => {
-                    if x > y {
-                        slope(args[0])
-                    } else {
-                        slope(args[1])
-                    }
-                }
+                Function::Abs | Function::Min | Function::Max => unreachable!("a linear rule"),
                 Function::Pow => power_slope(x, y, own, slope(args[0]), slope(args[1])),
                 Function::Sin => term(args[0], x.cos()),
                 Function::Cos => term(args[0], -x.sin()),
@@ -308,7 +439,8 @@ pub(crate) fn slope_node<'a>(
             }
         }
         NodeKind::Ddt(_) => unreachable!("a ddt has no derivative"),
-    })
+    };
+    Ok(rounded.into())
 }
 
 /// A significand times a power of two. Keep the exponent separate until
