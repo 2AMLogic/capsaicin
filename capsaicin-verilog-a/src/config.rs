@@ -46,6 +46,15 @@ pub struct Limits {
     pub max_expansion_depth: usize,
     /// Tokens macro expansion puts into the stream (default 4 million).
     pub max_expanded_tokens: usize,
+    /// Parentheses, unary operators, calls, blocks and statements nested
+    /// one inside another in one construct (default 200).
+    pub max_nesting_depth: usize,
+    /// Levels of one expression tree (default 500): each operator, pair of
+    /// parentheses, call and conditional above an operand is one, so a chain
+    /// of `n` binary operators is `n + 1` levels. Code that walks, prints,
+    /// clones, compares or drops an expression recurses once per level, so
+    /// a much larger value can exhaust the stack.
+    pub max_expression_depth: usize,
 }
 
 impl Default for Limits {
@@ -57,6 +66,8 @@ impl Default for Limits {
             max_expansions: 1_000_000,
             max_expansion_depth: 200,
             max_expanded_tokens: 4_000_000,
+            max_nesting_depth: 200,
+            max_expression_depth: 500,
         }
     }
 }

@@ -27,14 +27,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::config::{Config, Define};
-use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
+use crate::diagnostic::{invocation_notes, Diagnostic, DiagnosticKind, Diagnostics};
 use crate::files::{normalize_path, FileProvider};
 use crate::keywords::keyword;
 use crate::lexer::{self, LexError, Lexeme, Lexer, RawToken, TokenKind};
 use crate::source::{FileId, Location, SourceMap, Span};
 
-/// The most diagnostics one run collects before it stops.
-const MAX_DIAGNOSTICS: usize = 100;
+/// The most diagnostics one run of the preprocessor or the parser collects
+/// before it stops.
+pub(crate) const MAX_DIAGNOSTICS: usize = 100;
 
 /// The macro the LRM asks every Verilog-AMS implementation to define
 /// (clause 10.5).
@@ -243,6 +244,12 @@ impl TokenStream {
             .map(|token| self.text(token))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// The tokens and the files they point into, for the stage that reads
+    /// the stream.
+    pub(crate) fn into_parts(self) -> (Vec<Token>, SourceMap) {
+        (self.tokens, self.sources)
     }
 }
 
@@ -1726,21 +1733,7 @@ impl Preprocessor {
         if self.diagnostics_full() {
             return;
         }
-        let mut notes = Vec::new();
-        if let Some(invocation) = invocation {
-            for (index, outer) in invocation.chain().enumerate() {
-                let lead = if index == 0 {
-                    "while expanding"
-                } else {
-                    "expanded from"
-                };
-                notes.push(format!(
-                    "{lead} macro `{} invoked at {}",
-                    outer.name,
-                    self.sources.location(outer.site)
-                ));
-            }
-        }
+        let notes = invocation_notes(invocation, &self.sources);
         self.record(
             Diagnostic::new(kind, span, self.sources.location(span), message).with_notes(notes),
         );
