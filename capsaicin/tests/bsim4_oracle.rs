@@ -1094,12 +1094,14 @@ fn expected(text: &str) -> Vec<(String, String, f64)> {
 }
 
 /// Look up individual observations, e.g. to compare adjacent gate biases.
-fn oracle_values(text: &str) -> impl Fn(&str, &str) -> f64 {
-    let rows = expected(text);
+fn oracle_values<'a>(
+    rows: &'a [(String, String, f64)],
+    deck_name: &'a str,
+) -> impl Fn(&str, &str) -> f64 + 'a {
     move |name, key| {
         rows.iter()
             .find(|(m, k, _)| m == name && k == key)
-            .unwrap_or_else(|| panic!("missing @{name}[{key}]"))
+            .unwrap_or_else(|| panic!("{deck_name}: missing @{name}[{key}]"))
             .2
     }
 }
@@ -4454,7 +4456,8 @@ fn steep_dibl_keeps_the_threshold_and_guards_current() {
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
     let text = expected_text(&reference);
-    let value = oracle_values(&text);
+    let rows = expected(&text);
+    let value = oracle_values(&rows, deck);
     let rtol = tolerance(&reference, &text);
     for probe in ["m3", "m6", "m7", "m8"] {
         assert_eq!(value(probe, "vth"), value("m4", "vth"));
@@ -4524,7 +4527,8 @@ fn high_k_mobility_at_large_ud_matches_even_below_the_floors() {
         let path = decks_dir().join(name);
         let circuit = parse(&path);
         assert_eq!(circuit.devices.len(), count);
-        let values = expected(&expected_text(&path.with_extension("expected")));
+        let rows = expected(&expected_text(&path.with_extension("expected")));
+        let value = oracle_values(&rows, name);
         for device in &circuit.devices {
             let (params, polarity, inst) = single(resolve(&circuit, None, name, device));
             assert_eq!((inst.temp, inst.l), (temp, length));
@@ -4542,11 +4546,15 @@ fn high_k_mobility_at_large_ud_matches_even_below_the_floors() {
                 ("gds", point.gds),
                 ("gmbs", point.gmb),
             ] {
-                let (_, _, want) = values
-                    .iter()
-                    .find(|(m, f, _)| *m == device.name && f == field)
-                    .unwrap();
-                check(name, &device.name, field, got, *want, 0.0, 2e-4);
+                check(
+                    name,
+                    &device.name,
+                    field,
+                    got,
+                    value(&device.name, field),
+                    0.0,
+                    2e-4,
+                );
             }
             assert_eq!(dc.drain_current(&inst, vds, vgs, 0.0).unwrap(), point.id);
         }
@@ -4563,7 +4571,8 @@ fn a_negative_gated_resistance_matches_the_printed_conductances() {
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
     let text = expected_text(&reference);
-    let value = oracle_values(&text);
+    let rows = expected(&text);
+    let value = oracle_values(&rows, deck);
     let rtol = tolerance(&reference, &text);
     assert_eq!(circuit.devices.len(), 32);
     for (name, lo, hi) in [("m2", "m5", "m6"), ("m4", "m7", "m8"), ("m9", "m10", "m11")] {
@@ -4611,7 +4620,8 @@ fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
     let text = expected_text(&reference);
-    let value = oracle_values(&text);
+    let rows = expected(&text);
+    let value = oracle_values(&rows, deck);
     let rtol = tolerance(&reference, &text);
     assert_eq!(circuit.devices.len(), 16);
     for probe in ["m1", "m2", "m5"] {
@@ -4916,15 +4926,7 @@ fn an_a2_outside_the_checked_limits_is_held_on_an_unchecked_card() {
         let text = expected_text(&expected_path);
         let rtol = tolerance(&expected_path, &text);
         let oracle = expected(&text);
-        let want = |instance: &str, parameter: &str| {
-            oracle
-                .iter()
-                .find(|(i, p, _)| i == instance && p == parameter)
-                .map_or_else(
-                    || panic!("{deck}: @{instance}[{parameter}]"),
-                    |(_, _, v)| *v,
-                )
-        };
+        let want = oracle_values(&oracle, deck);
         let mut negative = 0;
         let mut positive = 0;
         for fet in &devices {
