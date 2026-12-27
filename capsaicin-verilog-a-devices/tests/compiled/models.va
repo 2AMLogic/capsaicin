@@ -105,3 +105,12 @@ module charges(p, n);
   electrical p, n;
   analog I(p, n) <+ ddt(V(p, n));
 endmodule
+
+// At zero volts both terms of the numerator of hypot's derivative are zero,
+// as is its value, while one argument varies: the charge has no capacitance.
+module radial(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real c = 1.0p;
+  analog I(p, n) <+ ddt(c * hypot(V(p, n), 0.0));
+endmodule

@@ -209,6 +209,7 @@ pub fn emit_with_options(
         needed: Vec::new(),
         needed_charge: Vec::new(),
         flow_nodes: Vec::new(),
+        reads_ddt: Vec::new(),
         depends: Vec::new(),
         slopes: Vec::new(),
     };
@@ -274,6 +275,8 @@ struct Emitter<'a> {
     needed_charge: Vec<bool>,
     /// Operands of the model's current flow roots, including the roots.
     flow_nodes: Vec<bool>,
+    /// For each node, whether it is a `ddt` or reads one.
+    reads_ddt: Vec<bool>,
     /// For each node, whether it reads a voltage input that touches each net.
     depends: Vec<Vec<bool>>,
     /// The derivative of each real node with respect to each net, as Rust
@@ -376,6 +379,32 @@ impl Emitter<'_> {
                 .copied()
                 .collect(),
         );
+        self.find_ddt_readers();
+    }
+
+    /// Marks the nodes that are a `ddt` or read one. Operands precede their
+    /// users, so one pass in index order settles it.
+    fn find_ddt_readers(&mut self) {
+        let mut reads = vec![false; self.model.graph.len()];
+        for index in 0..self.model.graph.len() {
+            let node = self.model.graph.node(NodeId::from_index(index));
+            let mut read = matches!(node.kind, NodeKind::Ddt(_));
+            node.kind
+                .each_operand(|operand| read |= reads[operand.index()]);
+            reads[index] = read;
+        }
+        self.reads_ddt = reads;
+    }
+
+    /// The refusal of a test for an error that reads `ddt`. `evaluate` holds
+    /// every `ddt` at zero and has no history, so in a transient step it
+    /// would report the status of another point.
+    fn ddt_decides_an_error(&self, site: &Site) -> EmitError {
+        self.unsupported(
+            "the time derivative `ddt` decides whether an evaluation is in error: the emitted `evaluate` holds `ddt` at zero and has no history, so it cannot report that error in a transient step"
+                .to_owned(),
+            site,
+        )
     }
 
     /// The nodes the stack reaches, operands included.
@@ -646,7 +675,18 @@ impl Emitter<'_> {
                     Function::Asinh => over(dx, format!("{x}.hypot(1.0)")),
                     Function::Acosh => over(dx, format!("({x} - 1.0).sqrt() * ({x} + 1.0).sqrt()")),
                     Function::Atanh => over(dx, format!("(1.0 - {x}) * (1.0 + {x})")),
-                    Function::Hypot => over(sum(term(dx, x), term(dy(), y())), own),
+                    Function::Hypot => {
+                        let (y, dy) = (y(), dy());
+                        let varies = dx.is_some() || dy.is_some();
+                        either(
+                            format!(
+                                "support::hypot_slope({x}, {y}, {own}, {}, {})",
+                                zero(dx),
+                                zero(dy)
+                            ),
+                            varies,
+                        )
+                    }
                 }
             }
             NodeKind::Select {
@@ -774,6 +814,9 @@ impl Emitter<'_> {
                     errors.push(bad(*condition));
                 }
                 if fallible[then.index()] || fallible[otherwise.index()] {
+                    if self.reads_ddt[condition.index()] {
+                        return Err(self.ddt_decides_an_error(&node.site));
+                    }
                     let arm = |arg: NodeId| {
                         if fallible[arg.index()] {
                             bad(arg)
@@ -796,6 +839,9 @@ impl Emitter<'_> {
                     errors.push(bad(*a));
                 }
                 if fallible[b.index()] {
+                    if self.reads_ddt[a.index()] {
+                        return Err(self.ddt_decides_an_error(&node.site));
+                    }
                     let read_right = if *op == BinaryOp::LogicalAnd {
                         truth(*a)
                     } else {
@@ -810,9 +856,16 @@ impl Emitter<'_> {
                 }
             }),
         }
+        if matches!(node.kind, NodeKind::Binary(BinaryOp::Power, ..)) && self.reads_ddt[id.index()]
+        {
+            return Err(self.ddt_decides_an_error(&node.site));
+        }
         match &node.kind {
             NodeKind::Call(function, args) => {
                 if let Some(domain) = function.domain() {
+                    if args.iter().any(|arg| self.reads_ddt[arg.index()]) {
+                        return Err(self.ddt_decides_an_error(&node.site));
+                    }
                     let x = args[0];
                     let y = args.get(1).map(|arg| format!("f64::from({arg})")).unwrap_or_else(|| "0.0".into());
                     errors.push(format!("support::Domain::{domain:?}.excludes(f64::from({x}), {y})"));
@@ -1746,6 +1799,9 @@ impl Emitter<'_> {
                     invalid.push(format!("bad_{guard}"));
                 }
                 if !errors.is_empty() {
+                    if self.reads_ddt[guard.index()] {
+                        return Err(self.ddt_decides_an_error(&self.model.graph.node(guard).site));
+                    }
                     let zero = zero_of(self.model.graph.node(guard).ty);
                     let error = if errors.len() == 1 {
                         errors.pop().unwrap()

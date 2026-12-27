@@ -7,6 +7,7 @@ pub mod conditional;
 pub mod divided;
 pub mod guarded;
 pub mod junction;
+pub mod radial;
 pub mod transfer;
 pub mod varactor;
 
@@ -393,4 +394,20 @@ fn a_module_named_like_an_output_type_compiles() {
     block.evaluate_charge(&[2.0, 0.0], &mut out);
     assert_eq!(out.charge(0, 0), 2.0);
     assert_eq!(out.charge(1, 0), -2.0);
+}
+
+#[test]
+fn a_hypot_charge_is_singular_at_the_origin_as_the_graph_is() {
+    use radial::{Radial, RadialInstance};
+    let instance = RadialInstance::bind(300.0, &[]).unwrap();
+    let block = Radial::from_instances(&vec![instance; 3]).unwrap();
+    let mut reference = model("radial");
+    let parameters = vec![reference.parameter_values(300.0, &[None]).unwrap(); 3];
+    let lanes: [&[f64]; 3] = [&[0.0, 0.0], &[1.0, 0.0], &[-1.0, 0.0]];
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Charges::new(2, 3);
+    block.evaluate_charge(&[0.0, 1.0, -1.0, 0.0, 0.0, 0.0], &mut out);
+    assert!(!out.is_finite(0));
+    assert_eq!(out.capacitance(0, 0, 1), 1e-12);
+    assert_eq!(out.capacitance(0, 0, 2), -1e-12);
 }

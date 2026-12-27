@@ -1372,6 +1372,10 @@ and `Unsupported` for the rest:
   the emitter writes a `ddt` only as the charge of a flow, which the
   split separates first, and such a value has no form at an operating
   point;
+- an error that a `ddt` decides: a domain test or a `**` whose argument
+  reads a `ddt`, or a condition that reads a `ddt` and decides whether an
+  evaluation that can fail is reached. `evaluate` holds `ddt` at zero and
+  has no history, so it cannot report that error in a transient step;
 - a net that carries a current and is not a port, as a block has no
   terminal to write it into; a voltage probe on an internal net, as the
   block has no terminal to supply that potential; a branch to ground,

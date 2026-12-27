@@ -64,6 +64,7 @@ fn execute_freshly_emitted_devices() {
         ("conditional", "conditional"),
         ("divided", "divided"),
         ("charges", "charges"),
+        ("radial", "radial"),
     ] {
         let mut command = cargo();
         command

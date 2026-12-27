@@ -312,3 +312,53 @@ fn the_remaining_constructs_are_emitted() {
     );
     assert!(rustfmt(&text).contains("impl Block for M {"));
 }
+
+/// `evaluate` holds `ddt` at zero, so an error that a `ddt` decides, by
+/// guarding it or by being its argument, has no emitted form.
+#[test]
+fn an_error_a_ddt_decides_is_refused() {
+    for statement in [
+        "if (V(p, n) > 0.5) checked = sqrt(d - 0.5);",
+        "checked = ln(d + 1.0);",
+        "checked = d ** 0.5;",
+        "checked = pow(2.0, d);",
+        "if (d > 0.5) checked = sqrt(V(p, n));",
+        "checked = d > 0.5 ? sqrt(V(p, n)) : 0.0;",
+        "checked = (d > 0.5) && (sqrt(V(p, n)) > 0.0);",
+    ] {
+        let analog = format!(
+            "begin : evaluate
+              real d, checked;
+              d = ddt(V(p, n));
+              {statement}
+              I(p, n) <+ d;
+            end"
+        );
+        let mut model = lowered("", &analog);
+        let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+        let EmitError::Unsupported { what, .. } = &error else {
+            panic!("{statement}: {error}")
+        };
+        assert!(
+            what.contains("`ddt` decides whether"),
+            "{statement}: {what}"
+        );
+    }
+}
+
+/// A `ddt` value that no error depends on, and an error that no `ddt`
+/// decides, both emit.
+#[test]
+fn a_ddt_that_decides_no_error_is_emitted() {
+    let analog = "begin : evaluate
+          real d, checked;
+          d = ddt(V(p, n));
+          checked = 2.0 * d;
+          if (d > 0.5) checked = V(p, n);
+          if (V(p, n) > 0.5) checked = sqrt(V(p, n));
+          I(p, n) <+ d;
+        end";
+    let mut model = lowered("", analog);
+    let source = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(source.contains("fn evaluate_charge("));
+}
