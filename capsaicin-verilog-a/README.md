@@ -204,12 +204,16 @@ assert_eq!(jacobian.flows[0].as_ref().unwrap().charge_value, 1.0e-12);
 # }
 ```
 
-A model with no charge is then emitted as Rust: a device block that
-implements `capsaicin::newton::Block`, with its parameters and temperature
-bound per instance. The emitter walks the graph once, when it runs, and
-writes one `let` per node and per derivative; nothing walks it at
-evaluation time. A construct it does not support, a charge among them, is
-an error that names the construct and where it stands:
+A model is then emitted as Rust: a device block that implements
+`capsaicin::newton::Block`, with its parameters and temperature bound per
+instance. A flow that carries a charge, `ddt(q)`, is written apart from the
+resistive current: the block's `evaluate` is the operating point, and its
+`evaluate_charge` the charge into each terminal and its derivatives, which
+`capsaicin::transient::ChargeHistory` turns into a current in time. The
+emitter walks the graph once, when it runs, and writes one `let` per node
+and per derivative; nothing walks it at evaluation time. A construct it
+does not support, or a `ddt` the split cannot take apart, is an error that
+names the construct and where it stands:
 
 ```rust
 # use capsaicin_verilog_a::graph::Inputs;
@@ -240,25 +244,39 @@ endmodule
 )?;
 assert!(resistor.contains("impl Block for SmokeResistor {"));
 assert!(resistor.contains("support::BindError::out_of_range(module, \"r\""));
-assert!(matches!(
-    emit("c.va", r#"`include "d.va"
+let capacitor = emit(
+    "c.va",
+    r#"`include "d.va"
 module c(p, n);
   inout p, n;
   electrical p, n;
   analog I(p, n) <+ ddt(1.0p * V(p, n));
 endmodule
+"#,
+)?;
+assert!(capacitor.contains("impl Block for C {"));
+assert!(capacitor.contains("fn evaluate_charge(&self, v: &[f64], out: &mut capsaicin::newton::Charges) {"));
+assert!(matches!(
+    emit("c.va", r#"`include "d.va"
+module c(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ V(p, n) * ddt(V(p, n));
+endmodule
 "#)
     .unwrap_err(),
-    EmitError::Charge { ref net, .. } if net == "p"
+    EmitError::Split(_)
 ));
 # Ok(())
 # }
 ```
 
-The smoke resistor and the smoke diode are emitted into the crate
-[`capsaicin-verilog-a-devices`](../capsaicin-verilog-a-devices), whose tests
-regenerate them, hold them to `Model::operating_point` and
-`Model::jacobian`, and run decks built on them against the pinned ngspice.
+The smoke resistor, the smoke capacitor and the smoke diode are emitted
+into the crate [`capsaicin-verilog-a-devices`](../capsaicin-verilog-a-devices),
+whose tests regenerate them, hold them to `Model::operating_point` and
+`Model::jacobian` in their currents and in their charges, run the capacitor
+in time through `ChargeHistory`, and run decks built on them against the
+pinned ngspice.
 `cargo run -p capsaicin-verilog-a --example emit -- FILE` emits a file's
 module from the command line.
 

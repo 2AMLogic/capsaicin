@@ -65,3 +65,94 @@ module binding(p, n);
     I(p,n) <+ (weight + k + temperature + gain) * V(p,n);
   end
 endmodule
+
+// A charge that is not linear in the voltage, with a leak beside it: the
+// derivative of cap * sqrt(v) is infinite at zero volts, and the square
+// root leaves its domain below zero.
+module varactor(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real cap = 1.0p from (0.0:inf);
+  analog begin : evaluate
+    real v;
+    v = V(p, n);
+    I(p, n) <+ ddt(cap * sqrt(v));
+    I(p, n) <+ v / 1.0e9;
+  end
+endmodule
+
+// Splitting a flow must keep its operating-point errors. A conditional with
+// ddt evaluates both operands, so the square root is read when disabled too.
+module conditional(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter integer enabled = 0;
+  analog I(p, n) <+ enabled ? ddt(sqrt(V(p, n))) : 0.0;
+endmodule
+
+// At a zero divisor the flow is 0/0 at the operating point, though it has no
+// resistive part.
+module divided(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real divisor = 0.0;
+  analog I(p, n) <+ ddt(V(p, n)) / divisor;
+endmodule
+
+// The module name is also the name of the runtime charge output type.
+module charges(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(V(p, n));
+endmodule
+
+// Scaling the voltage and undoing that scale leaves c * abs(V(p,n)),
+// whose derivative is singular at zero.
+module radial(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real c = 1.0p;
+  parameter real s = 1.0 from (0.0:inf);
+  analog I(p, n) <+ ddt(c * (hypot(s * V(p, n), 0.0) / s));
+endmodule
+
+module angle(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real lower = 0.0;
+  parameter real axis = 0.0;
+  analog I(p, n) <+ ddt(1p * atan2(max(V(p, n), lower), axis));
+endmodule
+
+module normalized(p, n);
+  inout p, n;
+  electrical p, n;
+  analog begin : evaluate
+    real a, b;
+    a = exp(40.0 * V(p, n));
+    b = exp(39.9 * V(p, n));
+    I(p, n) <+ ddt(1p * (a / (a + b)));
+  end
+endmodule
+
+module product(p, n);
+  inout p, n;
+  electrical p, n;
+  analog begin : evaluate
+    real v;
+    v = V(p, n);
+    I(p, n) <+ ddt(1p * ((2.0 + 1e308*v) * (2.0 - 1e308*v)));
+  end
+endmodule
+
+module powerlaw(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(1p * pow(exp(-40.0 * V(p, n)), -0.01));
+endmodule
+
+module logarithm(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(1p * (log(0.5 + 1e308*V(p, n)) / 1e308));
+endmodule

@@ -315,9 +315,11 @@ has no measured bound from another platform.
    dependency rule, with the toy measurement repeated through it.
 4. The compiler on the smoke-test models, differential-tested against the
    built-in oracle, then PSP. In place since 2026-12-27 (#280) for the
-   resistor and the diode: generated into `capsaicin-verilog-a-devices`,
-   held to the graph and to four decks of the pinned oracle ("The generated
-   devices" below). The capacitor waits for its charge (#281).
+   resistor and the diode, and (#281) for the capacitor, whose charge the
+   block writes beside its resistive part and whose current in time a
+   `ChargeHistory` gives: generated into `capsaicin-verilog-a-devices`,
+   held to the graph and to five decks of the pinned oracle ("The generated
+   devices" below).
 
 ## The token stream
 
@@ -1161,15 +1163,16 @@ place once, however many names lead there, and stops at 100 diagnostics.
 
 ### The generated devices
 
-**Status, 2026-12-27 (#280): the fifth stage of the compiler exists, the
-emitter.** `capsaicin_verilog_a::emit(&mut model, source)` writes a model
-that the derivative stage can split as the text of one Rust module: a device
-block that implements `capsaicin::newton::Block`, the batched interface the
-Newton iteration drives ([`newton.md`](newton.md)). The smoke resistor and
-the smoke diode are generated from their fixtures into the crate
-`capsaicin-verilog-a-devices`, under `src/generated/`, and committed there.
-They are tests of the compiler, not supported device models. The command,
-from the repository root:
+**Status, 2026-12-27 (#280, #281): the fifth stage of the compiler exists,
+the emitter.** `capsaicin_verilog_a::emit(&mut model, source)` writes a
+model that the derivative stage can split as the text of one Rust module: a
+device block that implements `capsaicin::newton::Block`, the batched
+interface the Newton iteration drives ([`newton.md`](newton.md)), and, when
+its flows carry charges, the charge interface beside it (below). The smoke
+resistor, the smoke capacitor and the smoke diode are generated from their
+fixtures into the crate `capsaicin-verilog-a-devices`, under
+`src/generated/`, and committed there. They are tests of the compiler, not
+supported device models. The command, from the repository root:
 
 ```
 cargo run -p capsaicin-verilog-a --example emit -- --module smoke_diode \
@@ -1216,6 +1219,35 @@ net as [`Model::currents`] gives it, positive into the device as `Block`
 asks. The conductance `dI_i/dV_j` is `Jacobian::conductance[port i][port
 j]`.
 
+**The charge.** When any port current of the module has a charge, as the
+capacitor's has `c * V(p, n)`, the block implements the charge interface of
+`Block` too, and otherwise not: `has_charge()` is `true`, and
+`evaluate_charge(v, &mut Charges)` writes, in the `[field][lane]` layout
+of `Linearized`, the charge into each terminal `Q_i`, in coulombs, which is
+the `charge_value` of `Jacobian::currents[port i]`, and the capacitances
+`dQ_i/dV_j`, in farads, which are `Jacobian::capacitance[port i][port j]`.
+A port whose current has no charge has zero charge and capacitances. No
+`gmin` enters the charge. The resistor and the diode keep `has_charge()`
+at its default of `false`, and their `evaluate_charge` is the default,
+which clears its output.
+
+The charge and the resistive part are what a simulator stamps apart. In a
+direct current the time derivative of a charge is zero (4.5.3), so
+`evaluate` is the operating point and writes the resistive part alone; in
+time, [`capsaicin::transient::ChargeHistory`](transient.md#the-device-path)
+takes the two at each trial point and gives the terminal current from the
+charge and the history of the accepted points. Its semantics, which
+[`transient.md`](transient.md#the-device-path) states in full: the rule is
+backward Euler, the trapezoidal rule or Gear-2, the companion equations the
+linear analysis integrates by; the initial history is the charge at the
+initial voltage with a zero derivative, as `ddt` is zero at an operating
+point, and two backward Euler steps are taken before order two, from the
+initial point and again after a `restart`, which a caller makes at a
+breakpoint; and only an accepted trial advances the history, so the trials
+of one time point, however many and however long, read the same history.
+`tests/charge.rs` holds the charge to the graph; `tests/transient.rs` runs
+the device path.
+
 [`Model::currents`]: https://docs.rs/capsaicin-verilog-a/latest/capsaicin_verilog_a/lower/struct.Model.html
 
 #### Binding
@@ -1254,7 +1286,20 @@ currents and the conductances in the `[field][lane]` layout of
 [`Linearized`]. Nothing walks the graph at evaluation time, and no lane
 reads another, so every lane of a block equals the same instance evaluated
 alone, to the bit; the loop groups lanes in no fixed width, so there is no
-partially occupied last block to check.
+partially occupied last block to check. `evaluate_charge` is written the
+same way from the nodes the port charges read: the values and derivatives
+of the charge's expression, then the charges and the capacitances in a
+`Charges`. In `evaluate`, the current of a flow at an operating point is its
+resistive part, the part `ddt` does not read, while the errors are those of
+the flow as the source wrote it, with `ddt` zero: an expression outside its
+domain invalidates the lane there as it does in `Model::operating_point`,
+also in an arm a conditional does not select, and so does a flow that is not
+finite there, such as `ddt(q) / 0.0`. A charge that is merely not finite
+does not, as the operating point does not see it. In `evaluate_charge` the charge must be finite too, as
+`Model::jacobian` requires, and a capacitance that is not finite shows in
+the output. `tests/compiled.rs` compiles a module whose charge
+`cap * sqrt(V)` is infinite in its derivative at zero volts and outside its
+domain below, and compares the lanes with the graph.
 
 [`Linearized`]: https://docs.rs/capsaicin/latest/capsaicin/newton/struct.Linearized.html
 
@@ -1266,9 +1311,13 @@ reaches no sum whose other operand does not vary; a select takes the
 derivative of the arm its condition selects, as the value takes the arm;
 `min`, `max` and `abs` follow their equivalences of 4.3.1 at the
 discontinuity; `pow` and `atan2` keep their special cases (`x ** 0`, `0 ** y`
-at `y = 0`, and the jump across the negative real axis). Intermediate slopes
-are binary64 values. At a terminal sum, the block uses the graph's accumulator
-for signed currents, slopes and gmin stamps, rounding after cancellation. Across the
+at `y = 0`, and the jump across the negative real axis). Each emitted node
+stores its slope as one binary64 value. Within a product, quotient, power,
+base-ten logarithm, `hypot` or `atan2`, the block uses the graph's scaled
+scalar arithmetic. For example, the quotient rule keeps the scale of
+`x' y - y' x` through both divisions by `y`. At a terminal sum, the block
+uses the graph's accumulator for signed currents, slopes and gmin stamps,
+rounding after cancellation. Across the
 biases, parameters, temperatures and constant selections in `tests/agreement.rs`
 (2026-12-27), the largest difference from the graph was one unit in the last
 place. The test uses a relative tolerance of 1e-12.
@@ -1281,7 +1330,8 @@ which errors reach the output. A reached branch assignment must also be
 finite. On error the block marks the affected lane non-finite, retaining
 any infinity or NaN it already computed. Other lanes are evaluated normally.
 `tests/compiled.rs` compiles additional modules and compares the resulting
-currents, conductances and per-lane error status with the graph.
+currents, conductances, charges, capacitances and per-lane error status
+with the graph.
 
 **gmin.** `Block::evaluate` receives the circuit's gmin, "the conductance
 the device places across its nonlinear branches" ([`block.rs`]). The
@@ -1289,11 +1339,16 @@ Verilog-A source has no gmin term and the LRM names none. The block places
 `gmin` across every branch the module contributes a flow to and that has a
 voltage: `gmin v` into the current of the branch's first terminal and out
 of its second, and `gmin` in the conductance between the two terminals of
-either sign. This is what the oracle's diode does, whose equation carries
-`v GMIN` (ngspice-47 manual, eq. 7.1), and what gmin stepping needs of a
-block: the forward decks below converge through gmin stepping, as the
-block's gmin gives the step a circuit to converge. At `gmin = 0` the block
-is the graph. `tests/agreement.rs` states the rule.
+either sign. A branch whose flow carries a charge is one of these: the
+capacitor's branch takes `gmin v` into its resistive current and `gmin`
+into its conductances, so that at `leak = 0` and `gmin = 0` its direct
+current and conductance are zero whatever `c` and the voltage are, and
+gmin adds nothing to its charge. This is what the oracle's diode does,
+whose equation carries `v GMIN` (ngspice-47 manual, eq. 7.1), and what
+gmin stepping needs of a block: the forward decks below converge through
+gmin stepping, as the block's gmin gives the step a circuit to converge.
+At `gmin = 0` the block is the graph. `tests/agreement.rs` and
+`tests/charge.rs` state the rule.
 
 [`block.rs`]: https://github.com/2AMLogic/capsaicin/blob/main/capsaicin/src/newton/block.rs
 
@@ -1313,12 +1368,18 @@ constants; the measurement does.
 
 A construct the emitter does not support is an error that names the module,
 the construct and where it stands; nothing is dropped. `EmitError` is
-`Split` when the derivative stage cannot split a flow, `Charge` when a flow
-has a charge, and `Unsupported` for the rest:
+`Split` when the derivative stage cannot split a flow, a `ddt` combined
+with a voltage, with another `ddt`, with a function or with a comparison,
+and `Unsupported` for the rest:
 
-- a charge in any port current, the operand of a `ddt`: the emitter
-  evaluates the operating point only, and `capacitor.va` is refused here
-  until #281 gives it a transient path;
+- a `ddt` that no flow reads, as in an assignment no contribution uses:
+  the emitter writes a `ddt` only as the charge of a flow, which the
+  split separates first, and such a value has no form at an operating
+  point;
+- an error that a `ddt` decides: a domain test or a `**` whose argument
+  reads a `ddt`, or a condition that reads a `ddt` and decides whether an
+  evaluation that can fail is reached. `evaluate` holds `ddt` at zero and
+  has no history, so it cannot report that error in a transient step;
 - a net that carries a current and is not a port, as a block has no
   terminal to write it into; a voltage probe on an internal net, as the
   block has no terminal to supply that potential; a branch to ground,
@@ -1333,10 +1394,11 @@ has a charge, and `Unsupported` for the rest:
 
 #### Against the oracle
 
-Four decks built on the generated devices are compared with the pinned
-oracle in `tests/oracle_decks/` of `capsaicin-verilog-a-devices`, on the
-pattern of `capsaicin/tests/newton_decks`: the deck, its `.expected` file
-as `update_expected.sh` prints it with 15 digits, the oracle's own
+Four operating-point decks built on the generated devices are compared
+with the pinned oracle in `tests/oracle_decks/` of
+`capsaicin-verilog-a-devices`, on the pattern of
+`capsaicin/tests/newton_decks`: the deck, its `.expected` file as
+`update_expected.sh` prints it with 15 digits, the oracle's own
 convergence criterion as the committed tolerance (`reltol` 1e-3, `vntol`
 1e-6, `abstol` 1e-12), and a tenth of it as the margin a real disagreement
 shows through. `tests/oracle.rs` builds each circuit here with the blocks,
@@ -1348,6 +1410,39 @@ solves it at the default tolerances and again at 1e-12, and compares.
 | `smoke_diode_forward` | a diode through 1 kOhm from 5 V at 27 °C | the built-in diode, `is = 1e-14`, `n = 1` | one, at 300.15 K |
 | `smoke_diode_reverse` | a diode of `is = 1n` through 1 kOhm from −1 V | a behavioural source with the fixture's equation | one, at 300.15 K |
 | `smoke_diode_hot` | a diode through 1 kOhm from 5 V at 77 °C | a behavioural source with the fixture's equation at 350.15 K | one, at 350.15 K |
+
+The capacitor has one transient deck, in `tests/transient_decks/` beside
+them, which `tests/transient_oracle.rs` compares:
+
+| Deck | Circuit | The oracle's element | The block's lanes |
+|---|---|---|---|
+| `smoke_capacitor_tran` | a PWL source, flat, ramping to 1 V over 1 ns, flat, ramping down and flat, over 5 ns | the built-in capacitor of 1 pF in parallel with 1 GOhm | one, `c = 1p` and `leak = 1n`, at 300.15 K |
+
+Its `.expected` file, written by the `update_expected.sh` of its
+directory, holds the oracle's own time points with the voltage of `p` and
+the current of the source, and the committed tolerance, `reltol` 1e-9 and
+`abstol` 1e-15 A, far below the oracle's own circuit tolerances: on a ramp
+every rule is exact for a charge linear in time, so the comparison is of
+rounding. Three more conventions make the oracle and the fixture describe
+the same device in time, and the deck's header and the test's state them:
+
+- **Current sign.** `i(v1)` is the current into the source's `p`
+  terminal, so a capacitor charging from the source gives a negative
+  `i(v1)`: the test compares `-i(v1)` with the block's current into `p`.
+  The oracle exposes no charge of its built-in capacitor through
+  `@c1[...]` (the vectors `@c1[charge]` and `@c1[q]` have zero length),
+  so the charge is held to the analytic `c v` in `tests/charge.rs`.
+- **Time alignment.** The oracle prints its internal time points, and the
+  block is driven with the oracle's own `(time, voltage)` pairs: nothing is
+  interpolated. The oracle restarts at order one at every corner of the
+  waveform, its breakpoints, and the device path calls `restart` after the
+  point at each corner of the deck's `PWL`.
+- **The leak.** The fixture's `leak` is a conductance in parallel with
+  the charge; the oracle's deck puts a 1 GOhm resistor beside its
+  capacitor, and `leak = 1n` is its inverse. On the plateaus the current
+  is the leak's, 1 nA at 1 V, and the oracle's solved node voltage there
+  differs from the printed one in the twelfth digit, which is the largest
+  difference the comparison sees.
 
 Three conventions make the oracle and the fixture describe the same device,
 and each deck's header states it:
@@ -1389,6 +1484,20 @@ and each deck's header states it:
 | Result | every observable within the oracle's criterion at both solve tolerances; the largest margin a tenth of it: `v(a)` of the forward deck is 4.9e-3 of the tolerance away, `i(v1)` of the resistor deck 3.7e-6, and the hot deck agrees to 1.4e-9 relative, being the same equation on both sides. The forward and hot decks converge by gmin stepping, the direct path running out of iterations as the block has no limiter; the reverse and resistor decks directly |
 | Date | 2026-12-27 |
 
+**One record of the transient deck, 2026-12-27 (#281).**
+
+| Item | Value |
+|---|---|
+| Circuit | the transient deck above, unmodified: `.tran 0.1n 5n`, 77 points |
+| Workload | the capacitor's current at every oracle point, under each of the three rules |
+| Hardware | a shared cloud host with 8 vCPUs; nothing is timed |
+| Threads | one |
+| Toolchain | rustc 1.100.0; `rustfmt` of the same toolchain |
+| Reference version | the ngspice of `tools/oracle/ngspice.lock` (ngspice 47), built by the wrapper |
+| Command | `NGSPICE="$(git rev-parse --show-toplevel)/tools/oracle/ngspice" tests/transient_decks/update_expected.sh` in `capsaicin-verilog-a-devices`, then `cargo test -p capsaicin-verilog-a-devices --test transient_oracle` |
+| Result | every current within the committed tolerance under every rule, and within a tenth of it: the largest margin is 6.4e-3 of the tolerance under Gear-2 and 5.3e-4 under backward Euler and the trapezoidal rule, on the plateaus |
+| Date | 2026-12-27 |
+
 The blocks list no limiter: a Verilog-A model cannot declare one, and the
 limiting of a junction is the simulator's ([`newton.md`](newton.md)). A deck
 whose direct path would need it converges through the stepping aids.
@@ -1425,10 +1534,13 @@ its own record.
 - The Accellera Verilog-AMS language reference manual, for Route B's
   front end. Not read for this study. Read on 2026-12-19, in its version
   2.4.0, for the token stream of #276 ("The token stream" above), and on
-  2026-12-26 for the syntax tree of #277 ("The syntax tree" above), and on
+  2026-12-26 for the syntax tree of #277 ("The syntax tree" above), on
   2026-12-27 for name resolution and the expression graph of #278 ("Name
-  resolution and the expression graph" above): [`sources.md`](sources.md)
-  has the rows.
+  resolution and the expression graph" above) and for the derivative stage
+  of #279 ("Derivatives" above). The emitter of #280 and the charge path of
+  #281 are written from the rules of #279 and the derivative stage, and
+  read no new part of the manual: [`sources.md`](sources.md) has the
+  rows.
 - For the 2026-12-18 update: the OpenVAF-Reloaded binary release, run as a
   program; the PSP and BSIM-CMG Verilog-A at the revisions the oracle
   compiles, their headers read; and the pdks lock at the pinned commit. All
@@ -1436,4 +1548,5 @@ its own record.
 
 No copyleft simulator or compiler source was opened for this study, nor
 for the update. Nor for the token stream. Nor for the syntax tree. Nor for
-name resolution and the expression graph.
+name resolution and the expression graph. Nor for the derivatives, the
+emitter or the charge.

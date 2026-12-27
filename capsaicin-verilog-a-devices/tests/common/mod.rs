@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use capsaicin::newton::{Block, Linearized};
+use capsaicin::newton::{Block, Charges, Linearized};
 use capsaicin_verilog_a::graph::Value;
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocessor};
 use capsaicin_verilog_a_devices::Argument;
@@ -78,4 +78,31 @@ pub fn evaluate(
     let mut out = Linearized::new(terminals, lanes);
     block.evaluate(&v, gmin, &mut out);
     out
+}
+
+/// The charges of `block` over `lanes` instances at the terminal voltages
+/// `voltage(lane, terminal)`, in volts.
+pub fn charges(block: &dyn Block, lanes: usize, voltage: impl Fn(usize, usize) -> f64) -> Charges {
+    let terminals = block.terminals();
+    let mut v = vec![0.0; terminals * lanes];
+    for lane in 0..lanes {
+        for terminal in 0..terminals {
+            v[terminal * lanes + lane] = voltage(lane, terminal);
+        }
+    }
+    let mut out = Charges::new(terminals, lanes);
+    block.evaluate_charge(&v, &mut out);
+    out
+}
+
+/// The terminal voltages of `lanes` instances in the `[terminal][lane]`
+/// layout, from `voltage(lane, terminal)`.
+pub fn voltages(lanes: usize, terminals: usize, voltage: impl Fn(usize, usize) -> f64) -> Vec<f64> {
+    let mut v = vec![0.0; terminals * lanes];
+    for lane in 0..lanes {
+        for terminal in 0..terminals {
+            v[terminal * lanes + lane] = voltage(lane, terminal);
+        }
+    }
+    v
 }

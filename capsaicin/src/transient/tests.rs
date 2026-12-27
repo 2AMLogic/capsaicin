@@ -1,6 +1,8 @@
+use super::charge::{ChargeHistory, Rule, Trial};
 use super::waveform::Waveform;
-use super::{Coefficients, InitialConditions, Method, Sources, Tran, TransientAnalysis};
+use super::{companion, Coefficients, InitialConditions, Method, Sources, Tran, TransientAnalysis};
 use crate::mna::Circuit;
+use crate::newton::{Block, Charges, Linearized};
 
 const H: f64 = 1e-6;
 
@@ -79,6 +81,149 @@ fn gear2_coefficients_sum_to_zero_on_a_constant() {
         let c = Coefficients::new(Method::Gear2, 2, H, h1, h1);
         assert!((c.a0 + c.a1 + c.a2).abs() < 1e-9, "ratio {ratio}");
     }
+}
+
+/// The charge form the device path shares is the one the linear analysis
+/// integrates by, step for step.
+#[test]
+fn the_shared_companion_is_the_linear_analysis_coefficients() {
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        for (h, h1) in [(H, H), (H, 0.3 * H), (0.7 * H, 1.9 * H)] {
+            for order in [1, 2] {
+                let c = Coefficients::new(method, order, h, h1, h);
+                assert_eq!(companion(method, order, h, h1), [c.a0, c.a1, c.a2, c.kappa]);
+            }
+        }
+    }
+}
+
+/// A linear capacitor per lane, with no resistive part.
+struct Capacitors(Vec<f64>);
+
+impl Block for Capacitors {
+    fn terminals(&self) -> usize {
+        2
+    }
+    fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+        out.clear();
+    }
+    fn has_charge(&self) -> bool {
+        true
+    }
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        out.clear();
+        for (lane, c) in self.0.iter().enumerate() {
+            let voltage = v[lane] - v[out.lanes() + lane];
+            out.set_charge(0, lane, c * voltage);
+            out.set_charge(1, lane, -c * voltage);
+            out.set_capacitance(0, 0, lane, *c);
+            out.set_capacitance(0, 1, lane, -c);
+            out.set_capacitance(1, 0, lane, -c);
+            out.set_capacitance(1, 1, lane, *c);
+        }
+    }
+}
+
+fn step(history: &mut ChargeHistory, block: &dyn Block, time: f64, v: &[f64], trial: &mut Trial) {
+    history.linearize(block, time, v, 0.0, trial);
+    history.accept(trial);
+}
+
+/// A ramp of 1 V per microsecond charges 1 pF with 1 mA. Every rule gives
+/// it, on steps of any length, and the initial point has no current.
+#[test]
+fn every_rule_integrates_a_ramp_of_charge_exactly() {
+    let block = Capacitors(vec![1e-12]);
+    for rule in [Rule::BackwardEuler, Rule::Trapezoidal, Rule::Gear2] {
+        let mut history = ChargeHistory::new(2, 1, rule);
+        let mut trial = Trial::new(2, 1);
+        let mut time = 0.0;
+        for k in 0..=5 {
+            step(&mut history, &block, time, &[time * 1e6, 0.0], &mut trial);
+            let expected = if k == 0 { 0.0 } else { 1e-6 };
+            assert!(
+                (trial.derivative(0, 0) - expected).abs() < 1e-20,
+                "{rule:?}"
+            );
+            assert!((trial.current(0, 0) - expected).abs() < 1e-20);
+            assert_eq!(trial.current(1, 0), -trial.current(0, 0));
+            assert!(trial.is_finite(0));
+            assert_eq!(history.accepted_time(), Some(time));
+            time += if k % 2 == 0 { H } else { 0.3 * H };
+        }
+        assert_eq!(history.accepted_steps(), 5);
+        assert_eq!(
+            history.order(),
+            if rule == Rule::BackwardEuler { 1 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn gear2_keeps_a_constant_charge_finite_after_a_large_step_increase() {
+    let block = Capacitors(vec![1e-12]);
+    let mut history = ChargeHistory::new(2, 1, Rule::Gear2);
+    let mut trial = Trial::new(2, 1);
+    for time in [0.0, 1e-160, 2e-160, 1.0] {
+        step(&mut history, &block, time, &[1.0, 0.0], &mut trial);
+        assert!(trial.is_finite(0));
+        assert_eq!(trial.current(0, 0), 0.0);
+    }
+    let [a0, a1, a2, _] = companion(Method::Gear2, 2, 1.0, 1e-160);
+    assert_eq!(a0, 2.0);
+    assert_eq!(a1, -1e160);
+    assert_eq!(a2, 1e160);
+}
+
+/// The order rises from one to two after two accepted steps and falls back
+/// at a restart; the trials of a time point leave the history as it was.
+#[test]
+fn trials_read_the_history_and_only_accept_writes_it() {
+    let block = Capacitors(vec![1e-12, 2e-12]);
+    let mut history = ChargeHistory::new(2, 2, Rule::Trapezoidal);
+    let mut trial = Trial::new(2, 2);
+    assert_eq!(history.order(), 1);
+    assert_eq!(history.accepted_time(), None);
+    assert_eq!(history.accepted_charge(0, 0), None);
+    step(&mut history, &block, 0.0, &[0.0; 4], &mut trial);
+    assert_eq!(trial.derivative(0, 0), 0.0);
+    step(&mut history, &block, H, &[1.0, 0.5, 0.0, 0.0], &mut trial);
+    assert_eq!(history.order(), 1);
+    step(
+        &mut history,
+        &block,
+        2.0 * H,
+        &[2.0, 1.0, 0.0, 0.0],
+        &mut trial,
+    );
+    assert_eq!(history.order(), 2);
+    let before = history.clone();
+    // A rejected large step, then two trials at the same time: none is
+    // accepted, and each sees the same history.
+    history.linearize(&block, 4.0 * H, &[4.0, 2.0, 0.0, 0.0], 0.0, &mut trial);
+    let large = trial.derivative(0, 0);
+    let mut first = Trial::new(2, 2);
+    history.linearize(&block, 3.0 * H, &[3.0, 1.5, 0.0, 0.0], 0.0, &mut first);
+    history.linearize(&block, 3.0 * H, &[3.0, 1.5, 0.0, 0.0], 0.0, &mut trial);
+    assert_eq!(trial, first);
+    assert_eq!(history, before);
+    // The same step, taken directly: the current is the ramp's, and the
+    // rejected trial has left no trace in it.
+    let direct = {
+        let fresh = before.clone();
+        let mut other = Trial::new(2, 2);
+        fresh.linearize(&block, 3.0 * H, &[3.0, 1.5, 0.0, 0.0], 0.0, &mut other);
+        assert_eq!(fresh, before);
+        other
+    };
+    assert_eq!(trial, direct);
+    assert!((large - 1e-6).abs() < 1e-20, "{large:e}");
+    history.accept(&trial);
+    assert_eq!(history.accepted_time(), Some(3.0 * H));
+    assert_eq!(history.accepted_charge(1, 1), Some(-2e-12 * 1.5));
+    history.restart();
+    assert_eq!(history.order(), 1);
+    assert_eq!(history.accepted_steps(), 0);
 }
 
 #[test]

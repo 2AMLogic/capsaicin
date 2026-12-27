@@ -10,6 +10,39 @@
 //! regenerates the file and fails on a difference. The smoke models are
 //! tests of the compiler, not supported device models.
 //!
+//! A model whose flows carry charges, as the smoke capacitor's
+//! `ddt(c * V(p, n))`, keeps the charge apart from the resistive part: the
+//! block's `evaluate` writes what a direct current sees, in which `ddt` is
+//! zero, and its `evaluate_charge` the charge into each terminal and the
+//! capacitances, as [`capsaicin::newton::Charges`]. In time,
+//! [`capsaicin::transient::ChargeHistory`] turns the two into the terminal
+//! current over a voltage waveform, from the accepted history:
+//!
+//! ```
+//! use capsaicin::newton::Block;
+//! use capsaicin::transient::{ChargeHistory, Rule, Trial};
+//! use capsaicin_verilog_a_devices::generated::smoke_capacitor::{SmokeCapacitor, SmokeCapacitorInstance};
+//! use capsaicin_verilog_a_devices::Argument;
+//!
+//! let instance = SmokeCapacitorInstance::bind(300.15, &[("c", Argument::from(2.0e-12))])?;
+//! let block = SmokeCapacitor::from_instances(&[instance])?;
+//! assert!(block.has_charge());
+//! let mut history = ChargeHistory::new(block.terminals(), 1, Rule::Trapezoidal);
+//! let mut trial = Trial::new(block.terminals(), 1);
+//! // 1 V across the capacitor at the initial point: 2 pC, and no current.
+//! history.linearize(&block, 0.0, &[1.0, 0.0], 0.0, &mut trial);
+//! assert_eq!(trial.charges().charge(0, 0), 2.0e-12);
+//! assert_eq!(trial.current(0, 0), 0.0);
+//! history.accept(&trial);
+//! // 1.5 V a nanosecond later: a ramp of 0.5 V/ns charges it with 1 mA.
+//! history.linearize(&block, 1.0e-9, &[1.5, 0.0], 0.0, &mut trial);
+//! assert!((trial.current(0, 0) - 1.0e-3).abs() < 1e-17);
+//! assert!((trial.conductance(0, 0, 0) - 2.0e-12 / 1.0e-9).abs() < 1e-18);
+//! // The trial is not the history until it is accepted.
+//! assert_eq!(history.accepted_time(), Some(0.0));
+//! # Ok::<(), capsaicin_verilog_a_devices::BindError>(())
+//! ```
+//!
 //! A device is a block of instances: one lane per instance, with the
 //! parameters and the temperature bound per instance, as struct-of-arrays
 //! columns. The resistor with its parameters bound by name:

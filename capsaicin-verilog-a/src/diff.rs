@@ -381,24 +381,14 @@ pub(crate) fn slope_node<'a, 's>(
         }
         NodeKind::Unary(..) => Slope::default(),
         NodeKind::Binary(BinaryOp::Multiply, a, b) => pair(*a, real(*b), *b, real(*a))
-            .unwrap_or_else(|| {
-                product_sum(slope(*a), real(*b), slope(*b), real(*a))
-                    .value()
-                    .into()
-            }),
+            .unwrap_or_else(|| product_slope(real(*a), real(*b), slope(*a), slope(*b)).into()),
         NodeKind::Binary(BinaryOp::Divide, a, b) => {
             // Use the original operands: the rounded quotient can turn
             // exact cancellation into a large error after division by b.
             let b_value = real(*b);
             pair(*a, b_value, *b, -real(*a))
                 .and_then(|n| n.try_over(b_value)?.try_over(b_value))
-                .unwrap_or_else(|| {
-                    product_sum(slope(*a), b_value, -slope(*b), real(*a))
-                        .over(b_value)
-                        .over(b_value)
-                        .value()
-                        .into()
-                })
+                .unwrap_or_else(|| quotient_slope(real(*a), b_value, slope(*a), slope(*b)).into())
         }
         NodeKind::Binary(BinaryOp::Modulo, a, b) => {
             let ratio = real(*a) / real(*b);
@@ -438,13 +428,7 @@ pub(crate) fn slope_node<'a, 's>(
                 Function::Log10 => exact(args[0])
                     .try_over(x)
                     .and_then(|s| s.try_over(std::f64::consts::LN_10))
-                    .unwrap_or_else(|| {
-                        Scaled::new(slope(args[0]))
-                            .over(x)
-                            .over(std::f64::consts::LN_10)
-                            .value()
-                            .into()
-                    }),
+                    .unwrap_or_else(|| log10_slope(x, slope(args[0])).into()),
                 Function::Exp => term(args[0], own),
                 Function::Sqrt => over(args[0], 2.0 * own),
                 Function::Floor | Function::Ceil => Slope::default(),
@@ -461,23 +445,14 @@ pub(crate) fn slope_node<'a, 's>(
                     let zero = Slope::default();
                     let (y, dy) = args.get(1).map_or((1.0, &zero), |&b| (real(b), exact(b)));
                     let dx = exact(args[0]);
-                    // x is the ordinate. Crossing the negative real axis
-                    // jumps between -pi and pi. At the origin the ratio
-                    // below is 0/0 for any varying direction.
-                    if x == 0.0 && y < 0.0 && dx.value() != 0.0 {
-                        f64::NAN.into()
-                    } else {
-                        let radius = x * x + y * y;
-                        dx.try_product_sum(y, dy, -x)
-                            .filter(|_| radius.is_normal())
-                            .and_then(|n| n.try_over(radius))
-                            .unwrap_or_else(|| {
-                                product_sum(dx.value(), y, -dy.value(), x)
-                                    .divide(product_sum(x, x, y, y))
-                                    .value()
-                                    .into()
-                            })
-                    }
+                    // Keep every slope component off the branch cut when
+                    // the intermediate products fit. The scalar rule also
+                    // handles the cut, the origin and extreme scales.
+                    let radius_squared = x * x + y * y;
+                    dx.try_product_sum(y, dy, -x)
+                        .filter(|_| radius_squared.is_normal() && (x != 0.0 || y > 0.0))
+                        .and_then(|n| n.try_over(radius_squared))
+                        .unwrap_or_else(|| atan2_slope(x, y, dx.value(), dy.value()).into())
                 }
                 Function::Sinh => term(args[0], x.cosh()),
                 Function::Cosh => term(args[0], x.sinh()),
@@ -492,10 +467,7 @@ pub(crate) fn slope_node<'a, 's>(
                 Function::Hypot => pair(args[0], x, args[1], y)
                     .and_then(|n| n.try_over(own))
                     .unwrap_or_else(|| {
-                        product_sum(slope(args[0]), x, slope(args[1]), y)
-                            .over(own)
-                            .value()
-                            .into()
+                        hypot_slope(x, y, own, slope(args[0]), slope(args[1])).into()
                     }),
                 Function::Vt => term(args[0], constants.boltzmann / constants.charge),
             }
@@ -526,8 +498,7 @@ fn power<'s>(
         let partial = partial();
         partial.is_normal().then(|| slope.try_times(partial))?
     };
-    let zero_in_base = y == 0.0 || (x == 0.0 && y > 1.0);
-    let zero_in_exponent = x == 1.0 || (x == 0.0 && y > 0.0);
+    let (zero_in_base, zero_in_exponent) = zero_power_partials(x, y);
     let in_base = part(base, zero_in_base, &|| power_slope(x, y, own, 1.0, 0.0));
     let in_exponent = part(exponent, zero_in_exponent, &|| {
         power_slope(x, y, own, 0.0, 1.0)
@@ -627,9 +598,76 @@ fn product_sum(a: f64, b: f64, c: f64, d: f64) -> Scaled {
     }
 }
 
+/// The directional derivative of `x * y`. Combine the two products before
+/// restoring their scale so even overflowing terms can cancel.
+pub fn product_slope(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
+    if dx == 0.0 && dy == 0.0 {
+        return 0.0;
+    }
+    product_sum(dx, y, dy, x).value()
+}
+
+/// The directional derivative of `x / y`. Keep the scale of the
+/// numerator through both divisions without forming `y * y`.
+pub fn quotient_slope(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
+    if dy == 0.0 {
+        return if dx == 0.0 { 0.0 } else { dx / y };
+    }
+    product_sum(dx, y, -dy, x).over(y).over(y).value()
+}
+
+/// The directional derivative of the base-ten logarithm. The intermediate
+/// `dx / x` can overflow even when division by `ln(10)` brings it into range.
+pub fn log10_slope(x: f64, dx: f64) -> f64 {
+    if dx == 0.0 {
+        return 0.0;
+    }
+    Scaled::new(dx)
+        .over(x)
+        .over(std::f64::consts::LN_10)
+        .value()
+}
+
+/// The directional derivative of `radius = hypot(x, y)` for argument
+/// slopes `dx` and `dy`. Keep the binary scale of `dx*x + dy*y` through
+/// division by the radius, so the intermediate products can exceed the
+/// range of an `f64` in either direction. At the origin a varying
+/// argument gives 0/0, while two constant arguments have zero slope.
+pub fn hypot_slope(x: f64, y: f64, radius: f64, dx: f64, dy: f64) -> f64 {
+    if dx == 0.0 && dy == 0.0 {
+        return 0.0;
+    }
+    product_sum(dx, x, dy, y).over(radius).value()
+}
+
+/// The directional derivative of `atan2(x, y)`, with `x` the ordinate.
+/// A stationary pair has zero slope even at the origin. A direction that
+/// varies at the origin or crosses the negative real axis has no finite
+/// derivative. Elsewhere the slope is `(dx*y - dy*x) / (x² + y²)`.
+pub fn atan2_slope(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
+    if dx == 0.0 && dy == 0.0 {
+        return 0.0;
+    }
+    if x == 0.0 && y < 0.0 && dx != 0.0 {
+        return f64::NAN;
+    }
+    product_sum(dx, y, -dy, x)
+        .divide(product_sum(x, x, y, y))
+        .value()
+}
+
 /// From this magnitude on every `f64` is an even integer, and `y - 1.0` can
 /// round back to one.
 const EVEN_FROM: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
+
+/// The partials in the base and exponent that vanish algebraically.
+/// These terms can be dropped even for a singular incoming slope.
+fn zero_power_partials(x: f64, y: f64) -> (bool, bool) {
+    (
+        y == 0.0 || (x == 0.0 && y > 1.0),
+        x == 1.0 || (x == 0.0 && y > 0.0),
+    )
+}
 
 /// The derivative of `x ** y` (LRM Table 4-14): `y * x ** (y - 1)` in the
 /// base and `x ** y * ln(x)` in the exponent, which is zero at `x = 0`,
@@ -637,8 +675,9 @@ const EVEN_FROM: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
 /// every `x`, so it has derivative zero in the base. At `x = 0` and `y = 0`
 /// a varying exponent meets a jump, from one to zero, and the result is
 /// NaN, as it is for a negative base with a varying exponent.
-fn power_slope(x: f64, y: f64, own: f64, base: f64, exponent: f64) -> f64 {
-    let in_base = if base == 0.0 || y == 0.0 {
+pub fn power_slope(x: f64, y: f64, own: f64, dx: f64, dy: f64) -> f64 {
+    let (zero_in_base, zero_in_exponent) = zero_power_partials(x, y);
+    let in_base = if dx == 0.0 || zero_in_base {
         0.0
     } else {
         let mut power = x.powf(y - 1.0);
@@ -654,9 +693,9 @@ fn power_slope(x: f64, y: f64, own: f64, base: f64, exponent: f64) -> f64 {
         } else {
             Scaled::new(power)
         };
-        power.times(y).times(base).value()
+        power.times(y).times(dx).value()
     };
-    let in_exponent = if exponent == 0.0 {
+    let in_exponent = if dy == 0.0 || zero_in_exponent {
         0.0
     } else if x == 0.0 {
         if y == 0.0 {
@@ -665,7 +704,7 @@ fn power_slope(x: f64, y: f64, own: f64, base: f64, exponent: f64) -> f64 {
             0.0
         }
     } else {
-        Scaled::new(own).times(x.ln()).times(exponent).value()
+        Scaled::new(own).times(x.ln()).times(dy).value()
     };
     in_base + in_exponent
 }
@@ -1625,6 +1664,15 @@ mod tests {
         assert_eq!(slope(&model, flow, 0.5), 0.0, "the second operand on a tie");
         let (model, flow) = flow_of("max(V(p, n), 0.5)");
         assert_eq!(slope(&model, flow, 0.5), 0.0, "the second operand on a tie");
+    }
+
+    #[test]
+    fn scalar_power_drops_only_inactive_singular_slopes() {
+        // x³ at x = 0 has zero partial in x. At x = 1 the partial in y
+        // vanishes, but the partial in x is still y.
+        assert_eq!(power_slope(0.0, 3.0, 0.0, f64::INFINITY, 0.0), 0.0);
+        assert_eq!(power_slope(1.0, 2.0, 1.0, 1.0, f64::INFINITY), 2.0);
+        assert!(power_slope(0.0, 0.5, 0.0, 1.0, 0.0).is_infinite());
     }
 
     #[test]

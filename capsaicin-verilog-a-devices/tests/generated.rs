@@ -12,7 +12,8 @@ use std::process::{Command, Stdio};
 use capsaicin_verilog_a::{Lowerer, Model, Parser, Preprocessor};
 
 /// The fixtures whose devices are committed, with the module each holds.
-const DEVICES: [(&str, &str); 2] = [
+const DEVICES: [(&str, &str); 3] = [
+    (common::CAPACITOR, "smoke_capacitor"),
     (common::DIODE, "smoke_diode"),
     (common::RESISTOR, "smoke_resistor"),
 ];

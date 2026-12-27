@@ -43,7 +43,13 @@
 //! The rules, their constants and the published source of each formula are
 //! in `docs/transient.md`. The charge equations, history and weighted norm
 //! follow `docs/specs/xyce-transient.md`, sections 2–4.
+//!
+//! A device block that carries a charge has a path of its own over a
+//! prescribed voltage waveform, [`charge`]: [`ChargeHistory`] keeps the
+//! accepted points of the block and turns its charge into a current by the
+//! same companion equations, without a circuit around it.
 
+pub mod charge;
 pub mod waveform;
 
 use std::fmt;
@@ -53,6 +59,7 @@ use crate::mna::{stamp, Assembly, Matrix, NO_SLOT};
 use crate::solver::left_looking::LeftLooking;
 use crate::solver::{AnalyzeError, FactorizeError, Pattern, SparseLu};
 
+pub use charge::{ChargeHistory, Rule, Trial};
 pub use waveform::Waveform;
 
 /// The length of the step whose limit is the point after a jump, as a
@@ -479,41 +486,69 @@ struct Coefficients {
     error_factor: f64,
 }
 
+/// The charge form of one step of `method` at `order` over a step `h` that
+/// follows a step `h1`: `[a0, a1, a2, kappa]`, the coefficients of
+/// `d_(n+1) = a0 q_(n+1) + a1 q_n + a2 q_(n-1) - kappa d_n` in
+/// [`docs/transient.md`](https://github.com/2AMLogic/capsaicin/blob/main/docs/transient.md),
+/// "Companion equations". Order one is backward Euler for either method.
+/// The device path of a charged block ([`charge`]) shares these with the
+/// linear analysis.
+///
+/// [`charge`]: self::charge
+pub(crate) fn companion(method: Method, order: usize, h: f64, h1: f64) -> [f64; 4] {
+    if order == 1 {
+        return [1.0 / h, -1.0 / h, 0.0, 0.0];
+    }
+    match method {
+        Method::Trapezoidal => [2.0 / h, -2.0 / h, 0.0, 1.0],
+        Method::Gear2 => {
+            // Form h / (h + h1) using the larger step as the scale.
+            // In particular, a2 = fraction / h1 avoids squaring h / h1.
+            let fraction = if h > h1 {
+                1.0 / (1.0 + h1 / h)
+            } else {
+                let ratio = h / h1;
+                ratio / (1.0 + ratio)
+            };
+            [
+                (1.0 + fraction) / h,
+                -1.0 / h - 1.0 / h1,
+                fraction / h1,
+                0.0,
+            ]
+        }
+    }
+}
+
 impl Coefficients {
     /// The coefficients of a step `h` after steps `h1` and `h2`, and the
     /// factor the error estimate takes.
     fn new(method: Method, order: usize, h: f64, h1: f64, h2: f64) -> Self {
+        let [a0, a1, a2, kappa] = companion(method, order, h, h1);
         if order == 1 {
             let predictor = 0.5 * (h + h1) / h;
             return Self {
-                a0: 1.0 / h,
-                a1: -1.0 / h,
-                a2: 0.0,
-                kappa: 0.0,
+                a0,
+                a1,
+                a2,
+                kappa,
                 error_factor: 0.5 / (0.5 + predictor),
             };
         }
         let predictor = (h + h1) * (h + h1 + h2) / (6.0 * h * h);
-        match method {
-            Method::Trapezoidal => Self {
-                a0: 2.0 / h,
-                a1: -2.0 / h,
-                a2: 0.0,
-                kappa: 1.0,
-                error_factor: (1.0 / 12.0) / (1.0 / 12.0 + predictor),
-            },
+        let error = match method {
+            Method::Trapezoidal => 1.0 / 12.0,
             Method::Gear2 => {
                 let ratio = h / h1;
-                let scale = 1.0 / (1.0 + ratio);
-                let error = (1.0 + ratio) * (1.0 + ratio) / (6.0 * ratio * (1.0 + 2.0 * ratio));
-                Self {
-                    a0: (1.0 + 2.0 * ratio) * scale / h,
-                    a1: -(1.0 + ratio) / h,
-                    a2: ratio * ratio * scale / h,
-                    kappa: 0.0,
-                    error_factor: error / (error + predictor),
-                }
+                (1.0 + ratio) * (1.0 + ratio) / (6.0 * ratio * (1.0 + 2.0 * ratio))
             }
+        };
+        Self {
+            a0,
+            a1,
+            a2,
+            kappa,
+            error_factor: error / (error + predictor),
         }
     }
 }

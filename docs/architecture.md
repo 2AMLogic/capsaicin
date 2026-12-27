@@ -26,8 +26,8 @@ What exists:
 | `capsaicin-criterion/` | The criterion harness (#80): prints the record `docs/benchmarks.md` requires in front of every benchmark run, and the median, minimum and maximum of its samples after it ([`benchmarks.md`](benchmarks.md#the-harness)) |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
 | `capsaicin-netlist/` | The netlist parser for the linear subset: lexer, parameter expressions and the parser, with errors that name file, line and column ([`netlist-subset.md`](netlist-subset.md)). Its expression evaluator is the workspace's one; `capsaicin-modelcard` reads a library's expressions with it |
-| `capsaicin-verilog-a/` | The Verilog-A compiler on the smoke-model subset: the source-aware lexer and the macro preprocessor, which turn Verilog-A text into tokens that keep their file, line and column through includes and expansions; the parser, which reads them into a syntax tree whose every node carries its first and last token; name resolution and lowering to a typed expression graph; differentiation, which splits each flow into a resistive part and a charge and takes the Jacobian; and the emitter (`src/emit.rs`, the `emit` example), which writes a model with no charge as the Rust of a `Block` ([`verilog-a.md`](verilog-a.md)); with the configuration and the diagnostics of every stage |
-| `capsaicin-verilog-a-devices/` | The devices the emitter generates from the smoke fixtures and commits under `src/generated/`: the resistor and the diode as blocks, with the support module they call (the constants of `$vt`, parameter binding and its errors, the chain-rule terms). Its tests regenerate the files and compare them byte for byte, hold each block to the compiler's own evaluation of its graph, and run four decks built on the blocks against the pinned oracle ([`verilog-a.md`](verilog-a.md#the-generated-devices)) |
+| `capsaicin-verilog-a/` | The Verilog-A compiler on the smoke-model subset: the source-aware lexer and the macro preprocessor, which turn Verilog-A text into tokens that keep their file, line and column through includes and expansions; the parser, which reads them into a syntax tree whose every node carries its first and last token; name resolution and lowering to a typed expression graph; differentiation, which splits each flow into a resistive part and a charge and takes the Jacobian; and the emitter (`src/emit.rs`, the `emit` example), which writes a model as the Rust of a `Block`, its charges beside its resistive part ([`verilog-a.md`](verilog-a.md)); with the configuration and the diagnostics of every stage |
+| `capsaicin-verilog-a-devices/` | The devices the emitter generates from the smoke fixtures and commits under `src/generated/`: the resistor, the capacitor and the diode as blocks, with the support module they call (the constants of `$vt`, parameter binding and its errors, the chain-rule terms). Its tests regenerate the files and compare them byte for byte, hold each block to the compiler's own evaluation of its graph, in the operating point and, for the capacitor, over prescribed waveforms, and run five decks built on the blocks against the pinned oracle ([`verilog-a.md`](verilog-a.md#the-generated-devices)) |
 | `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went; `corpus` runs every deck of the manifest under the pinned oracle into `docs/profile/corpus/`, and `summarize` derives the tables of the profile from those files again ([`profile.md`](profile.md)) |
 | `capsaicin-modelcard/` | The PDK library reader (#18): `.model` cards and binned families, the `.lib` sections that hold a corner, and the wrappers around each device, resolved to one instance's bin and parameter set ([`modelcard.md`](modelcard.md)); its expressions are evaluated by `capsaicin-netlist`'s evaluator |
 | `capsaicin-wasm/` | Zero-dependency `wasm32-wasip1` JSON runner driving `capsaicin::{bsim4, mna, newton, monte_carlo}` and `capsaicin-netlist` for the browser workbench |
@@ -43,7 +43,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 | Crate or directory | Holds | Issues |
 |---|---|---|
 | `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses (linear AC and transient analyses have landed, #436 and #435); BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
-| `capsaicin-verilog-a/` | The rest of the Verilog-A compiler on the compact-model subset: `ddt` and the charge of a capacitor (#281), then the models #25's inventory adds ([`verilog-a.md`](verilog-a.md)). The lexer and the preprocessor (#276), the parser of the smoke-model subset (#277), name resolution and lowering (#278), differentiation (#279) and code generation for the resistor and the diode (#280) have landed | #24, #27, #249, #281 |
+| `capsaicin-verilog-a/` | The rest of the Verilog-A compiler on the compact-model subset: the models #25's inventory adds ([`verilog-a.md`](verilog-a.md)). The lexer and the preprocessor (#276), the parser of the smoke-model subset (#277), name resolution and lowering (#278), differentiation (#279), code generation for the resistor and the diode (#280) and `ddt` with the capacitor's charge (#281) have landed | #24, #27, #249 |
 
 ## Data-flow: one run
 
@@ -154,6 +154,14 @@ accepted time. `run` collects the remaining points. Both methods start with
 backward Euler and restart at source corners. A caller can request a cut
 without a restart. The equations, error control and comparisons with the
 pinned oracle are in [`transient.md`](transient.md).
+
+`capsaicin::transient::ChargeHistory` is the device end of a nonlinear
+transient, which has no circuit end yet: it takes a `Block` that carries a
+charge, a `Block` whose `evaluate_charge` writes charges and capacitances
+beside the resistive current ([`newton.md`](newton.md)), over a prescribed
+voltage waveform and gives the terminal current at each trial point from
+the charge and the accepted history, by the same companion equations
+(`src/transient/charge.rs`; [`transient.md`](transient.md#the-device-path)).
 
 ## Checking it against the oracle
 

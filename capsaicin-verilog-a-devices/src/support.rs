@@ -1,6 +1,7 @@
 //! What the generated devices call: the constants of `$vt`, the binding of
 //! a parameter value with its errors, the functions of LRM 4.3 whose
-//! conventions differ from Rust's, and the terms of the chain rule.
+//! conventions differ from Rust's, the terms of the chain rule, and the
+//! marking of a lane whose current or charge is not a number.
 //!
 //! The Verilog-AMS language reference manual, version 2.4.0, is the source
 //! of every convention here ([`docs/sources.md`]): clause 3.4 for the
@@ -14,7 +15,13 @@
 
 use std::fmt;
 
-pub use capsaicin_verilog_a::{diff::terminal_sum, graph::Domain};
+pub use capsaicin_verilog_a::{
+    diff::{
+        atan2_slope, hypot_slope, log10_slope, power_slope, product_slope, quotient_slope,
+        terminal_sum,
+    },
+    graph::Domain,
+};
 
 /// Mark an invalid operating point for Newton, retaining any infinities
 /// already produced by an overflowing branch.
@@ -26,6 +33,22 @@ pub fn invalidate_lane(out: &mut capsaicin::newton::Linearized, lane: usize) {
         for other in 0..out.terminals() {
             if out.conductance(terminal, other, lane).is_finite() {
                 out.set_conductance(terminal, other, lane, f64::NAN);
+            }
+        }
+    }
+}
+
+/// Mark the charge of an invalid lane for the caller, retaining any
+/// infinities already produced by an overflowing charge, as
+/// [`invalidate_lane`] does for its currents and conductances.
+pub fn invalidate_charge(out: &mut capsaicin::newton::Charges, lane: usize) {
+    for terminal in 0..out.terminals() {
+        if out.charge(terminal, lane).is_finite() {
+            out.set_charge(terminal, lane, f64::NAN);
+        }
+        for other in 0..out.terminals() {
+            if out.capacitance(terminal, other, lane).is_finite() {
+                out.set_capacitance(terminal, other, lane, f64::NAN);
             }
         }
     }
@@ -524,41 +547,4 @@ pub fn max_slope(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
     } else {
         dy
     }
-}
-
-/// The derivative of `x ** y` (LRM Table 4-14) along a direction, with `own`
-/// the value of the power and `dx`, `dy` the derivatives of its operands:
-/// `y * x ** (y - 1)` in the base and `x ** y * ln(x)` in the exponent. `x **
-/// 0` is one for every `x`, so its derivative in the base is zero; `0 ** y`
-/// is zero for every positive `y`, so its derivative in the exponent is zero
-/// there and undefined at `y = 0`, where the power jumps.
-pub fn power_slope(x: f64, y: f64, own: f64, dx: f64, dy: f64) -> f64 {
-    let in_base = if dx == 0.0 || y == 0.0 {
-        0.0
-    } else {
-        x.powf(y - 1.0) * y * dx
-    };
-    let in_exponent = if dy == 0.0 {
-        0.0
-    } else if x == 0.0 {
-        if y == 0.0 {
-            f64::NAN
-        } else {
-            0.0
-        }
-    } else {
-        own * x.ln() * dy
-    };
-    in_base + in_exponent
-}
-
-/// The derivative of `atan2(x, y)`, of which `atan(x)` is the case `y = 1`:
-/// `(x' y - y' x) / (x² + y²)`, and no finite value where a varying `x`
-/// crosses the negative real axis at `x = 0`, the jump between −π and π.
-pub fn atan2_slope(x: f64, y: f64, dx: f64, dy: f64) -> f64 {
-    if x == 0.0 && y < 0.0 && dx != 0.0 {
-        return f64::NAN;
-    }
-    let radius = x * x + y * y;
-    (term(dx, y) + term(dy, -x)) / radius
 }

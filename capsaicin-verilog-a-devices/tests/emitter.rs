@@ -1,16 +1,14 @@
 //! A construct the emitter does not support is an error that names the
 //! module, the construct and where it stands, never a silent omission. The
-//! capacitor fixture, whose flow has a charge, is refused until #281; the
-//! other refusals are modules written here.
+//! capacitor fixture, whose flow has a charge, is emitted with its charge
+//! beside its resistive part; the refusals are modules written here.
 
 use std::io::Write;
 
 mod common;
 
 use capsaicin_verilog_a::graph::NodeKind;
-use capsaicin_verilog_a::{
-    Config, EmitError, FsProvider, Lowerer, MemProvider, Model, Parser, Preprocessor,
-};
+use capsaicin_verilog_a::{Config, EmitError, Lowerer, MemProvider, Model, Parser, Preprocessor};
 
 /// The disciplines of the smoke models, as `disciplines.va` declares them.
 const ELECTRICAL: &str = "\
@@ -52,29 +50,52 @@ fn refusal(items: &str, analog: &str) -> EmitError {
 }
 
 #[test]
-fn the_capacitor_is_refused_until_its_charge_can_be_emitted() {
+fn a_resistive_module_named_charges_keeps_its_exported_names() {
+    let mut model = lowered("", "I(p,n) <+ V(p,n);");
+    model.name = "charges".into();
+    let text = capsaicin_verilog_a::emit(&mut model, "charges.va").unwrap();
+    for name in ["Charges", "ChargesInstance", "ChargesColumns"] {
+        assert!(text.contains(&format!("pub struct {name} {{")), "{text}");
+    }
+}
+
+#[test]
+fn the_capacitor_is_emitted_with_its_charge_beside_its_resistive_part() {
     let mut models = common::lower(common::CAPACITOR).unwrap();
     assert_eq!(models.len(), 1);
-    let error = capsaicin_verilog_a::emit(&mut models[0], common::CAPACITOR).unwrap_err();
+    let text = capsaicin_verilog_a::emit(&mut models[0], common::CAPACITOR).unwrap();
+    assert!(text.contains("impl Block for SmokeCapacitor {"), "{text}");
+    assert!(text.contains("fn has_charge(&self) -> bool {"), "{text}");
     assert!(
-        matches!(&error, EmitError::Charge { module, net, .. } if module == "smoke_capacitor" && net == "p")
+        text.contains(
+            "fn evaluate_charge(&self, v: &[f64], out: &mut capsaicin::newton::Charges) {"
+        ),
+        "{text}"
     );
-    assert_eq!(
-        error.to_string(),
-        "smoke_capacitor: the current out of net 'p' has a charge, and the emitter evaluates the operating point only: charges wait for #281 (source file 0, byte 416)"
-    );
-    let site = error.site().expect("the charge has a site");
-    let stream = Preprocessor::new(Config::default(), Box::new(FsProvider))
-        .preprocess_file(common::repo_root().join(common::CAPACITOR))
-        .unwrap();
-    let tree = Parser::default().parse(stream).unwrap();
-    // The argument `c` is the caller's text, so the site is where it stands
-    // at the contribution, column 41 of line 14.
+    // The charge out of p is c * (v_p - v_n) and out of n its negation,
+    // each with its derivative; the leak stays in `evaluate`.
+    assert!(text.contains("out.set_charge(0, lane, n7);"), "{text}");
+    assert!(text.contains("out.set_charge(1, lane, n13);"), "{text}");
+    assert!(text.contains("let n7: f64 = n1 * n6;"), "{text}");
     assert!(
-        tree.position(&site).ends_with("capacitor.va:14:41"),
-        "{}",
-        tree.position(&site)
+        text.contains("out.set_current(0, lane, n9 + gmin * n6);"),
+        "{text}"
     );
+    assert!(rustfmt(&text).contains("impl Block for SmokeCapacitor {"));
+    // The resistor and the diode carry no charge and have no charge evaluation.
+    for (fixture, name) in [
+        (common::DIODE, "SmokeDiode"),
+        (common::RESISTOR, "SmokeResistor"),
+    ] {
+        let mut models = common::lower(fixture).unwrap();
+        let text = capsaicin_verilog_a::emit(&mut models[0], fixture).unwrap();
+        assert!(
+            text.contains(&format!("impl Block for {name} {{")),
+            "{text}"
+        );
+        assert!(!text.contains("evaluate_charge"), "{text}");
+        assert!(!text.contains("Charges"), "{text}");
+    }
 }
 
 #[test]
@@ -185,8 +206,66 @@ fn a_module_with_no_port_is_refused() {
 
 #[test]
 fn a_split_that_fails_is_reported_as_one() {
-    let error = refusal("", "I(p, n) <+ V(p, n) * ddt(V(p, n));");
-    assert!(matches!(error, EmitError::Split(_)), "{error}");
+    for analog in [
+        "I(p, n) <+ V(p, n) * ddt(V(p, n));",
+        "I(p, n) <+ ddt(V(p, n)) * ddt(2.0 * V(p, n));",
+        "I(p, n) <+ ddt(ddt(V(p, n)));",
+        "I(p, n) <+ exp(ddt(V(p, n)));",
+    ] {
+        let error = refusal("", analog);
+        assert!(matches!(error, EmitError::Split(_)), "{analog}: {error}");
+        assert!(error.site().is_some(), "{analog}");
+    }
+}
+
+/// A `ddt` that no flow reads has no charge to be: the emitter refuses the
+/// value it would otherwise have to write, and names the `ddt`.
+#[test]
+fn a_ddt_no_flow_reads_is_refused() {
+    for expression in ["V(p, n) * ddt(V(p, n))", "ddt(c)", "ddt(ddt(c))"] {
+        let analog = format!(
+            "begin : evaluate
+              real unused;
+              unused = {expression};
+              I(p, n) <+ V(p, n);
+            end"
+        );
+        let mut model = lowered("parameter real c = 1.0;", &analog);
+        let ddt_site = model
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| matches!(node.kind, NodeKind::Ddt(_)))
+            .expect("the ddt")
+            .site
+            .clone();
+        let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+        let EmitError::Unsupported { module, what, site } = error else {
+            panic!("{error}")
+        };
+        assert_eq!(module, "m");
+        assert!(
+            what.contains("`ddt` reaches a value no flow reads"),
+            "{what}"
+        );
+        assert_eq!(site, ddt_site, "{expression}");
+    }
+}
+
+#[test]
+fn a_cached_split_does_not_make_a_disconnected_ddt_emittable() {
+    let mut model = lowered("parameter real c = 1.0;", "I(p, n) <+ ddt(c);");
+    let source = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(source.contains("fn evaluate_charge("));
+
+    // Editing a root leaves its decomposition cached on the graph.
+    model.flows.fill(None);
+    model.currents.fill(None);
+    let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+    assert!(matches!(error, EmitError::Unsupported { .. }));
+    assert!(error
+        .to_string()
+        .contains("`ddt` reaches a value no flow reads"));
 }
 
 /// `text` through the toolchain's `rustfmt`.
@@ -232,4 +311,54 @@ fn the_remaining_constructs_are_emitted() {
         "a bound that reads a parameter: {text}"
     );
     assert!(rustfmt(&text).contains("impl Block for M {"));
+}
+
+/// `evaluate` holds `ddt` at zero, so an error that a `ddt` decides, by
+/// guarding it or by being its argument, has no emitted form.
+#[test]
+fn an_error_a_ddt_decides_is_refused() {
+    for statement in [
+        "if (V(p, n) > 0.5) checked = sqrt(d - 0.5);",
+        "checked = ln(d + 1.0);",
+        "checked = d ** 0.5;",
+        "checked = pow(2.0, d);",
+        "if (d > 0.5) checked = sqrt(V(p, n));",
+        "checked = d > 0.5 ? sqrt(V(p, n)) : 0.0;",
+        "checked = (d > 0.5) && (sqrt(V(p, n)) > 0.0);",
+    ] {
+        let analog = format!(
+            "begin : evaluate
+              real d, checked;
+              d = ddt(V(p, n));
+              {statement}
+              I(p, n) <+ d;
+            end"
+        );
+        let mut model = lowered("", &analog);
+        let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+        let EmitError::Unsupported { what, .. } = &error else {
+            panic!("{statement}: {error}")
+        };
+        assert!(
+            what.contains("`ddt` decides whether"),
+            "{statement}: {what}"
+        );
+    }
+}
+
+/// A `ddt` value that no error depends on, and an error that no `ddt`
+/// decides, both emit.
+#[test]
+fn a_ddt_that_decides_no_error_is_emitted() {
+    let analog = "begin : evaluate
+          real d, checked;
+          d = ddt(V(p, n));
+          checked = 2.0 * d;
+          if (d > 0.5) checked = V(p, n);
+          if (V(p, n) > 0.5) checked = sqrt(V(p, n));
+          I(p, n) <+ d;
+        end";
+    let mut model = lowered("", analog);
+    let source = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(source.contains("fn evaluate_charge("));
 }

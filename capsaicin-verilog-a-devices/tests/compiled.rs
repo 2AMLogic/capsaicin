@@ -60,6 +60,16 @@ fn execute_freshly_emitted_devices() {
         ("junction", "junction"),
         ("guarded", "guarded"),
         ("binding", "binding"),
+        ("varactor", "varactor"),
+        ("conditional", "conditional"),
+        ("divided", "divided"),
+        ("charges", "charges"),
+        ("radial", "radial"),
+        ("angle", "angle"),
+        ("normalized", "normalized"),
+        ("product", "product"),
+        ("powerlaw", "powerlaw"),
+        ("logarithm", "logarithm"),
     ] {
         let mut command = cargo();
         command
