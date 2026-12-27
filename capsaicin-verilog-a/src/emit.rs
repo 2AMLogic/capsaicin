@@ -208,6 +208,7 @@ pub fn emit_with_options(
         terminal,
         needed: Vec::new(),
         needed_charge: Vec::new(),
+        flow_nodes: Vec::new(),
         depends: Vec::new(),
         slopes: Vec::new(),
     };
@@ -271,6 +272,8 @@ struct Emitter<'a> {
     needed: Vec<bool>,
     /// The nodes `evaluate_charge` reads.
     needed_charge: Vec<bool>,
+    /// Operands of the model's current flow roots, including the roots.
+    flow_nodes: Vec<bool>,
     /// For each node, whether it reads a voltage input that touches each net.
     depends: Vec<Vec<bool>>,
     /// The derivative of each real node with respect to each net, as Rust
@@ -364,6 +367,15 @@ impl Emitter<'_> {
         stack.extend(self.gmin_branches().into_iter().map(|(_, _, node, _)| node));
         self.needed = self.reach(stack);
         self.needed_charge = self.reach(self.charge_roots().collect());
+        self.flow_nodes = self.reach(
+            self.model
+                .flows
+                .iter()
+                .chain(&self.model.currents)
+                .flatten()
+                .copied()
+                .collect(),
+        );
     }
 
     /// The nodes the stack reaches, operands included.
@@ -415,7 +427,7 @@ impl Emitter<'_> {
     }
 
     /// The derivative of every node with respect to every net, as text.
-    fn find_slopes(&mut self) -> Result<(), EmitError> {
+    fn find_slopes(&mut self) {
         let nets = self.model.nets.len();
         let mut slopes: Vec<Vec<Option<String>>> = vec![vec![None; nets]; self.model.graph.len()];
         for index in 0..self.model.graph.len() {
@@ -424,12 +436,11 @@ impl Emitter<'_> {
             }
             let mut row = Vec::with_capacity(nets);
             for net in 0..nets {
-                row.push(self.slope_rule(NodeId::from_index(index), net, &slopes)?);
+                row.push(self.slope_rule(NodeId::from_index(index), net, &slopes));
             }
             slopes[index] = row;
         }
         self.slopes = slopes;
-        Ok(())
     }
 
     /// The variable holding the derivative of `operand` with respect to `net`,
@@ -487,18 +498,13 @@ impl Emitter<'_> {
     /// The derivative of `id` with respect to the potential of `net`, by the
     /// rules of the derivative stage in plain arithmetic: `None` where it is
     /// zero by construction. `slopes` holds the derivatives of the lower nodes.
-    fn slope_rule(
-        &self,
-        id: NodeId,
-        net: usize,
-        slopes: &[Vec<Option<String>>],
-    ) -> Result<Option<String>, EmitError> {
+    fn slope_rule(&self, id: NodeId, net: usize, slopes: &[Vec<Option<String>>]) -> Option<String> {
         fn either(text: String, varies: bool) -> Option<String> {
             varies.then_some(text)
         }
         let index = id.index();
         if !self.depends[index][net] || self.model.graph.node(id).ty == Type::Integer {
-            return Ok(None);
+            return None;
         }
         let d = |operand: NodeId| Self::slope_of(operand, net, slopes);
         let term = |slope: Option<String>, partial: String| {
@@ -522,7 +528,7 @@ impl Emitter<'_> {
         };
         let zero = |slope: Option<String>| slope.unwrap_or_else(|| "0.0".to_owned());
         let node = self.model.graph.node(id);
-        Ok(match &node.kind {
+        match &node.kind {
             NodeKind::Input(Input::Voltage(k)) => {
                 let voltage = &self.model.voltages[*k];
                 Some(if voltage.plus == net {
@@ -585,16 +591,15 @@ impl Emitter<'_> {
                     Function::Sqrt => over(dx, format!("2.0 * {own}")),
                     Function::Abs => dx.map(|dx| format!("support::abs_slope({x}, {dx})")),
                     Function::Floor | Function::Ceil => None,
-                    Function::Vt => term(dx, "self.constants.boltzmann / self.constants.charge".to_owned()),
+                    Function::Vt => term(
+                        dx,
+                        "self.constants.boltzmann / self.constants.charge".to_owned(),
+                    ),
                     Function::Min => {
                         let (y, dy) = (y(), dy());
                         let varies = dx.is_some() || dy.is_some();
                         either(
-                            format!(
-                                "support::min_slope({x}, {y}, {}, {})",
-                                zero(dx),
-                                zero(dy)
-                            ),
+                            format!("support::min_slope({x}, {y}, {}, {})", zero(dx), zero(dy)),
                             varies,
                         )
                     }
@@ -602,11 +607,7 @@ impl Emitter<'_> {
                         let (y, dy) = (y(), dy());
                         let varies = dx.is_some() || dy.is_some();
                         either(
-                            format!(
-                                "support::max_slope({x}, {y}, {}, {})",
-                                zero(dx),
-                                zero(dy)
-                            ),
+                            format!("support::max_slope({x}, {y}, {}, {})", zero(dx), zero(dy)),
                             varies,
                         )
                     }
@@ -635,11 +636,7 @@ impl Emitter<'_> {
                         let (y, dy) = (y(), dy());
                         let varies = dx.is_some() || dy.is_some();
                         either(
-                            format!(
-                                "support::atan2_slope({x}, {y}, {}, {})",
-                                zero(dx),
-                                zero(dy)
-                            ),
+                            format!("support::atan2_slope({x}, {y}, {}, {})", zero(dx), zero(dy)),
                             varies,
                         )
                     }
@@ -647,9 +644,7 @@ impl Emitter<'_> {
                     Function::Cosh => term(dx, format!("{x}.sinh()")),
                     Function::Tanh => over(over(dx, format!("{x}.cosh()")), format!("{x}.cosh()")),
                     Function::Asinh => over(dx, format!("{x}.hypot(1.0)")),
-                    Function::Acosh => {
-                        over(dx, format!("({x} - 1.0).sqrt() * ({x} + 1.0).sqrt()"))
-                    }
+                    Function::Acosh => over(dx, format!("({x} - 1.0).sqrt() * ({x} + 1.0).sqrt()")),
                     Function::Atanh => over(dx, format!("(1.0 - {x}) * (1.0 + {x})")),
                     Function::Hypot => over(sum(term(dx, x), term(dy(), y())), own),
                 }
@@ -666,17 +661,9 @@ impl Emitter<'_> {
                     varies,
                 )
             }
-            // The split holds every node a flow reads: there `ddt` is zero
-            // at an operating point, and so is its derivative.
-            NodeKind::Ddt(_) if self.model.graph.split_parts.contains_key(&id) => None,
-            NodeKind::Ddt(_) => {
-                return Err(self.unsupported(
-                    "the time derivative `ddt` reaches a value no flow reads: the emitter writes a `ddt` only as the charge of a flow, which the split separates first, and such a value has no operating-point form"
-                        .to_owned(),
-                    &node.site,
-                ))
-            }
-        })
+            // At an operating point `ddt` has zero voltage derivative.
+            NodeKind::Ddt(_) => None,
+        }
     }
 }
 
@@ -736,9 +723,16 @@ impl Emitter<'_> {
                 then,
                 otherwise,
             } => self.select(*condition, &then.to_string(), &otherwise.to_string(), ty),
-            // Zero at an operating point (LRM 4.5.3). `find_slopes` has
-            // already refused a `ddt` that no flow reads.
-            NodeKind::Ddt(_) => "0.0".to_owned(),
+            // Only a successfully split flow gives `ddt` a charge term.
+            // Its operating-point value is zero (LRM 4.5.3).
+            NodeKind::Ddt(_) if self.flow_nodes[id.index()] => "0.0".to_owned(),
+            NodeKind::Ddt(_) => {
+                return Err(self.unsupported(
+                    "the time derivative `ddt` reaches a value no flow reads: the emitter writes a `ddt` only as the charge of a flow, which the split separates first, and such a value has no operating-point form"
+                        .to_owned(),
+                    &node.site,
+                ))
+            }
         };
         Ok(text)
     }
@@ -1048,7 +1042,7 @@ impl Emitter<'_> {
     fn write(&mut self, source: &str, options: &[String]) -> Result<String, EmitError> {
         self.find_needed();
         self.find_dependencies();
-        self.find_slopes()?;
+        self.find_slopes();
         let model = self.model;
         let module = &model.name;
         let struct_name = type_name(module);

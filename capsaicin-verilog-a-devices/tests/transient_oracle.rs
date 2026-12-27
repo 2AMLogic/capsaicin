@@ -10,7 +10,8 @@
 //! `tests/transient_decks/update_expected.sh`. The test binds the smoke
 //! capacitor as the deck's header says and runs it through
 //! `ChargeHistory` over exactly those voltages at those times, under each
-//! rule.
+//! rule. The committed trace must include every PWL corner and reach the
+//! deck's transient stop time.
 //!
 //! The conventions the deck reconciles:
 //!
@@ -80,8 +81,8 @@ struct Expected {
     points: Vec<Point>,
 }
 
-fn expected(deck: &Path) -> Expected {
-    let path = deck.with_extension("expected");
+fn expected(deck_path: &Path, deck: &Deck) -> Expected {
+    let path = deck_path.with_extension("expected");
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut lines = text.lines();
     let version = lines.next().unwrap();
@@ -124,7 +125,29 @@ fn expected(deck: &Path) -> Expected {
             }
         })
         .collect();
-    assert!(!points.is_empty(), "{}", path.display());
+    let Some(first) = points.first() else {
+        panic!("{}: no time points", path.display());
+    };
+    assert_eq!(first.time, 0.0, "{}: start time", path.display());
+    assert!(
+        points.windows(2).all(|w| w[0].time < w[1].time),
+        "{}: times must increase",
+        path.display()
+    );
+    let end = points.last().unwrap().time;
+    assert!(
+        same_time(end, deck.stop_time),
+        "{}: last time {end:e} differs from the .tran stop time {:e}",
+        path.display(),
+        deck.stop_time
+    );
+    for &corner in &deck.breakpoints {
+        assert!(
+            points.iter().any(|point| same_time(point.time, corner)),
+            "{}: missing PWL corner at {corner:e}",
+            path.display()
+        );
+    }
     Expected {
         reltol: value("reltol"),
         abstol: value("abstol"),
@@ -133,10 +156,9 @@ fn expected(deck: &Path) -> Expected {
     }
 }
 
-/// Whether `time` is the corner `corner`: the oracle prints its times to
-/// 15 digits, a rounding away from the deck's.
-fn is_corner(time: f64, corner: f64) -> bool {
-    (time - corner).abs() <= 1e-9 * corner.abs().max(1.0e-30)
+/// The oracle prints its times to 15 digits, a rounding away from the deck's.
+fn same_time(time: f64, deck_time: f64) -> bool {
+    (time - deck_time).abs() <= 1e-9 * deck_time.abs().max(1.0e-30)
 }
 
 /// A number with a SPICE scale suffix, as the deck writes it.
@@ -161,11 +183,12 @@ fn spice_number(text: &str) -> f64 {
 }
 
 /// The header of the deck: the instances it binds, `c`, `leak` and the
-/// temperature, from its `* smoke_capacitor:` line, and the corner times
-/// of its `PWL` source, the listed times between the first and the last.
+/// temperature, from its `* smoke_capacitor:` line, the `PWL` breakpoints,
+/// and the stop time of its `.tran` analysis.
 struct Deck {
     instances: Vec<SmokeCapacitorInstance>,
-    corners: Vec<f64>,
+    breakpoints: Vec<f64>,
+    stop_time: f64,
 }
 
 fn deck(path: &Path) -> Deck {
@@ -214,11 +237,32 @@ fn deck(path: &Path) -> Deck {
         fields.len().is_multiple_of(2) && fields.len() >= 4,
         "{pwl:?}"
     );
-    let times: Vec<f64> = fields.chunks(2).map(|pair| spice_number(pair[0])).collect();
-    assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+    let breakpoints: Vec<f64> = fields.chunks(2).map(|pair| spice_number(pair[0])).collect();
+    assert!(
+        breakpoints.windows(2).all(|w| w[0] < w[1]),
+        "{breakpoints:?}"
+    );
+    let stop_time = text
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            if fields.next()?.eq_ignore_ascii_case(".tran") {
+                fields.nth(1)
+            } else {
+                None
+            }
+        })
+        .map(spice_number)
+        .unwrap_or_else(|| panic!("{}: no .tran stop time", path.display()));
+    assert!(
+        stop_time.is_finite() && stop_time > 0.0,
+        "{}",
+        path.display()
+    );
     Deck {
         instances,
-        corners: times[1..times.len() - 1].to_vec(),
+        breakpoints,
+        stop_time,
     }
 }
 
@@ -230,30 +274,25 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         1,
         "the one deck of this module's documentation"
     );
-    for deck in &decks {
-        let text = fs::read_to_string(deck).unwrap();
+    for deck_path in &decks {
+        let text = fs::read_to_string(deck_path).unwrap();
         let observe = text
             .lines()
             .find_map(|l| l.strip_prefix("* observe:"))
-            .unwrap_or_else(|| panic!("{}: no `* observe:` line", deck.display()));
-        let expected = expected(deck);
+            .unwrap_or_else(|| panic!("{}: no `* observe:` line", deck_path.display()));
+        let expected = expected(deck_path, &deck(deck_path));
         assert_eq!(
             expected.columns[1..],
             observe.split_whitespace().collect::<Vec<_>>()
         );
         assert_eq!(expected.columns[0], "time");
-        assert!(expected.points[0].time == 0.0);
-        assert!(
-            expected.points.windows(2).all(|w| w[0].time < w[1].time),
-            "the times increase"
-        );
     }
 }
 
 /// The largest fraction of the tolerance any point reaches, under `rule`.
 fn margin(deck_path: &Path, rule: Rule) -> f64 {
     let deck = deck(deck_path);
-    let expected = expected(deck_path);
+    let expected = expected(deck_path, &deck);
     let block =
         capsaicin_verilog_a_devices::generated::smoke_capacitor::SmokeCapacitor::from_instances(
             &deck.instances,
@@ -277,9 +316,9 @@ fn margin(deck_path: &Path, rule: Rule) -> f64 {
         // The oracle restarts at order one at a breakpoint, from the
         // point it landed on.
         if deck
-            .corners
+            .breakpoints
             .iter()
-            .any(|&corner| is_corner(point.time, corner))
+            .any(|&corner| same_time(point.time, corner))
         {
             history.restart();
         }
@@ -316,14 +355,14 @@ fn the_transient_current_matches_the_oracle_under_every_rule() {
 #[test]
 fn the_oracle_current_is_the_fixture_equation() {
     for deck_path in decks() {
-        let expected = expected(&deck_path);
+        let expected = expected(&deck_path, &deck(&deck_path));
         let slope = 1.0 / 1.0e-9;
         for point in &expected.points {
             let oracle = -point.current;
             let t = point.time;
             // At a corner the oracle prints the current of the side the
             // step came from; its time is the corner's to a rounding.
-            let below = |corner: f64| t < corner || is_corner(t, corner);
+            let below = |corner: f64| t < corner || same_time(t, corner);
             let ramp = if below(1.0e-9) || (below(3.0e-9) && !below(2.0e-9)) || !below(4.0e-9) {
                 0.0
             } else if below(2.0e-9) {

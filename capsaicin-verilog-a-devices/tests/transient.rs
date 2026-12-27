@@ -368,7 +368,7 @@ fn repeated_or_rejected_trials_leave_the_accepted_history_unchanged() {
         fresh.linearize(&block, 4.0 * h, &proposed, 0.0, &mut direct);
         assert_eq!(trial, direct, "{rule:?}");
         history.accept(&trial);
-        fresh.accept(&direct);
+        fresh.accept(&trial);
         assert_eq!(history, fresh);
         assert_ne!(large, trial, "the rejected step had another current");
         assert!(large.time() > trial.time());
@@ -749,4 +749,78 @@ fn stale_trials_and_non_finite_times_are_refused() {
         refused(&mut || first.linearize(&block, f64::INFINITY, &[0.0, 0.0], 0.0, &mut trial)),
         "the initial point too"
     );
+}
+
+#[test]
+fn trials_from_independent_or_diverged_histories_are_refused() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    let block = block(&[Lane::new(1.0, 0.0)]);
+    for clone_history in [false, true] {
+        let mut left = ChargeHistory::new(2, 1, Rule::Trapezoidal);
+        let mut trial = Trial::new(2, 1);
+        left.linearize(&block, 0.0, &[0.0, 0.0], 0.0, &mut trial);
+        left.accept(&trial);
+        let mut right = if clone_history {
+            left.clone()
+        } else {
+            let mut history = ChargeHistory::new(2, 1, Rule::Trapezoidal);
+            assert!(catch_unwind(AssertUnwindSafe(|| history.accept(&trial))).is_err());
+            history.linearize(&block, 0.0, &[10.0, 0.0], 0.0, &mut trial);
+            history.accept(&trial);
+            history
+        };
+        for time in [1.0, 2.0] {
+            left.linearize(&block, time, &[0.0, 0.0], 0.0, &mut trial);
+            left.accept(&trial);
+            right.linearize(&block, time, &[10.0, 0.0], 0.0, &mut trial);
+            right.accept(&trial);
+        }
+
+        let mut direct = Trial::new(2, 1);
+        left.linearize(&block, 3.0, &[1.0, 0.0], 0.0, &mut trial);
+        right.linearize(&block, 3.0, &[1.0, 0.0], 0.0, &mut direct);
+        assert_eq!(trial.derivative(0, 0), 2.0);
+        assert_eq!(direct.derivative(0, 0), -18.0);
+        let before = right.clone();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| right.accept(&trial))).is_err(),
+            "a trial from another accepted state is refused (cloned: {clone_history})"
+        );
+        assert_eq!(right, before);
+        right.accept(&direct);
+        assert_eq!(right.accepted_derivative(0, 0), Some(-18.0));
+    }
+}
+
+#[test]
+fn a_failed_linearization_invalidates_the_reused_trial() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    let unbound = block(&[]);
+    let capacitor = block(&[Lane::new(1.0, 0.0)]);
+    let mut history = ChargeHistory::new(2, 1, Rule::BackwardEuler);
+    let mut trial = Trial::new(2, 1);
+    history.linearize(&capacitor, 10.0, &[0.0, 0.0], 0.0, &mut trial);
+    history.accept(&trial);
+    let before = history.clone();
+
+    // Both the step validation and the generated evaluator can panic.
+    for (device, time) in [(&capacitor, 8.0), (&unbound, 11.0)] {
+        history.linearize(&capacitor, 11.0, &[1.0, 0.0], 0.0, &mut trial);
+        assert!(trial.is_finite(0));
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            history.linearize(device, time, &[1.0, 0.0], 0.0, &mut trial);
+        }))
+        .is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| history.accept(&trial))).is_err());
+        assert!(!trial.is_finite(0));
+        assert_eq!(history, before);
+    }
+
+    history.linearize(&capacitor, 11.0, &[1.0, 0.0], 0.0, &mut trial);
+    assert!(trial.is_finite(0));
+    history.accept(&trial);
+    assert_eq!(history.accepted_time(), Some(11.0));
+    assert_eq!(history.accepted_derivative(0, 0), Some(1.0));
 }

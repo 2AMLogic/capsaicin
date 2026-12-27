@@ -210,29 +210,50 @@ fn a_split_that_fails_is_reported_as_one() {
 /// value it would otherwise have to write, and names the `ddt`.
 #[test]
 fn a_ddt_no_flow_reads_is_refused() {
-    let error = refusal(
-        "",
-        "begin : evaluate\n      real unused;\n      unused = V(p, n) * ddt(V(p, n));\n      I(p, n) <+ V(p, n);\n    end",
-    );
-    let EmitError::Unsupported { module, what, site } = &error else {
-        panic!("{error}")
-    };
-    assert_eq!(module, "m");
-    assert!(
-        what.contains("`ddt` reaches a value no flow reads"),
-        "{what}"
-    );
-    let model = lowered(
-        "",
-        "begin : evaluate\n      real unused;\n      unused = V(p, n) * ddt(V(p, n));\n      I(p, n) <+ V(p, n);\n    end",
-    );
-    let ddt = model
-        .graph
-        .nodes()
-        .iter()
-        .find(|node| matches!(node.kind, NodeKind::Ddt(_)))
-        .expect("the ddt");
-    assert_eq!(*site, ddt.site);
+    for expression in ["V(p, n) * ddt(V(p, n))", "ddt(c)", "ddt(ddt(c))"] {
+        let analog = format!(
+            "begin : evaluate
+              real unused;
+              unused = {expression};
+              I(p, n) <+ V(p, n);
+            end"
+        );
+        let mut model = lowered("parameter real c = 1.0;", &analog);
+        let ddt_site = model
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| matches!(node.kind, NodeKind::Ddt(_)))
+            .expect("the ddt")
+            .site
+            .clone();
+        let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+        let EmitError::Unsupported { module, what, site } = error else {
+            panic!("{error}")
+        };
+        assert_eq!(module, "m");
+        assert!(
+            what.contains("`ddt` reaches a value no flow reads"),
+            "{what}"
+        );
+        assert_eq!(site, ddt_site, "{expression}");
+    }
+}
+
+#[test]
+fn a_cached_split_does_not_make_a_disconnected_ddt_emittable() {
+    let mut model = lowered("parameter real c = 1.0;", "I(p, n) <+ ddt(c);");
+    let source = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(source.contains("fn evaluate_charge("));
+
+    // Editing a root leaves its decomposition cached on the graph.
+    model.flows.fill(None);
+    model.currents.fill(None);
+    let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+    assert!(matches!(error, EmitError::Unsupported { .. }));
+    assert!(error
+        .to_string()
+        .contains("`ddt` reaches a value no flow reads"));
 }
 
 /// `text` through the toolchain's `rustfmt`.

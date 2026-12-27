@@ -148,8 +148,11 @@ a prescribed waveform is a sequence of `(time, voltage)` pairs.
   length, they see the same history; `accept(&trial)` makes the trial the
   last accepted point and moves the one before it to the older slot. A
   trial must be at a finite time past the accepted one, and a block, a
-  trial or a voltage vector of another shape is refused. An accept or a
-  restart makes every earlier trial stale, and `accept` refuses it.
+  trial or a voltage vector of another shape is refused. `accept` requires
+  a trial produced by a successful linearization from the current
+  accepted snapshot. A cloned history shares the snapshot until it
+  accepts a point or restarts. A failed linearization invalidates the
+  scratch trial.
 - **Non-finite values.** A charge that is not finite makes `d` and the
   current of its lane not finite, as a capacitance that is not finite
   makes the conductance; `Trial::is_finite` reports the lane, and the

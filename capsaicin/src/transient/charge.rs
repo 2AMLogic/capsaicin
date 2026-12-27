@@ -73,6 +73,9 @@
 //! assert_eq!(history.accepted_time(), Some(5e-9));
 //! ```
 
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::newton::{Block, Charges, Linearized};
 use crate::transient::companion;
 
@@ -106,17 +109,33 @@ impl Rule {
     }
 }
 
+/// Identifies an accepted snapshot, including the empty history. Clones
+/// share this ID until they accept or restart independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HistoryStateId(NonZeroU64);
+
+impl HistoryStateId {
+    fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        // The counter only provides uniqueness. It need not synchronize
+        // access to the history itself.
+        let id = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("exhausted charge history state identifiers");
+        Self(NonZeroU64::new(id).unwrap())
+    }
+}
+
 /// One time point of a block, as [`ChargeHistory::linearize`] writes it:
 /// the linearised device, the charge and the time derivative of the charge.
 ///
 /// A caller allocates one and lends it to every trial, so a run allocates
 /// nothing per point.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Trial {
     time: f64,
-    /// The revision of the history that the trial was computed from, zero
-    /// before the first.
-    revision: u64,
+    /// The accepted snapshot used by a completed linearization.
+    state: Option<HistoryStateId>,
     /// The device at the trial point: the resistive currents and
     /// conductances of [`Block::evaluate`], with the companion of the
     /// charge added, `d = a0 q + a1 q_n + a2 q_(n-1) - kappa d_n` to every
@@ -131,20 +150,33 @@ pub struct Trial {
     derivative: Vec<f64>,
 }
 
+impl PartialEq for Trial {
+    fn eq(&self, other: &Self) -> bool {
+        // Compare the computed results and their readiness. Acceptance
+        // checks the source snapshot separately.
+        self.time == other.time
+            && self.state.is_some() == other.state.is_some()
+            && self.linearized == other.linearized
+            && self.charges == other.charges
+            && self.derivative == other.derivative
+    }
+}
+
 impl Trial {
     /// A zeroed trial for a block of `terminals` terminals and `lanes`
     /// instances.
     pub fn new(terminals: usize, lanes: usize) -> Self {
         Self {
             time: 0.0,
-            revision: 0,
+            state: None,
             linearized: Linearized::new(terminals, lanes),
             charges: Charges::new(terminals, lanes),
             derivative: vec![0.0; terminals * lanes],
         }
     }
 
-    /// The time of the trial point.
+    /// The time of the last completed linearization, or zero before the
+    /// first.
     pub fn time(&self) -> f64 {
         self.time
     }
@@ -177,10 +209,12 @@ impl Trial {
         self.derivative[terminal * self.lanes() + lane]
     }
 
-    /// `true` when every current, conductance, charge, capacitance and
-    /// `dq/dt` of instance `lane` is finite.
+    /// `true` after a completed linearization when every current,
+    /// conductance, charge, capacitance and `dq/dt` of instance `lane`
+    /// is finite.
     pub fn is_finite(&self, lane: usize) -> bool {
-        self.linearized.is_finite(lane)
+        self.state.is_some()
+            && self.linearized.is_finite(lane)
             && self.charges.is_finite(lane)
             && self.derivative[lane..]
                 .iter()
@@ -194,7 +228,7 @@ impl Trial {
 ///
 /// One history belongs to one block and one run. It holds the last two
 /// accepted points of every lane, the charge at each and `dq/dt` at the
-/// last, and the rule. Nothing but [`accept`](Self::accept) changes it.
+/// last, and the rule. Only [`accept`](Self::accept) advances these points.
 ///
 /// - **The initial history.** The first point given to the history, at
 ///   time zero or wherever the run starts, is an operating point: `dq/dt`
@@ -204,19 +238,18 @@ impl Trial {
 ///   Euler steps before it uses order two: from the initial point, and
 ///   again after every [`restart`](Self::restart). Backward Euler itself
 ///   stays at order one.
-/// - **Stale trials.** A trial holds only for the history it was computed
-///   from: an accept or a restart makes every earlier trial stale, and
-///   [`accept`](Self::accept) refuses it.
+/// - **Stale trials.** A trial holds only for the accepted snapshot used to
+///   compute it. A clone shares that snapshot until it accepts or restarts.
+///   Independent runs and diverged clones have distinct snapshots.
 /// - **What advances the history.** Only an accepted trial: every trial
 ///   evaluation reads the history through a shared reference, however many
 ///   there are at one time point and whatever their times.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ChargeHistory {
     terminals: usize,
     lanes: usize,
     rule: Rule,
-    /// Counts the changes to the history, from one, to tell a stale trial.
-    revision: u64,
+    state: HistoryStateId,
     /// The accepted steps since the initial point or the last restart.
     steps: usize,
     /// The time of the last accepted point and of the one before it.
@@ -228,6 +261,20 @@ pub struct ChargeHistory {
     derivative: Vec<f64>,
 }
 
+impl PartialEq for ChargeHistory {
+    fn eq(&self, other: &Self) -> bool {
+        // Equality describes the integration data. The snapshot ID only
+        // governs which trials each history can accept.
+        self.terminals == other.terminals
+            && self.lanes == other.lanes
+            && self.rule == other.rule
+            && self.steps == other.steps
+            && self.time == other.time
+            && self.charge == other.charge
+            && self.derivative == other.derivative
+    }
+}
+
 impl ChargeHistory {
     /// An empty history for a block of `terminals` terminals and `lanes`
     /// instances, integrating by `rule`.
@@ -237,7 +284,7 @@ impl ChargeHistory {
             terminals,
             lanes,
             rule,
-            revision: 1,
+            state: HistoryStateId::fresh(),
             steps: 0,
             time: [None, None],
             charge: vec![0.0; 2 * points],
@@ -311,8 +358,10 @@ impl ChargeHistory {
     /// When the block or the trial has another number of terminals or
     /// instances than the history, when `v` is not the block's layout, when
     /// `time` or the step to it is not finite, or when `time` does not
-    /// advance past the last accepted point.
+    /// advance past the last accepted point. The trial is invalidated if
+    /// linearization panics, including in a block evaluator.
     pub fn linearize(&self, block: &dyn Block, time: f64, v: &[f64], gmin: f64, trial: &mut Trial) {
+        trial.state = None;
         self.check(block, trial);
         assert_eq!(
             v.len(),
@@ -327,32 +376,38 @@ impl ChargeHistory {
             time.is_finite(),
             "a trial at {time} is not at a finite time"
         );
-        trial.time = time;
-        trial.revision = self.revision;
+        let coefficients = self.time[0].map(|last| {
+            assert!(
+                time > last,
+                "a trial at {time} does not advance past the accepted time {last}"
+            );
+            let h = time - last;
+            assert!(
+                h.is_finite(),
+                "the step from {last} to {time} is not finite"
+            );
+            // The previous step, which only Gear-2 at order two reads.
+            let h1 = self.time[1].map_or(0.0, |before| last - before);
+            companion(self.rule.method(), self.order(), h, h1)
+        });
         // A block writes every entry; clearing first keeps a block that
         // leaves some alone from carrying the last trial's values over.
         trial.linearized.clear();
         trial.charges.clear();
         block.evaluate(v, gmin, &mut trial.linearized);
         block.evaluate_charge(v, &mut trial.charges);
-        let Some(last) = self.time[0] else {
+        if let Some(coefficients) = coefficients {
+            self.add_companion(trial, coefficients);
+        } else {
             // The initial point is an operating point: dq/dt is zero.
             trial.derivative.fill(0.0);
-            return;
-        };
-        assert!(
-            time > last,
-            "a trial at {time} does not advance past the accepted time {last}"
-        );
-        let h = time - last;
-        assert!(
-            h.is_finite(),
-            "the step from {last} to {time} is not finite"
-        );
-        // The previous step, which only Gear-2 at order two reads.
-        let h1 = self.time[1].map_or(0.0, |before| last - before);
+        }
+        trial.time = time;
+        trial.state = Some(self.state);
+    }
+
+    fn add_companion(&self, trial: &mut Trial, [a0, _, a2, kappa]: [f64; 4]) {
         // a1 is -(a0 + a2), which the differences below use.
-        let [a0, _, a2, kappa] = companion(self.rule.method(), self.order(), h, h1);
         let lanes = self.lanes;
         for terminal in 0..self.terminals {
             for lane in 0..lanes {
@@ -389,18 +444,17 @@ impl ChargeHistory {
     /// # Panics
     ///
     /// When the trial has another number of terminals or instances than
-    /// the history, or is stale: not computed by
-    /// [`linearize`](Self::linearize) since the last accept or restart.
+    /// the history, or was not successfully computed by
+    /// [`linearize`](Self::linearize) from the current accepted snapshot.
     pub fn accept(&mut self, trial: &Trial) {
         self.check_trial(trial);
         // A current trial advances past the accepted time: `linearize`
         // saw to it.
         assert!(
-            trial.revision == self.revision,
-            "the trial at {} is stale: linearize it again after the last accept or restart",
-            trial.time
+            trial.state == Some(self.state),
+            "the trial must be linearized successfully from the current charge history"
         );
-        self.revision += 1;
+        let state = HistoryStateId::fresh();
         let points = self.terminals * self.lanes;
         self.charge.copy_within(0..points, points);
         for terminal in 0..self.terminals {
@@ -417,6 +471,7 @@ impl ChargeHistory {
         } else {
             0
         };
+        self.state = state;
     }
 
     /// Restarts the rule at order one, with backward Euler, from the last
@@ -427,7 +482,7 @@ impl ChargeHistory {
     /// first accepted point it changes nothing.
     pub fn restart(&mut self) {
         if self.time[0].is_some() {
-            self.revision += 1;
+            self.state = HistoryStateId::fresh();
         }
         self.steps = 0;
     }
