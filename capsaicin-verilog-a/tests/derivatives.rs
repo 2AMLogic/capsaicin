@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use capsaicin_verilog_a::graph::{Inputs, NodeId, NodeKind, Value};
 use capsaicin_verilog_a::{
-    Config, EvalError, FlowSplitError, FsProvider, JacobianError, Lowerer, Model, Parser,
-    Preprocessor,
+    Config, EvalError, FlowSplitError, FsProvider, Function, Jacobian, JacobianError, Lowerer,
+    Model, Parser, Preprocessor, Type, UnaryOp,
 };
 
 /// The disciplines of the smoke models, as `disciplines.va` declares them.
@@ -937,6 +937,115 @@ fn terminal_entries_round_after_both_branch_and_voltage_incidence() {
         assert_eq!(jacobian.conductance[net][p], sign * 1e-17);
         assert_eq!(jacobian.capacitance[net][p], sign * 2e-17);
     }
+}
+
+#[test]
+fn moving_a_terminal_differentiates_both_probes_within_one_branch() {
+    let mut model = four_nets(
+        "real x, y, f;
+         analog begin
+           x = V(p,n);
+           y = V(p,c);
+           f = 1e6*(x-y) + 1e-12*x;
+           I(p,n) <+ f + ddt(1e-9*f);
+         end",
+    );
+    let p = model.net("p").unwrap();
+    let n = model.net("n").unwrap();
+    let at = jacobian_at(&mut model, &[0.0, 0.0], 300.0);
+    // Raising p alone raises both probes. The large term cancels before
+    // the small one is added, for both the current and the charge.
+    let h = 1e-6;
+    let plus = jacobian_at(&mut model, &[h, h], 300.0);
+    let minus = jacobian_at(&mut model, &[-h, -h], 300.0);
+    for (net, sign) in [(p, 1.0), (n, -1.0)] {
+        let current = |j: &Jacobian| real(j.point.currents[net].as_ref().unwrap());
+        let charge = |j: &Jacobian| j.currents[net].as_ref().unwrap().charge_value;
+        let g = (current(&plus) - current(&minus)) / (2.0 * h);
+        let c = (charge(&plus) - charge(&minus)) / (2.0 * h);
+        exact(g, sign * 1e-12);
+        exact(c, sign * 1e-21);
+        exact(at.conductance[net][p], g);
+        exact(at.capacitance[net][p], c);
+    }
+}
+
+#[test]
+fn editing_the_roots_refreshes_the_split_and_jacobian() {
+    let mut model = module("analog I(p,n) <+ 2.0*V(p,n) + ddt(3.0*V(p,n));");
+    let initial = jacobian_at(&mut model, &[1.0], 300.0);
+    assert_eq!(initial.flows[0].as_ref().unwrap().resistive, [2.0]);
+    assert_eq!(initial.flows[0].as_ref().unwrap().charge, [3.0]);
+
+    let p = model.net("p").unwrap();
+    let n = model.net("n").unwrap();
+    let v = model.voltages[0].node;
+    let minus_v = model.graph.push(
+        NodeKind::Unary(UnaryOp::Minus, v),
+        Type::Real,
+        model.site.clone(),
+    );
+    model.flows[0] = Some(v);
+    model.currents[p] = Some(v);
+    model.currents[n] = Some(minus_v);
+    model.split_flows().unwrap();
+    assert_eq!(model.flow_parts[0].unwrap().resistive, Some(v));
+    assert_eq!(model.current_parts[n].unwrap().resistive, Some(minus_v));
+    let jacobian = jacobian_at(&mut model, &[1.0], 300.0);
+    assert_eq!(real(jacobian.point.flows[0].as_ref().unwrap()), 1.0);
+    assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive, [1.0]);
+    for (net, sign) in [(p, 1.0), (n, -1.0)] {
+        let current = jacobian.currents[net].as_ref().unwrap();
+        assert_eq!(current.resistive, [sign]);
+        assert_eq!(current.charge_value, 0.0);
+        assert_eq!(current.charge, [0.0]);
+        assert_eq!(jacobian.conductance[net][p], sign);
+        assert_eq!(jacobian.capacitance[net][p], 0.0);
+    }
+}
+
+#[test]
+fn replacing_the_graph_refreshes_parts_even_when_the_root_ids_match() {
+    let mut model = module("analog I(p,n) <+ 2.0*V(p,n) + ddt(3.0*V(p,n));");
+    let mut replacement = module("analog I(p,n) <+ ddt(2.0*V(p,n)) + 3.0*V(p,n);");
+    let original = jacobian_at(&mut model, &[1.0], 300.0);
+    let expected = jacobian_at(&mut replacement, &[1.0], 300.0);
+    assert_eq!(model.flows, replacement.flows);
+    assert_eq!(model.currents, replacement.currents);
+    assert_eq!(model.graph.len(), replacement.graph.len());
+    assert_ne!(original, expected);
+    model.graph = replacement.graph;
+    assert_eq!(jacobian_at(&mut model, &[1.0], 300.0), expected);
+}
+
+#[test]
+fn a_failed_resplit_rolls_back_and_the_edited_model_can_retry() {
+    let mut model = module("analog I(p,n) <+ V(p,n);");
+    model.split_flows().unwrap();
+    let site = model.site.clone();
+    let v = model.voltages[0].node;
+    let mut push = |kind| model.graph.push(kind, Type::Real, site.clone());
+    let ddt = push(NodeKind::Ddt(v));
+    let negative = push(NodeKind::Unary(UnaryOp::Minus, ddt));
+    let bad = push(NodeKind::Call(Function::Abs, vec![ddt]));
+    let len = model.graph.len();
+    let p = model.net("p").unwrap();
+    let n = model.net("n").unwrap();
+    model.flows[0] = Some(negative);
+    model.currents[p] = Some(negative);
+    model.currents[n] = Some(bad);
+    assert_eq!(model.split_flows().unwrap_err().at, bad);
+    assert_eq!(model.graph.len(), len);
+    assert!(model.flow_parts.is_empty() && model.current_parts.is_empty());
+
+    model.currents[n] = Some(ddt);
+    let jacobian = jacobian_at(&mut model, &[1.0], 300.0);
+    assert_eq!(jacobian.flows[0].as_ref().unwrap().charge_value, -1.0);
+    assert_eq!(jacobian.capacitance[p][p], -1.0);
+    assert_eq!(jacobian.capacitance[n][p], 1.0);
+    let len = model.graph.len();
+    model.split_flows().unwrap();
+    assert_eq!(model.graph.len(), len);
 }
 
 /// A model with no analog block has no flow to split: the parts and the

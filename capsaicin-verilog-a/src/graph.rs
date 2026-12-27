@@ -35,9 +35,11 @@
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::ast::{BinaryOp, Site, UnaryOp};
+use crate::diff::FlowParts;
 use crate::source::Span;
 
 /// A value of the graph, or of a parameter: an integer, a real or a string
@@ -338,9 +340,17 @@ impl fmt::Display for NodeId {
 }
 
 /// A typed expression graph in topological order.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Graph {
     nodes: Vec<Node>,
+    /// Decompositions of immutable nodes in this graph, keyed by source node.
+    pub(crate) split_parts: HashMap<NodeId, FlowParts>,
+}
+
+impl PartialEq for Graph {
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes
+    }
 }
 
 impl Graph {
@@ -1065,22 +1075,19 @@ mod tests {
         let rounded = graph.push(NodeKind::ToInteger(half), Type::Integer, site());
         let rounded_negative =
             graph.push(NodeKind::ToInteger(negative_half), Type::Integer, site());
-        let zero = graph.integer(0, site());
-        let by_zero = graph.push(
-            NodeKind::Binary(BinaryOp::Modulo, a, zero),
-            Type::Integer,
-            site(),
-        );
         let inputs = Inputs::new(&[], &[], 0.0);
-        // The graph without the remainder by zero has a value for every node.
-        let sound = Graph {
-            nodes: graph.nodes[..by_zero.index()].to_vec(),
-        };
-        let values = sound.evaluate(&inputs).unwrap();
+        let values = graph.evaluate(&inputs).unwrap();
         assert_eq!(values[quotient.index()], Value::Integer(3));
         assert_eq!(values[wrapped.index()], Value::Integer(i32::MIN));
         assert_eq!(values[rounded.index()], Value::Integer(3));
         assert_eq!(values[rounded_negative.index()], Value::Integer(-3));
+
+        let zero = graph.integer(0, site());
+        graph.push(
+            NodeKind::Binary(BinaryOp::Modulo, a, zero),
+            Type::Integer,
+            site(),
+        );
         assert_eq!(graph.evaluate(&inputs), Err(EvalError::DivideByZero(a)));
     }
 

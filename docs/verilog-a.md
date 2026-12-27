@@ -968,20 +968,22 @@ crate.** `Model::jacobian(&mut self, &inputs)` returns the operating
 point of `Model::operating_point` with the derivative, with respect to
 every voltage input, of the resistive part and of the charge of each
 branch flow (`Jacobian::flows`) and of each net current
-(`Jacobian::currents`), and the terminal Jacobian over the nets that
-follows from the latter: `Jacobian::conductance[i][j]` is the derivative of
+(`Jacobian::currents`). It also returns the terminal Jacobian over the
+nets. `Jacobian::conductance[i][j]` is the derivative of
 the resistive current out of net `i` with respect to the potential of net
 `j`, and `Jacobian::capacitance[i][j]` that of the charge out of net `i`.
 A voltage input is the potential of its first net less that of its second,
-or of its first net alone over ground, so the two forms differ by that
-signed sum. `Graph::tangents` is the forward-mode evaluator under it: the
-value and the derivative of every node along one direction of the voltage
-inputs. The method is `&mut self` because the split appends nodes to the
-graph, once; `Model::split_flows` does that step alone and leaves the
-parts in `Model::flow_parts` and `Model::current_parts`, each a
-`FlowParts { resistive, charge }` of two optional nodes, for a consumer
-that emits code for them. Every rule below is the crate's own except where
-it cites the LRM.
+or of its first net alone over ground. To compute column `j`, the
+forward-mode evaluator seeds each probe with the signed change caused by
+raising net `j` and differentiates the net currents along that direction.
+`Graph::tangents` exposes the value and derivative of every node along a
+caller-supplied direction. `Model::jacobian` takes `&mut self` because the
+split can append nodes. For code generation, `Model::split_flows`
+populates `Model::flow_parts` and `Model::current_parts` with
+`FlowParts { resistive, charge }`, the two optional node IDs of each
+contributing flow. Both methods refresh the parts from the current roots
+and reuse decompositions already computed in the same graph. Every rule
+below is the crate's own except where it cites the LRM.
 
 - **The split of a flow.** A simulator stamps the resistive current and
   the charge of a branch apart, so a flow is written `g + ddt(q)` with `g`
@@ -1081,11 +1083,11 @@ it cites the LRM.
   of the terminal Jacobian sums to zero over the nets; and when no branch
   goes to ground, a common shift of every potential changes no branch
   voltage, so each row sums to zero too. A branch to ground carries the
-  difference to ground instead, and its column sums to that current. Each
-  net-current derivative sums the signed slopes of its incident branches.
-  Each terminal matrix entry sums the branch slopes with both the branch
-  and voltage incidence signs before rounding. This preserves cancellation
-  residuals across parallel branches and voltage probes. On
+  difference to ground instead, and its column sums to that current.
+  In a terminal column, probes that share the moving net vary together
+  inside each branch expression. For example, moving `p` gives zero slope
+  to `V(p,n) - V(p,c)`, so a much smaller term added to that difference
+  survives. The net sum then combines the signed branch slopes. On
   `resistor.va` and `diode.va` the Jacobian is `1 / R` and
   `is / (n * vt) * exp(vd / (n * vt))`, the conductance from `p` to `n` and
   its negation back, with no charge; on `capacitor.va` the capacitance is

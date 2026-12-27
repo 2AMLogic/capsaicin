@@ -660,14 +660,12 @@ pub struct Model {
     pub graph: Graph,
     /// The resistive part and the charge of each branch flow, in the order
     /// of [`Model::flows`]: `None` where nothing contributes to the branch.
-    /// Empty until [`Model::split_flows`] succeeds, which appends the nodes
-    /// of the parts to the graph.
+    /// Populated by [`Model::split_flows`]. Call it again after editing the
+    /// roots or replacing the graph to refresh both lists of parts.
     pub flow_parts: Vec<Option<FlowParts>>,
     /// The same for the current out of each net, in the order of
     /// [`Model::currents`].
     pub current_parts: Vec<Option<FlowParts>>,
-    /// Whether [`Model::split_flows`] has succeeded.
-    pub(crate) split: bool,
     statement_checks: Vec<StatementCheck>,
 }
 
@@ -1115,7 +1113,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 graph: Graph::new(),
                 flow_parts: Vec::new(),
                 current_parts: Vec::new(),
-                split: false,
                 statement_checks: Vec::new(),
             },
             names: Vec::new(),

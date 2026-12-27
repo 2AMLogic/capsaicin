@@ -76,7 +76,7 @@ use crate::graph::{
     Constants, EvalError, Evaluation, Function, Graph, Input, Inputs, Node, NodeId, NodeKind, Type,
     Value,
 };
-use crate::lower::{Model, OperatingPoint, Voltage};
+use crate::lower::{Model, OperatingPoint};
 use crate::source::Span;
 
 /// The value and the derivative of every node of a graph along one
@@ -554,24 +554,19 @@ impl fmt::Display for JacobianError {
     }
 }
 
-impl Model {
-    /// Writes each branch flow and each net current of the model as
-    /// `resistive + ddt(charge)`, with both parts free of `ddt`, and keeps
-    /// them in [`Model::flow_parts`] and [`Model::current_parts`], appending
-    /// the nodes of the parts to the graph. The split follows a `ddt`
-    /// through addition, subtraction, negation, a scale by a value that
-    /// cannot change during a simulation and a choice between such values;
-    /// see this module's documentation. A flow that uses `ddt` in any other
-    /// way is a [`FlowSplitError`], and nothing is split then. Calling it
-    /// again after it succeeded does nothing.
-    pub fn split_flows(&mut self) -> Result<(), FlowSplitError> {
-        if self.split {
+impl Graph {
+    /// Split the roots that have no parts yet. Node IDs belong to this
+    /// graph, and appending nodes preserves previously computed parts.
+    fn split_roots(&mut self, roots: impl Iterator<Item = NodeId>) -> Result<(), FlowSplitError> {
+        let missing: Vec<_> = roots
+            .filter(|id| !self.split_parts.contains_key(id))
+            .collect();
+        if missing.is_empty() {
             return Ok(());
         }
-        let reads = reads_ddt(&self.graph);
-        let len = self.graph.len();
-        let roots = self.flows.iter().chain(&self.currents).copied();
-        let operands = operands_of(&self.graph, roots.clone().flatten());
+        let len = self.len();
+        let reads = reads_ddt(self);
+        let operands = operands_of(self, missing.iter().copied());
         // The parts of each node, or the node that stops its split.
         let zero = FlowParts {
             resistive: None,
@@ -586,8 +581,10 @@ impl Model {
                 continue;
             }
             let id = NodeId::from_index(index);
-            parts[index] = if reads[index] {
-                split_node(&mut self.graph, &reads, &parts, id)
+            parts[index] = if let Some(&known) = self.split_parts.get(&id) {
+                Ok(known)
+            } else if reads[index] {
+                split_node(self, &reads, &parts, id)
             } else {
                 Ok(FlowParts {
                     resistive: Some(id),
@@ -595,27 +592,43 @@ impl Model {
                 })
             };
         }
-        let split_parts = roots
-            .map(|flow| {
-                flow.map(|flow| parts[flow.index()].map_err(|at| (flow, at)))
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>();
-        let mut split_parts = match split_parts {
-            Ok(parts) => parts,
-            Err((flow, at)) => {
-                // Nothing is split: drop the parts appended so far.
-                self.graph.truncate(len);
+        for flow in missing {
+            if let Err(at) = parts[flow.index()] {
+                self.truncate(len);
                 return Err(FlowSplitError {
                     flow,
                     at,
-                    span: self.graph.node(at).site.start,
+                    span: self.node(at).site.start,
                 });
             }
-        };
-        self.current_parts = split_parts.split_off(self.flows.len());
-        self.flow_parts = split_parts;
-        self.split = true;
+        }
+        // Publish only after every root succeeded, so cached IDs always
+        // refer to nodes retained in this graph.
+        for (index, used) in operands.into_iter().enumerate() {
+            if used {
+                let split = parts[index].expect("operand of a successfully split flow");
+                self.split_parts.insert(NodeId::from_index(index), split);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Model {
+    /// Writes each branch flow and each net current as `resistive + ddt(charge)`
+    /// and refreshes [`Model::flow_parts`] and [`Model::current_parts`] from
+    /// the current roots. The graph reuses parts it already holds. The split
+    /// follows a `ddt` through the operations in this module's documentation.
+    /// A flow that uses `ddt` in any other way is a [`FlowSplitError`], and
+    /// both output lists are empty on error.
+    pub fn split_flows(&mut self) -> Result<(), FlowSplitError> {
+        self.flow_parts.clear();
+        self.current_parts.clear();
+        self.graph
+            .split_roots(self.flows.iter().chain(&self.currents).flatten().copied())?;
+        let parts = |root: &Option<NodeId>| root.map(|id| self.graph.split_parts[&id]);
+        self.flow_parts.extend(self.flows.iter().map(parts));
+        self.current_parts.extend(self.currents.iter().map(parts));
         Ok(())
     }
 
@@ -652,38 +665,28 @@ impl Model {
                     let (Some(parts), Some(jacobian)) = (parts, jacobian) else {
                         continue;
                     };
-                    if let Some(node) = parts.resistive {
-                        jacobian.resistive[k] = self.derivative(&mut evaluation, node, inputs)?;
-                    }
-                    if let Some(node) = parts.charge {
-                        jacobian.charge[k] = self.derivative(&mut evaluation, node, inputs)?;
-                    }
+                    (jacobian.resistive[k], jacobian.charge[k]) =
+                        self.part_slopes(*parts, &mut evaluation, inputs)?;
                 }
             }
         }
-        let mut incident = vec![Vec::new(); self.nets.len()];
-        for (branch, flow) in self.branches.iter().zip(&flows) {
-            if let Some(flow) = flow {
-                incident[branch.plus].push((flow, 1.0));
-                if let Some(minus) = branch.minus {
-                    incident[minus].push((flow, -1.0));
-                }
-            }
-        }
-        let matrix = |part: fn(&FlowJacobian) -> &[f64]| terminal(&incident, part, &self.voltages);
-        let conductance = matrix(|jacobian| &jacobian.resistive);
-        let capacitance = matrix(|jacobian| &jacobian.charge);
-        // A sum of finite branch slopes can overflow at a terminal.
-        // Report the net whose current overflows.
-        for (net, (conductive, capacitive)) in conductance.iter().zip(&capacitance).enumerate() {
-            if conductive
+        // Moving one net changes all probes touching it together. Seed
+        // those changes at the inputs so they can cancel within a branch.
+        let nets = self.nets.len();
+        let mut conductance = vec![vec![0.0; nets]; nets];
+        let mut capacitance = vec![vec![0.0; nets]; nets];
+        for moved in 0..nets {
+            let direction = self
+                .voltages
                 .iter()
-                .chain(capacitive)
-                .any(|entry| !entry.is_finite())
-            {
-                let node = self.currents[net].expect("a net with an entry");
-                let span = self.graph.node(node).site.start;
-                return Err(EvalError::NonFiniteDerivative { node, span }.into());
+                .map(|v| f64::from(v.plus == moved) - f64::from(v.minus == Some(moved)))
+                .collect();
+            let mut evaluation = self.graph.differentiation(direction);
+            for (net, parts) in self.current_parts.iter().enumerate() {
+                if let Some(parts) = parts {
+                    (conductance[net][moved], capacitance[net][moved]) =
+                        self.part_slopes(*parts, &mut evaluation, inputs)?;
+                }
             }
         }
         Ok(Jacobian {
@@ -724,23 +727,26 @@ impl Model {
             .collect()
     }
 
-    /// The derivative of `node`, which must be finite: a flow it belongs
-    /// to is finite, so a NaN or an infinity here is a singular point.
-    fn derivative(
+    /// The slopes of the resistive part and charge along one direction.
+    fn part_slopes(
         &self,
+        parts: FlowParts,
         evaluation: &mut Evaluation<'_>,
-        node: NodeId,
         inputs: &Inputs<'_>,
-    ) -> Result<f64, EvalError> {
-        let slope = evaluation.tangent(node, inputs)?;
-        if slope.is_finite() {
-            Ok(slope)
-        } else {
-            Err(EvalError::NonFiniteDerivative {
-                node,
-                span: self.graph.node(node).site.start,
-            })
-        }
+    ) -> Result<(f64, f64), EvalError> {
+        let mut slope = |node: Option<NodeId>| {
+            let Some(node) = node else { return Ok(0.0) };
+            let value = evaluation.tangent(node, inputs)?;
+            if value.is_finite() {
+                Ok(value)
+            } else {
+                Err(EvalError::NonFiniteDerivative {
+                    node,
+                    span: self.graph.node(node).site.start,
+                })
+            }
+        };
+        Ok((slope(parts.resistive)?, slope(parts.charge)?))
     }
 }
 
@@ -1008,38 +1014,6 @@ fn split_node(
         }
         _ => return Err(id),
     })
-}
-
-/// Assemble each matrix entry from branch slopes. Both the output branch
-/// and the input voltage contribute an incidence sign. Rounding net
-/// current derivatives before applying the voltage signs can lose a
-/// residual when different voltage inputs respond to the same net.
-fn terminal(
-    incident: &[Vec<(&FlowJacobian, f64)>],
-    part: fn(&FlowJacobian) -> &[f64],
-    voltages: &[Voltage],
-) -> Vec<Vec<f64>> {
-    let nets = incident.len();
-    let mut matrix = vec![vec![0.0; nets]; nets];
-    let mut terms = vec![Vec::new(); nets];
-    for (row, branches) in matrix.iter_mut().zip(incident) {
-        for &(flow, sign) in branches {
-            for (&slope, voltage) in part(flow).iter().zip(voltages) {
-                if slope != 0.0 {
-                    let signed = sign * slope;
-                    terms[voltage.plus].push(signed);
-                    if let Some(minus) = voltage.minus {
-                        terms[minus].push(-signed);
-                    }
-                }
-            }
-        }
-        for (entry, slopes) in row.iter_mut().zip(&mut terms) {
-            *entry = terminal_sum(slopes.iter().copied());
-            slopes.clear();
-        }
-    }
-    matrix
 }
 
 /// Sum a net's signed branch values or slopes, rounding only after all
