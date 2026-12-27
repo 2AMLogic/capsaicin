@@ -67,23 +67,102 @@ impl SmokeResistorInstance {
             &SmokeResistor::PARAMETERS,
             &SmokeResistor::NOT_OVERRIDABLE,
         )?;
-        let p0: f64 = match support::override_of(overrides, "r") {
-            Some(value) => value.real(module, "r")?,
+        let p0 = support::override_of(overrides, "r")
+            .map(|value| value.real(module, "r"))
+            .transpose()?;
+        let p1 = support::override_of(overrides, "tc1")
+            .map(|value| value.real(module, "tc1"))
+            .transpose()?;
+        let p2 = support::override_of(overrides, "count")
+            .map(|value| value.integer(module, "count"))
+            .transpose()?;
+        let p3 = support::override_of(overrides, "model_name")
+            .map(|value| value.text(module, "model_name"))
+            .transpose()?;
+        Self::resolve(temperature, p0, p1, p2, p3)
+    }
+
+    #[allow(unused_variables)]
+    fn resolve(
+        temperature: f64,
+        p0: Option<f64>,
+        p1: Option<f64>,
+        p2: Option<i32>,
+        p3: Option<String>,
+    ) -> Result<Self, support::BindError> {
+        let module = "smoke_resistor";
+        if !temperature.is_finite() {
+            return Err(support::BindError::not_finite(module, "$temperature"));
+        }
+        let p0: f64 = match p0 {
+            Some(value) => value,
             None => 1000.0,
         };
-        let p1: f64 = match support::override_of(overrides, "tc1") {
-            Some(value) => value.real(module, "tc1")?,
+        if !p0.is_finite() {
+            return Err(support::BindError::not_finite(module, "r"));
+        }
+        let value = p0;
+        let mut allowed = false;
+        let excluded = false;
+        let low: f64 = 0.0;
+        let high: f64 = f64::INFINITY;
+        if low >= high || low.is_nan() || high.is_nan() {
+            return Err(support::BindError::invalid_range(module, "r"));
+        }
+        if low < value && value < high {
+            allowed = true;
+        }
+        if !(allowed && !excluded) {
+            return Err(support::BindError::out_of_range(module, "r", p0.into()));
+        }
+        let p1: f64 = match p1 {
+            Some(value) => value,
             None => 0.0,
         };
-        let p2: i32 = match support::override_of(overrides, "count") {
-            Some(value) => value.integer(module, "count")?,
+        if !p1.is_finite() {
+            return Err(support::BindError::not_finite(module, "tc1"));
+        }
+        let value = p1;
+        let mut allowed = false;
+        let excluded = false;
+        let n6: f64 = 0.1;
+        let n7: f64 = -n6;
+        let low: f64 = n7;
+        let high: f64 = 0.1;
+        if low >= high || low.is_nan() || high.is_nan() {
+            return Err(support::BindError::invalid_range(module, "tc1"));
+        }
+        if low <= value && value <= high {
+            allowed = true;
+        }
+        if !(allowed && !excluded) {
+            return Err(support::BindError::out_of_range(module, "tc1", p1.into()));
+        }
+        let p2: i32 = match p2 {
+            Some(value) => value,
             None => 1,
         };
-        let p3: String = match support::override_of(overrides, "model_name") {
-            Some(value) => value.text(module, "model_name")?,
+        let value = f64::from(p2);
+        let mut allowed = false;
+        let mut excluded = false;
+        let low: f64 = 1.0;
+        let high: f64 = f64::INFINITY;
+        if low >= high || low.is_nan() || high.is_nan() {
+            return Err(support::BindError::invalid_range(module, "count"));
+        }
+        if low <= value && value < high {
+            allowed = true;
+        }
+        if 2.0 == value {
+            excluded = true;
+        }
+        if !(allowed && !excluded) {
+            return Err(support::BindError::out_of_range(module, "count", p2.into()));
+        }
+        let p3: String = match p3 {
+            Some(value) => value,
             None => String::from("smoke_resistor"),
         };
-        SmokeResistor::check(p0, p1, p2)?;
         Ok(Self {
             r: p0,
             tc1: p1,
@@ -107,65 +186,6 @@ impl SmokeResistor {
     /// The instances the block holds a column for.
     pub fn lanes(&self) -> usize {
         self.columns.temperature.len()
-    }
-
-    /// Checks the values of one instance against the ranges of their parameters
-    /// (LRM 3.4.2) and for finiteness, naming the parameter in every error.
-    fn check(p0: f64, p1: f64, p2: i32) -> Result<(), support::BindError> {
-        let module = "smoke_resistor";
-        if !p0.is_finite() {
-            return Err(support::BindError::not_finite(module, "r"));
-        }
-        let value = p0;
-        let mut allowed = false;
-        let excluded = false;
-        let low: f64 = 0.0;
-        let high: f64 = f64::INFINITY;
-        if low >= high || low.is_nan() || high.is_nan() {
-            return Err(support::BindError::invalid_range(module, "r"));
-        }
-        if low < value && value < high {
-            allowed = true;
-        }
-        if !(allowed && !excluded) {
-            return Err(support::BindError::out_of_range(module, "r", p0.into()));
-        }
-        if !p1.is_finite() {
-            return Err(support::BindError::not_finite(module, "tc1"));
-        }
-        let value = p1;
-        let mut allowed = false;
-        let excluded = false;
-        let n7 = -0.1;
-        let low: f64 = n7;
-        let high: f64 = 0.1;
-        if low >= high || low.is_nan() || high.is_nan() {
-            return Err(support::BindError::invalid_range(module, "tc1"));
-        }
-        if low <= value && value <= high {
-            allowed = true;
-        }
-        if !(allowed && !excluded) {
-            return Err(support::BindError::out_of_range(module, "tc1", p1.into()));
-        }
-        let value = f64::from(p2);
-        let mut allowed = false;
-        let mut excluded = false;
-        let low: f64 = 1.0;
-        let high: f64 = f64::INFINITY;
-        if low >= high || low.is_nan() || high.is_nan() {
-            return Err(support::BindError::invalid_range(module, "count"));
-        }
-        if low <= value && value < high {
-            allowed = true;
-        }
-        if 2.0 == value {
-            excluded = true;
-        }
-        if !(allowed && !excluded) {
-            return Err(support::BindError::out_of_range(module, "count", p2.into()));
-        }
-        Ok(())
     }
 
     /// A block with one lane per entry of `columns`, after checking that every
@@ -198,7 +218,13 @@ impl SmokeResistor {
             ));
         }
         for lane in 0..lanes {
-            Self::check(columns.r[lane], columns.tc1[lane], columns.count[lane])?;
+            SmokeResistorInstance::resolve(
+                columns.temperature[lane],
+                Some(columns.r[lane]),
+                Some(columns.tc1[lane]),
+                Some(columns.count[lane]),
+                None,
+            )?;
         }
         Ok(Self {
             columns,
@@ -224,34 +250,36 @@ impl Block for SmokeResistor {
         Self::TERMINALS
     }
 
+    #[allow(unused_variables)]
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         let lanes = out.lanes();
         if lanes > self.lanes() {
             panic!(
-                "smoke_resistor: {lanes} instances, {} lanes bound",
+                "{}: {lanes} instances, {} lanes bound",
+                "smoke_resistor",
                 self.lanes()
             );
         }
         for lane in 0..lanes {
-            let n0 = v[0 * lanes + lane] - v[1 * lanes + lane];
+            let n0: f64 = v[0 * lanes + lane] - v[1 * lanes + lane];
             let d0_n0 = 1.0;
             let d1_n0 = -1.0;
-            let n2 = self.columns.r[lane];
-            let n5 = self.columns.tc1[lane];
-            let n10 = self.columns.count[lane];
-            let n14 = f64::from(n10);
-            let n15 = n14 * n2;
-            let n16 = 1.0;
-            let n17 = self.columns.temperature[lane];
-            let n18 = 273.15;
-            let n19 = n17 - n18;
-            let n20 = n5 * n19;
-            let n21 = n16 + n20;
-            let n22 = n15 * n21;
-            let n23 = n0 / n22;
+            let n2: f64 = self.columns.r[lane];
+            let n5: f64 = self.columns.tc1[lane];
+            let n10: i32 = self.columns.count[lane];
+            let n14: f64 = f64::from(n10);
+            let n15: f64 = n14 * n2;
+            let n16: f64 = 1.0;
+            let n17: f64 = self.columns.temperature[lane];
+            let n18: f64 = 273.15;
+            let n19: f64 = n17 - n18;
+            let n20: f64 = n5 * n19;
+            let n21: f64 = n16 + n20;
+            let n22: f64 = n15 * n21;
+            let n23: f64 = n0 / n22;
             let d0_n23 = support::over(d0_n0, n22);
             let d1_n23 = support::over(d1_n0, n22);
-            let n24 = -n23;
+            let n24: f64 = -n23;
             let d0_n24 = -d0_n23;
             let d1_n24 = -d1_n23;
             out.set_current(0, lane, n23 + gmin * n0);
@@ -260,6 +288,9 @@ impl Block for SmokeResistor {
             out.set_current(1, lane, n24 - gmin * n0);
             out.set_conductance(1, 0, lane, d0_n24 - gmin);
             out.set_conductance(1, 1, lane, d1_n24 + gmin);
+            if !n23.is_finite() {
+                support::invalidate_lane(out, lane);
+            }
         }
     }
 }

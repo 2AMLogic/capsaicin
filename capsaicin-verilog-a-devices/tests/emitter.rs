@@ -78,6 +78,28 @@ fn the_capacitor_is_refused_until_its_charge_can_be_emitted() {
 }
 
 #[test]
+fn a_voltage_only_internal_endpoint_is_diagnosed_at_the_probe() {
+    for probe in ["V(x, n)", "V(p, x)"] {
+        let mut model = lowered("electrical x;", &format!("I(p, n) <+ {probe};"));
+        let internal = model.net("x").unwrap();
+        let site_of_probe = model
+            .voltages
+            .iter()
+            .find(|v| v.plus == internal || v.minus == Some(internal))
+            .unwrap()
+            .site
+            .clone();
+        let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+        let EmitError::Unsupported { module, what, site } = error else {
+            panic!("{error}");
+        };
+        assert_eq!(module, "m");
+        assert!(what.contains("voltage endpoint 'x'"), "{what}");
+        assert_eq!(site, site_of_probe);
+    }
+}
+
+#[test]
 fn an_internal_net_that_carries_a_current_is_refused() {
     let error = refusal(
         "electrical internal;",

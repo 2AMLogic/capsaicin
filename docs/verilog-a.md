@@ -1179,9 +1179,10 @@ cargo run -p capsaicin-verilog-a --example emit -- --module smoke_diode \
 
 `--module` names the module when the file holds several; without it the file
 must hold exactly one. `-I<dir>` and `-Dname[=value]` are the
-preprocessor's. The path is written as the header of the file records it.
-The emitter's text is deterministic, the same model and the same path give
-the same bytes, and the toolchain's `rustfmt` lays it out;
+preprocessor options. Both joined and separate operands work. The header
+records the options and source path as Bash arguments.
+The same model, source path and preprocessor arguments give byte-identical
+output. The toolchain's `rustfmt` lays it out, and
 `tests/generated.rs` of the generated crate runs the same two steps for every
 committed file and fails on a difference, and the header of each file has
 its command.
@@ -1198,8 +1199,8 @@ One module gives three types, named after it in upper camel case
   instances the block holds a column for. Its `constants` field is public:
   the `k` and `q` of `$vt`, the LRM's selection by default.
 - **The columns**, `SmokeDiodeColumns`: the per-instance data as a struct
-  of arrays, one `Vec` per numeric parameter and one for the temperature,
-  one entry per lane. `SmokeDiode::new(columns)` checks that every column
+  of arrays, one public `Vec` per overridable numeric parameter and one for
+  temperature, with one entry per lane. `SmokeDiode::new(columns)` checks that every column
   has the length of the temperature column and every value of every lane
   against the ranges of its parameter, and gives the block. A string
   parameter has no column, as no expression reads it.
@@ -1235,7 +1236,13 @@ type, a column of the wrong length, and a value that is not finite. The
 last rule is the emitter's own, stricter than the graph's, where an infinite
 value passes a range that does not stop it: the block refuses it, so that
 no value but a finite one reaches `evaluate`. The same check runs in `new`
-and in `bind`, so a block built by either path holds valid columns only.
+and in `bind`. Both require a finite instance temperature and derive
+numeric `localparam` and named-block parameters from the preceding values.
+Those derived parameters have private storage and their ranges are checked
+even when the analog block does not read them. An override skips evaluation
+of its default. The override names are the names in the model. When two
+names would produce the same Rust field (including the instance's
+`temperature`), the emitter appends underscores to distinguish them.
 
 #### What `evaluate` does
 
@@ -1259,20 +1266,22 @@ reaches no sum whose other operand does not vary; a select takes the
 derivative of the arm its condition selects, as the value takes the arm;
 `min`, `max` and `abs` follow their equivalences of 4.3.1 at the
 discontinuity; `pow` and `atan2` keep their special cases (`x ** 0`, `0 ** y`
-at `y = 0`, and the jump across the negative real axis). What it does not
-keep is the exact sum of components of the derivative stage: each node
-rounds. The two agree to one unit in the last place at the inputs the
-generated crate tests, the biases, parameters, temperatures and constant
-selections of `tests/agreement.rs` (2026-12-27), and the test holds them to
-1e-12 relative.
+at `y = 0`, and the jump across the negative real axis). Intermediate slopes
+are binary64 values. At a terminal sum, the block uses the graph's accumulator
+for the signed currents and slopes, rounding after cancellation. Across the
+biases, parameters, temperatures and constant selections in `tests/agreement.rs`
+(2026-12-27), the largest difference from the graph was one unit in the last
+place. The test uses a relative tolerance of 1e-12.
 
-Every operand of a select and of a logical expression is evaluated, where
-the graph reads only the selected arm; a value that is not finite in an
-unselected arm does not reach the output, as the select does not take it.
-A value that is not finite in the selected path, a diode in overflow, is
-written as it is and is visible through `Linearized::is_finite`, and it
-changes no other lane; where the graph returns `EvalError::NonFiniteFlow`
-or `EvalError::Domain`, the block writes the infinity or the NaN.
+The block tracks domain errors separately from floating-point values.
+A reached assignment or condition carries its operand errors even when the
+result is unused or a later operation returns a finite number. The graph's
+statement guards, selects and short-circuit logical operators determine
+which errors reach the output. A reached branch assignment must also be
+finite. On error the block marks the affected lane non-finite, retaining
+any infinity or NaN it already computed. Other lanes are evaluated normally.
+`tests/compiled.rs` compiles additional modules and compares the resulting
+currents, conductances and per-lane error status with the graph.
 
 **gmin.** `Block::evaluate` receives the circuit's gmin, "the conductance
 the device places across its nonlinear branches" ([`block.rs`]). The
@@ -1311,7 +1320,8 @@ has a charge, and `Unsupported` for the rest:
   evaluates the operating point only, and `capacitor.va` is refused here
   until #281 gives it a transient path;
 - a net that carries a current and is not a port, as a block has no
-  terminal to write it into; a branch to ground, in a voltage or in a flow,
+  terminal to write it into; a voltage probe on an internal net, as the
+  block has no terminal to supply that potential; a branch to ground,
   as ground is not one of the module's ports; a port that is not `inout`;
   a module with no port;
 - the integer `/`, `%` and `**`, whose zero divisor or negative exponent has

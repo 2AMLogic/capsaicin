@@ -399,3 +399,23 @@ fn a_block_evaluates_its_bound_instances() {
             && out.current(0, 1) / out.current(0, 0) < 101.0
     );
 }
+
+#[test]
+fn nonfinite_temperatures_fail_on_every_construction_path() {
+    for t in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let expected = BindError::not_finite("smoke_diode", "$temperature");
+        assert_eq!(SmokeDiodeInstance::bind(t, &[]).unwrap_err(), expected);
+        let mut instance = SmokeDiodeInstance::bind(KELVIN, &[]).unwrap();
+        instance.temperature = t;
+        assert_eq!(
+            SmokeDiode::from_instances(&[instance]).unwrap_err(),
+            expected
+        );
+        let columns = SmokeDiodeColumns {
+            temperature: vec![KELVIN, t],
+            is: vec![1.0e-14; 2],
+            n: vec![1.0; 2],
+        };
+        assert_eq!(SmokeDiode::new(columns).unwrap_err(), expected);
+    }
+}

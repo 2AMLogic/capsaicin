@@ -22,7 +22,7 @@
 //!
 //! The values follow the graph's evaluation rule for rule; the derivatives
 //! follow the conventions of [`diff`](crate::diff) in plain `f64`
-//! arithmetic, with the exact-sum machinery left out: a chain-rule term
+//! arithmetic, with exact accumulation at terminal sums: a chain-rule term
 //! whose operand has derivative zero is left out at run time (the `term`
 //! and `over` helpers of the generated crate), an integer node has
 //! derivative zero, a select takes the selected arm's derivative, and
@@ -95,6 +95,16 @@ use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 /// # }
 /// ```
 pub fn emit(model: &mut Model, source: &str) -> Result<String, EmitError> {
+    emit_with_options(model, source, &[])
+}
+
+/// Emit with the preprocessor arguments used to read the source. The generated
+/// header records these arguments so the same input can be reproduced.
+pub fn emit_with_options(
+    model: &mut Model,
+    source: &str,
+    options: &[String],
+) -> Result<String, EmitError> {
     let module = model.name.clone();
     let unsupported = |what: String, site: &Site| EmitError::Unsupported {
         module: module.clone(),
@@ -143,6 +153,14 @@ pub fn emit(model: &mut Model, source: &str) -> Result<String, EmitError> {
         }
     }
     for voltage in &model.voltages {
+        for net in [Some(voltage.plus), voltage.minus].into_iter().flatten() {
+            if terminal_of(net).is_none() {
+                return Err(unsupported(
+                    format!("voltage endpoint '{}' is not a port", model.nets[net].name),
+                    &voltage.site,
+                ));
+            }
+        }
         if voltage.minus.is_none() {
             return Err(unsupported(
                 "a branch to ground: the block's terminals are the ports, and ground is not one of them"
@@ -165,13 +183,14 @@ pub fn emit(model: &mut Model, source: &str) -> Result<String, EmitError> {
         terminal[net] = Some(index);
     }
     let mut emitter = Emitter {
+        fields: parameter_fields(&model.parameters),
         model,
         terminal,
         needed: Vec::new(),
         depends: Vec::new(),
         slopes: Vec::new(),
     };
-    emitter.write(source)
+    emitter.write(source, options)
 }
 
 /// Why a model has no Rust device.
@@ -247,6 +266,7 @@ impl fmt::Display for EmitError {
 /// One pass over a model that has passed the checks of [`emit`].
 struct Emitter<'a> {
     model: &'a Model,
+    fields: Vec<String>,
     /// The terminal of each net: its index among the ports, when it is one.
     terminal: Vec<Option<usize>>,
     /// The nodes `evaluate` reads.
@@ -256,13 +276,6 @@ struct Emitter<'a> {
     /// The derivative of each real node with respect to each net, as Rust
     /// text, or `None` where that derivative is zero by construction.
     slopes: Vec<Vec<Option<String>>>,
-}
-
-/// How an expression names its operands: by their variable, or as a leaf
-/// that stands for itself, and as a real whatever their type.
-struct Operands<'a> {
-    operand: &'a dyn Fn(NodeId) -> Result<String, EmitError>,
-    real: &'a dyn Fn(NodeId) -> Result<String, EmitError>,
 }
 
 /// Where an expression stands: in `evaluate`, over the columns of a lane,
@@ -310,30 +323,20 @@ impl Emitter<'_> {
             .collect()
     }
 
-    /// The default node of a parameter whose value the columns do not carry,
-    /// a `localparam` or a parameter of a named block, when it is a number.
-    fn fixed_default(&self, k: usize) -> Option<NodeId> {
-        let parameter = &self.model.parameters[k];
-        if !Self::is_fixed(parameter) {
-            return None;
-        }
-        match parameter.default {
-            ParameterDefault::Number(node) => Some(node),
-            _ => None,
-        }
-    }
-
     fn is_fixed(parameter: &Parameter) -> bool {
         parameter.local || parameter.keyword == ParameterKeyword::Localparam
     }
 
     /// Marks every node `evaluate` reads: the port currents and the branch
-    /// voltages `gmin` is placed across, with their operands, and the defaults
-    /// of the parameters that have no column.
+    /// voltages used by `gmin`, and the values and guards of executed statements.
     fn find_needed(&mut self) {
         let len = self.model.graph.len();
         self.needed = vec![false; len];
         let mut stack: Vec<NodeId> = self.roots().collect();
+        for check in &self.model.statement_checks {
+            stack.extend(check.guard);
+            stack.push(check.value);
+        }
         stack.extend(self.gmin_branches().into_iter().map(|(_, _, node, _)| node));
         while let Some(id) = stack.pop() {
             if self.needed[id.index()] {
@@ -341,11 +344,6 @@ impl Emitter<'_> {
             }
             self.needed[id.index()] = true;
             let node = self.model.graph.node(id);
-            if let NodeKind::Input(Input::Parameter(k)) = node.kind {
-                if let Some(default) = self.fixed_default(k) {
-                    stack.push(default);
-                }
-            }
             node.kind.each_operand(|operand| stack.push(operand));
         }
     }
@@ -374,13 +372,6 @@ impl Emitter<'_> {
                     row[net] |= depends[operand.index()][net];
                 }
             });
-            if let NodeKind::Input(Input::Parameter(k)) = node.kind {
-                if let Some(default) = self.fixed_default(k) {
-                    for net in 0..nets {
-                        row[net] |= depends[default.index()][net];
-                    }
-                }
-            }
             depends[index] = row;
         }
         self.depends = depends;
@@ -508,7 +499,7 @@ impl Emitter<'_> {
             NodeKind::Unary(..) | NodeKind::ToInteger(_) => None,
             NodeKind::NetSum(terms) => {
                 let parts: Vec<String> = terms.iter().filter_map(|&t| d(t)).collect();
-                (!parts.is_empty()).then(|| parts.join(" + "))
+                (!parts.is_empty()).then(|| terminal_sum(&parts))
             }
             NodeKind::Binary(BinaryOp::Add, a, b) => sum(d(*a), d(*b)),
             NodeKind::Binary(BinaryOp::Subtract, a, b) => match (d(*a), d(*b)) {
@@ -555,7 +546,8 @@ impl Emitter<'_> {
                     Function::Exp => term(dx, own),
                     Function::Sqrt => over(dx, format!("2.0 * {own}")),
                     Function::Abs => dx.map(|dx| format!("support::abs_slope({x}, {dx})")),
-                    Function::Floor | Function::Ceil | Function::Vt => None,
+                    Function::Floor | Function::Ceil => None,
+                    Function::Vt => term(dx, "self.constants.boltzmann / self.constants.charge".to_owned()),
                     Function::Min => {
                         let (y, dy) = (y(), dy());
                         let varies = dx.is_some() || dy.is_some();
@@ -632,13 +624,7 @@ impl Emitter<'_> {
                 let (then, otherwise) = (d(*then), d(*otherwise));
                 let varies = then.is_some() || otherwise.is_some();
                 either(
-                    format!(
-                        "support::choose({} == {}, {}, {})",
-                        value(*condition),
-                        zero_of(self.model.graph.node(*condition).ty),
-                        zero(otherwise),
-                        zero(then)
-                    ),
+                    self.select(*condition, &zero(then), &zero(otherwise), Type::Real),
                     varies,
                 )
             }
@@ -654,97 +640,53 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
-    /// The Rust expression of node `id`: its operands are the variables of
-    /// the lower nodes in `evaluate`, and in `bind` a leaf operand stands
-    /// for itself, as `p0` or a literal.
+    /// A numeric operand in a real-valued operation.
+    fn real(&self, id: NodeId) -> String {
+        if self.model.graph.node(id).ty == Type::Integer {
+            format!("f64::from({id})")
+        } else {
+            id.to_string()
+        }
+    }
+
+    /// Every non-leaf expression reads typed node variables in both the
+    /// binder and the evaluator. Only leaf inputs depend on the context.
     fn expression(&self, id: NodeId, context: Context) -> Result<String, EmitError> {
         let node = self.model.graph.node(id);
         let ty = node.ty;
-        let operand = |operand: NodeId| -> Result<String, EmitError> {
-            if matches!(context, Context::Bind { .. }) && is_leaf(self.model.graph.node(operand)) {
-                self.expression(operand, context)
-            } else {
-                Ok(Self::var(operand))
-            }
-        };
-        let real = |real: NodeId| -> Result<String, EmitError> {
-            let text = operand(real)?;
-            Ok(if self.model.graph.node(real).ty == Type::Integer {
-                format!("f64::from({text})")
-            } else {
-                text
-            })
-        };
-        let operands = Operands {
-            operand: &operand,
-            real: &real,
-        };
         let text = match &node.kind {
             NodeKind::Input(input) => self.input(*input, context)?,
             NodeKind::Integer(i) => i.to_string(),
             NodeKind::Real(x) => format!("{x:?}"),
-            NodeKind::Unary(UnaryOp::Plus, a) => operand(*a)?,
-            NodeKind::Unary(UnaryOp::Minus, a) => {
-                let text = operand(*a)?;
-                if ty == Type::Integer {
-                    format!("{text}.wrapping_neg()")
-                } else {
-                    format!("-{text}")
-                }
-            }
+            NodeKind::Unary(UnaryOp::Plus, a) => a.to_string(),
+            NodeKind::Unary(UnaryOp::Minus, a) if ty == Type::Integer => format!("{a}.wrapping_neg()"),
+            NodeKind::Unary(UnaryOp::Minus, a) => format!("-{a}"),
             NodeKind::Unary(UnaryOp::LogicalNot, a) => {
-                let text = operand(*a)?;
-                format!(
-                    "i32::from({text} == {})",
-                    zero_of(self.model.graph.node(*a).ty)
-                )
+                format!("i32::from({a} == {})", zero_of(self.model.graph.node(*a).ty))
             }
-            NodeKind::Unary(UnaryOp::BitwiseNot, a) => format!("!{}", operand(*a)?),
-            NodeKind::Unary(UnaryOp::ReductionAnd, a) => {
-                format!("i32::from({} == -1)", operand(*a)?)
-            }
-            NodeKind::Unary(UnaryOp::ReductionNand, a) => {
-                format!("i32::from({} != -1)", operand(*a)?)
-            }
-            NodeKind::Unary(UnaryOp::ReductionOr, a) => {
-                format!("i32::from({} != 0)", operand(*a)?)
-            }
-            NodeKind::Unary(UnaryOp::ReductionNor, a) => {
-                format!("i32::from({} == 0)", operand(*a)?)
-            }
-            NodeKind::Unary(UnaryOp::ReductionXor, a) => {
-                format!("i32::from({}.count_ones() % 2 == 1)", operand(*a)?)
-            }
-            NodeKind::Unary(UnaryOp::ReductionXnor, a) => {
-                format!("i32::from({}.count_ones() % 2 == 0)", operand(*a)?)
-            }
+            NodeKind::Unary(UnaryOp::BitwiseNot, a) => format!("!{a}"),
+            NodeKind::Unary(UnaryOp::ReductionAnd, a) => format!("i32::from({a} == -1)"),
+            NodeKind::Unary(UnaryOp::ReductionNand, a) => format!("i32::from({a} != -1)"),
+            NodeKind::Unary(UnaryOp::ReductionOr, a) => format!("i32::from({a} != 0)"),
+            NodeKind::Unary(UnaryOp::ReductionNor, a) => format!("i32::from({a} == 0)"),
+            NodeKind::Unary(UnaryOp::ReductionXor, a) => format!("i32::from({a}.count_ones() % 2 == 1)"),
+            NodeKind::Unary(UnaryOp::ReductionXnor, a) => format!("i32::from({a}.count_ones() % 2 == 0)"),
             NodeKind::NetSum(terms) => {
-                let parts = terms
-                    .iter()
-                    .map(|&term| real(term))
-                    .collect::<Result<Vec<_>, _>>()?;
-                parts.join(" + ")
+                let parts: Vec<_> = terms.iter().map(|&term| self.real(term)).collect();
+                terminal_sum(&parts)
             }
-            NodeKind::ToReal(a) => format!("f64::from({})", operand(*a)?),
+            NodeKind::ToReal(a) => format!("f64::from({a})"),
             NodeKind::ToInteger(a) => return self.to_integer(*a, context, &node.site),
-            NodeKind::Binary(op, a, b) => self.binary(*op, *a, *b, ty, &operands, &node.site)?,
+            NodeKind::Binary(op, a, b) => self.binary(*op, *a, *b, &node.site)?,
             NodeKind::Call(function, args) => {
-                self.call(*function, args, ty, &operands, context, &node.site)?
+                self.call(*function, args, ty, context, &node.site)?
             }
             NodeKind::Select {
                 condition,
                 then,
                 otherwise,
             } => {
-                let test = operand(*condition)?;
-                let zero = zero_of(self.model.graph.node(*condition).ty);
-                let (then, otherwise) = (operand(*then)?, operand(*otherwise)?);
-                let choose = if ty == Type::Integer {
-                    "support::choose_i32"
-                } else {
-                    "support::choose"
-                };
-                format!("{choose}({test} == {zero}, {then}, {otherwise})")
+                self.select(*condition, &then.to_string(), &otherwise.to_string(), ty)
             }
             NodeKind::Ddt(_) => {
                 return Err(self.unsupported(
@@ -755,6 +697,102 @@ impl Emitter<'_> {
             }
         };
         Ok(text)
+    }
+
+    fn select(&self, condition: NodeId, then: &str, otherwise: &str, ty: Type) -> String {
+        let zero = zero_of(self.model.graph.node(condition).ty);
+        let choose = if ty == Type::Integer {
+            "choose_i32"
+        } else {
+            "choose"
+        };
+        format!("support::{choose}({condition} == {zero}, {then}, {otherwise})")
+    }
+
+    /// Write a value and, only when reading it can fail, a separate error flag.
+    /// Keeping errors apart from IEEE values lets comparisons and min/max use
+    /// their specified NaN behavior without concealing a domain violation.
+    fn write_value(
+        &self,
+        id: NodeId,
+        context: Context,
+        pad: &str,
+        fallible: &mut [bool],
+        lines: &mut Vec<String>,
+    ) -> Result<(), EmitError> {
+        let node = self.model.graph.node(id);
+        let value = self.expression(id, context)?;
+        lines.push(format!("{pad}let {id}: {} = {value};", rust_type(node.ty)));
+        let bad = |arg: NodeId| format!("bad_{arg}");
+        let truth = |arg: NodeId| format!("{arg} != {}", zero_of(self.model.graph.node(arg).ty));
+        let mut errors = Vec::new();
+        match &node.kind {
+            NodeKind::Select {
+                condition,
+                then,
+                otherwise,
+            } if node.short_circuit => {
+                if fallible[condition.index()] {
+                    errors.push(bad(*condition));
+                }
+                if fallible[then.index()] || fallible[otherwise.index()] {
+                    let arm = |arg: NodeId| {
+                        if fallible[arg.index()] {
+                            bad(arg)
+                        } else {
+                            "false".into()
+                        }
+                    };
+                    errors.push(format!(
+                        "if {} {{ {} }} else {{ {} }}",
+                        truth(*condition),
+                        arm(*then),
+                        arm(*otherwise)
+                    ));
+                }
+            }
+            NodeKind::Binary(op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr), a, b)
+                if node.short_circuit =>
+            {
+                if fallible[a.index()] {
+                    errors.push(bad(*a));
+                }
+                if fallible[b.index()] {
+                    let read_right = if *op == BinaryOp::LogicalAnd {
+                        truth(*a)
+                    } else {
+                        format!("!({})", truth(*a))
+                    };
+                    errors.push(format!("{read_right} && {}", bad(*b)));
+                }
+            }
+            _ => node.kind.each_operand(|arg| {
+                if fallible[arg.index()] {
+                    errors.push(bad(arg));
+                }
+            }),
+        }
+        match &node.kind {
+            NodeKind::Call(function, args) => {
+                if let Some(domain) = function.domain() {
+                    let x = args[0];
+                    let y = args.get(1).map(|arg| format!("f64::from({arg})")).unwrap_or_else(|| "0.0".into());
+                    errors.push(format!("support::Domain::{domain:?}.excludes(f64::from({x}), {y})"));
+                }
+            }
+            NodeKind::Binary(BinaryOp::Power, x, y) => errors.push(format!(
+                "f64::from({y}) != 0.0 && support::Domain::Power.excludes(f64::from({x}), f64::from({y}))"
+            )),
+            NodeKind::ToInteger(x) if matches!(context, Context::Bind { .. }) => errors.push(format!(
+                "!(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&{x}.round())"
+            )),
+            _ => {}
+        }
+        if !errors.is_empty() {
+            fallible[id.index()] = true;
+            lines.push(format!("{pad}let bad_{id} = {};", errors.join(" || ")));
+        }
+        Ok(())
     }
 
     /// The expression of one input: a branch voltage, a parameter or the
@@ -769,11 +807,11 @@ impl Emitter<'_> {
             }
             (Input::Temperature, Context::Evaluate) => "self.columns.temperature[lane]".to_owned(),
             (Input::Parameter(k), Context::Evaluate) => {
-                let parameter = &self.model.parameters[k];
-                if let Some(default) = self.fixed_default(k) {
-                    Self::var(default)
+                let field = &self.fields[k];
+                if Self::is_fixed(&self.model.parameters[k]) {
+                    format!("self.{field}[lane]")
                 } else {
-                    format!("self.columns.{}[lane]", ident(&parameter.name))
+                    format!("self.columns.{field}[lane]")
                 }
             }
             (Input::Parameter(k), Context::Bind { .. }) => format!("p{k}"),
@@ -797,12 +835,9 @@ impl Emitter<'_> {
     /// returns no error.
     fn to_integer(&self, a: NodeId, context: Context, site: &Site) -> Result<String, EmitError> {
         match context {
-            Context::Bind { parameter } => Ok(format!(
-                "support::to_integer({:?}, {:?}, {})?",
-                self.model.name,
-                self.model.parameters[parameter].name,
-                Self::var(a)
-            )),
+            // The domain flag carries a failed conversion through the selected
+            // path; an unused default or unselected arm cannot fail binding.
+            Context::Bind { .. } => Ok(format!("{}.round() as i32", Self::var(a))),
             Context::Evaluate => match self.model.graph.node(a).kind {
                 NodeKind::Real(x)
                     if x.round() >= f64::from(i32::MIN) && x.round() <= f64::from(i32::MAX) =>
@@ -818,18 +853,11 @@ impl Emitter<'_> {
         }
     }
 
-    fn binary(
-        &self,
-        op: BinaryOp,
-        a: NodeId,
-        b: NodeId,
-        ty: Type,
-        operands: &Operands<'_>,
-        site: &Site,
-    ) -> Result<String, EmitError> {
-        let Operands { operand, real } = *operands;
-        let text = if ty == Type::Integer {
-            let (x, y) = (operand(a)?, operand(b)?);
+    fn binary(&self, op: BinaryOp, a: NodeId, b: NodeId, site: &Site) -> Result<String, EmitError> {
+        let text = if self.model.graph.node(a).ty == Type::Integer
+            && self.model.graph.node(b).ty == Type::Integer
+        {
+            let (x, y) = (a, b);
             match op {
                 BinaryOp::Add => format!("{x}.wrapping_add({y})"),
                 BinaryOp::Subtract => format!("{x}.wrapping_sub({y})"),
@@ -882,7 +910,7 @@ impl Emitter<'_> {
                 }
             }
         } else {
-            let (x, y) = (real(a)?, real(b)?);
+            let (x, y) = (self.real(a), self.real(b));
             match op {
                 BinaryOp::Power => format!("{x}.powf({y})"),
                 BinaryOp::Multiply => format!("{x} * {y}"),
@@ -920,49 +948,40 @@ impl Emitter<'_> {
         function: Function,
         args: &[NodeId],
         ty: Type,
-        operands: &Operands<'_>,
         context: Context,
         site: &Site,
     ) -> Result<String, EmitError> {
-        let Operands { operand, real } = *operands;
-        let x = real(args[0])?;
-        let y = || real(args[1]);
-        let integers = || {
-            Ok(format!(
-                "{}.{}({})",
-                operand(args[0])?,
-                function.name(),
-                operand(args[1])?
-            ))
-        };
+        let x = self.real(args[0]);
+        let y = || self.real(args[1]);
+        let integers = || format!("{}.{}({})", args[0], function.name(), args[1]);
         Ok(match function {
             Function::Ln => format!("{x}.ln()"),
             Function::Log10 => format!("{x}.log10()"),
             Function::Exp => format!("{x}.exp()"),
             Function::Sqrt => format!("{x}.sqrt()"),
-            Function::Abs if ty == Type::Integer => format!("{}.wrapping_abs()", operand(args[0])?),
+            Function::Abs if ty == Type::Integer => format!("{}.wrapping_abs()", args[0]),
             Function::Abs => format!("{x}.abs()"),
             Function::Floor => format!("{x}.floor()"),
             Function::Ceil => format!("{x}.ceil()"),
-            Function::Min if ty == Type::Integer => integers()?,
-            Function::Min => format!("support::min({x}, {})", y()?),
-            Function::Max if ty == Type::Integer => integers()?,
-            Function::Max => format!("support::max({x}, {})", y()?),
-            Function::Pow => format!("{x}.powf({})", y()?),
+            Function::Min if ty == Type::Integer => integers(),
+            Function::Min => format!("support::min({x}, {})", y()),
+            Function::Max if ty == Type::Integer => integers(),
+            Function::Max => format!("support::max({x}, {})", y()),
+            Function::Pow => format!("{x}.powf({})", y()),
             Function::Sin => format!("{x}.sin()"),
             Function::Cos => format!("{x}.cos()"),
             Function::Tan => format!("{x}.tan()"),
             Function::Asin => format!("{x}.asin()"),
             Function::Acos => format!("{x}.acos()"),
             Function::Atan => format!("{x}.atan()"),
-            Function::Atan2 => format!("support::atan2({x}, {})", y()?),
+            Function::Atan2 => format!("support::atan2({x}, {})", y()),
             Function::Sinh => format!("{x}.sinh()"),
             Function::Cosh => format!("{x}.cosh()"),
             Function::Tanh => format!("{x}.tanh()"),
             Function::Asinh => format!("{x}.asinh()"),
             Function::Acosh => format!("{x}.acosh()"),
             Function::Atanh => format!("{x}.atanh()"),
-            Function::Hypot => format!("{x}.hypot({})", y()?),
+            Function::Hypot => format!("{x}.hypot({})", y()),
             Function::Vt => match context {
                 Context::Evaluate => {
                     format!("self.constants.boltzmann * {x} / self.constants.charge")
@@ -982,42 +1001,47 @@ impl Emitter<'_> {
 impl Emitter<'_> {
     /// The module file: header, the three types, `bind`, the constructors
     /// and the `Block`.
-    fn write(&mut self, source: &str) -> Result<String, EmitError> {
+    fn write(&mut self, source: &str, options: &[String]) -> Result<String, EmitError> {
         self.find_needed();
         self.find_dependencies();
         self.find_slopes()?;
         let model = self.model;
         let module = &model.name;
         let struct_name = type_name(module);
-        let overridable: Vec<&Parameter> = model.parameters.iter().filter(|p| !p.local).collect();
-        let local_parameters: Vec<&str> = overridable
-            .iter()
-            .filter(|p| p.keyword == ParameterKeyword::Localparam)
-            .map(|p| p.name.as_str())
-            .collect();
-        let columns: Vec<&Parameter> = overridable
-            .iter()
-            .copied()
-            .filter(|p| p.ty != Type::String)
-            .collect();
-        let checked: Vec<(usize, &Parameter)> = model
+        let public: Vec<_> = model
             .parameters
             .iter()
             .enumerate()
-            .filter(|(_, p)| !p.local && p.ty != Type::String)
+            .filter(|(_, p)| !p.local)
+            .collect();
+        let local_parameters: Vec<_> = public
+            .iter()
+            .filter(|(_, p)| Self::is_fixed(p))
+            .map(|(_, p)| p.name.as_str())
+            .collect();
+        let columns: Vec<_> = public
+            .iter()
+            .copied()
+            .filter(|(_, p)| !Self::is_fixed(p) && p.ty != Type::String)
             .collect();
         let ports = &model.ports;
         let terminal_names: Vec<String> = ports
             .iter()
             .map(|&net| format!("{:?}", model.nets[net].name))
             .collect();
-        let parameter_names: Vec<String> = overridable
+        let parameter_names: Vec<String> = public
             .iter()
-            .map(|p| format!("{:?}", p.name))
+            .map(|(_, p)| format!("{:?}", p.name))
             .collect();
+        let module_doc = module.escape_debug();
+        let source_doc = source.escape_debug();
+        let mut args: Vec<_> = options.iter().map(|arg| shell_word(arg)).collect();
+        args.extend(["--module".into(), shell_word(module), shell_word(source)]);
+        let command = args.join(" ");
+        let filename = ident(module);
         let mut lines: Vec<String> = Vec::new();
         lines.push(format!(
-            "//! The device `{module}`, generated from `{source}` by the `emit` example of"
+            "//! The device `{module_doc}`, generated from `{source_doc}` by the `emit` example of"
         ));
         lines.push(
             "//! `capsaicin-verilog-a`. Do not edit it: `tests/generated.rs` of this crate"
@@ -1030,10 +1054,10 @@ impl Emitter<'_> {
         lines.push("//!".to_owned());
         lines.push("//! ```text".to_owned());
         lines.push(format!(
-            "//! cargo run -p capsaicin-verilog-a --example emit -- --module {module} {source} \\"
+            "//! cargo run -p capsaicin-verilog-a --example emit -- {command} \\"
         ));
         lines.push(format!(
-            "//!   | rustfmt --edition 2021 > capsaicin-verilog-a-devices/src/generated/{module}.rs"
+            "//!   | rustfmt --edition 2021 > capsaicin-verilog-a-devices/src/generated/{filename}.rs"
         ));
         lines.push("//! ```".to_owned());
         lines.push("#![allow(clippy::all)]".to_owned());
@@ -1042,12 +1066,15 @@ impl Emitter<'_> {
         lines.push("use crate::support;".to_owned());
         lines.push(String::new());
         lines.push(format!(
-            "/// The device `{module}` as a block: one lane per instance, with the parameters"
+            "/// The device `{module_doc}` as a block: one lane per instance, with the parameters"
         ));
         lines.push("/// and the temperature of each bound per instance in `columns`.".to_owned());
         lines.push("#[derive(Debug, Clone, PartialEq)]".to_owned());
         lines.push(format!("pub struct {struct_name} {{"));
         lines.push(format!("    columns: {struct_name}Columns,"));
+        for (k, p) in self.fixed_numbers() {
+            lines.push(format!("    {}: Vec<{}>,", self.fields[k], rust_type(p.ty)));
+        }
         lines.push(
             "    /// The `k` and `q` of `$vt` (LRM 9.15). The default is the LRM's selection,"
                 .to_owned(),
@@ -1060,19 +1087,28 @@ impl Emitter<'_> {
         lines.push("}".to_owned());
         lines.push(String::new());
         lines.push(format!(
-            "/// One instance of `{module}`: the value of each parameter it takes, and its"
+            "/// One instance of `{module_doc}`: the value of each parameter it takes, and its"
         ));
         lines.push("/// temperature.".to_owned());
         lines.push("#[derive(Debug, Clone, PartialEq)]".to_owned());
         lines.push(format!("pub struct {struct_name}Instance {{"));
-        for parameter in &overridable {
+        for (k, parameter) in model.parameters.iter().enumerate() {
+            if parameter.local && parameter.ty == Type::String {
+                continue;
+            }
+            let public = if Self::is_fixed(parameter) {
+                ""
+            } else {
+                "pub "
+            };
             lines.push(format!(
                 "    /// Parameter `{}`, {}.",
-                parameter.name, parameter.ty
+                parameter.name.escape_debug(),
+                parameter.ty
             ));
             lines.push(format!(
-                "    pub {}: {},",
-                ident(&parameter.name),
+                "    {public}{}: {},",
+                self.fields[k],
                 rust_type(parameter.ty)
             ));
         }
@@ -1081,18 +1117,19 @@ impl Emitter<'_> {
         lines.push("}".to_owned());
         lines.push(String::new());
         lines.push(format!(
-            "/// The per-instance columns of a block of `{module}`: one entry per lane."
+            "/// The per-instance columns of a block of `{module_doc}`: one entry per lane."
         ));
         lines.push("#[derive(Debug, Clone, Default, PartialEq)]".to_owned());
         lines.push(format!("pub struct {struct_name}Columns {{"));
-        for parameter in &columns {
+        for &(k, parameter) in &columns {
             lines.push(format!(
                 "    /// The values of parameter `{}`, {}.",
-                parameter.name, parameter.ty
+                parameter.name.escape_debug(),
+                parameter.ty
             ));
             lines.push(format!(
                 "    pub {}: Vec<{}>,",
-                ident(&parameter.name),
+                self.fields[k],
                 rust_type(parameter.ty)
             ));
         }
@@ -1121,7 +1158,7 @@ impl Emitter<'_> {
         );
         lines.push(format!(
             "    pub const PARAMETERS: [&'static str; {}] = [{}];",
-            overridable.len(),
+            public.len(),
             parameter_names.join(", ")
         ));
         lines.push(
@@ -1143,8 +1180,6 @@ impl Emitter<'_> {
         lines.push("        self.columns.temperature.len()".to_owned());
         lines.push("    }".to_owned());
         lines.push(String::new());
-        lines.extend(self.check_body(&checked)?);
-        lines.push(String::new());
         lines.extend(self.new_body(&struct_name, &columns));
         lines.push("}".to_owned());
         lines.push(String::new());
@@ -1154,17 +1189,26 @@ impl Emitter<'_> {
         Ok(text)
     }
 
+    fn free_parameters(&self) -> impl Iterator<Item = (usize, &Parameter)> {
+        self.model
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !Self::is_fixed(p))
+    }
+
+    fn fixed_numbers(&self) -> impl Iterator<Item = (usize, &Parameter)> {
+        self.model
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| Self::is_fixed(p) && p.ty != Type::String)
+    }
+
     /// The `bind` of the instance type: defaults in declaration order,
     /// overrides by name, then the ranges.
     fn bind_body(&self, struct_name: &str) -> Result<Vec<String>, EmitError> {
         let module = &self.model.name;
-        let overridable: Vec<(usize, &Parameter)> = self
-            .model
-            .parameters
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| !p.local)
-            .collect();
         let mut lines = Vec::new();
         lines.push(format!("impl {struct_name}Instance {{"));
         lines.push(
@@ -1195,71 +1239,77 @@ impl Emitter<'_> {
         lines.push(format!(
             "        support::check_names(module, overrides, &{struct_name}::PARAMETERS, &{struct_name}::NOT_OVERRIDABLE)?;"
         ));
-        for (k, parameter) in &overridable {
+        let mut args = vec!["temperature".to_owned()];
+        for (k, parameter) in self.free_parameters() {
             let name = &parameter.name;
+            args.push(format!("p{k}"));
+            let method = match parameter.ty {
+                Type::Real => "real",
+                Type::Integer => "integer",
+                Type::String => "text",
+            };
+            let convert = if !parameter.typed && parameter.ty != Type::String {
+                let variant = if parameter.ty == Type::Real {
+                    "Real"
+                } else {
+                    "Integer"
+                };
+                format!("match value {{ support::Argument::{variant}(x) => Ok(*x), other => Err(support::BindError::wrong_type(module, {name:?}, other.clone())) }}")
+            } else {
+                format!("value.{method}(module, {name:?})")
+            };
+            lines.push(format!("        let p{k} = support::override_of(overrides, {name:?}).map(|value| {convert}).transpose()?;"));
+        }
+        lines.push(format!("        Self::resolve({})", args.join(", ")));
+        lines.push("    }".into());
+        lines.push(String::new());
+        let mut parameters = vec!["temperature: f64".to_owned()];
+        parameters.extend(
+            self.free_parameters()
+                .map(|(k, p)| format!("p{k}: Option<{}>", rust_type(p.ty))),
+        );
+        lines.push("    #[allow(unused_variables)]".into());
+        lines.push(format!(
+            "    fn resolve({}) -> Result<Self, support::BindError> {{",
+            parameters.join(", ")
+        ));
+        lines.push(format!("        let module = {module:?};"));
+        lines.push("        if !temperature.is_finite() {".into());
+        lines.push(
+            "            return Err(support::BindError::not_finite(module, \"$temperature\"));"
+                .into(),
+        );
+        lines.push("        }".into());
+        for (k, parameter) in self.model.parameters.iter().enumerate() {
+            let fixed = Self::is_fixed(parameter);
             let rust_ty = rust_type(parameter.ty);
+            if fixed {
+                lines.push(format!("        let p{k}: {rust_ty} = {{"));
+            } else {
+                lines.push(format!("        let p{k}: {rust_ty} = match p{k} {{"));
+                lines.push("            Some(value) => value,".into());
+                lines.push("            None => {".into());
+            }
             let default = match &parameter.default {
                 ParameterDefault::Number(node) => {
-                    lines.extend(self.bind_lets(*node, *k, 8)?);
-                    self.bind_text(*node, *k)?
+                    lines.extend(self.bind_lets(*node, k, 16)?);
+                    self.bind_text(*node, k)?
                 }
                 ParameterDefault::Text(text) => format!("String::from({text:?})"),
                 ParameterDefault::TextParameter(source) => format!("p{source}.clone()"),
             };
-            if Self::is_fixed(parameter) {
-                lines.push(format!("        let p{k}: {rust_ty} = {default};"));
-                continue;
+            lines.push(format!("                {default}"));
+            if !fixed {
+                lines.push("            }".into());
             }
-            let arm: Vec<String> = match (parameter.ty, parameter.typed) {
-                (Type::Real, true) => vec![format!("value.real(module, {name:?})?")],
-                (Type::Real, false) => vec![
-                    "if !matches!(value, support::Argument::Real(_)) {".to_owned(),
-                    format!(
-                        "    return Err(support::BindError::wrong_type(module, {name:?}, value.clone()));"
-                    ),
-                    "}".to_owned(),
-                    format!("value.real(module, {name:?})?"),
-                ],
-                (Type::Integer, true) => vec![format!("value.integer(module, {name:?})?")],
-                (Type::Integer, false) => vec![
-                    "if !matches!(value, support::Argument::Integer(_)) {".to_owned(),
-                    format!(
-                        "    return Err(support::BindError::wrong_type(module, {name:?}, value.clone()));"
-                    ),
-                    "}".to_owned(),
-                    format!("value.integer(module, {name:?})?"),
-                ],
-                (Type::String, _) => vec![format!("value.text(module, {name:?})?")],
-            };
-            lines.push(format!(
-                "        let p{k}: {rust_ty} = match support::override_of(overrides, {name:?}) {{"
-            ));
-            if arm.len() == 1 {
-                lines.push(format!("            Some(value) => {},", arm[0]));
-            } else {
-                lines.push("            Some(value) => {".to_owned());
-                for line in arm {
-                    lines.push(format!("                {line}"));
-                }
-                lines.push("            }".to_owned());
-            }
-            lines.push(format!("            None => {default},"));
-            lines.push("        };".to_owned());
-        }
-        let checked: Vec<String> = overridable
-            .iter()
-            .filter(|(_, p)| p.ty != Type::String)
-            .map(|(k, _)| format!("p{k}"))
-            .collect();
-        if !checked.is_empty() {
-            lines.push(format!(
-                "        {struct_name}::check({})?;",
-                checked.join(", ")
-            ));
+            lines.push("        };".into());
+            lines.extend(self.check_parameter(k, parameter)?);
         }
         lines.push("        Ok(Self {".to_owned());
-        for (k, parameter) in &overridable {
-            lines.push(format!("            {}: p{k},", ident(&parameter.name)));
+        for (k, parameter) in self.model.parameters.iter().enumerate() {
+            if !parameter.local || parameter.ty != Type::String {
+                lines.push(format!("            {}: p{k},", self.fields[k]));
+            }
         }
         lines.push("            temperature,".to_owned());
         lines.push("        })".to_owned());
@@ -1268,9 +1318,12 @@ impl Emitter<'_> {
         Ok(lines)
     }
 
-    /// The `let` of every non-leaf node `root` reads, in index order, as
+    /// The typed operands of a compound expression, in index order, as
     /// `bind` evaluates it for parameter `k`.
     fn bind_lets(&self, root: NodeId, k: usize, indent: usize) -> Result<Vec<String>, EmitError> {
+        if is_leaf(self.model.graph.node(root)) {
+            return Ok(Vec::new());
+        }
         let mut needed = vec![false; self.model.graph.len()];
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
@@ -1286,13 +1339,21 @@ impl Emitter<'_> {
         }
         let pad = " ".repeat(indent);
         let mut lines = Vec::new();
-        for (index, needed) in needed.iter().enumerate() {
-            let id = NodeId::from_index(index);
-            if !needed || is_leaf(self.model.graph.node(id)) {
-                continue;
+        let mut fallible = vec![false; needed.len()];
+        for (index, needed) in needed.into_iter().enumerate() {
+            if needed {
+                self.write_value(
+                    NodeId::from_index(index),
+                    Context::Bind { parameter: k },
+                    &pad,
+                    &mut fallible,
+                    &mut lines,
+                )?;
             }
-            let text = self.expression(id, Context::Bind { parameter: k })?;
-            lines.push(format!("{pad}let {} = {text};", Self::var(id)));
+        }
+        if fallible[root.index()] {
+            let name = &self.model.parameters[k].name;
+            lines.push(format!("{pad}if bad_{root} {{ return Err(support::BindError::no_default(module, {name:?})); }}"));
         }
         Ok(lines)
     }
@@ -1337,117 +1398,94 @@ impl Emitter<'_> {
         })
     }
 
-    /// `check`: the ranges of every overridable numeric parameter, by the
-    /// rule of `Model::parameter_values` (LRM 3.4.2).
-    fn check_body(&self, checked: &[(usize, &Parameter)]) -> Result<Vec<String>, EmitError> {
-        let module = &self.model.name;
+    /// Check this value before it can be used by a subsequent parameter.
+    fn check_parameter(&self, k: usize, parameter: &Parameter) -> Result<Vec<String>, EmitError> {
         let mut lines = Vec::new();
-        lines.push(
-            "    /// Checks the values of one instance against the ranges of their parameters"
-                .to_owned(),
-        );
-        lines.push(
-            "    /// (LRM 3.4.2) and for finiteness, naming the parameter in every error."
-                .to_owned(),
-        );
-        let parameters = checked
-            .iter()
-            .map(|(k, p)| format!("p{k}: {}", rust_type(p.ty)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        lines.push(format!(
-            "    fn check({parameters}) -> Result<(), support::BindError> {{"
-        ));
-        lines.push(format!("        let module = {module:?};"));
-        for &(k, parameter) in checked {
-            let name = &parameter.name;
-            if parameter.ty == Type::Real {
-                lines.push(format!("        if !p{k}.is_finite() {{"));
-                lines.push(format!(
-                    "            return Err(support::BindError::not_finite(module, {name:?}));"
-                ));
-                lines.push("        }".to_owned());
-            }
-            if parameter.ranges.is_empty() {
-                continue;
-            }
-            let value = if parameter.ty == Type::Integer {
-                format!("f64::from(p{k})")
-            } else {
-                format!("p{k}")
-            };
-            let has_from = parameter
-                .ranges
-                .iter()
-                .any(|range| range.keyword == RangeKeyword::From);
-            let has_exclude = parameter
-                .ranges
-                .iter()
-                .any(|range| range.keyword == RangeKeyword::Exclude);
-            lines.push(format!("        let value = {value};"));
+        let name = &parameter.name;
+        if parameter.ty == Type::Real {
+            lines.push(format!("        if !p{k}.is_finite() {{"));
             lines.push(format!(
-                "        let {}allowed = {};",
-                if has_from { "mut " } else { "" },
-                !has_from
-            ));
-            lines.push(format!(
-                "        let {}excluded = false;",
-                if has_exclude { "mut " } else { "" }
-            ));
-            for range in &parameter.ranges {
-                let set = match range.keyword {
-                    RangeKeyword::From => "allowed",
-                    RangeKeyword::Exclude => "excluded",
-                };
-                match &range.bound {
-                    RangeBound::Interval(interval) => {
-                        let (low, low_literal) = self.bound(&interval.low, k, 12, &mut lines)?;
-                        let (high, high_literal) = self.bound(&interval.high, k, 12, &mut lines)?;
-                        lines.push(format!("            let low: f64 = {low};"));
-                        lines.push(format!("            let high: f64 = {high};"));
-                        let ordered = matches!(
-                            (low_literal, high_literal),
-                            (Some(low), Some(high)) if low < high
-                        );
-                        if !ordered {
-                            lines.push(
-                                "            if low >= high || low.is_nan() || high.is_nan() {"
-                                    .to_owned(),
-                            );
-                            lines.push(format!(
-                                "                return Err(support::BindError::invalid_range(module, {name:?}));"
-                            ));
-                            lines.push("            }".to_owned());
-                        }
-                        let below = if interval.low_included { "<=" } else { "<" };
-                        let above = if interval.high_included { "<=" } else { "<" };
-                        lines.push(format!(
-                            "            if low {below} value && value {above} high {{"
-                        ));
-                        lines.push(format!("                {set} = true;"));
-                        lines.push("            }".to_owned());
-                    }
-                    RangeBound::Single(node) => {
-                        let (text, _) = self.bound(&Bound::Value(*node), k, 12, &mut lines)?;
-                        lines.push(format!("            if {text} == value {{"));
-                        lines.push(format!("                {set} = true;"));
-                        lines.push("            }".to_owned());
-                    }
-                }
-            }
-            lines.push("        if !(allowed && !excluded) {".to_owned());
-            lines.push(format!(
-                "            return Err(support::BindError::out_of_range(module, {name:?}, p{k}.into()));"
+                "            return Err(support::BindError::not_finite(module, {name:?}));"
             ));
             lines.push("        }".to_owned());
         }
-        lines.push("        Ok(())".to_owned());
-        lines.push("    }".to_owned());
+        if parameter.ranges.is_empty() {
+            return Ok(lines);
+        }
+        let value = if parameter.ty == Type::Integer {
+            format!("f64::from(p{k})")
+        } else {
+            format!("p{k}")
+        };
+        let has_from = parameter
+            .ranges
+            .iter()
+            .any(|range| range.keyword == RangeKeyword::From);
+        let has_exclude = parameter
+            .ranges
+            .iter()
+            .any(|range| range.keyword == RangeKeyword::Exclude);
+        lines.push(format!("        let value = {value};"));
+        lines.push(format!(
+            "        let {}allowed = {};",
+            if has_from { "mut " } else { "" },
+            !has_from
+        ));
+        lines.push(format!(
+            "        let {}excluded = false;",
+            if has_exclude { "mut " } else { "" }
+        ));
+        for range in &parameter.ranges {
+            let set = match range.keyword {
+                RangeKeyword::From => "allowed",
+                RangeKeyword::Exclude => "excluded",
+            };
+            match &range.bound {
+                RangeBound::Interval(interval) => {
+                    let (low, low_literal) = self.bound(&interval.low, k, 12, &mut lines)?;
+                    let (high, high_literal) = self.bound(&interval.high, k, 12, &mut lines)?;
+                    lines.push(format!("            let low: f64 = {low};"));
+                    lines.push(format!("            let high: f64 = {high};"));
+                    let ordered = matches!(
+                        (low_literal, high_literal),
+                        (Some(low), Some(high)) if low < high
+                    );
+                    if !ordered {
+                        lines.push(
+                            "            if low >= high || low.is_nan() || high.is_nan() {"
+                                .to_owned(),
+                        );
+                        lines.push(format!(
+                                "                return Err(support::BindError::invalid_range(module, {name:?}));"
+                            ));
+                        lines.push("            }".to_owned());
+                    }
+                    let below = if interval.low_included { "<=" } else { "<" };
+                    let above = if interval.high_included { "<=" } else { "<" };
+                    lines.push(format!(
+                        "            if low {below} value && value {above} high {{"
+                    ));
+                    lines.push(format!("                {set} = true;"));
+                    lines.push("            }".to_owned());
+                }
+                RangeBound::Single(node) => {
+                    let (text, _) = self.bound(&Bound::Value(*node), k, 12, &mut lines)?;
+                    lines.push(format!("            if {text} == value {{"));
+                    lines.push(format!("                {set} = true;"));
+                    lines.push("            }".to_owned());
+                }
+            }
+        }
+        lines.push("        if !(allowed && !excluded) {".to_owned());
+        lines.push(format!(
+                "            return Err(support::BindError::out_of_range(module, {name:?}, p{k}.into()));"
+            ));
+        lines.push("        }".to_owned());
         Ok(lines)
     }
 
     /// `new` and `from_instances`.
-    fn new_body(&self, struct_name: &str, columns: &[&Parameter]) -> Vec<String> {
+    fn new_body(&self, struct_name: &str, columns: &[(usize, &Parameter)]) -> Vec<String> {
         let module = &self.model.name;
         let mut lines = Vec::new();
         lines.push(
@@ -1461,10 +1499,12 @@ impl Emitter<'_> {
         lines.push(format!(
             "    pub fn new(columns: {struct_name}Columns) -> Result<Self, support::BindError> {{"
         ));
-        lines.push(format!("        let module = {module:?};"));
+        if !columns.is_empty() {
+            lines.push(format!("        let module = {module:?};"));
+        }
         lines.push("        let lanes = columns.temperature.len();".to_owned());
-        for parameter in columns {
-            let column = ident(&parameter.name);
+        for &(k, parameter) in columns {
+            let column = &self.fields[k];
             lines.push(format!("        if columns.{column}.len() != lanes {{"));
             lines.push(format!(
                 "            return Err(support::BindError::length(module, {:?}, lanes, columns.{column}.len()));",
@@ -1472,17 +1512,40 @@ impl Emitter<'_> {
             ));
             lines.push("        }".to_owned());
         }
-        let arguments = columns
-            .iter()
-            .map(|p| format!("columns.{}[lane]", ident(&p.name)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if !columns.is_empty() {
-            lines.push("        for lane in 0..lanes {".to_owned());
-            lines.push(format!("            Self::check({arguments})?;"));
-            lines.push("        }".to_owned());
+        for (k, _) in self.fixed_numbers() {
+            lines.push(format!(
+                "        let mut derived{k} = Vec::with_capacity(lanes);"
+            ));
         }
+        let mut arguments = vec!["columns.temperature[lane]".to_owned()];
+        for (k, p) in self.free_parameters() {
+            arguments.push(if p.ty == Type::String {
+                "None".into()
+            } else {
+                format!("Some(columns.{}[lane])", self.fields[k])
+            });
+        }
+        lines.push("        for lane in 0..lanes {".to_owned());
+        let bind = if self.fixed_numbers().next().is_some() {
+            "let instance = "
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "            {bind}{struct_name}Instance::resolve({})?;",
+            arguments.join(", ")
+        ));
+        for (k, _) in self.fixed_numbers() {
+            lines.push(format!(
+                "            derived{k}.push(instance.{});",
+                self.fields[k]
+            ));
+        }
+        lines.push("        }".to_owned());
         lines.push("        Ok(Self {".to_owned());
+        for (k, _) in self.fixed_numbers() {
+            lines.push(format!("            {}: derived{k},", self.fields[k]));
+        }
         lines.push("            columns,".to_owned());
         lines.push("            constants: support::Constants::default(),".to_owned());
         lines.push("        })".to_owned());
@@ -1498,8 +1561,8 @@ impl Emitter<'_> {
             "        let mut columns = {struct_name}Columns::default();"
         ));
         lines.push("        for instance in instances {".to_owned());
-        for parameter in columns {
-            let column = ident(&parameter.name);
+        for &(k, _) in columns {
+            let column = &self.fields[k];
             lines.push(format!(
                 "            columns.{column}.push(instance.{column});"
             ));
@@ -1525,23 +1588,31 @@ impl Emitter<'_> {
         lines.push("        Self::TERMINALS".to_owned());
         lines.push("    }".to_owned());
         lines.push(String::new());
+        // An executed but unused assignment can need only its error flag.
+        lines.push("    #[allow(unused_variables)]".into());
         lines.push(
             "    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {".to_owned(),
         );
         lines.push("        let lanes = out.lanes();".to_owned());
         lines.push("        if lanes > self.lanes() {".to_owned());
         lines.push(format!(
-            "            panic!(\"{module}: {{lanes}} instances, {{}} lanes bound\", self.lanes());"
+            "            panic!(\"{{}}: {{lanes}} instances, {{}} lanes bound\", {module:?}, self.lanes());"
         ));
         lines.push("        }".to_owned());
         lines.push("        for lane in 0..lanes {".to_owned());
+        let mut fallible = vec![false; self.model.graph.len()];
         for index in 0..self.model.graph.len() {
             if !self.needed[index] {
                 continue;
             }
             let id = NodeId::from_index(index);
-            let text = self.expression(id, Context::Evaluate)?;
-            lines.push(format!("            let {} = {text};", Self::var(id)));
+            self.write_value(
+                id,
+                Context::Evaluate,
+                "            ",
+                &mut fallible,
+                &mut lines,
+            )?;
             for net in 0..nets {
                 if kept[index][net] {
                     let slope = self.slopes[index][net].as_ref().expect("a kept slope");
@@ -1587,6 +1658,47 @@ impl Emitter<'_> {
                     join_terms(&conductance)
                 ));
             }
+        }
+        // The interpreter checks every reached statement, including an
+        // overwritten assignment and each intermediate update of a branch.
+        let mut invalid = Vec::new();
+        for check in &self.model.statement_checks {
+            let id = check.value;
+            let mut errors = Vec::new();
+            if fallible[id.index()] {
+                errors.push(format!("bad_{id}"));
+            }
+            if check.branch_assignment.is_some() && self.model.graph.node(id).ty == Type::Real {
+                errors.push(format!("!{id}.is_finite()"));
+            }
+            if let Some(guard) = check.guard {
+                if fallible[guard.index()] {
+                    invalid.push(format!("bad_{guard}"));
+                }
+                if !errors.is_empty() {
+                    let zero = zero_of(self.model.graph.node(guard).ty);
+                    let error = if errors.len() == 1 {
+                        errors.pop().unwrap()
+                    } else {
+                        format!("({})", errors.join(" || "))
+                    };
+                    invalid.push(format!("{guard} != {zero} && {error}"));
+                }
+            } else {
+                invalid.extend(errors);
+            }
+        }
+        invalid.extend(
+            self.roots()
+                .filter(|id| fallible[id.index()])
+                .map(|id| format!("bad_{id}")),
+        );
+        if !invalid.is_empty() {
+            invalid.sort();
+            invalid.dedup();
+            lines.push(format!("            if {} {{", invalid.join(" || ")));
+            lines.push("                support::invalidate_lane(out, lane);".into());
+            lines.push("            }".into());
         }
         lines.push("        }".to_owned());
         lines.push("    }".to_owned());
@@ -1638,15 +1750,67 @@ fn join_terms(terms: &[String]) -> String {
     text
 }
 
+fn terminal_sum(parts: &[String]) -> String {
+    format!("support::terminal_sum([{}].into_iter())", parts.join(", "))
+}
+
+/// Give every parameter a distinct field, including names that collide
+/// after sanitization or with an implementation field.
+fn parameter_fields(parameters: &[Parameter]) -> Vec<String> {
+    let mut used = std::collections::HashSet::from([
+        "temperature".to_owned(),
+        "columns".to_owned(),
+        "constants".to_owned(),
+    ]);
+    parameters
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let mut name = if p.local {
+                format!("local_{k}")
+            } else {
+                ident(&p.name)
+            };
+            while !used.insert(name.trim_start_matches("r#").to_owned()) {
+                name.push('_');
+            }
+            name
+        })
+        .collect()
+}
+
+/// One Bash word on a single physical line, even when the argument contains
+/// a line break. The common filename and option characters need no quoting.
+fn shell_word(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./=+-".contains(&b))
+    {
+        return value.to_owned();
+    }
+    let mut word = String::from("$'");
+    for byte in value.bytes() {
+        match byte {
+            b'\'' => word.push_str("\\'"),
+            b'\\' => word.push_str("\\\\"),
+            b' '..=b'~' => word.push(char::from(byte)),
+            _ => word.push_str(&format!("\\x{byte:02x}")),
+        }
+    }
+    word.push('\'');
+    word
+}
+
 /// The name of a Verilog identifier in Rust: every character Rust does not
 /// take becomes `_`, a leading digit gets a prefix, and a keyword a `r#`.
 fn ident(name: &str) -> String {
-    const KEYWORDS: [&str; 47] = [
-        "as", "async", "await", "become", "box", "break", "const", "continue", "do", "dyn", "else",
-        "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in", "let", "loop",
-        "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "return",
-        "static", "trait", "true", "try", "type", "typeof", "union", "unsafe", "unsized", "use",
-        "virtual", "where", "while", "yield", "gen",
+    const KEYWORDS: &[&str] = &[
+        "abstract", "struct", "as", "async", "await", "become", "box", "break", "const",
+        "continue", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "if",
+        "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv",
+        "pub", "ref", "return", "static", "trait", "true", "try", "type", "typeof", "union",
+        "unsafe", "unsized", "use", "virtual", "where", "while", "yield", "gen",
     ];
     let mut clean: String = name
         .chars()
@@ -1676,6 +1840,24 @@ fn type_name(module: &str) -> String {
             name.extend(first.to_uppercase());
             name.push_str(&part[first.len_utf8()..]);
         }
+    }
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || matches!(
+            name.as_str(),
+            "Self"
+                | "Block"
+                | "Linearized"
+                | "Vec"
+                | "String"
+                | "Result"
+                | "Option"
+                | "Some"
+                | "None"
+                | "Ok"
+                | "Err"
+        )
+    {
+        name.insert_str(0, "Device");
     }
     name
 }

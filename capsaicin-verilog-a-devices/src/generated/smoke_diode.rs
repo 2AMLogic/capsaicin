@@ -61,15 +61,67 @@ impl SmokeDiodeInstance {
             &SmokeDiode::PARAMETERS,
             &SmokeDiode::NOT_OVERRIDABLE,
         )?;
-        let p0: f64 = match support::override_of(overrides, "is") {
-            Some(value) => value.real(module, "is")?,
+        let p0 = support::override_of(overrides, "is")
+            .map(|value| value.real(module, "is"))
+            .transpose()?;
+        let p1 = support::override_of(overrides, "n")
+            .map(|value| value.real(module, "n"))
+            .transpose()?;
+        Self::resolve(temperature, p0, p1)
+    }
+
+    #[allow(unused_variables)]
+    fn resolve(
+        temperature: f64,
+        p0: Option<f64>,
+        p1: Option<f64>,
+    ) -> Result<Self, support::BindError> {
+        let module = "smoke_diode";
+        if !temperature.is_finite() {
+            return Err(support::BindError::not_finite(module, "$temperature"));
+        }
+        let p0: f64 = match p0 {
+            Some(value) => value,
             None => 1e-14,
         };
-        let p1: f64 = match support::override_of(overrides, "n") {
-            Some(value) => value.real(module, "n")?,
+        if !p0.is_finite() {
+            return Err(support::BindError::not_finite(module, "is"));
+        }
+        let value = p0;
+        let mut allowed = false;
+        let excluded = false;
+        let low: f64 = 0.0;
+        let high: f64 = f64::INFINITY;
+        if low >= high || low.is_nan() || high.is_nan() {
+            return Err(support::BindError::invalid_range(module, "is"));
+        }
+        if low < value && value < high {
+            allowed = true;
+        }
+        if !(allowed && !excluded) {
+            return Err(support::BindError::out_of_range(module, "is", p0.into()));
+        }
+        let p1: f64 = match p1 {
+            Some(value) => value,
             None => 1.0,
         };
-        SmokeDiode::check(p0, p1)?;
+        if !p1.is_finite() {
+            return Err(support::BindError::not_finite(module, "n"));
+        }
+        let value = p1;
+        let mut allowed = false;
+        let excluded = false;
+        let low: f64 = 0.0;
+        let high: f64 = f64::INFINITY;
+        if low >= high || low.is_nan() || high.is_nan() {
+            return Err(support::BindError::invalid_range(module, "n"));
+        }
+        if low < value && value < high {
+            allowed = true;
+        }
+        if !(allowed && !excluded) {
+            return Err(support::BindError::out_of_range(module, "n", p1.into()));
+        }
         Ok(Self {
             is: p0,
             n: p1,
@@ -91,47 +143,6 @@ impl SmokeDiode {
     /// The instances the block holds a column for.
     pub fn lanes(&self) -> usize {
         self.columns.temperature.len()
-    }
-
-    /// Checks the values of one instance against the ranges of their parameters
-    /// (LRM 3.4.2) and for finiteness, naming the parameter in every error.
-    fn check(p0: f64, p1: f64) -> Result<(), support::BindError> {
-        let module = "smoke_diode";
-        if !p0.is_finite() {
-            return Err(support::BindError::not_finite(module, "is"));
-        }
-        let value = p0;
-        let mut allowed = false;
-        let excluded = false;
-        let low: f64 = 0.0;
-        let high: f64 = f64::INFINITY;
-        if low >= high || low.is_nan() || high.is_nan() {
-            return Err(support::BindError::invalid_range(module, "is"));
-        }
-        if low < value && value < high {
-            allowed = true;
-        }
-        if !(allowed && !excluded) {
-            return Err(support::BindError::out_of_range(module, "is", p0.into()));
-        }
-        if !p1.is_finite() {
-            return Err(support::BindError::not_finite(module, "n"));
-        }
-        let value = p1;
-        let mut allowed = false;
-        let excluded = false;
-        let low: f64 = 0.0;
-        let high: f64 = f64::INFINITY;
-        if low >= high || low.is_nan() || high.is_nan() {
-            return Err(support::BindError::invalid_range(module, "n"));
-        }
-        if low < value && value < high {
-            allowed = true;
-        }
-        if !(allowed && !excluded) {
-            return Err(support::BindError::out_of_range(module, "n", p1.into()));
-        }
-        Ok(())
     }
 
     /// A block with one lane per entry of `columns`, after checking that every
@@ -156,7 +167,11 @@ impl SmokeDiode {
             ));
         }
         for lane in 0..lanes {
-            Self::check(columns.is[lane], columns.n[lane])?;
+            SmokeDiodeInstance::resolve(
+                columns.temperature[lane],
+                Some(columns.is[lane]),
+                Some(columns.n[lane]),
+            )?;
         }
         Ok(Self {
             columns,
@@ -181,37 +196,39 @@ impl Block for SmokeDiode {
         Self::TERMINALS
     }
 
+    #[allow(unused_variables)]
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         let lanes = out.lanes();
         if lanes > self.lanes() {
             panic!(
-                "smoke_diode: {lanes} instances, {} lanes bound",
+                "{}: {lanes} instances, {} lanes bound",
+                "smoke_diode",
                 self.lanes()
             );
         }
         for lane in 0..lanes {
-            let n0 = v[0 * lanes + lane] - v[1 * lanes + lane];
+            let n0: f64 = v[0 * lanes + lane] - v[1 * lanes + lane];
             let d0_n0 = 1.0;
             let d1_n0 = -1.0;
-            let n2 = self.columns.is[lane];
-            let n5 = self.columns.n[lane];
-            let n9 = self.columns.temperature[lane];
-            let n10 = self.constants.boltzmann * n9 / self.constants.charge;
-            let n11 = n5 * n10;
-            let n12 = n0 / n11;
+            let n2: f64 = self.columns.is[lane];
+            let n5: f64 = self.columns.n[lane];
+            let n9: f64 = self.columns.temperature[lane];
+            let n10: f64 = self.constants.boltzmann * n9 / self.constants.charge;
+            let n11: f64 = n5 * n10;
+            let n12: f64 = n0 / n11;
             let d0_n12 = support::over(d0_n0, n11);
             let d1_n12 = support::over(d1_n0, n11);
-            let n13 = n12.exp();
+            let n13: f64 = n12.exp();
             let d0_n13 = support::term(d0_n12, n13);
             let d1_n13 = support::term(d1_n12, n13);
-            let n14 = 1.0;
-            let n15 = n13 - n14;
+            let n14: f64 = 1.0;
+            let n15: f64 = n13 - n14;
             let d0_n15 = d0_n13;
             let d1_n15 = d1_n13;
-            let n16 = n2 * n15;
+            let n16: f64 = n2 * n15;
             let d0_n16 = d0_n15 * n2;
             let d1_n16 = d1_n15 * n2;
-            let n17 = -n16;
+            let n17: f64 = -n16;
             let d0_n17 = -d0_n16;
             let d1_n17 = -d1_n16;
             out.set_current(0, lane, n16 + gmin * n0);
@@ -220,6 +237,9 @@ impl Block for SmokeDiode {
             out.set_current(1, lane, n17 - gmin * n0);
             out.set_conductance(1, 0, lane, d0_n17 - gmin);
             out.set_conductance(1, 1, lane, d1_n17 + gmin);
+            if !n16.is_finite() {
+                support::invalidate_lane(out, lane);
+            }
         }
     }
 }

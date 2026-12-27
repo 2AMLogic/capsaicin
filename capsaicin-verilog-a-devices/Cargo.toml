@@ -12,6 +12,4 @@ categories = ["science", "simulation"]
 
 [dependencies]
 capsaicin = { path = "../capsaicin" }
-
-[dev-dependencies]
 capsaicin-verilog-a = { path = "../capsaicin-verilog-a" }

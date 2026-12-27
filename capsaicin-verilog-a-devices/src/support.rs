@@ -14,6 +14,23 @@
 
 use std::fmt;
 
+pub use capsaicin_verilog_a::{diff::terminal_sum, graph::Domain};
+
+/// Mark an invalid operating point for Newton, retaining any infinities
+/// already produced by an overflowing branch.
+pub fn invalidate_lane(out: &mut capsaicin::newton::Linearized, lane: usize) {
+    for terminal in 0..out.terminals() {
+        if out.current(terminal, lane).is_finite() {
+            out.set_current(terminal, lane, f64::NAN);
+        }
+        for other in 0..out.terminals() {
+            if out.conductance(terminal, other, lane).is_finite() {
+                out.set_conductance(terminal, other, lane, f64::NAN);
+            }
+        }
+    }
+}
+
 /// Boltzmann's constant and the elementary charge, the `k` and the `q` of
 /// `$vt` (LRM 9.15: the thermal voltage `kT/q`), as a generated block
 /// carries them.

@@ -1295,7 +1295,7 @@ fn split_node(
 
 /// Sum a net's signed branch values or slopes, rounding only after all
 /// cancellations. Even an overflowing partial sum can have a finite residual.
-pub(crate) fn terminal_sum(mut terms: impl ExactSizeIterator<Item = f64>) -> f64 {
+pub fn terminal_sum(mut terms: impl ExactSizeIterator<Item = f64>) -> f64 {
     match terms.len() {
         0 => return 0.0,
         1 => return terms.next().unwrap(),

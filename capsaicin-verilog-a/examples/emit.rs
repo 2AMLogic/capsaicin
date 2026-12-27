@@ -28,6 +28,7 @@ use capsaicin_verilog_a::{Config, Define, FsProvider, Lowerer, Parser, Preproces
 
 fn main() -> ExitCode {
     let mut config = Config::default();
+    let mut options = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
     let mut module: Option<String> = None;
     let usage = || {
@@ -42,6 +43,10 @@ fn main() -> ExitCode {
             };
             let joined = format!("{argument}{value}");
             configure(&mut config, &joined);
+            options.push(joined);
+        } else if argument.starts_with("-I") || argument.starts_with("-D") {
+            configure(&mut config, &argument);
+            options.push(argument);
         } else if argument == "--module" {
             let Some(value) = arguments.next() else {
                 eprintln!("--module needs a name");
@@ -103,7 +108,7 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    match capsaicin_verilog_a::emit(model, &source) {
+    match capsaicin_verilog_a::emit::emit_with_options(model, &source, &options) {
         Ok(text) => {
             print!("{text}");
             ExitCode::SUCCESS
