@@ -1,6 +1,9 @@
 //! The host a measurement ran on, read from `/proc` and `/sys`, and the
-//! clock its date comes from.
+//! clock its date is read from. The calendar conversion itself is
+//! `capsaicin_device_oracle::date`, shared with the criterion and model-card
+//! records.
 
+use capsaicin_device_oracle::date;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -119,52 +122,28 @@ fn read_trimmed(path: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn unix_seconds_now() -> u64 {
+fn unix_seconds_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
-fn format_utc_date(seconds: u64) -> String {
-    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
-    format!("{year:04}-{month:02}-{day:02}")
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
 /// Today's date in UTC, as `YYYY-MM-DD`.
 pub fn date_utc() -> String {
-    format_utc_date(unix_seconds_now())
+    date::today()
 }
 
 /// Now, as `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn utc_now_iso8601() -> String {
     let seconds = unix_seconds_now();
-    let date = format_utc_date(seconds);
     let time_of_day = seconds % 86_400;
     format!(
-        "{date}T{:02}:{:02}:{:02}Z",
+        "{}T{:02}:{:02}:{:02}Z",
+        date::ymd(date::utc_date(seconds)),
         time_of_day / 3600,
         (time_of_day % 3600) / 60,
         time_of_day % 60
     )
-}
-
-/// The civil date of a day count since 1970-01-01.
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let days = days_since_epoch + 719_468;
-    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_pointer = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * month_pointer + 2) / 5 + 1) as u32;
-    let month = if month_pointer < 10 {
-        month_pointer + 3
-    } else {
-        month_pointer - 9
-    } as u32;
-    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 #[cfg(test)]
@@ -296,14 +275,5 @@ MemAvailable:    23456789 kB
         assert_eq!(mem_total_kib(MEMINFO), Some(32_755_640));
         assert_eq!(mem_total_kib("MemFree: 1 kB\n"), None);
         assert_eq!(mem_total_kib(""), None);
-    }
-
-    #[test]
-    fn the_civil_date_matches_the_days_since_the_epoch() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(19_000), (2022, 1, 8));
-        assert_eq!(civil_from_days(20_802), (2026, 12, 15));
-        assert_eq!(civil_from_days(-1), (1969, 12, 31));
-        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
     }
 }
