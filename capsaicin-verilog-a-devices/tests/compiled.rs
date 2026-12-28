@@ -70,6 +70,8 @@ fn execute_freshly_emitted_devices() {
         ("product", "product"),
         ("powerlaw", "powerlaw"),
         ("logarithm", "logarithm"),
+        ("series", "series"),
+        ("sense", "sense"),
     ] {
         let mut command = cargo();
         command

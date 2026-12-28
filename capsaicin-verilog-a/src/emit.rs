@@ -37,13 +37,21 @@
 //! therefore expected to agree with [`Model::jacobian`] to rounding, and
 //! the generated crate's tests hold it to that.
 //!
-//! What the emitter refuses, with the construct and its site named: a net
-//! that is not a port and carries a current, a branch to ground, a port
-//! that is not `inout`, the integer `/`, `%` and `**`, the real `%`, a
-//! varying real converted to an integer, and a `ddt` that reaches a value
-//! no flow reads, where it has no operating-point value. A flow the
-//! derivative stage cannot split is [`EmitError::Split`]. Nothing is
-//! dropped silently.
+//! The terminals of the block are the ports of the module, then each
+//! internal net the equations touch, which the circuit solves for as for
+//! any node. A zero potential contribution, `V(a, b) <+ 0.0`, is a short
+//! that holds in the instances whose bound parameters make its condition
+//! true; the block states each lane's shorts through
+//! [`Block::shorts`](capsaicin::newton::Block::shorts), and the circuit
+//! gives the two terminals one node.
+//!
+//! What the emitter refuses, with the construct and its site named: a port
+//! that is not `inout`, a module with no port, a collapse decided by a
+//! branch voltage, the integer `/`, `%` and `**`, the real `%`, a varying
+//! real converted to an integer, and a `ddt` that reaches a value no flow
+//! reads, where it has no operating-point value. A flow the derivative
+//! stage cannot split is [`EmitError::Split`]. Nothing is dropped
+//! silently.
 //!
 //! The output is deterministic: the same model and the same `source`
 //! string give byte-identical text. It is Rust that the toolchain's
@@ -160,51 +168,45 @@ pub fn emit_with_options(
         }
     }
     model.split_flows().map_err(EmitError::Split)?;
-    let terminal_of = |net: usize| model.ports.iter().position(|&port| port == net);
-    for (net, parts) in model.current_parts.iter().enumerate() {
-        if parts.is_some() && terminal_of(net).is_none() {
-            return Err(unsupported(
-                format!(
-                    "the net '{}' carries a current and is not a port, and a block has no terminal for it",
-                    model.nets[net].name
-                ),
-                &model.nets[net].site,
-            ));
-        }
-    }
-    for voltage in &model.voltages {
-        for net in [Some(voltage.plus), voltage.minus].into_iter().flatten() {
-            if terminal_of(net).is_none() {
-                return Err(unsupported(
-                    format!("voltage endpoint '{}' is not a port", model.nets[net].name),
-                    &voltage.site,
-                ));
-            }
-        }
-        if voltage.minus.is_none() {
-            return Err(unsupported(
-                "a branch to ground: the block's terminals are the ports, and ground is not one of them"
-                    .to_owned(),
-                &voltage.site,
-            ));
-        }
-    }
-    for (index, branch) in model.branches.iter().enumerate() {
-        if model.flows[index].is_some() && branch.minus.is_none() {
-            return Err(unsupported(
-                "a branch to ground carries a flow: the block's terminals are the ports, and ground is not one of them"
-                    .to_owned(),
-                &branch.site,
-            ));
-        }
-    }
+    // The terminals are the ports, then each internal net the equations
+    // touch, in the order the module declares it: one that carries a
+    // current, or that a branch voltage is measured from or to. The
+    // circuit solves for the potential of each and connects none but the
+    // ports to another device.
+    let terminals: Vec<usize> = model
+        .ports
+        .iter()
+        .copied()
+        .chain((0..model.nets.len()).filter(|net| {
+            !model.ports.contains(net)
+                && (model.currents[*net].is_some()
+                    || model
+                        .voltages
+                        .iter()
+                        .any(|v| v.plus == *net || v.minus == Some(*net)))
+        }))
+        .collect();
     let mut terminal = vec![None; model.nets.len()];
-    for (index, &net) in model.ports.iter().enumerate() {
+    for (index, &net) in terminals.iter().enumerate() {
         terminal[net] = Some(index);
+    }
+    // The lowering refuses a short to ground and a condition that can
+    // change during a simulation; what decides a collapse here is bound
+    // per instance, before any voltage is known, so its condition can
+    // read none.
+    for collapse in &model.collapses {
+        if let Some(site) = reads_voltage(model, collapse.guard) {
+            return Err(unsupported(
+                "a zero potential contribution is decided by a branch voltage, and the collapse of its nodes is bound per instance, before any voltage is known"
+                    .to_owned(),
+                &site,
+            ));
+        }
     }
     let mut emitter = Emitter {
         fields: parameter_fields(&model.parameters),
         model,
+        terminals,
         terminal,
         needed: Vec::new(),
         needed_charge: Vec::new(),
@@ -214,6 +216,20 @@ pub fn emit_with_options(
         slopes: Vec::new(),
     };
     emitter.write(source, options)
+}
+
+/// The site of the first voltage input that `root` and its operands read,
+/// when there is one.
+fn reads_voltage(model: &Model, root: Option<NodeId>) -> Option<Site> {
+    let mut stack: Vec<NodeId> = root.into_iter().collect();
+    while let Some(id) = stack.pop() {
+        let node = model.graph.node(id);
+        if let NodeKind::Input(Input::Voltage(_)) = node.kind {
+            return Some(node.site.clone());
+        }
+        node.kind.each_operand(|operand| stack.push(operand));
+    }
+    None
 }
 
 /// Why a model has no Rust device.
@@ -267,7 +283,9 @@ impl fmt::Display for EmitError {
 struct Emitter<'a> {
     model: &'a Model,
     fields: Vec<String>,
-    /// The terminal of each net: its index among the ports, when it is one.
+    /// The net of each terminal, ports first, then the internal nodes.
+    terminals: Vec<usize>,
+    /// The terminal of each net: its index when it is one.
     terminal: Vec<Option<usize>>,
     /// The nodes `evaluate` reads.
     needed: Vec<bool>,
@@ -306,19 +324,17 @@ impl Emitter<'_> {
         }
     }
 
-    /// The resistive current out of each port: what `evaluate` writes.
+    /// The resistive current out of each terminal: what `evaluate` writes.
     fn roots(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.model
-            .ports
+        self.terminals
             .iter()
             .filter_map(|&net| self.model.current_parts[net].and_then(|p| p.resistive))
     }
 
-    /// The charge out of each port: what `evaluate_charge` writes. `None`
-    /// when no port current has a charge.
+    /// The charge out of each terminal: what `evaluate_charge` writes.
+    /// `None` when no terminal current has a charge.
     fn charge_roots(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.model
-            .ports
+        self.terminals
             .iter()
             .filter_map(|&net| self.model.current_parts[net].and_then(|p| p.charge))
     }
@@ -327,11 +343,11 @@ impl Emitter<'_> {
         self.charge_roots().next().is_some()
     }
 
-    /// The port currents that read `ddt`, as the source wrote them. The
+    /// The terminal currents that read `ddt`, as the source wrote them. The
     /// resistive part drops the `ddt` terms, so `evaluate` reads these too:
     /// their operating-point errors are the interpreter's.
     fn unsplit_currents(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.model.ports.iter().filter_map(|&net| {
+        self.terminals.iter().filter_map(|&net| {
             let value = self.model.currents[net]?;
             let parts = self.model.current_parts[net]?;
             parts.charge.map(|_| value)
@@ -339,15 +355,16 @@ impl Emitter<'_> {
     }
 
     /// The branches with a flow and a voltage, across which the block places
-    /// `gmin`: the net the flow leaves, the net it enters, the voltage input
-    /// node, and whether the branch runs against that input's direction.
-    fn gmin_branches(&self) -> Vec<(usize, usize, NodeId, bool)> {
+    /// `gmin`: the net the flow leaves, the net it enters or `None` for the
+    /// ground, the voltage input node, and whether the branch runs against
+    /// that input's direction.
+    fn gmin_branches(&self) -> Vec<(usize, Option<usize>, NodeId, bool)> {
         (0..self.model.branches.len())
             .filter(|&index| self.model.flows[index].is_some())
             .filter_map(|index| {
                 let (node, reversed) = self.model.voltage_of(index)?;
                 let branch = &self.model.branches[index];
-                Some((branch.plus, branch.minus?, node, reversed))
+                Some((branch.plus, branch.minus, node, reversed))
             })
             .collect()
     }
@@ -893,8 +910,12 @@ impl Emitter<'_> {
         Ok(match (input, context) {
             (Input::Voltage(k), Context::Evaluate) => {
                 let voltage = &self.model.voltages[k];
-                let plus = self.terminal[voltage.plus].expect("a port");
-                let minus = self.terminal[voltage.minus.expect("no ground")].expect("a port");
+                let plus = self.terminal[voltage.plus].expect("a terminal");
+                let Some(minus) = voltage.minus else {
+                    // A branch to ground reads the potential of its net.
+                    return Ok(format!("v[{plus} * lanes + lane]"));
+                };
+                let minus = self.terminal[minus].expect("a terminal");
                 format!("v[{plus} * lanes + lane] - v[{minus} * lanes + lane]")
             }
             (Input::Temperature, Context::Evaluate) => "self.columns.temperature[lane]".to_owned(),
@@ -1116,11 +1137,18 @@ impl Emitter<'_> {
             .copied()
             .filter(|(_, p)| !Self::is_fixed(p) && p.ty != Type::String)
             .collect();
-        let ports = &model.ports;
-        let terminal_names: Vec<String> = ports
+        let ports = model.ports.len();
+        let terminals = &self.terminals;
+        let internal = terminals.len() - ports;
+        let terminal_names: Vec<String> = terminals
             .iter()
             .map(|&net| format!("{:?}", model.nets[net].name))
             .collect();
+        let internal_names: Vec<String> = terminals[ports..]
+            .iter()
+            .map(|&net| format!("{:?}", model.nets[net].name))
+            .collect();
+        let collapses = &model.collapses;
         let parameter_names: Vec<String> = public
             .iter()
             .map(|(_, p)| format!("{:?}", p.name))
@@ -1161,11 +1189,27 @@ impl Emitter<'_> {
             "/// The device `{module_doc}` as a block: one lane per instance, with the parameters"
         ));
         lines.push("/// and the temperature of each bound per instance in `columns`.".to_owned());
+        if internal > 0 {
+            lines.push(format!(
+                "/// Its terminals are the {ports} ports, then the internal nodes {}.",
+                internal_names.join(", ")
+            ));
+        }
         lines.push("#[derive(Debug, Clone, PartialEq)]".to_owned());
         lines.push(format!("pub struct {struct_name} {{"));
         lines.push(format!("    columns: {struct_name}Columns,"));
         for (k, p) in self.fixed_numbers() {
             lines.push(format!("    {}: Vec<{}>,", self.fields[k], rust_type(p.ty)));
+        }
+        if !collapses.is_empty() {
+            lines.push(
+                "    /// For each lane, the internal terminals its zero potential contributions"
+                    .to_owned(),
+            );
+            lines.push(
+                "    /// short to another terminal, as `(terminal, same potential as)`.".to_owned(),
+            );
+            lines.push("    shorts: Vec<Vec<(usize, usize)>>,".to_owned());
         }
         lines.push(
             "    /// The `k` and `q` of `$vt` (LRM 9.15). The default is the LRM's selection,"
@@ -1206,6 +1250,13 @@ impl Emitter<'_> {
         }
         lines.push("    /// `$temperature`, in kelvin.".to_owned());
         lines.push("    pub temperature: f64,".to_owned());
+        if !collapses.is_empty() {
+            lines.push(
+                "    /// The terminals a zero potential contribution shorts in this instance."
+                    .to_owned(),
+            );
+            lines.push("    shorts: Vec<(usize, usize)>,".to_owned());
+        }
         lines.push("}".to_owned());
         lines.push(String::new());
         lines.push(format!(
@@ -1233,17 +1284,38 @@ impl Emitter<'_> {
         lines.push(String::new());
         lines.push(format!("impl {struct_name} {{"));
         lines.push(
-            "    /// The terminals of an instance: one per port of the module, in its order."
+            "    /// The terminals of an instance: one per port of the module, in its order,"
                 .to_owned(),
         );
-        lines.push(format!("    pub const TERMINALS: usize = {};", ports.len()));
-        lines
-            .push("    /// The name of each terminal: the port whose voltage it reads.".to_owned());
+        lines.push(
+            "    /// then one per internal node the equations touch, in the order the module"
+                .to_owned(),
+        );
+        lines.push("    /// declares them.".to_owned());
+        lines.push(format!(
+            "    pub const TERMINALS: usize = {};",
+            terminals.len()
+        ));
+        lines.push(
+            "    /// The name of each terminal: the port or the internal node whose potential"
+                .to_owned(),
+        );
+        lines.push("    /// it reads.".to_owned());
         lines.push(format!(
             "    pub const TERMINAL_NAMES: [&'static str; {}] = [{}];",
-            ports.len(),
+            terminals.len(),
             terminal_names.join(", ")
         ));
+        lines.push(
+            "    /// The number of leading terminals that are ports, which other devices"
+                .to_owned(),
+        );
+        lines.push(
+            "    /// connect to. The rest are internal nodes: the circuit solves for their"
+                .to_owned(),
+        );
+        lines.push("    /// potentials, and no other device connects to them.".to_owned());
+        lines.push(format!("    pub const PORTS: usize = {ports};"));
         lines.push(
             "    /// The parameters an instance binds by name, in the order the module declares them."
                 .to_owned(),
@@ -1384,7 +1456,7 @@ impl Emitter<'_> {
             }
             let default = match &parameter.default {
                 ParameterDefault::Number(node) => {
-                    lines.extend(self.bind_lets(*node, k, 16)?);
+                    lines.extend(self.bind_lets(*node, k, &self.model.parameters[k].name, 16)?);
                     self.bind_text(*node, k)?
                 }
                 ParameterDefault::Unlowered => {
@@ -1407,11 +1479,51 @@ impl Emitter<'_> {
             lines.push("        };".into());
             lines.extend(self.check_parameter(k, parameter)?);
         }
+        // Which collapses hold is bound here, per instance, from what cannot
+        // change during a simulation.
+        if !self.model.collapses.is_empty() {
+            let mut short_terms = Vec::new();
+            for (k, collapse) in self.model.collapses.iter().enumerate() {
+                match collapse.guard {
+                    Some(guard) => {
+                        lines.extend(self.bind_lets(
+                            guard,
+                            0,
+                            "the condition of a zero potential contribution",
+                            8,
+                        )?);
+                        let text = self.bind_text(guard, 0)?;
+                        let zero = zero_of(self.model.graph.node(guard).ty);
+                        lines.push(format!("        let collapsed_{k} = {text} != {zero};"));
+                    }
+                    None => lines.push(format!("        let collapsed_{k} = true;")),
+                }
+                let branch = &self.model.branches[collapse.branch];
+                let Some(minus_net) = branch.minus else {
+                    return Err(self.unsupported(
+                        "a zero potential contribution shorts a net to the ground, and a block has no terminal for the ground"
+                            .to_owned(),
+                        &collapse.site,
+                    ));
+                };
+                let plus = self.terminal[branch.plus].expect("the net of a collapse is a terminal");
+                let minus = self.terminal[minus_net].expect("the net of a collapse is a terminal");
+                // The second net of the access is at the potential of the first.
+                short_terms.push(format!("(({minus}, {plus}), collapsed_{k})"));
+            }
+            lines.push(format!(
+                "        let shorts: Vec<(usize, usize)> = [{}].into_iter().filter_map(|(short, holds)| holds.then_some(short)).collect();",
+                short_terms.join(", ")
+            ));
+        }
         lines.push("        Ok(Self {".to_owned());
         for (k, parameter) in self.model.parameters.iter().enumerate() {
             if !parameter.local || parameter.ty != Type::String {
                 lines.push(format!("            {}: p{k},", self.fields[k]));
             }
+        }
+        if !self.model.collapses.is_empty() {
+            lines.push("            shorts,".to_owned());
         }
         lines.push("            temperature,".to_owned());
         lines.push("        })".to_owned());
@@ -1421,8 +1533,15 @@ impl Emitter<'_> {
     }
 
     /// The typed operands of a compound expression, in index order, as
-    /// `bind` evaluates it for parameter `k`.
-    fn bind_lets(&self, root: NodeId, k: usize, indent: usize) -> Result<Vec<String>, EmitError> {
+    /// `bind` evaluates it for parameter `k`, and the check that it has a
+    /// value, whose error names `label`.
+    fn bind_lets(
+        &self,
+        root: NodeId,
+        k: usize,
+        label: &str,
+        indent: usize,
+    ) -> Result<Vec<String>, EmitError> {
         if is_leaf(self.model.graph.node(root)) {
             return Ok(Vec::new());
         }
@@ -1454,8 +1573,7 @@ impl Emitter<'_> {
             }
         }
         if fallible[root.index()] {
-            let name = &self.model.parameters[k].name;
-            lines.push(format!("{pad}if bad_{root} {{ return Err(support::BindError::no_default(module, {name:?})); }}"));
+            lines.push(format!("{pad}if bad_{root} {{ return Err(support::BindError::no_default(module, {label:?})); }}"));
         }
         Ok(lines)
     }
@@ -1488,7 +1606,7 @@ impl Emitter<'_> {
                     NodeKind::Integer(i) => Some(f64::from(i)),
                     _ => None,
                 };
-                lines.extend(self.bind_lets(*node, k, indent)?);
+                lines.extend(self.bind_lets(*node, k, &self.model.parameters[k].name, indent)?);
                 let text = self.bind_text(*node, k)?;
                 match &self.model.graph.node(*node).kind {
                     // The reference converts a bound to a real (3.4.2).
@@ -1619,6 +1737,9 @@ impl Emitter<'_> {
                 "        let mut derived{k} = Vec::with_capacity(lanes);"
             ));
         }
+        if !self.model.collapses.is_empty() {
+            lines.push("        let mut shorts = Vec::with_capacity(lanes);".to_owned());
+        }
         let mut arguments = vec!["columns.temperature[lane]".to_owned()];
         for (k, p) in self.free_parameters() {
             arguments.push(if p.ty == Type::String {
@@ -1628,7 +1749,8 @@ impl Emitter<'_> {
             });
         }
         lines.push("        for lane in 0..lanes {".to_owned());
-        let bind = if self.fixed_numbers().next().is_some() {
+        let shorts = !self.model.collapses.is_empty();
+        let bind = if self.fixed_numbers().next().is_some() || shorts {
             "let instance = "
         } else {
             ""
@@ -1643,10 +1765,16 @@ impl Emitter<'_> {
                 self.fields[k]
             ));
         }
+        if shorts {
+            lines.push("            shorts.push(instance.shorts);".to_owned());
+        }
         lines.push("        }".to_owned());
         lines.push("        Ok(Self {".to_owned());
         for (k, _) in self.fixed_numbers() {
             lines.push(format!("            {}: derived{k},", self.fields[k]));
+        }
+        if shorts {
+            lines.push("            shorts,".to_owned());
         }
         lines.push("            columns,".to_owned());
         lines.push("            constants: support::Constants::default(),".to_owned());
@@ -1719,7 +1847,8 @@ impl Emitter<'_> {
     /// conductances; and, for a module whose flows carry charges, the
     /// charge of each terminal and its derivatives the same way.
     fn evaluate_body(&self, struct_name: &str) -> Result<Vec<String>, EmitError> {
-        let ports = &self.model.ports;
+        let ports = self.model.ports.len();
+        let terminals = &self.terminals;
         let kept = self.kept_slopes(self.roots());
         let kept_charge = self
             .charged()
@@ -1730,6 +1859,26 @@ impl Emitter<'_> {
         lines.push("    fn terminals(&self) -> usize {".to_owned());
         lines.push("        Self::TERMINALS".to_owned());
         lines.push("    }".to_owned());
+        if terminals.len() > ports {
+            lines.push(String::new());
+            lines.push(
+                "    /// The ports come first; the terminals after them are internal nodes."
+                    .to_owned(),
+            );
+            lines.push("    fn ports(&self) -> usize {".to_owned());
+            lines.push("        Self::PORTS".to_owned());
+            lines.push("    }".to_owned());
+        }
+        if !self.model.collapses.is_empty() {
+            lines.push(String::new());
+            lines.push(
+                "    /// The zero potential contributions that hold in this instance, as bound."
+                    .to_owned(),
+            );
+            lines.push("    fn shorts(&self, lane: usize) -> &[(usize, usize)] {".to_owned());
+            lines.push("        &self.shorts[lane]".to_owned());
+            lines.push("    }".to_owned());
+        }
         lines.push(String::new());
         if self.charged() {
             lines.push(
@@ -1755,11 +1904,11 @@ impl Emitter<'_> {
             &mut fallible,
             &mut lines,
         )?;
-        for (terminal, &net) in ports.iter().enumerate() {
+        for (terminal, &net) in terminals.iter().enumerate() {
             let root = self.model.current_parts[net].and_then(|p| p.resistive);
             let mut current = vec![root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())];
             for &(plus, minus, node, reversed) in &gmin {
-                let side = i32::from(plus == net) - i32::from(minus == net);
+                let side = i32::from(plus == net) - i32::from(minus == Some(net));
                 if side == 0 {
                     continue;
                 }
@@ -1770,15 +1919,16 @@ impl Emitter<'_> {
                 "            out.set_current({terminal}, lane, {});",
                 terminal_sum(&current)
             ));
-            for (other, &other_net) in ports.iter().enumerate() {
+            for (other, &other_net) in terminals.iter().enumerate() {
                 let slope = root.and_then(|root| {
                     kept[root.index()][other_net]
                         .then(|| format!("d{other_net}_{}", Self::var(root)))
                 });
                 let mut conductance = vec![slope.unwrap_or_else(|| "0.0".to_owned())];
                 for &(plus, minus, _, _) in &gmin {
-                    let side = i32::from(plus == net) - i32::from(minus == net);
-                    let other_side = i32::from(plus == other_net) - i32::from(minus == other_net);
+                    let side = i32::from(plus == net) - i32::from(minus == Some(net));
+                    let other_side =
+                        i32::from(plus == other_net) - i32::from(minus == Some(other_net));
                     match side * other_side {
                         0 => {}
                         product if product < 0 => conductance.push("-gmin".to_owned()),
@@ -1853,13 +2003,13 @@ impl Emitter<'_> {
         Ok(lines)
     }
 
-    /// `evaluate_charge`: the charge out of each port and its derivative
+    /// `evaluate_charge`: the charge out of each terminal and its derivative
     /// with respect to each terminal, from the nodes the charges read.
     /// A charge that is not finite marks the lane invalid, as an error in
     /// its expression does; a capacitance that is not finite shows in the
     /// output itself.
     fn charge_body(&self, kept: &[Vec<bool>]) -> Result<Vec<String>, EmitError> {
-        let ports = &self.model.ports;
+        let ports = &self.terminals;
         let mut lines = Vec::new();
         lines.push("    #[allow(unused_variables)]".into());
         lines.push(

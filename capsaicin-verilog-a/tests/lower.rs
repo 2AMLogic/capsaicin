@@ -1696,3 +1696,74 @@ fn an_alias_resolves_to_its_parameter_whichever_is_declared_first() {
     let flow = model.flows[model.branches.len() - 1].unwrap();
     assert_eq!(real(&values(&model, &[1.0], 300.0)[flow.index()]), 1.0);
 }
+
+/// A branch is a source when a contribution assigns its flow anywhere in
+/// the module (LRM 5.4.2.2), and a read of its flow finds what the
+/// statements before it retained (LRM 5.6.1.2): the branch's own
+/// contribution, signed as its branch is directed, and none of the
+/// branches parallel to it. Before any contribution on the path, a source
+/// has retained nothing, which is zero. Tolerance: 1e-12 relative.
+#[test]
+fn a_flow_read_finds_its_branchs_retained_flow_alone() {
+    let model = module(
+        "branch (p, n) sense; branch (p, n) other;\nanalog begin\n  I(p, n) <+ V(p, n);\n  I(sense) <+ -2.0 * V(sense);\n  I(other) <+ 3.0;\n  I(n, p) <+ 5.0 * I(sense);\nend\n",
+    );
+    // The named branches come in the order of their declarations, then
+    // the unnamed one at its first reference.
+    let (sense, other, unnamed) = (
+        model.branch("sense").unwrap(),
+        model.branch("other").unwrap(),
+        2,
+    );
+    assert_eq!(model.branches[unnamed].name, None);
+    assert_eq!(
+        [sense, other, unnamed].map(|k| model.branches[k].plus),
+        [0, 0, 0],
+        "all three run from p"
+    );
+    let point = model
+        .operating_point(&Inputs::new(&[0.5], &[], 300.0))
+        .unwrap();
+    let flow = |branch: usize| point.flows[branch].as_ref().map(real);
+    assert_eq!(flow(sense), Some(-1.0), "the read sees -2.0 V");
+    assert_eq!(flow(other), Some(3.0));
+    // The unnamed branch takes V(p, n) and the read, against its direction:
+    // 5 * (-2.0 * 0.5) leaves it, so 5.0 enters.
+    close(flow(unnamed).unwrap(), 0.5 + 5.0);
+    close(real(point.currents[0].as_ref().unwrap()), 5.5 - 1.0 + 3.0);
+    close(real(point.currents[1].as_ref().unwrap()), -7.5);
+
+    // A read before the contribution on its path retains nothing.
+    let model =
+        module("branch (p, n) b;\nanalog begin\n  I(p, n) <+ 5.0 * I(b);\n  I(b) <+ 2.0;\nend\n");
+    let point = model
+        .operating_point(&Inputs::new(&[0.5], &[], 300.0))
+        .unwrap();
+    // The named branch b is the first, the unnamed one between p and n
+    // the second.
+    assert_eq!(point.flows[1].as_ref().map(real), Some(0.0));
+    assert_eq!(point.flows[0].as_ref().map(real), Some(2.0));
+    // After the contribution, the read finds it.
+    let model =
+        module("branch (p, n) b;\nanalog begin\n  I(b) <+ 2.0;\n  I(p, n) <+ 5.0 * I(b);\nend\n");
+    let point = model
+        .operating_point(&Inputs::new(&[0.5], &[], 300.0))
+        .unwrap();
+    assert_eq!(point.flows[1].as_ref().map(real), Some(10.0));
+
+    // A read of a branch with a charge carries the charge into the reading
+    // flow, which the split separates as it does the branch's own.
+    let model = module(
+        "branch (p, n) b; parameter real c = 1.0p;\nanalog begin\n  I(b) <+ ddt(c * V(b)) + V(b);\n  I(p, n) <+ 2.0 * I(b);\nend\n",
+    );
+    let mut model = model;
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let inputs = Inputs::new(&[0.25], &parameters, 300.0);
+    let jacobian = model.jacobian(&inputs).unwrap();
+    let out_of_p = jacobian.currents[0].as_ref().unwrap();
+    // Out of p: the unnamed branch carries 2 (c V + V), against its own
+    // direction the branch b carries c V + V; both read V(p, n).
+    close(out_of_p.charge_value, 3.0 * 1.0e-12 * 0.25);
+    close(out_of_p.resistive[0], 3.0);
+    close(out_of_p.charge[0], 3.0 * 1.0e-12);
+}

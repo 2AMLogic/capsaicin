@@ -114,6 +114,66 @@
 //! assert_eq!(charges.capacitance(0, 1, 0), -1e-12);
 //! assert!(charges.is_finite(0));
 //! ```
+//!
+//! An internal node of the device is a terminal after the ports
+//! ([`ports`](Block::ports)): the circuit solves for its potential as for
+//! any node, and no other device connects to it. A short inside the
+//! device, which a Verilog-A model writes as `V(a, b) <+ 0.0`, is stated
+//! per lane ([`shorts`](Block::shorts)), and the circuit gives the two
+//! terminals one node.
+//!
+//! ```
+//! use capsaicin::newton::{Block, Linearized};
+//!
+//! /// A resistance from terminal 0 to an internal node, terminal 2, which a
+//! /// zero resistance shorts, and 1 ohm from there to terminal 1.
+//! struct Line { r: Vec<f64> }
+//!
+//! impl Block for Line {
+//!     fn terminals(&self) -> usize { 3 }
+//!
+//!     fn ports(&self) -> usize { 2 }
+//!
+//!     fn shorts(&self, lane: usize) -> &[(usize, usize)] {
+//!         if self.r[lane] == 0.0 { &[(2, 0)] } else { &[] }
+//!     }
+//!
+//!     fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+//!         for lane in 0..out.lanes() {
+//!             let lanes = out.lanes();
+//!             let (p, n, m) = (v[lane], v[lanes + lane], v[2 * lanes + lane]);
+//!             let shorted = self.r[lane] == 0.0;
+//!             // A collapsed branch carries no current of the block's own.
+//!             let current = if shorted { 0.0 } else { (p - m) / self.r[lane] };
+//!             let conductance = if shorted { 0.0 } else { 1.0 / self.r[lane] };
+//!             out.set_current(0, lane, current);
+//!             out.set_current(2, lane, (m - n) - current);
+//!             out.set_current(1, lane, n - m);
+//!             out.set_conductance(0, 0, lane, conductance);
+//!             out.set_conductance(0, 2, lane, -conductance);
+//!             out.set_conductance(2, 0, lane, -conductance);
+//!             out.set_conductance(2, 2, lane, 1.0 + conductance);
+//!             out.set_conductance(2, 1, lane, -1.0);
+//!             out.set_conductance(1, 2, lane, -1.0);
+//!             out.set_conductance(1, 1, lane, 1.0);
+//!         }
+//!     }
+//! }
+//!
+//! let line = Line { r: vec![0.0, 1.0e3] };
+//! // Two instances, the first shorted and the second resistive.
+//! assert_eq!(line.terminals(), 3);
+//! assert_eq!(line.ports(), 2);
+//! assert_eq!(line.shorts(0), [(2, 0)]);
+//! assert!(line.shorts(1).is_empty());
+//! // A circuit gives terminal 2 of the first lane the node of terminal 0,
+//! // so the two read one potential: the short has no voltage drop.
+//! let mut out = Linearized::new(3, 2);
+//! line.evaluate(&[1.0, 1.0, 0.0, 0.5, 1.0, 0.75], 0.0, &mut out);
+//! assert_eq!(out.current(0, 0), 0.0);
+//! assert_eq!(out.current(2, 0), 1.0);
+//! assert!((out.current(0, 1) - 2.5e-4).abs() < 1e-15);
+//! ```
 
 use super::limiting::{fet, junction};
 
@@ -387,6 +447,27 @@ impl Limiter {
 pub trait Block {
     /// The number of terminals an instance reads.
     fn terminals(&self) -> usize;
+
+    /// The number of leading terminals that are ports of the device, which
+    /// other devices connect to. The terminals after them are internal
+    /// nodes of the device: the circuit solves for their potentials, as for
+    /// any node, and no other device connects to them. Every terminal is a
+    /// port by default.
+    fn ports(&self) -> usize {
+        self.terminals()
+    }
+
+    /// The terminals of `lane` that a zero potential contribution, a short
+    /// inside the device, holds at the potential of another terminal of the
+    /// same instance, as `(terminal, same potential as)`. None by default.
+    ///
+    /// A circuit gives the two terminals one node, and the short then has
+    /// no voltage drop and leaves no unknown of its own. A block decides
+    /// which shorts hold when it binds its instances, from what cannot
+    /// change during a simulation, and never from a voltage.
+    fn shorts(&self, _lane: usize) -> &[(usize, usize)] {
+        &[]
+    }
 
     /// The limits on how far the instances' voltages move in one
     /// iteration. None by default.

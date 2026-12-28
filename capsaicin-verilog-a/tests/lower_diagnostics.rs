@@ -7,6 +7,7 @@
 
 mod common;
 
+use capsaicin_verilog_a::graph::{Inputs, Value};
 use capsaicin_verilog_a::{DiagnosticKind, Lowerer};
 use common::{line_column, noted, parse};
 
@@ -87,7 +88,10 @@ fn one_at(source: &str, needle: &str, text: &str) {
     );
 }
 
-const PROBE: &str = "error[implicit_equation]: a flow such as I(a, b) cannot be read in an expression: where nothing contributes to the branch it is a probe, which needs an implicit equation, and the value of a contribution is not available to expressions";
+const PROBE: &str = "error[implicit_equation]: a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation";
+const FIXED_POTENTIAL: &str = "error[implicit_equation]: this flow cannot be read in an expression: a contribution fixes the potential of its branch, so the circuit determines the flow, which needs an implicit equation";
+const VARYING_COLLAPSE: &str = "error[implicit_equation]: a contribution to the potential {target} is zero under a condition that can change during the simulation: a collapse that depends on a voltage is not supported";
+const GROUNDED: &str = "error[implicit_equation]: a contribution to the potential {target} is zero: grounding a net is not supported, as a block has no terminal for the ground";
 const POTENTIAL: &str = "error[implicit_equation]: a contribution to the potential V({}) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'";
 const NEITHER: &str = "error[unknown_symbol]: '{}' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function";
 const INTEGER_OPERANDS: &str =
@@ -714,6 +718,26 @@ fn a_current_probe_or_a_potential_contribution_needs_an_implicit_equation() {
     one_at(&source, "flow(p, n)", PROBE);
     let source = module("branch (p, n) b; real x; ", "x = I(b);");
     one_at(&source, "I(b)", PROBE);
+    // A probe inside a macro keeps its invocation notes.
+    let source = format!(
+        "{ELECTRICAL}`define READ x = I(p, n);\nmodule m(p, n); inout p, n; electrical p, n; real x; analog begin `READ end endmodule\n"
+    );
+    assert_eq!(
+        one(&source),
+        noted(&[
+            &format!("{}: {PROBE}", at(&source, "I(p, n);")),
+            &format!(
+                "while expanding macro `READ invoked at {}",
+                at(&source, "`READ ")
+            ),
+        ])
+    );
+    // The flow of a branch whose potential a contribution fixes, a zero one
+    // included, is the circuit's to determine.
+    let source = module("real x; ", "begin V(p, n) <+ 0.0; x = I(p, n); end");
+    one_at(&source, "I(p, n)", FIXED_POTENTIAL);
+    let source = module("real x; ", "begin x = I(p, n); V(p, n) <+ 0.0; end");
+    one_at(&source, "I(p, n)", FIXED_POTENTIAL);
     let source = module("real x; ", "x = I(<p>);");
     one_at(
         &source,
@@ -2155,13 +2179,95 @@ fn a_refused_assignment_does_not_report_a_retained_value() {
 }
 
 #[test]
-fn a_zero_potential_contribution_is_a_shorted_branch() {
+fn a_zero_potential_contribution_collapses_its_branch() {
+    // The short is kept with the condition that must hold for it, and
+    // lowers with no diagnostic.
     for value in ["0.0", "0", "(0.0)"] {
-        let source = module("", &format!("V(p, n) <+ {value};"));
+        let source = module(
+            "",
+            &format!("begin I(p, n) <+ V(p, n); V(p, n) <+ {value}; end"),
+        );
+        let tree = parse(&[], &source).unwrap();
+        let model = Lowerer::new().lower(&tree).unwrap().remove(0);
+        assert_eq!(model.collapses.len(), 1, "{source}");
+        let collapse = &model.collapses[0];
+        assert_eq!(collapse.guard, None);
+        let branch = &model.branches[collapse.branch];
+        assert_eq!(
+            (branch.plus, branch.minus),
+            (model.net("p").unwrap(), Some(model.net("n").unwrap()))
+        );
+        assert_eq!(
+            u32::try_from(source.rfind("V(p, n)").unwrap()).unwrap(),
+            collapse.site.start.start
+        );
+    }
+    let source = module("branch (p, n) b; ", "V(b) <+ 0;");
+    lowers(&source);
+    // A nonzero potential contribution is refused as before, alone or
+    // beside a short of the same branch.
+    for analog in [
+        "V(p, n) <+ 1.0;",
+        "begin V(p, n) <+ 0.0; V(p, n) <+ 1.0; end",
+    ] {
+        let source = module("", analog);
         one_at(
             &source,
-            "V(p, n)",
-            "error[implicit_equation]: a contribution to the potential V(p, n) is zero: shorting a branch, which collapses its nodes into one, is not supported",
+            "V(p, n) <+ 1.0",
+            &POTENTIAL.replacen("{}", "p, n", 1),
+        );
+    }
+    // A condition that can change during the simulation would redraw the
+    // circuit as it solves, and a short to ground has no second net.
+    let source = module("", "if (V(p, n) > 1.0) V(p, n) <+ 0.0;");
+    one_at(
+        &source,
+        "V(p, n) <+ 0.0",
+        &VARYING_COLLAPSE.replace("{target}", "V(p, n)"),
+    );
+    let source = module(
+        "parameter real vth = 1.0; ",
+        "if (V(p, n) > vth) V(p, n) <+ 0.0;",
+    );
+    one_at(
+        &source,
+        "V(p, n) <+ 0.0",
+        &VARYING_COLLAPSE.replace("{target}", "V(p, n)"),
+    );
+    for target in ["V(p)", "V(n)", "potential(p)"] {
+        let source = module("", &format!("{target} <+ 0.0;"));
+        one_at(
+            &source,
+            &format!("{target} <+ 0.0"),
+            &GROUNDED.replace("{target}", target),
+        );
+    }
+    // A condition on parameters cannot change during the simulation: the
+    // collapse holds for the instances that bind it, under the conjunction
+    // of the conditions around the statement.
+    let source = module(
+        "parameter real r = 0.0; parameter integer k = 1; electrical m; ",
+        "begin if (k > 0) begin if (r > 0.0) I(p, m) <+ V(p, m) / r; else V(p, m) <+ 0.0; end I(m, n) <+ V(m, n); end",
+    );
+    let tree = parse(&[], &source).unwrap();
+    let model = Lowerer::new().lower(&tree).unwrap().remove(0);
+    assert_eq!(model.collapses.len(), 1);
+    let guard = model.collapses[0].guard.expect("a guarded collapse");
+    assert!(model.graph.node(guard).constant);
+    let (r, k) = (model.parameter("r").unwrap(), model.parameter("k").unwrap());
+    for (resistance, count, holds) in [(0.0, 1, true), (1.0e3, 1, false), (0.0, 0, false)] {
+        let mut overrides = vec![None; model.parameters.len()];
+        overrides[r] = Some(Value::Real(resistance));
+        overrides[k] = Some(Value::Integer(count));
+        let values = model.parameter_values(300.0, &overrides).unwrap();
+        // Every node is evaluated, so every voltage input needs a value.
+        let probes = vec![0.0; model.voltages.len()];
+        let inputs = Inputs::new(&probes, &values, 300.0);
+        let values = model.graph.evaluate(&inputs).unwrap();
+        assert_eq!(
+            !values[guard.index()].is_zero(),
+            holds,
+            "r = {resistance}, k = {count}"
         );
     }
 }

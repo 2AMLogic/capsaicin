@@ -58,9 +58,10 @@ fn psp103_preprocesses_without_a_diagnostic() {
 
 /// Every diagnostic the lowering of the pinned quasi-static PSP leaves, as
 /// it prints, with the paths relative to `CAPSAICIN_VA_ROOT`: the constructs
-/// that issue #283 lowers. Each is `not lowered` and names what it is, or
-/// needs an equation the module's own equations do not give; none is an
-/// unresolved name, a type error or a dropped statement. When a construct
+/// that issue #283 lowers. Each is `not lowered` and names what it is; none
+/// is an unresolved name, a type error or a dropped statement. The seven
+/// zero potential contributions of the collapsible-resistance macro and the
+/// flow read `I(NOII)` lower since #525, and are not here. When a construct
 /// here is lowered, remove its lines; when one is added, the count of the
 /// diagnostics of its kind is what fails.
 const PSP103_REMAINING: &[&str] = &[
@@ -109,22 +110,7 @@ const PSP103_REMAINING: &[&str] = &[
     r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1722:13"#,
     r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1723:13"#,
     r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1724:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(G, GP) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1718:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(S, SI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1719:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(D, DI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1720:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(BP, BI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1721:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(BS, BI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1722:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(BD, BI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1723:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(B, BI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1724:13"#,
     r#"psp103/PSP103_module.include:1942:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
-    r#"psp103/PSP103_module.include:1947:62: error[implicit_equation]: a flow such as I(a, b) cannot be read in an expression: where nothing contributes to the branch it is a probe, which needs an implicit equation, and the value of a contribution is not available to expressions"#,
     r#"psp103/PSP103_module.include:1948:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
     r#"psp103/PSP103_module.include:1949:30: error[unsupported_operation]: flicker_noise is not lowered: a noise source is not in the graph"#,
     r#"psp103/PSP103_module.include:1950:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,

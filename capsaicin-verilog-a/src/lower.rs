@@ -20,6 +20,13 @@
 //! [`ddx`](Self::ddx), the noise sources and [`while`](Self::while_statement)
 //! loops, are each named where they stand.
 //!
+//! A branch is a source when a contribution assigns its potential or its
+//! flow anywhere in the module (LRM 5.4.2.2): the flow of a flow source is
+//! read as the value its contributions retained so far (5.6.1.2), and a
+//! zero potential contribution, `V(a, b) <+ 0.0`, is a short kept in
+//! [`Model::collapses`] with the condition that must hold for it, which
+//! cannot change during a simulation.
+//!
 //! A model is evaluated at an operating point by
 //! [`Model::operating_point`] and differentiated by
 //! [`Model::jacobian`](crate::diff), which first splits each flow into its
@@ -740,6 +747,9 @@ pub struct Model {
     /// The contributions of the analog block in statement order, with the
     /// arms of an `if` merged into one contribution per branch for inspection.
     pub contributions: Vec<Contribution>,
+    /// Each zero potential contribution, `V(a, b) <+ 0.0`, which shorts
+    /// its branch: the two nets are one node while the collapse holds.
+    pub collapses: Vec<Collapse>,
     /// The flow of each branch, accumulated in statement execution order.
     /// `None` when nothing contributes to it (LRM 5.4.4: then the flow is zero).
     pub flows: Vec<Option<NodeId>>,
@@ -892,6 +902,25 @@ pub struct Contribution {
     pub branch: usize,
     pub value: NodeId,
     /// From the access function to the semicolon.
+    pub site: Site,
+}
+
+/// A zero potential contribution, `V(a, b) <+ 0.0`: a short across the
+/// branch, whose two nets are one node while the statement executes. Which
+/// instances it holds for is decided when they bind, from what cannot
+/// change during a simulation; the emitter writes that decision, and the
+/// circuit gives the two nets one unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Collapse {
+    /// An index into [`Model::branches`]: the shorted branch, whose two
+    /// terminals are nets.
+    pub branch: usize,
+    /// The condition that must hold for the statement to execute, the
+    /// conjunction of the conditions of the `if` statements around it; it
+    /// cannot change during a simulation. `None` when the statement always
+    /// executes.
+    pub guard: Option<NodeId>,
+    /// The access function of the contribution.
     pub site: Site,
 }
 
@@ -1217,6 +1246,17 @@ struct ModelRun<'a, 'b> {
     /// The aliases declared so far, waiting for every module-level
     /// declaration to be read before their targets resolve.
     pending_aliases: Vec<(Name, AliasTarget)>,
+    /// For each branch, whether a contribution anywhere in the module
+    /// assigns its flow (LRM 5.4.2.2: a flow source), which a read of the
+    /// flow then finds retained where it stands.
+    flow_sources: Vec<bool>,
+    /// For each branch, whether a contribution anywhere in the module
+    /// assigns its potential (LRM 5.4.2.2: a potential source), whose flow
+    /// the circuit determines.
+    potential_sources: Vec<bool>,
+    /// Set while the source branches are found: their targets are resolved
+    /// without keeping what resolving creates or says.
+    quiet: bool,
 }
 
 /// State to restore when a loop iteration is resolved without lowering it.
@@ -1249,6 +1289,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 parameters: Vec::new(),
                 aliases: Vec::new(),
                 contributions: Vec::new(),
+                collapses: Vec::new(),
                 flows: Vec::new(),
                 currents: Vec::new(),
                 graph: Graph::new(),
@@ -1268,6 +1309,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             constant: None,
             temperature: None,
             pending_aliases: Vec::new(),
+            flow_sources: Vec::new(),
+            potential_sources: Vec::new(),
+            quiet: false,
         }
     }
 
@@ -1433,6 +1477,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 this.declare_block_names(&block.body);
             }
         }
+        this.find_sources(module);
         for item in &module.items {
             if let Item::Analog(block) = item {
                 this.check_attributes(&block.attributes);
@@ -1443,8 +1488,64 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         this.model
     }
 
+    /// Marks every branch a contribution anywhere in the module makes a
+    /// flow source or a potential source (LRM 5.4.2.2), so that a read of
+    /// a flow knows its branch for what it is wherever it stands. The target
+    /// of each contribution is resolved once; what resolving creates, and
+    /// what it would say of a bad target, is not kept.
+    fn find_sources(&mut self, module: &Module) {
+        let saved = self.checkpoint();
+        self.quiet = true;
+        for item in &module.items {
+            if let Item::Analog(block) = item {
+                self.sources_in(&block.body);
+            }
+        }
+        self.quiet = false;
+        self.restore(saved);
+    }
+
+    fn sources_in(&mut self, statement: &Statement) {
+        match &statement.kind {
+            StatementKind::Contribution { target, .. } => {
+                let ExprKind::Call(call) = &ungroup(target).kind else {
+                    return;
+                };
+                let Some(access) = self.access(&call.callee, &call.arguments, &target.site) else {
+                    return;
+                };
+                if self.model.branches[access.branch].port {
+                    return;
+                }
+                let sources = match access.aspect {
+                    Aspect::Flow => &mut self.flow_sources,
+                    Aspect::Potential => &mut self.potential_sources,
+                };
+                sources.resize(self.model.branches.len(), false);
+                sources[access.branch] = true;
+            }
+            StatementKind::Block(block) => {
+                for statement in &block.statements {
+                    self.sources_in(statement);
+                }
+            }
+            StatementKind::If(if_statement) => {
+                for (_, arm) in &if_statement.arms {
+                    self.sources_in(arm);
+                }
+                if let Some(otherwise) = &if_statement.otherwise {
+                    self.sources_in(otherwise);
+                }
+            }
+            StatementKind::While { body, .. } => self.sources_in(body),
+            _ => {}
+        }
+    }
+
     fn report(&mut self, kind: DiagnosticKind, site: &Site, message: impl Into<String>) {
-        self.run.report(kind, site, message);
+        if !self.quiet {
+            self.run.report(kind, site, message);
+        }
     }
 
     fn ty(&self, node: NodeId) -> Type {
@@ -2693,16 +2794,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         let access = access?;
         if access.aspect == Aspect::Potential {
-            let message = if is_zero_literal(value) {
-                format!(
-                    "a contribution to the potential {target} is zero: shorting a branch, which collapses its nodes into one, is not supported"
-                )
-            } else {
+            if is_zero_literal(value) {
+                return self.collapse(access, target);
+            }
+            self.report(
+                DiagnosticKind::ImplicitEquation,
+                &target.site,
                 format!(
                     "a contribution to the potential {target} fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'"
-                )
-            };
-            self.report(DiagnosticKind::ImplicitEquation, &target.site, message);
+                ),
+            );
             return None;
         }
         for net in [Some(access.plus), access.minus].into_iter().flatten() {
@@ -2718,7 +2819,49 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 return None;
             }
         }
+        self.flow_sources.resize(self.model.branches.len(), false);
+        self.flow_sources[access.branch] = true;
         Some(access)
+    }
+
+    /// `V(a, b) <+ 0.0`: the branch is a potential source that shorts its
+    /// two nets into one node. The collapse is kept with the condition that
+    /// must hold for the statement to execute, which cannot change during a
+    /// simulation: one that could would redraw the circuit as it solves.
+    /// A short to ground has no second net to merge and is refused.
+    fn collapse(&mut self, access: Access, target: &Expr) -> Option<Access> {
+        self.potential_sources
+            .resize(self.model.branches.len(), false);
+        self.potential_sources[access.branch] = true;
+        let branch = &self.model.branches[access.branch];
+        if branch.minus.is_none() {
+            self.report(
+                DiagnosticKind::ImplicitEquation,
+                &target.site,
+                format!(
+                    "a contribution to the potential {target} is zero: grounding a net is not supported, as a block has no terminal for the ground"
+                ),
+            );
+            return None;
+        }
+        if let Some(guard) = self.guard {
+            if !self.model.graph.node(guard).constant {
+                self.report(
+                    DiagnosticKind::ImplicitEquation,
+                    &target.site,
+                    format!(
+                        "a contribution to the potential {target} is zero under a condition that can change during the simulation: a collapse that depends on a voltage is not supported"
+                    ),
+                );
+                return None;
+            }
+        }
+        self.model.collapses.push(Collapse {
+            branch: access.branch,
+            guard: self.guard,
+            site: target.site.clone(),
+        });
+        None
     }
 
     fn check_statement(&mut self, value: NodeId) {
@@ -3396,11 +3539,46 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 Some(Number::from_node(&self.model.graph, id))
             }
             Aspect::Flow => {
-                self.report(
-                    DiagnosticKind::ImplicitEquation,
-                    site,
-                    "a flow such as I(a, b) cannot be read in an expression: where nothing contributes to the branch it is a probe, which needs an implicit equation, and the value of a contribution is not available to expressions",
-                );
+                let own = {
+                    let branch = &self.model.branches[access.branch];
+                    (branch.plus, branch.minus)
+                };
+                // A contribution retains the branch's flow (LRM 5.6.1.2);
+                // the read finds what the statements before it retained.
+                if let Some(node) = self.model.flows.get(access.branch).copied().flatten() {
+                    let id = if own != (access.plus, access.minus) {
+                        self.model.graph.push(
+                            NodeKind::Unary(UnaryOp::Minus, node),
+                            Type::Real,
+                            site.clone(),
+                        )
+                    } else {
+                        node
+                    };
+                    return Some(Number::from_node(&self.model.graph, id));
+                }
+                // A flow source that nothing has contributed to yet on this
+                // path has retained nothing, which is zero (LRM 5.6.1.3).
+                if self
+                    .flow_sources
+                    .get(access.branch)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    let zero = self.zero(Type::Real, site);
+                    return Some(Number::from_node(&self.model.graph, zero));
+                }
+                let message = if self
+                    .potential_sources
+                    .get(access.branch)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    "this flow cannot be read in an expression: a contribution fixes the potential of its branch, so the circuit determines the flow, which needs an implicit equation"
+                } else {
+                    "a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation"
+                };
+                self.report(DiagnosticKind::ImplicitEquation, site, message);
                 Some(Number::unlowered(Type::Real, false))
             }
         }

@@ -156,3 +156,39 @@ module logarithm(p, n);
   electrical p, n;
   analog I(p, n) <+ ddt(1p * (log(0.5 + 1e308*V(p, n)) / 1e308));
 endmodule
+
+// A resistance a parameter shorts, with an internal node: the collapsible
+// resistances of a compact model. The short holds where r is zero.
+module series(p, n);
+  inout p, n;
+  electrical p, n, m;
+  parameter real r = 0.0;
+  analog begin
+    if (r > 0.0)
+      I(p, m) <+ V(p, m) / r;
+    else
+      V(p, m) <+ 0.0;
+    I(m, n) <+ V(m, n) / 2.0;
+  end
+endmodule
+
+// A branch whose flow is read. Three named branches run from an internal
+// node to ground; the read of one drives another branch and sees none of
+// the others, the charge included.
+module sense(p, n);
+  inout p, n;
+  electrical p, n, x;
+  branch (x) src;
+  branch (x) res;
+  branch (x) cap;
+  parameter real g = 1.0m;
+  parameter real c = 1.0p;
+  parameter real gain = 2.0;
+  analog begin
+    I(src) <+ 1.0u * V(src);
+    I(res) <+ g * V(res);
+    I(cap) <+ ddt(c * V(cap));
+    I(p, n) <+ V(p, n) / 1.0k;
+    I(p, x) <+ gain * I(src);
+  end
+endmodule

@@ -916,13 +916,14 @@ and `tests/pinned_models.rs` holds its output to the committed list.
   (`DTEMP` for `TRISE`, `TREF` for `TR`), the names of the loop's
   condition and body bind, and no diagnostic of the run is an unresolved
   name, a type error or a range problem.
-- **73 diagnostics cover 112 construct occurrences for #283.** Repeated
+- **65 diagnostics cover 104 construct occurrences for #283.** Repeated
   calls from the same macro definition share one diagnostic, with an
   invocation note for each call site. There are 50 `ddx` calls, 14
   `white_noise` calls, two `flicker_noise` calls, two `$mfactor` reads,
-  one `$simparam` call and 34 `$param_given` calls. The remaining sites
-  are the `while` loop, the seven zero potential contributions from the
-  collapsible-resistance macro and the flow read `I(NOII)`. The other
+  one `$simparam` call and 34 `$param_given` calls. The remaining site
+  is the `while` loop; the seven zero potential contributions from the
+  collapsible-resistance macro and the flow read `I(NOII)` lower since
+  #525 (below). The other
   three top files (NQS, the self-heating module and JUNCAP) also parse
   cleanly. The same command reports only `unsupported_operation` and
   `implicit_equation` across those inputs. The pinned lowerer test covers
@@ -941,7 +942,8 @@ What each construct does:
 | `$mfactor` | a system function | takes no argument. Then `unsupported_operation`: the multiplier of the instance is not an input of the graph |
 | `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). Then `unsupported_operation`: a simulation parameter is not an input of the graph |
 | `$param_given(p)` | a system function | one argument, the name of a parameter of the module; a net, a variable, a parameter of a named block or an alias is `invalid_type` and an unknown name `unknown_symbol` (9.19). Then `unsupported_operation`: whether the instance overrides a parameter is not an input of the graph |
-| `V(a, b) <+ 0.0` | a contribution | `implicit_equation`: a zero potential shorts the branch and collapses its nodes into one, which is not lowered. A nonzero contribution to a potential keeps its own message |
+| `V(a, b) <+ 0.0` | a contribution | a collapse: the lowerer keeps it in `Model::collapses` with the condition that must hold for the statement to execute, which cannot change during a simulation, and the emitter binds it per instance ("The interface" below). A condition that can change, a short to the ground and a nonzero contribution to a potential are `implicit_equation` |
+| `I(NOII)` in an expression | a signal access | the retained flow of the branch, here with no graph node as the contribution that gives it is the noise source above; no diagnostic of its own. A probe, or the flow of a branch whose potential a contribution fixes, is `implicit_equation` ("Branches, voltages and contributions") |
 
 The eight "may read a value retained from a previous analog evaluation"
 diagnostics that the module produced before (`css`, `csd`, `cgs`, `cgd`,
@@ -986,11 +988,34 @@ declared, and a port branch names a port. A port branch has no voltage
 port of the header, once, and the header lists each port once. Every header
 port needs a direction, and ports of a
 signal-flow discipline take `input` or `output` (1.3.4, 6.5.2.2).
+A contribution cannot touch an `input` port (5.6.1).
+
+**Reading a flow.** A branch is a source when a contribution assigns its
+potential or its flow anywhere in the module, and both are then accessible
+in expressions (5.4.2.2). A read of a flow source's flow, `I(b)` or
+`flow(a, b)`, gives the value the statements before it retained (5.6.1.2):
+the branch's own contributions, signed as the branch is directed, and none
+of the branches parallel to it, named or unnamed; a read before any
+contribution on its path finds nothing retained, which is zero (5.6.1.3).
+Before any statement lowers, the target of every contribution is resolved
+once to find the source branches, so a read knows its branch wherever it
+stands. A probe, to which nothing contributes anywhere, needs an implicit
+equation and is `implicit_equation` as before, as is the flow of a
+potential source, which the circuit settles (5.4.2.1), and a port
+branch's.
+
+**Shorts.** `V(a, b) <+ 0.0` is a zero potential contribution: a short
+across the branch whose second net takes the potential of its first. The
+lowerer keeps each in `Model::collapses` with the condition that must hold
+for the statement to execute, the conjunction of the `if` conditions around
+it, and requires that it cannot change during a simulation, as the
+circuit's unknowns depend on it; one that can is `implicit_equation` at
+the contribution, as is a short to the ground, which has no second net.
+A nonzero contribution to a potential keeps its message.
 Two base natures cannot declare one access name, and a net or branch of
 that name hides the access function (3.13.2). A pair
 of nets of incompatible disciplines, a net with no discipline, a parameter as a terminal,
 `V(a, a)` and a branch name given with two terminals are `invalid_branch`.
-A contribution cannot touch an `input` port (5.6.1).
 
 #### The graph
 
@@ -1237,16 +1262,15 @@ below.
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
 | `unsupported_operation` | an analog operator other than `ddt` (`limexp`, `transition`, the noise functions, `idt`); a system task other than `$strobe`; a system function other than `$temperature` and `$vt`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt` |
-| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`, a port probe `I(<p>)`, a port branch): a probe where nothing contributes, and a value the contributions do not give; a contribution to a potential, which would fix a branch voltage | `a flow such as I(a, b) cannot be read in an expression: ...`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
+| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe, or where a contribution fixes its potential; a port probe `I(<p>)` and a port branch's flow; a nonzero contribution to a potential, which would fix a branch voltage; a zero one under a condition that can change during the simulation, or to the ground | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
 
-A flow cannot be read because its value is not the module's alone: where
-nothing contributes to the branch it is a probe, which the circuit around
-the module settles (5.4.2.1), and where something does, the flow is the sum
-of every contribution to the branch, which is known only after the whole
-block is read. The resistor of the LRM, `V(path) <+ r * I(path)`, is
-therefore two diagnostics here, as a potential contribution and a flow
-probe; the resistor of this repository's fixture, `I(res) <+ V(res) / r`,
-is the form the stage lowers. A run reports the same problem at the same
+A probe's flow cannot be read because the circuit around the module
+settles it (5.4.2.1); the flow of a flow source is read as the value its
+contributions retained ("Branches, voltages and contributions"). The
+resistor of the LRM, `V(path) <+ r * I(path)`, is therefore two
+diagnostics here, a potential contribution and the read of a potential
+source's flow; the resistor of this repository's fixture,
+`I(res) <+ V(res) / r`, is the form the stage lowers. A run reports the same problem at the same
 place once, keeps the invocation chain for every distinct macro expansion
 at that place and stops at 100 distinct diagnostics.
 
@@ -1285,8 +1309,10 @@ One module gives three types, named after it in upper camel case
 (`smoke_diode` gives `SmokeDiode`):
 
 - **The block**, `SmokeDiode`. `Block::terminals()` is the number of the
-  module's ports and `TERMINAL_NAMES` their names; `PARAMETERS` names the
-  parameters an instance binds, in the order of the module, and
+  module's terminals, its ports and then its internal nodes, `PORTS` the
+  number of the ports and `TERMINAL_NAMES` the name of every terminal;
+  `PARAMETERS` names the parameters an instance binds, in the order of the
+  module, and
   `NOT_OVERRIDABLE` those that are `localparam`; `lanes()` is the number of
   instances the block holds a column for. Its `constants` field is public:
   the `k` and `q` of `$vt`, the LRM's selection by default.
@@ -1302,11 +1328,31 @@ One module gives three types, named after it in upper camel case
   overrides applied by name, checks every value and gives the instance;
   `SmokeDiode::from_instances(&[instance])` gives a block of a list of them.
 
-Terminal `i` of the block is port `i` of the module: it reads that port's
-potential and writes the current into it, which is the current out of the
-net as [`Model::currents`] gives it, positive into the device as `Block`
-asks. The conductance `dI_i/dV_j` is `Jacobian::conductance[port i][port
-j]`.
+The first `PORTS` terminals of the block are the ports of the module, in
+its order, and the terminals after them are its internal nodes: each
+internal net that carries a current or that a branch voltage is measured
+from or to, in the order the module declares them. `Block::ports` states
+how many leading terminals are ports, and `TERMINAL_NAMES` names every
+terminal. A terminal reads its net's potential and writes into it the
+current out of the net as [`Model::currents`] gives it, positive into the
+device as `Block` asks. The circuit connects other devices to the ports
+alone and solves for the potential of an internal node as for any node.
+A module with no internal node has ports only; the smoke devices changed
+by `PORTS` alone. The conductance `dI_i/dV_j` is
+`Jacobian::conductance[net i][net j]`.
+
+**Shorts.** A zero potential contribution holds in the instances whose
+bound parameters make its condition true, and in those alone. The block
+decides this as it binds each instance, and `Block::shorts(lane)` gives
+the terminals each short holds for as `(terminal, same potential as)`:
+the second net of the access, at the potential of the first. A circuit
+gives the two terminals one node. The short then has no voltage drop and
+the shorted net no unknown of its own. The block writes no current
+through a collapsed branch, so an internal node given a node of its own
+would hang from whatever else touches it, and the short would be gone:
+`tests/compiled.rs` builds two instances of one model, one shorted and
+one resistive, beside the circuit of resistors they are ("Internal
+nodes, shorts and the flow read" below).
 
 **The charge.** When any port current of the module has a charge, as the
 capacitor's has `c * V(p, n)`, the block implements the charge interface of
@@ -1428,7 +1474,9 @@ Verilog-A source has no gmin term and the LRM names none. The block places
 `gmin` across every branch the module contributes a flow to and that has a
 voltage: `gmin v` into the current of the branch's first terminal and out
 of its second, and `gmin` in the conductance between the two terminals of
-either sign. A branch whose flow carries a charge is one of these: the
+either sign. A branch to the ground, `I(a) <+ ...`, takes `gmin v` into
+its first terminal and `gmin` into that terminal's conductance, and
+nothing for the ground. A branch whose flow carries a charge is one of these: the
 capacitor's branch takes `gmin v` into its resistive current and `gmin`
 into its conductances, so that at `leak = 0` and `gmin = 0` its direct
 current and conductance are zero whatever `c` and the voltage are, and
@@ -1469,11 +1517,10 @@ and `Unsupported` for the rest:
   reads a `ddt`, or a condition that reads a `ddt` and decides whether an
   evaluation that can fail is reached. `evaluate` holds `ddt` at zero and
   has no history, so it cannot report that error in a transient step;
-- a net that carries a current and is not a port, as a block has no
-  terminal to write it into; a voltage probe on an internal net, as the
-  block has no terminal to supply that potential; a branch to ground,
-  as ground is not one of the module's ports; a port that is not `inout`;
-  a module with no port;
+- a port that is not `inout`; a module with no port;
+- a collapse whose condition reads a branch voltage, which the lowering
+  refuses and the emitter names again: a short is bound per instance,
+  before any voltage is known;
 - the integer `/`, `%` and `**`, whose zero divisor or negative exponent has
   a value only as an error, and the block returns none;
 - the real `%`, whose derivative at a wrap is decided by a comparison of
@@ -1590,6 +1637,35 @@ and each deck's header states it:
 The blocks list no limiter: a Verilog-A model cannot declare one, and the
 limiting of a junction is the simulator's ([`newton.md`](newton.md)). A deck
 whose direct path would need it converges through the stepping aids.
+
+#### Internal nodes, shorts and the flow read
+
+**Status, 2026-12-28 (#525).** Two synthetic modules of
+`tests/compiled/models.va`, compiled with the freshly emitted devices by
+`tests/compiled.rs`, hold the generated block to what the lowering
+records. Neither is compared with the oracle: each is held to a circuit
+built by hand or to the graph.
+
+- `series`: a resistance `r` from `p` to an internal node `m`, which
+  `V(p, m) <+ 0.0` shorts where `r` is zero, and 2 ohms from `m` to `n`.
+  Two instances, one shorted and one of 1 kOhm, are one block, and the
+  circuit gives the shorted instance's `m` the node of its `p`. Solved
+  from 5 V through 1 kOhm loads at `reltol` 1e-12 with no gmin, every
+  potential and the source's current agree with the hand-built circuit of
+  five resistors and with the closed form, `v(a) = 5 * 1000 / 1002`,
+  `v(b) = 5 * 1002 / 2002` and `v(c) = 5 * 1000 / 2002`, within 1e-12
+  relative; the two circuits have as many unknowns, so the short leaves
+  none. Given a node of its own, the shorted node hangs from the 2 ohms
+  and the whole 5 V drops across the short.
+- `sense`: three named branches from an internal node `x` to the ground, a
+  flow source `I(src) <+ 1u * V(src)`, a conductance and a charge
+  `ddt(c * V(cap))`, and a read `I(p, x) <+ gain * I(src)`. The block is
+  the graph at three biases, `gain` bound to −2 so that the sign is seen.
+  Under each integration rule, with `V(x)` ramping by 0.5 V per
+  nanosecond and then settling, the current into `p` is the read alone,
+  `gain * 1u * V(x)`, at every point: the charge branch carries 0.5 mA on
+  the ramps and none of it is read, while the current into `x` carries it
+  as a capacitor of `c` driven the same way does, within 1e-15 relative.
 
 ## What would change this
 

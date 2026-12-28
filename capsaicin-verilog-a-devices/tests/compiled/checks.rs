@@ -13,10 +13,13 @@ pub mod normalized;
 pub mod powerlaw;
 pub mod product;
 pub mod radial;
+pub mod sense;
+pub mod series;
 pub mod transfer;
 pub mod varactor;
 
-use capsaicin::newton::{Block, Charges, Linearized};
+use capsaicin::mna::Circuit;
+use capsaicin::newton::{Block, Charges, Linearized, OperatingPoint, Options};
 use capsaicin::transient::{ChargeHistory, Rule, Trial};
 use capsaicin_verilog_a::graph::{Inputs, Value};
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocessor};
@@ -35,6 +38,26 @@ fn model(name: &str) -> Model {
         .unwrap()
 }
 
+/// The nets of the block's terminals, in its order: the ports, then each
+/// internal net the equations touch, as the emitter numbers them.
+fn terminals(model: &Model) -> Vec<usize> {
+    let touched = |net: usize| {
+        model.currents[net].is_some()
+            || model
+                .voltages
+                .iter()
+                .any(|v| v.plus == net || v.minus == Some(net))
+    };
+    model
+        .ports
+        .iter()
+        .copied()
+        .chain((0..model.nets.len()).filter(|net| {
+            !model.ports.contains(net) && touched(*net)
+        }))
+        .collect()
+}
+
 fn compare(
     model: &mut Model,
     block: &dyn Block,
@@ -42,20 +65,22 @@ fn compare(
     parameters: &[Vec<Value>],
     constants: Constants,
 ) {
-    let terminals = block.terminals();
-    let voltages: Vec<_> = (0..terminals)
-        .flat_map(|port| lanes.iter().map(move |v| v[port]))
+    let terminals = terminals(model);
+    assert_eq!(terminals.len(), block.terminals(), "{}", model.name);
+    let count = terminals.len();
+    let voltages: Vec<_> = (0..count)
+        .flat_map(|terminal| lanes.iter().map(move |v| v[terminal]))
         .collect();
-    let mut out = Linearized::new(terminals, lanes.len());
+    let mut out = Linearized::new(count, lanes.len());
     block.evaluate(&voltages, 0.0, &mut out);
-    let mut charges = Charges::new(terminals, lanes.len());
+    let mut charges = Charges::new(count, lanes.len());
     block.evaluate_charge(&voltages, &mut charges);
     for (lane, v) in lanes.iter().enumerate() {
-        let potential = |net| v[model.ports.iter().position(|&p| p == net).unwrap()];
+        let potential = |net| v[terminals.iter().position(|&t| t == net).unwrap()];
         let probes: Vec<_> = model
             .voltages
             .iter()
-            .map(|probe| potential(probe.plus) - potential(probe.minus.unwrap()))
+            .map(|probe| potential(probe.plus) - probe.minus.map_or(0.0, potential))
             .collect();
         let mut inputs = Inputs::new(&probes, &parameters[lane], 300.0);
         inputs.constants.boltzmann = constants.boltzmann;
@@ -71,7 +96,7 @@ fn compare(
             model.name
         );
         if let Ok(reference) = reference {
-            for (i, &net) in model.ports.iter().enumerate() {
+            for (i, &net) in terminals.iter().enumerate() {
                 let expected = reference.point.currents[net]
                     .as_ref()
                     .map_or(0.0, Value::to_real);
@@ -81,7 +106,7 @@ fn compare(
                     "{} current {i}, lane {lane}",
                     model.name
                 );
-                for (j, &other) in model.ports.iter().enumerate() {
+                for (j, &other) in terminals.iter().enumerate() {
                     assert_eq!(
                         out.conductance(i, j, lane),
                         reference.conductance[net][other],
@@ -103,7 +128,7 @@ fn compare(
                     charges.charge(i, lane),
                     charge(&reference.currents[net])
                 );
-                for (j, &other) in model.ports.iter().enumerate() {
+                for (j, &other) in terminals.iter().enumerate() {
                     let expected = reference.capacitance[net][other];
                     assert!(
                         (charges.capacitance(i, j, lane) - expected).abs()
@@ -577,4 +602,241 @@ fn logarithmic_charge_keeps_a_finite_total_derivative() {
         [0.0],
         [2e-12 / std::f64::consts::LN_10],
     );
+}
+
+/// The two instances of one model, one shorted and one resistive, solve as
+/// the resistors they are. The shorted instance gives its internal node the
+/// node of the port it shorts to, so the short has no voltage drop and no
+/// unknown of its own. Tolerance: 1e-12 relative on every potential and
+/// current, against the hand-built circuit of resistors and the closed
+/// form; both circuits are linear and solved with the same tolerances and
+/// no gmin.
+#[test]
+fn a_collapse_solves_as_a_short_and_as_a_resistance() {
+    use series::{Series, SeriesInstance};
+    let shorted = SeriesInstance::bind(300.0, &[("r", 0.0.into())]).unwrap();
+    let resistive = SeriesInstance::bind(300.0, &[("r", 1.0e3.into())]).unwrap();
+    let block = Series::from_instances(&[shorted, resistive]).unwrap();
+    assert_eq!(block.terminals(), 3);
+    assert_eq!(block.ports(), 2);
+    assert_eq!(Series::TERMINAL_NAMES, ["p", "n", "m"]);
+    assert_eq!(block.shorts(0), [(2, 0)].as_slice());
+    assert_eq!(block.shorts(1), [].as_slice());
+    // The block is the graph, the shorted lane at one potential for p and m.
+    let mut reference = model("series");
+    let values = |r: f64| reference.parameter_values(300.0, &[Some(Value::Real(r))]).unwrap();
+    let values = [values(0.0), values(1.0e3)];
+    compare(
+        &mut reference,
+        &block,
+        &[&[1.0, 0.0, 1.0], &[1.0, 0.0, 0.4]],
+        &values,
+        Constants::LRM,
+    );
+
+    let options = Options {
+        reltol: 1e-12,
+        vntol: 1e-12,
+        abstol: 1e-18,
+        gmin: 0.0,
+        gmin_steps: 0,
+        source_steps: 0,
+        max_iterations: 100,
+    };
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 5.0)
+        // The shorted instance: m is the node of p.
+        .nonlinear("x1", ["in", "a", "in"])
+        // The resistive instance: m is a node of its own.
+        .nonlinear("x2", ["in", "c", "b"])
+        .resistor("r1", "a", "0", 1.0e3)
+        .resistor("r2", "c", "0", 1.0e3);
+    let assembly = circuit.assemble().unwrap();
+    let x1 = assembly.nonlinear.find("x1").unwrap();
+    let x2 = assembly.nonlinear.find("x2").unwrap();
+    assert_eq!(
+        assembly.nonlinear.terminals(x1)[..2],
+        [
+            assembly.node_unknown("in").unwrap(),
+            assembly.node_unknown("a").unwrap()
+        ]
+    );
+    assert_eq!(
+        assembly.nonlinear.terminals(x1)[2],
+        assembly.node_unknown("in").unwrap()
+    );
+    let mut op = OperatingPoint::new(&assembly, &options);
+    op.block(&block, &[x1, x2]).unwrap();
+    op.solve().unwrap();
+    let (a, b, c) = (
+        op.node_voltage("a").unwrap(),
+        op.node_voltage("b").unwrap(),
+        op.node_voltage("c").unwrap(),
+    );
+
+    let mut hand = Circuit::new();
+    hand.voltage_source("v1", "in", "0", 5.0)
+        .resistor("r1", "in", "a", 2.0)
+        .resistor("r2", "a", "0", 1.0e3)
+        .resistor("r3", "in", "b", 1.0e3)
+        .resistor("r4", "b", "c", 2.0)
+        .resistor("r5", "c", "0", 1.0e3);
+    let hand = hand.assemble().unwrap();
+    // No unknown is left for the shorted node: the circuits have as many.
+    assert_eq!(hand.dimension(), assembly.dimension());
+    let mut expected = OperatingPoint::new(&hand, &options);
+    expected.solve().unwrap();
+    let close = |name: &str, got: f64, analytic: f64| {
+        let reference = expected.node_voltage(name).unwrap();
+        assert!(
+            (got - reference).abs() <= 1e-12 * reference.abs().max(1.0),
+            "{name}: {got} against the resistors' {reference}"
+        );
+        assert!(
+            (got - analytic).abs() <= 1e-12 * analytic.abs().max(1.0),
+            "{name}: {got} against the closed form {analytic}"
+        );
+    };
+    close("a", a, 5.0 * 1.0e3 / 1.002e3);
+    close("b", b, 5.0 * 1.002e3 / 2.002e3);
+    close("c", c, 5.0 * 1.0e3 / 2.002e3);
+    // The source's current is the sum of the two port currents, which it
+    // delivers: the branch current runs from in to ground inside it.
+    let current = op.branch_current("v1").unwrap();
+    let reference_current = expected.branch_current("v1").unwrap();
+    assert!((current - reference_current).abs() <= 1e-12 * reference_current.abs());
+    assert!((current + 5.0 * (1.0 / 1.002e3 + 1.0 / 2.002e3)).abs() < 1e-12);
+    let mut v = Vec::new();
+    for instance in [x1, x2] {
+        for &unknown in assembly.nonlinear.terminals(instance) {
+            v.push(if unknown == u32::MAX {
+                0.0
+            } else {
+                op.solution()[unknown as usize]
+            });
+        }
+    }
+    // The layout is [terminal][lane]: p of both lanes, then n, then m.
+    let v = [v[0], v[3], v[1], v[4], v[2], v[5]];
+    let mut out = Linearized::new(3, 2);
+    block.evaluate(&v, 0.0, &mut out);
+    // The shorted instance carries its port current through the short, into
+    // m, which the circuit gives the node of p: the branch itself has none.
+    assert_eq!(out.current(0, 0), 0.0);
+    assert!((out.current(2, 0) - 5.0 / 1.002e3).abs() < 1e-12);
+    // The resistive instance takes its port current through p, and m
+    // conserves it.
+    assert!((out.current(0, 1) - 5.0 / 2.002e3).abs() < 1e-12);
+    assert!((out.current(2, 1) - 0.0).abs() < 1e-15);
+    for lane in 0..2 {
+        assert_eq!(out.current(2, lane), -out.current(0, lane) - out.current(1, lane));
+    }
+
+    // Given an unknown of its own, the shorted node is not a short: the
+    // block writes no current through a collapsed branch, so the node hangs
+    // from the 2 ohm branch alone and the whole 5 V drops across the short.
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 5.0)
+        .nonlinear("x1", ["in", "a", "orphan"])
+        .resistor("r1", "a", "0", 1.0e3);
+    let assembly = circuit.assemble().unwrap();
+    let x1 = assembly.nonlinear.find("x1").unwrap();
+    let mut op = OperatingPoint::new(&assembly, &options);
+    op.block(&block, &[x1]).unwrap();
+    op.solve().unwrap();
+    let (orphan, a) = (
+        op.node_voltage("orphan").unwrap(),
+        op.node_voltage("a").unwrap(),
+    );
+    assert!((orphan - a).abs() < 1e-12);
+    assert!((5.0 - orphan).abs() > 1.0, "the short is gone");
+}
+
+/// The read of a branch's flow is that branch's flow alone, at an operating
+/// point and in time: the parallel resistive and charge branches of the same
+/// node do not enter it, and the sign follows the contribution. Tolerance:
+/// 1e-15 relative, the rounding of two paths to the same current.
+#[test]
+fn a_flow_read_sees_its_branch_alone_in_time() {
+    use sense::{Sense, SenseInstance};
+    let instance = SenseInstance::bind(300.0, &[("gain", (-2.0).into())]).unwrap();
+    let block = Sense::from_instances(&[instance.clone(), instance.clone(), instance]).unwrap();
+    let single = Sense::from_instances(&[SenseInstance::bind(300.0, &[("gain", (-2.0).into())]).unwrap()])
+        .unwrap();
+    assert_eq!(block.terminals(), 3);
+    assert_eq!(block.ports(), 2);
+    assert!(block.has_charge());
+    // The block is the graph at positive and negative x: the read of src is
+    // gain * 1u * V(x), with its sign, and the charge is cap's alone.
+    let mut reference = model("sense");
+    let values = reference
+        .parameter_values(300.0, &[None, None, Some(Value::Real(-2.0))])
+        .unwrap();
+    compare(
+        &mut reference,
+        &block,
+        &[
+            &[0.0, 0.0, 1.0],
+            &[0.3, 0.0, -0.5],
+            &[0.0, 0.2, 0.25],
+        ],
+        &[values.clone(), values.clone(), values],
+        Constants::LRM,
+    );
+    let read = |v: &[f64]| {
+        let mut out = Linearized::new(3, 1);
+        single.evaluate(v, 0.0, &mut out);
+        out
+    };
+    // Known nonzero: into p, V(p, n) / 1k - 2u V(x); not a constant zero.
+    let out = read(&[0.1, 0.0, 0.7]);
+    assert_eq!(out.current(0, 0), 1.0e-4 + (-2.0) * 1.0e-6 * 0.7);
+    let out = read(&[0.0, 0.0, -0.7]);
+    assert_eq!(out.current(0, 0), (-2.0) * 1.0e-6 * -0.7);
+
+    // In time, V(x) ramps and settles while p and n stay put. The current
+    // into p is the read alone at every point: the charge branch carries
+    // 0.5 mA on the ramps, and none of it is read. The current into x carries
+    // that charge current, as a capacitor of c driven the same way gives it.
+    let capacitor = {
+        use capsaicin_verilog_a_devices::generated::smoke_capacitor::{
+            SmokeCapacitor, SmokeCapacitorInstance,
+        };
+        let instance = SmokeCapacitorInstance::bind(
+            300.0,
+            &[("c", 1.0e-12.into()), ("leak", 0.0.into())],
+        )
+        .unwrap();
+        SmokeCapacitor::from_instances(&[instance]).unwrap()
+    };
+    let points = [0.0, 0.5, 1.0, 1.0, 1.0, 0.25];
+    for rule in [Rule::BackwardEuler, Rule::Trapezoidal, Rule::Gear2] {
+        let mut history = ChargeHistory::new(3, 1, rule);
+        let mut trial = Trial::new(3, 1);
+        let mut plain = ChargeHistory::new(2, 1, rule);
+        let mut plain_trial = Trial::new(2, 1);
+        for (k, &vx) in points.iter().enumerate() {
+            let time = k as f64 * 1.0e-9;
+            history.linearize(&single, time, &[0.0, 0.0, vx], 0.0, &mut trial);
+            plain.linearize(&capacitor, time, &[vx, 0.0], 0.0, &mut plain_trial);
+            assert!(trial.is_finite(0), "{rule:?} at {time}");
+            let resistive = read(&[0.0, 0.0, vx]);
+            assert_eq!(trial.current(0, 0), resistive.current(0, 0), "{rule:?} at {time}");
+            assert_eq!(trial.current(1, 0), resistive.current(1, 0));
+            // The charge current is in x and in the capacitor alike.
+            let charge = trial.current(2, 0) - resistive.current(2, 0);
+            let plain_charge = plain_trial.current(0, 0);
+            assert!(
+                (charge - plain_charge).abs() <= 1e-15 * plain_charge.abs(),
+                "{rule:?} at {time}: charge {charge} against {plain_charge}"
+            );
+            if k == 1 || k == 5 {
+                assert!(plain_charge != 0.0, "{rule:?} at {time}: the ramp charges");
+            }
+            history.accept(&trial);
+            plain.accept(&plain_trial);
+        }
+    }
 }
