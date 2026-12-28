@@ -1717,3 +1717,294 @@ fn a_remainder_below_its_divisor_ignores_the_divisor_slope() {
         assert_eq!(jacobian.capacitance[p][p], expected, "{expression}");
     }
 }
+
+/// A `ddx` feeding a contribution is differentiated again by the Jacobian,
+/// which is then a second derivative of the expression: the derivative
+/// stage reads the derivative subgraph like any other node. Tolerance: one
+/// part in a million against the central difference.
+#[test]
+fn a_ddx_feeding_a_contribution_has_the_jacobian_of_a_second_derivative() {
+    // d/dV(p) of v^2 is 2 v, whose derivative in v is 2.
+    let mut model = module("analog I(p,n) <+ ddx(V(p,n) * V(p,n), V(p));");
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    for volts in [1.0, -0.5, 0.75] {
+        let voltages = [volts];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        let flow = jacobian.flows[0].as_ref().unwrap();
+        near(real(jacobian.point.flows[0].as_ref().unwrap()), 2.0 * volts);
+        near(flow.resistive[0], 2.0);
+        zero(flow.charge[0]);
+        near(difference(&model, &voltages, &parameters, 300.0, 0), 2.0);
+        let (p, n) = (model.net("p").unwrap(), model.net("n").unwrap());
+        assert_eq!(jacobian.conductance[p], [2.0, -2.0]);
+        assert_eq!(jacobian.conductance[n], [-2.0, 2.0]);
+        conserved(&jacobian.conductance);
+    }
+    // Through the other terminal: d/dV(n) of v^3 is -3 v^2, whose
+    // derivative in v is -6 v.
+    let mut model = module("analog I(p,n) <+ ddx(V(p,n) ** 3, V(n));");
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    for volts in [0.5, -1.25, 2.0] {
+        let voltages = [volts];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        near(
+            real(jacobian.point.flows[0].as_ref().unwrap()),
+            -3.0 * volts * volts,
+        );
+        near(
+            jacobian.flows[0].as_ref().unwrap().resistive[0],
+            -6.0 * volts,
+        );
+        near(
+            difference(&model, &voltages, &parameters, 300.0, 0),
+            -6.0 * volts,
+        );
+    }
+    // A ddx result feeding a later variable and a product: g is the
+    // conductance of a diode, and the flow reads it beside the current.
+    let mut model = module(concat!(
+        "parameter real is = 1.0u;",
+        "analog begin : evaluate",
+        "  real v, i, g;",
+        "  v = V(p,n);",
+        "  i = is * (exp(v / $vt) - 1.0);",
+        "  g = ddx(i, V(p));",
+        "  I(p,n) <+ i + 0.5 * g * v;",
+        "end"
+    ));
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let vt = K * 300.0 / Q;
+    let is = 1.0e-6;
+    for volts in [0.02, -0.1, 0.4] {
+        let voltages = [volts];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        let current = is * ((volts / vt).exp() - 1.0);
+        let conductance = is / vt * (volts / vt).exp();
+        // i + 0.5 g v, and its derivative g + 0.5 (g' v + g).
+        near(
+            real(jacobian.point.flows[0].as_ref().unwrap()),
+            current + 0.5 * conductance * volts,
+        );
+        near(
+            jacobian.flows[0].as_ref().unwrap().resistive[0],
+            conductance + 0.5 * (conductance / vt * volts + conductance),
+        );
+        near(
+            difference(&model, &voltages, &parameters, 300.0, 0),
+            conductance + 0.5 * (conductance / vt * volts + conductance),
+        );
+    }
+}
+
+/// A nested `ddx` is one order further, and a `ddx` inside a conditional
+/// takes the arm the condition selects. Tolerance: one part in a million
+/// against the central difference.
+#[test]
+fn a_nested_ddx_and_a_ddx_in_a_conditional_agree_with_finite_differences() {
+    // d/dV(n) of d/dV(p) v^3 is -6 v, whose derivative in v is -6.
+    let mut model = module("analog I(p,n) <+ ddx(ddx(V(p,n) ** 3, V(p)), V(n));");
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    for volts in [0.8, -0.3] {
+        let voltages = [volts];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        near(
+            real(jacobian.point.flows[0].as_ref().unwrap()),
+            -6.0 * volts,
+        );
+        near(jacobian.flows[0].as_ref().unwrap().resistive[0], -6.0);
+        near(difference(&model, &voltages, &parameters, 300.0, 0), -6.0);
+    }
+    // The same probe twice: d/dV(p) of d/dV(p) v^3 is 6 v.
+    let mut model = module("analog I(p,n) <+ ddx(ddx(V(p,n) ** 3, V(p)), V(p));");
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    for volts in [0.8, -0.3] {
+        let voltages = [volts];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        near(real(jacobian.point.flows[0].as_ref().unwrap()), 6.0 * volts);
+        near(jacobian.flows[0].as_ref().unwrap().resistive[0], 6.0);
+        near(difference(&model, &voltages, &parameters, 300.0, 0), 6.0);
+    }
+    // In a conditional whose condition varies, where ddt may not stand
+    // (LRM 4.5.15): the selected arm's derivative, with its Jacobian.
+    let mut model = module(concat!(
+        "analog if (V(p,n) > 0.5) I(p,n) <+ ddx(V(p,n) ** 2, V(p));",
+        " else I(p,n) <+ ddx(V(p,n) * 3.0, V(n));"
+    ));
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    for (volts, value, slope) in [(1.0, 2.0, 2.0), (0.25, -3.0, 0.0), (-1.0, -3.0, 0.0)] {
+        let voltages = [volts];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        near(real(jacobian.point.flows[0].as_ref().unwrap()), value);
+        near(jacobian.flows[0].as_ref().unwrap().resistive[0], slope);
+        near(difference(&model, &voltages, &parameters, 300.0, 0), slope);
+    }
+    // The conditional operator with a ddx in each arm. Both arms are
+    // evaluated (LRM 4.2.3), so each must be in its domain at every bias.
+    let mut model =
+        module("analog I(p,n) <+ V(p,n) > 0.5 ? ddx(V(p,n) ** 2, V(p)) : ddx(abs(V(p,n)), V(p));");
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    for (volts, value) in [(2.0, 4.0), (-2.0, -1.0)] {
+        let voltages = [volts];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        near(real(jacobian.point.flows[0].as_ref().unwrap()), value);
+        near(
+            difference(&model, &voltages, &parameters, 300.0, 0),
+            jacobian.flows[0].as_ref().unwrap().resistive[0],
+        );
+    }
+}
+
+/// The derivative of `ddt(q)` with respect to a potential is the `ddt` of
+/// the derivative of `q`: the flow keeps that derivative as its charge,
+/// with its capacitance, and the graph still refuses tangents as any
+/// graph with a `ddt` does. Nothing is evaluated with `ddt` at zero in a
+/// charge. Tolerance: one part in a million for the charge.
+#[test]
+fn a_ddx_of_a_ddt_keeps_the_charge() {
+    let mut model = module(concat!(
+        "parameter real c = 1.0p;",
+        "analog I(p,n) <+ ddx(ddt(c * V(p,n) * V(p,n)), V(p));"
+    ));
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    for volts in [1.0, -2.0, 0.0] {
+        let voltages = [volts];
+        let jacobian = jacobian_at(&mut model, &voltages, 300.0);
+        let flow = jacobian.flows[0].as_ref().unwrap();
+        // ddt(2 c v): zero at the operating point, charged 2 c v, and
+        // d/dv of 2 c v is 2 c.
+        zero(real(jacobian.point.flows[0].as_ref().unwrap()));
+        zero(flow.resistive[0]);
+        near(flow.charge_value, 2.0e-12 * volts);
+        near(flow.charge[0], 2.0e-12);
+        let (p, n) = (model.net("p").unwrap(), model.net("n").unwrap());
+        assert_eq!(jacobian.capacitance[p], [2.0e-12, -2.0e-12]);
+        assert_eq!(jacobian.capacitance[n], [-2.0e-12, 2.0e-12]);
+        conserved(&jacobian.capacitance);
+    }
+    let error = model
+        .graph
+        .tangents(&Inputs::new(&[1.0], &parameters, 300.0), &[1.0])
+        .unwrap_err();
+    assert!(matches!(error, EvalError::Ddt(_)), "{error}");
+    // The time derivative of a ddx is the same charge.
+    let mut model = module(concat!(
+        "parameter real c = 1.0p;",
+        "analog I(p,n) <+ ddt(ddx(c * V(p,n) * V(p,n), V(p)));"
+    ));
+    let jacobian = jacobian_at(&mut model, &[1.5], 300.0);
+    near(jacobian.flows[0].as_ref().unwrap().charge_value, 3.0e-12);
+}
+
+/// A derivative that is not finite is reported, never stamped: a singular
+/// ddx value fails the operating point, and a finite ddx value whose
+/// Jacobian is not finite fails the Jacobian.
+#[test]
+fn a_nonfinite_ddx_value_or_jacobian_is_an_error() {
+    // d/dV(p) of sqrt(v) is 1 / (2 sqrt(v)): infinite at zero volts.
+    let model = module("analog I(p,n) <+ ddx(sqrt(V(p,n)), V(p));");
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let error = model
+        .operating_point(&Inputs::new(&[0.0], &parameters, 300.0))
+        .unwrap_err();
+    assert!(matches!(error, EvalError::NonFiniteFlow { .. }), "{error}");
+    // d/dV(p) of v^(4/3) is (4/3) v^(1/3): zero at zero volts, and its
+    // derivative in v, (4/9) v^(-2/3), is infinite there.
+    let mut model = module("analog I(p,n) <+ ddx(V(p,n) ** (4.0 / 3.0), V(p));");
+    let voltages = [0.0];
+    let point = model
+        .operating_point(&Inputs::new(&voltages, &parameters, 300.0))
+        .unwrap();
+    zero(real(point.flows[0].as_ref().unwrap()));
+    let error = model
+        .jacobian(&Inputs::new(&voltages, &parameters, 300.0))
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            JacobianError::Evaluation(EvalError::NonFiniteDerivative { .. })
+        ),
+        "{error}"
+    );
+    // Away from the singular point the same flow has its Jacobian.
+    let jacobian = jacobian_at(&mut model, &[1.0], 300.0);
+    near(real(jacobian.point.flows[0].as_ref().unwrap()), 4.0 / 3.0);
+    near(jacobian.flows[0].as_ref().unwrap().resistive[0], 4.0 / 9.0);
+}
+
+/// The conventions of the forward mode at a singular point hold for the
+/// symbolic derivative: a subexpression that reads no voltage input has
+/// derivative zero, `pow` follows LRM Table 4-14, and `abs`, `min` and
+/// `max` take the arm the value takes. Tolerance: exact.
+#[test]
+fn a_ddx_keeps_the_conventions_of_the_forward_mode() {
+    // sqrt(c) for a parameter c that is zero has derivative zero, so the
+    // flow is the constant 1 with no Jacobian.
+    let mut model = module("parameter real c = 0.0; analog I(p,n) <+ ddx(sqrt(c) + V(p,n), V(p));");
+    let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+    assert_eq!(real(jacobian.point.flows[0].as_ref().unwrap()), 1.0);
+    assert_eq!(jacobian.conductance[model.net("p").unwrap()], [0.0, 0.0]);
+    // pow(0, 2.0) has derivative zero and pow(0, 1.0) derivative one at
+    // zero; x ** 0 is one for every x, so a zero exponent, a parameter
+    // included, leaves no derivative, at zero volts too. The Jacobian of
+    // each flow is the derivative of that derivative.
+    for (expression, value, slope) in [
+        ("pow(V(p,n), 2.0)", 0.0, 2.0),
+        ("pow(V(p,n), 1.0)", 1.0, 0.0),
+        ("V(p,n) ** 0.0", 0.0, 0.0),
+        ("V(p,n) ** e", 0.0, 0.0),
+    ] {
+        let mut model = module(&format!(
+            "parameter real e = 0.0; analog I(p,n) <+ ddx({expression}, V(p));"
+        ));
+        let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+        let flow = jacobian.flows[0].as_ref().unwrap();
+        assert_eq!(
+            real(jacobian.point.flows[0].as_ref().unwrap()),
+            value,
+            "{expression}"
+        );
+        assert_eq!(flow.resistive[0], slope, "{expression}");
+    }
+    // A varying exponent at a zero base: the power is zero for every
+    // positive exponent, so its derivative in the exponent is zero, not
+    // 0 * ln(0); the base term is that of abs at zero, the negation.
+    let mut model = module("analog I(p,n) <+ ddx(pow(abs(V(p,n)), V(p,n) + 1.0), V(p));");
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let voltages = [0.0];
+    let point = model
+        .operating_point(&Inputs::new(&voltages, &parameters, 300.0))
+        .unwrap();
+    assert_eq!(real(point.flows[0].as_ref().unwrap()), -1.0);
+    // The second derivative there meets 0 ** y, which jumps from one to
+    // zero at y = 0 as y varies: not finite.
+    let error = model
+        .jacobian(&Inputs::new(&voltages, &parameters, 300.0))
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            JacobianError::Evaluation(EvalError::NonFiniteDerivative { .. })
+        ),
+        "{error}"
+    );
+    // At a zero base and a zero exponent the derivative itself reads
+    // ln(0): no value.
+    let model = module("analog I(p,n) <+ ddx(pow(abs(V(p,n)), V(p,n)), V(p));");
+    assert!(model
+        .operating_point(&Inputs::new(&voltages, &parameters, 300.0))
+        .is_err());
+    // abs, min and max at zero and on a tie: the second operand's.
+    for (expression, expected) in [
+        ("abs(V(p,n))", -1.0),
+        ("min(V(p,n), 0.0)", 0.0),
+        ("max(0.0, V(p,n))", 1.0),
+    ] {
+        let mut model = module(&format!("analog I(p,n) <+ ddx({expression}, V(p));"));
+        let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+        assert_eq!(
+            real(jacobian.point.flows[0].as_ref().unwrap()),
+            expected,
+            "{expression}"
+        );
+    }
+}

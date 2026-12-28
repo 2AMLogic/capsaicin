@@ -51,6 +51,12 @@
 //!   be the time derivative of the derivative of its argument.
 //!   Differentiating a node that reads `ddt` is [`EvalError::Ddt`]; a flow
 //!   is split first.
+//! - A `ddx` is lowered to the derivative of its expression as a subgraph
+//!   of ordinary nodes ([`derivative`](crate::derivative)), and these
+//!   rules differentiate that subgraph again: the derivative of a flow
+//!   that reads a `ddx` is the second derivative of the expression, with
+//!   the same conventions one order up, and a `ddt` the subgraph carries
+//!   is refused as any `ddt` is.
 //!
 //! # The split of a flow
 //!

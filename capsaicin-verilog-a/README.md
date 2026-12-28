@@ -14,8 +14,9 @@ against its natures, disciplines, nets, branches, parameters and
 variables, and lowers its analog block to a typed expression graph whose
 inputs are explicit: the branch voltages, the parameters and the
 temperature behind `$temperature` and `$vt`. The quasi-static PSP 103.8.2
-parses and resolves; each construct it uses that the lowering does not
-evaluate, as `ddx` or a noise source, is a diagnostic that names it. Every node
+parses and resolves, and both its `ddx` calls and its `while` loop lower.
+Each construct still unsupported, such as a noise source, has a diagnostic
+that names it. Every node
 of the tree and of the graph carries its first and last token, so a
 construct that an include or a macro expansion split across files is still
 located. It has no dependencies.

@@ -1685,10 +1685,10 @@ const PARAM_GIVEN: &str = "error[unsupported_operation]: $param_given is not low
 const MFACTOR: &str = "error[unsupported_operation]: $mfactor is not lowered: the multiplier of the instance is not an input of the graph";
 const SIMPARAM: &str =
     "error[unsupported_operation]: $simparam is not lowered: a simulation parameter is not an input of the graph";
-const DDX: &str =
-    "error[unsupported_operation]: ddx is not lowered: a derivative with respect to a branch probe is not in the graph";
+const DDX_FLOW: &str = "error[unsupported_operation]: ddx with respect to the branch flow {} is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)";
 const DDX_PROBE: &str =
     "error[invalid_type]: the second argument of ddx must be a scalar node potential or a branch flow, such as V(a) or I(a, b) (LRM 4.5.6)";
+const DDX_REMAINDER: &str = "error[unsupported_operation]: the real remainder '%' has no derivative inside ddx: at a wrap it is not a chain-rule expression, which is all a symbolic derivative carries";
 const NOISE: &str =
     "error[unsupported_operation]: {name} is not lowered: a noise source is not in the graph";
 
@@ -1828,13 +1828,22 @@ fn simparam_takes_a_string_and_a_number_and_is_not_lowered() {
 }
 
 #[test]
-fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
+fn ddx_takes_an_expression_and_the_potential_of_a_scalar_net() {
     let items = "real g; branch (p, n) b; branch (p) to_ground; branch (<p>) port_flow; ";
-    // A scalar node potential or a branch flow (LRM 4.5.6).
+    // A scalar node potential is a probe (LRM 4.5.6): a net to ground, a
+    // named branch to ground, or the generic access. The derivative lowers.
     for probe in [
         "V(p)",
         "V(to_ground)",
         "potential(p)",
+        "potential(to_ground)",
+    ] {
+        let source = module(items, &format!("g = ddx(V(p, n) * 2.0, {probe});"));
+        lowers(&source);
+    }
+    // A branch flow is a probe the LRM allows and the graph has no input
+    // for: a diagnostic names the kind, at the probe.
+    for probe in [
         "I(n, p)",
         "I(b)",
         "flow(b)",
@@ -1842,7 +1851,7 @@ fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
         "flow(port_flow)",
     ] {
         let source = module(items, &format!("g = ddx(V(p, n) * 2.0, {probe});"));
-        one_at(&source, "ddx(", DDX);
+        one_at(&source, probe, &DDX_FLOW.replace("{}", probe));
     }
     for probe in ["V(p, n)", "V(n, p)", "V(b)", "potential(b)"] {
         let source = module(items, &format!("g = ddx(1.0, {probe});"));
@@ -1906,19 +1915,52 @@ fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
         "ddx(",
         "error[invalid_declaration]: a parameter default must be a constant expression: ddx is an analog operator (LRM 3.4)",
     );
-    // A flow access in the probe is a probe, not a read: it needs no
-    // implicit equation diagnostic of its own.
-    let source = module(items, "g = ddx(V(p, n), I(p, n));");
-    one_at(&source, "ddx(", DDX);
-    // Whether ddx may stand in a conditional or a loop is not judged yet:
-    // the LRM exempts it from the state those restrictions protect.
+    // The real remainder has no symbolic derivative; the integer one is a
+    // constant, and the derivative around it lowers.
+    let source = module(items, "g = ddx(V(p, n) % 1.0 + 2.0, V(p));");
+    one_at(&source, "V(p, n) % 1.0", DDX_REMAINDER);
+    let source = module(items, "g = ddx(V(p, n) * (3 % 2), V(p));");
+    lowers(&source);
+    // The LRM exempts ddx from the restrictions on analog operators in
+    // conditionals and loops, as it keeps no state (4.5.15).
     let source = module(items, "if (V(p, n) > 0.5) g = ddx(V(p, n), V(p));");
-    one_at(&source, "ddx(", DDX);
+    lowers(&source);
     let source = module(
         items,
-        "begin g = 1.0; while (g > 0.0) g = ddx(V(p, n), V(p)); end",
+        "g = V(p, n) > 0.5 ? ddx(V(p, n), V(p)) : ddx(V(p, n), V(n));",
     );
-    one_at(&source, "ddx(", DDX);
+    lowers(&source);
+    let source = module(
+        items,
+        "begin g = 1.0; while (g > 0.0) g = -ddx(V(p, n), V(p)); end",
+    );
+    lowers(&source);
+    // A nested derivative, and one of a time derivative, lower too.
+    let source = module(items, "g = ddx(ddx(V(p, n) * V(p, n), V(p)), V(n));");
+    lowers(&source);
+    let source = module(
+        &format!("{items}real q; "),
+        "begin q = ddt(V(p, n)); g = ddx(q, V(p)); end",
+    );
+    lowers(&source);
+}
+
+#[test]
+fn ddx_rejects_loop_carried_operands_at_the_call() {
+    for body in [
+        "begin x = V(p, n); while (x > 0.0) x = ddx(x * x, V(p)); end",
+        "begin x = V(p, n); while (ddx(x, V(p)) > 0.0) x = -x; end",
+        "begin x = V(p, n); while (x > 1.0) x = 0.5 * x; g = ddx(2.0 * x, V(p)); end",
+        "begin i = 0; while (i < V(n, p)) i = i + 1; g = ddx(V(p, n) * i, V(p)); end",
+        "begin x = 1.0; while (x > 0.0) begin i = 0; while (i < x) i = i + 1; g = ddx(V(p, n) * i, V(p)); x = V(p, n); end end",
+    ] {
+        let source = module("real x, g; integer i; ", body);
+        one_at(
+            &source,
+            "ddx(",
+            "error[unsupported_operation]: ddx cannot differentiate a live carried value or a loop that depends on the probe",
+        );
+    }
 }
 
 #[test]
@@ -2106,13 +2148,21 @@ fn a_refused_assignment_does_not_report_a_retained_value() {
     // differentiates both ways round does.
     let source = module(
         "real c, d; ",
-        "begin if (V(p, n) > 0.0) begin c = ddx(V(p, n), V(p)); d = c + 1.0; end else begin d = ddx(V(p, n), V(n)); c = d + 2.0; end I(p, n) <+ c + d; end",
+        "begin if (V(p, n) > 0.0) begin c = white_noise(1.0); d = c + 1.0; end else begin d = flicker_noise(1.0, 2.0); c = d + 2.0; end I(p, n) <+ c + d; end",
     );
     assert_eq!(
         failures(&source),
         [
-            format!("{}: {DDX}", at_nth(&source, "ddx(", 0)),
-            format!("{}: {DDX}", at_nth(&source, "ddx(", 1)),
+            format!(
+                "{}: {}",
+                at(&source, "white_noise("),
+                NOISE.replace("{name}", "white_noise")
+            ),
+            format!(
+                "{}: {}",
+                at(&source, "flicker_noise("),
+                NOISE.replace("{name}", "flicker_noise")
+            ),
         ]
     );
 }
@@ -2148,16 +2198,16 @@ fn aliases_are_reserved_in_nested_scopes() {
 
 #[test]
 fn an_assignment_without_a_graph_value_keeps_both_conditional_paths() {
+    // A ddx lowers, so it no longer gives an assignment without a graph
+    // value; the condition can be one.
     for condition in ["x", "x + 1", "ddx(V(p)*V(p), V(p))"] {
         let source = module(
             "real x, y; ",
-            &format!(
-                "begin x = ddx(V(p)*V(p), V(p)); if ({condition}) ; else y = 1; I(p,n) <+ y; end"
-            ),
+            &format!("begin x = $mfactor; if ({condition}) ; else y = 1; I(p,n) <+ y; end"),
         );
         let found = failures(&source);
         assert!(
-            found.contains(&format!("{}: {DDX}", at(&source, "ddx("))),
+            found.contains(&format!("{}: {MFACTOR}", at(&source, "$mfactor"))),
             "{found:?}"
         );
         assert!(
@@ -2177,20 +2227,30 @@ fn an_assignment_without_a_graph_value_keeps_both_conditional_paths() {
 
 #[test]
 fn a_deferred_value_keeps_its_type_and_control_dependencies() {
-    let source = module(
-        "real x; ",
-        "begin x = ddx(V(p), V(p)); I(p,n) <+ x << 1; end",
-    );
+    let source = module("real x; ", "begin x = $mfactor; I(p,n) <+ x << 1; end");
     assert_eq!(
         failures(&source),
         [
-            format!("{}: {DDX}", at(&source, "ddx(")),
+            format!("{}: {MFACTOR}", at(&source, "$mfactor")),
             format!(
                 "{}: {}",
                 at(&source, "x <<"),
                 INTEGER_OPERANDS.replace("{}", "<<")
             ),
         ]
+    );
+    // A lowered ddx is a real, so the shift is refused for its type alone.
+    let source = module(
+        "real x; ",
+        "begin x = ddx(V(p), V(p)); I(p,n) <+ x << 1; end",
+    );
+    assert_eq!(
+        failures(&source),
+        [format!(
+            "{}: {}",
+            at(&source, "x <<"),
+            INTEGER_OPERANDS.replace("{}", "<<")
+        )]
     );
     // An unchanged instance parameter stays constant across a varying test.
     let source = module(

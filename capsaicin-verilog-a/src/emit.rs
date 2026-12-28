@@ -42,7 +42,12 @@
 //! derivative zero, a select takes the selected arm's derivative, and
 //! `pow` and `atan2` keep their special cases. The generated device is
 //! therefore expected to agree with [`Model::jacobian`] to rounding, and
-//! the generated crate's tests hold it to that.
+//! the generated crate's tests hold it to that. A `ddx` is ordinary
+//! nodes by the time the emitter reads the model
+//! ([`derivative`](crate::derivative)): its derivative is the second
+//! derivative of the expression, by the same rules, and its probe names a
+//! net to ground without a voltage input, so it adds no branch to ground
+//! for the emitter to refuse.
 //!
 //! What the emitter refuses, with the construct and its site named: a net
 //! that is not a port and carries a current, a branch to ground, a port
@@ -1960,6 +1965,7 @@ impl<'a> Emitter<'a> {
                 if let Some((_, this)) = self.loops.iter().find(|(of, _)| of.index() == index) {
                     for at in this.first..index {
                         if needed[at] && !written[at] {
+                            debug_assert!(self.hoistable(at));
                             self.write_one(NodeId::from_index(at), kept, &pad, fallible, lines)?;
                             written[at] = true;
                         }
@@ -2074,6 +2080,13 @@ impl<'a> Emitter<'a> {
         pad: &mut String,
         lines: &mut Vec<String>,
     ) -> Result<(), EmitError> {
+        if !needed[of.index()] {
+            return Err(self.unsupported(
+                "a node that requires an unused while loop cannot be emitted outside that loop"
+                    .to_owned(),
+                &self.model.graph.node(of).site,
+            ));
+        }
         pending.remove(0);
         let this = self
             .loops

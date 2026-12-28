@@ -106,13 +106,14 @@
 //! # }
 //! ```
 //!
-//! A construct the parser and the name resolution read but the lowering does
-//! not evaluate is a diagnostic that names it, never a placeholder value:
-//! `ddx`, a noise source, `$mfactor`, `$simparam` or `$param_given`. A
-//! `while` loop lowers to a loop of the graph, which the model runs at its
-//! operating point. The quasi-static PSP 103.8.2 parses with no diagnostic,
-//! every name of its module resolves, and `tests/pinned_models.rs` holds
-//! the diagnostics its lowering leaves to a committed list.
+//! Unsupported constructs get a positioned diagnostic, including noise
+//! sources, `$mfactor`, `$simparam` and `$param_given`. A `while` loop becomes
+//! a loop of the graph that runs at the operating point. A `ddx` lowers to the
+//! symbolic derivative of its expression with respect to the potential of
+//! a net, as ordinary nodes of the graph ([`derivative`](derivative)).
+//! The quasi-static PSP 103.8.2 parses with no diagnostic, every name of
+//! its module resolves, and `tests/pinned_models.rs` pins the remaining
+//! lowering diagnostics.
 //!
 //! The fourth stage differentiates a lowered model
 //! ([`diff`]): each branch flow and each net current is split into a
@@ -167,6 +168,7 @@
 
 pub mod ast;
 pub mod config;
+pub mod derivative;
 pub mod diagnostic;
 pub mod diff;
 pub mod emit;

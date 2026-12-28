@@ -75,6 +75,11 @@ fn execute_freshly_emitted_devices() {
         ("nested", "nested"),
         ("hoisted", "hoisted"),
         ("charged", "charged"),
+        ("derivative", "derivative"),
+        ("transconductance", "transconductance"),
+        ("charged_slope", "charged_slope"),
+        ("slopes", "slopes"),
+        ("scaled_slope", "scaled_slope"),
     ] {
         let mut command = cargo();
         command
