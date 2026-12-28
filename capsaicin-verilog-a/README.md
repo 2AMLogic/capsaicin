@@ -291,7 +291,9 @@ together make the header carry the three and the notice block each source
 file opens with, in place of the regeneration instruction of a committed
 device ([`emit_pinned`](https://docs.rs/capsaicin-verilog-a/latest/capsaicin_verilog_a/emit/fn.emit_pinned.html)).
 `tools/oracle/psp-device` in the repository generates the PSP block that
-way.
+way. A long `evaluate` or `evaluate_charge` is written as several methods, so
+that rustc can build a large model's block optimized and with debug
+information.
 
 The token stream, the syntax tree, the graph and its derivatives, the
 generated devices, the configuration and every diagnostic are documented in

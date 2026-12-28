@@ -110,6 +110,8 @@ use crate::graph::{
 };
 use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 
+mod split;
+
 /// The Rust device of `model`, a module lowered and split, as the text of
 /// one module file. `source` names the Verilog-A file in the header, as a
 /// path from the repository root; it is the only text that is not the
@@ -2986,7 +2988,10 @@ impl<'a> Emitter<'a> {
         indent: &str,
         flags: &mut NodeFlags,
         lines: &mut Vec<String>,
-    ) -> Result<(), EmitError> {
+    ) -> Result<Vec<usize>, EmitError> {
+        // Where the lines of a new statement can start: between two nodes
+        // with no loop open.
+        let mut bounds = Vec::new();
         let mut written = vec![false; self.model.graph.len()];
         // The loops not open yet, outermost first.
         let mut pending: Vec<(usize, NodeId)> = self
@@ -2999,6 +3004,9 @@ impl<'a> Emitter<'a> {
         let mut pad = indent.to_owned();
         for index in 0..self.model.graph.len() {
             let id = NodeId::from_index(index);
+            if open.is_empty() {
+                bounds.push(lines.len());
+            }
             let inside = |index: usize| {
                 pending
                     .iter()
@@ -3082,7 +3090,8 @@ impl<'a> Emitter<'a> {
             }
         }
         debug_assert!(pending.is_empty() && open.is_empty(), "every loop closed");
-        Ok(())
+        bounds.push(lines.len());
+        Ok(bounds)
     }
 
     /// Whether the node keeps its value from one iteration of the loop it
@@ -3553,6 +3562,7 @@ impl<'a> Emitter<'a> {
     /// conductances; and, for a module whose flows carry charges, the
     /// charge of each terminal and its derivatives the same way.
     fn evaluate_body(&self, struct_name: &str) -> Result<Vec<String>, EmitError> {
+        let mut parts = Vec::new();
         let ports = self.model.ports.len();
         let terminals = &self.terminals;
         let kept = self.kept_slopes(self.roots());
@@ -3608,9 +3618,8 @@ impl<'a> Emitter<'a> {
             "    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {".to_owned(),
         );
         self.lanes_check(&mut lines, "out");
-        lines.push("        for lane in 0..lanes {".to_owned());
         let mut flags = NodeFlags::new(self.model.graph.len());
-        self.write_nodes(&self.needed, &kept, "            ", &mut flags, &mut lines)?;
+        let mut units = self.node_units(&self.needed, &kept, &mut flags)?;
         for (terminal, &net) in terminals.iter().enumerate() {
             let root = self.model.current_parts[net].and_then(|p| p.resistive);
             let mut current = vec![root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())];
@@ -3622,10 +3631,10 @@ impl<'a> Emitter<'a> {
                 let sign = if (side < 0) != reversed { "-" } else { "" };
                 current.push(format!("{sign}gmin * {mfactor} * {}", Self::var(node)));
             }
-            lines.push(format!(
+            units.push(vec![format!(
                 "            out.set_current({terminal}, lane, {});",
                 terminal_sum(&current)
-            ));
+            )]);
             for (other, &other_net) in terminals.iter().enumerate() {
                 let slope = root.and_then(|root| {
                     kept[root.index()][other_net]
@@ -3642,10 +3651,10 @@ impl<'a> Emitter<'a> {
                         _ => conductance.push(format!("gmin * {mfactor}")),
                     }
                 }
-                lines.push(format!(
+                units.push(vec![format!(
                     "            out.set_conductance({terminal}, {other}, lane, {});",
                     terminal_sum(&conductance)
-                ));
+                )]);
             }
         }
         // The interpreter checks every reached statement, including an
@@ -3664,21 +3673,61 @@ impl<'a> Emitter<'a> {
             }
             invalid.push(format!("!{value}.is_finite()"));
         }
-        if !invalid.is_empty() {
-            invalid.sort();
-            invalid.dedup();
-            lines.push(format!("            if {} {{", invalid.join(" || ")));
-            lines.push("                support::invalidate_lane(out, lane);".into());
-            lines.push("            }".into());
-        }
-        lines.push("        }".to_owned());
+        invalid.sort();
+        invalid.dedup();
+        let long = split::is_long(&units, split::PART_SIZE);
+        split::check(
+            &mut units,
+            &invalid,
+            "support::invalidate_lane(out, lane);",
+            long,
+        );
+        let method = split::Method {
+            name: "evaluate",
+            parameters: "gmin: f64, out: &mut Linearized",
+            arguments: "gmin, out",
+        };
+        let body = split::write(&method, units, split::PART_SIZE);
+        lines.extend(body.lane_loop);
+        parts.extend(body.parts);
         lines.push("    }".to_owned());
         if let Some(kept_charge) = kept_charge {
             lines.push(String::new());
-            lines.extend(self.charge_body(&kept_charge)?);
+            let (charge, charge_parts) = self.charge_body(&kept_charge)?;
+            lines.extend(charge);
+            parts.extend(charge_parts);
         }
         lines.push("}".to_owned());
+        if !parts.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("impl {struct_name} {{"));
+            // Each part starts with the blank line that separates it.
+            lines.extend(parts.into_iter().skip(1));
+            lines.push("}".to_owned());
+        }
         Ok(lines)
+    }
+
+    /// The lines of [`Self::write_nodes`] for the lane loop, one unit per
+    /// statement.
+    fn node_units(
+        &self,
+        needed: &[Demand],
+        kept: &[Vec<bool>],
+        flags: &mut NodeFlags,
+    ) -> Result<Vec<Vec<String>>, EmitError> {
+        let mut lines = Vec::new();
+        let bounds = self.write_nodes(needed, kept, "            ", flags, &mut lines)?;
+        let mut lines = lines.into_iter();
+        let mut at = 0;
+        let mut units = Vec::new();
+        for end in bounds {
+            if end > at {
+                units.push(lines.by_ref().take(end - at).collect());
+                at = end;
+            }
+        }
+        Ok(units)
     }
 
     /// `evaluate_charge`: the charge out of each terminal and its derivative
@@ -3686,7 +3735,7 @@ impl<'a> Emitter<'a> {
     /// A charge that is not finite marks the lane invalid, as an error in
     /// its expression does; a capacitance that is not finite shows in the
     /// output itself.
-    fn charge_body(&self, kept: &[Vec<bool>]) -> Result<Vec<String>, EmitError> {
+    fn charge_body(&self, kept: &[Vec<bool>]) -> Result<(Vec<String>, Vec<String>), EmitError> {
         let terminals = &self.terminals;
         let mut lines = Vec::new();
         lines.push("    #[allow(unused_variables)]".into());
@@ -3695,30 +3744,23 @@ impl<'a> Emitter<'a> {
                 .to_owned(),
         );
         self.lanes_check(&mut lines, "out");
-        lines.push("        for lane in 0..lanes {".to_owned());
         let mut flags = NodeFlags::new(self.model.graph.len());
-        self.write_nodes(
-            &self.needed_charge,
-            kept,
-            "            ",
-            &mut flags,
-            &mut lines,
-        )?;
+        let mut units = self.node_units(&self.needed_charge, kept, &mut flags)?;
         for (terminal, &net) in terminals.iter().enumerate() {
             let root = self.model.current_parts[net].and_then(|p| p.charge);
-            lines.push(format!(
+            units.push(vec![format!(
                 "            out.set_charge({terminal}, lane, {});",
                 root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())
-            ));
+            )]);
             for (other, &other_net) in terminals.iter().enumerate() {
                 let slope = root.and_then(|root| {
                     kept[root.index()][other_net]
                         .then(|| format!("d{other_net}_{}", Self::var(root)))
                 });
-                lines.push(format!(
+                units.push(vec![format!(
                     "            out.set_capacitance({terminal}, {other}, lane, {});",
                     slope.unwrap_or_else(|| "0.0".to_owned())
-                ));
+                )]);
             }
         }
         let mut invalid = Vec::new();
@@ -3730,16 +3772,24 @@ impl<'a> Emitter<'a> {
             errors.push(format!("!{root}.is_finite()"));
             invalid.push(errors.join(" || "));
         }
-        if !invalid.is_empty() {
-            invalid.sort();
-            invalid.dedup();
-            lines.push(format!("            if {} {{", invalid.join(" || ")));
-            lines.push("                support::invalidate_charge(out, lane);".into());
-            lines.push("            }".into());
-        }
-        lines.push("        }".to_owned());
+        invalid.sort();
+        invalid.dedup();
+        let long = split::is_long(&units, split::PART_SIZE);
+        split::check(
+            &mut units,
+            &invalid,
+            "support::invalidate_charge(out, lane);",
+            long,
+        );
+        let method = split::Method {
+            name: "evaluate_charge",
+            parameters: "out: &mut capsaicin::newton::Charges",
+            arguments: "out",
+        };
+        let body = split::write(&method, units, split::PART_SIZE);
+        lines.extend(body.lane_loop);
         lines.push("    }".to_owned());
-        Ok(lines)
+        Ok((lines, body.parts))
     }
 }
 
