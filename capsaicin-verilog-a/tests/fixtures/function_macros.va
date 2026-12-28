@@ -1,0 +1,11 @@
+`define CLAMP(x, lo, hi) ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
+`define LIMIT(x) `CLAMP(x, 0.0, 1.0)
+module top (a);
+  inout a;
+  electrical a;
+  parameter real gain = 2.5;
+  analog begin
+    V(a) <+ `LIMIT(gain * 2.0);
+    V(a) <+ `CLAMP(min(gain, 1e-3), 0.0, 1.0);
+  end
+endmodule

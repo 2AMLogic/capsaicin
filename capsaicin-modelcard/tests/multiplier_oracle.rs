@@ -44,7 +44,7 @@
 mod common;
 
 use capsaicin_modelcard::{BinRule, Instance, Library, ResolvedInstance, SeriesResistance};
-use common::{changed, close, definitions, load_text, oracle, printed, run_deck, scalar, Oracle};
+use common::{changed, close, definitions, load_text, ngspice, printed, run_deck, scalar, Oracle};
 
 /// A deck as committed. Its title is its first line, so nothing is
 /// written above it.
@@ -229,7 +229,7 @@ fn check(oracle: &Oracle, name: &str, deck: &str, rule: BinRule, top: Option<f64
 
 #[test]
 fn stacked_deck_matches_ngspice() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     eprintln!(
@@ -243,7 +243,7 @@ fn stacked_deck_matches_ngspice() {
 
 #[test]
 fn nested_multipliers_multiply_under_hspice_compatibility() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     let mine = check(&oracle, "stacked-hsa", DECK, BinRule::Hspice, Some(3.0));
@@ -252,7 +252,7 @@ fn nested_multipliers_multiply_under_hspice_compatibility() {
 
 #[test]
 fn a_call_multiplier_meets_the_mosfet_line_like_a_nested_call() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     let line = changed(DECK, "l=1u", "l=1u m=7");
@@ -279,7 +279,7 @@ fn a_call_multiplier_scales_each_series_resistor_in_its_scope() {
     let declared = changed(deck, ".subckt drive d g s b", ".subckt drive d g s b m=1");
     let own = changed(deck, "d tap 20", "d tap 20 m=7");
     let own = changed(&own, "r='100+v(di,s)'", "r='100+v(di,s)' m=7");
-    let oracle = oracle();
+    let oracle = ngspice();
 
     for (rule, settings) in SETTINGS {
         // In default mode the call wins on the fixed resistor and the
@@ -335,7 +335,7 @@ fn dc_resistor_expressions_keep_their_multiplier_precedence() {
     let deck = include_str!("fixtures/series_multiplier.sp");
     // The resistor reads the built-ins even when local parameters share their names.
     let deck = changed(deck, "rlead d tap 20", ".param time=11 hertz=13");
-    let oracle = oracle();
+    let oracle = ngspice();
     for (rule, settings) in SETTINGS {
         for (expr, default_ohms, hspice_ohms) in [
             ("100+time", 100.0 / 7.0, 100.0 / 14.0),
@@ -378,7 +378,7 @@ fn dc_resistor_expressions_keep_their_multiplier_precedence() {
 
 #[test]
 fn a_declared_multiplier_sets_width_and_is_consumed_once() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     let declared = changed(DECK, ".subckt leaf d g s b", ".subckt leaf d g s b m=5");
@@ -430,7 +430,7 @@ fn the_outermost_call_multiplier_is_the_mosfets() {
 
 #[test]
 fn a_nested_call_without_m_drops_the_multiplier_of_its_call() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     for rule in [BinRule::Ngspice, BinRule::Hspice] {
@@ -455,7 +455,7 @@ fn a_nested_call_without_m_drops_the_multiplier_of_its_call() {
 
 #[test]
 fn a_call_with_m_lets_the_calls_to_its_subcircuit_take_the_multiplier() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     // `xb` and `xa` call `dev_n`, which `xa` gives a multiplier; `xc`
@@ -497,7 +497,7 @@ fn a_call_with_m_lets_the_calls_to_its_subcircuit_take_the_multiplier() {
 
 #[test]
 fn a_subcircuit_that_declares_nothing_refuses_the_multiplier_above_it() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     for (rule, settings) in SETTINGS {
@@ -521,7 +521,7 @@ fn a_subcircuit_that_declares_nothing_refuses_the_multiplier_above_it() {
 
 #[test]
 fn the_multiplier_a_call_does_not_take_is_a_parameter_inside_its_subcircuit() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     for rule in [BinRule::Ngspice, BinRule::Hspice] {
@@ -545,7 +545,7 @@ fn the_multiplier_a_call_does_not_take_is_a_parameter_inside_its_subcircuit() {
 
 #[test]
 fn a_call_with_m_in_another_instance_counts_for_ngspice() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     let second = Instance::subckt("pair2").w(1.0).l(0.5).m(4.0);

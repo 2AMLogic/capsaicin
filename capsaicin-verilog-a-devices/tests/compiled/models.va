@@ -1,0 +1,158 @@
+`include "disciplines.va"
+
+// Exercise two independent derivatives and a module name containing braces.
+module \transfer{probe} (p, n, t);
+  inout p, n, t;
+  electrical p, n, t;
+  analog begin : evaluate
+    real v;
+    v = V(p, n);
+    I(p, n) <+ v > 0.0 ? v : 3.0 * v;
+    I(t, n) <+ $vt(300.0 + V(t, n));
+  end
+endmodule
+
+module junction(p, a, b, c);
+  inout p, a, b, c;
+  electrical p, a, b, c;
+  parameter real main_gain = 1.0e16;
+  parameter real residual_gain = 1.0;
+  analog begin
+    I(p, a) <+ main_gain * V(p, a);
+    I(p, b) <+ residual_gain * V(p, b);
+    I(p, c) <+ -main_gain * V(p, c);
+  end
+endmodule
+
+module guarded(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter integer mode = 0;
+  analog begin : evaluate
+    real v, unused;
+    v = V(p, n);
+    if (mode == 1)
+      I(p,n) <+ min(sqrt(v), 1.0);
+    else if (mode == 2) begin
+      unused = sqrt(v);
+      I(p,n) <+ v;
+    end else if (mode == 3)
+      I(p,n) <+ v < 0.0 || sqrt(v) > 0.0 ? v : 2.0;
+    else if (mode == 4)
+      I(p,n) <+ v > 0.0 ? sqrt(v) : -v;
+    else if (mode == 5)
+      I(p,n) <+ pow(0.0, v) > 0.0 ? v : 1.0;
+    else if (mode == 6) begin
+      unused = 1.0 / v;
+      I(p,n) <+ v;
+    end else if (mode == 7) begin
+      if (min(sqrt(v), 1.0) > 0.0) I(p,n) <+ 1.0;
+    end else
+      I(p,n) <+ v;
+  end
+endmodule
+
+module binding(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real scale = 2.7;
+  parameter integer k = scale;
+  parameter real temperature = 4.0;
+  localparam real limit = 1.0;
+  parameter real gain = 0.5 from (0.0:limit);
+  analog begin : evaluate
+    parameter real weight = scale from (0.0:inf);
+    I(p,n) <+ (weight + k + temperature + gain) * V(p,n);
+  end
+endmodule
+
+// A charge that is not linear in the voltage, with a leak beside it: the
+// derivative of cap * sqrt(v) is infinite at zero volts, and the square
+// root leaves its domain below zero.
+module varactor(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real cap = 1.0p from (0.0:inf);
+  analog begin : evaluate
+    real v;
+    v = V(p, n);
+    I(p, n) <+ ddt(cap * sqrt(v));
+    I(p, n) <+ v / 1.0e9;
+  end
+endmodule
+
+// Splitting a flow must keep its operating-point errors. A conditional with
+// ddt evaluates both operands, so the square root is read when disabled too.
+module conditional(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter integer enabled = 0;
+  analog I(p, n) <+ enabled ? ddt(sqrt(V(p, n))) : 0.0;
+endmodule
+
+// At a zero divisor the flow is 0/0 at the operating point, though it has no
+// resistive part.
+module divided(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real divisor = 0.0;
+  analog I(p, n) <+ ddt(V(p, n)) / divisor;
+endmodule
+
+// The module name is also the name of the runtime charge output type.
+module charges(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(V(p, n));
+endmodule
+
+// Scaling the voltage and undoing that scale leaves c * abs(V(p,n)),
+// whose derivative is singular at zero.
+module radial(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real c = 1.0p;
+  parameter real s = 1.0 from (0.0:inf);
+  analog I(p, n) <+ ddt(c * (hypot(s * V(p, n), 0.0) / s));
+endmodule
+
+module angle(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real lower = 0.0;
+  parameter real axis = 0.0;
+  analog I(p, n) <+ ddt(1p * atan2(max(V(p, n), lower), axis));
+endmodule
+
+module normalized(p, n);
+  inout p, n;
+  electrical p, n;
+  analog begin : evaluate
+    real a, b;
+    a = exp(40.0 * V(p, n));
+    b = exp(39.9 * V(p, n));
+    I(p, n) <+ ddt(1p * (a / (a + b)));
+  end
+endmodule
+
+module product(p, n);
+  inout p, n;
+  electrical p, n;
+  analog begin : evaluate
+    real v;
+    v = V(p, n);
+    I(p, n) <+ ddt(1p * ((2.0 + 1e308*v) * (2.0 - 1e308*v)));
+  end
+endmodule
+
+module powerlaw(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(1p * pow(exp(-40.0 * V(p, n)), -0.01));
+endmodule
+
+module logarithm(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ ddt(1p * (log(0.5 + 1e308*V(p, n)) / 1e308));
+endmodule

@@ -7,8 +7,8 @@
 //! conductance of 5.7, the substrate current of chapter 6, the
 //! temperature mapping of chapter 12 (`tempmod` 0 and 1), the stress
 //! effect of chapter 13 and the substrate-resistance network of 8.3.2
-//! (`rbodymod` 1 and 2), with `gm`, `gds` and `gmb` as differences of the
-//! current. `capsaicin/tests/
+//! (`rbodymod` 1 and 2), with `gm`, `gds` and `gmb` from the current
+//! derivatives. `capsaicin/tests/
 //! bsim4_oracle.rs` holds each to the oracle on the decks of
 //! `capsaicin/tests/bsim4_decks/`; `docs/bsim4.md` records what is covered
 //! and where the oracle differs from the page. Features that the oracle

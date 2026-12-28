@@ -71,6 +71,8 @@ impl Resistors {
 /// Every capacitor of the circuit, in circuit order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Capacitors {
+    /// The name of each capacitor.
+    pub names: Vec<String>,
     /// The admittance slots of each capacitor.
     pub slots: Vec<AdmittanceSlots>,
     /// The right-hand-side slots of each capacitor, for the current source
@@ -107,10 +109,16 @@ impl Capacitors {
 /// Every inductor of the circuit, in circuit order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Inductors {
+    /// The name of each inductor.
+    pub names: Vec<String>,
     /// The slots of each inductor.
     pub slots: Vec<InductorSlots>,
     /// The inductance of each inductor, in henries.
     pub henries: Vec<f64>,
+    /// The unknowns of each inductor's nodes, `(a, b)`, with [`NO_SLOT`]
+    /// for the ground: what a transient analysis needs to read the voltage
+    /// across it from the solution.
+    pub nodes: Vec<(u32, u32)>,
 }
 
 impl Inductors {
@@ -149,6 +157,10 @@ pub struct Couplings {
     pub slots: Vec<CouplingSlots>,
     /// The mutual inductance of each coupling, `k sqrt(L1 L2)`, in henries.
     pub mutual_henries: Vec<f64>,
+    /// The branch unknowns of the two coupled inductors of each coupling,
+    /// `(a, b)`: the rows a transient analysis writes the history term of
+    /// the mutual inductance to.
+    pub branches: Vec<(u32, u32)>,
 }
 
 impl Couplings {
@@ -175,6 +187,8 @@ impl Couplings {
 /// Every voltage source of the circuit, in circuit order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VoltageSources {
+    /// The name of each source.
+    pub names: Vec<String>,
     /// The slots of each source.
     pub slots: Vec<BranchSlots>,
     /// The DC value of each source, in volts.
@@ -226,6 +240,8 @@ impl VoltageSources {
 /// Every current source of the circuit, in circuit order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CurrentSources {
+    /// The name of each source.
+    pub names: Vec<String>,
     /// The slots of each source.
     pub slots: Vec<CurrentSlots>,
     /// The DC value of each source, in amperes.
@@ -419,17 +435,20 @@ enum Resolved<'a> {
         ohms: f64,
     },
     Capacitor {
+        name: &'a str,
         p: u32,
         m: u32,
         farads: f64,
     },
     Inductor {
+        name: &'a str,
         p: u32,
         m: u32,
         b: u32,
         henries: f64,
     },
     VoltageSource {
+        name: &'a str,
         p: u32,
         m: u32,
         b: u32,
@@ -437,6 +456,7 @@ enum Resolved<'a> {
         ac: Option<Ac>,
     },
     CurrentSource {
+        name: &'a str,
         p: u32,
         m: u32,
         dc: f64,
@@ -571,25 +591,41 @@ impl Assembly {
                         m: node(b),
                         ohms: *ohms,
                     },
-                    Element::Capacitor { a, b, farads, .. } => Resolved::Capacitor {
+                    Element::Capacitor {
+                        name, a, b, farads, ..
+                    } => Resolved::Capacitor {
+                        name,
                         p: node(a),
                         m: node(b),
                         farads: *farads,
                     },
-                    Element::Inductor { a, b, henries, .. } => Resolved::Inductor {
+                    Element::Inductor {
+                        name,
+                        a,
+                        b,
+                        henries,
+                        ..
+                    } => Resolved::Inductor {
+                        name,
                         p: node(a),
                         m: node(b),
                         b: own_branch(element),
                         henries: *henries,
                     },
-                    Element::VoltageSource { a, b, dc, ac, .. } => Resolved::VoltageSource {
+                    Element::VoltageSource {
+                        name, a, b, dc, ac, ..
+                    } => Resolved::VoltageSource {
+                        name,
                         p: node(a),
                         m: node(b),
                         b: own_branch(element),
                         dc: *dc,
                         ac: *ac,
                     },
-                    Element::CurrentSource { a, b, dc, ac, .. } => Resolved::CurrentSource {
+                    Element::CurrentSource {
+                        name, a, b, dc, ac, ..
+                    } => Resolved::CurrentSource {
+                        name,
                         p: node(a),
                         m: node(b),
                         dc: *dc,
@@ -717,7 +753,8 @@ impl Assembly {
                         .push(AdmittanceSlots::new(&pattern, p, m));
                     assembly.resistors.ohms.push(ohms);
                 }
-                Resolved::Capacitor { p, m, farads } => {
+                Resolved::Capacitor { name, p, m, farads } => {
+                    assembly.capacitors.names.push(name.to_owned());
                     assembly
                         .capacitors
                         .slots
@@ -725,14 +762,30 @@ impl Assembly {
                     assembly.capacitors.current.push(CurrentSlots::new(p, m));
                     assembly.capacitors.farads.push(farads);
                 }
-                Resolved::Inductor { p, m, b, henries } => {
+                Resolved::Inductor {
+                    name,
+                    p,
+                    m,
+                    b,
+                    henries,
+                } => {
+                    assembly.inductors.names.push(name.to_owned());
                     assembly
                         .inductors
                         .slots
                         .push(InductorSlots::new(&pattern, p, m, b));
                     assembly.inductors.henries.push(henries);
+                    assembly.inductors.nodes.push((p, m));
                 }
-                Resolved::VoltageSource { p, m, b, dc, ac } => {
+                Resolved::VoltageSource {
+                    name,
+                    p,
+                    m,
+                    b,
+                    dc,
+                    ac,
+                } => {
+                    assembly.voltage_sources.names.push(name.to_owned());
                     assembly
                         .voltage_sources
                         .slots
@@ -740,7 +793,8 @@ impl Assembly {
                     assembly.voltage_sources.dc.push(dc);
                     assembly.voltage_sources.ac.push(ac);
                 }
-                Resolved::CurrentSource { p, m, dc, ac } => {
+                Resolved::CurrentSource { name, p, m, dc, ac } => {
+                    assembly.current_sources.names.push(name.to_owned());
                     assembly.current_sources.slots.push(CurrentSlots::new(p, m));
                     assembly.current_sources.dc.push(dc);
                     assembly.current_sources.ac.push(ac);
@@ -787,6 +841,7 @@ impl Assembly {
                         .slots
                         .push(CouplingSlots::new(&pattern, a, b));
                     assembly.couplings.mutual_henries.push(mutual_henries);
+                    assembly.couplings.branches.push((a, b));
                 }
                 Resolved::Nonlinear { name, terminals } => {
                     assembly.nonlinear.names.push(name.to_owned());

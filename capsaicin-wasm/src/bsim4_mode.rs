@@ -15,20 +15,6 @@ use capsaicin::bsim4::{Dc, Instance, OperatingPoint, Params, Polarity, Release};
 
 use crate::json::{JsonValue, JsonWriter};
 
-pub fn parse_spice_number(raw: &str) -> Option<f64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(rest) = trimmed.strip_prefix('-') {
-        capsaicin_netlist::parse_number(rest.trim()).map(|v| -v)
-    } else if let Some(rest) = trimmed.strip_prefix('+') {
-        capsaicin_netlist::parse_number(rest.trim())
-    } else {
-        capsaicin_netlist::parse_number(trimmed)
-    }
-}
-
 struct ParsedModelCard {
     model_name: String,
     polarity: Option<Polarity>,
@@ -132,7 +118,7 @@ fn parse_model_card(card: &str) -> Result<ParsedModelCard, String> {
             ));
         };
 
-        let val = parse_spice_number(val_str).ok_or_else(|| {
+        let val = capsaicin_netlist::parse_signed_number(val_str).ok_or_else(|| {
             format!("[model_card] parameter {key:?} has invalid numeric value {val_str:?}")
         })?;
         if !val.is_finite() {
@@ -352,8 +338,8 @@ pub fn run_bsim4(req: &JsonValue) -> Result<String, String> {
     j.key("model_params");
     j.begin_obj();
     j.field_f64("vth0", params.vth0);
-    j.field_f64("toxe_m", params.toxe);
-    j.field_f64("toxe_nm", params.toxe * 1.0e9);
+    j.field_f64("toxe_m", params.toxe());
+    j.field_f64("toxe_nm", params.toxe() * 1.0e9);
     j.field_f64("toxp_nm", params.toxp() * 1.0e9);
     j.field_f64("u0", params.u0);
     j.field_i32("mobmod", params.mobmod);

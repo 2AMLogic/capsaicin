@@ -1,0 +1,113 @@
+//! Exercise emitted Rust through the same CLI and Block API as a consumer.
+//! The test crate lives beside this test's build artifacts, so several test
+//! processes can compile different model sets without modifying the checkout.
+mod common;
+
+use std::fs;
+use std::process::Command;
+
+fn run(command: &mut Command) -> Vec<u8> {
+    let output = command.output().expect("start Cargo");
+    assert!(
+        output.status.success(),
+        "{command:?}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn execute_freshly_emitted_devices() {
+    let root = common::repo_root();
+    let build = std::env::current_exe().unwrap();
+    let project = build
+        .parent()
+        .unwrap()
+        .join(format!("emitted-models-{}", std::process::id()));
+    let src = project.join("src");
+    let fixtures = project.join("fixtures");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(&fixtures).unwrap();
+    fs::write(
+        fixtures.join("models.va"),
+        include_str!("compiled/models.va"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("capsaicin-verilog-a/tests/fixtures/smoke/disciplines.va"),
+        fixtures.join("disciplines.va"),
+    )
+    .unwrap();
+    // Both the include path and define are required to read these modules.
+    let source = "test's\nmodels.va";
+    fs::write(
+        project.join(source),
+        "`ifdef TEST_MODELS\n`include \"models.va\"\n`endif\n",
+    )
+    .unwrap();
+
+    let cargo = || {
+        let mut command = Command::new(env!("CARGO"));
+        command
+            .current_dir(&project)
+            .env("CARGO_TARGET_DIR", project.join("target"));
+        command
+    };
+    let manifest = root.join("capsaicin-verilog-a/Cargo.toml");
+    for (module, file) in [
+        ("transfer{probe}", "transfer"),
+        ("junction", "junction"),
+        ("guarded", "guarded"),
+        ("binding", "binding"),
+        ("varactor", "varactor"),
+        ("conditional", "conditional"),
+        ("divided", "divided"),
+        ("charges", "charges"),
+        ("radial", "radial"),
+        ("angle", "angle"),
+        ("normalized", "normalized"),
+        ("product", "product"),
+        ("powerlaw", "powerlaw"),
+        ("logarithm", "logarithm"),
+    ] {
+        let mut command = cargo();
+        command
+            .args(["run", "--offline", "--quiet", "--manifest-path"])
+            .arg(&manifest)
+            .args(["--example", "emit", "--", "--module", module]);
+        if file == "transfer" {
+            command.args(["-I", "fixtures", "-D", "TEST_MODELS"]);
+        } else {
+            command.args(["-Ifixtures", "-DTEST_MODELS"]);
+        }
+        let code = String::from_utf8(run(command.arg(source))).unwrap();
+        let invocation = code
+            .lines()
+            .find(|line| line.starts_with("//! cargo run "))
+            .unwrap();
+        assert!(invocation.contains("-Ifixtures -DTEST_MODELS"));
+        assert!(invocation.contains(r"$'test\'s\x0amodels.va'"));
+        fs::write(src.join(format!("{file}.rs")), code).unwrap();
+    }
+    let manifest = format!(
+        r#"[workspace]
+[package]
+name = "emitted-model-tests"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+capsaicin = {{ path = {:?} }}
+capsaicin-verilog-a = {{ path = {:?} }}
+capsaicin-verilog-a-devices = {{ path = {:?} }}
+"#,
+        root.join("capsaicin"),
+        root.join("capsaicin-verilog-a"),
+        root.join("capsaicin-verilog-a-devices")
+    );
+    fs::write(project.join("Cargo.toml"), manifest).unwrap();
+    fs::copy(root.join("Cargo.lock"), project.join("Cargo.lock")).unwrap();
+    fs::write(src.join("lib.rs"), include_str!("compiled/checks.rs")).unwrap();
+    run(cargo().args(["test", "--offline", "--lib"]));
+    fs::remove_dir_all(project).unwrap();
+}

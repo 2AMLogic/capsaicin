@@ -1,8 +1,8 @@
 * BSIM4 selectors the oracle's parameter check resets to its default of 0 with a warning (ngspice-47):
 * `rdsmod` other than 0 or 1, and `mobmod` other than 0 to 3, each as the integer the oracle reads the card value as,
 * the nearest one with a half taken upward (`selector_fraction.sp`): `mmq` writes `mobmod = 2.5`, read as 3, and `rrq`
-* `rdsmod = 1.5`, read as 2. `mobmod = 3`, the high-k model of the 4.6 line, is reset on the 4.5 line as well; the
-* core refuses it on the 4.6 line alone. Each card is next to its
+* `rdsmod = 1.5`, read as 2. `mobmod = 3`, the high-k model of the 4.6 line, is reset on the 4.5 line as well.
+* See mobility_high_k.sp for the 4.6 model. Each card is next to its
 * control, which the oracle prints alike: `mm0` for the mobility at `ua = 1e-9` and `uc = 1e-10`, `mmu` with `ua`
 * omitted, which takes the default of `mobmod` 0, `rr0` with the internal resistance `rdsw = 200`, and the p-channel
 * and 4.6 controls. `mm2` is `mobmod = 2` with its own `ua`, to tell the reset from that model; `rr1` is `rdsmod = 1`

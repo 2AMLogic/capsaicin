@@ -86,22 +86,6 @@ fn sysconf(name: libc::c_int) -> i64 {
     unsafe { libc::sysconf(name) }
 }
 
-pub fn cpu_model() -> Option<String> {
-    let info = fs::read_to_string("/proc/cpuinfo").ok()?;
-    info.lines()
-        .find_map(|line| line.strip_prefix("model name\t: "))
-        .map(|model| model.trim_end().to_owned())
-}
-
-pub fn logical_cpus() -> Option<u64> {
-    let info = fs::read_to_string("/proc/cpuinfo").ok()?;
-    Some(
-        info.lines()
-            .filter(|line| line.starts_with("processor"))
-            .count() as u64,
-    )
-}
-
 pub fn kernel_release() -> Option<String> {
     let mut utsname: libc::utsname = unsafe { std::mem::zeroed() };
     let status = unsafe { libc::uname(&mut utsname) };

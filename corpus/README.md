@@ -158,6 +158,13 @@ change the result. A tree that does not verify is deleted and fetched again;
 `--offline` refuses instead. An existing tree that verifies is left alone and
 no network is touched.
 
+Each file of a `files` source is one `curl` request, retried by
+`capsaicin-corpus` itself rather than by `curl`: a failed attempt is tried
+again 5 s later for up to 13 attempts, so a run of HTTP 503s is ridden out
+through a minute of summed backoff whatever `Retry-After` says. One attempt
+may take 60 s and one file 3 min in all, so a response that stalls mid-body
+fails the fetch instead of hanging it, with an error that names the URL.
+
 ## The oracle
 
 `run` and `size` find the oracle in this order: `--ngspice PATH`,

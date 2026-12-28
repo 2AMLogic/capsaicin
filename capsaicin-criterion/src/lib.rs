@@ -17,7 +17,6 @@ pub mod host;
 pub mod record;
 pub mod reference;
 pub mod statistics;
-pub mod time;
 
 pub use record::{captured, probe, record, Command, Environment, Subject};
 pub use reference::Reference;

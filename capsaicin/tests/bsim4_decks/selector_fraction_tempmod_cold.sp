@@ -6,8 +6,8 @@
 * controls: `fta` (0.4) and `fte` (-0.6) are read as 0, `ftb` (0.5), `ftc` (1.4) and `ftf` (0.49999999999999994, the double
 * next below a half) as 1, and `ftd` (3) and `ftg` (2.5, read as 3) are reset to 0 on the 4.5 line, whichever of `tempmod`
 * and `version` the card writes first (`ftg` writes `version` after). `gt0`, `gt1`, `gtb` (0.5) and `gtc` (1.4) are of the
-* 4.6 line, where the core holds a zero `ud` alone, and `pt0`, `pt1` and `ptb` (0.5) p-channel. `tempmod = 1.5`, read as 2, is
-* a model the oracle keeps and the core refuses (`refused/selector_fraction_junction.sp`). The fraction dropped would make
+* 4.6 line with `ud = 0`. The `pt0`, `pt1` and `ptb` (0.5) cards are p-channel. Both models read `tempmod = 1.5` as 2
+* (see the control in `refused/selector_fraction_junction.sp`). Dropping the fraction would make
 * `ftb`, `ftf` and `ptb` the cards at 0 and `ftd` and `ftg` the cards at 1. The instances repeat `ftb` beside `ft1` and `ftd`
 * beside `ft0` at zero body bias, at a low drain bias, near threshold and at a larger reverse body bias.
 * This is the cold corner, 67 K below the `tnom` of the cards, where `tempmod` 0 and 1 differ;

@@ -5,9 +5,9 @@
 * following VTH0, and VTH0 and VFB moved together by delvto. So each `hk_` card prints, to the oracle's digits,
 * the `uv_` card beside it: the same card at mobMod = 2, whose field is the same over Toxe in V/m, with ua, uc,
 * ua1 and uc1 times (1e-8 / 6)^eu. `ub`, `ub1` and a nonzero `ud` do not enter this record; the `ud` term is
-* held at tnom (../mobility_high_k_ud.sp). An omitted ua takes 1e-9, uc -4.65e-11 and ud 0 on the 4.6 line, and eu
-* 1.67 on an NMOS card and 1.0 on a PMOS one; a negative eu is reset to 0 by the oracle's parameter check and
-* refused. `dflt` omits ua, uc and ud: at tnom it is the `base` card. The length term of the exponent at
+* covered by mobility_high_k_ud.sp and mobility_ud_46.sp. An omitted ua takes 1e-9, uc -4.65e-11 and ud 0 on the 4.6
+* line. The default eu is 1.67 for NMOS and 1.0 for PMOS. A negative scaled eu becomes zero.
+* `dflt` omits ua, uc and ud. At tnom it is the `base` card. The length term of the exponent at
 * Leff = 1 um (`leu`) is the written exponent of `eu3`. `ucn` and `ucp` write uc of both signs at reverse body
 * biases; `vfbg`, `vfbh`, `clm0`, `clm3` and `thin` write vfb; `dltc` is `vfbh` under delvto = 0.1 V; `lua`
 * writes the geometry terms of ua at two sizes, beside `luac` and `luac2`, which write their sums; `chk` is a

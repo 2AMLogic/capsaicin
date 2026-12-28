@@ -4,9 +4,8 @@
 * Vt), the swing factor of (3.2.3) at zero body and drain bias after its limit below 0.5. The manual's (5.13)
 * prints the prefactor 0.5; the oracle's is 2, so the factor is 1 at Vgs = Vth and 2 in deep subthreshold.
 * Vth0, k1, k2, vfb, toxp, toxm, the poly-gate depletion, the body bias and the drain bias do not move
-* Vgsteff,Vth; nfactor, voff, voffl, minv, cit and toxe do. The term is held at tnom alone and on channels of
-* 1 um and above: away from tnom and below 1 um the oracle departs from this form on terms that are not located
-* (../refused/mobility_high_k_ud.sp, docs/bsim4.md "The high-k mobility model"). Each card writes ua = ub = uc =
+* Vgsteff,Vth; nfactor, voff, voffl, minv, cit and toxe do. The mobility_ud_46 decks also cover short
+* channels and the temperature law of ucs away from tnom. Each card writes ua = ub = uc =
 * ua1 = ub1 = uc1 = 0 beside ud. `base`, `strong` and `weak` take ud 30, 300 and 3; `ua` adds the ua term with
 * a reverse body bias; `half`, `square` and `unit` write ucs 0.5, 2 and 1, and the rest omit it (1.67 on an NMOS
 * card); `vth06` and `vth0` the threshold; `nf0` and `nf2` nfactor; `voffm`, `voffp` and `voffl` the offset and

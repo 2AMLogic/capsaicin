@@ -10,15 +10,22 @@ many cores.
 circuit's system and finds the DC operating point of a circuit whose
 nonlinear devices are blocks, checked against ngspice; it sweeps a linear
 circuit's small-signal response over frequency (`capsaicin::ac`), also checked
-against ngspice; the first
-increments of the BSIM4 DC core (`capsaicin::bsim4`) hold its
-threshold voltage and the n-channel drain current and conductances to the
-oracle on the committed decks, and refuse what they do not hold, so
-nothing reads a deck end to end. This repository
+against ngspice. It integrates linear circuits in time with trapezoidal
+or Gear-2 steps (`capsaicin::transient`), checked against the same oracle.
+The BSIM4 DC core (`capsaicin::bsim4`) checks threshold voltage, drain
+current and conductances for supported n- and p-channel configurations
+against ngspice on the committed decks. Its coverage and remaining gaps
+are tracked in [the BSIM4 feature table](docs/bsim4.md#the-dc-core-feature-set-and-status).
+This repository
 holds the plan and the rules, and the tools made so far, among them
 `capsaicin-diff`, the raw-file reader and waveform comparator the tests
 against ngspice are made with, `capsaicin-netlist`, the netlist parser for
-the linear subset, `capsaicin-device-oracle`, which produces the reference
+the linear subset, `capsaicin-verilog-a`, which tokenizes, preprocesses,
+parses, lowers, differentiates and emits as batched Rust the
+compact-model subset used by its resistor, capacitor and diode smoke
+tests, with source locations preserved through includes and macro
+expansions, `capsaicin-verilog-a-devices`, the resistor, capacitor and
+diode blocks it generates from those smoke tests, `capsaicin-device-oracle`, which produces the reference
 tables a device model must meet, and `capsaicin-bench`, the reference side
 of the sweep benchmark, whose protocol
 [`docs/benchmarks.md`](docs/benchmarks.md#the-sweep-benchmark) sets. Every
@@ -117,6 +124,10 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   data-flow from netlist to results.
 - [`docs/mna.md`](docs/mna.md): the MNA formulation, its sign conventions
   and the stamp table every element writes.
+- [`docs/transient.md`](docs/transient.md) covers linear transient analysis,
+  step control, source waveforms, initial conditions and the oracle checks,
+  and the device path that gives a charged block its current over a
+  prescribed waveform.
 - [`docs/newton.md`](docs/newton.md): the Newton iteration of the DC
   operating point, its convergence criterion, device limiting, gmin
   stepping and source stepping, and how it is held to the oracle.

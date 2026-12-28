@@ -8,7 +8,7 @@
 * of the deck with the 3 written, beside that card. On the 4.6 line `tempmod = 3` is `tempmod = 2` with the
 * mobility coefficients `ua`, `ub`, `uc` and `ud` under a power law, `x (T/Tnom)^x1` ((13.20) to (13.23)),
 * the velocity and the resistances keeping the factor of `tempmod = 1`: every `v` card is a card of the
-* deck moved to the 4.6 line with `ud = 0` (a nonzero `ud` on a 4.6 card is not held), beside the `q`
+* deck moved to the 4.6 line with `ud = 0` (see mobility_ud_46.sp for nonzero `ud`), beside the `q`
 * control, the card at `tempmod = 2` whose `ua`, `ub` and `uc` carry the power at this temperature; the
 * oracle prints the two alike to the last digit, `vu` and `qu` with the pocket implant included. `za`, `zb`
 * and `zc` are the `ta` card with the pocket implant (`dvtp0 = 5e-8`, `dvtp1 = 0.5`, `nfactor = 1.5`) at

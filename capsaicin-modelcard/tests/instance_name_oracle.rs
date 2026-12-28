@@ -56,7 +56,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use capsaicin_modelcard::{Instance, Library, ResolvedInstance};
-use common::{close, definitions, load_text, oracle, printed, resolve, run_deck};
+use common::{close, definitions, load_text, ngspice, printed, resolve, run_deck};
 
 /// One nesting of subcircuit definitions: the definitions, the calls the
 /// reader meets on the way to the MOSFET and which of them ngspice
@@ -604,7 +604,7 @@ const REFUSED: [&str; 1] = ["m.x1.xcore.m0"];
 /// name without the letter is refused.
 #[test]
 fn the_fixture_names_resolve_in_ngspice() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     eprintln!(
@@ -679,7 +679,7 @@ fn nested_calls_are_named_as_ngspice_names_them() {
     for shape in &STEADY {
         resolved_as_printed(shape);
     }
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     eprintln!(
@@ -709,7 +709,7 @@ fn probe_deck(shape: &Shape, name: &str) -> String {
 /// the MOSFET, by width, not only in `listing expand`.
 #[test]
 fn wrapped_names_resolve_in_ngspice() {
-    let Some(oracle) = oracle() else {
+    let Some(oracle) = ngspice() else {
         return;
     };
     eprintln!(

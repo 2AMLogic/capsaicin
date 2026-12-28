@@ -1,9 +1,11 @@
 use super::btf::BlockTriangular;
-use super::dense::lu_solve;
 #[cfg(feature = "faer")]
 use super::faer_lu::FaerLu;
 use super::left_looking::{LeftLooking, PIVOT_THRESHOLD};
 use super::{AnalyzeError, FactorizeError, Pattern, Residual, SparseLu};
+use crate::mna::{Matrix, Pattern as MnaPattern};
+use crate::newton::{DenseLu, LinearSolver};
+use std::sync::Arc;
 
 struct Rng(u64);
 
@@ -48,6 +50,43 @@ fn to_dense(n: usize, entries: &[(u32, u32, f64)]) -> Vec<f64> {
         a[r as usize * n + c as usize] += v;
     }
     a
+}
+
+/// Solves `A x = b` for a row-major `n × n` matrix `a` with Newton's
+/// [`DenseLu`], the reference the sparse solvers are tested against;
+/// `None` when `a` is singular. `b` has `n` entries.
+///
+/// The matrix is assembled over a full MNA pattern rather than through
+/// [`Pattern::from_triplets`], so a fault in the triplet accumulation
+/// cannot reach the reference the sparse path is compared with.
+fn lu_solve(a: &[f64], b: &[f64]) -> Option<Vec<f64>> {
+    let n = b.len();
+    let pattern = Arc::new(MnaPattern::from_entries(
+        n,
+        (0..n as u32).flat_map(|row| (0..n as u32).map(move |col| (row, col))),
+    ));
+    let mut matrix = Matrix::<f64>::zeros(Arc::clone(&pattern));
+    for row in 0..n {
+        for col in 0..n {
+            let slot = pattern.slot(row as u32, col as u32).unwrap();
+            matrix.values_mut()[slot as usize] = a[row * n + col];
+        }
+    }
+    let mut x = vec![0.0; n];
+    DenseLu::new(n).solve(&matrix, b, &mut x).ok()?;
+    Some(x)
+}
+
+#[test]
+fn dense_reference_solves_a_pivoted_system() {
+    let a = [0.0, 1.0, 1.0, 0.0];
+    let x = lu_solve(&a, &[3.0, 7.0]).unwrap();
+    assert_eq!(x, vec![7.0, 3.0]);
+}
+
+#[test]
+fn dense_reference_returns_none_for_a_singular_matrix() {
+    assert_eq!(lu_solve(&[1.0, 2.0, 2.0, 4.0], &[1.0, 1.0]), None);
 }
 
 fn check_matches_dense<S: SparseLu<Value = f64>>(name: &str) {

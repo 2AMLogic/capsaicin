@@ -1,8 +1,8 @@
 //! The hardware a measurement ran on, read from `/proc` and `/sys`.
 
+use capsaicin_profile::host::{cpu_model, governor, loadavg, logical_cpus, memory_kb};
 pub use capsaicin_profile::host::{date_utc, physical_cores};
-use capsaicin_profile::host::{governor, loadavg, memory_kb};
-use capsaicin_profile::procfs::{cpu_model, kernel_release, logical_cpus};
+use capsaicin_profile::procfs::kernel_release;
 use serde::Serialize;
 
 /// What a published number must name about the host.

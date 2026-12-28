@@ -15,7 +15,9 @@
 //! Each deck isolates one part of the model, so that a disagreement names
 //! the equation. `threshold_terms.sp` holds the threshold-voltage model of
 //! chapter 2 of the BSIM4.5.0 manual, one card per term of equation
-//! (2.5.5); the `current_*`, `gate_overdrive`, `mobility_terms`,
+//! (2.5.5). The `threshold_oxide` decks pair omitted oxide thicknesses
+//! with explicit controls. The `threshold_dibl_floor` decks hold the
+//! threshold at zero and near-zero `dsub`. The `current_*`, `gate_overdrive`, `mobility_terms`,
 //! `resistance_terms`, `output_conductance`, `impact_ionisation` and
 //! `operating_temperature` decks hold the drain current of chapters 3 and 5,
 //! the substrate current of chapter 6 and the temperature mapping of
@@ -363,18 +365,16 @@
 //! `rdswmin` at `rdsw = 0` on an unchecked card, written so or
 //! made so by `prt`, which the oracle keeps as written, and the clamp of a
 //! negative internal resistance on a checked card at the one geometry of
-//! its model; `refused/resistance_negative.sp` records the negative gated
-//! resistance and the minimum under a nonzero `rdsw`, where the oracle's
-//! printed conductances can depart from the slopes of its own current, and
-//! `refused/resistance_negative_check.sp` a checked card at two geometries.
+//! its model. The `resistance_negative_gated` decks cover a nonzero `rdsw`
+//! and a resistance of either sign at bias. The exceptions are ill-conditioned
+//! saturation voltages (`refused/resistance_cancellation.sp`) and a checked card
+//! at two geometries (`refused/resistance_negative_check.sp`).
 //!
-//! The `mobility_high_k_ud` decks hold the `ud` term of the
-//! same model, `ud [2 / (1 + Vgsteff / Vgsteff,Vth)]^ucs` over the overdrive
-//! at the threshold with the body bias at zero, at 27 C and on cards whose
-//! own `tnom` is 125 C and -40 C: the term is held at `tnom` alone and on
-//! channels of 1 um and above. `refused/mobility_high_k_ud.sp` and
-//! `refused/mobility_high_k_ud_short.sp` record what the oracle prints
-//! away from `tnom` and on a 0.15 um channel, where the core refuses it.
+//! The `mobility_high_k_ud` decks hold the high-k model's `ud` term at
+//! nominal temperature. The `mobility_ud_46` decks vary temperature at a
+//! fixed nominal temperature, length and the exponent's temperature
+//! coefficient `ucste`. They also isolate the 4.6 `ud` term at `mobmod` 0
+//! to 2 and the effect of the changed default on stressed devices.
 //!
 //! With `CAPSAICIN_BSIM4_DECK` set to a comma-separated list of name
 //! fragments, only the decks whose file name contains one of them are
@@ -415,7 +415,7 @@ use capsaicin::bsim4::{Dc, Instance, OperatingPoint, Params, Polarity, Unsupport
 use capsaicin_modelcard::{
     BinRule, Instance as Call, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
 };
-use capsaicin_netlist::parse_number;
+use capsaicin_netlist::parse_signed_number;
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsim4_decks")
@@ -520,12 +520,7 @@ fn the_deck_selector_fails_on_a_fragment_that_matches_nothing() {
 /// `meg`, ...), as the netlist parser reads it; trailing letters beyond
 /// the suffix are ignored.
 fn spice_number(text: &str) -> f64 {
-    let (sign, unsigned) = match text.as_bytes().first() {
-        Some(b'-') => (-1.0, &text[1..]),
-        Some(b'+') => (1.0, &text[1..]),
-        _ => (1.0, text),
-    };
-    sign * parse_number(unsigned).unwrap_or_else(|| panic!("a number: {text}"))
+    parse_signed_number(text).unwrap_or_else(|| panic!("a number: {text}"))
 }
 
 /// One MOSFET of a deck: the four nodes it is connected to, and either the
@@ -781,17 +776,17 @@ fn nodes(fields: &[&str]) -> [String; 4] {
 /// of a second, so each section is parsed once and not once per deck.
 type Libraries = HashMap<(String, PathBuf, Vec<String>, (String, String), BinRule), Library>;
 
-/// A deck's PDK library, when its variable is set, from `loaded` or parsed
-/// into it, with the variable's name; `None` when the deck reads none or
-/// the variable is not set, in which case the deck cannot be run.
+/// Return the deck's PDK library from `loaded` or parse it into the cache.
+/// Return `None` for a deck with no library declaration or a missing or empty
+/// PDK variable. Only the latter prevents the deck from running.
 fn load_library<'a>(
     deck: &Deck,
     deck_name: &str,
     loaded: &'a mut Libraries,
-) -> Option<(String, &'a Library)> {
+) -> Option<&'a Library> {
     let library = deck.library.as_ref()?;
-    let variable = library.variable.clone();
-    let root = PathBuf::from(std::env::var_os(&variable).filter(|value| !value.is_empty())?);
+    let variable = &library.variable;
+    let root = PathBuf::from(std::env::var_os(variable).filter(|value| !value.is_empty())?);
     let rule = if deck.hsa {
         BinRule::Hspice
     } else {
@@ -820,7 +815,7 @@ fn load_library<'a>(
             entry.insert(parsed)
         }
     };
-    Some((variable, library))
+    Some(library)
 }
 
 /// Whether a deck that reads a PDK library must be compared: set where the
@@ -1065,8 +1060,11 @@ fn resolved(
     )
 }
 
-fn tolerance(path: &Path) -> f64 {
-    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+fn expected_text(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn tolerance(path: &Path, text: &str) -> f64 {
     let line = text
         .lines()
         .find(|l| l.starts_with("# tolerance:"))
@@ -1079,10 +1077,8 @@ fn tolerance(path: &Path) -> f64 {
 }
 
 /// `@m1[vth] = value` lines: (instance, parameter, value).
-fn expected(path: &Path) -> Vec<(String, String, f64)> {
-    fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-        .lines()
+fn expected(text: &str) -> Vec<(String, String, f64)> {
+    text.lines()
         .filter(|l| l.starts_with('@'))
         .map(|l| {
             let (name, value) = l.split_once("] = ").expect("`@m1[x] = value` line");
@@ -1095,6 +1091,19 @@ fn expected(path: &Path) -> Vec<(String, String, f64)> {
             )
         })
         .collect()
+}
+
+/// Look up individual observations, e.g. to compare adjacent gate biases.
+fn oracle_values<'a>(
+    rows: &'a [(String, String, f64)],
+    deck_name: &'a str,
+) -> impl Fn(&str, &str) -> f64 + 'a {
+    move |name, key| {
+        rows.iter()
+            .find(|(m, k, _)| m == name && k == key)
+            .unwrap_or_else(|| panic!("{deck_name}: missing @{name}[{key}]"))
+            .2
+    }
 }
 
 /// One observable against the oracle, with the floor of its class.
@@ -2211,7 +2220,7 @@ fn on_two_fingers(
         let bins = parse(&dir.join(&bins_name));
         let fingers = parse(&dir.join(&fingers_name));
         let library = match load_library(&bins, &bins_name, loaded) {
-            Some((_, library)) => library,
+            Some(library) => library,
             None => {
                 assert!(!require_pdk(), "{bins_name} requires its pinned PDK");
                 return None;
@@ -2358,7 +2367,8 @@ const CORE_PARAMETERS: [&str; 7] = [
 fn core_parameter(message: &str) -> Option<&'static str> {
     match message {
         "non-positive channel-length modulation coefficient (pclm)" => Some("pclm"),
-        "dsub (or drout, when dsub is omitted) at or below 0" => Some("dsub"),
+        "negative dsub (or drout, when dsub is omitted)"
+        | "a DIBL threshold shift too steep for current evaluation (dsub)" => Some("dsub"),
         "a negative DIBL output-conductance coefficient (drout)" => Some("drout"),
         "low-field mobility u0 at the temperature of evaluation outside the positive finite range" => {
             Some("u0")
@@ -2414,8 +2424,9 @@ fn fingers_core_guards_can_refuse_a_solved_oracle_probe() {
         refusal(dc.vth(&instance, 1.0, 1.5, 0.0)),
         refusal(dc.evaluate(&instance, 1.0, 1.5, 0.0)),
     ]);
-    assert_eq!(core, [Some("dsub"); 2]);
+    assert_eq!(core, [None, Some("dsub")]);
     assert_eq!(shared_fatal(core, "ok"), None);
+    assert_eq!(shared_fatal([Some("dsub"); 2], "ok"), None);
 }
 
 /// What the two DC entry points do with one instance, for a message.
@@ -2910,6 +2921,12 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "nsub_scaled_positive.sp",
         "threshold_length_limits.sp",
         "threshold_limits.sp",
+        "threshold_dibl_floor.sp",
+        "threshold_dibl_floor_cold.sp",
+        "threshold_dibl_floor_temperature.sp",
+        "threshold_oxide.sp",
+        "threshold_oxide_cold.sp",
+        "threshold_oxide_temperature.sp",
         "threshold_potentials.sp",
         "threshold_temperature.sp",
         "threshold_terms.sp",
@@ -2952,6 +2969,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "geometry_units.sp",
         "geometry_ud1_46.sp",
         "source_velocity.sp",
+        "near_zero_gds.sp",
         "pinned_gf180mcu_nfet_06v0.sp",
         "pinned_gf180mcu_nfet_06v0_ss.sp",
         "pinned_gf180mcu_nfet_06v0_ff.sp",
@@ -2991,6 +3009,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "resistance_negative.sp",
         "resistance_negative_temperature.sp",
         "resistance_negative_cold.sp",
+        "resistance_negative_gated.sp",
+        "resistance_negative_gated_temperature.sp",
+        "resistance_negative_gated_cold.sp",
         "external_resistance.sp",
         "external_resistance_cold.sp",
         "external_resistance_limits.sp",
@@ -3011,6 +3032,11 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "mobility_high_k_ud.sp",
         "mobility_high_k_ud_temperature.sp",
         "mobility_high_k_ud_cold.sp",
+        "mobility_high_k_ud_extreme.sp",
+        "mobility_high_k_ud_extreme_short.sp",
+        "mobility_ud_46.sp",
+        "mobility_ud_46_temperature.sp",
+        "mobility_ud_46_cold.sp",
         "velocity_overshoot.sp",
         "velocity_overshoot_boundary.sp",
         "velocity_overshoot_temperature.sp",
@@ -3146,8 +3172,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     }
     for deck in &decks {
         let expected_path = deck.with_extension("expected");
-        let text = fs::read_to_string(&expected_path)
-            .unwrap_or_else(|e| panic!("{}: {e}", expected_path.display()));
+        let text = expected_text(&expected_path);
         assert!(
             text.lines().next().unwrap().starts_with("# ngspice-"),
             "{}: the expected file names the oracle version",
@@ -3169,7 +3194,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
             "{}: each observable must be listed once",
             deck.display()
         );
-        let recorded: Vec<_> = expected(&expected_path)
+        let recorded: Vec<_> = expected(&text)
             .into_iter()
             .map(|(instance, parameter, _)| format!("@{instance}[{parameter}]"))
             .collect();
@@ -3226,28 +3251,26 @@ fn operating_point_parameters_match_the_oracle() {
     let mut loaded = Libraries::new();
     for deck in decks() {
         let expected_path = deck.with_extension("expected");
-        let rtol = tolerance(&expected_path);
+        let text = expected_text(&expected_path);
+        let rtol = tolerance(&expected_path, &text);
         let deck_name = deck.file_name().unwrap().to_string_lossy().to_string();
         let circuit = parse(&deck);
-        let library = match load_library(&circuit, &deck_name, &mut loaded) {
-            Some((_, library)) => Some(library),
-            None if circuit.library.is_some() => {
-                let variable = &circuit.library.as_ref().unwrap().variable;
-                assert!(
-                    !require_pdk(),
-                    "{deck_name}: {variable} is not set, and this run requires every PDK deck to be compared"
-                );
-                eprintln!("skipping {deck_name}: {variable} is not set");
-                continue;
-            }
-            None => None,
-        };
+        let library = load_library(&circuit, &deck_name, &mut loaded);
+        if let (Some(declaration), None) = (&circuit.library, library) {
+            let variable = &declaration.variable;
+            assert!(
+                !require_pdk(),
+                "{deck_name}: {variable} is not set, and this run requires every PDK deck to be compared"
+            );
+            eprintln!("skipping {deck_name}: {variable} is not set");
+            continue;
+        }
         let devices = resolve_deck(&circuit, library, &deck_name);
         let checked = checked_geometries(&circuit, &devices);
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
         // The observables of one instance, in the order of the expected file.
         let mut rows: Vec<(String, Vec<(String, f64)>)> = Vec::new();
-        for (instance, parameter, want) in expected(&expected_path) {
+        for (instance, parameter, want) in expected(&text) {
             match rows.last_mut() {
                 Some((last, observables)) if last == &instance => {
                     observables.push((parameter, want));
@@ -3304,15 +3327,9 @@ fn operating_point_parameters_match_the_oracle() {
             // node at the port it is wired to, or at its own position on
             // the line for a bare MOSFET.
             let at = |terminal: usize| {
-                let position = series[terminal].as_ref().map_or(terminal, |wired| {
-                    cell_ports
-                        .iter()
-                        .position(|port| port.eq_ignore_ascii_case(&wired.port))
-                        .unwrap_or_else(|| {
-                            panic!("{deck_name}: @{instance}: no port {}", wired.port)
-                        })
-                });
-                at_port_index(position)
+                series[terminal]
+                    .as_ref()
+                    .map_or_else(|| at_port_index(terminal), |wired| at_port(&wired.port))
             };
             let ports = (at(0) - at(2), at(1) - at(2), at(3) - at(2));
             // The resistance on a terminal's way, at the temperature of the
@@ -3446,13 +3463,11 @@ fn a_body_response_at_the_roundoff_of_the_narrow_stencil_is_evaluated() {
     let deck = "pinned_sky130_nfet_20v0_nvt_grid.sp";
     let circuit = parse(&decks_dir().join(deck));
     let mut loaded = Libraries::new();
-    let library = match load_library(&circuit, deck, &mut loaded) {
-        Some((_, library)) => Some(library),
-        None => {
-            assert!(!require_pdk(), "{deck} requires its pinned PDK");
-            return;
-        }
-    };
+    let library = load_library(&circuit, deck, &mut loaded);
+    if library.is_none() {
+        assert!(!require_pdk(), "{deck} requires its pinned PDK");
+        return;
+    }
     let devices = resolve_deck(&circuit, library, deck);
     let checked = checked_geometries(&circuit, &devices);
     let found = &devices[0];
@@ -3498,8 +3513,9 @@ fn negative_prwg_requires_model_setup_at_the_evaluated_size() {
     let path = decks_dir().join("refused").join(deck);
     let circuit = parse(&path);
     let reference = path.with_extension("expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     let (observations, remainder) = rows.as_chunks::<2>();
     assert!(remainder.is_empty());
     assert_eq!(observations.len(), 5);
@@ -3648,8 +3664,9 @@ fn out_of_range_a2_requires_model_setup_at_the_evaluated_size() {
         let path = directory.join(deck);
         let circuit = parse(&path);
         let reference = path.with_extension("expected");
-        let rtol = tolerance(&reference);
-        let rows = expected(&reference);
+        let text = expected_text(&reference);
+        let rtol = tolerance(&reference, &text);
+        let rows = expected(&text);
         let (observations, remainder) = rows.as_chunks::<2>();
         assert!(remainder.is_empty());
         let library = circuit.library.as_ref().map(|library| {
@@ -3841,7 +3858,7 @@ fn unmodelled_junctions_outside_the_observable_tolerance_are_refused() {
     ] {
         let circuit = parse(&decks_dir().join("refused").join(deck));
         let mut loaded = Libraries::new();
-        let library = load_library(&circuit, deck, &mut loaded).map(|(_, library)| library);
+        let library = load_library(&circuit, deck, &mut loaded);
         if circuit.library.is_some() && library.is_none() {
             assert!(!require_pdk(), "{deck} requires its pinned PDK");
             continue;
@@ -3907,8 +3924,9 @@ fn unequal_sidewall_junction_currents_are_guarded() {
     let directory = decks_dir().join("refused");
     let circuit = parse(&directory.join(deck));
     let reference = directory.join("junction_sidewall_matching.expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     assert_eq!(circuit.devices.len(), 10);
     assert_eq!(rows.len(), 3 * circuit.devices.len());
     let observations = rows.as_chunks::<3>().0.as_chunks::<2>().0;
@@ -3980,8 +3998,9 @@ fn junction_selector_fractions_take_the_model_the_oracle_reads() {
     let directory = decks_dir().join("refused");
     let circuit = parse(&directory.join(deck));
     let reference = directory.join("selector_fraction_junction.expected");
-    let rtol = tolerance(&reference);
-    let oracle = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let oracle = expected(&text);
     // Each fraction card beside the control that writes the integer the
     // oracle reads it as, with the selector and the value the card writes.
     let pairs = [
@@ -4207,8 +4226,9 @@ fn gate_induced_leakage_outside_the_observable_tolerance_is_refused() {
     let circuit = parse(&directory.join(deck));
     let library = Library::load(directory.join("gate_induced_leakage.lib")).unwrap();
     let reference = directory.join("gate_induced_leakage.expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     assert_eq!(circuit.devices.len(), 40);
     assert_eq!(rows.len(), 3 * circuit.devices.len());
     for (pair, values) in circuit
@@ -4268,8 +4288,9 @@ fn forward_junction_breakdown_behind_terminal_resistance_is_guarded() {
     let circuit = parse(&directory.join(deck));
     let library = Library::load(directory.join("junction_forward_breakdown.lib")).unwrap();
     let reference = directory.join("junction_forward_breakdown.expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     assert_eq!(circuit.devices.len(), 8);
     assert_eq!(rows.len(), 2 * circuit.devices.len());
     for (pair, values) in circuit
@@ -4331,8 +4352,9 @@ fn zero_bias_junction_breakdown_behind_terminal_resistance_is_refused() {
     let circuit = parse(&directory.join(deck));
     let library = Library::load(directory.join("junction_zero_bias_breakdown.lib")).unwrap();
     let reference = directory.join("junction_zero_bias_breakdown.expected");
-    let rtol = tolerance(&reference);
-    let rows = expected(&reference);
+    let text = expected_text(&reference);
+    let rtol = tolerance(&reference, &text);
+    let rows = expected(&text);
     assert_eq!(circuit.devices.len(), 24);
     assert_eq!(rows.len(), 2 * circuit.devices.len());
     for (index, (device, values)) in circuit
@@ -4413,33 +4435,49 @@ fn a_velocity_overshoot_that_reverses_the_saturation_field_is_refused() {
     }
 }
 
-/// The degenerate threshold cards of `refused/threshold_degenerate.sp`:
-/// the oracle solves them and prints numbers no model holds. The DC core
-/// refuses each at its three entry points, by the parameter the card
-/// degenerates.
+/// At zero Vds the DIBL shift vanishes. The oracle's gds at the floor
+/// can disagree with the control, and a positive dsub outside the floor
+/// can still shift Vth by too much across the drain stencil.
 #[test]
-fn degenerate_threshold_cards_are_refused() {
+fn steep_dibl_keeps_the_threshold_and_guards_current() {
     let deck = "threshold_degenerate.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 4);
+    let path = decks_dir().join("refused").join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let text = expected_text(&reference);
+    let rows = expected(&text);
+    let value = oracle_values(&rows, deck);
+    let rtol = tolerance(&reference, &text);
+    for probe in ["m3", "m6", "m7", "m8"] {
+        assert_eq!(value(probe, "vth"), value("m4", "vth"));
+    }
+    for probe in ["m3", "m6"] {
+        assert!((value(probe, "gds") / value("m4", "gds") - 1.0).abs() > rtol);
+    }
+    assert_eq!(circuit.devices.len(), 12);
+    let node = |n: &str| if n == "0" { 0.0 } else { circuit.nodes[n] };
     for device in &circuit.devices {
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
         let [d, g, s, b] = &device.nodes;
         assert_eq!(s, "0");
-        assert_eq!(b, "0");
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
+        let (vds, vgs, vbs) = (node(d), node(g), node(b));
         let dc = Dc::new(params, polarity, inst.temp);
-        let reason = match device.name.as_str() {
-            "m1" | "m2" => Unsupported("dsub (or drout, when dsub is omitted) at or below 0"),
-            "m3" | "m4" => Unsupported("a card that gives toxp or dtox but omits toxe"),
-            other => panic!("{deck}: unexpected device {other}"),
-        };
-        assert_eq!(
-            dc.vth(&inst, vds, vgs, vbs),
-            Err(reason.clone()),
-            "{}",
-            device.name
-        );
+        let name = &device.name;
+        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
+        check(deck, name, "vth", vth, value(name, "vth"), 0.0, rtol);
+        if matches!(name.as_str(), "m4" | "m8" | "m10" | "m11" | "m12") {
+            let op = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            let (id, gds) = if vds < 0.0 {
+                (-op.id, op.gds + op.gm + op.gmb)
+            } else {
+                (op.id, op.gds)
+            };
+            check(deck, name, "id", id, value(name, "id"), 1e-12, rtol);
+            check(deck, name, "gds", gds, value(name, "gds"), 1e-14, rtol);
+            assert_eq!(dc.drain_current(&inst, vds, vgs, vbs), Ok(op.id));
+            continue;
+        }
+        let reason = Unsupported("a DIBL threshold shift too steep for current evaluation (dsub)");
         assert_eq!(
             dc.evaluate(&inst, vds, vgs, vbs),
             Err(reason.clone()),
@@ -4455,123 +4493,84 @@ fn degenerate_threshold_cards_are_refused() {
     }
 }
 
-/// The cards of `refused/mobility_high_k_ud.sp`: the high-k model of
-/// `mobmod = 3` with a nonzero `ud`, at 125 °C against a card whose `tnom`
-/// is 27 °C. The term is held at `tnom` alone: away from it the oracle
-/// departs from it on a form that is not located (`docs/bsim4.md`, "The
-/// high-k mobility model"), so the DC core refuses each at both current
-/// entry points and gives the threshold. The control of the deck, the same
-/// card with `ud = 0`, is held to the oracle's current.
+/// Large `ud` takes the current and conductances below the usual floors.
+/// The oracle still resolves them on these two decks.
 #[test]
-fn a_nonzero_ud_at_mobmod_3_is_refused() {
-    let deck = "mobility_high_k_ud.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 4);
-    let reason =
-        Unsupported("a nonzero ud at mobmod 3, the high-k model of the 4.6 line, away from tnom");
-    for device in &circuit.devices {
-        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
-        assert_eq!(inst.temp, 125.0, "{}", device.name);
-        let [d, g, s, b] = &device.nodes;
-        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
-        assert_eq!((vds, vgs), (0.05, 1.5));
-        let dc = Dc::new(params, polarity, inst.temp);
-        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
-        assert!(
-            (vth - 2.640846243544473e-1).abs() <= 1.0e-6 * 2.640846243544473e-1,
-            "{}: vth {vth:e}",
-            device.name
-        );
-        if device.name == "m4" {
-            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
-            check(
-                deck,
-                "m4",
-                "id",
-                point.id,
-                1.287805315205723e-4,
-                1e-12,
-                2e-4,
-            );
-            continue;
-        }
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-        ] {
-            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+fn high_k_mobility_at_large_ud_matches_even_below_the_floors() {
+    for (name, temp, length, vth, count) in [
+        (
+            "mobility_high_k_ud_extreme.sp",
+            125.0,
+            1e-6,
+            2.640846243544473e-1,
+            4,
+        ),
+        (
+            "mobility_high_k_ud_extreme_short.sp",
+            27.0,
+            0.15e-6,
+            2.999997505667659e-1,
+            3,
+        ),
+    ] {
+        let path = decks_dir().join(name);
+        let circuit = parse(&path);
+        assert_eq!(circuit.devices.len(), count);
+        let rows = expected(&expected_text(&path.with_extension("expected")));
+        let value = oracle_values(&rows, name);
+        for device in &circuit.devices {
+            let (params, polarity, inst) = single(resolve(&circuit, None, name, device));
+            assert_eq!((inst.temp, inst.l), (temp, length));
+            let [d, g, s, b] = &device.nodes;
+            assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+            let (vds, vgs) = (circuit.nodes[d], circuit.nodes[g]);
+            assert_eq!((vds, vgs), (0.05, 1.5));
+            let dc = Dc::new(params, polarity, inst.temp);
+            let threshold = dc.vth(&inst, vds, vgs, 0.0).unwrap();
+            check(name, &device.name, "vth", threshold, vth, 0.0, 1e-6);
+            let point = dc.evaluate(&inst, vds, vgs, 0.0).unwrap();
+            for (field, got) in [
+                ("id", point.id),
+                ("gm", point.gm),
+                ("gds", point.gds),
+                ("gmbs", point.gmb),
+            ] {
+                check(
+                    name,
+                    &device.name,
+                    field,
+                    got,
+                    value(&device.name, field),
+                    0.0,
+                    2e-4,
+                );
+            }
+            assert_eq!(dc.drain_current(&inst, vds, vgs, 0.0).unwrap(), point.id);
         }
     }
 }
 
-/// The cards of `refused/mobility_high_k_ud_short.sp`: the high-k model of
-/// `mobmod = 3` with a nonzero `ud` at `tnom`, on a 0.15 µm channel. The
-/// term is held on channels of 1 µm and above: below the oracle departs
-/// from it on a form that is not located, so the DC core refuses each at
-/// both current entry points and gives the threshold. The control of the
-/// deck, the same card with `ud = 0`, is held to the oracle's current.
+/// The first four instances were refused at both current entry points.
+/// At m2 and m4 the oracle's gm differs from a centred slope of id.
+/// At m9 (the card of m4 at lower gate bias) the resistance is positive.
 #[test]
-fn a_nonzero_ud_at_mobmod_3_on_a_short_channel_is_refused() {
-    let deck = "mobility_high_k_ud_short.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 3);
-    let reason = Unsupported(
-        "a nonzero ud at mobmod 3, the high-k model of the 4.6 line, on a channel shorter than 1 um",
-    );
-    for device in &circuit.devices {
-        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
-        assert_eq!(inst.l, 0.15e-6, "{}", device.name);
-        let [d, g, s, b] = &device.nodes;
-        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
-        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], 0.0);
-        assert_eq!((vds, vgs), (0.05, 1.5));
-        let dc = Dc::new(params, polarity, inst.temp);
-        let vth = dc.vth(&inst, vds, vgs, vbs).unwrap();
-        assert!(
-            (vth - 2.999997505667659e-1).abs() <= 1.0e-6 * 2.999997505667659e-1,
-            "{}: vth {vth:e}",
-            device.name
-        );
-        if device.name == "m3" {
-            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
-            check(
-                deck,
-                "m3",
-                "id",
-                point.id,
-                1.273232972486323e-3,
-                1e-12,
-                2e-4,
-            );
-            continue;
-        }
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-        ] {
-            assert_eq!(result, Err(reason.clone()), "{}", device.name);
-        }
+fn a_negative_gated_resistance_matches_the_printed_conductances() {
+    let deck = "resistance_negative_gated.sp";
+    let path = decks_dir().join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let text = expected_text(&reference);
+    let rows = expected(&text);
+    let value = oracle_values(&rows, deck);
+    let rtol = tolerance(&reference, &text);
+    assert_eq!(circuit.devices.len(), 32);
+    for (name, lo, hi) in [("m2", "m5", "m6"), ("m4", "m7", "m8"), ("m9", "m10", "m11")] {
+        let slope = (value(hi, "id") - value(lo, "id")) / 0.002;
+        let error = (slope / value(name, "gm") - 1.0).abs();
+        assert_eq!(error > rtol, name != "m9", "{name}: {error:e}");
     }
-}
-
-/// `refused/resistance_negative.sp`: an unchecked card with a negative
-/// gated resistance (`rdsw = -50` and `-1000`) or a negative minimum under a
-/// nonzero one (`rdsw = 2000`, `rdswmin = -800`, `prwg = 2`, and
-/// `rdsw = 200`, `rdswmin = -80`, the latter at `Vgs = 2.5 V`). The oracle
-/// solves each with the value as written, but its printed conductances are
-/// there not the slopes of its own current (`docs/bsim4.md`), so the DC core
-/// refuses all four at both current entry points and gives the threshold.
-#[test]
-fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_is_refused() {
-    let deck = "resistance_negative.sp";
-    let circuit = parse(&decks_dir().join("refused").join(deck));
-    assert_eq!(circuit.devices.len(), 4);
-    let by_rdsw = Unsupported("a negative source/drain resistance (rdsw)");
-    let by_rdswmin = Unsupported(
-        "a negative minimum source/drain resistance (rdswmin) under a nonzero gated resistance (rdsw)",
-    );
-    for device in &circuit.devices {
+    for name in ["m1", "m2", "m3", "m4", "m9"] {
+        let device = circuit.devices.iter().find(|d| d.name == name).unwrap();
         let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
         assert!(
             (inst.w - 10e-6).abs() < 1e-15 && inst.l == 1e-6,
@@ -4590,15 +4589,77 @@ fn a_negative_resistance_whose_conductances_the_oracle_does_not_print_as_slopes_
             "{}: vth {vth:e}",
             device.name
         );
-        let reason = match device.name.as_str() {
-            "m1" | "m2" => &by_rdsw,
-            _ => &by_rdswmin,
-        };
-        for result in [
-            dc.evaluate(&inst, vds, vgs, vbs).map(|_| ()),
-            dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
+        let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+        assert_eq!(dc.drain_current(&inst, vds, vgs, vbs).unwrap(), point.id);
+        for (field, got) in [
+            ("id", point.id),
+            ("gm", point.gm),
+            ("gds", point.gds),
+            ("gmbs", point.gmb),
         ] {
-            assert_eq!(result, Err(reason.clone()), "{}", device.name);
+            check(deck, name, field, got, value(name, field), 0.0, rtol);
+        }
+    }
+}
+
+#[test]
+fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
+    let deck = "resistance_cancellation.sp";
+    let path = decks_dir().join("refused").join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let text = expected_text(&reference);
+    let rows = expected(&text);
+    let value = oracle_values(&rows, deck);
+    let rtol = tolerance(&reference, &text);
+    assert_eq!(circuit.devices.len(), 16);
+    for probe in ["m1", "m2", "m5"] {
+        assert!((value(probe, "id") / value("m8", "id") - 1.0).abs() < rtol);
+        assert!((value(probe, "gm") / value("m8", "gm") - 1.0).abs() > rtol);
+    }
+    for probe in ["m6", "m7", "m10"] {
+        assert!((value(probe, "id") / value("m8", "id") - 1.0).abs() > rtol);
+    }
+    // At high vsat the weak-gate current agrees with its zero-resistance
+    // control, but gds resolves the error in the saturation voltage.
+    for (probe, control) in [("m11", "m12"), ("m15", "m16")] {
+        assert!((value(probe, "id") / value(control, "id") - 1.0).abs() < rtol);
+        assert!((value(probe, "gds") / value(control, "gds") - 1.0).abs() > rtol);
+    }
+    assert!((value("m13", "gds") / value("m14", "gds") - 1.0).abs() < rtol);
+    for device in &circuit.devices {
+        let (params, polarity, inst) = single(resolve(&circuit, None, deck, device));
+        let dc = Dc::new(params, polarity, inst.temp);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!((s.as_str(), b.as_str()), ("0", "0"));
+        let (vds, vgs) = (circuit.nodes[d], circuit.nodes[g]);
+        let name = device.name.as_str();
+        let vth = dc.vth(&inst, vds, vgs, 0.0).unwrap();
+        check(deck, name, "vth", vth, value(name, "vth"), 0.0, rtol);
+        let point = dc.evaluate(&inst, vds, vgs, 0.0);
+        let id = dc.drain_current(&inst, vds, vgs, 0.0);
+        if matches!(
+            name,
+            "m1" | "m2" | "m5" | "m6" | "m7" | "m10" | "m11" | "m15"
+        ) {
+            let reason = Unsupported(
+                "ill-conditioned saturation voltage with internal resistance (rdsw, rdswmin)",
+            );
+            assert_eq!(point, Err(reason.clone()), "{name}");
+            assert_eq!(id, Err(reason), "{name}");
+        } else {
+            let op = point.unwrap();
+            assert_eq!(id.unwrap(), op.id);
+            for (field, got) in [
+                ("id", op.id),
+                ("gm", op.gm),
+                ("gds", op.gds),
+                ("gmbs", op.gmb),
+                ("vgsteff", op.vgsteff),
+                ("vdsat", op.vdsat),
+            ] {
+                check(deck, name, field, got, value(name, field), 0.0, rtol);
+            }
         }
     }
 }
@@ -4637,9 +4698,9 @@ fn a_negative_resistance_on_a_checked_card_at_an_unconfirmed_geometry_is_refused
 }
 
 /// At 125 °C the geometry terms on m1 of the 4.6 deck activate ud through
-/// ud1. The threshold still agrees with ngspice-47 at that temperature.
+/// ud1. The same card appears at m16 of mobility_ud_46_temperature.sp.
 #[test]
-fn a_4_6_geometry_scaled_ud1_limits_only_current_away_from_tnom() {
+fn a_4_6_geometry_scaled_ud1_activates_away_from_tnom() {
     let name = "geometry_ud1_46.sp";
     let circuit = parse(&decks_dir().join(name));
     let device = circuit.devices.iter().find(|d| d.name == "m1").unwrap();
@@ -4658,9 +4719,9 @@ fn a_4_6_geometry_scaled_ud1_limits_only_current_away_from_tnom() {
         0.0,
         2e-4,
     );
-    let reason = Unsupported("the ud mobility term on a 4.6 card");
-    assert_eq!(dc.evaluate(&inst, vds, vgs, vbs), Err(reason.clone()));
-    assert_eq!(dc.drain_current(&inst, vds, vgs, vbs), Err(reason));
+    let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+    check(name, "m1", "gmbs", point.gmb, 2.081959253e-5, 1e-14, 2e-4);
+    assert_eq!(dc.drain_current(&inst, vds, vgs, vbs).unwrap(), point.id);
 }
 
 /// The decks of `bsim4_decks/aborted/`, sorted. Each has one device at one
@@ -4695,6 +4756,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "toxp_0.sp",
         "toxp_dtox.sp",
         "toxe_0.sp",
+        "toxe_dtox.sp",
+        "toxm_0.sp",
         "vsat_0.sp",
         "vsat_at.sp",
         "vsat_at_tempmod.sp",
@@ -4716,6 +4779,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "a2_zero_paramchk_fraction.sp",
         "a2_negative.sp",
         "a2_negative_operand.sp",
+        "resistance_negative_operand.sp",
         "a2_two.sp",
         "a2_gate_crossing.sp",
         "diffusion_multiplier_zero.sp",
@@ -4848,17 +4912,10 @@ fn an_a2_outside_the_checked_limits_is_held_on_an_unchecked_card() {
         assert_eq!(devices.len(), 114, "{deck}");
         let checked = checked_geometries(&circuit, &devices);
         let expected_path = path.with_extension("expected");
-        let rtol = tolerance(&expected_path);
-        let oracle = expected(&expected_path);
-        let want = |instance: &str, parameter: &str| {
-            oracle
-                .iter()
-                .find(|(i, p, _)| i == instance && p == parameter)
-                .map_or_else(
-                    || panic!("{deck}: @{instance}[{parameter}]"),
-                    |(_, _, v)| *v,
-                )
-        };
+        let text = expected_text(&expected_path);
+        let rtol = tolerance(&expected_path, &text);
+        let oracle = expected(&text);
+        let want = oracle_values(&oracle, deck);
         let mut negative = 0;
         let mut positive = 0;
         for fet in &devices {
@@ -4992,8 +5049,9 @@ fn a_selector_written_to_the_field_is_reset_as_the_card_that_writes_it() {
         let circuit = parse(&path);
         let devices = resolve_deck(&circuit, None, deck);
         let expected_path = path.with_extension("expected");
-        let rtol = tolerance(&expected_path);
-        let oracle = expected(&expected_path);
+        let text = expected_text(&expected_path);
+        let rtol = tolerance(&expected_path, &text);
+        let oracle = expected(&text);
         let card = |model: &str| {
             let (params, polarity) = &circuit.models[model];
             assert_eq!(*polarity, Polarity::Nmos, "{deck}: {model}");
@@ -5156,7 +5214,7 @@ fn the_clm_length_of_a_4_6_card_is_the_4_5_length_at_a_scaled_depth() {
         let path = decks_dir().join(deck);
         let circuit = parse(&path);
         let devices = resolve_deck(&circuit, None, deck);
-        let oracle = expected(&path.with_extension("expected"));
+        let oracle = expected(&expected_text(&path.with_extension("expected")));
         let printed = |instance: &str| -> Vec<f64> {
             oracle
                 .iter()
@@ -5321,8 +5379,8 @@ fn a_required_pdk_deck_fails_rather_than_skips() {
         "the comparison passed without a PDK:\n{text}"
     );
     assert!(
-        text.contains("pinned_gf180mcu_nfet_03v3.sp"),
-        "the failure does not name the deck that could not run:\n{text}"
+        text.contains("pinned_gf180mcu_nfet_03v3.sp: CAPSAICIN_PDK_GF180MCU is not set"),
+        "the failure does not name the deck and its missing PDK variable:\n{text}"
     );
 }
 

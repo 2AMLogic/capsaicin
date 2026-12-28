@@ -59,7 +59,8 @@
 //! The layout is:
 //!
 //! - [`block`]: the [`Block`] a device model implements, its
-//!   [`Linearized`] output, and the [`Limiter`]s that bound its voltages.
+//!   [`Linearized`] output, the [`Charges`] of a block that carries a
+//!   charge, and the [`Limiter`]s that bound its voltages.
 //! - [`limiting`]: junction limiting and FET limiting.
 //! - [`operating_point`]: [`OperatingPoint`], the iteration, the stepping
 //!   aids and what they report.
@@ -82,7 +83,7 @@ pub mod tolerance;
 #[cfg(test)]
 mod tests;
 
-pub use block::{Block, Limiter, Linearized};
+pub use block::{Block, Charges, Limiter, Linearized};
 pub use operating_point::{
     Attempt, Converged, NonConvergence, OperatingPoint, Options, Path, Reason, SetupError,
     SolveError,

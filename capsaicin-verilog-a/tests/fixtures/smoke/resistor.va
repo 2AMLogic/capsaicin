@@ -1,0 +1,24 @@
+`include "disciplines.va"
+
+// A smoke test of the compiler: a linear resistor with a first-order
+// temperature coefficient. Written for this repository; not a model of any
+// device and not a PDK file.
+module smoke_resistor(p, n);
+  inout p, n;
+  electrical p, n;
+  branch (p, n) res;
+
+  (* desc = "resistance per resistor at the nominal temperature", units = "Ohms" *)
+  parameter real r = 1.0k from (0.0:inf);
+  (* desc = "first-order temperature coefficient", units = "1/K" *)
+  parameter real tc1 = 0.0 from [-0.1:0.1];
+  (* desc = "resistors in series" *)
+  parameter integer count = 1 from [1:inf) exclude 2;
+  parameter string model_name = "smoke_resistor";
+
+  analog begin : evaluate
+    real v;
+    v = V(res);
+    I(res) <+ v / (count * r * (1.0 + tc1 * ($temperature - 273.15)));
+  end
+endmodule

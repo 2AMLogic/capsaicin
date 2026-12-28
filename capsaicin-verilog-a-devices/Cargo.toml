@@ -1,0 +1,15 @@
+[package]
+name = "capsaicin-verilog-a-devices"
+description = "The device blocks generated from Verilog-A by capsaicin-verilog-a, with the support they call"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["verilog-a", "verilog-ams", "spice", "circuit", "simulation", "eda"]
+categories = ["science", "simulation"]
+
+[dependencies]
+capsaicin = { path = "../capsaicin" }
+capsaicin-verilog-a = { path = "../capsaicin-verilog-a" }

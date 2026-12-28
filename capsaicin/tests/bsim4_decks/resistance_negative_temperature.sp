@@ -2,8 +2,7 @@
 * unchecked card (`paramchk = 0`): the oracle keeps a negative internal resistance as written on an unchecked card and
 * solves the point with it, and the DC core computes the same operating point with no new equation (`docs/bsim4.md`).
 * `vsat = 8e4 m/s` makes `Vdsat` sensitive to the resistance; `Vdsat`, `Vdseff`, the current and the three conductances are held.
-* Under a nonzero `rdsw` the oracle's printed `gm` can depart from the slope of its own current, and the core refuses
-* the card (`refused/resistance_negative.sp`).
+* The companion resistance_negative_gated.sp covers nonzero rdsw where printed gm can differ from the slope of id.
 * The unchecked cards, all at `rdsw = 0`: `nmin` (-50) at saturation, in the linear region, at a low drain bias, at a
 * reverse and a forward body bias, in subthreshold, at a high overdrive, in moderate inversion, in reverse operation, on
 * four fingers with `m = 3`, on a short and narrow device and on a 1 um device; `nheavy` (-1000); `nalone` (-100) and

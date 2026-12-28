@@ -594,7 +594,6 @@ impl Measurement {
 #[test]
 fn expanded_model_names_are_what_ngspice_resolves() {
     let Some(oracle) = common::ngspice() else {
-        eprintln!("skipping: no ngspice oracle; see CAPSAICIN_NGSPICE");
         return;
     };
     // The `series` section: the corner's scale, the nMOS wrappers and

@@ -120,6 +120,8 @@ dependencies = [
 name = "capsaicin-criterion"
 version = "0.0.0"
 dependencies = [
+ "capsaicin-device-oracle",
+ "capsaicin-profile",
  "criterion",
  "serde",
  "serde_json",
@@ -129,7 +131,6 @@ dependencies = [
 name = "capsaicin-device-oracle"
 version = "0.0.0"
 dependencies = [
- "libc",
  "sha2",
 ]
 
@@ -158,6 +159,18 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "capsaicin-verilog-a"
+version = "0.0.0"
+
+[[package]]
+name = "capsaicin-verilog-a-devices"
+version = "0.0.0"
+dependencies = [
+ "capsaicin",
+ "capsaicin-verilog-a",
 ]
 
 [[package]]
