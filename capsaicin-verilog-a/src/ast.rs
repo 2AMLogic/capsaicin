@@ -169,6 +169,7 @@ pub enum Item {
     Nets(NetDeclaration),
     Branch(BranchDeclaration),
     Declaration(Declaration),
+    Alias(AliasDeclaration),
     Analog(AnalogBlock),
 }
 
@@ -180,9 +181,31 @@ impl Item {
             Item::Nets(nets) => &nets.site,
             Item::Branch(branch) => &branch.site,
             Item::Declaration(declaration) => declaration.site(),
+            Item::Alias(alias) => &alias.site,
             Item::Analog(analog) => &analog.site,
         }
     }
+}
+
+/// `aliasparam name = parameter;`: another name for a parameter, for
+/// overriding it (LRM 3.4.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasDeclaration {
+    pub attributes: Vec<Attribute>,
+    pub name: Name,
+    /// What the alias names.
+    pub target: AliasTarget,
+    /// From the keyword to the semicolon.
+    pub site: Site,
+}
+
+/// What an alias names: a parameter of the module, or a hierarchical
+/// parameter system function such as `$mfactor` (LRM 3.4.7, 9.18).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AliasTarget {
+    Parameter(Name),
+    /// The function's name with its `$`.
+    System(Name),
 }
 
 /// A parameter or a variable declaration, which can stand at module level
@@ -455,6 +478,11 @@ pub enum StatementKind {
     Block(Block),
     /// `if (c) s`, the `else if` arms that follow it and the `else`.
     If(IfStatement),
+    /// `while (c) s` (LRM 5.9.1).
+    While {
+        condition: Expr,
+        body: Box<Statement>,
+    },
     /// `$strobe("...", x);`
     SystemTask {
         /// The name, with its `$`.

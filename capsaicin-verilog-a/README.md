@@ -7,12 +7,16 @@ source text into a stream of tokens that keep the file, line and column
 they were written at, through `` `include ``, `` `define ``, `` `undef ``,
 the `` `ifdef `` family and macro expansion; reads that stream into a
 syntax tree for the subset the smoke-test models use, with modules, their
-ports, branches and parameters, analog blocks of assignments,
-contributions and `if` statements, and expressions with their calls; and
-resolves the names of each module against its natures, disciplines, nets,
-branches, parameters and variables, and lowers its analog block to a typed
-expression graph whose inputs are explicit: the branch voltages, the
-parameters and the temperature behind `$temperature` and `$vt`. Every node
+ports, branches, parameters and their aliases, analog blocks of
+assignments, contributions, `if` statements and `while` loops, and
+expressions with their calls; and resolves the names of each module
+against its natures, disciplines, nets, branches, parameters and
+variables, and lowers its analog block to a typed expression graph whose
+inputs are explicit: the branch voltages, the parameters and the
+temperature behind `$temperature` and `$vt`. The quasi-static PSP 103.8.2
+parses and resolves; each construct it uses that the lowering does not
+evaluate, as `ddx`, a noise source or a loop, is a diagnostic that names
+it. Every node
 of the tree and of the graph carries its first and last token, so a
 construct that an include or a macro expansion split across files is still
 located. It has no dependencies.

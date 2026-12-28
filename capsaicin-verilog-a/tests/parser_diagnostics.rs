@@ -219,11 +219,6 @@ fn a_statement_the_subset_does_not_read_is_diagnosed_and_skipped() {
         "the 'for' statement is not supported",
     );
     unsupported(
-        "while (x > 0) x = x - 1;",
-        24,
-        "the 'while' statement is not supported",
-    );
-    unsupported(
         "@(initial_step) x = 1;",
         24,
         "an analog event control statement is not supported",
@@ -819,4 +814,122 @@ fn inf_is_not_an_operand_of_an_expression() {
     }
     let found = one("module m; parameter real r = 1 exclude inf;\nendmodule\n");
     assert!(found.contains("can only be a bound"), "{found}");
+}
+
+#[test]
+fn a_while_loop_needs_parentheses_a_condition_and_a_statement() {
+    assert_eq!(
+        in_module("while x > 0.0 x = 1.0;"),
+        "<string>:1:30: error[unexpected_token]: expected '(' after 'while', found the identifier 'x'"
+    );
+    assert_eq!(
+        in_module("while (x > 0.0"),
+        "<string>:1:39: error[unexpected_token]: expected ')' after the condition of 'while', found the keyword 'end'"
+    );
+    assert_eq!(
+        in_module("while x > 0.0 x = 1.0; y = 2.0;")
+            .split('\n')
+            .count(),
+        1,
+        "the loop is skipped to its semicolon and the next statement is read"
+    );
+    for (text, message) in [
+        (
+            "module m; analog begin while",
+            "expected '(' after 'while', found the end of the input",
+        ),
+        (
+            "module m; analog begin while (",
+            "expected an expression, found the end of the input",
+        ),
+        (
+            "module m; analog begin while (x",
+            "expected ')' after the condition of 'while', found the end of the input",
+        ),
+        (
+            "module m; analog begin while (x)",
+            "expected a statement after the condition of 'while', found the end of the input",
+        ),
+    ] {
+        let end = text.len() + 1;
+        assert_eq!(
+            one(text),
+            format!("<string>:1:{end}: error[unexpected_eof]: {message}"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_alias_needs_a_name_a_parameter_and_a_semicolon() {
+    let alias = |declaration: &str, column: usize, found: &str| {
+        assert_eq!(
+            one(&format!("module m; {declaration}\nendmodule\n")),
+            format!("<string>:1:{column}: error[unexpected_token]: expected {found}"),
+            "{declaration}"
+        );
+    };
+    alias("aliasparam;", 21, "the name of the alias, found ';'");
+    alias(
+        "aliasparam a;",
+        23,
+        "'=' and a parameter after the name of an alias, found ';'",
+    );
+    alias(
+        "aliasparam a = ;",
+        26,
+        "the parameter the alias names, found ';'",
+    );
+    alias(
+        "aliasparam a = 1.0;",
+        26,
+        "the parameter the alias names, found the number '1.0'",
+    );
+    // One alias per declaration.
+    alias(
+        "aliasparam a = b, c = d;",
+        27,
+        "';' after the alias declaration, found ','",
+    );
+    for (text, message) in [
+        (
+            "module m; aliasparam",
+            "the name of the alias, found the end of the input",
+        ),
+        (
+            "module m; aliasparam a",
+            "'=' and a parameter after the name of an alias, found the end of the input",
+        ),
+        (
+            "module m; aliasparam a =",
+            "the parameter the alias names, found the end of the input",
+        ),
+    ] {
+        let end = text.len() + 1;
+        assert_eq!(
+            one(text),
+            format!("<string>:1:{end}: error[unexpected_eof]: expected {message}"),
+            "{text}"
+        );
+    }
+    // After a bad alias the next item is read: one diagnostic, no cascade.
+    let found = common::failures(
+        &[],
+        "module m; aliasparam a = ; parameter real b = 1.0; endmodule\n",
+    );
+    assert_eq!(found.len(), 1, "{found:#?}");
+    // An alias is a module item: a block declares none.
+    let construct = |text: &str, message: &str| {
+        let found = one(text);
+        assert!(
+            found.ends_with(&format!("error[unsupported_construct]: {message}")),
+            "{text}: {found}"
+        );
+    };
+    construct(
+        "module m; analog begin : b aliasparam a = b; x = 1.0; end endmodule",
+        "this declaration is not supported in a block: expected a parameter, an integer or a real",
+    );
+    assert!(in_module("x = 1.0; aliasparam a = b;")
+        .contains("a local declaration must be at the start of a named block"));
 }

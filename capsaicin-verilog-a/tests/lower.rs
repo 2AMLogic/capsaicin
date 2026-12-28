@@ -1641,3 +1641,60 @@ fn a_conditional_chooses_between_truth_values_and_converted_ones() {
         assert_eq!(point.flows, [Some(Value::Real(expected))], "{expression}");
     }
 }
+
+#[test]
+fn an_alias_resolves_to_its_parameter_whichever_is_declared_first() {
+    let model = module(concat!(
+        "  aliasparam early = late;\n",
+        "  parameter real dtemp = 0.0;\n",
+        "  aliasparam trise = dtemp;\n",
+        "  localparam integer k = 3;\n",
+        "  aliasparam kk = k;\n",
+        "  aliasparam rise = dtemp;\n",
+        "  parameter string name = \"a\";\n",
+        "  aliasparam title = name;\n",
+        "  parameter real late = 1.0;\n",
+        "  analog I(p, n) <+ dtemp + late;\n",
+    ));
+    let index = |name: &str| model.parameter(name).unwrap_or_else(|| panic!("{name}"));
+    let local = model
+        .parameters
+        .iter()
+        .position(|parameter| parameter.name == "k")
+        .unwrap();
+    let text = model
+        .parameters
+        .iter()
+        .position(|parameter| parameter.name == "name")
+        .unwrap();
+    let aliases: Vec<(&str, usize, &str)> = model
+        .aliases
+        .iter()
+        .map(|alias| {
+            (
+                alias.name.as_str(),
+                alias.parameter,
+                model.parameters[alias.parameter].name.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        aliases,
+        [
+            ("early", index("late"), "late"),
+            ("trise", index("dtemp"), "dtemp"),
+            ("kk", local, "k"),
+            ("rise", index("dtemp"), "dtemp"),
+            ("title", text, "name"),
+        ],
+        "in declaration order; several may name one parameter; either order of declaration resolves"
+    );
+    for (alias, parameter, _) in aliases {
+        assert_eq!(model.alias(alias), Some(parameter));
+    }
+    assert_eq!(model.alias("dtemp"), None, "a parameter is not an alias");
+    assert_eq!(model.alias("nope"), None);
+    // The equations read the parameter by its original name, as before.
+    let flow = model.flows[model.branches.len() - 1].unwrap();
+    assert_eq!(real(&values(&model, &[1.0], 300.0)[flow.index()]), 1.0);
+}

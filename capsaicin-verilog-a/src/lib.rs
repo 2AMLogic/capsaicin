@@ -106,6 +106,13 @@
 //! # }
 //! ```
 //!
+//! A construct the parser and the name resolution read but the lowering does
+//! not evaluate is a diagnostic that names it, never a placeholder value: a
+//! `while` loop, `ddx`, a noise source, `$mfactor`, `$simparam` or
+//! `$param_given`. The quasi-static PSP 103.8.2 parses with no diagnostic,
+//! every name of its module resolves, and `tests/pinned_models.rs` holds
+//! the diagnostics its lowering leaves to a committed list.
+//!
 //! The fourth stage differentiates a lowered model
 //! ([`diff`]): each branch flow and each net current is split into a
 //! resistive part and a charge, `g + ddt(q)`, and [`Model::jacobian`] takes
@@ -185,7 +192,9 @@ pub use graph::{
     Constants, EvalError, Function, Graph, Input, Inputs, Node, NodeId, NodeKind, Type, Value,
 };
 pub use lexer::{real_value, Base, RawToken, TokenKind};
-pub use lower::{Contribution, Lowerer, Model, OperatingPoint, Parameter, ParameterError, Range};
+pub use lower::{
+    Contribution, Lowerer, Model, OperatingPoint, Parameter, ParameterAlias, ParameterError, Range,
+};
 pub use parser::Parser;
 pub use preprocess::{
     directive_policy, DirectivePolicy, Invocation, Preprocessor, Token, TokenStream,

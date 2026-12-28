@@ -472,6 +472,7 @@ fn the_analog_block_keeps_its_statements_in_order() {
             StatementKind::Contribution { .. } => "contribution",
             StatementKind::Block(_) => "block",
             StatementKind::If(_) => "if",
+            StatementKind::While { .. } => "while",
             StatementKind::SystemTask { .. } => "task",
             StatementKind::Empty => "empty",
         })
@@ -1438,4 +1439,168 @@ fn contributions_and_port_probes_accept_access_shapes() {
         tree(&format!("module m; analog begin {statement} end endmodule"));
     }
     tree("module m(p); input p; endmodule");
+}
+
+#[test]
+fn a_while_loop_keeps_its_condition_and_its_statement() {
+    let t = tree(
+        "module m; real x;\n  analog begin\n    while (x > 0.0) x = x - 1.0;\n  end\nendmodule\n",
+    );
+    let m = find_module(&t, "m");
+    let found = statements(m);
+    let [statement] = found.as_slice() else {
+        panic!("one statement")
+    };
+    let StatementKind::While { condition, body } = &statement.kind else {
+        panic!("a while loop")
+    };
+    assert_eq!(condition.to_string(), "x > 0.0");
+    assert_eq!(t.position(&condition.site), "<string>:3:12");
+    assert_eq!(assignment(body).1.to_string(), "x - 1.0");
+    assert_eq!(
+        t.sources.text(statement.site.span().expect("one file")),
+        "while (x > 0.0) x = x - 1.0;",
+        "the statement runs from 'while' to the end of its body"
+    );
+
+    // The body is any statement: a named block with declarations of its
+    // own, attributes included, or another loop.
+    let t = tree(concat!(
+        "module m; integer i; real x;\n",
+        "  analog begin\n",
+        "    (* note = \"loop\" *) while (i < 4) begin : body\n",
+        "      real t = 0.0;\n",
+        "      while (t < 2.0) t = t + 1.0;\n",
+        "      i = i + 1;\n",
+        "    end\n",
+        "  end\nendmodule\n"
+    ));
+    let m = find_module(&t, "m");
+    let found = statements(m);
+    let [outer] = found.as_slice() else {
+        panic!("one statement")
+    };
+    assert_eq!(outer.attributes.len(), 1, "the attributes precede the loop");
+    let StatementKind::While { condition, body } = &outer.kind else {
+        panic!("a while loop")
+    };
+    assert_eq!(condition.to_string(), "i < 4");
+    assert_eq!(t.position(&condition.site), "<string>:3:32");
+    let StatementKind::Block(block) = &body.kind else {
+        panic!("a block")
+    };
+    assert_eq!(
+        block.name.as_ref().map(|name| name.text.as_str()),
+        Some("body")
+    );
+    assert_eq!(block.statements.len(), 2);
+    let StatementKind::While {
+        condition: inner,
+        body: step,
+    } = &block.statements[0].kind
+    else {
+        panic!("a loop inside the loop")
+    };
+    assert_eq!(inner.to_string(), "t < 2.0");
+    assert_eq!(assignment(step).1.to_string(), "t + 1.0");
+    assert_eq!(assignment(&block.statements[1]).1.to_string(), "i + 1");
+    // An empty statement is a statement.
+    tree("module m; analog while (1) ; endmodule");
+}
+
+#[test]
+fn an_else_binds_to_the_nearest_if_inside_a_while() {
+    let t = tree(concat!(
+        "module m; real x, y;\n  analog begin\n",
+        "    while (x > 0.0) if (y > 0.0) x = 1.0; else y = 2.0;\n",
+        "    if (x > 0.0) while (y > 0.0) begin y = 1.0; end else y = 3.0;\n",
+        "  end\nendmodule\n"
+    ));
+    let m = find_module(&t, "m");
+    let statements = statements(m);
+    let [loop_with_if, if_with_loop] = statements.as_slice() else {
+        panic!("two statements")
+    };
+    let StatementKind::While { body, .. } = &loop_with_if.kind else {
+        panic!("a while loop")
+    };
+    let StatementKind::If(inner) = &body.kind else {
+        panic!("the loop's statement is an if")
+    };
+    assert!(matches!(
+        inner.arms[0].1.kind,
+        StatementKind::Assignment { .. }
+    ));
+    assert_eq!(
+        inner
+            .otherwise
+            .as_deref()
+            .map(|s| assignment(s).1.to_string()),
+        Some("2.0".to_string()),
+        "the else closes the if inside the loop"
+    );
+    let StatementKind::If(outer) = &if_with_loop.kind else {
+        panic!("an if")
+    };
+    assert!(matches!(outer.arms[0].1.kind, StatementKind::While { .. }));
+    assert_eq!(
+        outer
+            .otherwise
+            .as_deref()
+            .map(|s| assignment(s).1.to_string()),
+        Some("3.0".to_string()),
+        "the else closes the if around the loop"
+    );
+}
+
+#[test]
+fn an_alias_is_a_module_item_that_names_a_parameter_or_a_system_function() {
+    let t = tree(concat!(
+        "module m;\n",
+        "  parameter real dtemp = 0.0;\n",
+        "  (* desc = \"rise\" *) aliasparam trise = dtemp;\n",
+        "  aliasparam m = $mfactor;\n",
+        "endmodule\n"
+    ));
+    let m = find_module(&t, "m");
+    let [Item::Declaration(_), Item::Alias(first), Item::Alias(second)] = m.items.as_slice() else {
+        panic!("the parameter and the two aliases, in order: {:?}", m.items)
+    };
+    assert_eq!(first.name.text, "trise");
+    assert_eq!(t.position(&first.name.site), "<string>:3:34");
+    assert_eq!(first.attributes.len(), 1);
+    assert_eq!(
+        first.attributes[0].name.text, "desc",
+        "an alias takes attributes, as any module item"
+    );
+    let AliasTarget::Parameter(parameter) = &first.target else {
+        panic!("a parameter")
+    };
+    assert_eq!(parameter.text, "dtemp");
+    assert_eq!(t.position(&parameter.site), "<string>:3:42");
+    assert_eq!(
+        t.sources.text(first.site.span().expect("one file")),
+        "aliasparam trise = dtemp;",
+        "the item starts at its own first token, not at its attributes"
+    );
+    assert_eq!(second.name.text, "m");
+    let AliasTarget::System(system) = &second.target else {
+        panic!("a system function")
+    };
+    assert_eq!(system.text, "$mfactor");
+    assert_eq!(t.position(&system.site), "<string>:4:18");
+    assert!(second.attributes.is_empty());
+    // An escaped identifier names a parameter too.
+    // An escaped identifier ends at white space, so the semicolon stands apart.
+    let m = module("module m; parameter real \\a^b = 1.0; aliasparam \\c^d = \\a^b ; endmodule");
+    let [Item::Declaration(_), Item::Alias(alias)] = m.items.as_slice() else {
+        panic!("a parameter and an alias")
+    };
+    assert!(alias.name.escaped);
+    assert_eq!(alias.name.text, "c^d");
+    let AliasTarget::Parameter(parameter) = &alias.target else {
+        panic!("a parameter")
+    };
+    assert!(parameter.escaped);
+    assert_eq!(parameter.text, "a^b");
 }

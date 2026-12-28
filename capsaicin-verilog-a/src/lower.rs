@@ -11,11 +11,14 @@
 //! [`Input::Parameter`] per parameter and [`Input::Temperature`] for
 //! `$temperature` and `$vt`. The lowering follows the Verilog-AMS language
 //! reference manual, version 2.4.0 ([`docs/sources.md`]): clause 3.4 for
-//! parameters, 3.6 for natures, disciplines and access functions, 3.12 for
-//! branches, 4.2 for the operators and their types, 4.3 for the functions,
-//! 4.4 and 5.5 for signal access, 5.6 for contributions and 5.8 for the
-//! conditional statement. What it does not lower is a diagnostic, so
-//! nothing the parser accepted is dropped without one.
+//! parameters and their aliases, 3.6 for natures, disciplines and access
+//! functions, 3.12 for branches, 4.2 for the operators and their types, 4.3
+//! for the functions, 4.4 and 5.5 for signal access, 5.6 for contributions,
+//! 5.8 for the conditional statement and 5.9 for the loops. What it does
+//! not lower is a diagnostic, so nothing the parser accepted is dropped
+//! without one: the constructs it resolves but does not evaluate, such as
+//! [`ddx`](Self::ddx), the noise sources and [`while`](Self::while_statement)
+//! loops, are each named where they stand.
 //!
 //! A model is evaluated at an operating point by
 //! [`Model::operating_point`] and differentiated by
@@ -29,11 +32,11 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::ast::{
-    Aspect, Attribute, BinaryOp, Block, BranchDeclaration, Callee, Declaration, Description,
-    Direction, DisciplineItem, Expr, ExprKind, IfStatement, Item, Module, Name, NetDeclaration,
-    ParameterAssignment, ParameterDeclaration, ParameterKeyword, ParameterType, Parent,
-    PortDeclaration, RangeKeyword, Site, Statement, StatementKind, SyntaxTree, Terminal, UnaryOp,
-    ValueRange, VariableType,
+    AliasDeclaration, AliasTarget, Aspect, Attribute, BinaryOp, Block, BranchDeclaration, Callee,
+    Declaration, Description, Direction, DisciplineItem, Expr, ExprKind, IfStatement, Item, Module,
+    Name, NetDeclaration, ParameterAssignment, ParameterDeclaration, ParameterKeyword,
+    ParameterType, Parent, PortDeclaration, RangeKeyword, Site, Statement, StatementKind,
+    SyntaxTree, Terminal, UnaryOp, ValueRange, VariableType,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::diff::FlowParts;
@@ -607,6 +610,10 @@ enum Binding {
     Block,
     /// A parameter: its index in the model.
     Parameter(usize),
+    /// An alias of a parameter, which has no value of its own in the
+    /// equations of the module (LRM 3.4.7). The alias it names is in
+    /// [`Model::aliases`] once resolved.
+    Alias,
     Variable {
         ty: Type,
         index: usize,
@@ -621,6 +628,7 @@ struct VariableValue {
     assigned: bool,
 }
 
+#[derive(Debug, Clone)]
 struct VariableUsage {
     name: String,
     written: bool,
@@ -645,6 +653,9 @@ pub struct Model {
     /// reference.
     pub branches: Vec<Branch>,
     pub parameters: Vec<Parameter>,
+    /// The aliases of its parameters, `aliasparam name = parameter;`, in
+    /// declaration order (LRM 3.4.7).
+    pub aliases: Vec<ParameterAlias>,
     /// The contributions of the analog block in statement order, with the
     /// arms of an `if` merged into one contribution per branch for inspection.
     pub contributions: Vec<Contribution>,
@@ -749,6 +760,15 @@ pub enum ParameterDefault {
     Text(String),
     /// Index of an earlier string parameter, resolved after overrides.
     TextParameter(usize),
+}
+
+/// Another name for a parameter, for overriding it (LRM 3.4.7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParameterAlias {
+    pub name: String,
+    /// The parameter it names, as an index into [`Model::parameters`].
+    pub parameter: usize,
+    pub site: Site,
 }
 
 /// One end of an [`Interval`].
@@ -876,6 +896,15 @@ impl Model {
         self.parameters
             .iter()
             .position(|p| !p.local && p.name == name)
+    }
+
+    /// The parameter an alias of the module names, as an index into
+    /// [`Model::parameters`] (LRM 3.4.7).
+    pub fn alias(&self, name: &str) -> Option<usize> {
+        self.aliases
+            .iter()
+            .find(|alias| alias.name == name)
+            .map(|alias| alias.parameter)
     }
 
     /// The index of the net called `name`.
@@ -1083,6 +1112,8 @@ struct ModelRun<'a, 'b> {
     /// How many conditionals whose condition can change during a
     /// simulation enclose what is being lowered (LRM 4.5.15).
     conditionals: usize,
+    /// How many `while` loops enclose what is being lowered (LRM 5.9).
+    loops: usize,
     /// Number of analog operators lowered. Comparing this before and after
     /// an expression detects operators in its syntax, even in nested calls.
     analog_operators: usize,
@@ -1092,6 +1123,24 @@ struct ModelRun<'a, 'b> {
     constant: Option<&'static str>,
     /// The one `$temperature` input node, when the module reads it.
     temperature: Option<NodeId>,
+    /// The aliases declared so far, waiting for every module-level
+    /// declaration to be read before their targets resolve.
+    pending_aliases: Vec<(Name, AliasTarget)>,
+}
+
+/// What lowering a statement changes, kept so that a statement which is
+/// resolved but not lowered leaves nothing behind.
+struct Checkpoint {
+    names: Vec<(String, Binding)>,
+    variables: Vec<VariableUsage>,
+    graph: usize,
+    temperature: Option<NodeId>,
+    branches: usize,
+    voltages: usize,
+    flows: Vec<Option<NodeId>>,
+    checks: usize,
+    frame: usize,
+    analog_operators: usize,
 }
 
 impl<'a, 'b> ModelRun<'a, 'b> {
@@ -1107,6 +1156,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 voltages: Vec::new(),
                 branches: Vec::new(),
                 parameters: Vec::new(),
+                aliases: Vec::new(),
                 contributions: Vec::new(),
                 flows: Vec::new(),
                 currents: Vec::new(),
@@ -1122,9 +1172,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             guard: None,
             variables: Vec::new(),
             conditionals: 0,
+            loops: 0,
             analog_operators: 0,
             constant: None,
             temperature: None,
+            pending_aliases: Vec::new(),
         }
     }
 
@@ -1278,9 +1330,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 Item::Nets(declaration) => this.check_attributes(&declaration.attributes),
                 Item::Branch(declaration) => this.branch_declaration(declaration),
                 Item::Declaration(declaration) => this.declaration(declaration, false),
+                Item::Alias(declaration) => this.alias_declaration(declaration),
                 _ => {}
             }
         }
+        this.resolve_aliases();
         // Block names are declared before any statement of their scope
         // resolves a name.
         for item in &module.items {
@@ -1354,16 +1408,135 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .find_map(|(n, b)| (n == name).then_some(b))
     }
 
+    /// ` of the parameter 'X'` when the alias `name` was resolved to a
+    /// parameter, else nothing: the rest of a message about an alias.
+    fn of_its_parameter(&self, name: &str) -> String {
+        self.model
+            .aliases
+            .iter()
+            .find(|alias| alias.name == name)
+            .map_or_else(String::new, |alias| {
+                format!(
+                    " of the parameter '{}'",
+                    self.model.parameters[alias.parameter].name
+                )
+            })
+    }
+
     fn declare_name(&mut self, name: &Name, binding: Binding) {
         let mark = self.marks.last().copied().unwrap_or(0);
-        if self.names[mark..].iter().any(|(n, _)| n == &name.text) {
-            self.report(
+        match self.names[mark..]
+            .iter()
+            .rev()
+            .find(|(n, _)| n == &name.text)
+        {
+            Some((_, Binding::Alias)) => self.report(
+                DiagnosticKind::DuplicateSymbol,
+                &name.site,
+                format!(
+                    "'{}' is an alias, and an alias name shall not occur elsewhere in the module (LRM 3.4.7)",
+                    name.text
+                ),
+            ),
+            Some(_) => self.report(
                 DiagnosticKind::DuplicateSymbol,
                 &name.site,
                 format!("'{}' is declared twice in one scope", name.text),
-            );
+            ),
+            None => {}
         }
         self.names.push((name.text.clone(), binding));
+    }
+
+    /// `aliasparam name = parameter;` (LRM 3.4.7). The alias is a name of
+    /// the module's scope from here on, so a declaration that clashes with
+    /// it is a duplicate. Which parameter it names is resolved once every
+    /// module-level declaration is read, as the module items of Annex A.1.4
+    /// may stand in any order.
+    fn alias_declaration(&mut self, declaration: &AliasDeclaration) {
+        self.check_attributes(&declaration.attributes);
+        if self.names.iter().any(|(n, _)| n == &declaration.name.text) {
+            self.report(
+                DiagnosticKind::DuplicateSymbol,
+                &declaration.name.site,
+                format!(
+                    "'{}' is already declared, and an alias name shall not occur elsewhere in the module (LRM 3.4.7)",
+                    declaration.name.text
+                ),
+            );
+            return;
+        }
+        self.names
+            .push((declaration.name.text.clone(), Binding::Alias));
+        self.pending_aliases
+            .push((declaration.name.clone(), declaration.target.clone()));
+    }
+
+    /// Binds each alias to the parameter it names (LRM 3.4.7).
+    fn resolve_aliases(&mut self) {
+        for (name, target) in std::mem::take(&mut self.pending_aliases) {
+            match target {
+                AliasTarget::Parameter(parameter) => match self.lookup(&parameter.text).cloned() {
+                    Some(Binding::Parameter(index)) => self.model.aliases.push(ParameterAlias {
+                        name: name.text,
+                        parameter: index,
+                        site: name.site,
+                    }),
+                    found => {
+                        let (kind, what) = match found {
+                            None => (DiagnosticKind::UnknownSymbol, "is not declared"),
+                            Some(Binding::Alias) => (
+                                DiagnosticKind::InvalidDeclaration,
+                                "is an alias, not a parameter",
+                            ),
+                            Some(_) => (DiagnosticKind::InvalidDeclaration, "is not a parameter"),
+                        };
+                        self.report(
+                            kind,
+                            &parameter.site,
+                            format!(
+                                "'{}' {what}: an alias names a parameter of the module (LRM 3.4.7)",
+                                parameter.text
+                            ),
+                        );
+                    }
+                },
+                AliasTarget::System(system) => self.alias_of_system_function(name, system),
+            }
+        }
+    }
+
+    /// An alias of a hierarchical parameter system function, such as
+    /// `$mfactor` (LRM 3.4.7, 9.18). The function is not lowered, so neither
+    /// is its alias.
+    fn alias_of_system_function(&mut self, alias: Name, system: Name) {
+        const FUNCTIONS: &[&str] = &[
+            "$mfactor",
+            "$xposition",
+            "$yposition",
+            "$angle",
+            "$hflip",
+            "$vflip",
+        ];
+        if FUNCTIONS.contains(&system.text.as_str()) {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                &system.site,
+                format!(
+                    "the alias '{}' of the hierarchical parameter system function '{}' is not lowered: the value of that function is not an input of the graph (LRM 3.4.7, 9.18)",
+                    alias.text, system.text
+                ),
+            );
+        } else {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                &system.site,
+                format!(
+                    "'{}' is not a hierarchical parameter system function: an alias names a parameter, or one of $mfactor, $xposition, $yposition, $angle, $hflip and $vflip (LRM 3.4.7, 9.18)",
+                    system.text
+                ),
+            );
+        }
     }
 
     // ---- nets, ports and branches ----
@@ -1803,6 +1976,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 );
                 return None;
             }
+            Callee::Identifier(name) if self.lookup(&name.text) == Some(&Binding::Alias) => {
+                self.report(
+                    DiagnosticKind::UnknownSymbol,
+                    &callee_site,
+                    format!(
+                        "'{}' is an alias here, so it is not an access function or a supported function",
+                        name.text
+                    ),
+                );
+                return None;
+            }
             Callee::Identifier(name) if self.lookup(&name.text).is_some() => {
                 self.report(
                     DiagnosticKind::UnknownSymbol,
@@ -2234,6 +2418,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             StatementKind::Block(block) => self.block(block),
             StatementKind::If(if_statement) => self.if_statement(if_statement, &statement.site),
+            StatementKind::While { condition, body } => {
+                self.while_statement(condition, body, &statement.site)
+            }
             StatementKind::SystemTask { name, arguments } => {
                 self.system_task(name, arguments, &statement.site)
             }
@@ -2262,6 +2449,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     self.declare_block_names(otherwise);
                 }
             }
+            StatementKind::While { body, .. } => self.declare_block_names(body),
             _ => {}
         }
     }
@@ -2293,10 +2481,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         let binding = self.names.iter().rposition(|(text, _)| *text == name.text);
         match binding.map(|position| (position, self.names[position].1.clone())) {
             Some((position, Binding::Variable { ty, index, .. })) => {
-                let Some(node) = self.expression_for(value, Some(ty)) else {
-                    return;
+                // A value that is refused still assigns: its refusal is
+                // already reported where it stands, and a later read must
+                // not report a second problem about the value it would have.
+                let node = match self.expression_for(value, Some(ty)) {
+                    Some(node) => self.converted(node, ty, &name.site),
+                    None => self.zero(ty, &name.site),
                 };
-                let node = self.converted(node, ty, &name.site);
                 self.check_statement(node);
                 self.variables[index].written = true;
                 self.names[position].1 = Binding::Variable {
@@ -2314,6 +2505,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 format!(
                     "'{}' is a parameter, and a parameter cannot be assigned (LRM 3.4)",
                     name.text
+                ),
+            ),
+            Some((_, Binding::Alias)) => self.report(
+                DiagnosticKind::InvalidType,
+                &name.site,
+                format!(
+                    "'{}' is an alias{}, and an alias cannot be assigned (LRM 3.4.7)",
+                    name.text,
+                    self.of_its_parameter(&name.text)
                 ),
             ),
             Some((_, Binding::Block)) => self.report(
@@ -2344,15 +2544,30 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         let Some(access) = self.access(&call.callee, &call.arguments, &target.site) else {
             return;
         };
+        // A contribution is not allowed in a while loop (LRM 5.9).
+        if self.loops > 0 {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                site,
+                "a contribution cannot stand in a 'while' loop (LRM 5.9)",
+            );
+            return;
+        }
         match access.aspect {
-            Aspect::Potential => self.report(
-                DiagnosticKind::ImplicitEquation,
-                &target.site,
-                format!(
-                    "a contribution to the potential {} fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'",
-                    target
-                ),
-            ),
+            Aspect::Potential => {
+                // A zero potential is a short, which collapses the nodes of
+                // the branch: the form a model uses for a resistance of zero.
+                let message = if is_zero_literal(value) {
+                    format!(
+                        "a contribution to the potential {target} is zero: shorting a branch, which collapses its nodes into one, is not supported"
+                    )
+                } else {
+                    format!(
+                        "a contribution to the potential {target} fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'"
+                    )
+                };
+                self.report(DiagnosticKind::ImplicitEquation, &target.site, message)
+            }
             Aspect::Flow => {
                 // A contribution cannot touch an input port (LRM 5.6.1).
                 for net in [Some(access.plus), access.minus].into_iter().flatten() {
@@ -2639,6 +2854,61 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
+    // ---- loops ----
+
+    /// What lowering the statements that follow changes, so that
+    /// [`restore`](Self::restore) can undo it.
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            names: self.names.clone(),
+            variables: self.variables.clone(),
+            graph: self.model.graph.len(),
+            temperature: self.temperature,
+            branches: self.model.branches.len(),
+            voltages: self.model.voltages.len(),
+            flows: self.model.flows.clone(),
+            checks: self.model.statement_checks.len(),
+            frame: self.frames.last().map_or(0, Vec::len),
+            analog_operators: self.analog_operators,
+        }
+    }
+
+    /// Puts back everything the statements lowered since `saved` changed.
+    fn restore(&mut self, saved: Checkpoint) {
+        self.names = saved.names;
+        self.variables = saved.variables;
+        self.model.graph.truncate(saved.graph);
+        self.temperature = saved.temperature;
+        self.model.branches.truncate(saved.branches);
+        self.branch_bindings.truncate(saved.branches);
+        self.model.voltages.truncate(saved.voltages);
+        self.model.flows = saved.flows;
+        self.model.statement_checks.truncate(saved.checks);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.truncate(saved.frame);
+        }
+        self.analog_operators = saved.analog_operators;
+    }
+
+    /// `while (c) s` (LRM 5.9.1). The loop is not lowered: the graph has no
+    /// loop, and evaluates each statement once. Its condition and its body
+    /// are resolved as if the body ran once, so that a name they cannot
+    /// resolve is diagnosed, and what that lowers is then undone: the loop
+    /// leaves nothing behind but its own diagnostic.
+    fn while_statement(&mut self, condition: &Expr, body: &Statement, site: &Site) {
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            "the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once",
+        );
+        let saved = self.checkpoint();
+        self.expression(condition);
+        self.loops += 1;
+        self.statement(body);
+        self.loops -= 1;
+        self.restore(saved);
+    }
+
     // ---- expressions ----
 
     fn expression(&mut self, expr: &Expr) -> Option<NodeId> {
@@ -2888,6 +3158,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 );
                 None
             }
+            Some(Binding::Alias) => {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    site,
+                    format!(
+                        "'{}' is an alias{}: the equations of a module name a parameter by its original name, not by its alias (LRM 3.4.7)",
+                        name.text,
+                        self.of_its_parameter(&name.text)
+                    ),
+                );
+                None
+            }
             Some(Binding::Net(_) | Binding::Branch(_)) => {
                 self.report(
                     DiagnosticKind::InvalidType,
@@ -2927,6 +3209,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             Callee::Keyword(word) => match function_of(word) {
                 Some(function) => self.math_function(function, &call.arguments, site),
                 None if *word == "ddt" => self.ddt(&call.arguments, site),
+                None if *word == "ddx" => self.ddx(&call.arguments, site),
+                None if matches!(*word, "white_noise" | "flicker_noise") => {
+                    self.noise(word, &call.arguments, site)
+                }
                 None => {
                     self.report(
                         DiagnosticKind::UnsupportedOperation,
@@ -3054,6 +3340,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
+        if self.loops > 0 {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                site,
+                "ddt cannot stand in a 'while' loop (LRM 4.5.15, 5.9)",
+            );
+            return None;
+        }
         if self.conditionals > 0 {
             self.report(
                 DiagnosticKind::UnsupportedOperation,
@@ -3070,6 +3364,118 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 .graph
                 .push(NodeKind::Ddt(operand), Type::Real, site.clone()),
         )
+    }
+
+    /// `ddx(expr, probe)`: the derivative of `expr` with respect to the
+    /// branch probe (LRM 4.5.6). Both arguments are resolved, so that a
+    /// name in either is diagnosed and the probe names a branch; the
+    /// derivative itself is not lowered.
+    fn ddx(&mut self, arguments: &[Expr], site: &Site) -> Option<NodeId> {
+        if arguments.len() != 2 {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!("ddx takes 2 arguments, {} given", arguments.len()),
+            );
+            return None;
+        }
+        if let Some(what) = self.constant {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!(
+                    "{what} must be a constant expression: ddx is an analog operator (LRM 3.4)"
+                ),
+            );
+            return None;
+        }
+        // Whether ddx may stand in a conditional or a loop is left to the
+        // stage that lowers it: the LRM exempts it from the state that
+        // motivates those restrictions (4.5.15).
+        let [value, probe] = arguments else {
+            unreachable!("the count was checked")
+        };
+        // A string or an unknown name in the expression is diagnosed where
+        // it stands.
+        let node = self.expression(value);
+        // The probe is a branch probe: a potential or a flow access (LRM
+        // 4.5.6). Resolving it names the branch without reading a flow.
+        let access = match &ungroup(probe).kind {
+            ExprKind::Call(call) => match &call.callee {
+                Callee::Identifier(_) | Callee::Keyword("potential" | "flow") => Some(call),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(call) = access else {
+            self.report(
+                DiagnosticKind::InvalidType,
+                &probe.site,
+                "the second argument of ddx is a branch probe, such as V(a) or I(a, b) (LRM 4.5.6)",
+            );
+            return None;
+        };
+        self.access(&call.callee, &call.arguments, &probe.site)?;
+        node?;
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            "ddx is not lowered: a derivative with respect to a branch probe is not in the graph",
+        );
+        None
+    }
+
+    /// `white_noise(pwr [, name])` or `flicker_noise(pwr, exp [, name])`
+    /// (LRM 4.6.4). The arguments are resolved, so that a name in them is
+    /// diagnosed; the noise source itself is not lowered.
+    fn noise(&mut self, word: &'static str, arguments: &[Expr], site: &Site) -> Option<NodeId> {
+        let required = match word {
+            "white_noise" => 1,
+            _ => 2,
+        };
+        if arguments.len() != required && arguments.len() != required + 1 {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!(
+                    "{word} takes {required} or {} arguments, {} given",
+                    required + 1,
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+        if let Some(what) = self.constant {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!("{what} must be a constant expression: {word} is not one (LRM 3.4)"),
+            );
+            return None;
+        }
+        // A refused argument, a string or an unknown name, is diagnosed
+        // where it stands.
+        for argument in &arguments[..required] {
+            self.expression(argument)?;
+        }
+        if let Some(label) = arguments.get(required) {
+            if !matches!(ungroup(label).kind, ExprKind::String(_)) {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    &label.site,
+                    format!(
+                        "the name of a '{word}' source is a string literal, as {word}(1.0, \"thermal\")"
+                    ),
+                );
+                return None;
+            }
+        }
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            format!("{word} is not lowered: a noise source is not in the graph"),
+        );
+        None
     }
 
     fn system_function(&mut self, name: &str, arguments: &[Expr], site: &Site) -> Option<NodeId> {
@@ -3125,6 +3531,24 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 );
                 None
             }
+            "$mfactor" => {
+                if !arguments.is_empty() {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        site,
+                        format!("$mfactor takes no argument, {} given", arguments.len()),
+                    );
+                    return None;
+                }
+                self.report(
+                    DiagnosticKind::UnsupportedOperation,
+                    site,
+                    "$mfactor is not lowered: the multiplier of the instance is not an input of the graph",
+                );
+                None
+            }
+            "$simparam" => self.simparam(arguments, site),
+            "$param_given" => self.param_given(arguments, site),
             _ => {
                 self.report(
                     DiagnosticKind::UnsupportedOperation,
@@ -3134,6 +3558,135 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 None
             }
         }
+    }
+
+    /// `$simparam(name [, fallback])` (LRM 9.15): the value of the real
+    /// simulation parameter the string `name` names. The arguments are
+    /// checked and resolved; the parameter itself is not lowered.
+    fn simparam(&mut self, arguments: &[Expr], site: &Site) -> Option<NodeId> {
+        if arguments.is_empty() || arguments.len() > 2 {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!(
+                    "$simparam takes a parameter name and an optional fallback: 1 or 2 arguments, {} given",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+        let name = &arguments[0];
+        let string = match &ungroup(name).kind {
+            ExprKind::String(_) => true,
+            // A string parameter; a string variable is not in the subset.
+            ExprKind::Ident(ident) => matches!(
+                self.lookup(&ident.text),
+                Some(Binding::Parameter(index))
+                    if self.model.parameters[*index].ty == Type::String
+            ),
+            _ => false,
+        };
+        if !string {
+            self.report(
+                DiagnosticKind::InvalidType,
+                &name.site,
+                "the first argument of $simparam is a string, as $simparam(\"gmin\", 1e-12) (LRM 9.15)",
+            );
+            return None;
+        }
+        // A fallback that is refused, a string or an unknown name, is
+        // diagnosed where it stands.
+        if let Some(fallback) = arguments.get(1) {
+            self.expression(fallback)?;
+        }
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            "$simparam is not lowered: a simulation parameter is not an input of the graph",
+        );
+        None
+    }
+
+    /// `$param_given(p)` (LRM 9.19): whether the instance overrides the
+    /// parameter `p`. The argument is checked; the function itself is not
+    /// lowered.
+    fn param_given(&mut self, arguments: &[Expr], site: &Site) -> Option<NodeId> {
+        if arguments.len() != 1 {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!(
+                    "$param_given takes 1 argument, a parameter, {} given",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+        let argument = &arguments[0];
+        let named = match &ungroup(argument).kind {
+            ExprKind::Ident(name) => match self.lookup(&name.text).cloned() {
+                Some(Binding::Parameter(index)) if !self.model.parameters[index].local => {
+                    Some(index)
+                }
+                Some(Binding::Parameter(_)) => {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        &name.site,
+                        format!(
+                            "'{}' is a parameter of a named block, and $param_given names a parameter of the module (LRM 9.19)",
+                            name.text
+                        ),
+                    );
+                    None
+                }
+                Some(Binding::Alias) => {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        &name.site,
+                        format!(
+                            "'{}' is an alias{}, and $param_given names the parameter itself (LRM 9.19)",
+                            name.text,
+                            self.of_its_parameter(&name.text)
+                        ),
+                    );
+                    None
+                }
+                Some(_) => {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        &name.site,
+                        format!(
+                            "'{}' is not a parameter: $param_given takes a parameter identifier (LRM 9.19)",
+                            name.text
+                        ),
+                    );
+                    None
+                }
+                None => {
+                    self.report(
+                        DiagnosticKind::UnknownSymbol,
+                        &name.site,
+                        format!("'{}' is not declared", name.text),
+                    );
+                    None
+                }
+            },
+            _ => {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    &argument.site,
+                    "the argument of $param_given is a parameter identifier, as $param_given(r) (LRM 9.19)",
+                );
+                None
+            }
+        };
+        named?;
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            "$param_given is not lowered: whether the instance overrides a parameter is not an input of the graph",
+        );
+        None
     }
 
     /// A binary operator over two lowered operands, with the conversions of
@@ -3334,6 +3887,16 @@ fn is_never_a_number(expr: &Expr) -> bool {
         ungroup(expr).kind,
         ExprKind::String(_) | ExprKind::Ident(_) | ExprKind::PortProbe(_)
     )
+}
+
+/// The literal zero, `0` or `0.0`: a shorted branch where it is contributed
+/// to a potential.
+fn is_zero_literal(expr: &Expr) -> bool {
+    match &ungroup(expr).kind {
+        ExprKind::Integer(digits) => digits.replace('_', "").parse::<i32>() == Ok(0),
+        ExprKind::Real(text) => lexer::real_value(text) == Some(0.0),
+        _ => false,
+    }
 }
 
 fn ungroup(mut expr: &Expr) -> &Expr {
