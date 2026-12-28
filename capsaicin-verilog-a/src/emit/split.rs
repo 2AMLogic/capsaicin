@@ -13,7 +13,7 @@
 //! The cut works on the statements the emitter wrote, one unit each: a unit
 //! is a `let`, a call or a whole loop, so no part ever divides a scope.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 /// The size of a part: its lines and the locals they name, each name an
 /// upper bound on a value the part has to declare. A body of more than this
@@ -22,6 +22,7 @@ pub(super) const PART_SIZE: usize = 2000;
 
 /// The error terms one `let` of a long lane check joins.
 const CHECK_TERMS: usize = 256;
+const CHECK_LINES: usize = 3;
 
 /// The indent of a statement of the lane body.
 const INDENT: &str = "            ";
@@ -34,6 +35,8 @@ pub(super) struct Method<'a> {
     pub parameters: &'a str,
     /// The same parameters as arguments of a call.
     pub arguments: &'a str,
+    /// The statement that invalidates a lane on evaluation error.
+    pub invalidate: &'a str,
 }
 
 /// A method body, and the methods it calls.
@@ -47,7 +50,7 @@ pub(super) struct Body {
 /// The statement that reports a lane as invalid when any of `terms` holds,
 /// appended to `units`. A long list of terms is joined in pieces, so that no
 /// one expression, and no one part, reads all of them.
-pub(super) fn check(units: &mut Vec<Vec<String>>, terms: &[String], report: &str, long: bool) {
+fn check(units: &mut Vec<Vec<String>>, terms: &[String], report: &str, long: bool) {
     if terms.is_empty() {
         return;
     }
@@ -62,16 +65,12 @@ pub(super) fn check(units: &mut Vec<Vec<String>>, terms: &[String], report: &str
             joined.push(format!("bad_lane{k}"));
         }
     }
-    units.push(vec![
+    let check: [String; CHECK_LINES] = [
         format!("{INDENT}if {} {{", joined.join(" || ")),
         format!("{INDENT}    {report}"),
         format!("{INDENT}}}"),
-    ]);
-}
-
-/// Whether a body of these units is cut into parts.
-pub(super) fn is_long(units: &[Vec<String>], part_size: usize) -> bool {
-    units.iter().map(Vec::len).sum::<usize>() > part_size
+    ];
+    units.push(check.into());
 }
 
 /// A local the lane body declares at its own level.
@@ -79,6 +78,7 @@ struct Local<'a> {
     name: &'a str,
     ty: &'a str,
     unit: usize,
+    declaration: &'a str,
     /// Whether it reads no other local, so that a part can write it again.
     leaf: bool,
 }
@@ -110,7 +110,7 @@ fn identifiers(line: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The locals the units declare, in order.
-fn locals(units: &[Vec<String>]) -> (Vec<Local<'_>>, HashMap<&str, usize>) {
+fn locals(units: &[Vec<String>]) -> Result<(Vec<Local<'_>>, HashMap<&str, usize>), String> {
     let mut found: Vec<Local> = Vec::new();
     let mut named: HashMap<&str, usize> = HashMap::new();
     for (unit, lines) in units.iter().enumerate() {
@@ -123,49 +123,58 @@ fn locals(units: &[Vec<String>]) -> (Vec<Local<'_>>, HashMap<&str, usize>) {
             };
             let mutable = rest.starts_with("mut ");
             let rest = rest.strip_prefix("mut ").unwrap_or(rest);
-            let (left, value) = rest.split_once(" = ").expect("a `let` with a value");
-            let (name, stated) = match left.split_once(": ") {
-                Some((name, ty)) => (name, Some(ty)),
-                None => (left, None),
-            };
-            let ty = stated.unwrap_or_else(|| {
-                if name.starts_with("bad_") {
-                    "bool"
-                } else if name.starts_with('d') {
-                    "f64"
-                } else {
+            let (left, value) = rest.split_once(" = ").ok_or_else(|| {
+                format!("cannot split a declaration without an initializer: {rest}")
+            })?;
+            let (name, ty) = match left.split_once(": ") {
+                Some((name, ty)) => (name, ty),
+                None if left.starts_with("bad_") => (left, "bool"),
+                None if left.starts_with('d') => (left, "f64"),
+                None => {
                     // The local of a carried variable takes the type of
                     // its initial value.
                     let initial = value.trim_end_matches(';');
-                    found[named[initial]].ty
+                    let &at = named.get(initial).ok_or_else(|| {
+                        format!("cannot determine the type of {left} when splitting the evaluation")
+                    })?;
+                    (left, found[at].ty)
                 }
-            });
+            };
             let leaf = !mutable && identifiers(value).all(|word| !named.contains_key(word));
             named.insert(name, found.len());
             found.push(Local {
                 name,
                 ty,
                 unit,
+                declaration: line,
                 leaf,
             });
         }
     }
-    (found, named)
+    Ok((found, named))
 }
 
 /// The lane loop of `method` over `units`, and the parts it calls when the
 /// body is long.
-pub(super) fn write(method: &Method, units: Vec<Vec<String>>, part_size: usize) -> Body {
-    if !is_long(&units, part_size) {
+pub(super) fn write(
+    method: &Method,
+    mut units: Vec<Vec<String>>,
+    invalid: &[String],
+    part_size: usize,
+) -> Result<Body, String> {
+    let check_lines = if invalid.is_empty() { 0 } else { CHECK_LINES };
+    let long = units.iter().map(Vec::len).sum::<usize>() + check_lines > part_size;
+    check(&mut units, invalid, method.invalidate, long);
+    if !long {
         let mut lane_loop = vec!["        for lane in 0..lanes {".to_owned()];
         lane_loop.extend(units.into_iter().flatten());
         lane_loop.push("        }".to_owned());
-        return Body {
+        return Ok(Body {
             lane_loop,
             parts: Vec::new(),
-        };
+        });
     }
-    let (locals, named) = locals(&units);
+    let (locals, named) = locals(&units)?;
     // The units of each part.
     let mut ranges = Vec::new();
     let (mut start, mut held) = (0, 0);
@@ -184,14 +193,13 @@ pub(super) fn write(method: &Method, units: Vec<Vec<String>>, part_size: usize) 
     // What each part reads of the parts before it, and which of those values
     // it writes again itself.
     let mut imports = Vec::with_capacity(ranges.len());
-    let mut slots: HashMap<usize, usize> = HashMap::new();
-    let mut counts: [usize; 3] = [0; 3];
-    let kind = |ty: &str| match ty {
-        "f64" => 0,
-        "i32" => 1,
-        "bool" => 2,
-        other => unreachable!("a local of type {other} is read from another part"),
-    };
+    const ARRAYS: [(&str, &str, &str); 3] = [
+        ("reals", "f64", "0.0"),
+        ("integers", "i32", "0"),
+        ("flags", "bool", "false"),
+    ];
+    let mut slots = HashMap::new();
+    let mut counts = [0; ARRAYS.len()];
     for range in &ranges {
         let mut seen = HashSet::new();
         let mut read = Vec::new();
@@ -204,33 +212,28 @@ pub(super) fn write(method: &Method, units: Vec<Vec<String>>, part_size: usize) 
                     continue;
                 }
                 read.push(at);
-                if !locals[at].leaf {
-                    slots.entry(at).or_insert_with(|| {
-                        let count = &mut counts[kind(locals[at].ty)];
-                        *count += 1;
-                        *count - 1
-                    });
+                let local = &locals[at];
+                if local.leaf {
+                    continue;
+                }
+                if let Entry::Vacant(entry) = slots.entry(at) {
+                    let kind = ARRAYS
+                        .iter()
+                        .position(|&(_, ty, _)| ty == local.ty)
+                        .ok_or_else(|| {
+                            format!(
+                                "cannot pass local {} of type {} between parts of {}",
+                                local.name, local.ty, method.name
+                            )
+                        })?;
+                    entry.insert((ARRAYS[kind].0, counts[kind]));
+                    counts[kind] += 1;
                 }
             }
         }
         read.sort_unstable();
         imports.push(read);
     }
-    const ARRAYS: [(&str, &str, &str); 3] = [
-        ("reals", "f64", "0.0"),
-        ("integers", "i32", "0"),
-        ("flags", "bool", "false"),
-    ];
-    // The line that declares a leaf, to write it again.
-    let declaration = |local: &Local| {
-        let start = format!("{INDENT}let {}: ", local.name);
-        let untyped = format!("{INDENT}let {} = ", local.name);
-        units[local.unit]
-            .iter()
-            .find(|line| line.starts_with(&start) || line.starts_with(&untyped))
-            .expect("the declaration of a local")
-            .replacen(INDENT, "        ", 1)
-    };
     let mut lane_loop = Vec::new();
     for ((array, ty, zero), count) in ARRAYS.iter().zip(counts) {
         lane_loop.push(format!(
@@ -263,35 +266,28 @@ pub(super) fn write(method: &Method, units: Vec<Vec<String>>, part_size: usize) 
         parts.push("        let lanes = out.lanes();".to_owned());
         for &at in read {
             let local = &locals[at];
-            if local.leaf {
-                parts.push(declaration(local));
-            } else {
+            if let Some((array, slot)) = slots.get(&at) {
                 parts.push(format!(
-                    "        let {}: {} = {}[{}];",
-                    local.name,
-                    local.ty,
-                    ARRAYS[kind(local.ty)].0,
-                    slots[&at]
+                    "        let {}: {} = {array}[{slot}];",
+                    local.name, local.ty,
                 ));
+            } else {
+                parts.push(local.declaration.replacen(INDENT, "        ", 1));
             }
         }
         // The statements keep the indent they had inside the lane loop.
         parts.extend(units[range.clone()].iter().flatten().cloned());
         for (at, local) in locals.iter().enumerate() {
             if range.contains(&local.unit) {
-                if let Some(slot) = slots.get(&at) {
-                    parts.push(format!(
-                        "        {}[{slot}] = {};",
-                        ARRAYS[kind(local.ty)].0,
-                        local.name
-                    ));
+                if let Some((array, slot)) = slots.get(&at) {
+                    parts.push(format!("        {array}[{slot}] = {};", local.name));
                 }
             }
         }
         parts.push("    }".to_owned());
     }
     lane_loop.push("        }".to_owned());
-    Body { lane_loop, parts }
+    Ok(Body { lane_loop, parts })
 }
 
 #[cfg(test)]
@@ -309,11 +305,12 @@ mod tests {
         name: "evaluate",
         parameters: "out: &mut Linearized",
         arguments: "out",
+        invalidate: "report();",
     };
 
     #[test]
     fn a_short_body_stays_as_it_was() {
-        let body = write(&METHOD, units(&[&["let n0: f64 = v[lane];"]]), 1);
+        let body = write(&METHOD, units(&[&["let n0: f64 = v[lane];"]]), &[], 1).unwrap();
         assert!(body.parts.is_empty());
         assert_eq!(
             body.lane_loop,
@@ -342,8 +339,10 @@ mod tests {
                 &["out.set_current(0, lane, f64::from(c2 + n0));"],
                 &["if bad_n3 {", "}"],
             ]),
+            &[],
             1,
-        );
+        )
+        .unwrap();
         let parts = body.parts.join("\n");
         // A value that reads no local is written again, not passed: the
         // field `n1` of the columns is not the local `n1`.
@@ -359,14 +358,37 @@ mod tests {
     }
 
     #[test]
-    fn a_long_check_is_joined_in_pieces() {
+    fn an_unsupported_type_crossing_parts_is_an_error() {
+        let result = write(
+            &METHOD,
+            units(&[
+                &["let n0: f64 = v[lane];"],
+                &["let lost_1: Option<&str> = if n0 != 0.0 { Some(\"gain\") } else { None };"],
+                &["let lost_2: Option<&str> = lost_1;"],
+            ]),
+            &[],
+            1,
+        );
+        let Err(error) = result else {
+            panic!("the splitter carried an unsupported type");
+        };
+        assert_eq!(
+            error,
+            "cannot pass local lost_1 of type Option<&str> between parts of evaluate"
+        );
+    }
+
+    #[test]
+    fn the_check_is_counted_when_deciding_to_split_the_body() {
         let terms: Vec<String> = (0..CHECK_TERMS + 1).map(|k| format!("t{k}")).collect();
-        let mut long = Vec::new();
-        check(&mut long, &terms, "report();", true);
-        assert_eq!(long.len(), 3);
-        assert_eq!(long[2][0], format!("{INDENT}if bad_lane0 || bad_lane1 {{"));
-        let mut short = Vec::new();
-        check(&mut short, &terms, "report();", false);
-        assert_eq!(short.len(), 1);
+        let original = units(&[&["let n0: f64 = v[lane];"]]);
+        let long = write(&METHOD, original.clone(), &terms, CHECK_LINES).unwrap();
+        assert!(long
+            .parts
+            .join("\n")
+            .contains("if bad_lane0 || bad_lane1 {"));
+        let short = write(&METHOD, original, &terms, CHECK_LINES + 1).unwrap();
+        assert!(short.parts.is_empty());
+        assert!(short.lane_loop.join("\n").contains("if t0 || t1"));
     }
 }

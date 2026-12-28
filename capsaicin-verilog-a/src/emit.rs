@@ -1764,6 +1764,7 @@ impl Emitter<'_> {
         }
         if !errors.is_empty() {
             fallible[id.index()] = true;
+            // The splitter recognizes unannotated bad_ locals as bool.
             lines.push(format!("{pad}let bad_{id} = {};", errors.join(" || ")));
         }
         Ok(())
@@ -2983,7 +2984,8 @@ impl<'a> Emitter<'a> {
 
     /// The values of the nodes `needed` reads, in index order, and the
     /// derivatives the roots keep, one `let` each, for one lane, at
-    /// `indent`. `fallible` collects which of them can be in error.
+    /// `indent`. `flags` records which can be in error. The units end
+    /// between nodes with no loop open, so each loop stays together.
     ///
     /// A `while` loop is a Rust `loop`. It opens where the first node that
     /// changes from one iteration to the next stands, and closes at its own
@@ -3000,11 +3002,9 @@ impl<'a> Emitter<'a> {
         kept: &[Vec<bool>],
         indent: &str,
         flags: &mut NodeFlags,
-        lines: &mut Vec<String>,
-    ) -> Result<Vec<usize>, EmitError> {
-        // Where the lines of a new statement can start: between two nodes
-        // with no loop open.
-        let mut bounds = Vec::new();
+    ) -> Result<Vec<Vec<String>>, EmitError> {
+        let mut units = Vec::new();
+        let mut lines = Vec::new();
         let mut written = vec![false; self.model.graph.len()];
         // The loops not open yet, outermost first.
         let mut pending: Vec<(usize, NodeId)> = self
@@ -3017,8 +3017,8 @@ impl<'a> Emitter<'a> {
         let mut pad = indent.to_owned();
         for index in 0..self.model.graph.len() {
             let id = NodeId::from_index(index);
-            if open.is_empty() {
-                bounds.push(lines.len());
+            if open.is_empty() && !lines.is_empty() {
+                units.push(std::mem::take(&mut lines));
             }
             let inside = |index: usize| {
                 pending
@@ -3037,7 +3037,7 @@ impl<'a> Emitter<'a> {
                         if needed[at] != Demand::None && !written[at] {
                             debug_assert!(self.hoistable(at));
                             let at_id = NodeId::from_index(at);
-                            self.write_one(at_id, needed[at], kept, &pad, flags, lines)?;
+                            self.write_one(at_id, needed[at], kept, &pad, flags, &mut lines)?;
                             written[at] = true;
                         }
                     }
@@ -3061,14 +3061,14 @@ impl<'a> Emitter<'a> {
                         &mut pending,
                         &mut open,
                         &mut pad,
-                        lines,
+                        &mut lines,
                     )?;
                 }
                 let top = open.pop().expect("the loop being closed");
                 debug_assert_eq!(top.id, *of);
-                self.close_loop(&top, kept, &mut pad, flags, lines)?;
+                self.close_loop(&top, kept, &mut pad, flags, &mut lines)?;
                 written[index] = true;
-                self.write_due_test(&mut open, needed, &written, &pad, flags, lines)?;
+                self.write_due_test(&mut open, needed, &written, &pad, flags, &mut lines)?;
                 continue;
             }
             // A node that does not change between the iterations of a loop
@@ -3090,16 +3090,18 @@ impl<'a> Emitter<'a> {
                     &mut pending,
                     &mut open,
                     &mut pad,
-                    lines,
+                    &mut lines,
                 )?;
             }
-            self.write_one(id, needed[index], kept, &pad, flags, lines)?;
+            self.write_one(id, needed[index], kept, &pad, flags, &mut lines)?;
             written[index] = true;
-            self.write_due_test(&mut open, needed, &written, &pad, flags, lines)?;
+            self.write_due_test(&mut open, needed, &written, &pad, flags, &mut lines)?;
         }
         debug_assert!(pending.is_empty() && open.is_empty(), "every loop closed");
-        bounds.push(lines.len());
-        Ok(bounds)
+        if !lines.is_empty() {
+            units.push(lines);
+        }
+        Ok(units)
     }
 
     /// Whether the node keeps its value from one iteration of the loop it
@@ -3139,6 +3141,7 @@ impl<'a> Emitter<'a> {
                     .as_ref()
                     .expect("a kept slope")
                     .text;
+                // The splitter recognizes unannotated d-prefixed locals as f64.
                 lines.push(format!("{pad}let d{net}_{} = {slope};", Self::var(id)));
             }
         }
@@ -3204,6 +3207,8 @@ impl<'a> Emitter<'a> {
             } else {
                 "mut "
             };
+            // The splitter takes a carried value's type from this initial
+            // local. It recognizes the d-prefixed slopes below as f64.
             lines.push(format!(
                 "{pad}let {mutable}c{placeholder} = {};",
                 Self::var(carried.initial)
@@ -3234,6 +3239,7 @@ impl<'a> Emitter<'a> {
         } else {
             entry_errors.join(" || ")
         };
+        // Like the flags in write_value, the splitter recognizes bad_ as bool.
         lines.push(format!("{pad}let mut bad_{of} = {initial_error};"));
         if flags.names(of) {
             let name = self.missing_from(&[], initial_values(), flags);
@@ -3483,7 +3489,8 @@ impl<'a> Emitter<'a> {
             "        let lanes = self.lanes();".to_owned(),
         ];
         let kept = vec![vec![false; self.model.nets.len()]; graph.len()];
-        self.write_nodes(&needed, &kept, "        ", &mut flags, &mut method)?;
+        let units = self.write_nodes(&needed, &kept, "        ", &mut flags)?;
+        method.extend(units.into_iter().flatten());
         let found = self.missing_from(
             &self.model.statement_checks,
             self.roots().chain(self.charge_roots()),
@@ -3664,7 +3671,7 @@ impl<'a> Emitter<'a> {
         );
         self.lanes_check(&mut lines, "out");
         let mut flags = NodeFlags::new(self.model.graph.len());
-        let mut units = self.node_units(&self.needed, &kept, &mut flags)?;
+        let mut units = self.write_nodes(&self.needed, &kept, "            ", &mut flags)?;
         for (terminal, &net) in terminals.iter().enumerate() {
             let root = self.model.current_parts[net].and_then(|p| p.resistive);
             let mut current = vec![root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())];
@@ -3720,19 +3727,14 @@ impl<'a> Emitter<'a> {
         }
         invalid.sort();
         invalid.dedup();
-        let long = split::is_long(&units, split::PART_SIZE);
-        split::check(
-            &mut units,
-            &invalid,
-            "support::invalidate_lane(out, lane);",
-            long,
-        );
         let method = split::Method {
             name: "evaluate",
             parameters: "gmin: f64, out: &mut Linearized",
             arguments: "gmin, out",
+            invalidate: "support::invalidate_lane(out, lane);",
         };
-        let body = split::write(&method, units, split::PART_SIZE);
+        let body = split::write(&method, units, &invalid, split::PART_SIZE)
+            .map_err(|what| self.unsupported(what, &self.model.site))?;
         lines.extend(body.lane_loop);
         parts.extend(body.parts);
         lines.push("    }".to_owned());
@@ -3753,28 +3755,6 @@ impl<'a> Emitter<'a> {
         Ok(lines)
     }
 
-    /// The lines of [`Self::write_nodes`] for the lane loop, one unit per
-    /// statement.
-    fn node_units(
-        &self,
-        needed: &[Demand],
-        kept: &[Vec<bool>],
-        flags: &mut NodeFlags,
-    ) -> Result<Vec<Vec<String>>, EmitError> {
-        let mut lines = Vec::new();
-        let bounds = self.write_nodes(needed, kept, "            ", flags, &mut lines)?;
-        let mut lines = lines.into_iter();
-        let mut at = 0;
-        let mut units = Vec::new();
-        for end in bounds {
-            if end > at {
-                units.push(lines.by_ref().take(end - at).collect());
-                at = end;
-            }
-        }
-        Ok(units)
-    }
-
     /// `evaluate_charge`: the charge out of each terminal and its derivative
     /// with respect to each terminal, from the nodes the charges read.
     /// A charge that is not finite marks the lane invalid, as an error in
@@ -3790,7 +3770,7 @@ impl<'a> Emitter<'a> {
         );
         self.lanes_check(&mut lines, "out");
         let mut flags = NodeFlags::new(self.model.graph.len());
-        let mut units = self.node_units(&self.needed_charge, kept, &mut flags)?;
+        let mut units = self.write_nodes(&self.needed_charge, kept, "            ", &mut flags)?;
         for (terminal, &net) in terminals.iter().enumerate() {
             let root = self.model.current_parts[net].and_then(|p| p.charge);
             units.push(vec![format!(
@@ -3819,19 +3799,14 @@ impl<'a> Emitter<'a> {
         }
         invalid.sort();
         invalid.dedup();
-        let long = split::is_long(&units, split::PART_SIZE);
-        split::check(
-            &mut units,
-            &invalid,
-            "support::invalidate_charge(out, lane);",
-            long,
-        );
         let method = split::Method {
             name: "evaluate_charge",
             parameters: "out: &mut capsaicin::newton::Charges",
             arguments: "out",
+            invalidate: "support::invalidate_charge(out, lane);",
         };
-        let body = split::write(&method, units, split::PART_SIZE);
+        let body = split::write(&method, units, &invalid, split::PART_SIZE)
+            .map_err(|what| self.unsupported(what, &self.model.site))?;
         lines.extend(body.lane_loop);
         lines.push("    }".to_owned());
         Ok((lines, body.parts))
