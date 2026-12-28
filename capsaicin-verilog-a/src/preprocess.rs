@@ -152,7 +152,7 @@ fn rejection(name: &str) -> String {
 
 /// One use of a macro: its name, where it was written, and the invocation
 /// that use was itself expanded from, if any.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Invocation {
     pub name: String,
     /// The span of the `` `name `` token at the call site.

@@ -994,11 +994,6 @@ fn integer_expressions_keep_literal_width_and_signedness_or_report_the_literal()
             "129'sh",
             "wider than 128 bits",
         ),
-        (
-            "parameter integer cmp = (4'sh7 + 4'sh1) < 4'sh0;",
-            "4'sh7",
-            "sized arithmetic",
-        ),
         ("parameter mask = 4'hf;", "4'hf", "unsigned"),
         (
             "parameter real wide = 4294967296 + 1;",
@@ -1015,6 +1010,11 @@ fn integer_expressions_keep_literal_width_and_signedness_or_report_the_literal()
         );
         assert!(error.contains(reason), "{error}");
     }
+    let source = module("parameter integer cmp = (4'sh7 + 4'sh1) < 4'sh0;", "");
+    assert_eq!(failures(&source), ["4'sh7", "4'sh1", "4'sh0"].map(|literal| format!(
+        "{}: error[invalid_type]: a 4-bit signed based constant in an expression needs sized arithmetic, which is not supported",
+        at(&source, literal)
+    )));
     let too_large = "9".repeat(309);
     let source = module(&format!("parameter real wide = {too_large};"), "");
     one_at(
@@ -1688,7 +1688,7 @@ const SIMPARAM: &str =
 const DDX: &str =
     "error[unsupported_operation]: ddx is not lowered: a derivative with respect to a branch probe is not in the graph";
 const DDX_PROBE: &str =
-    "error[invalid_type]: the second argument of ddx is a branch probe, such as V(a) or I(a, b) (LRM 4.5.6)";
+    "error[invalid_type]: the second argument of ddx must be a scalar node potential or a branch flow, such as V(a) or I(a, b) (LRM 4.5.6)";
 const NOISE: &str =
     "error[unsupported_operation]: {name} is not lowered: a noise source is not in the graph";
 const WHILE: &str = "error[unsupported_operation]: the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once";
@@ -1830,19 +1830,22 @@ fn simparam_takes_a_string_and_a_number_and_is_not_lowered() {
 
 #[test]
 fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
-    let items = "real g; branch (p, n) b; ";
-    // A potential or a flow access of a net, a branch or a pair of nets.
+    let items = "real g; branch (p, n) b; branch (p) to_ground; ";
+    // A scalar node potential or a branch flow (LRM 4.5.6).
     for probe in [
         "V(p)",
-        "V(p, n)",
-        "V(n, p)",
-        "V(b)",
+        "V(to_ground)",
         "potential(p)",
+        "I(n, p)",
         "I(b)",
         "flow(b)",
     ] {
         let source = module(items, &format!("g = ddx(V(p, n) * 2.0, {probe});"));
         one_at(&source, "ddx(", DDX);
+    }
+    for probe in ["V(p, n)", "V(n, p)", "V(b)", "potential(b)"] {
+        let source = module(items, &format!("g = ddx(1.0, {probe});"));
+        one_at(&source, probe, DDX_PROBE);
     }
     // A string is not an expression.
     let source = module(items, "g = ddx(\"a\", V(p));");
@@ -2147,4 +2150,171 @@ fn a_zero_potential_contribution_is_a_shorted_branch() {
             "error[implicit_equation]: a contribution to the potential V(p, n) is zero: shorting a branch, which collapses its nodes into one, is not supported",
         );
     }
+}
+
+#[test]
+fn aliases_are_reserved_in_nested_scopes() {
+    for declaration in [
+        "real duplicate;",
+        "parameter real duplicate = 1;",
+        "begin : duplicate ; end",
+    ] {
+        let source = module(
+            "parameter real original = 1; aliasparam duplicate = original; ",
+            &format!("begin : outer begin : inner {declaration} end end"),
+        );
+        assert_eq!(one(&source), format!(
+            "{}: error[duplicate_symbol]: 'duplicate' is an alias, and an alias name shall not occur elsewhere in the module (LRM 3.4.7)",
+            at_nth(&source, "duplicate", 1)));
+    }
+}
+
+#[test]
+fn an_assignment_without_a_graph_value_keeps_both_conditional_paths() {
+    for condition in ["x", "x + 1", "ddx(V(p)*V(p), V(p))"] {
+        let source = module(
+            "real x, y; ",
+            &format!(
+                "begin x = ddx(V(p)*V(p), V(p)); if ({condition}) ; else y = 1; I(p,n) <+ y; end"
+            ),
+        );
+        let found = failures(&source);
+        assert!(
+            found.contains(&format!("{}: {DDX}", at(&source, "ddx("))),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|d| d.contains("'y' may read a value retained")),
+            "{found:?}"
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|d| d.contains("'x' may read a value retained")),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_deferred_value_keeps_its_type_and_control_dependencies() {
+    let source = module(
+        "real x; ",
+        "begin x = ddx(V(p), V(p)); I(p,n) <+ x << 1; end",
+    );
+    assert_eq!(
+        failures(&source),
+        [
+            format!("{}: {DDX}", at(&source, "ddx(")),
+            format!(
+                "{}: {}",
+                at(&source, "x <<"),
+                INTEGER_OPERANDS.replace("{}", "<<")
+            ),
+        ]
+    );
+    // An unchanged instance parameter stays constant across a varying test.
+    let source = module(
+        "real x; ",
+        "begin x = $mfactor; if (V(p)) ; if (x) I(p,n) <+ ddt(V(p)); end",
+    );
+    one_at(&source, "$mfactor", MFACTOR);
+    // Selecting between two such values on a voltage makes the result varying.
+    let source = module(
+        "real x; ",
+        "begin x = $mfactor; if (V(p)) x = $mfactor + 1; if (x) I(p,n) <+ ddt(V(p)); end",
+    );
+    assert_eq!(
+        failures(&source),
+        [
+            format!("{}: {MFACTOR}", at_nth(&source, "$mfactor", 0)),
+            format!("{}: {MFACTOR}", at_nth(&source, "$mfactor", 1)),
+            format!("{}: {DDT_IN_CONDITIONAL}", at(&source, "ddt(")),
+        ]
+    );
+}
+
+#[test]
+fn a_deferred_operand_does_not_hide_an_independent_operand() {
+    for expression in [
+        "flicker_noise($mfactor, undeclared)",
+        "max($mfactor, undeclared)",
+        "$mfactor + undeclared",
+        "$mfactor ? undeclared : 2",
+    ] {
+        let source = module("", &format!("I(p,n) <+ {expression};"));
+        let found = failures(&source);
+        assert!(
+            found.contains(&format!("{}: {MFACTOR}", at(&source, "$mfactor"))),
+            "{found:?}"
+        );
+        assert!(
+            found.contains(&format!(
+                "{}: error[unknown_symbol]: 'undeclared' is not declared",
+                at(&source, "undeclared")
+            )),
+            "{found:?}"
+        );
+    }
+    let source = module("", "I(p,n) <+ white_noise(1) + flicker_noise(1, 2);");
+    assert_eq!(
+        failures(&source),
+        ["white_noise", "flicker_noise"].map(|word| format!(
+            "{}: {}",
+            at(&source, word),
+            NOISE.replace("{name}", word)
+        ))
+    );
+    let source = module("", "I(p,n) <+ white_noise($mfactor);");
+    assert_eq!(
+        failures(&source),
+        [
+            format!("{}: {MFACTOR}", at(&source, "$mfactor")),
+            format!(
+                "{}: {}",
+                at(&source, "white_noise"),
+                NOISE.replace("{name}", "white_noise")
+            )
+        ]
+    );
+}
+
+#[test]
+fn the_while_condition_is_inside_the_loop() {
+    const DDT_IN_LOOP: &str =
+        "error[unsupported_operation]: ddt cannot stand in a 'while' loop (LRM 4.5.15, 5.9)";
+    let source = module("real x; ", "while (ddt(V(p,n))) x = 0;");
+    assert_eq!(
+        failures(&source),
+        [
+            format!("{}: {WHILE}", at(&source, "while")),
+            format!("{}: {DDT_IN_LOOP}", at(&source, "ddt(")),
+        ]
+    );
+    let source = module("", "while (1) I(p,n) <+ ddt(missing);");
+    assert_eq!(failures(&source), [
+        format!("{}: {WHILE}", at(&source, "while")),
+        format!("{}: error[unsupported_operation]: a contribution cannot stand in a 'while' loop (LRM 5.9)", at(&source, "I(p,n)")),
+        format!("{}: {DDT_IN_LOOP}", at(&source, "ddt(")),
+        format!("{}: error[unknown_symbol]: 'missing' is not declared", at(&source, "missing")),
+    ]);
+}
+
+#[test]
+fn a_diagnostic_keeps_each_macro_invocation_chain() {
+    let source = format!("{ELECTRICAL}`define INNER $mfactor\n`define OUTER `INNER\nmodule m(p); inout p; electrical p; analog I(p) <+ `OUTER + `OUTER; endmodule");
+    let mut expected = vec![format!("{}: {MFACTOR}", at(&source, "$mfactor"))];
+    for n in 0..2 {
+        expected.push(format!(
+            "while expanding macro `INNER invoked at {}",
+            at(&source, "`INNER")
+        ));
+        expected.push(format!(
+            "expanded from macro `OUTER invoked at {}",
+            at_nth(&source, "`OUTER", n)
+        ));
+    }
+    assert_eq!(one(&source), expected.join("\n  "));
 }

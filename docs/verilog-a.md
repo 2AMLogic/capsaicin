@@ -916,18 +916,17 @@ and `tests/pinned_models.rs` holds its output to the committed list.
   (`DTEMP` for `TRISE`, `TREF` for `TR`), the names of the loop's
   condition and body bind, and no diagnostic of the run is an unresolved
   name, a type error or a range problem.
-- **What is left for #283 is 73 diagnostics**, each at the construct it
-  names and none a placeholder value: `ddx` 50, `white_noise` 8,
-  `flicker_noise` 2, `$mfactor` 2, `$simparam`, `$param_given` and the
-  `while` loop one each; the seven zero contributions to a potential,
-  `V(N1, N2) <+ 0.0`, that the model's collapsible-resistance macro
-  writes for a resistance of zero; and one read of a flow, `I(NOII)`, in
-  an expression. The other three top files of the directory, the NQS and
-  the self-heating module and JUNCAP, parse with no diagnostic too, and
-  leave diagnostics of the same two kinds, `unsupported_operation` and
-  `implicit_equation`, by the same command; none is pinned, and this
-  adds no NQS or self-heating support: their macro blocks are read by
-  the rules of this section and no other.
+- **73 diagnostics cover 112 construct occurrences for #283.** Repeated
+  calls from the same macro definition share one diagnostic, with an
+  invocation note for each call site. There are 50 `ddx` calls, 14
+  `white_noise` calls, two `flicker_noise` calls, two `$mfactor` reads,
+  one `$simparam` call and 34 `$param_given` calls. The remaining sites
+  are the `while` loop, the seven zero potential contributions from the
+  collapsible-resistance macro and the flow read `I(NOII)`. The other
+  three top files (NQS, the self-heating module and JUNCAP) also parse
+  cleanly. The same command reports only `unsupported_operation` and
+  `implicit_equation` across those inputs. The pinned lowerer test covers
+  the quasi-static module.
 
 What each construct does:
 
@@ -937,7 +936,7 @@ What each construct does:
 | an alias in the equations | as written | `invalid_type`: the LRM asks the equations to name a parameter by its original name, not by its alias, so an alias has no value, cannot be assigned, and hides an access function of the same name as a parameter does. The message names the parameter |
 | `aliasparam name = $mfactor;` | a hierarchical parameter system function is a legal target (3.4.7, 9.18); another system function is `invalid_declaration` | `unsupported_operation`: the function is not lowered, so neither is its alias |
 | `while (c) s` | a statement (5.9.1, A.6.8) | `unsupported_operation` at `while`: the graph has no loop and evaluates each statement once. The condition and the body are still resolved as if the body ran once, so a name that does not bind is diagnosed, and a named block as the body is a scope. What the body lowers is then undone, so nothing after the loop reports a second problem about it. A contribution in the loop is `unsupported_operation` and `ddt` in it too (5.9, 4.5.15) |
-| `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the second a potential or a flow access of a branch, a net or two nets, resolved without reading a flow, and the first any expression (4.5.6). Then `unsupported_operation`: the derivative is not in the graph. Whether `ddx` may stand in a conditional or a loop is not judged yet: the LRM names it the exception among analog operators, as it keeps no state (4.5.15) |
+| `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential (a branch to ground) or a branch flow, resolved without reading a flow (4.5.6). Then `unsupported_operation`: the derivative is not in the graph. Whether `ddx` may stand in a conditional or a loop is not judged yet: the LRM names it the exception among analog operators, as it keeps no state (4.5.15) |
 | `white_noise(pwr [, name])`, `flicker_noise(pwr, exp [, name])` | calls to a reserved word | one or two, two or three arguments, whose names resolve; the optional name is a string literal (4.6.4). Then `unsupported_operation`: a noise source is not in the graph |
 | `$mfactor` | a system function | takes no argument. Then `unsupported_operation`: the multiplier of the instance is not an input of the graph |
 | `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). Then `unsupported_operation`: a simulation parameter is not an input of the graph |
@@ -949,8 +948,10 @@ diagnostics that the module produced before (`css`, `csd`, `cgs`, `cgd`,
 `cds`, `cdd`, `cbs`, `cbd`) were not retention. Each capacitance is
 assigned from a `ddx` that the lowering refused, so its assignment bound
 nothing, and the read of it that followed in the same evaluation looked
-unassigned. A refused assignment now binds its variable, and the eight
-are gone; no diagnostic of the pinned list is a retained value.
+unassigned. The resolver now records the assignment even when the
+expression has no graph node. A conditional on that value considers both
+paths.
+The pinned diagnostic list contains no retained-value errors.
 
 #### Branches, voltages and contributions
 
@@ -1244,7 +1245,8 @@ block is read. The resistor of the LRM, `V(path) <+ r * I(path)`, is
 therefore two diagnostics here, as a potential contribution and a flow
 probe; the resistor of this repository's fixture, `I(res) <+ V(res) / r`,
 is the form the stage lowers. A run reports the same problem at the same
-place once, however many names lead there, and stops at 100 diagnostics.
+place once, keeps the invocation chain for every distinct macro expansion
+at that place and stops at 100 distinct diagnostics.
 
 ### The generated devices
 

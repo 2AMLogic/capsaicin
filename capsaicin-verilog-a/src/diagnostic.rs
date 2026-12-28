@@ -187,8 +187,9 @@ pub(crate) fn invocation_notes(
 ///
 /// The [`Display`](fmt::Display) implementation is
 /// `path:line:column: error[kind]: message`, followed by one indented line per
-/// note. A note names the macro invocations that put the offending text in
-/// the stream, innermost first.
+/// note. Each macro invocation chain starts with the innermost call.
+/// Lowering can attach several chains to the same diagnostic when a
+/// definition was expanded at different sites.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub kind: DiagnosticKind,
@@ -262,6 +263,10 @@ impl Diagnostics {
 
     pub fn push(&mut self, diagnostic: Diagnostic) {
         self.items.push(diagnostic);
+    }
+
+    pub(crate) fn extend_notes(&mut self, index: usize, notes: Vec<String>) {
+        self.items[index].notes.extend(notes);
     }
 
     pub fn is_empty(&self) -> bool {
