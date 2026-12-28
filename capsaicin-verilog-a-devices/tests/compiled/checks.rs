@@ -3,8 +3,10 @@ pub use capsaicin_verilog_a_devices::support;
 
 pub mod angle;
 pub mod binding;
+pub mod charged_slope;
 pub mod charges;
 pub mod conditional;
+pub mod derivative;
 pub mod divided;
 pub mod guarded;
 pub mod junction;
@@ -13,7 +15,9 @@ pub mod normalized;
 pub mod powerlaw;
 pub mod product;
 pub mod radial;
+pub mod slopes;
 pub mod transfer;
+pub mod transconductance;
 pub mod varactor;
 
 use capsaicin::newton::{Block, Charges, Linearized};
@@ -41,6 +45,33 @@ fn compare(
     lanes: &[&[f64]],
     parameters: &[Vec<Value>],
     constants: Constants,
+) {
+    compare_to(model, block, lanes, parameters, constants, 0.0);
+}
+
+/// `actual` against `expected`, exactly at a zero tolerance, or within
+/// the relative `tolerance`.
+fn within(tolerance: f64, actual: f64, expected: f64, what: &str) {
+    if tolerance == 0.0 {
+        assert_eq!(actual, expected, "{what}");
+    } else {
+        assert!(
+            (actual - expected).abs() <= tolerance * expected.abs().max(f64::MIN_POSITIVE),
+            "{what}: {actual:e} here, {expected:e} in the graph"
+        );
+    }
+}
+
+/// [`compare`] with the currents exact and the conductances within the
+/// relative `tolerance`: a second derivative, as a `ddx` feeding a flow
+/// gives, is plain arithmetic over the graph's exact sums.
+fn compare_to(
+    model: &mut Model,
+    block: &dyn Block,
+    lanes: &[&[f64]],
+    parameters: &[Vec<Value>],
+    constants: Constants,
+    tolerance: f64,
 ) {
     let terminals = block.terminals();
     let voltages: Vec<_> = (0..terminals)
@@ -82,11 +113,11 @@ fn compare(
                     model.name
                 );
                 for (j, &other) in model.ports.iter().enumerate() {
-                    assert_eq!(
+                    within(
+                        tolerance,
                         out.conductance(i, j, lane),
                         reference.conductance[net][other],
-                        "{} slope {i},{j}, lane {lane}",
-                        model.name
+                        &format!("{} slope {i},{j}, lane {lane}", model.name),
                     );
                 }
                 // The charge and the capacitances, which the graph holds as
@@ -105,13 +136,11 @@ fn compare(
                 );
                 for (j, &other) in model.ports.iter().enumerate() {
                     let expected = reference.capacitance[net][other];
-                    assert!(
-                        (charges.capacitance(i, j, lane) - expected).abs()
-                            <= 1e-12 * expected.abs().max(f64::MIN_POSITIVE),
-                        "{} capacitance {i},{j}, lane {lane}: {} against {}",
-                        model.name,
+                    within(
+                        tolerance.max(1e-12),
                         charges.capacitance(i, j, lane),
-                        expected
+                        expected,
+                        &format!("{} capacitance {i},{j}, lane {lane}", model.name),
                     );
                 }
             }
@@ -577,4 +606,78 @@ fn logarithmic_charge_keeps_a_finite_total_derivative() {
         [0.0],
         [2e-12 / std::f64::consts::LN_10],
     );
+}
+
+/// The relative tolerance of a conductance or a capacitance that is a
+/// second derivative: the block's plain arithmetic over the graph's exact
+/// sums differs by rounding only.
+const TOLERANCE: f64 = 1e-12;
+
+/// A `ddx` feeding a contribution (LRM 4.5.6): the current is the
+/// derivative and the conductance a second derivative, each the graph's;
+/// a ddx of a ddt gives the charge its derivative; and the functions of
+/// LRM 4.3 under a ddx, with the ties of min, max and abs, agree too.
+#[test]
+fn a_ddx_feeding_a_contribution_has_the_graphs_values_and_jacobian() {
+    use charged_slope::{ChargedSlope, ChargedSlopeInstance};
+    use derivative::{Derivative, DerivativeInstance};
+    use slopes::{Slopes, SlopesInstance};
+    use transconductance::{Transconductance, TransconductanceInstance};
+
+    let mut reference = model("derivative");
+    let biases: [[f64; 2]; 4] = [[1.0, 0.0], [-0.5, 0.2], [0.0, 0.0], [3.0, -1.0]];
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    let instance = DerivativeInstance::bind(300.0, &[]).unwrap();
+    let block = Derivative::from_instances(&vec![instance; 4]).unwrap();
+    let parameters = vec![reference.parameter_values(300.0, &[]).unwrap(); 4];
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, 1);
+    block.evaluate(&[1.0, 0.0], 0.0, &mut out);
+    assert_eq!(out.current(0, 0), 3.0, "3 v^2 at 1 V");
+    assert_eq!(out.conductance(0, 0, 0), 6.0, "6 v at 1 V");
+
+    let mut reference = model("transconductance");
+    let biases: [[f64; 2]; 3] = [[0.0, 0.0], [0.025, 0.0], [-0.4, 0.1]];
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    let instance = TransconductanceInstance::bind(300.0, &[]).unwrap();
+    let mut block = Transconductance::from_instances(&vec![instance; 3]).unwrap();
+    let parameters = vec![reference.parameter_values(300.0, &[]).unwrap(); 3];
+    for constants in [Constants::LRM, Constants::CODATA_2018] {
+        block.constants = constants;
+        compare_to(&mut reference, &block, &lanes, &parameters, constants, TOLERANCE);
+    }
+
+    let mut reference = model("charged_slope");
+    let biases: [[f64; 2]; 3] = [[1.0, 0.0], [-2.0, 0.5], [0.0, 0.0]];
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    let instance = ChargedSlopeInstance::bind(300.0, &[]).unwrap();
+    let block = ChargedSlope::from_instances(&vec![instance; 3]).unwrap();
+    assert!(block.has_charge());
+    let parameters = vec![reference.parameter_values(300.0, &[]).unwrap(); 3];
+    compare_to(&mut reference, &block, &lanes, &parameters, Constants::LRM, TOLERANCE);
+    // ddx(v^3, V(n)) is -3 v^2, the resistive part at 1 V; the charge
+    // 2 c v, with capacitance 2 c.
+    let mut out = Linearized::new(2, 1);
+    let mut charges = Charges::new(2, 1);
+    block.evaluate(&[1.0, 0.0], 0.0, &mut out);
+    block.evaluate_charge(&[1.0, 0.0], &mut charges);
+    assert_eq!(out.current(0, 0), -3.0);
+    assert_eq!(charges.charge(0, 0), 2.0e-12);
+    assert_eq!(charges.capacitance(0, 0, 0), 2.0e-12);
+
+    let mut reference = model("slopes");
+    // v is 1.5, 2.5 and 3.5: the tie of abs at 2.5, and of min and max at
+    // 3.0 beside it.
+    let biases: [[f64; 2]; 5] = [
+        [-1.0, 0.0],
+        [0.0, 0.0],
+        [0.5, 0.0],
+        [0.75, 0.0],
+        [1.0, -0.25],
+    ];
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    let instance = SlopesInstance::bind(300.0, &[]).unwrap();
+    let block = Slopes::from_instances(&vec![instance; 5]).unwrap();
+    let parameters = vec![reference.parameter_values(300.0, &[]).unwrap(); 5];
+    compare_to(&mut reference, &block, &lanes, &parameters, Constants::LRM, TOLERANCE);
 }

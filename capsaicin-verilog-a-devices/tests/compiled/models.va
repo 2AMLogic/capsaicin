@@ -156,3 +156,62 @@ module logarithm(p, n);
   electrical p, n;
   analog I(p, n) <+ ddt(1p * (log(0.5 + 1e308*V(p, n)) / 1e308));
 endmodule
+
+// A ddx feeding a contribution (LRM 4.5.6): the current is the derivative
+// of v^3 in p, 3 v^2, and the conductance a second derivative, 6 v.
+module derivative(p, n);
+  inout p, n;
+  electrical p, n;
+  analog begin : evaluate
+    real v, slope;
+    v = V(p, n);
+    slope = ddx(v * v * v, V(p));
+    I(p, n) <+ slope;
+  end
+endmodule
+
+// The small-signal conductance of a diode, read beside its current. The
+// probe V(p) is a net to ground that the expression never reads as a
+// voltage: the block has no terminal for ground and needs none.
+module transconductance(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real is = 1.0f;
+  analog begin : evaluate
+    real i, g;
+    i = is * (exp(V(p, n) / $vt) - 1.0);
+    g = ddx(i, V(p));
+    I(p, n) <+ i;
+    I(p, n) <+ 0.5 * g;
+  end
+endmodule
+
+// The derivative of a charge: ddx(ddt(q), V(p)) is ddt(dq/dV(p)), a flow
+// whose charge is the derivative of q and whose capacitance its second
+// derivative; beside it a derivative through the other terminal.
+module charged_slope(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real c = 1.0p;
+  analog begin : evaluate
+    real v;
+    v = V(p, n);
+    I(p, n) <+ ddx(ddt(c * v * v), V(p));
+    I(p, n) <+ ddx(v * v * v, V(n));
+  end
+endmodule
+
+// The functions of LRM 4.3 under a ddx, at biases that meet the ties of
+// min, max and abs and stay off the singular points of the rest.
+module slopes(p, n);
+  inout p, n;
+  electrical p, n;
+  analog begin : evaluate
+    real v, a, b, g;
+    v = V(p, n) + 2.5;
+    a = sqrt(v) + ln(v) + pow(v, 1.5) + hypot(v, 1.0) + tanh(v) + atan2(v, 1.0);
+    b = min(v, 3.0) + max(v, 3.0) + abs(v - 2.5);
+    g = ddx(a + b, V(p));
+    I(p, n) <+ g;
+  end
+endmodule
