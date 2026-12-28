@@ -485,21 +485,14 @@ impl Emitter<'_> {
         stack.extend(self.gmin_branches().into_iter().map(|(_, _, node, _)| node));
         self.needed = self.reach(stack);
         self.needed_charge = self.reach(self.charge_roots().collect());
-        // Reached branch updates are still checked at the operating point
-        // when a later zero potential contribution discards their charge.
-        let updates = self
-            .model
-            .statement_checks
-            .iter()
-            .filter_map(|check| check.branch_assignment.map(|_| check.value));
         self.flow_nodes = self.reach(
             self.model
                 .flows
                 .iter()
                 .chain(&self.model.currents)
                 .flatten()
+                .chain(&self.model.discarded_flows)
                 .copied()
-                .chain(updates)
                 .collect(),
         );
         self.find_ddt_readers();

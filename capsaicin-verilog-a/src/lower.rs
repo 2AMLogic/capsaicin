@@ -788,6 +788,9 @@ pub struct Model {
     /// [`Model::currents`].
     pub current_parts: Vec<Option<FlowParts>>,
     pub(crate) statement_checks: Vec<StatementCheck>,
+    /// Stamps discarded by a change to the potential source type.
+    /// Their already executed updates are still checked at DC.
+    pub(crate) discarded_flows: Vec<NodeId>,
 }
 
 /// A statement or condition that executes when its enclosing path is active.
@@ -1339,6 +1342,7 @@ struct ExpressionMark {
     branches: usize,
     voltages: usize,
     checks: usize,
+    discarded_flows: usize,
     deferred: usize,
     derivatives: Derivatives,
 }
@@ -1377,6 +1381,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 flow_parts: Vec::new(),
                 current_parts: Vec::new(),
                 statement_checks: Vec::new(),
+                discarded_flows: Vec::new(),
             },
             names: Vec::new(),
             marks: Vec::new(),
@@ -3005,6 +3010,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         self.sources
             .resize(self.model.branches.len(), BranchState::default());
+        if let Some(flow) = self.sources[access.branch].flow {
+            self.model.discarded_flows.push(flow.stamp);
+        }
         self.sources[access.branch] = BranchState {
             flow: None,
             short: Some(Collapse {
@@ -4006,6 +4014,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             branches: self.model.branches.len(),
             voltages: self.model.voltages.len(),
             checks: self.model.statement_checks.len(),
+            discarded_flows: self.model.discarded_flows.len(),
             deferred: self.deferred.len(),
             derivatives: self.derivatives.clone(),
         }
@@ -4031,6 +4040,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         self.model.statement_checks.truncate(mark.checks);
+        self.model.discarded_flows.truncate(mark.discarded_flows);
         self.deferred.truncate(mark.deferred);
         self.derivatives = mark.derivatives;
     }
@@ -4556,6 +4566,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             check.guard = check.guard.map(mapped);
         }
         for flow in self.model.flows.iter_mut().flatten() {
+            *flow = mapped(*flow);
+        }
+        for flow in &mut self.model.discarded_flows {
             *flow = mapped(*flow);
         }
         for collapse in &mut self.model.collapses {
