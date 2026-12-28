@@ -3,9 +3,10 @@
 //! The parser is written from the grammar of the Verilog-AMS language
 //! reference manual, version 2.4.0 ([`docs/sources.md`]): Annex A for the
 //! shape of each construct, clause 4.2 for the operators and their
-//! precedence, clause 3.4 for parameters and their ranges, clauses 3.6 and
+//! precedence, clause 3.4 for parameters, their ranges and their aliases,
+//! clauses 3.6 and
 //! 3.12 for natures, disciplines and branches, and clause 5 for the analog
-//! block and its statements. It accepts the subset [`docs/verilog-a.md`]
+//! block, its statements and its loops. It accepts the subset [`docs/verilog-a.md`]
 //! describes; every other construct of the language is a diagnostic, so
 //! nothing the preprocessor produced is dropped without one.
 //!
@@ -1196,6 +1197,9 @@ impl<'a> Run<'a> {
                 Some(TokenKind::Keyword("branch")) => {
                     self.branch_declaration(attributes).map(Item::Branch)
                 }
+                Some(TokenKind::Keyword("aliasparam")) => {
+                    self.alias_declaration(attributes).map(Item::Alias)
+                }
                 Some(TokenKind::Keyword("inout" | "input" | "output")) => {
                     if declared_in_header {
                         self.error_here(
@@ -1426,6 +1430,40 @@ impl<'a> Run<'a> {
             attributes,
             terminals,
             names,
+            site: self.site_from(&first),
+        })
+    }
+
+    /// `aliasparam name = target;` (LRM 3.4.7): another name for a
+    /// parameter, or for a hierarchical parameter system function such as
+    /// `$mfactor` (LRM 9.18). One alias per declaration.
+    fn alias_declaration(&mut self, attributes: Vec<Attribute>) -> Option<AliasDeclaration> {
+        let first = self.here()?;
+        self.bump();
+        let name = self.name_or_error("the name of the alias");
+        let target = if !self.expect_punct("=", "'=' and a parameter after the name of an alias") {
+            self.sync_declaration();
+            return None;
+        } else if let Some(parameter) = self.name() {
+            AliasTarget::Parameter(parameter)
+        } else if let Some(TokenKind::SystemIdent(text)) = self.peek_kind() {
+            // The system identifier, with its `$`.
+            let text = text.clone();
+            let site = self.here()?;
+            self.bump();
+            AliasTarget::System(Name::new(text, site))
+        } else {
+            self.expected("the parameter the alias names");
+            self.sync_declaration();
+            return None;
+        };
+        if !self.expect_punct(";", "';' after the alias declaration") {
+            self.sync_declaration();
+        }
+        Some(AliasDeclaration {
+            attributes,
+            name,
+            target,
             site: self.site_from(&first),
         })
     }
@@ -1743,6 +1781,10 @@ impl<'a> Run<'a> {
             }
             TokenKind::Keyword("begin") => return Some(self.block(first, attributes, before_else)),
             TokenKind::Keyword("if") => StatementKind::If(self.if_statement(before_else)?),
+            TokenKind::Keyword("while") => {
+                let (condition, body) = self.while_statement(before_else)?;
+                StatementKind::While { condition, body }
+            }
             TokenKind::SystemIdent(text) => {
                 let token = self.bump()?;
                 let name = Name::new(text.clone(), self.site_of(token));
@@ -1758,7 +1800,7 @@ impl<'a> Run<'a> {
                 StatementKind::SystemTask { name, arguments }
             }
             TokenKind::Ident(_) | TokenKind::EscapedIdent(_) => self.expression_statement()?,
-            TokenKind::Keyword("parameter" | "localparam" | "integer" | "real") => {
+            TokenKind::Keyword("parameter" | "localparam" | "integer" | "real" | "aliasparam") => {
                 self.error_here(
                     DiagnosticKind::UnexpectedToken,
                     "a local declaration must be at the start of a named block",
@@ -1910,7 +1952,7 @@ impl<'a> Run<'a> {
                     }
                 }
                 Some(TokenKind::Keyword(
-                    "reg" | "time" | "realtime" | "string" | "genvar" | "event",
+                    "reg" | "time" | "realtime" | "string" | "genvar" | "event" | "aliasparam",
                 )) => {
                     self.attributes();
                     self.unsupported_declaration();
@@ -2002,6 +2044,28 @@ impl<'a> Run<'a> {
             }
         }
         Some(IfStatement { arms, otherwise })
+    }
+
+    /// `while (c) s` (LRM 5.9.1).
+    fn while_statement(&mut self, before_else: bool) -> Option<(Expr, Box<Statement>)> {
+        self.bump();
+        if !self.expect_punct("(", "'(' after 'while'") {
+            self.sync_statement();
+            return None;
+        }
+        let condition = match self.expression() {
+            Some(condition) => condition,
+            None => {
+                self.sync_statement();
+                return None;
+            }
+        };
+        if !self.expect_punct(")", "')' after the condition of 'while'") {
+            self.sync_statement();
+            return None;
+        }
+        let body = self.statement("a statement after the condition of 'while'", before_else)?;
+        Some((condition, Box::new(body)))
     }
 
     // ---- expressions ----

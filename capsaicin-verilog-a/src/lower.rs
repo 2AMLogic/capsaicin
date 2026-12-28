@@ -11,11 +11,14 @@
 //! [`Input::Parameter`] per parameter and [`Input::Temperature`] for
 //! `$temperature` and `$vt`. The lowering follows the Verilog-AMS language
 //! reference manual, version 2.4.0 ([`docs/sources.md`]): clause 3.4 for
-//! parameters, 3.6 for natures, disciplines and access functions, 3.12 for
-//! branches, 4.2 for the operators and their types, 4.3 for the functions,
-//! 4.4 and 5.5 for signal access, 5.6 for contributions and 5.8 for the
-//! conditional statement. What it does not lower is a diagnostic, so
-//! nothing the parser accepted is dropped without one.
+//! parameters and their aliases, 3.6 for natures, disciplines and access
+//! functions, 3.12 for branches, 4.2 for the operators and their types, 4.3
+//! for the functions, 4.4 and 5.5 for signal access, 5.6 for contributions,
+//! 5.8 for the conditional statement and 5.9 for the loops. What it does
+//! not lower is a diagnostic, so nothing the parser accepted is dropped
+//! without one: the constructs it resolves but does not evaluate, such as
+//! [`ddx`](Self::ddx), the noise sources and [`while`](Self::while_statement)
+//! loops, are each named where they stand.
 //!
 //! A model is evaluated at an operating point by
 //! [`Model::operating_point`] and differentiated by
@@ -27,13 +30,14 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::ast::{
-    Aspect, Attribute, BinaryOp, Block, BranchDeclaration, Callee, Declaration, Description,
-    Direction, DisciplineItem, Expr, ExprKind, IfStatement, Item, Module, Name, NetDeclaration,
-    ParameterAssignment, ParameterDeclaration, ParameterKeyword, ParameterType, Parent,
-    PortDeclaration, RangeKeyword, Site, Statement, StatementKind, SyntaxTree, Terminal, UnaryOp,
-    ValueRange, VariableType,
+    AliasDeclaration, AliasTarget, Aspect, Attribute, BinaryOp, Block, BranchDeclaration, Callee,
+    Declaration, Description, Direction, DisciplineItem, Expr, ExprKind, IfStatement, Item, Module,
+    Name, NetDeclaration, ParameterAssignment, ParameterDeclaration, ParameterKeyword,
+    ParameterType, Parent, PortDeclaration, RangeKeyword, Site, Statement, StatementKind,
+    SyntaxTree, Terminal, UnaryOp, ValueRange, VariableType,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::diff::FlowParts;
@@ -41,7 +45,7 @@ use crate::graph::{
     EvalError, Evaluation, Function, Graph, Input, Inputs, NodeId, NodeKind, Type, Value,
 };
 use crate::lexer::{self, Base};
-use crate::preprocess::MAX_DIAGNOSTICS;
+use crate::preprocess::{Invocation, MAX_DIAGNOSTICS};
 use crate::source::Span;
 
 /// Resolves the names of a [`SyntaxTree`] and lowers its modules.
@@ -65,6 +69,7 @@ impl Lowerer {
             natures: Vec::new(),
             disciplines: Vec::new(),
             diagnostics: Diagnostics::new(),
+            expansions: HashSet::new(),
         };
         for description in &tree.descriptions {
             if let Description::Nature(nature) = description {
@@ -107,6 +112,8 @@ struct Run<'a> {
     natures: Vec<NatureInfo>,
     disciplines: Vec<DisciplineInfo>,
     diagnostics: Diagnostics,
+    /// Invocation chains already attached to each diagnostic at a macro definition.
+    expansions: HashSet<(usize, Arc<Invocation>)>,
 }
 
 struct NatureInfo {
@@ -147,25 +154,31 @@ impl DisciplineInfo {
 }
 
 impl<'a> Run<'a> {
-    fn full(&self) -> bool {
-        self.diagnostics.len() >= MAX_DIAGNOSTICS
-    }
-
     fn report(&mut self, kind: DiagnosticKind, site: &Site, message: impl Into<String>) {
         let message = message.into();
-        // The same problem at the same place is reported once, however
-        // many names lead there.
-        let repeated = self.diagnostics.iter().any(|diagnostic| {
-            diagnostic.span == site.start
-                && diagnostic.kind == kind
-                && diagnostic.message == message
-        });
-        if self.full() || repeated {
-            return;
+        let existing = self
+            .diagnostics
+            .iter()
+            .position(|d| d.span == site.start && d.kind == kind && d.message == message);
+        let index = match existing {
+            Some(index) => index,
+            None if self.diagnostics.len() >= MAX_DIAGNOSTICS => return,
+            None => {
+                let index = self.diagnostics.len();
+                self.diagnostics.push(Diagnostic::new(
+                    kind,
+                    site.start,
+                    self.tree.location(site),
+                    message,
+                ));
+                index
+            }
+        };
+        if let Some(invocation) = &site.invocation {
+            if self.expansions.insert((index, Arc::clone(invocation))) {
+                self.diagnostics.extend_notes(index, self.tree.notes(site));
+            }
         }
-        let diagnostic = Diagnostic::new(kind, site.start, self.tree.location(site), message)
-            .with_notes(self.tree.notes(site));
-        self.diagnostics.push(diagnostic);
     }
 
     fn declare_nature(&mut self, nature: &crate::ast::Nature) {
@@ -607,8 +620,11 @@ enum Binding {
     Block,
     /// A parameter: its index in the model.
     Parameter(usize),
+    /// An alias of a parameter, which has no value of its own in the
+    /// equations of the module (LRM 3.4.7). The alias it names is in
+    /// [`Model::aliases`] once resolved.
+    Alias,
     Variable {
-        ty: Type,
         index: usize,
         value: VariableValue,
     },
@@ -616,14 +632,87 @@ enum Binding {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct VariableValue {
-    node: NodeId,
+    number: Number,
+    /// Most recent write reaching this binding, including in either arm
+    /// of a merge. Two deferred values have no graph IDs to compare.
+    last_write: usize,
     /// Every path to this point has assigned the variable in this evaluation.
     assigned: bool,
 }
 
+/// A resolved numeric expression. Type checking and control flow still use
+/// its type and constancy when an operation has no graph representation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Number {
+    ty: Type,
+    constant: bool,
+    node: Option<NodeId>,
+}
+
+impl Number {
+    fn from_node(graph: &Graph, id: NodeId) -> Number {
+        let node = graph.node(id);
+        Number {
+            ty: node.ty,
+            constant: node.constant,
+            node: Some(id),
+        }
+    }
+
+    fn literal_condition(self, graph: &Graph) -> Option<bool> {
+        match graph.node(self.node?).kind {
+            NodeKind::Integer(value) => Some(value != 0),
+            NodeKind::Real(value) => Some(value != 0.0),
+            _ => None,
+        }
+    }
+
+    /// The arms already have a common type. With a deferred operand a
+    /// literal test can still determine the result.
+    fn select(self, graph: &mut Graph, then: Number, otherwise: Number, site: &Site) -> Number {
+        if let (Some(condition), Some(left), Some(right)) = (self.node, then.node, otherwise.node) {
+            let node = graph.push(
+                NodeKind::Select {
+                    condition,
+                    then: left,
+                    otherwise: right,
+                },
+                then.ty,
+                site.clone(),
+            );
+            return Self::from_node(graph, node);
+        }
+        match self.literal_condition(graph) {
+            Some(true) => then,
+            Some(false) => otherwise,
+            None => Number::unlowered(
+                then.ty,
+                self.constant && then.constant && otherwise.constant,
+            ),
+        }
+    }
+
+    fn unlowered(ty: Type, constant: bool) -> Self {
+        Self {
+            ty,
+            constant,
+            node: None,
+        }
+    }
+
+    fn map(self, ty: Type, build: impl FnOnce(NodeId) -> NodeId) -> Self {
+        Self {
+            ty,
+            node: self.node.map(build),
+            ..self
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 struct VariableUsage {
     name: String,
-    written: bool,
+    writes: usize,
     /// The first use that might see the value from before this evaluation.
     read_before_write: Option<Site>,
 }
@@ -645,6 +734,9 @@ pub struct Model {
     /// reference.
     pub branches: Vec<Branch>,
     pub parameters: Vec<Parameter>,
+    /// The aliases of its parameters, `aliasparam name = parameter;`, in
+    /// declaration order (LRM 3.4.7).
+    pub aliases: Vec<ParameterAlias>,
     /// The contributions of the analog block in statement order, with the
     /// arms of an `if` merged into one contribution per branch for inspection.
     pub contributions: Vec<Contribution>,
@@ -746,9 +838,20 @@ pub enum ParameterDefault {
     /// The default as a node of the graph, which reads the parameters
     /// declared before it as inputs.
     Number(NodeId),
+    /// The default was diagnosed and has no graph value.
+    Unlowered,
     Text(String),
     /// Index of an earlier string parameter, resolved after overrides.
     TextParameter(usize),
+}
+
+/// Another name for a parameter, for overriding it (LRM 3.4.7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParameterAlias {
+    pub name: String,
+    /// The parameter it names, as an index into [`Model::parameters`].
+    pub parameter: usize,
+    pub site: Site,
 }
 
 /// One end of an [`Interval`].
@@ -806,6 +909,8 @@ pub struct OperatingPoint {
 #[non_exhaustive]
 pub enum ParameterError {
     Evaluation(EvalError),
+    /// The default has no graph value.
+    UnloweredDefault(usize),
     /// A value of a type the parameter does not take.
     Type {
         parameter: usize,
@@ -843,6 +948,9 @@ impl fmt::Display for ParameterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParameterError::Evaluation(error) => write!(f, "{error}"),
+            ParameterError::UnloweredDefault(parameter) => {
+                write!(f, "the default of parameter {parameter} was not lowered")
+            }
             ParameterError::Type { parameter, value } => write!(
                 f,
                 "the value {value} has the wrong type for parameter {parameter}"
@@ -876,6 +984,15 @@ impl Model {
         self.parameters
             .iter()
             .position(|p| !p.local && p.name == name)
+    }
+
+    /// The parameter an alias of the module names, as an index into
+    /// [`Model::parameters`] (LRM 3.4.7).
+    pub fn alias(&self, name: &str) -> Option<usize> {
+        self.aliases
+            .iter()
+            .find(|alias| alias.name == name)
+            .map(|alias| alias.parameter)
     }
 
     /// The index of the net called `name`.
@@ -978,6 +1095,9 @@ impl Model {
                     }
                 }
                 None => match &parameter.default {
+                    ParameterDefault::Unlowered => {
+                        return Err(ParameterError::UnloweredDefault(index));
+                    }
                     ParameterDefault::Text(text) => Value::String(text.clone()),
                     ParameterDefault::TextParameter(source) => values[*source].clone(),
                     ParameterDefault::Number(node) => {
@@ -1083,6 +1203,8 @@ struct ModelRun<'a, 'b> {
     /// How many conditionals whose condition can change during a
     /// simulation enclose what is being lowered (LRM 4.5.15).
     conditionals: usize,
+    /// How many `while` loops enclose what is being lowered (LRM 5.9).
+    loops: usize,
     /// Number of analog operators lowered. Comparing this before and after
     /// an expression detects operators in its syntax, even in nested calls.
     analog_operators: usize,
@@ -1092,6 +1214,24 @@ struct ModelRun<'a, 'b> {
     constant: Option<&'static str>,
     /// The one `$temperature` input node, when the module reads it.
     temperature: Option<NodeId>,
+    /// The aliases declared so far, waiting for every module-level
+    /// declaration to be read before their targets resolve.
+    pending_aliases: Vec<(Name, AliasTarget)>,
+}
+
+/// State to restore when a loop iteration is resolved without lowering it.
+struct Checkpoint {
+    names: Vec<(String, Binding)>,
+    variables: Vec<VariableUsage>,
+    graph: usize,
+    temperature: Option<NodeId>,
+    branches: usize,
+    voltages: usize,
+    parameters: usize,
+    flows: Vec<Option<NodeId>>,
+    checks: usize,
+    frame: usize,
+    analog_operators: usize,
 }
 
 impl<'a, 'b> ModelRun<'a, 'b> {
@@ -1107,6 +1247,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 voltages: Vec::new(),
                 branches: Vec::new(),
                 parameters: Vec::new(),
+                aliases: Vec::new(),
                 contributions: Vec::new(),
                 flows: Vec::new(),
                 currents: Vec::new(),
@@ -1122,9 +1263,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             guard: None,
             variables: Vec::new(),
             conditionals: 0,
+            loops: 0,
             analog_operators: 0,
             constant: None,
             temperature: None,
+            pending_aliases: Vec::new(),
         }
     }
 
@@ -1278,9 +1421,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 Item::Nets(declaration) => this.check_attributes(&declaration.attributes),
                 Item::Branch(declaration) => this.branch_declaration(declaration),
                 Item::Declaration(declaration) => this.declaration(declaration, false),
+                Item::Alias(declaration) => this.alias_declaration(declaration),
                 _ => {}
             }
         }
+        this.resolve_aliases();
         // Block names are declared before any statement of their scope
         // resolves a name.
         for item in &module.items {
@@ -1354,16 +1499,140 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .find_map(|(n, b)| (n == name).then_some(b))
     }
 
+    /// ` of the parameter 'X'` when the alias `name` was resolved to a
+    /// parameter, else nothing: the rest of a message about an alias.
+    fn of_its_parameter(&self, name: &str) -> String {
+        self.model
+            .aliases
+            .iter()
+            .find(|alias| alias.name == name)
+            .map_or_else(String::new, |alias| {
+                format!(
+                    " of the parameter '{}'",
+                    self.model.parameters[alias.parameter].name
+                )
+            })
+    }
+
     fn declare_name(&mut self, name: &Name, binding: Binding) {
         let mark = self.marks.last().copied().unwrap_or(0);
-        if self.names[mark..].iter().any(|(n, _)| n == &name.text) {
-            self.report(
+        let conflict = self
+            .names
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, (text, binding))| {
+                let reserved = index >= mark || *binding == Binding::Alias;
+                (reserved && text == &name.text).then_some(binding)
+            });
+        match conflict {
+            Some(Binding::Alias) => self.report(
+                DiagnosticKind::DuplicateSymbol,
+                &name.site,
+                format!(
+                    "'{}' is an alias, and an alias name shall not occur elsewhere in the module (LRM 3.4.7)",
+                    name.text
+                ),
+            ),
+            Some(_) => self.report(
                 DiagnosticKind::DuplicateSymbol,
                 &name.site,
                 format!("'{}' is declared twice in one scope", name.text),
-            );
+            ),
+            None => {}
         }
         self.names.push((name.text.clone(), binding));
+    }
+
+    /// `aliasparam name = parameter;` (LRM 3.4.7). The alias is a name of
+    /// the module's scope from here on, so a declaration that clashes with
+    /// it is a duplicate. Which parameter it names is resolved once every
+    /// module-level declaration is read, as the module items of Annex A.1.4
+    /// may stand in any order.
+    fn alias_declaration(&mut self, declaration: &AliasDeclaration) {
+        self.check_attributes(&declaration.attributes);
+        if self.names.iter().any(|(n, _)| n == &declaration.name.text) {
+            self.report(
+                DiagnosticKind::DuplicateSymbol,
+                &declaration.name.site,
+                format!(
+                    "'{}' is already declared, and an alias name shall not occur elsewhere in the module (LRM 3.4.7)",
+                    declaration.name.text
+                ),
+            );
+            return;
+        }
+        self.names
+            .push((declaration.name.text.clone(), Binding::Alias));
+        self.pending_aliases
+            .push((declaration.name.clone(), declaration.target.clone()));
+    }
+
+    /// Binds each alias to the parameter it names (LRM 3.4.7).
+    fn resolve_aliases(&mut self) {
+        for (name, target) in std::mem::take(&mut self.pending_aliases) {
+            match target {
+                AliasTarget::Parameter(parameter) => match self.lookup(&parameter.text).cloned() {
+                    Some(Binding::Parameter(index)) => self.model.aliases.push(ParameterAlias {
+                        name: name.text,
+                        parameter: index,
+                        site: name.site,
+                    }),
+                    found => {
+                        let (kind, what) = match found {
+                            None => (DiagnosticKind::UnknownSymbol, "is not declared"),
+                            Some(Binding::Alias) => (
+                                DiagnosticKind::InvalidDeclaration,
+                                "is an alias, not a parameter",
+                            ),
+                            Some(_) => (DiagnosticKind::InvalidDeclaration, "is not a parameter"),
+                        };
+                        self.report(
+                            kind,
+                            &parameter.site,
+                            format!(
+                                "'{}' {what}: an alias names a parameter of the module (LRM 3.4.7)",
+                                parameter.text
+                            ),
+                        );
+                    }
+                },
+                AliasTarget::System(system) => self.alias_of_system_function(name, system),
+            }
+        }
+    }
+
+    /// An alias of a hierarchical parameter system function, such as
+    /// `$mfactor` (LRM 3.4.7, 9.18). The function is not lowered, so neither
+    /// is its alias.
+    fn alias_of_system_function(&mut self, alias: Name, system: Name) {
+        const FUNCTIONS: &[&str] = &[
+            "$mfactor",
+            "$xposition",
+            "$yposition",
+            "$angle",
+            "$hflip",
+            "$vflip",
+        ];
+        if FUNCTIONS.contains(&system.text.as_str()) {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                &system.site,
+                format!(
+                    "the alias '{}' of the hierarchical parameter system function '{}' is not lowered: the value of that function is not an input of the graph (LRM 3.4.7, 9.18)",
+                    alias.text, system.text
+                ),
+            );
+        } else {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                &system.site,
+                format!(
+                    "'{}' is not a hierarchical parameter system function: an alias names a parameter, or one of $mfactor, $xposition, $yposition, $angle, $hflip and $vflip (LRM 3.4.7, 9.18)",
+                    system.text
+                ),
+            );
+        }
     }
 
     // ---- nets, ports and branches ----
@@ -1583,12 +1852,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             _ => return,
         };
-        let bindings = self.resolve_terminals(plus, minus, &declaration.site);
-        // A port branch measures the flow through the port boundary (LRM
-        // 3.12.1), not the potential between the port and ground.
-        let voltage = bindings
-            .filter(|_| !port)
-            .and_then(|b| self.branch_voltage(plus, minus, b, &declaration.site));
+        let bindings =
+            self.resolve_terminals(plus, minus, &declaration.site)
+                .map(|mut bindings| {
+                    // A port branch only has a flow across the port boundary (LRM 3.12.1).
+                    if port {
+                        bindings.potential = None;
+                    }
+                    bindings
+                });
+        let voltage = bindings.and_then(|b| self.branch_voltage(plus, minus, b, &declaration.site));
         for name in &declaration.names {
             self.branch_bindings.push(bindings);
             self.declare_name(name, Binding::Branch(self.model.branches.len()));
@@ -1803,6 +2076,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 );
                 return None;
             }
+            Callee::Identifier(name) if self.lookup(&name.text) == Some(&Binding::Alias) => {
+                self.report(
+                    DiagnosticKind::UnknownSymbol,
+                    &callee_site,
+                    format!(
+                        "'{}' is an alias here, so it is not an access function or a supported function",
+                        name.text
+                    ),
+                );
+                return None;
+            }
             Callee::Identifier(name) if self.lookup(&name.text).is_some() => {
                 self.report(
                     DiagnosticKind::UnknownSymbol,
@@ -1893,25 +2177,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 return None;
             }
         };
-        let (own_plus, own_minus, port, port_name) = {
-            let b = &self.model.branches[branch];
-            (b.plus, b.minus, b.port, b.name.clone())
-        };
-        if port {
-            self.report(
-                DiagnosticKind::ImplicitEquation,
-                site,
-                format!(
-                    "the port branch '{}' carries the current into its port from outside the module, which the module's equations do not determine",
-                    port_name.unwrap_or_default()
-                ),
-            );
-            return None;
-        }
         let bindings = self.branch_bindings[branch]?;
         let [first, second] = bindings.disciplines;
         let (a, b) = (&self.run.disciplines[first], &self.run.disciplines[second]);
-        let description = if first == second {
+        let own = &self.model.branches[branch];
+        let description = if own.port {
+            let name = own.name.as_deref().expect("a port branch has a name");
+            format!("the port branch '{name}'")
+        } else if first == second {
             format!("the discipline '{}'", a.name)
         } else {
             format!(
@@ -1990,10 +2263,28 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         };
         Some(Access {
             branch,
-            plus: plus.unwrap_or(own_plus),
-            minus: minus.or(own_minus),
+            plus: plus.unwrap_or(own.plus),
+            minus: minus.or(own.minus),
             aspect,
         })
+    }
+
+    /// The module's equations cannot read or drive a port branch's flow.
+    /// Resolving the identity of the probe (in ddx) needs neither.
+    fn reject_port_branch(&mut self, access: &Access, site: &Site) -> bool {
+        let branch = &self.model.branches[access.branch];
+        if branch.port {
+            let name = branch.name.as_deref().expect("a port branch has a name");
+            self.report(
+                DiagnosticKind::ImplicitEquation,
+                site,
+                format!(
+                    "the port branch '{name}' carries the current into its port from outside the module, which the module's equations do not determine"
+                ),
+            );
+            return true;
+        }
+        false
     }
 
     // ---- declarations ----
@@ -2014,41 +2305,38 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 };
                 for variable in &variables.variables {
                     // Every declaration initialiser is a constant expression (LRM 3.2, 5.3).
-                    let node = match &variable.initial {
-                        Some(initial) => {
-                            let node = self.in_constant(context, |this| {
-                                this.expression_for(initial, Some(ty))
+                    let number = if let Some(initial) = &variable.initial {
+                        let value =
+                            self.in_constant(context, |this| this.resolve(initial, Some(ty)));
+                        let number = value
+                            .unwrap_or(Number::unlowered(ty, true))
+                            .map(ty, |node| self.converted(node, ty, &variable.name.site));
+                        if let Some(node) = number.node {
+                            // Initialisation happens whether or not the block runs.
+                            self.model.statement_checks.push(StatementCheck {
+                                guard: None,
+                                value: node,
+                                branch_assignment: None,
                             });
-                            match node {
-                                Some(node) => {
-                                    let node = self.converted(node, ty, &variable.name.site);
-                                    // Initialisation happens whether or not
-                                    // the block runs or the value is read.
-                                    self.model.statement_checks.push(StatementCheck {
-                                        guard: None,
-                                        value: node,
-                                        branch_assignment: None,
-                                    });
-                                    node
-                                }
-                                None => self.zero(ty, &variable.name.site),
-                            }
                         }
-                        None => self.zero(ty, &variable.name.site),
+                        number
+                    } else {
+                        let zero = self.zero(ty, &variable.name.site);
+                        Number::from_node(&self.model.graph, zero)
                     };
                     let index = self.variables.len();
                     self.variables.push(VariableUsage {
                         name: variable.name.text.clone(),
-                        written: false,
+                        writes: 0,
                         read_before_write: None,
                     });
                     self.declare_name(
                         &variable.name,
                         Binding::Variable {
-                            ty,
                             index,
                             value: VariableValue {
-                                node,
+                                number,
+                                last_write: 0,
                                 assigned: false,
                             },
                         },
@@ -2076,39 +2364,32 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         for assignment in &declaration.assignments {
             let index = self.model.parameters.len();
             let site = assignment.name.site.clone();
-            let default = match declared {
-                Some(Type::String) => self.text_default(assignment),
-                ty => {
-                    if let ExprKind::String(_) = ungroup(&assignment.value).kind {
-                        self.report(
-                            DiagnosticKind::InvalidType,
-                            &assignment.value.site,
-                            "a string is not the default of a numeric parameter: no conversion applies to strings (LRM 3.4.1)",
-                        );
-                        ParameterDefault::Number(self.zero(ty.unwrap_or(Type::Real), &site))
-                    } else {
-                        let node = self.in_constant("a parameter default", |this| {
-                            this.expression_for(&assignment.value, ty)
-                        });
-                        // The type of a parameter without one follows its
-                        // default (LRM 3.4.1); a default of the other
-                        // numeric type is converted to the parameter's.
-                        match node {
-                            Some(node) => {
-                                let ty = ty.unwrap_or_else(|| self.ty(node));
-                                ParameterDefault::Number(self.converted(node, ty, &site))
-                            }
-                            None => {
-                                ParameterDefault::Number(self.zero(ty.unwrap_or(Type::Real), &site))
-                            }
-                        }
-                    }
-                }
-            };
-            let ty = match (&default, declared) {
-                (ParameterDefault::Text(_) | ParameterDefault::TextParameter(_), _) => Type::String,
-                (_, Some(ty)) => ty,
-                (ParameterDefault::Number(node), None) => self.ty(*node),
+            let (ty, default) = if declared == Some(Type::String) {
+                (Type::String, self.text_default(assignment))
+            } else {
+                let number = if let ExprKind::String(_) = ungroup(&assignment.value).kind {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        &assignment.value.site,
+                        "a string is not the default of a numeric parameter: no conversion applies to strings (LRM 3.4.1)",
+                    );
+                    None
+                } else {
+                    self.in_constant("a parameter default", |this| {
+                        this.resolve(&assignment.value, declared)
+                    })
+                };
+                // The type of an untyped parameter follows its default
+                // even when the expression has no graph node (LRM 3.4.1).
+                let ty = declared
+                    .or(number.map(|number| number.ty))
+                    .unwrap_or(Type::Real);
+                let default = number
+                    .and_then(|number| number.node)
+                    .map_or(ParameterDefault::Unlowered, |node| {
+                        ParameterDefault::Number(self.converted(node, ty, &site))
+                    });
+                (ty, default)
             };
             let input = (ty != Type::String).then(|| {
                 self.model
@@ -2234,6 +2515,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             StatementKind::Block(block) => self.block(block),
             StatementKind::If(if_statement) => self.if_statement(if_statement, &statement.site),
+            StatementKind::While { condition, body } => {
+                self.while_statement(condition, body, &statement.site)
+            }
             StatementKind::SystemTask { name, arguments } => {
                 self.system_task(name, arguments, &statement.site)
             }
@@ -2262,6 +2546,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     self.declare_block_names(otherwise);
                 }
             }
+            StatementKind::While { body, .. } => self.declare_block_names(body),
             _ => {}
         }
     }
@@ -2292,21 +2577,31 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         };
         let binding = self.names.iter().rposition(|(text, _)| *text == name.text);
         match binding.map(|position| (position, self.names[position].1.clone())) {
-            Some((position, Binding::Variable { ty, index, .. })) => {
-                let Some(node) = self.expression_for(value, Some(ty)) else {
-                    return;
-                };
-                let node = self.converted(node, ty, &name.site);
-                self.check_statement(node);
-                self.variables[index].written = true;
+            Some((
+                position,
+                Binding::Variable {
+                    index,
+                    value: previous,
+                },
+            )) => {
+                let ty = previous.number.ty;
+                let number = self
+                    .resolve(value, Some(ty))
+                    .unwrap_or(Number::unlowered(ty, false))
+                    .map(ty, |node| self.converted(node, ty, &name.site));
+                if let Some(node) = number.node {
+                    self.check_statement(node);
+                }
+                self.variables[index].writes += 1;
                 self.names[position].1 = Binding::Variable {
-                    ty,
                     index,
                     value: VariableValue {
-                        node,
+                        number,
+                        last_write: self.variables[index].writes,
                         assigned: true,
                     },
                 };
+                return;
             }
             Some((_, Binding::Parameter(_))) => self.report(
                 DiagnosticKind::InvalidType,
@@ -2314,6 +2609,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 format!(
                     "'{}' is a parameter, and a parameter cannot be assigned (LRM 3.4)",
                     name.text
+                ),
+            ),
+            Some((_, Binding::Alias)) => self.report(
+                DiagnosticKind::InvalidType,
+                &name.site,
+                format!(
+                    "'{}' is an alias{}, and an alias cannot be assigned (LRM 3.4.7)",
+                    name.text,
+                    self.of_its_parameter(&name.text)
                 ),
             ),
             Some((_, Binding::Block)) => self.report(
@@ -2335,69 +2639,86 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 format!("'{}' is not declared", name.text),
             ),
         }
+        // A bad target does not prevent name resolution on the right.
+        self.resolve(value, None);
     }
 
     fn contribution(&mut self, target: &Expr, value: &Expr, site: &Site) {
+        let access = self.contribution_target(target, value, site);
+        let node = self.expression_for(value, Some(Type::Real));
+        let (Some(access), Some(node)) = (access, node) else {
+            return;
+        };
+        let node = self.as_real(node, site);
+        let (own_plus, own_minus) = {
+            let branch = &self.model.branches[access.branch];
+            (branch.plus, branch.minus)
+        };
+        // A contribution against the direction of the branch is
+        // the negation of its flow (LRM 5.6.1.1).
+        let value = if (own_plus, own_minus) != (access.plus, access.minus) {
+            self.model.graph.push(
+                NodeKind::Unary(UnaryOp::Minus, node),
+                Type::Real,
+                site.clone(),
+            )
+        } else {
+            node
+        };
+        self.accumulate_flow(access.branch, value, site);
+        self.frames
+            .last_mut()
+            .expect("the root frame")
+            .push(Contribution {
+                branch: access.branch,
+                value,
+                site: site.clone(),
+            });
+    }
+
+    fn contribution_target(&mut self, target: &Expr, value: &Expr, site: &Site) -> Option<Access> {
         let ExprKind::Call(call) = &target.kind else {
-            return;
+            return None;
         };
-        let Some(access) = self.access(&call.callee, &call.arguments, &target.site) else {
-            return;
-        };
-        match access.aspect {
-            Aspect::Potential => self.report(
-                DiagnosticKind::ImplicitEquation,
-                &target.site,
+        let access = self
+            .access(&call.callee, &call.arguments, &target.site)
+            .filter(|access| !self.reject_port_branch(access, &target.site));
+        if self.loops > 0 {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                site,
+                "a contribution cannot stand in a 'while' loop (LRM 5.9)",
+            );
+            return None;
+        }
+        let access = access?;
+        if access.aspect == Aspect::Potential {
+            let message = if is_zero_literal(value) {
                 format!(
-                    "a contribution to the potential {} fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'",
-                    target
-                ),
-            ),
-            Aspect::Flow => {
-                // A contribution cannot touch an input port (LRM 5.6.1).
-                for net in [Some(access.plus), access.minus].into_iter().flatten() {
-                    if self.model.nets[net].direction == Some(Direction::Input) {
-                        self.report(
-                            DiagnosticKind::InvalidBranch,
-                            &target.site,
-                            format!(
-                                "a contribution cannot touch the input port '{}'",
-                                self.model.nets[net].name
-                            ),
-                        );
-                        return;
-                    }
-                }
-                let Some(node) = self.expression_for(value, Some(Type::Real)) else {
-                    return;
-                };
-                let node = self.as_real(node, site);
-                let (own_plus, own_minus) = {
-                    let branch = &self.model.branches[access.branch];
-                    (branch.plus, branch.minus)
-                };
-                // A contribution against the direction of the branch is
-                // the negation of its flow (LRM 5.6.1.1).
-                let value = if (own_plus, own_minus) != (access.plus, access.minus) {
-                    self.model.graph.push(
-                        NodeKind::Unary(UnaryOp::Minus, node),
-                        Type::Real,
-                        site.clone(),
-                    )
-                } else {
-                    node
-                };
-                self.accumulate_flow(access.branch, value, site);
-                self.frames
-                    .last_mut()
-                    .expect("the root frame")
-                    .push(Contribution {
-                        branch: access.branch,
-                        value,
-                        site: site.clone(),
-                    });
+                    "a contribution to the potential {target} is zero: shorting a branch, which collapses its nodes into one, is not supported"
+                )
+            } else {
+                format!(
+                    "a contribution to the potential {target} fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'"
+                )
+            };
+            self.report(DiagnosticKind::ImplicitEquation, &target.site, message);
+            return None;
+        }
+        for net in [Some(access.plus), access.minus].into_iter().flatten() {
+            if self.model.nets[net].direction == Some(Direction::Input) {
+                self.report(
+                    DiagnosticKind::InvalidBranch,
+                    &target.site,
+                    format!(
+                        "a contribution cannot touch the input port '{}'",
+                        self.model.nets[net].name
+                    ),
+                );
+                return None;
             }
         }
+        Some(access)
     }
 
     fn check_statement(&mut self, value: NodeId) {
@@ -2491,31 +2812,26 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         let mut arms = Vec::new();
         for (test, body) in &statement.arms {
             let condition = self
-                .expression(test)
-                .unwrap_or_else(|| self.model.graph.integer(0, site.clone()));
-            if self.ty(condition) == Type::String {
-                self.report(
-                    DiagnosticKind::InvalidType,
-                    site,
-                    "the condition of 'if' is a number",
-                );
-                break;
-            }
-            // An analog operator may stand in a conditional whose condition
-            // cannot change during the simulation (LRM 4.5.15, 5.8.1).
-            let nonconstant = !self.model.graph.node(condition).constant;
-            self.conditionals += usize::from(nonconstant);
-            self.check_statement(condition);
+                .resolve(test, None)
+                .unwrap_or(Number::unlowered(Type::Integer, false));
+            // A varying condition restricts analog operators even when
+            // the condition itself has no graph node yet.
+            self.conditionals += usize::from(!condition.constant);
             let before_test = self.guard;
-            self.guard = Some(self.extend_guard(before_test, condition, &test.site));
+            if let Some(node) = condition.node {
+                self.check_statement(node);
+                self.guard = Some(self.extend_guard(before_test, node, &test.site));
+            }
             self.frames.push(Vec::new());
             self.statement(body);
-            let failed = self.model.graph.push(
-                NodeKind::Unary(UnaryOp::LogicalNot, condition),
-                Type::Integer,
-                test.site.clone(),
-            );
-            self.guard = Some(self.extend_guard(before_test, failed, &test.site));
+            if let Some(node) = condition.node {
+                let failed = self.model.graph.push(
+                    NodeKind::Unary(UnaryOp::LogicalNot, node),
+                    Type::Integer,
+                    test.site.clone(),
+                );
+                self.guard = Some(self.extend_guard(before_test, failed, &test.site));
+            }
             let contributions = self.frames.pop().expect("the arm's frame");
             // Save variable values only. Nets, branches and parameters
             // do not change, and every arm starts with the same scope.
@@ -2555,34 +2871,34 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     fn merge_arm(
         &mut self,
-        condition: NodeId,
+        condition: Number,
         then_bindings: &[(usize, VariableValue)],
         then_contributions: &[Contribution],
         then_flows: &[Option<NodeId>],
         site: &Site,
     ) {
+        let literal = condition.literal_condition(&self.model.graph);
         for &(index, then) in then_bindings {
-            let Binding::Variable { ty, value, .. } = &mut self.names[index].1 else {
+            let Binding::Variable { value, .. } = &mut self.names[index].1 else {
                 unreachable!("an arm can assign only a variable");
             };
-            if then.node != value.node {
-                value.node = self.model.graph.push(
-                    NodeKind::Select {
-                        condition,
-                        then: then.node,
-                        otherwise: value.node,
-                    },
-                    *ty,
-                    site.clone(),
-                );
+            let same_node = then.number.node.is_some() && then.number.node == value.number.node;
+            if then.last_write != value.last_write && !same_node {
+                value.number =
+                    condition.select(&mut self.model.graph, then.number, value.number, site);
             }
-            value.assigned = match self.model.graph.node(condition).kind {
-                NodeKind::Integer(0) | NodeKind::Real(0.0) => value.assigned,
-                NodeKind::Integer(_) | NodeKind::Real(_) => then.assigned,
-                _ => then.assigned && value.assigned,
+            value.last_write = value.last_write.max(then.last_write);
+            value.assigned = match literal {
+                Some(true) => then.assigned,
+                Some(false) => value.assigned,
+                None => then.assigned && value.assigned,
             };
         }
         let else_contributions = std::mem::take(self.frames.last_mut().expect("the merged frame"));
+        // Without a lowered condition there is no selected flow to publish.
+        let Some(condition) = condition.node else {
+            return;
+        };
         // Merge each affected flow and retain one inspection entry per branch.
         let mut branches = then_contributions
             .iter()
@@ -2639,19 +2955,132 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
+    // ---- loops ----
+
+    /// What lowering the statements that follow changes, so that
+    /// [`restore`](Self::restore) can undo it.
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            names: self.names.clone(),
+            variables: self.variables.clone(),
+            graph: self.model.graph.len(),
+            temperature: self.temperature,
+            branches: self.model.branches.len(),
+            voltages: self.model.voltages.len(),
+            parameters: self.model.parameters.len(),
+            flows: self.model.flows.clone(),
+            checks: self.model.statement_checks.len(),
+            frame: self.frames.last().map_or(0, Vec::len),
+            analog_operators: self.analog_operators,
+        }
+    }
+
+    /// Restores the saved graph and resolution state.
+    fn restore(&mut self, saved: Checkpoint) {
+        self.names = saved.names;
+        self.variables = saved.variables;
+        self.model.graph.truncate(saved.graph);
+        self.temperature = saved.temperature;
+        self.model.branches.truncate(saved.branches);
+        self.branch_bindings.truncate(saved.branches);
+        self.model.voltages.truncate(saved.voltages);
+        self.model.parameters.truncate(saved.parameters);
+        self.model.flows = saved.flows;
+        self.model.statement_checks.truncate(saved.checks);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.truncate(saved.frame);
+        }
+        self.analog_operators = saved.analog_operators;
+    }
+
+    /// Resolve a loop's condition and body without keeping its graph nodes.
+    /// A later iteration can read earlier writes, so join those writes back
+    /// into the loop's input until the variable values stop losing precision.
+    fn while_statement(&mut self, condition: &Expr, body: &Statement, site: &Site) {
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            "the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once",
+        );
+        let mut first_iteration = true;
+        let mut definitely_assigned = Vec::new();
+        loop {
+            let mut saved = self.checkpoint();
+            self.loops += 1;
+            let test = self
+                .resolve(condition, None)
+                .unwrap_or(Number::unlowered(Type::Integer, false));
+            let first_test = if first_iteration {
+                test.literal_condition(&self.model.graph)
+            } else {
+                None
+            };
+            self.statement(body);
+            self.loops -= 1;
+            if first_test == Some(false) {
+                self.restore(saved);
+                break;
+            }
+
+            let mut changed = false;
+            for (position, (_, binding)) in saved.names.iter_mut().enumerate() {
+                let Binding::Variable { value: before, .. } = binding else {
+                    continue;
+                };
+                let Binding::Variable { value: after, .. } = &self.names[position].1 else {
+                    unreachable!("the variable stays in scope");
+                };
+                if before.last_write == after.last_write {
+                    continue;
+                }
+                if first_test == Some(true) && after.assigned {
+                    definitely_assigned.push(position);
+                }
+                before.last_write = after.last_write;
+                if before.number.node.is_none() || before.number.node != after.number.node {
+                    let number = Number::unlowered(
+                        before.number.ty,
+                        before.number.constant && test.constant && after.number.constant,
+                    );
+                    changed |= before.number != number;
+                    before.number = number;
+                }
+            }
+            // Preserve usage of variables in the incoming scope along with
+            // the writes. The loop may be skipped, so its assignments only
+            // become definite after the loop if the first test was true.
+            self.variables.truncate(saved.variables.len());
+            saved.variables = std::mem::take(&mut self.variables);
+            self.restore(saved);
+            if !changed {
+                break;
+            }
+            first_iteration = false;
+        }
+        for position in definitely_assigned {
+            let Binding::Variable { value, .. } = &mut self.names[position].1 else {
+                unreachable!("the variable stays in scope");
+            };
+            value.assigned = true;
+        }
+    }
+
     // ---- expressions ----
 
     fn expression(&mut self, expr: &Expr) -> Option<NodeId> {
         self.expression_for(expr, None)
     }
 
-    fn literal_node(
+    fn literal(
         &mut self,
         literal: Result<(NodeKind, Type), String>,
         site: &Site,
-    ) -> Option<NodeId> {
+    ) -> Option<Number> {
         match literal {
-            Ok((kind, ty)) => Some(self.model.graph.push(kind, ty, site.clone())),
+            Ok((kind, ty)) => {
+                let id = self.model.graph.push(kind, ty, site.clone());
+                Some(Number::from_node(&self.model.graph, id))
+            }
             Err(problem) => {
                 self.report(DiagnosticKind::InvalidType, site, problem);
                 None
@@ -2662,12 +3091,21 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// A literal assigned directly to a known numeric type can be extended
     /// to that type. Inside an operator its own width and signedness matter.
     fn expression_for(&mut self, expr: &Expr, target: Option<Type>) -> Option<NodeId> {
+        self.resolve(expr, target)?.node
+    }
+
+    /// Resolve a number even when emitting its graph node is deferred. An
+    /// invalid operand is reported and has no resolved number.
+    fn resolve(&mut self, expr: &Expr, target: Option<Type>) -> Option<Number> {
         let site = &expr.site;
         let before = self.analog_operators;
-        let node = match &expr.kind {
-            ExprKind::Integer(text) => self.literal_node(decimal_literal(text, target), site),
+        let number = match &expr.kind {
+            ExprKind::Integer(text) => self.literal(decimal_literal(text, target), site),
             ExprKind::Real(text) => match lexer::real_value(text) {
-                Some(value) => Some(self.model.graph.real(value, site.clone())),
+                Some(value) => {
+                    let id = self.model.graph.real(value, site.clone());
+                    Some(Number::from_node(&self.model.graph, id))
+                }
                 None => {
                     self.report(
                         DiagnosticKind::InvalidType,
@@ -2682,7 +3120,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 base,
                 signed,
                 digits,
-            } => self.literal_node(
+            } => self.literal(
                 based_literal(size.as_deref(), *base, *signed, digits, target),
                 site,
             ),
@@ -2695,31 +3133,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 None
             }
             ExprKind::Ident(name) => self.name_value(name),
-            ExprKind::Paren(inner) => self.expression_for(inner, target),
+            ExprKind::Paren(inner) => self.resolve(inner, target),
             ExprKind::Unary(op, operand) => {
                 let boolean = truth(operand) == Truth::Boolean;
-                let operand = self.expression(operand)?;
-                let ty = self.ty(operand);
-                if ty == Type::String {
-                    self.report(
-                        DiagnosticKind::InvalidType,
-                        site,
-                        format!("a string is not an operand of '{}'", op.symbol()),
-                    );
-                    return None;
-                }
-                Some(match op {
-                    UnaryOp::Plus => operand,
-                    UnaryOp::Minus => {
-                        self.model
-                            .graph
-                            .push(NodeKind::Unary(*op, operand), ty, site.clone())
-                    }
-                    UnaryOp::LogicalNot => self.model.graph.push(
-                        NodeKind::Unary(*op, operand),
-                        Type::Integer,
-                        site.clone(),
-                    ),
+                let operand = self.resolve(operand, None)?;
+                let ty = operand.ty;
+                let result = match op {
+                    UnaryOp::Plus => return Some(operand),
+                    UnaryOp::Minus => ty,
+                    UnaryOp::LogicalNot => Type::Integer,
                     // The reference compiler complements a boolean as one,
                     // which is not the integer complement of 0 or 1.
                     UnaryOp::BitwiseNot if boolean => {
@@ -2730,11 +3152,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         );
                         return None;
                     }
-                    UnaryOp::BitwiseNot if ty == Type::Integer => self.model.graph.push(
-                        NodeKind::Unary(*op, operand),
-                        Type::Integer,
-                        site.clone(),
-                    ),
+                    UnaryOp::BitwiseNot if ty == Type::Integer => Type::Integer,
                     UnaryOp::BitwiseNot => {
                         self.report(
                             DiagnosticKind::InvalidType,
@@ -2754,14 +3172,20 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         );
                         return None;
                     }
-                })
+                };
+                Some(operand.map(result, |node| {
+                    self.model
+                        .graph
+                        .push(NodeKind::Unary(*op, node), result, site.clone())
+                }))
             }
             ExprKind::Binary(op, left, right) => {
                 let mixed =
                     matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && mixes_truth(left, right);
-                let left = self.expression(left)?;
-                let right = self.expression(right)?;
-                if mixed && self.ty(left) == Type::Integer && self.ty(right) == Type::Integer {
+                let left = self.resolve(left, None);
+                let right = self.resolve(right, None);
+                let (left, right) = (left?, right?);
+                if mixed && left.ty == Type::Integer && right.ty == Type::Integer {
                     self.report(
                         DiagnosticKind::UnsupportedOperation,
                         site,
@@ -2775,23 +3199,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 self.binary(*op, left, right, site)
             }
             ExprKind::Conditional(condition, then_arm, otherwise_arm) => {
-                let condition = self.expression(condition)?;
-                if self.ty(condition) == Type::String {
-                    self.report(
-                        DiagnosticKind::InvalidType,
-                        site,
-                        "the condition of '?:' is a number",
-                    );
-                    return None;
-                }
-                let nonconstant = !self.model.graph.get(condition).is_none_or(|n| n.constant);
+                let condition = self.resolve(condition, None);
+                let nonconstant = condition.is_none_or(|c| !c.constant);
                 self.conditionals += usize::from(nonconstant);
-                let then = self.expression(then_arm);
-                let otherwise = self.expression(otherwise_arm);
+                let then = self.resolve(then_arm, None);
+                let otherwise = self.resolve(otherwise_arm, None);
                 self.conditionals -= usize::from(nonconstant);
-                let (then, otherwise) = (then?, otherwise?);
-                let integers =
-                    self.ty(then) == Type::Integer && self.ty(otherwise) == Type::Integer;
+                let (condition, then, otherwise) = (condition?, then?, otherwise?);
+                let integers = then.ty == Type::Integer && otherwise.ty == Type::Integer;
                 if integers && mixes_truth(then_arm, otherwise_arm) {
                     self.report(
                         DiagnosticKind::UnsupportedOperation,
@@ -2800,21 +3215,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     );
                     return None;
                 }
-                let (then, otherwise, _) = self.common(then, otherwise, site);
-                let ty = if self.ty(then) == Type::Integer && self.ty(otherwise) == Type::Integer {
-                    Type::Integer
-                } else {
-                    Type::Real
-                };
-                Some(self.model.graph.push(
-                    NodeKind::Select {
-                        condition,
-                        then,
-                        otherwise,
-                    },
-                    ty,
-                    site.clone(),
-                ))
+                let (then, otherwise) = self.common(then, otherwise, site);
+                Some(condition.select(&mut self.model.graph, then, otherwise, site))
             }
             ExprKind::Call(call) => self.call(call, site),
             ExprKind::PortProbe(probe) => {
@@ -2837,14 +3239,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     | ExprKind::Conditional(_, _, _)
             )
         {
-            self.model.graph.require_all_operands(node);
+            if let Some(id) = number.node {
+                self.model.graph.require_all_operands(id);
+            }
         }
-        Some(node)
+        Some(number)
     }
 
     /// The value of a name in an expression: a variable's current node or
     /// a parameter's input. A net, a branch or a string has no value.
-    fn name_value(&mut self, name: &Name) -> Option<NodeId> {
+    fn name_value(&mut self, name: &Name) -> Option<Number> {
         let site = &name.site;
         match self.lookup(&name.text).cloned() {
             Some(Binding::Variable { index, value, .. }) => {
@@ -2864,12 +3268,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         .read_before_write
                         .get_or_insert_with(|| site.clone());
                 }
-                Some(value.node)
+                Some(value.number)
             }
             Some(Binding::Parameter(index)) => {
                 let parameter = &self.model.parameters[index];
                 match parameter.input {
-                    Some(input) => Some(input),
+                    Some(input) => Some(Number::from_node(&self.model.graph, input)),
                     None => {
                         self.report(
                             DiagnosticKind::InvalidType,
@@ -2885,6 +3289,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     DiagnosticKind::InvalidType,
                     site,
                     format!("'{}' is a named block and has no value", name.text),
+                );
+                None
+            }
+            Some(Binding::Alias) => {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    site,
+                    format!(
+                        "'{}' is an alias{}: the equations of a module name a parameter by its original name, not by its alias (LRM 3.4.7)",
+                        name.text,
+                        self.of_its_parameter(&name.text)
+                    ),
                 );
                 None
             }
@@ -2918,7 +3334,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
-    fn call(&mut self, call: &crate::ast::Call, site: &Site) -> Option<NodeId> {
+    fn call(&mut self, call: &crate::ast::Call, site: &Site) -> Option<Number> {
         match &call.callee {
             Callee::Identifier(_) | Callee::Keyword("potential" | "flow") => {
                 let access = self.access(&call.callee, &call.arguments, site)?;
@@ -2927,6 +3343,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             Callee::Keyword(word) => match function_of(word) {
                 Some(function) => self.math_function(function, &call.arguments, site),
                 None if *word == "ddt" => self.ddt(&call.arguments, site),
+                None if *word == "ddx" => self.ddx(&call.arguments, site),
+                None if matches!(*word, "white_noise" | "flicker_noise") => {
+                    self.noise(word, &call.arguments, site)
+                }
                 None => {
                     self.report(
                         DiagnosticKind::UnsupportedOperation,
@@ -2945,7 +3365,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// The value of a resolved signal access in an expression: a potential
     /// is an input of the graph, negated when the access runs against the
     /// direction of its nets; a flow would need an implicit equation.
-    fn signal(&mut self, access: &Access, site: &Site) -> Option<NodeId> {
+    fn signal(&mut self, access: &Access, site: &Site) -> Option<Number> {
+        if self.reject_port_branch(access, site) {
+            return Some(Number::unlowered(Type::Real, false));
+        }
         if let Some(what) = self.constant {
             self.report(
                 DiagnosticKind::InvalidDeclaration,
@@ -2961,15 +3384,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         &self.model.voltages[self.model.branches[access.branch].voltage?];
                     (voltage.node, voltage.plus, voltage.minus)
                 };
-                if (plus, minus) != (access.plus, access.minus) {
-                    Some(self.model.graph.push(
+                let id = if (plus, minus) != (access.plus, access.minus) {
+                    self.model.graph.push(
                         NodeKind::Unary(UnaryOp::Minus, node),
                         Type::Real,
                         site.clone(),
-                    ))
+                    )
                 } else {
-                    Some(node)
-                }
+                    node
+                };
+                Some(Number::from_node(&self.model.graph, id))
             }
             Aspect::Flow => {
                 self.report(
@@ -2977,7 +3401,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     site,
                     "a flow such as I(a, b) cannot be read in an expression: where nothing contributes to the branch it is a probe, which needs an implicit equation, and the value of a contribution is not available to expressions",
                 );
-                None
+                Some(Number::unlowered(Type::Real, false))
             }
         }
     }
@@ -2987,7 +3411,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         function: Function,
         arguments: &[Expr],
         site: &Site,
-    ) -> Option<NodeId> {
+    ) -> Option<Number> {
         let arity = function.arity();
         if arguments.len() != arity {
             self.report(
@@ -3003,39 +3427,31 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        let mut nodes = Vec::with_capacity(arity);
-        for argument in arguments {
-            nodes.push(self.expression(argument)?);
-        }
-        if nodes.iter().any(|node| self.ty(*node) == Type::String) {
-            self.report(
-                DiagnosticKind::InvalidType,
-                site,
-                format!("the arguments of '{}' are numbers", function.name()),
-            );
+        let args: Vec<_> = arguments
+            .iter()
+            .filter_map(|arg| self.resolve(arg, None))
+            .collect();
+        if args.len() != arity {
             return None;
         }
-        // abs, min and max keep an integer result when every argument is an
-        // integer; every other function converts its arguments to real
-        // (LRM 4.3.1).
-        let keeps_integer = matches!(function, Function::Abs | Function::Min | Function::Max);
-        let all_integers = nodes.iter().all(|node| self.ty(*node) == Type::Integer);
-        let ty = if keeps_integer && all_integers {
-            Type::Integer
-        } else {
-            for node in &mut nodes {
-                *node = self.as_real(*node, site);
-            }
-            Type::Real
-        };
-        Some(
+        // abs, min and max keep an integer result for integer arguments (4.3.1).
+        let integers = matches!(function, Function::Abs | Function::Min | Function::Max)
+            && args.iter().all(|arg| arg.ty == Type::Integer);
+        let ty = if integers { Type::Integer } else { Type::Real };
+        let constant = args.iter().all(|arg| arg.constant);
+        let nodes: Option<Vec<_>> = args
+            .into_iter()
+            .map(|arg| arg.node.map(|id| self.converted(id, ty, site)))
+            .collect();
+        let node = nodes.map(|args| {
             self.model
                 .graph
-                .push(NodeKind::Call(function, nodes), ty, site.clone()),
-        )
+                .push(NodeKind::Call(function, args), ty, site.clone())
+        });
+        Some(Number { ty, constant, node })
     }
 
-    fn ddt(&mut self, arguments: &[Expr], site: &Site) -> Option<NodeId> {
+    fn ddt(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
         if arguments.len() != 1 {
             self.report(
                 DiagnosticKind::UnsupportedOperation,
@@ -3054,25 +3470,142 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        if self.conditionals > 0 {
+        let restriction = if self.loops > 0 {
+            Some("ddt cannot stand in a 'while' loop (LRM 4.5.15, 5.9)")
+        } else if self.conditionals > 0 {
+            Some("ddt cannot stand in a conditional statement whose condition can change during the simulation (LRM 4.5.15, 5.8.1)")
+        } else {
+            None
+        };
+        if let Some(message) = restriction {
+            self.report(DiagnosticKind::UnsupportedOperation, site, message);
+            self.resolve(&arguments[0], None);
+            return None;
+        }
+        let operand = self.resolve(&arguments[0], None)?;
+        self.analog_operators += 1;
+        Some(operand.map(Type::Real, |node| {
+            let node = self.as_real(node, site);
+            self.model
+                .graph
+                .push(NodeKind::Ddt(node), Type::Real, site.clone())
+        }))
+    }
+
+    /// `ddx(expr, probe)`: the derivative of `expr` with respect to the
+    /// branch probe (LRM 4.5.6). Both arguments are resolved, so that a
+    /// name in either is diagnosed and the probe names a branch; the
+    /// derivative itself is not lowered.
+    fn ddx(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
+        let [value, probe] = arguments else {
             self.report(
-                DiagnosticKind::UnsupportedOperation,
+                DiagnosticKind::InvalidType,
                 site,
-                "ddt cannot stand in a conditional statement whose condition can change during the simulation (LRM 4.5.15, 5.8.1)",
+                format!("ddx takes 2 arguments, {} given", arguments.len()),
+            );
+            return None;
+        };
+        if let Some(what) = self.constant {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!(
+                    "{what} must be a constant expression: ddx is an analog operator (LRM 3.4)"
+                ),
             );
             return None;
         }
-        let operand = self.expression(&arguments[0])?;
-        let operand = self.as_real(operand, site);
-        self.analog_operators += 1;
-        Some(
-            self.model
-                .graph
-                .push(NodeKind::Ddt(operand), Type::Real, site.clone()),
-        )
+        // Whether ddx may stand in a conditional or a loop is left to the
+        // stage that lowers it: the LRM exempts it from the state that
+        // motivates those restrictions (4.5.15).
+        // A string or an unknown name in the expression is diagnosed where
+        // it stands.
+        let value = self.resolve(value, None);
+        // Inspect the resolved branch without reading its flow.
+        let valid_probe = match &ungroup(probe).kind {
+            ExprKind::Call(call)
+                if matches!(
+                    &call.callee,
+                    Callee::Identifier(_) | Callee::Keyword("potential" | "flow")
+                ) =>
+            {
+                let access = self.access(&call.callee, &call.arguments, &probe.site)?;
+                access.aspect == Aspect::Flow || access.minus.is_none()
+            }
+            _ => false,
+        };
+        if !valid_probe {
+            self.report(DiagnosticKind::InvalidType, &probe.site,
+                "the second argument of ddx must be a scalar node potential or a branch flow, such as V(a) or I(a, b) (LRM 4.5.6)");
+            return None;
+        }
+        value?;
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            "ddx is not lowered: a derivative with respect to a branch probe is not in the graph",
+        );
+        Some(Number::unlowered(Type::Real, false))
     }
 
-    fn system_function(&mut self, name: &str, arguments: &[Expr], site: &Site) -> Option<NodeId> {
+    /// `white_noise(pwr [, name])` or `flicker_noise(pwr, exp [, name])`
+    /// (LRM 4.6.4). The arguments are resolved, so that a name in them is
+    /// diagnosed; the noise source itself is not lowered.
+    fn noise(&mut self, word: &'static str, arguments: &[Expr], site: &Site) -> Option<Number> {
+        let required = match word {
+            "white_noise" => 1,
+            _ => 2,
+        };
+        if arguments.len() != required && arguments.len() != required + 1 {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!(
+                    "{word} takes {required} or {} arguments, {} given",
+                    required + 1,
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+        if let Some(what) = self.constant {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!("{what} must be a constant expression: {word} is not one (LRM 3.4)"),
+            );
+            return None;
+        }
+        // A refused argument, a string or an unknown name, is diagnosed
+        // where it stands.
+        let mut valid = true;
+        for argument in &arguments[..required] {
+            valid &= self.resolve(argument, None).is_some();
+        }
+        if let Some(label) = arguments.get(required) {
+            if !matches!(ungroup(label).kind, ExprKind::String(_)) {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    &label.site,
+                    format!(
+                        "the name of a '{word}' source is a string literal, as {word}(1.0, \"thermal\")"
+                    ),
+                );
+                return None;
+            }
+        }
+        if !valid {
+            return None;
+        }
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            format!("{word} is not lowered: a noise source is not in the graph"),
+        );
+        Some(Number::unlowered(Type::Real, false))
+    }
+
+    fn system_function(&mut self, name: &str, arguments: &[Expr], site: &Site) -> Option<Number> {
         if matches!(name, "$temperature" | "$vt") {
             if let Some(what) = self.constant {
                 self.report(
@@ -3084,30 +3617,33 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         match name {
-            "$temperature" if arguments.is_empty() => Some(match self.temperature {
-                Some(node) => node,
-                None => {
-                    let node = self
-                        .model
-                        .graph
-                        .input(Input::Temperature, Type::Real, site.clone());
-                    self.temperature = Some(node);
-                    node
-                }
-            }),
+            "$temperature" if arguments.is_empty() => {
+                let node = match self.temperature {
+                    Some(node) => node,
+                    None => {
+                        let node =
+                            self.model
+                                .graph
+                                .input(Input::Temperature, Type::Real, site.clone());
+                        self.temperature = Some(node);
+                        node
+                    }
+                };
+                Some(Number::from_node(&self.model.graph, node))
+            }
             "$vt" if arguments.len() <= 1 => {
                 let temperature = match arguments.first() {
-                    Some(argument) => {
-                        let node = self.expression(argument)?;
-                        self.as_real(node, site)
-                    }
+                    Some(argument) => self.resolve(argument, None)?,
                     None => self.system_function("$temperature", &[], site)?,
                 };
-                Some(self.model.graph.push(
-                    NodeKind::Call(Function::Vt, vec![temperature]),
-                    Type::Real,
-                    site.clone(),
-                ))
+                Some(temperature.map(Type::Real, |id| {
+                    let node = self.as_real(id, site);
+                    self.model.graph.push(
+                        NodeKind::Call(Function::Vt, vec![node]),
+                        Type::Real,
+                        site.clone(),
+                    )
+                }))
             }
             "$temperature" => {
                 self.report(
@@ -3125,6 +3661,24 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 );
                 None
             }
+            "$mfactor" => {
+                if !arguments.is_empty() {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        site,
+                        format!("$mfactor takes no argument, {} given", arguments.len()),
+                    );
+                    return None;
+                }
+                self.report(
+                    DiagnosticKind::UnsupportedOperation,
+                    site,
+                    "$mfactor is not lowered: the multiplier of the instance is not an input of the graph",
+                );
+                Some(Number::unlowered(Type::Real, true))
+            }
+            "$simparam" => self.simparam(arguments, site),
+            "$param_given" => self.param_given(arguments, site),
             _ => {
                 self.report(
                     DiagnosticKind::UnsupportedOperation,
@@ -3136,32 +3690,152 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
+    /// `$simparam(name [, fallback])` (LRM 9.15): the value of the real
+    /// simulation parameter the string `name` names. The arguments are
+    /// checked and resolved; the parameter itself is not lowered.
+    fn simparam(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
+        if arguments.is_empty() || arguments.len() > 2 {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!(
+                    "$simparam takes a parameter name and an optional fallback: 1 or 2 arguments, {} given",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+        let name = &arguments[0];
+        let string = match &ungroup(name).kind {
+            ExprKind::String(_) => true,
+            // A string parameter; a string variable is not in the subset.
+            ExprKind::Ident(ident) => matches!(
+                self.lookup(&ident.text),
+                Some(Binding::Parameter(index))
+                    if self.model.parameters[*index].ty == Type::String
+            ),
+            _ => false,
+        };
+        if !string {
+            self.report(
+                DiagnosticKind::InvalidType,
+                &name.site,
+                "the first argument of $simparam is a string, as $simparam(\"gmin\", 1e-12) (LRM 9.15)",
+            );
+        }
+        let fallback_valid = arguments
+            .get(1)
+            .is_none_or(|arg| self.resolve(arg, None).is_some());
+        if !string || !fallback_valid {
+            return None;
+        }
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            "$simparam is not lowered: a simulation parameter is not an input of the graph",
+        );
+        Some(Number::unlowered(Type::Real, false))
+    }
+
+    /// `$param_given(p)` (LRM 9.19): whether the instance overrides the
+    /// parameter `p`. The argument is checked; the function itself is not
+    /// lowered.
+    fn param_given(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
+        if arguments.len() != 1 {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!(
+                    "$param_given takes 1 argument, a parameter, {} given",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+        let argument = &arguments[0];
+        let named = match &ungroup(argument).kind {
+            ExprKind::Ident(name) => match self.lookup(&name.text).cloned() {
+                Some(Binding::Parameter(index)) if !self.model.parameters[index].local => {
+                    Some(index)
+                }
+                Some(Binding::Parameter(_)) => {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        &name.site,
+                        format!(
+                            "'{}' is a parameter of a named block, and $param_given names a parameter of the module (LRM 9.19)",
+                            name.text
+                        ),
+                    );
+                    None
+                }
+                Some(Binding::Alias) => {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        &name.site,
+                        format!(
+                            "'{}' is an alias{}, and $param_given names the parameter itself (LRM 9.19)",
+                            name.text,
+                            self.of_its_parameter(&name.text)
+                        ),
+                    );
+                    None
+                }
+                Some(_) => {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        &name.site,
+                        format!(
+                            "'{}' is not a parameter: $param_given takes a parameter identifier (LRM 9.19)",
+                            name.text
+                        ),
+                    );
+                    None
+                }
+                None => {
+                    self.report(
+                        DiagnosticKind::UnknownSymbol,
+                        &name.site,
+                        format!("'{}' is not declared", name.text),
+                    );
+                    None
+                }
+            },
+            _ => {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    &argument.site,
+                    "the argument of $param_given is a parameter identifier, as $param_given(r) (LRM 9.19)",
+                );
+                None
+            }
+        };
+        named?;
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            "$param_given is not lowered: whether the instance overrides a parameter is not an input of the graph",
+        );
+        Some(Number::unlowered(Type::Integer, true))
+    }
+
     /// A binary operator over two lowered operands, with the conversions of
     /// LRM 4.2.1: if either operand is real both become real, integer
     /// division stays integer, and the operators Table 4-2 leaves out for
     /// reals need integer operands.
-    fn binary(&mut self, op: BinaryOp, left: NodeId, right: NodeId, site: &Site) -> Option<NodeId> {
-        if self.ty(left) == Type::String || self.ty(right) == Type::String {
-            self.report(
-                DiagnosticKind::InvalidType,
-                site,
-                format!("a string is not an operand of '{}'", op.symbol()),
-            );
-            return None;
-        }
-        match op {
+    fn binary(&mut self, op: BinaryOp, left: Number, right: Number, site: &Site) -> Option<Number> {
+        let ty = match op {
             BinaryOp::Add
             | BinaryOp::Subtract
             | BinaryOp::Multiply
             | BinaryOp::Divide
             | BinaryOp::Modulo
             | BinaryOp::Power => {
-                let (left, right, ty) = self.common(left, right, site);
-                Some(
-                    self.model
-                        .graph
-                        .push(NodeKind::Binary(op, left, right), ty, site.clone()),
-                )
+                if left.ty == Type::Integer && right.ty == Type::Integer {
+                    Type::Integer
+                } else {
+                    Type::Real
+                }
             }
             BinaryOp::Less
             | BinaryOp::LessEqual
@@ -3170,21 +3844,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             | BinaryOp::Equal
             | BinaryOp::NotEqual
             | BinaryOp::LogicalAnd
-            | BinaryOp::LogicalOr => {
-                let (left, right, _) = self.common(left, right, site);
-                Some(self.model.graph.push(
-                    NodeKind::Binary(op, left, right),
-                    Type::Integer,
-                    site.clone(),
-                ))
-            }
+            | BinaryOp::LogicalOr => Type::Integer,
             BinaryOp::ShiftLeft
             | BinaryOp::ShiftRight
             | BinaryOp::BitwiseAnd
             | BinaryOp::BitwiseXor
             | BinaryOp::BitwiseXnor
             | BinaryOp::BitwiseOr => {
-                if self.ty(left) == Type::Real || self.ty(right) == Type::Real {
+                if left.ty != Type::Integer || right.ty != Type::Integer {
                     self.report(
                         DiagnosticKind::InvalidType,
                         site,
@@ -3195,42 +3862,41 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     );
                     return None;
                 }
-                Some(self.model.graph.push(
-                    NodeKind::Binary(op, left, right),
-                    Type::Integer,
-                    site.clone(),
-                ))
+                Type::Integer
             }
             BinaryOp::CaseEqual | BinaryOp::CaseNotEqual => {
-                self.report(
-                    DiagnosticKind::UnsupportedOperation,
-                    site,
-                    "the case equality operators '===' and '!==' are not supported in an analog expression",
-                );
-                None
+                self.report(DiagnosticKind::UnsupportedOperation, site,
+                    "the case equality operators '===' and '!==' are not supported in an analog expression");
+                return None;
             }
             BinaryOp::ArithmeticShiftLeft | BinaryOp::ArithmeticShiftRight => {
-                self.report(
-                    DiagnosticKind::UnsupportedOperation,
-                    site,
-                    "the arithmetic shift operators '<<<' and '>>>' cannot be used inside the analog block (LRM 4.2.11)",
-                );
-                None
+                self.report(DiagnosticKind::UnsupportedOperation, site,
+                    "the arithmetic shift operators '<<<' and '>>>' cannot be used inside the analog block (LRM 4.2.11)");
+                return None;
             }
-        }
+        };
+        let (left, right) = self.common(left, right, site);
+        let node = left.node.zip(right.node).map(|(a, b)| {
+            self.model
+                .graph
+                .push(NodeKind::Binary(op, a, b), ty, site.clone())
+        });
+        Some(Number {
+            ty,
+            constant: left.constant && right.constant,
+            node,
+        })
     }
 
-    /// Two operands at a common type (LRM 4.2.1.3): both real when either
-    /// is, with the integer one converted.
-    fn common(&mut self, left: NodeId, right: NodeId, site: &Site) -> (NodeId, NodeId, Type) {
-        if self.ty(left) == Type::Real || self.ty(right) == Type::Real {
-            (
-                self.as_real(left, site),
-                self.as_real(right, site),
-                Type::Real,
-            )
+    /// A mixed numeric pair is promoted to real (LRM 4.2.1.3).
+    fn common(&mut self, left: Number, right: Number, site: &Site) -> (Number, Number) {
+        if left.ty == right.ty {
+            (left, right)
         } else {
-            (left, right, Type::Integer)
+            (
+                left.map(Type::Real, |n| self.as_real(n, site)),
+                right.map(Type::Real, |n| self.as_real(n, site)),
+            )
         }
     }
 
@@ -3240,7 +3906,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// flows into the current out of each net (LRM 5.6.1.1, 5.6.1.2).
     fn finish(&mut self) {
         for variable in std::mem::take(&mut self.variables) {
-            if let Some(site) = variable.read_before_write.filter(|_| variable.written) {
+            if let Some(site) = variable.read_before_write.filter(|_| variable.writes != 0) {
                 self.report(
                     DiagnosticKind::UnsupportedOperation,
                     &site,
@@ -3334,6 +4000,16 @@ fn is_never_a_number(expr: &Expr) -> bool {
         ungroup(expr).kind,
         ExprKind::String(_) | ExprKind::Ident(_) | ExprKind::PortProbe(_)
     )
+}
+
+/// The literal zero, `0` or `0.0`: a shorted branch where it is contributed
+/// to a potential.
+fn is_zero_literal(expr: &Expr) -> bool {
+    match &ungroup(expr).kind {
+        ExprKind::Integer(digits) => digits.replace('_', "").parse::<i32>() == Ok(0),
+        ExprKind::Real(text) => lexer::real_value(text) == Some(0.0),
+        _ => false,
+    }
 }
 
 fn ungroup(mut expr: &Expr) -> &Expr {

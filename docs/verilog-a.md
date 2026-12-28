@@ -333,7 +333,12 @@ expression graph" below), and since 2026-12-27 (#279) it differentiates
 that graph: each flow into a resistive part and a charge, and their
 Jacobian with respect to the voltages ("Derivatives" below), and since
 2026-12-27 (#280) it emits the Rust device of a model with no charge, a
-block the Newton iteration drives ("The generated devices" below).
+block the Newton iteration drives ("The generated devices" below). Since
+2026-12-28 (#282) the parser and the name resolution read the pinned
+quasi-static PSP 103.8.2: `psp103.va` parses with no diagnostic, every
+name of its module resolves, and each construct the lowering does not
+evaluate is a diagnostic that names it ("The constructs of the
+quasi-static PSP" below).
 The crate is written from
 the Verilog-AMS language reference manual, version 2.4.0, the edition whose
 `disciplines.vams` the PDKs copy ([`sources.md`](sources.md)). The LRM
@@ -561,6 +566,8 @@ diode under `tests/fixtures/smoke/` need:
 | Attributes | `(* name = value, flag *)` before a module, a module item, a declaration or a statement; a reserved word can be an attribute name, as `units` is one of the standard attributes (crate's rule) | 2.9 |
 | Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if` or a system task | 5.2 |
 | Statements | `x = v;`, `V(a, b) <+ v;` (the left side an identifier, `potential` or `flow` of one branch or net, or of two nets), `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, and a `;` that stands for no statement | A.6.4 |
+| Loops | `while (c) s`, the statement `s` any statement, loops included; an `else` after a loop binds to the nearest `if` | 5.9.1, A.6.8 |
+| Aliases | `aliasparam name = parameter;` at module level, one alias per declaration, with attributes; `aliasparam name = $mfactor;` names a hierarchical parameter system function | 3.4.7, 9.18, A.2.1.1 |
 | Expressions | numbers as written (a size before a based constant is part of it), strings, identifiers, every operator of Table 4-1 with the precedence of Table 4-3, parentheses, and `?:` | 4.2 |
 | Calls | a call to an identifier (`V(a, b)`, a user-defined function), to a reserved word (`ddt`, `exp`, `white_noise`, `potential`, `flow`, every name of A.8.2 and Tables 4-14 and 4-15) or to a `$` function (`$temperature`, `$vt(300)`, `$simparam("gmin", 1e-12)`); a port probe `I(<p>)` (an identifier or `flow`) | A.8.2, 5.4.3 |
 
@@ -586,7 +593,8 @@ Rules a reader of the tree meets:
 
 Everything else in the language is a diagnostic (`unsupported_statement`
 or `unsupported_construct`) and is skipped whole, so that one run reports
-every problem it can find: `case`, the loops, event and delay control, the
+every problem it can find: `case`, the `for`, `repeat` and `forever`
+loops, event and delay control, the
 indirect contribution `V(a) : I(a) == v;`, `analog initial`, analog
 functions, arrays and vector nets, hierarchical names, concatenations,
 attributes inside an expression, string variables, module instantiations,
@@ -742,11 +750,20 @@ compact model the oracle compiles.
   macro text, and the nesting limit. Two of its tests feed the parser
   every prefix of one token stream and 20,000 pseudo-random streams of
   tokens, and hold that it returns every time.
-- `tests/pinned_models.rs`, with `--ignored`, preprocesses the four top
-  files of PSP 103.8.2 and JUNCAP 200.6.2 from `CAPSAICIN_VA_ROOT`, the
+- `tests/pinned_models.rs`, with `--ignored`, reads the
   `libs.tech/verilog-a` directory of `IHP-Open-PDK` at the revision
-  [`tools/oracle/osdi.lock`](../tools/oracle/osdi.lock) pins, and fails on
-  the first diagnostic. Nothing of the model is committed.
+  [`tools/oracle/osdi.lock`](../tools/oracle/osdi.lock) pins from
+  `CAPSAICIN_VA_ROOT`. One test preprocesses the four top files of PSP
+  103.8.2 and JUNCAP 200.6.2 and fails on the first diagnostic. The other
+  parses `psp103.va` and holds the diagnostics of its lowering to a
+  committed list, line for line: the constructs the lowering does not
+  evaluate ("The constructs of the quasi-static PSP" below). Nothing of
+  the model is committed.
+- `examples/resolve.rs` reads one file through the whole front end from
+  the command line, with the same options: it prints the diagnostics of
+  the first stage that has any, or how many tokens and files the
+  preprocessor read and what the module resolved to.
+
 - `examples/preprocess.rs` does the same from the command line for any
   file: `cargo run -p capsaicin-verilog-a --example preprocess --
   -I<dir> [-Dname[=value]] <file>...` prints every diagnostic, or how many
@@ -829,6 +846,9 @@ between evaluations, including on re-entry to a named block (5.3.2). The
 graph has no instance state. For a variable the block assigns, the lowerer
 requires a preceding assignment on every path to a read and reports
 `unsupported_operation` at a read that may require the retained value.
+An assignment whose value is refused still assigns: its refusal is
+reported where the value stands, and a read after it does not also report
+a retained value.
 Environment functions
 such as `$temperature` and `$vt` are diagnosed in constant expressions,
 including `$vt(t)` with an explicit temperature. `Model::parameter_values`
@@ -866,6 +886,74 @@ value:
   outside the domain of a function or of `**` (4.3) are `EvalError::Domain`.
   The function
   `pow(0.0, y)` requires a positive exponent (Table 4-14).
+
+#### The constructs of the quasi-static PSP
+
+**Status, 2026-12-28 (#282).** The parser and the name resolution read
+the module the oracle compiles. The input is `psp103.va` of
+`IHP-GmbH/IHP-Open-PDK` at `e73adb4045731ddec21634146d536380057f6a26`
+(`PSP_REF` in [`tools/oracle/osdi.lock`](../tools/oracle/osdi.lock)), the
+top file of `ihp-sg13g2/libs.tech/verilog-a/psp103/`, with `psp103/` and
+`mosvar/` of the same directory as its include paths and no define but the
+preprocessor's own: the file defines `OPderiv` itself, and `__XYCE__`,
+`NQSmodel`, `SelfHeating` and `insideADMS` stay undefined, which selects
+the quasi-static module `PSP103VA` without self-heating. The command,
+from a checkout of that revision, is
+
+```sh
+cargo run -p capsaicin-verilog-a --example resolve -- \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/psp103 \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar \
+  <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/psp103/psp103.va
+```
+
+and `tests/pinned_models.rs` holds its output to the committed list.
+
+- **It parses with no diagnostic.** 106,124 tokens from 11 files, as
+  before; `aliasparam` is a module item and `while` a statement of the
+  tree, where each was a diagnostic that skipped the construct.
+- **Every name resolves.** The two aliases name their parameters
+  (`DTEMP` for `TRISE`, `TREF` for `TR`), the names of the loop's
+  condition and body bind, and no diagnostic of the run is an unresolved
+  name, a type error or a range problem.
+- **73 diagnostics cover 112 construct occurrences for #283.** Repeated
+  calls from the same macro definition share one diagnostic, with an
+  invocation note for each call site. There are 50 `ddx` calls, 14
+  `white_noise` calls, two `flicker_noise` calls, two `$mfactor` reads,
+  one `$simparam` call and 34 `$param_given` calls. The remaining sites
+  are the `while` loop, the seven zero potential contributions from the
+  collapsible-resistance macro and the flow read `I(NOII)`. The other
+  three top files (NQS, the self-heating module and JUNCAP) also parse
+  cleanly. The same command reports only `unsupported_operation` and
+  `implicit_equation` across those inputs. The pinned lowerer test covers
+  the quasi-static module.
+
+What each construct does:
+
+| Construct | Parser | Name resolution |
+|---|---|---|
+| `aliasparam name = parameter;` | an item of the module, one alias per declaration, attributes allowed (3.4.7, A.2.1.1); in a block it is a diagnostic | the alias is a name of the module's scope, so any other declaration of that name is `duplicate_symbol`; the parameter it names is resolved once every module-level declaration is read, so either order of declaration works, several aliases may name one parameter, and a `localparam` or a string parameter can be named. An alias of an unknown name is `unknown_symbol`, of a net, a variable, a branch or another alias `invalid_declaration`. `Model::aliases` lists them and `Model::alias` gives the parameter |
+| an alias in the equations | as written | `invalid_type`: the LRM asks the equations to name a parameter by its original name, not by its alias, so an alias has no value, cannot be assigned, and hides an access function of the same name as a parameter does. The message names the parameter |
+| `aliasparam name = $mfactor;` | a hierarchical parameter system function is a legal target (3.4.7, 9.18); another system function is `invalid_declaration` | `unsupported_operation`: the function is not lowered, so neither is its alias |
+| `while (c) s` | a statement (5.9.1, A.6.8) | `unsupported_operation` at `while`: the graph has no loop and evaluates each statement once. The resolver checks the condition and body and tracks how writes can affect later iterations and statements after the loop. A variable is definitely assigned after the loop only if it was assigned on entry or the first iteration is known to execute and assigns it on every path. A contribution in the body or `ddt` in the condition or body is `unsupported_operation` (5.9, 4.5.15) |
+| `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential (a branch to ground) or a branch flow, including the flow of a named port branch. The resolver identifies the probe without reading a flow (4.5.6). Then `unsupported_operation`: the derivative is not in the graph. Whether `ddx` may stand in a conditional or a loop is not judged yet: the LRM names it the exception among analog operators, as it keeps no state (4.5.15) |
+| `white_noise(pwr [, name])`, `flicker_noise(pwr, exp [, name])` | calls to a reserved word | one or two, two or three arguments, whose names resolve; the optional name is a string literal (4.6.4). Then `unsupported_operation`: a noise source is not in the graph |
+| `$mfactor` | a system function | takes no argument. Then `unsupported_operation`: the multiplier of the instance is not an input of the graph |
+| `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). Then `unsupported_operation`: a simulation parameter is not an input of the graph |
+| `$param_given(p)` | a system function | one argument, the name of a parameter of the module; a net, a variable, a parameter of a named block or an alias is `invalid_type` and an unknown name `unknown_symbol` (9.19). Then `unsupported_operation`: whether the instance overrides a parameter is not an input of the graph |
+| `V(a, b) <+ 0.0` | a contribution | `implicit_equation`: a zero potential shorts the branch and collapses its nodes into one, which is not lowered. A nonzero contribution to a potential keeps its own message |
+
+The eight "may read a value retained from a previous analog evaluation"
+diagnostics that the module produced before (`css`, `csd`, `cgs`, `cgd`,
+`cds`, `cdd`, `cbs`, `cbd`) were not retention. Each capacitance is
+assigned from a `ddx` that the lowering refused, so its assignment bound
+nothing, and the read of it that followed in the same evaluation looked
+unassigned. The resolver now records the assignment even when the
+expression has no graph node. A conditional on that value considers both
+paths.
+A numeric parameter default without a graph node likewise retains its resolved
+type so that later expressions can check uses of the parameter. The pinned
+diagnostic list contains no retained-value errors.
 
 #### Branches, voltages and contributions
 
@@ -1159,7 +1247,8 @@ block is read. The resistor of the LRM, `V(path) <+ r * I(path)`, is
 therefore two diagnostics here, as a potential contribution and a flow
 probe; the resistor of this repository's fixture, `I(res) <+ V(res) / r`,
 is the form the stage lowers. A run reports the same problem at the same
-place once, however many names lead there, and stops at 100 diagnostics.
+place once, keeps the invocation chain for every distinct macro expansion
+at that place and stops at 100 distinct diagnostics.
 
 ### The generated devices
 
