@@ -65,10 +65,9 @@ fn psp103_preprocesses_without_a_diagnostic() {
 /// `$mfactor` and `$simparam` are inputs, a noise source is zero. When a
 /// construct here is lowered, remove its lines; when one is added, the count
 /// of the diagnostics of its kind is what fails. The 50 `ddx` calls lower to
-/// symbolic derivatives with respect to node potentials (#523) and are
-/// not here.
+/// symbolic derivatives with respect to node potentials (#523), and the
+/// stress-scaling loop lowers to a graph loop (#524).
 const PSP103_REMAINING: &[&str] = &[
-    r#"psp103/PSP103_scaling.include:636:9: error[unsupported_operation]: the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once"#,
     r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(G, GP) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
     r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1718:13"#,
     r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(S, SI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
@@ -103,7 +102,7 @@ fn the_quasi_static_psp_parses_and_resolves_to_the_pinned_diagnostics() {
         (106_124, 11)
     );
     // The parser reads the whole module: the two aliases and the loop are
-    // in the tree, not skipped.
+    // in the tree, not skipped, and the loop lowers (#524).
     let tree = Parser::default()
         .parse(stream)
         .unwrap_or_else(|diagnostics| panic!("parse: {diagnostics}"));

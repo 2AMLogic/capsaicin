@@ -157,6 +157,113 @@ module logarithm(p, n);
   analog I(p, n) <+ ddt(1p * (log(0.5 + 1e308*V(p, n)) / 1e308));
 endmodule
 
+// A while loop with zero, one or several iterations in a block: `acc` adds
+// `v + i` while `i` counts to `count`, so the current is count * v +
+// count * (count - 1) / 2 with count rounded up, and its slope is count.
+module summer(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real count = 3.0;
+  analog begin : evaluate
+    real acc, i, v;
+    v = V(p, n);
+    acc = 0.0;
+    i = 0.0;
+    while (i < count) begin
+      acc = acc + v + i;
+      i = i + 1.0;
+    end
+    I(p, n) <+ acc;
+  end
+endmodule
+
+// A loop whose condition reads the carried value: `x` halves while above
+// one, so it leaves at (v + 8) / 2^k where k is the first power of two at
+// or above v + 8, with slope 1 / 2^k; at or below one, it does not run.
+module halver(p, n);
+  inout p, n;
+  electrical p, n;
+  analog begin : evaluate
+    real x, steps;
+    x = V(p, n) + 8.0;
+    steps = 0.0;
+    while (x > 1.0) begin
+      x = x / 2.0;
+      steps = steps + 1.0;
+    end
+    I(p, n) <+ x;
+  end
+endmodule
+
+// A loop in a loop behind a parameter-controlled condition, as a scaling
+// block writes one: each of `fingers` outer iterations runs the inner loop
+// `fingers` times, so the current is fingers^2 * v when enabled.
+module nested(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real fingers = 3.0;
+  parameter integer enabled = 1;
+  analog begin : evaluate
+    real acc, i, j, v;
+    v = V(p, n);
+    acc = 0.0;
+    i = 0.0;
+    if (enabled == 1) begin
+      while (i < fingers) begin
+        j = 0.0;
+        while (j < fingers) begin
+          acc = acc + v;
+          j = j + 1.0;
+        end
+        i = i + 1.0;
+      end
+    end
+    I(p, n) <+ acc;
+  end
+endmodule
+
+// The loop adds ddx(0.5 * v * v, V(p)) on each iteration. Its body reads
+// the voltage first, and the contribution after the loop reads it again.
+// The emitter writes the voltage before the loop so both can read it.
+// The current is (1 + count * v) * v.
+module hoisted(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real count = 3.0;
+  analog begin : evaluate
+    real acc, i;
+    acc = 1.0;
+    i = 0.0;
+    while (i < count) begin
+      acc = acc + ddx(0.5 * V(p, n) * V(p, n), V(p));
+      i = i + 1.0;
+    end
+    I(p, n) <+ acc * V(p, n);
+  end
+endmodule
+
+// The identity assignment carries the voltage unchanged through each
+// iteration. Its slope is needed by both the current and the accumulated
+// charge, which is 1p * count * v with capacitance 1p * count.
+module charged(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real count = 3.0;
+  analog begin : evaluate
+    real acc, i, v;
+    v = V(p, n);
+    acc = 0.0;
+    i = 0.0;
+    while (i < count) begin
+      v = v;
+      acc = acc + v;
+      i = i + 1.0;
+    end
+    I(p, n) <+ v;
+    I(p, n) <+ ddt(1.0p * acc);
+  end
+endmodule
+
 // The instance inputs of the simulator (#522), each written for this
 // repository. `$param_given` selects on an override, not on a value: a lane
 // that keeps the default of r and a lane that overrides r with that same
@@ -293,6 +400,25 @@ module slopes(p, n);
   end
 endmodule
 
+// The loop depends on ctrl and n. Its result acts as a coefficient in a
+// ddx with respect to p, and the resulting current still depends on ctrl.
+module scaled_slope(p, n, ctrl);
+  inout p, n, ctrl;
+  electrical p, n, ctrl;
+  analog begin : evaluate
+    real sum, i, v, control;
+    v = V(p, n);
+    control = V(ctrl, n);
+    sum = 0.0;
+    i = 0.0;
+    while (i < control) begin
+      sum = sum + control;
+      i = i + 1.0;
+    end
+    I(p, n) <+ ddx(0.5 * sum * v * v, V(p));
+  end
+endmodule
+
 // A net that a noise argument reads first (#522): the branch and its
 // voltage are created again where the signal is used.
 module noise_first(p, n, g);
@@ -340,4 +466,30 @@ module collide(p, n);
   parameter string tag = "x";
   analog I(p, n) <+ (mfactor + gain + gain_given) * V(p, n)
     + ($param_given(mfactor) + 2 * $param_given(gain) + 4 * $param_given(tag)) * V(p, n);
+endmodule
+
+// The second inner iteration reads a required parameter in the test and
+// another one in the body. Shorter loops can finish with both absent.
+module loop_inputs(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter string label = "gain";
+  analog begin : evaluate
+    integer i, j;
+    real acc;
+    i = 0;
+    acc = V(p, n);
+    while (i < $simparam("rounds", 2)) begin
+      j = 0;
+      while (j < V(p, n) && (j == 0 || $simparam("advance"))) begin
+        if (j == 1)
+          acc = acc + $simparam(label);
+        else
+          acc = $simparam("scale", 2.0 * acc) + white_noise(acc);
+        j = j + 1;
+      end
+      i = i + 1;
+    end
+    I(p, n) <+ acc + ddt(acc);
+  end
 endmodule
