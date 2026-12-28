@@ -1,0 +1,993 @@
+//! The transient analysis on circuits with device blocks, on circuits with
+//! a known solution.
+//!
+//! The initial point against the nonlinear operating point, a block with
+//! a charge against the linear capacitor and conductance it stands for,
+//! the accepted time grid on the corners of a pulse, the rejection of a
+//! trial point the Newton iteration cannot solve and the typed error of
+//! one it never can, the step after a rejection against a run that takes
+//! the shorter step from the same state, the charge of a block in the
+//! error estimate, the order of convergence at fixed steps on the
+//! closed-form discharge of a capacitor through a diode, a source that
+//! jumps at a breakpoint, and the allocation of a step.
+
+use std::cell::Cell;
+
+use capsaicin::mna::{Assembly, Circuit};
+use capsaicin::newton::{
+    Block, Charges, Linearized, OperatingPoint, Options as NewtonOptions, Reason, SetupError,
+    SolveError,
+};
+use capsaicin::transient::{
+    InitialConditions, Method, Sources, Tran, TranError, TranResult, TransientAnalysis, Waveform,
+};
+use common::{Charge, Diode, Shockley, Window, KELVIN, SHOCKLEY_A, SHOCKLEY_IS};
+
+mod common;
+mod counting;
+use counting::counted;
+
+/// The pulse-driven diode clamp of the oracle decks: `v1` pulses from
+/// -5 V to 5 V, `r1` and `r2` divide it, `d1` clamps `out` to the ground
+/// and `c1` loads it.
+fn clamp() -> (Assembly, Diode, Sources) {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", -5.0)
+        .resistor("r1", "in", "out", 1e3);
+    circuit
+        .resistor("r2", "out", "0", 10e3)
+        .capacitor("c1", "out", "0", 1e-9)
+        .nonlinear("d1", ["out", "0"]);
+    let sources = Sources::new([(
+        "v1",
+        Waveform::pulse(
+            -5.0,
+            5.0,
+            Some(5e-6),
+            Some(1e-6),
+            Some(1e-6),
+            Some(10e-6),
+            Some(30e-6),
+            0.5e-6,
+            40e-6,
+        )
+        .unwrap(),
+    )]);
+    (
+        circuit.assemble().unwrap(),
+        Diode::new(vec![1e-14], vec![1.0], KELVIN, true),
+        sources,
+    )
+}
+
+fn clamp_tran(method: Method) -> Tran {
+    Tran {
+        method,
+        tmax: Some(25e-9),
+        ..Tran::new(0.5e-6, 40e-6)
+    }
+}
+
+/// The corners of the clamp's pulse below its stop time, as the
+/// controller schedules them.
+fn clamp_corners() -> Vec<f64> {
+    let mut corners = Vec::new();
+    let pulse = Waveform::pulse(
+        -5.0,
+        5.0,
+        Some(5e-6),
+        Some(1e-6),
+        Some(1e-6),
+        Some(10e-6),
+        Some(30e-6),
+        0.5e-6,
+        40e-6,
+    )
+    .unwrap();
+    let mut after = 0.0;
+    while let Some(corner) = pulse.next_breakpoint(after) {
+        if corner >= 40e-6 {
+            break;
+        }
+        corners.push(corner);
+        after = corner;
+    }
+    corners
+}
+
+/// The initial point is the operating point of `newton`: the same
+/// iteration with its stepping aids, placed over the same blocks.
+#[test]
+fn the_initial_point_is_the_nonlinear_operating_point() {
+    let (assembly, diode, sources) = clamp();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut analysis = TransientAnalysis::with_blocks(
+            &assembly,
+            clamp_tran(method),
+            &sources,
+            &InitialConditions::default(),
+            &[(&diode, &[0])],
+        )
+        .unwrap();
+        let first = analysis.step().unwrap().unwrap();
+        assert_eq!(first.time, 0.0);
+
+        let mut operating_point = OperatingPoint::new(&assembly, &NewtonOptions::default());
+        operating_point.block(&diode, &[0]).unwrap();
+        let converged = operating_point.solve().unwrap();
+        assert_eq!(converged.path, capsaicin::newton::Path::Direct);
+        for (ours, theirs) in first.values.iter().zip(operating_point.solution()) {
+            assert!(
+                (ours - theirs).abs() <= 1e-12 * theirs.abs().max(1.0),
+                "{method:?}: {ours:e} against {theirs:e}"
+            );
+        }
+        // -5 V over the divider, the diode reverse-biased by 4.55 V. The
+        // block's gmin of 1e-12 S across 10 kΩ moves the divider by
+        // 4e-9 V.
+        assert!((first.values[1] - (-5.0 * 10e3 / 11e3)).abs() < 1e-8);
+    }
+}
+
+/// A block whose charge is `c v` behaves as the linear capacitor of `c`
+/// farads, with its gmin as a leakage conductance: both grids hold the
+/// corners of the pulse, and the solutions agree at every time they
+/// share to the Newton tolerance.
+///
+/// The grids need not coincide elsewhere: the iteration stops within
+/// `vntol` of the solution, and right after a corner, where the
+/// correction the error estimate weighs is of that size, the estimate
+/// carries the iteration's own error.
+#[test]
+fn a_linear_charge_block_agrees_with_the_linear_capacitor() {
+    let mut with_block = Circuit::new();
+    with_block
+        .voltage_source("v1", "in", "0", 0.0)
+        .resistor("r1", "in", "out", 10e3)
+        .nonlinear("c1", ["out", "0"]);
+    let with_block = with_block.assemble().unwrap();
+    let conductance = 1e-12;
+    let mut linear = Circuit::new();
+    linear
+        .voltage_source("v1", "in", "0", 0.0)
+        .resistor("r1", "in", "out", 10e3)
+        .capacitor("c1", "out", "0", 1e-9)
+        .resistor("gleak", "out", "0", 1.0 / conductance);
+    let linear = linear.assemble().unwrap();
+    let block = Charge { c: 1e-9, k: 0.0 };
+    let sources = Sources::new([(
+        "v1",
+        Waveform::pulse(
+            0.0,
+            1.0,
+            Some(1e-6),
+            Some(1e-7),
+            Some(1e-7),
+            Some(1e-6),
+            Some(3e-6),
+            1e-8,
+            5e-6,
+        )
+        .unwrap(),
+    )]);
+    // The card's tolerance, `reltol |v| + vntol`, and a margin.
+    let within = |x: f64, y: f64| (x - y).abs() <= 2.0 * (1e-6 + 1e-3 * y.abs());
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let theirs = TransientAnalysis::new(
+            &linear,
+            Tran::new(1e-8, 5e-6).with(method),
+            &sources,
+            &InitialConditions::default(),
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        let ours = TransientAnalysis::with_blocks(
+            &with_block,
+            Tran::new(1e-8, 5e-6).with(method),
+            &sources,
+            &InitialConditions::default(),
+            &[(&block, &[0])],
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        let (out, v1) = (
+            theirs.names().iter().position(|n| n == "v(out)").unwrap(),
+            1,
+        );
+        let mut shared = 0;
+        for p in 0..ours.times().len() {
+            let Some(q) = theirs.times().iter().position(|t| *t == ours.times()[p]) else {
+                continue;
+            };
+            shared += 1;
+            let a = &ours.point(p)[..2];
+            let b = &theirs.point(q)[..2];
+            assert!(
+                within(a[out], b[out]),
+                "{method:?} at {:e}: {:?} against {:?}",
+                ours.times()[p],
+                a,
+                b
+            );
+            assert!(within(a[v1], b[v1]));
+        }
+        // The corners, the final time and the first points.
+        assert!(shared >= 12, "{method:?}: {shared} shared times");
+        let lands_on = |times: &[f64], t: f64| {
+            times
+                .iter()
+                .any(|x| (x - t).abs() <= 4.0 * f64::EPSILON * t)
+        };
+        for corner in [1e-6, 1.1e-6, 2.1e-6, 2.2e-6, 4e-6, 4.1e-6, 5e-6] {
+            assert!(lands_on(ours.times(), corner), "{method:?}: {corner:e}");
+            assert!(lands_on(theirs.times(), corner), "{method:?}: {corner:e}");
+        }
+        let (last, theirs_last) = (ours.times().len() - 1, theirs.times().len() - 1);
+        assert_eq!(theirs.times()[theirs_last], ours.times()[last]);
+        assert!(within(
+            ours.point(last)[out],
+            theirs.point(theirs_last)[out]
+        ));
+    }
+}
+
+trait With {
+    fn with(self, method: Method) -> Tran;
+}
+
+impl With for Tran {
+    fn with(self, method: Method) -> Tran {
+        Tran { method, ..self }
+    }
+}
+
+/// The accepted time grid holds every corner of the pulse exactly, as
+/// the controller cuts the step to land on it: the start and the end of
+/// the rise and of the fall, in each of the two periods before `tstop`.
+#[test]
+fn the_time_grid_lands_on_the_corners_of_a_pulse() {
+    let (assembly, diode, sources) = clamp();
+    let corners = clamp_corners();
+    let nominal = [5e-6, 6e-6, 16e-6, 17e-6, 35e-6, 36e-6];
+    assert_eq!(corners.len(), nominal.len(), "{corners:?}");
+    for (corner, wanted) in corners.iter().zip(nominal) {
+        assert!(
+            (corner - wanted).abs() < 1e-15,
+            "{corner:e} is not {wanted:e}"
+        );
+    }
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let result = TransientAnalysis::with_blocks(
+            &assembly,
+            clamp_tran(method),
+            &sources,
+            &InitialConditions::default(),
+            &[(&diode, &[0])],
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        for corner in &corners {
+            assert!(
+                result.times().contains(corner),
+                "{method:?}: {corner:e} missing from the grid"
+            );
+        }
+        assert!(
+            result.rejected() > 0,
+            "{method:?}: the edges exercise a rejection"
+        );
+        assert_eq!(result.times().last(), Some(&40e-6));
+    }
+}
+
+/// The clamp circuit with the diode replaced by a block that is a number
+/// only up to `limit` volts, so a trial point whose first iterate reaches
+/// past it fails the iteration.
+fn window(limit: f64) -> (Assembly, Window, Sources) {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .nonlinear("n1", ["in", "0"]);
+    let sources = Sources::new([(
+        "v1",
+        Waveform::pulse(
+            0.0,
+            4.0,
+            Some(1e-6),
+            Some(1e-6),
+            Some(1e-6),
+            Some(1e-6),
+            Some(4e-6),
+            1e-7,
+            5e-6,
+        )
+        .unwrap(),
+    )]);
+    (
+        circuit.assemble().unwrap(),
+        Window {
+            g: 1.0,
+            b: 0.5,
+            limit,
+        },
+        sources,
+    )
+}
+
+/// A two-terminal block `g v + b v^3` that, while armed, is not a number
+/// at its first evaluation past `trip` volts and disarms there: the first
+/// trial point whose iterate reaches past `trip` fails the iteration,
+/// and every trial after it sees the device it is.
+#[derive(Debug, Clone)]
+struct Trip {
+    g: f64,
+    b: f64,
+    trip: f64,
+    armed: Cell<bool>,
+}
+
+impl Block for Trip {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            let (current, conductance) = if voltage.abs() > self.trip && self.armed.replace(false) {
+                (f64::NAN, f64::NAN)
+            } else {
+                (
+                    self.g * voltage + self.b * voltage.powi(3),
+                    self.g + 3.0 * self.b * voltage * voltage,
+                )
+            };
+            out.set_current(0, lane, current);
+            out.set_current(1, lane, -current);
+            out.set_conductance(0, 0, lane, conductance);
+            out.set_conductance(0, 1, lane, -conductance);
+            out.set_conductance(1, 0, lane, -conductance);
+            out.set_conductance(1, 1, lane, conductance);
+        }
+    }
+}
+
+/// The RC lowpass of the retry test: `v1` pulses from 0 to 2 V, `r1`
+/// and `c1` filter it, and the block loads the output.
+fn lowpass(trip: f64, armed: bool) -> (Assembly, Trip, Sources) {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .resistor("r1", "in", "out", 1e3)
+        .capacitor("c1", "out", "0", 1e-9)
+        .nonlinear("n1", ["out", "0"]);
+    let sources = Sources::new([(
+        "v1",
+        Waveform::pulse(
+            0.0,
+            2.0,
+            Some(2e-6),
+            Some(1e-6),
+            Some(1e-6),
+            Some(5e-6),
+            Some(20e-6),
+            0.5e-6,
+            20e-6,
+        )
+        .unwrap(),
+    )]);
+    (
+        circuit.assemble().unwrap(),
+        Trip {
+            g: 1e-3,
+            b: 0.1,
+            trip,
+            armed: Cell::new(armed),
+        },
+        sources,
+    )
+}
+
+/// A trial point the iteration cannot solve is rejected and a shorter
+/// retry succeeds; the point it then accepts is the one a run taking the
+/// shorter step from the same accepted state accepts, bit for bit, and
+/// so is every point after it.
+///
+/// The trip wire fires in the first trial past the first corner of the
+/// pulse, whose iterate is the first to leave the zero the output held:
+/// that step and its retry run at order one without a predictor, as the
+/// cut step of the second run does, so the comparison is of like steps.
+#[test]
+fn a_failed_trial_is_retried_with_a_shorter_step() {
+    let (assembly, block, sources) = lowpass(1e-8, true);
+    let tran = Tran::new(0.5e-6, 20e-6);
+    let mut analysis = TransientAnalysis::with_blocks(
+        &assembly,
+        tran.clone(),
+        &sources,
+        &InitialConditions::default(),
+        &[(&block, &[0])],
+    )
+    .unwrap();
+    let mut points = Vec::new();
+    let mut retry = None;
+    let mut previous = 0;
+    while let Some(point) = analysis.step().unwrap() {
+        let (time, values) = (point.time, point.values.to_vec());
+        let rejected = analysis.integration().rejected();
+        if rejected > previous && retry.is_none() {
+            retry = Some((previous_time(&points), time, rejected - previous));
+        }
+        previous = rejected;
+        points.push((time, values));
+    }
+    assert!(previous >= 1, "no trial was rejected");
+    let (before, after, tripped) = retry.expect("a rejection after the first point");
+    assert_eq!(before, 2e-6, "the rejection is at the first corner");
+    assert!(tripped >= 1 && after < 3e-6 && after > before);
+
+    // The same run, never tripped, cut to land on the retry's time from
+    // the same accepted state.
+    let (_, quiet, _) = lowpass(1e-8, false);
+    let mut cut = TransientAnalysis::with_blocks(
+        &assembly,
+        tran,
+        &sources,
+        &InitialConditions::default(),
+        &[(&quiet, &[0])],
+    )
+    .unwrap();
+    let mut cut_points = Vec::new();
+    while let Some(point) = cut.step().unwrap() {
+        cut_points.push((point.time, point.values.to_vec()));
+        if point.time == before {
+            cut.cut_at(after);
+        }
+    }
+    // The trip wire's step is the cut run's too; every other rejection of
+    // the first run is the cut run's.
+    assert_eq!(cut.integration().rejected() + tripped, previous);
+    let k = points.iter().position(|(t, _)| *t == after).unwrap();
+    let m = cut_points.iter().position(|(t, _)| *t == after).unwrap();
+    assert_eq!(
+        points[k..],
+        cut_points[m..],
+        "the retry and the cut step differ"
+    );
+    assert_eq!(points[k - 1], cut_points[m - 1], "the states before differ");
+    assert!(cut_points[m..].len() > 5);
+}
+
+fn previous_time(points: &[(f64, Vec<f64>)]) -> f64 {
+    points.last().map_or(0.0, |(t, _)| *t)
+}
+
+/// The error of a construction or a run that must fail.
+fn refused<T>(result: Result<T, TranError>) -> TranError {
+    result.err().expect("it succeeds")
+}
+
+/// A block the iteration can never solve past the initial point ends the
+/// analysis with the typed error once fifteen trials in a row have failed
+/// at one time.
+#[test]
+fn a_trial_that_never_converges_is_a_typed_error() {
+    let (assembly, block, sources) = window(0.0);
+    let error = refused(
+        TransientAnalysis::with_blocks(
+            &assembly,
+            Tran::new(1e-7, 5e-6),
+            &sources,
+            &InitialConditions::default(),
+            &[(&block, &[0])],
+        )
+        .unwrap()
+        .run(),
+    );
+    match error {
+        TranError::NonConvergence { time, reason } => {
+            // The source holds zero up to its first corner; the step after
+            // it is the first that leaves the only voltage the block has.
+            assert!(time >= 1e-6, "{error}");
+            assert_eq!(reason, Reason::NonFinite { instance: Some(0) }, "{error}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(error.to_string().contains("did not converge"), "{error}");
+}
+
+/// A source that jumps at a breakpoint, a `PWL` step, is solved as the
+/// limit of a step of no length past it for a circuit with blocks too,
+/// as a linear circuit is: the point published at the jump holds the
+/// values from before it, the waveform's value at that time, the source
+/// takes the step at the next point, and the capacitor holds its voltage
+/// across the jump while it charges from there.
+#[test]
+fn a_source_jump_holds_the_states_of_a_circuit_with_blocks() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", -5.0)
+        .resistor("r1", "in", "out", 1e3);
+    circuit
+        .resistor("r2", "out", "0", 10e3)
+        .capacitor("c1", "out", "0", 1e-9)
+        .nonlinear("d1", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let diode = Diode::new(vec![1e-14], vec![1.0], KELVIN, true);
+    let step = Waveform::pwl(vec![
+        (0.0, -5.0),
+        (5e-6, -5.0),
+        (5e-6, 5.0),
+        (20e-6, 5.0),
+        (20e-6, -5.0),
+        (40e-6, -5.0),
+    ])
+    .unwrap();
+    let sources = Sources::new([("v1", step)]);
+    let names: Vec<String> = (0..assembly.dimension())
+        .map(|k| assembly.unknown_name(k))
+        .collect();
+    let (input, out, v1) = (
+        names.iter().position(|n| n == "v(in)").unwrap(),
+        names.iter().position(|n| n == "v(out)").unwrap(),
+        names.iter().position(|n| n == "i(v1)").unwrap(),
+    );
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let result = TransientAnalysis::with_blocks(
+            &assembly,
+            clamp_tran(method),
+            &sources,
+            &InitialConditions::default(),
+            &[(&diode, &[0])],
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        let times = result.times();
+        for (jump, (before_level, after_level)) in [(5e-6, (-5.0, 5.0)), (20e-6, (5.0, -5.0))] {
+            let k = times
+                .iter()
+                .position(|t| *t == jump)
+                .expect("the jump is landed on");
+            let (before, at, after) = (result.point(k - 1), result.point(k), result.point(k + 1));
+            // The point at the jump is the one before it, in every
+            // unknown; the source steps at the next point.
+            assert_eq!(at[input], before_level, "{method:?} at {jump:e}");
+            assert!((at[v1] - before[v1]).abs() < 1e-9, "{method:?} at {jump:e}");
+            assert!(
+                (at[out] - before[out]).abs() < 1e-12,
+                "{method:?} at {jump:e}"
+            );
+            assert_eq!(after[input], after_level, "{method:?} past {jump:e}");
+            assert!(
+                (after[v1] - at[v1]).abs() > 5e-3,
+                "{method:?} past {jump:e}: {} then {}",
+                at[v1],
+                after[v1]
+            );
+            // The capacitor holds its voltage: the step after the jump
+            // moves it by what one step of the ceiling charges, not by
+            // the 9 V the divider would.
+            assert!(
+                (after[out] - at[out]).abs() < 0.1,
+                "{method:?} past {jump:e}: {} then {}",
+                at[out],
+                after[out]
+            );
+        }
+        // The diode clamps the charge-up after the first jump, and the
+        // divider discharges after the second.
+        let signal = result.signal("v(out)").unwrap();
+        let high = signal
+            .iter()
+            .zip(times)
+            .filter(|(_, t)| **t > 12e-6 && **t < 20e-6)
+            .map(|(v, _)| *v)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!((0.65..0.85).contains(&high), "{method:?}: {high}");
+        assert!(
+            *signal.last().unwrap() < -4.0,
+            "{method:?}: {}",
+            signal.last().unwrap()
+        );
+        assert_eq!(times.last(), Some(&40e-6));
+        assert!(signal.iter().all(|v| v.is_finite()));
+    }
+}
+
+/// A circuit with an instance in no block, a block that does not fit its
+/// instance, or an `.ic` node without `uic` is refused with the error of
+/// the operating point's setup or of the card.
+#[test]
+fn an_unplaced_instance_or_a_misplaced_block_is_refused() {
+    let (assembly, _, sources) = clamp();
+    let error = refused(TransientAnalysis::with_blocks(
+        &assembly,
+        clamp_tran(Method::Trapezoidal),
+        &sources,
+        &InitialConditions::default(),
+        &[],
+    ));
+    assert_eq!(error, TranError::Nonlinear);
+
+    let (_, diode, _) = clamp();
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .nonlinear("m1", ["in", "0", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let error = refused(TransientAnalysis::with_blocks(
+        &assembly,
+        clamp_tran(Method::Trapezoidal),
+        &Sources::default(),
+        &InitialConditions::default(),
+        &[(&diode, &[0])],
+    ));
+    assert_eq!(
+        error,
+        TranError::OperatingPoint(SolveError::Setup(SetupError::TerminalCount {
+            instance: 0,
+            block: 2
+        }))
+    );
+
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .nonlinear("d1", ["in", "0"])
+        .nonlinear("d2", ["in", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let error = refused(TransientAnalysis::with_blocks(
+        &assembly,
+        clamp_tran(Method::Trapezoidal),
+        &Sources::default(),
+        &InitialConditions::default(),
+        &[(&diode, &[0])],
+    ));
+    assert_eq!(
+        error,
+        TranError::OperatingPoint(SolveError::Setup(SetupError::UnplacedInstances(vec![
+            "d2".to_owned()
+        ])))
+    );
+
+    let (assembly, diode, sources) = clamp();
+    let error = refused(TransientAnalysis::with_blocks(
+        &assembly,
+        clamp_tran(Method::Trapezoidal),
+        &sources,
+        &InitialConditions {
+            nodes: vec![("out".to_owned(), 0.0)],
+            ..InitialConditions::default()
+        },
+        &[(&diode, &[0])],
+    ));
+    assert!(matches!(error, TranError::BadTran { .. }), "{error:?}");
+}
+
+/// A capacitor of `c` farads up to `knee` volts and of `above` farads
+/// beyond: a charge with a kink. A current that charges it at a constant
+/// rate gives a voltage whose slope changes at the knee, at a time no
+/// source has a corner. With `above = c` it is the linear capacitor.
+#[derive(Debug, Clone, Copy)]
+struct Knee {
+    c: f64,
+    above: f64,
+    knee: f64,
+}
+
+impl Block for Knee {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            out.set_current(0, lane, gmin * voltage);
+            out.set_current(1, lane, -gmin * voltage);
+            out.set_conductance(0, 0, lane, gmin);
+            out.set_conductance(0, 1, lane, -gmin);
+            out.set_conductance(1, 0, lane, -gmin);
+            out.set_conductance(1, 1, lane, gmin);
+        }
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            let (charge, capacitance) = if voltage <= self.knee {
+                (self.c * voltage, self.c)
+            } else {
+                (
+                    self.c * self.knee + self.above * (voltage - self.knee),
+                    self.above,
+                )
+            };
+            out.set_charge(0, lane, charge);
+            out.set_charge(1, lane, -charge);
+            out.set_capacitance(0, 0, lane, capacitance);
+            out.set_capacitance(0, 1, lane, -capacitance);
+            out.set_capacitance(1, 0, lane, -capacitance);
+            out.set_capacitance(1, 1, lane, capacitance);
+        }
+    }
+}
+
+/// The error estimate covers every unknown, a block's nodes with the
+/// rest: the voltage of a block whose charge is nonlinear forces retries
+/// that the same circuit with a linear charge takes without one, while
+/// the linear elements are exact for the predictor. Two current sources
+/// rise in 100 ns and hold: `v(c)`, across the linear capacitor, is a
+/// ramp, `v(b)` stays at zero, and `v(a)` is a ramp too while the block's
+/// charge is linear. With the capacitance a fiftieth of its low-voltage
+/// value past 0.2 V, `v(a)` steepens fiftyfold at 10.05 us, partway
+/// through a step of the ceiling, where the predictor overshoots.
+#[test]
+fn a_nonlinear_charge_drives_the_error_estimate() {
+    const AMPERE: f64 = 2e-5;
+    const RISE: f64 = 1e-7;
+    const TSTOP: f64 = 25e-6;
+    const KNEE: f64 = 0.2;
+    fn run(above: f64, method: Method) -> TranResult {
+        let mut circuit = Circuit::new();
+        circuit
+            .current_source("i1", "0", "a", 0.0)
+            .voltage_source("v1", "in", "0", 0.0)
+            .resistor("r1", "in", "b", 1e3)
+            .current_source("i2", "0", "c", 0.0)
+            .capacitor("c1", "c", "0", 1e-9)
+            // The DC path of `c`: a node a current source and a capacitor
+            // share has no operating point without one. A teraohm is a
+            // time constant of a second, flat over the run.
+            .resistor("r2", "c", "0", 1e12)
+            .nonlinear("cq1", ["a", "0"]);
+        let assembly = circuit.assemble().unwrap();
+        let current = Waveform::pwl(vec![(0.0, 0.0), (RISE, AMPERE), (TSTOP, AMPERE)]).unwrap();
+        let sources = Sources::new([("i1", current.clone()), ("i2", current.clone())]);
+        TransientAnalysis::with_blocks(
+            &assembly,
+            Tran::new(1e-7, TSTOP).with(method),
+            &sources,
+            &InitialConditions::default(),
+            &[(
+                &Knee {
+                    c: 1e-9,
+                    above,
+                    knee: KNEE,
+                },
+                &[0],
+            )],
+        )
+        .unwrap()
+        .run()
+        .unwrap()
+    }
+    // The charge delivered by `t`, and `v(a)` it gives: the knee, then
+    // the smaller capacitance.
+    let charge = |t: f64| AMPERE * (t - 0.5 * RISE).max(0.0);
+    let voltage = |above: f64, q: f64| {
+        if q <= 1e-9 * KNEE {
+            q / 1e-9
+        } else {
+            KNEE + (q - 1e-9 * KNEE) / above
+        }
+    };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        // Linear: every response is a ramp or a step, exact for the
+        // predictor, so no step is above the tolerance.
+        let linear = run(1e-9, method);
+        assert_eq!(linear.rejected(), 0, "{method:?}");
+        // Nonlinear: `v(a)` steepens at the knee, and the predictor,
+        // run through the ramp before it, overshoots.
+        let nonlinear = run(2e-11, method);
+        assert!(
+            nonlinear.rejected() >= 2,
+            "{method:?}: {} trials were rejected",
+            nonlinear.rejected()
+        );
+        assert!(nonlinear.times().len() > linear.times().len(), "{method:?}");
+        let (a, c) = (
+            nonlinear.signal("v(a)").unwrap(),
+            nonlinear.signal("v(c)").unwrap(),
+        );
+        let last = nonlinear.times().len() - 1;
+        let exact = voltage(2e-11, charge(nonlinear.times()[last]));
+        assert!(
+            (a[last] - exact).abs() < 1e-3 * exact,
+            "{method:?}: {} against {exact}",
+            a[last]
+        );
+        assert!((nonlinear.times()[last] - TSTOP).abs() < 1e-15);
+        // The linear element was not what rejected the steps: past the
+        // rise, `v(c)` is its ramp within the tolerance.
+        for (t, v) in nonlinear
+            .times()
+            .iter()
+            .zip(&c)
+            .filter(|(t, _)| **t >= 1e-6)
+        {
+            let ramp = charge(*t) / 1e-9;
+            assert!(
+                (v - ramp).abs() < 1e-6 + 1e-3 * ramp,
+                "{method:?}: {v} at {t:e}"
+            );
+        }
+        // The retries are around the knee, at `charge = c KNEE`: the
+        // steps shorter than half the ceiling, past the startup and
+        // before the final cut, lie there.
+        let knee_time = 0.5 * RISE + 1e-9 * KNEE / AMPERE;
+        let retries: Vec<f64> = nonlinear
+            .times()
+            .windows(2)
+            .filter(|w| w[1] > 1e-6 && w[1] < TSTOP && w[1] - w[0] < 0.5 * 1e-7)
+            .map(|w| w[1])
+            .collect();
+        assert!(!retries.is_empty(), "{method:?}");
+        assert!(
+            retries.iter().all(|t| (*t - knee_time).abs() < 5e-6),
+            "{method:?}: the knee is at {knee_time:e}; {retries:?}"
+        );
+    }
+}
+
+/// A capacitor discharging through an ideal Shockley diode,
+/// `C dV/dt = -I_s (exp(V/a) - 1)`, has
+/// `V(t) = -a ln(1 - (1 - exp(-V0/a)) exp(-I_s t/(C a)))`. At fixed
+/// steps the error of both methods falls fourfold under halving.
+#[test]
+fn the_discharge_through_a_diode_converges_at_second_order() {
+    // Three thermal volts: the discharge is slow enough for the first
+    // fixed step to meet its check. From many more, as a half volt is, the
+    // voltage falls as `a ln(tau / t)`, which no step of a fixed size
+    // resolves at its start, and the first one is cut.
+    let (c, v0) = (1e-9, 3.0 * SHOCKLEY_A);
+    let tau = SHOCKLEY_A * c / SHOCKLEY_IS;
+    let exact =
+        |t: f64| -SHOCKLEY_A * (1.0 - (1.0 - (-v0 / SHOCKLEY_A).exp()) * (-t / tau).exp()).ln();
+    let mut circuit = Circuit::new();
+    circuit
+        .capacitor("c1", "out", "0", c)
+        .nonlinear("d1", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let diode = Shockley {
+        is: SHOCKLEY_IS,
+        a: SHOCKLEY_A,
+    };
+    let initial = InitialConditions {
+        nodes: vec![("out".to_owned(), v0)],
+        ..InitialConditions::default()
+    };
+    let tstop = 5.0 * tau;
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut previous = None;
+        for tstep in [tstop / 20.0, tstop / 40.0, tstop / 80.0] {
+            let mut tran = Tran::new(tstep, tstop).with(method);
+            tran.uic = true;
+            // The ceiling and the first step: 1% of `tstep`, never grown.
+            tran.max_growth = 1.0;
+            let mut analysis = TransientAnalysis::with_blocks(
+                &assembly,
+                tran,
+                &Sources::default(),
+                &initial,
+                &[(&diode, &[0])],
+            )
+            .unwrap();
+            let result = analysis.run().unwrap();
+            let times = result.times();
+            let h = times[1] - times[0];
+            // Verified fixed steps: every step is the first one, to the
+            // rounding of the time, and none was rejected.
+            assert_eq!(result.rejected(), 0, "{method:?}");
+            // All but the last, which the final time cuts.
+            for pair in times.windows(2).take(times.len() - 2) {
+                assert!((pair[1] - pair[0] - h).abs() <= 2.0 * f64::EPSILON * tstop);
+            }
+            assert_eq!(times.last(), Some(&tstop));
+            assert!(
+                (result.point(0)[0] - v0).abs() < 1e-15,
+                "the discharge starts at V0"
+            );
+            let worst = result
+                .times()
+                .iter()
+                .zip(result.signal("v(out)").unwrap())
+                .map(|(t, v)| (v - exact(*t)).abs())
+                .fold(0.0, f64::max);
+            if let Some((before, before_h)) = previous {
+                let ratio = before / worst;
+                assert!(
+                    (3.0..=6.0).contains(&ratio),
+                    "{method:?}: halving {before_h:e} to {h:e} reduced the error {worst:e} by {ratio}"
+                );
+            }
+            previous = Some((worst, h));
+        }
+    }
+}
+
+/// A step of a nonlinear circuit with a charge allocates nothing after
+/// the first accepted integration step, on the default solver.
+#[test]
+fn a_step_allocates_nothing_after_the_first() {
+    let (assembly, _, sources) = clamp();
+    let mut charged = Circuit::new();
+    charged
+        .voltage_source("v1", "in", "0", 2.0)
+        .resistor("r1", "in", "out", 10e3)
+        .resistor("r2", "out", "0", 1e6)
+        .nonlinear("cq1", ["out", "0"]);
+    let charged = charged.assemble().unwrap();
+    let charge = Charge { c: 1e-9, k: 1.0 };
+    let pulse = Sources::new([(
+        "v1",
+        Waveform::pulse(
+            2.0,
+            4.0,
+            Some(5e-6),
+            Some(10e-6),
+            Some(10e-6),
+            Some(20e-6),
+            Some(80e-6),
+            1e-6,
+            80e-6,
+        )
+        .unwrap(),
+    )]);
+    type Blocks = Vec<Box<dyn capsaicin::newton::Block>>;
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let diode = Diode::new(vec![1e-14], vec![1.0], KELVIN, true);
+        // The block records where it was evaluated; the recording is the
+        // test's, not the loop's, and its storage is provided up front.
+        diode.evaluated.borrow_mut().reserve(1 << 20);
+        let circuits: [(&Assembly, Blocks, &Sources, Tran); 2] = [
+            (
+                &assembly,
+                vec![Box::new(diode)],
+                &sources,
+                clamp_tran(method),
+            ),
+            (
+                &charged,
+                vec![Box::new(charge)],
+                &pulse,
+                Tran::new(1e-6, 80e-6).with(method),
+            ),
+        ];
+        for (assembly, blocks, sources, tran) in circuits {
+            let placed: Vec<(&dyn capsaicin::newton::Block, &[usize])> =
+                vec![(blocks[0].as_ref(), &[0])];
+            let mut analysis = TransientAnalysis::with_blocks(
+                assembly,
+                tran,
+                sources,
+                &InitialConditions::default(),
+                &placed,
+            )
+            .unwrap();
+            analysis.step().unwrap();
+            analysis.step().unwrap();
+            let (points, count) = counted(|| {
+                let mut n = 0;
+                while analysis.step().unwrap().is_some() {
+                    n += 1;
+                }
+                n
+            });
+            assert_eq!(count, 0, "{method:?}: a step allocated");
+            assert!(points > 10);
+        }
+    }
+}

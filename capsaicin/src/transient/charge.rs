@@ -9,7 +9,8 @@
 //! history and writes a [`Trial`], and only [`ChargeHistory::accept`]
 //! advances the history. A step the caller rejects, and every iteration of
 //! a Newton loop at one time point, therefore leaves the accepted history
-//! as it was.
+//! as it was. The circuit path of a transient (`super::blocks`) gives
+//! each placed block one history and drives it the same way.
 //!
 //! The rule is a [`Rule`]: backward Euler, the trapezoidal rule or Gear-2,
 //! the three rows of the companion equations in
@@ -144,7 +145,7 @@ impl HistoryStateId {
 ///
 /// A caller allocates one and lends it to every trial, so a run allocates
 /// nothing per point.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Trial {
     time: f64,
     /// The accepted snapshot used by a completed linearization.
@@ -161,6 +162,27 @@ pub struct Trial {
     /// `dq/dt` of each terminal, `[terminal][lane]`: the current that the
     /// charge contributes, apart from the resistive part.
     derivative: Vec<f64>,
+}
+
+impl Clone for Trial {
+    fn clone(&self) -> Self {
+        Self {
+            time: self.time,
+            state: self.state,
+            linearized: self.linearized.clone(),
+            charges: self.charges.clone(),
+            derivative: self.derivative.clone(),
+        }
+    }
+
+    /// As [`Clone::clone_from`], keeping the buffers of `self`.
+    fn clone_from(&mut self, source: &Self) {
+        self.time = source.time;
+        self.state = source.state;
+        self.linearized.clone_from(&source.linearized);
+        self.charges.clone_from(&source.charges);
+        self.derivative.clone_from(&source.derivative);
+    }
 }
 
 impl PartialEq for Trial {
@@ -274,7 +296,7 @@ impl Trial {
 /// - **What advances the history.** Only an accepted trial: every trial
 ///   evaluation reads the history through a shared reference, however many
 ///   there are at one time point and whatever their times.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ChargeHistory {
     terminals: usize,
     lanes: usize,
@@ -289,6 +311,34 @@ pub struct ChargeHistory {
     charge: Vec<f64>,
     /// `dq/dt` at the last accepted point, `[terminal][lane]`.
     derivative: Vec<f64>,
+}
+
+impl Clone for ChargeHistory {
+    fn clone(&self) -> Self {
+        Self {
+            terminals: self.terminals,
+            lanes: self.lanes,
+            rule: self.rule,
+            state: self.state,
+            steps: self.steps,
+            time: self.time,
+            charge: self.charge.clone(),
+            derivative: self.derivative.clone(),
+        }
+    }
+
+    /// Keeps the buffers: the circuit path of a transient copies a history
+    /// at every first-step check, and a step allocates nothing.
+    fn clone_from(&mut self, source: &Self) {
+        self.terminals = source.terminals;
+        self.lanes = source.lanes;
+        self.rule = source.rule;
+        self.state = source.state;
+        self.steps = source.steps;
+        self.time = source.time;
+        self.charge.clone_from(&source.charge);
+        self.derivative.clone_from(&source.derivative);
+    }
 }
 
 impl PartialEq for ChargeHistory {
@@ -395,6 +445,22 @@ impl ChargeHistory {
     /// the last accepted point. Any panic invalidates the trial, including
     /// a panic in a block evaluator.
     pub fn linearize(&self, block: &dyn Block, time: f64, v: &[f64], gmin: f64, trial: &mut Trial) {
+        self.linearize_at_order(block, time, v, gmin, self.order(), trial);
+    }
+
+    /// As [`linearize`](Self::linearize), with the companion of a step at
+    /// `order` whether or not the rule has reached it: the circuit path of a
+    /// transient retries a rejected step at order one from a history that
+    /// has taken two steps, and the step after a restart is cut short.
+    pub(crate) fn linearize_at_order(
+        &self,
+        block: &dyn Block,
+        time: f64,
+        v: &[f64],
+        gmin: f64,
+        order: usize,
+        trial: &mut Trial,
+    ) {
         trial.state = None;
         self.check(block, trial);
         assert_eq!(
@@ -422,7 +488,16 @@ impl ChargeHistory {
             );
             // The previous step, which only Gear-2 at order two reads.
             let h1 = self.time[1].map_or(0.0, |before| last - before);
-            companion(self.rule.method(), self.order(), h, h1)
+            companion(
+                self.rule.method(),
+                if order == 2 && self.rule.second_order() {
+                    2
+                } else {
+                    1
+                },
+                h,
+                h1,
+            )
         });
         // A block writes every entry; clearing first keeps a block that
         // leaves some alone from carrying the last trial's values over.
@@ -490,12 +565,32 @@ impl ChargeHistory {
     /// or the trial was not successfully computed by
     /// [`linearize`](Self::linearize) from the current accepted snapshot.
     pub fn accept(&mut self, trial: &Trial) {
+        self.accept_at(trial, trial.time);
+    }
+
+    /// Makes `trial` the last accepted point at `time`: as
+    /// [`accept`](Self::accept), with the time the point belongs to given
+    /// apart from the trial's own. The circuit path integrates the point
+    /// after a source jump, which lies at the jump's time, over a step of
+    /// no length past it; the history then holds the point at the jump
+    /// with the charge it has there.
+    ///
+    /// # Panics
+    ///
+    /// When `time` is not finite or lies before the point before the last
+    /// accepted one, and as `accept` does.
+    pub(crate) fn accept_at(&mut self, trial: &Trial, time: f64) {
         self.check_trial(trial);
         // A current trial advances past the accepted time: `linearize`
         // saw to it.
         assert!(
             trial.state == Some(self.state),
             "the trial must be linearized successfully from the current charge history"
+        );
+        assert!(
+            time.is_finite() && self.time[1].is_none_or(|before| time >= before),
+            "the point at {time} lies before the accepted point {:#?}",
+            self.time[1]
         );
         let state = HistoryStateId::fresh();
         let points = self.terminals * self.lanes;
@@ -507,7 +602,7 @@ impl ChargeHistory {
             }
         }
         self.derivative.copy_from_slice(&trial.derivative);
-        self.time = [Some(trial.time), self.time[0]];
+        self.time = [Some(time), self.time[0]];
         // The first point is the initial point, not a step.
         self.steps = if self.time[1].is_some() {
             self.steps + 1

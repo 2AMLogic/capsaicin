@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 
 use capsaicin::newton::limiting::{critical_voltage, thermal_voltage};
-use capsaicin::newton::{Block, Limiter, Linearized};
+use capsaicin::newton::{Block, Charges, Limiter, Linearized};
 
 /// The temperature the oracle runs at: 27 °C.
 pub const KELVIN: f64 = 300.15;
@@ -429,3 +429,131 @@ pub fn fet_bound(vold: f64, reference: f64, crossing: bool) -> f64 {
         2.0 * overdrive + 2.0
     }
 }
+
+/// A two-terminal capacitor whose charge into terminal 0 is
+/// `c (v + k v^2)`, the charge of the oracle's behavioural capacitor
+/// `Q='c*(v + k*v*v)'`: linear for `k = 0`, the nonlinear fixture of the
+/// transient decks for `k = 1`. Its capacitance is `c (1 + 2 k v)`. The
+/// resistive part places `gmin` across the branch and nothing else, as a
+/// generated capacitor does.
+#[derive(Debug, Clone, Copy)]
+pub struct Charge {
+    pub c: f64,
+    pub k: f64,
+}
+
+impl Block for Charge {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            out.set_current(0, lane, gmin * voltage);
+            out.set_current(1, lane, -gmin * voltage);
+            out.set_conductance(0, 0, lane, gmin);
+            out.set_conductance(0, 1, lane, -gmin);
+            out.set_conductance(1, 0, lane, -gmin);
+            out.set_conductance(1, 1, lane, gmin);
+        }
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            let charge = self.c * (voltage + self.k * voltage * voltage);
+            let capacitance = self.c * (1.0 + 2.0 * self.k * voltage);
+            out.set_charge(0, lane, charge);
+            out.set_charge(1, lane, -charge);
+            out.set_capacitance(0, 0, lane, capacitance);
+            out.set_capacitance(0, 1, lane, -capacitance);
+            out.set_capacitance(1, 0, lane, -capacitance);
+            out.set_capacitance(1, 1, lane, capacitance);
+        }
+    }
+}
+
+/// An ideal Shockley diode, `i = is (exp(v / a) - 1)` into terminal 0,
+/// with no gmin: the current law of the closed-form discharge of a
+/// capacitor through it.
+#[derive(Debug, Clone, Copy)]
+pub struct Shockley {
+    pub is: f64,
+    /// `a = n v_t`, in volts.
+    pub a: f64,
+}
+
+impl Block for Shockley {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            let exponential = self.is * (voltage / self.a).exp();
+            let current = exponential - self.is;
+            let conductance = exponential / self.a;
+            out.set_current(0, lane, current);
+            out.set_current(1, lane, -current);
+            out.set_conductance(0, 0, lane, conductance);
+            out.set_conductance(0, 1, lane, -conductance);
+            out.set_conductance(1, 0, lane, -conductance);
+            out.set_conductance(1, 1, lane, conductance);
+        }
+    }
+}
+
+/// A resistor `g v + b v^3` whose current is a number only for
+/// `|v| <= limit`: a device the Newton iteration cannot evaluate past a
+/// voltage, so a trial point whose iterate reaches for one fails.
+#[derive(Debug, Clone, Copy)]
+pub struct Window {
+    pub g: f64,
+    pub b: f64,
+    pub limit: f64,
+}
+
+impl Block for Window {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            let (current, conductance) = if voltage.abs() <= self.limit {
+                (
+                    self.g * voltage + self.b * voltage.powi(3),
+                    self.g + 3.0 * self.b * voltage * voltage,
+                )
+            } else {
+                (f64::NAN, f64::NAN)
+            };
+            out.set_current(0, lane, current);
+            out.set_current(1, lane, -current);
+            out.set_conductance(0, 0, lane, conductance);
+            out.set_conductance(0, 1, lane, -conductance);
+            out.set_conductance(1, 0, lane, -conductance);
+            out.set_conductance(1, 1, lane, conductance);
+        }
+    }
+}
+
+/// The saturation current of [`Shockley`] in the discharge fixture of the
+/// transient tests, in amperes: a time constant `a C / I_s` of 26 us for
+/// 1 nF.
+pub const SHOCKLEY_IS: f64 = 1e-6;
+
+/// `a = n v_t` of [`Shockley`] in the discharge fixture, `n = 1` at the
+/// oracle's 27 C.
+pub const SHOCKLEY_A: f64 = 1.380649e-23 * KELVIN / 1.602176634e-19;

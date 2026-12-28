@@ -175,17 +175,40 @@
 //! assert!((out.current(0, 1) - 2.5e-4).abs() < 1e-15);
 //! ```
 
-use super::limiting::{fet, junction};
+use crate::mna::{Assembly, NO_SLOT};
+
+use super::limiting::{apply_limiters, fet, junction};
+use super::operating_point::SetupError;
 
 /// The linearised device of every instance of a block, as the evaluator
 /// writes it: the currents into each terminal, and the conductances
 /// `g_ij = dI_i / dV_j`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Linearized {
     terminals: usize,
     lanes: usize,
     current: Vec<f64>,
     conductance: Vec<f64>,
+}
+
+impl Clone for Linearized {
+    fn clone(&self) -> Self {
+        Self {
+            terminals: self.terminals,
+            lanes: self.lanes,
+            current: self.current.clone(),
+            conductance: self.conductance.clone(),
+        }
+    }
+
+    /// Keeps the buffers: an output copied over a run, as the saved trial
+    /// of a transient step is, allocates nothing.
+    fn clone_from(&mut self, source: &Self) {
+        self.terminals = source.terminals;
+        self.lanes = source.lanes;
+        self.current.clone_from(&source.current);
+        self.conductance.clone_from(&source.conductance);
+    }
 }
 
 impl Linearized {
@@ -270,8 +293,19 @@ impl Linearized {
 /// charge is zero, and in a transient analysis the current is the resistive
 /// part plus a companion model built from the charge and its history
 /// ([`capsaicin::transient::ChargeHistory`](crate::transient::ChargeHistory)).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Charges(Linearized);
+
+impl Clone for Charges {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    /// Keeps the buffers, as [`Linearized::clone_from`] does.
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clone_from(&source.0);
+    }
+}
 
 impl Charges {
     /// A zeroed output for a block of `terminals` terminals and `lanes`
@@ -519,4 +553,196 @@ pub trait Block {
     fn evaluate_charge(&self, _v: &[f64], out: &mut Charges) {
         out.clear();
     }
+}
+
+/// A block placed over the nonlinear instances it evaluates: the
+/// connection to the circuit that every Newton iteration over a circuit
+/// needs, shared by the operating point and the transient analysis.
+pub(crate) struct Placed<'a> {
+    pub block: &'a dyn Block,
+    /// The instances, by their index in [`NonlinearInstances`](crate::mna::NonlinearInstances).
+    pub instances: Vec<usize>,
+    pub terminals: usize,
+    pub lanes: usize,
+    /// The unknown of every terminal of every instance: `[instance][terminal]`.
+    pub nodes: Vec<u32>,
+    /// The slot of `A[t_i][t_j]` of every instance: `[instance][i][j]`.
+    pub slots: Vec<u32>,
+}
+
+impl<'a> Placed<'a> {
+    /// Places `instances` in `block`, checking the connection as
+    /// [`OperatingPoint::block`](super::OperatingPoint::block) documents it,
+    /// and marks each instance as belonging to `group` in `placed`.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError`] when an instance does not exist or is already in a
+    /// block, when the block does not have the instance's number of
+    /// terminals, when a short names a missing terminal or connects distinct
+    /// circuit nodes, or when a limiter does not fit the instances.
+    pub fn new(
+        assembly: &Assembly,
+        block: &'a dyn Block,
+        instances: &[usize],
+        placed: &mut [Option<usize>],
+        group: usize,
+    ) -> Result<Self, SetupError> {
+        let nonlinear = &assembly.nonlinear;
+        let terminals = block.terminals();
+        for (index, &instance) in instances.iter().enumerate() {
+            if instances[..index].contains(&instance) {
+                return Err(SetupError::InstancePlacedTwice(instance));
+            }
+            if instance >= nonlinear.len() {
+                return Err(SetupError::UnknownInstance(instance));
+            }
+            if placed[instance].is_some() {
+                return Err(SetupError::InstancePlacedTwice(instance));
+            }
+            let nodes = nonlinear.terminals(instance);
+            if nodes.len() != terminals {
+                return Err(SetupError::TerminalCount {
+                    instance,
+                    block: terminals,
+                });
+            }
+            for &(a, b) in block.shorts(index) {
+                for terminal in [a, b] {
+                    if terminal >= terminals {
+                        return Err(SetupError::ShortTerminal { instance, terminal });
+                    }
+                }
+                if nodes[a] != nodes[b] {
+                    return Err(SetupError::UnmergedShort {
+                        instance,
+                        terminals: (a, b),
+                    });
+                }
+            }
+        }
+        for (index, limiter) in block.limiters().iter().enumerate() {
+            if let Some(got) = limiter.mismatched_length(instances.len()) {
+                return Err(SetupError::LimiterLength {
+                    limiter: index,
+                    expected: instances.len(),
+                    got,
+                });
+            }
+            for terminal in [limiter.terminals().0, limiter.terminals().1] {
+                if terminal >= terminals {
+                    return Err(SetupError::LimiterTerminal {
+                        limiter: index,
+                        terminal,
+                    });
+                }
+            }
+        }
+        // A limiter rewrites its positive terminal. One that rewrites a
+        // terminal an earlier limiter reads would change that limiter's
+        // voltage after it was limited, past the limit it declared. The
+        // junctions listed one after the other on the same terminal are
+        // limited as one, so they do not count against each other. A group
+        // rewrites the terminal of its first limiter, so that one is
+        // checked, against the limiters listed before the group.
+        let limiters = block.limiters();
+        let mut first = 0;
+        for together in limiters.chunk_by(Limiter::limited_with) {
+            let rewritten = together[0].terminals().0;
+            for (earlier, other) in limiters[..first].iter().enumerate() {
+                let (positive, negative) = other.terminals();
+                if rewritten == positive || rewritten == negative {
+                    return Err(SetupError::LimiterOrder {
+                        limiter: first,
+                        earlier,
+                    });
+                }
+            }
+            first += together.len();
+        }
+
+        let lanes = instances.len();
+        let mut nodes = Vec::with_capacity(lanes * terminals);
+        let mut slots = Vec::with_capacity(lanes * terminals * terminals);
+        for &instance in instances {
+            nodes.extend(nonlinear.terminals(instance));
+            for row in 0..terminals {
+                for col in 0..terminals {
+                    slots.push(nonlinear.slot(instance, row, col));
+                }
+            }
+        }
+        for &instance in instances {
+            placed[instance] = Some(group);
+        }
+        Ok(Self {
+            block,
+            instances: instances.to_vec(),
+            terminals,
+            lanes,
+            nodes,
+            slots,
+        })
+    }
+
+    /// The block's limiters applied to the solution's voltages in
+    /// `present`, `[terminal][instance]`, against the expansion point
+    /// `expansion`: the limited voltages replace `present`, and the result
+    /// says whether any limiter changed a voltage.
+    pub fn limit(&self, present: &mut [f64], expansion: &[f64]) -> bool {
+        apply_limiters(self.block.limiters(), self.lanes, present, expansion)
+    }
+
+    /// The slot of `A[t_row][t_col]` of `lane`.
+    pub fn slot(&self, lane: usize, row: usize, col: usize) -> u32 {
+        self.slots[(lane * self.terminals + row) * self.terminals + col]
+    }
+
+    /// The circuit unknown of `terminal` of `lane`, [`NO_SLOT`] for the ground.
+    pub fn node(&self, lane: usize, terminal: usize) -> u32 {
+        self.nodes[lane * self.terminals + terminal]
+    }
+}
+
+/// Reads every instance's terminal voltages out of the solution into the
+/// `[terminal][instance]` layout; the ground reads as zero.
+pub(crate) fn gather(x: &[f64], nodes: &[u32], terminals: usize, lanes: usize, out: &mut [f64]) {
+    for lane in 0..lanes {
+        for terminal in 0..terminals {
+            out[terminal * lanes + lane] = match nodes[lane * terminals + terminal] {
+                NO_SLOT => 0.0,
+                node => x[node as usize],
+            };
+        }
+    }
+}
+
+/// Check how far the old tangent `output` moves each current from the
+/// expansion point `expansion` to the candidate `present`, both
+/// `[terminal][instance]`: the prediction is saved to `predicted` for
+/// comparison with the device evaluation at the candidate, and the result
+/// says whether every current is within tolerance of the one before.
+pub(crate) fn predict_currents(
+    output: &Linearized,
+    present: &[f64],
+    expansion: &[f64],
+    predicted: &mut [f64],
+    options: &super::operating_point::Options,
+) -> bool {
+    let (terminals, lanes) = (output.terminals(), output.lanes());
+    for lane in 0..lanes {
+        for row in 0..terminals {
+            let old = output.current(row, lane);
+            let mut current = old;
+            for col in 0..terminals {
+                let index = col * lanes + lane;
+                current += output.conductance(row, col, lane) * (present[index] - expansion[index]);
+            }
+            predicted[row * lanes + lane] = current;
+            if !super::tolerance::within(current, old, options.reltol, options.abstol) {
+                return false;
+            }
+        }
+    }
+    true
 }
