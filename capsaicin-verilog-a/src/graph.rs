@@ -22,7 +22,8 @@
 //! statement is the value current at that statement. The instance inputs
 //! the simulator supplies beside the voltages, the parameters and the
 //! temperature are leaves too: whether a parameter was overridden
-//! ([`Input::Given`]), the multiplier of the instance ([`Input::Mfactor`])
+//! ([`Input::Given`]), whether a port is connected ([`Input::Connected`]),
+//! the multiplier of the instance ([`Input::Mfactor`])
 //! and a [`Simparam`](NodeKind::Simparam) call, which reads the simulation
 //! parameters of [`Inputs`].
 //!
@@ -40,13 +41,15 @@
 //! resistive part and a charge and gives their Jacobian.
 //! A loop runs at most [`MAX_LOOP_ITERATIONS`] iterations at one operating
 //! point; one still running its test beyond that is
-//! [`EvalError::IterationBound`].
+//! [`EvalError::IterationBound`]. A reached `$finish`, `$fatal` or `$stop`
+//! (LRM 9.7) is [`EvalError::Control`]: the statement's check carries the
+//! task, and the evaluation has no operating point past it.
 //! The rules come from the Verilog-AMS
 //! language reference manual, version 2.4.0 ([`docs/sources.md`]): clause
 //! 3.2 for integer arithmetic and the initial value of a variable, 4.2.1 for
 //! the conversions and the integer division, 4.2.4 for the modulus, 4.3 for
-//! the functions, 4.5.3 for `ddt`, 5.9.1 for the `while` loop and 9.15 for
-//! `$vt`.
+//! the functions, 4.5.3 for `ddt`, 5.9.1 for the `while` loop, 9.7 for the
+//! simulation control tasks, 9.15 for `$vt` and 9.19 for `$port_connected`.
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
@@ -67,6 +70,46 @@ use crate::source::Span;
 /// asks for, and one that exits exactly here is fine.
 pub const MAX_LOOP_ITERATIONS: usize = 10_000;
 
+/// A system task that ends or suspends the simulation when its statement
+/// executes (LRM 9.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ControlTask {
+    /// `$finish`: the simulator exits once the current solution is
+    /// complete (LRM 9.7.1).
+    Finish,
+    /// `$fatal`: a fatal error that ends the simulation, as an implicit
+    /// `$finish` (LRM 9.7.3).
+    Fatal,
+    /// `$stop`: the simulation is suspended at a converged timepoint
+    /// (LRM 9.7.2).
+    Stop,
+}
+
+impl ControlTask {
+    /// The task as written in the source, with its `$`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Finish => "$finish",
+            Self::Fatal => "$fatal",
+            Self::Stop => "$stop",
+        }
+    }
+}
+
+impl fmt::Display for ControlTask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The simulation control task a reached statement executes (LRM 9.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Control {
+    pub task: ControlTask,
+    /// The span that locates the task in the source.
+    pub span: Span,
+}
+
 /// A statement or condition that executes when its enclosing path is active.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StatementCheck {
@@ -76,6 +119,10 @@ pub struct StatementCheck {
     pub value: NodeId,
     /// The assignment site when the value is an updated branch flow.
     pub branch_assignment: Option<Span>,
+    /// The system task the statement executes, which ends or suspends the
+    /// simulation (LRM 9.7); `None` for any other statement. Its `value`
+    /// is the task's argument, read for its errors alone.
+    pub control: Option<Control>,
 }
 
 /// One variable a `while` loop carries: a variable its body assigns, which
@@ -257,6 +304,11 @@ pub enum Input {
     /// `$param_given` reads it (LRM 9.19): an integer, 0 or 1, that cannot
     /// change during a simulation.
     Given(usize),
+    /// Whether the instance connects the port to a net, as
+    /// `$port_connected` reads it (LRM 9.19): an integer, 0 or 1, fixed at
+    /// elaboration. The index is the port's place in
+    /// [`Model::ports`](crate::lower::Model::ports).
+    Connected(usize),
     /// `$mfactor`, the multiplier of the instance (LRM 9.18): a real that
     /// cannot change during a simulation.
     Mfactor,
@@ -719,7 +771,7 @@ impl Graph {
     pub fn input(&mut self, input: Input, ty: Type, site: Site) -> NodeId {
         let ty = match input {
             Input::Voltage(_) | Input::Temperature | Input::Mfactor => Type::Real,
-            Input::Given(_) => Type::Integer,
+            Input::Given(_) | Input::Connected(_) => Type::Integer,
             Input::Parameter(_) => ty,
         };
         self.push(NodeKind::Input(input), ty, site)
@@ -910,6 +962,9 @@ impl Graph {
             NodeKind::Input(Input::Mfactor) => Value::Real(inputs.mfactor),
             NodeKind::Input(Input::Given(index)) => Value::Integer(i32::from(
                 inputs.given.get(*index).copied().unwrap_or(false),
+            )),
+            NodeKind::Input(Input::Connected(index)) => Value::Integer(i32::from(
+                inputs.connected.get(*index).copied().unwrap_or(true),
             )),
             NodeKind::SimparamAbsent { name } => {
                 let name = match name {
@@ -1307,6 +1362,13 @@ impl Evaluation<'_> {
                 }
             }
             let value = self.read(check.value, inputs)?;
+            if let Some(control) = check.control {
+                return Err(EvalError::Control {
+                    task: control.task,
+                    node: check.value,
+                    span: control.span,
+                });
+            }
             if let Some(span) = check.branch_assignment {
                 finite_flow(value, check.value, span)?;
             }
@@ -1409,6 +1471,7 @@ fn write_node(kind: &NodeKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         NodeKind::Input(Input::Temperature) => f.write_str("$temperature"),
         NodeKind::Input(Input::Mfactor) => f.write_str("$mfactor"),
         NodeKind::Input(Input::Given(index)) => write!(f, "($param_given P{index})"),
+        NodeKind::Input(Input::Connected(index)) => write!(f, "($port_connected {index})"),
         NodeKind::Simparam { name, fallback } => {
             write!(f, "($simparam")?;
             match name {
@@ -1484,6 +1547,11 @@ pub struct Inputs<'a> {
     /// order: what `$param_given` reads (LRM 9.19). A parameter the slice
     /// does not name keeps its default.
     pub given: &'a [bool],
+    /// Whether the instance connects each port to a net, in the order of
+    /// [`Model::ports`](crate::lower::Model::ports): what `$port_connected`
+    /// reads (LRM 9.19). A port the slice does not name counts as
+    /// connected, as a terminal of a block always connects to a node.
+    pub connected: &'a [bool],
     /// `$mfactor`, the multiplier of the instance (LRM 9.18): 1.0 for one
     /// instance.
     pub mfactor: f64,
@@ -1503,8 +1571,8 @@ pub struct Simparam {
 
 impl<'a> Inputs<'a> {
     /// The inputs at `temperature` with the default [`Constants`]: no
-    /// parameter overridden, a multiplier of one and no simulation
-    /// parameter.
+    /// parameter overridden, every port connected, a multiplier of one and
+    /// no simulation parameter.
     pub fn new(voltages: &'a [f64], parameters: &'a [Value], temperature: f64) -> Self {
         Self {
             voltages,
@@ -1512,6 +1580,7 @@ impl<'a> Inputs<'a> {
             temperature,
             constants: Constants::default(),
             given: &[],
+            connected: &[],
             mfactor: 1.0,
             simparams: &[],
         }
@@ -1559,6 +1628,15 @@ pub enum EvalError {
     /// A `$simparam` call names a simulation parameter the inputs do not
     /// supply, and writes no fallback (LRM 9.15).
     MissingSimparam { node: NodeId, name: String },
+    /// A reached statement runs `$finish`, `$fatal` or `$stop`, which ends
+    /// or suspends the simulation (LRM 9.7), so the evaluation has no
+    /// operating point past it. `node` is the task's argument. The span
+    /// locates the task in the source.
+    Control {
+        task: ControlTask,
+        node: NodeId,
+        span: Span,
+    },
 }
 
 impl std::error::Error for EvalError {}
@@ -1611,6 +1689,15 @@ impl fmt::Display for EvalError {
             EvalError::MissingSimparam { node, name } => write!(
                 f,
                 "the simulation parameter '{name}' that {node} reads with $simparam is not supplied, and the call has no fallback"
+            ),
+            EvalError::Control { task, node, span } => write!(
+                f,
+                "the statement at {node} runs {task}, which {} (source file {}, byte {})",
+                match task {
+                    ControlTask::Stop => "suspends the simulation",
+                    _ => "ends the simulation",
+                },
+                span.file, span.start
             ),
         }
     }

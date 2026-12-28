@@ -8,7 +8,7 @@
 mod common;
 
 use capsaicin_verilog_a::graph::{Inputs, Value};
-use capsaicin_verilog_a::{DiagnosticKind, Lowerer, Model};
+use capsaicin_verilog_a::{DiagnosticKind, EvalError, Lowerer, Model};
 
 const ELECTRICAL: &str = "\
         nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature
@@ -410,4 +410,76 @@ fn a_call_in_a_noise_power_in_a_loop_leaves_nothing_behind() {
       end
     ";
     near(flow(body, 0.0).0, 2.0, 1e-14);
+}
+
+#[test]
+fn a_local_initializer_is_checked_only_where_the_function_is_called() {
+    let body = "
+      parameter real k = -1.0;
+      analog function real apply_scale;
+        input x; real x;
+        real scale = sqrt(k);
+        apply_scale = x * scale;
+      endfunction
+      analog I(p, n) <+ (V(p, n) < 0) ? apply_scale(V(p, n)) : 42.0;
+    ";
+    near(flow(body, 1.0).0, 42.0, 1e-14);
+    assert!(fails(body, -1.0));
+}
+
+#[test]
+fn a_call_in_a_message_argument_checks_nothing() {
+    for body in [
+        "analog begin $strobe(\"v=%d\", pred(-1)); I(p, n) <+ 42.0; end",
+        "analog begin : b
+           integer i;
+           i = 0;
+           while (i < 2) begin $warning(\"v=%d\", pred(-1)); i = i + 1; end
+           I(p, n) <+ 21.0 * i;
+         end",
+    ] {
+        assert!(!fails(body, 0.0), "{body}");
+        near(flow(&format!("{PRED}{body}"), 0.0).0, 42.0, 1e-14);
+    }
+}
+
+#[test]
+fn an_analog_operator_in_a_noise_power_keeps_an_operation_short_circuit() {
+    for expression in [
+        "1 ? white_noise(ddx(V(p), V(p))) : pred(-1)",
+        "(white_noise(ddx(V(p), V(p))) != 0) && pred(-1)",
+        "(flicker_noise(ddt(V(p)), 1.0) == 0) || pred(-1)",
+    ] {
+        let body = format!("analog I(p, n) <+ {expression};");
+        assert!(!fails(&body, 0.0), "{expression}");
+    }
+}
+
+#[test]
+fn a_control_task_reached_from_a_loop_predicate_ends_the_evaluation() {
+    let body = "
+      analog function integer below;
+        input x; real x;
+        begin
+          if (x > 1.5) $finish;
+          below = x < 2.0;
+        end
+      endfunction
+      analog begin : b
+        real i;
+        i = V(p, n);
+        while (below(i)) i = i + 1.0;
+        I(p, n) <+ i;
+      end
+    ";
+    let model = module(body);
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    for volts in [0.0, 3.0] {
+        let probes = vec![volts; model.voltages.len()];
+        let found = model.operating_point(&Inputs::new(&probes, &parameters, 300.0));
+        assert!(
+            matches!(found, Err(EvalError::Control { .. })),
+            "{volts}: {found:?}"
+        );
+    }
 }

@@ -49,6 +49,10 @@ use capsaicin::transient::{ChargeHistory, Rule, Trial};
 use capsaicin_verilog_a_devices::generated::smoke_capacitor::SmokeCapacitorInstance;
 use capsaicin_verilog_a_devices::Argument;
 
+#[path = "../../capsaicin/tests/rederive/mod.rs"]
+mod rederive;
+use rederive::rederive;
+
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/transient_decks")
 }
@@ -386,38 +390,7 @@ fn the_oracle_current_is_the_fixture_equation() {
 #[test]
 #[ignore = "needs ngspice; run with CAPSAICIN_NGSPICE set"]
 fn committed_expected_files_match_a_live_ngspice() {
-    let ngspice = PathBuf::from(
-        std::env::var_os("CAPSAICIN_NGSPICE").expect("set CAPSAICIN_NGSPICE to a ngspice"),
-    );
-    let ngspice = if ngspice.is_relative() && ngspice.components().count() > 1 {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(ngspice)
-    } else {
-        ngspice
-    };
-    let work = std::env::temp_dir().join(format!(
-        "capsaicin-va-transient-decks-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&work);
-    fs::create_dir_all(&work).unwrap();
-    for entry in fs::read_dir(decks_dir()).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap();
-        let name = name.to_string_lossy();
-        if name.ends_with(".sp") || name.ends_with(".sh") {
-            fs::copy(&path, work.join(name.as_ref())).unwrap();
-        }
-    }
-    let script = work.join("update_expected.sh");
-    let status = std::process::Command::new("bash")
-        .arg(&script)
-        .env("NGSPICE", &ngspice)
-        .current_dir(&work)
-        .status()
-        .expect("run update_expected.sh");
-    assert!(status.success(), "update_expected.sh failed");
+    let work = rederive(&decks_dir(), "capsaicin-va-transient-decks");
     for deck in decks() {
         let name = deck.file_name().unwrap().to_string_lossy().into_owned();
         let name = name.replace(".sp", ".expected");

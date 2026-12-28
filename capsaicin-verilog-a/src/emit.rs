@@ -9,7 +9,8 @@
 //!
 //! - the device struct, its per-instance columns (struct of arrays, one
 //!   `Vec` per parameter, one for the temperature, one for the multiplier
-//!   of the instance and one flag per parameter `$param_given` reads) and
+//!   of the instance, one flag per parameter `$param_given` reads and one
+//!   per port `$port_connected` reads) and
 //!   one instance (array of structs), so parameters, temperature and
 //!   multiplier bind per instance;
 //! - a `bind` that evaluates the parameter defaults in declaration order,
@@ -28,6 +29,10 @@
 //!   [`MAX_LOOP_ITERATIONS`](crate::graph::MAX_LOOP_ITERATIONS) with the
 //!   lane marked invalid, as the interpreter's
 //!   [`EvalError::IterationBound`](crate::graph::EvalError::IterationBound).
+//!   A reached `$finish`, `$fatal` or `$stop` marks the lane invalid too,
+//!   as the interpreter's [`EvalError::Control`](crate::graph::EvalError::Control):
+//!   a block has no channel to end a simulation, so the circuit's
+//!   iteration fails for that lane, and what the caller sees is that.
 //!   A flow with a charge, `ddt(q)`, contributes nothing to these: the
 //!   time derivative of a charge is zero at an operating point (LRM
 //!   4.5.3), so `evaluate` writes the resistive part alone, and the block
@@ -189,7 +194,7 @@ pub fn emit_with_options(
         }
     }
     model.split_flows().map_err(EmitError::Split)?;
-    let (fields, given, shorts_field) = parameter_fields(&model.parameters);
+    let (fields, given, shorts_field, mut claimed) = parameter_fields(&model.parameters);
     let mut emitter = Emitter {
         fields,
         given,
@@ -209,13 +214,25 @@ pub fn emit_with_options(
         results_of: HashMap::new(),
         variants: Vec::new(),
         queried: Vec::new(),
+        connected: Vec::new(),
         named: Vec::new(),
     };
     emitter.queried = vec![false; model.parameters.len()];
+    emitter.connected = vec![None; model.ports.len()];
     emitter.named = vec![false; model.parameters.len()];
     for node in model.graph.nodes() {
         match &node.kind {
             NodeKind::Input(Input::Given(k)) => emitter.queried[*k] = true,
+            NodeKind::Input(Input::Connected(p)) => {
+                if emitter.connected[*p].is_none() {
+                    let port = ident(&model.nets[model.ports[*p]].name);
+                    let mut name = format!("{port}_connected");
+                    while !claimed.insert(name.trim_start_matches("r#").to_owned()) {
+                        name.push('_');
+                    }
+                    emitter.connected[*p] = Some(name);
+                }
+            }
             // The string parameter whose value a lane reads for the name
             // gets a column.
             NodeKind::Simparam {
@@ -321,6 +338,10 @@ struct Emitter<'a> {
     /// For each parameter, whether a `$param_given` reads it, so that the
     /// instance and the columns carry whether it was overridden.
     queried: Vec<bool>,
+    /// For each port, the name of its `connected` flag when a
+    /// `$port_connected` reads it, so that the instance and the columns
+    /// carry whether it is connected.
+    connected: Vec<Option<String>>,
     /// For each string parameter, whether a `$simparam` names it, so that
     /// the columns carry its value for `evaluate` to read.
     named: Vec<bool>,
@@ -618,8 +639,13 @@ impl Emitter<'_> {
         mut read: impl FnMut(NodeId, Option<NodeId>, Demand),
     ) {
         for check in checks {
+            // A reached control task ends the evaluation, whether or not
+            // its argument can fail, as a branch assignment is always
+            // checked.
             let assigned = check.branch_assignment.is_some();
-            let checked = assigned || needs_check[check.value.index()];
+            // A reached control task ends the evaluation, whether or not
+            // its argument can fail, so its guard is always read.
+            let checked = assigned || check.control.is_some() || needs_check[check.value.index()];
             if let Some(guard) = check.guard {
                 if checked {
                     // The statement's error is reported under its guard.
@@ -1719,6 +1745,24 @@ impl Emitter<'_> {
                     format!("i32::from({})", self.given[k])
                 }
             }
+            (Input::Connected(p), Context::Evaluate) => format!(
+                "i32::from(self.columns.{}[lane])",
+                self.connected[p].as_deref().expect("a connected flag")
+            ),
+            (Input::Connected(p), Context::Bind(BindTarget::Collapse)) => format!(
+                "i32::from({})",
+                self.connected[p].as_deref().expect("a connected flag")
+            ),
+            (Input::Connected(_), Context::Bind(BindTarget::Parameter(parameter))) => {
+                let parameter = &self.model.parameters[parameter];
+                return Err(self.unsupported(
+                    format!(
+                        "the default or a range of parameter '{}' reads $port_connected, which binds no connection",
+                        parameter.name
+                    ),
+                    &parameter.site,
+                ));
+            }
             (Input::Mfactor, Context::Bind(BindTarget::Parameter(parameter))) => {
                 let parameter = &self.model.parameters[parameter];
                 return Err(self.unsupported(
@@ -2111,6 +2155,7 @@ impl<'a> Emitter<'a> {
                 .to_owned(),
         );
         lines.push("    pub mfactor: f64,".to_owned());
+        self.write_connected(&mut lines, false);
         lines.push("}".to_owned());
         lines.push(String::new());
         lines.push(format!(
@@ -2141,6 +2186,7 @@ impl<'a> Emitter<'a> {
         lines.push("    pub temperature: Vec<f64>,".to_owned());
         lines.push("    /// `$mfactor` of each lane, the multiplier of the instance.".to_owned());
         lines.push("    pub mfactor: Vec<f64>,".to_owned());
+        self.write_connected(&mut lines, true);
         lines.push("}".to_owned());
         lines.push(String::new());
         lines.extend(self.bind_body(&struct_name)?);
@@ -2244,6 +2290,42 @@ impl<'a> Emitter<'a> {
             .filter(|(_, p)| !Self::is_fixed(p))
     }
 
+    /// The `connected` flag of each port a `$port_connected` reads (LRM
+    /// 9.19), with the port's name: a `bool` on the instance, or a column
+    /// of them.
+    fn connected_ports(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.connected
+            .iter()
+            .enumerate()
+            .filter_map(|(position, field)| {
+                let field = field.as_deref()?;
+                Some((
+                    field,
+                    self.model.nets[self.model.ports[position]].name.as_str(),
+                ))
+            })
+    }
+
+    /// The `connected` flag of each port a `$port_connected` reads: a
+    /// `bool` on the instance, or a column of them.
+    fn write_connected(&self, lines: &mut Vec<String>, column: bool) {
+        for (field, port) in self.connected_ports() {
+            if column {
+                lines.push(format!(
+                    "    /// Whether each lane connects the port `{}`, as `$port_connected` reads it.",
+                    port.escape_debug()
+                ));
+                lines.push(format!("    pub {field}: Vec<bool>,"));
+            } else {
+                lines.push(format!(
+                    "    /// Whether the instance connects the port `{}` to a net, as `$port_connected` reads it (LRM 9.19).",
+                    port.escape_debug()
+                ));
+                lines.push(format!("    pub {field}: bool,"));
+            }
+        }
+    }
+
     fn fixed_numbers(&self) -> impl Iterator<Item = (usize, &Parameter)> {
         self.model
             .parameters
@@ -2278,6 +2360,17 @@ impl<'a> Emitter<'a> {
             "    /// (LRM 3.4.2) and for finiteness, so no invalid value reaches `evaluate`."
                 .to_owned(),
         );
+        if self.connected.iter().any(Option::is_some) {
+            lines.push(
+                "    /// Every port counts as connected (LRM 9.19), as a terminal of the block"
+                    .to_owned(),
+            );
+            lines.push(
+                "    /// always connects to a node of the circuit; an instance that leaves a port"
+                    .to_owned(),
+            );
+            lines.push("    /// open sets its flag to `false` after binding.".to_owned());
+        }
         lines.push("    pub fn bind(".to_owned());
         lines.push("        temperature: f64,".to_owned());
         lines.push("        overrides: &[(&str, support::Argument)],".to_owned());
@@ -2320,6 +2413,13 @@ impl<'a> Emitter<'a> {
                 ));
             }
         }
+        // A terminal of the block always connects to a node of the circuit,
+        // so `bind` counts every port connected; the instance's flag is
+        // public for a caller that binds a port left open.
+        for field in self.connected.iter().flatten() {
+            args.push(field.clone());
+            lines.push(format!("        let {field} = true;"));
+        }
         lines.push(format!("        Self::resolve({})", args.join(", ")));
         lines.push("    }".into());
         lines.push(String::new());
@@ -2333,6 +2433,12 @@ impl<'a> Emitter<'a> {
                 parameters.push(format!("{}: bool", self.given[k]));
             }
         }
+        parameters.extend(
+            self.connected
+                .iter()
+                .flatten()
+                .map(|field| format!("{field}: bool")),
+        );
         lines.push("    #[allow(unused_variables)]".into());
         lines.push(format!(
             "    fn resolve({}) -> Result<Self, support::BindError> {{",
@@ -2458,6 +2564,9 @@ impl<'a> Emitter<'a> {
             if self.queried[k] && !Self::is_fixed(parameter) {
                 lines.push(format!("            {},", self.given[k]));
             }
+        }
+        for field in self.connected.iter().flatten() {
+            lines.push(format!("            {field},"));
         }
         if self.has_shorts() {
             lines.push(format!("            {},", self.shorts_field));
@@ -2648,6 +2757,10 @@ impl<'a> Emitter<'a> {
             }
             lengths.push((column.clone(), parameter.name.clone()));
         }
+        lengths.extend(
+            self.connected_ports()
+                .map(|(field, port)| (field.to_owned(), format!("$port_connected({port})"))),
+        );
         for (column, name) in &lengths {
             lines.push(format!("        if columns.{column}.len() != lanes {{"));
             lines.push(format!(
@@ -2683,6 +2796,10 @@ impl<'a> Emitter<'a> {
                 arguments.push(format!("columns.{}[lane]", self.given[k]));
             }
         }
+        arguments.extend(
+            self.connected_ports()
+                .map(|(field, _)| format!("columns.{field}[lane]")),
+        );
         lines.push("        for lane in 0..lanes {".to_owned());
         let shorts = self.has_shorts();
         let bind = if self.fixed_numbers().next().is_some() || shorts {
@@ -2748,6 +2865,11 @@ impl<'a> Emitter<'a> {
                     "            columns.{column}.push(instance.{column});"
                 ));
             }
+        }
+        for (column, _) in self.connected_ports() {
+            lines.push(format!(
+                "            columns.{column}.push(instance.{column});"
+            ));
         }
         lines.push("            columns.temperature.push(instance.temperature);".to_owned());
         lines.push("            columns.mfactor.push(instance.mfactor);".to_owned());
@@ -3113,23 +3235,34 @@ impl<'a> Emitter<'a> {
             if check.branch_assignment.is_some() && self.model.graph.node(value).ty == Type::Real {
                 errors.push(format!("!{value}.is_finite()"));
             }
+            // A reached control task marks the lane invalid, as the
+            // interpreter ends the evaluation there (LRM 9.7); its
+            // argument's own errors are then implied.
+            let control = check.control.is_some();
             if let Some(guard) = check.guard {
                 if flags.fallible[guard.index()] {
                     invalid.push(format!("bad_{guard}"));
                 }
-                if !errors.is_empty() {
+                if control || !errors.is_empty() {
                     if self.reads_ddt[guard.index()] {
                         return Err(self.ddt_decides_an_error(&self.model.graph.node(guard).site));
                     }
                     let zero = zero_of(self.model.graph.node(guard).ty);
-                    let error = if errors.len() == 1 {
-                        errors.pop().unwrap()
+                    if control {
+                        invalid.push(format!("{guard} != {zero}"));
                     } else {
-                        format!("({})", errors.join(" || "))
-                    };
-                    invalid.push(format!("{guard} != {zero} && {error}"));
+                        let error = if errors.len() == 1 {
+                            errors.pop().unwrap()
+                        } else {
+                            format!("({})", errors.join(" || "))
+                        };
+                        invalid.push(format!("{guard} != {zero} && {error}"));
+                    }
                 }
             } else {
+                if control {
+                    invalid.push("true".to_owned());
+                }
                 invalid.extend(errors);
             }
         }
@@ -3604,8 +3737,16 @@ fn terminal_sum(parts: &[String]) -> String {
 
 /// Give every parameter a distinct field, including names that collide
 /// after sanitization or with an implementation field. Allocate the
-/// `given` flags and short storage in the same namespace.
-fn parameter_fields(parameters: &[Parameter]) -> (Vec<String>, Vec<String>, String) {
+/// `given` flags and short storage in the same namespace, and return it
+/// so that the `connected` flags of the ports can claim names there too.
+fn parameter_fields(
+    parameters: &[Parameter],
+) -> (
+    Vec<String>,
+    Vec<String>,
+    String,
+    std::collections::HashSet<String>,
+) {
     let mut used: std::collections::HashSet<String> = [
         "temperature",
         "mfactor",
@@ -3637,7 +3778,7 @@ fn parameter_fields(parameters: &[Parameter]) -> (Vec<String>, Vec<String>, Stri
         .map(|field| claim(format!("{}_given", field.trim_start_matches("r#"))))
         .collect();
     let shorts = claim("shorts".to_owned());
-    (fields, given, shorts)
+    (fields, given, shorts, used)
 }
 
 /// One Bash word on a single physical line, even when the argument contains

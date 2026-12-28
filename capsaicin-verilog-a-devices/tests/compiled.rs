@@ -128,7 +128,10 @@ fn execute_freshly_emitted_devices() {
         ("called", "called"),
         ("predicate_check", "predicate_check"),
         ("eager_check", "eager_check"),
+        ("local_check", "local_check"),
         ("scaled_slope", "scaled_slope"),
+        ("connected", "connected"),
+        ("controlled", "controlled"),
     ] {
         let mut command = cargo();
         command
