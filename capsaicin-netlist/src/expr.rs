@@ -45,6 +45,7 @@
 //! switch multiplies by zero does not move the value, and is seen to be
 //! deterministic.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::error::{Error, ErrorKind, Result};
@@ -349,6 +350,35 @@ impl fmt::Display for ExprError {
 impl std::error::Error for ExprError {}
 
 impl Expr {
+    /// Preserve a bare card's spelling only while it still denotes the
+    /// current literal. Compare bits to distinguish the two signed zeros.
+    fn card_spelling(&self) -> Option<Cow<'_, str>> {
+        let text = self.card_literal.as_deref()?;
+        let value = match self.kind {
+            ExprKind::Num(value) => value,
+            _ => -self.negated_literal()?,
+        };
+        let matches = |text: &str| {
+            let body = text.strip_prefix(['+', '-']).unwrap_or(text);
+            parse_card_number(body).is_some_and(|magnitude| {
+                let parsed = if text.starts_with('-') {
+                    -magnitude
+                } else {
+                    magnitude
+                };
+                parsed.to_bits() == value.to_bits()
+            })
+        };
+        if matches(text) {
+            return Some(Cow::Borrowed(text));
+        }
+
+        // Braces would send even an integer like 3 through the rounded
+        // expression substitution path. Prefer an exact bare replacement.
+        let replacement = value.to_string();
+        matches(&replacement).then_some(Cow::Owned(replacement))
+    }
+
     /// Magnitude of a literal that can take a minus directly after an operator.
     fn negated_literal(&self) -> Option<f64> {
         let ExprKind::Unary(UnaryOp::Neg, operand) = &self.kind else {
@@ -1362,8 +1392,8 @@ impl fmt::Display for Expr {
         if f.alternate() {
             // A deck token must retain the distinction between a bare
             // literal and an expression to reproduce its value on reparse.
-            if let Some(text) = &self.card_literal {
-                return f.write_str(text);
+            if let Some(text) = self.card_spelling() {
+                return f.write_str(&text);
             }
             f.write_str("{")?;
             write_expr(self, f, 0, true)?;
