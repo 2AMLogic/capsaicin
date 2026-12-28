@@ -242,7 +242,7 @@ Under the same `CAPSAICIN_ORACLE_HOME` as the simulator:
 | `openvaf-r-<release>/` | the compiler, with its `.oracle-stamp` |
 | `sources/IHP-Open-PDK-<commit>/` | the PSP source at its revision, which `--source` prints the root of |
 | `osdi/` | `psp103.osdi`, `bsimcmg.osdi`, the BSIM-CMG source and its prepared copy, with `.oracle-stamp` and `.oracle-sha256` |
-| `psp-device/` | the crate [`psp-device`](#the-psp-block) writes the PSP block into, while it runs; removed after |
+| `psp-device.<suffix>/` | the crate one run of [`psp-device`](#the-psp-block) writes the PSP block into; removed by that run unless `--keep` |
 
 Building needs `curl`, `git`, `tar` and a SHA-256 tool, and on Linux the
 LLVM the compiler loads: the release the pin names needs
@@ -309,7 +309,9 @@ pinned source, compiles it outside the repository and holds it to the
 oracle's deck and to itself. The generated Rust is derived from the PSP
 source, so it is never committed
 ([`docs/verilog-a.md`](../../docs/verilog-a.md), "The PSP block"); the
-crate is written under `CAPSAICIN_ORACLE_HOME` and removed after the run.
+crate is written into a new directory of the run's own under
+`CAPSAICIN_ORACLE_HOME`, which must lie outside the repository, and removed
+after the run.
 
 ```sh
 tools/oracle/psp-device            # generate, compile and compare
@@ -318,14 +320,17 @@ tools/oracle/psp-device --keep     # leave the crate in place, and print where
 ```
 
 The source is the checkout `osdi --source` provides, fetched at its pin if
-it is not there. The command runs the `emit` example of
+it is not there or if the files the compilers read differ from the pinned
+Git tree; it needs no model compiler, so it runs on Linux arm64 too. The
+command runs the `emit` example of
 `capsaicin-verilog-a` from the root of that checkout with every path
 relative to it, so the header of the block does not change with the
 directory the checkout is in, and hands `rustfmt` a configuration file of
 its own, so no `rustfmt.toml` above the working directory applies to the
 layout. The header names the source's repository and revision and the
 command that writes the file again, and carries the notice block each source
-file opens with.
+file opens with and the CMC in-code statement of the release notes, which the
+code files do not hold.
 
 The command succeeds from a default shell because it sets what the block
 needs itself: `rustfmt` overflows the default 8 MB stack on the 7 MB file

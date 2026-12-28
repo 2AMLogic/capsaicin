@@ -133,9 +133,22 @@ fn expected() -> Vec<Expected> {
         .collect()
 }
 
-/// `|got - want| <= reltol * |want| + floor`.
-fn within(got: f64, want: f64, reltol: f64, floor: f64) -> bool {
-    (got - want).abs() <= reltol * want.abs() + floor
+/// The absolute allowance, in amperes, of the comparison that places the
+/// circuit's own gmin, for the term of the order of `gmin * V` that the
+/// oracle's model does not have.
+const GMIN_ALLOWANCE: f64 = 1e-11;
+
+/// The oracle's rule, as `compare` of `tools/oracle/test-osdi.sh` applies
+/// it, as the share of the tolerance a current takes: nothing when both
+/// magnitudes are below `floor`, else the difference over
+/// `reltol * |want|`. The current passes when the share is at most one.
+fn oracle_share(got: f64, want: f64, reltol: f64, floor: f64) -> f64 {
+    let difference = (got - want).abs();
+    if (got.abs() < floor && want.abs() < floor) || difference == 0.0 {
+        0.0
+    } else {
+        difference / (reltol * want.abs())
+    }
 }
 
 /// An instance of the deck's card at `kelvin`: `W = 1u`, `L = 0.13u` and
@@ -342,12 +355,14 @@ fn sweep(together: bool, gmin: f64, simparams: bool) -> Vec<Point> {
         .collect()
 }
 
-/// Holds every current of `points` to the expected file within (`reltol`,
-/// `floor`), and gives the largest difference as its share of the tolerance.
-fn compare(points: &[Point], reltol: f64, floor: f64) -> f64 {
+/// Holds every current of `points` to the expected file, with `share` giving
+/// the part of the tolerance that a current `got` takes against `want` under
+/// the file's `reltol` and floor, and gives the largest share.
+fn compare(points: &[Point], share: impl Fn(f64, f64, f64, f64) -> f64) -> f64 {
+    let (reltol, floor) = (1e-9, 1e-12);
     let expected = expected();
     assert_eq!(expected.len(), 15, "three vectors of five points");
-    let mut worst = (0.0, String::new());
+    let mut worst = (0.0, String::from("none"));
     for point in points {
         for (k, (_, _, source, _)) in DEVICES.iter().enumerate() {
             let want = expected
@@ -357,10 +372,10 @@ fn compare(points: &[Point], reltol: f64, floor: f64) -> f64 {
                 })
                 .unwrap_or_else(|| panic!("no i({source}) at vga = {} V", point.gate));
             let got = point.currents[k];
-            let share = (got - want.current).abs() / (reltol * want.current.abs() + floor);
+            let share = share(got, want.current, reltol, floor);
             assert!(
-                within(got, want.current, reltol, floor),
-                "i({source}) at vga = {} V: {got:e} here, {} in the oracle, {share:.3} of the tolerance",
+                share <= 1.0,
+                "i({source}) at vga = {} V: {got:e} here, {:e} in the oracle, {share:e} of the tolerance",
                 point.gate,
                 want.current
             );
@@ -368,7 +383,7 @@ fn compare(points: &[Point], reltol: f64, floor: f64) -> f64 {
                 worst = (
                     share,
                     format!(
-                        "i({source}) at vga = {} V: {got:e} against {}, {share:e} of the tolerance",
+                        "i({source}) at vga = {} V: {got:e} against {:e}, {share:e} of the tolerance",
                         point.gate, want.current
                     ),
                 );
@@ -408,35 +423,42 @@ fn the_deck_states_the_circuit_built_here() {
 
 #[test]
 fn the_oracle_currents_are_met() {
-    compare(&sweep(true, 0.0, true), 1e-9, 1e-12);
+    compare(&sweep(true, 0.0, true), oracle_share);
+}
+
+/// The comparison refuses a current that is off by a tenth at the smallest
+/// expected current, a few picoamperes, above the file's floor.
+#[test]
+#[should_panic(expected = "i(vdb) at vga = 0 V")]
+fn a_current_off_by_a_tenth_is_refused() {
+    let mut points = sweep(true, 0.0, true);
+    points[0].currents[2] *= 1.1;
+    compare(&points, oracle_share);
 }
 
 /// The circuit's own gmin, which the block places as `Block::evaluate`
 /// promises while the model's own stays at its fallback of zero, meets
 /// branches the oracle's compiled model does not: the currents differ from
 /// the oracle's by a term of the order of `gmin * V`. They are held to the
-/// expected file's relative tolerance with an absolute floor above that
-/// term, so a difference in the model itself by more than the floor still
-/// fails wherever the current is above the floor.
+/// expected file's relative tolerance plus `GMIN_ALLOWANCE`, an absolute
+/// allowance above that term and not the oracle's rule: a difference in the
+/// model itself fails only where it exceeds the allowance.
 #[test]
 fn the_placed_gmin_meets_the_oracle_within_its_term() {
-    compare(&sweep(true, GMIN, false), 1e-9, 1e-11);
+    compare(&sweep(true, GMIN, false), |got, want, reltol, _| {
+        (got - want).abs() / (reltol * want.abs() + GMIN_ALLOWANCE)
+    });
 }
 
 #[test]
 fn the_deck_solves_the_same_with_one_block_and_with_three() {
-    let mut worst = 0.0_f64;
     for gate in GATE {
         let one = solve(deck(gate, true, true), gate, 0.0);
         let three = solve(deck(gate, false, true), gate, 0.0);
-        for k in 0..one.voltages.len() {
-            worst = worst.max((one.voltages[k] - three.voltages[k]).abs());
-        }
         assert_eq!(one.currents, three.currents, "vga = {gate} V");
+        assert_eq!(one.voltages, three.voltages, "vga = {gate} V");
     }
-    println!(
-        "one block and three: the currents are equal, and the largest difference of a terminal voltage is {worst:e} V"
-    );
+    println!("one block and three: the currents and the terminal voltages are equal");
 }
 
 /// The block of the deck's three instances evaluated at the solved point

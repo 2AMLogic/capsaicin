@@ -1944,17 +1944,21 @@ comparison and removes the crate; CI runs it with `--check`.
   `tools/oracle/osdi --source` provides, with `psp103/` and `mosvar/` as
   its include paths and no define but the preprocessor's own, the `emit`
   example writes about 141,000 lines, 7.4 MB, which `rustfmt` lays out as
-  156,741 lines. No construct of the module reaches a refusal of "What is
+  156,778 lines.
+  No construct of the module reaches a refusal of "What is
   refused" above.
 - **The header names where the block comes from.** For a model whose
   source is pinned outside the repository, `emit_pinned` writes, in place
   of the regeneration instruction of a committed device, the repository
   `IHP-GmbH/IHP-Open-PDK`, the revision `PSP_REF` names, the command that
   writes the file again, and the block of `//` lines each file the
-  preprocessor read opens with, each block once: the CMC statement of the
-  PSP files and the Accellera statement of `discipline.h`. The `emit`
-  example takes the three as `--repository`, `--revision` and `--command`,
-  which go together.
+  preprocessor read opens with, each block once: the ownership notices of the
+  PSP files and the Accellera statement of `discipline.h`. The CMC in-code
+  statement, with its disclaimer and conditions, stands in
+  `releasenotesPSP103.8.2.txt`; the command reads it from the checkout and
+  passes it with `--notice`, and `--check` looks for it in the header. The
+  `emit` example takes the three as `--repository`, `--revision` and
+  `--command`, which go together.
 - **The bytes are the same from any checkout.** The command runs the
   emitter from the root of the source checkout with every path relative to
   it, and hands `rustfmt` a configuration file of its own, so that no
@@ -1977,13 +1981,15 @@ comparison and removes the crate; CI runs it with `--check`.
 The comparison is `tests/psp_block/compare.rs` of
 `capsaicin-verilog-a-devices`, compiled against the crate. It builds
 `tools/oracle/decks/psp103.sp.in` with the block and holds the block to
-`tools/oracle/expected/psp103.txt` at the file's own tolerance, and to
-itself:
+`tools/oracle/expected/psp103.txt` by the rule of
+`tools/oracle/test-osdi.sh`, and to itself:
 
 - the fifteen drain currents of the deck, within the expected file's
-  `reltol` 1e-9 and floor 1e-12 A;
+  `reltol` 1e-9, a point passing unchecked only when both magnitudes are
+  below its floor of 1e-12 A;
 - the same fifteen with the circuit's own gmin placed by the block, within
-  that tolerance and a floor of 1e-11 A, which covers the gmin term below;
+  that `reltol` plus an absolute allowance of 1e-11 A, which covers the gmin
+  term below;
 - the currents, and the charges, of every terminal of the device summing
   to zero, within 1e-12 of the sum of their magnitudes;
 - every conductance and every capacitance against a central difference of
@@ -2018,7 +2024,7 @@ Two conventions reconcile the deck, as those of the smoke decks do:
 | Toolchain | rustc 1.101.0; `rustfmt` of the same toolchain; the dev profile with debug information off |
 | Reference version | the ngspice of `tools/oracle/ngspice.lock` (ngspice 47), with the PSP 103.8.2 model OpenVAF-r v24.0.2mob compiled, as `tools/oracle/expected/psp103.txt` records |
 | Command | `tools/oracle/psp-device --check`, from the repository root |
-| Result | every current within the expected file's tolerance, the largest difference 2.6e-6 of it at `i(vds)` and `vga = 1.2 V`, which is 2.6e-15 relative; every point by the direct iteration in 3 iterations at `reltol` 1e-12. The terminal currents and charges sum to zero within 7.0e-17 and 4.0e-17 of their magnitudes; the conductances are within 6.7e-4 of the finite-difference tolerance and the capacitances within 9.0e-3; a lane of a mixed block and the instance alone differ by nothing, as the deck's currents and terminal voltages do between one block and three |
+| Result | every current within the expected file's tolerance, the largest difference 9.0e-4 of it at `i(vdb)` and `vga = 0.3 V`, which is 9.0e-13 relative; every point by the direct iteration in 3 iterations at `reltol` 1e-12. The terminal currents and charges sum to zero within 7.0e-17 and 4.0e-17 of their magnitudes; the conductances are within 6.7e-4 of the finite-difference tolerance and the capacitances within 9.0e-3; a lane of a mixed block and the instance alone differ by nothing, as the deck's currents and terminal voltages do between one block and three |
 | Date | 2026-12-28 |
 
 The full bias, geometry and temperature matrix is #284.

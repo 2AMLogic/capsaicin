@@ -2094,7 +2094,7 @@ impl<'a> Emitter<'a> {
                     provenance
                         .notices
                         .iter()
-                        .map(|notice| format!("//! {notice}")),
+                        .map(|notice| format!("//! {notice}").trim_end().to_owned()),
                 );
                 lines.push("//! ```".to_owned());
             }

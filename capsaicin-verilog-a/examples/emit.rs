@@ -24,7 +24,8 @@
 //!
 //! ```text
 //! cargo run -p capsaicin-verilog-a --example emit -- [-I DIR]... [-D NAME[=VALUE]]... \
-//!   --repository OWNER/NAME --revision SHA --command COMMAND [--module NAME] FILE
+//!   --repository OWNER/NAME --revision SHA --command COMMAND [--notice FILE]... \
+//!   [--module NAME] FILE
 //! ```
 //!
 //! The three options go together. The header then names the repository, the
@@ -32,7 +33,10 @@
 //! notice each file the preprocessor read opens with, each notice once, in
 //! place of the regeneration instruction of a committed device. Run it from
 //! the root of the checkout with paths relative to that root, so that two
-//! checkouts in different directories give the same text.
+//! checkouts in different directories give the same text. A statement that
+//! stands outside the files the preprocessor reads, in release notes for
+//! example, is carried after those notices with `--notice`, which takes a
+//! file holding the statement and nothing else.
 //!
 //! An error names the module, the construct and where it stands.
 
@@ -51,9 +55,10 @@ fn main() -> ExitCode {
     let mut repository: Option<String> = None;
     let mut revision: Option<String> = None;
     let mut command: Option<String> = None;
+    let mut statements: Vec<PathBuf> = Vec::new();
     let usage = || {
         eprintln!("usage: emit [-I DIR]... [-D NAME[=VALUE]]... [--module NAME] FILE");
-        eprintln!("       emit [-I DIR]... [-D NAME[=VALUE]]... --repository OWNER/NAME --revision SHA --command COMMAND [--module NAME] FILE");
+        eprintln!("       emit [-I DIR]... [-D NAME[=VALUE]]... --repository OWNER/NAME --revision SHA --command COMMAND [--notice FILE]... [--module NAME] FILE");
     };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -74,6 +79,12 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             module = Some(value);
+        } else if argument == "--notice" {
+            let Some(value) = arguments.next() else {
+                eprintln!("--notice needs a file");
+                return ExitCode::from(2);
+            };
+            statements.push(PathBuf::from(value));
         } else if ["--repository", "--revision", "--command"].contains(&argument.as_str()) {
             let Some(value) = arguments.next() else {
                 eprintln!("{argument} needs a value");
@@ -101,6 +112,25 @@ fn main() -> ExitCode {
             eprintln!("--repository, --revision and --command go together");
             usage();
             return ExitCode::from(2);
+        }
+    }
+    if !statements.is_empty() && repository.is_none() {
+        eprintln!("--notice goes with --repository, --revision and --command");
+        usage();
+        return ExitCode::from(2);
+    }
+    let mut stated = Vec::new();
+    for statement in &statements {
+        match std::fs::read_to_string(statement) {
+            Ok(text) => stated.extend(
+                text.trim_start_matches('\u{feff}')
+                    .lines()
+                    .map(|line| line.trim_end().to_owned()),
+            ),
+            Err(error) => {
+                eprintln!("{}: {error}", statement.display());
+                return ExitCode::FAILURE;
+            }
         }
     }
     let source = file.to_string_lossy().into_owned();
@@ -157,7 +187,7 @@ fn main() -> ExitCode {
                     repository,
                     revision,
                     command,
-                    notices: notices(&tree.sources),
+                    notices: [notices(&tree.sources), stated].concat(),
                 },
             )
         }

@@ -201,6 +201,33 @@ holds '--source is at PSP_REF' \
 pass 'a second --source exits 0' "$OSDI" --source
 holds '--source is stable across runs' test "$out" = "$psp_source"
 
+# A cached checkout that differs from the pinned tree is not handed out: it
+# is fetched again. In a home of its own, so the cache of the run is not
+# touched; and as on a platform the compiler has no binary for, with curl
+# refusing, since the source needs neither.
+stale_home=$WORK/stale-home
+stale=$stale_home/sources/$(basename "$psp_source")
+mkdir -p "$stale_home/sources" "$WORK/arm64-bin"
+cp -R "$psp_source" "$stale"
+# shellcheck disable=SC2016 # $1 is the shim's own
+printf '#!/bin/sh\ncase $1 in -m) echo aarch64 ;; *) echo Linux ;; esac\n' >"$WORK/arm64-bin/uname"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/arm64-bin/curl"
+chmod +x "$WORK/arm64-bin/uname" "$WORK/arm64-bin/curl"
+stale_source() {
+  CAPSAICIN_ORACLE_HOME=$stale_home PATH=$WORK/arm64-bin:$PATH "$OSDI" --source
+}
+include=$psp_dir/PSP103_scaling.include
+pass 'osdi --source runs with no compiler for the platform' stale_source
+printf '// changed\n' >>"${stale:?}/${include:?}"
+pass 'osdi --source over a changed include exits 0' stale_source
+holds 'the changed include is the pinned one again' cmp -s "$stale/$include" "$psp_source/$include"
+rm "${stale:?}/${include:?}"
+pass 'osdi --source over a missing include exits 0' stale_source
+holds 'the missing include is there again' cmp -s "$stale/$include" "$psp_source/$include"
+: >"${stale:?}/${psp_dir:?}/disciplines.vams"
+pass 'osdi --source over an added file exits 0' stale_source
+holds 'the added file is gone' test ! -e "$stale/$psp_dir/disciplines.vams"
+
 # --- the decks: what the oracle prints, against the expected files -----------------
 
 # results NAME PLACEHOLDER OSDI OUT-DIR: render the deck NAME into OUT-DIR

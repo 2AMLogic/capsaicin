@@ -10,7 +10,8 @@
 #                 second block, generated from a copy of the source in
 #                 another directory, is byte-identical to the first; the
 #                 header names the source's repository and revision and the
-#                 command, and carries the source's notices; nothing of the
+#                 command, and carries the notices of the source's files and
+#                 the licence statement of its release notes; nothing of the
 #                 block is tracked in the repository
 #   --keep        leave the crate in place after the run and print its path
 #   --help        show this text
@@ -18,8 +19,9 @@
 # The source is the checkout tools/oracle/osdi --source provides: PSP at the
 # revision tools/oracle/osdi.lock pins. The generated Rust is derived from
 # that source and is never committed (docs/verilog-a.md, "Licence
-# exposure"): the crate is written under CAPSAICIN_ORACLE_HOME and removed
-# after the run, unless --keep is given.
+# exposure"): each run writes its crate into a new directory of its own under
+# CAPSAICIN_ORACLE_HOME, which must lie outside the repository, and removes
+# that directory and no other, unless --keep is given.
 #
 # What the command sets for itself, so that it succeeds from a default
 # shell: rustfmt lays out the 7 MB file on one stack, more than the default
@@ -48,7 +50,6 @@ PIN_FILE=$SELF_DIR/osdi.lock
 MODULE=PSP103VA
 COMMAND=tools/oracle/psp-device
 ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
-CRATE=$ORACLE_HOME/psp-device
 COMPARE=$ROOT/capsaicin-verilog-a-devices/tests/psp_block/compare.rs
 
 die() { printf 'psp-device: %s\n' "$*" >&2; exit 1; }
@@ -77,21 +78,49 @@ generate() {
     cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p capsaicin-verilog-a --example emit -- \
       "-I$PSP_DIR" "-I$PSP_INCLUDE" \
       --repository "$PSP_REPO" --revision "$PSP_REF" --command "$COMMAND" \
+      --notice "$WORK/statement" \
       --module "$MODULE" "$PSP_DIR/psp103.va" 2>"$WORK/emit.err" \
       | (ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)"
          exec rustfmt --edition 2021 --config-path "$CRATE/rustfmt.toml")
   )
 }
 
-# write_crate: the crate that holds the block, without the block itself.
-# The block is never committed, so the crate is never written inside the
-# repository.
-write_crate() {
-  mkdir -p "$CRATE"
-  case $(cd "$CRATE" && pwd -P) in
-    "$ROOT"/*) die "$CRATE is inside the repository: set CAPSAICIN_ORACLE_HOME outside it" ;;
+# outside_repository DIR: DIR as an absolute path with its links resolved,
+# refused when it is the repository or lies inside it. Nothing is created:
+# the part of DIR that exists is resolved and the rest appended.
+outside_repository() {
+  local at=$1 rest='' real
+  case $at in /*) ;; *) at=$PWD/$at ;; esac
+  while [ ! -d "$at" ]; do
+    case ${at##*/} in
+      ..) die "$1 goes up from a directory that does not exist" ;;
+    esac
+    rest=/${at##*/}$rest
+    at=$(dirname "$at")
+  done
+  real=$(cd "$at" && pwd -P)
+  real=${real%/}$rest
+  case $real/ in
+    "$ROOT"/*) die "$1 is inside the repository: set CAPSAICIN_ORACLE_HOME outside it" ;;
   esac
-  rm -rf "$CRATE"
+  printf '%s\n' "$real"
+}
+
+# statement FILE: the licence statement of the release notes FILE, the lines
+# between the first pair of ruled lines and the next.
+statement() {
+  awk '{ sub(/[ \t\r]+$/, "") }
+    /^=+$/ { if (inside) exit; ruled = 1; next }
+    ruled { inside = 1 }
+    inside { print }' "$1"
+}
+
+# write_crate: the crate that holds the block, without the block itself, in
+# a new directory. The block is never committed, so the crate is never
+# written inside the repository.
+write_crate() {
+  mkdir -p "$ORACLE_HOME"
+  CRATE=$(mktemp -d "$ORACLE_HOME/psp-device.XXXXXX")
   mkdir -p "$CRATE/src" "$CRATE/tests"
   # rustfmt's defaults, stated by a file so that no configuration found
   # above the working directory applies.
@@ -153,11 +182,29 @@ PSP_DIR=$(lock_value PSP_DIR)
 PSP_DISCIPLINE=$(lock_value PSP_DISCIPLINE)
 PSP_INCLUDE=$(dirname "$PSP_DISCIPLINE")
 
+# Before anything is written, by this script or by osdi.
+ORACLE_HOME=$(outside_repository "$ORACLE_HOME")
+export CAPSAICIN_ORACLE_HOME=$ORACLE_HOME
+
+# CRATE is set only once this run has created it.
+CRATE=''
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/psp-device.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+# shellcheck disable=SC2317 # run by the trap
+cleanup() {
+  rm -rf "${WORK:?}"
+  if [ -n "$CRATE" ] && [ "$KEEP" != 1 ]; then rm -rf "${CRATE:?}"; fi
+}
+trap cleanup EXIT
 
 SOURCE=$("$OSDI" --source)
 [ -f "$SOURCE/$PSP_DIR/psp103.va" ] || die "$SOURCE holds no $PSP_DIR/psp103.va"
+
+# The code files state ownership only; the licence statement stands in the
+# release notes.
+NOTES=$PSP_DIR/releasenotesPSP$(lock_value PSP_VERSION).txt
+[ -f "$SOURCE/$NOTES" ] || die "$SOURCE holds no $NOTES"
+statement "$SOURCE/$NOTES" >"$WORK/statement"
+[ -s "$WORK/statement" ] || die "$NOTES holds no ruled statement"
 
 write_crate
 log "generating $MODULE from $PSP_REPO at $PSP_REF"
@@ -209,6 +256,19 @@ if [ "$CHECK" = 1 ]; then
     log "ok      the header carries the $(wc -l <"$WORK/notices") notice lines of $file"
   done
 
+  # The licence statement, line by line, and by its parts, so that an
+  # extraction that stops short is caught.
+  missing=$(while IFS= read -r line; do
+    case $header in *"//!${line:+ $line}"*) ;; *) printf '%s\n' "$line" ;; esac
+  done <"$WORK/statement")
+  [ -z "$missing" ] || die "the header does not carry the statement of $NOTES: $missing"
+  check_has 'the header carries the statement by name' 'Compact Model Coalition In-Code Statement'
+  check_has 'the header carries the warranty disclaimer' 'completely without warranty or service support'
+  check_has 'the header carries the disclaimer of implied warranties' 'hereby disclaim all'
+  check_has 'the header carries the first condition' '1. The users agree not to charge'
+  check_has 'the header carries the last condition' '4. Redistributions to others in binary form'
+  check_has "the header carries the statement's revision" 'CMC In-Code Statement Revision'
+
   # Nothing of the block is tracked: the Rust is derived from the source.
   tracked=$(git -C "$ROOT" ls-files -- '*psp103va*' '*PSP103VA*')
   [ -z "$tracked" ] || die "the repository tracks $tracked"
@@ -222,7 +282,5 @@ if compare; then status=0; else status=$?; fi
 
 if [ "$KEEP" = 1 ]; then
   log "the crate is kept at $CRATE"
-else
-  rm -rf "$CRATE"
 fi
 exit "$status"

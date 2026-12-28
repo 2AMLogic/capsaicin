@@ -33,7 +33,8 @@ changed, and why it matters. The format is set out in
   and holds it to the oracle's deck and to itself in CI. The `emit` example
   takes `--repository`, `--revision` and `--command` for a model whose source
   is pinned outside the repository, and writes a header that names where the
-  block comes from and carries the source's notices (#526).
+  block comes from and carries the source's notices, with `--notice` for a
+  statement that stands outside the files it reads (#526).
 
 ### Fixed
 
