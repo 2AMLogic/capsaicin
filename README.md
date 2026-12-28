@@ -8,9 +8,9 @@ many cores.
 
 **Status: no deck is simulated yet.** The `capsaicin` library assembles a
 circuit's system and finds the DC operating point of a circuit whose
-nonlinear devices are blocks, checked against ngspice; it sweeps a linear
-circuit's small-signal response over frequency (`capsaicin::ac`), also checked
-against ngspice. It integrates linear circuits in time with trapezoidal
+nonlinear devices are blocks, checked against ngspice; it sweeps a circuit's
+small-signal response over frequency, around the operating point where the
+circuit is nonlinear (`capsaicin::ac`), also checked against ngspice. It integrates linear circuits in time with trapezoidal
 or Gear-2 steps (`capsaicin::transient`), checked against the same oracle.
 The BSIM4 DC core (`capsaicin::bsim4`) checks threshold voltage, drain
 current and conductances for supported n- and p-channel configurations

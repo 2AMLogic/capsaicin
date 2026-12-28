@@ -1,5 +1,6 @@
-//! AC small-signal analysis of a linear circuit: the complex system of
-//! [`Assembly::stamp_ac`], solved at every frequency of a grid.
+//! AC small-signal analysis: the complex system of [`Assembly::stamp_ac`],
+//! with the small-signal model of every nonlinear device where the circuit
+//! has one, solved at every frequency of a grid.
 //!
 //! The pattern is analysed once, in [`AcAnalysis::new`]. Each frequency
 //! restamps the values and refactors them into the stored factors, which
@@ -8,9 +9,14 @@
 //! ([`SparseLu::needs_new_pivots`]), or when one of them is exactly zero at
 //! the new frequency.
 //!
-//! A linear circuit needs no operating point first. A circuit with nonlinear
-//! instances is refused: their small-signal values come from an operating
-//! point, which this analysis does not compute.
+//! A linear circuit needs no operating point first. A circuit with
+//! nonlinear instances is analysed around one it has converged to
+//! ([`AcAnalysis::around`]): every block is evaluated once, at the
+//! solution voltages and with the options' gmin, into the conductances
+//! `dI_i/dV_j` and the capacitances `dQ_i/dV_j` of its instances, and each
+//! frequency stamps those as `G + j omega C` on top of the linear stamps,
+//! the way the Newton iteration stamps `G`. Without an operating point a
+//! nonlinear circuit is refused.
 //!
 //! ```
 //! use capsaicin::ac::{AcAnalysis, FrequencyGrid, Spacing};
@@ -35,12 +41,66 @@
 //! assert!(out[0].magnitude() > 0.999 && out[40].magnitude() < 0.02);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! Around the operating point of a nonlinear circuit:
+//!
+//! ```
+//! use capsaicin::ac::AcAnalysis;
+//! use capsaicin::mna::{Ac, Circuit, Complex};
+//! use capsaicin::newton::{Block, Linearized, OperatingPoint, Options};
+//! # use std::f64::consts::TAU;
+//! # /// A resistor of `g v + b v^3`.
+//! # struct Cubic { g: f64, b: f64 }
+//! # impl Block for Cubic {
+//! #     fn terminals(&self) -> usize { 2 }
+//! #     fn evaluate(&self, v: &[f64], _: f64, out: &mut Linearized) {
+//! #         for lane in 0..out.lanes() {
+//! #             let voltage = v[lane] - v[out.lanes() + lane];
+//! #             let current = self.g * voltage + self.b * voltage.powi(3);
+//! #             let conductance = self.g + 3.0 * self.b * voltage * voltage;
+//! #             out.set_current(0, lane, current);
+//! #             out.set_current(1, lane, -current);
+//! #             out.set_conductance(0, 0, lane, conductance);
+//! #             out.set_conductance(0, 1, lane, -conductance);
+//! #             out.set_conductance(1, 0, lane, -conductance);
+//! #             out.set_conductance(1, 1, lane, conductance);
+//! #         }
+//! #     }
+//! # }
+//! let mut circuit = Circuit::new();
+//! circuit
+//!     .voltage_source_ac("v1", "in", "0", 5.0, Ac::ONE)
+//!     .resistor("r1", "in", "out", 1e3)
+//!     .capacitor("c1", "out", "0", 1e-6)
+//!     .nonlinear("n1", ["out", "0"]);
+//! let assembly = circuit.assemble()?;
+//! let block = Cubic { g: 1e-3, b: 1e-4 };
+//!
+//! let mut op = OperatingPoint::new(&assembly, &Options::default());
+//! op.block(&block, &[0])?;
+//! op.solve()?;
+//! // (5 - v) / 1k = 1e-3 v + 1e-4 v^3.
+//! let voltage = op.node_voltage("out").unwrap();
+//! assert!((voltage - 2.0617770665).abs() < 1e-6);
+//!
+//! let result = AcAnalysis::around(&op)?.sweep(&[1.0, 1e6])?;
+//! // The device is its slope at the operating point, 1e-3 + 3e-4 v^2, in
+//! // parallel with the capacitor.
+//! let slope = 1e-3 + 3.0 * 1e-4 * voltage * voltage;
+//! for (k, &frequency) in [1.0, 1e6].iter().enumerate() {
+//!     let expected = Complex::ONE / Complex::new(1.0 + 1e3 * slope, 1e3 * TAU * frequency * 1e-6);
+//!     let actual = result.signal("v(out)").unwrap()[k];
+//!     assert!((actual - expected).magnitude() < 1e-12, "{actual:?} vs {expected:?}");
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 mod grid;
 
 pub use grid::{FrequencyGrid, GridError, Spacing, MAX_POINTS};
 
 use crate::mna::{Assembly, Complex, Matrix};
+use crate::newton::{LinearSolver, OperatingPoint, SmallSignal};
 use crate::solver::left_looking::ComplexLeftLooking;
 use crate::solver::{AnalyzeError, FactorizeError, Pattern, SparseLu};
 use std::f64::consts::TAU;
@@ -50,6 +110,9 @@ use std::fmt;
 /// its pattern and the storage that the frequencies reuse.
 pub struct AcAnalysis<'a, S: SparseLu<Value = Complex> = ComplexLeftLooking> {
     assembly: &'a Assembly,
+    /// The small-signal model of the nonlinear instances at the operating
+    /// point, which each frequency stamps; empty for a linear circuit.
+    small_signal: SmallSignal,
     matrix: Matrix<Complex>,
     symbolic: S::Symbolic,
     numeric: Option<S::Numeric>,
@@ -64,6 +127,19 @@ impl<'a> AcAnalysis<'a> {
     pub fn new(assembly: &'a Assembly) -> Result<Self, AcError> {
         Self::with_solver(assembly)
     }
+
+    /// Analyses the pattern of the circuit of `operating_point` with the
+    /// in-house solver, and keeps the small-signal model of its nonlinear
+    /// instances at the operating point.
+    ///
+    /// # Errors
+    ///
+    /// As [`AcAnalysis::around_with_solver`].
+    pub fn around<N: LinearSolver>(
+        operating_point: &'a OperatingPoint<'a, N>,
+    ) -> Result<Self, AcError> {
+        Self::around_with_solver(operating_point)
+    }
 }
 
 impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
@@ -72,13 +148,41 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
     ///
     /// # Errors
     ///
-    /// [`AcError::Nonlinear`] for a circuit with nonlinear instances,
-    /// [`AcError::Structure`] for a pattern that is singular whatever its
-    /// values.
+    /// [`AcError::Nonlinear`] for a circuit with nonlinear instances, which
+    /// [`AcAnalysis::around_with_solver`] analyses around their operating
+    /// point instead; [`AcError::Structure`] for a pattern that is singular
+    /// whatever its values.
     pub fn with_solver(assembly: &'a Assembly) -> Result<Self, AcError> {
         if !assembly.nonlinear.is_empty() {
             return Err(AcError::Nonlinear);
         }
+        Self::analysed(assembly, SmallSignal::default())
+    }
+
+    /// Analyses the pattern of the circuit of `operating_point` with the
+    /// solver `S`, once for all the frequencies that follow, and keeps the
+    /// small-signal model of its nonlinear instances: every block is
+    /// evaluated once, at the solution voltages and with the options' gmin,
+    /// into the conductances and the capacitances each frequency then stamps
+    /// as `G + j omega C` beside the linear stamps. A linear circuit's
+    /// operating point is accepted too, and adds nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`AcError::NotConverged`] unless the operating point
+    /// [converged](OperatingPoint::is_converged) at the options' gmin with
+    /// unscaled sources; [`AcError::Structure`] as for
+    /// [`AcAnalysis::with_solver`].
+    pub fn around_with_solver<N: LinearSolver>(
+        operating_point: &'a OperatingPoint<'a, N>,
+    ) -> Result<Self, AcError> {
+        let small_signal = operating_point
+            .small_signal()
+            .ok_or(AcError::NotConverged)?;
+        Self::analysed(operating_point.assembly(), small_signal)
+    }
+
+    fn analysed(assembly: &'a Assembly, small_signal: SmallSignal) -> Result<Self, AcError> {
         let mna = assembly.pattern();
         let pattern = Pattern::new(
             mna.dimension(),
@@ -91,6 +195,7 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
         })?;
         Ok(Self {
             assembly,
+            small_signal,
             matrix: assembly.matrix(),
             symbolic,
             numeric: None,
@@ -119,8 +224,10 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
             "output length differs from the dimension"
         );
         let not_finite = AcError::NotFinite { frequency };
+        let omega = TAU * frequency;
         self.matrix.clear();
-        self.assembly.stamp_ac(TAU * frequency, &mut self.matrix);
+        self.assembly.stamp_ac(omega, &mut self.matrix);
+        self.small_signal.stamp_ac(omega, &mut self.matrix);
         let finite = |values: &[Complex]| values.iter().all(|v| v.is_finite());
         if !finite(self.matrix.values()) || !finite(self.matrix.rhs_values()) {
             return Err(not_finite);
@@ -218,8 +325,12 @@ impl AcResult {
 /// An AC analysis that could not be completed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AcError {
-    /// The circuit has nonlinear instances.
+    /// The circuit has nonlinear instances and no operating point was
+    /// given for them.
     Nonlinear,
+    /// The operating point given did not converge at the options' gmin
+    /// with unscaled sources.
+    NotConverged,
     /// The pattern of the matrix is structurally singular.
     Structure {
         /// The unknown at which the structural rank fell short.
@@ -242,7 +353,11 @@ pub enum AcError {
 impl fmt::Display for AcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Nonlinear => write!(f, "AC analysis of nonlinear devices is not supported"),
+            Self::Nonlinear => write!(
+                f,
+                "the circuit has nonlinear instances: analyse it around its operating point"
+            ),
+            Self::NotConverged => write!(f, "the operating point has not converged"),
             Self::Structure { unknown } => {
                 write!(f, "the circuit is structurally singular at {unknown}")
             }

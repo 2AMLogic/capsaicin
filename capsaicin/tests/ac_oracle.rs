@@ -2,14 +2,28 @@
 //!
 //! `tests/ac_decks/*.raw` holds what the pinned oracle
 //! (`tools/oracle/ngspice`, ngspice-47) wrote for the three AC decks of
-//! `corpus/decks/generic/` and for `ac_decks/controlled-phase.sp`, and
-//! `ac_decks/grids.expected` the frequencies it laid out for the cards of
-//! `grids.txt`; `ac_decks/update_expected.sh` regenerates them. Each deck is
-//! swept here over the grid of its own `.ac` card and compared with
-//! `capsaicin-diff`, after the frequency points are held to be the same.
+//! `corpus/decks/generic/`, for `ac_decks/controlled-phase.sp` and for the
+//! three decks with nonlinear devices beside it, and `ac_decks/grids.expected`
+//! the frequencies it laid out for the cards of `grids.txt`;
+//! `ac_decks/update_expected.sh` regenerates them. Each deck is swept here
+//! over the grid of its own `.ac` card and compared with `capsaicin-diff`,
+//! after the frequency points are held to be the same.
+//!
+//! The decks with nonlinear devices are built from the blocks in
+//! `tests/common`, solved at their operating point and swept around it
+//! (`AcAnalysis::around`). Their cards carry `.options reltol=1e-6` and the
+//! operating point here is solved to round-off, so that the comparison
+//! measures the small-signal model and not where the oracle stopped: at
+//! its default `reltol` of 1e-3 the oracle's operating point lies 3e-6 V
+//! off the root, which the diode's exponential turns into 1e-4 on the
+//! conductance, and at 1e-6 what remains of that is 5e-7. The diode decks
+//! are therefore held to `rtol = 1e-5`, and the transconductor deck, whose
+//! behavioural sources the oracle differentiates exactly, to the `1e-10` of
+//! the linear decks.
 
 use capsaicin::ac::{AcAnalysis, AcResult, FrequencyGrid, Spacing};
-use capsaicin::mna::{Assembly, Complex};
+use capsaicin::mna::{Ac, Assembly, Circuit, Complex};
+use capsaicin::newton::{Block, OperatingPoint, Options};
 use capsaicin::solver::left_looking::ComplexLeftLooking;
 use capsaicin::solver::{Pattern, SparseLu};
 use capsaicin_diff::compare::{compare, CompareOptions, Comparison, Tolerance};
@@ -22,6 +36,9 @@ use std::path::{Path, PathBuf};
 #[allow(dead_code)]
 #[path = "../benches/solver/deck.rs"]
 mod deck;
+
+mod common;
+use common::{Diode, InverterHalf, KELVIN};
 
 /// The largest relative difference between two frequencies that are the
 /// same point.
@@ -54,6 +71,25 @@ const DECKS: [(&str, &str, Tolerance); 4] = [
     ),
 ];
 
+/// The committed tolerance of each deck with nonlinear devices, by the
+/// name of its deck under `ac_decks/`.
+const NONLINEAR_DECKS: [(&str, Tolerance); 3] = [
+    ("diode-ac", Tolerance::new(1e-15, 1e-5)),
+    ("diode-ac-bias-temp", Tolerance::new(1e-15, 1e-5)),
+    ("transconductor-ac", Tolerance::new(1e-15, 1e-10)),
+];
+
+/// The tolerances the operating points are solved to here: tight enough
+/// that the solution is at the root to round-off.
+fn exact() -> Options {
+    Options {
+        reltol: 1e-12,
+        abstol: 1e-15,
+        vntol: 1e-15,
+        ..Options::default()
+    }
+}
+
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -70,16 +106,10 @@ fn literal(expr: &Expr) -> f64 {
     }
 }
 
-/// The circuit of a deck and the grid of its `.ac` card. `None` when the
-/// deck is not in the checkout, as in a packaged crate.
-fn load(path: &str) -> Option<(Assembly, FrequencyGrid)> {
-    let path = manifest_dir().join(path);
-    if !path.exists() && !manifest_dir().join("../.git").exists() {
-        return None;
-    }
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let parsed = capsaicin_netlist::parse_str(&text).unwrap();
-    let grid = parsed
+/// The grid of the `.ac` card of a deck the parser reads.
+fn grid(text: &str) -> FrequencyGrid {
+    let parsed = capsaicin_netlist::parse_str(text).unwrap();
+    parsed
         .statements
         .iter()
         .find_map(|statement| match statement {
@@ -98,8 +128,122 @@ fn load(path: &str) -> Option<(Assembly, FrequencyGrid)> {
             },
             _ => None,
         })
+        .expect("an .ac card")
+}
+
+/// The grid of the `.ac` card of a deck the parser cannot read, which
+/// holds devices outside the linear subset: the card is read as the
+/// `grids.expected` lines are.
+fn ac_card(text: &str) -> FrequencyGrid {
+    let card = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(".ac"))
         .expect("an .ac card");
-    Some((deck::assemble(&text).unwrap(), grid))
+    let fields: Vec<&str> = card.split_whitespace().collect();
+    let [kind, points, start, stop] = fields[..] else {
+        panic!("not an .ac card: {card}");
+    };
+    FrequencyGrid {
+        spacing: match kind {
+            "dec" => Spacing::Decade,
+            "oct" => Spacing::Octave,
+            "lin" => Spacing::Linear,
+            other => panic!("unknown spacing {other}"),
+        },
+        points: points.parse().unwrap(),
+        start: parse_number(start).unwrap(),
+        stop: parse_number(stop).unwrap(),
+    }
+}
+
+/// The circuit of a deck and the grid of its `.ac` card. `None` when the
+/// deck is not in the checkout, as in a packaged crate.
+fn load(path: &str) -> Option<(Assembly, FrequencyGrid)> {
+    let path = manifest_dir().join(path);
+    if !path.exists() && !manifest_dir().join("../.git").exists() {
+        return None;
+    }
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    Some((deck::assemble(&text).unwrap(), grid(&text)))
+}
+
+/// The circuit of a deck with nonlinear devices: its assembly, the grid
+/// of its `.ac` card, and the blocks its instances need with the names of
+/// the instances each takes.
+struct Built {
+    assembly: Assembly,
+    grid: FrequencyGrid,
+    blocks: Vec<Box<dyn Block>>,
+    instances: Vec<Vec<usize>>,
+}
+
+/// Builds the circuit of the deck `name` under `ac_decks/` as `tests/common`
+/// blocks. `None` when the deck is not in the checkout, as in a packaged
+/// crate.
+fn build(name: &str) -> Option<Built> {
+    let path = decks_dir().join(format!("{name}.sp"));
+    if !path.exists() && !manifest_dir().join("../.git").exists() {
+        return None;
+    }
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut circuit = Circuit::new();
+    let mut blocks: Vec<Box<dyn Block>> = Vec::new();
+    let mut names: Vec<Vec<&str>> = Vec::new();
+    match name {
+        "diode-ac" => {
+            circuit
+                .voltage_source_ac("v1", "in", "0", 5.0, Ac::ONE)
+                .resistor("r1", "in", "a", 1e3)
+                .capacitor("c1", "a", "0", 10e-9)
+                .nonlinear("d1", ["a", "0"]);
+            blocks.push(Box::new(Diode::new(vec![1e-14], vec![1.0], KELVIN, true)));
+            names.push(vec!["d1"]);
+        }
+        "diode-ac-bias-temp" => {
+            // The deck runs at 100 °C with the model's tnom there, so its
+            // `is` is the saturation current at 373.15 K.
+            circuit
+                .voltage_source_ac("v1", "in", "0", 3.0, Ac::ONE)
+                .resistor("r1", "in", "a", 1e3)
+                .capacitor("c1", "a", "0", 10e-9)
+                .nonlinear("d1", ["a", "0"]);
+            blocks.push(Box::new(Diode::new(vec![1e-14], vec![1.0], 373.15, true)));
+            names.push(vec!["d1"]);
+        }
+        "transconductor-ac" => {
+            circuit
+                .voltage_source_ac("v1", "in", "0", 1.1, Ac::ONE)
+                .voltage_source("v2", "vdd", "0", 1.8)
+                .capacitor("c1", "out", "0", 1e-9)
+                .nonlinear("b1", ["out", "vdd", "in"])
+                .nonlinear("b2", ["out", "0", "in"]);
+            for pull_up in [true, false] {
+                blocks.push(Box::new(InverterHalf {
+                    pull_up,
+                    k: 1e-3,
+                    center: 0.9,
+                    width: 0.1,
+                }));
+                names.push(vec![if pull_up { "b1" } else { "b2" }]);
+            }
+        }
+        other => panic!("no circuit is built for the deck {other}"),
+    }
+    let assembly = circuit.assemble().unwrap();
+    let instances = names
+        .iter()
+        .map(|list| {
+            list.iter()
+                .map(|name| assembly.nonlinear.find(name).expect("the deck's instance"))
+                .collect()
+        })
+        .collect();
+    Some(Built {
+        assembly,
+        grid: ac_card(&text),
+        blocks,
+        instances,
+    })
 }
 
 fn sweep(assembly: &Assembly, grid: FrequencyGrid) -> AcResult {
@@ -107,6 +251,20 @@ fn sweep(assembly: &Assembly, grid: FrequencyGrid) -> AcResult {
     AcAnalysis::new(assembly)
         .unwrap()
         .sweep(&frequencies)
+        .unwrap()
+}
+
+/// Sweeps a deck with nonlinear devices around its operating point.
+fn sweep_around(built: &Built) -> AcResult {
+    let mut op = OperatingPoint::new(&built.assembly, &exact());
+    for (block, instances) in built.blocks.iter().zip(&built.instances) {
+        op.block(block.as_ref(), instances).unwrap();
+    }
+    op.solve()
+        .unwrap_or_else(|e| panic!("the operating point: {e}"));
+    AcAnalysis::around(&op)
+        .unwrap()
+        .sweep(&built.grid.frequencies().unwrap())
         .unwrap()
 }
 
@@ -185,6 +343,17 @@ fn sweeps_match_the_oracle() {
             continue;
         };
         let comparison = against_oracle(name, &plot(&sweep(&assembly, grid)), tolerance);
+        assert!(comparison.passed(), "{name}: {comparison:#?}");
+    }
+}
+
+#[test]
+fn sweeps_around_the_operating_point_match_the_oracle() {
+    for (name, tolerance) in NONLINEAR_DECKS {
+        let Some(built) = build(name) else {
+            continue;
+        };
+        let comparison = against_oracle(name, &plot(&sweep_around(&built)), tolerance);
         assert!(comparison.passed(), "{name}: {comparison:#?}");
     }
 }
