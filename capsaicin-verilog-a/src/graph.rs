@@ -100,7 +100,10 @@ pub struct Loop {
     pub first: usize,
     /// The variables the body assigns, in the order of their placeholders.
     pub carried: Vec<Carried>,
-    /// The test: the body runs while this is nonzero.
+    /// The first test, with the values the variables have on entry. Instance
+    /// binding can use it before any loop-carried updates have executed.
+    pub entry_condition: NodeId,
+    /// The recurring test: the body runs while this is nonzero.
     pub condition: NodeId,
     /// The statements of the body in order, each executed when its guard,
     /// if it has one, is nonzero.
@@ -114,6 +117,7 @@ impl Loop {
             operand(carried.initial);
             operand(carried.updated);
         }
+        operand(self.entry_condition);
         operand(self.condition);
         for check in &self.checks {
             check.guard.iter().copied().for_each(&mut operand);
@@ -475,6 +479,7 @@ impl NodeKind {
                     carried.initial = remap(carried.initial);
                     carried.updated = remap(carried.updated);
                 }
+                this.entry_condition = remap(this.entry_condition);
                 this.condition = remap(this.condition);
                 for check in &mut this.checks {
                     check.guard = check.guard.map(&mut remap);
@@ -745,6 +750,21 @@ impl Graph {
     /// explicit stack because a chain of assignments can be arbitrarily
     /// deep.
     pub(crate) fn reachable(&self, roots: impl IntoIterator<Item = NodeId>) -> Vec<bool> {
+        self.reachable_with(roots, |id, stack| {
+            self.node(id)
+                .kind
+                .each_operand(|operand| stack.push(operand));
+        })
+    }
+
+    /// Walk a caller's dependency edges, visiting each reachable node once.
+    /// During emission, a loop needs only the carried values and statement
+    /// checks that can affect an evaluation.
+    pub(crate) fn reachable_with(
+        &self,
+        roots: impl IntoIterator<Item = NodeId>,
+        mut dependencies: impl FnMut(NodeId, &mut Vec<NodeId>),
+    ) -> Vec<bool> {
         let mut reached = vec![false; self.len()];
         let mut stack: Vec<NodeId> = roots.into_iter().collect();
         while let Some(node) = stack.pop() {
@@ -752,9 +772,7 @@ impl Graph {
                 continue;
             }
             reached[node.index()] = true;
-            self.node(node)
-                .kind
-                .each_operand(|operand| stack.push(operand));
+            dependencies(node, &mut stack);
         }
         reached
     }

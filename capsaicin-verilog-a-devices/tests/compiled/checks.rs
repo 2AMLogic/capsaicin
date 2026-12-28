@@ -26,6 +26,9 @@ pub mod guarded_check;
 pub mod mixed_check;
 pub mod loop_check;
 pub mod thermal_probe;
+pub mod count_check;
+pub mod carried_probe;
+pub mod discarded_loop_read;
 pub mod discarded_read;
 pub mod loop_inputs;
 pub mod loop_flow;
@@ -953,6 +956,63 @@ fn mixed_and_loop_guards_preserve_the_instance_condition() {
     .unwrap();
     solve_probe_lanes(&mixed);
     solve_probe_lanes(&in_loop);
+}
+
+#[test]
+fn a_counted_loop_needs_the_private_voltage_only_if_it_enters() {
+    use count_check::{CountCheck, CountCheckInstance};
+    let bind = |start: i32, count: i32, connected: i32| {
+        CountCheckInstance::bind(300.0, &[
+            ("start", start.into()), ("count", count.into()), ("connected", connected.into()),
+        ])
+    };
+    let block = CountCheck::from_instances(&[bind(0, 0, 1).unwrap(), bind(0, 2, 1).unwrap()]).unwrap();
+    solve_probe_lanes(&block);
+
+    let source = include_str!("../fixtures/probe_guards.va");
+    let probe = source.find("sqrt(V(x,n))").unwrap() + "sqrt(V(".len();
+    bind(2, 2, 0).unwrap();
+    for disconnected in [bind(0, 2, 0), bind(-1, 0, 1)] {
+        assert!(matches!(disconnected,
+            Err(BindError::UndeterminedPotential { net: "x", byte, .. }) if byte as usize == probe));
+    }
+    let mut out = Linearized::new(3, 2);
+    block.evaluate(&[-1.0, -1.0, 0.0, 0.0, -1.0, -1.0], 0.0, &mut out);
+    assert!((out.current(0, 0) + 1e-3).abs() <= 1e-15);
+    assert!(out.current(0, 1).is_nan());
+}
+
+#[test]
+fn a_current_that_reads_the_loop_result_keeps_its_initial_voltage() {
+    use carried_probe::{CarriedProbe, CarriedProbeInstance};
+    let bind = |count: i32, connected: i32| {
+        CarriedProbeInstance::bind(300.0, &[
+            ("count", count.into()), ("connected", connected.into()),
+        ])
+    };
+    assert!(matches!(bind(0, 0), Err(BindError::UndeterminedPotential { net: "x", .. })));
+    let block = CarriedProbe::from_instances(&[bind(0, 1).unwrap(), bind(2, 1).unwrap()]).unwrap();
+    let mut out = Linearized::new(3, 2);
+    block.evaluate(&[2.0, 2.0, 0.0, 0.0, 2.0, 2.0], 0.0, &mut out);
+    assert!((out.current(0, 0) - 2e-3).abs() <= 1e-15);
+    assert!((out.current(0, 1) - 4e-3).abs() <= 1e-15);
+}
+
+#[test]
+fn a_discarded_voltage_in_a_loop_adds_no_terminal() {
+    use discarded_loop_read::{DiscardedLoopRead, DiscardedLoopReadInstance};
+    let instance = DiscardedLoopReadInstance::bind(300.0, &[]).unwrap();
+    let block = DiscardedLoopRead::from_instances(&[instance]).unwrap();
+    assert_eq!(DiscardedLoopRead::TERMINAL_NAMES, ["p", "n"]);
+    assert!(evaluated(&block, &[-1.0, 0.0]).current(0, 0).is_nan());
+    let mut circuit = Circuit::new();
+    circuit.voltage_source("v", "p", "0", 2.0).nonlinear("device", ["p", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let options = Options { gmin: 0.0, ..Options::default() };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    op.block(&block, &[assembly.nonlinear.find("device").unwrap()]).unwrap();
+    op.solve().unwrap();
+    assert!((op.branch_current("v").unwrap() + 2e-3).abs() <= 1e-15);
 }
 
 // Each probe shares its supply's node, so neither lane adds an unknown.

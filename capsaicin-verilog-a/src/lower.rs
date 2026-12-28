@@ -3401,22 +3401,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// after the loop only if it was assigned on entry, or the first test
     /// is a literal true and every path through the body assigns it.
     fn while_statement(&mut self, condition: &Expr, body: &Statement, site: &Site) {
-        // Whether the loop is known to run: its test on the values the
-        // variables have on entry is a literal (5.9.1).
-        let first_test = {
-            let saved = self.checkpoint();
-            self.loop_runs.push(LoopRun {
-                carried: Vec::new(),
-                checks: Vec::new(),
-            });
-            let test = self
-                .resolve(condition, None)
-                .and_then(|test| test.literal_condition(&self.model.graph));
-            self.loop_runs.pop();
-            self.restore(saved);
-            test
-        };
         let saved = self.checkpoint();
+        // Resolve the first test before introducing the placeholders. Its
+        // literal truth controls definite assignment, and its expression lets
+        // binding decide a zero-trip loop from instance parameters.
+        self.loop_runs.push(LoopRun {
+            carried: Vec::new(),
+            checks: Vec::new(),
+        });
+        let entry_test = self.resolve(condition, None);
+        self.loop_runs.pop();
+        let first_test = entry_test.and_then(|test| test.literal_condition(&self.model.graph));
         let assigned = assigned_names(body);
         let first = self.model.graph.len();
         let mut run = LoopRun {
@@ -3566,6 +3561,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             NodeKind::Loop(Box::new(Loop {
                 first,
                 carried,
+                entry_condition: entry_test.and_then(|test| test.node).unwrap_or(condition),
                 condition,
                 checks: run.checks,
             })),

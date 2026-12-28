@@ -595,19 +595,33 @@ impl Emitter<'_> {
         needs_check
     }
 
+    /// The reads kept solely to check executed statements, inside or outside
+    /// a loop. A discarded, infallible value needs only errors from its guard.
+    fn checked_reads(
+        checks: &[StatementCheck],
+        needs_check: &[bool],
+        mut read: impl FnMut(NodeId, Option<NodeId>),
+    ) {
+        for check in checks {
+            let keep_value = check.branch_assignment.is_some() || needs_check[check.value.index()];
+            if let Some(guard) = check.guard {
+                if keep_value || needs_check[guard.index()] {
+                    read(guard, None);
+                }
+            }
+            if keep_value {
+                read(check.value, check.guard);
+            }
+        }
+    }
+
     /// The nodes `evaluate` starts from, each with the guard of the statement
     /// that reads it, or `None` where it is always read.
     fn evaluate_roots(&self, needs_check: &[bool]) -> Vec<(NodeId, Option<NodeId>)> {
         let mut roots: Vec<_> = self.roots().map(|id| (id, None)).collect();
-        for statement in &self.model.statement_checks {
-            if statement.branch_assignment.is_some() || needs_check[statement.value.index()] {
-                roots.push((statement.value, statement.guard));
-                roots.extend(statement.guard.map(|id| (id, None)));
-            } else {
-                let guard = statement.guard.filter(|id| needs_check[id.index()]);
-                roots.extend(guard.map(|id| (id, None)));
-            }
-        }
+        Self::checked_reads(&self.model.statement_checks, needs_check, |id, guard| {
+            roots.push((id, guard));
+        });
         roots.extend(self.unsplit_currents().map(|id| (id, None)));
         let gmin = self.gmin_branches().into_iter();
         roots.extend(gmin.map(|(_, _, node, _)| (node, None)));
@@ -741,9 +755,10 @@ impl Emitter<'_> {
             conditions[id.index()][usize::from(truth)] = true;
             format!("may_{truth}_{id}")
         };
+        let needs_check = self.needs_check();
         let mut ways: Vec<Vec<String>> = vec![Vec::new(); graph.len()];
         for (id, guard) in self
-            .evaluate_roots(&self.needs_check())
+            .evaluate_roots(&needs_check)
             .into_iter()
             .chain(self.charge_roots().map(|id| (id, None)))
         {
@@ -789,20 +804,22 @@ impl Emitter<'_> {
                     read(*b, &[(*a, *op == BinaryOp::LogicalAnd)]);
                 }
                 NodeKind::Loop(body) => {
-                    let enters = (body.condition, true);
-                    read(body.condition, &[]);
-                    for carried in &body.carried {
-                        read(carried.initial, &[]);
-                        read(carried.updated, &[enters]);
-                    }
-                    for check in &body.checks {
-                        if let Some(guard) = check.guard {
-                            read(guard, &[enters]);
-                            read(check.value, &[enters, (guard, true)]);
-                        } else {
-                            read(check.value, &[enters]);
+                    let enters = (body.entry_condition, true);
+                    read(body.entry_condition, &[]);
+                    read(body.condition, &[enters]);
+                    for (place, carried) in body.carried.iter().enumerate() {
+                        if self.carry_is_read(id, place, |at| self.is_needed(at)) {
+                            read(carried.initial, &[]);
+                            read(carried.updated, &[enters]);
                         }
                     }
+                    Self::checked_reads(&body.checks, &needs_check, |value, guard| {
+                        if let Some(guard) = guard {
+                            read(value, &[enters, (guard, true)]);
+                        } else {
+                            read(value, &[enters]);
+                        }
+                    });
                 }
                 _ => node.kind.each_operand(|operand| read(operand, &[])),
             }
@@ -811,6 +828,30 @@ impl Emitter<'_> {
         self.bind_probe_conditions(conditions, lines)?;
         lines.extend(liveness);
         Ok(())
+    }
+
+    /// Follow the values an evaluation uses, including the checks that can
+    /// fail. A loop needs its test and effects even if it returns no value.
+    /// A read of a carried value (in the body or after exit) keeps its entry
+    /// and update, which can in turn read other carried variables.
+    fn evaluation_nodes(
+        &self,
+        roots: impl IntoIterator<Item = NodeId>,
+        needs_check: &[bool],
+    ) -> Vec<bool> {
+        let graph = &self.model.graph;
+        graph.reachable_with(roots, |id, pending| match &graph.node(id).kind {
+            NodeKind::Loop(body) => {
+                pending.push(body.condition);
+                Self::checked_reads(&body.checks, needs_check, |id, _| pending.push(id));
+            }
+            NodeKind::Carried { .. } | NodeKind::LoopResult { .. } => {
+                let (of, place) = self.carried_of[&id];
+                let carried = self.carried(of, place);
+                pending.extend([of, carried.initial, carried.updated]);
+            }
+            kind => kind.each_operand(|id| pending.push(id)),
+        })
     }
 
     /// Marks every node `evaluate` reads: the resistive part of the terminal
@@ -824,8 +865,8 @@ impl Emitter<'_> {
             .into_iter()
             .map(|(id, _)| id);
         let graph = &self.model.graph;
-        self.needed = graph.reachable(stack);
-        self.needed_charge = graph.reachable(self.charge_roots());
+        self.needed = self.evaluation_nodes(stack, &needs_check);
+        self.needed_charge = self.evaluation_nodes(self.charge_roots(), &needs_check);
         self.flow_nodes = graph.reachable(
             self.model
                 .flows
@@ -2732,6 +2773,15 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    /// Whether the current iteration or a consumer of the result needs this
+    /// variable to be carried through the loop.
+    fn carry_is_read(&self, of: NodeId, place: usize, needed: impl Fn(usize) -> bool) -> bool {
+        needed(self.carried(of, place).placeholder.index())
+            || self.results_of[&of]
+                .iter()
+                .any(|&(at, result)| at == place && needed(result.index()))
+    }
+
     /// Opens the Rust loop of `of`: the nodes of its body that do not change
     /// between iterations, the locals of the variables it carries, and the
     /// test when its condition is already written.
@@ -2768,14 +2818,10 @@ impl<'a> Emitter<'a> {
                 written[at] = true;
             }
         }
-        let results = &self.results_of[&of];
         let mut live = Vec::with_capacity(this.carried.len());
         for (place, carried) in this.carried.iter().enumerate() {
             let placeholder = carried.placeholder.index();
-            let read = needed[placeholder]
-                || results
-                    .iter()
-                    .any(|(at, result)| *at == place && needed[result.index()]);
+            let read = self.carry_is_read(of, place, |at| needed[at]);
             live.push(read);
             if !read {
                 continue;
@@ -2800,10 +2846,13 @@ impl<'a> Emitter<'a> {
             }
         }
         lines.push(format!("{pad}let mut count_{of}: i32 = 0;"));
-        let entry_errors: Vec<_> = this
-            .carried
-            .iter()
-            .map(|carried| carried.initial)
+        let initial_values = || {
+            this.carried
+                .iter()
+                .zip(&live)
+                .filter_map(|(carried, &read)| read.then_some(carried.initial))
+        };
+        let entry_errors: Vec<_> = initial_values()
             .filter(|id| flags.fallible[id.index()])
             .map(|id| format!("bad_{id}"))
             .collect();
@@ -2814,7 +2863,7 @@ impl<'a> Emitter<'a> {
         };
         lines.push(format!("{pad}let mut bad_{of} = {initial_error};"));
         if flags.names(of) {
-            let name = self.missing_from(&[], this.carried.iter().map(|c| c.initial), flags);
+            let name = self.missing_from(&[], initial_values(), flags);
             lines.push(format!("{pad}let mut lost_{of}: Option<&str> = {name};"));
         }
         flags.fallible[of.index()] = true;
@@ -2922,21 +2971,23 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), EmitError> {
         let of = top.id;
         let mut invalid = self.statement_errors(&top.this.checks, flags)?;
-        // The interpreter reads each updated value after the checks.
-        for carried in &top.this.carried {
-            if flags.fallible[carried.updated.index()] {
-                invalid.push(format!("bad_{}", carried.updated));
+        let updated_values = || {
+            top.this
+                .carried
+                .iter()
+                .zip(&top.live)
+                .filter_map(|(carried, &read)| read.then_some(carried.updated))
+        };
+        for value in updated_values() {
+            if flags.fallible[value.index()] {
+                invalid.push(format!("bad_{value}"));
             }
         }
         if !invalid.is_empty() {
             invalid.sort();
             invalid.dedup();
             let name = if flags.names(of) {
-                let found = self.missing_from(
-                    &top.this.checks,
-                    top.this.carried.iter().map(|c| c.updated),
-                    flags,
-                );
+                let found = self.missing_from(&top.this.checks, updated_values(), flags);
                 format!("lost_{of} = {found}; ")
             } else {
                 String::new()
@@ -2993,10 +3044,10 @@ impl<'a> Emitter<'a> {
             return Ok(Vec::new());
         }
         let mut flags = NodeFlags::new(graph.len());
-        for node in graph.nodes() {
+        for (node, &used) in graph.nodes().iter().zip(&needed) {
             let mut names = matches!(node.kind, NodeKind::Simparam { fallback: None, .. });
             node.kind.each_operand(|id| names |= flags.names(id));
-            flags.naming.push(names);
+            flags.naming.push(used && names);
         }
         let mut method = vec![
             String::new(),

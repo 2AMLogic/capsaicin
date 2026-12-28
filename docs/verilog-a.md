@@ -1504,9 +1504,12 @@ A read that a parameter-bound condition skips for that instance needs no
 connection, and binding ties the unused terminal to terminal 0 so that it
 adds no unknown. For example, in `if (en) if (V(p,n) > 0)` a lane with
 `en=0` skips the inner check at every bias. Loop bodies and their guarded
-statements follow the same rule. Binding allows either path when the lane's
-parameters leave the test undecided. Voltages and the physical constants
-used by `$vt` become available when the block evaluates.
+statements follow the same rule. For `i = start; while (i < count)`, binding
+uses `start < count` to decide whether the body can execute. A discarded
+assignment inside the body needs a private voltage only if its value or
+guard can affect the result or report an error. Binding allows either path
+when the lane's parameters leave the test undecided. Voltages and the
+physical constants used by `$vt` become available when the block evaluates.
 `OperatingPoint::block` returns a setup error if either terminal is
 missing or the terminals connect to distinct nodes.
 
@@ -1788,10 +1791,12 @@ test checks each current to 1e-15 A and each slope with respect to `k`
 to 1e-15 S.
 
 Run the same commands with `probe_guards` to compare the guarded private
-voltage reads. At 2 V with zero gmin, ngspice draws 2 mA in each of five
-instances covering the nested and loop checks with each setting of `en`, and a
-current selected by `$vt` that reads a permanently shorted private node.
-The compiled tests use an absolute tolerance of 1e-15 A.
+voltage reads. The deck covers nested and loop checks with both settings of
+`en`, a `$vt` guard, counted loops with zero and two iterations, and a
+discarded voltage read. At 2 V and zero gmin, ngspice gives 2 mA for nine
+instances. The tenth uses the final loop-carried voltage, which starts at
+2 V and increases by 1 V twice, giving 4 mA. The compiled tests use an absolute
+tolerance of 1e-15 A.
 
 The capacitor has one transient deck, in `tests/transient_decks/` beside
 them, which `tests/transient_oracle.rs` compares:
