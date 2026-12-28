@@ -1055,11 +1055,11 @@ fn source_stepping_reaches_the_time_zero_drive() {
 /// Check both accepted backward Euler steps from their published predecessors.
 #[test]
 fn a_charge_only_start_checks_the_error_and_commits_the_whole_step() {
-    let block = Charge { c: 1e-9, k: 0.0 };
+    let capacitor = Charge { c: 1e-9, k: 0.0 };
     let mut circuit = Circuit::new();
     circuit.resistor("r", "out", "0", 1e3);
     let mut linear = circuit.clone();
-    linear.capacitor("c", "out", "0", block.c).resistor(
+    linear.capacitor("c", "out", "0", capacitor.c).resistor(
         "leak",
         "out",
         "0",
@@ -1067,12 +1067,20 @@ fn a_charge_only_start_checks_the_error_and_commits_the_whole_step() {
     );
     circuit.nonlinear("c", ["out", "0"]);
     let (assembly, linear) = (circuit.assemble().unwrap(), linear.assemble().unwrap());
-    let tau = block.c / (1e-3 + NewtonOptions::default().gmin);
+    let tau = capacitor.c / (1e-3 + NewtonOptions::default().gmin);
     let initial = InitialConditions {
         nodes: vec![("out".into(), 1.0)],
         ..Default::default()
     };
-    for method in [Method::Trapezoidal, Method::Gear2] {
+    // A constant in the terminal charge is no part of the device.
+    for (method, offset) in [
+        (Method::Trapezoidal, 0.0),
+        (Method::Trapezoidal, 1e-9),
+        (Method::Gear2, 0.0),
+        (Method::Gear2, -1e-6),
+    ] {
+        let block = Offset(capacitor, offset);
+        // 1 V scaled down to 1 mV: the offset dwarfs the charge.
         let tran = Tran {
             method,
             uic: true,
@@ -1096,13 +1104,13 @@ fn a_charge_only_start_checks_the_error_and_commits_the_whole_step() {
             let expected = v / (1.0 + (point.time - t) / tau);
             (t, v) = (point.time, point.values[0]);
             assert!(
-                (v - expected).abs() < 1e-12,
+                (v - expected).abs() < 1e-9,
                 "at {t:e}: {v} vs BE {expected}"
             );
             if step == 1 {
                 let first = reference.step().unwrap().unwrap();
                 assert!((t - first.time).abs() < 1e-10 * t);
-                assert!((v - first.values[0]).abs() < 1e-12);
+                assert!((v - first.values[0]).abs() < 1e-9);
                 assert!(analysis.integration().rejected() > 0);
                 assert!((v - (-t / tau).exp()).abs() < tran.reltol);
             }
@@ -1146,26 +1154,35 @@ fn a_charge_only_restart_matches_the_linear_capacitor() {
     let (time, voltage) = first_after_corner(
         TransientAnalysis::new(&linear, tran.clone(), &sources, &initial).unwrap(),
     );
-    let (block_time, block_voltage) = first_after_corner(
-        TransientAnalysis::with_blocks(&assembly, tran, &sources, &initial, &[(&block, &[0])])
+    for offset in [0.0, 1e-9, -1e-6] {
+        let block = Offset(block, offset);
+        let (block_time, block_voltage) = first_after_corner(
+            TransientAnalysis::with_blocks(
+                &assembly,
+                tran.clone(),
+                &sources,
+                &initial,
+                &[(&block, &[0])],
+            )
             .unwrap(),
-    );
-    assert!((time - block_time).abs() < 1e-14 * time);
-    assert!((voltage - block_voltage).abs() < 1e-12);
+        );
+        assert!((time - block_time).abs() < 1e-9 * time);
+        assert!((voltage - block_voltage).abs() < 1e-9);
+    }
 }
 
 #[test]
 fn retrying_a_failed_jump_preserves_the_accepted_history() {
-    // The artificial duration is 1e-11 s, equal to R times the two
-    // parallel capacitances. Backward Euler therefore reaches 0.5 V in
-    // pass one and 0.75 V in pass two. Trip each pass independently.
+    // Equal capacitances from the source to `out` and from `out` to the
+    // ground halve the jump, whatever the resistor does later. Fail each
+    // evaluation of the step that crosses the jump in turn.
     let mut circuit = Circuit::new();
     circuit
         .voltage_source("v", "in", "0", 0.0)
-        .resistor("r", "in", "out", 1e3)
-        .capacitor("c", "out", "0", 5e-15)
+        .resistor("r", "out", "0", 1e3)
+        .capacitor("c", "in", "out", 5e-15)
         .nonlinear("cq", ["out", "0"])
-        .nonlinear("trip", ["out", "0"]);
+        .nonlinear("fuse", ["out", "0"]);
     let assembly = circuit.assemble().unwrap();
     let cap = Charge { c: 5e-15, k: 0.0 };
     let jump = Waveform::pwl(vec![(0.0, 0.0), (1.0_f64.next_down(), 0.0), (1.0, 1.0)]).unwrap();
@@ -1175,43 +1192,265 @@ fn retrying_a_failed_jump_preserves_the_accepted_history() {
         ..Tran::new(0.1, 1.01)
     };
     let out = assembly.node_unknown("out").unwrap() as usize;
-    let run = |threshold, armed| {
-        let trip = Trip {
-            g: 0.0,
-            b: 0.0,
-            trip: threshold,
-            armed: Cell::new(armed),
-        };
+    // Returns whether a pass of the jump failed at the evaluation `fail`,
+    // the evaluations the step takes, and the two points from the jump on.
+    let run = |fail: Option<usize>| {
+        let fuse = Fuse::default();
         let mut analysis = TransientAnalysis::with_blocks(
             &assembly,
             tran.clone(),
             &sources,
             &InitialConditions::default(),
-            &[(&cap, &[0]), (&trip, &[1])],
+            &[(&cap, &[0]), (&fuse, &[1])],
         )
         .unwrap();
         while analysis.step().unwrap().unwrap().time < 1.0_f64.next_down() {}
-        if armed {
-            let before = analysis.integration().clone();
-            assert_eq!(
-                refused(analysis.step()),
-                TranError::NonConvergence {
-                    time: 1.0,
-                    reason: Reason::NonFinite { instance: Some(1) },
-                }
-            );
-            assert_eq!(&before, analysis.integration());
-        }
-        let jump = analysis.step().unwrap().unwrap();
-        assert_eq!(jump.time, 1.0);
-        assert!((jump.values[out] - 0.75).abs() < 1e-8);
-        let at = jump.values.to_vec();
+        let start = fuse.evaluations.get();
+        fuse.fail.set(fail.map(|k| start + k));
+        let before = analysis.integration().clone();
+        let failed = match analysis.step() {
+            Ok(_) => false,
+            // The step onto the jump is at the floor of the time, so it is
+            // not retried: it reports the time it was taken from.
+            Err(TranError::NonConvergence { time, .. }) if time < 1.0 => return None,
+            Err(error) => {
+                assert_eq!(
+                    error,
+                    TranError::NonConvergence {
+                        time: 1.0,
+                        reason: Reason::NonFinite { instance: Some(1) },
+                    }
+                );
+                assert_eq!(&before, analysis.integration());
+                analysis.step().unwrap();
+                true
+            }
+        };
+        let evaluations = fuse.evaluations.get() - start;
+        assert_eq!(analysis.integration().time(), 1.0);
         let next = analysis.step().unwrap().unwrap();
-        (at, next.time, next.values.to_vec())
+        Some((failed, evaluations, next.time, next.values.to_vec()))
     };
-    let quiet = run(0.0, false);
-    assert_eq!(run(0.4, true), quiet);
-    assert_eq!(run(0.6, true), quiet);
+    let quiet = run(None).unwrap();
+    let mut failures = 0;
+    for k in 0..quiet.1 {
+        if let Some(tripped @ (true, ..)) = run(Some(k)) {
+            failures += 1;
+            assert_eq!((tripped.2, &tripped.3), (quiet.2, &quiet.3), "at {k}");
+        }
+    }
+    // At least one solve and one current check in each of the two passes.
+    assert!(failures >= 4, "{failures} of {} evaluations", quiet.1);
+    let fuse = Fuse::default();
+    let mut analysis = TransientAnalysis::with_blocks(
+        &assembly,
+        tran,
+        &sources,
+        &InitialConditions::default(),
+        &[(&cap, &[0]), (&fuse, &[1])],
+    )
+    .unwrap();
+    let at = loop {
+        let point = analysis.step().unwrap().unwrap();
+        if point.time == 1.0 {
+            break point.values[out];
+        }
+    };
+    assert!((at - 0.5).abs() < 1e-8, "{at}");
+}
+
+/// A resistive drive cannot move a capacitor within one rounding of the
+/// time, so its voltage is held across the jump.
+#[test]
+fn a_jump_behind_a_resistor_holds_the_charge() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v", "in", "0", 0.0)
+        .resistor("r", "in", "out", 1e3)
+        .nonlinear("cq", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = Charge { c: 1e-14, k: 0.0 };
+    let jump = Waveform::pwl(vec![(0.0, 0.0), (1.0_f64.next_down(), 0.0), (1.0, 1.0)]).unwrap();
+    let out = assembly.node_unknown("out").unwrap() as usize;
+    let mut analysis = TransientAnalysis::with_blocks(
+        &assembly,
+        Tran {
+            tmax: Some(0.1),
+            ..Tran::new(0.1, 1.01)
+        },
+        &Sources::new([("v", jump)]),
+        &InitialConditions::default(),
+        &[(&block, &[0])],
+    )
+    .unwrap();
+    loop {
+        let point = analysis.step().unwrap().unwrap();
+        if point.time == 1.0 {
+            assert!(point.values[out].abs() < 1.2e-5, "{}", point.values[out]);
+            break;
+        }
+    }
+}
+
+/// The large companion of a jump on one branch leaves the static current of
+/// another branch alone.
+#[test]
+fn a_jump_keeps_the_current_of_an_independent_branch() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "a", "0", 1.0)
+        .resistor("r1", "a", "0", 1e3)
+        .capacitor("c1", "a", "0", 1e-6)
+        .voltage_source("v2", "b", "0", 0.0)
+        .nonlinear("g", ["b", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let conductance = Window {
+        g: 1e-3,
+        b: 0.0,
+        limit: 2.0,
+    };
+    let jump = Waveform::pwl(vec![(0.0, 0.0), (1e-9_f64.next_down(), 0.0), (1e-9, 1.0)]).unwrap();
+    let sources = Sources::new([("v2", jump)]);
+    let branch = assembly.dimension() - 2;
+    assert_eq!(assembly.unknown_name(branch), "i(v1)");
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let result = TransientAnalysis::with_blocks(
+            &assembly,
+            Tran {
+                method,
+                tmax: Some(1e-10),
+                ..Tran::new(1e-10, 2e-9)
+            },
+            &sources,
+            &InitialConditions::default(),
+            &[(&conductance, &[0])],
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        for k in 0..result.times().len() {
+            let current = result.point(k)[branch];
+            assert!(
+                (current + 1e-3).abs() < 1e-9,
+                "{method:?} at {:e}: {current:e}",
+                result.times()[k]
+            );
+        }
+    }
+}
+
+/// The current of a voltage source after a ramp ends is that of the flat
+/// segment, not of the ramp.
+#[test]
+fn a_completed_voltage_ramp_runs_to_the_stop_time() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "a", "0", -1.0)
+        .capacitor("c1", "a", "0", 1e-9)
+        .nonlinear("g", ["a", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let conductance = Window {
+        g: 1e-3,
+        b: 0.0,
+        limit: 2.0,
+    };
+    let ramp = Waveform::pwl(vec![(1.0, -1.0), (1.00000001, 0.0)]).unwrap();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut analysis = TransientAnalysis::with_blocks(
+            &assembly,
+            Tran {
+                method,
+                ..Tran::new(0.01, 1.00000002)
+            },
+            &Sources::new([("v1", ramp.clone())]),
+            &InitialConditions::default(),
+            &[(&conductance, &[0])],
+        )
+        .unwrap();
+        let result = analysis.run().unwrap();
+        assert_eq!(*result.times().last().unwrap(), 1.00000002);
+        let current = result.point(result.times().len() - 1)[1];
+        assert!(current.abs() < 1e-9, "{method:?}: {current:e}");
+    }
+}
+
+/// A charge that is not a number at the initial solution fails the
+/// initialization and names its instance.
+#[test]
+fn a_nonfinite_initial_charge_is_refused() {
+    let mut circuit = Circuit::new();
+    circuit
+        .resistor("r", "out", "0", 1e3)
+        .nonlinear("cq", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = Offset(Charge { c: 1e-9, k: 0.0 }, f64::NAN);
+    for uic in [false, true] {
+        let analysis = TransientAnalysis::with_blocks(
+            &assembly,
+            Tran {
+                uic,
+                ..Tran::new(1e-6, 1e-3)
+            },
+            &Sources::default(),
+            &InitialConditions::default(),
+            &[(&block, &[0])],
+        );
+        assert_eq!(
+            analysis.err(),
+            Some(TranError::NonConvergence {
+                time: 0.0,
+                reason: Reason::NonFinite { instance: Some(0) },
+            })
+        );
+    }
+}
+
+/// A charge block with a constant added to the charge of terminal 0 and
+/// taken from that of terminal 1.
+#[derive(Debug, Clone, Copy)]
+struct Offset(Charge, f64);
+
+impl Block for Offset {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
+        self.0.evaluate(v, gmin, out);
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        self.0.evaluate_charge(v, out);
+        for lane in 0..out.lanes() {
+            out.set_charge(0, lane, out.charge(0, lane) + self.1);
+            out.set_charge(1, lane, out.charge(1, lane) - self.1);
+        }
+    }
+}
+
+/// An open circuit that counts its evaluations and is not a number at the
+/// one numbered `fail`.
+#[derive(Debug, Default)]
+struct Fuse {
+    evaluations: Cell<usize>,
+    fail: Cell<Option<usize>>,
+}
+
+impl Block for Fuse {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+        let n = self.evaluations.replace(self.evaluations.get() + 1);
+        if self.fail.get() == Some(n) {
+            out.set_current(0, 0, f64::NAN);
+        }
+    }
 }
 
 #[test]

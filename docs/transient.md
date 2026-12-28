@@ -311,7 +311,9 @@ only conductance is that gmin moves the operating point by it: the
 divider of the clamp deck, 10 kΩ across a block, by 4 nV. With `uic`,
 the unknowns are the `.ic` node voltages and the `ic=` inductor currents
 over zero, each block's charge is the charge of those voltages, and the
-first point is solved as a linear `uic` start is. `.ic` nodes on a
+first point is solved as a linear `uic` start is. A block whose current or
+charge is not a number at the initial solution fails the construction with
+`TranError::NonConvergence` at time zero, naming the instance. `.ic` nodes on a
 circuit with blocks need `uic`: forcing a node of a nonlinear circuit is
 an operating point with clamps, which this path does not take.
 
@@ -320,7 +322,10 @@ companion models of the step as above, and the circuit is solved for the
 Newton update `J dx = b - J x` from absolute voltages: the iterate starts
 at the predictor, or at the last accepted point where a step has none,
 and the block's limiters and the current check of
-[`newton.md`](newton.md) decide when it has settled. A block that carries
+[`newton.md`](newton.md) decide when it has settled. The residual `b - J x`
+is formed with each capacitor, inductor, coupling and block term as a
+difference from the iterate, so a large companion of a very short step
+does not round a static current away. A block that carries
 a charge is linearised through its `ChargeHistory`, which adds the
 companion of the step to its resistive current and `a0 dQ/dV` to its
 conductance; the history is read, never written, by a trial. The system
@@ -350,9 +355,12 @@ includes the built-in capacitor voltages and inductor currents and the
 terminal charges that enter the circuit equations. For a block charge
 `Q_i`, the absolute tolerance in coulombs is the larger of
 `vntol * max_j |dQ_i/dV_j|` at the whole endpoint and `h * abstol` over
-the step. The relative term uses the larger magnitude of the accepted
-and whole-step charges. A terminal with constant charge and zero
-differential capacitance contributes no state to the norm. On a retry,
+the step. A terminal with constant charge and zero
+differential capacitance contributes no state to the norm. The magnitude
+the relative term weighs is `sum_j (dQ_i/dV_j) V_j` at the accepted and the
+whole-step voltages, not the charge: it is the charge of a linear
+capacitor, and a constant added to a block's charge does not change it.
+On a retry,
 the linear and block companions both use backward Euler.
 
 The iteration converges within the card's tolerances, so right after a corner,
@@ -365,9 +373,22 @@ the card's tolerance.
 At a discontinuity the step integrates up to the jump with the old
 source values. Two Newton solves then use the new source values at the
 jump time. Both use the same backward Euler duration as the linear
-stamps, `1e-10 * max_step`. The duration enters the coefficients directly
-and can be smaller than the spacing of representable timestamps. The
-second pass supplies the published point and the history for the restart.
+stamps. It is set by the stored elements, not by the step ceiling: the
+smallest capacitance gets a companion conductance of 1e6 S and the smallest
+inductance an impedance of 1e6 ohms, with the largest of either held to
+1e9, and the shorter duration of the two applies; a circuit with neither
+takes `1e-10 * max_step`. A capacitor behind a resistance `R` then moves by
+about `1 / (R * 1e6)` of a jump it cannot follow, while a loop of
+capacitors and sources still divides it. The duration enters the
+coefficients directly and can be smaller than the spacing of representable
+timestamps. The second pass supplies the published point and the history
+for the restart.
+
+The restart prediction of the voltage-source currents of a circuit with
+blocks is one linear solve at the restart point: a backward Euler step of
+that duration, its residual driven further by the sources' right-hand
+slopes times the duration. Its update takes the published currents to the
+ones just after the corner.
 
 The generated devices take this path as any block does:
 `capsaicin-verilog-a-devices/tests/transient_circuit.rs` runs the

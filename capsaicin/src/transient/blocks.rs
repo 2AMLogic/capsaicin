@@ -27,7 +27,8 @@ use crate::solver::{FactorizeError, SparseLu};
 use std::mem::swap;
 
 use super::charge::{ChargeHistory, Trial};
-use super::{Coefficients, Rule, StepStart, TranError, TransientAnalysis};
+use super::{voltage_source_unknowns, Coefficients, Rule, StepStart, TranError};
+use super::{TransientAnalysis, Waveform};
 
 /// The Newton iterations one trial point may take: the oracle's `itl4`,
 /// its transient time-point iteration limit (ngspice-47 manual,
@@ -86,15 +87,22 @@ impl<'a> Group<'a> {
         }
     }
 
-    /// Charge states in the circuit equations for the step-doubling check.
-    /// Convert the voltage tolerance to coulombs with the largest terminal
-    /// capacitance in the row. The integrated current tolerance supplies
-    /// a floor even where the differential capacitance vanishes.
-    pub(super) fn charge_states(
-        &self,
+    /// Charge states in the circuit equations for the step-doubling check,
+    /// as `(old, whole, halves, absolute, unknown)`. `old` and `whole` are
+    /// `sum_j C_ij v_j` at the accepted solution `before` and at the whole
+    /// step's `after`, the magnitude a relative tolerance weighs: for a
+    /// linear capacitor it is the charge without its arbitrary constant.
+    /// `halves` differs from `whole` as the two charges differ. Convert the
+    /// voltage tolerance to coulombs with the largest terminal capacitance
+    /// in the row. The integrated current tolerance supplies a floor even
+    /// where the differential capacitance vanishes.
+    pub(super) fn charge_states<'s>(
+        &'s self,
+        before: &'s [f64],
+        after: &'s [f64],
         vntol: f64,
         current_floor: f64,
-    ) -> impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)> + '_ {
+    ) -> impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)> + 's {
         let whole = self.whole_trial.charges();
         let halves = self.trial.charges();
         (0..self.placed.lanes).flat_map(move |lane| {
@@ -103,22 +111,29 @@ impl<'a> Group<'a> {
                 if node == NO_SLOT {
                     return None;
                 }
-                let capacitance = (0..self.placed.terminals)
-                    .map(|col| whole.capacitance(row, col, lane).abs())
-                    .fold(0.0, f64::max);
-                let old = self
+                let (mut capacitance, mut old, mut new) = (0.0_f64, 0.0, 0.0);
+                for col in 0..self.placed.terminals {
+                    let c = whole.capacitance(row, col, lane);
+                    capacitance = capacitance.max(c.abs());
+                    let at = self.placed.node(lane, col);
+                    if at != NO_SLOT {
+                        old += c * before[at as usize];
+                        new += c * after[at as usize];
+                    }
+                }
+                let accepted = self
                     .history
                     .accepted_charge(row, lane)
                     .expect("seeded charge");
                 let q = whole.charge(row, lane);
                 let q_half = halves.charge(row, lane);
-                if capacitance == 0.0 && old == q && q == q_half {
+                if capacitance == 0.0 && accepted == q && q == q_half {
                     return None;
                 }
                 Some((
                     old,
-                    q,
-                    q_half,
+                    new,
+                    new - (q - q_half),
                     (vntol * capacitance).max(current_floor),
                     Some(node as usize),
                 ))
@@ -164,7 +179,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 Err(reason) => return Ok(Some(reason)),
                 Ok(false) => {}
             }
-            self.form_update();
             if let Some(reason) = self.solve_update()? {
                 return Ok(Some(reason));
             }
@@ -188,7 +202,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// point, and checks the previous tangent against the actual device
     /// currents when the unknowns have settled. Returns true on convergence
     /// and leaves the matrix ready for the next solve on a mismatch.
-    fn load_newton(
+    pub(super) fn load_newton(
         &mut self,
         time: f64,
         c: &Coefficients,
@@ -256,34 +270,32 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     if node == NO_SLOT {
                         continue;
                     }
-                    let mut rhs = 0.0;
+                    // `b - J x` of the block: its current carried from
+                    // the expansion point to the iterate.
+                    let mut current = output.current(row, lane);
                     for col in 0..terminals {
                         let conductance = output.conductance(row, col, lane);
                         self.matrix
                             .add(group.placed.slot(lane, row, col), conductance);
-                        rhs += conductance * group.expansion[col * lanes + lane];
+                        let at = group.placed.node(lane, col);
+                        if at != NO_SLOT {
+                            current += conductance
+                                * (self.solved[at as usize] - group.expansion[col * lanes + lane]);
+                        } else {
+                            current -= conductance * group.expansion[col * lanes + lane];
+                        }
                     }
-                    self.matrix.add_rhs(node, rhs - output.current(row, lane));
+                    self.newton_rhs[node as usize] -= current;
                 }
             }
         }
         Ok(converged)
     }
 
-    /// The right-hand side of the update, `b - J x`, for the iterate in
-    /// `solved`.
-    fn form_update(&mut self) {
-        self.newton_rhs.copy_from_slice(self.matrix.rhs_values());
-        for (row, col, slot) in self.matrix.pattern().entries() {
-            self.newton_rhs[row as usize] -=
-                self.matrix.values()[slot as usize] * self.solved[col as usize];
-        }
-    }
-
     /// Factors the stamped Jacobian and solves the update into `update`.
     /// A singular Jacobian or a value that is not finite fails the trial;
     /// a solver that cannot allocate its workspace fails the run.
-    fn solve_update(&mut self) -> Result<Option<Reason>, TranError> {
+    pub(super) fn solve_update(&mut self) -> Result<Option<Reason>, TranError> {
         let values = self.matrix.values();
         if !values.iter().chain(&self.newton_rhs).all(|v| v.is_finite()) {
             return Ok(Some(Reason::NonFinite { instance: None }));
@@ -348,6 +360,82 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         Ok(settled)
     }
 
+    /// [`TransientAnalysis::predict_restart_currents`] for a circuit with blocks: one
+    /// linearised backward Euler step of no length from the restart point,
+    /// driven by the sources' right-hand slopes. Its update takes the branch
+    /// currents at that point to the ones just after it. The slope terms are
+    /// added to the residual, not to the source values, which would round
+    /// them away. A system that cannot be solved leaves the currents as
+    /// they are.
+    pub(super) fn predict_restart_currents_blocks(&mut self) -> Result<(), TranError> {
+        let a = self.assembly;
+        let mut branches = voltage_source_unknowns(a).peekable();
+        if branches.peek().is_none() {
+            return Ok(());
+        }
+        for branch in branches {
+            self.predicted[branch] = self.state.x[branch];
+        }
+        let t = self.state.time;
+        let flat_before = self.flat_before;
+        let corner = |waveform: &Option<Waveform>| {
+            waveform.as_ref().is_some_and(|waveform| {
+                let left = if flat_before {
+                    0.0
+                } else {
+                    waveform.slope(t, false)
+                };
+                waveform.slope(t, true) != left
+            })
+        };
+        if !self.tran.breakpoints || !self.voltage.iter().chain(&self.current).any(corner) {
+            return Ok(());
+        }
+        let h = self.block_jump_step();
+        let coefficients = Coefficients::new(self.tran.method, 1, h, 0.0, 0.0);
+        // The whole step's solution and trials are still to be committed.
+        self.staged_x.copy_from_slice(&self.solved);
+        self.solved.copy_from_slice(&self.state.x);
+        for group in &mut self.groups {
+            swap(&mut group.whole_trial, &mut group.trial);
+            gather(
+                &self.solved,
+                &group.placed.nodes,
+                group.placed.terminals,
+                group.placed.lanes,
+                &mut group.expansion,
+            );
+        }
+        let loaded = self.load_newton(t, &coefficients, StepStart::Accepted, false);
+        let change = |waveform: &Option<Waveform>| {
+            waveform
+                .as_ref()
+                .map_or(0.0, |waveform| h * waveform.slope(t, true))
+        };
+        for (slots, waveform) in a.voltage_sources.slots.iter().zip(&self.voltage) {
+            self.newton_rhs[slots.rhs as usize] += change(waveform);
+        }
+        for (slot, waveform) in a.current_sources.slots.iter().zip(&self.current) {
+            let change = change(waveform);
+            if slot.p != NO_SLOT {
+                self.newton_rhs[slot.p as usize] -= change;
+            }
+            if slot.m != NO_SLOT {
+                self.newton_rhs[slot.m as usize] += change;
+            }
+        }
+        if loaded.is_ok() && self.solve_update()?.is_none() {
+            for branch in voltage_source_unknowns(a) {
+                self.predicted[branch] += self.update[branch];
+            }
+        }
+        for group in &mut self.groups {
+            swap(&mut group.whole_trial, &mut group.trial);
+        }
+        self.solved.copy_from_slice(&self.staged_x);
+        Ok(())
+    }
+
     /// Commits the endpoint trial against the history it was solved from.
     pub(super) fn accept_blocks(&mut self, jumped: bool, restart: bool) {
         for group in &mut self.groups {
@@ -364,7 +452,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// Seeds the charge history of each block at the initial solution:
     /// the initial point is an operating point, where the derivative of a
     /// charge is zero whatever the charge is.
-    pub(super) fn seed_blocks(&mut self) {
+    ///
+    /// A block whose current or charge is not finite there fails the
+    /// initialization.
+    pub(super) fn seed_blocks(&mut self) -> Result<(), TranError> {
         for group in &mut self.groups {
             gather(
                 &self.state.x,
@@ -380,7 +471,16 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.newton_options.gmin,
                 &mut group.trial,
             );
+            if let Some(lane) = (0..group.placed.lanes).find(|&k| !group.trial.is_finite(k)) {
+                return Err(TranError::NonConvergence {
+                    time: 0.0,
+                    reason: Reason::NonFinite {
+                        instance: Some(group.instance(lane)),
+                    },
+                });
+            }
             group.history.accept(&group.trial);
         }
+        Ok(())
     }
 }

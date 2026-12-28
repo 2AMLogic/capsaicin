@@ -78,6 +78,15 @@ pub use waveform::Waveform;
 /// The length of the step whose limit is the point after a jump, as a
 /// fraction of the step ceiling.
 const JUMP_STEP: f64 = 1e-10;
+/// The companion conductance, in siemens, of the smallest capacitance across
+/// a jump of a circuit with blocks, and the impedance, in ohms, of the
+/// smallest inductance. A resistance `R` moves a state across such a jump by
+/// about `1 / (R * JUMP_STIFFNESS)` of the jump.
+const JUMP_STIFFNESS: f64 = 1e6;
+/// The largest companion conductance or impedance such a jump may give the
+/// largest capacitance or inductance, so that a wide spread of values stays
+/// within the precision of the factorization.
+const JUMP_STIFFNESS_LIMIT: f64 = 1e9;
 /// The resistance of the clamp that holds an `.ic` node. A clamp moves its
 /// node by this times the current it carries, and two clamps that a branch
 /// ties share a rounding of their voltages divided by it as current.
@@ -1016,7 +1025,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             };
         }
         if !self.groups.is_empty() {
-            self.seed_blocks();
+            self.seed_blocks()?;
         }
         Ok(())
     }
@@ -1167,7 +1176,13 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             }
         }
         if !predicted {
-            self.predict_restart_currents()?;
+            if self.groups.is_empty() {
+                self.predict_restart_currents()?;
+            } else {
+                self.predict_restart_currents_blocks()?;
+                // The commit reads the capacitor companions of the step.
+                self.load(t_new, &coefficients, StepStart::Accepted);
+            }
         }
         self.before_jump = None;
         // Nothing of the step is published until the jump is solved too.
@@ -1324,16 +1339,48 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         Ok(())
     }
 
+    /// The duration of the artificial step across a jump or a corner of a
+    /// circuit with blocks. The time does not advance there, so the duration
+    /// is set by the stored elements and not by the step ceiling: short
+    /// enough that the smallest capacitance holds its charge behind a
+    /// resistance, and the smallest inductance its flux. A circuit with
+    /// neither takes [`JUMP_STEP`] of the ceiling.
+    fn block_jump_step(&self) -> f64 {
+        let duration = |values: &mut dyn Iterator<Item = f64>| {
+            let (smallest, largest) = values
+                .map(f64::abs)
+                .filter(|v| *v > 0.0)
+                .fold((f64::INFINITY, 0.0_f64), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                });
+            (largest > 0.0).then(|| (smallest / JUMP_STIFFNESS).max(largest / JUMP_STIFFNESS_LIMIT))
+        };
+        let a = self.assembly;
+        let charges = self.groups.iter().flat_map(|group| {
+            let charges = group.trial.charges();
+            (0..group.placed.lanes).flat_map(move |lane| {
+                (0..group.placed.terminals).map(move |k| charges.capacitance(k, k, lane))
+            })
+        });
+        let capacitive = duration(&mut a.capacitors.farads.iter().copied().chain(charges));
+        let inductive = duration(&mut a.inductors.henries.iter().copied());
+        match (capacitive, inductive) {
+            (Some(c), Some(l)) => c.min(l),
+            (Some(h), None) | (None, Some(h)) => h,
+            (None, None) => self.max_step * JUMP_STEP,
+        }
+    }
+
     /// The point at `t` after the sources have jumped there, for a circuit
     /// with blocks: two Newton solves of the limit of a step of no length
     /// over the point before the jump, which is in `solved`. The step is
-    /// [`JUMP_STEP`] of the ceiling, so each capacitor holds its voltage,
+    /// [`Self::block_jump_step`], so each capacitor holds its voltage,
     /// each inductor its current and each block its charge. The first
     /// solve moves the states as far as the jump forces them; the second
     /// starts from the moved states, so the branch currents it reports
     /// hold no impulse, and it is the point left in `solved`.
     fn cross_jump_blocks(&mut self, t: f64) -> Result<(), TranError> {
-        let h = self.max_step * JUMP_STEP;
+        let h = self.block_jump_step();
         let coefficients = Coefficients::new(self.tran.method, 1, h, 0.0, 0.0);
         for start in [StepStart::Accepted, StepStart::Staged] {
             self.stage_trial(start);
@@ -1498,7 +1545,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
     /// The weighted RMS norm of twice the difference between the whole
     /// step in `predicted` and the two halves in `solved`, over the
-    /// capacitor voltages, inductor currents and block charges, and the
+    /// capacitor voltages, inductor currents and block charges, each charge
+    /// weighed by `C v` and so free of any constant in it, and the
     /// unknown with the largest share.
     fn state_difference(&self, h: f64) -> (f64, Option<usize>) {
         let a = self.assembly;
@@ -1532,7 +1580,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             .groups
             .iter()
             .filter(|g| g.placed.block.has_charge())
-            .flat_map(|g| g.charge_states(self.tran.vntol, h * self.tran.abstol));
+            .flat_map(|g| {
+                g.charge_states(
+                    &self.state.x,
+                    &self.predicted,
+                    self.tran.vntol,
+                    h * self.tran.abstol,
+                )
+            });
         for (old, whole, halves, absolute, unknown) in capacitors.chain(inductors).chain(charges) {
             // A state that starts at zero is weighed by where it arrives.
             let weight = self.tran.reltol * old.abs().max(whole.abs()) + absolute;
@@ -1759,6 +1814,47 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         a.stamp_controlled(m);
         stamp::voltage_sources(&a.voltage_sources.slots, &self.voltage_values, m);
         stamp::currents(&a.current_sources.slots, &self.current_values, m);
+        if !self.groups.is_empty() {
+            // The Newton residual `b - J x` of the linear part. A companion
+            // of a very short step is large, and `b` and `J x` would each
+            // hold it times an absolute value and round the static currents
+            // away. Its terms are formed from differences instead.
+            let r = &mut self.newton_rhs;
+            r.copy_from_slice(m.rhs_values());
+            for (row, col, slot) in m.pattern().entries() {
+                r[row as usize] -= m.values()[slot as usize] * self.solved[col as usize];
+            }
+            let now = &self.solved;
+            for (k, slots) in a.inductors.slots.iter().enumerate() {
+                let branch = slots.branch.rhs as usize;
+                let henries = a.inductors.henries[k];
+                r[branch] = c.a0 * henries * (now[branch] - x[branch])
+                    + c.a2 * henries * (s.x_prev[branch] - x[branch])
+                    - c.kappa * difference(x, a.inductors.nodes[k])
+                    - difference(now, a.inductors.nodes[k]);
+            }
+            for (j, &(row_a, row_b)) in a.couplings.branches.iter().enumerate() {
+                let mutual = a.couplings.mutual_henries[j];
+                let (row_a, row_b) = (row_a as usize, row_b as usize);
+                for (row, other) in [(row_a, row_b), (row_b, row_a)] {
+                    r[row] += c.a0 * mutual * (now[other] - x[other])
+                        + c.a2 * mutual * (s.x_prev[other] - x[other]);
+                }
+            }
+            for (k, slot) in a.capacitors.current.iter().enumerate() {
+                let farads = a.capacitors.farads[k];
+                let current = self.admittance[k]
+                    * (difference(now, (slot.p, slot.m)) - capacitor_voltage[k])
+                    - c.a2 * farads * s.capacitor_delta[k]
+                    - c.kappa * s.capacitor_current[k];
+                if slot.p != NO_SLOT {
+                    r[slot.p as usize] -= current;
+                }
+                if slot.m != NO_SLOT {
+                    r[slot.m as usize] += current;
+                }
+            }
+        }
         if a.capacitors.is_empty() {
             return;
         }
