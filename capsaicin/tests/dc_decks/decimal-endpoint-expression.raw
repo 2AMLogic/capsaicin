@@ -1,0 +1,17 @@
+Title: expression bounds use the parameter evaluator
+Command: ngspice-47
+Plotname: DC transfer characteristic
+Flags: real
+No. Variables: 3
+No. Points: 2
+Variables:
+	0	v(v-sweep)	voltage
+	1	v(in)	voltage
+	2	i(v1)	current
+Values:
+0		3.000100000000000e+03
+	3.000100000000000e+03
+	0.000000000000000e+00
+1		3.000400000000000e+03
+	3.000400000000000e+03
+	0.000000000000000e+00

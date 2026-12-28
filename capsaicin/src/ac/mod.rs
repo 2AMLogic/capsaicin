@@ -79,13 +79,7 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
         if !assembly.nonlinear.is_empty() {
             return Err(AcError::Nonlinear);
         }
-        let mna = assembly.pattern();
-        let pattern = Pattern::new(
-            mna.dimension(),
-            mna.column_ptr().to_vec(),
-            mna.rows().to_vec(),
-        )
-        .expect("the pattern of an assembly is a valid pattern");
+        let pattern = Pattern::from(assembly.pattern());
         let symbolic = S::analyze(&pattern).map_err(|error: AnalyzeError| AcError::Structure {
             unknown: assembly.unknown_name(error.index),
         })?;

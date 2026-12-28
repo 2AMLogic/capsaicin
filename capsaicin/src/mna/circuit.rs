@@ -485,6 +485,8 @@ impl Circuit {
 /// Why a circuit cannot be assembled.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BuildError {
+    /// The expanded element needs a parameter the circuit cannot represent.
+    UnsupportedParameter { element: String, parameter: String },
     /// Two elements have the same name.
     DuplicateName(String),
     /// An element has an empty node name.
@@ -516,6 +518,8 @@ pub enum BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            BuildError::UnsupportedParameter { element, parameter } =>
+                write!(f, "element '{element}' has unsupported parameter '{parameter}'"),
             BuildError::DuplicateName(name) => write!(f, "two elements are named '{name}'"),
             BuildError::EmptyNodeName { element } => {
                 write!(f, "element '{element}' has an empty node name")

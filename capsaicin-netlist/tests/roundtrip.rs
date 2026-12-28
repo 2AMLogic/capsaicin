@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use capsaicin_netlist::{
-    expand, parse_str, Deck, FlatElement, Parser, SaveCard, SaveVector, Statement,
+    expand, parse_str, Deck, Element, ExprKind, FlatElement, Parser, SaveCard, SaveVector,
+    Statement,
 };
 
 fn decks_dir() -> PathBuf {
@@ -164,16 +165,41 @@ fn source_volts(deck: &Deck) -> Vec<f64> {
         .collect()
 }
 
+#[test]
+fn edited_card_literals_round_trip_with_their_current_value() {
+    // Substituting {3.0} on a card would round the voltage up by one ULP.
+    for (literal, edited) in [("1", 2.0), ("+1k", 3.0), ("-1k", -3.0), ("0", -0.0)] {
+        let mut deck = parse_str(&format!("t\nV1 out 0 {literal}\n.end\n")).unwrap();
+        let original = deck.clone();
+        assert!(original.to_string().contains(&format!("dc {literal}\n")));
+        let Statement::Element(Element::VoltageSource(source)) = &mut deck.statements[0] else {
+            panic!("expected V1");
+        };
+        source.dc.as_mut().unwrap().kind = ExprKind::Num(edited);
+        assert_eq!(source_volts(&deck), [edited]);
+        let printed = deck.to_string();
+        let reparsed = parse_str(&printed).unwrap();
+        assert_eq!(
+            source_volts(&reparsed)[0].to_bits(),
+            edited.to_bits(),
+            "{printed}"
+        );
+        assert_ne!(deck, original);
+        assert_eq!(reparsed, deck);
+    }
+}
+
 /// A negation after an operator negates the next number, so the printer
 /// must keep a bracketed negation together: printing, reparsing and
 /// expanding gives the same source voltage.
 #[test]
 fn printed_negations_keep_their_operands_in_operator_positions() {
+    // Biases after ngspice-47 substitutes the computed result on the card.
     for (text, volts) in [
-        ("2*(-(3+1))+1", -7.0),
-        ("1?(-abs(3)):4", -3.0),
-        ("0?4:(-abs(3))", -3.0),
-        ("1+2*(-(3+1))", -7.0),
+        ("2*(-(3+1))+1", -7.000000000000001),
+        ("1?(-abs(3)):4", -3.0000000000000004),
+        ("0?4:(-abs(3))", -3.0000000000000004),
+        ("1+2*(-(3+1))", -7.000000000000001),
         ("2^(-(3))+1", 1.125),
         ("max(-(3+1), -(2))", -2.0),
         ("-(3+1)*2", -8.0),

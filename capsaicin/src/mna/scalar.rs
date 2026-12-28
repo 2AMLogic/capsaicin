@@ -47,6 +47,33 @@ impl Scalar for f64 {
     }
 }
 
+/// Values used by the linear matrix stamps. The DC rank test also uses
+/// these stamps with exact values that need not be `Copy`.
+pub(crate) trait StampValue: Clone + AddAssign + Neg<Output = Self> {
+    fn zero() -> Self;
+    fn one() -> Self;
+    fn coefficient(value: f64) -> Self;
+    fn conductance(ohms: f64) -> Self;
+}
+
+impl<T: Scalar> StampValue for T {
+    fn zero() -> Self {
+        T::ZERO
+    }
+
+    fn one() -> Self {
+        T::ONE
+    }
+
+    fn coefficient(value: f64) -> Self {
+        T::from_f64(value)
+    }
+
+    fn conductance(ohms: f64) -> Self {
+        T::from_f64(1.0 / ohms)
+    }
+}
+
 /// A complex number in rectangular form.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Complex {

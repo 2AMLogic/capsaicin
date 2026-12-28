@@ -1,0 +1,26 @@
+Title: * compare endpoint overshoot at a scale where rounding the stop moves it
+Command: ngspice-47
+Plotname: DC transfer characteristic
+Flags: real
+No. Variables: 3
+No. Points: 5
+Variables:
+	0	v(v-sweep)	voltage
+	1	v(in)	voltage
+	2	i(v1)	current
+Values:
+0		-5.120000000000000e+02
+	-5.120000000000000e+02
+	5.120000000000000e-01
+1		-5.122000000000000e+02
+	-5.122000000000000e+02
+	5.122000000000001e-01
+2		-5.124000000000001e+02
+	-5.124000000000001e+02
+	5.124000000000001e-01
+3		-5.126000000000001e+02
+	-5.126000000000001e+02
+	5.126000000000002e-01
+4		-5.128000000000002e+02
+	-5.128000000000002e+02
+	5.128000000000001e-01

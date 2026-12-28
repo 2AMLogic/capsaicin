@@ -1,13 +1,98 @@
 # The DC operating point: Newton iteration with device limiting, gmin and source stepping
 
-**Status: solves, driven by test device blocks.** `capsaicin::newton` finds
-the DC operating point of a circuit whose nonlinear instances are device
-blocks, and its results are held to the oracle. No production device model
-implements a block yet: the BSIM4 blocks are the model issues of epic #16
-(#120, #121, #122). The linear systems are solved by the crate's dense LU
-until the sparse solver lands (#15); `LinearSolver` is what the iteration
-needs, so that solver plugs in through an adapter. Everything below was
-written and measured on 2026-12-16 against the pinned oracle, ngspice-47.
+The DC driver runs linear decks with the in-house sparse LU. The same
+Newton iteration solves circuits with nonlinear instances supplied by
+device blocks. The tests for those blocks use small models that can be
+checked by hand. Production BSIM4 blocks are part of epic #16.
+
+## Linear DC decks
+
+`capsaicin::dc::run(&deck)` returns one `DcResult` per `.op` or `.dc` in
+statement order. For example, this deck produces `v(out)` at 0 V, 0.5 V
+and 1 V as the input moves from 0 V to 2 V.
+
+```spice
+Divider
+V1 in 0 5
+R1 in out 1k
+R2 out 0 1k
+.dc V1 0 2 1
+.save v(out)
+.end
+```
+
+An operating point has one row. For a sweep, `sweeps` holds the grid of
+each independent voltage or current source. The first source steps fastest.
+The `vectors` array starts with `v(v-sweep)` or `i(i-sweep)` for the inner
+source, repeated at each outer point. That name is reserved within the
+sweep: a node called `v-sweep` is not saved as a second column, and naming
+only it gives `DcError::NoData`, as in ngspice-47. `signal("v(out)")` looks
+up one column. Without [a save card](netlist-subset.md#saved-vectors), or with
+`.save all`, the result includes every non-ground node voltage and every
+branch current (V, L, E and H). Positive current flows from the positive
+terminal through the element to the negative terminal. Cards combine as a
+set. A node named `probe#branch` has the raw vector name `i(probe)`.
+If a node and a branch share a raw name, an explicit save selects the
+node voltage. Unknown names drop
+out. Selecting no existing unknown gives `DcError::NoData`; this
+includes a default or `.save all` selection whose last circuit vector
+is removed by the reserved scale name. A current sweep of a source
+connected from ground to ground has no circuit unknowns and can return
+the scale alone. A subcircuit device is named, for example,
+`v.x1.vbias` in the sweep and branch results. Two devices that expand
+to the same SPICE name are refused before assembly.
+
+The grid starts at the written start and adds the signed step repeatedly.
+Bare numeric bounds and steps use the same
+[card-value conversion](netlist-subset.md#lexical-rules) as bare source biases,
+with decimal places, exponent and suffix combined before scaling.
+The endpoint admits an absolute rounding margin of `1000 * f64::EPSILON`.
+The signed overshoot is compared directly with the margin. For example,
+`.dc I1 0 1p 0.3p` includes 1.2 pA, and `.dc V1 512 513 0.2` ends at the
+fifth point (about 512.8 V), matching ngspice-47. Zero, wrong-sign and
+non-advancing steps, non-finite bounds, repeated or unknown sources and
+more than 10 million points across both dimensions give
+`DcError::InvalidSweep`. The oracle writes no rows for a wrong-sign step.
+
+A written DC value, including zero, takes precedence over a waveform.
+Otherwise the bias is the first level of PULSE or EXP, the first PWL
+value, or the SIN offset plus amplitude times the sine of its phase.
+A source with neither specification has zero bias. A waveform already
+in progress at time zero requires an explicit DC value. Capacitor and
+inductor `ic` values affect transient initialization only. The driver
+refuses other R/L/C keywords, `.ic`, `.nodeset`, `.temp`, other analyses
+and options beyond `reltol`, `vntol`, `abstol` and `itl1` by name.
+
+Each analysis restores the deck biases and starts at zero. Within an
+analysis, `OperatingPoint::iterate` keeps the last solution across points,
+including inner restarts. The `SparseSolver` adapter analyses the pattern
+once per deck and reuses the numeric factors when only the right-hand
+side changes. For changed matrix entries it refactors and selects fresh
+pivots if necessary. A failed pivot is mapped back to the circuit ordering.
+
+`DcError::Singular` names a voltage or branch current. Round-off can
+leave a tiny pivot in a singular matrix, as on a floating part of a
+circuit. The driver checks the rank once per deck before solving. It uses
+the exact values of the parsed coefficients and takes resistor reciprocals
+in the arithmetic of the check. Full rank modulo a prime proves full
+rank over the rationals. When the modular matrix loses rank, a second
+elimination with arbitrary-precision rationals determines whether the
+circuit is singular. The sparse numerical solver still handles the
+floating-point conditioning of the solve.
+The pinned oracle can return a solution after fallbacks for a floating part
+or a node reached only through a capacitor. We deliberately reject both.
+Two unequal ideal voltage sources in parallel fail in both simulators.
+
+Regenerate the committed ASCII raw files with
+`capsaicin/tests/dc_decks/update_expected.sh` using the pinned
+`tools/oracle/ngspice` (ngspice-47). Run
+`cargo test -p capsaicin --test dc_oracle` for the corpus divider and
+the small decks beside the script. Each row must agree within
+`1e-14 + 1e-10 * |reference|` V or A, in order and with equal point counts.
+`capsaicin-diff` also compares the operating points and single sweeps.
+The nested sweep uses the row check alone because its scale restarts.
+Its bias resistor makes the outer value observable at every row.
+Reversing the sign of `i(vin)` must fail the comparison.
 
 ## The iteration
 
@@ -249,9 +334,8 @@ b4 qb 0 i = 1e-3*V(qb)*0.5*(1+tanh((V(q)-0.9)/0.1))
 - **A branch current that is a small difference of large ones** carries
   their round-off. A tolerance below about `1e-15` A on such a current
   cannot be met, which is one reason the oracle's `abstol` is `1e-12` A.
-- **No initial condition from the deck.** Every path starts from zero or
-  from the solution `with_initial_guess` supplies; `.nodeset` and `.ic`
-  belong to the parser and the expander.
-- **Dense solve.** `DenseLu` is `O(n^3)` per iteration and refuses a
-  column only when its pivot is exactly zero; the sparse solver (#15)
-  brings the pivot thresholds and the batched entry points.
+- **Initial guesses.** The block API starts each path from zero or the
+  solution supplied to `with_initial_guess`. The linear deck driver
+  carries the solution between sweep points as described above.
+- **Dense solve.** `OperatingPoint::new` retains `DenseLu` for small
+  systems and tests. `OperatingPoint::with_solver` accepts either solver.

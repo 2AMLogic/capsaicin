@@ -1,14 +1,10 @@
-//! What the Newton iteration needs from a linear solver, and a dense LU
-//! that meets it.
-//!
-//! Each iteration factors the Jacobian over the circuit's fixed pattern
-//! and solves one right-hand side. [`LinearSolver`] is that and nothing
-//! else, so a sparse solver with a symbolic phase computed once per
-//! pattern plugs in through an adapter that refactors and solves. The
-//! sparse solver is the solver issue (#15); [`DenseLu`] is the in-crate
-//! solver until it lands, and the right one for small circuits.
+//! The linear solvers for Newton updates over a fixed pattern. Decks use
+//! [`SparseSolver`], and [`DenseLu`] is a reference for small systems.
 
-use crate::mna::Matrix;
+use crate::mna::{Matrix, Pattern};
+use crate::solver::left_looking::{LeftLooking, Numeric, Symbolic};
+use crate::solver::{AnalyzeError, FactorizeError, SparseLu};
+use std::sync::Arc;
 
 /// The linear system the iteration assembled has no acceptable pivot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +23,77 @@ pub trait LinearSolver {
     /// [`Singular`] when a column has no acceptable pivot.
     fn solve(&mut self, matrix: &Matrix<f64>, rhs: &[f64], out: &mut [f64])
         -> Result<(), Singular>;
+}
+
+impl<S: LinearSolver> LinearSolver for &mut S {
+    fn solve(
+        &mut self,
+        matrix: &Matrix<f64>,
+        rhs: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), Singular> {
+        (**self).solve(matrix, rhs, out)
+    }
+}
+
+/// The in-house sparse LU for one fixed MNA pattern. Changing an
+/// independent source changes only the right-hand side, so consecutive
+/// solves with identical matrix values reuse even the numeric factors.
+pub struct SparseSolver {
+    symbolic: Arc<Symbolic>,
+    numeric: Option<Numeric>,
+    values: Vec<f64>,
+}
+
+impl SparseSolver {
+    /// Analyses the pattern once. On failure, [`AnalyzeError::index`] is
+    /// the unmatched column in the assembly's ordering.
+    pub fn new(pattern: &Pattern) -> Result<Self, AnalyzeError> {
+        Ok(Self {
+            symbolic: LeftLooking::analyze(&pattern.into())?,
+            numeric: None,
+            values: Vec::new(),
+        })
+    }
+}
+
+impl LinearSolver for SparseSolver {
+    fn solve(
+        &mut self,
+        matrix: &Matrix<f64>,
+        rhs: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), Singular> {
+        let values = matrix.values();
+        if let Some(numeric) = &mut self.numeric {
+            if self.values == values {
+                LeftLooking::solve(numeric, rhs, out);
+                return Ok(());
+            }
+            if LeftLooking::refactor(&self.symbolic, numeric, values).is_err()
+                || LeftLooking::needs_new_pivots(numeric)
+            {
+                // A failed refactor may have overwritten part of the factors.
+                self.numeric = None;
+            }
+        }
+        let numeric = match &mut self.numeric {
+            Some(numeric) => numeric,
+            empty => empty.insert(LeftLooking::factor(&self.symbolic, values).map_err(|err| {
+                // Single-matrix LeftLooking::factor can only report a failed pivot.
+                let FactorizeError::Singular { column } = err else {
+                    unreachable!("{err}")
+                };
+                Singular {
+                    unknown: self.symbolic.col_perm()[column] as usize,
+                }
+            })?),
+        };
+        self.values.clear();
+        self.values.extend_from_slice(values);
+        LeftLooking::solve(numeric, rhs, out);
+        Ok(())
+    }
 }
 
 /// A dense LU factorization with partial pivoting, over the values of a

@@ -17,8 +17,9 @@ __pycache__/
 
 # Simulator outputs
 *.raw
-# Committed oracle outputs for the AC and transient differential tests.
+# Committed oracle outputs for the AC, DC and transient differential tests.
 !/capsaicin/tests/ac_decks/*.raw
+!/capsaicin/tests/dc_decks/*.raw
 !/capsaicin/tests/transient_decks/*.raw
 *.osdi
 

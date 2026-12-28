@@ -730,7 +730,7 @@ impl Parser {
             ".param" => {
                 let mut assignments = Vec::new();
                 while !cur.at_end() {
-                    let (name, value, _) = self.key_value(cur)?;
+                    let (name, value, _) = self.key_value(cur, ValueContext::Parameter)?;
                     assignments.push((name, value));
                 }
                 if assignments.is_empty() {
@@ -793,7 +793,7 @@ impl Parser {
                 value: self.value(cur)?,
                 span,
             })),
-            ".option" | ".opt" => {
+            ".option" | ".options" | ".opt" => {
                 let mut options = Vec::new();
                 while !cur.at_end() {
                     let oname = self.expect_word(cur, "an option name")?;
@@ -998,7 +998,7 @@ impl Parser {
         let mut params = Vec::new();
         let mut seen = std::collections::HashSet::new();
         while !cur.at_end() {
-            let (key, value, key_span) = self.key_value(cur)?;
+            let (key, value, key_span) = self.key_value(cur, ValueContext::Parameter)?;
             if !seen.insert(key.clone()) {
                 return Err(self.err(
                     ErrorKind::DuplicateName,
@@ -1377,9 +1377,16 @@ impl Parser {
         allowed: Option<&[&str]>,
     ) -> Result<Vec<(String, Expr)>> {
         let mut pairs = Vec::new();
+        // Element keywords take card values. Subcircuit arguments are
+        // parameter expressions, like the defaults on a .subckt card.
+        let context = if allowed.is_some() {
+            ValueContext::Card
+        } else {
+            ValueContext::Parameter
+        };
         while matches!(&cur.peek().kind, TokenKind::Word(_)) && cur.peek_at(1) == &TokenKind::Equal
         {
-            let (key, value, key_span) = self.key_value(cur)?;
+            let (key, value, key_span) = self.key_value(cur, context)?;
             if let Some(allowed) = allowed {
                 if !allowed.contains(&key.as_str()) {
                     return Err(self.err(
@@ -1401,10 +1408,14 @@ impl Parser {
         Ok(pairs)
     }
 
-    fn key_value(&mut self, cur: &mut Cursor) -> Result<(String, Expr, Span)> {
+    fn key_value(
+        &mut self,
+        cur: &mut Cursor,
+        context: ValueContext,
+    ) -> Result<(String, Expr, Span)> {
         let key = self.expect_word(cur, "a 'name=value' parameter")?;
         self.expect(cur, &TokenKind::Equal, "'=' after the parameter name")?;
-        let value = self.value(cur)?;
+        let value = self.value_in(cur, context)?;
         let file = self.deck.sources.file(key.span.file);
         Ok((
             expr::normalize_param_name(key.written_text(file)),
@@ -1445,6 +1456,10 @@ impl Parser {
     /// Reads one value: a `{...}` expression, a number with an optional
     /// sign and scale factor, or a parameter name.
     fn value(&mut self, cur: &mut Cursor) -> Result<Expr> {
+        self.value_in(cur, ValueContext::Card)
+    }
+
+    fn value_in(&mut self, cur: &mut Cursor, context: ValueContext) -> Result<Expr> {
         let tok = cur.bump();
         let file = self.deck.sources.file(tok.span.file);
         // Numeric suffixes and parameter names each interpret the original
@@ -1464,28 +1479,33 @@ impl Parser {
                     .as_bytes()
                     .first()
                     .is_some_and(|b| b.is_ascii_digit() || *b == b'.');
-                match expr::parse_number(body) {
+                let number = match context {
+                    ValueContext::Card => expr::parse_card_number(body),
+                    ValueContext::Parameter => expr::parse_number(body),
+                };
+                match number {
                     // An overflowing literal is infinity, as in ngspice; an
                     // element that receives it is `non_finite_value`.
                     Some(v) => {
                         let span = tok.span;
-                        if negate {
-                            Ok(Expr {
-                                kind: ExprKind::Unary(
-                                    expr::UnaryOp::Neg,
-                                    Box::new(Expr {
-                                        kind: ExprKind::Num(v),
-                                        span,
-                                    }),
-                                ),
-                                span,
-                            })
+                        let kind = if negate {
+                            ExprKind::Unary(
+                                expr::UnaryOp::Neg,
+                                Box::new(Expr {
+                                    kind: ExprKind::Num(v),
+                                    span,
+                                    card_literal: None,
+                                }),
+                            )
                         } else {
-                            Ok(Expr {
-                                kind: ExprKind::Num(v),
-                                span,
-                            })
-                        }
+                            ExprKind::Num(v)
+                        };
+                        Ok(Expr {
+                            kind,
+                            span,
+                            card_literal: matches!(context, ValueContext::Card)
+                                .then(|| written.into()),
+                        })
                     }
                     None if numeric || negate => Err(self.err(
                         ErrorKind::MalformedNumber,
@@ -1493,6 +1513,7 @@ impl Parser {
                         format!("'{written}' looks like a number but is not a valid one"),
                     )),
                     None if expr::is_identifier(written) => Ok(Expr {
+                        card_literal: None,
                         kind: ExprKind::Ident(expr::normalize_param_name(written)),
                         span: tok.span,
                     }),
@@ -1510,6 +1531,12 @@ impl Parser {
             )),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum ValueContext {
+    Card,
+    Parameter,
 }
 
 struct Cursor {
@@ -1697,6 +1724,7 @@ mod tests {
             ExprKind::Unary(
                 expr::UnaryOp::Neg,
                 Box::new(Expr {
+                    card_literal: None,
                     kind: ExprKind::Num(5.5),
                     span: sweeps[0].start.span
                 })

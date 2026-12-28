@@ -1,0 +1,10 @@
+Title: compare a computed bias with its substituted decimal
+Command: ngspice-47
+Plotname: Operating Point
+Flags: real
+No. Variables: 1
+No. Points: 1
+Variables:
+	0	v(out)	voltage
+Values:
+0		0.000000000000000e+00

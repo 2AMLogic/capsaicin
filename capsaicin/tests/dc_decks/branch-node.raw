@@ -1,0 +1,10 @@
+Title: save a node with a branch suffix
+Command: ngspice-47
+Plotname: Operating Point
+Flags: real
+No. Variables: 1
+No. Points: 1
+Variables:
+	0	i(probe)	current
+Values:
+0		2.000000000000000e+00
