@@ -15,8 +15,7 @@ variables, and lowers its analog block to a typed expression graph whose
 inputs are explicit: the branch voltages, the parameters and the
 temperature behind `$temperature` and `$vt`. The quasi-static PSP 103.8.2
 parses and resolves; each construct it uses that the lowering does not
-evaluate, as `ddx`, a noise source or a loop, is a diagnostic that names
-it. Every node
+evaluate, as `ddx` or a noise source, is a diagnostic that names it. Every node
 of the tree and of the graph carries its first and last token, so a
 construct that an include or a macro expansion split across files is still
 located. It has no dependencies.
@@ -126,7 +125,9 @@ value current at its statement; `ddt` is an explicit node; and the inputs
 are the branch voltages, the parameters and the temperature. At an
 operating point the model evaluates the executed statements in source
 order. Reads that need a variable's value from a previous evaluation
-receive a diagnostic.
+receive a diagnostic. A `while` loop runs its body while its condition is
+true, at most `MAX_LOOP_ITERATIONS` times, and carries the variables the
+body assigns from one iteration to the next.
 
 ```rust
 # use capsaicin_verilog_a::graph::{Inputs, NodeKind, Value};
@@ -215,7 +216,8 @@ resistive current: the block's `evaluate` is the operating point, and its
 `evaluate_charge` the charge into each terminal and its derivatives, which
 `capsaicin::transient::ChargeHistory` turns into a current in time. The
 emitter walks the graph once, when it runs, and writes one `let` per node
-and per derivative; nothing walks it at evaluation time. A construct it
+and per derivative, and a Rust `loop` for a `while` loop; nothing walks it
+at evaluation time. A construct it
 does not support, or a `ddt` the split cannot take apart, is an error that
 names the construct and where it stands:
 

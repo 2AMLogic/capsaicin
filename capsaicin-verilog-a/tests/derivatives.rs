@@ -235,6 +235,16 @@ fn shape(model: &Model, node: NodeId) -> String {
             shape(model, *otherwise)
         ),
         NodeKind::Ddt(a) => format!("(ddt {})", shape(model, *a)),
+        NodeKind::Carried { index } => format!("(carried {index})"),
+        NodeKind::Loop(this) => format!(
+            "(while {})",
+            std::iter::once(this.condition)
+                .chain(this.carried.iter().map(|carried| carried.updated))
+                .map(|node| shape(model, node))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        NodeKind::LoopResult { of, index } => format!("(after {of} {index})"),
     }
 }
 

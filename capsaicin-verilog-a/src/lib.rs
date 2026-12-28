@@ -107,9 +107,10 @@
 //! ```
 //!
 //! A construct the parser and the name resolution read but the lowering does
-//! not evaluate is a diagnostic that names it, never a placeholder value: a
-//! `while` loop, `ddx`, a noise source, `$mfactor`, `$simparam` or
-//! `$param_given`. The quasi-static PSP 103.8.2 parses with no diagnostic,
+//! not evaluate is a diagnostic that names it, never a placeholder value:
+//! `ddx`, a noise source, `$mfactor`, `$simparam` or `$param_given`. A
+//! `while` loop lowers to a loop of the graph, which the model runs at its
+//! operating point. The quasi-static PSP 103.8.2 parses with no diagnostic,
 //! every name of its module resolves, and `tests/pinned_models.rs` holds
 //! the diagnostics its lowering leaves to a committed list.
 //!
@@ -189,7 +190,8 @@ pub use diff::{FlowJacobian, FlowParts, FlowSplitError, Jacobian, JacobianError,
 pub use emit::{emit, EmitError};
 pub use files::{FileProvider, FsProvider, MemProvider};
 pub use graph::{
-    Constants, EvalError, Function, Graph, Input, Inputs, Node, NodeId, NodeKind, Type, Value,
+    Carried, Constants, EvalError, Function, Graph, Input, Inputs, Loop, Node, NodeId, NodeKind,
+    StatementCheck, Type, Value, MAX_LOOP_ITERATIONS,
 };
 pub use lexer::{real_value, Base, RawToken, TokenKind};
 pub use lower::{

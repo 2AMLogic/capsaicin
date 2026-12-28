@@ -177,6 +177,19 @@ fn write_shape(model: &Model, node: NodeId, text: &mut String) {
             write_shape(model, *a, text);
             text.push(')');
         }
+        NodeKind::Carried { index } => text.push_str(&format!("(carried {index})")),
+        NodeKind::Loop(this) => {
+            text.push_str("(while ");
+            write_shape(model, this.condition, text);
+            for carried in &this.carried {
+                text.push(' ');
+                write_shape(model, carried.updated, text);
+            }
+            text.push(')');
+        }
+        NodeKind::LoopResult { of, index } => {
+            text.push_str(&format!("(after {of} {index})"));
+        }
     }
 }
 

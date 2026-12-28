@@ -70,6 +70,11 @@ fn execute_freshly_emitted_devices() {
         ("product", "product"),
         ("powerlaw", "powerlaw"),
         ("logarithm", "logarithm"),
+        ("summer", "summer"),
+        ("halver", "halver"),
+        ("nested", "nested"),
+        ("hoisted", "hoisted"),
+        ("charged", "charged"),
     ] {
         let mut command = cargo();
         command

@@ -19,6 +19,13 @@
 //!   node with respect to the potential of each terminal, by the chain
 //!   rule of the derivative stage, as one `let` each; then the currents
 //!   into the terminals and the conductances, in the `Linearized` layout.
+//!   A `while` loop is a Rust `loop` over the lane: the variables it
+//!   carries are `mut` locals it reads in place of the placeholders, the
+//!   test breaks out of the loop, each iteration runs the body and updates
+//!   them, and a count stops the loop at
+//!   [`MAX_LOOP_ITERATIONS`](crate::graph::MAX_LOOP_ITERATIONS) with the
+//!   lane marked invalid, as the interpreter's
+//!   [`EvalError::IterationBound`](crate::graph::EvalError::IterationBound).
 //!   A flow with a charge, `ddt(q)`, contributes nothing to these: the
 //!   time derivative of a charge is zero at an operating point (LRM
 //!   4.5.3), so `evaluate` writes the resistive part alone, and the block
@@ -64,9 +71,11 @@
 
 use std::fmt;
 
+use std::collections::HashMap;
+
 use crate::ast::{BinaryOp, Direction, ParameterKeyword, RangeKeyword, Site, UnaryOp};
 use crate::diff::FlowSplitError;
-use crate::graph::{Function, Input, NodeId, NodeKind, Type};
+use crate::graph::{Function, Input, Loop, NodeId, NodeKind, Type, MAX_LOOP_ITERATIONS};
 use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 
 /// The Rust device of `model`, a module lowered and split, as the text of
@@ -212,6 +221,11 @@ pub fn emit_with_options(
         reads_ddt: Vec::new(),
         depends: Vec::new(),
         slopes: Vec::new(),
+        loops: Vec::new(),
+        loop_slopes: Vec::new(),
+        carried_of: HashMap::new(),
+        results_of: HashMap::new(),
+        variants: Vec::new(),
     };
     emitter.write(source, options)
 }
@@ -282,6 +296,33 @@ struct Emitter<'a> {
     /// The derivative of each real node with respect to each net, as Rust
     /// text, or `None` where that derivative is zero by construction.
     slopes: Vec<Vec<Option<String>>>,
+    /// Every `while` loop of the graph, by its node: `first`, its carried
+    /// variables and its checks.
+    loops: Vec<(NodeId, &'a Loop)>,
+    /// For each loop node, whether the derivative of each carried variable
+    /// with respect to each net can be nonzero: what the body reads through
+    /// the placeholder and the result reads after the loop.
+    loop_slopes: Vec<Option<Vec<Vec<bool>>>>,
+    /// For each placeholder and each result, its loop and the place of its
+    /// carried variable there.
+    carried_of: HashMap<NodeId, (NodeId, usize)>,
+    /// For each loop, its results: the place of the carried variable and
+    /// the node that holds its value after the loop.
+    results_of: HashMap<NodeId, Vec<(usize, NodeId)>>,
+    /// For each node, whether its value can change from one iteration of
+    /// the loop it stands in to the next: it reads a placeholder, or reads
+    /// a node that does.
+    variants: Vec<bool>,
+}
+
+/// A loop whose Rust `loop` is open in the text being written.
+struct Open<'a> {
+    id: NodeId,
+    this: &'a Loop,
+    /// The carried variables whose local is declared.
+    live: Vec<bool>,
+    /// Whether the test has been written.
+    tested: bool,
 }
 
 /// Where an expression stands: in `evaluate`, over the columns of a lane,
@@ -382,6 +423,44 @@ impl Emitter<'_> {
         self.find_ddt_readers();
     }
 
+    /// Collects the loops of the graph and what stands in them. Operands
+    /// precede their users, so a placeholder and the results of a loop are
+    /// known once its node is reached.
+    fn find_loops(&mut self) {
+        let mut loops = Vec::new();
+        let mut carried_of = HashMap::new();
+        let mut results_of: HashMap<NodeId, Vec<(usize, NodeId)>> = HashMap::new();
+        let mut variants = vec![false; self.model.graph.len()];
+        for index in 0..self.model.graph.len() {
+            let id = NodeId::from_index(index);
+            let node = self.model.graph.node(id);
+            variants[index] = matches!(node.kind, NodeKind::Carried { .. }) || {
+                let mut variant = false;
+                node.kind
+                    .each_operand(|operand| variant |= variants[operand.index()]);
+                variant
+            };
+            match &node.kind {
+                NodeKind::Loop(this) => {
+                    for (place, carried) in this.carried.iter().enumerate() {
+                        carried_of.insert(carried.placeholder, (id, place));
+                    }
+                    results_of.insert(id, Vec::new());
+                    loops.push((id, this.as_ref()));
+                }
+                NodeKind::LoopResult { of, index: place } => {
+                    carried_of.insert(id, (*of, *place));
+                    results_of.entry(*of).or_default().push((*place, id));
+                }
+                _ => {}
+            }
+        }
+        self.loops = loops;
+        self.carried_of = carried_of;
+        self.results_of = results_of;
+        self.variants = variants;
+    }
+
     /// Marks the nodes that are a `ddt` or read one. Operands precede their
     /// users, so one pass in index order settles it.
     fn find_ddt_readers(&mut self) {
@@ -427,49 +506,110 @@ impl Emitter<'_> {
     }
 
     /// For each node, whether it reads a voltage input that touches each net.
+    /// A placeholder reads what the variable carries into the loop and what
+    /// the body carries out, and the body is settled before both are known,
+    /// so the pass repeats until no placeholder changes.
     fn find_dependencies(&mut self) {
         let nets = self.model.nets.len();
         let mut depends = vec![vec![false; nets]; self.model.graph.len()];
-        for index in 0..self.model.graph.len() {
-            if !self.is_needed(index) {
-                continue;
-            }
-            let id = NodeId::from_index(index);
-            let node = self.model.graph.node(id);
-            if let NodeKind::Input(Input::Voltage(k)) = node.kind {
-                let voltage = &self.model.voltages[k];
-                depends[index][voltage.plus] = true;
-                if let Some(minus) = voltage.minus {
-                    depends[index][minus] = true;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for index in 0..self.model.graph.len() {
+                if !self.is_needed(index) {
+                    continue;
                 }
-                continue;
-            }
-            let mut row = vec![false; nets];
-            node.kind.each_operand(|operand| {
-                for net in 0..nets {
-                    row[net] |= depends[operand.index()][net];
+                let id = NodeId::from_index(index);
+                let node = self.model.graph.node(id);
+                if let NodeKind::Carried { .. } = node.kind {
+                    continue;
                 }
-            });
-            depends[index] = row;
+                if let NodeKind::Input(Input::Voltage(k)) = node.kind {
+                    let voltage = &self.model.voltages[k];
+                    depends[index][voltage.plus] = true;
+                    if let Some(minus) = voltage.minus {
+                        depends[index][minus] = true;
+                    }
+                    continue;
+                }
+                let mut row = vec![false; nets];
+                node.kind.each_operand(|operand| {
+                    for net in 0..nets {
+                        row[net] |= depends[operand.index()][net];
+                    }
+                });
+                if row != depends[index] {
+                    depends[index] = row;
+                    changed = true;
+                }
+                if let NodeKind::Loop(this) = &node.kind {
+                    for carried in &this.carried {
+                        for net in 0..nets {
+                            let varies = depends[carried.initial.index()][net]
+                                || depends[carried.updated.index()][net];
+                            let placeholder = &mut depends[carried.placeholder.index()][net];
+                            if varies && !*placeholder {
+                                *placeholder = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
         }
         self.depends = depends;
     }
 
-    /// The derivative of every node with respect to every net, as text.
+    /// The derivative of every node with respect to every net, as text, and
+    /// for each loop the derivatives of the variables it carries. A
+    /// placeholder's derivative is the local of its carried variable, which
+    /// exists when the entry value or the updated value has a derivative;
+    /// the body's derivatives are settled before the second is known, so
+    /// the pass repeats until none changes.
     fn find_slopes(&mut self) {
         let nets = self.model.nets.len();
         let mut slopes: Vec<Vec<Option<String>>> = vec![vec![None; nets]; self.model.graph.len()];
-        for index in 0..self.model.graph.len() {
-            if !self.is_needed(index) {
-                continue;
+        let mut loop_slopes: Vec<Option<Vec<Vec<bool>>>> = vec![None; self.model.graph.len()];
+        for (of, this) in &self.loops {
+            loop_slopes[of.index()] = Some(vec![vec![false; nets]; this.carried.len()]);
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for index in 0..self.model.graph.len() {
+                if !self.is_needed(index) {
+                    continue;
+                }
+                for net in 0..nets {
+                    let text =
+                        self.slope_rule(NodeId::from_index(index), net, &slopes, &loop_slopes);
+                    if text != slopes[index][net] {
+                        slopes[index][net] = text;
+                        changed = true;
+                    }
+                }
+                if let Some(carried_slopes) = &mut loop_slopes[index] {
+                    let this = self
+                        .loops
+                        .iter()
+                        .find(|(id, _)| id.index() == index)
+                        .expect("a loop node")
+                        .1;
+                    for (place, carried) in this.carried.iter().enumerate() {
+                        for net in 0..nets {
+                            let varies = slopes[carried.initial.index()][net].is_some()
+                                || slopes[carried.updated.index()][net].is_some();
+                            if varies && !carried_slopes[place][net] {
+                                carried_slopes[place][net] = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
             }
-            let mut row = Vec::with_capacity(nets);
-            for net in 0..nets {
-                row.push(self.slope_rule(NodeId::from_index(index), net, &slopes));
-            }
-            slopes[index] = row;
         }
         self.slopes = slopes;
+        self.loop_slopes = loop_slopes;
     }
 
     /// The variable holding the derivative of `operand` with respect to `net`,
@@ -498,8 +638,11 @@ impl Emitter<'_> {
 
     /// Which derivatives the roots, or a derivative they read, need: the
     /// resistive currents of the ports for `evaluate`, their charges for
-    /// `evaluate_charge`. A derivative reads only derivatives of lower
-    /// nodes, so one pass from the last node settles it.
+    /// `evaluate_charge`. A derivative reads the derivatives of lower
+    /// nodes, so one pass from the last node settles it, except through a
+    /// loop: the derivative of a result reads the local of its carried
+    /// variable, which reads the derivative of the updated value, a node
+    /// the pass had passed. The pass repeats until none is added.
     fn kept_slopes(&self, roots: impl Iterator<Item = NodeId>) -> Vec<Vec<bool>> {
         let nets = self.model.nets.len();
         let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -511,12 +654,33 @@ impl Emitter<'_> {
             }
         }
         let mut kept = vec![vec![false; nets]; self.model.graph.len()];
-        for index in (0..self.model.graph.len()).rev() {
-            for net in 0..nets {
-                if used.contains(&format!("d{net}_n{index}")) {
-                    kept[index][net] = true;
-                    if let Some(text) = &self.slopes[index][net] {
-                        used.extend(Self::slope_variables(text));
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for index in (0..self.model.graph.len()).rev() {
+                for net in 0..nets {
+                    if used.contains(&format!("d{net}_n{index}")) && !kept[index][net] {
+                        kept[index][net] = true;
+                        changed = true;
+                        if let Some(text) = &self.slopes[index][net] {
+                            used.extend(Self::slope_variables(text));
+                        }
+                        // The local of a carried variable changes as the
+                        // body updates it, and starts as its entry value.
+                        if let Some((id, place)) = self.carried_of.get(&NodeId::from_index(index)) {
+                            let this = self
+                                .loops
+                                .iter()
+                                .find(|(of, _)| *of == *id)
+                                .expect("a loop")
+                                .1;
+                            let carried = &this.carried[*place];
+                            for end in [carried.initial, carried.updated] {
+                                if self.slopes[end.index()][net].is_some() {
+                                    used.insert(format!("d{net}_n{}", end.index()));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -526,8 +690,15 @@ impl Emitter<'_> {
 
     /// The derivative of `id` with respect to the potential of `net`, by the
     /// rules of the derivative stage in plain arithmetic: `None` where it is
-    /// zero by construction. `slopes` holds the derivatives of the lower nodes.
-    fn slope_rule(&self, id: NodeId, net: usize, slopes: &[Vec<Option<String>>]) -> Option<String> {
+    /// zero by construction. `slopes` holds the derivatives of the lower
+    /// nodes and `loop_slopes` those of the variables each loop carries.
+    fn slope_rule(
+        &self,
+        id: NodeId,
+        net: usize,
+        slopes: &[Vec<Option<String>>],
+        loop_slopes: &[Option<Vec<Vec<bool>>>],
+    ) -> Option<String> {
         fn either(text: String, varies: bool) -> Option<String> {
             varies.then_some(text)
         }
@@ -704,7 +875,43 @@ impl Emitter<'_> {
             }
             // At an operating point `ddt` has zero voltage derivative.
             NodeKind::Ddt(_) => None,
+            // A carried variable, in the body or after the loop, has the
+            // derivative of the local the loop keeps it in.
+            NodeKind::Carried { .. } | NodeKind::LoopResult { .. } => {
+                let (of, place) = self.carried_of[&id];
+                loop_slopes[of.index()].as_ref().expect("a loop")[place][net]
+                    .then(|| format!("d{net}_c{}", self.placeholder(of, place).index()))
+            }
+            // A loop counts its iterations.
+            NodeKind::Loop(_) => None,
         }
+    }
+
+    /// The placeholder of the `place`th carried variable of loop `of`.
+    fn placeholder(&self, of: NodeId, place: usize) -> NodeId {
+        self.loops
+            .iter()
+            .find(|(id, _)| *id == of)
+            .expect("a loop")
+            .1
+            .carried[place]
+            .placeholder
+    }
+
+    /// Whether the derivative of the `place`th carried variable of a loop
+    /// with respect to `net` is written: the body reads it through the
+    /// placeholder, or a root reads it after the loop.
+    fn carried_slope_needed(
+        &self,
+        of: NodeId,
+        place: usize,
+        net: usize,
+        kept: &[Vec<bool>],
+    ) -> bool {
+        kept[self.placeholder(of, place).index()][net]
+            || self.results_of[&of]
+                .iter()
+                .any(|(at, result)| *at == place && kept[result.index()][net])
     }
 }
 
@@ -774,8 +981,36 @@ impl Emitter<'_> {
                     &node.site,
                 ))
             }
+            // A loop is written where its node stands (see `write_nodes`);
+            // its parts name the local of the variable it carries.
+            NodeKind::Carried { .. } => match context {
+                Context::Evaluate => format!("c{}", id.index()),
+                Context::Bind { .. } => return Err(self.no_loop(context, &node.site)),
+            },
+            NodeKind::LoopResult { of, index: place } => match context {
+                Context::Evaluate => format!("c{}", self.placeholder(*of, *place).index()),
+                Context::Bind { .. } => return Err(self.no_loop(context, &node.site)),
+            },
+            NodeKind::Loop(_) => match context {
+                Context::Evaluate => format!("count_{id}"),
+                Context::Bind { .. } => return Err(self.no_loop(context, &node.site)),
+            },
         };
         Ok(text)
+    }
+
+    /// A loop stands in no constant expression: the lowering allows none.
+    fn no_loop(&self, context: Context, site: &Site) -> EmitError {
+        match context {
+            Context::Bind { parameter } => self.unsupported(
+                format!(
+                    "the default or a range of parameter '{}' holds a loop, which is not a constant expression",
+                    self.model.parameters[parameter].name
+                ),
+                site,
+            ),
+            Context::Evaluate => unreachable!("`write_nodes` writes a loop where its node stands"),
+        }
     }
 
     fn select(&self, condition: NodeId, then: &str, otherwise: &str, ty: Type) -> String {
@@ -1090,10 +1325,11 @@ impl Emitter<'_> {
     }
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     /// The module file: header, the three types, `bind`, the constructors
     /// and the `Block`.
     fn write(&mut self, source: &str, options: &[String]) -> Result<String, EmitError> {
+        self.find_loops();
         self.find_needed();
         self.find_dependencies();
         self.find_slopes();
@@ -1679,6 +1915,16 @@ impl Emitter<'_> {
     /// The values of the nodes `needed` reads, in index order, and the
     /// derivatives the roots keep, one `let` each, for one lane, at
     /// `indent`. `fallible` collects which of them can be in error.
+    ///
+    /// A `while` loop is a Rust `loop`. It opens where the first node that
+    /// changes from one iteration to the next stands, and closes at its own
+    /// node. The nodes of its body that do not change between iterations are
+    /// written before it opens, as the entry values of the variables it
+    /// carries are; the test follows the condition; and at the close the
+    /// body's statements are checked and the carried variables updated. A
+    /// lane whose test is false leaves the loop at once, and one still
+    /// running after [`MAX_LOOP_ITERATIONS`] iterations marks itself
+    /// invalid, as the interpreter fails it.
     fn write_nodes(
         &self,
         needed: &[bool],
@@ -1687,20 +1933,314 @@ impl Emitter<'_> {
         fallible: &mut [bool],
         lines: &mut Vec<String>,
     ) -> Result<(), EmitError> {
-        let nets = self.model.nets.len();
+        let mut written = vec![false; self.model.graph.len()];
+        // The loops not open yet, outermost first.
+        let mut pending: Vec<(usize, NodeId)> = self
+            .loops
+            .iter()
+            .map(|(id, this)| (this.first, *id))
+            .collect();
+        pending.sort_unstable_by_key(|(first, id)| (*first, std::cmp::Reverse(*id)));
+        let mut open: Vec<Open> = Vec::new();
+        let mut pad = indent.to_owned();
         for index in 0..self.model.graph.len() {
-            if !needed[index] {
+            let id = NodeId::from_index(index);
+            let inside = |index: usize| {
+                pending
+                    .iter()
+                    .any(|(first, of)| *first <= index && index < of.index())
+            };
+            if written[index] {
                 continue;
             }
-            let id = NodeId::from_index(index);
-            self.write_value(id, Context::Evaluate, indent, fallible, lines)?;
-            for net in 0..nets {
-                if kept[index][net] {
-                    let slope = self.slopes[index][net].as_ref().expect("a kept slope");
-                    lines.push(format!("{indent}let d{net}_{} = {slope};", Self::var(id)));
+            if !needed[index] {
+                // A loop nothing reads is not written. The nodes of its
+                // body that do not change between iterations were held back
+                // for its opening: write them here, before what reads them.
+                if let Some((_, this)) = self.loops.iter().find(|(of, _)| of.index() == index) {
+                    for at in this.first..index {
+                        if needed[at] && !written[at] {
+                            self.write_one(NodeId::from_index(at), kept, &pad, fallible, lines)?;
+                            written[at] = true;
+                        }
+                    }
+                    pending.retain(|(_, of)| of.index() != index);
+                }
+                continue;
+            }
+            if let Some((of, _)) = self.loops.iter().find(|(of, _)| of.index() == index) {
+                // Every loop that encloses this node and is still to open.
+                while pending
+                    .first()
+                    .is_some_and(|(first, next)| *first <= index && index <= next.index())
+                {
+                    let next = pending[0].1;
+                    self.open_loop(
+                        next,
+                        needed,
+                        kept,
+                        &mut written,
+                        fallible,
+                        &mut pending,
+                        &mut open,
+                        &mut pad,
+                        lines,
+                    )?;
+                }
+                let top = open.pop().expect("the loop being closed");
+                debug_assert_eq!(top.id, *of);
+                self.close_loop(&top, kept, &mut pad, fallible, lines)?;
+                written[index] = true;
+                continue;
+            }
+            // A node that does not change between the iterations of a loop
+            // still to open is written when that loop opens.
+            if inside(index) && self.hoistable(index) {
+                continue;
+            }
+            while pending
+                .first()
+                .is_some_and(|(first, of)| *first <= index && index < of.index())
+            {
+                let next = pending[0].1;
+                self.open_loop(
+                    next,
+                    needed,
+                    kept,
+                    &mut written,
+                    fallible,
+                    &mut pending,
+                    &mut open,
+                    &mut pad,
+                    lines,
+                )?;
+            }
+            self.write_one(id, kept, &pad, fallible, lines)?;
+            written[index] = true;
+            // The test of a loop follows its condition.
+            if let Some(top) = open.last_mut() {
+                if top.this.condition.index() == index && !top.tested {
+                    self.write_test(top, &pad, fallible, lines)?;
+                    top.tested = true;
                 }
             }
         }
+        debug_assert!(pending.is_empty() && open.is_empty(), "every loop closed");
+        Ok(())
+    }
+
+    /// Whether the node keeps its value from one iteration of the loop it
+    /// stands in to the next, so that the loop writes it once, before it opens.
+    fn hoistable(&self, index: usize) -> bool {
+        !self.variants[index]
+            && !matches!(
+                self.model.graph.node(NodeId::from_index(index)).kind,
+                NodeKind::Loop(_) | NodeKind::LoopResult { .. } | NodeKind::Carried { .. }
+            )
+    }
+
+    /// One node as `evaluate` reads it, and the derivatives the roots keep.
+    fn write_one(
+        &self,
+        id: NodeId,
+        kept: &[Vec<bool>],
+        pad: &str,
+        fallible: &mut [bool],
+        lines: &mut Vec<String>,
+    ) -> Result<(), EmitError> {
+        self.write_value(id, Context::Evaluate, pad, fallible, lines)?;
+        for (net, kept) in kept[id.index()].iter().enumerate() {
+            if *kept {
+                let slope = self.slopes[id.index()][net].as_ref().expect("a kept slope");
+                lines.push(format!("{pad}let d{net}_{} = {slope};", Self::var(id)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens the Rust loop of `of`: the nodes of its body that do not change
+    /// between iterations, the locals of the variables it carries, and the
+    /// test when its condition is already written.
+    #[allow(clippy::too_many_arguments)]
+    fn open_loop(
+        &self,
+        of: NodeId,
+        needed: &[bool],
+        kept: &[Vec<bool>],
+        written: &mut [bool],
+        fallible: &mut [bool],
+        pending: &mut Vec<(usize, NodeId)>,
+        open: &mut Vec<Open<'a>>,
+        pad: &mut String,
+        lines: &mut Vec<String>,
+    ) -> Result<(), EmitError> {
+        pending.remove(0);
+        let this = self
+            .loops
+            .iter()
+            .find(|(id, _)| *id == of)
+            .expect("a loop")
+            .1;
+        for at in this.first..of.index() {
+            if needed[at] && !written[at] && self.hoistable(at) {
+                self.write_one(NodeId::from_index(at), kept, pad, fallible, lines)?;
+                written[at] = true;
+            }
+        }
+        let results = &self.results_of[&of];
+        let mut live = Vec::with_capacity(this.carried.len());
+        for (place, carried) in this.carried.iter().enumerate() {
+            let placeholder = carried.placeholder.index();
+            let read = needed[placeholder]
+                || results
+                    .iter()
+                    .any(|(at, result)| *at == place && needed[result.index()]);
+            live.push(read);
+            if !read {
+                continue;
+            }
+            lines.push(format!(
+                "{pad}let mut c{placeholder} = {};",
+                Self::var(carried.initial)
+            ));
+            for net in 0..self.model.nets.len() {
+                if self.carried_slope_needed(of, place, net, kept) {
+                    let slope = self.slopes[carried.initial.index()][net]
+                        .clone()
+                        .unwrap_or_else(|| "0.0".to_owned());
+                    lines.push(format!("{pad}let mut d{net}_c{placeholder} = {slope};"));
+                }
+            }
+        }
+        lines.push(format!("{pad}let mut count_{of}: i32 = 0;"));
+        lines.push(format!("{pad}let mut bad_{of} = false;"));
+        fallible[of.index()] = true;
+        lines.push(format!("{pad}loop {{"));
+        pad.push_str("    ");
+        let tested = written[this.condition.index()];
+        open.push(Open {
+            id: of,
+            this,
+            live,
+            tested,
+        });
+        if tested {
+            let top = open.last_mut().expect("the loop just opened");
+            self.write_test(top, pad, fallible, lines)?;
+        }
+        Ok(())
+    }
+
+    /// The test of a loop, as the interpreter runs it: a condition in error
+    /// fails the lane, a false condition exits the loop, and a true one
+    /// past the iteration bound fails it.
+    fn write_test(
+        &self,
+        top: &Open,
+        pad: &str,
+        fallible: &[bool],
+        lines: &mut Vec<String>,
+    ) -> Result<(), EmitError> {
+        let of = top.id;
+        let condition = top.this.condition;
+        if fallible[condition.index()] {
+            lines.push(format!(
+                "{pad}if bad_{condition} {{ bad_{of} = true; break; }}"
+            ));
+        }
+        let zero = zero_of(self.model.graph.node(condition).ty);
+        lines.push(format!("{pad}if {condition} == {zero} {{ break; }}"));
+        lines.push(format!(
+            "{pad}if count_{of} >= {} {{ bad_{of} = true; break; }}",
+            MAX_LOOP_ITERATIONS as i32
+        ));
+        Ok(())
+    }
+
+    /// Closes the Rust loop of `top`: the statements of the body are checked,
+    /// as `evaluate` checks those of the block; the carried variables take
+    /// their updated values, with their derivatives; and the loop's node
+    /// holds the count after it.
+    fn close_loop(
+        &self,
+        top: &Open,
+        kept: &[Vec<bool>],
+        pad: &mut String,
+        fallible: &[bool],
+        lines: &mut Vec<String>,
+    ) -> Result<(), EmitError> {
+        let of = top.id;
+        let mut invalid = Vec::new();
+        for check in &top.this.checks {
+            let value = check.value;
+            let mut errors = Vec::new();
+            if fallible[value.index()] {
+                errors.push(format!("bad_{value}"));
+            }
+            if check.branch_assignment.is_some() && self.model.graph.node(value).ty == Type::Real {
+                errors.push(format!("!{value}.is_finite()"));
+            }
+            if let Some(guard) = check.guard {
+                if fallible[guard.index()] {
+                    invalid.push(format!("bad_{guard}"));
+                }
+                if !errors.is_empty() {
+                    if self.reads_ddt[guard.index()] {
+                        return Err(self.ddt_decides_an_error(&self.model.graph.node(guard).site));
+                    }
+                    let zero = zero_of(self.model.graph.node(guard).ty);
+                    let error = if errors.len() == 1 {
+                        errors.pop().unwrap()
+                    } else {
+                        format!("({})", errors.join(" || "))
+                    };
+                    invalid.push(format!("{guard} != {zero} && {error}"));
+                }
+            } else {
+                invalid.extend(errors);
+            }
+        }
+        // The interpreter reads each updated value after the checks.
+        for carried in &top.this.carried {
+            if fallible[carried.updated.index()] {
+                invalid.push(format!("bad_{}", carried.updated));
+            }
+        }
+        if !invalid.is_empty() {
+            invalid.sort();
+            invalid.dedup();
+            lines.push(format!(
+                "{pad}if {} {{ bad_{of} = true; break; }}",
+                invalid.join(" || ")
+            ));
+        }
+        for (place, carried) in top.this.carried.iter().enumerate() {
+            if !top.live[place] {
+                continue;
+            }
+            let placeholder = carried.placeholder.index();
+            let identity = carried.updated == carried.placeholder;
+            if !identity {
+                lines.push(format!(
+                    "{pad}c{placeholder} = {};",
+                    Self::var(carried.updated)
+                ));
+            }
+            for net in 0..self.model.nets.len() {
+                if self.carried_slope_needed(of, place, net, kept) {
+                    let slope = if identity || !kept[carried.updated.index()][net] {
+                        "0.0".to_owned()
+                    } else {
+                        format!("d{net}_{}", Self::var(carried.updated))
+                    };
+                    lines.push(format!("{pad}d{net}_c{placeholder} = {slope};"));
+                }
+            }
+        }
+        lines.push(format!("{pad}count_{of} += 1;"));
+        pad.truncate(pad.len() - 4);
+        lines.push(format!("{pad}}}"));
+        lines.push(format!("{pad}let {of}: i32 = count_{of};"));
         Ok(())
     }
 
@@ -1902,6 +2442,14 @@ impl Emitter<'_> {
             errors.push(format!("!{root}.is_finite()"));
             invalid.push(errors.join(" || "));
         }
+        // A loop a charge reads runs here too, and fails the lane as it
+        // fails the operating point.
+        invalid.extend(
+            self.loops
+                .iter()
+                .filter(|(of, _)| self.needed_charge[of.index()])
+                .map(|(of, _)| format!("bad_{of}")),
+        );
         if !invalid.is_empty() {
             invalid.sort();
             invalid.dedup();

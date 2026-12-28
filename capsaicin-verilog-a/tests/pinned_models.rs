@@ -100,7 +100,6 @@ const PSP103_REMAINING: &[&str] = &[
     r#"  while expanding macro `DefACparam invoked at psp103/PSP103_scaling.include:122:1"#,
     r#"  while expanding macro `DefACparam invoked at psp103/PSP103_scaling.include:126:1"#,
     r#"psp103/PSP103_module.include:642:24: error[unsupported_operation]: $simparam is not lowered: a simulation parameter is not an input of the graph"#,
-    r#"psp103/PSP103_scaling.include:636:9: error[unsupported_operation]: the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once"#,
     r#"psp103/PSP103_macrodefs.include:268:22: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
     r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1718:13"#,
     r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1719:13"#,
@@ -204,7 +203,7 @@ fn the_quasi_static_psp_parses_and_resolves_to_the_pinned_diagnostics() {
         (106_124, 11)
     );
     // The parser reads the whole module: the two aliases and the loop are
-    // in the tree, not skipped.
+    // in the tree, not skipped, and the loop lowers (#524).
     let tree = Parser::default()
         .parse(stream)
         .unwrap_or_else(|diagnostics| panic!("parse: {diagnostics}"));

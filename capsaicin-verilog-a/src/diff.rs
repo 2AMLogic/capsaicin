@@ -118,25 +118,11 @@ impl Graph {
     /// [`EvalError::Ddt`] names it. Differentiate the parts that
     /// [`Model::split_flows`] gives instead.
     pub fn tangents(&self, inputs: &Inputs<'_>, direction: &[f64]) -> Result<Tangents, EvalError> {
-        let mut values = Vec::with_capacity(self.len());
-        let mut slopes = Vec::with_capacity(self.len());
-        for (index, node) in self.nodes().iter().enumerate() {
-            let id = NodeId::from_index(index);
-            let value = self.evaluate_node(node, |id| &values[id.index()], inputs, id)?;
-            let slope = slope_node(
-                self,
-                &value,
-                |id| &values[id.index()],
-                |id| &slopes[id.index()],
-                direction,
-                &inputs.constants,
-                id,
-            )?;
-            values.push(value);
-            slopes.push(slope);
-        }
-        let slopes = slopes.iter().map(Slope::value).collect();
-        Ok(Tangents { values, slopes })
+        let (values, slopes) = self.inspect(inputs, Some(direction.to_vec()))?;
+        Ok(Tangents {
+            values,
+            slopes: slopes.iter().map(Slope::value).collect(),
+        })
     }
 }
 
@@ -277,6 +263,12 @@ pub(crate) fn slope_node<'a, 's>(
             return Ok(direction.get(*index).copied().unwrap_or(0.0).into());
         }
         NodeKind::Ddt(_) => return Err(EvalError::Ddt(id)),
+        // A loop counts its iterations, and sets the slope of each variable
+        // it carries as it runs.
+        NodeKind::Loop(_) => return Ok(Slope::default()),
+        NodeKind::Carried { .. } | NodeKind::LoopResult { .. } => {
+            unreachable!("a loop sets the slope of each variable it carries")
+        }
         NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => {
             return Ok(Slope::default())
         }
@@ -369,9 +361,13 @@ pub(crate) fn slope_node<'a, 's>(
     }
     let own = own.to_real();
     let derivative = match &node.kind {
-        NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) | NodeKind::ToInteger(_) => {
-            unreachable!("a constant or an integer")
-        }
+        NodeKind::Input(_)
+        | NodeKind::Integer(_)
+        | NodeKind::Real(_)
+        | NodeKind::ToInteger(_)
+        | NodeKind::Loop(_)
+        | NodeKind::Carried { .. }
+        | NodeKind::LoopResult { .. } => unreachable!("a constant, an integer or a loop"),
         NodeKind::ToReal(_)
         | NodeKind::Unary(UnaryOp::Plus | UnaryOp::Minus, _)
         | NodeKind::Select { .. }
@@ -1542,6 +1538,16 @@ mod tests {
                 shape(model, *otherwise)
             ),
             NodeKind::Ddt(a) => format!("(ddt {})", shape(model, *a)),
+            NodeKind::Carried { index } => format!("(carried {index})"),
+            NodeKind::Loop(this) => format!(
+                "(while {})",
+                std::iter::once(this.condition)
+                    .chain(this.carried.iter().map(|carried| carried.updated))
+                    .map(|node| shape(model, node))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            NodeKind::LoopResult { of, index } => format!("(after {of} {index})"),
         }
     }
 

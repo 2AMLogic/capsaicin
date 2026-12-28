@@ -3,22 +3,27 @@ pub use capsaicin_verilog_a_devices::support;
 
 pub mod angle;
 pub mod binding;
+pub mod charged;
 pub mod charges;
 pub mod conditional;
 pub mod divided;
 pub mod guarded;
+pub mod halver;
+pub mod hoisted;
 pub mod junction;
 pub mod logarithm;
+pub mod nested;
 pub mod normalized;
 pub mod powerlaw;
 pub mod product;
 pub mod radial;
+pub mod summer;
 pub mod transfer;
 pub mod varactor;
 
 use capsaicin::newton::{Block, Charges, Linearized};
 use capsaicin::transient::{ChargeHistory, Rule, Trial};
-use capsaicin_verilog_a::graph::{Inputs, Value};
+use capsaicin_verilog_a::graph::{Inputs, Value, MAX_LOOP_ITERATIONS};
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocessor};
 use support::{Argument, BindError, Constants};
 
@@ -577,4 +582,294 @@ fn logarithmic_charge_keeps_a_finite_total_derivative() {
         [0.0],
         [2e-12 / std::f64::consts::LN_10],
     );
+}
+
+/// The summer's loop in Rust, adding `v + i` while `i` counts to `count`,
+/// in the order the block adds: the hand-computed current.
+fn summer(volts: f64, count: f64) -> f64 {
+    let mut acc = 0.0;
+    let mut i = 0.0;
+    while i < count {
+        acc = acc + volts + i;
+        i = i + 1.0;
+    }
+    acc
+}
+
+/// The lanes' voltages in the `[field][lane]` layout `Block::evaluate`
+/// reads: every lane's first terminal, then every lane's second.
+fn layout(lanes: &[&[f64]]) -> Vec<f64> {
+    (0..lanes[0].len())
+        .flat_map(|port| lanes.iter().map(move |v| v[port]))
+        .collect()
+}
+
+/// Every lane of a block of summer instances, over zero, one and several
+/// iterations at several biases, is the hand-computed sum, the graph's
+/// value and slope, and the same instance evaluated alone, to the bit.
+#[test]
+fn a_while_loop_in_a_block_matches_the_hand_computed_sum_and_the_graph() {
+    use summer::{Summer, SummerInstance};
+    let mut reference = model("summer");
+    let biases: Vec<[f64; 2]> = [[0.0, 0.0], [1.5, 0.0], [-0.25, 0.0], [2.0, 0.5]]
+        .into_iter()
+        .chain([[0.0, 0.0], [1.5, 0.0], [-0.25, 0.0], [2.0, 0.5]])
+        .collect();
+    let counts = [0.0, 1.0, 2.0, 3.0, 10.0, 7.5];
+    let mut instances = Vec::new();
+    let mut parameters = Vec::new();
+    let mut lanes: Vec<&[f64]> = Vec::new();
+    let mut cases: Vec<(f64, f64)> = Vec::new();
+    for bias in &biases {
+        for count in counts {
+            lanes.push(bias);
+            cases.push((bias[0] - bias[1], count));
+            instances.push(
+                SummerInstance::bind(300.0, &[("count", count.into())]).unwrap(),
+            );
+            parameters.push(
+                reference
+                    .parameter_values(300.0, &[Some(Value::Real(count))])
+                    .unwrap(),
+            );
+        }
+    }
+    let block = Summer::from_instances(&instances).unwrap();
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, lanes.len());
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    for (lane, (volts, count)) in cases.iter().enumerate() {
+        let expected = summer(*volts, *count);
+        assert!(
+            (out.current(0, lane) - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+            "{volts} V, {count}: {} against {expected}",
+            out.current(0, lane)
+        );
+        let iterations = count.ceil();
+        assert_eq!(out.conductance(0, 0, lane), iterations, "{count}");
+        let alone = Summer::from_instances(&[instances[lane].clone()]).unwrap();
+        let mut single = Linearized::new(2, 1);
+        alone.evaluate(lanes[lane], 0.0, &mut single);
+        assert_eq!(single.current(0, 0), out.current(0, lane), "lane {lane} alone");
+        assert_eq!(single.conductance(0, 0, 0), out.conductance(0, 0, lane));
+    }
+}
+
+/// A loop that finishes at the iteration bound returns its value, and one
+/// that needs an iteration more marks its lane invalid, while a terminating
+/// lane beside it keeps its values: the graph fails on the same lane.
+#[test]
+fn a_loop_past_the_iteration_bound_fails_its_lane_alone() {
+    use summer::{Summer, SummerInstance};
+    let bound = MAX_LOOP_ITERATIONS as f64;
+    let mut reference = model("summer");
+    let counts = [bound, bound + 1.0, 3.0];
+    let instances: Vec<_> = counts
+        .iter()
+        .map(|count| SummerInstance::bind(300.0, &[("count", (*count).into())]).unwrap())
+        .collect();
+    let parameters: Vec<_> = counts
+        .iter()
+        .map(|count| {
+            reference
+                .parameter_values(300.0, &[Some(Value::Real(*count))])
+                .unwrap()
+        })
+        .collect();
+    let block = Summer::from_instances(&instances).unwrap();
+    let lanes: [&[f64]; 3] = [&[1.0, 0.0]; 3];
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, 3);
+    block.evaluate(&[1.0, 0.0, 1.0, 0.0, 1.0, 0.0], 0.0, &mut out);
+    assert!(out.is_finite(0), "a loop that finishes at the bound");
+    assert!(!out.is_finite(1), "a loop one iteration past the bound");
+    assert!(out.is_finite(2));
+    assert_eq!(out.current(0, 0), summer(1.0, bound));
+    assert_eq!(out.conductance(0, 0, 0), bound);
+    assert_eq!(out.current(0, 2), 6.0);
+    assert_eq!(out.conductance(0, 0, 2), 3.0);
+    // The graph fails the same lane, and only that one.
+    let mut at = |count: f64| {
+        let parameters = reference
+            .parameter_values(300.0, &[Some(Value::Real(count))])
+            .unwrap();
+        let probes = [1.0, 0.0];
+        reference.jacobian(&Inputs::new(&probes, &parameters, 300.0))
+    };
+    assert!(at(bound).is_ok());
+    assert!(matches!(
+        at(bound + 1.0),
+        Err(capsaicin_verilog_a::JacobianError::Evaluation(
+            capsaicin_verilog_a::EvalError::IterationBound { .. }
+        ))
+    ));
+}
+
+/// The halver's condition reads its carried value: each lane is (v + 8) / 2^k
+/// with the slope 1 / 2^k, the graph's at every bias, including the ones
+/// where the loop does not run and the carried value is its entry value.
+#[test]
+fn a_loop_whose_condition_reads_the_carried_value_matches_the_graph() {
+    use halver::{Halver, HalverInstance};
+    let mut reference = model("halver");
+    // (v + 8, steps the loop takes): below one, none.
+    let cases: [(f64, i32); 7] = [
+        (0.0, 0),
+        (8.0, 3),
+        (11.0, 4),
+        (16.0, 4),
+        (15.5, 4),
+        (0.5, 0),
+        (1024.0, 10),
+    ];
+    let instances: Vec<_> = cases
+        .iter()
+        .map(|_| HalverInstance::bind(300.0, &[]).unwrap())
+        .collect();
+    let parameters: Vec<_> = cases
+        .iter()
+        .map(|_| reference.parameter_values(300.0, &[]).unwrap())
+        .collect();
+    let biases: Vec<[f64; 2]> = cases.iter().map(|(x, _)| [x - 8.0, 0.0]).collect();
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    let block = Halver::from_instances(&instances).unwrap();
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, cases.len());
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    for (lane, (x, steps)) in cases.iter().enumerate() {
+        let expected = x / f64::from(1i32 << steps) as f64;
+        assert_eq!(out.current(0, lane), expected, "{x} after {steps} steps");
+        assert_eq!(out.conductance(0, 0, lane), 1.0 / f64::from(1i32 << steps) as f64);
+    }
+}
+
+/// A loop in a loop behind a conditional, as a parameter-scaling block
+/// writes one: `fingers^2 * v` when enabled and nothing otherwise, with
+/// `fingers` rounded up.
+#[test]
+fn a_loop_in_a_loop_behind_a_conditional_matches_the_graph() {
+    use nested::{Nested, NestedInstance};
+    let mut reference = model("nested");
+    let cases = [
+        (0.0, 1),
+        (1.0, 1),
+        (2.0, 1),
+        (2.5, 1),
+        (4.0, 1),
+        (3.0, 0),
+        (0.0, 0),
+    ];
+    let mut instances = Vec::new();
+    let mut parameters = Vec::new();
+    let mut lanes: Vec<[f64; 2]> = Vec::new();
+    for (at, (fingers, enabled)) in cases.iter().enumerate() {
+        instances.push(
+            NestedInstance::bind(
+                300.0,
+                &[
+                    ("fingers", (*fingers).into()),
+                    ("enabled", (*enabled).into()),
+                ],
+            )
+            .unwrap(),
+        );
+        parameters.push(
+            reference
+                .parameter_values(
+                    300.0,
+                    &[Some(Value::Real(*fingers)), Some(Value::Integer(*enabled))],
+                )
+                .unwrap(),
+        );
+        lanes.push([0.5 * at as f64 - 1.0, 0.0]);
+    }
+    let lanes: Vec<&[f64]> = lanes.iter().map(|b| &b[..]).collect();
+    let block = Nested::from_instances(&instances).unwrap();
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, cases.len());
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    for (lane, (fingers, enabled)) in cases.iter().enumerate() {
+        // The test `i < fingers` runs while `i` is below it: 2.5 runs three.
+        let rounds = fingers.ceil();
+        let v = lanes[lane][0];
+        let expected = if *enabled == 1 { rounds * rounds * v } else { 0.0 };
+        assert_eq!(out.current(0, lane), expected, "{fingers} fingers, enabled {enabled}");
+    }
+}
+
+/// A voltage the loop's body is the first to read, which the contribution
+/// after the loop reads again, is written once before the loop: the block
+/// compiles, and its lanes are the graph's and the hand-computed
+/// `(1 + count * v) * v`, with the slope `1 + 2 * count * v`.
+#[test]
+fn a_voltage_first_read_in_a_loop_is_written_before_it_opens() {
+    use hoisted::{Hoisted, HoistedInstance};
+    let mut reference = model("hoisted");
+    // Dyadic biases and whole counts, so that the sums are exact and the
+    // block's plain arithmetic is the graph's exact sum to the bit.
+    let cases: [(f64, f64); 7] = [
+        (0.5, 0.0),
+        (0.5, 1.0),
+        (0.5, 3.0),
+        (-1.0, 3.0),
+        (2.0, 5.0),
+        (0.25, 2.5),
+        (0.0, 7.0),
+    ];
+    let mut instances = Vec::new();
+    let mut parameters = Vec::new();
+    let biases: Vec<[f64; 2]> = cases.iter().map(|(v, _)| [*v, 0.0]).collect();
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    for (volts, count) in cases {
+        instances.push(HoistedInstance::bind(300.0, &[("count", count.into())]).unwrap());
+        parameters.push(
+            reference
+                .parameter_values(300.0, &[Some(Value::Real(count))])
+                .unwrap(),
+        );
+    }
+    let block = Hoisted::from_instances(&instances).unwrap();
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, cases.len());
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    for (lane, (volts, count)) in cases.iter().enumerate() {
+        let rounds = count.ceil();
+        assert_eq!(out.current(0, lane), (1.0 + rounds * volts) * volts, "{volts} V, {count}");
+        assert_eq!(out.conductance(0, 0, lane), 1.0 + 2.0 * rounds * volts, "{volts} V, {count}");
+    }
+}
+
+/// A charge that reads a loop's result: `evaluate_charge` runs the loop
+/// as `evaluate` does, and the charge of each lane is 1p * count * v with
+/// the capacitance 1p * count, the graph's.
+#[test]
+fn a_charge_that_reads_a_loop_matches_the_graph() {
+    use charged::{Charged, ChargedInstance};
+    let mut reference = model("charged");
+    let cases: [(f64, f64); 5] = [(1.0, 0.0), (-1.5, 1.0), (0.25, 3.0), (2.0, 6.0), (0.5, 2.5)];
+    let mut instances = Vec::new();
+    let mut parameters = Vec::new();
+    let biases: Vec<[f64; 2]> = cases.iter().map(|(v, _)| [*v, 0.0]).collect();
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    for (volts, count) in cases {
+        instances.push(ChargedInstance::bind(300.0, &[("count", count.into())]).unwrap());
+        parameters.push(
+            reference
+                .parameter_values(300.0, &[Some(Value::Real(count))])
+                .unwrap(),
+        );
+    }
+    let block = Charged::from_instances(&instances).unwrap();
+    assert!(block.has_charge());
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Charges::new(2, cases.len());
+    block.evaluate_charge(&layout(&lanes), &mut out);
+    for (lane, (volts, count)) in cases.iter().enumerate() {
+        let expected = 1.0e-12 * count.ceil() * volts;
+        assert!(
+            (out.charge(0, lane) - expected).abs() <= 1e-12 * expected.abs().max(1e-300),
+            "{volts} V, {count}: {} against {expected}",
+            out.charge(0, lane)
+        );
+    }
 }
