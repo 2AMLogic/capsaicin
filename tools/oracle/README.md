@@ -110,9 +110,11 @@ The workflow's second job runs the PSP and BSIM-CMG decks
 first has saved, provides the models with `tools/oracle/osdi --version` and
 runs `tools/oracle/test-osdi.sh`, on x86-64 only: the pinned model compiler
 publishes no Linux arm64 binary. The models are installed in that job on
-every run, not cached, since they take under a minute to compile.
-`capsaicin/tests/ci_workflow.rs` holds the job to the order of those steps
-and to the cache it shares.
+every run, not cached, since they take under a minute to compile. The job
+then installs the toolchain and runs `tools/oracle/psp-device --check`
+([below](#the-psp-block)), once the oracle has confirmed the expected file
+the block is held to. `capsaicin/tests/ci_workflow.rs` holds the job to the
+order of those steps and to the cache it shares.
 
 [`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
 [`.github/workflows/corpus.yml`](../../.github/workflows/corpus.yml) restore
@@ -169,6 +171,7 @@ the way the simulator is, and a deck loads one by path with `pre_osdi`.
 tools/oracle/osdi --version        # install if needed; report what was resolved
 tools/oracle/osdi --path psp103    # path of the verified PSP model
 tools/oracle/osdi --path bsimcmg   # path of the verified BSIM-CMG model
+tools/oracle/osdi --source         # the PSP source at its pin, fetched if needed
 ```
 
 `--version` installs on first use (network, under a minute) and then
@@ -207,7 +210,9 @@ names hold them, and nothing else does.
   `IHP-GmbH/IHP-Open-PDK` that [`docs/pdk-models.md`](../../docs/pdk-models.md)
   records. The pdks commit names an older revision of the same PDK, which
   vendors an older PSP. `PSP_VERSION` is what the header of `psp103.va` at
-  `PSP_REF` must say.
+  `PSP_REF` must say, and `PSP_DISCIPLINE` is the one file outside `PSP_DIR`
+  that `psp103.va` includes, which the checkout holds too, for
+  [`psp-device`](#the-psp-block).
 
 ### What the script enforces
 
@@ -235,8 +240,9 @@ Under the same `CAPSAICIN_ORACLE_HOME` as the simulator:
 | Path | Holds |
 |---|---|
 | `openvaf-r-<release>/` | the compiler, with its `.oracle-stamp` |
-| `sources/IHP-Open-PDK-<commit>/` | the PSP source at its revision |
+| `sources/IHP-Open-PDK-<commit>/` | the PSP source at its revision, which `--source` prints the root of |
 | `osdi/` | `psp103.osdi`, `bsimcmg.osdi`, the BSIM-CMG source and its prepared copy, with `.oracle-stamp` and `.oracle-sha256` |
+| `psp-device.<suffix>/` | the crate one run of [`psp-device`](#the-psp-block) writes the PSP block into; removed by that run unless `--keep` |
 
 Building needs `curl`, `git`, `tar` and a SHA-256 tool, and on Linux the
 LLVM the compiler loads: the release the pin names needs
@@ -295,6 +301,58 @@ the expected files measure. A current off by ten tolerances fails the
 comparison, one off by half a tolerance passes, and no compiled model is
 tracked in the repository.
 
+## The PSP block
+
+[`psp-device`](psp-device) is where capsaicin's own compiler meets the
+oracle: it generates the block of the quasi-static PSP module from the
+pinned source, compiles it outside the repository and holds it to the
+oracle's deck and to itself. The generated Rust is derived from the PSP
+source, so it is never committed
+([`docs/verilog-a.md`](../../docs/verilog-a.md), "The PSP block"); the
+crate is written into a new directory of the run's own under
+`CAPSAICIN_ORACLE_HOME`, which must lie outside the repository, and removed
+after the run.
+
+```sh
+tools/oracle/psp-device            # generate, compile and compare
+tools/oracle/psp-device --check    # and first check the command's own contract
+tools/oracle/psp-device --keep     # leave the crate in place, and print where
+```
+
+The source is the checkout `osdi --source` provides, fetched at its pin if
+it is not there or if the files the compilers read differ from the pinned
+Git tree; it needs no model compiler, so it runs on Linux arm64 too. The
+command runs the `emit` example of
+`capsaicin-verilog-a` from the root of that checkout with every path
+relative to it, so the header of the block does not change with the
+directory the checkout is in, and hands `rustfmt` a configuration file of
+its own, so no `rustfmt.toml` above the working directory applies to the
+layout. The header names the source's repository and revision and the
+command that writes the file again, and carries the notice block each source
+file opens with and the CMC in-code statement of the release notes, which the
+code files do not hold.
+
+The command succeeds from a default shell because it sets what the block
+needs itself: `rustfmt` overflows the default 8 MB stack on the 7 MB file
+and runs with an unlimited one, and rustc does not finish the file with
+debug information on or optimized ([#550](https://github.com/2AMLogic/capsaicin/issues/550)),
+so the crate is built on the dev profile with debug information off,
+unoptimized, whatever the environment's `CARGO_PROFILE_*_DEBUG` says.
+`--check` generates the block a
+second time from a copy of the source in another directory and fails on a
+difference in the bytes, checks the header, and fails on a generated block
+tracked in the repository.
+
+The comparison is `capsaicin-verilog-a-devices/tests/psp_block/compare.rs`,
+compiled against the crate: the fifteen currents of
+[`decks/psp103.sp.in`](decks/psp103.sp.in) within the tolerance and floor of
+[`expected/psp103.txt`](expected/psp103.txt), and the block held to itself,
+in its charge conservation, its derivatives against finite differences and
+its lanes against single instances. Each check prints the largest difference
+it saw; [`docs/verilog-a.md`](../../docs/verilog-a.md) records one run. No
+optimized build of the block completes in practice, so the comparison makes
+no speed claim.
+
 ## Licence
 
 ngspice is fetched from its upstream release and built locally; nothing of
@@ -312,3 +370,8 @@ from their authors' sources, under the statements in their headers, and the
 compiled libraries are test-only tooling under the same statements. The
 sources, their licences and what may be opened of each are registered in
 [`docs/sources.md`](../../docs/sources.md).
+
+The block [`psp-device`](psp-device) writes is derived from the PSP source
+in the same way, as compiled code is derived from its source: it is written
+outside the repository, carries the source's notices in its header and is
+never committed. `--check` fails on a tracked copy.

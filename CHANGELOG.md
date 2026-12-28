@@ -34,6 +34,13 @@ changed, and why it matters. The format is set out in
   interface's licence status (#38).
 - A release workflow: a version tag runs every CI gate and the licence gate
   before `cargo publish`, which waits on the `release` environment (#85).
+- `tools/oracle/psp-device`, which generates the PSP block from the pinned
+  PSP source with `capsaicin-verilog-a`, outside the repository, compiles it
+  and holds it to the oracle's deck and to itself in CI. The `emit` example
+  takes `--repository`, `--revision` and `--command` for a model whose source
+  is pinned outside the repository, and writes a header that names where the
+  block comes from and carries the source's notices, with `--notice` for a
+  statement that stands outside the files it reads (#526).
 
 ### Fixed
 
