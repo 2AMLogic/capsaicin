@@ -483,3 +483,46 @@ fn a_control_task_reached_from_a_loop_predicate_ends_the_evaluation() {
         );
     }
 }
+
+#[test]
+fn a_call_in_a_case_value_is_checked_only_when_the_value_is_reached() {
+    let body = |values: &str| {
+        format!(
+            "  analog function real rooted;
+    input x;
+    real x;
+    rooted = sqrt(x);
+  endfunction
+  analog begin : b
+    real y;
+    case (1.0)
+      {values}: y = 42.0;
+      default: y = 0.0;
+    endcase
+    I(p, n) <+ y;
+  end"
+        )
+    };
+    // A later value of the matching item, and of a later item.
+    assert_eq!(flow(&body("1.0, rooted(-1.0)"), 1.0).0, 42.0);
+    assert_eq!(flow(&body("1.0: y = 42.0; rooted(-1.0)"), 1.0).0, 42.0);
+    // Reached, since nothing before it matched.
+    assert!(fails(&body("2.0, rooted(-1.0)"), 1.0));
+    assert!(fails(&body("rooted(-1.0), 1.0"), 1.0));
+}
+
+#[test]
+fn a_function_body_may_hold_a_case() {
+    let body = "
+  analog function real pick;
+    input x;
+    real x;
+    case (x > 0.0)
+      1: pick = 2.0 * x;
+      default: pick = -x;
+    endcase
+  endfunction
+  analog I(p, n) <+ pick(V(p, n));";
+    assert_eq!(flow(body, 1.0), (2.0, 2.0));
+    assert_eq!(flow(body, -1.0), (1.0, -1.0));
+}

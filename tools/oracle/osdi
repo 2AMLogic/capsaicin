@@ -2,12 +2,16 @@
 # The oracle's Verilog-A models: PSP and BSIM-CMG, compiled to OSDI for the
 # pinned ngspice (tools/oracle/ngspice), which loads them through pre_osdi.
 #
-# usage: tools/oracle/osdi [--version | --path MODEL | --help]
+# usage: tools/oracle/osdi [--version | --path MODEL | --source | --help]
 #
 #   --version       install the compiler and the models if needed, then print
 #                   the compiler, the pins, the model versions and the paths
 #   --path MODEL    print the path of the verified OSDI file of MODEL:
 #                   psp103 or bsimcmg
+#   --source        fetch the PSP source at its pin if the checkout is not
+#                   there or differs from the pinned tree, and print the root
+#                   of that checkout; the compiler and the models are neither
+#                   installed nor read, so it runs on any platform
 #   --help          show this text
 #
 # What is pinned where. ngspice.lock beside this script names a commit of
@@ -15,9 +19,10 @@
 # release, URL and SHA-256, and the URL base of the BSIM-CMG source; two
 # more files of that commit, named in osdi.lock, hold the per-file digests
 # of that source and the script that prepares it for the compiler. osdi.lock
-# also names the revision of the PDK that vendors the PSP source. Every
-# source is fetched from its upstream at its revision, checked and compiled
-# here; nothing of it is committed.
+# also names the revision of the PDK that vendors the PSP source, and the
+# one file beside its directory that the PSP source includes. Every source
+# is fetched from its upstream at its revision, checked and compiled here;
+# nothing of it is committed.
 #
 # The compiler is copyleft and the models carry their authors' statements.
 # Both are used as external tools, for the oracle only: no build of capsaicin
@@ -93,22 +98,30 @@ fetch_file() {
 
 # --- the pins and the compiler ---------------------------------------------------
 
-resolve_pin() {
-  PDKS_REPO=$(lock_value "$NGSPICE_PIN" PDKS_REPO)
-  PDKS_REF=$(lock_value "$NGSPICE_PIN" PDKS_REF)
-  PDKS_LOCK=$(lock_value "$NGSPICE_PIN" PDKS_LOCK)
+# resolve_psp_pin: the pin of the PSP source alone, which needs neither the
+# pdks commit nor a platform the compiler runs on.
+resolve_psp_pin() {
   PSP_REPO=$(lock_value "$PIN_FILE" PSP_REPO)
   PSP_REF=$(lock_value "$PIN_FILE" PSP_REF)
   PSP_DIR=$(lock_value "$PIN_FILE" PSP_DIR)
+  PSP_DISCIPLINE=$(lock_value "$PIN_FILE" PSP_DISCIPLINE)
   PSP_VERSION=$(lock_value "$PIN_FILE" PSP_VERSION)
-  SUMS_PATH=$(lock_value "$PIN_FILE" PDKS_BSIMCMG_SUMS)
-  PREPARE_PATH=$(lock_value "$PIN_FILE" PDKS_BSIMCMG_PREPARE)
-  [[ $PDKS_REF =~ ^[0-9a-f]{40}$ ]] \
-    || die "$NGSPICE_PIN: PDKS_REF must be a full commit SHA, not '$PDKS_REF': a branch or tag name would move"
   [[ $PSP_REF =~ ^[0-9a-f]{40}$ ]] \
     || die "$PIN_FILE: PSP_REF must be a full commit SHA, not '$PSP_REF': a branch or tag name would move"
   [[ $PSP_VERSION =~ ^[0-9][0-9A-Za-z.]*$ ]] \
     || die "$PIN_FILE: PSP_VERSION '$PSP_VERSION' is not a version number"
+  PSP_SRC=$ORACLE_HOME/sources/$(basename "$PSP_REPO")-$PSP_REF
+}
+
+resolve_pin() {
+  resolve_psp_pin
+  PDKS_REPO=$(lock_value "$NGSPICE_PIN" PDKS_REPO)
+  PDKS_REF=$(lock_value "$NGSPICE_PIN" PDKS_REF)
+  PDKS_LOCK=$(lock_value "$NGSPICE_PIN" PDKS_LOCK)
+  SUMS_PATH=$(lock_value "$PIN_FILE" PDKS_BSIMCMG_SUMS)
+  PREPARE_PATH=$(lock_value "$PIN_FILE" PDKS_BSIMCMG_PREPARE)
+  [[ $PDKS_REF =~ ^[0-9a-f]{40}$ ]] \
+    || die "$NGSPICE_PIN: PDKS_REF must be a full commit SHA, not '$PDKS_REF': a branch or tag name would move"
 
   # The compiler publishes Linux x86-64 and macOS binaries, and nothing else.
   case $(uname -s)/$(uname -m) in
@@ -138,7 +151,6 @@ resolve_pin() {
   COMPILER_STAMP=$COMPILER_PREFIX/.oracle-stamp
   TARBALL_NAME=openvaf-r-$OPENVAF_VERSION-${PLAT/_/-}.tar.gz
   DISTFILE=$ORACLE_HOME/distfiles/$TARBALL_NAME
-  PSP_SRC=$ORACLE_HOME/sources/$(basename "$PSP_REPO")-$PSP_REF
   MODELS_DIR=$ORACLE_HOME/osdi
   STAMP=$MODELS_DIR/.oracle-stamp
   DIGESTS=$MODELS_DIR/.oracle-sha256
@@ -259,23 +271,63 @@ compile() {
   rm -f "$out.log"
 }
 
-# fetch_psp: the PSP source at its pinned revision, a shallow sparse fetch of
-# its one directory, the version in its header checked against the pin.
-fetch_psp() {
+# source_present: the checkout of the PSP source is at its pin, and the
+# directories the compilers read hold exactly the files of the pinned tree,
+# byte for byte: PSP_DIR, and the discipline file alone in its own.
+source_present() {
+  local tree meta path paths=() found
+  [ "$(git -C "$PSP_SRC" rev-parse HEAD 2>/dev/null)" = "$PSP_REF" ] || return 1
+  tree=$(git --no-replace-objects -C "$PSP_SRC" -c core.quotePath=false \
+    ls-tree -r "$PSP_REF" -- "$PSP_DIR" "$PSP_DISCIPLINE" 2>/dev/null) || return 1
+  [ -n "$tree" ] || return 1
+  # Each line is "MODE blob SHA<tab>PATH".
+  while IFS=$'\t' read -r meta path; do
+    [ -f "$PSP_SRC/$path" ] && [ ! -L "$PSP_SRC/$path" ] \
+      && [ "$(git hash-object --no-filters "$PSP_SRC/$path" 2>/dev/null)" = "${meta##* }" ] \
+      || return 1
+    paths+=("$path")
+  done <<<"$tree"
+  # A file the tree does not hold could be found by an include.
+  found=$(cd "$PSP_SRC" && find "$PSP_DIR" "$(dirname "$PSP_DISCIPLINE")" ! -type d | LC_ALL=C sort) \
+    || return 1
+  [ "$found" = "$(printf '%s\n' "${paths[@]}" | LC_ALL=C sort)" ]
+}
+
+# ensure_source: the PSP source at its pin, fetched if the checkout is not
+# there or differs from the pinned tree. Neither the compiler nor the models
+# are touched.
+ensure_source() {
+  if ! source_present; then
+    command -v git >/dev/null 2>&1 || die "missing: git"
+    fetch_psp
+    source_present || die "$PSP_SRC does not hold the files of $PSP_REF"
+  fi
+  check_psp_version
+}
+
+# check_psp_version: the version in the header of psp103.va is the pinned one.
+check_psp_version() {
   local header
+  header=$(awk '$1 == "//" && $2 == "Version:" { print $3; exit }' "$PSP_SRC/$PSP_DIR/psp103.va")
+  [ "$header" = "$PSP_VERSION" ] \
+    || die "psp103.va at $PSP_REF is PSP ${header:-with no stated version}, but $PIN_FILE pins $PSP_VERSION"
+}
+
+# fetch_psp: the PSP source at its pinned revision, a shallow sparse fetch of
+# its one directory and the discipline file it includes.
+fetch_psp() {
   log "fetching $PSP_REPO at $PSP_REF ($PSP_DIR)"
   rm -rf "$PSP_SRC"
   mkdir -p "$PSP_SRC"
   git init -q "$PSP_SRC"
+  # The files are compared with the tree byte for byte.
+  git -C "$PSP_SRC" config core.autocrlf false
   git -C "$PSP_SRC" remote add origin "https://github.com/$PSP_REPO.git"
-  git -C "$PSP_SRC" sparse-checkout set --no-cone "/$PSP_DIR/"
+  git -C "$PSP_SRC" sparse-checkout set --no-cone "/$PSP_DIR/" "/$PSP_DISCIPLINE"
   git -C "$PSP_SRC" fetch -q --depth 1 --filter=blob:none origin "$PSP_REF" \
     || die "cannot fetch $PSP_REF of $PSP_REPO"
   git -C "$PSP_SRC" -c advice.detachedHead=false checkout -q FETCH_HEAD
   [ "$(git -C "$PSP_SRC" rev-parse HEAD)" = "$PSP_REF" ] || die "$PSP_SRC is not at $PSP_REF"
-  header=$(awk '$1 == "//" && $2 == "Version:" { print $3; exit }' "$PSP_SRC/$PSP_DIR/psp103.va")
-  [ "$header" = "$PSP_VERSION" ] \
-    || die "psp103.va at $PSP_REF is PSP ${header:-with no stated version}, but $PIN_FILE pins $PSP_VERSION"
 }
 
 # fetch_bsimcmg: the BSIM-CMG source, file by file, each checked against the
@@ -306,7 +358,8 @@ build() {
   printf 'incomplete\n' >"$STAMP"
   # The sources and their checks come first: a pin that does not hold is
   # refused before the compiler is downloaded.
-  fetch_psp
+  # A checkout that holds is left in place: another run may be reading it.
+  ensure_source
   fetch_bsimcmg
   install_compiler
   # The flag the PDK's own compile script passes.
@@ -325,7 +378,18 @@ case ${1:-} in
   -h|--help) usage; exit 0 ;;
 esac
 
+case ${1:-} in
+  --source)
+    # Before resolve_pin: the source needs no compiler for this platform.
+    resolve_psp_pin
+    source_present || with_lock ensure_source
+    printf '%s\n' "$PSP_SRC"
+    exit 0
+    ;;
+esac
+
 resolve_pin
+
 if ! verified; then
   with_lock build
 fi

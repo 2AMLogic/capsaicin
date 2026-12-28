@@ -136,6 +136,7 @@ pin_lock=$(sed -n 's/^PDKS_LOCK=//p' "$HERE/ngspice.lock")
 psp_repo=$(sed -n 's/^PSP_REPO=//p' "$PIN")
 psp_ref=$(sed -n 's/^PSP_REF=//p' "$PIN")
 psp_dir=$(sed -n 's/^PSP_DIR=//p' "$PIN")
+psp_discipline=$(sed -n 's/^PSP_DISCIPLINE=//p' "$PIN")
 psp_pin=$(sed -n 's/^PSP_VERSION=//p' "$PIN")
 case $(uname -s)/$(uname -m) in
   Darwin/arm64) plat=macos_aarch64 ;;
@@ -183,6 +184,49 @@ holds '--path bsimcmg is the file --version named' test "$bsimcmg_osdi" = "$(mod
 holds '--path bsimcmg names a file' test -s "$bsimcmg_osdi"
 fail 'osdi --path with an unknown model is refused' "$OSDI" --path hicum
 has 'the refusal names the model' "unknown model 'hicum'"
+
+# --- --source: the PSP source at its pin, for capsaicin's own compiler -----------
+
+# The checkout tools/oracle/psp-device generates the PSP block from: at the
+# pinned revision, and holding the top file and the discipline file it
+# includes, which capsaicin's compiler reads where the model compiler does not.
+pass 'osdi --source exits 0' "$OSDI" --source
+psp_source=$out
+holds '--source names a directory' test -d "$psp_source"
+holds '--source holds psp103.va' test -f "$psp_source/$psp_dir/psp103.va"
+holds '--source holds the discipline file psp103.va includes' \
+  test -f "$psp_source/$psp_discipline"
+holds '--source is at PSP_REF' \
+  test "$(git -C "$psp_source" rev-parse HEAD 2>/dev/null)" = "$psp_ref"
+pass 'a second --source exits 0' "$OSDI" --source
+holds '--source is stable across runs' test "$out" = "$psp_source"
+
+# A cached checkout that differs from the pinned tree is not handed out: it
+# is fetched again. In a home of its own, so the cache of the run is not
+# touched; and as on a platform the compiler has no binary for, with curl
+# refusing, since the source needs neither.
+stale_home=$WORK/stale-home
+stale=$stale_home/sources/$(basename "$psp_source")
+mkdir -p "$stale_home/sources" "$WORK/arm64-bin"
+cp -R "$psp_source" "$stale"
+# shellcheck disable=SC2016 # $1 is the shim's own
+printf '#!/bin/sh\ncase $1 in -m) echo aarch64 ;; *) echo Linux ;; esac\n' >"$WORK/arm64-bin/uname"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/arm64-bin/curl"
+chmod +x "$WORK/arm64-bin/uname" "$WORK/arm64-bin/curl"
+stale_source() {
+  CAPSAICIN_ORACLE_HOME=$stale_home PATH=$WORK/arm64-bin:$PATH "$OSDI" --source
+}
+include=$psp_dir/PSP103_scaling.include
+pass 'osdi --source runs with no compiler for the platform' stale_source
+printf '// changed\n' >>"${stale:?}/${include:?}"
+pass 'osdi --source over a changed include exits 0' stale_source
+holds 'the changed include is the pinned one again' cmp -s "$stale/$include" "$psp_source/$include"
+rm "${stale:?}/${include:?}"
+pass 'osdi --source over a missing include exits 0' stale_source
+holds 'the missing include is there again' cmp -s "$stale/$include" "$psp_source/$include"
+: >"${stale:?}/${psp_dir:?}/disciplines.vams"
+pass 'osdi --source over an added file exits 0' stale_source
+holds 'the added file is gone' test ! -e "$stale/$psp_dir/disciplines.vams"
 
 # --- the decks: what the oracle prints, against the expected files -----------------
 

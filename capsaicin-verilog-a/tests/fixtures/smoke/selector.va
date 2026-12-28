@@ -1,0 +1,30 @@
+`include "disciplines.va"
+
+// A smoke test of the compiler: a conductance that a `case` on a parameter
+// selects, under a `case` on the bias that adds a quadratic term in forward
+// bias. Written for this repository; not a model of any device and not a
+// PDK file.
+module smoke_selector(p, n);
+  inout p, n;
+  electrical p, n;
+
+  (* desc = "which conductance is selected" *)
+  parameter integer geometry = 0 from [0:inf);
+  (* desc = "resistance of geometry 0", units = "Ohms" *)
+  parameter real r = 1.0k from (0.0:inf);
+
+  analog begin : evaluate
+    real v, g, i;
+    v = V(p, n);
+    case (geometry)
+      0: g = 1.0 / r;
+      1, 2: g = 2.0 / r;
+      default: g = 4.0 / r;
+    endcase
+    case (v > 0.0)
+      1: i = g * v * (1.0 + v);
+      default: i = g * v;
+    endcase
+    I(p, n) <+ i;
+  end
+endmodule

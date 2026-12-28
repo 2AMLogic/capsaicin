@@ -7,7 +7,7 @@ per instance, evaluated in one call by the Newton iteration of
 [capsaicin](https://github.com/2AMLogic/capsaicin).
 
 The devices here are the compiler's smoke-test models, a resistor, a
-capacitor and a diode, written ahead of time from the fixtures under
+capacitor, a diode and a selector that exercises `case`, written ahead of time from the fixtures under
 `capsaicin-verilog-a/tests/fixtures/smoke/` and committed. They are tests of
 the compiler, not supported device models. The header of each generated
 file records the command that writes it; `tests/generated.rs` regenerates
@@ -17,6 +17,9 @@ graph, in its currents and conductances and in its charges and
 capacitances; `tests/transient.rs` runs the capacitor over prescribed
 waveforms through `capsaicin::transient::ChargeHistory`; `tests/oracle.rs`
 and `tests/transient_oracle.rs` run decks built on the blocks against the
-pinned ngspice, in the operating point and in time.
+pinned ngspice, in the operating point and in time. `tests/psp_block/compare.rs`
+is not a test of this crate: `tools/oracle/psp-device` in the repository
+copies it beside the block it generates from the pinned PSP source, outside
+the repository, and compiles it there.
 `docs/verilog-a.md` in the repository describes the emitted interface and
 its conventions.

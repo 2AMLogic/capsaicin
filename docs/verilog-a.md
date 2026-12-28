@@ -45,7 +45,8 @@ new dependency must be permissively licensed.
 is also derived from the Verilog-A. The compiler itself is written here from
 the Verilog-AMS language reference manual, a published standard that the
 `CONTRIBUTING.md` table lets anyone read. The simulator loads no third-party
-code at run time.
+code at run time. So a block generated from the PSP source is written
+outside the repository and never committed ([below](#the-psp-block)).
 
 Route B is the only route whose licence position is settled today.
 
@@ -565,8 +566,9 @@ diode under `tests/fixtures/smoke/` need:
 | Variables | `real` and `integer` declarations with initialisers, at module level and at the head of a named block | 3.2, 5.3 |
 | Attributes | `(* name = value, flag *)` before a module, a module item, a declaration or a statement; a reserved word can be an attribute name, as `units` is one of the standard attributes (crate's rule) | 2.9 |
 | Analog functions | `analog function [real\|integer] name;`, `input` declarations, `real`, `integer` and parameter declarations, one statement and `endfunction` | 4.7, Syntax 4-5 |
-| Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if` or a system task | 5.2 |
+| Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if`, a `case` or a system task | 5.2 |
 | Statements | `x = v;`, `V(a, b) <+ v;` (the left side an identifier, `potential` or `flow` of one branch or net, or of two nets), `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, `$warning("...", x);`, `$error("...", x);`, `$fatal(n, "...", x);`, `$finish(n);`, `$stop(n);`, and a `;` that stands for no statement | A.6.4, 9.7 |
+| Case | `case (e) item {item} endcase`, at least one item, each `e {, e}: s` or `default: s`, the colon after `default` optional, and at most one `default` | 5.8.3, A.6.7 |
 | Loops | `while (c) s`, the statement `s` any statement, loops included; an `else` after a loop binds to the nearest `if` | 5.9.1, A.6.8 |
 | Aliases | `aliasparam name = parameter;` at module level, one alias per declaration, with attributes; `aliasparam name = $mfactor;` names a hierarchical parameter system function | 3.4.7, 9.18, A.2.1.1 |
 | Expressions | numbers as written (a size before a based constant is part of it), strings, identifiers, every operator of Table 4-1 with the precedence of Table 4-3, parentheses, and `?:` | 4.2 |
@@ -591,10 +593,12 @@ Rules a reader of the tree meets:
   ports `a` and `b` with no discipline (crate's reading of A.2.1.2).
 - A statement of the tree is one `if` for an `if`, `else if`, `else` chain:
   the arms are listed in order and the `else` is kept apart.
+- A `case` statement keeps its items in source order and its `default`
+  apart, so where the `default` was written is not kept: it has no effect.
 
 Everything else in the language is a diagnostic (`unsupported_statement`
 or `unsupported_construct`) and is skipped whole, so that one run reports
-every problem it can find: `case`, the `for`, `repeat` and `forever`
+every problem it can find: `casex` and `casez`, the `for`, `repeat` and `forever`
 loops, event and delay control, the
 indirect contribution `V(a) : I(a) == v;`, `analog initial`, an `output` or
 `inout` argument of an analog function, arrays and vector nets, hierarchical
@@ -646,7 +650,7 @@ The diagnostics of the parser:
 |---|---|---|
 | `unexpected_token` | a token that cannot stand where it is, or a closing delimiter that does not match its opener | `` expected ')' to close the argument list opened at t.va:3:14, found ']' `` |
 | `unexpected_eof` | the input ends inside a construct the parser has not finished | `` expected an expression, found the end of the input ``; `` expected 'end' to close the block opened at t.va:2:18 `` |
-| `unsupported_statement` | a statement of the language the subset does not accept; the statement is skipped whole | `` the 'case' statement is not supported `` |
+| `unsupported_statement` | a statement of the language the subset does not accept; the statement is skipped whole | `` the 'casex' statement is not supported `` |
 | `unsupported_construct` | a construct of the language the subset does not accept | `` arrays are not supported `` |
 | `nesting_too_deep` | deeper than `max_nesting_depth`, or an expression higher than `max_expression_depth` | `` nested deeper than the limit of 200 ``; `` expression deeper than the limit of 500 `` |
 
@@ -747,6 +751,12 @@ compact model the oracle compiles.
   against a central difference and the slope of a voltage-dependent
   carried value, a loop that reads `ddt`, the inspection of every node,
   and an `if` inside the body.
+- `tests/case.rs` lowers `case` statements written in the test beside the
+  `if` chains they stand for, and requires equal values and derivatives, or
+  equal diagnostics: parameter and bias-dependent selectors, several
+  expressions in an item, overlapping items, a missing `default`, definite
+  assignment, and `ddt` and zero potential contributions under each kind of
+  selector.
 - `tests/parser.rs` is the tree of short inputs written in the test:
   ordered ports, the ANSI header, branches and their endpoints, parameter
   and variable declarations, every form of range with `inf`, statement
@@ -1063,7 +1073,8 @@ notion of a function, and they are those of the hand-inlined equations.
   are. An operation holding `ddt` or `ddx` evaluates every operand (4.2.3),
   so its calls are always checked; an operator in the arguments of a noise
   function, which are dropped, does not count. Those called in a `while`
-  condition are checked at every test, the failing one included.
+  condition are checked at every test, the failing one included. Those
+  called in a `case` value are checked only if no earlier value matched.
 - A local's initialiser is one of the function's statements, checked only
   where the function is called. A call in the argument of a task that prints
   (`$strobe`, `$warning`, `$error`, the message of `$fatal`) checks nothing,
@@ -1080,14 +1091,36 @@ The generated block has the limits of the inlined equations: in particular
 the emitter refuses a varying real converted to an `integer`, argument or
 return value included, and an integer division by a varying divisor.
 
-On BSIM-CMG 107.0.0 (the source [`sources.md`](sources.md) records, with
-stand-ins for `disciplines.vams` and `constants.vams`), `examples/resolve.rs`
-reports no diagnostic about an analog function, 2026-12-28: what remains
-from the parser is four `case` statements (#547). With the `case` blocks
-blanked in a scratch copy, so that lowering runs, it reports 27
-`unsupported_operation` diagnostics for variables that may read a retained
-value, none about a function. Blanking the blocks changes the module, so the
-list is not final.
+#### The constructs of BSIM-CMG 107.0.0
+
+**Status, 2026-12-28 (#547, #548).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
+of `CedarEDA/CMC.jl` at `548cc7aec3fabcc6765b38eaa8ecef1b2630607a`, read
+with stand-ins, not committed, for `disciplines.vams` and `constants.vams`
+(the latter defining `M_PI` and `P_CELSIUS0`), through the `resolve`
+example:
+
+```sh
+cargo run -p capsaicin-verilog-a --example resolve -- \
+  -I <dir of the stand-ins> <CMC.jl>/cmc_models/bsimcmg107/bsimcmg.va
+```
+
+The model does not lower yet. The four `case` statements on `GEOMOD` and
+the four analog functions parse and lower, and the run reports 28
+diagnostics, all `unsupported_operation`, "may read a value retained from a
+previous analog evaluation":
+
+- `Tcen0`, which one of the `case` statements assigns in all four items and
+  no `default`, with no assignment before it. The equivalent `if` chain with
+  no final `else` is refused too.
+- `LeffCV_acc`, `T3`, `nVtm`, `beta`, `PTWGR_t`, `cdop`, `dvth_all`,
+  `veseff`, `UC_t`, `RSDRR_t`, `RDDRR_t`, `Vdsat`, `VSAT1R_t`, `MEXPR_t`,
+  `sid`, `CDSCDR_i`, `PHIBE_i`, `K1_i`, `K11_i`, `K1SAT_i`, `K1SAT1_i`,
+  `VSAT1R_i`, `PTWGR_i`, `PDIBL1R_i`, `MEXPR_i`, `UC_i` and `UC1_i`.
+
+The model's three zero potential contributions
+(`bsimcmg_body.include` lines 3914, 3924 and 3932) stand under
+`` `ifdef __NQSMOD1__ ``, `__NQSMOD2__` and `__RGATEMOD__`, which this
+command does not define, so this run says nothing about them.
 
 #### What R3_CMC and MOSVAR are still refused for
 
@@ -1233,6 +1266,19 @@ can change during a simulation, and the `Site` of the construct it lowers.
   with each `if` grouped into one entry per branch.
   An `else if` is reached only when the earlier conditions are zero
   (5.8.1).
+- A `case` (5.8.3) lowers as the `if` chain it stands for: one arm per item,
+  in source order, whose condition is `selector == e` for each of the item's
+  expressions joined by short-circuiting `||`, and the `default` as the final
+  `else`. The selector is lowered once. The search stops at the first match
+  even when an expression contains an analog operator. Within each expression
+  the evaluation rules of 4.2.3 apply. If no item matches, only the `default`
+  runs, if present. Every rule of an
+  `if` follows: a selector and expressions made of literals and parameters
+  admit `ddt` and zero potential contributions in the arms, one that can
+  change does not, and without a `default` a variable assigned only in the
+  items is not definitely assigned, even where the items list every value
+  the selector's range allows. A truth value compared with an integer is
+  refused, as for `==`.
 - `ddt` takes one operand, a real. It cannot stand in an `if` or a `?:`
   whose condition can change during the simulation (4.5.15, 5.8.1); with a
   condition made of literals and parameters it lowers to a `Select` over
@@ -1884,7 +1930,7 @@ and `Unsupported` for the rest:
 
 #### Against the oracle
 
-Four operating-point decks built on the generated devices are compared
+Five operating-point decks built on the generated devices are compared
 with the pinned oracle in `tests/oracle_decks/` of
 `capsaicin-verilog-a-devices`, on the pattern of
 `capsaicin/tests/newton_decks`: the deck, its `.expected` file as
@@ -1900,6 +1946,7 @@ solves it at the default tolerances and again at 1e-12, and compares.
 | `smoke_diode_forward` | a diode through 1 kOhm from 5 V at 27 °C | the built-in diode, `is = 1e-14`, `n = 1` | one, at 300.15 K |
 | `smoke_diode_reverse` | a diode of `is = 1n` through 1 kOhm from −1 V | a behavioural source with the fixture's equation | one, at 300.15 K |
 | `smoke_diode_hot` | a diode through 1 kOhm from 5 V at 77 °C | a behavioural source with the fixture's equation at 350.15 K | one, at 350.15 K |
+| `smoke_selector_case` | four selectors, one per item of the fixture's two `case` statements, three in forward and one in reverse bias, at 27 °C | behavioural sources with the fixture's equations as ternaries | four, at 300.15 K |
 
 The freshly compiled `flow_reads` fixture in
 `capsaicin-verilog-a-devices/tests/compiled/` compares three output
@@ -2067,6 +2114,104 @@ closed-form currents and conductances, or the graph.
   the ramps and none of it is read, while the current into `x` carries it
   as a capacitor of `c` driven the same way does, within 1e-15 relative.
 
+#### The PSP block
+
+**Status, 2026-12-28 (#526).** The quasi-static module emits, and its
+block is held to the oracle. The Rust is derived from the PSP source, so
+it is never committed ([above](#licence-exposure)):
+[`tools/oracle/psp-device`](../tools/oracle/README.md#the-psp-block) writes
+it outside the repository, compiles it with its comparison, runs the
+comparison and removes the crate; CI runs it with `--check`.
+
+- **It emits with no diagnostic and no refusal.** From the checkout
+  `tools/oracle/osdi --source` provides, with `psp103/` and `mosvar/` as
+  its include paths and no define but the preprocessor's own, the `emit`
+  example writes about 141,000 lines, 7.4 MB, which `rustfmt` lays out as
+  156,778 lines.
+  No construct of the module reaches a refusal of "What is
+  refused" above.
+- **The header names where the block comes from.** For a model whose
+  source is pinned outside the repository, `emit_pinned` writes, in place
+  of the regeneration instruction of a committed device, the repository
+  `IHP-GmbH/IHP-Open-PDK`, the revision `PSP_REF` names, the command that
+  writes the file again, and the block of `//` lines each file the
+  preprocessor read opens with, each block once: the ownership notices of the
+  PSP files and the Accellera statement of `discipline.h`. The CMC in-code
+  statement, with its disclaimer and conditions, stands in
+  `releasenotesPSP103.8.2.txt`; the command reads it from the checkout and
+  passes it with `--notice`, and `--check` looks for it in the header. The
+  `emit` example takes the three as `--repository`, `--revision` and
+  `--command`, which go together.
+- **The bytes are the same from any checkout.** The command runs the
+  emitter from the root of the source checkout with every path relative to
+  it, and hands `rustfmt` a configuration file of its own, so that no
+  `rustfmt.toml` above the working directory applies. `--check` generates
+  a second block from a copy of the source in another directory and fails
+  on a difference in the bytes.
+- **What the command sets for itself.** `rustfmt` overflows the default
+  8 MB stack on the file and runs with an unlimited one. rustc does not
+  finish the file with debug information on: with `line-tables-only` it
+  ran a quarter of an hour and died with a segmentation fault, where the
+  dev profile with debug information off compiles the crate in about
+  25 s. So the crate is built that way, unoptimized, and the
+  environment's `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG`,
+  which override the profile of a manifest, are set to `0`. An optimized
+  build does not complete in practice either (#550): with
+  `opt-level = 3` the kernel's OOM killer ended rustc at 57 GB of resident
+  memory after 2 min 23 s, on an `evaluate` of about 100,000 lines. The
+  comparison makes no speed claim.
+
+The comparison is `tests/psp_block/compare.rs` of
+`capsaicin-verilog-a-devices`, compiled against the crate. It builds
+`tools/oracle/decks/psp103.sp.in` with the block and holds the block to
+`tools/oracle/expected/psp103.txt` by the rule of
+`tools/oracle/test-osdi.sh`, and to itself:
+
+- the fifteen drain currents of the deck, within the expected file's
+  `reltol` 1e-9, a point passing unchecked only when both magnitudes are
+  below its floor of 1e-12 A;
+- the same fifteen with the circuit's own gmin placed by the block, within
+  that `reltol` plus an absolute allowance of 1e-11 A, which covers the gmin
+  term below;
+- the currents, and the charges, of every terminal of the device summing
+  to zero, within 1e-12 of the sum of their magnitudes;
+- every conductance and every capacitance against a central difference of
+  its current or charge with a step of 1e-6 V, within 1e-7 of the largest
+  of its kind at the point;
+- a lane of a block of six instances that differ in geometry, multiplier
+  and temperature equal to the instance evaluated alone, to the bit; and
+  the deck solved to the same currents and terminal voltages with its three
+  devices in one block and in three.
+
+Two conventions reconcile the deck, as those of the smoke decks do:
+
+- **gmin.** The oracle passes its `gmin` to the compiled model through
+  `$simparam("gmin", 0.0)`, and the model places it inside the device. The
+  block places the circuit's own `gmin` across the branches it contributes
+  to, which for this model are the internal node's, a different set. The
+  faithful comparison therefore carries `gmin` in the block's `simparams`
+  and sets the circuit's to zero; with the block placing it as well, the
+  currents differ from the oracle's by a term of the order of `gmin * V`,
+  4e-12 A at the deck's biases, which the sub-threshold points show.
+- **`$vt` constants.** The oracle's compiled model agrees with
+  `Constants::CODATA_2014`, as its built-in diode does.
+
+**One record, 2026-12-28.**
+
+| Item | Value |
+|---|---|
+| Circuit | `tools/oracle/decks/psp103.sp.in`, unmodified: three devices at five gate points |
+| Workload | the operating point of the deck at each gate voltage, and the block's currents, charges and derivatives at each |
+| Hardware | a shared cloud host with 8 vCPUs; nothing is timed |
+| Threads | one |
+| Toolchain | rustc 1.101.0; `rustfmt` of the same toolchain; the dev profile with debug information off |
+| Reference version | the ngspice of `tools/oracle/ngspice.lock` (ngspice 47), with the PSP 103.8.2 model OpenVAF-r v24.0.2mob compiled, as `tools/oracle/expected/psp103.txt` records |
+| Command | `tools/oracle/psp-device --check`, from the repository root |
+| Result | every current within the expected file's tolerance, the largest difference 9.0e-4 of it at `i(vdb)` and `vga = 0.3 V`, which is 9.0e-13 relative; every point by the direct iteration in 3 iterations at `reltol` 1e-12. The terminal currents and charges sum to zero within 7.0e-17 and 4.0e-17 of their magnitudes; the conductances are within 6.7e-4 of the finite-difference tolerance and the capacitances within 9.0e-3; a lane of a mixed block and the instance alone differ by nothing, as the deck's currents and terminal voltages do between one block and three |
+| Date | 2026-12-28 |
+
+The full bias, geometry and temperature matrix is #284.
+
 ## What would change this
 
 - #25 finds that the models need language well beyond algebra and `ddt`
@@ -2110,8 +2255,13 @@ its own record.
   program; the PSP and BSIM-CMG Verilog-A at the revisions the oracle
   compiles, their headers read; and the pdks lock at the pinned commit. All
   registered in [`sources.md`](sources.md).
+- For the PSP block (#526): the same PSP source, at the revision
+  `tools/oracle/osdi.lock` pins, run through the emitter and read for the
+  notices its header carries; the oracle's expected file, which
+  `tools/oracle/test-osdi.sh` had confirmed. Registered in
+  [`sources.md`](sources.md).
 
 No copyleft simulator or compiler source was opened for this study, nor
 for the update. Nor for the token stream. Nor for the syntax tree. Nor for
 name resolution and the expression graph. Nor for the derivatives, the
-emitter or the charge.
+emitter or the charge. Nor for the PSP block.

@@ -50,6 +50,9 @@ use capsaicin_verilog_a_devices::generated::smoke_diode::{SmokeDiode, SmokeDiode
 use capsaicin_verilog_a_devices::generated::smoke_resistor::{
     SmokeResistor, SmokeResistorInstance,
 };
+use capsaicin_verilog_a_devices::generated::smoke_selector::{
+    SmokeSelector, SmokeSelectorInstance,
+};
 use capsaicin_verilog_a_devices::{Argument, Constants};
 
 #[path = "../../capsaicin/tests/oracle_check/mod.rs"]
@@ -146,6 +149,23 @@ fn build(name: &str) -> Built {
             blocks.push(diode(1e-14, 1.0, 350.15));
             names.push(vec!["d1"]);
         }
+        "smoke_selector_case" => {
+            circuit
+                .voltage_source("v1", "in", "0", 5.0)
+                .resistor("r1", "in", "a", 1e3)
+                .nonlinear("d1", ["a", "0"])
+                .nonlinear("d2", ["a", "b"])
+                .nonlinear("d3", ["b", "0"])
+                .voltage_source("v2", "c", "0", -2.0)
+                .resistor("r2", "c", "e", 1e3)
+                .nonlinear("d4", ["e", "0"]);
+            let instances = [0, 2, 3, 1].map(|geometry| {
+                SmokeSelectorInstance::bind(300.15, &[("geometry", Argument::from(geometry))])
+                    .unwrap()
+            });
+            blocks.push(Box::new(SmokeSelector::from_instances(&instances).unwrap()));
+            names.push(vec!["d1", "d2", "d3", "d4"]);
+        }
         other => panic!("no circuit is built for the deck {other}"),
     }
     let assembly = circuit.assemble().unwrap();
@@ -169,8 +189,8 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
     let decks = decks();
     assert_eq!(
         decks.len(),
-        4,
-        "the four decks of this module's documentation"
+        5,
+        "the five decks of this module's documentation"
     );
     for deck in &decks {
         check_expected_file(deck);

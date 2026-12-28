@@ -5,3 +5,4 @@
 pub mod smoke_capacitor;
 pub mod smoke_diode;
 pub mod smoke_resistor;
+pub mod smoke_selector;

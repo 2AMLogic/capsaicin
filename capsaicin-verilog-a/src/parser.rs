@@ -104,6 +104,8 @@ const KEYWORD_FUNCTIONS: &[&str] = &[
 const UNREAD_BLOCKS: &[(&str, &str)] = &[
     ("begin", "end"),
     ("case", "endcase"),
+    ("casex", "endcase"),
+    ("casez", "endcase"),
     ("connectmodule", "endmodule"),
     ("connectrules", "endconnectrules"),
     ("discipline", "enddiscipline"),
@@ -493,9 +495,9 @@ impl<'a> Run<'a> {
                 TokenKind::Keyword(word) => Some(*word),
                 _ => None,
             };
-            let opening = word.is_some_and(|word| {
-                word == open || (open == "case" && matches!(word, "casex" | "casez"))
-            });
+            // The three forms of `case` share their closing word.
+            let case = |word: &str| matches!(word, "case" | "casex" | "casez");
+            let opening = word.is_some_and(|word| word == open || (case(open) && case(word)));
             let closing = word.is_some_and(|word| {
                 UNREAD_BLOCKS
                     .iter()
@@ -1860,6 +1862,7 @@ impl<'a> Run<'a> {
             }
             TokenKind::Keyword("begin") => return Some(self.block(first, attributes, before_else)),
             TokenKind::Keyword("if") => StatementKind::If(self.if_statement(before_else)?),
+            TokenKind::Keyword("case") => StatementKind::Case(self.case_statement(before_else)?),
             TokenKind::Keyword("while") => {
                 let (condition, body) = self.while_statement(before_else)?;
                 StatementKind::While { condition, body }
@@ -2123,6 +2126,123 @@ impl<'a> Run<'a> {
             }
         }
         Some(IfStatement { arms, otherwise })
+    }
+
+    /// `case (e) item {item} endcase`, where an item is `e {, e}: s` or
+    /// `default [:] s` (LRM 5.8.3).
+    fn case_statement(&mut self, before_else: bool) -> Option<CaseStatement> {
+        let keyword = self.pos;
+        let opened = self.bump().expect("the caller checked 'case'");
+        let Some(selector) = self.case_selector() else {
+            // Without a selector the items cannot be told from it.
+            self.pos = keyword;
+            self.skip_block("case");
+            return None;
+        };
+        let mut items = Vec::new();
+        let mut default = None;
+        let mut defaulted = false;
+        // Whether any item was written, readable or not.
+        let mut written = false;
+        while !self.eat_keyword("endcase") && !self.full() {
+            if self.at_eof() || (self.at_statement_boundary() && !self.at_keyword("else")) {
+                let terminator = format!(
+                    "'endcase' to close the 'case' opened at {}",
+                    self.position_of(opened)
+                );
+                if self.at_eof() {
+                    self.error_eof(
+                        DiagnosticKind::UnexpectedEof,
+                        format!("expected {terminator}"),
+                    );
+                } else {
+                    self.expected(&terminator);
+                }
+                return None;
+            }
+            // An enclosing `if` claims its `else` past a missing `endcase`.
+            if before_else && self.at_keyword("else") {
+                self.expected("'endcase'");
+                return None;
+            }
+            written = true;
+            let before = self.pos;
+            if self.at_keyword("default") {
+                if defaulted {
+                    self.error_here(
+                        DiagnosticKind::UnexpectedToken,
+                        "a 'case' statement has at most one 'default'",
+                    );
+                }
+                defaulted = true;
+                self.bump();
+                self.eat_punct(":");
+                let body = self.statement("a statement after 'default'", before_else);
+                default = body.map(Box::new).or(default);
+            } else if let Some(values) = self.case_values() {
+                if let Some(body) = self.statement("a statement after ':'", before_else) {
+                    items.push(CaseItem {
+                        values,
+                        body: Box::new(body),
+                    });
+                }
+            } else {
+                self.sync_case_item();
+            }
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        if !written {
+            // The last token read is the `endcase`.
+            self.error_at(
+                self.pos - 1,
+                DiagnosticKind::UnexpectedToken,
+                "expected an item before 'endcase'",
+            );
+        }
+        Some(CaseStatement {
+            selector,
+            items,
+            default,
+        })
+    }
+
+    /// The bracketed selector of a `case`.
+    fn case_selector(&mut self) -> Option<Expr> {
+        if !self.expect_punct("(", "'(' after 'case'") {
+            return None;
+        }
+        let selector = self.expression()?;
+        self.expect_punct(")", "')' after the selector of 'case'")
+            .then_some(selector)
+    }
+
+    /// The expressions of a `case` item and the `:` after them.
+    fn case_values(&mut self) -> Option<Vec<Expr>> {
+        let mut values = vec![self.expression()?];
+        while self.eat_punct(",") {
+            values.push(self.expression()?);
+        }
+        self.expect_punct(":", "':' after the expressions of a 'case' item")
+            .then_some(values)
+    }
+
+    /// Skips past the `;` that ends a `case` item the parser could not
+    /// read, or up to what closes the statement around it.
+    fn sync_case_item(&mut self) {
+        while let Some(kind) = self.peek_kind() {
+            match kind {
+                TokenKind::Punct(";") => {
+                    self.bump();
+                    break;
+                }
+                TokenKind::Keyword("end" | "endcase" | "endmodule") => break,
+                _ => {
+                    self.bump();
+                }
+            }
+        }
     }
 
     /// `while (c) s` (LRM 5.9.1).

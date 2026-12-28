@@ -11,7 +11,9 @@
 # The PSP source is pinned here, to its own revision. The pdks commit names
 # an older revision of the same PDK, which vendors an older PSP; the oracle
 # evaluates the revision docs/pdk-models.md records, and PSP_VERSION is what
-# the header of psp103.va must say.
+# the header of psp103.va must say. PSP_DISCIPLINE is the one file outside
+# PSP_DIR that psp103.va includes, found through its include path; the
+# checkout holds that file too, for capsaicin's own compiler.
 #
 # Read by tools/oracle/osdi. KEY=value, no quotes, no spaces around "=".
 
@@ -21,4 +23,5 @@ PDKS_BSIMCMG_PREPARE=ngspice/bsimcmg107/prepare.sh
 PSP_REPO=IHP-GmbH/IHP-Open-PDK
 PSP_REF=e73adb4045731ddec21634146d536380057f6a26
 PSP_DIR=ihp-sg13g2/libs.tech/verilog-a/psp103
+PSP_DISCIPLINE=ihp-sg13g2/libs.tech/verilog-a/mosvar/discipline.h
 PSP_VERSION=103.8.2
