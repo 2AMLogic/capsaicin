@@ -9,7 +9,8 @@
 //! history and writes a [`Trial`], and only [`ChargeHistory::accept`]
 //! advances the history. A step the caller rejects, and every iteration of
 //! a Newton loop at one time point, therefore leaves the accepted history
-//! as it was.
+//! as it was. The circuit path of a transient (`super::blocks`) gives
+//! each placed block one history and drives it the same way.
 //!
 //! The rule is a [`Rule`]: backward Euler, the trapezoidal rule or Gear-2,
 //! the three rows of the companion equations in
@@ -274,7 +275,7 @@ impl Trial {
 /// - **What advances the history.** Only an accepted trial: every trial
 ///   evaluation reads the history through a shared reference, however many
 ///   there are at one time point and whatever their times.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ChargeHistory {
     terminals: usize,
     lanes: usize,
@@ -289,6 +290,34 @@ pub struct ChargeHistory {
     charge: Vec<f64>,
     /// `dq/dt` at the last accepted point, `[terminal][lane]`.
     derivative: Vec<f64>,
+}
+
+impl Clone for ChargeHistory {
+    fn clone(&self) -> Self {
+        Self {
+            terminals: self.terminals,
+            lanes: self.lanes,
+            rule: self.rule,
+            state: self.state,
+            steps: self.steps,
+            time: self.time,
+            charge: self.charge.clone(),
+            derivative: self.derivative.clone(),
+        }
+    }
+
+    /// Keeps the buffers: the circuit path of a transient copies a history
+    /// at every first-step check, and a step allocates nothing.
+    fn clone_from(&mut self, source: &Self) {
+        self.terminals = source.terminals;
+        self.lanes = source.lanes;
+        self.rule = source.rule;
+        self.state = source.state;
+        self.steps = source.steps;
+        self.time = source.time;
+        self.charge.clone_from(&source.charge);
+        self.derivative.clone_from(&source.derivative);
+    }
 }
 
 impl PartialEq for ChargeHistory {
@@ -396,16 +425,6 @@ impl ChargeHistory {
     /// a panic in a block evaluator.
     pub fn linearize(&self, block: &dyn Block, time: f64, v: &[f64], gmin: f64, trial: &mut Trial) {
         trial.state = None;
-        self.check(block, trial);
-        assert_eq!(
-            v.len(),
-            self.terminals * self.lanes,
-            "{lanes} instances of {terminals} terminals read {points} voltages, {given} given",
-            lanes = self.lanes,
-            terminals = self.terminals,
-            points = self.terminals * self.lanes,
-            given = v.len()
-        );
         assert!(
             time.is_finite(),
             "a trial at {time} is not at a finite time"
@@ -424,6 +443,31 @@ impl ChargeHistory {
             let h1 = self.time[1].map_or(0.0, |before| last - before);
             companion(self.rule.method(), self.order(), h, h1)
         });
+        self.linearize_with_companion(block, time, v, gmin, coefficients, trial);
+    }
+
+    /// The circuit supplies its own companion, including for the
+    /// artificial steps at a jump that share one physical timestamp.
+    pub(super) fn linearize_with_companion(
+        &self,
+        block: &dyn Block,
+        time: f64,
+        v: &[f64],
+        gmin: f64,
+        coefficients: Option<[f64; 4]>,
+        trial: &mut Trial,
+    ) {
+        trial.state = None;
+        self.check(block, trial);
+        assert_eq!(
+            v.len(),
+            self.terminals * self.lanes,
+            "{lanes} instances of {terminals} terminals read {points} voltages, {given} given",
+            lanes = self.lanes,
+            terminals = self.terminals,
+            points = self.terminals * self.lanes,
+            given = v.len()
+        );
         // A block writes every entry; clearing first keeps a block that
         // leaves some alone from carrying the last trial's values over.
         trial.linearized.clear();
@@ -491,8 +535,6 @@ impl ChargeHistory {
     /// [`linearize`](Self::linearize) from the current accepted snapshot.
     pub fn accept(&mut self, trial: &Trial) {
         self.check_trial(trial);
-        // A current trial advances past the accepted time: `linearize`
-        // saw to it.
         assert!(
             trial.state == Some(self.state),
             "the trial must be linearized successfully from the current charge history"

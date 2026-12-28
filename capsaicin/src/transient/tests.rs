@@ -591,3 +591,38 @@ fn a_waveform_for_an_unknown_source_is_refused() {
         })
     );
 }
+
+/// At 1 s a 1e-16 s companion duration rounds away. Keep the node at
+/// rest until the last pre-jump point, then lower the ceiling there so
+/// this test reaches that condition without a million stationary steps.
+#[test]
+fn a_jump_uses_the_same_sub_ulp_duration_for_built_in_and_block_charge() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v", "in", "0", 0.0)
+        .capacitor("c1", "in", "mid", 1e-9)
+        .nonlinear("c2", ["mid", "0"])
+        .resistor("r", "mid", "0", 1e6);
+    let assembly = circuit.assemble().unwrap();
+    let t = 1.0_f64;
+    let jump = Waveform::pwl(vec![(0.0, 0.0), (t.next_down(), 0.0), (t, 1.0)]).unwrap();
+    let block = Capacitors(vec![3e-9]);
+    let mut run = TransientAnalysis::with_blocks(
+        &assembly,
+        Tran::new(0.1, 1.01),
+        &Sources::new([("v", jump)]),
+        &InitialConditions::default(),
+        &[(&block, &[0])],
+    )
+    .unwrap();
+    while run.step().unwrap().unwrap().time < t.next_down() {}
+    run.max_step = 1e-6;
+    assert_eq!(t + run.max_step * super::JUMP_STEP, t);
+    let mid = assembly.node_unknown("mid").unwrap() as usize;
+    let point = run.step().unwrap().unwrap();
+    assert_eq!(point.time, t);
+    // Series capacitors divide the voltage in inverse proportion to C.
+    assert!((point.values[mid] - 0.25).abs() < 1e-12);
+    assert_eq!(run.groups[0].history.accepted_time(), Some(t));
+    assert!((run.groups[0].history.accepted_charge(0, 0).unwrap() - 0.75e-9).abs() < 1e-20);
+}

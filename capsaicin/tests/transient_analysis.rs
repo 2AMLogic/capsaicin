@@ -1182,3 +1182,80 @@ fn cancelling_capacitor_currents_do_not_relax_the_load_current() {
     let worst = error(&result, "i(vsense)", exact);
     assert!(worst < 1e-10, "{worst:e}");
 }
+
+/// The linear decks whose accepted times, solution values and counts are
+/// held to the bits they had when the nonlinear path was added: the
+/// circuit end of a block leaves a circuit without blocks on its own path.
+const LINEAR_BASELINE: [(&str, Option<f64>); 6] = [
+    ("rc-step-tran", None),
+    ("rlc-ringdown-tran", None),
+    ("rc-uic-tran", None),
+    ("wave-pulse", None),
+    ("coupled-inductors-tran", Some(1.25)),
+    ("narrow-pulse-tran", None),
+];
+
+/// FNV-1a over every bit of a run: the accepted times, the solution
+/// values, and the accepted and rejected counts.
+fn fingerprint(result: &TranResult) -> u64 {
+    fn fnv(hash: u64, word: u64) -> u64 {
+        (hash ^ word).wrapping_mul(0x100000001b3)
+    }
+    let mut hash = 0xcbf29ce484222325;
+    for word in result
+        .times()
+        .iter()
+        .chain(result.values())
+        .map(|v| v.to_bits())
+        .chain([result.accepted() as u64, result.rejected() as u64])
+    {
+        hash = fnv(hash, word);
+    }
+    hash
+}
+
+/// The decks of [`LINEAR_BASELINE`] as the oracle test runs them, with
+/// the ceiling of the coupled inductor deck limited for sampling.
+fn baseline_run(name: &str, growth: Option<f64>, method: Method) -> TranResult {
+    let text = transient::text(name).unwrap();
+    let deck = deck(&text);
+    let mut tran = deck.tran;
+    tran.method = method;
+    if let Some(growth) = growth {
+        tran.max_growth = growth;
+    }
+    TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
+        .unwrap()
+        .run()
+        .unwrap()
+}
+
+/// The committed fingerprints, measured on `main` at `6739d1f` before a
+/// circuit with blocks had a transient path (2026-12-28): `(trapezoidal,
+/// Gear-2)` per deck, in the order of [`LINEAR_BASELINE`].
+const LINEAR_FINGERPRINTS: [[u64; 2]; 6] = [
+    [0x37bb692c65b8d926, 0x3f835454fa78f4da],
+    [0xa9d62b8d27b76b3e, 0xcaeb49297aceecb4],
+    [0x83671b01b80aaa31, 0xd464d1793225122c],
+    [0x24a060f06e820833, 0x24a060f06e820833],
+    [0x44fcea57028868ff, 0x2a8c53f2b5612a81],
+    [0x8caf713d527cc768, 0x96cc32fb6d7caeeb],
+];
+
+#[test]
+fn linear_runs_keep_the_bits_of_the_circuit_without_blocks() {
+    let print = std::env::var_os("CAPSAICIN_TRAN_PRINT_FINGERPRINTS").is_some();
+    for (k, (name, growth)) in LINEAR_BASELINE.iter().enumerate() {
+        let methods = [Method::Trapezoidal, Method::Gear2];
+        let mut seen = [0; 2];
+        for (m, method) in methods.into_iter().enumerate() {
+            let result = baseline_run(name, *growth, method);
+            seen[m] = fingerprint(&result);
+        }
+        if print {
+            eprintln!("{name}: [{:#x}, {:#x}],", seen[0], seen[1]);
+        } else {
+            assert_eq!(seen, LINEAR_FINGERPRINTS[k], "{name}: the bits moved");
+        }
+    }
+}

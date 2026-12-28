@@ -170,6 +170,18 @@ impl Symbolic {
         &self.col_perm
     }
 
+    /// Undo the minimum-degree order within the block, then the block
+    /// triangular permutation of the original columns.
+    fn original_column(&self, column: usize) -> usize {
+        let block = self
+            .block_ptr
+            .partition_point(|&start| start as usize <= column)
+            - 1;
+        let start = self.block_ptr[block] as usize;
+        let local = self.blocks[block].order[column - start] as usize;
+        self.col_perm[start + local] as usize
+    }
+
     /// Translates an error of block `block`, whose `Singular` column is the
     /// block-local position in the block's own ordering, to the column of the
     /// whole permuted matrix in the solver's order, as
@@ -215,6 +227,10 @@ impl SparseLu for LeftLooking {
         analyze(pattern)
     }
 
+    fn original_column(symbolic: &Self::Symbolic, column: usize) -> usize {
+        symbolic.original_column(column)
+    }
+
     fn factor(symbolic: &Arc<Symbolic>, values: &[f64]) -> Result<Numeric<f64>, FactorizeError> {
         factor(symbolic, values)
     }
@@ -251,6 +267,10 @@ impl SparseLu for ComplexLeftLooking {
 
     fn analyze(pattern: &Pattern) -> Result<Arc<Symbolic>, AnalyzeError> {
         analyze(pattern)
+    }
+
+    fn original_column(symbolic: &Self::Symbolic, column: usize) -> usize {
+        symbolic.original_column(column)
     }
 
     fn factor(

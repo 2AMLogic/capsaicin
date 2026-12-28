@@ -918,3 +918,28 @@ fn singular_column_is_the_permuted_matrix_column() {
         "refactor"
     );
 }
+
+#[test]
+fn original_column_undoes_the_order_within_a_block() {
+    // One connected block with a zero column at the end of the chain.
+    // The zero entries are structural, as for a device switched off.
+    let (pattern, values) = Pattern::from_triplets(
+        3,
+        &[
+            (0, 0, 0.0),
+            (1, 0, 0.0),
+            (0, 1, 0.0),
+            (1, 1, 1.0),
+            (2, 1, 0.0),
+            (1, 2, 0.0),
+            (2, 2, 1.0),
+        ],
+    );
+    let symbolic = LeftLooking::analyze(&pattern).unwrap();
+    assert_eq!(symbolic.block_count(), 1);
+    let Err(FactorizeError::Singular { column }) = LeftLooking::factor(&symbolic, &values) else {
+        panic!("expected a singular factorization");
+    };
+    assert_eq!(LeftLooking::original_column(&symbolic, column), 0);
+    assert_ne!(symbolic.col_perm()[column], 0);
+}
