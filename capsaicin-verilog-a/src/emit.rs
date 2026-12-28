@@ -306,9 +306,9 @@ struct Emitter<'a> {
     /// Each entry is the net, the probe's position and its voltage input.
     probe_nets: Vec<(usize, crate::source::Span, NodeId)>,
     /// The nodes `evaluate` reads.
-    needed: Vec<bool>,
+    needed: Vec<Demand>,
     /// The nodes `evaluate_charge` reads.
-    needed_charge: Vec<bool>,
+    needed_charge: Vec<Demand>,
     /// Operands of the model's current flow roots, including the roots.
     flow_nodes: Vec<bool>,
     /// For each node, whether it is a `ddt` or reads one.
@@ -386,6 +386,15 @@ enum NameSource<'a> {
     Column(usize),
     /// The fixed text of a `localparam`.
     Literal(&'a str),
+}
+
+/// What an evaluation reads of a node, from least to most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Demand {
+    None,
+    /// Only whether it is in error.
+    Errors,
+    Value,
 }
 
 /// Where an expression stands: in `evaluate`, over the columns of a lane,
@@ -560,6 +569,31 @@ impl Emitter<'_> {
         parameter.local || parameter.keyword == ParameterKeyword::Localparam
     }
 
+    /// Whether the node can itself be in error, or be refused, so that
+    /// reading it for its errors still needs the values of its operands.
+    fn can_fail(&self, id: NodeId) -> bool {
+        match &self.model.graph.node(id).kind {
+            NodeKind::Binary(op, a, _) => match op {
+                BinaryOp::Divide => self.model.graph.node(*a).ty == Type::Integer,
+                BinaryOp::Power | BinaryOp::Modulo => true,
+                _ => false,
+            },
+            NodeKind::Call(function, _) => function.domain().is_some(),
+            NodeKind::Simparam { fallback, .. } => fallback.is_none(),
+            NodeKind::ToInteger(_) | NodeKind::Ddt(_) | NodeKind::Loop(_) => true,
+            NodeKind::Input(_)
+            | NodeKind::Integer(_)
+            | NodeKind::Real(_)
+            | NodeKind::Unary(..)
+            | NodeKind::ToReal(_)
+            | NodeKind::Select { .. }
+            | NodeKind::NetSum(_)
+            | NodeKind::SimparamAbsent { .. }
+            | NodeKind::Carried { .. }
+            | NodeKind::LoopResult { .. } => false,
+        }
+    }
+
     /// For each node, whether it must be read for its errors alone.
     fn needs_check(&self) -> Vec<bool> {
         // A discarded ordinary expression needs only its errors. In particular
@@ -568,26 +602,7 @@ impl Emitter<'_> {
         // with the guards deciding whether their statements execute.
         let mut needs_check = vec![false; self.model.graph.len()];
         for (at, node) in self.model.graph.nodes().iter().enumerate() {
-            let mut required = match &node.kind {
-                NodeKind::Binary(op, a, _) => match op {
-                    BinaryOp::Divide => self.model.graph.node(*a).ty == Type::Integer,
-                    BinaryOp::Power | BinaryOp::Modulo => true,
-                    _ => false,
-                },
-                NodeKind::Call(function, _) => function.domain().is_some(),
-                NodeKind::Simparam { fallback, .. } => fallback.is_none(),
-                NodeKind::ToInteger(_) | NodeKind::Ddt(_) | NodeKind::Loop(_) => true,
-                NodeKind::Input(_)
-                | NodeKind::Integer(_)
-                | NodeKind::Real(_)
-                | NodeKind::Unary(..)
-                | NodeKind::ToReal(_)
-                | NodeKind::Select { .. }
-                | NodeKind::NetSum(_)
-                | NodeKind::SimparamAbsent { .. }
-                | NodeKind::Carried { .. }
-                | NodeKind::LoopResult { .. } => false,
-            };
+            let mut required = self.can_fail(NodeId::from_index(at));
             node.kind
                 .each_operand(|id| required |= needs_check[id.index()]);
             needs_check[at] = required;
@@ -600,31 +615,95 @@ impl Emitter<'_> {
     fn checked_reads(
         checks: &[StatementCheck],
         needs_check: &[bool],
-        mut read: impl FnMut(NodeId, Option<NodeId>),
+        mut read: impl FnMut(NodeId, Option<NodeId>, Demand),
     ) {
         for check in checks {
-            let keep_value = check.branch_assignment.is_some() || needs_check[check.value.index()];
+            let assigned = check.branch_assignment.is_some();
+            let checked = assigned || needs_check[check.value.index()];
             if let Some(guard) = check.guard {
-                if keep_value || needs_check[guard.index()] {
-                    read(guard, None);
+                if checked {
+                    // The statement's error is reported under its guard.
+                    read(guard, None, Demand::Value);
+                } else if needs_check[guard.index()] {
+                    read(guard, None, Demand::Errors);
                 }
             }
-            if keep_value {
-                read(check.value, check.guard);
+            if checked {
+                // A branch flow is tested for finiteness. Any other discarded
+                // value is read for its errors alone.
+                let demand = if assigned {
+                    Demand::Value
+                } else {
+                    Demand::Errors
+                };
+                read(check.value, check.guard, demand);
             }
         }
     }
 
+    /// The operands an ordinary node reads to meet `demand`, each with the
+    /// short-circuit conditions under which it reads them. An error-only
+    /// read skips every operand that cannot be in error.
+    fn operand_reads(
+        &self,
+        id: NodeId,
+        demand: Demand,
+        needs_check: &[bool],
+        mut read: impl FnMut(NodeId, Demand, &[(NodeId, bool)]),
+    ) {
+        let node = self.model.graph.node(id);
+        let whole = demand == Demand::Value || self.can_fail(id);
+        let of = |operand: NodeId| {
+            if whole {
+                Demand::Value
+            } else if needs_check[operand.index()] {
+                Demand::Errors
+            } else {
+                Demand::None
+            }
+        };
+        // A condition choosing a fallible operand is needed for its value.
+        let choosing = |condition: NodeId, chosen: bool| {
+            if chosen {
+                Demand::Value
+            } else {
+                of(condition)
+            }
+        };
+        match &node.kind {
+            NodeKind::Select {
+                condition,
+                then,
+                otherwise,
+            } if node.short_circuit => {
+                let chosen = needs_check[then.index()] || needs_check[otherwise.index()];
+                read(*condition, choosing(*condition, chosen), &[]);
+                read(*then, of(*then), &[(*condition, true)]);
+                read(*otherwise, of(*otherwise), &[(*condition, false)]);
+            }
+            NodeKind::Binary(op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr), a, b)
+                if node.short_circuit =>
+            {
+                read(*a, choosing(*a, needs_check[b.index()]), &[]);
+                read(*b, of(*b), &[(*a, *op == BinaryOp::LogicalAnd)]);
+            }
+            kind => kind.each_operand(|operand| read(operand, of(operand), &[])),
+        }
+    }
+
     /// The nodes `evaluate` starts from, each with the guard of the statement
-    /// that reads it, or `None` where it is always read.
-    fn evaluate_roots(&self, needs_check: &[bool]) -> Vec<(NodeId, Option<NodeId>)> {
-        let mut roots: Vec<_> = self.roots().map(|id| (id, None)).collect();
-        Self::checked_reads(&self.model.statement_checks, needs_check, |id, guard| {
-            roots.push((id, guard));
-        });
-        roots.extend(self.unsplit_currents().map(|id| (id, None)));
+    /// that reads it, or `None` where it is always read, and what is read.
+    fn evaluate_roots(&self, needs_check: &[bool]) -> Vec<(NodeId, Option<NodeId>, Demand)> {
+        let value = |id| (id, None, Demand::Value);
+        let mut roots: Vec<_> = self.roots().map(value).collect();
+        Self::checked_reads(
+            &self.model.statement_checks,
+            needs_check,
+            |id, guard, demand| roots.push((id, guard, demand)),
+        );
+        roots.extend(self.unsplit_currents().map(value));
         let gmin = self.gmin_branches().into_iter();
-        roots.extend(gmin.map(|(_, _, node, _)| (node, None)));
+        roots.extend(gmin.map(|(_, _, node, _)| value(node)));
         roots
     }
 
@@ -709,6 +788,7 @@ impl Emitter<'_> {
             if read {
                 self.write_value(
                     NodeId::from_index(at),
+                    Demand::Value,
                     Context::Bind(BindTarget::Collapse),
                     "        ",
                     &mut fallible,
@@ -744,10 +824,21 @@ impl Emitter<'_> {
         for &(_, _, node) in &self.probe_nets {
             probing[node.index()] = true;
         }
-        for (at, node) in graph.nodes().iter().enumerate() {
-            let mut reads = probing[at];
-            node.kind.each_operand(|id| reads |= probing[id.index()]);
-            probing[at] = reads;
+        // A carried variable reads what enters its loop and what the body
+        // leaves in it, so the pass repeats until no node changes.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (at, node) in graph.nodes().iter().enumerate() {
+                let mut reads = probing[at];
+                node.kind.each_operand(|id| reads |= probing[id.index()]);
+                if let Some(&(of, place)) = self.carried_of.get(&NodeId::from_index(at)) {
+                    let carried = self.carried(of, place);
+                    reads |= probing[carried.initial.index()] || probing[carried.updated.index()];
+                }
+                changed |= reads != probing[at];
+                probing[at] = reads;
+            }
         }
 
         let mut conditions = vec![[false; 2]; graph.len()];
@@ -757,10 +848,10 @@ impl Emitter<'_> {
         };
         let needs_check = self.needs_check();
         let mut ways: Vec<Vec<String>> = vec![Vec::new(); graph.len()];
-        for (id, guard) in self
+        for (id, guard, _) in self
             .evaluate_roots(&needs_check)
             .into_iter()
-            .chain(self.charge_roots().map(|id| (id, None)))
+            .chain(self.charge_roots().map(|id| (id, None, Demand::Value)))
         {
             if probing[id.index()] {
                 ways[id.index()].push(guard.map_or_else(|| "true".into(), |id| may(id, true)));
@@ -787,33 +878,24 @@ impl Emitter<'_> {
                     ways[operand.index()].push(path);
                 }
             };
+            // What a loop carries is read on entry only for a consumer in
+            // the body or after the loop, under that consumer's conditions.
+            if self.is_needed(at) {
+                if let Some(&(of, place)) = self.carried_of.get(&id) {
+                    read(self.carried(of, place).initial, &[]);
+                }
+            }
             match &node.kind {
-                NodeKind::Select {
-                    condition,
-                    then,
-                    otherwise,
-                } if node.short_circuit => {
-                    read(*condition, &[]);
-                    read(*then, &[(*condition, true)]);
-                    read(*otherwise, &[(*condition, false)]);
-                }
-                NodeKind::Binary(op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr), a, b)
-                    if node.short_circuit =>
-                {
-                    read(*a, &[]);
-                    read(*b, &[(*a, *op == BinaryOp::LogicalAnd)]);
-                }
                 NodeKind::Loop(body) => {
                     let enters = (body.entry_condition, true);
                     read(body.entry_condition, &[]);
                     read(body.condition, &[enters]);
                     for (place, carried) in body.carried.iter().enumerate() {
                         if self.carry_is_read(id, place, |at| self.is_needed(at)) {
-                            read(carried.initial, &[]);
                             read(carried.updated, &[enters]);
                         }
                     }
-                    Self::checked_reads(&body.checks, &needs_check, |value, guard| {
+                    Self::checked_reads(&body.checks, &needs_check, |value, guard, _| {
                         if let Some(guard) = guard {
                             read(value, &[enters, (guard, true)]);
                         } else {
@@ -821,7 +903,14 @@ impl Emitter<'_> {
                         }
                     });
                 }
-                _ => node.kind.each_operand(|operand| read(operand, &[])),
+                _ => {
+                    let demand = self.demand(at);
+                    self.operand_reads(id, demand, &needs_check, |operand, demand, guards| {
+                        if demand != Demand::None {
+                            read(operand, guards);
+                        }
+                    });
+                }
             }
         }
 
@@ -830,43 +919,69 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// Follow the values an evaluation uses, including the checks that can
-    /// fail. A loop needs its test and effects even if it returns no value.
-    /// A read of a carried value (in the body or after exit) keeps its entry
-    /// and update, which can in turn read other carried variables.
+    /// Follow what an evaluation reads, including the checks that can fail:
+    /// for each node, whether its value, its errors or nothing is read. A
+    /// loop needs its test and effects even if it returns no value. A read of
+    /// a carried value (in the body or after exit) keeps its entry and update,
+    /// which can in turn read other carried variables.
     fn evaluation_nodes(
         &self,
-        roots: impl IntoIterator<Item = NodeId>,
+        roots: impl IntoIterator<Item = (NodeId, Demand)>,
         needs_check: &[bool],
-    ) -> Vec<bool> {
+    ) -> Vec<Demand> {
         let graph = &self.model.graph;
-        graph.reachable_with(roots, |id, pending| match &graph.node(id).kind {
-            NodeKind::Loop(body) => {
-                pending.push(body.condition);
-                Self::checked_reads(&body.checks, needs_check, |id, _| pending.push(id));
+        let mut demands = vec![Demand::None; graph.len()];
+        let mut pending: Vec<_> = roots.into_iter().collect();
+        while let Some((id, mut demand)) = pending.pop() {
+            // A node that can fail is evaluated to test it.
+            if demand == Demand::Errors && self.can_fail(id) {
+                demand = Demand::Value;
             }
-            NodeKind::Carried { .. } | NodeKind::LoopResult { .. } => {
-                let (of, place) = self.carried_of[&id];
-                let carried = self.carried(of, place);
-                pending.extend([of, carried.initial, carried.updated]);
+            if demand <= demands[id.index()] {
+                continue;
             }
-            kind => kind.each_operand(|id| pending.push(id)),
-        })
+            demands[id.index()] = demand;
+            match &graph.node(id).kind {
+                NodeKind::Loop(body) => {
+                    pending.push((body.entry_condition, Demand::Value));
+                    pending.push((body.condition, Demand::Value));
+                    Self::checked_reads(&body.checks, needs_check, |id, _, demand| {
+                        pending.push((id, demand));
+                    });
+                }
+                NodeKind::Carried { .. } | NodeKind::LoopResult { .. }
+                    if demand == Demand::Value =>
+                {
+                    let (of, place) = self.carried_of[&id];
+                    let carried = self.carried(of, place);
+                    pending.extend(
+                        [of, carried.initial, carried.updated].map(|id| (id, Demand::Value)),
+                    );
+                }
+                _ => self.operand_reads(id, demand, needs_check, |operand, demand, _| {
+                    pending.push((operand, demand));
+                }),
+            }
+        }
+        demands
     }
 
-    /// Marks every node `evaluate` reads: the resistive part of the terminal
-    /// currents, both parts of the values and guards of executed
-    /// statements, and the branch voltages used by `gmin`; and every node
+    /// Marks what `evaluate` reads of every node: the resistive part of the
+    /// terminal currents, both parts of the values and guards of executed
+    /// statements, and the branch voltages used by `gmin`; and what
     /// `evaluate_charge` reads: the charge of the terminal currents.
     fn find_needed(&mut self) {
         let needs_check = self.needs_check();
-        let stack = self
+        let roots = self
             .evaluate_roots(&needs_check)
             .into_iter()
-            .map(|(id, _)| id);
+            .map(|(id, _, demand)| (id, demand));
         let graph = &self.model.graph;
-        self.needed = self.evaluation_nodes(stack, &needs_check);
-        self.needed_charge = self.evaluation_nodes(self.charge_roots(), &needs_check);
+        self.needed = self.evaluation_nodes(roots, &needs_check);
+        self.needed_charge = self.evaluation_nodes(
+            self.charge_roots().map(|id| (id, Demand::Value)),
+            &needs_check,
+        );
         self.flow_nodes = graph.reachable(
             self.model
                 .flows
@@ -928,9 +1043,14 @@ impl Emitter<'_> {
         )
     }
 
-    /// Whether either evaluation reads node `index`.
+    /// What the two evaluations read of node `index`.
+    fn demand(&self, index: usize) -> Demand {
+        self.needed[index].max(self.needed_charge[index])
+    }
+
+    /// Whether either evaluation reads the value of node `index`.
     fn is_needed(&self, index: usize) -> bool {
-        self.needed[index] || self.needed_charge[index]
+        self.demand(index) == Demand::Value
     }
 
     /// For each node, whether it reads a voltage input that touches each net.
@@ -1448,14 +1568,17 @@ impl Emitter<'_> {
     fn write_value(
         &self,
         id: NodeId,
+        demand: Demand,
         context: Context,
         pad: &str,
         fallible: &mut [bool],
         lines: &mut Vec<String>,
     ) -> Result<(), EmitError> {
         let node = self.model.graph.node(id);
-        let value = self.expression(id, context)?;
-        lines.push(format!("{pad}let {id}: {} = {value};", rust_type(node.ty)));
+        if demand == Demand::Value {
+            let value = self.expression(id, context)?;
+            lines.push(format!("{pad}let {id}: {} = {value};", rust_type(node.ty)));
+        }
         let bad = |arg: NodeId| format!("bad_{arg}");
         let truth = |arg: NodeId| format!("{arg} != {}", zero_of(self.model.graph.node(arg).ty));
         let mut errors = Vec::new();
@@ -2352,6 +2475,7 @@ impl<'a> Emitter<'a> {
             if needed {
                 self.write_value(
                     NodeId::from_index(index),
+                    Demand::Value,
                     Context::Bind(target),
                     &pad,
                     &mut fallible,
@@ -2635,7 +2759,7 @@ impl<'a> Emitter<'a> {
     /// invalid, as the interpreter fails it.
     fn write_nodes(
         &self,
-        needed: &[bool],
+        needed: &[Demand],
         kept: &[Vec<bool>],
         indent: &str,
         flags: &mut NodeFlags,
@@ -2661,15 +2785,16 @@ impl<'a> Emitter<'a> {
             if written[index] {
                 continue;
             }
-            if !needed[index] {
+            if needed[index] == Demand::None {
                 // A loop nothing reads is not written. The nodes of its
                 // body that do not change between iterations were held back
                 // for its opening: write them here, before what reads them.
                 if let Some((_, this)) = self.loops.iter().find(|(of, _)| of.index() == index) {
                     for at in this.first..index {
-                        if needed[at] && !written[at] {
+                        if needed[at] != Demand::None && !written[at] {
                             debug_assert!(self.hoistable(at));
-                            self.write_one(NodeId::from_index(at), kept, &pad, flags, lines)?;
+                            let at_id = NodeId::from_index(at);
+                            self.write_one(at_id, needed[at], kept, &pad, flags, lines)?;
                             written[at] = true;
                         }
                     }
@@ -2724,7 +2849,7 @@ impl<'a> Emitter<'a> {
                     lines,
                 )?;
             }
-            self.write_one(id, kept, &pad, flags, lines)?;
+            self.write_one(id, needed[index], kept, &pad, flags, lines)?;
             written[index] = true;
             // The test of a loop follows its condition.
             if let Some(top) = open.last_mut() {
@@ -2752,12 +2877,20 @@ impl<'a> Emitter<'a> {
     fn write_one(
         &self,
         id: NodeId,
+        demand: Demand,
         kept: &[Vec<bool>],
         pad: &str,
         flags: &mut NodeFlags,
         lines: &mut Vec<String>,
     ) -> Result<(), EmitError> {
-        self.write_value(id, Context::Evaluate, pad, &mut flags.fallible, lines)?;
+        self.write_value(
+            id,
+            demand,
+            Context::Evaluate,
+            pad,
+            &mut flags.fallible,
+            lines,
+        )?;
         if flags.names(id) {
             self.write_missing_name(id, &flags.naming, pad, lines);
         }
@@ -2789,7 +2922,7 @@ impl<'a> Emitter<'a> {
     fn open_loop(
         &self,
         of: NodeId,
-        needed: &[bool],
+        needed: &[Demand],
         kept: &[Vec<bool>],
         written: &mut [bool],
         flags: &mut NodeFlags,
@@ -2798,7 +2931,7 @@ impl<'a> Emitter<'a> {
         pad: &mut String,
         lines: &mut Vec<String>,
     ) -> Result<(), EmitError> {
-        if !needed[of.index()] {
+        if needed[of.index()] == Demand::None {
             return Err(self.unsupported(
                 "a node that requires an unused while loop cannot be emitted outside that loop"
                     .to_owned(),
@@ -2813,15 +2946,16 @@ impl<'a> Emitter<'a> {
             .expect("a loop")
             .1;
         for at in this.first..of.index() {
-            if needed[at] && !written[at] && self.hoistable(at) {
-                self.write_one(NodeId::from_index(at), kept, pad, flags, lines)?;
+            if needed[at] != Demand::None && !written[at] && self.hoistable(at) {
+                let at_id = NodeId::from_index(at);
+                self.write_one(at_id, needed[at], kept, pad, flags, lines)?;
                 written[at] = true;
             }
         }
         let mut live = Vec::with_capacity(this.carried.len());
         for (place, carried) in this.carried.iter().enumerate() {
             let placeholder = carried.placeholder.index();
-            let read = self.carry_is_read(of, place, |at| needed[at]);
+            let read = self.carry_is_read(of, place, |at| needed[at] == Demand::Value);
             live.push(read);
             if !read {
                 continue;
@@ -3028,18 +3162,15 @@ impl<'a> Emitter<'a> {
     /// writes no fallback: the lane's values again, and beside each error
     /// flag the name a missing parameter leaves, along the same path.
     fn missing_body(&self) -> Result<Vec<String>, EmitError> {
-        let needed: Vec<bool> = self
-            .needed
-            .iter()
-            .zip(&self.needed_charge)
-            .map(|(&a, &b)| a || b)
+        let needed: Vec<Demand> = (0..self.model.graph.len())
+            .map(|at| self.demand(at))
             .collect();
         let graph = &self.model.graph;
         // Only this diagnostic method needs names. A loop checks its entry
         // values and every executed update before publishing a carried value,
         // so a placeholder always holds a successful value.
         if !graph.nodes().iter().zip(&needed).any(|(node, &used)| {
-            used && matches!(node.kind, NodeKind::Simparam { fallback: None, .. })
+            used != Demand::None && matches!(node.kind, NodeKind::Simparam { fallback: None, .. })
         }) {
             return Ok(Vec::new());
         }
@@ -3047,7 +3178,7 @@ impl<'a> Emitter<'a> {
         for (node, &used) in graph.nodes().iter().zip(&needed) {
             let mut names = matches!(node.kind, NodeKind::Simparam { fallback: None, .. });
             node.kind.each_operand(|id| names |= flags.names(id));
-            flags.naming.push(used && names);
+            flags.naming.push(used != Demand::None && names);
         }
         let mut method = vec![
             String::new(),

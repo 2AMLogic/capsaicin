@@ -101,6 +101,8 @@ fn execute_freshly_emitted_devices() {
         ("thermal_probe", "thermal_probe"),
         ("count_check", "count_check"),
         ("carried_probe", "carried_probe"),
+        ("discarded_sum", "discarded_sum"),
+        ("body_only", "body_only"),
         ("discarded_loop_read", "discarded_loop_read"),
         ("discarded_read", "discarded_read"),
         ("flow_reads", "flow_reads"),

@@ -19,6 +19,15 @@ Ncount2 count2 0 count_on
 Ndiscard discarded 0 discarded_model
 Ncarry0 carry0 0 carry_off
 Ncarry2 carry2 0 carry_on
+Vsum sum 0 2
+Vbody0 body0 0 2
+Vbody1 body1 0 2
+Nsum sum 0 sum_model
+Nbody0 body0 0 body_off
+Nbody1 body1 0 body_on
+.model sum_model discarded_sum
+.model body_off body_only (en=0)
+.model body_on body_only (en=1)
 .model mixed_off mixed_check (en=0)
 .model mixed_on mixed_check (en=1)
 .model loop_off loop_check (en=0)
@@ -44,5 +53,8 @@ print -i(vcount2)
 print -i(vdiscard)
 print -i(vcarry0)
 print -i(vcarry2)
+print -i(vsum)
+print -i(vbody0)
+print -i(vbody1)
 .endc
 .end

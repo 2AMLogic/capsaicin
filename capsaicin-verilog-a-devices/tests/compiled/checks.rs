@@ -28,6 +28,8 @@ pub mod loop_check;
 pub mod thermal_probe;
 pub mod count_check;
 pub mod carried_probe;
+pub mod discarded_sum;
+pub mod body_only;
 pub mod discarded_loop_read;
 pub mod discarded_read;
 pub mod loop_inputs;
@@ -1013,6 +1015,35 @@ fn a_discarded_voltage_in_a_loop_adds_no_terminal() {
     op.block(&block, &[assembly.nonlinear.find("device").unwrap()]).unwrap();
     op.solve().unwrap();
     assert!((op.branch_current("v").unwrap() + 2e-3).abs() <= 1e-15);
+}
+
+/// A discarded sum keeps the operand that can fail and drops the private
+/// voltage that cannot. Tolerance: 1e-15 A.
+#[test]
+fn a_discarded_sum_adds_no_terminal_and_keeps_its_domain_check() {
+    use discarded_sum::{DiscardedSum, DiscardedSumInstance};
+    let instance = DiscardedSumInstance::bind(300.0, &[]).unwrap();
+    let block = DiscardedSum::from_instances(&[instance]).unwrap();
+    assert_eq!(DiscardedSum::TERMINAL_NAMES, ["p", "n"]);
+    assert!((evaluated(&block, &[2.0, 0.0]).current(0, 0) - 2e-3).abs() <= 1e-15);
+    assert!(evaluated(&block, &[-2.0, 0.0]).current(0, 0).is_nan());
+}
+
+/// The private voltage a loop body alone consumes is needed only by a lane
+/// that enters the loop. Tolerance: 1e-15 A on each source current.
+#[test]
+fn a_loop_entry_value_is_needed_only_if_the_body_reads_it() {
+    use body_only::{BodyOnly, BodyOnlyInstance};
+    let bind = |en: i32, connected: i32| {
+        BodyOnlyInstance::bind(300.0, &[("en", en.into()), ("connected", connected.into())])
+    };
+    bind(0, 0).unwrap();
+    assert!(matches!(
+        bind(1, 0),
+        Err(BindError::UndeterminedPotential { net: "x", .. })
+    ));
+    let block = BodyOnly::from_instances(&[bind(0, 1).unwrap(), bind(1, 1).unwrap()]).unwrap();
+    solve_probe_lanes(&block);
 }
 
 // Each probe shares its supply's node, so neither lane adds an unknown.

@@ -95,3 +95,34 @@ module carried_probe(p, n);
     I(p,n) <+ held/1k;
   end
 endmodule
+
+// The sum is discarded: only the square root in it can be in error.
+module discarded_sum(p, n);
+  inout p, n;
+  electrical p, n, x;
+  real tmp;
+  analog begin
+    tmp = sqrt(V(p,n)) + V(x);
+    I(p,n) <+ V(p,n)/1k;
+  end
+endmodule
+
+// The entry value is used by the body alone, so zero trips read nothing.
+module body_only(p, n);
+  inout p, n;
+  electrical p, n, x;
+  parameter integer en = 0, connected = 1;
+  real held, y;
+  integer i;
+  analog begin
+    if (en && connected) V(x,p) <+ 0;
+    held = V(x,n);
+    i = 0;
+    while (i < en) begin
+      y = sqrt(held);
+      held = held + 1;
+      i = i + 1;
+    end
+    I(p,n) <+ V(p,n)/1k;
+  end
+endmodule
