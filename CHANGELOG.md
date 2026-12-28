@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- Verilog-A branches with a contributed voltage, `V(a, b) <+ x`, and reads
+  of the current through such a branch, a short included. The generated
+  block states the currents the circuit solves for (`Block::flows`). This is
+  what the SG13G2 varactor and resistor models needed (#563).
 - Verilog-A user-defined analog functions with `input` arguments, which
   compact models such as BSIM-CMG call throughout (#548).
 - The Verilog-A front end reads and lowers `case` statements, with the

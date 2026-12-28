@@ -8,6 +8,7 @@
 mod common;
 
 use capsaicin_verilog_a::graph::{Inputs, Value};
+use capsaicin_verilog_a::lower::Potential;
 use capsaicin_verilog_a::{DiagnosticKind, Lowerer};
 use common::{line_column, noted, parse};
 
@@ -89,10 +90,9 @@ fn one_at(source: &str, needle: &str, text: &str) {
 }
 
 const PROBE: &str = "error[implicit_equation]: a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation";
-const FIXED_POTENTIAL: &str = "error[implicit_equation]: this flow cannot be read in an expression: a contribution fixes the potential of its branch, so the circuit determines the flow, which needs an implicit equation";
 const VARYING_COLLAPSE: &str = "error[implicit_equation]: a contribution to the potential {target} is zero under a condition that can change during the simulation: a collapse must be decided when the instance binds";
 const GROUNDED: &str = "error[implicit_equation]: a contribution to the potential {target} is zero: grounding a net is not supported, as a block has no terminal for the ground";
-const POTENTIAL: &str = "error[implicit_equation]: a contribution to the potential V({}) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'";
+const SWITCHED: &str = "error[implicit_equation]: the branch changes between a potential and a flow source under a condition that can change during the simulation: the switch must be decided when the instance binds";
 const NEITHER: &str = "error[unknown_symbol]: '{}' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function";
 const INTEGER_OPERANDS: &str =
     "error[invalid_type]: the operator '{}' needs integer operands (LRM Table 4-2)";
@@ -715,13 +715,15 @@ fn a_construct_the_lowering_does_not_read_is_an_unsupported_operation() {
 #[test]
 fn a_voltage_read_before_other_contributions_keeps_its_branch_identity() {
     let statements = "r = V(c, d); I(a, b) <+ r; I(p, n) <+ I(c, d);";
-    for (later, diagnostic) in [("", PROBE), ("V(d, c) <+ 0.0;", FIXED_POTENTIAL)] {
-        let source = module(
-            "electrical a, b, c, d; real r; ",
-            &format!("begin {statements} {later} end"),
-        );
-        one_at(&source, "I(c, d)", diagnostic);
-    }
+    let items = "electrical a, b, c, d; real r; ";
+    let source = module(items, &format!("begin {statements} end"));
+    one_at(&source, "I(c, d)", PROBE);
+    // A contribution to the potential in the other direction makes the
+    // same branch a source, whose flow can be read.
+    lowers(&module(
+        items,
+        &format!("begin {statements} V(d, c) <+ 0.0; end"),
+    ));
 }
 
 #[test]
@@ -740,7 +742,7 @@ fn parallel_named_and_unnamed_branches_remain_distinct_probes() {
 }
 
 #[test]
-fn a_current_probe_or_a_potential_contribution_needs_an_implicit_equation() {
+fn a_current_probe_needs_an_implicit_equation() {
     let source = module("real x; ", "x = I(p, n);");
     one_at(&source, "I(p, n);", PROBE);
     let source = module("real x; ", "x = flow(p, n);");
@@ -761,12 +763,6 @@ fn a_current_probe_or_a_potential_contribution_needs_an_implicit_equation() {
             ),
         ])
     );
-    // The flow of a branch whose potential a contribution fixes, a zero one
-    // included, is the circuit's to determine.
-    let source = module("real x; ", "begin V(p, n) <+ 0.0; x = I(p, n); end");
-    one_at(&source, "I(p, n)", FIXED_POTENTIAL);
-    let source = module("real x; ", "begin x = I(p, n); V(p, n) <+ 0.0; end");
-    one_at(&source, "I(p, n)", FIXED_POTENTIAL);
     let source = module("real x; ", "x = I(<p>);");
     one_at(
         &source,
@@ -779,16 +775,6 @@ fn a_current_probe_or_a_potential_contribution_needs_an_implicit_equation() {
         "I(b)",
         "error[implicit_equation]: the port branch 'b' carries the current into its port from outside the module, which the module's equations do not determine",
     );
-    let source = module("", "V(p, n) <+ 1.0;");
-    one_at(&source, "V(p, n) <+", &POTENTIAL.replacen("{}", "p, n", 1));
-    let source = module("", "potential(p, n) <+ 1.0;");
-    one_at(
-        &source,
-        "potential(p, n) <+",
-        "error[implicit_equation]: a contribution to the potential potential(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'",
-    );
-    let source = module("branch (p, n) b; ", "V(b) <+ 1.0;");
-    one_at(&source, "V(b) <+", &POTENTIAL.replacen("{}", "b", 1));
 }
 
 #[test]
@@ -2404,19 +2390,6 @@ fn a_zero_potential_contribution_collapses_its_branch() {
     }
     let source = module("branch (p, n) b; ", "V(b) <+ 0;");
     lowers(&source);
-    // A nonzero potential contribution is refused as before, alone or
-    // beside a short of the same branch.
-    for analog in [
-        "V(p, n) <+ 1.0;",
-        "begin V(p, n) <+ 0.0; V(p, n) <+ 1.0; end",
-    ] {
-        let source = module("", analog);
-        one_at(
-            &source,
-            "V(p, n) <+ 1.0",
-            &POTENTIAL.replacen("{}", "p, n", 1),
-        );
-    }
     // A condition that can change during the simulation would redraw the
     // circuit as it solves, and a short to ground has no second net.
     for condition in ["V(p, n) > 1.0", "$simparam(\"gmin\", 0.0) > 0.0"] {
@@ -2494,16 +2467,59 @@ fn a_flow_read_cycle_requires_an_implicit_equation() {
 }
 
 #[test]
-fn a_branch_that_can_end_short_has_an_implicit_flow() {
-    let source = module(
+fn a_potential_source_has_an_unknown_flow() {
+    let lowered = |items: &str, analog: &str| {
+        let source = module(items, analog);
+        let tree = parse(&[], &source).unwrap();
+        Lowerer::new()
+            .lower(&tree)
+            .unwrap_or_else(|diagnostics| panic!("{source}\n{diagnostics}"))
+            .remove(0)
+    };
+    // A nonzero contribution, to a net or to ground, alone or beside a
+    // zero one, is an unknown and collapses nothing.
+    for analog in [
+        "V(p, n) <+ 1.0;",
+        "potential(p, n) <+ 1.0;",
+        "V(p) <+ 1.0;",
+        "begin V(p, n) <+ 0.0; V(p, n) <+ 1.0; end",
+        "begin if (V(p) > 0.0) V(p, n) <+ 1.0; else V(p, n) <+ 0.0; end",
+    ] {
+        let model = lowered("", analog);
+        assert_eq!(model.unknowns.len(), 1, "{analog}");
+        assert_eq!(model.unknowns[0].potential, Potential::Always, "{analog}");
+        assert!(model.collapses.is_empty(), "{analog}");
+    }
+    // A short whose flow is read, before or after it, is an unknown too.
+    for analog in [
+        "begin V(p, n) <+ 0.0; x = I(p, n); end",
+        "begin x = I(n, p); V(p, n) <+ 0.0; end",
+    ] {
+        let model = lowered("real x; ", analog);
+        assert_eq!(model.unknowns.len(), 1, "{analog}");
+        assert!(model.collapses.is_empty(), "{analog}");
+    }
+    // A parameter switches the source type per instance, and a later flow
+    // contribution ends a potential source.
+    let model = lowered(
         "parameter integer enable = 0; branch (p, n) b;",
         "begin I(p, n) <+ I(b); I(b) <+ 1.0; if (enable) V(b) <+ 0.0; end",
     );
-    one_at(
-        &source,
-        "I(b); I(b)",
-        "error[implicit_equation]: this flow cannot be read in an expression: the branch can end as a short, so its flow requires an implicit equation",
-    );
+    assert!(matches!(model.unknowns[0].potential, Potential::When(_)));
+    let model = lowered("real x; ", "begin V(p, n) <+ 1.0; I(p, n) <+ 1.0; end");
+    assert!(model.unknowns.is_empty() && model.flows[0].is_some());
+}
+
+#[test]
+fn a_switch_of_source_type_cannot_depend_on_the_solution() {
+    for analog in [
+        "if (V(p) > 0.0) V(p, n) <+ 1.0; else I(p, n) <+ 1.0;",
+        "if (V(p) > 0.0) V(p, n) <+ 1.0;",
+        "begin V(p, n) <+ 1.0; if (V(p) > 0.0) I(p, n) <+ 1.0; end",
+    ] {
+        let source = module("", analog);
+        one_at(&source, "V(p) > 0.0", SWITCHED);
+    }
 }
 
 /// `ddx` holds every probe but the one it names, a branch flow included

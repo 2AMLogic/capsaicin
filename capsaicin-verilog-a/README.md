@@ -162,7 +162,9 @@ assert!(matches!(resistor.graph.node(resistor.contributions[0].value).kind, Node
 
 A flow read uses the branch equation for the current evaluation before
 instance scaling. The final source type determines whether a zero
-potential contribution shorts its two nodes in a given instance.
+potential contribution shorts its two nodes in a given instance. A branch
+with any other potential contribution, or a short whose flow is read, has
+its flow as an unknown of the circuit, which the block states.
 Flow reads that depend on an implicit equation and topology that can
 change during simulation produce positioned diagnostics.
 

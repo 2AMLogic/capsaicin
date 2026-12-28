@@ -57,7 +57,10 @@
 //!
 //! The terminals of the block are the ports of the module, then each
 //! internal net the equations touch, which the circuit solves for as for
-//! any node. A branch whose final contribution is `V(a, b) <+ 0.0`
+//! any node, then the flow of each potential source, which the circuit
+//! solves for as an unknown ([`Block::flows`](capsaicin::newton::Block::flows)):
+//! the row of such a terminal is the branch's equation. A branch whose final
+//! contribution is `V(a, b) <+ 0.0`, and whose flow nothing reads,
 //! shorts its endpoints in each instance where that path is selected.
 //! The block states each lane's shorts through
 //! [`Block::shorts`](capsaicin::newton::Block::shorts), and the circuit
@@ -103,12 +106,13 @@ use std::fmt;
 use std::collections::HashMap;
 
 use crate::ast::{BinaryOp, Direction, ParameterKeyword, RangeKeyword, Site, UnaryOp};
+use crate::diff::FlowParts;
 use crate::diff::FlowSplitError;
 use crate::graph::{
     Carried, Function, Input, Loop, NodeId, NodeKind, SimparamName, StatementCheck, Type,
     MAX_LOOP_ITERATIONS,
 };
-use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
+use crate::lower::{Bound, Model, Parameter, ParameterDefault, Potential, RangeBound};
 
 /// The Rust device of `model`, a module lowered and split, as the text of
 /// one module file. `source` names the Verilog-A file in the header, as a
@@ -366,7 +370,8 @@ struct Emitter<'a> {
     /// The name of each parameter's `given` flag.
     given: Vec<String>,
     shorts_field: String,
-    /// The net of each terminal, ports first, then the internal nodes.
+    /// The net of each terminal, ports first, then the internal nodes, then
+    /// the flow unknowns, numbered after the nets.
     terminals: Vec<usize>,
     /// The terminal of each net: its index when it is one.
     terminal: Vec<Option<usize>>,
@@ -533,18 +538,57 @@ impl Emitter<'_> {
     }
 
     /// The resistive current out of each terminal: what `evaluate` writes.
+    /// What a block solves for, as the emitter numbers it: each net, then
+    /// each flow unknown of the model.
+    fn unknowns(&self) -> usize {
+        self.model.nets.len() + self.model.unknowns.len()
+    }
+
+    /// The parts of every row of the block, in the order of
+    /// [`unknowns`](Self::unknowns): the current out of each net, then each
+    /// unknown's equation.
+    fn row_parts(&self) -> impl Iterator<Item = &Option<FlowParts>> + '_ {
+        (self.model.current_parts.iter()).chain(&self.model.residual_parts)
+    }
+
+    /// The parts of the row of unknown `at`.
+    fn parts_of(&self, at: usize) -> Option<FlowParts> {
+        match at.checked_sub(self.model.nets.len()) {
+            None => self.model.current_parts[at],
+            Some(flow) => self.model.residual_parts[flow],
+        }
+    }
+
+    /// Every row as the source wrote it.
+    fn unsplit_rows(&self) -> impl Iterator<Item = Option<NodeId>> + '_ {
+        (self.model.currents.iter().copied())
+            .chain(self.model.unknowns.iter().map(|u| Some(u.residual)))
+    }
+
+    /// The name of unknown `at`, as a terminal states it.
+    fn unknown_name(&self, at: usize) -> String {
+        let nets = &self.model.nets;
+        let Some(flow) = at.checked_sub(nets.len()) else {
+            return nets[at].name.clone();
+        };
+        let branch = &self.model.branches[self.model.unknowns[flow].branch];
+        match (&branch.name, branch.minus) {
+            (Some(name), _) => format!("flow({name})"),
+            (None, Some(minus)) => {
+                format!("flow({}, {})", nets[branch.plus].name, nets[minus].name)
+            }
+            (None, None) => format!("flow({})", nets[branch.plus].name),
+        }
+    }
+
     fn roots(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.model
-            .current_parts
-            .iter()
+        self.row_parts()
             .filter_map(|parts| parts.and_then(|p| p.resistive))
     }
 
     /// The charge out of each terminal: what `evaluate_charge` writes.
     fn charge_roots(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.model
-            .current_parts
-            .iter()
+        self.row_parts()
             .filter_map(|parts| parts.and_then(|p| p.charge))
     }
 
@@ -556,13 +600,11 @@ impl Emitter<'_> {
     /// resistive part drops the `ddt` terms, so `evaluate` reads these too:
     /// their operating-point errors are the interpreter's.
     fn unsplit_currents(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.model
-            .currents
-            .iter()
-            .zip(&self.model.current_parts)
+        self.unsplit_rows()
+            .zip(self.row_parts())
             .filter_map(|(current, parts)| {
                 parts.and_then(|p| p.charge)?;
-                *current
+                current
             })
     }
 
@@ -619,7 +661,10 @@ impl Emitter<'_> {
                 (used && !self.model.ports.contains(&net)).then_some(net)
             }),
         );
-        self.terminal.resize(self.model.nets.len(), None);
+        // The flow unknowns follow the nodes.
+        self.terminals
+            .extend(self.model.nets.len()..self.unknowns());
+        self.terminal.resize(self.unknowns(), None);
         for (index, &net) in self.terminals.iter().enumerate() {
             self.terminal[net] = Some(index);
         }
@@ -627,16 +672,20 @@ impl Emitter<'_> {
     }
 
     /// The branches with a flow and a voltage, across which the block places
-    /// `gmin`: the net the flow leaves, the net it enters or `None` for the
-    /// ground, the voltage input node, and whether the branch runs against
-    /// that input's direction.
-    fn gmin_branches(&self) -> Vec<(usize, Option<usize>, NodeId, bool)> {
+    /// `gmin`: none that is always a potential source.
+    fn gmin_branches(&self) -> Vec<GminBranch> {
         (0..self.model.branches.len())
             .filter(|&index| self.model.flows[index].is_some())
             .filter_map(|index| {
                 let (node, reversed) = self.model.voltage_of(index)?;
                 let branch = &self.model.branches[index];
-                Some((branch.plus, branch.minus, node, reversed))
+                let unknown = self.model.unknowns.iter().find(|u| u.branch == index);
+                let off = match unknown.map(|u| u.potential) {
+                    Some(Potential::Always) => return None,
+                    Some(Potential::When(condition)) => Some(condition),
+                    Some(Potential::Never) | None => None,
+                };
+                Some((branch.plus, branch.minus, node, reversed, off))
             })
             .collect()
     }
@@ -784,7 +833,11 @@ impl Emitter<'_> {
         );
         roots.extend(self.unsplit_currents().map(value));
         let gmin = self.gmin_branches().into_iter();
-        roots.extend(gmin.map(|(_, _, node, _)| value(node)));
+        roots.extend(
+            gmin.flat_map(|(_, _, node, _, off)| [Some(node), off])
+                .flatten()
+                .map(value),
+        );
         roots
     }
 
@@ -1082,6 +1135,7 @@ impl Emitter<'_> {
                 .iter()
                 .chain(&self.model.currents)
                 .flatten()
+                .chain(self.model.unknowns.iter().map(|u| &u.residual))
                 .chain(&self.model.discarded_flows)
                 .copied(),
         );
@@ -1152,7 +1206,7 @@ impl Emitter<'_> {
     /// the body carries out, and the body is settled before both are known,
     /// so the pass repeats until no placeholder changes.
     fn find_dependencies(&mut self) {
-        let nets = self.model.nets.len();
+        let nets = self.unknowns();
         let mut depends = vec![vec![false; nets]; self.model.graph.len()];
         let mut changed = true;
         while changed {
@@ -1164,6 +1218,10 @@ impl Emitter<'_> {
                 let id = NodeId::from_index(index);
                 let node = self.model.graph.node(id);
                 if let NodeKind::Carried { .. } = node.kind {
+                    continue;
+                }
+                if let NodeKind::Input(Input::Flow(k)) = node.kind {
+                    depends[index][self.model.nets.len() + k] = true;
                     continue;
                 }
                 if let NodeKind::Input(Input::Voltage(k)) = node.kind {
@@ -1206,7 +1264,7 @@ impl Emitter<'_> {
     /// placeholder reads the derivative of its updated value, which may
     /// itself depend on a placeholder. Repeat until those edges settle.
     fn find_slopes(&mut self) {
-        let nets = self.model.nets.len();
+        let nets = self.unknowns();
         let mut slopes = vec![vec![None; nets]; self.model.graph.len()];
         let mut changed = true;
         while changed {
@@ -1238,7 +1296,7 @@ impl Emitter<'_> {
     /// Which derivatives the current or charge roots need, including the
     /// entry and update derivatives of any carried locals they read.
     fn kept_slopes(&self, roots: impl Iterator<Item = NodeId>) -> Vec<Vec<bool>> {
-        let nets = self.model.nets.len();
+        let nets = self.unknowns();
         let mut kept = vec![vec![false; nets]; self.model.graph.len()];
         let mut pending = Vec::new();
         for root in roots {
@@ -1303,6 +1361,7 @@ impl Emitter<'_> {
                     "-1.0".to_owned()
                 })
             }
+            NodeKind::Input(Input::Flow(_)) => Some("1.0".to_owned()),
             NodeKind::Input(_)
             | NodeKind::Integer(_)
             | NodeKind::Real(_)
@@ -1781,6 +1840,10 @@ impl Emitter<'_> {
                 let minus = self.terminal[minus].expect("a terminal");
                 format!("v[{plus} * lanes + lane] - v[{minus} * lanes + lane]")
             }
+            (Input::Flow(k), Context::Evaluate) => {
+                let at = self.terminal[self.model.nets.len() + k].expect("a flow terminal");
+                format!("v[{at} * lanes + lane]")
+            }
             (Input::Temperature, Context::Evaluate) => "self.columns.temperature[lane]".to_owned(),
             (Input::Mfactor, Context::Evaluate) => "self.columns.mfactor[lane]".to_owned(),
             (Input::Given(k), Context::Evaluate) => {
@@ -1848,6 +1911,23 @@ impl Emitter<'_> {
             }
             (Input::Parameter(k), Context::Bind(_)) => format!("p{k}"),
             (Input::Temperature, Context::Bind(_)) => "temperature".to_owned(),
+            (Input::Flow(_), Context::Bind(BindTarget::Parameter(parameter))) => {
+                let parameter = &self.model.parameters[parameter];
+                return Err(self.unsupported(
+                    format!(
+                        "the default or a range of parameter '{}' reads a branch flow, which is not a constant",
+                        parameter.name
+                    ),
+                    &parameter.site,
+                ));
+            }
+            (Input::Flow(_), Context::Bind(BindTarget::Collapse)) => {
+                return Err(self.unsupported(
+                    "a zero potential contribution is decided by a branch flow, and the collapse of its nodes is bound per instance, before any flow is known"
+                        .to_owned(),
+                    site,
+                ));
+            }
             (Input::Voltage(_), Context::Bind(BindTarget::Parameter(parameter))) => {
                 let parameter = &self.model.parameters[parameter];
                 return Err(self.unsupported(
@@ -2074,9 +2154,11 @@ impl<'a> Emitter<'a> {
         let internal = terminals.len() - ports;
         let terminal_names: Vec<String> = terminals
             .iter()
-            .map(|&net| format!("{:?}", model.nets[net].name))
+            .map(|&at| format!("{:?}", self.unknown_name(at)))
             .collect();
-        let internal_names: Vec<String> = terminals[ports..]
+        let flows = model.unknowns.len();
+        let internal = internal - flows;
+        let internal_names: Vec<String> = terminals[ports..ports + internal]
             .iter()
             .map(|&net| format!("{:?}", model.nets[net].name))
             .collect();
@@ -2170,6 +2252,14 @@ impl<'a> Emitter<'a> {
                 "/// Its terminals are the {ports} ports, then the internal nodes {}.",
                 internal_names.join(", ")
             ));
+        }
+        if flows > 0 {
+            lines.push(format!(
+                "/// Its last {flows} terminals are the branch flows the circuit solves for: each is"
+            ));
+            lines.push(
+                "/// connected to an unknown of its own, whose value is the flow.".to_owned(),
+            );
         }
         lines.push("#[derive(Debug, Clone, PartialEq)]".to_owned());
         lines.push(format!("pub struct {struct_name} {{"));
@@ -2325,6 +2415,13 @@ impl<'a> Emitter<'a> {
         );
         lines.push("    /// potentials, and no other device connects to them.".to_owned());
         lines.push(format!("    pub const PORTS: usize = {ports};"));
+        if flows > 0 {
+            lines.push(
+                "    /// The number of trailing terminals that are branch flows, in amperes."
+                    .to_owned(),
+            );
+            lines.push(format!("    pub const FLOWS: usize = {flows};"));
+        }
         lines.push(
             "    /// The parameters an instance binds by name, in the order the module declares them."
                 .to_owned(),
@@ -3199,7 +3296,7 @@ impl<'a> Emitter<'a> {
                 "{pad}let {mutable}c{placeholder} = {};",
                 Self::var(carried.initial)
             ));
-            for net in 0..self.model.nets.len() {
+            for net in 0..self.unknowns() {
                 if self.carried_slope_needed(of, place, net, kept) {
                     let slope = Self::slope_of(carried.initial, net, &self.slopes)
                         .unwrap_or_else(|| "0.0".to_owned());
@@ -3418,7 +3515,7 @@ impl<'a> Emitter<'a> {
                 "{pad}c{placeholder} = {};",
                 Self::var(carried.updated)
             ));
-            for net in 0..self.model.nets.len() {
+            for net in 0..self.unknowns() {
                 if self.carried_slope_needed(of, place, net, kept) {
                     let slope = if !kept[carried.updated.index()][net] {
                         "0.0".to_owned()
@@ -3473,7 +3570,7 @@ impl<'a> Emitter<'a> {
                 .to_owned(),
             "        let lanes = self.lanes();".to_owned(),
         ];
-        let kept = vec![vec![false; self.model.nets.len()]; graph.len()];
+        let kept = vec![vec![false; self.unknowns()]; graph.len()];
         self.write_nodes(&needed, &kept, "        ", &mut flags, &mut method)?;
         let found = self.missing_from(
             &self.model.statement_checks,
@@ -3638,6 +3735,13 @@ impl<'a> Emitter<'a> {
             lines.push("    }".to_owned());
         }
         lines.push(String::new());
+        if !self.model.unknowns.is_empty() {
+            lines.push("    /// The trailing terminals are branch flows.".to_owned());
+            lines.push("    fn flows(&self) -> usize {".to_owned());
+            lines.push("        Self::FLOWS".to_owned());
+            lines.push("    }".to_owned());
+            lines.push(String::new());
+        }
         if self.charged() {
             lines.push(
                 "    /// The instances carry a charge, which `evaluate_charge` writes.".to_owned(),
@@ -3657,15 +3761,29 @@ impl<'a> Emitter<'a> {
         let mut flags = NodeFlags::new(self.model.graph.len());
         self.write_nodes(&self.needed, &kept, "            ", &mut flags, &mut lines)?;
         for (terminal, &net) in terminals.iter().enumerate() {
-            let root = self.model.current_parts[net].and_then(|p| p.resistive);
+            let root = self.parts_of(net).and_then(|p| p.resistive);
+            let shunt = |off: Option<NodeId>| match off {
+                None => format!("gmin * {mfactor}"),
+                Some(condition) => {
+                    let zero = zero_of(self.model.graph.node(condition).ty);
+                    let condition = Self::var(condition);
+                    format!("if {condition} != {zero} {{ 0.0 }} else {{ gmin * {mfactor} }}")
+                }
+            };
             let mut current = vec![root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())];
-            for &(plus, minus, node, reversed) in &gmin {
+            for &(plus, minus, node, reversed, off) in &gmin {
                 let side = i32::from(plus == net) - i32::from(minus == Some(net));
                 if side == 0 {
                     continue;
                 }
                 let sign = if (side < 0) != reversed { "-" } else { "" };
-                current.push(format!("{sign}gmin * {mfactor} * {}", Self::var(node)));
+                let shunt = shunt(off);
+                let shunt = if off.is_some() {
+                    format!("({shunt})")
+                } else {
+                    shunt
+                };
+                current.push(format!("{sign}{shunt} * {}", Self::var(node)));
             }
             lines.push(format!(
                 "            out.set_current({terminal}, lane, {});",
@@ -3677,14 +3795,21 @@ impl<'a> Emitter<'a> {
                         .then(|| format!("d{other_net}_{}", Self::var(root)))
                 });
                 let mut conductance = vec![slope.unwrap_or_else(|| "0.0".to_owned())];
-                for &(plus, minus, _, _) in &gmin {
+                for &(plus, minus, _, _, off) in &gmin {
                     let side = i32::from(plus == net) - i32::from(minus == Some(net));
                     let other_side =
                         i32::from(plus == other_net) - i32::from(minus == Some(other_net));
                     match side * other_side {
                         0 => {}
-                        product if product < 0 => conductance.push(format!("-gmin * {mfactor}")),
-                        _ => conductance.push(format!("gmin * {mfactor}")),
+                        product => {
+                            let negative = product < 0;
+                            conductance.push(match (off, negative) {
+                                (None, false) => shunt(off),
+                                (None, true) => format!("-{}", shunt(off)),
+                                (Some(_), false) => format!("({})", shunt(off)),
+                                (Some(_), true) => format!("-({})", shunt(off)),
+                            });
+                        }
                     }
                 }
                 lines.push(format!(
@@ -3750,7 +3875,7 @@ impl<'a> Emitter<'a> {
             &mut lines,
         )?;
         for (terminal, &net) in terminals.iter().enumerate() {
-            let root = self.model.current_parts[net].and_then(|p| p.charge);
+            let root = self.parts_of(net).and_then(|p| p.charge);
             lines.push(format!(
                 "            out.set_charge({terminal}, lane, {});",
                 root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())
@@ -3796,6 +3921,12 @@ fn first_missing(names: Vec<String>) -> String {
     }
     result
 }
+
+/// A branch the block places `gmin` across: the net its flow leaves, the
+/// net it enters or `None` for the ground, the voltage input node, whether
+/// the branch runs against that input's direction, and the condition under
+/// which it is a potential source, which has no gmin.
+type GminBranch = (usize, Option<usize>, NodeId, bool, Option<NodeId>);
 
 /// Whether a node stands for itself: an input or a constant.
 fn is_leaf(node: &crate::graph::Node) -> bool {
