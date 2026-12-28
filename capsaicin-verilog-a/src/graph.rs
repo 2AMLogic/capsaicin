@@ -105,6 +105,9 @@ pub struct Loop {
     pub entry_condition: NodeId,
     /// The recurring test: the body runs while this is nonzero.
     pub condition: NodeId,
+    /// The statements the condition executes, those of the functions it
+    /// calls, in order: they run at every test, the failing one included.
+    pub test_checks: Vec<StatementCheck>,
     /// The statements of the body in order, each executed when its guard,
     /// if it has one, is nonzero.
     pub checks: Vec<StatementCheck>,
@@ -119,7 +122,7 @@ impl Loop {
         }
         operand(self.entry_condition);
         operand(self.condition);
-        for check in &self.checks {
+        for check in self.test_checks.iter().chain(&self.checks) {
             check.guard.iter().copied().for_each(&mut operand);
             operand(check.value);
         }
@@ -481,7 +484,7 @@ impl NodeKind {
                 }
                 this.entry_condition = remap(this.entry_condition);
                 this.condition = remap(this.condition);
-                for check in &mut this.checks {
+                for check in this.test_checks.iter_mut().chain(&mut this.checks) {
                     check.guard = check.guard.map(&mut remap);
                     check.value = remap(check.value);
                 }
@@ -1291,6 +1294,26 @@ impl Evaluation<'_> {
         Ok(self.slopes[root.0].value())
     }
 
+    /// Executes the statements of a loop whose guard is nonzero.
+    fn run_checks(
+        &mut self,
+        checks: &[StatementCheck],
+        inputs: &Inputs<'_>,
+    ) -> Result<(), EvalError> {
+        for check in checks {
+            if let Some(guard) = check.guard {
+                if self.read(guard, inputs)?.is_zero() {
+                    continue;
+                }
+            }
+            let value = self.read(check.value, inputs)?;
+            if let Some(span) = check.branch_assignment {
+                finite_flow(value, check.value, span)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Runs the loop `id` as the LRM says (5.9.1): test the condition, run
     /// the body while it is true, exit when it is false. Each carried
     /// variable enters with its initial value and leaves each iteration
@@ -1332,6 +1355,7 @@ impl Evaluation<'_> {
                     self.slopes[carried.placeholder.0] = slope.clone();
                 }
             }
+            self.run_checks(&this.test_checks, inputs)?;
             if self.read(this.condition, inputs)?.is_zero() {
                 break;
             }
@@ -1341,17 +1365,7 @@ impl Evaluation<'_> {
                     span: self.graph.node(id).site.start,
                 });
             }
-            for check in &this.checks {
-                if let Some(guard) = check.guard {
-                    if self.read(guard, inputs)?.is_zero() {
-                        continue;
-                    }
-                }
-                let value = self.read(check.value, inputs)?;
-                if let Some(span) = check.branch_assignment {
-                    finite_flow(value, check.value, span)?;
-                }
-            }
+            self.run_checks(&this.checks, inputs)?;
             let mut next = Vec::with_capacity(this.carried.len());
             for carried in &this.carried {
                 self.read(carried.updated, inputs)?;

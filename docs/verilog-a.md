@@ -1029,7 +1029,13 @@ notion of a function, and they are those of the hand-inlined equations.
   whether or not anything calls it.
 - The statements of a function called in one operand of `?:`, `&&` or `||`
   are checked only when that operand is evaluated, as those of an `if` arm
-  are.
+  are. An operation holding `ddt` or `ddx` evaluates every operand (4.2.3),
+  so its calls are always checked. Those called in a `while` condition are
+  checked at every test, the failing one included.
+- The nearest declaration of a name decides what a call of it means: a
+  module function named `V` hides that access function in calls, and a
+  variable named as a function hides the function (3.13.2). The alias names
+  of the module stay reserved inside a function (3.4.7).
 - A call in a constant expression is `invalid_declaration` (crate's limit).
 - Calls nest to at most 64 levels, and at most 10000 are inlined in a
   module's analog block, else `nesting_too_deep` (crate's limits).

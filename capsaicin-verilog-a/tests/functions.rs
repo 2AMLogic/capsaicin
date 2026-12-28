@@ -301,9 +301,15 @@ fn a_bad_declaration_is_refused() {
         "a parameter declared in an analog function",
     );
     one(
-        "analog function real V; input x; real x; V = x; endfunction",
+        "analog function real f; (* units = 3 *) input x; real x; f = x; endfunction",
+        DiagnosticKind::InvalidType,
+        "units",
+    );
+    one(
+        "parameter real gain = 1.0; aliasparam g = gain;
+         analog function real f; input g; real g; f = g; endfunction",
         DiagnosticKind::DuplicateSymbol,
-        "access function",
+        "alias",
     );
     one(
         "analog function real f; input x; real x; f = x; endfunction
@@ -311,4 +317,97 @@ fn a_bad_declaration_is_refused() {
         DiagnosticKind::InvalidDeclaration,
         "not supported there",
     );
+}
+
+#[test]
+fn the_nearest_binding_of_a_name_decides_what_is_called() {
+    let body = "
+      analog function real V; input x; real x; V = x + 1.0; endfunction
+      analog I(p, n) <+ V(2.0);
+    ";
+    near(flow(body, 0.0).0, 3.0, 1e-14);
+    one(
+        "analog function real f; input x; real x; f = x; endfunction
+         analog begin : b real f; f = 1.0; I(p, n) <+ f(2.0); end",
+        DiagnosticKind::UnknownSymbol,
+        "hides the analog function",
+    );
+}
+
+#[test]
+fn a_literal_argument_takes_the_type_of_its_formal() {
+    let body = "
+      analog function real same; input x; real x; same = x; endfunction
+      analog I(p, n) <+ same(8'hff) + same(10000000000);
+    ";
+    near(flow(body, 0.0).0, 10_000_000_255.0, 1e-14);
+}
+
+/// `pred(x)` is `x >= 0`, and its body leaves its domain below zero.
+const PRED: &str = "
+  analog function integer pred;
+    input x; integer x;
+    real t;
+    begin
+      t = sqrt(x);
+      pred = (x >= 0);
+    end
+  endfunction
+";
+
+/// Whether the model has no operating point at `volts`.
+fn fails(body: &str, volts: f64) -> bool {
+    let model = module(&format!("{PRED}{body}"));
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let probes = vec![volts; model.voltages.len()];
+    model
+        .operating_point(&Inputs::new(&probes, &parameters, 300.0))
+        .is_err()
+}
+
+#[test]
+fn a_loop_predicate_executes_its_function_at_every_test() {
+    let body = "
+      analog begin : b
+        integer i;
+        i = V(p, n);
+        while (pred(i)) i = i - 1;
+        I(p, n) <+ i;
+      end
+    ";
+    // The exit test, then a first test that is already false.
+    assert!(fails(body, 1.0));
+    assert!(fails(body, -1.0));
+}
+
+#[test]
+fn an_operation_with_an_analog_operator_executes_every_call() {
+    for expression in [
+        "1 ? ddt(V(p, n)) : pred(-1)",
+        "1 ? ddx(V(p), V(p)) : pred(-1)",
+        "(ddt(V(p, n)) != 0) && pred(-1)",
+        "(ddt(V(p, n)) == 0) || pred(-1)",
+    ] {
+        let body = format!("analog I(p, n) <+ {expression};");
+        assert!(fails(&body, 0.0), "{expression}");
+    }
+    assert!(!fails("analog I(p, n) <+ 1 ? V(p, n) : pred(-1);", 0.0));
+}
+
+#[test]
+fn a_call_in_a_noise_power_in_a_loop_leaves_nothing_behind() {
+    let body = "
+      analog function real same; input x; real x; same = sqrt(x); endfunction
+      analog begin : b
+        integer i; real a;
+        i = 0;
+        a = 0.0;
+        while (i < 2) begin
+          a = a + white_noise(same(-1.0)) + 1.0;
+          i = i + 1;
+        end
+        I(p, n) <+ a;
+      end
+    ";
+    near(flow(body, 0.0).0, 2.0, 1e-14);
 }

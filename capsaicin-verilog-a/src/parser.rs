@@ -1763,11 +1763,12 @@ impl<'a> Run<'a> {
             self.sync_declaration();
         }
         let mut inputs = Vec::new();
+        let mut input_attributes = Vec::new();
         let mut declarations = Vec::new();
         loop {
             match self.kind_after_attributes() {
                 Some(TokenKind::Keyword("inout" | "input" | "output")) => {
-                    self.attributes();
+                    input_attributes.extend(self.attributes());
                     if !self.at_keyword("input") {
                         self.error_here(
                             DiagnosticKind::UnsupportedConstruct,
@@ -1812,6 +1813,7 @@ impl<'a> Run<'a> {
             r#type,
             name,
             inputs,
+            input_attributes,
             declarations,
             body: body?,
             site: self.site_from(&first),

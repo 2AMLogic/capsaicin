@@ -1373,6 +1373,8 @@ struct ExpressionMark {
     branches: usize,
     voltages: usize,
     checks: usize,
+    /// The statements recorded in the loop being lowered, if any.
+    loop_checks: usize,
     discarded_flows: usize,
     deferred: usize,
     derivatives: Derivatives,
@@ -2381,6 +2383,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     &callee_site,
                     format!(
                         "'{}' is an alias here, so it is not an access function or a supported function",
+                        name.text
+                    ),
+                );
+                return None;
+            }
+            Callee::Identifier(name) if self.lookup(&name.text) == Some(&Binding::Function) => {
+                self.report(
+                    DiagnosticKind::UnknownSymbol,
+                    &callee_site,
+                    format!(
+                        "'{}' is an analog function here, so it is not an access function",
                         name.text
                     ),
                 );
@@ -3526,6 +3539,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         self.loop_runs.push(run);
         let test = self.resolve(condition, None);
+        // What the predicate's function calls execute runs at every test.
+        let run = self.loop_runs.last_mut().expect("the loop being lowered");
+        let test_checks = std::mem::take(&mut run.checks);
         self.statement(body);
         let run = self.loop_runs.pop().expect("the loop being lowered");
         // What the body did to each variable it was to carry: its binding
@@ -3623,6 +3639,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 carried,
                 entry_condition: entry_test.and_then(|test| test.node).unwrap_or(condition),
                 condition,
+                test_checks,
                 checks: run.checks,
             })),
             Type::Integer,
@@ -3774,7 +3791,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let mixed =
                     matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && mixes_truth(left, right);
                 let guarded = matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr)
-                    && self.calls_function(right);
+                    && self.calls_function(right)
+                    && !has_analog_operator(expr);
                 let left = self.resolve(left, None);
                 let right = match left.and_then(|left| left.node).filter(|_| guarded) {
                     Some(test) => {
@@ -3802,7 +3820,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let nonconstant = condition.is_none_or(|c| !c.constant);
                 self.conditionals += usize::from(nonconstant);
                 let test = condition.and_then(|condition| condition.node).filter(|_| {
-                    self.calls_function(then_arm) || self.calls_function(otherwise_arm)
+                    (self.calls_function(then_arm) || self.calls_function(otherwise_arm))
+                        && !has_analog_operator(expr)
                 });
                 let (then, otherwise) = match test {
                     Some(test) => (
@@ -3860,17 +3879,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     fn declare_function(&mut self, function: &Arc<AnalogFunction>) {
         let name = &function.name;
-        if self.run.is_access_function(&name.text) {
-            self.report(
-                DiagnosticKind::DuplicateSymbol,
-                &name.site,
-                format!(
-                    "'{}' is the access function of a nature, and an analog function cannot take its name",
-                    name.text
-                ),
-            );
-            return;
-        }
         self.declare_name(name, Binding::Function);
         self.functions
             .entry(name.text.clone())
@@ -3882,6 +3890,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// checked too.
     fn check_function(&mut self, function: &AnalogFunction) {
         self.check_attributes(&function.attributes);
+        self.check_attributes(&function.input_attributes);
         let saved = self.checkpoint();
         let zero = self.zero(Type::Real, &function.site);
         let zero = Number::from_node(&self.model.graph, zero);
@@ -3934,10 +3943,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         site: &Site,
     ) -> Option<Number> {
         let name = &function.name.text;
-        // The arguments belong to the caller, and resolve in its scope.
+        // The arguments belong to the caller, and resolve in its scope, each
+        // as assigned to its formal argument (LRM 4.7.3).
         let values: Vec<_> = arguments
             .iter()
-            .map(|argument| self.resolve(argument, None))
+            .enumerate()
+            .map(|(index, argument)| {
+                let formal = function.inputs.get(index);
+                let target = formal.and_then(|input| declared_type(function, &input.text));
+                self.resolve(argument, target)
+            })
             .collect();
         if let Some(what) = self.constant {
             self.report(
@@ -4001,11 +4016,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
 
         // The scope of the function: of the names around the call, only the
-        // functions and the parameters of the module are visible in it.
+        // functions and the parameters of the module are visible in it, with
+        // the alias names, which the module reserves (LRM 3.4.7).
         let module_end = self.marks.first().copied().unwrap_or(self.names.len());
         let visible = self.names[..module_end]
             .iter()
-            .filter(|(_, binding)| matches!(binding, Binding::Function | Binding::Parameter(_)))
+            .filter(|(_, binding)| {
+                matches!(
+                    binding,
+                    Binding::Function | Binding::Parameter(_) | Binding::Alias
+                )
+            })
             .cloned()
             .collect();
         let outer_names = std::mem::replace(&mut self.names, visible);
@@ -4243,9 +4264,32 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn call(&mut self, call: &crate::ast::Call, site: &Site) -> Option<Number> {
+        // The nearest binding of the name decides what is called, and an
+        // access function of a nature is the fallback (LRM 3.13.2).
         if let Callee::Identifier(name) = &call.callee {
             if let Some(function) = self.functions.get(&name.text).cloned() {
-                return self.function_call(&function, &call.arguments, site);
+                match self.lookup(&name.text) {
+                    Some(Binding::Function) => {
+                        return self.function_call(&function, &call.arguments, site);
+                    }
+                    // The return variable of the function being expanded
+                    // bears its name: a call of it is recursion.
+                    Some(Binding::Variable { .. }) if self.calls.last() == Some(&name.text) => {
+                        return self.function_call(&function, &call.arguments, site);
+                    }
+                    Some(_) => {
+                        self.report(
+                            DiagnosticKind::UnknownSymbol,
+                            &name.site,
+                            format!(
+                                "'{}' is declared here as something else, which hides the analog function of that name",
+                                name.text
+                            ),
+                        );
+                        return None;
+                    }
+                    None => {}
+                }
             }
         }
         if !self.calls.is_empty() {
@@ -4596,6 +4640,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             branches: self.model.branches.len(),
             voltages: self.model.voltages.len(),
             checks: self.model.statement_checks.len(),
+            loop_checks: self.loop_runs.last().map_or(0, |run| run.checks.len()),
             discarded_flows: self.model.discarded_flows.len(),
             deferred: self.deferred.len(),
             derivatives: self.derivatives.clone(),
@@ -4622,6 +4667,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         self.model.statement_checks.truncate(mark.checks);
+        if let Some(run) = self.loop_runs.last_mut() {
+            run.checks.truncate(mark.loop_checks);
+        }
         self.model.discarded_flows.truncate(mark.discarded_flows);
         self.deferred.truncate(mark.deferred);
         self.derivatives = mark.derivatives;
@@ -5453,6 +5501,35 @@ fn function_of(word: &str) -> Option<Function> {
 
 /// An unsized decimal carries its magnitude until the assignment conversion.
 /// Only an explicit integer destination discards high bits (LRM 2.6.1, 3.2).
+/// The type a variable declaration of `function` gives `name`.
+fn declared_type(function: &AnalogFunction, name: &str) -> Option<Type> {
+    function.declarations.iter().find_map(|declaration| {
+        let Declaration::Variables(variables) = declaration else {
+            return None;
+        };
+        variables
+            .variables
+            .iter()
+            .any(|variable| variable.name.text == name)
+            .then_some(match variables.r#type {
+                VariableType::Integer => Type::Integer,
+                VariableType::Real => Type::Real,
+            })
+    })
+}
+
+/// Whether `expr` applies an analog operator, which makes its operation
+/// evaluate every operand (LRM 4.2.3).
+fn has_analog_operator(expr: &Expr) -> bool {
+    let mut found = false;
+    expr.walk(&mut |expr| {
+        if let ExprKind::Call(call) = &expr.kind {
+            found |= matches!(call.callee, Callee::Keyword("ddt" | "ddx"));
+        }
+    });
+    found
+}
+
 fn decimal_literal(text: &str, target: Option<Type>) -> Result<(NodeKind, Type), String> {
     let digits = text.replace('_', "");
     if let Ok(value) = digits.parse::<i32>() {

@@ -630,3 +630,35 @@ module loop_inputs(p, n);
     I(p, n) <+ acc + ddt(acc);
   end
 endmodule
+
+// A function in a loop predicate executes its statements at every test,
+// the failing one included; `t` is assigned after the return value.
+module predicate_check(p, n);
+  inout p, n;
+  electrical p, n;
+  analog function integer pred;
+    input x; real x;
+    real t;
+    begin
+      pred = (x >= 0);
+      t = sqrt(x + 1);
+    end
+  endfunction
+  analog begin : evaluate
+    real i;
+    i = V(p, n);
+    while (pred(i)) i = i - 2.0;
+    I(p, n) <+ i;
+  end
+endmodule
+
+// An operation with an analog operator evaluates every operand.
+module eager_check(p, n);
+  inout p, n;
+  electrical p, n;
+  analog function real rooted;
+    input x; real x;
+    rooted = sqrt(x);
+  endfunction
+  analog I(p, n) <+ 1 ? ddt(V(p, n)) : rooted(V(p, n));
+endmodule

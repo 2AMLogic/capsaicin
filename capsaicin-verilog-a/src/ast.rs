@@ -447,6 +447,8 @@ pub struct AnalogFunction {
     /// The names the `input` declarations list, in the order the arguments
     /// of a call are assigned to them (LRM 4.7.3).
     pub inputs: Vec<Name>,
+    /// The attributes written before the `input` declarations.
+    pub input_attributes: Vec<Attribute>,
     /// The parameter and variable declarations, which give the arguments
     /// their types and declare the locals.
     pub declarations: Vec<Declaration>,

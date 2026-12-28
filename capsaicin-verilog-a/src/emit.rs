@@ -890,6 +890,13 @@ impl Emitter<'_> {
                     let enters = (body.entry_condition, true);
                     read(body.entry_condition, &[]);
                     read(body.condition, &[enters]);
+                    // The predicate's statements run at the first test too.
+                    Self::checked_reads(&body.test_checks, &needs_check, |value, guard, _| {
+                        match guard {
+                            Some(guard) => read(value, &[(guard, true)]),
+                            None => read(value, &[]),
+                        }
+                    });
                     for (place, carried) in body.carried.iter().enumerate() {
                         if self.carry_is_read(id, place, |at| self.is_needed(at)) {
                             read(carried.updated, &[enters]);
@@ -945,7 +952,13 @@ impl Emitter<'_> {
                 NodeKind::Loop(body) => {
                     pending.push((body.entry_condition, Demand::Value));
                     pending.push((body.condition, Demand::Value));
-                    Self::checked_reads(&body.checks, needs_check, |id, _, demand| {
+                    let checks: Vec<_> = body
+                        .test_checks
+                        .iter()
+                        .chain(&body.checks)
+                        .copied()
+                        .collect();
+                    Self::checked_reads(&checks, needs_check, |id, _, demand| {
                         pending.push((id, demand));
                     });
                 }
@@ -2825,6 +2838,7 @@ impl<'a> Emitter<'a> {
                 debug_assert_eq!(top.id, *of);
                 self.close_loop(&top, kept, &mut pad, flags, lines)?;
                 written[index] = true;
+                self.write_due_test(&mut open, needed, &written, &pad, flags, lines)?;
                 continue;
             }
             // A node that does not change between the iterations of a loop
@@ -2851,13 +2865,7 @@ impl<'a> Emitter<'a> {
             }
             self.write_one(id, needed[index], kept, &pad, flags, lines)?;
             written[index] = true;
-            // The test of a loop follows its condition.
-            if let Some(top) = open.last_mut() {
-                if top.this.condition.index() == index && !top.tested {
-                    self.write_test(top, &pad, flags, lines)?;
-                    top.tested = true;
-                }
-            }
+            self.write_due_test(&mut open, needed, &written, &pad, flags, lines)?;
         }
         debug_assert!(pending.is_empty() && open.is_empty(), "every loop closed");
         Ok(())
@@ -3006,18 +3014,42 @@ impl<'a> Emitter<'a> {
         if !entry_errors.is_empty() {
             lines.push(format!("{pad}if bad_{of} {{ break; }}"));
         }
-        let tested = written[this.condition.index()];
         open.push(Open {
             id: of,
             this,
             live,
-            tested,
+            tested: false,
         });
-        if tested {
-            let top = open.last_mut().expect("the loop just opened");
-            self.write_test(top, pad, flags, lines)?;
+        self.write_due_test(open, needed, written, pad, flags, lines)
+    }
+
+    /// Writes the test of the innermost open loop once its condition, and
+    /// what the statements of its predicate read, are written.
+    fn write_due_test(
+        &self,
+        open: &mut [Open<'a>],
+        needed: &[Demand],
+        written: &[bool],
+        pad: &str,
+        flags: &NodeFlags,
+        lines: &mut Vec<String>,
+    ) -> Result<(), EmitError> {
+        let Some(top) = open.last_mut() else {
+            return Ok(());
+        };
+        let ready = |id: NodeId| written[id.index()] || needed[id.index()] == Demand::None;
+        if top.tested
+            || !written[top.this.condition.index()]
+            || !top
+                .this
+                .test_checks
+                .iter()
+                .all(|check| ready(check.value) && check.guard.is_none_or(ready))
+        {
+            return Ok(());
         }
-        Ok(())
+        top.tested = true;
+        self.write_test(top, pad, flags, lines)
     }
 
     /// The test of a loop, as the interpreter runs it: a condition in error
@@ -3032,14 +3064,27 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), EmitError> {
         let of = top.id;
         let condition = top.this.condition;
+        let mut invalid = self.statement_errors(&top.this.test_checks, flags)?;
         if flags.fallible[condition.index()] {
-            let name = if flags.names(condition) {
+            invalid.push(format!("bad_{condition}"));
+        }
+        if !invalid.is_empty() {
+            invalid.sort();
+            invalid.dedup();
+            let name = if !flags.names(of) {
+                String::new()
+            } else if !top.this.test_checks.is_empty() {
+                let found =
+                    self.missing_from(&top.this.test_checks, std::iter::once(condition), flags);
+                format!("lost_{of} = {found}; ")
+            } else if flags.names(condition) {
                 format!("lost_{of} = lost_{condition}; ")
             } else {
                 String::new()
             };
             lines.push(format!(
-                "{pad}if bad_{condition} {{ {name}bad_{of} = true; break; }}"
+                "{pad}if {} {{ {name}bad_{of} = true; break; }}",
+                invalid.join(" || ")
             ));
         }
         let zero = zero_of(self.model.graph.node(condition).ty);

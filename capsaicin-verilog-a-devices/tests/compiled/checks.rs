@@ -42,7 +42,9 @@ pub mod noise_first;
 pub mod noisy;
 pub mod normalized;
 pub mod parallel;
+pub mod eager_check;
 pub mod powerlaw;
+pub mod predicate_check;
 pub mod product;
 pub mod radial;
 pub mod required;
@@ -353,6 +355,47 @@ fn only_errors_on_executed_paths_invalidate_the_lane() {
     }
     let block = guarded::Guarded::from_instances(&instances).unwrap();
     compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+}
+
+/// The lanes a function's statements invalidate are those the graph fails:
+/// in a loop predicate at the first or a later test, and in the unselected
+/// arm beside an analog operator.
+#[test]
+fn a_functions_errors_follow_the_evaluation_of_its_call() {
+    let lanes: [&[f64]; 4] = [&[3.0, 0.0], &[2.0, 0.0], &[-1.0, 0.0], &[-2.0, 0.0]];
+    let parameters = |name: &str| vec![model(name).parameter_values(300.0, &[]).unwrap(); 4];
+
+    let instances: Vec<_> = (0..4)
+        .map(|_| predicate_check::PredicateCheckInstance::bind(300.0, &[]).unwrap())
+        .collect();
+    let block = predicate_check::PredicateCheck::from_instances(&instances).unwrap();
+    compare(
+        &mut model("predicate_check"),
+        &block,
+        &lanes,
+        &parameters("predicate_check"),
+        Constants::LRM,
+    );
+    let mut out = Linearized::new(2, 4);
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    let finite = [0, 1, 2, 3].map(|lane| out.is_finite(lane));
+    assert_eq!(finite, [true, false, true, false]);
+
+    let instances: Vec<_> = (0..4)
+        .map(|_| eager_check::EagerCheckInstance::bind(300.0, &[]).unwrap())
+        .collect();
+    let block = eager_check::EagerCheck::from_instances(&instances).unwrap();
+    compare(
+        &mut model("eager_check"),
+        &block,
+        &lanes,
+        &parameters("eager_check"),
+        Constants::LRM,
+    );
+    let mut out = Linearized::new(2, 4);
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    let finite = [0, 1, 2, 3].map(|lane| out.is_finite(lane));
+    assert_eq!(finite, [true, true, false, false]);
 }
 
 #[test]
