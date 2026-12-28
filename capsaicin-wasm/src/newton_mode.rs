@@ -578,13 +578,46 @@ struct EvalTelemetry {
     terminal_expansion: Vec<(u32, f64)>,
 }
 
+/// Records what the traced solve reads back: the latest gmin, then before
+/// each device evaluation every non-ground terminal's expansion voltage,
+/// lane by lane and terminal by terminal, in the order the solver overlays
+/// the pairs onto its iterate.
+#[derive(Clone)]
+struct TerminalRecorder {
+    telemetry: Option<Rc<RefCell<EvalTelemetry>>>,
+}
+
+impl TerminalRecorder {
+    fn record<const N: usize>(
+        &self,
+        terminal_nodes: &[[u32; N]],
+        v: &[f64],
+        lanes: usize,
+        gmin: f64,
+    ) {
+        let Some(tel) = &self.telemetry else {
+            return;
+        };
+        let mut t = tel.borrow_mut();
+        t.last_gmin = gmin;
+        for lane in 0..lanes {
+            for term in 0..N {
+                let node = terminal_nodes[lane][term];
+                if node != NO_SLOT {
+                    t.terminal_expansion.push((node, v[term * lanes + lane]));
+                }
+            }
+        }
+    }
+}
+
 struct DiodeBlock {
     instances: Vec<usize>,
     terminal_nodes: Vec<[u32; 2]>,
     saturation: Vec<f64>,
     vt: Vec<f64>,
     limiters: Vec<Limiter>,
-    telemetry: Option<Rc<RefCell<EvalTelemetry>>>,
+    recorder: TerminalRecorder,
 }
 
 impl DiodeBlock {
@@ -593,7 +626,7 @@ impl DiodeBlock {
         specs: &[(usize, &BlockSpec)],
         kelvin: f64,
         limiting: bool,
-        telemetry: Option<Rc<RefCell<EvalTelemetry>>>,
+        recorder: TerminalRecorder,
     ) -> Self {
         let mut instances = Vec::with_capacity(specs.len());
         let mut terminal_nodes = Vec::with_capacity(specs.len());
@@ -624,7 +657,7 @@ impl DiodeBlock {
             saturation,
             vt,
             limiters,
-            telemetry,
+            recorder,
         }
     }
 }
@@ -640,18 +673,7 @@ impl Block for DiodeBlock {
 
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         let lanes = out.lanes();
-        if let Some(tel) = &self.telemetry {
-            let mut t = tel.borrow_mut();
-            t.last_gmin = gmin;
-            for lane in 0..lanes {
-                for term in 0..2 {
-                    let node = self.terminal_nodes[lane][term];
-                    if node != NO_SLOT {
-                        t.terminal_expansion.push((node, v[term * lanes + lane]));
-                    }
-                }
-            }
-        }
+        self.recorder.record(&self.terminal_nodes, v, lanes, gmin);
         for lane in 0..lanes {
             let vd = v[lane] - v[lanes + lane];
             let (i, g) = junction_current(vd, self.vt[lane], self.saturation[lane], gmin);
@@ -672,7 +694,7 @@ struct Fet3Block {
     vth: Vec<f64>,
     lambda: Vec<f64>,
     limiters: Vec<Limiter>,
-    telemetry: Option<Rc<RefCell<EvalTelemetry>>>,
+    recorder: TerminalRecorder,
 }
 
 impl Fet3Block {
@@ -680,7 +702,7 @@ impl Fet3Block {
         assembly: &Assembly,
         specs: &[(usize, &BlockSpec)],
         limiting: bool,
-        telemetry: Option<Rc<RefCell<EvalTelemetry>>>,
+        recorder: TerminalRecorder,
     ) -> Self {
         let mut instances = Vec::with_capacity(specs.len());
         let mut terminal_nodes = Vec::with_capacity(specs.len());
@@ -718,7 +740,7 @@ impl Fet3Block {
             vth,
             lambda,
             limiters,
-            telemetry,
+            recorder,
         }
     }
 }
@@ -734,18 +756,7 @@ impl Block for Fet3Block {
 
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         let lanes = out.lanes();
-        if let Some(tel) = &self.telemetry {
-            let mut t = tel.borrow_mut();
-            t.last_gmin = gmin;
-            for lane in 0..lanes {
-                for term in 0..3 {
-                    let node = self.terminal_nodes[lane][term];
-                    if node != NO_SLOT {
-                        t.terminal_expansion.push((node, v[term * lanes + lane]));
-                    }
-                }
-            }
-        }
+        self.recorder.record(&self.terminal_nodes, v, lanes, gmin);
         for lane in 0..lanes {
             let vd = v[lane];
             let vg = v[lanes + lane];
@@ -777,7 +788,7 @@ struct FetBulkBlock {
     saturation: Vec<f64>,
     vt: Vec<f64>,
     limiters: Vec<Limiter>,
-    telemetry: Option<Rc<RefCell<EvalTelemetry>>>,
+    recorder: TerminalRecorder,
 }
 
 impl FetBulkBlock {
@@ -786,7 +797,7 @@ impl FetBulkBlock {
         specs: &[(usize, &BlockSpec)],
         kelvin: f64,
         limiting: bool,
-        telemetry: Option<Rc<RefCell<EvalTelemetry>>>,
+        recorder: TerminalRecorder,
     ) -> Self {
         let mut instances = Vec::with_capacity(specs.len());
         let mut terminal_nodes = Vec::with_capacity(specs.len());
@@ -840,7 +851,7 @@ impl FetBulkBlock {
             saturation,
             vt,
             limiters,
-            telemetry,
+            recorder,
         }
     }
 }
@@ -856,18 +867,7 @@ impl Block for FetBulkBlock {
 
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         let lanes = out.lanes();
-        if let Some(tel) = &self.telemetry {
-            let mut t = tel.borrow_mut();
-            t.last_gmin = gmin;
-            for lane in 0..lanes {
-                for term in 0..4 {
-                    let node = self.terminal_nodes[lane][term];
-                    if node != NO_SLOT {
-                        t.terminal_expansion.push((node, v[term * lanes + lane]));
-                    }
-                }
-            }
-        }
+        self.recorder.record(&self.terminal_nodes, v, lanes, gmin);
         for lane in 0..lanes {
             let vgs = v[lanes + lane] - v[2 * lanes + lane];
             let vds = v[lane] - v[2 * lanes + lane];
@@ -903,15 +903,11 @@ struct CubicBlock {
     g: Vec<f64>,
     b: Vec<f64>,
     with_gmin: Vec<bool>,
-    telemetry: Option<Rc<RefCell<EvalTelemetry>>>,
+    recorder: TerminalRecorder,
 }
 
 impl CubicBlock {
-    fn new(
-        assembly: &Assembly,
-        specs: &[(usize, &BlockSpec)],
-        telemetry: Option<Rc<RefCell<EvalTelemetry>>>,
-    ) -> Self {
+    fn new(assembly: &Assembly, specs: &[(usize, &BlockSpec)], recorder: TerminalRecorder) -> Self {
         let mut instances = Vec::with_capacity(specs.len());
         let mut terminal_nodes = Vec::with_capacity(specs.len());
         let mut g = Vec::with_capacity(specs.len());
@@ -939,7 +935,7 @@ impl CubicBlock {
             g,
             b,
             with_gmin,
-            telemetry,
+            recorder,
         }
     }
 }
@@ -951,18 +947,7 @@ impl Block for CubicBlock {
 
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         let lanes = out.lanes();
-        if let Some(tel) = &self.telemetry {
-            let mut t = tel.borrow_mut();
-            t.last_gmin = gmin;
-            for lane in 0..lanes {
-                for term in 0..2 {
-                    let node = self.terminal_nodes[lane][term];
-                    if node != NO_SLOT {
-                        t.terminal_expansion.push((node, v[term * lanes + lane]));
-                    }
-                }
-            }
-        }
+        self.recorder.record(&self.terminal_nodes, v, lanes, gmin);
         for lane in 0..lanes {
             let voltage = v[lane] - v[lanes + lane];
             let gm = if self.with_gmin[lane] { gmin } else { 0.0 };
@@ -1007,15 +992,16 @@ impl BuiltBlocks {
             }
         }
 
+        let recorder = TerminalRecorder { telemetry };
         Self {
             diode: (!diodes.is_empty())
-                .then(|| DiodeBlock::new(assembly, &diodes, kelvin, limiting, telemetry.clone())),
+                .then(|| DiodeBlock::new(assembly, &diodes, kelvin, limiting, recorder.clone())),
             fet3: (!fet3s.is_empty())
-                .then(|| Fet3Block::new(assembly, &fet3s, limiting, telemetry.clone())),
+                .then(|| Fet3Block::new(assembly, &fet3s, limiting, recorder.clone())),
             fet_bulk: (!fet_bulks.is_empty()).then(|| {
-                FetBulkBlock::new(assembly, &fet_bulks, kelvin, limiting, telemetry.clone())
+                FetBulkBlock::new(assembly, &fet_bulks, kelvin, limiting, recorder.clone())
             }),
-            cubic: (!cubics.is_empty()).then(|| CubicBlock::new(assembly, &cubics, telemetry)),
+            cubic: (!cubics.is_empty()).then(|| CubicBlock::new(assembly, &cubics, recorder)),
         }
     }
 
