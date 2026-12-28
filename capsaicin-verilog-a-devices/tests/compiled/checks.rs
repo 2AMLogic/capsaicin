@@ -34,6 +34,8 @@ pub mod carried_probe;
 pub mod discarded_sum;
 pub mod body_only;
 pub mod called;
+pub mod formal_initializer;
+pub mod local_lifetime;
 pub mod discarded_loop_read;
 pub mod discarded_read;
 pub mod loop_inputs;
@@ -2350,6 +2352,41 @@ fn simulation_parameters_follow_the_iterations_each_lane_executes() {
             assert_eq!(charges.capacitance(0, 0, 2), 4.0);
         }
     }
+}
+
+/// The three operating points in `function_initializers.sp`. An input uses
+/// the supplied voltage. Each call starts its local at 3, including the
+/// second call, where OpenVAF-r with ngspice instead gives 7 A in total.
+#[test]
+fn formal_inputs_and_initialized_locals_at_half_a_volt() {
+    use formal_initializer::{FormalInitializer, FormalInitializerInstance};
+    use local_lifetime::{LocalLifetime, LocalLifetimeInstance};
+
+    let bias: &[f64] = &[0.5, 0.0];
+    let mut identity = model("formal_initializer");
+    let parameters = identity.parameter_values(300.0, &[]).unwrap();
+    let instance = FormalInitializerInstance::bind(300.0, &[]).unwrap();
+    let block = FormalInitializer::from_instances(&[instance]).unwrap();
+    compare(&mut identity, &block, &[bias], &[parameters], Constants::LRM);
+    let mut out = Linearized::new(2, 1);
+    block.evaluate(bias, 0.0, &mut out);
+    assert_eq!(out.current(0, 0), 0.5);
+
+    let mut lifetime = model("local_lifetime");
+    let counts = [1, 2];
+    let parameters = counts.map(|n| {
+        lifetime.parameter_values(300.0, &[Some(Value::Integer(n))]).unwrap()
+    });
+    let instances = counts.map(|n| {
+        LocalLifetimeInstance::bind(300.0, &[("calls", n.into())]).unwrap()
+    });
+    let block = LocalLifetime::from_instances(&instances).unwrap();
+    let lanes = [bias, bias];
+    compare(&mut lifetime, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, 2);
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    assert_eq!(out.current(0, 0), 2.0);
+    assert_eq!(out.current(0, 1), 6.0);
 }
 
 /// Currents from ngspice 47 and OpenVAF-r v24.0.2mob (functions.sp), and the block of

@@ -54,7 +54,8 @@ use crate::ast::{
     BranchDeclaration, Callee, CaseStatement, Declaration, Description, Direction, DisciplineItem,
     Expr, ExprKind, IfStatement, Item, Module, Name, NetDeclaration, ParameterAssignment,
     ParameterDeclaration, ParameterKeyword, ParameterType, Parent, PortDeclaration, RangeKeyword,
-    Site, Statement, StatementKind, SyntaxTree, Terminal, UnaryOp, ValueRange, VariableType,
+    Site, Statement, StatementKind, SyntaxTree, Terminal, UnaryOp, ValueRange, Variable,
+    VariableDeclaration, VariableType,
 };
 use crate::derivative::{DerivativeError, Derivatives};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
@@ -2646,66 +2647,60 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         match declaration {
             Declaration::Parameter(parameters) => self.parameters(parameters, in_block),
             Declaration::Variables(variables) => {
-                self.check_attributes(&variables.attributes);
-                let ty = match variables.r#type {
-                    VariableType::Real => Type::Real,
-                    VariableType::Integer => Type::Integer,
-                };
                 let context = if in_block {
                     "a block initialiser"
                 } else {
                     "a module-level initialiser"
                 };
-                for variable in &variables.variables {
-                    // Every declaration initialiser is a constant expression (LRM 3.2, 5.3).
-                    let number = if let Some(initial) = &variable.initial {
-                        let value =
-                            self.in_constant(context, |this| this.resolve(initial, Some(ty)));
-                        let number = value
-                            .unwrap_or(Number::unlowered(ty, true))
-                            .map(ty, |node| self.converted(node, ty, &variable.name.site));
-                        if let Some(node) = number.node {
-                            // Initialisation happens whether or not the block
-                            // runs, but that of a function's local only when
-                            // the function is called, where it is called.
-                            if self.calls.is_empty() {
-                                self.model.statement_checks.push(StatementCheck {
-                                    guard: None,
-                                    value: node,
-                                    branch_assignment: None,
-                                    control: None,
-                                });
-                            } else {
-                                self.check_statement(node);
-                            }
-                        }
-                        number
-                    } else {
-                        let zero = self.zero(ty, &variable.name.site);
-                        Number::from_node(&self.model.graph, zero)
-                    };
-                    let index = self.variables.len();
-                    self.variables.push(VariableUsage {
-                        name: variable.name.text.clone(),
-                        writes: 0,
-                        read_before_write: None,
-                    });
-                    self.declare_name(
-                        &variable.name,
-                        Binding::Variable {
-                            index,
-                            value: VariableValue {
-                                number,
-                                last_write: 0,
-                                // A function starts again at every call, so
-                                // nothing is retained for a read to see.
-                                assigned: !self.calls.is_empty(),
-                            },
-                        },
-                    );
-                }
+                self.declare_variables(variables, |this, variable, ty| {
+                    this.initial_value(variable, ty, context)
+                });
             }
         }
+    }
+
+    fn declare_variables(
+        &mut self,
+        declaration: &VariableDeclaration,
+        mut value: impl FnMut(&mut Self, &Variable, Type) -> Number,
+    ) {
+        self.check_attributes(&declaration.attributes);
+        let ty = match declaration.r#type {
+            VariableType::Real => Type::Real,
+            VariableType::Integer => Type::Integer,
+        };
+        for variable in &declaration.variables {
+            let number = value(self, variable, ty);
+            self.declare_variable(&variable.name, number);
+        }
+    }
+
+    fn initial_value(&mut self, variable: &Variable, ty: Type, context: &'static str) -> Number {
+        let site = &variable.name.site;
+        let Some(initial) = &variable.initial else {
+            let zero = self.zero(ty, site);
+            return Number::from_node(&self.model.graph, zero);
+        };
+        // Every declaration initialiser is a constant expression (LRM 3.2, 5.3).
+        let number = self
+            .in_constant(context, |this| this.resolve(initial, Some(ty)))
+            .unwrap_or(Number::unlowered(ty, true))
+            .map(ty, |node| self.converted(node, ty, site));
+        if let Some(node) = number.node {
+            // Initialisation happens whether or not the block runs, but that
+            // of a function's local only when and where the function is called.
+            if self.calls.is_empty() {
+                self.model.statement_checks.push(StatementCheck {
+                    guard: None,
+                    value: node,
+                    branch_assignment: None,
+                    control: None,
+                });
+            } else {
+                self.check_statement(node);
+            }
+        }
+        number
     }
 
     fn parameters(&mut self, declaration: &ParameterDeclaration, local: bool) {
@@ -4148,12 +4143,38 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     fn check_function(&mut self, function: &AnalogFunction) {
         self.check_attributes(&function.attributes);
         self.check_attributes(&function.input_attributes);
+        if function.inputs.is_empty() {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                &function.name.site,
+                format!(
+                    "the analog function '{}' declares no argument (LRM 4.7.1)",
+                    function.name.text
+                ),
+            );
+        }
+        let mut listed = HashSet::new();
+        for input in &function.inputs {
+            if !listed.insert(&input.text) || input.text == function.name.text {
+                self.report(
+                    DiagnosticKind::DuplicateSymbol,
+                    &input.site,
+                    format!("'{}' is declared twice in one scope", input.text),
+                );
+            } else if declared_type(function, &input.text).is_none() {
+                self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &input.site,
+                    format!(
+                        "the argument '{}' has no 'real' or 'integer' declaration (LRM 4.7.1)",
+                        input.text
+                    ),
+                );
+            }
+        }
         let saved = self.checkpoint();
-        let zero = self.zero(Type::Real, &function.site);
-        let zero = Number::from_node(&self.model.graph, zero);
         self.expanded = 0;
-        let arguments = vec![Some(zero); function.inputs.len()];
-        self.expand(function, &arguments, &function.name.site);
+        self.expand(function, None, &function.name.site);
         self.expanded = 0;
         self.restore(saved);
     }
@@ -4208,7 +4229,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .map(|(index, argument)| {
                 let formal = function.inputs.get(index);
                 let target = formal.and_then(|input| declared_type(function, &input.text));
-                self.resolve(argument, target)
+                let value = self.resolve(argument, target)?;
+                let (input, ty) = (formal?, target?);
+                let value = value.map(ty, |node| self.converted(node, ty, &input.site));
+                if let Some(node) = value.node {
+                    self.check_statement(node);
+                }
+                Some(value)
             })
             .collect();
         if let Some(what) = self.constant {
@@ -4232,18 +4259,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        self.expand(function, &values, site)
+        self.expand(function, Some(&values), site)
     }
 
     /// Inlines one call: the body is lowered as statements in a scope of its
     /// own, which holds the functions and parameters of the module, the
-    /// return variable, the arguments and the locals. Every call starts
-    /// again from zero, and the value of the return variable after the body
-    /// is the value of the call (LRM 4.7.2.1).
+    /// return variable, the arguments and the locals. With no actuals, this
+    /// checks the declaration using zero for each input. The return variable
+    /// after the body is the value of the call (LRM 4.7.2.1).
     fn expand(
         &mut self,
         function: &AnalogFunction,
-        arguments: &[Option<Number>],
+        arguments: Option<&[Option<Number>]>,
         site: &Site,
     ) -> Option<Number> {
         let name = &function.name.text;
@@ -4299,7 +4326,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         };
         let zero = self.zero(ty, &function.name.site);
         let zero = Number::from_node(&self.model.graph, zero);
-        let result = self.local(&function.name, zero);
+        let result = self.declare_variable(&function.name, zero);
         for declaration in &function.declarations {
             match declaration {
                 Declaration::Parameter(parameter) => self.report(
@@ -4307,58 +4334,30 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     &parameter.site,
                     "a parameter declared in an analog function is not supported",
                 ),
-                Declaration::Variables(_) => self.declaration(declaration, true),
+                Declaration::Variables(variables) => {
+                    self.declare_variables(variables, |this, variable, ty| {
+                        let input = function
+                            .inputs
+                            .iter()
+                            .position(|name| name.text == variable.name.text);
+                        let Some(index) = input else {
+                            return this.initial_value(variable, ty, "a block initialiser");
+                        };
+                        if let Some(arguments) = arguments {
+                            return arguments[index].unwrap_or(Number::unlowered(ty, false));
+                        }
+                        // Check a formal's initializer in declaration scope.
+                        // At a call the actual alone supplies the input (4.7.3).
+                        if let Some(initial) = &variable.initial {
+                            this.in_constant("a block initialiser", |this| {
+                                this.resolve(initial, Some(ty))
+                            });
+                        }
+                        let zero = this.zero(ty, &variable.name.site);
+                        Number::from_node(&this.model.graph, zero)
+                    });
+                }
             }
-        }
-        if function.inputs.is_empty() {
-            self.report(
-                DiagnosticKind::InvalidDeclaration,
-                &function.name.site,
-                format!("the analog function '{name}' declares no argument (LRM 4.7.1)"),
-            );
-        }
-        let mut listed = HashSet::new();
-        for (index, input) in function.inputs.iter().enumerate() {
-            if !listed.insert(input.text.as_str()) || input.text == *name {
-                self.report(
-                    DiagnosticKind::DuplicateSymbol,
-                    &input.site,
-                    format!("'{}' is declared twice in one scope", input.text),
-                );
-                continue;
-            }
-            let position = self.names.iter().rposition(|(text, binding)| {
-                *text == input.text && matches!(binding, Binding::Variable { .. })
-            });
-            let Some(position) = position else {
-                self.report(
-                    DiagnosticKind::InvalidDeclaration,
-                    &input.site,
-                    format!(
-                        "the argument '{}' has no 'real' or 'integer' declaration (LRM 4.7.1)",
-                        input.text
-                    ),
-                );
-                continue;
-            };
-            let Binding::Variable {
-                index: variable,
-                value,
-            } = self.names[position].1
-            else {
-                unreachable!("the position of a variable");
-            };
-            let ty = value.number.ty;
-            let argument = arguments
-                .get(index)
-                .copied()
-                .flatten()
-                .unwrap_or(Number::unlowered(ty, false))
-                .map(ty, |node| self.converted(node, ty, &input.site));
-            if let Some(node) = argument.node {
-                self.check_statement(node);
-            }
-            self.assign(position, variable, argument);
         }
         self.declare_block_names(&function.body);
         self.statement(&function.body);
@@ -4375,7 +4374,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     /// Declares a variable that holds `number` from its declaration on, and
     /// returns where its binding stands in `names`.
-    fn local(&mut self, name: &Name, number: Number) -> usize {
+    fn declare_variable(&mut self, name: &Name, number: Number) -> usize {
         let index = self.variables.len();
         self.variables.push(VariableUsage {
             name: name.text.clone(),
@@ -4390,7 +4389,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 value: VariableValue {
                     number,
                     last_write: 0,
-                    assigned: true,
+                    // A function starts again at every call.
+                    assigned: !self.calls.is_empty(),
                 },
             },
         );

@@ -413,6 +413,40 @@ fn a_call_in_a_noise_power_in_a_loop_leaves_nothing_behind() {
 }
 
 #[test]
+fn formal_initializers_are_checked_as_declarations_only() {
+    // Arguments follow the input list, even when their type declarations
+    // have a different order and also declare an initialized local.
+    let body = "
+      parameter real k = -1.0;
+      analog function real f;
+        input count, x;
+        real x = sqrt(k), scale = 2.0;
+        integer count = 1 / 0;
+        f = x * scale + count;
+      endfunction
+      analog I(p, n) <+ f(3.6, V(p, n));";
+    assert_eq!(flow(body, 0.5), (5.0, 2.0));
+
+    // Even an unread formal requires its actual to be evaluated.
+    assert!(fails(
+        "analog function real f; input x; real x = 1; f = 7; endfunction
+         analog I(p, n) <+ f(sqrt(V(p, n)));",
+        -1.0,
+    ));
+
+    one(
+        "analog function real f; input x; real x = missing; f = x; endfunction",
+        DiagnosticKind::UnknownSymbol,
+        "'missing'",
+    );
+    one(
+        "analog function real f; input x; real x = $temperature; f = x; endfunction",
+        DiagnosticKind::InvalidDeclaration,
+        "constant expression",
+    );
+}
+
+#[test]
 fn a_local_initializer_is_checked_only_where_the_function_is_called() {
     let body = "
       parameter real k = -1.0;

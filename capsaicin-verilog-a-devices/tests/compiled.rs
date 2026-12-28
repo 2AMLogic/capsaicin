@@ -46,6 +46,10 @@ fn execute_freshly_emitted_devices() {
             include_str!("compiled/flow_reads.expected"),
         ),
         ("loop_flow.va", include_str!("compiled/loop_flow.va")),
+        (
+            "function_initializers.va",
+            include_str!("compiled/function_initializers.va"),
+        ),
         ("functions.va", include_str!("compiled/functions.va")),
         (
             "functions.expected",
@@ -127,6 +131,8 @@ fn execute_freshly_emitted_devices() {
         ("charged_slope", "charged_slope"),
         ("slopes", "slopes"),
         ("called", "called"),
+        ("formal_initializer", "formal_initializer"),
+        ("local_lifetime", "local_lifetime"),
         ("predicate_check", "predicate_check"),
         ("eager_check", "eager_check"),
         ("local_check", "local_check"),

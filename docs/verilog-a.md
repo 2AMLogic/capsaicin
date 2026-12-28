@@ -1052,13 +1052,14 @@ derivatives (`ddx` of a call included) and the generated block have no
 notion of a function, and they are those of the hand-inlined equations.
 
 - The arguments resolve in the caller's scope and are converted to the
-  types their declarations give them (4.7.3). There must be as many as the
-  function declares.
+  types their declarations give them (4.7.3). Each formal takes its value
+  from the supplied argument. An initialiser on its type declaration must
+  be a valid constant expression and is never evaluated at a call. There
+  must be as many arguments as the function declares.
 - The return value is what was last assigned to the function's name, and
-  zero if nothing was (4.7.2.1). The locals start at zero at every call too
-  (crate's rule: the LRM states it only for the return value), so no call
-  sees another's arguments, locals or return value, and a read of a local
-  before its assignment is not a retained value.
+  zero if nothing was (4.7.2.1). Each call starts a local at its declared
+  initial value, or at zero if it has no initialiser. This per-call lifetime
+  is a capsaicin rule (#548).
 - A body reads its arguments, its locals, the parameters of the module and
   other functions, declared before or after it, and the environment
   functions such as `$temperature` and `$vt`. A variable, net or branch of
@@ -1086,6 +1087,19 @@ notion of a function, and they are those of the hand-inlined equations.
 - A call in a constant expression is `invalid_declaration` (crate's limit).
 - Calls nest to at most 64 levels, and at most 10000 are inlined in a
   module's analog block, else `nesting_too_deep` (crate's limits).
+
+The per-call rule differs from ngspice 47 with OpenVAF-r `v24.0.2mob`
+when a function updates an initialised local. For example, `scaled(x)`
+declares `real k = 3.0`, increments `k`, and returns `k*x`. At 0.5 V,
+the graph, generated block and oracle each give 2 A for one call with
+`x = 0.5`. With two successive calls at `x = 0.5` and `x = 1.0`, the
+graph and block give 6 A (2 + 4). The oracle gives 7 A (2 + 5).
+The same deck checks an identity function whose formal declares
+`x = sqrt(k)` with module parameter `k = -1.0`. All three give 0.5 A.
+Run the compiled fixture commands with `function_initializers` in place
+of `flow_reads`. [Model](../capsaicin-verilog-a-devices/tests/compiled/function_initializers.va)
+and [deck](../capsaicin-verilog-a-devices/tests/compiled/function_initializers.sp),
+[reproduction commands](#against-the-oracle).
 
 The generated block has the limits of the inlined equations: in particular
 the emitter refuses a varying real converted to an `integer`, argument or
